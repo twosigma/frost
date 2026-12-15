@@ -15,7 +15,6 @@
 """Exercise the SoC's MMIO and AXI4-Lite windows through its public AXI port."""
 
 import os
-import random
 
 from typing import Any
 
@@ -31,7 +30,9 @@ from cocotb.triggers import (
     with_timeout,
 )
 
+from cocotb_tests.axi.streams import Streams, Trace
 from cocotb_tests.axi.timer import MASK32, MTIME, MTIMECMP, TimerModel
+
 from cocotb_tests.test_real_program import fail_on_nic_access
 
 
@@ -263,7 +264,11 @@ async def fifo_reads(dut: Any) -> None:
     """Mask empty lanes and capture the last word before its one-shot pop."""
     b = Bench(dut)
     await b.reset()
-    rng = random.Random(os.environ.get("FROST_RANDOM_START_SEED", "fifo_reads"))
+    streams = Streams(
+        "soc/fifo_reads", os.environ.get("FROST_RANDOM_START_SEED", "fifo_reads")
+    )
+    rng, empty = streams.rng("words"), streams.rng("empty")
+    trace = Trace("soc/fifo_reads")
     queues: list[list[int]] = [[], []]
     pops = [0, 0]
 
@@ -271,14 +276,17 @@ async def fifo_reads(dut: Any) -> None:
         for lane in range(2):
             getattr(dut, f"i_fifo{lane}_empty").value = int(not queues[lane])
             getattr(dut, f"i_fifo{lane}_rd_data").value = (
-                queues[lane][0] if queues[lane] else rng.getrandbits(32) | 1
+                queues[lane][0] if queues[lane] else empty.getrandbits(32) | 1
             )
 
     async def pop() -> None:
+        cycle = 0
         while True:
             await RisingEdge(dut.i_clk)
+            cycle += 1
             for lane in range(2):
                 if int(getattr(dut, f"o_fifo{lane}_rd_en").value):
+                    trace.transfer(cycle, lane)
                     pops[lane] += 1
                     if queues[lane]:
                         queues[lane].pop(0)
@@ -307,11 +315,13 @@ async def fifo_reads(dut: Any) -> None:
                             if size == 3
                             else expected[lane]
                         )
+                        trace.request(addr, size, expected)
                         before = pops.copy()
                         assert await b.read(addr, size) == value
                         assert pops[lane] == before[lane] + 1
                         assert pops[1 - lane] == before[1 - lane]
     finally:
+        trace.report()
         task.cancel()
 
 

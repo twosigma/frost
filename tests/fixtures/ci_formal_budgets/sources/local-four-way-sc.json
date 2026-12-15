@@ -1,0 +1,5 @@
+{
+  "local-four-way-sc": {
+    "description": "Four-way, 32-byte, two-stage checked SC history. Each test_run_formal.py task ran in a separate 13.75 GB frost container. Times include the runner and container, rounded up to seconds. Peaks are the container cgroup memory.peak values in bytes."
+  }
+}

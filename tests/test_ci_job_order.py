@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from ci_matrix import expand_matrix, workflow_jobs
+from ci_matrix import workflow_jobs
 import ci_startup_plan
 from ci_verilator import HOSTED_SECONDS_FILE, job_matrix
 
@@ -82,14 +82,21 @@ def test_shorter_simulation_matrices_leave_room_for_long_jobs_on_main() -> None:
             slots += 1
             continue
         limit = job["strategy"]["max-parallel"]
+        if name == "test-pa-width":
+            # Bound main and the optional sweep without serializing the 15
+            # boundary jobs ahead of the coverage join.
+            assert limit == (
+                "${{ (github.event_name == 'push' || "
+                "(github.event_name == 'workflow_dispatch' && inputs.pa_width_sweep)) "
+                "&& 2 || 256 }}"
+            )
+            slots += 2
+            continue
         match = re.fullmatch(
             r"\$\{\{ github\.event_name == 'push' && ([1-9]\d*) \|\| 256 \}\}", limit
         )
         assert match, (name, limit)
         slots += int(match[1])
-        # Serializing all 15 PA jobs can delay the coverage join.
-        if name == "test-pa-width":
-            assert int(match[1]) >= 2
     assert slots < RUNNER_LIMIT
 
 
@@ -245,7 +252,8 @@ def test_submodule_guard_finds_a_program_that_needs_buildroot() -> None:
 
 def test_program_jobs_fetch_the_submodules_their_programs_use() -> None:
     """Tie the fetched set of the program jobs to the programs they run."""
-    from ci_sim_plan import aperture_tests, registry_tests
+    from ci_sim_plan import registry_tests
+    from ci_verilator import aperture_matrix
     from test_run_cocotb import REAL_PROGRAM_TESTS, TEST_REGISTRY
 
     jobs = workflow_jobs()
@@ -273,8 +281,8 @@ def test_program_jobs_fetch_the_submodules_their_programs_use() -> None:
             planned = set(row["shard"].get("submodules", "").split())
             assert planned == required(registry_tests(row)), row
     assert not fetched["test-pa-width"]
-    for row in expand_matrix(jobs["test-pa-width"]["strategy"]["matrix"]):
-        assert not required(aperture_tests(row["capacity_gib"], row["shard"]))
+    for row in aperture_matrix(sweep=True)["include"]:
+        assert not required(row["tests"])
     apps = {app for name in REAL_PROGRAM_TESTS if (app := TEST_REGISTRY[name].app_name)}
     for path in SUBMODULE_NEEDLES:
         assert not submodule_users(apps, path), path

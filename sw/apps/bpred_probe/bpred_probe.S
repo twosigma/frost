@@ -26,22 +26,16 @@
 #   IJ  a switch-style jump through a table with a period-4 index sequence
 #   HC  a branch that repeats the outcome of the branch before it
 #   HD  as HC with twelve instructions between the two branches
-# With BPRED_LIMITS set the phases' misprediction counts are checked against
-# the LIMIT_* values below; otherwise the probe only reports.
+# Check the complete call loops and bound misses including cold training.
+# The call phases measured 3 to 7 misses in simulation. Allow up to 32
+# including warmup. Other phases remain measurements.
 
     .equ ITERATIONS, 256
     .equ CSR_MCOUNTINHIBIT, 0x320
     .equ CSR_MHPMEVENT3, 0x323
     .equ CSR_MHPMEVENT4, 0x324
     .equ CSR_MHPMCOUNTER4, 0xB04
-    .equ BPRED_LIMITS, 0
-    .equ LIMIT_F0, ITERATIONS
-    .equ LIMIT_F1, ITERATIONS
-    .equ LIMIT_F2, ITERATIONS
-    .equ LIMIT_J0, ITERATIONS
-    .equ LIMIT_S2, ITERATIONS
-    .equ LIMIT_IJ, ITERATIONS
-    .equ LIMIT_HC, ITERATIONS
+    .equ LIMIT_CALLS, ITERATIONS / 8
 
     # Snapshot mispredictions into \mp and cycles into \cyc.
     .macro READ_COUNTERS mp, cyc
@@ -49,10 +43,34 @@
     rdcycle \cyc
     .endm
 
-    .macro PHASE_REPORT msg, limit
+    # Keep the loop 8-byte aligned. Count the call, function body, return,
+    # decrement and loop branch on every trip (J0 has one more jump).
+    .macro START_CALLS
+    READ_COUNTERS s7, s4
+    .balign 8
+    .option push
+    .option norvc
+    nop
+    rdinstret s2
+    .option pop
+    .endm
+
+    .macro PHASE_REPORT msg, per_call=0
+    .if \per_call
+    rdinstret t0
+    .endif
     READ_COUNTERS s8, s5
+    .if \per_call
+    sub     t0, t0, s2
+    li      t1, ITERATIONS * \per_call + 1
+    beq     t0, t1, 1f
+    addi    s9, s9, 1
+    la      a0, msg_incomplete
+    jal     ra, print_string
+1:
+    .endif
     la      a0, \msg
-    li      a1, \limit
+    li      a1, \per_call
     jal     ra, report
     .endm
 
@@ -65,7 +83,7 @@ _start:
     lui     sp, %hi(_stack_top)
     addi    sp, sp, %lo(_stack_top)
     lui     s0, 0x40000             # UART
-    li      s9, 0                   # Phases over their limit
+    li      s9, 0                   # Failed checks
     li      t0, 3
     csrw    CSR_MHPMEVENT3, t0
     li      t0, 4
@@ -78,55 +96,50 @@ _start:
     # F0: indirect call to the halfword function.
     la      s3, f0_half
     li      s1, ITERATIONS
-    READ_COUNTERS s7, s4
-    .balign 8
+    START_CALLS
 f0_loop:
     jalr    ra, s3, 0
     addi    s1, s1, -1
     bnez    s1, f0_loop
-    PHASE_REPORT msg_f0, LIMIT_F0
+    PHASE_REPORT msg_f0, 5
 
     # F1: indirect call to the word-aligned function.
     la      s3, f1_word
     li      s1, ITERATIONS
-    READ_COUNTERS s7, s4
-    .balign 8
+    START_CALLS
 f1_loop:
     jalr    ra, s3, 0
     addi    s1, s1, -1
     bnez    s1, f1_loop
-    PHASE_REPORT msg_f1, LIMIT_F1
+    PHASE_REPORT msg_f1, 5
 
     # F3: indirect call to the halfword function at 2 mod 8.
     la      s3, f3_half
     li      s1, ITERATIONS
-    READ_COUNTERS s7, s4
-    .balign 8
+    START_CALLS
 f3_loop:
     jalr    ra, s3, 0
     addi    s1, s1, -1
     bnez    s1, f3_loop
-    PHASE_REPORT msg_f3, LIMIT_F0
+    PHASE_REPORT msg_f3, 5
 
     # F2: direct call to the halfword function.
     li      s1, ITERATIONS
-    READ_COUNTERS s7, s4
-    .balign 8
+    START_CALLS
 f2_loop:
     jal     ra, f0_half
     addi    s1, s1, -1
     bnez    s1, f2_loop
-    PHASE_REPORT msg_f2, LIMIT_F2
+    PHASE_REPORT msg_f2, 5
 
     # J0: direct call to a function that starts with a jump.
     li      s1, ITERATIONS
-    READ_COUNTERS s7, s4
-    .balign 8
+    START_CALLS
 j0_loop:
     jal     ra, j0_entry
     addi    s1, s1, -1
     bnez    s1, j0_loop
-    PHASE_REPORT msg_j0, LIMIT_J0
+    PHASE_REPORT msg_j0, 6
 
     # S2: a conditional branch in slot 2 (after a 32-bit ALU op in slot 1
     # of an 8-byte-aligned bundle) alternating taken and not taken.
@@ -144,7 +157,7 @@ s2_skip:
     addi    s1, s1, -1
     bnez    s1, s2_loop
     .option pop
-    PHASE_REPORT msg_s2, LIMIT_S2
+    PHASE_REPORT msg_s2
 
     # IJ: a jump through a four-entry table; the index runs 0,1,2,3,...
     li      s1, ITERATIONS
@@ -173,7 +186,7 @@ ij_next:
     addi    s2, s2, 1
     addi    s1, s1, -1
     bnez    s1, ij_loop
-    PHASE_REPORT msg_ij, LIMIT_IJ
+    PHASE_REPORT msg_ij
 
     # HC: branch A follows a pseudo-random bit; branch B repeats A's
     # outcome, so B is predictable only from direction history.
@@ -200,7 +213,7 @@ hc_a:
 hc_b:
     addi    s1, s1, -1
     bnez    s1, hc_loop
-    PHASE_REPORT msg_hc, LIMIT_HC
+    PHASE_REPORT msg_hc
 
     # HD: as HC with twelve ALU instructions between the two branches, past
     # the direction history's two-fetch lag.
@@ -227,7 +240,7 @@ hd_a:
 hd_b:
     addi    s1, s1, -1
     bnez    s1, hd_loop
-    PHASE_REPORT msg_hd, LIMIT_HC
+    PHASE_REPORT msg_hd
 
 finish:
     la      a0, msg_pass_marker
@@ -276,8 +289,7 @@ j0_body:
     c.jr    ra
 
 # report: print a0's label, the phase's mispredictions (s8 - s7) and cycles
-# (s5 - s4); with BPRED_LIMITS count the phase in s9 when its mispredictions
-# exceed a1.
+# (s5 - s4). Enforce the miss limit on call phases (a1 nonzero).
 report:
     mv      s6, ra
     mv      s10, a1
@@ -291,12 +303,12 @@ report:
     jal     ra, print_string
     sub     a0, s5, s4
     jal     ra, print_decimal
-    .if BPRED_LIMITS
-    bleu    s11, s10, report_newline
+    beqz    s10, report_newline
+    li      t0, LIMIT_CALLS
+    bleu    s11, t0, report_newline
     addi    s9, s9, 1
     la      a0, msg_over_limit
     jal     ra, print_string
-    .endif
 report_newline:
     la      a0, msg_newline
     jal     ra, print_string
@@ -369,6 +381,8 @@ msg_mp:
     .string " mispredicts="
 msg_cycles:
     .string " cycles="
+msg_incomplete:
+    .string "Unexpected instruction count in call loop\n"
 msg_over_limit:
     .string " (over limit)"
 msg_newline:

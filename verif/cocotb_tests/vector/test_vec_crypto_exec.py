@@ -173,6 +173,10 @@ async def crypto_families(dut: Any) -> None:
                 directed += [
                     (start + unit, start) for start in range(unit, vlmax - unit, unit)
                 ]
+                first_key = 4 + len(directed)
+                if lm == 1 and name in ("KF1", "KF2"):
+                    directed += [(4, 0)] * 32
+                paired: dict[tuple[int, int], int] = {}
                 for trial in range(4 + len(directed)):
                     vl = rng.choice(
                         (
@@ -211,11 +215,17 @@ async def crypto_families(dut: Any) -> None:
                         # reduce GHSH to zero before the multiplication.
                         vd, vs2, vs1 = 16, 8, 24
                         assert start == 0 and vl == vlmax
+                    key_case = trial >= first_key
+                    immediate = trial - first_key if key_case else sub
+                    if key_case:
+                        vd, vs2 = 16, 8
                     cycles = []
                     for sample in range(2):
-                        scalar = rng.getrandbits(64)
+                        # Matched inputs for all 32 encodings, two distinct keys.
+                        data_rng = random.Random(900 + sample) if key_case else rng
+                        scalar = data_rng.getrandbits(64)
                         for r in range(32):
-                            memory[r] = model.regs[r] = rng.getrandbits(vlen)
+                            memory[r] = model.regs[r] = data_rng.getrandbits(vlen)
                         if identity:
                             # In the architectural byte order, 0x80 is the
                             # multiplicative identity; also check zero.
@@ -266,7 +276,7 @@ async def crypto_families(dut: Any) -> None:
                             scalar,
                             f6,
                             f3,
-                            sub or 0,
+                            immediate or 0,
                         )
                         if identity:
                             for element in range(0, vl, 4):
@@ -293,7 +303,7 @@ async def crypto_families(dut: Any) -> None:
                             and count == 0
                         ):
                             model.regs[vd] ^= 1
-                        field = vs1 if sub is None else sub
+                        field = vs1 if immediate is None else immediate
                         dut.i_insn.value = (
                             f6 << 26
                             | vm << 25
@@ -317,7 +327,7 @@ async def crypto_families(dut: Any) -> None:
                         else:
                             raise AssertionError("timeout")
                         cycles.append(step)
-                        context = f"{name} sew={sew} lm={lm} vl={vl} start={start} vm={vm} sample={sample}"
+                        context = f"{name} sew={sew} lm={lm} vl={vl} start={start} vm={vm} field={field} sample={sample}"
                         if name in ("MS", "CL", "CH") and vl == 4 and start == 0:
                             expected_cycles = (
                                 9 + reg_data
@@ -330,6 +340,11 @@ async def crypto_families(dut: Any) -> None:
                                 f"{context}: {step} cycles != {expected_cycles}"
                             )
                             single_sha.add((name, sew))
+                        if key_case:
+                            if field < 16:
+                                paired[field, sample] = memory[vd]
+                            else:
+                                assert memory[vd] == paired[field - 16, sample], context
                         assert writes == expected_writes, (
                             f"{context}: writes {writes} != {expected_writes}"
                         )

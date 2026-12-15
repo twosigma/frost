@@ -6,7 +6,8 @@
  * returns the cycles of the timed groups (16 bodies per group). A dependent
  * loop chains both operations of its body through f0; a throughput loop's
  * body writes 16 caller-saved registers from constant sources. sscratch
- * carries a2 (a trace id) during the timed window.
+ * carries a2 (a trace id) during the timed window. With nonzero id, a3
+ * points to the retired count followed by the final result(s).
  */
     .option norvc
     .text
@@ -37,27 +38,45 @@
 
 .macro TSTART
     csrw sscratch, a2
+    rdinstret t3
     rdcycle t1
 1:
 .endm
 
-.macro TEND
+.macro TEND kind
     addi a0, a0, -1
     bnez a0, 1b
     rdcycle t2
+    rdinstret t4
     csrw sscratch, zero
     sub a0, t2, t1
-    ret
+    beqz a2, 2f
+    sub t4, t4, t3
+    sd t4, 0(a3)
+.ifc \kind, chase
+    sd a4, 8(a3)
+.else
+.ifc \kind, stream
+    .set offset, 8
+    .irp r, 0,1,2,3,4,5,6,7,10,11,12,13,14,15,16,17
+    fsd f\r, offset(a3)
+    .set offset, offset + 8
+    .endr
+.else
+    fsd f0, 8(a3)
+.endif
+.endif
+2:  ret
 .endm
 
 /* 16 bodies of two dependent operations. */
-.macro TIMED2 i1:req, i2:req
+.macro TIMED2 i1:req, i2:req, kind=chain
     TSTART
     .rept 16
     \i1
     \i2
     .endr
-    TEND
+    TEND \kind
 .endm
 
 /* Each body writes ft0..ft7 and fa0..fa7 from constant sources. */
@@ -68,7 +87,7 @@
     \op f\r, \srcs
     .endr
     .endr
-    TEND
+    TEND stream
 .endm
 
 .macro DEFS prec
@@ -154,11 +173,11 @@ fmadd_thr_\prec:
     .global fld_chase
 fld_chase:
     PROLOGUE
-    mv a3, a1
-    TIMED2 "fld f0, 0(a3)", "fmv.x.d a3, f0"
+    mv a4, a1
+    TIMED2 "fld f0, 0(a4)", "fmv.x.d a4, f0", chase
 
     /* Integer load-to-use on the same ring: two nodes per body. */
     .global ld_chase
 ld_chase:
-    mv a3, a1
-    TIMED2 "ld a3, 0(a3)", "ld a3, 0(a3)"
+    mv a4, a1
+    TIMED2 "ld a4, 0(a4)", "ld a4, 0(a4)", chase

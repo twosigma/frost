@@ -30,7 +30,8 @@
  * the saved image must be the instruction's sources when mepc is at or before
  * it and its complete result when mepc is after it, never a mixture. After
  * each interrupt the destination, the key, vl, vtype and vstart must equal an
- * uninterrupted run's.
+ * uninterrupted run's. Check that run against the round-key XOR or a
+ * known answer, including the undisturbed words beyond vl.
  *
  * Cases: vaesz.vs on two element groups (the result is checked against the
  * round-key XOR as well), the same after csrw vstart, 4 (the interrupt may
@@ -460,6 +461,19 @@ static int probe_irq(unsigned c,
     return pos;
 }
 
+/* Low carryless products of v8 and v24, then SHA-512 and SHA-256 MS, CH,
+ * CL from test_vec_sha2_group.py's scalar model with (vd, vs2, vs1) =
+ * (IMG_STATE, IMG_KEY, IMG_V24). Each active word differs from its input. */
+static const uint64_t answers[][4] = {
+    {0x7a350c2c546eab30ull, 0xfde96c4dc1f20dbcull, 0xadfd0b16fc6b1d1bull, 0x7b2ca7264e251142ull},
+    {0xec969609d87dae84ull, 0x7af9074b5d18ec91ull, 0x8a41292f34650acaull, 0x0dc6b40ef7473953ull},
+    {0x21bd8ca4bceec883ull, 0x0e017f01bbcfea6bull, 0x28869dcddbec3053ull, 0x3793c7d82bd54cafull},
+    {0x12b58070a6f9fcdcull, 0xc035192a1c6d4e17ull, 0x197e9199c5f764acull, 0xb48005dd61f06ac1ull},
+    {0x765a4b54672bb3dcull, 0x066bb37fd614eb80ull},
+    {0x467c60cd4dff7256ull, 0x256fb89c07c9762cull},
+    {0xd761e20e38dde6ccull, 0x961d36d3f2a7eaa2ull},
+};
+
 /* AES uses two e32 groups; multiply and both SHA widths use four elements. */
 static void run_case(unsigned c)
 {
@@ -496,6 +510,12 @@ static void run_case(unsigned c)
             uint32_t want =
                 e >= start && e < vl ? initial ^ element32(IMG(IMG_KEY), e % 4) : initial;
             VT_EQ(element32(IMG(IMG_REFERENCE), e), want, "round-zero reference");
+        }
+    } else {
+        unsigned active_words = c >= 6 ? 2 : 4;
+        for (unsigned w = 0; w < g_words; w++) {
+            uint64_t want = w < active_words ? answers[c - 2][w] : IMG(IMG_STATE)[w];
+            VT_EQ(IMG(IMG_REFERENCE)[w], want, "crypto known answer");
         }
     }
 
@@ -631,8 +651,9 @@ int main(void)
     __asm__ volatile("csrw mscratch, %0" ::"r"(irq_save));
     __asm__ volatile("csrw mtvec, %0" ::"r"(irq_entry));
     uint64_t seed = 0x9e3779b97f4a7c15ull;
-    for (unsigned w = 0; w < 3 * g_words; w++)
-        IMG(IMAGES_BASE)[w + (w / g_words) * (16 - g_words)] = vt_rand(&seed);
+    /* Fill all 16 words of each image so the operands are independent of VLEN. */
+    for (unsigned w = 0; w < 3 * 16; w++)
+        IMG(IMAGES_BASE)[w] = vt_rand(&seed);
     MTIMECMP_HI = ~0u;
     __asm__ volatile("csrs mie, %0" ::"r"(1ul << 7));
     unsigned expected_exceptions = 0;

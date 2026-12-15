@@ -38,6 +38,7 @@ MEM_SIZE_DOUBLE = 3
 class SQEntry:
     """One store queue entry."""
 
+    sequence: int = -1
     valid: bool = False
     rob_tag: int = 0
     is_fp: bool = False
@@ -85,18 +86,20 @@ class SQModel:
     def __init__(self, depth: int = SQ_DEPTH) -> None:
         """Initialize with empty state."""
         self.depth = depth
-        self.entries: list[SQEntry] = [SQEntry() for _ in range(depth)]
-        self.head_ptr = 0
-        self.tail_ptr = 0
-        self.write_outstanding = False
-        self._ptr_wrap = 2 * depth  # Pointer wrapping boundary
+        self._ptr_wrap = 2 * depth
+        self.reset()
 
     def reset(self) -> None:
-        """Reset to empty state."""
+        """Reset owners, delayed recovery and downstream obligations."""
         self.entries = [SQEntry() for _ in range(self.depth)]
         self.head_ptr = 0
         self.tail_ptr = 0
-        self.write_outstanding = False
+        self.next_sequence = 0
+        self.inflight: list[SQEntry] = []
+        self.downstream: list[int] = []
+        self.selected_sc: int | None = None
+        self.registered_idle = True
+        self.pullback_pending = False
 
     @property
     def head_idx(self) -> int:
@@ -143,12 +146,14 @@ class SQModel:
         is_mmio: bool = False,
     ) -> bool:
         """Allocate a new entry at the ring tail. Returns True if successful."""
+        assert not self.pullback_pending, "dispatch during tail recovery"
         if self.full:
             return False
         ptr = self.tail_ptr
         idx = ptr % self.depth
         assert not self.entries[idx].valid, "tail allocation hit a valid entry"
-        e = self.entries[idx]
+        e = self.entries[idx] = SQEntry(sequence=self.next_sequence)
+        self.next_sequence += 1
         e.valid = True
         e.rob_tag = rob_tag & MASK_TAG
         e.is_fp = is_fp
@@ -165,15 +170,38 @@ class SQModel:
         return True
 
     @property
-    def committed_empty(self) -> bool:
-        """Return whether there are no committed entries pending write."""
+    def local_committed_empty(self) -> bool:
+        """Check only the entries still owned by the SQ."""
         return not any(e.valid and e.committed for e in self.entries)
+
+    def committed_empty(self, *, cached_strobe: bool) -> bool:
+        """Predict all four externally visible committed-empty outputs."""
+        return (
+            self.registered_idle
+            and not self.downstream
+            and self.selected_sc is None
+            and not cached_strobe
+        )
+
+    def advance_edge(self, *, committing: bool = False, flushing: bool = False) -> None:
+        """Sample pre-edge state before applying allocations, commits and dones.
+
+        A combinational or registered commit on either slot holds drain low.
+        The head freezes through a flush and the following tail recovery.
+        """
+        self.registered_idle = self.local_committed_empty and not committing
+        if flushing:
+            return
+        if self.pullback_pending:
+            self.recover_tail()
+        else:
+            self.advance_head()
 
     def sc_discard(self, rob_tag: int) -> None:
         """Discard a failed SC entry."""
         tag = rob_tag & MASK_TAG
         for e in self.entries:
-            if e.valid and e.is_sc and e.rob_tag == tag:
+            if e.valid and not e.committed and e.is_sc and e.rob_tag == tag:
                 e.valid = False
 
     def addr_update(self, rob_tag: int, address: int, is_mmio: bool = False) -> None:
@@ -196,19 +224,33 @@ class SQModel:
         for e in self.entries:
             if e.valid and not e.committed and e.rob_tag == (rob_tag & MASK_TAG):
                 e.committed = True
+                self.registered_idle = False
 
-    def mem_write_initiate(self) -> None:
-        """Mark write as outstanding (called after asserting write_en)."""
-        self.write_outstanding = True
+    def mem_write_initiate(self) -> SQEntry:
+        """Bind a bus launch to the oldest unsent allocation, even across holes."""
+        for offset in range(self.window_occupancy):
+            entry = self.entries[(self.head_idx + offset) % self.depth]
+            if entry.valid and not entry.sent:
+                assert entry.committed and entry.addr_valid and entry.data_valid, entry
+                assert len(self.inflight) < 2, self.inflight
+                entry.sent = True
+                self.inflight.append(entry)
+                return entry
+        raise AssertionError("write without an unsent store")
 
-    def mem_write_done(self) -> None:
-        """Handle memory write completion (single-beat: every done frees)."""
-        if not self.write_outstanding:
-            return
-        e = self.entries[self.head_idx]
-        e.valid = False
-        e.sent = True
-        self.write_outstanding = False
+    def mem_write_done(self, *, transfer: bool = False) -> SQEntry:
+        """Free the oldest accepted launch and optionally hand it downstream."""
+        assert self.inflight, "completion without a launch"
+        owner = self.inflight.pop(0)
+        assert owner.valid and owner.sent
+        owner.valid = False
+        if transfer:
+            self.downstream.append(owner.sequence)
+        return owner
+
+    def install(self, sequence: int) -> None:
+        """Release only the indicated downstream owner."""
+        self.downstream.remove(sequence)
 
     def advance_head(self) -> None:
         """Advance head pointer past freed entries (collapse to tail when empty)."""
@@ -218,11 +260,14 @@ class SQModel:
             self.head_ptr = self.tail_ptr
 
     def flush_all(self) -> None:
-        """Full flush: clear all state."""
+        """Flush speculative stores only after committed work drains."""
+        assert self.local_committed_empty and not self.inflight and not self.downstream
+        assert self.selected_sc is None
         self.reset()
 
     def partial_flush(self, flush_tag: int, rob_head_tag: int) -> None:
-        """Kill younger uncommitted entries, then pull back the ring tail."""
+        """Kill younger uncommitted entries and defer tail recovery one edge."""
+        self.pullback_pending = True
         for e in self.entries:
             if (
                 e.valid
@@ -231,6 +276,10 @@ class SQModel:
             ):
                 e.valid = False
 
+    def recover_tail(self) -> None:
+        """Reclaim the invalid suffix one cycle after the flush."""
+        assert self.pullback_pending
+        self.pullback_pending = False
         last_survivor_offset = None
         for offset in range(self.depth):
             if self.entries[(self.head_idx + offset) % self.depth].valid:

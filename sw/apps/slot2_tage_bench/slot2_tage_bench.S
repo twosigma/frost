@@ -70,6 +70,27 @@ _start:
     csrw    CSR_MHPMEVENT4, t0
     csrw    CSR_MCOUNTINHIBIT, zero
 
+    # Return past the link PC to force misses even with a warm predictor.
+    # A fully learned measured loop can legitimately have zero misses.
+    csrr    s2, CSR_MHPMCOUNTER4
+    li      t2, 8
+3:
+    jal     ra, 4f
+    nop
+    j       5f
+4:
+    addi    ra, ra, 4
+    ret
+5:
+    addi    t2, t2, -1
+    bnez    t2, 3b
+    csrr    s8, CSR_MHPMCOUNTER4
+    bgtu    s8, s2, 2f
+    la      a0, msg_stuck
+    jal     ra, print_string
+    addi    s9, s9, 1
+2:
+
     # -----------------------------------------------------------------
     # Phase A: (T, T, T, NT) -> PD slot-2 not-taken veto
     # -----------------------------------------------------------------
@@ -239,6 +260,8 @@ print_decimal_done:
     .section .rodata
 msg_header:
     .string "=== Slot-2 TAGE override bench ===\n"
+msg_stuck:
+    .string "No mispredictions during calibration\n"
 msg_phase_a:
     .string "A, (T,T,T,NT) slot-2 not-taken veto: "
 msg_phase_b:
