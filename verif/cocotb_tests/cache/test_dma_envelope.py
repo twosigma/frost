@@ -30,7 +30,9 @@ import os
 from typing import Any
 
 import cocotb
-from cocotb.triggers import FallingEdge
+from cocotb.triggers import FallingEdge, RisingEdge
+
+from cocotb_tests.cache.line_scoreboard import drained
 
 from cocotb_tests.cache.test_frost_cache import (
     ALIAS_BASE,
@@ -113,7 +115,7 @@ class _DmaStream:
     async def _collect(self) -> None:
         dut = self._dut
         while True:
-            await FallingEdge(dut.i_clk)
+            await RisingEdge(dut.i_clk)
             self.cycle += 1
             if int(dut.o_dma_resp_valid.value) == 1:
                 rid = int(dut.o_dma_resp_id.value)
@@ -121,6 +123,12 @@ class _DmaStream:
                 self.latencies.append(self.cycle - self.outstanding.pop(rid))
                 self.last_resp = self.cycle
                 self._free.append(rid)
+            if dut.i_dma_req_valid.value and dut.o_dma_req_ready.value:
+                rid = int(dut.i_dma_req_id.value)
+                assert rid not in self.outstanding and rid not in self._free
+                self.outstanding[rid] = self.cycle
+                if self.first_fire < 0:
+                    self.first_fire = self.cycle
 
     async def run(self, requests: list[tuple[bool, int, int, int]]) -> None:
         """Issue (write, addr, wdata, wstrb) requests and wait for every response."""
@@ -133,12 +141,9 @@ class _DmaStream:
             else:
                 raise AssertionError("DMA stream stalled waiting for a free slot")
             rid = self._free.pop(0)
-            self.outstanding[rid] = self.cycle + 1  # fires at the next rising edge
             await _fire(
                 dut, "dma", write=write, addr=addr, req_id=rid, wdata=wdata, wstrb=wstrb
             )
-            if self.first_fire < 0:
-                self.first_fire = self.cycle
         for _ in range(RESP_TIMEOUT_CYCLES):
             if not self.outstanding:
                 break
@@ -148,6 +153,7 @@ class _DmaStream:
 
     def stop(self) -> None:
         """Stop collecting responses."""
+        assert not self.outstanding and len(self._free) == 8
         self._task.cancel()
 
 
@@ -274,6 +280,7 @@ async def _flood(dut: Any, stop: list[bool]) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_dma_envelope(dut: Any) -> None:
     """Measure DMA-port cycles per line across scenarios and producer depths."""
     await _setup(dut)

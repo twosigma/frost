@@ -6,40 +6,35 @@ This document describes the methodology for capturing cycle-accurate microarchit
 
 ## 1. Overview & Objectives
 
-The FROST performance model provides a cycle-approximate simulator with a recorded analytical CoreMark rate of 65,372 simulated cycles/s for the FROST platform (`platform_top` = `cpu_top` + `soc_top`). To ensure that architectural recommendations and design space exploration reflect actual hardware behavior, the model is calibrated directly against cycle-accurate Verilator RTL simulation traces.
-
-Key objectives:
-1. **Zero Intrusion**: Probes monitor RTL simulation state without perturbing DUT timing, changing clocking, or altering synthesizable RTL (`hw/rtl/`).
-2. **Deterministic & Reproducible**: Every benchmark run records full provenance (`manifest.json` with commit SHA, binary checksums, compiler version, DDR model seed, and execution wall-time).
-3. **Structured Trace Contract**: Simulation events are emitted as JSONL records adhering to a strict schema (`calibration/trace_schema.json`), validated automatically by `calibration/trace_contract.py`.
+The performance model approximates cycle counts for `platform_top` using
+Verilator RTL traces for comparison. Probes read simulation state without
+driving RTL signals. Set separate output paths for the aggregate trace,
+counters, and manifest. The manifest records wall time and available binary
+and tool identities, plus the DDR seed when supplied.
 
 ---
 
 ## 2. Trace Contract & Event Schema
 
-Traces are formatted as line-delimited JSON (JSONL). The first line is always a `meta` event describing the simulation environment. Subsequent records document accepted handshakes and microarchitectural state on each simulation clock cycle.
+The first record in the JSONL trace is `meta`. The real-program bench
+records dispatch from the ROB allocation valid and slot-2 packet,
+retirement from the two commit valids, and AXI requests and responses on
+valid-and-ready handshakes. It sums stall cycles in the counters. Idle
+cycles can be absent. Each AXI request's `bytes` field records the 64-byte
+bus width. Local data and fetch clients can transfer narrower values.
 
-### Standard Trace Events
-
-| Event | Required Fields | RTL Observation Point | Purpose |
-|---|---|---|---|
-| `meta` | `rtl_commit`, `clock_domain`, `memory_configuration` | Testbench initialization | Trace provenance |
-| `dispatch` | `cycle`, `uops` | `dbg_rob_alloc_valid` & ready | Accepted dispatch / ROB allocations (1 or 2 uops) |
-| `retire` | `cycle`, `uops` | `dbg_commit_valid` & ready | Accepted retirement / commit (1 or 2 uops) |
-| `cache_request` | `cycle`, `cache`, `address`, `is_write`, `request_id` | L1I / L1D / L2 input | Cache access requests |
-| `cache_response` | `cycle`, `cache`, `request_id`, `ok` | L1I / L1D / L2 output | Cache completion / data return |
-| `mshr_allocate` | `cycle`, `cache`, `slot`, `line_address` | Cache MSHR entry allocation | Track miss concurrency & slot occupancy |
-| `mshr_release` | `cycle`, `cache`, `slot`, `line_address` | Cache MSHR completion | Miss resolution |
-| `axi_request` | `cycle`, `axi_id`, `address`, `is_write`, `bytes` | `o_axi_arvalid` / `o_axi_awvalid` | 512-bit (64-byte) single-beat AXI transactions |
-| `axi_response` | `cycle`, `axi_id`, `ok` | `i_axi_rvalid` / `i_axi_bvalid` | AXI read/write completions from DDR/memory |
-| `backpressure` | `cycle`, `resource`, `reason` | Stall signals (`dbg_dispatch_stall`, etc.) | Identifies specific architectural bottleneck cycles |
-
-All cycle stamps represent CPU-clock cycles (not wall time).
+`calibration/trace_contract.py` checks JSON objects for known event names,
+required common and event-specific fields, nondecreasing integer CPU cycle
+stamps, and a `bytes` value of 64 for requests. It requires a `meta` header
+and permits additional fields. The
+[event table](../README.md#supported-trace-events) also lists the accepted
+cache, MSHR, and backpressure records. `calibration/trace_schema.json`
+documents the fields.
 
 CoreMark calibration also uses `frost-instructions-v1`, a separate compressed
 instruction stream. Its [contract](instruction_capture.md) contains dynamic
 PCs, binary bytes, architectural operands, resolved addresses and recorded
-prediction tiers. Aggregate events cannot substitute for these records.
+prediction tiers. The replay consumes these instruction records.
 
 ---
 
@@ -48,22 +43,23 @@ prediction tiers. Aggregate events cannot substitute for these records.
 Trace extraction is integrated into the cocotb test harness (`verif/cocotb_tests/calibration_trace.py`, called from `verif/cocotb_tests/test_real_program.py`). When the target environment variables are set, the testbench emits aggregate records only inside the timed region. The separate instruction observer also follows earlier register writes to resolve addresses in that region. A simulation that lacks a signal the capture reads fails with an error that names the signal.
 
 ### Example: CoreMark Trace Extraction
-```bash
-FROST_CALIBRATION_TRACE_PATH=perf-modeling/results/coremark/coremark_timed.jsonl \
-FROST_CALIBRATION_COUNTERS_PATH=perf-modeling/results/coremark/pipeline_counters.json \
-FROST_CALIBRATION_MANIFEST_PATH=perf-modeling/results/coremark/manifest.json \
-FROST_INSTRUCTION_TRACE_PATH=perf-modeling/results/coremark/instructions.jsonl.gz \
-FROST_GIT_COMMIT=$(git rev-parse HEAD) \
-./scripts/frost.py cocotb coremark
-```
 
-CoreMark's window runs from the return of `start_time` to the entry of `stop_time`, which the capture finds in the program's `sw.S`, so it follows changes of the code layout. `FROST_CALIBRATION_START_PC` and `FROST_CALIBRATION_STOP_PC` override either end; for other programs they set the window, which is otherwise the whole run. Without `FROST_GIT_COMMIT`, the capture takes the commit from git. A relative path in a `FROST_CALIBRATION_*_PATH` variable starts at the repository root.
+Follow the [BRAM CoreMark recipe](../README.md#step-1-execute-simulation-with-trace-capture)
+to capture both streams. The window starts the cycle after the return from
+`start_time` retires and includes both slots in the cycle in which the first
+instruction of `stop_time` retires. The bench finds those PCs in `sw.S`.
+`FROST_CALIBRATION_START_PC` and `FROST_CALIBRATION_STOP_PC` override either
+end. Other programs default to the whole run.
+
+Set `FROST_GIT_COMMIT` from the host checkout. Without it, the recorder
+tries Git and records `unknown` if it cannot resolve HEAD. Relative paths
+start at the repository root. Use a fresh output directory for each capture.
 
 ### Example: Tomasulo Microarchitectural Benchmark Suite
 ```bash
-FROST_CALIBRATION_TRACE_PATH=perf-modeling/results/tomasulo_perf/tomasulo_perf_timed.jsonl \
-FROST_CALIBRATION_COUNTERS_PATH=perf-modeling/results/tomasulo_perf/pipeline_counters.json \
-FROST_CALIBRATION_MANIFEST_PATH=perf-modeling/results/tomasulo_perf/manifest.json \
+FROST_CALIBRATION_TRACE_PATH=tests/calibration/tomasulo_perf/events.jsonl \
+FROST_CALIBRATION_COUNTERS_PATH=tests/calibration/tomasulo_perf/counters.json \
+FROST_CALIBRATION_MANIFEST_PATH=tests/calibration/tomasulo_perf/manifest.json \
 FROST_CALIBRATION_TARGET_RUN=1 \
 FROST_GIT_COMMIT=$(git rev-parse HEAD) \
 ./scripts/frost.py cocotb tomasulo_perf
@@ -71,9 +67,9 @@ FROST_GIT_COMMIT=$(git rev-parse HEAD) \
 
 ### Example: DDR Memory-Level Parallelism (MLP) Stress Test
 ```bash
-FROST_CALIBRATION_TRACE_PATH=perf-modeling/results/ddr_mlp_test/ddr_mlp_timed.jsonl \
-FROST_CALIBRATION_COUNTERS_PATH=perf-modeling/results/ddr_mlp_test/pipeline_counters.json \
-FROST_CALIBRATION_MANIFEST_PATH=perf-modeling/results/ddr_mlp_test/manifest.json \
+FROST_CALIBRATION_TRACE_PATH=tests/calibration/ddr_mlp_test/events.jsonl \
+FROST_CALIBRATION_COUNTERS_PATH=tests/calibration/ddr_mlp_test/counters.json \
+FROST_CALIBRATION_MANIFEST_PATH=tests/calibration/ddr_mlp_test/manifest.json \
 FROST_CALIBRATION_TARGET_RUN=1 \
 FROST_GIT_COMMIT=$(git rev-parse HEAD) \
 ./scripts/frost.py cocotb ddr_mlp_test
@@ -83,60 +79,58 @@ FROST_GIT_COMMIT=$(git rev-parse HEAD) \
 
 ## 4. Validating Trace Integrity & Calibration
 
-After capturing an RTL trace, run the validation tool to check contract compliance and calculate correlation metrics:
-
 For CI's current binary-bound BRAM comparison, use `--baseline`, `--manifest`,
-`--counters` and `--instructions` as shown in the
-[README](../README.md#12-model-tests-and-calibration-scope). It checks matching
-binary and window identity and equal retirement counts before comparing IPC.
-The `--model-run` example below is for historical or other workload evidence;
-it cannot replace the required instruction replay for `coremark_bram`.
+`--counters` and `--instructions`. The comparator validates the UART report
+and trace digest, checks binary hashes, run, memory tier, and window PCs
+between the instruction stream and manifest, and compares the RTL commit
+and retirement count across the streams. The counter totals check the
+aggregate stream, and the IPC gate uses a 10% tolerance. See the
+[CI comparison command](../README.md#calibration-check-in-ci).
 
-The example requires a fresh CoreMark capture and its matching manifest.
-The checked-in historical manifest predates `coremark_uart` and
-`trace_sha256`.
+An aggregate-only comparison with `--model-run` checks the event contract
+and records deltas in cycles and retired operations. Pass the event
+header's commit as `--rtl-commit`. CoreMark also requires a manifest with
+`coremark_uart` and `trace_sha256`, fields introduced after the archived
+manifest. The example uses the current synthetic fixture and the shell
+variables and files from the fresh
+[BRAM CoreMark capture](../README.md#step-1-execute-simulation-with-trace-capture).
 
 ```bash
-python3 perf-modeling/tools/run_calibration.py \
-    --trace perf-modeling/results/coremark/coremark_timed.jsonl \
-    --manifest perf-modeling/results/coremark/manifest.json \
-    --out perf-modeling/results/coremark/calibration.json \
-    --rtl-commit $(git rev-parse HEAD) \
+./scripts/frost.py run python3 perf-modeling/tools/run_calibration.py \
+    --trace "$capture_dir/events.jsonl" \
+    --manifest "$capture_dir/manifest.json" \
+    --out "$capture_dir/aggregate_comparison.json" \
+    --rtl-commit "$rtl_commit" \
     --model-run perf-modeling/results/coremark/model_coremark_output.json
 ```
 
-The script:
-1. Checks every record's fields against the event table in `calibration/trace_contract.py`, which `trace_schema.json` also gives.
-2. Verifies that cycles never decrease, that the first record is the `meta` header, and that AXI requests are 64-byte lines.
-3. Compares hardware pipeline counters against model output counters (IPC, retired uops, cycles).
-4. Emits a structured `calibration.json` report documenting discrepancies, correlation accuracy, and timing.
-
-With `--baseline perf-modeling/calibration/ci_baseline.json`, the script runs
-CoreMark from `--instructions` and requires the matching `--manifest`.
-It checks the aggregate event classes and pipeline counters and compares the
-current replay IPC with current RTL IPC. It prints the deltas and exits
-with 1 if a check fails; with `--refresh`, a passing check rewrites the
-baseline's figures and instruction/source identities. The tolerance stays 10%.
+The baseline check prints the deltas and exits with 1 if a check fails.
+With `--refresh`, a passing check updates the baseline figures and
+instruction and source identities.
 
 ---
 
 ## 5. Directory Structure & Deliverables
 
-Every calibrated benchmark directory in `perf-modeling/results/<benchmark>/`
-contains these files.
+The original CoreMark manifest records binary hashes, tool versions and
+window boundaries. The Tomasulo and DDR MLP manifests record a memory-image
+hash and duration, with both boundary cycles set to zero. Their
+`calibration.json` files summarize the aggregate traces with `model: null`.
 
-- `manifest.json` records toolchain versions, binary SHA256 hashes, memory tier
-  and DDR model settings, simulated clock, timed cycle window, and wall-clock
-  execution time. The commit comes from `FROST_GIT_COMMIT` or from git when it
-  is unset. The compiler version comes from the program's ELF, the tool
-  versions from cocotb and the simulator, and the clock from the bench's
-  clock period. CoreMark manifests also record the validated UART report
-  in `coremark_uart` and the trace's SHA-256 digest in `trace_sha256`.
-- `<benchmark>_timed.jsonl` records cycle-accurate events from the timed
-  benchmark region. The first `meta` record identifies the workload in
-  `benchmark`.
-- `pipeline_counters.json`: Cycle and uop counts, IPC, dispatch/commit distributions, and AXI transaction totals directly measured from RTL.
-- `calibration.json`: Output from `run_calibration.py` comparing RTL vs. performance model.
+New captures write to the requested paths. The aggregate trace records
+cycle-accurate events in the timed region and identifies the workload in the
+first `meta` record's `benchmark` field. `FROST_CALIBRATION_COUNTERS_PATH`
+selects the file for cycle and uop counts, IPC, dispatch and retirement slot
+distributions, and AXI totals.
+
+`FROST_CALIBRATION_MANIFEST_PATH` selects the file for run identity,
+available binary hashes, memory tier and DDR settings, simulated clock,
+timed window, and wall time. The commit comes from `FROST_GIT_COMMIT` or
+Git when it is unset. The recorder gets the compiler version from the
+program's ELF, tool versions from cocotb and the simulator, and the clock
+from the bench. New CoreMark manifests record the validated UART report in
+`coremark_uart` and the event trace's SHA-256 digest in `trace_sha256`.
+`run_calibration.py` writes the comparison to the path given by `--out`.
 
 ## 6. Memory-system resource comparisons
 
@@ -150,11 +144,28 @@ The default behavioral DDR endpoint represents the RTL simulation endpoint. The 
 
 The AXI bridge preserves internal cache IDs until completion. Its pool size bounds live transactions independently of cache miss slots and wire width. It does not renumber or truncate IDs. A width comparison must specify which additional internal IDs can be issued. Production widths are four bits for L1D and five bits for L2 and the DDR port.
 
-Early load wakeup affects dependent memory operations. A nonfaulting accepted load can use an idle registered CDB lane to bypass one modeled memory-wakeup cycle. Two occupied registered lanes suppress the token. Integer dependencies use the ordinary path. The model omits speculative recovery and uncached-store completion arbitration.
+In synthetic execution, an eligible load can use an idle registered CDB
+lane for early memory wakeup. During scalar replay, integer issue uses
+that lane-limited path. Memory issue has a separate early-load path that
+can work with both lanes occupied, subject to local store completion
+ownership. Multiply uses registered broadcasts.
 
-Cache replacement in the model uses the `frost_cache.sv` tree-PLRU victim walk and skips reserved ways. The insertion LFSR advances with modeled core cycles. Bimodal allocation updates replacement state when its low five bits are zero, while hits always update it. The coherent L1D RTL (`coherence_array.sv` with `BIMODAL_INSERT && WAYS > 1`) instead uses 1-bit per-way NRU with 1/128 bimodal insertion (promoting on an upgrade hit, `i_update_touch`, or `lfsr[6:0] == 0`, and clearing the other ways on a miss fill into an all-1 set), which the model omits. The allocation decision samples this state before the fill. Abstract cache-stage timing can shift the sampling phase relative to RTL, so compare miss counts as well as cycles when evaluating capacity or insertion policy.
+Cache replacement in the model uses the `frost_cache.sv` tree-PLRU victim
+walk and skips reserved ways. Hits update replacement state. In caches
+with bimodal insertion enabled, an allocation updates it when the low
+five bits of the insertion LFSR are zero. Only the modeled L1D enables
+bimodal insertion by default. The multiway coherent L1D RTL uses 1-bit
+per-way NRU with 1-in-128 bimodal insertion. Abstract cache-stage timing
+can shift the sampling phase relative to RTL, so compare miss counts as
+well as cycles when evaluating capacity or insertion policy.
 
-Board measurements form a data set in `results/` (README section 13): a manifest with the board, build, clocks and raw result files, the measured figures with their raw lines, and the platform's model configuration. Mark each point as a `fit`, when it sets a configuration latency, or a `prediction`. Fit a latency to a dependent chain whose path the model covers; a page walk, a TLB miss or an operating-system event the model omits stays in the fitted latency, so record it in the manifest. Compare streams in their steady state: the calibration starts each body with caches full of unrelated lines, as in the middle of a pass over a buffer far larger than the L2, and measures after its warm-up share retires.
+Board measurements form a data set in `results/` with a manifest, measured
+figures and raw lines, and the model configuration. Mark points as a `fit`
+when they set a latency and as a `prediction` when used to evaluate it.
+Record unmodeled page walks, TLB misses, or OS events that contribute to a
+fitted latency. The calibration preloads L1D and L2 with unrelated lines
+for all kernels except `l2_chase`. The kernel sets the dirty fraction and
+warm-up share. Measurements start after that share retires.
 
 ## 7. Instruction replay inputs
 

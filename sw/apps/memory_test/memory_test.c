@@ -252,21 +252,28 @@ static void test_free(void)
 {
     uart_printf("\n=== free ===\n");
 
+    /* The preceding test freed four adjacent 16-byte blocks. Hold two
+     * blocks' worth so p1 is the only free slot while p2 is live. */
+    size_t pair_size = 2 * 16 + 2 * sizeof(void *);
+    void *guard = malloc(pair_size);
     void *p1 = malloc(16);
     void *p2 = malloc(16);
-    check("p1 allocated", p1 != 0);
-    check("p2 allocated", p2 != 0);
+    uintptr_t first = (uintptr_t) p1;
+    uintptr_t second = (uintptr_t) p2;
+    /* First fit carves from the high end of a free slot. */
+    check("distinct live blocks",
+          second != 0 && second + 16 <= first && first + 16 <= (uintptr_t) guard);
 
     free(p1);
-    check("p1 freed", 1); /* No crash means success */
-
-    /* Should come from the freelist. */
     void *p3 = malloc(16);
-    check("p3 allocated", p3 != 0);
+    check("reused p1 while p2 is live", p3 != NULL && (uintptr_t) p3 == first);
 
     free(p2);
     free(p3);
-    check("all freed", 1);
+    void *pair = malloc(pair_size);
+    check("both blocks reusable together", pair != NULL && (uintptr_t) pair == second);
+    free(pair);
+    free(guard);
 }
 
 static void test_malloc_reuse(void)
@@ -274,21 +281,32 @@ static void test_malloc_reuse(void)
     uart_printf("\n=== malloc reuse ===\n");
 
     void *blocks[4];
+    uintptr_t addresses[4];
     for (int i = 0; i < 4; i++) {
         blocks[i] = malloc(8);
+        addresses[i] = (uintptr_t) blocks[i];
         check("block allocated", blocks[i] != 0);
+        for (int j = 0; j < i; j++) {
+            check("live blocks disjoint",
+                  addresses[i] + 8 <= addresses[j] || addresses[j] + 8 <= addresses[i]);
+        }
     }
 
     for (int i = 0; i < 4; i++) {
         free(blocks[i]);
     }
 
-    /* Should come from the freelist. */
+    /* Reuse each old address once, in any order. */
     void *new_blocks[4];
+    unsigned reused = 0;
     for (int i = 0; i < 4; i++) {
         new_blocks[i] = malloc(8);
-        check("realloc non-null", new_blocks[i] != 0);
+        for (int j = 0; j < 4; j++) {
+            if (new_blocks[i] != NULL && (uintptr_t) new_blocks[i] == addresses[j])
+                reused |= 1u << j;
+        }
     }
+    check("all four blocks reused", reused == 0xF);
 
     for (int i = 0; i < 4; i++) {
         free(new_blocks[i]);

@@ -564,6 +564,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc"): 8640,
     ("csr_file", "bmc_perf_off"): 7680,
     ("csr_file", "vector_bmc"): 17460,
+    ("csr_file", "vector_presat_bmc"): 600,
+    ("csr_file", "vector_rmw_prove"): 600,
     ("store_wbuf", "bmc_deep"): 15600,
     ("tomasulo_wbuf", "wbuf_bmc"): 6000,
     ("tomasulo_wbuf", "wbuf_cover"): 3600,
@@ -2369,6 +2371,11 @@ FORMAL_TARGETS = [
         tasks=("result_pins_prove", "result_pins_xilinx_prove"),
     ),
     FormalTarget(
+        "lq_state_pins.sby",
+        "Portable and Xilinx CDB mux, SQ check registers and cached-slot flags agree on shared pins.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "lq_sector_copy.sby",
         "The staged load's registered sector matches equal its entry's matches.",
         tasks=("sector_copy_prove", "sector_copy_xilinx_prove"),
@@ -2952,6 +2959,8 @@ FORMAL_TARGETS = [
             "cover",
             "bmc_perf_off",
             "vector_bmc",
+            "vector_rmw_prove",
+            "vector_presat_bmc",
             "vector_cover",
             "pm_mode_bmc",
         ),
@@ -7597,6 +7606,11 @@ SBY_TASKS = [
     ),
     ("bmc_perf_off", "Bounded model checking with the profiling counters left out"),
     ("vector_bmc", "Bounded model checking with the vector state present"),
+    ("vector_rmw_prove", "Unbounded proof of the two vector-model RMW comparisons"),
+    (
+        "vector_presat_bmc",
+        "Generate a 20-frame witness satisfying the original vector CSR model",
+    ),
     ("vector_cover", "Cover search with the vector state present"),
     (
         "prove_harts3",
@@ -8516,6 +8530,8 @@ FATAL_START_FRAME_TASKS: frozenset[tuple[str, str]] = frozenset(
 )
 # Share the engine/frame contract with the runner's result validation.
 FATAL_START_FRAME_ENGINE = ("abc", "bmc3", "-c", "-S", "139")
+CSR_VECTOR_PRESAT_TASK = ("csr_file", "vector_presat_bmc")
+CSR_VECTOR_PRESAT_DEPTH = 20
 
 ALLOWED_TARGET_YS_FILES: dict[str, frozenset[str]] = {
     "store_walk_clients": frozenset(
@@ -8980,6 +8996,18 @@ def engine_checking_gaps(
         if not engine:
             reject("<empty engine>", "missing checking engine")
             continue
+        if (
+            tuple(engine) == sby_config.CSR_VECTOR_PRESAT_ENGINE
+            and len(cfg.engines) == 1
+            and formal_dir is not None
+            and source_path == formal_dir / f"{CSR_VECTOR_PRESAT_TASK[0]}.sby"
+            and task == CSR_VECTOR_PRESAT_TASK[1]
+        ):
+            if cfg.options.get("mode") != "bmc" or cfg.options.get("depth") != str(
+                CSR_VECTOR_PRESAT_DEPTH
+            ):
+                reject("-g", "the vector CSR witness requires 20 BMC frames")
+            continue
         kind, *arguments = engine
         if kind in ("smtbmc", "btor"):
             if kind == "btor" and cfg.options.get("mode") not in ("bmc", "cover"):
@@ -9252,7 +9280,7 @@ def test_engine_guard_allows_complete_checking_options() -> None:
         *(
             (" ".join(engine), mode)
             for engine, modes in sby_config.ENGINE_FORMS.items()
-            if "-S" not in engine
+            if "-S" not in engine and engine != sby_config.CSR_VECTOR_PRESAT_ENGINE
             for mode in sorted(modes)
         ),
     ]
@@ -10249,6 +10277,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "bmc_no_prepare_busy_queue",
         ],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
+        "csr_file": ["vector_bmc", "vector_rmw_prove", "vector_presat_bmc"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
@@ -12644,6 +12673,13 @@ def check_formal_input_contract(
     define_declarations: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[bool, tuple[PredicateExemption, ...]]:
     """Check the task's input contract and return its compiled requirements."""
+    generates_witness = cfg.engines == [list(sby_config.CSR_VECTOR_PRESAT_ENGINE)]
+    if generates_witness != ((target, task) == CSR_VECTOR_PRESAT_TASK):
+        raise sby_config.ConfigError(
+            f"{target}:{task}: witness generation is pinned to vector_presat_bmc"
+        )
+    if generates_witness and cfg.options.get("depth") != str(CSR_VECTOR_PRESAT_DEPTH):
+        raise sby_config.ConfigError(f"{target}:{task}: expected a 20-frame witness")
     if expanded is None:
         expanded = cfg.parsed(directory, keep_script_entries=True)
     # The elaboration and twin contracts treat the opening as a single command.
@@ -17997,7 +18033,7 @@ def test_full_line_safety_models_pinned() -> None:
         ("coh_l1d_full_bmc", "40", "16260", "abc bmc3 -g"),
         ("coh_l1d_full_multi_bmc", "30", "18000", "abc bmc3 -c"),
         ("coh_l1d_full_payload_bmc", "40", "6480", "abc bmc3 -c"),
-        ("coh_l1d_withdraw_full_bmc", "40", "14460", "abc bmc3 -g"),
+        ("coh_l1d_withdraw_full_bmc", "40", "14460", "abc dc2; bmc3 -g"),
         ("coh_l1d_withdraw_zero_bmc", "40", "17100", "abc bmc3 -g"),
         ("coh_l1d_withdraw_full_payload_bmc", "40", "5400", "abc bmc3 -c"),
         ("coh_l1d_withdraw_zero_payload_bmc", "40", "9000", "abc bmc3 -c"),
@@ -21814,6 +21850,18 @@ class FormalRunner:
                 engine_err = _verify_staged_engine_pass(workdir, staged_cfg)
                 if engine_err is not None:
                     fail(engine_err)
+                if pair == CSR_VECTOR_PRESAT_TASK:
+                    witness_path = workdir / "engine_0/trace.yw"
+                    if not witness_path.is_file():
+                        fail("missing vector CSR satisfiability witness")
+                    witness = json.loads(witness_path.read_text())
+                    steps = witness.get("steps")
+                    if (
+                        witness.get("format") != "Yosys Witness Trace"
+                        or not isinstance(steps, list)
+                        or len(steps) != CSR_VECTOR_PRESAT_DEPTH
+                    ):
+                        fail("vector CSR satisfiability witness must have 20 frames")
             for dest in staged_cfg.files:
                 if not (src_dir / dest).is_file():
                     fail(f"missing staged source {dest}")

@@ -51,14 +51,14 @@ static union {
 static unsigned long sizes[40];
 static unsigned size_count;
 
-static void init_sizes(void)
+static void init_sizes(unsigned long bytes)
 {
     sizes[size_count++] = 0;
     sizes[size_count++] = 1;
     sizes[size_count++] = 7;
     sizes[size_count++] = 1000;
     /* Every e8..e64/m2..m8 boundary, including a tail after three strips. */
-    for (size_t lanes = vt_vlenb() / 8; lanes <= 8 * vt_vlenb(); lanes *= 2) {
+    for (size_t lanes = bytes / 8; lanes <= 8 * bytes; lanes *= 2) {
         sizes[size_count++] = lanes - 1;
         sizes[size_count++] = lanes;
         sizes[size_count++] = lanes + 1;
@@ -67,21 +67,36 @@ static void init_sizes(void)
 }
 
 /* Operand mix: random with frequent extremes. */
+static unsigned ordinary_signs;
 static int64_t pick(unsigned bits, int is_signed)
 {
     uint64_t r = vt_rand(&seed);
     unsigned sel = (unsigned) (r >> 60);
     uint64_t mask = bits == 64 ? ~0ull : ((1ull << bits) - 1);
-    uint64_t v = (r >> 8) & mask;
+    uint64_t v = vt_rand(&seed) & mask;
     if (sel == 0)
         v = is_signed ? (1ull << (bits - 1)) : mask; /* most negative / max */
     else if (sel == 1)
         v = is_signed ? ((1ull << (bits - 1)) - 1) & mask : mask;
     else if (sel == 2)
         v = mask; /* -1 or max */
+    else if (bits == 64 && v != UINT64_MAX && v != (1ull << 63) && v != INT64_MAX)
+        ordinary_signs |= 1u << (v >> 63);
     if (bits < 64 && is_signed && (v >> (bits - 1)) & 1)
         return (int64_t) (v | ~mask);
     return (int64_t) v;
+}
+
+static void check_i64(size_t n)
+{
+    uint64_t m64 = 0;
+    for (size_t i = 0; i < n; i++)
+        m64 += (uint64_t) a.i64[i] * (uint64_t) b.i64[i];
+    VT_EQ((uint64_t) dot_i64(a.i64, b.i64, n), m64, "dot_i64");
+    VT_EQ((uint64_t) dot_i64_vmacc(a.i64, b.i64, n), m64, "dot_i64_vmacc");
+    VT_EQ((uint64_t) dot_i64_acc2_m8(a.i64, b.i64, n), m64, "dot_i64_acc2_m8");
+    VT_EQ((uint64_t) dot_i64_acc2_m4(a.i64, b.i64, n), m64, "dot_i64_acc2_m4");
+    VT_EQ((uint64_t) dot_i64_acc2_m2(a.i64, b.i64, n), m64, "dot_i64_acc2_m2");
 }
 
 static void test_int(void)
@@ -170,14 +185,7 @@ static void test_int(void)
                 a.i64[i] = pick(64, 1);
                 b.i64[i] = pick(64, 1);
             }
-            uint64_t m64 = 0;
-            for (size_t i = 0; i < n; i++)
-                m64 += (uint64_t) a.i64[i] * (uint64_t) b.i64[i];
-            VT_EQ((uint64_t) dot_i64(a.i64, b.i64, n), m64, "dot_i64");
-            VT_EQ((uint64_t) dot_i64_vmacc(a.i64, b.i64, n), m64, "dot_i64_vmacc");
-            VT_EQ((uint64_t) dot_i64_acc2_m8(a.i64, b.i64, n), m64, "dot_i64_acc2_m8");
-            VT_EQ((uint64_t) dot_i64_acc2_m4(a.i64, b.i64, n), m64, "dot_i64_acc2_m4");
-            VT_EQ((uint64_t) dot_i64_acc2_m2(a.i64, b.i64, n), m64, "dot_i64_acc2_m2");
+            check_i64(n);
         }
     }
 }
@@ -186,7 +194,23 @@ int main(void)
 {
     vt_enable_vector();
     vt_trap_install();
-    init_sizes();
+    unsigned long bytes = vt_vlenb();
+#ifdef VEC_VLEN
+    VT_EQ(bytes, VEC_VLEN / 8, "configured vlenb");
+    bytes = VEC_VLEN / 8;
+#endif
+    if (bytes != 16 && bytes != 32 && bytes != 64) {
+        VT_TRUE(0, "unsupported length");
+        return vt_finish("vec_dot_int");
+    }
+    init_sizes(bytes);
     test_int();
+    VT_EQ(ordinary_signs, 3, "ordinary e64 signs");
+    for (unsigned bit = 56; bit < 64; ++bit) {
+        a.i64[0] = (int64_t) (1ull << bit);
+        b.i64[0] = (int64_t) (0x93317b05519de703ull + 2 * bit);
+        check_i64(1);
+    }
+    VT_EQ(vt_trap_count, 0, "unexpected dot trap");
     return vt_finish("vec_dot_int");
 }
