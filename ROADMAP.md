@@ -47,8 +47,6 @@ for `Ssstrict`. Other optional choices are `Zabha`, `Zacas`, `Ziccamoc`,
 `Zama16b`, `Zicfilp`, `Zicfiss`, `Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`, `Sv48`,
 `Sv57`, `Zkr`, `Svadu`, `Sdtrig`, and `Sspm`.
 
-Svpbmt: a platform with devices that have read side effects outside the physical device quadrant would need the page type to control request parking, committed-store draining and interrupt shielding.
-
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An internal uncached attribute that keeps the real address would remove the alias and that limitation; it is deferred.
 
 Improve the vector memory path with paired 64-byte transfers within one
