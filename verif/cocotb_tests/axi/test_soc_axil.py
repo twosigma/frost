@@ -983,3 +983,193 @@ async def pbmt_alias_accepted_reset_and_recovery(dut: Any) -> None:
             )
         finally:
             responder.cancel()
+
+
+async def _run_debug_gap_bresp_case(
+    dut: Any, *, debug: bool, apply_reset: bool
+) -> None:
+    """Write to SoC map gap 0x4003_1000 and check single stalled BRESP across reset."""
+    b = Bench(dut)
+    await b.reset()
+
+    async def drive_div4() -> None:
+        level = 0
+        dut.i_clk_div4.value = Immediate(0)
+        while True:
+            await RisingEdge(dut.i_clk)
+            await RisingEdge(dut.i_clk)
+            level ^= 1
+            dut.i_clk_div4.value = level
+
+    div4_task = cocotb.start_soon(drive_div4())
+    for _ in range(20):
+        await b.step(power_on_rst=1, rst=1, ddr_axi_rst=1)
+    for _ in range(20):
+        await b.step(power_on_rst=0, rst=0, ddr_axi_rst=0)
+
+    assert not int(dut.i_instr_mem_en.value)
+    assert not int(dut.power_on_rst_div4.value) and not int(dut.rst_div4.value)
+    assert not int(dut.local_state_q.value)
+    assert not int(dut.reg_axil_awvalid.value) and not int(dut.slice_req_valid.value)
+
+    saw_state4 = False
+    saw_state1 = False
+    saw_state2 = False
+    soc_done = False
+
+    async def watch_soc() -> None:
+        nonlocal saw_state4, saw_state1, saw_state2, soc_done
+        in_state2 = False
+        for _ in range(200):
+            await RisingEdge(dut.i_clk)
+            assert not int(dut.soc_axi_rst.value) and not int(dut.i_ddr_axi_rst.value)
+            assert not int(dut.reg_axil_awvalid.value)
+            assert not int(dut.reg_axil_wvalid.value)
+            assert not int(dut.reg_axil_arvalid.value)
+            assert not int(dut.slice_req_mirror.value)
+            assert not int(dut.mirror_hold_valid_q.value)
+            assert not int(dut.slice_imem_we.value) and not int(dut.slice_dmem_we.value)
+            state_pre = int(dut.local_state_q.value)
+            fire_pre = int(dut.local_fire.value)
+            addr_pre = int(dut.local_addr.value)
+            write_pre = int(dut.local_write.value)
+            ok_pre = int(dut.local_ok.value)
+            dbg_pre = int(dut.local_debug_q.value)
+
+            await Timer(1, unit="ps")
+            assert not int(dut.reg_axil_awvalid.value)
+            assert not int(dut.reg_axil_wvalid.value)
+            assert not int(dut.reg_axil_arvalid.value)
+            assert not int(dut.slice_req_mirror.value)
+            assert not int(dut.mirror_hold_valid_q.value)
+            assert not int(dut.slice_imem_we.value) and not int(dut.slice_dmem_we.value)
+            state_post = int(dut.local_state_q.value)
+
+            if fire_pre:
+                assert state_pre == 4 and addr_pre == 0x40031000 and write_pre
+                assert not ok_pre
+                if b.cpu_period:
+                    assert dbg_pre == int(debug)
+                assert state_post == 1 and int(dut.local_resp_status.value) == 3
+                saw_state4 = True
+                saw_state1 = True
+                if apply_reset:
+                    dut.i_rst.value = 1
+                    assert not int(dut.i_ddr_axi_rst.value)
+                continue
+
+            if saw_state1 and state_pre == 1 and state_post == 2:
+                saw_state2 = True
+                in_state2 = True
+                if apply_reset:
+                    assert int(dut.debug_soc_rst.value)
+                    assert not int(dut.i_ddr_axi_rst.value)
+                else:
+                    assert not int(dut.debug_soc_rst.value)
+                    assert not int(dut.local_mirror_aborted_q.value)
+            elif in_state2 and state_post != 2:
+                assert state_post in (0, 3)
+                in_state2 = False
+                if apply_reset:
+                    assert int(dut.debug_soc_rst.value)
+                    dut.i_rst.value = 0
+                soc_done = True
+                if not apply_reset or (
+                    not int(dut.rst_core.value) and not int(dut.debug_soc_rst.value)
+                ):
+                    return
+            elif (
+                soc_done
+                and not int(dut.rst_core.value)
+                and not int(dut.debug_soc_rst.value)
+            ):
+                return
+        raise AssertionError(
+            f"SoC gap write FSM did not finish (s4={saw_state4}, s1={saw_state1}, s2={saw_state2}, done={soc_done}, state={int(dut.local_state_q.value)})"
+        )
+
+    watcher = cocotb.start_soon(watch_soc())
+    try:
+        for _ in range(50):
+            s = await b.step(
+                axi_awvalid=1,
+                axi_awid=32,
+                axi_awaddr=0x40031000,
+                axi_awsize=2,
+                axi_awburst=1,
+                axi_awlen=0,
+                axi_bready=0,
+                debug_mode=int(debug),
+            )
+            if s["awready"]:
+                dut.i_axi_awvalid.value = 0
+                dut.i_debug_mode.value = 0
+                break
+        else:
+            raise AssertionError("Debug gap AW timed out")
+
+        for _ in range(50):
+            s = await b.step(
+                axi_wvalid=1,
+                axi_wdata=0xDEADBEEF,
+                axi_wstrb=0xF,
+                axi_wlast=1,
+                axi_bready=0,
+            )
+            if s["wready"]:
+                dut.i_axi_wvalid.value = 0
+                break
+        else:
+            raise AssertionError("Debug gap W timed out")
+
+        bresp: int | None = None
+        for _ in range(100):
+            s = await b.step(axi_bready=0)
+            if s["bvalid"]:
+                assert s["bid"] == 32
+                bresp = s["bresp"]
+                break
+        else:
+            raise AssertionError("No B reply for SoC gap write")
+
+        # Keep B backpressured for three cycles and check stable BID/BRESP, then accept.
+        for _ in range(3):
+            s = await b.step(axi_bready=0)
+            assert s["bvalid"] and s["bid"] == 32 and s["bresp"] == bresp
+        s = await b.step(axi_bready=1)
+        assert s["bvalid"] and s["bid"] == 32 and s["bresp"] == bresp
+        for _ in range(6):
+            s = await b.step(axi_bready=0)
+            assert not s["bvalid"]
+
+        await watcher
+        assert saw_state4 and saw_state1 and saw_state2 and soc_done
+        assert not int(dut.rst_core.value) and not int(dut.local_state_q.value)
+        assert bresp == 3, (
+            f"Expected DECERR (3) for gap write "
+            f"(debug={debug}, reset={apply_reset}, async={bool(b.cpu_period)}), "
+            f"got BRESP={bresp}"
+        )
+    finally:
+        dut.i_rst.value = 0
+        dut.i_debug_mode.value = 0
+        watcher.cancel()
+        div4_task.cancel()
+
+
+@cocotb.test()
+async def debug_gap_bresp_no_reset_control(dut: Any) -> None:
+    """Debug write to SoC gap 0x4003_1000 without reset must return DECERR (3)."""
+    await _run_debug_gap_bresp_case(dut, debug=True, apply_reset=False)
+
+
+@cocotb.test()
+async def debug_gap_bresp_tag_clear_control(dut: Any) -> None:
+    """Non-debug write to SoC gap 0x4003_1000 across state 1/2 reset must return DECERR (3)."""
+    await _run_debug_gap_bresp_case(dut, debug=False, apply_reset=True)
+
+
+@cocotb.test()
+async def debug_gap_bresp_during_core_reset(dut: Any) -> None:
+    """Debug write to SoC gap 0x4003_1000 latched DECERR must stay DECERR across state 1/2 reset."""
+    await _run_debug_gap_bresp_case(dut, debug=True, apply_reset=True)

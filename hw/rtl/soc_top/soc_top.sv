@@ -1616,7 +1616,11 @@ module soc_top #(
       if (ASYNC_CPU_CLOCK && local_debug_q && local_write &&
           (local_state_q == 1 || local_state_q == 2 || local_state_q == 4)) begin
         if (debug_soc_rst) local_mirror_aborted_q <= 1'b1;
-        if (debug_soc_rst || local_mirror_aborted_q) local_resp_status <= 2'b10;
+        // On the decode edge, local_ok describes this request before its status is latched.
+        if ((debug_soc_rst || local_mirror_aborted_q) &&
+            (local_state_q == 4 ? local_ok : local_resp_status != 2'b11)) begin
+          local_resp_status <= 2'b10;
+        end
       end
     end
   end
