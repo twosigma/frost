@@ -14,6 +14,8 @@
 
 """Hold coherent channels independently while speculative reads share the cache."""
 
+from collections import deque
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 import cocotb
@@ -5429,3 +5431,1381 @@ async def borrowed_head_recurrent_wb_gaps(dut: Any) -> None:
     assert store_turn.store_turn and store_turn.head == 8 and store_turn.free
     assert 64 < store_turn.cycle - reply < 128
     assert delay <= 512
+
+
+class ReadOrderError(Exception):
+    """A specific read ordering check failed."""
+
+
+# This module also supplies StreamPrivate to a different top level.
+_STREAM_ENDPOINTS = (
+    len(getattr(cocotb.top, "o_d_valid", ())) if cocotb.is_simulation else 0
+)
+
+
+class ReadOrder(AttachedMemory):
+    """Trace private transfers separately from allocation and local service."""
+
+    def __init__(self, dut: Any) -> None:
+        """Keep the last 64 edges for bounded waits."""
+        super().__init__(dut)
+        self.history: deque[str] = deque(maxlen=64)
+        self.held_d: tuple[int, int] | None = None
+
+    async def tick(self, count: int = 1) -> None:
+        """Sample the decisions and channel handshakes at the upcoming edge."""
+        for _ in range(count):
+            assert self.cycles < 32768, list(self.history)
+            if not self.get("i_rst"):
+                assert not self.get("o_fatal")
+                if self.held_d is not None:
+                    assert (self.get("o_d_valid"), self.get("o_d")) == self.held_d
+                    assert not self.get("o_read_valid")
+                events = []
+                for ch in ("d", "c", "r", "w", "read", "g", "u", "p", "wa"):
+                    v, r = ("i", "o") if ch in ("g", "u", "p", "wa") else ("o", "i")
+                    fire = self.get(f"{v}_{ch}_valid") & self.get(f"{r}_{ch}_ready")
+                    if fire:
+                        events.append(f"{ch}={fire:x}")
+                if self.get("ep_accept"):
+                    events.append(f"capture={self.get('ep_accept'):x}")
+                if self.get("grant_valid") and self.get("grant_accept"):
+                    events.append(f"select={self.get('pick_onehot'):x}")
+                if self.get("ep_install"):
+                    events.append(f"install={self.get('ep_install'):x}")
+                self.history.append(
+                    f"{self.cycles} phase={self.get('phase_q')} live={self.get('live'):x} "
+                    f"wait={self.get('rd_wait_q'):x} ready={self.get('rd_ready_q'):x} "
+                    + " ".join(events)
+                )
+            await super().tick()
+
+    async def until(
+        self, condition: Callable[[], int | bool], limit: int = 256
+    ) -> None:
+        """Stop before the edge satisfying the condition."""
+        for _ in range(limit):
+            if condition():
+                return
+            await self.tick()
+        assert condition(), list(self.history)
+
+    async def wait(self, name: str, value: int = 1) -> None:
+        """Include the recent channel activity on a timeout."""
+        await self.until(lambda: self.get(name) == value)
+
+    async def quiet(self) -> None:
+        """Check drain and catch late requests or duplicate results."""
+        assert not self.expected and not self.get("live"), list(self.history)
+        assert not self.get("o_pending_store") and not self.get("wb_live")
+        count = len(self.requests)
+        await self.tick(32)
+        assert not self.get("rd_valid_q") and not self.get("o_read_valid")
+        assert not self.get("live") and len(self.requests) == count
+
+
+@cocotb.test(skip=_STREAM_ENDPOINTS != 3)
+async def held_d_same_sector_across_invalidate(dut: Any) -> None:
+    """Check that both loads use the modeled grant after a DMA invalidation."""
+    x = 0x80000000
+    for invalidate in (False, True):
+        b = ReadOrder(dut)
+        await b.reset()
+        await b.set(i_d_ready=0, i_read_ready=1, i_w_ready=1)
+        original = int.from_bytes(bytes(range(32)), "little")
+        b.write(x, original, 0xFFFFFFFF)
+        b.write(x, original, 0xFFFFFFFF, home=True)
+        await b.issue(0, x)
+        await b.until(lambda: b.get("ep_accept"))
+        owner = b.get("ep_accept")
+        assert owner.bit_count() == 1 and owner != 1
+        ep = owner.bit_length() - 1
+        capture = b.cycles
+        await b.wait("o_d_valid", owner)
+        b.held_d = owner, b.get("o_d")
+        release = None
+        if invalidate:
+            probe = pack(
+                (2, 1),
+                (6, 17),
+                (1, 0),
+                (b.p, x),
+                (2, 2),
+                (2, 0),
+                (9, 0),
+                (5, 0),
+                (3, 3),
+            )
+            await b.set(i_p_valid=1, i_p=probe)
+            await b.wait("o_p_ready")
+            start = b.cycles
+            assert b.get("o_cut_hold")
+            await b.tick()
+            await b.set(i_p_valid=0, i_cut_admit_ready=1, i_cut_admit_clean=0)
+            assert b.get("o_cut_admit_valid") and b.get("o_cut_address") == x
+            await b.tick()
+            await b.set(i_cut_admit_ready=0, i_cut_inval_done=1)
+            assert b.get("o_cut_inval_valid")
+            await b.tick()
+            await b.set(i_cut_inval_done=0, i_r_ready=1)
+            await b.wait("o_r_valid")
+            reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+            assert reply[1] == 17 and reply[4] == x and not reply[-1]
+            await b.tick()
+            assert b.get("o_cut_release") and not b.get("o_cut_hold")
+            release = b.cycles
+            assert release - start <= 256
+            # Model a DMA write ordered before the still unaccepted GetS.
+            # The private bench supplies these grant bytes directly.
+            updated = int.from_bytes(bytes(range(128, 160)), "little")
+            b.write(x, updated, 0xFFFFFFFF)
+            b.write(x, updated, 0xFFFFFFFF, home=True)
+            b.expected[0] = b.image(x, 8)
+
+        await b.issue(1, x + 8)
+        joined = lookup = None
+        for _ in range(64):
+            assert b.get("live") & owner
+            if b.get("read_miss") and b.get("selected_read_q") == 1:
+                lookup = b.cycles
+            if b.get("rd_wait_q") & 2 and int(dut.rd_wait_ep_q[1].value) == ep:
+                if joined is None:
+                    joined = b.cycles
+            await b.tick()
+        assert not b.responses and not b.requests
+        opened = b.cycles
+        await b.set(i_d_ready=7)
+        await b.tick()
+        b.held_d = None
+        assert len(b.requests) == 1
+        while b.expected or b.get("live") or b.get("rd_valid_q"):
+            assert b.cycles - opened < 512, list(b.history)
+            index = len(b.completed)
+            if index < len(b.requests):
+                target, request = b.requests[index]
+                assert request[0] == 0 and request[2] == x
+                if index == 0:
+                    assert target == ep
+                await b.send_grant(index)
+                await b.complete(index)
+            else:
+                await b.tick()
+        assert b.cycles - opened <= 512 and lookup is not None
+        await b.quiet()
+        dut._log.info(
+            "invalidate=%d capture=%d ep=%d release=%s lookup=%d joined=%s D=%d "
+            "requests=%d results=%s",
+            invalidate,
+            capture,
+            ep,
+            release,
+            lookup,
+            joined,
+            opened,
+            len(b.requests),
+            [(i, hex(data)) for i, data, _ in b.responses],
+        )
+        assert joined is not None and len(b.requests) == 1
+        if release is not None:
+            assert capture < release <= lookup <= joined < opened
+        assert sorted(b.responses) == [(0, b.image(x, 8), 0), (1, b.image(x + 8, 8), 0)]
+
+
+# Reusing a bypassed owner's ID can let it pass an attached waiter twice.
+@cocotb.test(skip=_STREAM_ENDPOINTS != 2)
+async def fill_bypass_reused_id_passes_waiter(dut: Any) -> None:
+    """Count transfers ahead of waiter 7 after owner 6 bypasses on grant lookup."""
+    if _STREAM_ENDPOINTS != 2:
+        pytest.skip("requires MISSES=2")
+    x = 0x80000000
+    x_image = int.from_bytes(
+        b"".join(
+            AttachedMemory.word(x + 8 * w).to_bytes(8, "little") for w in range(4)
+        ),
+        "little",
+    )
+    # None reuses the owner only after all waiters have drained. Otherwise
+    # hold the response register for this many edges starting at reuse.
+    for stall in (None, 0, 1, 2, 3, 4, 6, 12):
+        early_reuse = stall is not None
+        b = ReadOrder(dut)
+        await b.reset()
+        b.write(x, x_image, 0xFFFFFFFF)
+        b.write(x, x_image, 0xFFFFFFFF, home=True)
+        assert b.get("rd_response_rr_q") == 0
+        assert not b.get("o_read_valid") and not b.get("rd_ready_q")
+        await b.set(i_read_ready=1, i_d_ready=3, i_w_ready=1)
+
+        await b.issue(6, x + 16)
+        await b.until(lambda: len(b.requests) == 1)
+        ep, req = b.requests[0]
+        assert ep == 1 and req[0] == 0 and req[2] == x
+        for slot in (0, 1, 2, 3, 4, 5, 7):
+            await b.issue(slot, x + 8 * (slot % 4))
+        await b.attached(0xBF, ep, merged=False)
+        assert b.get("rd_valid_q") == 0xFF and b.get("rd_wait_q") == 0xBF
+
+        await b.send_grant(0)
+        grant_accept_cycle = bypass_cycle = None
+        for _ in range(32):
+            if b.get("grant_valid") and b.get("grant_accept"):
+                grant_accept_cycle = b.cycles
+                assert not b.get("grant_bypass"), "unexpected acceptance-edge bypass"
+                assert not b.get("o_read_valid")
+            if (
+                b.get("o_read_valid")
+                and b.get("o_read_id") == 6
+                and b.get("rd_ready_q") == 0xBF
+            ):
+                bypass_cycle = b.cycles
+                break
+            await b.tick()
+        else:
+            raise AssertionError(
+                f"early_reuse={early_reuse}: owner 6 bypass did not stage waiters: "
+                f"o_read_valid={b.get('o_read_valid')} o_read_id={b.get('o_read_id')} "
+                f"rd_ready_q={b.get('rd_ready_q'):#x}"
+            )
+        assert grant_accept_cycle is not None
+        assert b.get("rd_valid_q") == 0xBF
+        rr_after_bypass = b.get("rd_response_rr_q")
+
+        # Consume the bypassed owner immediately. Stall only after this
+        # transfer, so the zero-stall run is ready throughout.
+        await b.tick()
+        assert b.responses == [(6, b.word(x + 16), 0)]
+        assert not b.get("rd_valid_q") & (1 << 6)
+        if stall is not None:
+            await b.set(i_read_ready=int(stall == 0))
+            await b.issue(6, x + 8)
+            if stall > 1:
+                await b.tick(stall - 1)
+            assert len(b.requests) == 1
+
+        # In the longest run, reuse a buffered winner too. Make it ready
+        # again before the waiter drains, giving it a chance to pass twice.
+        reused = []
+        if stall == 12 and b.get("o_read_id") != 7:
+            winner = b.get("o_read_id")
+            await b.set(i_read_ready=1)
+            await b.tick()
+            assert b.responses[-1][0] == winner
+            await b.set(i_read_ready=0)
+            await b.issue(winner, x + 24)
+            await b.until(lambda: b.get("rd_ready_q") & (1 << winner), limit=64)
+            reused.append(winner)
+
+        resume_cycle = b.cycles
+        await b.set(i_read_ready=1)
+        await b.complete(0)
+        target_count = (9 if early_reuse else 8) + len(reused)
+        await b.until(lambda: len(b.responses) >= target_count, limit=64)
+        drain_cycles = b.cycles - resume_cycle
+        if early_reuse:
+            assert drain_cycles <= 32, f"drain took {drain_cycles} cycles (> 32)"
+
+        if not early_reuse:
+            await b.issue(6, x + 8)
+            await b.until(lambda: len(b.responses) == 9, limit=64)
+
+        await b.quiet()
+        assert len(b.requests) == 1
+        assert [slot for slot, _, _ in b.responses[:1]] == [6]
+        ids = [slot for slot, _, _ in b.responses]
+        second_6 = ids.index(6, 1)
+        assert b.responses[second_6] == (6, b.word(x + 8), 0)
+        assert len(b.responses) == 9 + len(reused)
+
+        pos7 = ids.index(7)
+        ahead = ids[:pos7]
+        dut._log.info(
+            "FILL_BYPASS stall=%s rr_after_bypass=%d grant_accept=%d bypass=%d "
+            "drain=%d order=%s ahead_of_7=%s",
+            stall,
+            rr_after_bypass,
+            grant_accept_cycle,
+            bypass_cycle,
+            drain_cycles,
+            ids,
+            ahead,
+        )
+        assert sorted(ids) == sorted([0, 1, 2, 3, 4, 5, 6, 6, 7, *reused])
+        assert len(ahead) <= 8
+        # The register can already hold 6. Only the subsequent *buffered*
+        # selections consume the circular turn and must be distinct.
+        buffered = ahead[1:]
+        assert len(set(buffered)) == len(buffered) <= 7
+        distances = [(slot - rr_after_bypass) % 8 for slot in [*buffered, 7]]
+        assert distances == sorted(distances)
+        if stall is None:
+            assert second_6 > pos7
+
+
+@cocotb.test(skip=_STREAM_ENDPOINTS != 2)
+async def waiting_miss_continuous_alias_holds(dut: Any) -> None:
+    """Check progress once a finite stream of aliasing stores stops."""
+    if _STREAM_ENDPOINTS != 2:
+        pytest.skip("requires MISSES=2")
+    x = 0x80000000
+    w = 0x80000020
+
+    for alias in (False, True):
+        y = 0x80800000 if alias else 0x80800040
+        z = 0x81000000 if alias else 0x81000040
+        assert ((x ^ y) >> 5 & 0x3FFFF) == 0 if alias else ((x ^ y) >> 5 & 0x3FFFF) != 0
+        assert ((x ^ z) >> 5 & 0x3FFFF) == 0 if alias else ((x ^ z) >> 5 & 0x3FFFF) != 0
+
+        b = ReadOrder(dut)
+        await b.reset()
+        await b.set(i_read_ready=1, i_d_ready=3, i_w_ready=1)
+        for addr in (x, w, y, z):
+            pattern = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, pattern, 0xFFFFFFFF)
+            b.write(addr, pattern, 0xFFFFFFFF, home=True)
+
+        # Warm Y and Z to Modified so later stores hit locally.
+        for seq, addr in enumerate((y, z)):
+            await b.store(addr, 0xCAFE0000 + seq)
+            target_reqs = seq + 1
+            await b.until(lambda: len(b.requests) == target_reqs)
+            await b.send_grant(seq)
+            await b.complete(seq)
+            await b.until(lambda: not b.get("o_pending_store") and not b.get("live"))
+        base_reqs = len(b.requests)
+        assert base_reqs == 2
+
+        # Hold G for unrelated miss W on endpoint 1, then miss X on ID 1 without credit.
+        await b.issue(0, w)
+        await b.until(lambda: len(b.requests) == 3)
+        w_ep, w_req = b.requests[2]
+        assert w_ep == 1 and w_req[0] == 0 and w_req[2] == w
+        await b.issue(1, x)
+        await b.until(
+            lambda: (
+                (b.get("rd_valid_q") & 2)
+                and (b.get("rd_miss_q") & 2)
+                and not (b.get("rd_ready_q") & 2)
+                and not (b.get("rd_miss_retry") & 2)
+            )
+        )
+
+        # Inline store + channel driver keeps Y and Z records overlapping across W's U.
+        ready_prev = 0
+        store_step = 0
+        w_g_sent = w_c_sent = w_u_sent = False
+        w_u_cycle: int | None = None
+
+        async def step_traffic(keep_storing: bool) -> None:
+            nonlocal ready_prev, store_step, w_g_sent, w_c_sent, w_u_sent, w_u_cycle
+            write_now = keep_storing and bool(ready_prev)
+            if write_now:
+                target = y if store_step % 2 == 0 else z
+                val = ((0xA11A if alias else 0xC017) << 48) | store_step
+                b.write(target, val, 0xFF)
+                await b.set(i_address=target, i_write_mask=0xFF, i_write_data=val)
+                store_step += 1
+            else:
+                await b.set(i_write_mask=0)
+            ready_now = b.get("o_store_ready")
+
+            if not w_g_sent:
+                if not b.get("i_g_valid"):
+                    g_pkt = pack(
+                        (3, 0),
+                        (9, w_req[1]),
+                        (6, w_ep),
+                        (b.p, w_req[2]),
+                        (256, b.image(w_req[2], 32, home=True)),
+                        (1, 0),
+                    )
+                    await b.set(i_g_valid=1, i_g=g_pkt)
+                if b.get("o_g_ready"):
+                    w_g_sent = True
+            else:
+                await b.set(i_g_valid=0)
+
+            if w_g_sent and not w_c_sent and (b.get("o_c_valid") >> w_ep & 1):
+                await b.set(i_c_ready=1 << w_ep)
+                w_c_sent = True
+            else:
+                await b.set(i_c_ready=0)
+
+            if w_c_sent and not w_u_sent:
+                if not b.get("i_u_valid"):
+                    u_pkt = pack((9, w_req[1]), (6, w_ep), (b.p, w_req[2]))
+                    await b.set(i_u_valid=1, i_u=u_pkt)
+                if b.get("o_u_ready"):
+                    w_u_sent = True
+                    w_u_cycle = b.cycles
+            else:
+                await b.set(i_u_valid=0)
+
+            await b.tick()
+            if w_g_sent:
+                await b.set(i_g_valid=0)
+            if w_c_sent:
+                await b.set(i_c_ready=0)
+            if w_u_sent:
+                await b.set(i_u_valid=0)
+            ready_prev = ready_now
+
+        # Overlap Y and Z records before sending W's G through U.
+        overlap_ok = False
+        for _ in range(32):
+            write_now = bool(ready_prev)
+            if write_now:
+                target = y if store_step % 2 == 0 else z
+                val = ((0xA11A if alias else 0xC017) << 48) | store_step
+                b.write(target, val, 0xFF)
+                await b.set(i_address=target, i_write_mask=0xFF, i_write_data=val)
+                store_step += 1
+            else:
+                await b.set(i_write_mask=0)
+            ready_now = b.get("o_store_ready")
+            await b.tick()
+            ready_prev = ready_now
+            bv = b.get("o_block_valid")
+            baddrs = {
+                (int(dut.o_block_addr.value) >> (b.p * idx)) & ((1 << b.p) - 1)
+                for idx in range(4)
+                if bv >> idx & 1
+            }
+            if bv.bit_count() >= 2 and {y, z} <= baddrs:
+                overlap_ok = True
+                break
+        assert overlap_ok, "Y and Z store records did not overlap"
+
+        for _ in range(256):
+            if w_u_sent and not (b.get("live") >> w_ep & 1):
+                break
+            await step_traffic(True)
+        else:
+            raise AssertionError("unrelated miss W did not release")
+        assert w_u_cycle is not None
+
+        # 512-cycle service window from W's U release.
+        window_start = b.cycles
+        x_acq_offset: int | None = None
+        x_resp_offset: int | None = None
+        alias_gap = False
+        pops_in_window = 0
+        state_counts: dict[tuple[int, int, int, int, int, int], int] = {}
+
+        for offset in range(512):
+            if len(b.requests) == 3 and not b.get("ep_accept"):
+                free_ep = b.get("load_ep_free")
+                retry_x = b.get("rd_miss_retry") >> 1 & 1
+                valid_x = b.get("rd_valid_q") >> 1 & 1
+                miss_x = b.get("rd_miss_q") >> 1 & 1
+                ready_x = b.get("rd_ready_q") >> 1 & 1
+                owned_x = b.get("rd_owned") >> 1 & 1
+                wait_x = b.get("rd_wait_q") >> 1 & 1
+                bv = b.get("o_block_valid")
+                blocked_x = int(dut.read_select.blocked_parts[1].value)
+                pick_found = int(dut.read_select.o_found.value)
+                if free_ep and retry_x:
+                    if blocked_x == 0:
+                        alias_gap = True
+                    state = (
+                        free_ep,
+                        retry_x,
+                        bv,
+                        int(dut.store_head_index.value),
+                        blocked_x,
+                        pick_found,
+                    )
+                    state_counts[state] = state_counts.get(state, 0) + 1
+                assert valid_x and miss_x and not ready_x and not owned_x and not wait_x
+            if b.get("store_pop"):
+                pops_in_window += 1
+            if b.get("ep_accept") and x_acq_offset is None:
+                x_acq_offset = offset
+            if any(slot == 1 for slot, _, _ in b.responses) and x_resp_offset is None:
+                x_resp_offset = offset
+
+            write_now = bool(ready_prev)
+            if write_now:
+                target = y if store_step % 2 == 0 else z
+                val = ((0xA11A if alias else 0xC017) << 48) | store_step
+                b.write(target, val, 0xFF)
+                await b.set(i_address=target, i_write_mask=0xFF, i_write_data=val)
+                store_step += 1
+            else:
+                await b.set(i_write_mask=0)
+            ready_now = b.get("o_store_ready")
+            await b.tick()
+            ready_prev = ready_now
+            if len(b.requests) > 3 and x_acq_offset is None:
+                x_acq_offset = offset
+            if x_acq_offset is not None and not alias:
+                break
+
+        # Stop new stores at the limit; finish X, read back Y and Z, and drain within 512 cycles.
+        await b.set(i_write_mask=0)
+        drain_start = b.cycles
+        x_req_done = False
+        while b.expected or b.get("live") or b.get("o_pending_store"):
+            assert b.cycles - drain_start < 512, list(b.history)
+            if len(b.requests) > 3 and not x_req_done:
+                assert len(b.requests) == 4
+                assert b.requests[3][1][0] == 0 and b.requests[3][1][2] == x
+                if x_acq_offset is None:
+                    x_acq_offset = b.cycles - window_start
+                await b.send_grant(3)
+                await b.complete(3)
+                x_req_done = True
+            else:
+                await b.tick()
+        if x_resp_offset is None and any(slot == 1 for slot, _, _ in b.responses):
+            x_resp_offset = b.cycles - window_start
+        await b.issue(2, y)
+        await b.issue(3, z)
+        await b.checked()
+        await b.quiet()
+        assert len(b.requests) == 4, "stores missed Modified cache hits"
+        assert sorted(b.responses) == sorted(
+            [
+                (0, b.word(w), 0),
+                (1, b.word(x), 0),
+                (2, b.image(y, 8), 0),
+                (3, b.image(z, 8), 0),
+            ]
+        )
+
+        max_repeat = max(state_counts.values(), default=0)
+        summary = (
+            f"alias={int(alias)} x_acq={x_acq_offset} x_resp={x_resp_offset} "
+            f"pops={pops_in_window} alias_gap={int(alias_gap)} max_repeat={max_repeat}"
+        )
+        dut._log.info("ALIAS_HOLD %s", summary)
+
+        if not alias:
+            assert x_acq_offset is not None and x_acq_offset < 512
+        else:
+            assert not alias_gap, "alias coverage had a gap during the 512-cycle hold"
+            assert pops_in_window > 50 and max_repeat >= 4
+            assert x_acq_offset is not None
+            assert x_resp_offset is not None and x_resp_offset < 512 + 512
+
+
+class AtomicDrain(ReadOrder):
+    """Sample the first miss decision and endpoint capture of load slot 0."""
+
+    def __init__(self, dut: Any, waiting: str) -> None:
+        """Track the waiting AMO or SC alongside the registered drain."""
+        super().__init__(dut)
+        self.waiting = waiting
+        self.decision: tuple[int, tuple[int, int, int]] | None = None
+        self.acquire: tuple[int, int, int, int, int] | None = None
+
+    def drain_state(self) -> tuple[int, int, int]:
+        """Return the waiting request, registered drain and effective load block."""
+        return self.get(self.waiting), self.get("drain_q"), self.get("load_block")
+
+    async def tick(self, count: int = 1) -> None:
+        """Include edges inside the grant and release helpers."""
+        for _ in range(count):
+            if not self.get("i_rst") and self.get("selected_read_q") == 0:
+                if self.decision is None and self.get("read_miss"):
+                    self.decision = self.cycles, self.drain_state()
+                if (
+                    self.decision is not None
+                    and self.acquire is None
+                    and self.get("phase_q") == 3  # Acquire
+                    and self.get("operation_q") == 0  # ReadOp
+                    and self.get("ep_accept")
+                ):
+                    self.acquire = (
+                        self.cycles,
+                        self.get("ep_accept"),
+                        *self.drain_state(),
+                    )
+            await super().tick()
+
+
+@cocotb.test(skip=_STREAM_ENDPOINTS < 2)
+async def amo_waiting_before_load_acquire(dut: Any) -> None:
+    """Sweep ReadAMO allocation across an ordinary load's LookupWait miss decision."""
+    if _STREAM_ENDPOINTS < 2:
+        pytest.skip("requires multiple endpoints")
+    a_addr = 0x80000000
+    b_addr = 0x80000100
+    new_b_val = 0xFEDCBA9876543210
+
+    for amo_delay in (2, 3, 4):
+        b = AtomicDrain(dut, "amo_waiting")
+        await b.reset()
+        await b.set(
+            i_read_ready=1,
+            i_d_ready=(1 << b.endpoints) - 1,
+            i_w_ready=1,
+            i_atomic_protected=1,
+        )
+        for addr in (a_addr, b_addr):
+            pattern = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, pattern, 0xFFFFFFFF)
+            b.write(addr, pattern, 0xFFFFFFFF, home=True)
+
+        # Issue ordinary cold load A on ID 0, then ReadAMO B on ID 1 at issue + amo_delay.
+        issue_cycle = b.cycles
+        await b.issue(0, a_addr)
+        u_done_cycle: dict[int, int] = {}
+        handled: set[int] = set()
+        amo_write_sent = False
+        amo_driven = False
+
+        for _ in range(512):
+            if b.cycles == issue_cycle + amo_delay and not amo_driven:
+                b.expected[1] = b.image(b_addr, 8)
+                await b.set(
+                    i_read_valid=1,
+                    i_read_id=1,
+                    i_read_kind=2,
+                    i_read_size=3,
+                    i_address=b_addr,
+                )
+                amo_driven = True
+
+            if amo_driven and b.get("i_read_valid"):
+                await b.tick()
+                await b.set(i_read_valid=0)
+                continue
+
+            # Service whichever request appears first without stalling external channels.
+            idx = next(
+                (i for i in range(len(b.requests)) if i not in handled),
+                None,
+            )
+            if idx is not None:
+                ep, req = b.requests[idx]
+                if req[0] == 0:
+                    await b.send_grant(idx)
+                    assert len(b.requests) == idx + 1
+                    await b.complete(idx)
+                    u_done_cycle[req[2]] = b.cycles
+                    handled.add(idx)
+                    continue
+                if req[0] == 3:
+                    assert ep == 0
+                    await b.send_grant(idx)
+                    await b.until(
+                        lambda: (
+                            b.get("atomic_granted_q")
+                            and any(slot == 1 for slot, _, _ in b.responses)
+                        )
+                    )
+                    assert not amo_write_sent
+                    b.write(b_addr, new_b_val, 0xFF)
+                    await b.set(
+                        i_address=b_addr,
+                        i_write_mask=0xFF,
+                        i_write_data=new_b_val,
+                        i_write_atomic=1,
+                        i_write_sc=0,
+                        i_write_tag=0,
+                    )
+                    await b.tick()
+                    await b.set(i_write_mask=0, i_write_atomic=0)
+                    amo_write_sent = True
+                    assert len(b.requests) == idx + 1
+                    await b.complete(idx)
+                    u_done_cycle[req[2]] = b.cycles
+                    handled.add(idx)
+                    continue
+
+            if (
+                len(handled) == 2
+                and len(b.responses) == 2
+                and not b.get("live")
+                and not b.get("atomic_q")
+            ):
+                break
+            await b.tick()
+        else:
+            raise AssertionError(
+                f"amo_delay={amo_delay}: pair did not complete in 512 cycles: "
+                f"reqs={b.requests} resps={b.responses}"
+            )
+
+        assert b.decision is not None
+        t_decision, decision_state = b.decision
+        acquire_state = b.acquire
+        assert b.cycles - t_decision <= 512
+        assert len(b.requests) == 2
+        assert sorted(b.responses) == sorted(
+            [(0, b.word(a_addr), 0), (1, b.word(b_addr), 0)]
+        )
+
+        # Read back B on ID 2 and verify the new value and clean drain.
+        await b.issue(2, b_addr)
+        await b.checked()
+        await b.quiet()
+        assert b.responses[-1] == (2, new_b_val, 0)
+
+        first_ep, first_req = b.requests[0]
+        second_ep, second_req = b.requests[1]
+        dut._log.info(
+            "AMO_DRAIN delay=%d t=%d dec(amo,drain,blk)=%s acq=%s "
+            "order=[(ep%d,op%d,%#x),(ep%d,op%d,%#x)] u=%s",
+            amo_delay,
+            t_decision,
+            decision_state,
+            acquire_state,
+            first_ep,
+            first_req[0],
+            first_req[2],
+            second_ep,
+            second_req[0],
+            second_req[2],
+            {hex(k): v for k, v in u_done_cycle.items()},
+        )
+
+        assert acquire_state is not None
+        assert sorted((first_req[0], second_req[0])) == [0, 3]
+        assert (first_ep == 0) == (first_req[0] == 3)
+        assert (second_ep == 0) == (second_req[0] == 3)
+        if first_req[0] == 0:
+            # A miss committed before the registered block takes effect
+            # may finish. No further demand may enter behind it.
+            assert not decision_state[2]
+            assert acquire_state[0] == t_decision + 1
+            assert u_done_cycle[a_addr] < u_done_cycle[b_addr]
+        else:
+            assert acquire_state[0] > u_done_cycle[b_addr] and not acquire_state[3]
+        if amo_delay == 2:
+            assert decision_state == (1, 1, 1) and first_req[0] == 3
+        elif amo_delay == 3:
+            assert decision_state[0] == 1
+        else:
+            assert decision_state == (0, 0, 0) and first_req[0] == 0
+
+
+@cocotb.test(skip=_STREAM_ENDPOINTS < 2)
+async def sc_waiting_before_load_acquire(dut: Any) -> None:
+    """Present SC one cycle before, on and one cycle after a cold load's miss decision."""
+    a_addr = 0x80000000
+    b_addr = 0x80000100
+    new_b_val = 0xFEDCBA9876543210
+
+    for sc_delay in (3, 4, 5):
+        b = AtomicDrain(dut, "i_sc_valid")
+        await b.reset()
+        await b.set(
+            i_read_ready=1,
+            i_w_ready=1,
+            i_reservation_valid=1,
+            i_reservation_addr=b_addr,
+            i_reservation_size=3,
+        )
+        for addr in (a_addr, b_addr):
+            pattern = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, pattern, 0xFFFFFFFF)
+            b.write(addr, pattern, 0xFFFFFFFF, home=True)
+
+        issue_cycle = b.cycles
+        await b.issue(0, a_addr)
+        await b.tick(sc_delay - 1)
+        await b.set(i_sc_valid=1, i_sc_address=b_addr, i_sc_size=3, i_sc_tag=7)
+        await b.wait("o_sc_ready")
+        await b.tick()
+        await b.set(i_sc_valid=0)
+
+        # Only an SC already visible in drain_q at LookupWait goes first.
+        sc_index = 0 if sc_delay == 3 else 1
+        for index in (0, 1):
+            await b.requests_at_least(index + 1)
+            ep, req = b.requests[index]
+            if index == sc_index:
+                assert ep == 0 and req[0] == 4 and req[2] == b_addr
+                await b.finish_atomic(index, sc=True)
+                b.write(b_addr, new_b_val, 0xFF)
+            else:
+                assert ep != 0 and req[0] == 0 and req[2] == a_addr
+                await b.send_grant(index)
+                await b.complete(index)
+            assert len(b.requests) == index + 1
+            if index == 0:
+                first_release = b.cycles
+
+        assert b.decision is not None and b.acquire is not None
+        decision, state = b.decision
+        capture, mask, sc, drain, blocked = b.acquire
+        assert decision == issue_cycle + 4
+        assert mask == 1 << b.requests[1 - sc_index][0]
+        if sc_delay == 3:
+            assert state == (1, 1, 1)
+            assert capture > first_release and (sc, drain, blocked) == (0, 0, 0)
+        else:
+            # The decision commits this load. The registered block may rise
+            # on its capture edge, but the load must drain before the SC issues.
+            assert capture == decision + 1
+            if sc_delay == 4:
+                assert state == (1, 0, 0) and (sc, drain, blocked) == (1, 1, 1)
+            else:
+                assert state == (0, 0, 0) and (sc, drain, blocked) == (1, 0, 0)
+        assert b.cycles - decision <= 512
+        assert b.responses == [(0, b.word(a_addr), 0)]
+        assert b.sc_results == [(1, 0)]
+        await b.issue(2, b_addr)
+        await b.checked()
+        await b.quiet()
+        assert b.responses[-1] == (2, new_b_val, 0)
+        dut._log.info(
+            "SC_DRAIN delay=%d t=%d dec(sc,drain,blk)=%s acq=%s order=%s first_u=%d",
+            sc_delay,
+            decision,
+            state,
+            b.acquire,
+            [req[0] for _, req in b.requests],
+            first_release,
+        )
+
+
+@cocotb.test(skip=_STREAM_ENDPOINTS < 2)
+async def sc_at_load_miss_decision(dut: Any) -> None:
+    """Present SC at an ordinary miss decision and check ordering and both values."""
+    if _STREAM_ENDPOINTS < 2:
+        pytest.skip("requires multiple endpoints")
+    base = 0x80000000
+    new = 0xFEDCBA9876543210
+    # The raw port also admits an overlapping read. In the hart the older
+    # SC's SQ entry holds that load until the SC resolves.
+    for offset in (0, 8, 32, 256):
+        b = ReadOrder(dut)
+        await b.reset()
+        await b.set(
+            i_read_ready=1,
+            i_w_ready=1,
+            i_reservation_valid=1,
+            i_reservation_addr=base,
+            i_reservation_size=3,
+        )
+        address = base + offset
+        for addr in {base, address & ~31}:
+            row = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, row, 0xFFFFFFFF)
+            b.write(addr, row, 0xFFFFFFFF, home=True)
+        old = b.image(address, 8)
+        await b.issue(0, address)
+        await b.until(lambda: b.get("read_miss"), limit=32)
+        assert b.get("selected_read_q") == 0
+        await b.set(i_sc_valid=1, i_sc_address=base, i_sc_size=3, i_sc_tag=7)
+        decision = b.cycles
+        assert not b.get("load_block") and not b.get("o_sc_ready")
+        await b.tick()
+        assert b.get("drain_q") and b.get("load_block")
+        capture = b.get("ep_accept")
+        await b.wait("o_sc_ready")
+        await b.tick()
+        await b.set(i_sc_valid=0)
+
+        await b.requests_at_least(1)
+        if capture:
+            assert capture.bit_count() == 1 and not capture & 1
+            ep, req = b.requests[0]
+            assert capture == 1 << ep and req[0] == 0 and req[2] == address & ~31
+            await b.send_grant(0)
+            await b.wait("o_c_valid", capture)
+            await b.tick(8)
+            assert len(b.requests) == 1 and b.responses == [(0, old, 0)]
+            await b.complete(0)
+            await b.requests_at_least(2)
+        index = int(bool(capture))
+        ep, req = b.requests[index]
+        assert ep == 0 and req[0] == 4 and req[2] == base
+        assert b.get("live") == 1
+        # A deferred lookup may hit the new Modified row after SC.
+        # Only the overlapping dword changes.
+        if not capture and not offset:
+            b.expected[0] = new
+        await b.finish_atomic(index, sc=True)
+        assert b.sc_results == [(1, 0)]
+        b.write(base, new, 0xFF)
+        if not capture and offset >= 32:
+            await b.requests_at_least(2)
+            assert b.requests[1][1][0] == 0 and b.requests[1][1][2] == address & ~31
+            await b.send_grant(1)
+            await b.complete(1)
+        await b.until(lambda: len(b.responses) == 1, limit=128)
+        await b.issue(1, base)
+        await b.until(lambda: len(b.responses) == 2, limit=128)
+        assert b.responses[-1] == (1, new, 0)
+        if offset:
+            await b.issue(2, address)
+            await b.until(lambda: len(b.responses) == 3, limit=128)
+            assert b.responses[-1] == (2, old, 0)
+        await b.quiet()
+        dut._log.info(
+            "SC_DRAIN offset=%d decision=%d capture=%#x order=%s results=%s",
+            offset,
+            decision,
+            capture,
+            [req[0] for _, req in b.requests],
+            [(slot, hex(value)) for slot, value, _ in b.responses],
+        )
+
+
+async def _hold_zero_completion(b: ReadOrder, upper_addr: int, op_name: str) -> int:
+    """Check upper-sector admission before each stalled C0 edge, then release C0 and U0."""
+    assert b.requests[0][0] == 0 and b.requests[0][1][0] == 10
+    done = b.completion(0)
+    for _ in range(64):
+        zero_open = b.get("f_zero_open_q")
+        assert zero_open & 1 and b.get("o_c_valid") & 1
+        assert not b.get("i_c_ready") & 1 and b.completion(0) == done
+        # Sample before the RTL assertion on the accepting edge. The request
+        # uses the whole sector even when the lookup has a byte offset.
+        req_accept = b.get("ep_request_valid") & b.get("ep_request_ready")
+        lookup_addr = b.get("lookup_addr_q")
+        if req_accept and lookup_addr >> 5 == upper_addr >> 5:
+            assert req_accept.bit_count() == 1 and not req_accept & 1, (
+                f"Unexpected endpoint mask {req_accept:#x} while C0 is held"
+            )
+            raise ReadOrderError(
+                f"{op_name}(X+32) accepted on ep {req_accept.bit_length() - 1} "
+                f"at cycle {b.cycles} while GetMZero(X) C0 waited: "
+                f"lookup_addr={lookup_addr:#x} f_zero_open={zero_open:#x}"
+            )
+        await b.tick()
+    cycle = b.cycles
+    await b.release(0)
+    return cycle
+
+
+def _is_two_set_zero_geom(dut: Any) -> bool:
+    """Return True only when built as the 64B 1-way 8-endpoint 64B-home bench."""
+    try:
+        return (
+            len(dut.o_d_valid) == 8
+            and int(dut.CACHE_BYTES.value) == 64
+            and int(dut.WAYS.value) == 1
+            and int(dut.HOME_LINE_BYTES.value) == 64
+        )
+    except AttributeError:
+        return False
+
+
+@cocotb.test()
+async def upper_sector_load_before_zero_done(dut: Any) -> None:
+    """Check that a load miss after twin eviction waits for Done."""
+    if not _is_two_set_zero_geom(dut):
+        pytest.skip("requires CACHE_BYTES=64 WAYS=1 MISSES=8 HOME_LINE_BYTES=64")
+
+    x_addr = 0x80000000
+    upper_addr = x_addr + 32
+    evictor_addr = x_addr + 96
+
+    for hold_c0 in (False, True):
+        b = ReadOrder(dut)
+        await b.reset()
+        c_ready_mask = ((1 << b.endpoints) - 1) & (~1 if hold_c0 else ~0)
+        await b.set(
+            i_read_ready=1,
+            i_d_ready=(1 << b.endpoints) - 1,
+            i_w_ready=0,
+            i_c_ready=c_ready_mask,
+            i_atomic_protected=1,
+        )
+        for addr in (x_addr, upper_addr, evictor_addr):
+            pattern = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, pattern, 0xFFFFFFFF)
+            b.write(addr, pattern, 0xFFFFFFFF, home=True)
+
+        # Issue cbo.zero(X) after o_store_ready is asserted for one cycle.
+        await b.wait("o_store_ready")
+        await b.tick()
+        b.write(x_addr, 0, 0xFFFFFFFF)
+        b.write(upper_addr, 0, 0xFFFFFFFF)
+        await b.set(
+            i_address=x_addr,
+            i_write_mask=255,
+            i_write_zero=1,
+            i_write_data=0,
+        )
+        await b.tick()
+        await b.set(i_write_mask=0, i_write_zero=0)
+
+        await b.requests_at_least(1)
+        ep0, req0 = b.requests[0]
+        assert ep0 == 0 and req0[0] == 10 and req0[2] == x_addr, b.requests
+        getmzero_d_cycle = b.cycles
+        b.write(x_addr, 0, 0xFFFFFFFF, home=True)
+        b.write(upper_addr, 0, 0xFFFFFFFF, home=True)
+        await b.send_grant(0, opcode=6)  # GrantMZero
+
+        c0_transfer_cycle: int | None = None
+        for _ in range(256):
+            c0_fire = bool(b.get("o_c_valid") & c_ready_mask & 1)
+            if c0_fire and c0_transfer_cycle is None:
+                c0_transfer_cycle = b.cycles
+            ready_now = (
+                b.get("done_q")
+                and not b.get("twin_fill_q")
+                and not b.get("store_twin_pending")
+                and not b.get("store_count")
+            )
+            if hold_c0 and ready_now and (b.get("o_c_valid") & 1):
+                break
+            await b.tick()
+            if not hold_c0 and c0_transfer_cycle is not None:
+                break
+        else:
+            raise AssertionError("GetMZero did not install twin and reach Done")
+
+        if not hold_c0:
+            # Release ep0 via U in the control run before evicting the twin.
+            await b.set(
+                i_u_valid=1,
+                i_u=pack((9, req0[1]), (6, 0), (b.p, req0[2])),
+            )
+            await b.wait("o_u_ready")
+            await b.tick()
+            await b.set(i_u_valid=0)
+
+        # Fill set 1 with evictor_addr (X+96) to evict the Modified zero twin X+32.
+        await b.issue(0, evictor_addr)
+        putms: list[tuple[int, int]] = []
+        handled: set[int] = {0}
+        evictor_granted = False
+        upper_issued = False
+        upper_req_idx: int | None = None
+        upper_d_cycle: int | None = None
+
+        for _ in range(512):
+            cur_mask = ((1 << b.endpoints) - 1) & (
+                ~1 if (hold_c0 and c0_transfer_cycle is None) else ~0
+            )
+            await b.set(i_c_ready=cur_mask)
+            if (b.get("o_c_valid") & cur_mask & 1) and c0_transfer_cycle is None:
+                c0_transfer_cycle = b.cycles
+
+            if b.get("o_w_valid"):
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                b.write(put[3], put[4], 0xFFFFFFFF, home=True)
+                putms.append((put[3], put[4]))
+                await b.set(i_w_ready=1)
+                await b.tick()
+                await b.set(i_w_ready=0)
+                await b.set(i_wa_valid=1, i_wa=put_ack(b, put, False))
+                await b.wait("o_wa_ready")
+                await b.tick()
+                await b.set(i_wa_valid=0)
+                continue
+
+            # Check for newly accepted requests on endpoints > 0.
+            for idx in range(len(b.requests)):
+                if idx in handled:
+                    continue
+                ep, req = b.requests[idx]
+                if not evictor_granted and req[2] == evictor_addr:
+                    assert ep > 0 and req[0] == 0
+                    await b.send_grant(idx)
+                    await b.complete(idx)
+                    await b.set(i_c_ready=cur_mask)
+                    handled.add(idx)
+                    evictor_granted = True
+                elif upper_issued and req[2] == upper_addr and upper_req_idx is None:
+                    assert req[0] == 0 and ep != 0  # GetS
+                    upper_req_idx = idx
+                    upper_d_cycle = b.cycles
+
+            if (
+                evictor_granted
+                and not upper_issued
+                and not b.get("o_w_valid")
+                and not b.get("wb_valid")
+                and any(addr == upper_addr for addr, _ in putms)
+                and any(slot == 0 for slot, _, _ in b.responses)
+            ):
+                assert len(putms) == 1 and putms[0] == (upper_addr, 0)
+                if hold_c0:
+                    assert c0_transfer_cycle is None and (b.get("o_c_valid") & 1)
+                await b.issue(1, upper_addr)
+                upper_issued = True
+                if hold_c0:
+                    c0_transfer_cycle = await _hold_zero_completion(
+                        b, upper_addr, "GetS"
+                    )
+                continue
+
+            if upper_issued and upper_req_idx is not None:
+                await b.send_grant(upper_req_idx)
+                await b.complete(upper_req_idx)
+                handled.add(upper_req_idx)
+                break
+
+            await b.tick()
+        else:
+            raise AssertionError(
+                f"hold_c0={hold_c0}: did not observe evict/upper sequence: "
+                f"reqs={b.requests} putms={putms} wb={b.get('wb_valid')}"
+            )
+
+        await b.set(i_wa_valid=0, i_c_ready=(1 << b.endpoints) - 1)
+        await b.checked()
+        await b.quiet()
+        assert b.responses[-1] == (1, 0, 0)
+        assert c0_transfer_cycle is not None and upper_d_cycle is not None
+        dut._log.info(
+            "ZERO_UPPER_LOAD hold_c0=%d getmzero_d=%d c0=%d putm=%s upper_d=%d upper_ep=%d",
+            int(hold_c0),
+            getmzero_d_cycle,
+            c0_transfer_cycle,
+            [(hex(a), d) for a, d in putms],
+            upper_d_cycle,
+            b.requests[upper_req_idx][0] if upper_req_idx is not None else -1,
+        )
+        assert c0_transfer_cycle < upper_d_cycle
+
+
+@cocotb.test()
+async def upper_sector_store_before_zero_done(dut: Any) -> None:
+    """Check that a store miss after twin eviction waits for Done."""
+    if not _is_two_set_zero_geom(dut):
+        pytest.skip("requires CACHE_BYTES=64 WAYS=1 MISSES=8 HOME_LINE_BYTES=64")
+
+    x_addr = 0x80000000
+    upper_addr = x_addr + 32
+    evictor_addr = x_addr + 96
+    evictor_byte = 0x5A
+    upper_byte = 0xA5
+
+    for hold_c0 in (False, True):
+        b = ReadOrder(dut)
+        await b.reset()
+        c_ready_mask = ((1 << b.endpoints) - 1) & (~1 if hold_c0 else ~0)
+        await b.set(
+            i_read_ready=1,
+            i_d_ready=(1 << b.endpoints) - 1,
+            i_w_ready=0,
+            i_c_ready=c_ready_mask,
+            i_atomic_protected=1,
+        )
+        for addr in (x_addr, upper_addr, evictor_addr):
+            pattern = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, pattern, 0xFFFFFFFF)
+            b.write(addr, pattern, 0xFFFFFFFF, home=True)
+
+        # 1. cbo.zero(X) emits GetMZero(X) on ep0; GrantMZero installs lower X and twin X+32.
+        await b.wait("o_store_ready")
+        await b.tick()
+        b.write(x_addr, 0, 0xFFFFFFFF)
+        b.write(upper_addr, 0, 0xFFFFFFFF)
+        await b.set(
+            i_address=x_addr,
+            i_write_mask=255,
+            i_write_zero=1,
+            i_write_data=0,
+        )
+        await b.tick()
+        await b.set(i_write_mask=0, i_write_zero=0)
+
+        await b.requests_at_least(1)
+        ep0, req0 = b.requests[0]
+        assert ep0 == 0 and req0[0] == 10 and req0[2] == x_addr, b.requests
+        getmzero_d_cycle = b.cycles
+        b.write(x_addr, 0, 0xFFFFFFFF, home=True)
+        b.write(upper_addr, 0, 0xFFFFFFFF, home=True)
+        await b.send_grant(0, opcode=6)  # GrantMZero
+
+        c0_transfer_cycle: int | None = None
+        for _ in range(256):
+            if (b.get("o_c_valid") & c_ready_mask & 1) and c0_transfer_cycle is None:
+                c0_transfer_cycle = b.cycles
+            ready_now = (
+                b.get("done_q")
+                and not b.get("twin_fill_q")
+                and not b.get("store_twin_pending")
+                and not b.get("store_count")
+            )
+            if hold_c0 and ready_now and (b.get("o_c_valid") & 1):
+                break
+            await b.tick()
+            if not hold_c0 and c0_transfer_cycle is not None:
+                break
+        else:
+            raise AssertionError("GetMZero did not install twin and reach Done")
+
+        if not hold_c0:
+            await b.set(
+                i_u_valid=1,
+                i_u=pack((9, req0[1]), (6, 0), (b.p, req0[2])),
+            )
+            await b.wait("o_u_ready")
+            await b.tick()
+            await b.set(i_u_valid=0)
+
+        # 2. Issue store to X+96 (borrows nonzero endpoint when C0 is held) to evict X+32.
+        await b.wait("o_store_ready")
+        await b.tick()
+        b.write(evictor_addr, evictor_byte, 0x01)
+        await b.set(
+            i_address=evictor_addr,
+            i_write_mask=0x01,
+            i_write_zero=0,
+            i_write_data=evictor_byte,
+        )
+        await b.tick()
+        await b.set(i_write_mask=0)
+
+        putms: list[tuple[int, int]] = []
+        handled: set[int] = {0}
+        evictor_granted = False
+        upper_issued = False
+        upper_req_idx: int | None = None
+        upper_d_cycle: int | None = None
+        evictor_ep = -1
+
+        for _ in range(512):
+            cur_mask = ((1 << b.endpoints) - 1) & (
+                ~1 if (hold_c0 and c0_transfer_cycle is None) else ~0
+            )
+            await b.set(i_c_ready=cur_mask)
+            if (b.get("o_c_valid") & cur_mask & 1) and c0_transfer_cycle is None:
+                c0_transfer_cycle = b.cycles
+
+            if b.get("o_w_valid"):
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                b.write(put[3], put[4], 0xFFFFFFFF, home=True)
+                putms.append((put[3], put[4]))
+                await b.set(i_w_ready=1)
+                await b.tick()
+                await b.set(i_w_ready=0)
+                await b.set(i_wa_valid=1, i_wa=put_ack(b, put, False))
+                await b.wait("o_wa_ready")
+                await b.tick()
+                await b.set(i_wa_valid=0)
+                continue
+
+            for idx in range(len(b.requests)):
+                if idx in handled:
+                    continue
+                ep, req = b.requests[idx]
+                if not evictor_granted and req[2] == evictor_addr:
+                    assert req[0] == 1 and (ep > 0 if hold_c0 else ep == 0)
+                    evictor_ep = ep
+                    await b.send_grant(idx, opcode=2)  # GrantM
+                    b.write(evictor_addr, evictor_byte, 0x01, home=True)
+                    await b.complete(idx)
+                    await b.set(i_c_ready=cur_mask)
+                    handled.add(idx)
+                    evictor_granted = True
+                elif upper_issued and req[2] == upper_addr and upper_req_idx is None:
+                    assert req[0] == 1  # GetM
+                    upper_req_idx = idx
+                    upper_d_cycle = b.cycles
+
+            if (
+                evictor_granted
+                and not upper_issued
+                and not b.get("o_w_valid")
+                and not b.get("wb_valid")
+                and not b.get("store_count")
+                and any(addr == upper_addr for addr, _ in putms)
+                and b.get("o_store_ready")
+            ):
+                assert len(putms) == 1 and putms[0] == (upper_addr, 0)
+                if hold_c0:
+                    assert c0_transfer_cycle is None and (b.get("o_c_valid") & 1)
+                await b.tick()
+                b.write(upper_addr, upper_byte, 0x01)
+                await b.set(
+                    i_address=upper_addr,
+                    i_write_mask=0x01,
+                    i_write_zero=0,
+                    i_write_data=upper_byte,
+                )
+                await b.tick()
+                await b.set(i_write_mask=0)
+                upper_issued = True
+                if hold_c0:
+                    c0_transfer_cycle = await _hold_zero_completion(
+                        b, upper_addr, "GetM"
+                    )
+                continue
+
+            if upper_issued and upper_req_idx is not None:
+                await b.send_grant(upper_req_idx, opcode=2)  # GrantM
+                b.write(upper_addr, upper_byte, 0x01, home=True)
+                await b.complete(upper_req_idx)
+                handled.add(upper_req_idx)
+                break
+
+            await b.tick()
+        else:
+            raise AssertionError(
+                f"hold_c0={hold_c0}: did not observe evict/upper store sequence: "
+                f"reqs={b.requests} putms={putms} wb={b.get('wb_valid')}"
+            )
+
+        await b.set(i_wa_valid=0, i_c_ready=(1 << b.endpoints) - 1)
+        # Drain pending store installation and read back X, X+32 (all 4 dwords) and X+96.
+        for _ in range(256):
+            if b.get("o_w_valid"):
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                b.write(put[3], put[4], 0xFFFFFFFF, home=True)
+                await b.set(i_w_ready=1)
+                await b.tick()
+                await b.set(i_w_ready=0)
+                await b.set(i_wa_valid=1, i_wa=put_ack(b, put, False))
+                await b.wait("o_wa_ready")
+                await b.tick()
+                await b.set(i_wa_valid=0)
+            if not b.get("store_count") and not b.get("live") and not b.get("wb_valid"):
+                break
+            await b.tick()
+        else:
+            raise AssertionError("store buffers did not drain before readback")
+
+        expected_x_dwords: list[int] = [0, upper_byte, 0, 0, 0]
+        await b.issue(0, x_addr)
+        for dword_idx in range(4):
+            await b.issue(1 + dword_idx, upper_addr + 8 * dword_idx)
+        await b.issue(5, evictor_addr)
+
+        # Service misses on readback while keeping WB drained.
+        readback_handled = set(handled)
+        for _ in range(512):
+            if b.get("o_w_valid"):
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                b.write(put[3], put[4], 0xFFFFFFFF, home=True)
+                await b.set(i_w_ready=1)
+                await b.tick()
+                await b.set(i_w_ready=0)
+                await b.set(i_wa_valid=1, i_wa=put_ack(b, put, False))
+                await b.wait("o_wa_ready")
+                await b.tick()
+                await b.set(i_wa_valid=0)
+                continue
+            for idx in range(len(b.requests)):
+                if idx not in readback_handled:
+                    await b.send_grant(idx)
+                    await b.complete(idx)
+                    readback_handled.add(idx)
+            if (
+                not b.expected
+                and not b.get("o_w_valid")
+                and not b.get("wb_live")
+                and not b.get("live")
+            ):
+                break
+            await b.tick()
+
+        await b.checked()
+        await b.quiet()
+        got_by_id = {slot: data for slot, data, err in b.responses[-6:] if err == 0}
+        assert [got_by_id[s] for s in range(5)] == expected_x_dwords, got_by_id
+        assert c0_transfer_cycle is not None and upper_d_cycle is not None
+        dut._log.info(
+            "ZERO_UPPER_STORE hold_c0=%d getmzero_d=%d c0=%d evictor_ep=%d putm=%s "
+            "upper_d=%d upper_ep=%d x32_dw0=%#x",
+            int(hold_c0),
+            getmzero_d_cycle,
+            c0_transfer_cycle,
+            evictor_ep,
+            [(hex(a), d) for a, d in putms],
+            upper_d_cycle,
+            b.requests[upper_req_idx][0] if upper_req_idx is not None else -1,
+            got_by_id[1],
+        )
+        assert c0_transfer_cycle < upper_d_cycle

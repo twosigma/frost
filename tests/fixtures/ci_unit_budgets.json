@@ -127,6 +127,8 @@
     "coherence_l1d_stream_3": 36,
     "coherence_l1d_stream_4": 38,
     "coherence_l1d_stream_8": 42,
+    "coherence_l1d_zero_two_set": 42,
+    "coherence_l1d_zero_two_set_store": 42,
     "coherence_line_client": 9,
     "coherence_line_client_link1": 117,
     "coherence_local_atomics": 31,

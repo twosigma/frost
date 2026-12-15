@@ -471,8 +471,13 @@ loads each sector before storing to it keeps its load misses ahead of its own
 stores, as with one lent endpoint, and a store stream without load misses
 still lends every endpoint it may. If the rest of the system eventually
 serves every D, G, C and U message and every writeback, and arbitrates
-fairly, every waiting load miss acquires an endpoint and every borrowed store
-installs. Lookahead can wait for as long as load misses keep waiting while
+fairly, every continuously eligible load miss acquires an endpoint and
+every borrowed store installs. A holder of the same 18 sector index bits
+(address bits 22 through 5) makes a read ineligible, even if the tags differ.
+A source that keeps replacing such stores can delay the read indefinitely.
+For a live load in the hart, only a finite set of older stores can drain
+ahead of it. Younger stores cannot retire past the load.
+Lookahead can wait for as long as load misses keep waiting while
 borrowed stores are live, but a store it does not reach acquires when it
 becomes the head. `coherence_l1d_progress` checks bounded progress for a finite
 scalar burst under channel deadlines, including a lookahead turn after load
@@ -578,9 +583,18 @@ an endpoint attaches to it. A nonzero endpoint's grant answers an attached
 ordinary load. An attached LR or a load attached to endpoint 0 waits for
 installation, and a read that attaches after installation, when the installed
 sector has been replaced, waits for release. Each waiting read then looks up
-again. Load and lookahead acquisitions stop
-while an atomic is active or an AMO, SC or maintenance operation waits for
-admission. With one endpoint, a load or LR can look up a line while an SC
+again.
+
+With multiple endpoints, an active atomic blocks new load and lookahead
+acquisitions. Waiting AMO, SC and maintenance requests reach the miss
+decision through the registered drain flag. A miss selected as the request
+appears can still acquire on the next edge. Its endpoint drains before the
+home atomic issues. In the hart an AMO issues at the ROB head after older
+loads finish and holds younger loads from allocation. A discarded read can
+still occupy a slot. A pending SC can overlap a younger disjoint load,
+including one in its cache line. For overlapping bytes the store queue
+blocks the load and never forwards the conditional data.
+With one endpoint, a load or LR can look up a line while an SC
 waits for a write-back slot. If a slot frees during the lookup, the SC still
 gets endpoint 0 first. A read that misses retries after the SC's release.
 Contending eligible load misses and lookahead acquisitions alternate
@@ -683,11 +697,15 @@ accept and no buffered ready read is waiting, a stage-3 hit-path hit, a fill
 answer or a controller hit loads the response register directly and retires its
 slot in `coherence_read_flags` on the same edge, bypassing `rd_data_q` and
 `rd_ready_q`; otherwise it stages into `rd_data_q` and `rd_ready_q` (via stage
-4 for a hit-path hit) and drains in circular slot order. A continuously ready
-slot has at most seven other responses ahead of it among the eight read IDs,
-including an occupied response register. A consumed ID reused for another read
-cannot pass that slot again. Consumer backpressure holds the response register
-and can extend the wait in cycles; it does not extend this bound on transfers.
+4 for a hit-path hit) and drains in circular slot order. Once a slot is
+continuously ready, at most seven other buffered selections and one
+response already in the output register can precede its transfer.
+A bypass into an empty register leaves the circular pointer unchanged.
+With backpressure, the bypassed ID can be consumed, reused and selected
+again before the waiter. While any ready slot waits, no new bypass can
+enter the register. Each buffered selection moves the pointer past its
+winner, so no ID can pass the waiter twice from the buffer. Backpressure
+can extend the wait in cycles.
 Grant answers, merged answers and read-hit answers use this same order.
 
 Read status uses per-slot masks for allocation, response transfer, lookup
@@ -1264,8 +1282,20 @@ probe and reply occupancy, the local turn and the registered stop condition
 in parallel with the Idle decode. An eligible invalidation in Idle asserts the
 cut hold on the capture cycle. A resident cut holds it until CutDone.
 
-The CPU cut stops local load launches at invalidation-probe capture. No read merging
-crosses the cut. The capture address marks matching response owners before
+The CPU cut stops local load launches at invalidation-probe capture.
+It does not retire an outstanding GetS. After release a load may attach
+to a miss allocated before the cut if the sector still waits for its grant.
+For example, a GetS held on D during a DMA invalidation enters the home
+after the DMA write has taken its place in the sector order. Both reads
+use the bytes from that ordered grant.
+
+The same attachment is possible at the cache ports during a FlushBlock.
+The home finishes the flush, including the backing write response, before
+granting a GetS ordered behind it. In the issuing hart older loads have
+retired before `cbo.flush` drains and the store queue holds younger loads
+of that block until completion. A discarded read can remain in the table.
+
+The capture address marks matching response owners before
 that edge, preventing an L0 fill or LR reservation from a crossing response.
 An unrelated LR keeps its reservation eligibility.
 Invalidation covers L1D, L0, live read slots, reservations
@@ -1625,6 +1655,13 @@ its own. With 64-byte L2 lines a twin never acquires through look-ahead. A lower
 through look-ahead under the same conditions, so cold blocks overlap their
 home transactions as ordinary stores do; the older-record condition keeps a
 look-ahead `GetMZero` from holding a sector that an older record still needs.
+The endpoint keeps both sectors reserved until release, even after the twin
+installation frees the records. If the upper sector is evicted while Done
+waits for arbitration, a load miss waits on the store endpoint and looks up
+again after release. A store miss cannot borrow an endpoint or issue a
+look-ahead request for that sector, and prefetches exclude it too. A hit on
+the installed twin still uses the local copy. This exclusion does not depend
+on a bound on Done arbitration.
 
 **Home.** With 64-byte lines a `GetMZero` holds both sectors of its line. It
 waits for every earlier request to either sector, and every later request to

@@ -1086,13 +1086,25 @@ module coherence_l1d #(
   assign prefetch_check_addr = prefetch_busy ? lookup_addr_q : hint_addr_q;
   // The hint and selected lookup compare against live ownership independently.
   // Frozen dirty data excludes GetS even after its private tag is evicted.
+  // A GetMZero endpoint still owns its upper sector after the twin
+  // installation frees the store records. Keep both sectors in the live
+  // endpoint comparisons even if a replacement evicts the installed twin.
+  function automatic logic endpoint_matches(input int unsigned ep,
+                                            input logic [ADDR_WIDTH-1:5] sector);
+    coh_d_t held;
+    logic [ADDR_WIDTH-1:5] owner;
+    held = o_d[ep];
+    owner = ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep];
+    endpoint_matches = sector[ADDR_WIDTH-1:6] == owner[ADDR_WIDTH-1:6] &&
+        (sector[5] == owner[5] ||
+         (HOME_LINE_BYTES == 64 && held.opcode == coherence_pkg::GetMZero));
+  endfunction
+
   assign hint_conflicts[0] = atomic_q || probe_valid_q || cut_phase_q != CutIdle;
   assign lookup_conflicts[0] = hint_conflicts[0];
   for (genvar ep = 0; ep < MISSES; ep++) begin : gen_prefetch_conflict
-    assign hint_conflicts[ep+1] = live[ep] && hint_addr_q[ADDR_WIDTH-1:5] ==
-        (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]);
-    assign lookup_conflicts[ep+1] = live[ep] && lookup_addr_q[ADDR_WIDTH-1:5] ==
-        (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]);
+    assign hint_conflicts[ep+1] = live[ep] && endpoint_matches(ep, hint_addr_q[ADDR_WIDTH-1:5]);
+    assign lookup_conflicts[ep+1] = live[ep] && endpoint_matches(ep, lookup_addr_q[ADDR_WIDTH-1:5]);
   end
   for (genvar slot = 0; slot < 2; slot++) begin : gen_prefetch_wb_conflict
     assign hint_conflicts[MISSES+1+slot] = wb_live[slot] &&
@@ -1113,9 +1125,8 @@ module coherence_l1d #(
   assign lookup_conflicts[MISSES+5] = i_p_valid &&
       probe_in.addr[ADDR_WIDTH-1:5] == lookup_addr_q[ADDR_WIDTH-1:5];
   // Every store record's sector, and a cbo.zero twin that waits for its
-  // record. A GetMZero endpoint holds both sectors of its line but compares
-  // above only with its lower one, and a look-ahead pair's upper record (its
-  // twin) lies beyond the head and tail records: a prefetch GetS of that sector
+  // record. Before GetMZero acquires, a look-ahead pair's upper record
+  // can lie beyond the head and tail. A prefetch GetS of that sector
   // would be ordered after the GetMZero's U, and its GrantS would install the
   // L2's image over the stores that hit the Modified sector meanwhile.
   for (genvar slot = 0; slot < 4; slot++) begin : gen_prefetch_record_conflict
@@ -1209,11 +1220,20 @@ module coherence_l1d #(
 
 `ifndef SYNTHESIS
   logic prefetch_conflict_ref;
+  logic [MISSES-1:0] prefetch_ep_zero;
+  for (genvar ep = 0; ep < MISSES; ep++) begin : gen_prefetch_ref_endpoint
+    coh_d_t held;
+    assign held = o_d[ep];
+    assign prefetch_ep_zero[ep] = HOME_LINE_BYTES == 64 && held.opcode == coherence_pkg::GetMZero;
+  end
   always_comb begin
     prefetch_conflict_ref = atomic_q || probe_valid_q || cut_phase_q != CutIdle;
-    for (int ep = 0; ep < MISSES; ep++)
-      prefetch_conflict_ref |= live[ep] && prefetch_check_addr[ADDR_WIDTH-1:5] ==
-          (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]);
+    for (int ep = 0; ep < MISSES; ep++) begin
+      prefetch_conflict_ref |= live[ep] && (prefetch_check_addr[ADDR_WIDTH-1:5] ==
+          (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]) ||
+          (prefetch_ep_zero[ep] && prefetch_check_addr[ADDR_WIDTH-1:6] ==
+           (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:6] : ld_line_q[ep][ADDR_WIDTH-6:1])));
+    end
     for (int slot = 0; slot < 2; slot++)
       prefetch_conflict_ref |= wb_live[slot] &&
           wb_addr[slot][ADDR_WIDTH-1:5] == prefetch_check_addr[ADDR_WIDTH-1:5];
@@ -2307,16 +2327,15 @@ module coherence_l1d #(
     end else if (Multi) begin
       store_same_line_q <= 1'b0;
       ep0_store_conflict_q <= live[0] &&
-          (acquisition_q.addr[ADDR_WIDTH-1:5] == pending_addr_q[ADDR_WIDTH-1:5] ||
+          (endpoint_matches(0, pending_addr_q[ADDR_WIDTH-1:5]) ||
            (ep_store[0] && (HomeSets == 1 ||
             l2_set(acquisition_q.addr) == l2_set(pending_addr_q)) &&
             acquisition_q.addr[ADDR_WIDTH-1:HomeOffset] !=
             pending_addr_q[ADDR_WIDTH-1:HomeOffset]));
       drain_q <= amo_waiting || i_sc_valid || maint_q;
       for (int ep = 0; ep < MISSES; ep++) begin
-        same_line_q[ep] <= live[ep] && lookup_addr_q[ADDR_WIDTH-1:5] ==
-            (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]);
-        if (ep > 0 && live[ep] && (ld_line_q[ep] == pending_addr_q[ADDR_WIDTH-1:5] ||
+        same_line_q[ep] <= live[ep] && endpoint_matches(ep, lookup_addr_q[ADDR_WIDTH-1:5]);
+        if (ep > 0 && live[ep] && (endpoint_matches(ep, pending_addr_q[ADDR_WIDTH-1:5]) ||
             (ep_store[ep] && (HomeSets == 1 ||
              l2_set({ld_line_q[ep], 5'b0}) == l2_set(pending_addr_q)) &&
              ld_line_q[ep][ADDR_WIDTH-6:HomeOffset-5] != pending_addr_q[ADDR_WIDTH-1:HomeOffset])))
@@ -2773,8 +2792,7 @@ module coherence_l1d #(
     for (int slot = 0; slot < 4; slot++) begin
       for (int ep = 0; ep < MISSES; ep++)
       if (live[ep] &&
-          (store_addr[slot][ADDR_WIDTH-1:5] ==
-           (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]) ||
+          (endpoint_matches(ep, store_addr[slot][ADDR_WIDTH-1:5]) ||
            (ep_store[ep] && (HomeSets == 1 ||
             l2_set(store_addr[slot]) ==
             l2_set(ep == 0 ? acquisition_q.addr : {ld_line_q[ep], 5'b0})) &&

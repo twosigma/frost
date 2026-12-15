@@ -5597,6 +5597,44 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_l1d",
         description="Speculative ownership, attached data, merged-load counts, grant acceptance beside owned reads, response fairness and store/probe races with 8 endpoints",
     ),
+    "coherence_l1d_zero_two_set": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_BYTES=64",
+            "-GWAYS=1",
+            "-GMISSES=8",
+            "-GHOME_LINE_BYTES=64",
+            "-GSTREAM_PREFETCH=1",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
+        hdl_toplevel_module="coherence_l1d",
+        extra_env=(
+            (
+                "COCOTB_TEST_FILTER",
+                "upper_sector_load_before_zero_done$",
+            ),
+        ),
+        description="Upper-sector cbo.zero load exclusion check in a two-set direct-mapped L1D with eight endpoints",
+    ),
+    "coherence_l1d_zero_two_set_store": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_BYTES=64",
+            "-GWAYS=1",
+            "-GMISSES=8",
+            "-GHOME_LINE_BYTES=64",
+            "-GSTREAM_PREFETCH=1",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
+        hdl_toplevel_module="coherence_l1d",
+        extra_env=(
+            (
+                "COCOTB_TEST_FILTER",
+                "upper_sector_store_before_zero_done$",
+            ),
+        ),
+        description="Upper-sector cbo.zero borrowed-store exclusion check in a two-set direct-mapped L1D with eight endpoints",
+    ),
     "coherence_stream_dirty": CocotbRunConfig(
         verilator_extra_args=(
             "--assert",
@@ -8932,6 +8970,8 @@ UNIT_TESTS_IN_JOB_C = frozenset(
     {
         "coherence_home_progress",
         "coherence_home_progress_full",
+        "coherence_l1d_zero_two_set",
+        "coherence_l1d_zero_two_set_store",
         "coherence_stale_line_prefetch_l2",
         "coherence_stale_line_pressure",
         "cpu_cdb_progress",
