@@ -43,8 +43,15 @@ checks that one write wins, the waiting read is accepted on cycle 6, and
 all 1,024 writes complete.
 The `soc_axil` bench drives the CPU-facing SoC AXI port to check both
 register banks, ignored partial wide stores, error responses, CPU
-backpressure, and subsystem reset during reads and writes. Both `soc_axil`
-and `soc_axil_no_cached_tier` check the NIC-access guard. The
+backpressure, subsystem reset during reads and writes, and instruction-mirror
+coherence when a Debug-Mode store's write address is accepted during an
+instruction read and its write data arrives after a core reset clears Debug
+Mode. The bench also checks the no-reset case and runs both cases with an
+asynchronous CPU clock in `soc_axil_async_7000`. A common-clock case changes
+Debug Mode in both directions while AWVALID is stalled. The mode on the
+first AWVALID cycle determines whether the store pushes a mirror and
+updates the instruction copy. Both `soc_axil` and
+`soc_axil_no_cached_tier` check the NIC-access guard. The
 `axi_register_slice` and `axil_register_slice` benches check full-rate
 streaming, stalls and reset clearing across all five channels, and
 `soc_ext_plugins` and `soc_ext_axil_bram` exercise `EXT_DMA_PORTS`,
@@ -816,8 +823,18 @@ branch path leaves the trap state intact.
 executed words, executes FENCE.I and calls the patch in one command. The BRAM
 case stalls the mirror, then gives it isolated openings between loader
 writes to a different row. It checks that both words drain before fence
-completion. With asynchronous clocks, it checks the store response held
-before fence entry.
+completion. The sibling-store sweep writes the two
+halves of one BRAM row in both orders, varying the delay and issuing zero,
+one or five preceding stores. Each trial checks port-B strobes, a drained
+writer at each store, the port-A `MirrorRead` sample and instruction writes,
+and the execution result after FENCE.I. A program-buffer word store also
+presents AW and W together while a fetch holds the local port. The jump to
+the store stub depends on the countdown reaching zero, preserving the cold
+fetch window across loop-branch mispredictions. The test accepts AW before
+`dmcontrol.ndmreset` clears Debug Mode and W afterwards.
+Both this case and its no-reset control require one mirror push, updated
+data and execution of the new instruction. `debug_fence_async` runs the
+patch and sibling-store checks with `FROST_CPU_PERIOD_PS=7000`.
 `debug_progbuf` checks abstract register transfers, both autoexec data
 halves, explicit and implicit breaks, precise exceptions, and Debug Mode
 CSR access. It checks that WFI retires without a pending interrupt and
@@ -4056,8 +4073,9 @@ reset cancellation and reset release with a stopped clock. The reset pair
 bench also steps each clock separately to check asynchronous assertion
 and the one-edge lead of each synchronized reset tap. The explicit
 `soc_axil_async_1300`, `soc_axil_async_3000` and `soc_axil_async_7000`
-targets check register mapping, subsystem reset and fabric reset across the
-CPU boundary at those CPU periods in ps, with a SoC period of 3000 ps. The
+targets check register mapping, subsystem reset, fabric reset, and
+AWUSER-tagged Debug-Mode store mirroring across core reset at those CPU
+periods in ps, with a SoC period of 3000 ps. The
 7000 ps configuration runs in the unit-test CI job. These targets and
 common-clock `soc_axil` check that a debug write to the unmapped address
 `0x4003_1000` returns one stable DECERR response across an external core

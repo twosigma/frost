@@ -493,12 +493,13 @@ FIFO head can read and write in isolated openings between loader accesses.
 It captures the word one clock after the read and writes on the first free
 edge after capture. A hart store into the program buffer also updates the
 corresponding bytes of `progbuf0` through `progbuf7` for DMI readback.
-FENCE.I waits for the mirror before invalidating fetch state.
-With asynchronous CPU and SoC clocks, the store response waits for both
-the mirror and the debug module's copy. The committed-store drain then
-supplies that ordering. For code in DDR, OpenOCD executes `fence.i` and refills obtain
-the patch through the home probe. Debug CSRs and `dret` are illegal outside Debug
-Mode.
+In both clock configurations, `soc_top`
+captures Debug Mode with the write address and keeps it across core reset.
+The local store response waits for the mirror and the module copy. This keeps younger
+stores away from the writer's BRAM read and orders the mirror before
+FENCE.I through the committed-store drain. For code in DDR, OpenOCD executes
+`fence.i` and refills obtain the patch through the home probe. Debug CSRs
+and `dret` are illegal outside Debug Mode.
 
 For OpenOCD, GDB, and VS Code use, see the
 [FPGA guide](../../fpga/README.md#vs-code-debugging).

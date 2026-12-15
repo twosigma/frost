@@ -360,7 +360,7 @@ module soc_top #(
     input logic [2:0] i_axi_awprot,
     input logic [3:0] i_axi_awqos,
     input logic [3:0] i_axi_awregion,
-    input logic [AXI_USER_BITS-1:0] i_axi_awuser,
+    input logic [AXI_USER_BITS-1:0] i_axi_awuser,  // CPU USER is unused. The SoC tags AW below.
     input logic i_axi_wvalid,
     output logic o_axi_wready,
     input logic [L2_LINE_BYTES*8-1:0] i_axi_wdata,
@@ -782,7 +782,7 @@ module soc_top #(
   logic msi_ready;
   logic local_valid, local_ready, local_write, local_error;
   logic [AXI_USER_BITS-1:0] local_req_user;
-  logic local_debug_q, local_mirror_aborted_q;
+  logic local_debug_q, local_mirror_q, local_mirror_aborted_q;
   logic [riscv_pkg::PhysAddrBits-1:0] local_addr;
   logic [2:0] local_state_q;
   // Svpbmt: an access to the uncached alias of DDR (riscv_pkg "Svpbmt"). It
@@ -922,7 +922,6 @@ module soc_top #(
   logic [63:0] dbg_data, dbg_data_wdata;
   logic dbg_bram_store;
   logic [31:0] dbg_bram_store_addr;
-  logic [7:0] dbg_bram_store_strb;
   // A fabric reset discards transport ownership, so reset CPU owners too.
   if (ASYNC_CPU_CLOCK) begin : gen_soc_cpu_reset_async
     assign soc_cpu_rst = rst_core || soc_axi_rst;
@@ -1114,10 +1113,9 @@ module soc_top #(
       .i_dmi_resp_op(dmi_resp_op)
   );
 
-  // Slice writer requests: the Debug-Mode store mirror has priority over the
-  // debug module's own word writes. The mirror cannot wait (a refused push is
-  // a sticky command error); the module's writes can. A dword store mirrors
-  // both words: word 0 this cycle, word 1 from a one-deep hold on the next.
+  // A Debug-Mode BRAM store waits for the writer before updating port B.
+  // Its mirror has priority over debug module writes on that edge. A dword
+  // store pushes word 0 first and holds word 1 until the writer accepts it.
   logic slice_req_valid, slice_req_mirror, slice_req_ready, slice_all_done;
   logic [MemByteAddrWidth-1:2] slice_req_word_addr;
   logic [31:0] slice_req_data;
@@ -1129,18 +1127,18 @@ module soc_top #(
   logic mirror_now_valid, mirror_lo, mirror_hi, mirror_overflow;
   logic [MemByteAddrWidth-1:2] mirror_now_addr;
   wire use_incoming_payload = local_state_q == 0;
-  wire store_debug_mode = ASYNC_CPU_CLOCK ?
-      (use_incoming_payload ? local_req_user[0] : local_debug_q) : dbg_debug_mode;
-  // dbg_bram_store is the OR of dbg_bram_store_strb (cpu_ooo), so either
-  // half's strobes imply it.
-  assign mirror_lo = store_debug_mode && (|dbg_bram_store_strb[3:0]);
-  assign mirror_hi = store_debug_mode && (|dbg_bram_store_strb[7:4]);
+  // Only staged stores can carry the tag. Keep the incoming AXI payload
+  // and fast-path arbitration out of the mirror request.
+  logic staged_bram_store;
+  logic [7:0] local_wstrb;
+  logic [63:0] local_wdata;
+  wire mirror_store = staged_bram_store && local_debug_q;
+  assign mirror_lo = mirror_store && (|local_wstrb[3:0]);
+  assign mirror_hi = mirror_store && (|local_wstrb[7:4]);
   // Mirror the held word 1 first, else the new store's word 0 or lone word 1.
-  // mirror_lo || mirror_hi equals store_debug_mode && dbg_bram_store.
-  assign mirror_now_valid = mirror_hold_valid_q || (store_debug_mode && dbg_bram_store);
+  assign mirror_now_valid = mirror_hold_valid_q || mirror_lo || mirror_hi;
   assign mirror_now_addr = mirror_hold_valid_q ? mirror_hold_addr_q :
-      mirror_lo ? {dbg_bram_store_addr[MemByteAddrWidth-1:3], 1'b0} :
-                  {dbg_bram_store_addr[MemByteAddrWidth-1:3], 1'b1};
+      {local_addr[MemByteAddrWidth-1:3], !mirror_lo};
   // Overflow: the writer refused this cycle's push, or a new store arrived
   // while the hold was still occupied (a dword store needs both the slot and
   // the hold).
@@ -1162,7 +1160,7 @@ module soc_top #(
         .i_rst  (debug_soc_rst),
         .i_push (mirror_lo && mirror_hi && slice_req_ready),
         .i_pop  (slice_req_ready),
-        .i_addr ({dbg_bram_store_addr[MemByteAddrWidth-1:3], 1'b1}),
+        .i_addr ({local_addr[MemByteAddrWidth-1:3], 1'b1}),
         .o_valid(mirror_hold_valid_q),
         .o_addr (mirror_hold_addr_q)
     );
@@ -1209,8 +1207,8 @@ module soc_top #(
     ) stores (
         .i_src_clk  (i_clk),
         .i_src_rst  (debug_soc_rst),
-        .i_src_data ({dbg_bram_store_addr[31:3], data_memory_write_data, dbg_bram_store_strb}),
-        .i_src_valid(store_debug_mode && dbg_bram_store),
+        .i_src_data ({local_addr[31:3], local_wdata, local_wstrb}),
+        .i_src_valid(mirror_lo || mirror_hi),
         .o_src_ready(),
         .o_src_idle (dm_store_idle),
         .i_dst_clk  (core_clk),
@@ -1225,10 +1223,10 @@ module soc_top #(
     assign dm_store_idle = 1'b1;
     always_ff @(posedge i_clk) begin
       if (debug_soc_rst) dm_store_valid <= 1'b0;
-      else dm_store_valid <= store_debug_mode && dbg_bram_store;
-      dm_store_addr <= dbg_bram_store_addr[31:3];
-      dm_store_data <= data_memory_write_data;
-      dm_store_strb <= dbg_bram_store_strb;
+      else dm_store_valid <= mirror_lo || mirror_hi;
+      dm_store_addr <= local_addr[31:3];
+      dm_store_data <= local_wdata;
+      dm_store_strb <= local_wstrb;
     end
     assign dm_request_ready = slice_req_ready && !mirror_now_valid;
     assign dm_all_done = slice_all_done;
@@ -1242,16 +1240,15 @@ module soc_top #(
   wire boot_sram_slice_valid = (ENABLE_1G_ETH != 0) &&
       boot_sram_wr_req_q && !mirror_now_valid && !dm_soc_valid;
   assign slice_req_valid = mirror_now_valid || dm_soc_valid || boot_sram_slice_valid;
-  // In the asynchronous configuration each Debug-Mode store response waits
-  // for its mirror. The synchronous configuration waits at fence completion.
-  // Program-buffer writes also complete before the debug module issues GO.
-  // Registered for timing. A store requests its mirror on its write edge,
-  // before its response, and a fence starts only after the responses of
-  // older stores, so the registered value already includes their mirrors.
-  logic imem_sync_done_q;
-  always_ff @(posedge core_clk)
-    imem_sync_done_q <= ASYNC_CPU_CLOCK ? dm_all_done : slice_all_done && !slice_req_valid;
-  assign o_imem_sync_done = imem_sync_done_q;
+  // Keep the writer's counter comparison off the local access path.
+  // Include this edge's request (also the held upper word) so idle drops
+  // on the store edge, before the response state can sample it.
+  logic slice_idle_q, dm_idle_q;
+  always_ff @(posedge i_clk) slice_idle_q <= slice_all_done && !slice_req_valid;
+  always_ff @(posedge core_clk) dm_idle_q <= dm_all_done;
+  // Both clock configurations drain mirrors through the store response.
+  // The asynchronous fence sees debug module completion via its mailbox.
+  assign o_imem_sync_done = ASYNC_CPU_CLOCK ? dm_idle_q : slice_idle_q;
   assign slice_req_mirror = mirror_now_valid;
   assign slice_req_word_addr = mirror_now_valid ? mirror_now_addr :
       (ENABLE_1G_ETH == 0 || dm_soc_valid) ? dm_soc_addr : boot_sram_word_addr_q;
@@ -1427,24 +1424,26 @@ module soc_top #(
 
 
   logic local_req_write, local_req_error;
-  // debug_soc_rst drops the mirror's slice writes, so a store stops waiting for them.
-  wire debug_store_room = !ASYNC_CPU_CLOCK || !store_debug_mode || debug_soc_rst ||
-      (slice_req_ready && !mirror_hold_valid_q && dm_store_idle);
-  wire debug_store_done = !ASYNC_CPU_CLOCK || !local_debug_q || !local_write ||
-      debug_soc_rst || local_mirror_aborted_q ||
-      (slice_all_done && !mirror_hold_valid_q && dm_store_idle);
+  // Port A samples the entire dword during MirrorRead. Even a port-B write
+  // to the other half would make that read undefined. Start with an idle
+  // writer and retain the local port through completion of both words.
+  wire debug_store_done = !local_mirror_q || local_mirror_aborted_q ||
+      (slice_idle_q && dm_store_idle);
+  wire debug_store_room = !local_mirror_q || local_mirror_aborted_q ||
+      (slice_idle_q && slice_req_ready && dm_store_idle);
   logic [riscv_pkg::PhysAddrBits-1:0] local_req_addr;
   logic [2:0] local_req_size, local_req_prot;
   logic [63:0] local_req_wdata;
   logic [ 7:0] local_req_wstrb;
   logic [ 2:0] local_prot;
-  logic [63:0] local_wdata;
-  logic [ 7:0] local_wstrb;
   logic local_resp_valid, local_resp_ready;
   logic [L2_LINE_BYTES*8-1:0] local_resp_data;
   logic [1:0] local_resp_status;
   logic fast_bram_q;
-  logic fast_bram_request;
+  logic narrow_bram_request;
+  // The slave supplies zero USER on reads. Stage tagged stores so writer
+  // backpressure stays off the AXI ready path.
+  wire fast_bram_request = narrow_bram_request && !local_req_user[0];
   wire fast_bram_fire = local_valid && local_ready && fast_bram_request;
   logic [1:0] local_dword_q;
   wire local_line = local_size == 5 && local_instruction && !local_error;
@@ -1462,10 +1461,9 @@ module soc_top #(
       };
   end
   // The local bus's memories and devices are not reset by soc_axi_rst.
-  assign local_ready = local_state_q == 0 && !soc_axi_rst && debug_store_room;
-  // MMIO captures the chosen request before decoding or executing it. Narrow
-  // BRAM requests can access the synchronous RAM on acceptance; their response
-  // still waits for that read/write edge. Both paths retain the payload.
+  assign local_ready = local_state_q == 0 && !soc_axi_rst;
+  // MMIO and Debug-Mode BRAM stores execute from the captured request.
+  // Other narrow BRAM accesses still reach the RAM on acceptance.
   assign local_fire = local_state_q == 4 && !soc_axi_rst && debug_store_room &&
       (!ASYNC_CPU_CLOCK || !local_imsic_pending || soc_cpu_rst || msi_ready);
   assign local_bram = 64'(local_addr) < 64'(MEM_SIZE_BYTES);
@@ -1473,7 +1471,7 @@ module soc_top #(
   assign local_device = riscv_pkg::pma_device_ok(riscv_pkg::XLEN'(local_addr)) && !local_pbmt_alias;
   assign local_alias = (ENABLE_CACHED_TIER != 0) && local_pbmt_alias;
   assign local_instruction = local_prot[2];
-  assign local_ok = !local_error &&
+  assign local_ok = !local_error && !(local_mirror_q && local_mirror_aborted_q) &&
       (local_instruction ? !local_write && 64'(local_addr) < (64'd1 << ImemByteAddrWidth) :
        local_bram || local_device || local_alias);
   wire [riscv_pkg::PhysAddrBits-1:0] local_lane_addr = local_line ?
@@ -1491,7 +1489,7 @@ module soc_top #(
   assign data_memory_byte_write_enable = fast_bram_fire && local_req_write ?
       local_req_wstrb[7:0] : local_register_store ? local_wstrb : '0;
   wire fast_bram_store = fast_bram_fire && local_req_write;
-  wire staged_bram_store = local_fire && local_write && local_ok && local_bram;
+  assign staged_bram_store = local_fire && local_write && local_ok && local_bram;
   assign data_memory_bram_byte_write_enable =
       ({8{fast_bram_store}} & local_req_wstrb) | ({8{staged_bram_store}} & local_wstrb);
   assign data_memory_read_enable = local_fire && !local_write && local_ok && !local_instruction &&
@@ -1512,12 +1510,10 @@ module soc_top #(
   assign mmio_load_addr = local_addr[31:0];
   assign mmio_load_valid = local_state_q != 0;
   assign mmio_read_pulse = local_fire && !local_write && local_device && local_ok && !local_axil;
-  // Reduce each strobe candidate before selecting its launch, keeping the
-  // late AXI arbitration off a byte-mux/reduction chain into the CDC FIFO.
+  // Observe both BRAM paths independently of the mirror request.
   assign dbg_bram_store = (fast_bram_store && (|local_req_wstrb)) ||
       (staged_bram_store && (|local_wstrb));
   assign dbg_bram_store_addr = use_incoming_payload ? local_req_addr[31:0] : local_addr[31:0];
-  assign dbg_bram_store_strb = data_memory_bram_byte_write_enable;
 
 `ifndef SYNTHESIS
 `ifdef FORMAL
@@ -1532,12 +1528,13 @@ module soc_top #(
     if (bram_check_armed && !soc_axi_rst) begin
       if (local_valid)
         p_fast_bram_decode :
-        assert (fast_bram_request == (!local_req_error && !local_req_prot[2] &&
+        assert (narrow_bram_request == (!local_req_error && !local_req_prot[2] &&
             local_req_size <= 3 && 64'(local_req_addr) < 64'(MEM_SIZE_BYTES)));
       assert (data_memory_bram_byte_write_enable ==
           ((fast_bram_fire || local_bram) ? data_memory_byte_write_enable : 8'b0));
       assert (dbg_bram_store == (|data_memory_bram_byte_write_enable));
       if (dbg_bram_store) assert (dbg_bram_store_addr == data_memory_address[31:0]);
+      if (mirror_store) assert (slice_all_done && !mirror_hold_valid_q && slice_req_ready);
       if (local_fire && local_instruction)
         assert (fetch_pa_word0 == {data_memory_address[31:3], 3'b000} &&
                 fetch_pa_word1 == {data_memory_address[31:3], 3'b100});
@@ -1570,7 +1567,8 @@ module soc_top #(
         local_resp_data <= 0;
         local_write <= local_req_write;
         local_debug_q <= local_req_user[0];
-        local_mirror_aborted_q <= ASYNC_CPU_CLOCK && debug_soc_rst;
+        local_mirror_q <= narrow_bram_request && local_req_user[0];
+        local_mirror_aborted_q <= debug_soc_rst;
         local_error <= local_req_error;
         local_addr <= local_req_addr;
         local_size <= local_req_size;
@@ -1613,12 +1611,11 @@ module soc_top #(
       end
       // External reset cancels the slice writer. A discarded mirror is an
       // error, even when the data copy has already accepted the store.
-      if (ASYNC_CPU_CLOCK && local_debug_q && local_write &&
-          (local_state_q == 1 || local_state_q == 2 || local_state_q == 4)) begin
+      if (local_debug_q && (local_state_q == 1 || local_state_q == 2 || local_state_q == 4)) begin
         if (debug_soc_rst) local_mirror_aborted_q <= 1'b1;
         // On the decode edge, local_ok describes this request before its status is latched.
         if ((debug_soc_rst || local_mirror_aborted_q) &&
-            (local_state_q == 4 ? local_ok : local_resp_status != 2'b11)) begin
+            (local_state_q == 4 ? (local_ok || local_mirror_q) : local_resp_status != 2'b11)) begin
           local_resp_status <= 2'b10;
         end
       end
@@ -3087,20 +3084,18 @@ AxilPorts
   logic [2-1:0] mem_rresp;
   logic mem_rlast;
   logic [AXI_USER_BITS-1:0] mem_ruser;
+  // cpu_axi_master drives AWUSER to zero. Tag the first presentation of
+  // AW here, before any CDC or address buffering. Only fabric reset can
+  // cancel a stalled address, even if core reset clears Debug Mode.
   logic aw_debug_hold_q, aw_debug_q;
   wire [AXI_USER_BITS-1:0] aw_debug_user =
       AXI_USER_BITS'(aw_debug_hold_q ? aw_debug_q : i_debug_mode);
-  if (ASYNC_CPU_CLOCK) begin : gen_debug_write_tag
-    always_ff @(posedge core_clk) begin
-      if (o_cpu_axi_rst) aw_debug_hold_q <= 1'b0;
-      else begin
-        aw_debug_hold_q <= i_axi_awvalid && !o_axi_awready;
-        if (!aw_debug_hold_q) aw_debug_q <= i_debug_mode;
-      end
+  always_ff @(posedge core_clk) begin
+    if (o_cpu_axi_rst) aw_debug_hold_q <= 1'b0;
+    else begin
+      aw_debug_hold_q <= i_axi_awvalid && !o_axi_awready;
+      if (!aw_debug_hold_q) aw_debug_q <= i_debug_mode;
     end
-  end else begin : gen_debug_write_tag_unused
-    assign aw_debug_hold_q = 1'b0;
-    assign aw_debug_q = 1'b0;
   end
   if (ASYNC_CPU_CLOCK) begin : gen_memory_cdc
     axi_cdc #(
@@ -3215,7 +3210,7 @@ AxilPorts
     assign mem_awprot = '0;
     assign mem_awqos = '0;
     assign mem_awregion = '0;
-    assign mem_awuser = '0;
+    assign mem_awuser = aw_debug_user;
     assign mem_wvalid = '0;
     assign o_axi_wready = mem_wready;
     assign mem_wdata = '0;
@@ -3255,7 +3250,7 @@ AxilPorts
       .USER_BITS(AXI_USER_BITS),
       .DDR_BASE(64'(CACHED_BASE)),
       .DDR_BYTES(CACHED_SIZE_BYTES),
-      .LOCAL_USER_ENABLE(ASYNC_CPU_CLOCK),
+      .LOCAL_USER_ENABLE(1'b1),
       .MEM_SIZE_BYTES(MEM_SIZE_BYTES)
   ) bus_slave (
       .i_clk,
@@ -3269,7 +3264,7 @@ AxilPorts
       .o_local_wdata(local_req_wdata),
       .o_local_wstrb(local_req_wstrb),
       .o_local_error(local_req_error),
-      .o_local_fast_bram(fast_bram_request),
+      .o_local_fast_bram(narrow_bram_request),
       .o_local_user(local_req_user),
       .i_local_resp_valid(local_resp_valid),
       .o_local_resp_ready(local_resp_ready),
@@ -3287,7 +3282,7 @@ AxilPorts
       .i_axi_awprot(ASYNC_CPU_CLOCK ? mem_awprot : i_axi_awprot),
       .i_axi_awqos(ASYNC_CPU_CLOCK ? mem_awqos : i_axi_awqos),
       .i_axi_awregion(ASYNC_CPU_CLOCK ? mem_awregion : i_axi_awregion),
-      .i_axi_awuser(ASYNC_CPU_CLOCK ? mem_awuser : i_axi_awuser),
+      .i_axi_awuser(mem_awuser),
       .i_axi_wvalid(ASYNC_CPU_CLOCK ? mem_wvalid : i_axi_wvalid),
       .o_axi_wready(mem_wready),
       .i_axi_wdata(ASYNC_CPU_CLOCK ? mem_wdata : i_axi_wdata),

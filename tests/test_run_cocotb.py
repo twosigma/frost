@@ -2862,8 +2862,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="debug_target",
         description=(
-            "Program-buffer BRAM and cached patches, isolated mirror slots and fence completion"
+            "Program-buffer BRAM and cached patches, isolated mirror slots, FENCE.I, "
+            "sibling stores and a core reset between AW and W acceptance"
         ),
+    ),
+    "debug_fence_async": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_fence",
+        hdl_toplevel_module="frost",
+        app_name="debug_target",
+        description=(
+            "Program-buffer BRAM and sibling-word mirror checks under an asynchronous CPU clock"
+        ),
+        include_in_pytest=False,
+        extra_env=(("FROST_CPU_PERIOD_PS", "7000"),),
     ),
     "debug_progbuf_btb_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_progbuf_btb",
@@ -7263,7 +7274,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="soc_top",
         description=(
             "SoC register mapping, empty FIFO reads, CPU backpressure, "
-            "debug gap-write BRESP across core reset and alias recovery after an accepted-transfer reset, plus narrow MMIO stores"
+            "debug gap-write BRESP across core reset and alias recovery after an accepted-transfer reset, narrow MMIO stores and tagged BRAM mirrors across AW stalls and reset"
         ),
         verilator_extra_args=("-GENABLE_CACHED_TIER=1", "-GUSE_BEHAVIORAL_DDR=0"),
     ),
@@ -7273,7 +7284,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="soc_top",
             description=(
                 "AXI4-Lite registers, debug gap-write BRESP across core reset and "
-                "accepted alias-transfer reset recovery across the asynchronous CPU memory boundary, plus narrow MMIO stores"
+                "accepted alias-transfer reset recovery across the asynchronous CPU memory boundary, narrow MMIO stores and tagged BRAM mirrors across AW stalls and reset"
             ),
             verilator_extra_args=(
                 "-GENABLE_CACHED_TIER=1",
