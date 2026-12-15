@@ -907,6 +907,192 @@ LOCAL_FORMAL_TARGETS.extend(
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
     FormalTarget(
+        "coherence_grant_timing.sby",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+        tasks=(
+            "edges_pair_bmc",
+            "edges_pair_cover",
+            "edges_upper_zero_bmc",
+            "edges_upper_zero_cover",
+            "edges_arrival_bmc",
+            "edges_arrival_cover",
+            "edges_attached_bmc",
+            "edges_attached_cover",
+            "edges_snapshot_bmc",
+            "edges_snapshot_cover",
+            "edges_pending_bmc",
+            "edges_pending_freeze_cover",
+            "pair_busy_bmc",
+            "pair_busy_cover",
+            "gp_attached_cover",
+            "pair_alt_w1_l32_s0_bmc",
+            "pair_alt_w1_l32_s0_cover",
+            "pair_alt_w1_l32_s2_bmc",
+            "pair_alt_w1_l32_s2_cover",
+            "pair_alt_w1_l64_s0_bmc",
+            "pair_alt_w1_l64_s0_cover",
+            "pair_alt_w1_l64_s2_bmc",
+            "pair_alt_w1_l64_s2_cover",
+            "pair_alt_w4_l32_s0_bmc",
+            "pair_alt_w4_l32_s0_cover",
+            "pair_alt_w4_l32_s2_bmc",
+            "pair_alt_w4_l32_s2_cover",
+            "pair_alt_w4_l64_s0_bmc",
+            "pair_alt_w4_l64_s0_cover",
+            "pair_alt_w4_l64_s2_bmc",
+            "pair_alt_w4_l64_s2_cover",
+        ),
+    ),
+    FormalTarget(
+        "coherence_grant_line_history.sby",
+        "L1D grant line history for scalar writes after a zero-line allocation",
+        tasks=(
+            "line_scalar_cover",
+            "line32_scalar_cover",
+        ),
+    ),
+    FormalTarget(
+        "coherence_grant_stall.sby",
+        "Completion and release stalls on L1D grants",
+        tasks=("stall_cover",),
+    ),
+    FormalTarget(
+        "dma_fault.sby",
+        "Cold DMA read fault with one stalled grant and matching error completion",
+        tasks=("dma_fault_bmc",),
+    ),
+    FormalTarget(
+        "store_link_history.sby",
+        "Linked store serialization and writeback pressure for the selected byte",
+        tasks=(
+            "link_conflict_first_bmc",
+            "link_conflict_second_bmc",
+            "link_put_first_bmc",
+            "link_put_second_bmc",
+        ),
+    ),
+    FormalTarget(
+        "maintenance_production_cross.sby",
+        "Production cache maintenance through delayed rewrite, discard and consecutive fences",
+        tasks=(
+            "maint_cross_prod_bmc",
+            "maint_cross_prod_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_csr_ring.sby",
+        "CSR token wrap across vector retirement and recovery",
+        tasks=("fp_ring_cover",),
+    ),
+    FormalTarget(
+        "vec_scalar_wrap.sby",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+        tasks=(
+            "vscalar_wrap_nc_bmc",
+            "vscalar_wrap_nc_cover",
+            "vscalar_wrap_io_bmc",
+            "vscalar_wrap_io_cover",
+            "vscalar_wrap_cached_bmc",
+            "vscalar_wrap_cached_cover",
+        ),
+    ),
+    FormalTarget(
+        "fetch_accepted.sby",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+        tasks=(
+            "fetch_accepted_fetch_error_ownership_base_cover",
+            "fetch_accepted_fetch_error_ownership_direct_cover",
+            "fetch_accepted_fetch_shadow_capture_base_cover",
+            "fetch_accepted_fetch_shadow_capture_victim0_cover",
+            "fetch_accepted_fetch_shadow_capture_victim1_cover",
+            "fetch_accepted_fetch_shadow_capture_direct_cover",
+            "fetch_accepted_fetch_shadow_capture_pair_cover",
+            "fetch_accepted_fetch_shadow_capture_pair_direct_cover",
+            "fetch_accepted_fetch_shadow_capture_pair_uncached_bmc",
+            "fetch_accepted_fetch_shadow_capture_pair_uncached_cover",
+        ),
+    ),
+    FormalTarget(
+        "fp_pipe_full_reuse.sby",
+        "Pipelined FP credit saturation and tag reuse through a real double divide",
+        tasks=(
+            "fp_pipe_full_reuse_bmc",
+            "fp_pipe_full_reuse_cover",
+        ),
+    ),
+    FormalTarget(
+        "rs_fold_delivery.sby",
+        "Deferred slot-two operand delivery across partial recovery and stale dispatch",
+        tasks=("rs_fold_delivery_cover",),
+    ),
+    FormalTarget(
+        "rs_mem_history.sby",
+        "Real-RAM MEM reservation station issue at the last row, hold and reuse",
+        tasks=(
+            "mem_onehot_history_bmc",
+            "mem_onehot_history_cover",
+        ),
+    ),
+    FormalTarget(
+        "rs_b2b_admission16.sby",
+        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
+        tasks=(
+            "prove16",
+            "cover16",
+        ),
+    ),
+    FormalTarget(
+        "coherence_control_cover.sby",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+        tasks=(
+            "coh_atomic_select_cover",
+            "coh_atomic_select_wide_cover",
+            "coh_atomic_pair_cover",
+            "coh_atomic_pair_wide_cover",
+            "coh_c_payload_cover",
+            "coh_c_payload_wide_cover",
+            "coh_arbiter_result_cover",
+            "coh_atomic_guard_cover",
+            "coh_atomic_guard_sources_cover",
+            "coh_read_flags_cover",
+            "coh_read_select_cover",
+            "coh_read_select64_cover",
+            "coh_read_select_xilinx_cover",
+            "coh_read_select64_xilinx_cover",
+            "coh_grant_select2_cover",
+            "coh_grant_select4_cover",
+            "coh_grant_select8_cover",
+            "coh_read_owners1_cover",
+            "coh_read_owners3_cover",
+            "coh_read_owners4_cover",
+            "coh_read_owners8_cover",
+            "coh_miss_credit1_cover",
+            "coh_miss_credit3_cover",
+            "coh_miss_credit4_cover",
+            "coh_miss_credit8_cover",
+        ),
+    ),
+    FormalTarget(
+        "coherence_completion_history.sby",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+        tasks=(
+            "coh_completions_pairs_cover",
+            "coh_completions_fast_partition_cover",
+            "coh_completions_history_plain_cover",
+            "coh_completions_history_pairs_cover",
+            "coh_completions_history_partition_cover",
+            "coh_completions_history_partition2_cover",
+            "coh_completions_history_fast_cover",
+            "coh_completions_history_fast_late_cover",
+            "coh_completions_history_fast_partition_cover",
+        ),
+    ),
+    FormalTarget(
+        "rob_replay_history.sby",
+        "ROB replay, stalled link delivery and reallocation with both CDB permutations",
+        tasks=("f071_local_cover",),
+    ),
+    FormalTarget(
         "vec_unit_csr_memory.sby",
         "FP CSR ownership through posted stores, two memory contexts, retirement "
         "and full flush, including the idle-cycle flag publication",
@@ -1746,6 +1932,7 @@ FORMAL_TARGETS = [
             "coh_home_control_partition_fast_d_bmc",
             "coh_home_control_partition_fast_d_cover",
             "coh_home_fill_cover",
+            "coh_home_fill_result_cover",
             "coh_home_cmo_cover",
             "coh_home_cmo_fast_cover",
             "coh_home_wb_prove",
@@ -3803,6 +3990,404 @@ LOCAL_FORMAL_TARGETS.extend(
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    (
+        "edges_pair_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "edges_pair_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "edges_upper_zero_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "edges_upper_zero_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "edges_arrival_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "edges_arrival_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "edges_attached_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "edges_attached_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "edges_snapshot_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "edges_snapshot_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "edges_pending_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "edges_pending_freeze_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_busy_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_busy_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "gp_attached_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l32_s0_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l32_s0_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l32_s2_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l32_s2_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l64_s0_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l64_s0_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l64_s2_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l64_s2_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l32_s0_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l32_s0_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l32_s2_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l32_s2_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l64_s0_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l64_s0_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l64_s2_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l64_s2_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "line_scalar_cover",
+        "L1D grant line history for scalar writes after a zero-line allocation",
+    ),
+    (
+        "line32_scalar_cover",
+        "L1D grant line history for scalar writes after a zero-line allocation",
+    ),
+    ("stall_cover", "Completion and release stalls on L1D grants"),
+    (
+        "dma_fault_bmc",
+        "Cold DMA read fault with one stalled grant and matching error completion",
+    ),
+    (
+        "link_conflict_first_bmc",
+        "Linked store serialization and writeback pressure for the selected byte",
+    ),
+    (
+        "link_conflict_second_bmc",
+        "Linked store serialization and writeback pressure for the selected byte",
+    ),
+    (
+        "link_put_first_bmc",
+        "Linked store serialization and writeback pressure for the selected byte",
+    ),
+    (
+        "link_put_second_bmc",
+        "Linked store serialization and writeback pressure for the selected byte",
+    ),
+    (
+        "maint_cross_prod_bmc",
+        "Production cache maintenance through delayed rewrite, discard and consecutive fences",
+    ),
+    (
+        "maint_cross_prod_cover",
+        "Production cache maintenance through delayed rewrite, discard and consecutive fences",
+    ),
+    ("fp_ring_cover", "CSR token wrap across vector retirement and recovery"),
+    (
+        "vscalar_wrap_nc_bmc",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
+        "vscalar_wrap_nc_cover",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
+        "vscalar_wrap_io_bmc",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
+        "vscalar_wrap_io_cover",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
+        "vscalar_wrap_cached_bmc",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
+        "vscalar_wrap_cached_cover",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
+        "fetch_accepted_fetch_error_ownership_base_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_error_ownership_direct_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_base_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_victim0_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_victim1_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_direct_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_pair_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_pair_direct_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_pair_uncached_bmc",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_pair_uncached_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fp_pipe_full_reuse_bmc",
+        "Pipelined FP credit saturation and tag reuse through a real double divide",
+    ),
+    (
+        "fp_pipe_full_reuse_cover",
+        "Pipelined FP credit saturation and tag reuse through a real double divide",
+    ),
+    (
+        "rs_fold_delivery_cover",
+        "Deferred slot-two operand delivery across partial recovery and stale dispatch",
+    ),
+    (
+        "mem_onehot_history_bmc",
+        "Real-RAM MEM reservation station issue at the last row, hold and reuse",
+    ),
+    (
+        "mem_onehot_history_cover",
+        "Real-RAM MEM reservation station issue at the last row, hold and reuse",
+    ),
+    (
+        "prove16",
+        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
+    ),
+    (
+        "cover16",
+        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
+    ),
+    (
+        "coh_atomic_select_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_atomic_select_wide_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_atomic_pair_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_atomic_pair_wide_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_c_payload_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_c_payload_wide_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_arbiter_result_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_atomic_guard_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_atomic_guard_sources_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_flags_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_select_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_select64_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_select_xilinx_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_select64_xilinx_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_grant_select2_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_grant_select4_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_grant_select8_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_owners1_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_owners3_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_owners4_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_owners8_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_miss_credit1_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_miss_credit3_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_miss_credit4_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_miss_credit8_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_completions_pairs_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_fast_partition_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_plain_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_pairs_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_partition_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_partition2_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_fast_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_fast_late_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_fast_partition_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_home_fill_result_cover",
+        "Concurrent engine and memory-fill results in the composed home",
+    ),
+    (
+        "f071_local_cover",
+        "ROB replay, stalled link delivery and reallocation with both CDB permutations",
+    ),
     ("onehot_bmc", "Memory one-hot index candidate checks"),
     ("onehot_prove", "Memory one-hot index candidate induction"),
     (
@@ -10139,7 +10724,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_home": (
         "not converted: memory_map and opt without -keepdc; no setundef",
         {
-            "coh_home_control_prove coh_home_control64_prove coh_home_control_partition_prove coh_home_control_fast_prove coh_home_control64_fast_prove coh_home_control_partition_fast_prove coh_home_fill_cover coh_home_cmo_cover coh_home_wb_prove coh_home_victim_cover coh_home_error_cover coh_home_prefetch_cover coh_home_dispatch_cover coh_home_fast_cover": [
+            "coh_home_control_prove coh_home_control64_prove coh_home_control_partition_prove coh_home_control_fast_prove coh_home_control64_fast_prove coh_home_control_partition_fast_prove coh_home_fill_cover coh_home_fill_result_cover coh_home_cmo_cover coh_home_wb_prove coh_home_victim_cover coh_home_error_cover coh_home_prefetch_cover coh_home_dispatch_cover coh_home_fast_cover": [
                 "memory_map",
                 "opt",
             ],

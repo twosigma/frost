@@ -10,3 +10,6 @@
 # Frozen source for the complete integer station comparison.
 !rs_int_reference/
 !rs_int_reference/*
+
+# Companion SBY configurations awaiting a measured budget or trace review.
+!investigations/
