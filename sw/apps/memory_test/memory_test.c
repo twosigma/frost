@@ -21,6 +21,11 @@
 #include "uart.h"
 #include <stdint.h>
 
+/* Force a gap before small data. The BRAM startup copy must retain it. */
+static volatile uint32_t data_words[3] __attribute__((section(".data.startup"))) = {1, 2, 3};
+static volatile uint64_t small_word __attribute__((section(".sdata.startup"), aligned(16))) =
+    UINT64_C(0x123456789abcdef0);
+
 static uint32_t tests_passed = 0;
 static uint32_t tests_failed = 0;
 
@@ -44,10 +49,6 @@ static void test_arena_alloc(void)
     check("arena created", arena.start != 0);
     check("arena position zero", arena.pos == 0);
     check("arena capacity correct", arena.capacity == 1024);
-
-    arena_t too_large = arena_alloc(UINT32_MAX);
-    check("oversized arena rejected", too_large.start == NULL);
-    check("failed arena has zero capacity", too_large.capacity == 0);
 }
 
 static void test_arena_push(void)
@@ -233,9 +234,15 @@ static void test_malloc_coalescing(void)
     /* Refill the merged region exactly: three payloads and two reclaimed
      * metadata slots, or 80 bytes on LP64. */
     size_t granule = 2 * sizeof(void *);
-    void *combined = malloc(3u * (granule + 16u) - granule);
+    size_t size = 3u * (granule + 16u) - granule;
+    void *combined = malloc(size);
     check("both neighbors combined", combined == left);
-    check("neighbor remains intact", ((unsigned char *) canary)[0] == 0x5A);
+    if (combined != NULL)
+        memset(combined, 0xA5, size);
+    int intact = 1;
+    for (size_t i = 0; i < 16; i++)
+        intact &= ((unsigned char *) canary)[i] == 0x5A;
+    check("neighbor remains intact", intact);
 
     free(combined);
     free(canary);
@@ -245,21 +252,28 @@ static void test_free(void)
 {
     uart_printf("\n=== free ===\n");
 
+    /* The preceding test freed four adjacent 16-byte blocks. Hold two
+     * blocks' worth so p1 is the only free slot while p2 is live. */
+    size_t pair_size = 2 * 16 + 2 * sizeof(void *);
+    void *guard = malloc(pair_size);
     void *p1 = malloc(16);
     void *p2 = malloc(16);
-    check("p1 allocated", p1 != 0);
-    check("p2 allocated", p2 != 0);
+    uintptr_t first = (uintptr_t) p1;
+    uintptr_t second = (uintptr_t) p2;
+    /* First fit carves from the high end of a free slot. */
+    check("distinct live blocks",
+          second != 0 && second + 16 <= first && first + 16 <= (uintptr_t) guard);
 
     free(p1);
-    check("p1 freed", 1); /* No crash means success */
-
-    /* Should come from the freelist. */
     void *p3 = malloc(16);
-    check("p3 allocated", p3 != 0);
+    check("reused p1 while p2 is live", p3 != NULL && (uintptr_t) p3 == first);
 
     free(p2);
     free(p3);
-    check("all freed", 1);
+    void *pair = malloc(pair_size);
+    check("both blocks reusable together", pair != NULL && (uintptr_t) pair == second);
+    free(pair);
+    free(guard);
 }
 
 static void test_malloc_reuse(void)
@@ -267,25 +281,44 @@ static void test_malloc_reuse(void)
     uart_printf("\n=== malloc reuse ===\n");
 
     void *blocks[4];
+    uintptr_t addresses[4];
     for (int i = 0; i < 4; i++) {
         blocks[i] = malloc(8);
+        addresses[i] = (uintptr_t) blocks[i];
         check("block allocated", blocks[i] != 0);
+        for (int j = 0; j < i; j++) {
+            check("live blocks disjoint",
+                  addresses[i] + 8 <= addresses[j] || addresses[j] + 8 <= addresses[i]);
+        }
     }
 
     for (int i = 0; i < 4; i++) {
         free(blocks[i]);
     }
 
-    /* Should come from the freelist. */
+    /* Reuse each old address once, in any order. */
     void *new_blocks[4];
+    unsigned reused = 0;
     for (int i = 0; i < 4; i++) {
         new_blocks[i] = malloc(8);
-        check("realloc non-null", new_blocks[i] != 0);
+        for (int j = 0; j < 4; j++) {
+            if (new_blocks[i] != NULL && (uintptr_t) new_blocks[i] == addresses[j])
+                reused |= 1u << j;
+        }
     }
+    check("all four blocks reused", reused == 0xF);
 
     for (int i = 0; i < 4; i++) {
         free(new_blocks[i]);
     }
+}
+
+static int pattern_intact(const unsigned char *block, size_t size)
+{
+    for (size_t i = 0; i < size; i++)
+        if (block[i] != (unsigned char) i)
+            return 0;
+    return 1;
 }
 
 static void test_calloc_realloc(void)
@@ -315,7 +348,9 @@ static void test_calloc_realloc(void)
         free(zeroed);
         return;
     }
-    check("realloc grow preserves data", grown[0] == 0 && grown[31] == 31);
+    check("realloc grow preserves data", pattern_intact(grown, 32));
+    for (int i = 32; i < 80; i++)
+        grown[i] = (unsigned char) i;
 
     void *failed = realloc(grown, SIZE_MAX);
     check("realloc overflow rejected", failed == NULL);
@@ -323,7 +358,7 @@ static void test_calloc_realloc(void)
         free(failed);
         return;
     }
-    check("failed realloc preserves original", grown[1] == 1 && grown[31] == 31);
+    check("failed realloc preserves original", pattern_intact(grown, 80));
     free(grown);
 }
 
@@ -351,13 +386,15 @@ static void test_realloc_exact_fit(void)
         }
     }
     check("heap exhausted", _sbrk(1) == NULL);
+    arena_t too_large = arena_alloc(UINT32_MAX);
+    check("oversized arena rejected", too_large.start == NULL);
+    check("failed arena has zero capacity", too_large.capacity == 0);
     free(hole);
 
     /* Twice the old payload (4096) fits nowhere; 2064 fits the hole exactly. */
     unsigned char *grown = realloc(block, 2064);
     check("realloc falls back to the exact size", grown == hole);
-    check("exact-size realloc preserves data",
-          grown != NULL && grown[0] == 0 && grown[1] == 1 && grown[2047] == 0xFF);
+    check("exact-size realloc preserves data", grown != NULL && pattern_intact(grown, 2048));
 }
 
 int main(void)
@@ -365,6 +402,8 @@ int main(void)
     uart_printf("Memory Library Test Suite\n");
     uart_printf("=========================\n");
 
+    check("initialized data across alignment gap",
+          data_words[2] == 3 && small_word == UINT64_C(0x123456789abcdef0));
     test_arena_alloc();
     test_arena_push();
     test_arena_push_zero();

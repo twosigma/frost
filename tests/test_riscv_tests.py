@@ -16,31 +16,63 @@
 
 """Run self-checking riscv-tests ISA tests and benchmarks on FROST.
 
-Tests report <<PASS>> or <<FAIL>> through UART; no signature comparison is
-needed. Run in the frost image from the repository root, cleaning tests/
-before each invocation:
+Each case needs a passing cocotb report and a terminal <<PASS>> on the
+guest UART. A <<FAIL>> on the guest UART fails the case. The ISA runner
+checks the UART verdict without a signature comparison. Physical ISA tests use a labeled
+exit ECALL with a7=93. In rv64mi/scall the preceding U-mode ECALL must reach
+the test's M-mode handler. In rv64si/csr the supervisor checks the user exit
+before relaying it. Paged tests pass with a0=1 at the user pass site, and F/D
+tests must reach their expected final case. Only the rv64ui/simple boot test
+and the rv64si/wfi progress test are unnumbered.
+The runner also reconciles the pinned source inventory and checks the
+terminal TESTNUM recorded before the UART pass marker. Makefile.bench
+stages local drivers for the warmup and result checks.
 
+The X3 DDR p Svnapot adapter checks both UART and a low RAM signature.
+Run it in the frost image with the pinned riscv-tests checkout installed.
+
+    ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64ssvnapot/napot --mem-config ddr --env p
+
+Run these commands in the frost image from the repository root. Clean
+tests/ before each cocotb invocation.
+
+    ./scripts/frost.py run pytest tests/test_riscv_test_exits.py
     ./scripts/frost.py run make -C tests clean
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --suites rv64ui rv64um
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64ui/add
+    ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64si/dirty --mem-config ddr --env p
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --benchmarks median qsort
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all-benchmarks
+    ./scripts/frost.py run pytest tests/test_riscv_benchmark_checks.py
     ./scripts/frost.py run pytest tests/test_riscv_tests.py -v -m slow
+
+The pinned rv64ua/lrsc case uses LR.W and SC.W. Its disabled granule
+case provides no reservation-size evidence. The AMOs, rv64mzicbo/zero
+and DDR rv64si/icache-alias also remain in their upstream suites. Run
+./scripts/frost.py cocotb rva23_cached_memory separately for the FROST
+cache-block, fetch and atomic profile tests under coherent DMA.
 """
 
 import argparse
+import json
 import os
+import re
 import subprocess
 import sys
+from collections import Counter
+from contextlib import chdir
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import pytest
 
+from coverage_report import record_run
+
 import suite_guard
-from test_run_cocotb import CocotbRunner, run_in_process_group
+from test_run_cocotb import CocotbRunner, check_simulation_report, run_in_process_group
 
 # Directory layout
 TESTS_DIR = Path(__file__).parent.resolve()
@@ -50,7 +82,7 @@ RISCV_TESTS_DIR = RISCV_TESTS_APP_DIR / "riscv-tests"
 ISA_DIR = RISCV_TESTS_DIR / "isa"
 BENCH_DIR = RISCV_TESTS_DIR / "benchmarks"
 
-# ISA test suites: isa/ subdirectory name -> description.
+# Shared CI suites: isa/ subdirectory name -> description.
 ISA_TEST_SUITES = {
     "rv64ui": "RV64 Base Integer",
     "rv64um": "RV64 M Extension",
@@ -67,8 +99,26 @@ ISA_TEST_SUITES = {
     "rv64uzbc": "RV64 Zbc Extension",
     "rv64mzicbo": "RV64 Zicboz (cbo.zero)",
     # rv64uzbkx: skipped, FROST does not implement Zbkx
-    # rv64uzfh: skipped, FROST does not implement Zfh
+    "rv64uzfh": "RV64 Zfhmin loads and stores (ldst.S only)",
 }
+
+# Additional DDR p selection with its own X3 build, outside the shared CI
+# suite lists. Never let another upstream file inherit this test's adapter.
+NAPOT_SUITE = "rv64ssvnapot"
+NAPOT_KEY = "rv64ssvnapot_ddr"
+
+
+def selected_suites(mem_config: str, env: str) -> dict[str, str]:
+    """List the suites supported by --all on this tier."""
+    if env == "v":
+        return {s: desc for s, desc in ISA_TEST_SUITES.items() if s in V_ENV_SUITES}
+    if mem_config == "ddr":
+        return {
+            **ISA_TEST_SUITES,
+            NAPOT_SUITE: "Svnapot 64 KiB and reserved N (X3 DDR p)",
+        }
+    return ISA_TEST_SUITES
+
 
 # Memory configurations, passed to the riscv_tests Makefiles as MEM_CONFIG,
 # which selects the linker script (plus the ROM boot stub for ddr). bram runs
@@ -88,6 +138,9 @@ DEFAULT_MEM_CONFIG = "bram"
 #                delegated to S, and the kernel's fault handler manages the A/D
 #                bits (Svade). DDR-only, since page tables and user frames live
 #                in cached DDR; user-level suites only.
+# The pinned ISA tree has no RVV suite. For vector length and SHA-512 use
+# the vec_arch_test_v256 and vec_arch_test_v128 cocotb keys. The generated
+# vector suite uses this app's physical build with its own test macros.
 ENVS = ("p", "v")
 DEFAULT_ENV = "p"
 V_ENV_SUITES = frozenset(
@@ -97,6 +150,7 @@ V_ENV_SUITES = frozenset(
         "rv64ua",
         "rv64uc",
         "rv64uf",
+        "rv64uzfh",
         "rv64ud",
         "rv64uzba",
         "rv64uzbb",
@@ -115,12 +169,6 @@ ISA_SKIP_TESTS: dict[str, set[str]] = {
     "rv64mi": {
         "breakpoint",  # Requires debug trigger module
         "pmpaddr",  # PMP not implemented on FROST
-    },
-    "rv64si": {
-        # Expects the hardware to set the PTE A/D bits; FROST is Svade (A=0 /
-        # D=0 trap and software sets them), so the test's D-bit check cannot
-        # pass.
-        "dirty",
     },
 }
 
@@ -143,11 +191,11 @@ ISA_SKIP_TESTS_BRAM: dict[str, set[str]] = {
         # The walker's line port reaches only cached DDR. Low-BRAM page
         # tables are rejected; the ddr tier places the whole image in DDR.
         "icache-alias",
+        # dirty.S maps physical DRAM_BASE (0x80000000) through a superpage.
+        "dirty",
     },
 }
 
-# Benchmarks, keyed by directory name: (description, source_files,
-# needs_double_fp).
 # Wall-clock limits for one simulation, including the model build. A limit is
 # 1.8 times the slowest time seen in CI, so a slow runner still finishes. The
 # job limits in ci.yml sit above these by the setup time.
@@ -155,16 +203,30 @@ SIMULATION_TIMEOUT_SECONDS = 7200
 DEFAULT_BENCHMARK_TIMEOUT_SECONDS = 3600
 BENCHMARK_TIMEOUT_SECONDS = {"mm": 13200}
 
+# Directory -> (description, upstream sources with driver first, double FP).
+# Only Towers uses its upstream driver directly.
 BENCHMARKS = {
-    "median": ("Median filter", ["median_main.c", "median.c"], False),
-    "multiply": ("Software multiply", ["multiply_main.c", "multiply.c"], False),
-    "qsort": ("Quicksort", ["qsort_main.c"], False),
-    "rsort": ("Radix sort", ["rsort.c"], False),
+    "median": (
+        "Median filter with poisoned output",
+        ["median_main.c", "median.c"],
+        False,
+    ),
+    "multiply": (
+        "Software multiply with retirement check",
+        ["multiply_main.c", "multiply.c"],
+        False,
+    ),
+    "qsort": ("Quicksort against read-only data", ["qsort_main.c"], False),
+    "rsort": ("Radix sort against read-only data", ["rsort.c"], False),
     "towers": ("Towers of Hanoi", ["towers_main.c"], False),
-    "vvadd": ("Vector-vector add", ["vvadd_main.c"], False),
-    "dhrystone": ("Dhrystone", ["dhrystone_main.c", "dhrystone.c"], False),
-    "mm": ("Matrix multiply", ["mm_main.c", "mm.c"], True),
-    "spmv": ("Sparse matrix-vector multiply", ["spmv_main.c"], True),
+    "vvadd": ("Vector-vector add with poisoned output", ["vvadd_main.c"], False),
+    "dhrystone": ("Dhrystone final state", ["dhrystone_main.c", "dhrystone.c"], False),
+    "mm": ("Matrix multiply with precomputed bounds", ["mm_main.c", "mm.c"], True),
+    "spmv": (
+        "Sparse matrix-vector multiply with poisoned output",
+        ["spmv_main.c"],
+        True,
+    ),
 }
 
 
@@ -178,6 +240,7 @@ class TestResult:
     suite: str
     status: str  # "PASS", "FAIL", "SKIP"
     message: str = ""
+    body: str = ""
 
 
 def discover_isa_tests(
@@ -190,7 +253,15 @@ def discover_isa_tests(
     if env == "v" and suite not in V_ENV_SUITES:
         return []
 
-    tests = sorted(suite_dir.glob("*.S"))
+    if suite == NAPOT_SUITE:
+        source = suite_dir / "napot.S"
+        return (
+            [source] if (mem_config, env) == ("ddr", "p") and source.is_file() else []
+        )
+
+    # move.S requires FSGNJ.H and fcvt.S includes integer conversions.
+    # Only ldst.S uses just FLH and FSH from the scalar half subset.
+    tests = sorted(suite_dir.glob("ldst.S" if suite == "rv64uzfh" else "*.S"))
 
     skip_set = set(ISA_SKIP_TESTS.get(suite, set()))
     if mem_config == "bram":
@@ -208,8 +279,9 @@ def compile_isa_test(
 ) -> bool:
     """Compile a single ISA test, returns True on success."""
     build_env = dict(os.environ)
-    result = subprocess.run(
+    subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,
         text=True,
@@ -219,7 +291,13 @@ def compile_isa_test(
 
     rel_src = test_src.relative_to(RISCV_TESTS_APP_DIR)
     result = subprocess.run(
-        ["make", f"TEST_SRC={rel_src}", f"MEM_CONFIG={mem_config}", f"ENV={env}"],
+        [
+            "make",
+            f"TEST_SRC={rel_src}",
+            f"MEM_CONFIG={mem_config}",
+            f"ENV={env}",
+            "TEST_CFLAGS=-DFROST_ISA_WITNESS",
+        ],
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,
         text=True,
@@ -233,8 +311,9 @@ def compile_isa_test(
 
 def compile_benchmark(bench_name: str, mem_config: str = DEFAULT_MEM_CONFIG) -> bool:
     """Compile a single benchmark, returns True on success."""
-    result = subprocess.run(
+    subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,
         text=True,
@@ -259,17 +338,57 @@ def compile_benchmark(bench_name: str, mem_config: str = DEFAULT_MEM_CONFIG) -> 
     return True
 
 
+@dataclass
+class GuestRun:
+    """Keep simulator diagnostics separate from the completed guest's UART."""
+
+    returncode: int
+    stdout: str
+    stderr: str
+    uart: str = ""
+    report_error: str = ""
+
+
+def _read_uart(path: Path, app: str) -> str:
+    """Require exactly one completed boot of the requested application."""
+    record = json.loads(path.read_text())
+    if not isinstance(record, dict) or record.get("app") != app:
+        raise ValueError(f"Expected a guest record for {app}")
+    runs = record.get("runs")
+    if not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], str):
+        raise ValueError(f"Expected one UART capture for {app}")
+    return runs[0]
+
+
+def _guest_result(
+    process: subprocess.CompletedProcess[str], report: Path, capture: Path, app: str
+) -> GuestRun:
+    """Read both artifacts produced by this simulator invocation."""
+    result = GuestRun(process.returncode, process.stdout, process.stderr)
+    if process.returncode == 0:
+        try:
+            check_simulation_report(report, ("test_real_program",))
+            result.uart = _read_uart(capture, app)
+        except (OSError, RuntimeError, ValueError) as error:
+            result.report_error = f"Invalid simulation result: {error}"
+    return result
+
+
 def run_simulation(
     simulator: str,
     max_cycles: str = "10000000",
     coverage_label: str = "riscv_tests",
     timeout: int = SIMULATION_TIMEOUT_SECONDS,
-) -> subprocess.CompletedProcess[str] | None:
-    """Run cocotb simulation and return the result.
+    *,
+    app_dir: Path | None = None,
+) -> GuestRun | None:
+    """Run one ISA, benchmark or torture image and collect its own verdict.
 
     coverage_label names the run's coverage file under FROST_COVERAGE=1.
     timeout is the wall-clock limit in seconds, covering the model build too.
     """
+    if app_dir is None:
+        app_dir = RISCV_TESTS_APP_DIR
     runner = CocotbRunner(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -283,6 +402,7 @@ def run_simulation(
     sim_build_dir = runner._get_sim_build_dir(env)
     env["SIM_BUILD"] = str(sim_build_dir)
     env["COCOTB_MAX_CYCLES"] = max_cycles
+    # These programs mutate memory that persists across resets in DDR.
     env["COCOTB_NUM_RUNS"] = "1"
 
     original_dir = os.getcwd()
@@ -293,21 +413,12 @@ def run_simulation(
             sim_build_dir
         )
         if needs_clean:
-            subprocess.run(["make", "clean"], check=False)
+            subprocess.run(["make", "clean"], check=True)
 
-        for mem_name in ("sw.mem", "sw64.mem"):
+        for mem_name in ("sw.mem", "sw64.mem", "sw_ddr.mem"):
             mem_path = Path(mem_name)
-            if mem_path.exists() or mem_path.is_symlink():
-                mem_path.unlink()
-            mem_path.symlink_to(RISCV_TESTS_APP_DIR / mem_name)
-
-        # The ddr config splits the test into the DDR image; the sim preloads
-        # the behavioral DDR from sw_ddr.mem (empty for the bram config).
-        sw_ddr_path = Path("sw_ddr.mem")
-        if sw_ddr_path.exists() or sw_ddr_path.is_symlink():
-            sw_ddr_path.unlink()
-        sw_ddr_target = RISCV_TESTS_APP_DIR / "sw_ddr.mem"
-        sw_ddr_path.symlink_to(sw_ddr_target)
+            mem_path.unlink(missing_ok=True)
+            mem_path.symlink_to(app_dir / mem_name)
 
         pythonpath = env.get("PYTHONPATH", "")
         cmd = (
@@ -315,12 +426,23 @@ def run_simulation(
             f"make COCOTB_TEST_MODULES='cocotb_tests.test_real_program' "
             f"TOPLEVEL=frost"
         )
-        result = run_in_process_group(["bash", "-c", cmd], env=env, timeout=timeout)
-
-        if simulator == "verilator" and result.returncode == 0:
-            runner._update_verilator_toplevel_marker(sim_build_dir)
-
-        return result
+        report = Path(env.get("COCOTB_RESULTS_FILE", "results.xml"))
+        report.unlink(missing_ok=True)
+        with TemporaryDirectory() as directory:
+            capture = Path(directory) / "guest.json"
+            env["FROST_GUEST_RESULT_FILE"] = str(capture)
+            record_run(env)
+            process = run_in_process_group(
+                ["bash", "-c", cmd], env=env, timeout=timeout
+            )
+            result = _guest_result(process, report, capture, app_dir.name)
+            if (
+                process.returncode == 0
+                and not result.report_error
+                and simulator == "verilator"
+            ):
+                runner._update_verilator_toplevel_marker(sim_build_dir)
+            return result
 
     except subprocess.TimeoutExpired as error:
         for output in (error.stdout, error.stderr):
@@ -339,37 +461,38 @@ def run_simulation(
         os.chdir(original_dir)
 
 
-def check_pass_fail(sim_result: subprocess.CompletedProcess[str]) -> tuple[str, str]:
-    """Check simulation output for <<PASS>> or <<FAIL>>.
+_TESTNUM_EXIT = re.compile(r"#([0-9a-f]{8,16}) <<PASS>>")
 
-    Returns (status, message) where status is "PASS" or "FAIL". Simulator
-    infrastructure errors are failures: the standalone runner is a CI gate, so
-    treating them as skips would make a broken simulation falsely green.
-    """
-    combined_output = (sim_result.stdout or "") + (sim_result.stderr or "")
 
-    # Check returncode first: when cocotb hits max cycles, its error message
-    # may contain the literal '<<PASS>>' string, causing a false positive.
+def check_pass_fail(
+    sim_result: GuestRun | subprocess.CompletedProcess[str], *, numbered: bool = False
+) -> tuple[str, str]:
+    """Require a clean simulator exit, fresh passing XML and one final UART verdict."""
     if sim_result.returncode != 0:
-        print(combined_output, flush=True)
-        if "<<FAIL>>" in combined_output:
-            # Report the <<FAIL>> line, which carries the failing test number.
-            for line in combined_output.splitlines():
-                if "<<FAIL>>" in line:
-                    return "FAIL", f"Test reported failure: {line.strip()}"
-            return "FAIL", "Test reported <<FAIL>>"
-        return "FAIL", f"Simulation error (exit code {sim_result.returncode})"
-
-    if "<<PASS>>" in combined_output:
-        return "PASS", ""
-
-    if "<<FAIL>>" in combined_output:
-        for line in combined_output.splitlines():
+        log = (sim_result.stdout or "") + (sim_result.stderr or "")
+        print(log, flush=True)
+        for line in log.splitlines():
             if "<<FAIL>>" in line:
                 return "FAIL", f"Test reported failure: {line.strip()}"
-        return "FAIL", "Test reported <<FAIL>>"
+        return "FAIL", f"Simulation error (exit code {sim_result.returncode})"
 
-    return "FAIL", "No <<PASS>> or <<FAIL>> marker in output"
+    if not isinstance(sim_result, GuestRun):
+        return "FAIL", "No guest UART record"
+    if sim_result.report_error:
+        return "FAIL", sim_result.report_error
+    uart = sim_result.uart
+    if "<<FAIL>>" in uart:
+        return "FAIL", "Guest printed <<FAIL>>"
+    terminal = uart.rstrip("\r\n").rpartition("\n")[2]
+    valid = (
+        _TESTNUM_EXIT.fullmatch(terminal) is not None
+        if numbered
+        else terminal == "<<PASS>>"
+    )
+    if uart.count("<<PASS>>") != 1 or not valid:
+        verdict = "a numbered <<PASS>>" if numbered else "one terminal <<PASS>>"
+        return "FAIL", f"Expected {verdict} line on the guest UART"
+    return "PASS", ""
 
 
 def run_single_isa_test(
@@ -382,22 +505,77 @@ def run_single_isa_test(
     """Build, simulate, and verify a single ISA test."""
     test_name = test_src.stem
 
+    if suite == NAPOT_SUITE:
+        if test_src not in discover_isa_tests(suite, mem_config, env):
+            return TestResult(
+                test_name, suite, "FAIL", "Only napot.S in DDR p is supported"
+            )
+        # Use the same registry build and checked cocotb entry as a direct
+        # invocation. The shared ISA model lacks the X3 parameters.
+        try:
+            with TemporaryDirectory() as directory, chdir(REPO_ROOT):
+                capture = Path(directory) / "guest.json"
+                report = Path(directory) / "results.xml"
+                process = run_in_process_group(
+                    [
+                        "bash",
+                        "-c",
+                        f"cd tests && make clean && ./test_run_cocotb.py {NAPOT_KEY}",
+                    ],
+                    env={
+                        **os.environ,
+                        "FROST_GUEST_RESULT_FILE": str(capture),
+                        "COCOTB_RESULTS_FILE": str(report),
+                    },
+                    timeout=SIMULATION_TIMEOUT_SECONDS,
+                )
+                napot_result = _guest_result(process, report, capture, "riscv_tests")
+        except subprocess.TimeoutExpired:
+            return TestResult(test_name, suite, "FAIL", "Simulation timed out")
+        status, message = check_pass_fail(napot_result)
+        if status == "PASS" and not all(
+            f"Svnapot {body} verified" in napot_result.stdout
+            for body in ("store", "reserved")
+        ):
+            return TestResult(
+                test_name, suite, "FAIL", "Missing Svnapot signature evidence"
+            )
+        return TestResult(test_name, suite, status, message)
+
+    if suite == "rv64uzfh" and test_name != "ldst":
+        return TestResult(
+            test_name, suite, "FAIL", "Outside the Zfhmin load/store subset"
+        )
+
     if not compile_isa_test(test_src, mem_config, env):
         # These tests fit both tiers; compilation failure must fail the run.
         return TestResult(test_name, suite, "FAIL", "Compilation failed")
 
     # The virtual environment demand-pages every user page through the
     # supervisor kernel (fault, copy, retry), so it needs more cycles.
+    max_cycles = "20000000" if env == "v" else "10000000"
+    if (suite, test_name, mem_config, env) == ("rv64si", "dirty", "ddr", "p"):
+        max_cycles = "10000"
     result = run_simulation(
         simulator,
-        max_cycles="20000000" if env == "v" else "10000000",
+        max_cycles=max_cycles,
         coverage_label=f"riscv_tests_{suite}_{env}_{test_name}",
     )
     if result is None:
         return TestResult(test_name, suite, "FAIL", "Simulation timed out")
 
-    status, message = check_pass_fail(result)
-    return TestResult(test_name, suite, status, message)
+    status, message = check_pass_fail(result, numbered=True)
+    if status != "PASS":
+        return TestResult(test_name, suite, status, message)
+    terminal = result.uart.rstrip("\r\n").rpartition("\n")[2]
+    match = _TESTNUM_EXIT.fullmatch(terminal)
+    assert match is not None
+    number = int(match[1], 16)
+    if not suite_guard.valid_testnum(f"{suite}/{test_name}.S", number):
+        return TestResult(
+            test_name, suite, "FAIL", f"Unexpected final TESTNUM={number}"
+        )
+    return TestResult(test_name, suite, "PASS", body=f"TESTNUM={number}")
 
 
 def run_single_benchmark(
@@ -431,7 +609,7 @@ def run_single_benchmark(
 def _print_result(result: TestResult) -> None:
     """Print a single test result."""
     status_str = {"PASS": "PASS", "FAIL": "FAIL", "SKIP": "SKIP"}[result.status]
-    line = f"  {result.test_name:40s} {status_str}"
+    line = f"  {result.test_name:40s} {status_str} {result.body}"
     if result.message and result.status != "PASS":
         first_line = result.message.split("\n")[0]
         line += f"  ({first_line})"
@@ -450,11 +628,13 @@ def run_suite_tests(
         raise ValueError(PARALLEL_UNSAFE_MESSAGE)
 
     tests = discover_isa_tests(suite, mem_config, env)
+    if not tests and suite == NAPOT_SUITE:
+        return [TestResult("napot", suite, "FAIL", "Missing napot.S or not DDR p")]
     if not tests:
         print(f"  No tests found for suite {suite} (env={env})")
         return []
 
-    desc = ISA_TEST_SUITES.get(suite, suite)
+    desc = selected_suites(mem_config, env).get(suite, suite)
     print(
         f"\nSuite: {suite} - {desc} ({len(tests)} tests, mem-config={mem_config}, env={env})"
     )
@@ -491,6 +671,165 @@ def run_benchmark_tests(
 # =============================================================================
 
 
+def test_napot_ddr_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Select only the pinned DDR p case, even without a submodule checkout."""
+    import json
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    selection = json.loads(
+        (REPO_ROOT / "verif/targets/rva23_non_h_tests.json").read_text()
+    )
+    case = next(
+        item
+        for item in selection["vm_signature_tests"]["programs"]
+        if item["test"] == NAPOT_KEY
+    )
+    gitlink = subprocess.check_output(
+        ["git", "ls-files", "--stage", "sw/apps/riscv_tests/riscv-tests"],
+        cwd=REPO_ROOT,
+        text=True,
+    ).split()
+    assert gitlink[:2] == ["160000", case["gitlink"]]
+    env = dict(TEST_REGISTRY[NAPOT_KEY].extra_env)
+    assert env["ENV"] == case["env"] == "p"
+    upstream = ISA_DIR / NAPOT_SUITE / "napot.S"
+    assert (
+        upstream
+        == REPO_ROOT / case["upstream"]
+        == RISCV_TESTS_APP_DIR / env["TEST_SRC"]
+    )
+    assert f'#include "{env["TEST_SRC"]}"' in (REPO_ROOT / case["source"]).read_text()
+    if ISA_DIR.is_dir():
+        assert discover_isa_tests(NAPOT_SUITE, "ddr", "p") == [upstream]
+    monkeypatch.setattr(sys.modules[__name__], "ISA_DIR", tmp_path)
+    folder = tmp_path / NAPOT_SUITE
+    folder.mkdir()
+    (folder / "unrelated.S").touch()
+    assert (
+        run_suite_tests(NAPOT_SUITE, "verilator", mem_config="ddr")[0].status == "FAIL"
+    )
+    source = folder / "napot.S"
+    source.touch()
+    for tier, mode in (("bram", "p"), ("ddr", "v")):
+        assert NAPOT_SUITE not in selected_suites(tier, mode)
+        assert not discover_isa_tests(NAPOT_SUITE, tier, mode)
+        assert (
+            run_single_isa_test(source, NAPOT_SUITE, "verilator", tier, mode).status
+            == "FAIL"
+        )
+    assert NAPOT_SUITE in selected_suites("ddr", "p")
+    assert discover_isa_tests(NAPOT_SUITE, "ddr", "p") == [source]
+
+    output = "<<PASS>>"
+
+    def simulate(
+        command: list[str], *, env: dict[str, str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        assert command[-1].endswith(f"./test_run_cocotb.py {NAPOT_KEY}")
+        capture = Path(env["FROST_GUEST_RESULT_FILE"])
+        report = Path(env["COCOTB_RESULTS_FILE"])
+        assert not capture.exists() and not report.exists()
+        capture.write_text(json.dumps({"app": "riscv_tests", "runs": ["<<PASS>>\n"]}))
+        report.write_text('<testsuite><testcase name="test_real_program"/></testsuite>')
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(sys.modules[__name__], "run_in_process_group", simulate)
+    for evidence, want in (("", "FAIL"), ("store", "FAIL"), ("reserved", "PASS")):
+        if evidence:
+            output += f"\nSvnapot {evidence} verified"
+        results = run_suite_tests(NAPOT_SUITE, "verilator", mem_config="ddr")
+        assert [(result.test_name, result.status) for result in results] == [
+            ("napot", want)
+        ]
+
+    # Isolate the additional suite. With no shared cases, --all can only
+    # succeed if it actually ran the adapted test and checked both records.
+    monkeypatch.setattr(sys.modules[__name__], "ISA_TEST_SUITES", {})
+    monkeypatch.setattr(suite_guard, "missing_checkout", lambda *paths: None)
+    monkeypatch.setattr(sys, "argv", [__file__, "--all", "--mem-config", "ddr"])
+    assert main() == 0
+    valid_output = output
+    output = "<<PASS>>"
+    assert main() == 1
+
+    # The local case runs alongside a pinned CI suite without entering its
+    # outcome inventory or masking the adapter's independent verdict.
+    original_runner = run_suite_tests
+
+    def run_mixed(suite: str, *args: Any, **kwargs: Any) -> list[TestResult]:
+        if suite == "rv64uzfh":
+            return [TestResult("ldst", suite, "PASS", body="TESTNUM=3")]
+        return original_runner(suite, *args, **kwargs)
+
+    monkeypatch.setattr(
+        sys.modules[__name__], "ISA_TEST_SUITES", {"rv64uzfh": "Zfhmin"}
+    )
+    monkeypatch.setattr(sys.modules[__name__], "run_suite_tests", run_mixed)
+    monkeypatch.setattr(suite_guard, "check_pin", lambda *_: case["gitlink"])
+    outcomes = tmp_path / "outcomes.jsonl"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [__file__, "--all", "--mem-config", "ddr", "--outcomes", str(outcomes)],
+    )
+    output = valid_output
+    assert main() == 0
+    records = [json.loads(line) for line in outcomes.read_text().splitlines()]
+    assert [r["source"] for r in records] == ["rv64uzfh/ldst.S"]
+    output = "<<PASS>>"
+    assert main() == 1
+
+
+def test_counter_trap_companion_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The local DDR companion has its own endpoint outside the mi/si suites."""
+    import importlib
+    import json
+
+    verif = REPO_ROOT / "verif"
+    monkeypatch.syspath_prepend(str(verif))
+    target = json.loads((verif / "targets/rva23_non_h.json").read_text())
+    selection = json.loads((verif / "targets/rva23_non_h_tests.json").read_text())
+    case = selection["counter_trap_companion"]
+    assert case["test"] == "rva23_priv_test"
+    assert case["test"] not in ISA_TEST_SUITES
+    for source in [*case["sources"], case["checker"]]:
+        assert (REPO_ROOT / source).is_file()
+    for key, value in case["environment"].items():
+        monkeypatch.setenv(key, value)
+    runner = CocotbRunner.for_test(case["test"])
+    try:
+        assert runner.app_name == case["test"]
+        assert runner.hdl_toplevel_module == "frost"
+        assert runner.mem_config == "ddr"
+        env = runner.setup_environment()
+        args = env["FROST_VERILATOR_EXTRA_ARGS"].split()
+        for name, value in target["build"]["parameters"].items():
+            assert f"-G{name}={value}" in args
+        for name, value in target["build"]["defines"].items():
+            assert f"-D{name}={value}" in args
+        assert "-DFROST_WIDE_DDR_TEST" in args
+        assert int(env["DDR_MODEL_BYTES"]) == target["memory"]["cached_ddr"]["size"]
+        assert env["COCOTB_NUM_RUNS"] == "1"
+        bench = importlib.import_module(runner.python_test_module)
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "sw.mem").symlink_to(
+            REPO_ROOT / "sw/apps" / case["test"] / "sw.mem"
+        )
+        assert bench.get_expected_behavior() == (
+            "<<SIGNATURE>>",
+            None,
+            True,
+            case["test"],
+        )
+        monkeypatch.delenv("FROST_RVA23_COUNTER_TRAPS")
+        assert bench.get_expected_behavior() == ("<<PASS>>", None, True, case["test"])
+    finally:
+        runner.restore_environment()
+
+
 @pytest.mark.parametrize(
     ("mem_config", "env", "expected"),
     (
@@ -498,9 +837,10 @@ def run_benchmark_tests(
         ("ddr", "p", set(ISA_TEST_SUITES)),
         ("ddr", "v", set(V_ENV_SUITES)),
     ),
+    ids=["bram-p", "ddr-p", "ddr-v"],
 )
 def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) -> None:
-    """Every supported ISA suite reaches CI in each applicable tier and env."""
+    """Every shared ISA suite reaches CI in each applicable tier and env."""
     import yaml  # type: ignore[import-untyped]
 
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
@@ -513,6 +853,34 @@ def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) 
     ]
     assert len(selected) == len(set(selected))
     assert set(selected) == expected
+    if ISA_DIR.is_dir():
+        inventories = [discover_isa_tests(suite, mem_config, env) for suite in selected]
+        assert all(inventories)
+        suite_guard.check_pin(suite_guard.ISA, RISCV_TESTS_DIR)
+        if (mem_config, env) == ("ddr", "p"):
+            assert {
+                s.relative_to(ISA_DIR).as_posix() for s in ISA_DIR.glob("rv64*/*.S")
+            } == {c.source for c in suite_guard.inventory(suite_guard.ISA)}
+            assert discover_isa_tests("rv64uzfh", mem_config, env) == [
+                ISA_DIR / "rv64uzfh/ldst.S"
+            ]
+            assert set(suite_guard.last_testnums()) == {
+                p.relative_to(ISA_DIR).as_posix()
+                for suite in ("rv64uf", "rv64ud", "rv64uzfh")
+                for p in discover_isa_tests(suite, mem_config, env)
+            }
+        required = suite_guard.planned(suite_guard.ISA, mem_config, env, selected)
+        assert Counter(
+            src.relative_to(ISA_DIR).as_posix()
+            for files in inventories
+            for src in files
+        ) == Counter(c.source for c in required)
+        assert (
+            sum(map(len, inventories))
+            == {("bram", "p"): 177, ("ddr", "p"): 181, ("ddr", "v"): 158}[
+                mem_config, env
+            ]
+        )
 
 
 @pytest.mark.cocotb
@@ -578,7 +946,8 @@ Examples:
   %(prog)s --all-benchmarks
   %(prog)s --list
 
-Available ISA test suites: {", ".join(ISA_TEST_SUITES.keys())}
+Shared ISA test suites: {", ".join(ISA_TEST_SUITES.keys())}
+Additional X3 DDR p suite: {NAPOT_SUITE}
 Available benchmarks: {", ".join(BENCHMARKS.keys())}
 """,
     )
@@ -644,16 +1013,24 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
         ),
     )
 
+    parser.add_argument(
+        "--outcomes",
+        type=Path,
+        help="Write JSONL for the shared suites and require exactly their pinned CI assignment",
+    )
     args = parser.parse_args()
+    if args.outcomes and not (args.suites or args.all):
+        parser.error("--outcomes requires an ISA suite selection")
     if args.parallel != 1:
         parser.error(PARALLEL_UNSAFE_MESSAGE)
     if args.env == "v" and args.mem_config != "ddr":
         parser.error("--env v requires --mem-config ddr")
 
+    available = selected_suites(args.mem_config, args.env)
     if args.list:
         print("ISA Test Suites:")
-        for suite, desc in ISA_TEST_SUITES.items():
-            tests = discover_isa_tests(suite)
+        for suite, desc in available.items():
+            tests = discover_isa_tests(suite, args.mem_config, args.env)
             print(f"  {suite:20s} {desc:30s} ({len(tests)} tests)")
         print("\nBenchmarks:")
         for name, (desc, _, fp) in BENCHMARKS.items():
@@ -677,6 +1054,9 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
 
         suite, test_name = parts
         test_path = ISA_DIR / suite / f"{test_name}.S"
+        if suite == "rv64uzfh" and test_name != "ldst":
+            print("Only rv64uzfh/ldst implements the Zfhmin subset")
+            return 1
         if not test_path.exists():
             print(f"Error: Test file not found: {test_path}")
             return 1
@@ -722,13 +1102,19 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
         if error:
             print(error)
             return 1
+        if sorted(r.test_name for r in all_results if r.status == "PASS") != sorted(
+            bench_names
+        ):
+            print(f"Error: expected one pass per benchmark in {bench_names}")
+            return 1
         return 1 if n_fail > 0 else 0
 
     # ISA test suite mode
-    suites = list(ISA_TEST_SUITES.keys()) if args.all else args.suites
+    suites = list(available) if args.all else args.suites
+    ci_suites = [suite for suite in suites if suite != NAPOT_SUITE]
 
     for suite in suites:
-        if suite not in ISA_TEST_SUITES:
+        if suite not in ISA_TEST_SUITES and suite != NAPOT_SUITE:
             print(f"Warning: Suite '{suite}' not in known suites, will try anyway")
 
     print("=" * 60)
@@ -746,7 +1132,49 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
             mem_config=args.mem_config,
             env=args.env,
         )
+        if not any(r.status != "SKIP" for r in results):
+            print(f"Error: no riscv-tests test ran for suite {suite}")
+            return 1
         all_results.extend(results)
+
+    # The Svnapot adapter validates its own signature in the X3 DDR runner.
+    if ci_suites and (
+        args.outcomes or not any(r.status == "FAIL" for r in all_results)
+    ):
+        pin = suite_guard.check_pin(suite_guard.ISA, RISCV_TESTS_DIR)
+        records = [
+            suite_guard.Outcome(
+                suite_guard.ISA,
+                pin,
+                r.suite,
+                f"{r.suite}/{r.test_name}.S",
+                args.env,
+                args.mem_config,
+                64,
+                0,
+                "",
+                f"self:isa/{r.suite}/{r.test_name}.S",
+                r.status,
+                r.body,
+                r.message,
+            )
+            for r in all_results
+            if r.suite != NAPOT_SUITE
+        ]
+        if args.outcomes:
+            suite_guard.write_outcomes(args.outcomes, records)
+        try:
+            suite_guard.reconcile(
+                suite_guard.planned(
+                    suite_guard.ISA, args.mem_config, args.env, ci_suites
+                ),
+                records,
+            )
+        except ValueError as mismatch:
+            print(mismatch)
+            return 1
+    elif args.outcomes:
+        suite_guard.write_outcomes(args.outcomes, ())
 
     # Summary
     n_pass = sum(1 for r in all_results if r.status == "PASS")

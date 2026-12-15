@@ -43,8 +43,8 @@
       0x57))
 #define S_(x) #x
 #define S(x) S_(x)
-/* vdivu.vv v24, v8, v16 */
-#define VDIVU_V24 OPV(0x20, 1, 8, 16, 2, 24)
+/* vdivu.vv v24, vs2, v16 */
+#define VDIVU_V24(vs2) OPV(0x20, 1, vs2, 16, 2, 24)
 /* Unit-stride vle8.v vd, (a0) and vse8.v vs3, (a0) */
 #define VLE8_A0(vd) (0x02000007u | (10u << 15) | ((vd) << 7))
 #define VSE8_A0(vs3) (0x02000027u | (10u << 15) | ((vs3) << 7))
@@ -142,27 +142,25 @@ static void wait_for_interrupt(void)
     disable_timer_interrupt();
 }
 
-/* One divide at e8/m8, then six at e8/mf8 (tail undisturbed): they compute
- * the same low elements again, so the group's result stays the quotient. The
- * six wait in the issue queue while the first runs. */
-#define VDIVU_WORD ".word " S(VDIVU_V24) "\n"
-/* vsetvli t0, x0, e8, m8, tu, mu; then vsetvli t0, x0, e8, mf8, tu, mu */
+/* The first divide reads v8. Each queued divide reads its predecessor's
+ * quotient from v24. With tu, the e8/mf8 divides preserve the other bytes. */
 #ifndef VDS_LONG_DIVIDES
 #define VDS_LONG_DIVIDES 1
 #endif
 #if VDS_LONG_DIVIDES == 7
-#define DIVIDES ".insn i 0x57, 7, t0, x0, 3\n.rept 7\n" VDIVU_WORD ".endr\n"
+#define SHORT_CONFIG ""
 #else
-#define DIVIDES                                                                                    \
-    ".insn i 0x57, 7, t0, x0, 3\n" VDIVU_WORD ".insn i 0x57, 7, t0, x0, 5\n"                       \
-    ".rept 6\n" VDIVU_WORD ".endr\n"
+#define SHORT_CONFIG ".insn i 0x57, 7, t0, x0, 5\n"
 #endif
+#define DIVIDES                                                                                    \
+    ".insn i 0x57, 7, t0, x0, 3\n.word " S(VDIVU_V24(8)) "\n" SHORT_CONFIG ".rept 6\n.word " S(    \
+        VDIVU_V24(24)) "\n.endr\n"
 
 __attribute__((noinline)) static void divides_then_store(uint32_t value)
 {
     register volatile void *a1 __asm__("a1") = &FIFO0;
     register uint32_t a2 __asm__("a2") = value;
-    __asm__ volatile(DIVIDES "  sw a2, 0(a1)\n"
+    __asm__ volatile(DIVIDES "vds_store_access:\n  sw a2, 0(a1)\n"
                              ".globl vds_store_next\n"
                              "vds_store_next:\n"
                              ".option push\n.option norvc\nj vds_store_next\n.option pop\n"
@@ -175,7 +173,7 @@ __attribute__((noinline)) static uint32_t divides_then_load(void)
 {
     register volatile void *a1 __asm__("a1") = &FIFO0;
     register uint32_t a2 __asm__("a2");
-    __asm__ volatile(DIVIDES "  lw a2, 0(a1)\n"
+    __asm__ volatile(DIVIDES "vds_load_access:\n  lw a2, 0(a1)\n"
                              ".globl vds_load_next\n"
                              "vds_load_next:\n"
                              ".option push\n.option norvc\nj vds_load_next\n.option pop\n"
@@ -190,9 +188,14 @@ static void check_quotient(unsigned long vl, const char *phase)
     setvl_e8m8();
     store_quotient();
     unsigned bad = 0;
-    for (unsigned long i = 0; i < vl; i++)
-        if (g_quotient[i] != (uint8_t) (g_dividend[i] / g_divisor[i]))
+    for (unsigned long i = 0; i < vl; i++) {
+        unsigned want = g_dividend[i] / g_divisor[i];
+        if (VDS_LONG_DIVIDES == 7 || i < vl / 64)
+            for (unsigned j = 0; j < 6; j++)
+                want /= g_divisor[i];
+        if (g_quotient[i] != want)
             bad++;
+    }
     if (bad != 0u) {
         g_failures++;
         uart_printf("FAIL %s: %u wrong quotient elements of %lu\r\n", phase, bad, vl);
@@ -212,7 +215,22 @@ int main(void)
         g_dividend[i] = (uint8_t) (seed >> 56);
         g_divisor[i] = (uint8_t) (1u + ((seed >> 40) % 255u));
     }
-    unsigned long vl = setvl_e8m8();
+    /* Byte zero distinguishes every step, from 255 / 2 through 255 / 128. */
+    g_dividend[0] = 255;
+    g_divisor[0] = 2;
+#ifndef VEC_VLEN
+    unsigned long vlenb;
+    __asm__ volatile("csrr %0, 0xC22" : "=r"(vlenb));
+    unsigned long vl = vlenb * 8;
+#else
+    unsigned long vl = VEC_VLEN;
+#endif
+    if (!vl || vl > MAX_ELEMS) {
+        uart_puts("invalid VLEN\r\n<<FAIL>>\r\n");
+        for (;;) {
+        }
+    }
+    check("store phase vl", setvl_e8m8(), vl);
     load_operands();
 
     /* Phase 1: a device store waits behind the divides. */
@@ -229,7 +247,7 @@ int main(void)
     /* Phase 2: a device read waits behind the divides. */
     FIFO0 = 0xB1u;
     FIFO0 = 0xB2u;
-    setvl_e8m8();
+    check("load phase vl", setvl_e8m8(), vl);
     load_operands();
     arm_timer();
     uint32_t popped = divides_then_load();

@@ -1,0 +1,25 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wbuf_wbuf_cover_l0]": {
+    "seconds": 1298.691539,
+    "cpu_seconds": 1335.922674,
+    "sby_seconds": 1297,
+    "sby_cpu_seconds": 1332,
+    "source": "local-write-buffer-output-pruning",
+    "observations": [
+      {
+        "seconds": 882.549,
+        "source": "local-wrapper-write-buffer",
+        "superseded": "Measured before propagating the wrapper's existing translation-off assumption through the data MMU for this search."
+      },
+      {
+        "seconds": 930.124,
+        "source": "local-wrapper-deferred-l0",
+        "superseded": "Measured before propagating the wrapper's existing translation-off assumption through the data MMU for this search."
+      },
+      {
+        "seconds": 740.338,
+        "source": "local-wrapper-deferred-l0"
+      }
+    ]
+  }
+}

@@ -68,21 +68,28 @@ flags from ID select, and becomes an RS operand:
 
 - A source that is not renamed is ready, with its value from the register
   file. With `RAW_INT_RF_VALUES` (set by `cpu_ooo`) an INT value comes from
-  the bypassed register-file read that also feeds the RAT, under one mask per
-  RS packet (the packet's use of the source and the x0 test); otherwise from
-  the RAT lookup. Its tag is meaningless and must not take part in wakeup or
-  done repair.
-- A source the instruction does not use is ready with value zero. Its tag is
-  meaningless too: INT_RS and MEM_RS (base) packets carry the INT lookup tag
-  unmasked, since every station tag compare is qualified by not-ready.
+  the bypassed register-file read that also feeds the RAT, with x0 masked to
+  zero. Otherwise it comes from the RAT lookup. Its tag is meaningless and
+  must not take part in wakeup or done repair.
+- A source the instruction does not use is ready. Its value and tag are
+  ignored. The combined packet sets its value to zero. A split MUL_RS packet
+  can carry a nonzero register value for an unused source. INT_RS and MEM_RS
+  (base) packets carry the INT lookup tag unmasked because wakeup acts only
+  on operands waiting for a value.
 - A renamed source carries the producer's ROB tag and waits for the CDB. The
   producer may have broadcast already, so dispatch also sends a registered
   done-repair request (channels 1 to 3 for slot 1, 4 and 5 for slot 2;
   channel 6, slot 2's FP source 3, stays idle because slot 2 never carries
   an FP compute op). One cycle later the wrapper checks whether that ROB
   entry is done and, if so, wakes the RS entry with the ROB's value.
-- A slot-2 source that reads slot 1's destination gets slot 1's new ROB tag,
-  because the RAT lookup ran before slot 1's rename.
+- A slot-2 source that reads slot 1's destination normally gets slot 1's new
+  ROB tag because the RAT lookup ran before slot 1's rename. For a legal
+  `addi rd,rs,0` followed in the same bundle by `ld rt,offset(rd)`, with
+  all three registers nonzero, `i_copy_ld` selects the copy's input as the
+  base. Both consumers take the same bypassed RF value or the same old
+  producer tag, including done repair on channels 1 and 4. This also works
+  if the load overwrites `rs`. The ADDI still allocates, renames, executes
+  and retires normally. ADDIW can sign-extend and never qualifies.
 
 For an FP instruction with `rm = DYN`, dispatch writes the current `frm` into
 the RS entry. Every CSR instruction keeps younger instructions out of
@@ -124,7 +131,9 @@ packet, such as a one-entry ID-to-dispatch skid buffer.
 ID pre-decodes each instruction's station (`rs_type`); the
 [back-end overview](../README.md#reservation-station-routing) has the table.
 Dispatch emits one packet per station for each slot and sets
-`valid` only on the selected one.
+`valid` only on the selected one. Plain FENCE has the MEM_RS class for
+admission. The wrapper discards that packet before station allocation
+because the ROB serializer handles the entire operation.
 
 JAL, WFI, MRET, SRET, DRET, and (with `VECTOR=1`) `VTOX`, `VTOF`,
 `VARITH_C`, `VLOAD`, and `VSTORE` have no station (`rs_type == RS_NONE`) and

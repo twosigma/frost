@@ -22,10 +22,10 @@ transcripts live in tests/fixtures.
 
 Preflight tests use temporary export trees, a stub NFSv3 RPC server, and a
 stub cross compiler. The initramfs driver-version check uses stand-in
-``unmkinitramfs`` and ``modinfo`` executables on PATH (plus one integration
-test against the real tools when installed), and the debug_port stage uses
-canned OpenOCD transcripts, a stand-in OpenOCD executable, and OpenOCD Jim Tcl
-mocks. No board or NFS export is required.
+``unmkinitramfs`` and ``modinfo`` executables on PATH. The real-tool integration
+test requires both tools, and stand-ins also exercise its PATH prerequisite.
+The debug_port stage uses canned OpenOCD transcripts, a stand-in OpenOCD
+executable, and OpenOCD Jim Tcl mocks. No board or NFS export is required.
 """
 
 import dataclasses
@@ -733,6 +733,19 @@ def test_the_memory_error_readback_must_be_clean(line: str, expected: str) -> No
     )
     ok, note = stage().judge(transcript)
     assert not ok and expected in note
+
+
+@pytest.mark.parametrize("before", [4294967294, 4294967295])
+def test_saturated_ecc_polls_cannot_establish_liveness(before: int) -> None:
+    """A saturated final sample cannot show continued progress or a stall."""
+    transcript = FULL_TRANSCRIPT.replace(
+        "polls=4113,5342", f"polls={before},4294967295"
+    )
+    ok, note = stage().judge(transcript)
+    assert (
+        not ok and "ECC poll counter saturated" in note and "liveness unknown" in note
+    )
+    assert "did not advance" not in note
 
 
 def test_an_unbound_memory_error_driver_prints_no_counts() -> None:
@@ -1862,6 +1875,96 @@ def _stub_board(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
+@pytest.mark.parametrize("sweep", [False, True])
+@pytest.mark.parametrize(
+    "on_time,exit_code,loader_line,status",
+    [
+        (True, 0, "FROST_LOAD_COMPLETE", "PASS"),
+        (True, 3, "FROST_LOAD_COMPLETE", "LOAD_FAIL"),
+        (False, 0, "FROST_LOAD_COMPLETE", "TIMEOUT"),
+        (False, 3, "FROST_LOAD_COMPLETE", "LOAD_FAIL"),
+        (False, None, "FROST_LOAD_COMPLETE", "TIMEOUT"),
+        (True, 0, "load output interrupted", "LOAD_FAIL"),
+        (True, 0, "waiting for FROST_LOAD_COMPLETE", "LOAD_FAIL"),
+    ],
+)
+def test_uart_pass_requires_timely_loader_success(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    sweep: bool,
+    on_time: bool,
+    exit_code: int | None,
+    loader_line: str,
+    status: str,
+) -> None:
+    """Check both runners' deadlines, load sentinel and loader diagnostics."""
+    runner = sweep_coremark_pro if sweep else hw
+    args = ["-v0", "coremark_pro_core"] if sweep else ["isa_test"]
+    monkeypatch.setattr(
+        sys, "argv", ["runner", "--board", "x3", "--timeout", "1", *args]
+    )
+    monkeypatch.setattr(runner, "serial_holders", lambda _serial: [])
+    monkeypatch.setattr(
+        runner, "configure_serial", lambda _: os.open(os.devnull, os.O_RDONLY)
+    )
+    monkeypatch.setattr(runner, "drain", lambda _: None)
+    now = 0.0
+    frames = [
+        f"loader progress\n{loader_line}\n".encode(),
+        b"-- core:iterations=1000\n-- core:time(secs)= 10\n"
+        b"-- core:secs/workload= 0.01\n<<PASS>>\n",
+    ]
+
+    class Loader:
+        returncode: int | None = None
+
+        def poll(self) -> int | None:
+            if not frames and (on_time or now >= 1.0):
+                self.returncode = exit_code
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.returncode = -signal.SIGTERM
+
+        def wait(self, timeout: float) -> int | None:
+            return self.returncode
+
+    def select(
+        readable: list[int], _write: list[int], _error: list[int], timeout: float
+    ) -> tuple[list[int], list[int], list[int]]:
+        nonlocal now
+        now += timeout if frames else 1.0
+        if not frames:
+            return [], [], []
+        return [readable[-1] if len(frames) == 2 else readable[0]], [], []
+
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(runner, "select", SimpleNamespace(select=select))
+    monkeypatch.setattr(
+        runner, "read_available", lambda _: frames.pop(0) if frames else b""
+    )
+    with open(os.devnull) as stdout:
+        loader = Loader()
+        monkeypatch.setattr(loader, "stdout", stdout, raising=False)
+        monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **k: loader)
+        assert runner.main() == (0 if status == "PASS" else 1)
+
+    output = capsys.readouterr().out
+    summary = output.split("SUMMARY (x3)\n")[1].splitlines()[0]
+    assert status in summary
+    expected = exit_code if exit_code is not None else -signal.SIGTERM
+    assert f"loader_exit={expected}" in summary
+    if sweep:
+        assert ("iter/s=100" in summary) == (status == "PASS")
+    if status in ("LOAD_FAIL", "TIMEOUT"):
+        assert "loader tail:\nloader progress\n" in output
+    if loader_line != "FROST_LOAD_COMPLETE":
+        assert now < 1.0
+        assert (
+            "missing" if sweep else "exited without"
+        ) + " FROST_LOAD_COMPLETE" in output
+
+
 def test_the_stage_hands_the_root_and_its_timeout_to_the_loader(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2576,6 +2679,8 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
     ]
     assert "debug_target" in hw.valid_apps_for_board(board)
     assert "debug_target" not in stages
+    assert ("x3_ecc_capture_order" in hw.valid_apps_for_board(board)) == (board == "x3")
+    assert "x3_ecc_capture_order" not in stages
     # nic_echo needs a link partner sending the cocotb wire peer's frames.
     assert "nic_echo" in hw.valid_apps_for_board(board)
     assert "nic_echo" not in stages
@@ -2584,6 +2689,46 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
     assert "fsbl" not in hw.valid_apps_for_board(board)
     assert not set(hw.COREMARK_PRO_APP_NAMES) & set(stages)
     assert len(stages) == len(set(stages))
+
+
+@pytest.mark.parametrize(
+    "board,summary",
+    [
+        ("x3", "bytes=1073741824 zero_lines=16777216 patterns=12288"),
+        ("vcu118", "bytes=2147483648 zero_lines=0 patterns=0"),
+    ],
+)
+def test_ddr_walk_precedes_other_traffic_and_checks_ecc(
+    monkeypatch: pytest.MonkeyPatch, board: str, summary: str
+) -> None:
+    """Only a full walk on the selected board and an immediate JTAG check pass."""
+    seen = _stub_board(monkeypatch)
+    assert hw.WALK_STAGE in hw.valid_apps_for_board(board)
+    assert hw.WALK_STAGE not in hw.regression_stages(board)
+
+    def read_ecc(*args: Any, check_walk: bool) -> dict[str, Any]:
+        assert args[1] == board and check_walk
+        seen[hw.ECC_STAGE] = {}
+        return {"stage": hw.ECC_STAGE, "status": "PASS", "elapsed": 1, "note": ""}
+
+    monkeypatch.setattr(hw, "run_ecc_stage", read_ecc)
+    for extra in ([], ["ddr_ecc"], ["hello_world"]):
+        seen.clear()
+        monkeypatch.setattr(
+            hw.sys, "argv", ["runner", "--board", board, *extra, "ddr_walk"]
+        )
+        assert hw.main() == 0
+        assert list(seen) == ["ddr_walk", "ddr_ecc"] + (
+            ["hello_world"] if "hello_world" in extra else []
+        )
+    stage = seen["ddr_walk"]["stage"]
+    result = f"DDR_WALK {summary} tags=256 cycles=90000 us=300\r\n<<PASS>>"
+    assert stage.judge(result)[0]
+    assert not stage.judge("<<PASS>>")[0]
+    assert not stage.judge(result.replace("bytes=", "bytes=0"))[0]
+    assert not stage.judge(result.replace("256", "255"))[0]
+    assert not stage.judge(result + "<<FAIL>>")[0]
+    assert not stage.judge(result + "<<TRAP>>")[0]
 
 
 def test_ecc_stage_requires_a_design_window(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2607,7 +2752,9 @@ def test_default_stage_dispatch_uses_selected_board(
         return {"stage": stage, "status": "PASS", "elapsed": 0.0, "note": ""}
 
     monkeypatch.setattr(hw, "run_sweep_stage", lambda *args: finish(hw.SWEEP_STAGE))
-    monkeypatch.setattr(hw, "run_ecc_stage", lambda *args: finish(hw.ECC_STAGE))
+    monkeypatch.setattr(
+        hw, "run_ecc_stage", lambda *args, **kwargs: finish(hw.ECC_STAGE)
+    )
     monkeypatch.setattr(hw, "run_debug_stage", lambda *args: finish(hw.DEBUG_STAGE))
     monkeypatch.setattr(hw.sys, "argv", ["runner", "--board", board])
     assert hw.main() == 0
@@ -2712,6 +2859,8 @@ def test_selected_stage_helper_accepts_the_board(
         ("x3", "fsbl"),
         ("vcu118", "fsbl"),
         ("vcu118", "memerr_readback"),
+        ("x3", "x3_ecc_capture_order"),
+        ("vcu118", "x3_ecc_capture_order"),
         ("vcu118", "svpbmt_cmo_test"),
         ("vcu118", "bpred_probe"),
     ],
@@ -2759,7 +2908,8 @@ def test_stage_loader_extra_forwards_vector_options_selectively() -> None:
     ) == ["--ddr", "--vlen", "512"]
     assert hw.stage_loader_extra(
         "vec_arith_test", ["--ddr"], vlen=128, vec_advertise=True
-    ) == ["--ddr"]
+    ) == ["--ddr", "--vlen", "128"]
+    assert hw.stage_loader_extra("vec_mem_test", ["--ddr"], vlen=128) == ["--ddr"]
     assert hw.stage_loader_extra("hello_world", [], vlen=128, vec_advertise=False) == []
     assert hw.stage_loader_extra(
         "linux_boot", [], vlen=128, board="vcu118", vector=True
@@ -2780,7 +2930,7 @@ def test_stage_loader_extra_forwards_vector_options_selectively() -> None:
             ["--vlen", "128", "--vec-advertise"],
             ["vec_arith_test", "vec_fp_test", "vec_state_test"],
             {
-                "vec_arith_test": {},
+                "vec_arith_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128"},
                 "vec_fp_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128"},
                 "vec_state_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128 -DVEC_ADVERTISE=1"},
             },
@@ -2962,6 +3112,9 @@ def test_ecc_stage_verdict_follows_the_script_exit(monkeypatch: Any) -> None:
     # index or a serial substring keeps working for this stage too.
     assert "--target" in calls[0] and "some:target" in calls[0]
     assert "--target-exact" not in calls[0]
+    assert "--check-walk" not in calls[0]
+    hw.run_ecc_stage(ROOT, "x3", "some:target", 60.0, check_walk=True)
+    assert "--check-walk" in calls[-1]
 
     reply["returncode"] = hw.ECC_DIRTY_EXIT
     reply["stdout"] = (
@@ -2991,7 +3144,25 @@ def test_uart_echo_stage_keeps_its_single_probe() -> None:
     )
 
 
-def test_cpu_clock_override_reaches_the_loader_and_skips_score_checks() -> None:
+@pytest.mark.parametrize("benchmark", ["coremark", "coremark_pro"])
+def test_score_threshold_applies_at_the_explicit_rated_frequency(
+    monkeypatch: pytest.MonkeyPatch, benchmark: str
+) -> None:
+    """Both benchmarks keep their thresholds when the rated clock is explicit."""
+    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
+    rated, _ = hw.board_clock_freq("x3")
+    baseline = hw.BASELINE_SCORES["x3"][benchmark]
+    measured = baseline / 2
+    default = hw.check_score("x3", benchmark, measured, 1.0)
+    assert not default[0]
+    monkeypatch.setenv(hw.CPU_CLK_ENV, str(rated))
+    assert hw.check_score("x3", benchmark, measured, 1.0) == default
+    assert hw.check_score("x3", benchmark, baseline, 1.0)[0]
+    monkeypatch.setenv(hw.CPU_CLK_ENV, str(rated // 2))
+    assert hw.check_score("x3", benchmark, measured, 1.0)[0]
+
+
+def test_divided_clock_reaches_the_loader_and_skips_score_checks() -> None:
     """FROST_CPU_CLK_HZ names a functional-validation bitstream's clock.
 
     The loader builds apps for it and the regression skips the CoreMark
@@ -3867,8 +4038,7 @@ def test_a_driver_source_without_a_version_is_an_env_fail(tmp_path: Path) -> Non
         hw.source_driver_version(tmp_path)
 
 
-def test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs(tmp_path: Path) -> None:
-    """Integration test using the host's real unmkinitramfs and modinfo when present."""
+def _require_real_initrd_tools() -> None:
     missing = [
         tool
         for tool in (hw.UNMKINITRAMFS_TOOL, hw.MODINFO_TOOL)
@@ -3876,6 +4046,35 @@ def test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs(tmp_path: Path) -
     ]
     if missing:
         pytest.skip(f"{', '.join(missing)} not installed on PATH")
+
+
+@pytest.mark.parametrize(
+    "missing_tool",
+    [None, "unmkinitramfs", "modinfo"],
+    ids=["both-present", "missing-unmkinitramfs", "missing-modinfo"],
+)
+def test_real_initramfs_tool_prerequisites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_tool: str | None
+) -> None:
+    """The integration test proceeds with both tools and names a missing one."""
+    _install_initrd_tools(
+        tmp_path,
+        monkeypatch,
+        unmk_present=missing_tool != "unmkinitramfs",
+        modinfo_present=missing_tool != "modinfo",
+    )
+    if missing_tool is None:
+        _require_real_initrd_tools()
+    else:
+        with pytest.raises(
+            pytest.skip.Exception, match=rf"^{missing_tool} not installed on PATH$"
+        ):
+            _require_real_initrd_tools()
+
+
+def test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs(tmp_path: Path) -> None:
+    """Check a matching, stale, and corrupt archive with the real tools on PATH."""
+    _require_real_initrd_tools()
 
     def tiny_elf(version: str, *, rodata: bytes = b"") -> bytes:
         # Minimal ELF64 relocatable object with .rodata, .modinfo, and a 64 KiB
@@ -6657,3 +6856,54 @@ def test_vcu118_vector_vlen_forwards_to_linux_stage_and_probe(
         hw.main()
     assert stopped.value.code == 2
     assert "advertises VLEN 256, expected VLEN 128" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "0",
+        "6000?00000",
+        "3500000000\nTotal 64-bit ticks : 6000000000",
+        "18446744073709551616",
+        "3.0",
+    ],
+)
+def test_coremark_rejects_corrupt_tick_lines(value: str) -> None:
+    """A malformed or ambiguous UART measurement fails inside the stage."""
+    judge = hw.build_stage("coremark", "x3", 1).judge
+    valid = coremark_report(
+        ticks=3500000000, clock_hz=hw.board_clock_freq("x3")[0], iterations=20000
+    )
+    assert judge(valid)[0]
+    line = "Total 64-bit ticks : 3500000000"
+    assert not judge(valid.replace(line, f"Total 64-bit ticks : {value}"))[0]
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "1e400", "-0.1", "100", "101"])
+def test_score_tolerance_must_be_finite_and_in_range(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject invalid percentages and a zero score floor before accessing hardware."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["hw_regression.py", "--board", "x3", f"--score-tolerance={value}", "coremark"],
+    )
+    with pytest.raises(SystemExit) as stopped:
+        hw._main()
+    assert stopped.value.code == 2
+
+
+def test_sweep_forwards_loader_options_as_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sweep parser accepts loader switches as attached values."""
+
+    def check_command(command: list[str], **kwargs: Any) -> Any:
+        assert command[-2:] == ["--loader-extra=--vector", "--loader-extra=--ddr"]
+        return SimpleNamespace(stdout=[], wait=lambda: 1)
+
+    monkeypatch.setattr(hw.subprocess, "Popen", check_command)
+    hw.run_sweep_stage(
+        REPO_ROOT, "vcu118", "tty", "target", 1, ["--vector", "--ddr"], 1
+    )

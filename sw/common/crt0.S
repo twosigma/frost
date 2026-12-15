@@ -12,7 +12,9 @@ _start:
     la      sp, _stack_top
     la      gp, __global_pointer$
 
-    // Copy the .data/.sdata load image from its ROM address to its RAM address.
+    // Copy the full RAM span, including padding before .sdata. The BRAM
+    // linkers give each word the same offset from __data_load_start and
+    // __data_start. DDR images are preloaded and copy in place.
     la      t0, __data_load_start
     la      t1, __data_start
     la      t2, __data_end

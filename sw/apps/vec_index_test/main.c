@@ -83,6 +83,8 @@ static int g_checks;
 static unsigned long g_vlenb;
 
 static volatile unsigned long g_cause __attribute__((used));
+static volatile unsigned long g_expected_pc __attribute__((used));
+static volatile unsigned long g_traps __attribute__((used));
 static volatile unsigned long g_epc __attribute__((used));
 static volatile unsigned long g_tval __attribute__((used));
 static volatile unsigned long g_vstart_trap __attribute__((used));
@@ -145,7 +147,8 @@ static void __attribute__((used, noreturn)) unexpected_trap_c(void)
 
 __attribute__((naked, aligned(4))) static void bounce_handler(void)
 {
-    __asm__ volatile("csrr  t0, mcause\n"
+    __asm__ volatile("la t1, g_traps\n ld t0, 0(t1)\n addi t0, t0, 1\n sd t0, 0(t1)\n"
+                     "csrr  t0, mcause\n"
                      "la    t1, g_cause\n"
                      "sd    t0, 0(t1)\n"
                      "csrr  t0, mepc\n"
@@ -399,9 +402,12 @@ static void run_case(unsigned long vtype,
     seed_v8_group(0x3Cu);
     if (!vm)
         load_mask();
-    unsigned long vl = setvl(avl, vtype);
+    const unsigned long vl = avl; /* Every geometry AVL is within VLMAX. */
+    unsigned long got = setvl(avl, vtype);
+    check(got == vl, "indexed setup vl", ctx, got, vl);
     load_index(ieew, vl);
-    vl = setvl(avl, vtype);
+    got = setvl(avl, vtype);
+    check(got == vl, "indexed load vl", ctx, got, vl);
     if (vstart)
         wr_vstart(vstart);
     set_vs(VS_CLEAN);
@@ -424,10 +430,18 @@ static void run_case(unsigned long vtype,
     }
     g_checks++;
 
-    seed_v8_group(0xA5u);
+    /* Ordered stores must leave the last active writer. FROST also
+     * processes unordered stores in element order. Use distinct elements
+     * and a new image for each order, even on repeated addresses. */
+    const unsigned salt = (ordered ? 0x5au : 0xa5u) ^ (vm ? 0u : 0x80u);
+    for (unsigned long i = 0; i < vl; i++)
+        for (unsigned b = 0; b < sew; b++)
+            vrf_io[i * sew + b] = (uint8_t) (salt + i + 31u * b);
+    load_v8_group(vrf_io);
     if (!vm)
         load_mask();
-    vl = setvl(avl, vtype);
+    got = setvl(avl, vtype);
+    check(got == vl, "indexed store vl", ctx, got, vl);
     if (vstart)
         wr_vstart(vstart);
     set_vs(VS_CLEAN);
@@ -441,7 +455,7 @@ static void run_case(unsigned long vtype,
         if (!vm && !mask_bit(i))
             continue;
         for (unsigned b = 0; b < sew; b++)
-            ref[g_offs[i] + b] = seed_byte(0xA5u, i * sew + b);
+            ref[g_offs[i] + b] = (uint8_t) (salt + i + 31u * b);
     }
     for (unsigned long i = 0; i < vl; i++)
         check_window(
@@ -478,12 +492,19 @@ struct cfg {
 /* Index EMUL = EEW_index / SEW * LMUL stays within [1/8, 8]. */
 static const struct cfg g_cfgs[] = {
     {0x00, 1, 8, 0},  /* e8 m1, index 8 */
+    {0x00, 1, 8, 5},  /* e8 m1, index 16 */
+    {0x00, 1, 8, 6},  /* e8 m1, index 32 */
     {0x00, 1, 8, 7},  /* e8 m1, index 64 (EMUL 8) */
     {0x09, 2, 16, 0}, /* e16 m2, index 8 (EMUL 1) */
+    {0x09, 2, 16, 5}, /* e16 m2, index 16 */
+    {0x09, 2, 16, 7}, /* e16 m2, index 64 */
     {0x09, 2, 16, 6}, /* e16 m2, index 32 (EMUL 4) */
     {0x10, 4, 8, 5},  /* e32 m1, index 16 (EMUL 1/2) */
+    {0x10, 4, 8, 7},  /* e32 m1, index 64 */
     {0x10, 4, 8, 6},  /* e32 m1, index 32 */
     {0x1A, 8, 32, 0}, /* e64 m4, index 8 (EMUL 1/2) */
+    {0x18, 8, 8, 5},  /* e64 m1, index 16 */
+    {0x18, 8, 8, 6},  /* e64 m1, index 32 */
     {0x18, 8, 8, 7},  /* e64 m1, index 64 */
     {0x17, 4, 4, 0},  /* e32 mf2, index 8 (EMUL 1/8) */
 };
@@ -498,14 +519,12 @@ static void test_geometry(void)
         unsigned long avl = vlmax < 20u ? vlmax : 20u;
         for (int pattern = 0; pattern < 3; pattern++) {
             make_offsets(pattern, ieew, cf->sew, avl);
-            run_case(cf->vtype,
-                     cf->sew,
-                     cf->iwidth,
-                     pattern & 1,
-                     avl,
-                     0,
-                     1,
-                     (c << 8) | (unsigned) pattern);
+            for (int ordered = 0; ordered < 2; ordered++) {
+                unsigned ctx = (c << 8) | (unsigned) pattern | ((unsigned) ordered << 4);
+                run_case(cf->vtype, cf->sew, cf->iwidth, ordered, avl, 0, 1, ctx);
+                if (pattern == 2 && avl >= 2)
+                    run_case(cf->vtype, cf->sew, cf->iwidth, ordered, 2, 0, 0, ctx | 0x40);
+            }
         }
         make_offsets(1, ieew, cf->sew, avl);
         run_case(cf->vtype, cf->sew, cf->iwidth, 1, avl, avl > 2 ? 2u : 0u, 0, (c << 8) | 0x80);
@@ -519,15 +538,25 @@ static void test_geometry(void)
 /* ========================================================================== */
 /* 3. Register overlap between the destination and the index group           */
 /* ========================================================================== */
+/* The bounce handler clobbers t0 and t1, so the base input must avoid them. */
 #define RUN_TRAP(insn_asm, base)                                                                   \
     do {                                                                                           \
+        g_traps = 0;                                                                               \
+        g_epc = ~0ul;                                                                              \
         g_cause = ~0ul;                                                                            \
         g_tval = ~0ul;                                                                             \
         g_vstart_trap = ~0ul;                                                                      \
-        __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n" insn_asm "\n1:\n csrw mscratch, zero\n" \
-                         :                                                                         \
-                         : "r"(base)                                                               \
-                         : "t0", "memory");                                                        \
+        __asm__ volatile(                                                                          \
+            "la t0, 2f\n la t1, g_expected_pc\n sd t0, 0(t1)\n la t0, 1f\n csrw mscratch, t0\n"    \
+            "2:\n" insn_asm "\n1:\n csrw mscratch, zero\n"                                         \
+            :                                                                                      \
+            : "r"(base)                                                                            \
+            : "t0", "t1", "memory");                                                               \
+        check(g_traps == (g_cause != ~0ul) && (!g_traps || g_epc == g_expected_pc),                \
+              "fresh trap at vector instruction",                                                  \
+              g_traps,                                                                             \
+              g_epc,                                                                               \
+              g_expected_pc);                                                                      \
     } while (0)
 
 static void test_overlap(void)
@@ -646,13 +675,21 @@ static void test_overlap(void)
 
 #define MPRV_INDEXED(mprv_on, insn_asm, base)                                                      \
     do {                                                                                           \
+        g_traps = 0;                                                                               \
+        g_epc = ~0ul;                                                                              \
         g_cause = ~0ul;                                                                            \
         g_tval = ~0ul;                                                                             \
         g_vstart_trap = ~0ul;                                                                      \
-        __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n" mprv_on insn_asm "\n" MPRV_OFF          \
+        __asm__ volatile("la t0, 2f\n la t1, g_expected_pc\n sd t0, 0(t1)\n la t0, 1f\n csrw "     \
+                         "mscratch, t0\n" mprv_on "2:\n" insn_asm "\n" MPRV_OFF                    \
                          :                                                                         \
                          : "r"(base)                                                               \
                          : "t0", "t1", "memory");                                                  \
+        check(g_traps == (g_cause != ~0ul) && (!g_traps || g_epc == g_expected_pc),                \
+              "fresh trap at vector instruction",                                                  \
+              g_traps,                                                                             \
+              g_epc,                                                                               \
+              g_expected_pc);                                                                      \
     } while (0)
 
 /* vluxei64 / vsoxei64 v8, (base), v16 with e32 m1 data (index EMUL 2) */
@@ -1088,6 +1125,10 @@ int main(void)
     uart_printf("vec_index_test VLEN=%lu\n", g_vlenb * 8u);
     check(g_vlenb == 16u || g_vlenb == 32u || g_vlenb == 64u, "supported VLEN", 0, g_vlenb, 32u);
 
+#ifdef VEC_VLEN
+    check(g_vlenb == VEC_VLEN / 8, "configured VLEN", 0, g_vlenb, VEC_VLEN / 8);
+    g_vlenb = VEC_VLEN / 8;
+#endif
     test_geometry();
     uart_printf("  [1,2] geometry, masks, vstart ok\n");
     test_overlap();

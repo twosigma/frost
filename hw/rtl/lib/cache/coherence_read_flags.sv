@@ -65,22 +65,27 @@ module coherence_read_flags (
   // A response normally takes a ready slot, which no completion meets; a
   // completion that leaves on the response register in its own cycle ends
   // the slot.
+  wire [7:0] ready_set = complete_mask & ~response_mask;
   assign ready_preserved = i_ready & ~response_mask;
   assign error_preserved = i_error & ~failure_mask;
   assign error_set = failure_mask & {8{i_failure_error}};
   assign valid_preserved = i_valid & ~response_mask;
   assign miss_mask = i_miss_valid ? 8'h01 << i_hit_id : '0;
-  wire [7:0] selected_slot = 8'h01 << i_allocate_id;
-  (* keep = "true" *) logic [7:0] valid_choices[2], miss_choices[2];
+  (* keep = "true" *) logic [7:0] selected_slot;
+  assign selected_slot = 8'h01 << i_allocate_id;
+  // The response mask can arrive late from grant service. Allocation
+  // always sets its slot, so decode it independently of valid_preserved.
+  logic [7:0] allocation_mask;
+  assign allocation_mask = i_allocate_valid ? selected_slot : '0;
+  assign o_valid = valid_preserved | allocation_mask;
+  (* keep = "true" *) logic [7:0] miss_choices[2];
   (* keep = "true" *) logic [7:0] ready_choices[2], error_choices[2];
   for (genvar allocated = 0; allocated < 2; allocated++) begin : gen_allocation_choice
     wire [7:0] mask = allocated != 0 ? selected_slot : '0;
-    assign valid_choices[allocated] = valid_preserved | mask;
     assign miss_choices[allocated]  = miss_mask | (i_miss & ~mask);
-    assign ready_choices[allocated] = (complete_mask & ~response_mask) | (ready_preserved & ~mask);
+    assign ready_choices[allocated] = ready_set | (ready_preserved & ~mask);
     assign error_choices[allocated] = error_set | (error_preserved & ~mask);
   end
-  assign o_valid = valid_choices[i_allocate_valid];
   assign o_miss  = miss_choices[i_allocate_valid];
   assign o_ready = ready_choices[i_allocate_valid];
   assign o_error = error_choices[i_allocate_valid];
@@ -121,4 +126,17 @@ module coherence_read_flags (
         {reference_valid, reference_miss, reference_ready, reference_error});
   end
 `endif
+
+`ifdef COHERENCE_HELPER_COVER
+always_comb begin
+  c_miss: cover (i_miss_valid && i_valid[i_hit_id] && !i_ready[i_hit_id] &&
+      !i_miss[i_hit_id] && o_valid[i_hit_id] && o_miss[i_hit_id] && !o_ready[i_hit_id]);
+  c_fill_other: cover (i_fill_valid && i_valid[i_fill_id] && !i_ready[i_fill_id] &&
+      (|i_answer_mask) && !i_answer_mask[i_fill_id] &&
+      (i_answer_mask & i_valid & ~i_ready) == i_answer_mask &&
+      o_complete[i_fill_id] && o_ready[i_fill_id] &&
+      (o_complete & o_ready & i_answer_mask) == i_answer_mask);
+end
+`endif
+
 endmodule

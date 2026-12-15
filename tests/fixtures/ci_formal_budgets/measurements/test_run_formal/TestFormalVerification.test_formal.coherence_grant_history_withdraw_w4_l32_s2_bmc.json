@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_withdraw_w4_l32_s2_bmc]": {
+    "seconds": 772,
+    "source": "local-four-way-sc",
+    "memory_peak_bytes": 4439052288
+  }
+}

@@ -53,7 +53,7 @@ class Capsys:
 
 
 def test_every_formal_task_has_a_key() -> None:
-    """Every registered task has a key, and the registry matches pytest's."""
+    """Every CI task has a key. Local diagnostics have only input declarations."""
     registry = ci_reuse.FormalRegistry(ROOT)
     expected = {
         f"{target.name}_{task}"
@@ -64,6 +64,10 @@ def test_every_formal_task_has_a_key() -> None:
     assert set(registry.tasks) == expected
     assert set(registry.define_inputs) == {
         f"{task.target}:{task.task}" for task in registry.tasks.values()
+    } | {
+        f"{target.name}:{task}"
+        for target in test_run_formal.LOCAL_FORMAL_TARGETS
+        for task in target.tasks
     }
     cache = ci_reuse.FileCache()
     keys = set()
@@ -263,11 +267,9 @@ def test_formal_key_ignores_everything_else(tmp_path: Path, change: str) -> None
     before = formal_key(root)
     module = root / "tests/test_run_formal.py"
     if change == "description":
-        edit(
-            module,
-            '"Trap-unit exception and interrupt',
-            '"Trap unit exception and interrupt',
-        )
+        # Python joins the prefix to the next string literal, whatever its wording.
+        file_arg = f'"{TRAP_PROOF.name}",'
+        edit(module, file_arg, f'{file_arg} "Revised "')
     elif change == "task_description":
         task_line = test_run_formal.SBY_TASKS[0][1]
         edit(module, task_line, task_line + " ")
@@ -343,6 +345,47 @@ def test_home_cmo_replay_staging_and_key(tmp_path: Path) -> None:
         formal_key(root, fast_cover)
     assert formal_key(root, control) == control_key
     assert formal_key(root, ultra_fast) == ultra_fast_key
+
+
+@pytest.mark.parametrize(
+    "target,checker,tasks",
+    [
+        ("rs_int_equiv", "rs_int_equiv_check.py", ("prove", "cover")),
+        ("dmmu_ppn_equiv", "dmmu_ppn_equiv_check.py", ("prove", "cover")),
+        ("l0_store_boundary_twin", "l0_store_boundary.py", ("boundary_twin",)),
+    ],
+)
+def test_changed_model_checker_invalidates_its_markers(
+    tmp_path: Path, target: str, checker: str, tasks: tuple[str, ...]
+) -> None:
+    """An earlier pass cannot cover a changed or missing model validator."""
+    root = formal_tree(tmp_path / "repo")
+    sby_config.stage_proof(ROOT / "formal" / f"{target}.sby", ROOT, root)
+    helper = root / "tests" / checker
+    shutil.copy(ROOT / "tests" / checker, helper)
+    store = ci_reuse.MarkerStore(tmp_path / "markers", "formal")
+    registry = ci_reuse.FormalRegistry(root)
+
+    def key(test_id: str) -> str:
+        return ci_reuse.formal_task_key(root, test_id, TOOLS, registry)
+
+    ids = [f"{target}_{task}" for task in tasks]
+    for test_id in [*ids, "trap_unit_bmc"]:
+        store.record_pass(test_id, key(test_id), {})
+
+    edit(
+        helper,
+        "def check_model(path: Path) -> None:",
+        "def check_model(path: Path) -> None:\n    raise ValueError",
+    )
+    for test_id in ids:
+        assert store.valid(test_id, key(test_id)) is None
+    assert store.valid("trap_unit_bmc", key("trap_unit_bmc")) is not None
+
+    helper.unlink()
+    for test_id in ids:
+        with pytest.raises(ci_reuse.ReuseKeyError, match="missing formal helper"):
+            key(test_id)
 
 
 def test_store_completion_projection_staging_and_keys(tmp_path: Path) -> None:
@@ -936,11 +979,14 @@ def test_synthesis_hook_marks_passes_and_skips_them(
     assert run() == "failed"
     result["returncode"] = 0
     result["complete"] = False
-    assert run() == "passed"  # no end-of-script line: no marker
+    assert run() == "failed"  # no end-of-script line
+    monkeypatch.delenv("FROST_REUSE_DIR")
+    assert run() == "failed"
+    monkeypatch.setenv("FROST_REUSE_DIR", str(tmp_path))
     result["complete"] = True
     assert run() == "passed"
     assert run() == "skipped"
-    assert calls["yosys"] == 3
+    assert calls["yosys"] == 4
     # A forced run that fails drops the marker and says so.
     monkeypatch.setenv("FROST_REUSE_FORCE", "true")
     result["returncode"] = 1
@@ -1034,6 +1080,9 @@ def test_plan_skips_the_image_only_when_every_task_is_reusable(
         + "\n2/900 tests collected (898 deselected) in 1.0s\n"
     )
 
+    expected = ci_reuse.parse_collection(collected.read_text())
+    monkeypatch.setenv("FROST_REUSE_EXPECTED_ROSTER", ci_reuse.roster_digest(expected))
+
     def record(status: int = 0) -> None:
         ci_reuse.main(
             [
@@ -1061,6 +1110,18 @@ def test_plan_skips_the_image_only_when_every_task_is_reusable(
     assert plan(root, markers) == "need_image=true"  # one marker missing
     store.record_pass(tasks[1], formal_key(root, tasks[1]), {})
     assert plan(root, markers) == "need_image=false"
+    selection = markers / ci_reuse.RECORD_NAME
+    valid = json.loads(selection.read_text())
+    for damaged in ([], expected[:1], expected * 2, ["unknown"], [None], None):
+        altered = dict(valid, nodes=damaged)
+        if isinstance(damaged, list) and all(isinstance(n, str) for n in damaged):
+            altered["roster"] = ci_reuse.roster_digest([str(node) for node in damaged])
+        selection.write_text(json.dumps(altered))
+        assert plan(root, markers) == "need_image=true"
+    selection.write_text(json.dumps(valid))
+    monkeypatch.delenv("FROST_REUSE_EXPECTED_ROSTER")
+    assert plan(root, markers) == "need_image=true"
+    monkeypatch.setenv("FROST_REUSE_EXPECTED_ROSTER", ci_reuse.roster_digest(expected))
     record(status=2)  # a failed collection removes the record
     assert plan(root, markers) == "need_image=true"
     record()
@@ -1193,3 +1254,43 @@ def test_reuse_off_when_the_count_could_not_be_kept(
     assert sorted(p.name for p in tmp_path.rglob("*")) == sorted(
         p.name for p in [markers, output, *markers.rglob("*")]
     )
+
+
+@pytest.mark.parametrize("lookup", ["return 1", "return 0", "echo nonsense"])
+def test_failed_image_identity_never_exports_a_scope(
+    tmp_path: Path, lookup: str
+) -> None:
+    """Test the workflow shell itself with a failed, empty or malformed lookup."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    steps = [step for job in jobs.values() for step in job.get("steps", [])]
+    action = yaml.safe_load(
+        (ROOT / ".github/actions/sim-models/action.yml").read_text()
+    )
+    scripts = [
+        s["run"]
+        for s in [*steps, *action["runs"]["steps"]]
+        if any(
+            needle in s.get("run", "")
+            for needle in (
+                "ci_reuse.py image-id",
+                "docker image inspect frost-dev:latest",
+            )
+        )
+    ]
+    assert len(scripts) == 6
+    for script in scripts:
+        start = re.search(r"^(?:tools|image)_id=\$\(", script, re.MULTILINE)
+        assert start
+        # Evaluate the assignment and validation, without loading a real archive.
+        lines = script[start.start() :].splitlines()
+        result = subprocess.run(
+            [
+                "bash",
+                "-eu",
+                "-c",
+                f"python3() {{ {lookup}; }}\ndocker() {{ {lookup}; }}\n"
+                + "\n".join(lines[:2]),
+            ],
+            cwd=tmp_path,
+        )
+        assert result.returncode != 0

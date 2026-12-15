@@ -116,7 +116,10 @@ module early_misprediction_recovery #(
     output logic                                        o_early_recovery_en,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_early_recovery_tag,
     output logic                                        o_early_backend_recovery_hold,
-    output logic                                        o_backend_recovery_hold
+    output logic                                        o_backend_recovery_hold,
+    // Per-station register copies of o_backend_recovery_hold for the dispatch
+    // router (INT_RS, MUL_RS, MEM_RS, FP_RS): same D, same cycle.
+    output logic [3:0]                                  o_station_backend_recovery_hold
 );
 
   // Port aliases.
@@ -266,6 +269,20 @@ module early_misprediction_recovery #(
     if (i_rst) backend_recovery_hold_q <= 1'b0;
     else backend_recovery_hold_q <= i_fatal_stop || (!flush_all && early_launch);
   end
+  // One copy per station for the dispatch router. Keep and
+  // equivalent_register_removal hold them apart from backend_recovery_hold_q.
+  (* keep = "true", equivalent_register_removal = "no" *)
+  logic [3:0] station_backend_recovery_hold_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) station_backend_recovery_hold_q <= '0;
+    else station_backend_recovery_hold_q <= {4{i_fatal_stop || (!flush_all && early_launch)}};
+  end
+  assign o_station_backend_recovery_hold = station_backend_recovery_hold_q;
+`ifdef FORMAL
+  // Both reset together and load the same D, so the first edge establishes equality.
+  always_comb
+    if (!$initstate) assert (station_backend_recovery_hold_q == {4{backend_recovery_hold_q}});
+`endif
 
   assign early_mispredict_active = early_mispredict_pending &&
                                    !mispredict_recovery_pending &&

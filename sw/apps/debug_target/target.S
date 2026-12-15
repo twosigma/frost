@@ -21,6 +21,7 @@
 #                   ret   (step lands on the caller's return address)
 #   step_wfi_site   div, then wfi: a step over the div halts at the wfi, and
 #                   a second step retires the wfi as a nop
+#   park_forever    waiting WFI, followed at +4 by the jump back on resume
 #   u_loop          the U-mode loop: bump counter, ecall (u_ecall_site) every
 #                   64th iteration, loop
 #   trap_entry      the M-mode trap entry (single-step over an ecall must halt
@@ -53,6 +54,14 @@ step_wfi_site:
     nop
     .option pop
     .size step_wfi_site, .-step_wfi_site
+
+    .balign 4
+    .globl park_forever
+    .type park_forever, @function
+park_forever:
+    wfi
+    j       park_forever
+    .size park_forever, .-park_forever
 
     .balign 4
     .globl u_loop

@@ -16,27 +16,50 @@
 """Verify the C++ Verilator RTL runner against live cocotb runs and workload invariants."""
 
 import argparse
+import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from sw.apps.coremark_report import START, parse_coremark_reports
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
+TESTS_DIR = REPO_ROOT / "tests"
+# Support both direct script and module execution.
+for path in (REPO_ROOT, TESTS_DIR):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+from native_result import (  # noqa: E402
+    CAPTURE_SUMMARY,
+    CAPTURE_UART,
+    RESET_PREFIX,
+    VERDICT_CHECK_CYCLES,
+    COREMARK_CHECK_CYCLES,
+    HELLO_LINE,
+    check_completion,
+    image_hash,
+    read_summary,
+    require,
+)
+from sw.apps.coremark_report import parse_coremark_simulation_reports  # noqa: E402
+
+
 ROOT_README = REPO_ROOT / "README.md"
 NATIVE_DIR = REPO_ROOT / "hw" / "sim" / "native"
 NATIVE_README = NATIVE_DIR / "README.md"
@@ -45,7 +68,6 @@ NATIVE_MAKEFILE = NATIVE_DIR / "Makefile"
 NATIVE_VLT = NATIVE_DIR / "frost_native.vlt"
 SIM_ASSERTIONS_CPP = REPO_ROOT / "hw" / "sim" / "sim_assertions.cpp"
 REMOVED_BASELINE_PATH = NATIVE_DIR / "exactness_baseline.json"
-TESTS_DIR = REPO_ROOT / "tests"
 TESTS_MAKEFILE = TESTS_DIR / "Makefile"
 DEMO_DOCKERFILE = REPO_ROOT / "demo" / "Dockerfile"
 DEMO_SCRIPT = REPO_ROOT / "demo" / "run_demo.sh"
@@ -172,19 +194,10 @@ UNSEEDED_COCOTB_STRIP_ENV = (
     "COCOTB_TEST_FILTER",
 )
 
-COREMARK_REQUIRED_UART_LINES: tuple[bytes, ...] = (
-    b"2K performance run parameters for coremark.",
-    b"CoreMark Size    : 666",
-    b"seedcrc          : 0xe9f5",
-    b"[0]crclist       : 0xe714",
-    b"[0]crcmatrix     : 0x1fd7",
-    b"[0]crcstate      : 0x8e3a",
-    b"[0]crcfinal      : 0xe714",
-    b"Correct operation validated.",
-    b"<<PASS>>",
-)
-
 EXPECTED_SUMMARY_KEYS = {
+    "stop_reason",
+    "reset_cycles",
+    "verdict_check_cycles",
     "cycles",
     "advanced_cycles",
     "marker_cycle",
@@ -196,6 +209,7 @@ EXPECTED_SUMMARY_KEYS = {
     "threads",
     "assertions_compiled",
     "assertions_armed",
+    "unchecked_prefix",
     "passed",
     "failed",
 }
@@ -259,12 +273,12 @@ NATIVE_CASES: dict[str, NativeCase] = {
 
 @dataclass(frozen=True)
 class ParsedRunResult:
-    """Cycle count, tick count, and UART digest from a live cocotb run."""
+    """Validated Run 1 observation, including every CPU write before the TX FIFO."""
 
     cycles: int
     coremark_ticks: int | None
-    uart_bytes: int
-    uart_sha256: str
+    uart: bytes
+    image_sha256: str
 
 
 def parse_makefile_default_vars(text: str) -> dict[str, str]:
@@ -403,34 +417,69 @@ def parse_cocotb_frost_verilator_flags(makefile_text: str) -> set[str]:
     return flags
 
 
-def parse_cocotb_program_log(raw_log: bytes) -> ParsedRunResult:
-    """Extract total cycles, CoreMark ticks, and raw CPU UART bytes from cocotb."""
-    start_match = re.search(rb"=== Starting run 1 of \d+ ===\r?\n", raw_log)
-    end_match = re.search(
-        rb"\n\n([ ]*(\d+\.\d+)ns[ ]+INFO[ ]+test[ ]+Run 1 completed after (\d+) cycles)",
-        raw_log,
+def _workload_ticks(case: NativeCase, uart: bytes) -> int | None:
+    """Require the expected final greeting or one fully validated CoreMark run."""
+    if case.app == "hello_world":
+        require(
+            uart == HELLO_LINE,
+            f"{case.name}: expected exactly the first Frost: Hello, world! line",
+        )
+        return None
+    if case.app != "coremark":
+        raise ValueError(f"unsupported app {case.app!r}")
+    require(
+        uart.startswith(
+            b"\r\nBaremetal Coremark 1 iterations, assuming 10000 Hz FPGA clock.\r\n"
+        )
+        and uart.count(b"<<PASS>>") == 1
+        and uart.endswith(b"\r\n<<PASS>>\r\n"),
+        f"{case.name}: invalid CoreMark banner or nonterminal <<PASS>>",
     )
-    if start_match is None or end_match is None:
-        raise ValueError("cocotb log is missing run 1 start or completion markers")
+    try:
+        (report,) = parse_coremark_simulation_reports(
+            uart.decode("ascii"), seed_set="performance"
+        )
+    except ValueError as error:
+        raise AssertionError(f"{case.name}: {error}") from error
+    return report.ticks
 
-    body = raw_log[start_match.end() : end_match.start()]
-    uart = re.sub(
-        rb"[ ]*\d+\.\d+ns[ ]+(?:INFO|WARNING|ERROR)[ ]+test[ ]+[^\n]*\n",
-        b"",
-        body,
+
+def _check_run(case: NativeCase, summary: dict[str, Any], uart: bytes) -> int | None:
+    check_completion(
+        case.name,
+        summary,
+        uart,
+        drain=case.drain_cycles,
+        check=COREMARK_CHECK_CYCLES if case.app == "coremark" else 0,
     )
-    sim_time_ns = float(end_match.group(2).decode("ascii"))
-    cycles = round(sim_time_ns / 3.0)
-    text = uart.decode("ascii", errors="replace")
-    coremark_ticks = (
-        parse_coremark_reports(text)[0].ticks if START.search(text) else None
+    ticks = _workload_ticks(case, uart)
+    require(
+        ticks is None or 0 < ticks < summary["cycles"],
+        f"{case.name}: expected 0 < ticks < cycles",
     )
-    return ParsedRunResult(
-        cycles=cycles,
-        coremark_ticks=coremark_ticks,
-        uart_bytes=len(uart),
-        uart_sha256=hashlib.sha256(uart).hexdigest(),
+    return ticks
+
+
+def parse_cocotb_capture(case: NativeCase, directory: Path) -> ParsedRunResult:
+    """Check Run 1 counters against its measured edges and dedicated CPU UART file."""
+    summary = read_summary(directory / CAPTURE_SUMMARY)
+    uart = (directory / CAPTURE_UART).read_bytes()
+    ticks = _check_run(case, summary, uart)
+    require(
+        summary["app"] == case.app and summary["mem_config"] == case.mem_config,
+        f"{case.name}: wrong cocotb workload or placement",
     )
+    program = summary["program_cycles"]
+    require(
+        type(program) is int and program + RESET_PREFIX == summary["marker_cycle"],
+        f"{case.name}: program_cycles does not match reset and marker_cycle",
+    )
+    digest = summary["image_sha256"]
+    require(
+        isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest) is not None,
+        f"{case.name}: missing or invalid image hash",
+    )
+    return ParsedRunResult(summary["cycles"], ticks, uart, digest)
 
 
 def _parse_cgroup_v2_cpu_max(text: str) -> int | None:
@@ -515,16 +564,6 @@ def _run_checked(
     subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
-def _is_strict_int(value: object) -> bool:
-    """Return True when value is an integer and not a boolean."""
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _is_strict_number(value: object) -> bool:
-    """Return True when value is an int or float and not a boolean."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
 def assert_program_and_summary_invariants(
     case: NativeCase,
     summary: dict[str, Any],
@@ -533,118 +572,40 @@ def assert_program_and_summary_invariants(
     expected_threads: int,
     expected_advanced_cycles: int | None = None,
 ) -> None:
-    """Check workload pass conditions and summary invariants independent of cycle count."""
-    assert set(summary.keys()) == EXPECTED_SUMMARY_KEYS, (
-        f"{case.name}: unexpected summary keys {sorted(summary.keys())}"
+    """Check native results independently of the live reference."""
+    require(
+        set(summary) == EXPECTED_SUMMARY_KEYS,
+        f"{case.name}: unexpected summary keys {sorted(summary)}",
     )
-    assert summary["passed"] is True, f"{case.name}: simulation did not report pass"
-    assert summary["failed"] is False, f"{case.name}: simulation reported failure"
-    assert summary["assertions_compiled"] is True, (
-        f"{case.name}: checked native run did not record assertions_compiled=true"
+    require(summary["assertions_compiled"] is True, f"{case.name}: assertions missing")
+    require(
+        summary["unchecked_prefix"] is False,
+        f"{case.name}: restored prefix was unchecked",
     )
-    assert summary["assertions_armed"] is True, (
-        f"{case.name}: checked native run did not arm assertions after reset "
-        "(assertions_armed=false)"
+    ticks = _check_run(case, summary, uart_bytes)
+    require(
+        type(summary["coremark_ticks"]) is type(ticks)
+        and summary["coremark_ticks"] == ticks,
+        f"{case.name}: coremark_ticks does not match validated UART ticks {ticks}",
     )
-
     cycles = summary["cycles"]
-    assert _is_strict_int(cycles) and cycles > 20 + case.drain_cycles, (
-        f"{case.name}: invalid cycles={cycles!r} for drain_cycles={case.drain_cycles}"
+    target = cycles if expected_advanced_cycles is None else expected_advanced_cycles
+    advanced = summary["advanced_cycles"]
+    require(
+        type(advanced) is int and 0 < advanced <= cycles and advanced == target,
+        f"{case.name}: advanced_cycles ({advanced!r}) != expected ({target})",
     )
-
-    advanced_cycles = summary["advanced_cycles"]
-    target_advanced = (
-        expected_advanced_cycles if expected_advanced_cycles is not None else cycles
-    )
-    assert _is_strict_int(advanced_cycles) and advanced_cycles > 0, (
-        f"{case.name}: invalid advanced_cycles={advanced_cycles!r}"
-    )
-    assert advanced_cycles == target_advanced, (
-        f"{case.name}: advanced_cycles ({advanced_cycles}) != expected ({target_advanced})"
-    )
-
-    drain_cycles = summary["drain_cycles"]
-    assert _is_strict_int(drain_cycles) and drain_cycles == case.drain_cycles, (
-        f"{case.name}: drain_cycles ({drain_cycles!r}) != {case.drain_cycles}"
-    )
-
-    marker_cycle = summary["marker_cycle"]
-    assert _is_strict_int(marker_cycle) and marker_cycle > 20, (
-        f"{case.name}: invalid marker_cycle={marker_cycle!r}"
-    )
-    assert cycles == marker_cycle + case.drain_cycles, (
-        f"{case.name}: cycles ({cycles}) != marker_cycle ({marker_cycle}) + "
-        f"drain_cycles ({case.drain_cycles})"
-    )
-
     threads = summary["threads"]
-    assert _is_strict_int(threads) and threads == expected_threads, (
-        f"{case.name}: summary threads ({threads!r}) != {expected_threads}"
+    require(
+        type(threads) is int and threads == expected_threads,
+        f"{case.name}: threads ({threads!r}) != {expected_threads}",
     )
-
-    wall_seconds = summary["wall_seconds"]
-    assert _is_strict_number(wall_seconds) and wall_seconds > 0.0, (
-        f"{case.name}: invalid wall_seconds={wall_seconds!r}"
-    )
-    cycles_per_second = summary["cycles_per_second"]
-    assert _is_strict_number(cycles_per_second) and cycles_per_second > 0.0, (
-        f"{case.name}: invalid cycles_per_second={cycles_per_second!r}"
-    )
-
-    summary_uart_bytes = summary["uart_bytes"]
-    assert _is_strict_int(summary_uart_bytes) and summary_uart_bytes > 0, (
-        f"{case.name}: invalid summary uart_bytes={summary_uart_bytes!r}"
-    )
-    assert summary_uart_bytes == len(uart_bytes), (
-        f"{case.name}: summary uart_bytes ({summary_uart_bytes}) != "
-        f"captured UART byte length ({len(uart_bytes)})"
-    )
-
-    assert b"<<FAIL>>" not in uart_bytes, f"{case.name}: UART output contained <<FAIL>>"
-    assert b"ERROR!" not in uart_bytes, f"{case.name}: UART output contained ERROR!"
-    assert case.stop_marker.encode("utf-8") in uart_bytes, (
-        f"{case.name}: UART output missing stop marker {case.stop_marker!r}"
-    )
-
-    if case.app == "hello_world":
-        assert b"Frost: Hello, world!" in uart_bytes, (
-            f"{case.name}: UART output missing hello banner 'Frost: Hello, world!'"
+    for key in ("wall_seconds", "cycles_per_second"):
+        value = summary[key]
+        require(
+            type(value) in (int, float) and math.isfinite(value) and value > 0,
+            f"{case.name}: invalid {key}={value!r}",
         )
-        assert summary["coremark_ticks"] is None, (
-            f"{case.name}: expected coremark_ticks=None, got {summary['coremark_ticks']!r}"
-        )
-    elif case.app == "coremark":
-        for required_line in COREMARK_REQUIRED_UART_LINES:
-            assert required_line in uart_bytes, (
-                f"{case.name}: CoreMark UART output missing {required_line.decode('ascii')!r}"
-            )
-        ticks_32_match = re.search(rb"Total ticks\s*:\s*(\d+)\r?\n", uart_bytes)
-        ticks_64_match = re.search(rb"Total 64-bit ticks\s*:\s*(\d+)\r?\n", uart_bytes)
-        assert ticks_32_match is not None, (
-            f"{case.name}: CoreMark UART output missing 'Total ticks' line"
-        )
-        assert ticks_64_match is not None, (
-            f"{case.name}: CoreMark UART output missing 'Total 64-bit ticks' line"
-        )
-        uart_ticks_32 = int(ticks_32_match.group(1))
-        uart_ticks_64 = int(ticks_64_match.group(1))
-        assert uart_ticks_32 == uart_ticks_64, (
-            f"{case.name}: CoreMark Total ticks ({uart_ticks_32}) != "
-            f"Total 64-bit ticks ({uart_ticks_64})"
-        )
-        cm_ticks = summary["coremark_ticks"]
-        assert _is_strict_int(cm_ticks), (
-            f"{case.name}: summary coremark_ticks must be an int, got {cm_ticks!r}"
-        )
-        assert cm_ticks == uart_ticks_64, (
-            f"{case.name}: summary coremark_ticks ({cm_ticks}) != "
-            f"UART Total 64-bit ticks ({uart_ticks_64})"
-        )
-        assert 0 < cm_ticks < cycles, (
-            f"{case.name}: CoreMark ticks ({cm_ticks}) must satisfy 0 < ticks < cycles ({cycles})"
-        )
-    else:
-        raise ValueError(f"unsupported app {case.app!r}")
 
 
 def assert_native_matches_cocotb(
@@ -653,30 +614,29 @@ def assert_native_matches_cocotb(
     uart_bytes: bytes,
     live_cocotb: ParsedRunResult,
 ) -> None:
-    """Verify exact cycle, tick, and UART byte agreement with a live cocotb run."""
-    actual_cycles = int(summary["cycles"])
-    assert actual_cycles == live_cocotb.cycles, (
-        f"{case_name}: native cycles ({actual_cycles}) != "
-        f"live cocotb cycles ({live_cocotb.cycles})"
+    """Compare measured cycles, validated ticks and every CPU UART byte."""
+    for key, expected in (
+        ("cycles", live_cocotb.cycles),
+        ("coremark_ticks", live_cocotb.coremark_ticks),
+        ("uart_bytes", len(live_cocotb.uart)),
+    ):
+        actual = summary[key]
+        require(
+            type(actual) is type(expected) and actual == expected,
+            f"{case_name}: native {key} ({actual!r}) != live cocotb {key} ({expected!r})",
+        )
+    require(
+        bool(uart_bytes) and len(uart_bytes) == summary["uart_bytes"],
+        f"{case_name}: wrong uart_bytes or empty CPU UART capture",
     )
-    assert summary["coremark_ticks"] == live_cocotb.coremark_ticks, (
-        f"{case_name}: native coremark_ticks ({summary['coremark_ticks']!r}) != "
-        f"live cocotb coremark_ticks ({live_cocotb.coremark_ticks!r})"
-    )
-    actual_uart_len = len(uart_bytes)
-    assert int(summary["uart_bytes"]) == actual_uart_len, (
-        f"{case_name}: summary uart_bytes ({summary['uart_bytes']}) != "
-        f"captured UART byte length ({actual_uart_len})"
-    )
-    assert actual_uart_len == live_cocotb.uart_bytes, (
-        f"{case_name}: native uart_bytes ({actual_uart_len}) != "
-        f"live cocotb uart_bytes ({live_cocotb.uart_bytes})"
-    )
-    actual_sha256 = hashlib.sha256(uart_bytes).hexdigest()
-    assert actual_sha256 == live_cocotb.uart_sha256, (
-        f"{case_name}: native uart_sha256 ({actual_sha256}) != "
-        f"live cocotb uart_sha256 ({live_cocotb.uart_sha256})"
-    )
+    if uart_bytes != live_cocotb.uart:
+        offset = next(
+            i for i, byte in enumerate(uart_bytes) if byte != live_cocotb.uart[i]
+        )
+        raise AssertionError(
+            f"{case_name}: CPU UART byte {offset}: native {uart_bytes[offset]:#04x} "
+            f"!= live cocotb {live_cocotb.uart[offset]:#04x}"
+        )
 
 
 def check_case_and_record_comparison(
@@ -687,57 +647,63 @@ def check_case_and_record_comparison(
     compared: set[str],
     *,
     expected_threads: int,
+    staged_image_sha256: str,
 ) -> None:
-    """Verify one native case's invariants and record live cocotb parity if present."""
-    assert_program_and_summary_invariants(
-        case,
-        summary,
-        uart_bytes,
-        expected_threads=expected_threads,
+    """Count a case exactly once, after a successful comparison of the same image."""
+    require(case.name not in compared, f"{case.name}: duplicate comparison")
+    require(
+        case.name in live_cocotb,
+        f"{case.name}: missing live reference in {sorted(live_cocotb)}",
     )
-    if case.name in live_cocotb:
-        assert_native_matches_cocotb(
-            case.name,
-            summary,
-            uart_bytes,
-            live_cocotb[case.name],
-        )
-        compared.add(case.name)
+    reference = live_cocotb[case.name]
+    require(
+        staged_image_sha256 == reference.image_sha256,
+        f"{case.name}: different memory images",
+    )
+    assert_program_and_summary_invariants(
+        case, summary, uart_bytes, expected_threads=expected_threads
+    )
+    assert_native_matches_cocotb(case.name, summary, uart_bytes, reference)
+    compared.add(case.name)
 
 
 def assert_all_live_cocotb_cases_compared(
     compared: set[str],
     live_cocotb: Mapping[str, ParsedRunResult],
+    *,
+    selected: Sequence[str],
 ) -> None:
-    """Fail if any live cocotb run was not matched and compared against a native run."""
-    expected = set(live_cocotb)
-    assert compared == expected, (
-        "live cocotb parity comparison set mismatch: "
-        f"compared={sorted(compared)}, live_cocotb={sorted(expected)}"
+    """Require a nonempty one-to-one match against the original selection."""
+    require(
+        bool(selected)
+        and len(selected) == len(set(selected))
+        and set(selected) == set(live_cocotb) == compared,
+        f"parity comparison set mismatch: selected={sorted(selected)}, "
+        f"compared={sorted(compared)}, live_cocotb={sorted(live_cocotb)}",
     )
 
 
-def run_live_cocotb_case(
-    app: str,
-    mem_config: str,
-    *,
-    clean_first: bool,
-) -> ParsedRunResult:
-    """Run one unseeded cocotb simulation and parse its Run 1 log."""
+def run_live_cocotb_case(case: NativeCase) -> ParsedRunResult:
+    """Build cleanly and read a fresh Run 1 capture only after a successful exit."""
     env = dict(os.environ)
     for var in UNSEEDED_COCOTB_STRIP_ENV:
         env.pop(var, None)
-    env["FROST_COCOTB_MEM_CONFIG"] = mem_config
+    env["FROST_COCOTB_MEM_CONFIG"] = case.mem_config
     env.setdefault("NUMBER_OF_CPU_CORES", str(_effective_cpu_count()))
 
-    if clean_first:
-        _run_checked(["make", "-C", str(TESTS_DIR), "clean"], env=env)
-
     t0 = time.monotonic()
-    with tempfile.TemporaryFile() as log:
+    with (
+        tempfile.TemporaryDirectory(prefix="frost-run1-") as capture,
+        tempfile.TemporaryFile() as log,
+    ):
+        env["FROST_NATIVE_CAPTURE"] = capture
         proc = subprocess.run(
-            ["./test_run_cocotb.py", app],
-            cwd=TESTS_DIR,
+            [
+                "bash",
+                "-c",
+                f"cd tests && make clean && ./test_run_cocotb.py {shlex.quote(case.app)}",
+            ],
+            cwd=REPO_ROOT,
             env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -745,19 +711,17 @@ def run_live_cocotb_case(
             check=False,
         )
         if log.tell() > 64 * 1024 * 1024:
-            raise RuntimeError(f"{app}: cocotb log exceeds 64 MiB")
-        log.seek(0)
-        raw_log = log.read(64 * 1024 * 1024)
-    elapsed = time.monotonic() - t0
-    if proc.returncode != 0:
-        sys.stderr.buffer.write(raw_log)
-        sys.stderr.flush()
-        raise subprocess.CalledProcessError(proc.returncode, proc.args)
-    parsed = parse_cocotb_program_log(raw_log)
+            raise RuntimeError(f"{case.name}: cocotb log exceeds 64 MiB")
+        if proc.returncode:
+            log.seek(0)
+            shutil.copyfileobj(log, sys.stderr.buffer)
+            sys.stderr.flush()
+            proc.check_returncode()
+        parsed = parse_cocotb_capture(case, Path(capture))
     print(
-        f"[cocotb] {app} ({mem_config}) completed in {elapsed:.2f}s "
+        f"[cocotb] {case.name} completed in {time.monotonic() - t0:.2f}s "
         f"(cycles={parsed.cycles}, ticks={parsed.coremark_ticks}, "
-        f"uart_bytes={parsed.uart_bytes})",
+        f"uart_bytes={len(parsed.uart)})",
         flush=True,
     )
     return parsed
@@ -773,8 +737,9 @@ def _verify_static_runtime_linkage(binary: Path) -> None:
         check=True,
     )
     for forbidden in ("libstdc++", "libgcc_s", "libatomic"):
-        assert forbidden not in proc.stdout, (
-            f"{binary} unexpectedly links {forbidden} dynamically:\n{proc.stdout}"
+        require(
+            forbidden not in proc.stdout,
+            f"{binary} unexpectedly links {forbidden} dynamically:\n{proc.stdout}",
         )
 
 
@@ -811,13 +776,19 @@ def _verify_demo_script_on_binary(
         text=True,
         check=True,
     )
-    assert "Frost: Hello, world!" in proc.stdout
-    assert "to stop marker + 10,000 drain" in proc.stdout
-    assert "RTL assertions   : enabled after reset" in proc.stdout
-    assert proc.stdout.index("Frost: Hello, world!") < proc.stdout.index(
-        "--- FROST RTL simulation summary ---"
+    for expected in (
+        "Frost: Hello, world!",
+        "to stop marker + 10,000 drain",
+        "RTL assertions   : enabled after reset",
+        "Stop reason      : marker",
+    ):
+        require(expected in proc.stdout, f"demo missing {expected!r}")
+    require(
+        proc.stdout.index("Frost: Hello, world!")
+        < proc.stdout.index("--- FROST RTL simulation summary ---"),
+        "demo summary before UART output",
     )
-    assert not proc.stderr
+    require(not proc.stderr, f"unexpected demo stderr: {proc.stderr}")
 
 
 def _verify_thread_cli_bounds(
@@ -843,10 +814,18 @@ def _verify_thread_cli_bounds(
         ],
         cwd=work_dir,
     )
-    summary = json.loads(default_json.read_text(encoding="utf-8"))
-    assert int(summary["threads"]) == threads
-    assert summary["assertions_compiled"] is True
-    assert summary["assertions_armed"] is True
+    summary = read_summary(default_json)
+    require(summary["threads"] == threads, "unexpected default thread count")
+    require(
+        summary["assertions_compiled"] is True and summary["assertions_armed"] is True,
+        "expected checked native simulation",
+    )
+    require(
+        summary["stop_reason"] == "capture"
+        and summary["passed"] is False
+        and summary["failed"] is False,
+        "expected a diagnostic capture",
+    )
 
     too_high = subprocess.run(
         [str(binary), "--mem-dir", str(hello_stage_dir), "--threads", "257"],
@@ -855,7 +834,7 @@ def _verify_thread_cli_bounds(
         text=True,
         check=False,
     )
-    assert too_high.returncode == 2
+    require(too_high.returncode == 2, "accepted too many threads")
 
     if threads > 1:
         too_low = subprocess.run(
@@ -865,7 +844,7 @@ def _verify_thread_cli_bounds(
             text=True,
             check=False,
         )
-        assert too_low.returncode == 2
+        require(too_low.returncode == 2, "accepted too few threads")
 
 
 def run_exactness_suite(
@@ -886,20 +865,40 @@ def run_exactness_suite(
             "  git submodule update --init --recursive sw/apps/coremark/coremark"
         )
 
-    selected = [
-        case for case in NATIVE_CASES.values() if (case.ci if ci_only else True)
-    ]
+    selected = _selected_cases(ci_only)
+    live = {case.name: run_live_cocotb_case(case) for case in selected}
+    _compare_native_runs(
+        live, ci_only=ci_only, check_checkpoints=check_checkpoints, work_dir=work_dir
+    )
+
+
+def _selected_cases(ci_only: bool) -> list[NativeCase]:
+    """Check the required inventory before constructing a dictionary of references."""
+    selected = [case for case in NATIVE_CASES.values() if case.ci or not ci_only]
+    names = [case.name for case in selected]
+    required = {"hello_world_bram", "hello_world_ddr", "coremark_bram"}
+    if not ci_only:
+        required.add("coremark_ddr")
+    require(
+        len(names) == len(required) and set(names) == required,
+        f"invalid native selection {names}, expected {sorted(required)}",
+    )
+    return selected
+
+
+def _compare_native_runs(
+    live_cocotb: Mapping[str, ParsedRunResult],
+    *,
+    ci_only: bool,
+    check_checkpoints: bool,
+    work_dir: Path,
+) -> None:
+    """Build the native runner and compare the required cases to the live captures."""
+    selected = _selected_cases(ci_only)
+    names = [case.name for case in selected]
     threads = _default_threads()
     cores = _effective_cpu_count()
     sim_build = NATIVE_DIR / "sim_build"
-    live_cocotb: dict[str, ParsedRunResult] = {}
-
-    for case in selected:
-        live_cocotb[case.name] = run_live_cocotb_case(
-            case.app,
-            case.mem_config,
-            clean_first=True,
-        )
 
     if ci_only:
         checked_bin = (
@@ -936,7 +935,7 @@ def run_exactness_suite(
         f"[native] built {checked_bin.parent.name} in {time.monotonic() - t_build:.2f}s",
         flush=True,
     )
-    assert checked_bin.is_file(), f"missing compiled binary {checked_bin}"
+    require(checked_bin.is_file(), f"missing compiled binary {checked_bin}")
     if ci_only:
         _verify_static_runtime_linkage(checked_bin)
 
@@ -956,6 +955,9 @@ def run_exactness_suite(
         uart_path = work_dir / f"{case.name}.uart"
         json_path = work_dir / f"{case.name}.json"
         app_stage_dir = sim_build / "apps" / f"{case.app}_{case.mem_config}"
+        staged_image_sha256 = image_hash(app_stage_dir)
+        uart_path.unlink(missing_ok=True)
+        json_path.unlink(missing_ok=True)
         t_run = time.monotonic()
         _run_checked(
             [
@@ -964,6 +966,8 @@ def run_exactness_suite(
                 str(app_stage_dir),
                 "--threads",
                 str(threads),
+                "--expect",
+                case.app,
                 "--stop",
                 case.stop_marker,
                 "--drain",
@@ -977,10 +981,11 @@ def run_exactness_suite(
             cwd=work_dir,
         )
         run_elapsed = time.monotonic() - t_run
-        assert not retire_log.exists(), (
-            f"{case.name}: unexpected retire_trace.log written in working directory"
+        require(
+            not retire_log.exists(),
+            f"{case.name}: unexpected retire_trace.log written in working directory",
         )
-        summary = json.loads(json_path.read_text(encoding="utf-8"))
+        summary = read_summary(json_path)
         uart_bytes = uart_path.read_bytes()
         print(
             f"\n[native] {case.name} completed in {run_elapsed:.2f}s "
@@ -995,8 +1000,9 @@ def run_exactness_suite(
             live_cocotb,
             compared,
             expected_threads=threads,
+            staged_image_sha256=staged_image_sha256,
         )
-    assert_all_live_cocotb_cases_compared(compared, live_cocotb)
+    assert_all_live_cocotb_cases_compared(compared, live_cocotb, selected=names)
 
     hello_stage_dir = sim_build / "apps" / "hello_world_bram"
     _verify_thread_cli_bounds(checked_bin, threads, hello_stage_dir, work_dir)
@@ -1036,6 +1042,8 @@ def run_exactness_suite(
         # restored with --retire-trace and checked against the live cocotb run.
         mid_exec_cycle = max(100, (live_hello.cycles - hello_case.drain_cycles) // 2)
         ckpt_exec = work_dir / "hello_exec.ckpt"
+        prefix_exec_json = work_dir / "hello_exec.json"
+        prefix_exec_uart = work_dir / "hello_exec.uart"
         restored_exec_uart = work_dir / "hello_exec_restored.uart"
         restored_exec_json = work_dir / "hello_exec_restored.json"
         restored_exec_retire = work_dir / "hello_exec_restored.retire.log"
@@ -1054,11 +1062,18 @@ def run_exactness_suite(
                 str(ckpt_exec),
                 "--save-at",
                 str(mid_exec_cycle),
+                "--summary-json",
+                str(prefix_exec_json),
+                "--uart-out",
+                str(prefix_exec_uart),
                 "--quiet-summary",
             ],
             cwd=work_dir,
         )
-        assert ckpt_exec.is_file(), "mid-execution checkpoint file was not created"
+        require(ckpt_exec.is_file(), "mid-execution checkpoint file was not created")
+        prefix = json.loads(prefix_exec_json.read_bytes())
+        assert prefix["cycles"] == mid_exec_cycle and prefix["marker_cycle"] is None
+        assert prefix["passed"] is False and prefix["failed"] is False
 
         _run_checked(
             [
@@ -1081,15 +1096,19 @@ def run_exactness_suite(
             ],
             cwd=empty_run_dir,
         )
-        assert not (empty_run_dir / "retire_trace.log").exists()
-        assert restored_exec_retire.is_file()
-        assert restored_exec_retire.stat().st_size > 0, (
-            "--restore with --retire-trace produced an empty retirement trace"
+        require(
+            not (empty_run_dir / "retire_trace.log").exists(),
+            "implicit trace on restore",
         )
-        restored_exec_summary = json.loads(
-            restored_exec_json.read_text(encoding="utf-8")
+        require(
+            restored_exec_retire.is_file() and restored_exec_retire.stat().st_size > 0,
+            "missing or empty retirement trace after restore",
         )
+        restored_exec_summary = read_summary(restored_exec_json)
         restored_exec_bytes = restored_exec_uart.read_bytes()
+        assert restored_exec_bytes.startswith(prefix_exec_uart.read_bytes())
+        assert restored_exec_summary["marker_cycle"] > mid_exec_cycle
+        assert restored_exec_summary["uart_bytes"] > prefix["uart_bytes"]
         assert_program_and_summary_invariants(
             hello_case,
             restored_exec_summary,
@@ -1107,6 +1126,7 @@ def run_exactness_suite(
         # 2. Mid-drain checkpoint after stop marker has already matched.
         mid_drain_cycle = live_hello.cycles - (hello_case.drain_cycles // 2)
         ckpt_drain = work_dir / "hello_drain.ckpt"
+        prefix_drain_json = work_dir / "hello_drain.json"
         restored_drain_uart = work_dir / "hello_drain_restored.uart"
         restored_drain_json = work_dir / "hello_drain_restored.json"
         _run_checked(
@@ -1126,11 +1146,17 @@ def run_exactness_suite(
                 str(ckpt_drain),
                 "--save-at",
                 str(mid_drain_cycle),
+                "--summary-json",
+                str(prefix_drain_json),
                 "--quiet-summary",
             ],
             cwd=work_dir,
         )
-        assert ckpt_drain.is_file(), "mid-drain checkpoint file was not created"
+        require(ckpt_drain.is_file(), "mid-drain checkpoint file was not created")
+        prefix = json.loads(prefix_drain_json.read_bytes())
+        assert prefix["cycles"] == mid_drain_cycle
+        assert prefix["marker_cycle"] == live_hello.cycles - hello_case.drain_cycles
+        assert prefix["passed"] is False and prefix["failed"] is False
 
         _run_checked(
             [
@@ -1151,11 +1177,13 @@ def run_exactness_suite(
             ],
             cwd=empty_run_dir,
         )
-        assert not (empty_run_dir / "retire_trace.log").exists()
-        restored_drain_summary = json.loads(
-            restored_drain_json.read_text(encoding="utf-8")
+        require(
+            not (empty_run_dir / "retire_trace.log").exists(),
+            "implicit trace on restore",
         )
+        restored_drain_summary = read_summary(restored_drain_json)
         restored_drain_bytes = restored_drain_uart.read_bytes()
+        assert restored_drain_summary["marker_cycle"] == prefix["marker_cycle"]
         assert_program_and_summary_invariants(
             hello_case,
             restored_drain_summary,
@@ -1198,12 +1226,19 @@ def run_exactness_suite(
             text=True,
             check=False,
         )
-        assert unreached.returncode == 1
-        assert "--save-at" in unreached.stderr
-        assert not unreached_ckpt.exists()
-        unreached_summary = json.loads(unreached_json.read_text(encoding="utf-8"))
-        assert unreached_summary["passed"] is False
-        assert unreached_summary["failed"] is True
+        require(
+            unreached.returncode == 1
+            and "--save-at" in unreached.stderr
+            and not unreached_ckpt.exists(),
+            "missed checkpoint must fail",
+        )
+        unreached_summary = read_summary(unreached_json)
+        require(
+            unreached_summary["passed"] is False
+            and unreached_summary["failed"] is True
+            and unreached_summary["stop_reason"] == "missed_save",
+            "missed checkpoint reported an inconsistent result",
+        )
 
     verify_runner_assertion_finish_and_split_fail(work_dir / "runner_fault_paths")
 
@@ -1294,7 +1329,11 @@ module frost (
 
   int unsigned clk_edge_count = 0;
   int unsigned post_rst_step;
+  string uart_text;
+  initial if (!$value$plusargs("UART_STREAM=%s", uart_text)) uart_text = "";
   string pass_text = "Hello, world!\\n<<PASS>>TAIL\\n";
+  string report;
+  initial void'($value$plusargs("REPORT=%s", report));
 
   always_ff @(posedge i_clk) begin
     clk_edge_count <= clk_edge_count + 1;
@@ -1366,11 +1405,18 @@ module frost (
           3: $finish;
           default: ;
         endcase
+      end else if (post_rst_step < uart_text.len()) begin
+        uart_write_enable_from_cpu <= 1'b1;
+        uart_write_data_from_cpu <= uart_text[post_rst_step];
+      end else if (post_rst_step < report.len()) begin
+        uart_write_enable_from_cpu <= 1'b1;
+        uart_write_data_from_cpu <= report[post_rst_step];
       end else if ($test$plusargs("SPLIT_PASS_MARKER")) begin
         if (post_rst_step < 21) begin
           uart_write_enable_from_cpu <= 1'b1;
           uart_write_data_from_cpu <= pass_text[post_rst_step];
-        end else if (post_rst_step >= 34 && post_rst_step < 40) begin
+        end else if (post_rst_step >= 34 && post_rst_step < 40 &&
+                     (post_rst_step == 34 || !$test$plusargs("END_AT_PASS"))) begin
           uart_write_enable_from_cpu <= 1'b1;
           uart_write_data_from_cpu <= pass_text[post_rst_step - 13];
         end
@@ -1418,7 +1464,7 @@ endmodule
 
 
 def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
-    """Compile the native runner on a test top to check arming, faults, and UART order."""
+    """Check arming, faults, checkpoint saves and restores, and UART order."""
     work_dir.mkdir(parents=True, exist_ok=True)
     harness_sv = work_dir / "frost_fault_harness.sv"
     harness_sv.write_text(_SYNTHETIC_FROST_HARNESS_SV, encoding="utf-8")
@@ -1444,10 +1490,11 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             "--timescale",
             "1ns/1ps",
             "-Wno-UNUSED",
-            "-Wno-UNDRIVEN",
             "--assert",
             "+define+FROST_SIM_ASSERTIONS",
             "--savable",
+            "-LDFLAGS",
+            "-lcrypto",
             "-CFLAGS",
             "-std=c++17 -Wall -Wextra -DFROST_COMPILED_THREADS=1 "
             "-DFROST_NATIVE_ASSERTIONS -DFROST_NATIVE_SAVABLE",
@@ -1455,6 +1502,13 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             str(SIM_ASSERTIONS_CPP),
         ],
         cwd=work_dir,
+    )
+    source = hashlib.sha256(harness_sv.read_bytes() + NATIVE_MAIN_CPP.read_bytes())
+    model = hashlib.sha256((mdir / "Vtop.mk").read_bytes())
+    (mdir / "checkpoint_build.h").write_text(
+        f'#define FROST_SOURCE_SHA256 "{source.hexdigest()}"\n'
+        f'#define FROST_MODEL_SHA256 "{model.hexdigest()}"\n',
+        encoding="ascii",
     )
     _run_checked(
         ["make", "-C", str(mdir), "-f", "Vtop.mk", f"-j{cores}"],
@@ -1481,7 +1535,6 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             "--timescale",
             "1ns/1ps",
             "-Wno-UNUSED",
-            "-Wno-UNDRIVEN",
             "-CFLAGS",
             "-std=c++17 -Wall -Wextra -DFROST_COMPILED_THREADS=1",
             str(NATIVE_MAIN_CPP),
@@ -1520,13 +1573,20 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
         text=True,
         check=True,
     )
-    assert "tripped_before_arming" not in (boundary_proc.stderr + boundary_proc.stdout)
-    assert "RTL assertions   : enabled after reset" in boundary_proc.stderr
-    boundary_summary = json.loads(boundary_json.read_text(encoding="utf-8"))
-    assert boundary_summary["passed"] is True
-    assert boundary_summary["failed"] is False
-    assert boundary_summary["assertions_compiled"] is True
-    assert boundary_summary["assertions_armed"] is True
+    require(
+        "tripped_before_arming" not in (boundary_proc.stderr + boundary_proc.stdout)
+        and "RTL assertions   : enabled after reset" in boundary_proc.stderr,
+        f"unexpected reset assertion boundary: {boundary_proc}",
+    )
+    boundary_summary = read_summary(boundary_json)
+    require(
+        boundary_summary["stop_reason"] == "custom_marker"
+        and boundary_summary["passed"] is False
+        and boundary_summary["failed"] is False
+        and boundary_summary["assertions_compiled"] is True
+        and boundary_summary["assertions_armed"] is True,
+        f"invalid boundary result: {boundary_summary}",
+    )
 
     # --stats: cumulative counts every --stats-interval cycles from reset
     # release (cycle 20) and a final line.
@@ -1552,17 +1612,22 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
         check=True,
     )
     stats_lines = stats_path.read_text(encoding="utf-8").splitlines()
-    assert [line.split()[0] for line in stats_lines] == [
-        "cycle=30",
-        "cycle=60",
-        "cycle=70",
-    ]
+    require(
+        [line.split()[0] for line in stats_lines]
+        == ["cycle=30", "cycle=60", "cycle=70"],
+        f"unexpected stats samples: {stats_lines}",
+    )
     final_stats = dict(item.split("=") for item in stats_lines[-1].split())
-    assert final_stats["final"] == "1"
-    assert final_stats["instructions"] == str(2 * 50)
-    assert final_stats["retired2"] == "50" and final_stats["retired0"] == "0"
-    assert final_stats["branches"] == "50" and final_stats["mispredicts"] == "0"
-    assert final_stats["rob_occupancy_sum"] == str(3 * 50)
+    require(
+        final_stats["final"] == "1"
+        and final_stats["instructions"] == str(2 * 50)
+        and final_stats["retired2"] == "50"
+        and final_stats["retired0"] == "0"
+        and final_stats["branches"] == "50"
+        and final_stats["mispredicts"] == "0"
+        and final_stats["rob_occupancy_sum"] == str(3 * 50),
+        f"invalid final counters: {final_stats}",
+    )
 
     # Right after edge 17 arms checks, an assertion on edge 18 (still in reset
     # before i_rst_n releases on edge 19) trips immediately.
@@ -1584,13 +1649,19 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
         text=True,
         check=False,
     )
-    assert early_proc.returncode == 1
-    assert "tripped_at_edge_18" in (early_proc.stderr + early_proc.stdout)
-    early_summary = json.loads(early_json.read_text(encoding="utf-8"))
-    assert early_summary["passed"] is False
-    assert early_summary["failed"] is True
-    assert early_summary["assertions_compiled"] is True
-    assert early_summary["assertions_armed"] is True
+    require(
+        early_proc.returncode == 1
+        and "tripped_at_edge_18" in (early_proc.stderr + early_proc.stdout),
+        f"expected armed assertion on edge 18: {early_proc}",
+    )
+    early_summary = read_summary(early_json)
+    require(
+        early_summary["passed"] is False
+        and early_summary["failed"] is True
+        and early_summary["assertions_compiled"] is True
+        and early_summary["assertions_armed"] is True,
+        f"invalid early assertion result: {early_summary}",
+    )
 
     # Forced RTL assertion failure after reset writes --uart-out and
     # --summary-json, records assertions_armed=true, and exits 1.
@@ -1614,18 +1685,22 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
         text=True,
         check=False,
     )
-    assert assert_proc.returncode == 1
-    assert "forced_rtl_assertion" in (assert_proc.stderr + assert_proc.stdout)
-    assert "RTL assertions   : enabled after reset" in assert_proc.stderr
-    assert assert_uart.is_file()
-    assert assert_uart.read_bytes() == b"OK\n"
-    assert assert_json.is_file()
-    assert_summary = json.loads(assert_json.read_text(encoding="utf-8"))
-    assert assert_summary["passed"] is False
-    assert assert_summary["failed"] is True
-    assert assert_summary["assertions_compiled"] is True
-    assert assert_summary["assertions_armed"] is True
-    assert assert_summary["uart_bytes"] == 3
+    require(
+        assert_proc.returncode == 1
+        and "forced_rtl_assertion" in (assert_proc.stderr + assert_proc.stdout)
+        and "RTL assertions   : enabled after reset" in assert_proc.stderr
+        and assert_uart.read_bytes() == b"OK\n",
+        f"expected forced RTL failure after OK: {assert_proc}",
+    )
+    assert_summary = read_summary(assert_json)
+    require(
+        assert_summary["passed"] is False
+        and assert_summary["failed"] is True
+        and assert_summary["assertions_compiled"] is True
+        and assert_summary["assertions_armed"] is True
+        and assert_summary["uart_bytes"] == 3,
+        f"invalid forced assertion result: {assert_summary}",
+    )
 
     # 2. +verilator+noassert and --no-assert keep assertions off for the whole run,
     # and ASSERTIONS=0 builds never compile or enable assertions.
@@ -1650,12 +1725,16 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             text=True,
             check=True,
         )
-        assert "RTL assertions   : disabled\n" in noassert_proc.stderr
-        noassert_summary = json.loads(noassert_json.read_text(encoding="utf-8"))
-        assert noassert_summary["passed"] is True
-        assert noassert_summary["failed"] is False
-        assert noassert_summary["assertions_compiled"] is True
-        assert noassert_summary["assertions_armed"] is False
+        noassert_summary = read_summary(noassert_json)
+        require(
+            "RTL assertions   : disabled\n" in noassert_proc.stderr
+            and noassert_summary["stop_reason"] == "custom_marker"
+            and noassert_summary["passed"] is False
+            and noassert_summary["failed"] is False
+            and noassert_summary["assertions_compiled"] is True
+            and noassert_summary["assertions_armed"] is False,
+            f"invalid {disable_flag} result: {noassert_summary}",
+        )
 
     a0_json = work_dir / "assertions_zero.json"
     a0_proc = subprocess.run(
@@ -1677,12 +1756,16 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
         text=True,
         check=True,
     )
-    assert "RTL assertions   : disabled (not compiled)" in a0_proc.stderr
-    a0_summary = json.loads(a0_json.read_text(encoding="utf-8"))
-    assert a0_summary["passed"] is True
-    assert a0_summary["failed"] is False
-    assert a0_summary["assertions_compiled"] is False
-    assert a0_summary["assertions_armed"] is False
+    a0_summary = read_summary(a0_json)
+    require(
+        "RTL assertions   : disabled (not compiled)" in a0_proc.stderr
+        and a0_summary["stop_reason"] == "custom_marker"
+        and a0_summary["passed"] is False
+        and a0_summary["failed"] is False
+        and a0_summary["assertions_compiled"] is False
+        and a0_summary["assertions_armed"] is False,
+        f"invalid ASSERTIONS=0 result: {a0_summary}",
+    )
 
     # 3. --stop "" combined with an HDL $finish exits 1 with passed=false.
     finish_uart = work_dir / "finish.uart"
@@ -1708,16 +1791,20 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
         text=True,
         check=False,
     )
-    assert finish_proc.returncode == 1
-    assert "$finish" in finish_proc.stderr
-    assert finish_uart.read_bytes() == b"BYE"
-    finish_summary = json.loads(finish_json.read_text(encoding="utf-8"))
-    assert finish_summary["passed"] is False
-    assert finish_summary["failed"] is True
-    assert finish_summary["assertions_armed"] is True
+    finish_summary = read_summary(finish_json)
+    require(
+        finish_proc.returncode == 1
+        and "$finish" in finish_proc.stderr
+        and finish_uart.read_bytes() == b"BYE"
+        and finish_summary["stop_reason"] == "hdl_finish"
+        and finish_summary["passed"] is False
+        and finish_summary["failed"] is True
+        and finish_summary["assertions_armed"] is True,
+        f"invalid HDL finish result: {finish_summary}",
+    )
 
-    # 4. <<FAIL>> split across a checkpoint --save-at / --restore exits 1, and
-    # restoring at cycle 25 (>= 18) re-arms assertions via frost_sim_assertions_enable().
+    # 4. A FAIL completed after restore takes precedence even when the last
+    # byte also completes the requested stop. The prefix was checked.
     split_ckpt = work_dir / "split_fail.ckpt"
     _run_checked(
         [
@@ -1737,7 +1824,7 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
         ],
         cwd=work_dir,
     )
-    assert split_ckpt.is_file()
+    require(split_ckpt.is_file(), "missing split failure checkpoint")
 
     restore_cwd = work_dir / "split_restore_cwd"
     restore_cwd.mkdir(parents=True, exist_ok=True)
@@ -1749,7 +1836,7 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             "--restore",
             str(split_ckpt),
             "--stop",
-            "<<PASS>>",
+            "<<FAIL>>",
             "--max-cycles",
             "100",
             "--uart-out",
@@ -1764,21 +1851,28 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
         text=True,
         check=False,
     )
-    assert split_proc.returncode == 1
-    assert split_uart.read_bytes() == b"<<FAIL>>"
-    split_summary = json.loads(split_json.read_text(encoding="utf-8"))
-    assert split_summary["passed"] is False
-    assert split_summary["failed"] is True
-    assert split_summary["assertions_armed"] is True
+    split_summary = read_summary(split_json)
+    require(
+        split_proc.returncode == 1
+        and split_uart.read_bytes() == b"<<FAIL>>"
+        and split_summary["stop_reason"] == "uart_failure"
+        and split_summary["passed"] is False
+        and split_summary["failed"] is True
+        and split_summary["assertions_armed"] is True
+        and split_summary["advanced_cycles"] == 4,
+        f"missed failure across restore: {split_summary}",
+    )
 
     # The final '>' arrives after a gap. A partial marker cannot stop the run.
     for max_cycles, drain, expected_cycles, expected_uart in (
         (55, 0, 55, b"Hello, world!\n<<PASS>"),
+        (57, 5, 57, b"Hello, world!\n<<PASS>>T"),
         (100, 0, 56, b"Hello, world!\n<<PASS>>"),
-        (100, 5, 61, b"Hello, world!\n<<PASS>>TAIL\n"),
+        (100, 5, 61, b"Hello, world!\n<<PASS>>"),
     ):
         pass_json = work_dir / f"split_pass_{max_cycles}_{drain}.json"
         pass_uart = pass_json.with_suffix(".uart")
+        pass_ckpt = pass_json.with_suffix(".ckpt")
         pass_proc = subprocess.run(
             [
                 str(bin_path),
@@ -1792,7 +1886,12 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
                 str(pass_uart),
                 "--summary-json",
                 str(pass_json),
+                "--save",
+                str(pass_ckpt),
+                "--save-at",
+                "0",
                 "+SPLIT_PASS_MARKER",
+                *(["+END_AT_PASS"] if max_cycles == 100 else []),
             ],
             cwd=work_dir,
             capture_output=True,
@@ -1800,15 +1899,400 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             check=False,
         )
         passed = max_cycles == 100
-        assert pass_proc.returncode == (0 if passed else 1)
-        assert pass_proc.stdout == expected_uart
-        assert pass_uart.read_bytes() == expected_uart
-        pass_summary = json.loads(pass_json.read_text(encoding="utf-8"))
-        assert pass_summary["cycles"] == expected_cycles
-        assert pass_summary["marker_cycle"] == (56 if passed else None)
-        assert pass_summary["passed"] is passed
+        pass_summary = read_summary(pass_json)
+        require(
+            pass_proc.returncode == (0 if passed else 1)
+            and pass_proc.stdout == pass_uart.read_bytes() == expected_uart
+            and pass_summary["cycles"] == expected_cycles
+            and pass_summary["marker_cycle"] == (56 if max_cycles >= 56 else None)
+            and pass_summary["passed"] is passed
+            and pass_summary["failed"] is not passed
+            and pass_summary["stop_reason"] == ("marker" if passed else "timeout")
+            and pass_summary["verdict_check_cycles"]
+            == (VERDICT_CHECK_CYCLES - drain if passed else 0)
+            and pass_ckpt.exists() is passed,
+            f"invalid split PASS result: {pass_summary}",
+        )
+        if not passed:
+            reason = "drain not completed" if max_cycles >= 56 else "not reached"
+            assert (
+                f"stop marker '<<PASS>>' {reason} within {max_cycles} cycles".encode()
+                in pass_proc.stderr
+            )
 
+    _verify_stop_reasons(bin_path, mem_dir, work_dir)
+    _verify_checkpoint_replay(bin_path, mem_dir, work_dir)
     _verify_demo_uart_summary_order(bin_path, mem_dir, work_dir)
+
+
+def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
+    """Check terminal UART and publication of implicit checkpoints."""
+    path = work_dir / "verdict.json"
+    capture = work_dir / "verdict.uart"
+    saves = work_dir / "implicit-saves"
+    saves.mkdir()
+    destination = saves / "verdict.ckpt"
+
+    def run(reason: str, status: int, uart: str, *args: str) -> dict[str, Any]:
+        path.unlink(missing_ok=True)
+        capture.unlink(missing_ok=True)
+        proc = subprocess.run(
+            [
+                str(binary),
+                "--mem-dir",
+                str(mem_dir),
+                "--max-cycles",
+                "2000",
+                "--summary-json",
+                str(path),
+                "--uart-out",
+                str(capture),
+                "+UART_STREAM=" + uart,
+                *args,
+            ],
+            cwd=work_dir,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        summary = read_summary(path)
+        require(
+            proc.returncode == status and summary["stop_reason"] == reason,
+            f"expected {reason} ({status}), got {summary} {proc.stderr!r}",
+        )
+        require(
+            summary["passed"] is (reason == "marker")
+            and summary["failed"] is (status != 0),
+            f"inconsistent result: {summary}",
+        )
+        require(summary["coremark_ticks"] is None, f"unexpected score: {summary}")
+        return summary
+
+    def reject_save(reason: str, uart: str, *args: str) -> dict[str, Any]:
+        summary = run(reason, 1, uart, *args, "--save", str(destination))
+        require(not list(saves.iterdir()), f"{reason} left checkpoint files in {saves}")
+        return summary
+
+    # The harness writes one byte per cycle, so a drain of one includes the
+    # first CR at the measured endpoint and leaves subsequent bytes to observation.
+    for tail, drain in (
+        ("", 0),
+        ("\n", 0),
+        ("\r", 0),
+        ("\r\n", 1),
+        ("\r\r", 1),
+        ("\r\r\n", 1),
+        ("\r\r\n", 2),
+    ):
+        stream = "<<PASS>>" + tail
+        summary = run("marker", 0, stream, "--drain", str(drain))
+        uart = capture.read_bytes()
+        require(uart == stream.encode(), f"unexpected UART for {stream!r}: {uart!r}")
+        check_completion(
+            repr(stream), summary, uart, drain=drain, check=VERDICT_CHECK_CYCLES - drain
+        )
+
+    run("capture", 0, "", "--stop", "", "--max-cycles", "10")
+    reject_save("timeout", "", "--max-cycles", "10")
+    timed_out_check = reject_save("timeout", "<<PASS>>", "--max-cycles", "30")
+    require(
+        timed_out_check["verdict_check_cycles"] == 1,
+        f"expected a cut during verdict observation: {timed_out_check}",
+    )
+    run("capture", 0, _sample_coremark_uart(123).decode(), "--stop", "")
+    run("invalid_verdict", 1, "<<PASS>>", "--expect", "coremark")
+    report = _sample_coremark_uart(123).decode()
+    for corrupt in (
+        report[:-2],
+        report[:-1],
+        report[:-1] + "\r\n",
+        report.replace("0x1fd7", "0x1fd70"),
+        report.replace("<<PASS>>", "embedded<<PASS>>"),
+        report.replace("Baremetal", "extra\r\nBaremetal"),
+    ):
+        reject_save("invalid_verdict", corrupt, "--expect", "coremark")
+    run("invalid_verdict", 1, "bogus<<PASS>>")
+    run("invalid_verdict", 1, "ERROR!\n<<PASS>>")
+    run("invalid_verdict", 1, "<<PASS>>\n<<PASS>>")
+    run("invalid_verdict", 1, "", "+SPLIT_PASS_MARKER")
+    for tail in ("\r\r\nX", "\r \n", "\r\n\n", "\r\r\r\n"):
+        reject_save("invalid_verdict", "<<PASS>>" + tail)
+    # This stop has a drain but no separate observation window.
+    reject_save(
+        "invalid_verdict",
+        HELLO_LINE.decode() + "X",
+        "--stop",
+        "Hello, world!",
+        "--drain",
+        "8",
+    )
+    for failure in ("<<FAIL>>", "<<TRAP>>"):
+        reject_save("uart_failure", "<<PASS>>\r" + failure)
+    for drain in (0, 8, 50):
+        run("uart_failure", 1, "<<PASS>><<FAIL>>", "--drain", str(drain))
+        require(capture.read_bytes() == b"<<PASS>><<FAIL>>", "lost trailing failure")
+
+    # Save in the middle of FAIL during the drain and resume the same stream.
+    stream = "<<PASS>><<FAIL>>"
+    checkpoint = str(work_dir / "during_fail.ckpt")
+    args = ("--drain", "40")
+    prefix = run(
+        "checkpoint",
+        0,
+        stream,
+        *args,
+        "--max-cycles",
+        "33",
+        "--save",
+        checkpoint,
+        "--save-at",
+        "33",
+    )
+    require(prefix["marker_cycle"] == 29, "checkpoint preceding the PASS")
+    run("uart_failure", 1, stream, *args, "--restore", checkpoint)
+    require(capture.read_bytes() == stream.encode(), "restore lost the failure prefix")
+
+    # The clean save retains the measured endpoint before the doubled CRLF.
+    # Restoring that completed checkpoint cannot supply another successful run.
+    completed = str(work_dir / "completed.ckpt")
+    stream = "<<PASS>>\r\r\n"
+    _run_checked(
+        [
+            str(binary),
+            "--mem-dir",
+            str(mem_dir),
+            "--save",
+            completed,
+            "+UART_STREAM=" + stream,
+        ],
+        cwd=work_dir,
+    )
+    restored = reject_save("no_progress", stream, "--restore", completed)
+    require(restored["advanced_cycles"] == 0, "expected an already completed stop")
+    require(capture.read_bytes() == b"<<PASS>>", "save included observation UART")
+
+
+def _verify_checkpoint_replay(binary: Path, mem_dir: Path, work_dir: Path) -> None:
+    """Check save failures, checkpoint integrity and stop inheritance on replay."""
+    custom, success = "world!", "<<PASS>>"
+    snapshot = work_dir / "stream.ckpt"
+    summary = work_dir / "stream.json"
+
+    def run(
+        *args: str,
+        status: int = 0,
+        exe: Path = binary,
+        stimulus: str = "+SPLIT_PASS_MARKER",
+    ) -> dict[str, Any]:
+        summary.unlink(missing_ok=True)
+        proc = subprocess.run(
+            [str(exe), "--summary-json", str(summary), stimulus, *args],
+            cwd=work_dir,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        result = json.loads(summary.read_bytes()) if summary.exists() else {}
+        assert proc.returncode == status, (args, result, proc.stderr)
+        if status == 2:
+            assert not result and not proc.stdout
+            return {"error": proc.stderr.decode()}
+        assert result
+        return {**result, "stdout": proc.stdout, "stderr": proc.stderr}
+
+    def save(cut: int, marker: str, drain: int, *extra: str) -> dict[str, Any]:
+        snapshot.unlink(missing_ok=True)
+        result = run(
+            "--mem-dir",
+            str(mem_dir),
+            "--max-cycles",
+            str(cut),
+            "--stop",
+            marker,
+            "--drain",
+            str(drain),
+            "--save",
+            str(snapshot),
+            "--save-at",
+            str(cut),
+            *extra,
+        )
+        assert snapshot.is_file() and result["cycles"] == cut
+        assert result["failed"] is False
+        return result
+
+    # A failed rename must leave no temporary file, even under a unique name.
+    destination = work_dir / "saves" / "existing"
+    destination.mkdir(parents=True)
+    diagnostic_args = ("--mem-dir", str(mem_dir), "--stop", "", "--max-cycles", "20")
+    failed_save = run(*diagnostic_args, "--save", str(destination), status=2)
+    assert "rename" in failed_save["error"]
+    assert list(destination.parent.iterdir()) == [destination]
+    sibling = destination / "run.ckpt.tmp"
+    sibling.write_bytes(b"another writer")
+    clean = run(*diagnostic_args, "--save", str(destination / "run.ckpt"))
+    assert not clean["failed"] and (destination / "run.ckpt").is_file()
+    assert sibling.read_bytes() == b"another writer"
+
+    # A PASS marker alone cannot authorize a save if CoreMark's CRC is wrong.
+    report = _sample_coremark_uart(123).decode("ascii")
+    report_args = ("--mem-dir", str(mem_dir), "--save", str(snapshot))
+    good = run(*report_args, stimulus=f"+REPORT={report}")
+    assert good["coremark_ticks"] == 123 and snapshot.is_file()
+    original = snapshot.read_bytes()
+    bad_report = report.replace("0x1fd7", "0x1fd6")
+    bad = run(*report_args, stimulus=f"+REPORT={bad_report}", status=1)
+    assert b"CoreMark validation or reference CRC check failed" in bad["stderr"]
+    assert bad["failed"] and not bad["passed"] and snapshot.read_bytes() == original
+
+    restore = ("--restore", str(snapshot), "--max-cycles", "100")
+    for marker in (custom, ""):
+        prefix = save(57, marker, 50)
+        assert prefix["marker_cycle"] == (34 if marker else None)
+        assert prefix["stdout"] == b"Hello, world!\n<<PASS>>T"
+        assert prefix["passed"] is False
+        # PASS ended at 56. No later byte completes another PASS.
+        changed = run(*restore, "--stop", success, "--drain", "10", status=1)
+        assert changed["stdout"] == b"AIL\n"
+        assert changed["cycles"] == 100 and changed["advanced_cycles"] == 43
+        assert changed["marker_cycle"] is None and changed["passed"] is False
+        assert changed["failed"] is True
+
+    save(57, custom, 50)
+    continued = run(*restore, "--stop", custom, "--drain", "50")
+    assert continued["marker_cycle"] == 34 and continued["cycles"] == 84
+    assert (
+        continued["advanced_cycles"] == 27
+        and continued["stop_reason"] == "custom_marker"
+    )
+    assert continued["passed"] is False and continued["failed"] is False
+    different_drain = run(*restore, "--stop", custom, "--drain", "10", status=1)
+    assert different_drain["marker_cycle"] is None
+    # The first A belongs to PASS. Only the A in TAIL can start a new drain.
+    repeated = run(*restore, "--stop", "A", "--drain", "10")
+    assert repeated["marker_cycle"] == 58 and repeated["advanced_cycles"] == 11
+    diagnostic = run(*restore, "--stop", "")
+    assert diagnostic["cycles"] == 100 and diagnostic["marker_cycle"] is None
+    assert diagnostic["passed"] is False and diagnostic["failed"] is False
+
+    # A changed marker can start before the cut if it ends on a new byte.
+    tail = run(*restore, "--stop", "TAIL", "--drain", "2")
+    assert tail["marker_cycle"] == 60 and tail["advanced_cycles"] == 5
+    restore_terminal = (*restore, "+END_AT_PASS")
+    save(55, custom, 50, "+END_AT_PASS")
+    split = run(*restore_terminal, "--stop", success, "--drain", "10")
+    assert split["marker_cycle"] == 56 and split["cycles"] == 66
+    assert split["advanced_cycles"] == 11 and split["passed"] is True
+
+    cut_at_marker = save(56, success, 0, "+END_AT_PASS")
+    assert (
+        cut_at_marker["stop_reason"] == "checkpoint"
+        and cut_at_marker["passed"] is False
+    )
+    finished = run(*restore_terminal, status=1)
+    assert finished["advanced_cycles"] == 0 and finished["passed"] is False
+    assert b"already complete" in finished["stderr"]
+
+    # The assertion state saved on either side of the arming edge must
+    # agree with the serialized context. Both replays finish checked.
+    for cut in (17, 18):
+        early = save(cut, success, 0, "+END_AT_PASS")
+        assert early["assertions_armed"] is (cut == 18)
+        checked = run(*restore_terminal)
+        assert checked["assertions_armed"] is True
+        assert checked["unchecked_prefix"] is False
+        assert checked["advanced_cycles"] == 56 - cut
+
+    save(25, success, 0, "+END_AT_PASS", "--no-assert")
+    assert "unchecked prefix" in run(*restore_terminal, status=2)["error"]
+    unchecked = run(*restore_terminal, "--no-assert")
+    assert unchecked["unchecked_prefix"] is True
+    assert unchecked["assertions_armed"] is False
+    assert b"unchecked prefix" in unchecked["stderr"]
+
+    save(25, success, 0, "+END_AT_PASS")
+    assert "assertion" in run(*restore_terminal, "--no-assert", status=2)["error"]
+    for options in (("--threads", "2"), ("--numa-assign",), ("+extra",)):
+        assert "runtime controls" in run(*restore_terminal, *options, status=2)["error"]
+
+    other_binary = work_dir / "other-native"
+    shutil.copy2(binary, other_binary)
+    with other_binary.open("ab") as stream:
+        stream.write(b"different")
+    assert "executable" in run(*restore_terminal, exe=other_binary, status=2)["error"]
+
+    # Re-saving without any .mem files preserves the original image digests.
+    child = work_dir / "child.ckpt"
+    run(*restore_terminal, "--save", str(child), "--save-at", "30")
+    from_child = ("--restore", str(child), "--mem-dir", str(mem_dir), "+END_AT_PASS")
+    assert run(*from_child)["advanced_cycles"] == 26
+    for name in ("sw.mem", "sw64.mem", "sw_ddr.mem"):
+        image = mem_dir / name
+        original = image.read_bytes()
+        image.write_bytes(b"1" + original[1:])
+        assert name in run(*from_child, status=2)["error"]
+        image.write_bytes(original)
+
+    data = snapshot.read_bytes()
+    for broken in (
+        b"",
+        data[:32],
+        data[:-1],
+        data + b"!",
+        bytes([data[0] ^ 1]) + data[1:],
+        data[:-33] + b"x" + data[-32:],
+    ):
+        snapshot.write_bytes(broken)
+        assert "checkpoint" in run(*restore_terminal, status=2)["error"]
+
+    # Rewrite fields and recompute the file checksum. Exercise the individual
+    # compatibility checks independently of accidental corruption detection.
+    body = data[:-32]
+    header = body.rindex(b"FROST\r\n")
+    fields = struct.Struct("=8Q")  # cycle, time, marker edge and byte, drain, sizes
+    cycles, simtime, edge, end_byte, drain, model_size, marker_size, uart_size = (
+        fields.unpack_from(body, len(body) - fields.size)
+    )
+    assert (cycles, simtime, edge) == (25, 73501, 0)
+    assert model_size + marker_size + uart_size == header
+    for offset, reason in (
+        (header + 8, "version"),
+        (header + 13, "assertion"),
+        (header + 14, "source"),
+        (header + 14 + 65, "model"),
+        (-fields.size + 8, "time"),
+        (-fields.size + 16, "end edge"),
+        (-8, "length"),
+    ):
+        mutated = bytearray(body)
+        mutated[offset] ^= 1
+        snapshot.write_bytes(mutated + hashlib.sha256(mutated).digest())
+        assert reason in run(*restore_terminal, status=2)["error"]
+
+    # A consistent pair of wrapper fields must still match the model clock.
+    shifted = body[: -fields.size] + fields.pack(
+        cycles + 1,
+        simtime + 3000,
+        edge,
+        end_byte,
+        drain,
+        model_size,
+        marker_size,
+        uart_size,
+    )
+    snapshot.write_bytes(shifted + hashlib.sha256(shifted).digest())
+    assert "model time" in run(*restore_terminal, status=2)["error"]
+
+    # Keep the matched edge and lengths valid but corrupt its last UART byte.
+    save(57, custom, 50)
+    matched = bytearray(snapshot.read_bytes()[:-32])
+    _, _, edge, end_byte, _, model_size, marker_size, _ = fields.unpack_from(
+        matched, -fields.size
+    )
+    assert edge == 34 and end_byte == len("Hello, world!")
+    matched[model_size + marker_size + end_byte - 1] ^= 1
+    snapshot.write_bytes(matched + hashlib.sha256(matched).digest())
+    assert "invalid checkpoint stop marker" in run(*restore, status=2)["error"]
 
 
 def _verify_demo_uart_summary_order(
@@ -1823,8 +2307,15 @@ def _verify_demo_uart_summary_order(
     for app in ("hello_world", "coremark"):
         (apps_dir / f"{app}_bram").symlink_to(mem_dir)
     wrapper = bin_dir / "frost-native-t1"
+    greeting = b"[     0 s] Frost: Hello, world!\r\n"
+    report = _sample_coremark_uart(123)
     wrapper.write_text(
-        f'#!/bin/sh\nexec {shlex.quote(str(binary))} "$@" +SPLIT_PASS_MARKER\n',
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        f'  *"--expect coremark"*) uart={shlex.quote(report.decode())} ;;\n'
+        f'  *"--expect hello_world"*) uart={shlex.quote(greeting.decode())} ;;\n'
+        "  *) exit 2 ;;\nesac\n"
+        f'exec {shlex.quote(str(binary))} "$@" "+UART_STREAM=$uart"\n',
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
@@ -1833,7 +2324,7 @@ def _verify_demo_uart_summary_order(
 
     for app in ("coremark", "all", "hello_world"):
         # Spool stdout until stderr reaches EOF, then forward stderr at the
-        # final '>' to model a delayed stdout relay without a scheduling race.
+        # last marker byte to model a delayed relay without a scheduling race.
         stdout_log = work_dir / f"demo_order_{app}.stdout"
         with stdout_log.open("wb") as stdout_file:
             proc = subprocess.run(
@@ -1845,21 +2336,27 @@ def _verify_demo_uart_summary_order(
                 timeout=30,
                 check=False,
             )
-        assert proc.returncode == 0
+        require(proc.returncode == 0, f"demo {app} failed: {proc.stderr!r}")
         stdout_bytes = stdout_log.read_bytes()
-        delay_at = stdout_bytes.index(b"<<PASS>>") + len(b"<<PASS>>") - 1
+        marker = b"Hello, world!" if app == "hello_world" else b"<<PASS>>"
+        delay_at = stdout_bytes.index(marker) + len(marker) - 1
         relayed = stdout_bytes[:delay_at] + proc.stderr + stdout_bytes[delay_at:]
-        expected_uart = (
-            b"Hello, world!\n<<PASS>>"
-            if app == "coremark"
-            else b"Hello, world!\n<<PASS>>TAIL\n"
+        expected_uart = report if app == "coremark" else greeting
+        require(marker in relayed, "summary split the UART success marker")
+        require(
+            relayed.index(expected_uart) < relayed.index(summary_header),
+            "summary before UART",
         )
-        assert b"<<PASS>>" in relayed, "summary split the UART success marker"
-        assert relayed.index(expected_uart) < relayed.index(summary_header)
-        assert not proc.stderr, "demo output must share one stdout pipe"
-        assert relayed.count(summary_header) == (2 if app == "all" else 1)
+        require(not proc.stderr, "demo output must share one stdout pipe")
+        require(
+            relayed.count(summary_header) == (2 if app == "all" else 1),
+            "wrong summary count",
+        )
         if app == "all":
-            assert relayed.rindex(b"<<PASS>>") < relayed.rindex(summary_header)
+            require(
+                relayed.rindex(b"<<PASS>>") < relayed.rindex(summary_header),
+                "early CoreMark summary",
+            )
 
 
 def test_cocotb_makefile_waveform_flags() -> None:
@@ -2089,12 +2586,37 @@ def _sample_coremark_uart(ticks: int, *, flags: str = "-O2 -march=rv64gcb") -> b
         b"Correct operation validated. See README.md for run and reporting rules.\r\n"
         b"CoreMark 1.0 : 0.089463 / GCC16.2.0 / STACK\r\n"
         + f"Total 64-bit ticks : {ticks}\r\n".encode("ascii")
-        + b"<<PASS>>"
+        + b"<<PASS>>\r\n"
     )
 
 
+def _sample_summary(
+    case: NativeCase, uart: bytes, cycles: int, ticks: int | None
+) -> dict[str, Any]:
+    """Make the positive native control explicit before perturbing one field."""
+    return {
+        "stop_reason": "marker",
+        "reset_cycles": 20,
+        "verdict_check_cycles": 512 if case.app == "coremark" else 0,
+        "cycles": cycles,
+        "advanced_cycles": cycles,
+        "marker_cycle": cycles - case.drain_cycles,
+        "drain_cycles": case.drain_cycles,
+        "uart_bytes": len(uart),
+        "coremark_ticks": ticks,
+        "wall_seconds": 0.125,
+        "cycles_per_second": float(cycles) / 0.125,
+        "threads": 4,
+        "assertions_compiled": True,
+        "assertions_armed": True,
+        "unchecked_prefix": False,
+        "passed": True,
+        "failed": False,
+    }
+
+
 def test_program_and_summary_invariants_are_cycle_independent() -> None:
-    """Invariants accept cycle/flag/print drift and reject bad output or summaries."""
+    """Allow cycle and compiler flag changes while checking complete workload verdicts."""
     assert set(NATIVE_CASES) == {
         "hello_world_bram",
         "hello_world_ddr",
@@ -2107,28 +2629,10 @@ def test_program_and_summary_invariants_are_cycle_independent() -> None:
         assert case.mem_config in {"bram", "ddr"}
 
     hello_case = NATIVE_CASES["hello_world_ddr"]
-    for marker_cycle, extra_prefix in (
-        (1792, b""),
-        (1824, b""),
-        (2410, b"Extra boot line before banner\r\n"),
-    ):
-        hello_uart = extra_prefix + b"[     0 s] Frost: Hello, world!\r\n"
+    hello_uart = b"[     0 s] Frost: Hello, world!\r\n"
+    for marker_cycle in (1792, 1824, 2410):
         total_cycles = marker_cycle + hello_case.drain_cycles
-        hello_summary: dict[str, Any] = {
-            "cycles": total_cycles,
-            "advanced_cycles": total_cycles,
-            "marker_cycle": marker_cycle,
-            "drain_cycles": hello_case.drain_cycles,
-            "uart_bytes": len(hello_uart),
-            "coremark_ticks": None,
-            "wall_seconds": 0.125,
-            "cycles_per_second": float(total_cycles) / 0.125,
-            "threads": 4,
-            "assertions_compiled": True,
-            "assertions_armed": True,
-            "passed": True,
-            "failed": False,
-        }
+        hello_summary = _sample_summary(hello_case, hello_uart, total_cycles, None)
         assert_program_and_summary_invariants(
             hello_case,
             hello_summary,
@@ -2153,27 +2657,21 @@ def test_program_and_summary_invariants_are_cycle_independent() -> None:
             expected_threads=4,
         )
 
+    with pytest.raises(AssertionError, match="prefix was unchecked"):
+        assert_program_and_summary_invariants(
+            hello_case,
+            {**hello_summary, "unchecked_prefix": True},
+            hello_uart,
+            expected_threads=4,
+        )
+
     cm_case = NATIVE_CASES["coremark_bram"]
     for cycles, ticks, flags in (
         (333130, 223556, "-O2 -march=rv64gcb"),
         (295000, 194321, "-O3 -march=rv64gcb_zcb"),
     ):
         cm_uart = _sample_coremark_uart(ticks, flags=flags)
-        cm_summary: dict[str, Any] = {
-            "cycles": cycles,
-            "advanced_cycles": cycles,
-            "marker_cycle": cycles,
-            "drain_cycles": 0,
-            "uart_bytes": len(cm_uart),
-            "coremark_ticks": ticks,
-            "wall_seconds": 1.5,
-            "cycles_per_second": float(cycles) / 1.5,
-            "threads": 4,
-            "assertions_compiled": True,
-            "assertions_armed": True,
-            "passed": True,
-            "failed": False,
-        }
+        cm_summary = _sample_summary(cm_case, cm_uart, cycles, ticks)
         assert_program_and_summary_invariants(
             cm_case,
             cm_summary,
@@ -2189,6 +2687,14 @@ def test_program_and_summary_invariants_are_cycle_independent() -> None:
         (b"[0]crcstate      : 0x8e3a", b"[0]crcstate      : 0x0000"),
         (b"[0]crcfinal      : 0xe714", b"[0]crcfinal      : 0x0000"),
         (b"<<PASS>>", b"DONE"),
+        (b"<<PASS>>", b"fake<<PASS>>"),
+        (b"<<PASS>>", b"<<PASS>>\r\nextra"),
+        (b"<<PASS>>", b"<<PASS>>\r\n<<PASS>>"),
+        (b"0x1fd7", b"0x1fd70"),
+        (b"Size    : 666", b"Size    : 6660"),
+        (b"Iterations       : 1", b"Iterations       : 11"),
+        (b"Total ticks      :", b"Total ticks : 1\r\nTotal ticks      :"),
+        (b"194321", b"194321?"),
     ):
         corrupted_uart = cm_uart.replace(bad_token, replacement)
         with pytest.raises(AssertionError):
@@ -2200,7 +2706,7 @@ def test_program_and_summary_invariants_are_cycle_independent() -> None:
             )
 
     zero_tick_uart = _sample_coremark_uart(0)
-    with pytest.raises(AssertionError, match="0 < ticks < cycles"):
+    with pytest.raises(AssertionError, match="ticks"):
         assert_program_and_summary_invariants(
             cm_case,
             {
@@ -2236,8 +2742,8 @@ def test_live_cocotb_mismatch_messages_name_differing_figure() -> None:
     live = ParsedRunResult(
         cycles=333130,
         coremark_ticks=223556,
-        uart_bytes=len(uart),
-        uart_sha256=hashlib.sha256(uart).hexdigest(),
+        uart=uart,
+        image_sha256="a" * 64,
     )
     summary: dict[str, Any] = {
         "cycles": live.cycles,
@@ -2287,50 +2793,92 @@ def test_live_cocotb_mismatch_messages_name_differing_figure() -> None:
             altered_same_len,
             live,
         )
-    assert "uart_sha256" in str(sha_err.value)
+    assert "CPU UART byte" in str(sha_err.value)
 
-    # Key-name drift in live_cocotb must never silently skip parity comparison.
-    cm_case = NATIVE_CASES["coremark_bram"]
-    full_summary: dict[str, Any] = {
-        "cycles": live.cycles,
-        "advanced_cycles": live.cycles,
-        "marker_cycle": live.cycles,
-        "drain_cycles": 0,
-        "uart_bytes": len(uart),
-        "coremark_ticks": live.coremark_ticks,
-        "wall_seconds": 1.0,
-        "cycles_per_second": float(live.cycles),
-        "threads": 4,
-        "assertions_compiled": True,
-        "assertions_armed": True,
-        "passed": True,
-        "failed": False,
-    }
-    compared_ok: set[str] = set()
-    live_ok = {"coremark_bram": live}
-    check_case_and_record_comparison(
-        cm_case,
-        full_summary,
-        uart,
-        live_ok,
-        compared_ok,
-        expected_threads=4,
-    )
-    assert_all_live_cocotb_cases_compared(compared_ok, live_ok)
-    assert compared_ok == {"coremark_bram"}
 
-    compared_drifted: set[str] = set()
-    live_drifted = {"coremark_brm": live}
-    check_case_and_record_comparison(
-        cm_case,
-        full_summary,
-        uart,
-        live_drifted,
-        compared_drifted,
-        expected_threads=4,
+def _verify_parity_guards() -> None:
+    """Exercise the same fail-closed comparisons with and without optimization."""
+    case = NATIVE_CASES["coremark_bram"]
+    uart = _sample_coremark_uart(223556)
+    summary = _sample_summary(case, uart, 333130, 223556)
+    live = ParsedRunResult(333130, 223556, uart, "a" * 64)
+    references = {case.name: live}
+    compared: set[str] = set()
+
+    def compare(
+        info: dict[str, Any] = summary,
+        data: bytes = uart,
+        refs: dict[str, ParsedRunResult] = references,
+        image: str = live.image_sha256,
+    ) -> None:
+        check_case_and_record_comparison(
+            case,
+            info,
+            data,
+            refs,
+            compared,
+            expected_threads=4,
+            staged_image_sha256=image,
+        )
+
+    for refs in ({}, {"coremark_brm": live}):
+        with pytest.raises(AssertionError, match="missing live reference"):
+            compare(refs=refs)
+    with pytest.raises(AssertionError, match="different memory images"):
+        compare(image="b" * 64)
+    for fields in (
+        {"stop_reason": "capture"},
+        {"advanced_cycles": 0},
+        {"passed": False},
+        {"failed": True},
+        {"unchecked_prefix": True},
+        {"assertions_armed": False},
+        {"cycles": 333131, "marker_cycle": 333131, "advanced_cycles": 333131},
+        {"coremark_ticks": 223555},
+        {"verdict_check_cycles": 0},
+        {"marker_cycle": 333129},
+        {"drain_cycles": False},
+        {"reset_cycles": 19},
+    ):
+        with pytest.raises(AssertionError):
+            compare({**summary, **fields})
+    for data in (
+        b"",
+        uart.replace(b"-O2", b"-O3"),
+        uart.replace(b"-O2", b"-O2 "),
+        uart.replace(b"CoreMark 1.0", b"  5442.00ns INFO test extra\nCoreMark 1.0"),
+    ):
+        with pytest.raises(AssertionError):
+            compare({**summary, "uart_bytes": len(data)}, data)
+    require(not compared, "invalid native run recorded as compared")
+    for selected, results, done in (
+        ([], {}, set()),
+        ([case.name], {}, set()),
+        ([case.name], references, set()),
+        ([case.name], {**references, "extra": live}, {case.name}),
+        ([case.name, case.name], references, {case.name}),
+        ([case.name, "missing"], references, {case.name}),
+    ):
+        with pytest.raises(AssertionError, match="comparison set mismatch"):
+            assert_all_live_cocotb_cases_compared(done, results, selected=selected)
+    compare()
+    assert_all_live_cocotb_cases_compared(compared, references, selected=[case.name])
+    with pytest.raises(AssertionError, match="duplicate comparison"):
+        compare()
+
+
+def test_parity_guards_in_optimized_python() -> None:
+    """Optimized CLI execution still checks every selected case and byte."""
+    _verify_parity_guards()
+    _run_checked(
+        [
+            sys.executable,
+            "-O",
+            "-c",
+            "from test_native_sim import _verify_parity_guards; _verify_parity_guards()",
+        ],
+        cwd=TESTS_DIR,
     )
-    with pytest.raises(AssertionError, match="coremark_brm"):
-        assert_all_live_cocotb_cases_compared(compared_drifted, live_drifted)
 
 
 def test_effective_cpu_count_and_demo_script_respect_cgroup_quotas(
@@ -2427,48 +2975,108 @@ def test_native_makefile_default_cpu_cores_is_positive_integer() -> None:
     )
 
 
-def test_parse_cocotb_program_log_extracts_cycles_ticks_and_uart() -> None:
-    """Log parser strips cocotb status lines and preserves exact UART bytes."""
-    hello_cycles = 11824
-    hello_uart = b"[     0 s] Frost: Hello, world!\r\n"
-    hello_ns = f"{hello_cycles * 3:.2f}".encode("ascii")
-    hello_log = (
-        b"    57.00ns INFO     test   === Starting run 1 of 1 ===\n"
-        b"[     0 s] Frost: Hello, world!"
-        b"  5472.00ns INFO     test   Run 1 PASSED: Found expected text 'Hello, world!'\n"
-        b"\r\n\n\n"
-        b" " + hello_ns + b"ns INFO     test   Run 1 completed after 1805 cycles\n"
+@pytest.mark.parametrize("name", ["hello_world_bram", "coremark_ddr"])
+def test_parse_cocotb_capture(tmp_path: Path, name: str) -> None:
+    """Use only dedicated CPU bytes and a unique, internally consistent Run 1."""
+    case = NATIVE_CASES[name]
+    hello = case.app == "hello_world"
+    ticks = None if hello else 223556
+    uart = (
+        b"[     0 s] Frost: Hello, world!\r\n"
+        if ticks is None
+        else _sample_coremark_uart(ticks)
     )
-    parsed_hello = parse_cocotb_program_log(hello_log)
-    assert parsed_hello.cycles == hello_cycles
-    assert parsed_hello.coremark_ticks is None
-    assert parsed_hello.uart_bytes == len(hello_uart)
-    assert parsed_hello.uart_sha256 == hashlib.sha256(hello_uart).hexdigest()
+    cycles = 11824 if hello else 333130
+    summary = {
+        "app": case.app,
+        "mem_config": case.mem_config,
+        "image_sha256": "c" * 64,
+        "program_cycles": cycles - case.drain_cycles - 19,
+        "cycles": cycles,
+        "marker_cycle": cycles - case.drain_cycles,
+        "drain_cycles": case.drain_cycles,
+        "reset_cycles": 20,
+        "verdict_check_cycles": 0 if hello else 512,
+        "uart_bytes": len(uart),
+        "stop_reason": "marker",
+        "passed": True,
+        "failed": False,
+        "assertions_armed": True,
+    }
+    capture = tmp_path / CAPTURE_UART
+    path = tmp_path / CAPTURE_SUMMARY
+    capture.write_bytes(uart)
+    encoded = json.dumps(summary)
+    path.write_text(encoded)
+    result = parse_cocotb_capture(case, tmp_path)
+    assert result == ParsedRunResult(cycles, ticks, uart, "c" * 64)
+    for bad in ("", encoded + "\n" + encoded, '{"cycles": 42,' + encoded[1:], "[]"):
+        path.write_text(bad)
+        with pytest.raises(ValueError):
+            parse_cocotb_capture(case, tmp_path)
+    for key, value in (
+        ("program_cycles", 42),
+        ("reset_cycles", 19),
+        ("marker_cycle", 20),
+        ("cycles", cycles + 1),
+        ("drain_cycles", 999),
+        ("passed", 1),
+        ("stop_reason", "timeout"),
+        ("failed", True),
+        ("assertions_armed", False),
+        ("uart_bytes", 0),
+        ("image_sha256", ""),
+        ("app", "other"),
+        ("mem_config", "unknown"),
+    ):
+        path.write_text(json.dumps({**summary, key: value}))
+        with pytest.raises(AssertionError):
+            parse_cocotb_capture(case, tmp_path)
+    for extra in (b" ", b"  5442.00ns INFO test extra\n", b"<<FAIL>>", b"\xff"):
+        capture.write_bytes(uart + extra)
+        path.write_text(json.dumps({**summary, "uart_bytes": len(uart) + len(extra)}))
+        with pytest.raises(AssertionError):
+            parse_cocotb_capture(case, tmp_path)
+    if not hello:
+        path.write_text(encoded)
+        capture.write_bytes(uart.replace(b"reporting rules.", b"reporting rulez."))
+        with pytest.raises(AssertionError, match="validation success"):
+            parse_cocotb_capture(case, tmp_path)
 
-    cm_cycles = 333130
-    cm_ticks = 223556
-    cm_ns = f"{cm_cycles * 3:.2f}".encode("ascii")
-    cm_uart = _sample_coremark_uart(cm_ticks)
-    cm_log = (
-        b"    57.00ns INFO     test   === Starting run 1 of 1 ===\n"
-        + cm_uart
-        + b" "
-        + cm_ns
-        + b"ns INFO     test   Run 1 PASSED: Program printed success marker\n\n\n"
-        + b" "
-        + cm_ns
-        + b"ns INFO     test   Run 1 completed after 333111 cycles\n"
-        b"1050000.00ns INFO     cocotb.regression   passed\n"
+
+def test_serial_tx_must_finish_without_surplus_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check the idle tail even when TX has already delivered every expected byte."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    from cocotb_tests import test_real_program as bench
+
+    dut = SimpleNamespace(
+        i_clk=object(),
+        CLK_FREQ_HZ=4 * bench.UART_BAUD_RATE,
+        uart_tx_empty=SimpleNamespace(value=1),
+        o_uart_tx=SimpleNamespace(value=1),
     )
-    parsed_cm = parse_cocotb_program_log(cm_log)
-    assert parsed_cm.cycles == cm_cycles
-    assert parsed_cm.coremark_ticks == cm_ticks
-    assert parsed_cm.uart_bytes == len(cm_uart)
-    assert parsed_cm.uart_sha256 == hashlib.sha256(cm_uart).hexdigest()
-    with pytest.raises(ValueError, match="validation success"):
-        parse_cocotb_program_log(
-            cm_log.replace(b"reporting rules.", b"reporting rulez.")
-        )
+    cpu = bench.UartMonitor(dut)
+    cpu.output_buffer = "\x00\xff \r\n"
+    assert cpu.cpu_bytes() == b"\x00\xff \r\n"
+    tx = bench.UartLineMonitor(dut)
+    tx.decoded.extend(cpu.cpu_bytes())
+    edges = 0
+
+    async def rise(_clock: object) -> None:
+        nonlocal edges
+        edges += 1
+        if edges == 3:
+            tx.decoded.append(0)
+
+    monkeypatch.setattr(bench, "RisingEdge", rise)
+    with pytest.raises(AssertionError, match="differs.*byte 5"):
+        asyncio.run(bench.check_uart_line(dut, cpu, tx))
+    dut.uart_tx_empty.value = 0
+    tx.decoded.pop()
+    with pytest.raises(AssertionError, match="did not become idle"):
+        asyncio.run(bench.check_uart_line(dut, cpu, tx))
 
 
 def test_demo_dockerfile_uses_checked_portable_baseline_build() -> None:
@@ -2540,7 +3148,11 @@ def test_ci_workflow_runs_native_and_demo_image_jobs() -> None:
     native_cmds = "\n".join(
         str(step.get("run", "")) for step in native_job.get("steps", [])
     )
-    assert "sw/apps/coremark/coremark" in native_cmds
+    assert any(
+        step.get("uses") == "./.github/actions/submodules"
+        and step["with"]["paths"] == "sw/apps/coremark/coremark"
+        for step in native_job["steps"]
+    )
     assert "python3 tests/test_native_sim.py --ci" in native_cmds
 
     assert "test-demo-image" in jobs
@@ -2551,7 +3163,11 @@ def test_ci_workflow_runs_native_and_demo_image_jobs() -> None:
     demo_cmds = "\n".join(
         str(step.get("run", "")) for step in demo_job.get("steps", [])
     )
-    assert "sw/apps/coremark/coremark" in demo_cmds
+    assert any(
+        step.get("uses") == "./.github/actions/submodules"
+        and step["with"]["paths"] == "sw/apps/coremark/coremark"
+        for step in demo_job["steps"]
+    )
     assert "zstd -dc /tmp/frost-dev.tar.zst | docker load" in demo_cmds
     assert "docker tag frost-dev:latest frost:latest" in demo_cmds
     assert "docker build -f demo/Dockerfile -t frost-demo:local ." in demo_cmds
@@ -2577,7 +3193,7 @@ def test_ci_workflow_runs_native_and_demo_image_jobs() -> None:
 
 
 def test_native_runner_rtl_assertion_finish_and_split_fail(tmp_path: Path) -> None:
-    """Native runner checks arming, HDL exits, complete markers, and demo UART order."""
+    """Check arming, HDL exits, UART verdicts, checkpoint publication and replay."""
     if shutil.which("verilator") is None:
         pytest.skip("verilator is not installed in this environment")
     verify_runner_assertion_finish_and_split_fail(tmp_path)
@@ -2727,7 +3343,6 @@ def region_runner(
             "--timescale",
             "1ns/1ps",
             "-Wno-UNUSED",
-            "-Wno-UNDRIVEN",
             "-CFLAGS",
             "-std=c++17 -Wall -Wextra -DFROST_COMPILED_THREADS=1",
             str(NATIVE_MAIN_CPP),
@@ -2754,6 +3369,7 @@ def region_runner(
             encoding="utf-8",
         )
         stats = tmp_path / f"stats_{start:x}_{end:x}.txt"
+        stats.unlink(missing_ok=True)
         subprocess.run(
             [
                 str(mdir / "frost-native-region-test"),
@@ -2774,10 +3390,12 @@ def region_runner(
             cwd=tmp_path,
             capture_output=True,
             text=True,
-            check=False,
+            check=True,
         )
         last = stats.read_text(encoding="utf-8").splitlines()[-1]
-        return {k: int(v) for k, v in (f.split("=") for f in last.split() if "=" in f)}
+        fields = {k: int(v) for k, v in (f.split("=") for f in last.split())}
+        assert fields["final"] == 1 and fields["cycle"] == 400, last
+        return fields
 
     return counted
 

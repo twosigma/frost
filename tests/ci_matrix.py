@@ -20,7 +20,7 @@ from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
-from ci_verilator import job_matrix
+from ci_verilator import aperture_matrix, job_matrix
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
 COVERAGE_AXES = {
@@ -79,11 +79,7 @@ def coverage_artifacts(
         job = jobs[name]
         upload = next(step for step in job["steps"] if step.get("name") == UPLOAD_STEP)
         template = upload["with"]["name"]
-        matrix = (
-            job_matrix(coverage_only=toggle_coverage)
-            if name == "test-verilator"
-            else job["strategy"]["matrix"]
-        )
+        matrix = coverage_matrix(name, job, toggle_coverage=toggle_coverage)
         for index, combo in enumerate(expand_matrix(matrix)):
             if axis is not None:
                 shard = combo["shard"]
@@ -96,7 +92,23 @@ def coverage_artifacts(
                 artifact = template.replace("${{ github.job }}", name).replace(
                     "${{ strategy.job-index }}", str(index)
                 )
+                if name == "test-verilator":
+                    artifact = artifact.replace(
+                        "${{ matrix.artifact_index }}",
+                        str(combo["artifact_index"]),
+                    )
                 if "${{" in artifact or artifact in artifacts:
                     raise ValueError(f"Invalid coverage artifact name {artifact!r}")
                 artifacts[artifact] = label
     return artifacts
+
+
+def coverage_matrix(
+    name: str, job: dict[str, Any], *, toggle_coverage: bool
+) -> dict[str, Any]:
+    """Resolve a coverage job's matrix, omitting the manual aperture additions."""
+    if name == "test-verilator":
+        return job_matrix(coverage_only=toggle_coverage)
+    if name == "test-pa-width":
+        return aperture_matrix()
+    return job["strategy"]["matrix"]

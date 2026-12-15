@@ -35,8 +35,9 @@ def adapt_test(input_path: Path, output_path: Path) -> bool:
     """Wrap a raw test with FROST startup and signature output.
 
     Remove upstream startup macros, _start and HTIF references. Route ecall,
-    RVTEST_PASS and RVTEST_FAIL to the footer, which dumps registers. Place
-    the original data sections after the test body.
+    RVTEST_PASS and RVTEST_FAIL to the register and FP status dump. Place
+    the original data sections after the test body. The footer also dumps
+    1 KiB at _torture_data when the input defines that label.
     """
     try:
         lines = input_path.read_text().splitlines()
@@ -119,7 +120,7 @@ def adapt_test(input_path: Path, output_path: Path) -> bool:
     adapted.append("")
     adapted.extend(code_lines)
     adapted.append("")
-    adapted.append("    // End of torture test: jump to the register dump")
+    adapted.append("    // Jump to the signature dump")
     adapted.append("    j _torture_test_end")
     adapted.append("")
 

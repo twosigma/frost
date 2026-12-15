@@ -18,20 +18,35 @@
  * DMA test engine register interface (hw/rtl/cpu_and_mem/dma_test_engine.sv).
  *
  * The engine is a DMA master on the cache hierarchy's coherent DMA port,
- * driven from a 256-byte window of 32-bit registers at DMA_ENGINE_BASE. A
- * transfer moves [SRC, SRC+LEN) to [DST, DST+LEN) (SRC and DST must share
- * their offset within a 32-byte line) or fills [DST, DST+LEN), writing
- * PATTERN + i to its i-th 32-bit word (the word holding DST is word 0). It
- * optionally writes STATUS_VALUE to STATUS_ADDR after every data write has
- * completed, and optionally interrupts (APLIC source 3) once the transfer and
- * any status write have completed (or after an ABORT has drained, with ERROR
- * set). START snapshots the registers, so they may be reprogrammed while BUSY
- * for the next transfer. Addresses must lie in cached DDR. MODE_BURST moves
- * each line as four 8-byte AXI beats, each a coherent line request of its
- * own, instead of one 32-byte beat. Without concurrent stores to the source
- * or destination both modes produce the same data; with them, a line copied
- * in burst mode can mix older and newer source data. In both modes the data
- * writes complete before the optional status write and completion interrupt.
+ * driven from a 256-byte window of 32-bit registers at DMA_ENGINE_BASE.
+ * Addresses must lie in cached DDR. START snapshots the registers so software
+ * can program the next transfer while BUSY.
+ *
+ * Copy mode transfers LEN bytes from SRC to DST, which must have the same
+ * offset within a 32-byte line. It walks both ranges in increasing address
+ * order, completing each destination write before reading the next source
+ * line. Overlapping ranges are accepted. If SRC < DST < SRC + LEN, an
+ * earlier write can overwrite bytes before a later source read.
+ *
+ * Fill mode writes PATTERN + i to the i-th 32-bit word of [DST, DST+LEN)
+ * (the word holding DST is word 0). The optional write of STATUS_VALUE to
+ * STATUS_ADDR follows completion of all data writes. The completion
+ * interrupt follows any status write. ABORT waits for any outstanding
+ * response before completing with ERROR.
+ *
+ * CTRL bit 3 reports the engine's IRQ level on APLIC source 3. An accepted
+ * START clears DONE and ERROR and retains the IRQ level. On completion,
+ * including after ABORT or a response error, the level takes the MODE bit 2
+ * value saved at START. A rejected idle START clears DONE, sets ERROR and
+ * retains the IRQ level. To service each completion by interrupt, read its
+ * status and write ACK while idle before the next START. ACK clears DONE,
+ * ERROR and the IRQ level.
+ *
+ * MODE_BURST moves each line as four 8-byte AXI beats, each a coherent line
+ * request of its own. The default uses one 32-byte beat per line. Without
+ * concurrent stores to the source or destination, both beat modes produce
+ * the same data. Concurrent stores can make a burst copy mix older and
+ * newer source data within a line.
  */
 #ifndef DMA_ENGINE_H
 #define DMA_ENGINE_H
@@ -77,6 +92,8 @@ static inline volatile mmio_u32_t *dma_engine_reg(uint32_t offset)
     return (volatile mmio_u32_t *) (DMA_ENGINE_BASE + offset);
 }
 
+/* Raw MMIO for ordering tests. Callers must order buffer accesses when
+ * bypassing dma_engine_start() and dma_engine_wait(). */
 static inline void dma_engine_write(uint32_t offset, uint32_t value)
 {
     *dma_engine_reg(offset) = value;
@@ -93,7 +110,10 @@ static inline void dma_engine_write64(uint32_t offset, uint64_t value)
     *(volatile uint64_t *) (DMA_ENGINE_BASE + offset) = value;
 }
 
-/** Select only while idle; the hardware clears all address registers. */
+/**
+ * Select wide mode while idle. A mode change clears SRC, DST and STATUS_ADDR.
+ * Writing the current mode preserves all three addresses.
+ */
 static inline void dma_engine_select_wide(void)
 {
     dma_engine_write(DMA_ENGINE_ABI_CTRL, DMA_ENGINE_ABI_WIDE);
@@ -136,6 +156,7 @@ static inline void dma_engine_setup(uint32_t src,
 
 static inline void dma_engine_start(void)
 {
+    __asm__ volatile("fence w, o" ::: "memory");
     dma_engine_write(DMA_ENGINE_CTRL, DMA_ENGINE_CTRL_START);
 }
 
@@ -151,6 +172,7 @@ static inline uint32_t dma_engine_wait(void)
     do {
         status = dma_engine_status();
     } while (status & DMA_ENGINE_STATUS_BUSY);
+    __asm__ volatile("fence i, rw" ::: "memory");
     return status;
 }
 

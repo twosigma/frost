@@ -29,7 +29,7 @@ occupied. It resumes after 16 consecutive cycles without that overlap. Reset sta
 Dispatch allocates ROB, RS, and LQ/SQ entries before issue. Arithmetic results
 reach the CDB through per-unit adapters. Memory operations translate their
 addresses and go through the load and store queues. A non-faulting cached
-store, buffered Normal write-through store, or Zicbom operation (and any
+store, buffered write-through store, or Zicbom operation (and any
 uncached store when `MEM_RESPONSE_ERRORS=0`) marks its ROB entry done directly
 and never uses the CDB; loads, atomics, SC results, precise uncached-store
 completions, and store faults complete through the MEM slot. The diagram shows
@@ -78,15 +78,17 @@ a retry. See the [store queue](store_queue/README.md#store-to-load-forwarding)
 for the forwarding rules and the
 [load queue](load_queue/README.md#launch-during-the-probe) for the verdict.
 
-Cached stores and Normal write-through stores write after they commit.
+Cached stores and buffered write-through stores drain after commit.
 With the post-commit write buffer, the SQ frees a cached plain store or
 cached `cbo.zero` on the buffer's acknowledgement. The buffer drains to
-the L1D separately. Buffered Normal writes keep the SQ entry through the
-AXI B response. Device and other precise uncached stores in `cpu_top`
+the L1D separately. Write-through stores keep the SQ entry until the AXI B
+response, including stores through Svpbmt NC and IO mappings of eligible
+low BRAM. Device and other precise uncached stores in `cpu_top`
 execute at the ROB head behind the interrupt and debug shield and retire
 after B, allowing precise access faults. Loads classified as MMIO issue
-at the ROB head. The physical Device quadrant also requires the shield
-and a committed-store drain before accepting a read.
+at the ROB head. The router waits for the shield and the committed-store
+drain before accepting a read from a physical device or a PBMT=IO
+mapping over memory. NC memory reads retain live acceptance.
 
 ### Two-tier branch recovery
 
@@ -146,13 +148,13 @@ TLB entries intact on other `satp` accesses. SUM and MXR are
 applied at lookup, so their changes need only the full flush.
 
 The trap unit holds off interrupts for an AMO from one cycle after it
-reaches the ROB head. A read in the physical Device quadrant or a precise
-uncached store arms the interrupt shield before request acceptance. The
-shield remains through retirement. Svpbmt NC/IO reads of low BRAM or the
-DDR alias also issue at the head and bypass the caches, but can read the
-same idempotent memory again after an interrupt or debug halt. Synchronous
-exceptions stay enabled, so a failed Device transaction can report a
-precise access fault. See the [load queue](load_queue/README.md) for details.
+reaches the ROB head. Device reads and precise uncached stores arm the
+interrupt shield before request acceptance. Svpbmt NC and IO reads of low
+BRAM or the DDR alias bypass the caches. IO reads use the shield, so
+interrupts and debug halts wait for an accepted IO load to retire. NC
+memory reads can replay on return. Synchronous exceptions stay enabled,
+so a failed transaction can report a precise access fault. See the
+[load queue](load_queue/README.md) for details.
 
 ### CDB priority and tag reuse
 
@@ -222,13 +224,15 @@ faults and SC results.
 |------------|-------|--------------|
 | `INT_RS`   | 16 (`INT_RS_DEPTH`) | ALU ops including LUI and AUIPC, shifts, Zba/Zbb/Zbs/Zbkb, Zicond, conditional branches, JALR, CSR\*, ECALL, EBREAK, PAUSE (a NOP with no operands), Zimop, Zcmop, Zihintntl, Zawrs (`wrs.nto`/`wrs.sto`), Zicbop (`prefetch.*`), with `VECTOR=1` OP-V integer/mask/slide/OPFVV vector arithmetic (`VARITH` and `VARITH_X`), and the illegal-instruction and fetch-fault markers |
 | `MUL_RS`   | 4     | MUL/MULW/MULH\*/CLMUL/CLMULH/CLMULR/DIV\*/REM\*, and with `VECTOR=1` `vsetvli`, `vsetivli`, and `vsetvl` |
-| `MEM_RS`   | 8     | All loads and stores (INT and FP), AMO\*, LR.W, LR.D, SC.W, SC.D, FENCE, FENCE.I, SFENCE.VMA, `cbo.zero`, `cbo.clean`, `cbo.flush`, `cbo.inval`, `sinval.vma`, `sfence.w.inval`, and `sfence.inval.ir` |
+| `MEM_RS`   | 8     | All loads and stores (INT and FP), AMO\*, LR.W, LR.D, SC.W, SC.D, FENCE.I, SFENCE.VMA, `cbo.zero`, `cbo.clean`, `cbo.flush`, `cbo.inval`, and `sinval.vma` |
 | `FP_RS`    | 6     | Every F, D, Zfhmin, and Zfa compute instruction: FADD/FSUB, FMUL, FMA (3-source), FDIV, FSQRT, FMIN/FMAX, FMINM/FMAXM, FEQ/FLT/FLE, FLEQ/FLTQ, FCVT\*, FCVTMOD.W.D, FROUND/FROUNDNX, FLI, FMV.{X.H,H.X,X.W,W.X,X.D,D.X}, FCLASS, FSGNJ\*, and the scalar operand of `VARITH_F` |
-| (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_C`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
+| (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, FENCE, `sfence.w.inval`, `sfence.inval.ir`, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_C`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
 
-FENCE and FENCE.I retain the memory dispatch class and consume a MEM_RS entry
-and issue slot, but no LQ or SQ entry. They are complete at ROB allocation;
-the ROB serializer performs their store drain and instruction synchronization.
+Dispatch checks MEM_RS capacity for both FENCE and FENCE.I. The wrapper
+omits the MEM_RS allocation for plain FENCE, including `sfence.w.inval` and
+`sfence.inval.ir` which decode to FENCE. FENCE.I still takes a row. Neither
+uses the LQ or SQ. Both are complete at ROB allocation, and the serializer
+performs their store drain and any required instruction synchronization.
 SFENCE.VMA and `sinval.vma` use MEM_RS to deliver their operands to the ROB.
 FP activity overlapping at least two resident MEM_RS entries uses normal CDB
 wakeup, including the 16-cycle reopening delay. Stations select the lowest-index ready

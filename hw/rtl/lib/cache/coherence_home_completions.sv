@@ -90,6 +90,9 @@ module coherence_home_completions #(
     output logic [ResultBits-1:0] o_work_buffer,
     output logic o_work_error,
     output logic o_work_counted,
+    // A hit has pinned way zero in this set since this slot's first
+    // lookup. A retry may now drop the streaming placement hint.
+    output logic o_work_repinned,
     // The work is a prefetch whose block a non-prefetch request held live
     // before the prefetch's dispatch: it must not allocate a fill.
     output logic o_work_nofill,
@@ -135,11 +138,12 @@ module coherence_home_completions #(
     input logic [WayBits-1:0] i_pin_way,
     input logic [ADDR_WIDTH-1:0] i_query_addr,
     output logic [WAYS-1:0] o_exclude,
-    // o_put_busy reports a live slot in the same 32-byte sector as the put
-    // address. i_next_put_addr is the put address of the next cycle; its
-    // sector comparisons are registered, so o_put_busy answers for it then.
+    // o_put_busy reports any live non-prefetch in the same 32-byte sector.
+    // Only the issued subset, o_put_issued, holds W. Both answer for the
+    // previous cycle's i_next_put_addr.
     input logic [ADDR_WIDTH-1:0] i_next_put_addr,
     output logic o_put_busy,
+    output logic o_put_issued,
     input logic i_result_valid,
     output logic o_result_ready,
     // Per engine, registered: the slot the engine serves is issued, owns its
@@ -398,6 +402,11 @@ module coherence_home_completions #(
   end
   assign o_put_busy = |(put_sector_live_q & ~released_q) ||
       (request_accepted_q && put_incoming_sector_q);
+  // A queued request can depend on the very put that it matches. Dispatch
+  // and forwarding set issued_q, retry and U clear it. A new admission
+  // cannot issue on its admission edge, so the registered sector matches
+  // already cover every issued slot and exclude every released slot.
+  assign o_put_issued = |(put_sector_live_q & issued_q);
   assign o_accepted = request_accepted_q;
   assign o_accepted_opcode = accepted_opcode_q;
   assign o_accepted_q = accepted_q_q;
@@ -409,6 +418,16 @@ module coherence_home_completions #(
   always_ff @(posedge i_clk) begin
     for (int slot = 0; slot < SLOTS; slot++)
     query_set_q[slot] <= l2_set(work_address[slot]) == l2_set(i_query_addr);
+  end
+  // Alternating hits can renew the way-zero pin on every retry. Remember
+  // a new hit after the first lookup, even if it lands while another
+  // attempt is in flight. A single held pin does not relax placement.
+  logic [SLOTS-1:0] repinned_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) repinned_q <= '0;
+    else
+      repinned_q <= (repinned_q |
+          (counted_q & query_set_q & {SLOTS{i_pin_valid && i_pin_way == '0}})) & ~release_fire;
   end
   // The lowest idle slot of the presented request's partition.
   logic main_free, prefetch_free;
@@ -609,6 +628,7 @@ module coherence_home_completions #(
   assign o_work_tid = 6'(work_slot_q);
   assign o_work_buffer = work_buffer_q;
   assign o_work_counted = counted_q[work_slot_q];
+  assign o_work_repinned = WAYS > 1 && repinned_q[work_slot_q];
   assign o_work_nofill = nofill_q[work_slot_q];
   if (FAST_TAG_LAUNCH) begin : gen_work_meta
     logic [ADDR_WIDTH-1:0] work_addr_q;
@@ -1546,7 +1566,13 @@ module coherence_home_completions #(
       assert (i_g_ready);
 `endif
 `ifndef FORMAL
-  // Simulation checks o_put_busy against the direct comparison. The proof
+  always_ff @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst) begin
+      assert ((repinned_q & ~live) == '0);
+      assert ((repinned_q & ~counted_q) == '0);
+    end
+
+  // Simulation checks both put masks against direct comparisons. The proof
   // leaves this check out: its engine does not close the address relation.
   logic [ADDR_WIDTH-1:0] reference_put_addr_q;
   logic reference_put_valid_q;
@@ -1554,8 +1580,10 @@ module coherence_home_completions #(
   always_ff @(posedge i_clk) begin
     reference_put_addr_q  <= i_next_put_addr;
     reference_put_valid_q <= !i_rst;
-    if (sim_reset_seen_q && !i_rst && reference_put_valid_q)
+    if (sim_reset_seen_q && !i_rst && reference_put_valid_q) begin
       assert (o_put_busy == (|reference_put_conflicts));
+      assert (o_put_issued == (|(reference_put_conflicts & issued_q)));
+    end
   end
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_reference_put_conflict
     assign reference_put_conflicts[slot] = live[slot] && !slot_prefetch[slot] &&
@@ -1830,6 +1858,37 @@ module coherence_home_completions #(
       end
     end
   end
+
+`ifdef COHERENCE_HOME_MIXED_COVER
+logic mixed69;
+logic [SlotBits-1:0] fslot69, eslot69;
+logic [WayBits-1:0] fway69;
+logic [BufferBits-1:0] ebuf69;
+always @(posedge i_clk) begin
+  if (i_rst) mixed69 <= 0;
+  else begin
+    mixed69 <= RESULT_BY_ENGINE && !i_fatal_stop && accept_forward && accept_result &&
+        int'(forward_result.tid) < SLOTS && int'(result.tid) < SLOTS &&
+        forward_result.tid != result.tid && forward_result.q != result.q &&
+        i_forward_slots == (SLOTS'(1) << forward_result.tid) &&
+        (|(i_forward_slots & i_fill_primary)) && !i_forward_slots[result_slot] &&
+        (|(i_result_select & i_engine_offer & result_match_q)) &&
+        result_take_slot[result_slot] && (|(buffer_written & i_result_select));
+    fslot69 <= SlotBits'(forward_result.tid);
+    eslot69 <= result_slot;
+    fway69 <= i_forward_way;
+    ebuf69 <= result_buffer;
+    c_mixed69: cover (mixed69 && !i_fatal_stop &&
+        live[fslot69] && live[eslot69] && !parked_q[fslot69] &&
+        pin_valid_q[fslot69] && way_q[fslot69] == fway69 &&
+        result_valid_q[fslot69] && result_valid_q[eslot69] &&
+        buffer_owned_q[fslot69] && buffer_owned_q[eslot69] &&
+        buffer_index_q[fslot69] == BufferBits'(ForwardBuffer) &&
+        buffer_index_q[eslot69] == ebuf69 && int'(ebuf69) < RESULT_SLOTS &&
+        buffer_ready_q[ForwardBuffer] && buffer_ready_q[ebuf69]);
+  end
+end
+`endif
 `else
 `ifdef FORMAL
   logic f_past_valid = 1'b0;
@@ -1964,6 +2023,105 @@ module coherence_home_completions #(
       cover (accept_forward && accept_result);
     end
   end
+
+`ifdef COMPLETION_HISTORY
+wire retry0_69 = i_retry_valid && i_retry_tid == 0;
+wire pending69 = live[0] && work_valid[0] && issued_q[0] && pin_valid_q[0] &&
+    buffer_owned_q[0] && !result_valid_q[0] && !retry0_69 &&
+    int'(buffer_index_q[0]) < RESULT_SLOTS &&
+    !buffer_ready_q[buffer_index_q[0]] && request_opcode(work[0]) == coherence_pkg::GetS;
+wire offered69 = !i_rst && !i_fatal_stop && pending69 && i_result_valid &&
+    result.tid == 0 && result.q == work_identity[0] &&
+    result.opcode == coherence_pkg::GrantS && !result.error;
+wire bad69 = offered69 && result.addr == (work_address[0] ^ ADDR_WIDTH'(32)) &&
+    !o_result_ready && !i_result_take && !accept_result && !result_take_slot[0];
+wire good69 = offered69 && result.addr == work_address[0] &&
+    o_result_ready && accept_result && result_take_slot[0] &&
+    !grant_selected_q && !grant_found && (|result.data);
+logic corrected69;
+always @(posedge i_clk) begin
+  if (i_rst) corrected69 <= 0;
+  else begin
+    corrected69 <= f_past_valid && $past(bad69) && good69 &&
+        work_identity[0] == $past(work_identity[0]) &&
+        work_address[0] == $past(work_address[0]) &&
+        buffer_index_q[0] == $past(buffer_index_q[0]) &&
+        result.data != $past(result.data);
+    c_fixed69: cover (corrected69 && !i_fatal_stop && result_valid_q[0] &&
+        buffer_ready_q[buffer_index_q[0]] && accept_grant &&
+        grant_slot_q == 0 && o_g == $past(i_result));
+  end
+end
+
+always @(posedge i_clk)
+  if (f_past_valid && !i_rst && !$past(i_rst) &&
+      !i_fatal_stop && !$past(i_fatal_stop)) begin
+    c_g_hold69: cover ($past(o_g_valid && !i_g_ready) && accept_grant &&
+        !slot_prefetch[grant_slot_q] && (|grant_q.data) && o_g == $past(o_g));
+    c_u_hold69: cover ($past(o_u_valid && !i_u_ready) && o_u_valid &&
+        i_u_ready && (|release_fire) && (|o_u) && o_u == $past(o_u));
+    c_work_hold69: cover ($past(o_work_valid && !i_work_ready) && accept_work &&
+        f_work_out.opcode == coherence_pkg::DMAWrite &&
+        (|f_work_out.mask) && (|f_work_out.wdata) &&
+        o_work == $past(o_work) && o_work_tid == $past(o_work_tid) &&
+        o_work_buffer == $past(o_work_buffer) && o_work_error == $past(o_work_error) &&
+        (!FAST_TAG_LAUNCH || o_work_no_spec == $past(o_work_no_spec)));
+  end
+
+logic [2:0] phase69;
+logic parked69;
+logic [8:0] id69;
+logic [ADDR_WIDTH-1:0] addr69;
+logic [BufferBits-1:0] oldbuf69;
+logic [WayBits-1:0] way69;
+wire same69 = work_identity[0] == id69 && work_address[0] == addr69;
+always @(posedge i_clk) begin
+  if (i_rst || i_fatal_stop || !live[0] || release_fire[0] ||
+      (accept_request && free_slot_index == 0) || forwarded[0])
+    phase69 <= 0;
+  else if (retry0_69) begin
+    id69 <= work_identity[0];
+    addr69 <= work_address[0];
+    oldbuf69 <= buffer_index_q[0];
+    parked69 <= i_retry_park;
+    phase69 <= (issued_q[0] && buffer_owned_q[0] && !pin_valid_q[0] &&
+        !result_valid_q[0] && !slot_prefetch[0] && !wake_error_q[0] &&
+        request_opcode(work[0]) == coherence_pkg::GetS) ? 1 : 0;
+  end else if (!same69) phase69 <= 0;
+  else case (phase69)
+    1: if (!issued_q[0] && !buffer_owned_q[0] && !buffer_live_q[oldbuf69] &&
+           !result_valid_q[0] && !pin_valid_q[0] && parked_q[0] == parked69 &&
+           !i_wake[0]) phase69 <= parked69 ? 2 : 3;
+       else phase69 <= 0;
+    2: if (i_wake[0]) phase69 <= i_wake_error[0] ? 0 : 3;
+    3: if (accept_work && work_slot_q == 0 && !o_work_error &&
+           !parked_q[0] && (!parked69 || ready_q[0])) phase69 <= 4;
+    4: if (i_pin_valid && i_pin_tid == 0 && issued_q[0] && buffer_owned_q[0] &&
+           !pin_valid_q[0] && !result_valid_q[0] && i_query_addr == addr69) begin
+         way69 <= i_pin_way;
+         phase69 <= 5;
+       end
+    5: begin
+         if (pin_valid_q[0] && way_q[0] == way69 && i_query_addr == addr69 &&
+             o_exclude[way69]) begin
+           c_retry_pin69: cover (!parked69);
+           c_wake_pin69: cover (parked69);
+         end
+         phase69 <= 0;
+       end
+    default: phase69 <= 0;
+  endcase
+end
+
+`ifdef COHERENCE_COMPLETIONS_PAIRS
+// pairs plain only, module scope
+always @(posedge i_clk) if (f_past_valid && !i_rst)
+  c_pair69: cover (live[0] && !slot_prefetch[0] && live[1] && slot_prefetch[1] &&
+      work_address[0][ADDR_WIDTH-1:6] == work_address[1][ADDR_WIDTH-1:6] &&
+      work_address[0][5] != work_address[1][5] &&
+      accept_work && work_slot_q == 1 && o_work_nofill);
+`endif
+`endif
   if (D_DATA_LATE) begin : gen_late_data_check
     // A DMAWrite's write data and mask load on the cycle after its admission
     // edge (coherence_home_endpoint D_DATA_LATE), so it never selects on its
@@ -2026,6 +2184,13 @@ module coherence_home_completions #(
     wire f_direct_d_select = accept_request && !work_selected_q && !work_found && free_buffer &&
         !incoming_prefetch && !incoming_late_data && accepted_clear_if_hold;
     // An unblocked demand selects directly on its admission edge, and a
+
+`ifdef COMPLETION_FAST_PARTITION
+always @(posedge i_clk) if (f_past_valid && !i_rst && !$past(i_rst))
+  c_fast_part69: cover ($past(f_direct_d_select && live[SLOTS-1]) &&
+      live[SLOTS-1] && accept_work && work_slot_q == $past(free_slot_index) &&
+      !o_work_prefetch && o_work_addr == $past(incoming.addr));
+`endif
     // blocked or prefetch admission leaves direct selection clear.
     always_ff @(posedge i_clk)
       if (f_past_valid && !i_rst && !$past(i_rst)) begin

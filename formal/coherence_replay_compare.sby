@@ -16,14 +16,16 @@ smtbmc boolector
 
 [script]
 read -sv riscv_pkg.sv
-read_verilog -formal -D SYNTHESIS -D COHERENCE_REPLAY_LOCAL_PROOF -sv lq_coherence_port.sv
+~cover: read_verilog -formal -D SYNTHESIS -D COHERENCE_REPLAY_LOCAL_PROOF -sv lq_coherence_port.sv
+cover: read_verilog -formal -D SYNTHESIS -D COHERENCE_REPLAY_LOCAL_PROOF -D COHERENCE_REPLAY_COVER -sv lq_coherence_port.sv
 prove_xlen32: chparam -set XLEN 32 lq_coherence_port
 prove_xlen66: chparam -set XLEN 66 lq_coherence_port
 hierarchy -top lq_coherence_port
 script free_undefined.ys
 prep -top lq_coherence_port
 select -assert-count 69 t:$check r:FLAVOR=assert %i
-select -assert-count 3 t:$check r:FLAVOR=cover %i
+~cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

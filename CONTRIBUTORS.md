@@ -73,9 +73,8 @@
 - Added the data MMU's last-page translation bypass, which saved a cycle
   on translated accesses to the most recently used page, and which the
   resident-hit bypass later generalized
-- Added streaming coherent DMA, which keeps DMA fills marked non-allocating
-  in one L2 way so that network traffic does not evict the CPU's lines from
-  the others
+- Added streaming coherent DMA, which steers fills marked non-allocating
+  toward one L2 way to reduce eviction of CPU lines by network traffic
 - Added the standard HPM counters 3 to 8 for branches, mispredictions, TLB
   walks, L1D misses and store-queue stalls, with their OpenSBI PMU mapping
 - Added the coherent prefetch agent, which trains a stream predictor on the
@@ -149,3 +148,6 @@
 - Routed single-pulse profiling events onto `mhpmcounter3`–`mhpmcounter10`, mapped them to Linux `perf` stall and cache events in the device tree, and added `hpm_perf_event_test` and `perf_csr_half` coverage
 - Fixed a coherent L1D race in which a stream prefetch could request the upper sector of a `cbo.zero` block while the zero's twin waited, and added the `zero_push_during_prefetch_lookup` regression
 - Hashed the load queue's L0 index, deferred its store writes, and added a post-commit store write buffer
+- Checked the store write buffer and the deferred L0 store write inside the Tomasulo wrapper with a formal harness
+- Gave each reservation station its own registered copy of dispatch done-repair requests and backend recovery hold, with equivalence checks
+- Registered CPU and cluster memory reset copies and per-child leaf registers driven from the synchronized next reset, with formal and simulation reset coverage

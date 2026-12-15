@@ -51,6 +51,8 @@ async def _setup(dut: Any) -> None:
     cocotb.start_soon(_divided_clock(dut))
     dut.i_rst.value = 1
     dut.o_rst.value = 1
+    dut.i_write_clear.value = 0
+    dut.i_read_clear.value = 0
     dut.i_valid.value = 0
     dut.i_data.value = 0
     dut.i_ready.value = 0

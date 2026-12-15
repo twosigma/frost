@@ -36,18 +36,25 @@ test initramfs.
 
 ## What it does
 
-At probe the driver logs any errors the unit counted since its reset, clears
-the unit's status, and enables its interrupt for every kind. Each interrupt
-logs what arrived since the last one: an uncorrectable error at `KERN_CRIT`,
-with its address or, when the controller's capture was lost, without one;
-the number of corrected errors, and each newly captured corrected-error
-address, as rate-limited warnings; and DDR error responses with the latest
-one's response code and AXI ID as a rate-limited error. A failed DDR read fill
-leaves the line out of the cache and a CPU load waiting for the data takes an
-access fault. A failed dirty writeback can stop the hart.
+At probe the driver reports counts since reset and handles pending errors
+before enabling all interrupt sources. Probe and each interrupt read the new
+CE and UE addresses indicated by `STATUS`, clear only the sampled bits by
+writing ones (W1C), reread those addresses, then recheck `STATUS`. If an
+address changed and its bit is clear, the driver reports both samples. A
+capture on or after W1C leaves its bit set, so the next level interrupt
+handles it, even if the address repeated. Each invocation makes at most one
+clear, including under continuous captures.
 
-Each new corrected-error address queues a scrub in a work item. The driver
-maps its page with `vmap(..., PAGE_KERNEL)` and performs an `atomic64_add(0)`
+The driver samples counts after the clear and finishes all register reads
+before logging. It logs uncorrectable errors at `KERN_CRIT`, corrected errors
+as warnings and DDR error responses as errors. Messages are rate-limited.
+Count increases can include events already pending for the next interrupt.
+The unit provides no atomic snapshot across registers. Addresses and the
+latest AXI direction, response code and ID are separate observations, so an
+ID can already describe a later transaction than the counts in the log.
+
+Each observed corrected-error address queues a scrub in a work item. The driver
+maps its page with `vmap(..., PAGE_KERNEL)` and performs an `amoadd.d` of zero
 on each of the line's eight words. FROST writes even an unchanged AMO result.
 The caches hold the corrected data until the dirty line reaches DDR and gets
 fresh ECC. Coherent DMA and NIC writes wait for each AMO's atomic window, so
@@ -56,11 +63,27 @@ The temporary mapping is writable even when the linear-map alias is not.
 Only lines wholly within System RAM with an online `struct page` are touched.
 Other addresses, including reserved firmware outside System RAM, are skipped.
 
-The unit retains only the latest address. The X3 reader captures at most one
-corrected-error address per poll interval, and some captures have no address.
-Scrubbing therefore cannot account for every corrected-error count. The
-driver queues up to 64 observed addresses. A full queue, an unsafe address,
-or a failed temporary mapping increments `scrub_skipped`.
+An OKAY fill can deliver corrected data. A SLVERR or DECERR read fill leaves
+the line out of the cache and raises a precise load access fault (cause 5)
+for a CPU load or a store/AMO access fault for the scrub. When Linux receives the synchronous
+fault, a RISC-V exception table entry on the AMO itself returns `-EFAULT`.
+The driver stops at the first fault, unmaps the page, logs the physical line
+address subject to rate limiting, and counts the request once in
+`scrub_skipped`. The worker continues with the next queued line.
+
+Only a line that completes all eight AMOs counts in `scrubbed_lines`. This
+does not guarantee that the dirty line has reached DDR. A later failed
+dirty writeback can stop the hart without a recoverable exception at the
+AMO. The driver cannot recover from that stop.
+
+The unit retains only the latest address of each kind. An earlier capture
+can be overwritten before a read, and same-address repeats before W1C can
+coalesce. The X3 reader captures at most one corrected-error address per
+poll interval, and some reports have no address. Preserving every capture
+would require hardware buffering or backpressure. The driver queues up to 64
+observed addresses. A full queue, an unsafe address, a failed temporary
+mapping, or a faulted scrub increments `scrub_skipped`. Unobserved captures
+cannot be counted as skipped scrubs.
 
 A delayed work item patrols System RAM with one 8-byte
 `copy_from_kernel_nofault` read per 64-byte line through the linear map.
@@ -89,12 +112,17 @@ read-only attributes:
 | `axi_read_errors`, `axi_write_errors` | DDR error responses to the cache hierarchy's reads and writes |
 | `ce_addr`, `ue_addr` | The physical address of the 64-byte line of the latest error of each kind with a captured address |
 | `scrubbed_lines` | Line scrubs completed, including debugfs requests |
-| `scrub_skipped` | Scrub requests skipped, including the self-test's deliberate MMIO request |
+| `scrub_skipped` | Skipped or faulted scrub requests, including the self-test's deliberate MMIO request |
 | `patrol_lines` | Successful patrol reads, one per line |
 | `patrol_passes` | Completed traversals of System RAM, including lines whose read was skipped or faulted |
 
-Hardware counts start at the unit's reset, the CPU reset before the kernel was
-loaded. The four software counters start at driver probe and reset on reload.
+The five hardware counters start at the unit's reset and saturate at
+`4294967295` until reset. On reaching the limit, a count increase gives
+only a lower bound. Further sticky error indications still produce
+rate-limited notices without an exact delta. A saturated `ecc_polls` leaves
+reader liveness unknown even if `ecc_active` is 1. Neither W1C nor reloading
+the driver resets hardware counts. The four software counters start at
+driver probe and reset on reload.
 The X3's controller captures one corrected-error address per poll interval,
 and one uncorrectable-error address until its UE status is cleared over JTAG.
 Each uncorrectable read the CPU makes also returns an error response, which
@@ -105,8 +133,9 @@ Each uncorrectable read the CPU makes also returns an error response, which
 With debugfs mounted at `/sys/kernel/debug`, the driver provides two files in
 `frost_memerr/`. Root can write a physical address to `scrub`. The driver
 rounds it down to a 64-byte line and scrubs it synchronously. A skipped request
-returns `ENXIO` for an address outside eligible RAM or `ENOMEM` for a failed
-mapping. For example:
+returns `ENXIO` for an address outside eligible RAM, `ENOMEM` for a failed
+mapping, or `EFAULT` for a synchronous AMO fault. Scrubbing requires an RV64
+kernel with an MMU. Other builds return `EOPNOTSUPP` for the atomic operation.
 
 ```bash
 echo 0x80200000 > /sys/kernel/debug/frost_memerr/scrub
@@ -119,6 +148,13 @@ It also requires the unit's own MMIO address to be rejected. It prints exactly
 `FROST_MEMERR_SELFTEST_PASS` or `FROST_MEMERR_SELFTEST_FAIL`. On the pinned
 kernel's 4 KiB pages, a successful run adds 64 scrubbed lines and one skipped
 request. This tests the software path without injecting an ECC error.
+
+In the FROST image, run
+`pytest -m slow tests/test_frost_memerr_driver.py` to boot the pinned Debian
+kernel on QEMU with a test module. It maps a valid RAM request to an
+unbacked physical page to fault the actual AMO, checks the worker's next
+request and the debugfs error, and races successful scrubs with a writer.
+QEMU exercises the access fault common to both DDR error responses.
 
 The simulation program `sw/apps/ecc_scrub_test` runs from BRAM and tests the
 writeback mechanism. The DDR model returns SLVERR on writes of its test line,
@@ -138,9 +174,11 @@ boot script that loads it and prints `FROST_MEMERR_MODULE_PASS <release>`. See
 `/usr/local/bin`, loads it after login with `patrol_seconds=10`, and runs the
 debugfs self-test. It requires its pass line, the expected scrub counters,
 advancing patrol reads, and a full patrol pass within 150 one-second waits.
-On X3 the ECC reader must be active with advancing polls; on VCU118 it must
-report no CPU-visible ECC reader activity, and all four hardware error counts
-must be zero on both boards. The stage reloads the module at the default daily rate before continuing.
+On X3 the ECC reader must be active with an advancing, unsaturated poll
+count. A saturated final sample fails the liveness check as unknown. On
+VCU118 the stage requires no CPU-visible ECC reader activity. All four
+hardware error counts must be zero on both boards. The stage reloads the
+module at the default daily rate before continuing.
 
 ## As a DKMS module on Debian
 
@@ -162,8 +200,9 @@ initramfs.
 
 - Bump `MODULE_VERSION` in `frost_memerr.c` and `PACKAGE_VERSION` in
   `dkms.conf` together whenever the driver changes.
-  `tests/test_frost_memerr_driver.py` checks that they match, and that the
-  driver's register map is the unit's and `sw/lib/include/memory_error.h`'s.
+  `tests/test_frost_memerr_driver.py` checks that they match, compares the
+  register map with the unit and `sw/lib/include/memory_error.h`, and replays
+  captures and counter saturation against the driver's probe and IRQ paths.
 - Follow the kernel's coding style: run the kernel's
   `scripts/checkpatch.pl --no-tree -f` on changed files. The repository's C
   formatter and license-header hooks skip this directory.

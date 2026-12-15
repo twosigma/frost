@@ -18,7 +18,9 @@
  * Writes the debug execution slice and mirrors debugger stores into the low
  * BRAM instruction copy. Requests cross from the core to the div4 programming
  * port through dc_fifo, which requires phase-locked clocks. The loader has
- * priority at that port.
+ * priority at that port. A mirror saves its read result so the read and
+ * write can use isolated openings. A newer loader write to the same word
+ * updates the saved bytes before the mirror reaches the instruction copy.
  *
  * Two request kinds:
  *   WRITE  {word address, data}: the word goes to both copies exactly like a
@@ -54,16 +56,18 @@ module debug_slice_writer #(
     output logic                           o_req_ready,
     output logic                           o_all_done,
 
-    // div4 domain: the programming-port face (the loader wins the port;
-    // i_port_busy stalls the engine while it does)
-    input  logic        i_clk_div4,
-    input  logic        i_rst_div4,
-    input  logic        i_port_busy,
+    // div4 domain: the loader owns the port while i_port_busy is high.
+    input logic i_clk_div4,
+    input logic i_rst_div4,
+    input logic i_port_busy,
+    input logic [MEM_BYTE_ADDR_WIDTH-1:2] i_loader_word_addr,
+    input logic [3:0] i_loader_we,
+    input logic [31:0] i_loader_data,
     output logic [31:0] o_port_a_byte_addr,
     output logic [31:0] o_port_a_data,
-    output logic        o_imem_we,           // instruction copy word write
-    output logic        o_dmem_we,           // data copy word write (WRITE kind only)
-    input  logic [63:0] i_dmem_rd_data       // data copy port-A read data (dword row)
+    output logic o_imem_we,  // instruction copy word write
+    output logic o_dmem_we,  // data copy word write (WRITE kind only)
+    input logic [63:0] i_dmem_rd_data  // data copy port-A read data (dword row)
 );
 
   localparam int unsigned WordAddrBits = MEM_BYTE_ADDR_WIDTH - 2;
@@ -124,6 +128,7 @@ module debug_slice_writer #(
   ) u_req_fifo (
       .i_clk        (i_clk),
       .i_rst        (i_rst),
+      .i_write_clear(1'b0),
       .i_data       (stage_q),
       .i_valid      (stage_valid_q),
       .o_ready      (fifo_ready),
@@ -131,6 +136,7 @@ module debug_slice_writer #(
       .o_empty      (),
       .o_clk        (i_clk_div4),
       .o_rst        (i_rst_div4),
+      .i_read_clear (1'b0),
       .o_data       (fifo_out),
       .o_valid      (fifo_out_valid),
       .i_ready      (fifo_pop)
@@ -146,16 +152,31 @@ module debug_slice_writer #(
 
   typedef enum logic [1:0] {
     Idle,
-    MirrorRead,  // data-copy port A presents the row; data lands next cycle
-    MirrorWrite  // write the read-back word into the instruction copy
+    MirrorRead,  // capture the row addressed in Idle, even if the loader is back
+    MirrorWrite  // write the saved word in the first available slot
   } state_e;
   state_e state_q;
 
   logic [31:0] req_byte_addr;
   assign req_byte_addr = 32'(req_word_addr) << 2;
 
+  // The data RAM returns the row one edge after we present its address.
+  // The loader can replace that row on the capture edge or any later edge.
+  // Merge only its writes to this word. In particular, the RAM output after
+  // a loader write need not be valid. State qualifies the unreset payload.
+  logic [31:0] read_word, mirror_word_q;
+  logic loader_hit;
+  assign read_word  = req_word_addr[0] ? i_dmem_rd_data[63:32] : i_dmem_rd_data[31:0];
+  assign loader_hit = i_port_busy && (i_loader_word_addr == req_word_addr);
+  for (genvar lane = 0; lane < 4; lane++) begin : gen_mirror_byte
+    always_ff @(posedge i_clk_div4) begin
+      if (loader_hit && i_loader_we[lane]) mirror_word_q[lane*8+:8] <= i_loader_data[lane*8+:8];
+      else if (state_q == MirrorRead) mirror_word_q[lane*8+:8] <= read_word[lane*8+:8];
+    end
+  end
+
   // WRITE takes one programming cycle. MIRROR presents the address in Idle,
-  // waits through MirrorRead, then writes in MirrorWrite. The FIFO holds the
+  // saves the word in MirrorRead, then writes in MirrorWrite. The FIFO holds the
   // request until its programming write is issued; completion is tracked
   // separately, until the word is visible to fetch.
   logic write_fire;
@@ -170,7 +191,7 @@ module debug_slice_writer #(
       Idle: begin
         if (fifo_out_valid && !i_port_busy) begin
           if (req_mirror) begin
-            // Present the address before the MirrorRead wait cycle.
+            // Read the row for capture in MirrorRead.
           end else begin
             imem_write = 1'b1;
             o_dmem_we  = 1'b1;
@@ -179,11 +200,11 @@ module debug_slice_writer #(
         end
       end
       MirrorRead: begin
-        // Wait for the data copy's registered read.
+        // Capture the registered row without using the port.
       end
       MirrorWrite: begin
         if (!i_port_busy) begin
-          o_port_a_data = req_word_addr[0] ? i_dmem_rd_data[63:32] : i_dmem_rd_data[31:0];
+          o_port_a_data = mirror_word_q;
           imem_write    = 1'b1;
           fifo_pop      = 1'b1;
         end
@@ -200,10 +221,8 @@ module debug_slice_writer #(
     end else begin
       unique case (state_q)
         Idle: if (fifo_out_valid && !i_port_busy && req_mirror) state_q <= MirrorRead;
-        // The loader owning the port in either mirror cycle restarts the
-        // read (the row register then holds the loader's row).
-        MirrorRead: if (!i_port_busy) state_q <= MirrorWrite;
-        MirrorWrite: state_q <= i_port_busy ? MirrorRead : Idle;
+        MirrorRead: state_q <= MirrorWrite;
+        MirrorWrite: if (!i_port_busy) state_q <= Idle;
         default: state_q <= Idle;
       endcase
     end
@@ -257,11 +276,14 @@ module debug_slice_writer #(
     // Match the completion counter's synchronizer before comparing counts.
     div4_reset_seen_core_q <= {div4_reset_seen_core_q[0], div4_reset_seen_q};
     if (CountLimit != '1 && reset_seen_q && div4_reset_seen_core_q[1] && !i_rst && !i_rst_div4 &&
-        ((req_count_q - done_count_core) > CountLimit))
+        ((req_count_q - done_count_core) > CountLimit)) begin
 `ifdef FROST_SIM_ASSERTIONS
-      assert (1'b0) else
-`endif
+      assert (1'b0)
+      else $error("debug_slice_writer: request/done counters diverged");
+`else
       $error("debug_slice_writer: request/done counters diverged");
+`endif
+    end
   end
 `endif
 

@@ -120,6 +120,28 @@ def element_op(name: str, a: int, b: int, sew: int, mask: int) -> int:
     return table[name]()
 
 
+def check_reads(vm: int, *sources: tuple[int, int, float]) -> int:
+    """Reject a register read at multiple EEWs, including mask and old vd."""
+    widths = {} if vm else {0: 1}
+    for base, eew, emul in sources:
+        assert 1 / 8 <= emul <= 8 and 1 <= eew <= 64, (base, eew, emul)
+        count = max(1, int(emul))
+        assert base % count == 0 and base + count <= 32, (base, eew, emul)
+        for reg in range(base, base + count):
+            assert widths.setdefault(reg, eew) == eew, (reg, widths, sources)
+    return sum(1 << reg for reg in widths)
+
+
+def check_group(
+    name: str, form: str, vm: int, vs1: int, vs2: int, sew: int, groups: int
+) -> int:
+    """Include only vector data operands of an OPIV* or unary instruction."""
+    sources = [] if name == "mv" else [(vs2, sew, groups)]
+    if form == "vv" and name not in UNARY.values():
+        sources.append((vs1, sew, groups))
+    return check_reads(vm, *sources)
+
+
 class Model:
     """Architectural vector registers and the semantics of the supported ops."""
 
@@ -177,7 +199,7 @@ class Model:
 
 @cocotb.test()
 async def test_vec_engine_integer(dut: Any) -> None:
-    """Random integer instructions against the model."""
+    """Require idle before issue and within 500 clocks, then compare all registers."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(2040 + vlen)
     Clock(dut.i_clk, 2, unit="ns").start()
@@ -189,6 +211,7 @@ async def test_vec_engine_integer(dut: Any) -> None:
         "i_vl",
         "i_vstart",
         "i_rs1",
+        "i_rd_mask",
         "i_xr_addr",
         "i_xw_en",
         "i_xw_addr",
@@ -235,8 +258,12 @@ async def test_vec_engine_integer(dut: Any) -> None:
             f3 = {"vv": 0b000, "vx": 0b100, "vi": 0b011}[form]
             code = 0
         groups = lmul
-        vs2 = rng.randrange(32 // groups) * groups
-        vs1 = rng.randrange(32 // groups) * groups
+        vs2 = rng.randrange(1 - vm, 32 // groups) * groups
+        vs1 = (
+            rng.randrange(32)
+            if form == "vx"
+            else rng.randrange(1 - vm, 32 // groups) * groups
+        )
         if name.startswith("ms"):
             vd = rng.randrange(1, 32)
             # A mask destination may not overlap a source group except at its start.
@@ -248,7 +275,10 @@ async def test_vec_engine_integer(dut: Any) -> None:
             name = "merge" if vm == 0 else "mv"
             vs2 = 0 if vm == 1 else vs2
         scalar_field = rng.getrandbits(5)
-        rs1 = rng.getrandbits(64)
+        reads = check_group(name, form, vm, vs1, vs2, sew, groups)
+        if name.startswith("ms"):
+            reads |= 1 << vd  # mask destination merge
+        rs1 = 0 if form == "vx" and vs1 == 0 else rng.getrandbits(64)
         if form == "vi":
             if name in UIMM:
                 scalar = scalar_field
@@ -276,6 +306,12 @@ async def test_vec_engine_integer(dut: Any) -> None:
         )
         model.execute(name, form, sew, vl, vstart, vm, vd, vs1, vs2, scalar)
 
+        ctx = (
+            f"op {n} {name}.{form} insn={insn:#010x} "
+            f"sew={sew} lm={lmul_code} vl={vl} start={vstart}"
+        )
+        assert int(dut.o_grp_ready.value), f"{ctx}: group not ready before issue"
+        assert int(dut.o_idle.value), f"{ctx}: engine busy before issue"
         dut.i_valid.value = 1
         dut.i_insn.value = insn
         dut.i_vsew.value = {8: 0, 16: 1, 32: 2, 64: 3}[sew]
@@ -283,14 +319,19 @@ async def test_vec_engine_integer(dut: Any) -> None:
         dut.i_vl.value = vl
         dut.i_vstart.value = vstart
         dut.i_rs1.value = rs1
+        dut.i_rd_mask.value = reads
         await FallingEdge(dut.i_clk)
         dut.i_valid.value = 0
+        assert not int(dut.o_idle.value), f"not accepted: {ctx}"
         for _ in range(500):
             await RisingEdge(dut.i_clk)
             await ReadOnly()
             assert int(dut.o_unsupported.value) == 0, f"unsupported {name}.{form}"
             if int(dut.o_idle.value):
                 break
+        else:
+            raise AssertionError(f"{ctx}: engine did not return idle within 500 clocks")
+        assert not int(dut.o_rd_mask.value) and not int(dut.o_wr_mask.value), ctx
         await FallingEdge(dut.i_clk)
         for r in range(32):
             dut.i_xr_addr.value = r

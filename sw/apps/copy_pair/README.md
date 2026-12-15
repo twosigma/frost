@@ -27,7 +27,9 @@ scaling (destination 0x83012040 at shift 3).
 
 The source of each enabled copy is initialized with its physical word address
 XOR 0x5a5a5a5a5a5a5a5a. Every destination word is checked against that pattern;
-write kernels check the group index. Clean priming reads 4 MiB at 0x90000000;
+write destinations start with the same XOR pattern at their own addresses
+before eviction. Each write group stores its first word's address four times,
+so both steady halves have distinct expected values. Clean priming reads 4 MiB at 0x90000000;
 dirty priming writes 4 MiB at 0x90400000. A separate clean read at 0x90800000
 evicts initialized sources. Every chase uses seed 0x13579bd and an opaque
 AND-to-zero after each load, retaining load dependence without depending on
@@ -133,6 +135,13 @@ data checks occur after both halves.
 Save the executable and disassembly with each capture: compiler changes can
 change the loop. `<<PASS>>` requires data checks and nonzero cycle windows;
 DMA duty and repeatability limits are analysis gates, separate from data validity.
+
+The [opt-in CI service job](../../../tests/README.md#explicit-memory-capture-groups)
+runs `copy_pair_main_{pairs,steady,chases,dma_cont,dma_periodic,strides}` with
+respective masks `007`, `018`, `020`, `040`, `080` and `100` in hexadecimal.
+The monitor pairs the retired markers and requires a fresh writeback drain
+for each window. CI checks for completed DMA lines and prefetch pause cycles
+in every window of both DMA masks. Only mask `080` links the timer handler.
 
 `perf-modeling/tools/capture_results.py` requires the complete ordered set of
 windows selected by the printed mask and all 141 counters. It preserves raw

@@ -28,15 +28,18 @@ repository root:
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --list
 
 Without --rtl the finished tests run on Spike. With --rtl the runner builds
-FROST DDR images and a vector core at the selected VLEN. Cocotb is the
-default. The native C++ harness can run several processes sharing one model:
+FROST DDR images and a vector core at the selected VLEN. These images use
+the physical ISA adapter, which checks RV64 and requires a nonzero test
+number before a labeled U-mode exit ECALL. Cocotb is the default. The native C++
+harness can run several processes sharing one model.
 
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --rtl \
         --simulator native --rtl-jobs 2 --vlen 128 --class float --shard 1/20
 
-The pytest entry points run a small Spike sample, which guards the generator
-and this wiring. The simulation entry points are skipped unless
-FROST_RVV_TESTS_RTL=1 is set.
+The pytest entry points run a small Spike sample and check the integer
+corner selection and Spike comparisons (pytest -k integer_corner). Dispatch
+integer_corners to run those separate boundary programs on RTL. The pytest
+simulation entry points are skipped unless FROST_RVV_TESTS_RTL=1 is set.
 """
 
 import argparse
@@ -342,28 +345,45 @@ def run_tool(
 
 
 def add_conversion_cases(source: Path, configs: list[Path]) -> None:
-    """Exercise both conversion configs' raw operands at their source widths."""
+    """Record the whole tu,mu destination and check flags for each raw operand."""
     # The pinned generator reads fsew* for FP operands. These TOMLs encode
     # bit patterns in sew* (including distinct NaN payloads).
     code: list[str] = []
+    case = 0
     for config in configs:
         with config.open("rb") as stream:
             form = tomllib.load(stream)
+        narrow = form["name"] == "vfncvt.f.f.w"
+        regs = 1 if narrow else 2
         for key, cases in form["tests"].items():
             width = int(key.removeprefix("sew"))
-            sew = width // 2 if form["name"] == "vfncvt.f.f.w" else width
+            sew = width // 2 if narrow else width
+            # Both NaNs are quiet. Raw 2 widens exactly but narrows to
+            # positive zero under RNE, accruing UF | NX. Reject new inputs
+            # until their flag expectations have been specified.
+            flags = {(1 << width) - 1: 0, (1 << width) - 2: 0, 2: 3 if narrow else 0}
             for (operand,) in cases:
                 bits = int(operand, 0) if isinstance(operand, str) else operand
+                case += 1
                 code.extend(
                     (
+                        f"vsetvli t0, zero, e8,m{regs},tu,mu",
+                        "vid.v v8",
+                        f"li t0, {0xA0 + case:#x}",
+                        "vxor.vx v8, v8, t0",
                         f"vsetivli zero, 1, e{width},m1,tu,mu",
                         f"li t0, {bits:#x}",
                         "vmv.s.x v16, t0",
                         f"vsetivli zero, 1, e{sew},m1,tu,mu",
+                        "csrwi frm, 0",
+                        "csrwi fflags, 0",
                         f"{form['name']} v8, v16",
+                        # Use a separate range from pspike's sequential check IDs.
+                        f"  TEST_CASE({100000 + case}, t0, {flags[bits]:#x}, frflags t0)",
                         "la a0, resultdata",
-                        "vs1r.v v8, (a0)",
-                        ".word 0x24000b",  # pspike records v8 (one register).
+                        f"vs{regs}r.v v8, (a0)",
+                        # rs1 = v8, rs2 = (register count << 1) | check_vxsat.
+                        f".word {(regs << 21) | (8 << 15) | 0x0B:#x}",
                     )
                 )
     text = source.read_text()
@@ -927,6 +947,239 @@ class TestHelpers:
             parse_shard("5/4")
 
 
+AVERAGING_SUBTRACTIONS = {
+    f"{op}_{operand}_{geometry}"
+    for op in ("vasub", "vasubu")
+    for operand in ("vv", "vx")
+    for geometry in ("wide", "fractional")
+}
+
+SIGNED_CLIPS = {
+    f"vnclip_{operand}_{geometry}"
+    for operand in ("wi", "wv", "wx")
+    for geometry in ("wide", "fractional")
+}
+
+
+def test_integer_corner_dispatch(tmp_path: Path) -> None:
+    """Exercise the dispatch selector and audit every (VLEN, stem) exactly once."""
+    import yaml  # type: ignore[import-untyped]
+
+    from ci_matrix import WORKFLOW
+    import test_rvv_ci
+
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    option = workflow[True]["workflow_dispatch"]["inputs"]["integer_corners"]
+    assert option["type"] == "boolean" and option["default"] is False
+    test_rvv_ci.test_ci_job_scope(
+        tmp_path,
+        "workflow_dispatch",
+        {"integer_corners": True},
+        (),
+        test_rvv_ci.VECTOR_JOBS,
+    )
+    jobs = workflow["jobs"]
+    select = next(s for s in jobs["build-docker"]["steps"] if s.get("id") == "rvv")
+    assert select["env"]["INTEGER_CORNERS"] == "${{ inputs.integer_corners }}"
+    output = tmp_path / "matrix"
+    subprocess.run(
+        ["bash", "-eu", "-c", select["run"]],
+        env={
+            **os.environ,
+            "INTEGER_CORNERS": "true",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_RUN_NUMBER": "1",
+            "CAMPAIGN": "rotation",
+            "SLICE": "",
+            "GITHUB_OUTPUT": str(output),
+        },
+        cwd=REPO_ROOT,
+        check=True,
+    )
+    key, data = output.read_text().split("=", 1)
+    assert key == "matrix"
+    rows = json.loads(data)["include"]
+    assert all(r["mode"] == "corners" and r["tests"] for r in rows)
+    assert Counter((r["vlen"], r["part"]) for r in rows) == Counter(
+        (width, part)
+        for width in SUPPORTED_VLENS
+        for part in ("averaging-subtract", "signed-clip")
+    )
+    for row in rows:
+        expected = (
+            SIGNED_CLIPS if row["part"] == "signed-clip" else AVERAGING_SUBTRACTIONS
+        )
+        assert set(row["tests"].split()) == expected
+
+    from ci_sim_plan import plan
+
+    models, consumers = plan(False, rows, event="workflow_dispatch")
+    assert not models
+    assert consumers == {
+        "test-rvv": {
+            str(width): {"shared": [], "local": []} for width in SUPPORTED_VLENS
+        }
+    }
+    assert all(0 < r["step_minutes"] < r["job_minutes"] <= 140 for r in rows)
+    selected = [(r["vlen"], name) for r in rows for name in r["tests"].split()]
+
+    def check_union(actual: list[tuple[int, str]]) -> None:
+        expected = Counter(
+            (width, name)
+            for width in SUPPORTED_VLENS
+            for name in AVERAGING_SUBTRACTIONS | SIGNED_CLIPS
+        )
+        assert Counter(actual) == expected, "missing or repeated integer corner"
+
+    check_union(selected)
+    for broken in (selected[1:], selected + selected[:1]):
+        with pytest.raises(AssertionError, match="missing or repeated integer corner"):
+            check_union(broken)
+    job = jobs["test-rvv"]
+    assert job["env"]["CORNER_TESTS"] == "${{ matrix.tests }}"
+    checkout = "sw/apps/riscv_tests/riscv-tests"
+    assert any(
+        f"git submodule update --init --recursive {checkout}"
+        in " ".join(s.get("run", "").replace("\\\n", "").split())
+        or (
+            s.get("uses") == "./.github/actions/submodules"
+            and checkout in s["with"].get("recursive", "").split()
+        )
+        for s in job["steps"]
+    )
+    run = next(s["run"] for s in job["steps"] if s.get("id") == "programs")
+    assert 'if [[ "$MODE" == corners ]]' in run
+    assert 'FROST_VERILATOR_EXTRA_ARGS="-GVECTOR=1 -GVLEN=$VLEN"' in run
+    assert "FROST_COCOTB_MEM_CONFIG=ddr" in run
+    assert run.index("make -C tests clean") < run.index(
+        'python3 tests/test_vector_integer_corners.py --rtl --vlen "$VLEN"'
+    )
+    assert '--test "${names[@]}"' in run and "--resume --negative-control" in run
+    assert DEFAULT_RTL_MAX_CYCLES == "20000000"
+
+
+def test_integer_corner_filter() -> None:
+    """The complete corpus remains available and the filter accepts only exact stems."""
+    import test_vector_integer_corners as corners
+
+    assert len(corners.programs()) == 80
+    assert set(corners.programs(sorted(SIGNED_CLIPS))) == SIGNED_CLIPS
+    with pytest.raises(ValueError, match="unknown"):
+        corners.programs(["vnclip_wi"])
+    with pytest.raises(ValueError, match="duplicate"):
+        corners.programs(["vnclip_wi_wide"] * 2)
+    assert (
+        set(corners.programs(sorted(AVERAGING_SUBTRACTIONS))) == AVERAGING_SUBTRACTIONS
+    )
+    with pytest.raises(ValueError, match="unknown"):
+        corners.programs(["vasub_vv"])
+    with pytest.raises(ValueError, match="duplicate"):
+        corners.programs(["vasub_vv_wide"] * 2)
+
+
+@needs_suite
+@pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
+def test_integer_corner_references(tmp_path: Path, vlen: int) -> None:
+    """Check merged Spike data for a rounding tie, inactive lanes and vxsat."""
+    import test_vector_integer_corners as corners
+
+    names = sorted(AVERAGING_SUBTRACTIONS)
+    assert corners.prepare(tmp_path, vlen, names) == names
+    assert sorted(p.stem for p in (tmp_path / "stage2").glob("*.S")) == names
+    for name in names:
+        path = tmp_path / "stage2" / f"{name}.S"
+        text = path.read_text()
+        cases = text.split("vs1r.v v24, (a0)\n")[1:]
+        assert len(cases) == 96
+        assert text.count("csrr t0, vxsat)") == text.count("0x0, csrr t0, vxsat)") == 96
+        # Pair 2 subtracts zero from all ones. At the tie, RNU/RNE
+        # round up and RDN/ROD keep the odd lower result.
+        size = 1 if name.endswith("_fractional") else 8
+        half = (1 << (8 * size - 1)) if name.startswith("vasubu_") else 0
+        for mode in range(4):
+            value = (half - int(mode >= 2)) % (1 << (8 * size))
+            for masked in (0, 1):
+                expected = bytearray([0xA5] * (vlen // 8))
+                for lane in range(0, vlen // 64, 1 + masked):
+                    expected[lane * size : (lane + 1) * size] = value.to_bytes(
+                        size, "little"
+                    )
+                case = cases[mode * 24 + masked * 12 + 2]
+                words = re.findall(r"t0, (0x[0-9a-f]+), ld t0,", case)
+                assert (
+                    b"".join(int(w, 16).to_bytes(8, "little") for w in words)
+                    == expected
+                )
+
+
+@needs_suite
+@pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
+@pytest.mark.parametrize("name", sorted(SIGNED_CLIPS))
+def test_integer_corner_signed_clip(tmp_path: Path, vlen: int, name: str) -> None:
+    """Check all 96 Spike results against the signed limits and rounding ties."""
+    import test_vector_integer_corners as corners
+
+    assert corners.prepare(tmp_path, vlen, [name]) == [name]
+    (path,) = (tmp_path / "stage2").glob("*.S")
+    assert path.stem == name
+    (row,) = json.loads((tmp_path / "manifest.json").read_text())
+    fractional = name.endswith("_fractional")
+    sew = 8 if fractional else 32
+    size = sew // 8
+    lanes = vlen // (64 if fractional else sew)
+    assert row["form"] == name.rsplit("_", 1)[0].replace("_", ".")
+    assert (row["sew"], row["source_eew"]) == (sew, 2 * sew)
+    assert row["vlen"] == vlen and f"_zvl{vlen}b_" in row["spike_isa"]
+    text = path.read_text()
+    assert text.count(f"vl{1 if fractional else 2}re8.v v8, (a0)") == 96
+    cases = text.split("vs1r.v v24, (a0)\n")[1:]
+    assert len(cases) == row["cases"] == 96
+
+    # The second pair shifts the minimum by 63 in .wv/.wx at e32.
+    # The five-bit immediate instead shifts by 31 and still saturates.
+    minimum = -(1 << (sew - 1))
+    maximum = -minimum - 1
+    for mode in range(4):
+        up = mode in (0, 1)  # RNU and RNE round 1.5 to 2.
+        # (signed lane, vxsat) in operand-pair order. The last two
+        # pairs distinguish rounding into saturation from clipping.
+        expected = [
+            (minimum, 1),
+            (minimum, 1) if name == "vnclip_wi_wide" else (-1, 0),
+            (-1, 0),
+            (0 if up else -1, 0),
+            (2 if up else 1, 0),
+            (int(mode in (0, 3)), 0),
+            (0, 0),
+            ((maximum >> 1) + int(up), 0),
+            (0, 0),
+            (minimum, 1),
+            (maximum, int(up)),
+            (maximum, 1),
+        ]
+        for masked in (False, True):
+            for pair, (lane, sat) in enumerate(expected):
+                index = mode * 24 + int(masked) * 12 + pair
+                case = cases[index]
+                # Tail and odd masked lanes must retain the preloaded bytes.
+                dest = bytearray([0xA5] * (vlen // 8))
+                for i in range(0, lanes, 2 if masked else 1):
+                    dest[i * size : (i + 1) * size] = lane.to_bytes(
+                        size, "little", signed=True
+                    )
+                words = re.findall(r"t0, (0x[0-9a-f]+), ld t0,", case)
+                actual = b"".join(int(w, 16).to_bytes(8, "little") for w in words)
+                assert actual == dest, f"v24 case {index}"
+                assert f"t0, {sat:#x}, csrr t0, vxsat)" in case, f"vxsat case {index}"
+    result = run_on_spike(tmp_path, name, vlen)
+    assert result.passed, result.message
+    # Dropping either comparison must fail before the program can reach RTL.
+    for check in ("ld t0, 0(a0)", "csrr t0, vxsat"):
+        path.write_text(text.replace(check, "nop", 1))
+        with pytest.raises(ValueError, match="incomplete Spike checks"):
+            corners.check_signed_clips(path, row["form"], fractional, vlen)
+
+
 @needs_suite
 @pytest.mark.slow
 @pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
@@ -942,13 +1195,22 @@ def test_complete_rtl_inventory(tmp_path: Path, vlen: int) -> None:
         "bitmanip": 63,
         "crypto": 18,
     }
-    assert len(one_per_form(names, vlen)) == 665
+    # Verify the pinned slice plan against the generator's actual inputs.
+    import rvv_ci
+
+    forms = one_per_form(names, vlen)
+    assert len(forms) == 665
+    weights = shard_weights(tmp_path / "stage1", forms, vlen, b"", one=True)
+    for index in range(rvv_ci.SLICES):
+        assert select_shard(weights, index + 1, rvv_ci.SLICES) == rvv_ci.rotation_names(
+            vlen, str(index)
+        )
 
 
 @needs_suite
 @pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
 def test_conversion_operands(tmp_path: Path, vlen: int) -> None:
-    """Both operand widths and all three raw patterns per config reach Spike."""
+    """Check raw inputs, explicit flags and every byte recorded by pspike."""
     names, failures = prepare(
         tmp_path, vlen, r"^vf(ncvt\.f\.f\.w|wcvt\.f\.f\.v)$", None, 2, rtl=True
     )
@@ -977,17 +1239,56 @@ def test_conversion_operands(tmp_path: Path, vlen: int) -> None:
                 and combined.startswith(prefix)
                 and combined.endswith(marker + suffix)
             )
-        source = (tmp_path / "stage2" / f"{name}.S").read_text()
+        source_path = tmp_path / "stage2" / f"{name}.S"
+        source = source_path.read_text()
+        narrow = name == "vfncvt_f_f_w-0"
+        regs = 1 if narrow else 2
+        store = f"vs{regs}r.v v8, (a0)"
+        assert source.count(store) == 6
+        assert ".word 0x24000b" not in source and ".word 0x44000b" not in source
         for width in widths:
             for operand in ((1 << width) - 1, (1 << width) - 2, 2):
-                assert (
-                    f"vsetivli zero, 1, e{width},m1,tu,mu\nli t0, {operand:#x}\n"
-                    in source
+                start = f"vsetivli zero, 1, e{width},m1,tu,mu\nli t0, {operand:#x}\n"
+                assert source.count(start) == 1
+                setup, body = source.split(start)
+                init = re.search(
+                    rf"vsetvli t0, zero, e8,m{regs},tu,mu\nvid.v v8\n"
+                    r"li t0, (0x[0-9a-f]+)\nvxor.vx v8, v8, t0\n$",
+                    setup,
                 )
-        assert source.count("vs1r.v v8, (a0)") == 6
-        assert ".word 0x24000b" not in source
+                assert init
+                seed = int(init[1], 0)
+                before, checks = body.split(store, 1)
+                assert "csrwi frm, 0\ncsrwi fflags, 0\n" in before
+                want_flags = 3 if narrow and operand == 2 else 0
+                assert f", t0, {want_flags:#x}, frflags t0)" in before
+                words = re.findall(
+                    r"TEST_CASE\(\d+, t0, (0x[0-9a-f]+), ld t0, 0\(a0\)",
+                    checks.lstrip().split("\n\n", 1)[0],
+                )
+                image = b"".join(int(w, 16).to_bytes(8, "little") for w in words)
+                size = width // 16 if narrow else width // 4
+                # Canonical quiet NaNs, or raw 2 (2^-23 in H, 2^-148 in S).
+                value = {2: 0x7E00, 4: 0x7FC00000, 8: 0x7FF8000000000000}[size]
+                if operand == 2:
+                    value = 0 if narrow else {16: 104 << 23, 32: 875 << 52}[width]
+                tail = bytes(i ^ seed for i in range(size, regs * vlen // 8))
+                assert image == value.to_bytes(size, "little") + tail
         result = run_on_spike(tmp_path, name, vlen)
         assert result.passed, result.message
+        # Mutate only the merged replay, after pspike has supplied the goldens.
+        # Lose UF|NX on the first tiny input or corrupt the undisturbed v9.
+        if narrow:
+            first_tiny = source.index("li t0, 0x2\nvmv.s.x v16, t0")
+            op = "vfncvt.f.f.w v8, v16"
+            faulty = source[:first_tiny] + source[first_tiny:].replace(
+                op, op + "\ncsrwi fflags, 0", 1
+            )
+        else:
+            faulty = source.replace(store, "vmv.s.x v9, zero\n" + store, 1)
+        source_path.write_text(faulty)
+        broken = run_on_spike(tmp_path, name, vlen)
+        assert not broken.passed and broken.message.startswith("spike exit"), broken
 
 
 @needs_suite
@@ -1146,6 +1447,86 @@ def test_one_per_form_rotation() -> None:
     for chosen in zip(*by_vlen, strict=True):
         assert len({name.rsplit("-", 1)[0] for name in chosen}) == 1
         assert {int(name.rsplit("-", 1)[1]) // 4 for name in chosen} == {0, 1, 2}
+
+
+def test_native_vector_verdict_needs_fresh_guest_evidence(tmp_path: Path) -> None:
+    """A zero exit and a PASS in the process log cannot certify a vector image."""
+    for name in IMAGE_FILES:
+        (tmp_path / name).write_text("00000000\n")
+    model = VectorSimulator("native", 128, DEFAULT_DDR_BYTES, 200)
+    model.binary = tmp_path / "runner"
+    model.binary.write_text(
+        """#!/bin/bash
+set -eu
+echo 'diagnostic <<PASS>>'
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --uart-out) if [ -f "$2.input" ]; then cp "$2.input" "$2"; fi ;;
+        --summary-json) cp "$2.input" "$2" ;;
+    esac
+    shift 2
+done
+exit "$SIM_STATUS"
+"""
+    )
+    model.binary.chmod(0o755)
+    model.env["SIM_STATUS"] = "0"
+    uart = tmp_path / "native.uart.input"
+    summary = tmp_path / "native-summary.json.input"
+    valid = {
+        "cycles": 100,
+        "advanced_cycles": 100,
+        "marker_cycle": 100,
+        "reset_cycles": 20,
+        "drain_cycles": 0,
+        "verdict_check_cycles": 32,
+        "assertions_compiled": True,
+        "assertions_armed": True,
+        "passed": True,
+        "failed": False,
+        "stop_reason": "marker",
+        "uart_bytes": 9,
+        "coremark_ticks": None,
+    }
+    summary.write_text(json.dumps(valid))
+    uart.write_bytes(b"<<PASS>>\n")
+    positive = model.run(tmp_path)
+    assert positive.passed and positive.cycles == 81
+    model.max_cycles = 81  # No room left for the trailing failure check.
+    assert not model.run(tmp_path).passed
+    model.max_cycles = 200
+    uart.unlink()
+    assert not model.run(tmp_path).passed  # The previous capture must be removed.
+    for data in (
+        b"",
+        b"<<PASS>>",
+        b"x<<PASS>>",
+        b"<<PASS>>\n<<FAIL>>",
+        b"<<PASS>>\nextra",
+    ):
+        uart.write_bytes(data)
+        summary.write_text(json.dumps({**valid, "uart_bytes": len(data)}))
+        assert not model.run(tmp_path).passed
+    uart.write_bytes(b"<<PASS>>\n")
+    for key, value in (
+        ("advanced_cycles", 0),
+        ("stop_reason", "checkpoint"),
+        ("failed", True),
+        ("assertions_armed", False),
+        ("assertions_compiled", False),
+        ("marker_cycle", 99),
+        ("reset_cycles", 0),
+        ("cycles", True),
+        ("verdict_check_cycles", 0),
+        ("coremark_ticks", 1),
+    ):
+        summary.write_text(json.dumps({**valid, key: value}))
+        assert not model.run(tmp_path).passed
+    summary.write_text(json.dumps(valid) * 2)
+    assert not model.run(tmp_path).passed
+    summary.write_text(json.dumps(valid))
+    model.env["SIM_STATUS"] = "1"
+    assert not model.run(tmp_path).passed
 
 
 def test_prebuilt_simulator_identity(

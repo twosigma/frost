@@ -58,8 +58,12 @@
  * Hits and misses on other lines proceed past pending misses, including
  * lines of the same set, several MSHRs fetch at once, and writebacks drain
  * independently. Hits and allocations touch their set's pseudo-LRU state in
- * W, allocations only one time in 32 with BIMODAL_INSERT (an untouched fill
- * stays the set's next victim); probes, merges, and waiters leave it alone.
+ * W. With BIMODAL_INSERT, allocations touch the tree only one time in 32.
+ * An untouched fill into the tree's victim way leaves it as the tree's victim.
+ * A later miss prefers a free invalid way and skips ways a miss slot owns.
+ * Probes, merges, and waiters leave the tree unchanged.
+ * A selected fill write or miss response that loses twice reserves a gap
+ * in the hit stream at A. Committed writes and hit data never have to wait.
  *
  * Ordering (the slave side of the protocol): requests to the same line take
  * effect in acceptance order, though responses may leave in another order.
@@ -166,6 +170,10 @@ module frost_cache #(
     // the hardware sweep. Keep 0 for synthesis.
     parameter int unsigned SIM_FAST_MAINT = 0
 ) (
+
+`ifdef COH_MAINT_CROSS_PROD
+    output logic o_sweep_start,
+`endif
     input logic i_clk,
     input logic i_rst,
 
@@ -484,10 +492,10 @@ module frost_cache #(
         assert ((mstate_q == M_SWEEP) && (sweep_idx_q == {SetBits{1'b1}}));
     end
 `endif
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The per-set valid flops supply lookup validity in this mode.
     logic ram_valid_unused;
     assign ram_valid_unused = ^tag_ram_valid;
-    /* verilator lint_on UNUSEDSIGNAL */
   end else begin : gen_ram_valid
     assign tag_rdata_valid = tag_ram_valid;
   end
@@ -554,12 +562,13 @@ module frost_cache #(
   logic                plru_we;
   logic [ SetBits-1:0] plru_waddr;
   logic [PlruBits-1:0] plru_wdata;
-  // With BIMODAL_INSERT, a fill makes its line the set's most recently used
-  // one time in 32, chosen by a free-running LFSR, and otherwise leaves the
-  // state alone, so the line stays the set's next victim until a hit touches
-  // it (bimodal insertion). A working set somewhat larger than the cache then
-  // keeps part of itself resident, where touching on every fill would evict
-  // each line before its next use.
+  // With BIMODAL_INSERT, an allocation touches its way one time in 32,
+  // chosen by a free-running LFSR. Other allocations leave the tree unchanged.
+  // A fill into the tree's pseudo-LRU victim then leaves that way as the
+  // tree's victim until a later touch changes it. A miss still prefers a free
+  // invalid way and skips ways a miss slot owns. A working set somewhat larger
+  // than the cache then keeps part of itself resident, where touching on
+  // every fill would evict each line before its next use.
   logic                fill_touch;
   if (WAYS > 1) begin : gen_plru
     logic [PlruBits-1:0] plru_ram_rdata;
@@ -603,10 +612,10 @@ module frost_cache #(
   end else begin : gen_no_plru
     assign plru_rdata = '0;
     assign fill_touch = 1'b1;
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // A direct-mapped cache has no PLRU state to update.
     logic plru_unused;
     assign plru_unused = plru_we ^ (^plru_waddr) ^ (^plru_wdata);
-    /* verilator lint_on UNUSEDSIGNAL */
   end
 
   // ===========================================================================
@@ -681,10 +690,10 @@ module frost_cache #(
     logic [LineBits-1:0] data_rdata_q;
     always_ff @(posedge i_clk) data_rdata_q <= bank_rdata[rd_way_q[DATA_READ_LATENCY-2]];
     assign data_rdata = data_rdata_q;
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The per-way RAMs read by set, leaving the shared row address idle.
     logic data_raddr_unused;
     assign data_raddr_unused = data_re ^ (^data_raddr);
-    /* verilator lint_on UNUSEDSIGNAL */
   end else begin : gen_data_array
     // W issues reads from registers. A read never meets a same-edge write of
     // its row: W reads a valid way or the victim it is taking, and no fill
@@ -710,10 +719,10 @@ module frost_cache #(
         .i_raddr(data_raddr),
         .o_rdata(data_rdata)
     );
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The shared RAM reads by row, leaving the per-way read controls idle.
     logic data_rset_unused;
     assign data_rset_unused = (^data_rset) ^ rp_push_used ^ (^rp_push_way);
-    /* verilator lint_on UNUSEDSIGNAL */
   end
 
   // ===========================================================================
@@ -1228,13 +1237,15 @@ module frost_cache #(
   end
 `endif
 
-  // T accepts when empty or completing, without a set hold or reread.
+  // T accepts when empty or completing, without a set hold, reread or
+  // reserved gap. A fired request can still wait in the skid during a gap.
   // Skid and upstream offers are disjoint because ready excludes a full skid;
   // their OR is in_valid && !a_hold.
   logic sk_go, up_go, t_open, t_accept;
+  logic reserve_gap;
   assign sk_go    = sk_valid_q && !sk_hold;
   assign up_go    = up_req_fire && !up_hold;
-  assign t_open   = !reread_q && (!t_valid_q || t_done);
+  assign t_open   = !reserve_gap && !reread_q && (!t_valid_q || t_done);
   assign t_accept = (sk_go || up_go) && t_open;
 
   // ---- Read tags for a new T entry, a retry, or maintenance SCAN.
@@ -1382,10 +1393,11 @@ module frost_cache #(
   end
 
   // ===========================================================================
-  // Response port: hit data (cannot wait) > probe acknowledgements >
-  // acknowledgements > fill responses
+  // Response port: hit data (cannot wait) > owed miss response >
+  // probe acknowledgements > write acknowledgements > new miss response
   // ===========================================================================
-  // Register the lowest next-cycle MS_RESP slot as a one-hot, for timing.
+  // Register the next MS_RESP slot as a one-hot for timing. Hold it until
+  // served, then rotate, including between a primary and its waiters.
   // mshr_in_resp_next must track the slot state transitions exactly.
   logic                mshr_resp_any;
   logic [MshrBits-1:0] mshr_resp_sel;
@@ -1402,11 +1414,12 @@ module frost_cache #(
     end
   end
 
-  logic resp_data_now, probe_ack_fire;
+  logic resp_data_now, probe_ack_fire, resp_owed_q;
   assign resp_data_now  = rp_out_valid && !rp_out_victim;
-  assign probe_ack_fire = !resp_data_now && probe_ack_any;
-  assign ack_pop        = !resp_data_now && !probe_ack_any && ack_nonempty;
-  assign mshr_resp_fire = !resp_data_now && !probe_ack_any && !ack_nonempty && mshr_resp_any;
+  assign probe_ack_fire = !resp_data_now && !resp_owed_q && probe_ack_any;
+  assign ack_pop        = !resp_data_now && !resp_owed_q && !probe_ack_any && ack_nonempty;
+  assign mshr_resp_fire = !resp_data_now && mshr_resp_any &&
+      (resp_owed_q || (!probe_ack_any && !ack_nonempty));
 
   // A read MSHR answers its primary first, then its waiters in seat order; a
   // write MSHR only has waiters to answer.
@@ -1416,8 +1429,8 @@ module frost_cache #(
 
   assign o_up_resp_valid = resp_data_now || probe_ack_any || ack_nonempty || mshr_resp_any;
   assign o_up_resp_id = resp_data_now ? rp_out_id :
-      probe_ack_any ? probe_id_q[probe_ack_sel] :
-      ack_nonempty ? ack_id_q[ack_rd_q[UP_ID_BITS-1:0]] :
+      probe_ack_fire ? probe_id_q[probe_ack_sel] :
+      ack_pop ? ack_id_q[ack_rd_q[UP_ID_BITS-1:0]] :
       (mshr_resp_is_waiter ? mshr_waiter_id_q[mshr_resp_sel][0] : mshr_id_q[mshr_resp_sel]);
   assign o_up_resp_rdata = resp_data_now ? data_rdata : mshr_data_q[mshr_resp_sel];
   assign o_up_resp_error = mshr_resp_fire && mshr_error_q[mshr_resp_sel];
@@ -1572,35 +1585,24 @@ module frost_cache #(
   end
 
   // ===========================================================================
-  // Write-port arbitration: the sweep or the flush walk's clean marks while
-  // maintenance runs; otherwise W's committed writes, then MSHR fill writes
-  // (which wait).
+  // Write-port arbitration: maintenance runs alone. W's committed writes
+  // precede MSHR fill writes, which can reserve a gap in W from A.
   // ===========================================================================
   logic w_writes_data, w_writes_tag;
   assign w_writes_data = w_valid_q && (w_op_q == W_WRITE_HIT);
   assign w_writes_tag  = w_valid_q && ((w_op_q == W_WRITE_HIT) || w_is_alloc || w_is_probe_hit);
 
-  // MSHR fill/allocate write: the lowest slot ready to write whose victim (if
-  // any) has been captured, when both ports are free this cycle. A slot
-  // still waiting for a writeback of its own line (mshr_wb_wait_q) is not
-  // ready: a fill already waited for it before fetching, and an allocation
-  // that needs no fetch must wait here, or it would install the line dirty
-  // beside its older copy and a later eviction could put a second writeback
-  // of the line in flight.
-  logic                mshr_write_any;
-  logic [MshrBits-1:0] mshr_write_sel;
-  logic                mshr_write_fire;
-  always_comb begin
-    mshr_write_any = 1'b0;
-    mshr_write_sel = '0;
-    for (int i = int'(NUM_MSHR) - 1; i >= 0; i--) begin
-      if ((mshr_state_q[i] == MS_WRITE) && (mshr_wb_wait_q[i] == '0) &&
-          (!mshr_has_victim_q[i] || (wb_state_q[mshr_victim_wb_q[i]] != WB_FILLING))) begin
-        mshr_write_any = 1'b1;
-        mshr_write_sel = MshrBits'(i);
-      end
-    end
-  end
+  // Both local ports rotate after service so a low slot that refills cannot
+  // keep passing a higher one. Start at zero when picking from idle.
+  function automatic logic [NUM_MSHR-1:0] next_mshr(input logic [NUM_MSHR-1:0] pending,
+                                                    input logic valid,
+                                                    input logic [MshrBits-1:0] current);
+    logic [NUM_MSHR-1:0] mask;
+    for (int i = 0; i < int'(NUM_MSHR); i++) mask[i] = pending[i] && (i > int'(current));
+    if (!valid || !(|mask)) mask = pending;
+    next_mshr = mask & ~(mask - 1'b1);
+  endfunction
+
   // Register the selected slot one cycle before its RAM write, for timing.
   // Its set and way come along: a slot keeps its line and way until it is
   // free again, so fw_set_q and fw_way_q name the slot's row whenever
@@ -1610,7 +1612,56 @@ module frost_cache #(
   logic [MshrBits-1:0] fw_sel_q;
   logic [ SetBits-1:0] fw_set_q;
   logic [ WayBits-1:0] fw_way_q;
+
+  // MSHR fill/allocate write: a slot whose victim (if any) has been
+  // captured, when both ports are free this cycle. A slot
+  // still waiting for a writeback of its own line (mshr_wb_wait_q) is not
+  // ready: a fill already waited for it before fetching, and an allocation
+  // that needs no fetch must wait here, or it would install the line dirty
+  // beside its older copy and a later eviction could put a second writeback
+  // of the line in flight.
+  logic                mshr_write_any;
+  logic [MshrBits-1:0] mshr_write_sel;
+  logic                mshr_write_fire;
+  logic [NUM_MSHR-1:0] mshr_write_ready, mshr_write_onehot;
+  always_comb begin
+    for (int i = 0; i < int'(NUM_MSHR); i++) begin
+      mshr_write_ready[i] = (mshr_state_q[i] == MS_WRITE) && (mshr_wb_wait_q[i] == '0) &&
+          (!mshr_has_victim_q[i] || (wb_state_q[mshr_victim_wb_q[i]] != WB_FILLING));
+    end
+    mshr_write_any = |mshr_write_ready;
+    mshr_write_onehot = next_mshr(mshr_write_ready, fw_valid_q, fw_sel_q);
+    mshr_write_sel = '0;
+    for (int i = 0; i < int'(NUM_MSHR); i++) begin
+      if (mshr_write_onehot[i]) mshr_write_sel = mshr_write_sel | MshrBits'(i);
+    end
+  end
   assign mshr_write_fire = fw_valid_q && !w_writes_data && !w_writes_tag;
+
+  // After one loss, take the first free cycle, ahead of queued acks. If
+  // committed work also owns that second cycle, block one new tag lookup.
+  // A retry still runs. Either T does not complete now or it cannot complete
+  // next cycle, so W is free within two cycles of the gap (three losses at
+  // most). The missing T decision also leaves a response cycle free after
+  // DATA_READ_LATENCY cycles, plus one for reads launched from W. Thus a
+  // selected L1 response loses at most four cycles with two-cycle data.
+  logic fw_owed_q, fw_first_loss_q, resp_first_loss_q;
+  assign reserve_gap = (fw_first_loss_q && w_tag_write_q) ||
+      (resp_first_loss_q && resp_data_now);
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      fw_owed_q         <= 1'b0;
+      fw_first_loss_q   <= 1'b0;
+      resp_owed_q       <= 1'b0;
+      resp_first_loss_q <= 1'b0;
+    end else begin
+      fw_owed_q         <= fw_valid_q && !mshr_write_fire;
+      fw_first_loss_q   <= fw_valid_q && !mshr_write_fire && !fw_owed_q;
+      resp_owed_q       <= mshr_resp_any && !mshr_resp_fire;
+      resp_first_loss_q <= mshr_resp_any && !mshr_resp_fire && !resp_owed_q;
+    end
+  end
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -1656,9 +1707,8 @@ module frost_cache #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       mshr_resp_onehot_q <= '0;
-    end else begin
-      // The lowest slot of the next cycle's MS_RESP set.
-      mshr_resp_onehot_q <= mshr_in_resp_next & ~(mshr_in_resp_next - 1'b1);
+    end else if (!mshr_resp_any || mshr_resp_fire) begin
+      mshr_resp_onehot_q <= next_mshr(mshr_in_resp_next, mshr_resp_any, mshr_resp_sel);
     end
   end
 
@@ -2455,10 +2505,23 @@ module frost_cache #(
     end
   end
 
-  // The slots in MS_RESP, decoded from the state.
-  logic [NUM_MSHR-1:0] mshr_in_resp_ref;
+  // Check the held, rotating response pick against the actual MS_RESP
+  // states. Scan from the previous pick, skipping it only after service.
+  logic [MshrBits-1:0] resp_start_ref_q;
+  logic [NUM_MSHR-1:0] resp_onehot_ref;
+  always_ff @(posedge i_clk) begin
+    if (i_rst || !mshr_resp_any) resp_start_ref_q <= '0;
+    else if (!mshr_resp_fire) resp_start_ref_q <= mshr_resp_sel;
+    else resp_start_ref_q <= (mshr_resp_sel == MshrBits'(NUM_MSHR - 1)) ?
+        '0 : mshr_resp_sel + 1'b1;
+  end
   always_comb begin
-    for (int i = 0; i < int'(NUM_MSHR); i++) mshr_in_resp_ref[i] = (mshr_state_q[i] == MS_RESP);
+    resp_onehot_ref = '0;
+    for (int i = int'(NUM_MSHR) - 1; i >= 0; i--) begin
+      int slot;
+      slot = (int'(resp_start_ref_q) + i) % int'(NUM_MSHR);
+      if (mshr_state_q[slot] == MS_RESP) resp_onehot_ref = NUM_MSHR'(1) << slot;
+    end
   end
 
   logic probe_slot_mismatch, ack_queue_mismatch;
@@ -2506,8 +2569,7 @@ module frost_cache #(
       p_t_done_factored : assert (t_done == (decide && !t_stall));
       p_ack_push_is_write_decode :
       assert (ack_push == (t_done && (t_is_write_hit || (t_is_alloc && t_write_q) || t_is_merge)));
-      p_mshr_resp_onehot_exact :
-      assert (mshr_resp_onehot_q == (mshr_in_resp_ref & ~(mshr_in_resp_ref - 1'b1)));
+      p_mshr_resp_onehot_exact : assert (mshr_resp_onehot_q == resp_onehot_ref);
       if (w_valid_q) begin
         p_w_payload_exact :
         assert ({w_set_q, w_tag_q, w_line_q, w_write_q, w_wdata_q, w_wstrb_q, w_id_q, w_maint_q,
@@ -2644,7 +2706,8 @@ module frost_cache #(
                (tag_write_in_set == ((|tag_we) && (tag_waddr == in_set)))));
       // The per-source accept and tag read enable equal their reference forms.
       p_accept_is_hold_gated :
-      assert (t_accept == (in_valid && !a_hold && !reread_q && (!t_valid_q || t_done)));
+      assert (t_accept ==
+              (in_valid && !a_hold && !reserve_gap && !reread_q && (!t_valid_q || t_done)));
       p_tag_re_is_accept_gated :
       assert (tag_re == ((mstate_q == M_FLUSH_SCAN) ||
                          ((mstate_q == M_IDLE) && (t_accept || reread_q))));
@@ -2711,6 +2774,22 @@ module frost_cache #(
     end
   end
 
+  // Local ports have no external backpressure. Count consecutive losses
+  // from selection, including cycles with probe or write acknowledgements.
+  localparam int unsigned RespMaxLosses = DATA_READ_LATENCY + (ParallelWayRead ? 2 : 3);
+  int unsigned fw_losses, resp_losses;
+  always_ff @(posedge i_clk) begin
+    if (i_rst || !fw_valid_q || mshr_write_fire) fw_losses <= 0;
+    else fw_losses <= fw_losses + 1;
+    if (i_rst || !mshr_resp_any || mshr_resp_fire) resp_losses <= 0;
+    else resp_losses <= resp_losses + 1;
+    if (reset_seen_q && !i_rst) begin
+      p_install_progress : assert (fw_losses < 3 || mshr_write_fire);
+      p_response_progress : assert (resp_losses < RespMaxLosses || mshr_resp_fire);
+      p_gap_has_owner : assert (!reserve_gap || fw_valid_q || mshr_resp_any);
+    end
+  end
+
   // Count request-register loads, not backpressure cycles. The threshold is
   // four times the arbitration bound of NUM_WB * (WbStarveLimit + 1) loads.
   localparam int unsigned WbStarveTripLoads = 4 * NUM_WB * (WbStarveLimit + 1);
@@ -2757,7 +2836,7 @@ module frost_cache #(
     end
   end
 
-  // Dump state if a held request makes no progress for this many cycles.
+  // Dump state after more than this many consecutive clock edges with a stall.
   localparam int unsigned WedgeWatchdogCycles = 2048;
   // A waiter or merge must land on an MSHR fetching its own line; a
   // cross-line attach silently serves one line's data for another's address.
@@ -2769,8 +2848,8 @@ module frost_cache #(
 
   int unsigned wedge_cnt;
   logic wedge_live;
-  // Anything held without advancing: a request waiting in A, or one parked
-  // in T that has not retired (decide/re-read loop).
+  // Count an edge when a request waits in A or T holds a request without
+  // retiring (decide/re-read loop). Either condition keeps the count running.
   assign wedge_live = (in_valid && !t_accept) || (t_valid_q && !t_done);
   always_ff @(posedge i_clk) begin
     if (!reset_seen_q || i_rst || !wedge_live) begin
@@ -2816,7 +2895,7 @@ module frost_cache #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("frost_cache: request stuck for %0d cycles (forward progress lost)",
+        $error("frost_cache: input or T stage blocked at each of more than %0d consecutive edges",
                WedgeWatchdogCycles);
       end
     end
@@ -2894,6 +2973,11 @@ module frost_cache #(
         decide && t_probe_q && !same_line && t_wb_pending);
   end
 `endif
+`endif
+
+
+`ifdef COH_MAINT_CROSS_PROD
+  assign o_sweep_start = mstate_q == M_IDLE && i_invalidate_all && pipeline_idle;
 `endif
 
 endmodule : frost_cache

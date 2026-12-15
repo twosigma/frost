@@ -20,9 +20,11 @@ import cocotb
 from cocotb.handle import Immediate
 from cocotb.triggers import ClockCycles, FallingEdge, Timer
 
+from cocotb_tests.cache_init_monitor import CacheInitMonitor
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     UartMonitor,
+    cpu_clock,
     generate_divided_clock,
     hold_nic_without_mac_clocks,
     load_program_images,
@@ -43,7 +45,10 @@ async def test_sysreset(dut: Any) -> None:
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
     cocotb.start_soon(generate_divided_clock(dut))
-    soc = dut.cpu_and_memory_subsystem.soc
+    platform = dut.cpu_and_memory_subsystem
+    core_clk = cpu_clock(dut)
+    init = CacheInitMonitor(platform, core_clk)
+    soc = platform.soc
     hold_nic_without_mac_clocks(dut, (soc.nic_access_q,))
     dut.i_uart_rx.value = 1
     dut.i_external_interrupt.value = 0
@@ -72,5 +77,10 @@ async def test_sysreset(dut: Any) -> None:
         assert "no reset from invalid writes" in uart.get_output()
         assert "word and halfword resets completed" in uart.get_output()
         await Timer(1, unit="ps")
+        # BRAM code can issue the halfword reset while the preceding walk
+        # is still in flight. Let the last walk finish before reloading.
+        await init.wait_until_done(3 * run, core_clk)
+        await Timer(1, unit="ps")
         cocotb.log.info("Reload over stale marker %#x completed", stale)
+    init.check(9, interrupted=True)  # One external and two SYSRESET writes per load.
     uart.stop()

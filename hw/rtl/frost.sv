@@ -146,6 +146,10 @@ module frost #(
     input logic i_power_on_rst,
 `endif
 
+    // Low-BRAM programming interface (div4 clock domain). Whole-word writes
+    // update both copies in the code region. Drive all four byte enables or
+    // none. Any enable writes the whole instruction word. The data copy
+    // updates only the enabled bytes.
     input logic        i_instr_mem_en,
     input logic [ 3:0] i_instr_mem_we,
     input logic [31:0] i_instr_mem_addr,
@@ -408,11 +412,13 @@ module frost #(
   logic async_soc_reset, async_div4_reset;
   if (ASYNC_CPU_CLOCK) begin : gen_external_reset_pair
     cdc_reset_pair external_reset (
-        .i_arst (!i_rst_n),
+        .i_arst(!i_rst_n),
         .i_a_clk(i_clk),
         .i_b_clk(i_clk_div4),
         .o_a_rst(async_soc_reset),
-        .o_b_rst(async_div4_reset)
+        .o_b_rst(async_div4_reset),
+        .o_a_rst_next(),
+        .o_b_rst_next()
     );
   end else begin : gen_external_reset_unused
     assign async_soc_reset  = 1'b0;
@@ -424,6 +430,7 @@ module frost #(
   // the transmitter (see the FIFO below).
   logic        uart_write_enable_from_cpu;
   logic [ 7:0] uart_write_data_from_cpu;
+  logic        uart_tx_clear;
   logic [ 7:0] uart_fifo_data;
   logic        uart_fifo_valid;
   logic        uart_fifo_ready;
@@ -436,6 +443,7 @@ module frost #(
   logic        uart_rx_data_valid_to_cpu;
   logic [ 7:0] uart_rx_data_to_cpu;
   logic        uart_rx_data_ready_from_cpu;
+  logic        uart_rx_clear;
 
   // Memory-mapped I/O FIFO interface signals for CPU peripheral communication
   logic        mmio_fifo0_write_enable;
@@ -579,12 +587,14 @@ module frost #(
       .i_instr_mem_wrdata(i_instr_mem_wrdata),
       .o_uart_wr_en(uart_write_enable_from_cpu),
       .o_uart_wr_data(uart_write_data_from_cpu),
+      .o_uart_tx_clear(uart_tx_clear),
       .i_uart_tx_ready(!uart_fifo_almost_full),
       .i_uart_tx_empty(uart_tx_empty),
       // UART RX interface
       .i_uart_rx_data(uart_rx_data_to_cpu),
       .i_uart_rx_valid(uart_rx_data_valid_to_cpu),
       .o_uart_rx_ready(uart_rx_data_ready_from_cpu),
+      .o_uart_rx_clear(uart_rx_clear),
       // MMIO FIFO 0 interface
       .o_fifo0_wr_en(mmio_fifo0_write_enable),
       .o_fifo0_wr_data(mmio_fifo0_write_data),
@@ -779,6 +789,23 @@ module frost #(
       .o_full(mmio_fifo1_is_full)
   );
 
+  // Cover the first divided-clock edge at or after each FCR clear. The live
+  // pulse covers a coincident edge and three flops cover the other phases.
+  // These are timed paths between the same related clocks as the pointers.
+  logic [2:0] uart_tx_clear_history, uart_rx_clear_history;
+  logic uart_tx_clear_div4, uart_rx_clear_div4;
+  always_ff @(posedge i_clk) begin
+    if (ASYNC_CPU_CLOCK ? async_soc_reset : reset_synchronized) begin
+      uart_tx_clear_history <= '0;
+      uart_rx_clear_history <= '0;
+    end else begin
+      uart_tx_clear_history <= {uart_tx_clear_history[1:0], uart_tx_clear};
+      uart_rx_clear_history <= {uart_rx_clear_history[1:0], uart_rx_clear};
+    end
+  end
+  assign uart_tx_clear_div4 = uart_tx_clear || (|uart_tx_clear_history);
+  assign uart_rx_clear_div4 = uart_rx_clear || (|uart_rx_clear_history);
+
   /*
     Dual-clock FIFO carrying UART data from the SoC domain to the clk_div4 UART
     domain. It buffers console output so the CPU runs ahead while the
@@ -792,12 +819,15 @@ module frost #(
   dc_fifo #(
       .DATA_WIDTH(8),  // 8 bits per UART character
       .DEPTH(16384),
-      .ALMOST_FULL_MARGIN(64)
+      .ALMOST_FULL_MARGIN(64),
+      .CLEAR_FROM_WRITE(1'b1)
   ) uart_transmit_clock_domain_crossing_fifo (
       .o_clk(i_clk_div4),  // Output: UART clock domain (slow)
       .i_clk(i_clk),  // Input: SoC clock domain
       .o_rst((ASYNC_CPU_CLOCK ? async_div4_reset : reset_div4_synchronized)),
       .i_rst((ASYNC_CPU_CLOCK ? async_soc_reset : reset_synchronized)),
+      .i_write_clear(uart_tx_clear),
+      .i_read_clear(uart_tx_clear_div4),
       .i_data(uart_write_data_from_cpu),
       .i_valid(uart_write_enable_from_cpu),
       .o_ready(uart_fifo_input_ready),
@@ -831,7 +861,7 @@ module frost #(
   end
 `endif
 
-  // UART transmitter - converts valid/ready handshake to serial UART protocol
+  // A clear cancels a queued byte's handoff without interrupting the shifter.
   uart_tx #(
       .CLK_FREQ_HZ(CLK_FREQ_HZ / 4),  // UART runs on divided clock
       .BAUD_RATE(115200)  // Standard baud rate for console communication
@@ -839,7 +869,7 @@ module frost #(
       .i_clk  (i_clk_div4),
       .i_rst  ((ASYNC_CPU_CLOCK ? async_div4_reset : reset_div4_synchronized)),
       .i_data (uart_fifo_data),
-      .i_valid(uart_fifo_valid),
+      .i_valid(uart_fifo_valid && !uart_tx_clear_div4),
       .o_ready(uart_fifo_ready),
       .o_uart (o_uart_tx)
   );
@@ -878,6 +908,7 @@ module frost #(
   ) uart_receiver (
       .i_clk  (i_clk_div4),
       .i_rst  ((ASYNC_CPU_CLOCK ? async_div4_reset : reset_div4_synchronized)),
+      .i_clear(uart_rx_clear_div4),
       .i_uart (i_uart_rx),
       .o_data (uart_rx_data_from_receiver),
       .o_valid(uart_rx_valid_from_receiver),
@@ -894,8 +925,11 @@ module frost #(
       .o_clk(i_clk),  // Output: SoC clock domain
       .i_rst((ASYNC_CPU_CLOCK ? async_div4_reset : reset_div4_synchronized)),
       .o_rst((ASYNC_CPU_CLOCK ? async_soc_reset : reset_synchronized)),
+      .i_write_clear(1'b0),
+      .i_read_clear(uart_rx_clear),
       .i_data(uart_rx_data_from_receiver),
-      .i_valid(uart_rx_valid_from_receiver),
+      // Discard the old receiver offer on the same edge that clears it.
+      .i_valid(uart_rx_valid_from_receiver && !uart_rx_clear_div4),
       .o_ready(uart_rx_ready_to_receiver),
       .o_almost_full(),
       .o_empty(),

@@ -51,6 +51,112 @@ static void operands(unsigned long bits)
                      : "t0", "memory");
 }
 
+#define SAT_LAST WORD(OPV(0x20, 8, 1, 3, 16)) /* vsaddu.vi v16, v8, 1 */
+static volatile unsigned long ecall_cause, ecall_vxsat;
+
+__attribute__((naked, aligned(4))) static void capture_ecall_vxsat(void)
+{
+    __asm__ volatile("csrr t0, mcause\n"
+                     "lla t1, ecall_cause\n"
+                     "sd t0, 0(t1)\n"
+                     "csrr t0, vxsat\n"
+                     "lla t1, ecall_vxsat\n"
+                     "sd t0, 0(t1)\n"
+                     "csrr t0, mepc\n"
+                     "addi t0, t0, 4\n"
+                     "csrw mepc, t0\n"
+                     "mret");
+}
+
+static void last_element_saturation(void)
+{
+    unsigned long sat, csr, saved_mtvec;
+    /* Slide 255 into the final byte of an otherwise all-ones m8 group.
+     * The older divide and vsaddu have distinct destinations. */
+    __asm__ volatile(CFG(3) WORD(OPV(0x17, 0, 1, 3, 8)) "li t1, 255\n" WORD(OPV(0x0f, 8, 6, 6, 8))
+                     :
+                     :
+                     : "t0", "t1", "memory");
+    __asm__ volatile("csrwi vcsr, 4\n" LONG_DIV SAT_LAST "csrr %0, vxsat\ncsrr %1, vcsr"
+                     : "=r"(sat), "=r"(csr)
+                     :
+                     : "t0", "memory");
+    check("last VLMAX element sets vxsat", sat, 1);
+    check("last VLMAX element sets vcsr.vxsat with vxrm preserved", csr, 5);
+    __asm__ volatile("csrwi vcsr, 0\n" LONG_DIV SAT_LAST "csrrci %0, vcsr, 1\ncsrr %1, vcsr"
+                     : "=r"(sat), "=r"(csr)
+                     :
+                     : "t0", "memory");
+    check("vcsr clear returns the last element's saturation", sat, 1);
+    check("vcsr reads zero after clearing saturation", csr, 0);
+
+    __asm__ volatile("csrrw %0, mtvec, %1\n"
+                     "csrwi vxsat, 0\n" LONG_DIV SAT_LAST "ecall"
+                     : "=&r"(saved_mtvec)
+                     : "r"(capture_ecall_vxsat)
+                     : "t0", "t1", "memory");
+    __asm__ volatile("csrw mtvec, %0" : : "r"(saved_mtvec) : "memory");
+    check("ecall enters the saturation handler", ecall_cause, 11);
+    check("ecall handler sees the last element's saturation", ecall_vxsat, 1);
+
+    /* Counter 4 records retired branch mispredictions. Train one branch PC
+     * to fall through to vsaddu, then take it and check that it mispredicted. */
+    __asm__ volatile("csrwi mhpmevent4, 4\ncsrci mcountinhibit, 16" ::: "memory");
+#pragma GCC unroll 1
+    for (unsigned i = 0; i < 9; i++) {
+        const unsigned long one = 0x3ff0000000000000ul;
+        unsigned long before, after;
+        __asm__ volatile("csrwi vxsat, 0\ncsrr %[before], mhpmcounter4\n"
+                         "fmv.d.x ft0, %[input]\nfmv.d.x ft1, %[one]\nfdiv.d ft0, ft0, ft1\n"
+                         "fmv.x.d t1, ft0\nbnez t1, 1f\n" SAT_LAST
+                         "1: csrr %[sat], vxsat\ncsrr %[after], mhpmcounter4"
+                         : [sat] "=r"(sat), [before] "=&r"(before), [after] "=r"(after)
+                         : [input] "r"(i == 8 ? one : 0), [one] "r"(one)
+                         : "ft0", "ft1", "t1", "memory");
+        check(i == 8 ? "wrong-path last-element saturation is discarded"
+                     : "fall-through last-element saturation",
+              sat,
+              i == 8 ? 0 : 1);
+        if (i == 8)
+            check("the branch over the last-element add mispredicted", after - before, 1);
+    }
+}
+
+#define CFG_AVL4(vt) WORD((3 << 30) | ((vt) << 20) | (4 << 15) | (7 << 12) | 0x57)
+#define SLIDE_DOWN_FP32 WORD(OPV(0x0f, 4, 6, 6, 4))             /* vslide1down.vx v4, v4, t1 */
+#define NARROW_MASKED WORD(OPV(0x12, 4, 20, 1, 3) & ~(1 << 25)) /* vfncvt.f.f.w v3, v4, v0.t */
+
+static void last_active_narrow_flags(void)
+{
+    /* FP32 values at indices 1 and 3 are halfway between FP16 values.
+     * Index 1 is always masked, while index 3 is the last active element
+     * in the second trial. The other inputs are exactly representable. */
+    __asm__ volatile(CFG_AVL4(17) /* e32, m2 */
+                     "mv t1, %0\n"
+                     ".insn r 0x57, 4, 0x2f, x4, t1, x0\n" /* vmv.v.x v4, t1 */
+                     "mv t1, %1\n" SLIDE_DOWN_FP32 "mv t1, %0\n" SLIDE_DOWN_FP32
+                     "mv t1, %1\n" SLIDE_DOWN_FP32
+                     :
+                     : "r"(0x3f800000ul), "r"(0x3f801000ul)
+                     : "t1", "memory");
+    for (unsigned last_active = 0; last_active < 2; last_active++) {
+        unsigned long old, cleared;
+        const unsigned long mask = last_active ? 0xd : 0x5;
+        __asm__ volatile(CFG_AVL4(8) "mv t1, %2\n"
+                                     ".insn r 0x57, 6, 0x21, x0, t1, x0\n" /* vmv.s.x v0, t1 */
+                                     "csrwi frm, 0\ncsrwi fflags, 8\n" LONG_DIV CFG_AVL4(8)
+                                         NARROW_MASKED "csrrw %0, fflags, zero\ncsrr %1, fflags"
+                         : "=r"(old), "=r"(cleared)
+                         : "r"(mask)
+                         : "t0", "t1", "memory");
+        check(last_active ? "last active narrowing merges NX with seed"
+                          : "masked inexact inputs leave only the seed",
+              old,
+              last_active ? 9 : 8);
+        check("fflags reads zero after the swap", cleared, 0);
+    }
+}
+
 int main(void)
 {
     unsigned long got;
@@ -227,6 +333,8 @@ int main(void)
     check("later frm write takes effect", got, 3);
     if (checks != 29)
         failures++;
+    last_element_saturation();
+    last_active_narrow_flags();
     uart_printf("vector CSR ordering: %u checks, %u failures\r\n%s\r\n",
                 checks,
                 failures,

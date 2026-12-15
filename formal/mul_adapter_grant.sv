@@ -56,14 +56,64 @@ module mul_adapter_grant #(
       .i_flush_tag(flush_tag),
       .i_rob_head_tag(head_tag)
   );
+`ifdef ADAPTER_AGE_PROOF
+  // Feed the optimized input with modular distances, independently of the
+  // reference adapter's split-at-head comparator. No grant or age premises.
+  localparam int TagBits = riscv_pkg::ReorderBufferTagWidth;
+  wire [TagBits-1:0] result_age = incoming.tag - head_tag;
+  wire [TagBits-1:0] flush_age = flush_tag - head_tag;
+  wire input_younger = result_age > flush_age;
+
+  // The second ALU has separate early age and late payload selectors.
+  // Model the wrapper's two stage-2 choices with arbitrary result tags.
+  // The input valid and backpressure come from the actual adapter path.
+  (* anyseq *) logic ready_base, first_pending, first_jalr;
+  logic second_pending;
+  riscv_pkg::fu_complete_t second_input, second_out;
+  wire select_age0 = first_pending && !first_jalr && !alu2.valid;
+  wire select_data0 = !second_pending && first_pending && !first_jalr &&
+      !(alu2.valid && ready_base);
+  wire [TagBits-1:0] first_age = alu.tag - head_tag;
+  wire [TagBits-1:0] second_age = alu2.tag - head_tag;
+  wire [TagBits-1:0] selected_age = second_input.tag - head_tag;
+  wire second_younger = select_age0 ? first_age > flush_age : second_age > flush_age;
+  always_comb begin
+    second_input = select_data0 ? alu : alu2;
+    second_input.valid = !second_pending && ready_base && (select_age0 ? alu.valid : alu2.valid);
+  end
   fu_cdb_adapter #(
+      .ALLOW_GRANT_REFILL_PAYLOAD_WRITE(1'b0),
+      .INPUT_YOUNGER_PRECOMPUTED(1'b1)
+  ) second_adapter (
+      .i_clk(i_clk),
+      .i_rst_n(rst_n),
+      .i_fu_result(second_input),
+      .i_fu_result_younger(second_younger),
+      .o_fu_complete(second_out),
+      .i_grant(grants[riscv_pkg::FU_ALU2]),
+      .o_held_value(),
+      .o_result_pending(second_pending),
+      .i_flush(flush),
+      .i_flush_en(flush_en),
+      .i_flush_tag(flush_tag),
+      .i_rob_head_tag(head_tag)
+  );
+`endif
+  fu_cdb_adapter #(
+`ifdef ADAPTER_AGE_PROOF
+      .INPUT_YOUNGER_PRECOMPUTED(1'b1),
+`endif
       .ALLOW_GRANT_REFILL(1'b0),
       .ALWAYS_GRANTED(ALWAYS_GRANTED)
   ) direct_adapter (
       .i_clk(i_clk),
       .i_rst_n(rst_n),
       .i_fu_result(incoming),
+`ifdef ADAPTER_AGE_PROOF
+      .i_fu_result_younger(input_younger),
+`else
       .i_fu_result_younger(1'b0),
+`endif
       .o_fu_complete(direct_out),
       .i_grant(ALWAYS_GRANTED ? grants[Slot] : direct_out.valid),
       .o_held_value(),
@@ -83,13 +133,21 @@ module mul_adapter_grant #(
       .i_fu_complete_4(fp_add),
       .i_fu_complete_5(fp_mul),
       .i_fu_complete_6(fp_div),
+`ifdef ADAPTER_AGE_PROOF
+      .i_fu_complete_7(second_out),
+`else
       .i_fu_complete_7(alu2),
+`endif
       .i_alu_value_is_live(1'b0),
       .i_alu_live_value('0),
       .i_alu_tree_fallback_value(alu.value),
       .i_alu2_value_is_live(1'b0),
       .i_alu2_live_value('0),
+`ifdef ADAPTER_AGE_PROOF
+      .i_alu2_tree_fallback_value(second_out.value),
+`else
       .i_alu2_tree_fallback_value(alu2.value),
+`endif
       .i_kill(flush),
       .o_cdb(),
       .o_cdb_2(),
@@ -113,6 +171,26 @@ module mul_adapter_grant #(
       assert (!reference_pending && !direct_pending);
       assert (reference_out == direct_out);
       assert (!reference_out.valid || flush || grants[Slot]);
+`ifdef ADAPTER_AGE_PROOF
+      if (rst_n && flush_en && second_input.valid) begin
+        p_selected_age : assert (second_younger == (selected_age > flush_age));
+        p_selected_filter : assert (second_out.valid == (selected_age <= flush_age));
+        c_port0_wrap : cover (select_data0 && alu.tag < head_tag && flush_tag >= head_tag);
+        c_port1_wrap : cover (!select_data0 && alu2.tag >= head_tag && flush_tag < head_tag);
+      end
+      c_pending_both : cover (rst_n && second_pending && flush && flush_en);
+      if (rst_n && incoming.valid) begin
+        if (flush_en) begin
+          p_age_filter : assert (direct_out.valid == !input_younger);
+          c_equal_wrap : cover (!flush && incoming.tag == flush_tag && flush_tag < head_tag);
+          c_older_wrap : cover (!flush && incoming.tag >= head_tag && flush_tag < head_tag);
+          c_younger_wrap : cover (!flush && incoming.tag < head_tag && flush_tag >= head_tag);
+          c_both_flush : cover (flush && incoming.tag < head_tag && flush_tag >= head_tag);
+        end
+        // The other high priority request fills the second bus lane.
+        c_competing : cover (!flush && !flush_en && arb_mul.valid && arb_mem.valid && alu.valid);
+      end
+`endif
       cover (incoming.valid && reference_out.valid && !flush);
       cover (incoming.valid && flush_en && !reference_out.valid);
       cover (incoming.valid && flush);

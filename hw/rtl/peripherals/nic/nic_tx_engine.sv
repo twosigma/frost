@@ -23,16 +23,17 @@
  * flight or held in the reorder buffer. nic_byte_unpack feeds 8-byte FIFO
  * beats; the last carries the remaining bytes and the last flag.
  * After the descriptor's last beat enters the merge stage, all reads have been consumed and the
- * status word can be written. Its response reports completion. DONE means the
+ * status word can be written. A successful response reports completion. DONE means the
  * buffer has been read, not that the frame reached the wire. Only one status
  * write is in flight.
  *
  * While beats remain, i_abort (the MAC domain is resetting) abandons the
  * frame: stop pushing beats, wait for outstanding reads, then complete with
  * DONE|ERR|ABORT. i_stop (the RESET drain) abandons it without completion.
- * A descriptor rejected inside an open frame abandons that frame too. Any outstanding FIFO
+ * A failed data read drains the other reads and completes with DONE|ERR.
+ * Like rejection inside an open frame, it abandons the frame at the FIFO. Any outstanding FIFO
  * offer transfers first. The remaining buffered bytes are discarded and a last beat flagged
- * o_fifo_abort closes an open FIFO frame. The descriptor completes with DONE|ERR|ABORT.
+ * o_fifo_abort closes an open FIFO frame. A rejected continuation reports DONE|ERR|ABORT.
  * A frame's first segment is at most MaxFrameBytes (65535 after a parameter descriptor);
  * later segments may carry 65535.
  * i_enable low stops admission and descriptor fetching only; an admitted
@@ -95,6 +96,7 @@ module nic_tx_engine #(
     input  logic [LINE_BYTES*8-1:0] i_resp_rdata,
 
     // Events (one-cycle pulses).
+    output logic        o_desc_err,
     output logic        o_complete,
     output logic [ 2:0] o_complete_flags,  // {ABORT, ERR, 0}
     output logic [15:0] o_complete_bytes   // descriptor length
@@ -192,8 +194,8 @@ module nic_tx_engine #(
 
   // ---- segments into FIFO beats -------------------------------------------------------
   logic last_q;  // the admitted segment ends its frame
-  // Parameter descriptors: the parameters wait for the FIRST descriptor of the frame they
-  // describe and then travel with it (f*), which the segment stage latches at the frame's first beat.
+  // The next FIRST consumes PARAM even on rejection. Only valid frames carry
+  // its fields (fseg_*) to the segment stage, which latches them on the first beat.
   logic first_q, param_q, param_pending_q;
   logic [31:0] param_w0_q, param_w1_q;  // this descriptor's words, read at S_IDLE
   logic [31:0] px_w0_q, px_w1_q;  // the pending parameter descriptor's words
@@ -207,7 +209,7 @@ module nic_tx_engine #(
   logic [63:0] mg_out_data;
   logic [ 3:0] mg_out_code;
   logic mg_flush, mg_busy, seg_busy;
-  // kill_q discards unsent bytes after a rejected continuation. The segment
+  // kill_q discards unsent bytes after rejection or a read error. The segment
   // output already holds a stalled beat, so defer its flush until acceptance.
   // inj_q then closes any frame left open at the FIFO.
   logic kill_q, fifo_open_q, inj_q;
@@ -238,9 +240,6 @@ module nic_tx_engine #(
   logic bad_desc_q, err_q, abort_q, stop_q;
   logic desc_ok_q;  // the admit decision, registered
   logic [SlotBits:0] outstanding_q;  // reads accepted by the front-end, not yet answered
-  logic dd_inflight_q;
-  logic [2:0] dd_flags_q;
-  logic [15:0] dd_bytes_q;  // the completion context, held while the next frame starts
   logic [RobEntries-1:0] rob_busy_q, rob_valid_q;  // busy: issued; valid: data landed
   logic [LINE_BYTES*8-1:0] rob_data_q[RobEntries];
 
@@ -341,19 +340,54 @@ module nic_tx_engine #(
   assign unpack_fire = up_beat_valid && up_beat_ready;
 
   // ---- requests: status write, then data reads, then descriptor reads -----------------
-  logic st_valid, st_fire;
-  assign st_valid = (state_q == S_STATUS) && !dd_inflight_q && !i_stop;
   logic [31:0] status_word;
   assign status_word = {12'b0, abort_q, (err_q || bad_desc_q || abort_q), 1'b0, 1'b1, 16'b0};
-  logic [OffsetBits-1:0] status_off;
-  assign status_off = status_addr_q[OffsetBits-1:0];
+  logic st_valid, st_taken, st_busy;
+  logic [ADDR_WIDTH-1:0] st_addr;
+  logic [LINE_BYTES*8-1:0] st_wdata;
+  logic [LINE_BYTES-1:0] st_wstrb;
+  nic_completion #(
+      .ADDR_WIDTH(ADDR_WIDTH),
+      .LINE_BYTES(LINE_BYTES)
+  ) u_completion (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_sim_hold      (i_sim_hold),
+`endif
+`endif
+      .i_clk           (i_clk),
+      .i_rst           (i_rst),
+      .i_stop          (i_stop),
+      .i_valid         (state_q == S_STATUS),
+      .o_taken         (st_taken),
+      .o_busy          (st_busy),
+      .i_addr          (status_addr_q),
+      .i_word          (status_word),
+      .i_bytes         (len_q),
+      .i_write_pair    (1'b0),
+      .i_other_word    ('0),
+      .o_req_valid     (st_valid),
+      .i_req_ready     (i_req_ready),
+      .o_req_addr      (st_addr),
+      .o_req_wdata     (st_wdata),
+      .o_req_wstrb     (st_wstrb),
+      .i_resp_valid    (i_resp_valid),
+      .i_resp_kind     (i_resp_kind),
+      .i_resp_error    (i_resp_error),
+      .i_data_err_seen (err_q),
+      .o_desc_err      (o_desc_err),
+      .o_complete      (o_complete),
+      .o_complete_flags(o_complete_flags),
+      .o_complete_bytes(o_complete_bytes)
+  );
+
   always_comb begin
     o_req_valid = st_valid || rd_valid || df_rd_valid;
     if (st_valid) begin
       o_req_write = 1'b1;
-      o_req_addr  = {status_addr_q[ADDR_WIDTH-1:OffsetBits], {OffsetBits{1'b0}}};
-      o_req_wdata = (LINE_BYTES * 8)'(status_word) << (8 * status_off);
-      o_req_wstrb = LINE_BYTES'(4'hF) << status_off;
+      o_req_addr  = st_addr;
+      o_req_wdata = st_wdata;
+      o_req_wstrb = st_wstrb;
       o_req_kind  = nic_pkg::ReqKindStatus;
       o_req_tag   = '0;
     end else if (rd_valid) begin
@@ -372,35 +406,29 @@ module nic_tx_engine #(
       o_req_tag   = df_rd_tag;
     end
   end
-  assign st_fire     = st_valid && i_req_ready;
   assign rd_fire     = rd_valid && !st_valid && i_req_ready;
   assign df_rd_ready = i_req_ready && !st_valid && !rd_valid;
 
-  logic data_resp, status_resp;
+  logic data_resp;
   assign data_resp   = i_resp_valid && (i_resp_kind == nic_pkg::ReqKindData);
-  assign status_resp = i_resp_valid && (i_resp_kind == nic_pkg::ReqKindStatus);
   logic [SlotBits-1:0] resp_slot;
   assign resp_slot = i_resp_tag[SlotBits-1:0];
 
-  assign o_idle = (state_q == S_IDLE) && (outstanding_q == '0) && !dd_inflight_q && !df_pending;
+  assign o_idle = (state_q == S_IDLE) && (outstanding_q == '0) && !st_busy && !df_pending;
 
   logic abandon;
-  assign abandon  = (i_stop || i_abort) && (state_q == S_DATA);
+  assign abandon  = (i_stop || i_abort || (data_resp && i_resp_error)) && (state_q == S_DATA);
   assign up_flush = abandon;
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       state_q          <= S_IDLE;
       outstanding_q    <= '0;
-      dd_inflight_q    <= 1'b0;
       rob_busy_q       <= '0;
       rob_valid_q      <= '0;
       issued_q         <= '0;
       cons_q           <= '0;
       n_lines_q        <= '0;
-      o_complete       <= 1'b0;
-      o_complete_flags <= '0;
-      o_complete_bytes <= '0;
       bad_desc_q       <= 1'b0;
       err_q            <= 1'b0;
       abort_q          <= 1'b0;
@@ -418,7 +446,6 @@ module nic_tx_engine #(
       fifo_open_q      <= 1'b0;
       inj_q            <= 1'b0;
     end else begin
-      o_complete <= 1'b0;
       stalled_q <= o_fifo_valid && !i_fifo_ready;
       if (o_fifo_valid && i_fifo_ready) fifo_open_q <= !o_fifo_code[3];
       if (inj_q && i_fifo_ready) inj_q <= 1'b0;
@@ -441,25 +468,16 @@ module nic_tx_engine #(
         rob_busy_q[issue_slot] <= 1'b1;
         issued_q <= issued_q + 1'b1;
       end
-      if (data_resp) begin
+      if (data_resp && i_resp_error) err_q <= 1'b1;
+      if (data_resp && !i_resp_error && state_q == S_DATA) begin
         rob_valid_q[resp_slot] <= 1'b1;
         rob_data_q[resp_slot]  <= i_resp_rdata;
-        if (i_resp_error) err_q <= 1'b1;
       end
       if (line_fire) begin
         rob_busy_q[cons_slot] <= 1'b0;
         rob_valid_q[cons_slot] <= 1'b0;
         cons_q <= cons_q + 1'b1;
       end
-      // A status response with the error flag is a write the drain withdrew
-      // (the ring itself was validated): the slot frees, nothing completed.
-      if (status_resp) begin
-        dd_inflight_q    <= 1'b0;
-        o_complete       <= !i_resp_error;
-        o_complete_flags <= dd_flags_q;
-        o_complete_bytes <= dd_bytes_q;
-      end
-
       case (state_q)
         S_IDLE: begin
           if (consider) begin
@@ -502,17 +520,17 @@ module nic_tx_engine #(
               param_pending_q <= 1'b1;
               px_w0_q         <= param_w0_q;
               px_w1_q         <= param_w1_q;
+            end else if (first_q) begin
+              param_pending_q <= 1'b0;
             end
             if (desc_ok_q && first_q) begin
-              // The frame takes the pending parameter descriptor, if any.
-              fseg_en_q       <= param_pending_q;
-              param_pending_q <= 1'b0;
-              fseg_mss_q      <= px_w0_q[13:0];
-              fseg_payload_q  <= px_w0_q[31:16];
-              fseg_l4off2_q   <= px_w1_q[25:19];
-              fseg_tcphl4_q   <= px_w1_q[29:26];
-              fseg_ip6_q      <= px_w1_q[30];
-              fseg_vlan_q     <= px_w1_q[31];
+              fseg_en_q      <= param_pending_q;
+              fseg_mss_q     <= px_w0_q[13:0];
+              fseg_payload_q <= px_w0_q[31:16];
+              fseg_l4off2_q  <= px_w1_q[25:19];
+              fseg_tcphl4_q  <= px_w1_q[29:26];
+              fseg_ip6_q     <= px_w1_q[30];
+              fseg_vlan_q    <= px_w1_q[31];
             end
           end
         end
@@ -523,6 +541,12 @@ module nic_tx_engine #(
           end else if (i_abort) begin
             abort_q <= 1'b1;
             state_q <= S_DRAIN;
+          end else if (data_resp && i_resp_error) begin
+            // Never offer the failed line. Flush the pipeline once any
+            // stalled offer transfers, then close an unfinished FIFO frame.
+            kill_q     <= 1'b1;
+            in_frame_q <= 1'b0;
+            state_q    <= S_DRAIN;
           end else if (unpack_fire && up_beat_last) begin
             state_q <= S_STATUS;
           end
@@ -538,14 +562,7 @@ module nic_tx_engine #(
           end
         end
         S_STATUS: begin
-          if (i_stop) begin
-            state_q <= S_IDLE;
-          end else if (st_fire) begin
-            dd_inflight_q <= 1'b1;
-            dd_flags_q    <= status_word[19:17];
-            dd_bytes_q    <= len_q;
-            state_q       <= S_IDLE;
-          end
+          if (i_stop || st_taken) state_q <= S_IDLE;
         end
         default: state_q <= S_IDLE;
       endcase
@@ -580,11 +597,6 @@ module nic_tx_engine #(
         assert (1'b0) else
 `endif
         $error("nic_tx_engine: data response for a free reorder slot %0d", resp_slot);
-      if (reset_seen_q && !i_rst && status_resp && !dd_inflight_q)
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("nic_tx_engine: status response with no status write in flight");
     end
   end
 `endif

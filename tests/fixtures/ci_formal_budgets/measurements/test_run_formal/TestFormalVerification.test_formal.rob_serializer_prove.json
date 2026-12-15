@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_serializer_prove]": {
+    "seconds": 1,
+    "source": "local-backend-helpers"
+  }
+}

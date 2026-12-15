@@ -30,7 +30,7 @@ GENERATORS = ("atomics", "crypto", "zcb", "fp-ext", "mmu", "cmo", "vector", "svi
 def test_frost_misa_matches_sail_configuration(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vlen: int | None
 ) -> None:
-    """The launched FROST model advertises V exactly when its Sail overlay does."""
+    """TestRIG omits profiling (X) and advertises V exactly when Sail does."""
     observed = []
 
     def from_config(config: Any) -> SimpleNamespace:
@@ -61,6 +61,7 @@ def test_frost_misa_matches_sail_configuration(
     assert runner._expected_misa_v() == int(
         sail["extensions"]["V"]["support_level"] == "Full"
     )
+    assert runner.setup_environment()["FROST_EXPECT_MISA_X"] == "0"
 
 
 @pytest.fixture
@@ -71,6 +72,9 @@ def session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         frost=[(2, 2)],
         output="+++ OK, passed 1 test.\n",
         status=0,
+        frost_status=0,
+        sail_status=0,
+        xml='<testsuite><testcase name="test_rvfi_dii"/></testsuite>',
         starts=0,
         commands=[],
         monitor_error=None,
@@ -115,6 +119,7 @@ def session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         state.starts += 1
         ready.touch()
         log.write_text("TESTS=1 PASS=1 FAIL=0\n")
+        log.with_suffix(".xml").write_text(state.xml)
         return Process(), lambda: None
 
     class Monitor:
@@ -136,9 +141,10 @@ def session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     monkeypatch.setattr(testrig.subprocess, "Popen", popen)
     monkeypatch.setattr(testrig, "start_frost", start_frost)
 
-    def stop(process: Process | None, **kwargs: Any) -> None:
+    def stop(process: Process | None, **kwargs: Any) -> int | None:
         if process is not None and process.is_engine and process.returncode is None:
             state.stopped_running_engine = True
+        return state.sail_status if kwargs["grace"] == 10 else state.frost_status
 
     monkeypatch.setattr(testrig, "stop", stop)
     monkeypatch.setattr(testrig, "write_empty_images", lambda: [])
@@ -219,6 +225,7 @@ def test_images_survive_build_preparation(
             for name, contents in expected.items():
                 assert (work_dir / name).is_file(), f"missing startup image: {name}"
                 assert (work_dir / name).read_text() == contents
+            Path(kwargs["env"]["COCOTB_RESULTS_FILE"]).write_text(session.xml)
             kwargs["stdout"].write("TESTS=1 PASS=1 FAIL=0\n")
             kwargs["stdout"].close()
             (tmp_path / "logs" / "frost_ready").touch()
@@ -403,7 +410,7 @@ def test_vector_source_widths_require_complete_replies(
         session.run(["--vector", "12", "--vector-source-widths", "--seed", "42"]) == 1
     )
     output = capsys.readouterr().out
-    assert "TestRIG FAIL: expected at least 15 traces and 2788 instructions" in output
+    assert "TestRIG FAIL: expected at least 15 traces and 3466 instructions" in output
     assert diagnostic in output
 
 
@@ -487,7 +494,12 @@ def test_template_success(
         "mem -- Memory:\n+++ OK, passed 2 tests.\n"
     )
     session.sail = session.frost = [(2, 2)] * 4
-    assert session.run(["--tests", "2", "--verbosity", verbosity]) == 0
+    assert (
+        session.run(
+            ["--tests", "2", "--verbosity", verbosity, "--include", "^(arith|mem)$"]
+        )
+        == 0
+    )
     assert "compared 4 traces and 8 instructions" in capsys.readouterr().out
 
 
@@ -583,7 +595,8 @@ def test_incomplete_generated_replies(
 def test_five_tests_per_default_template(session: SimpleNamespace, capsys: Any) -> None:
     """Five tests for twenty selected templates require one hundred traces."""
     session.output = "".join(
-        f"template{i} -- Verification:\n+++ OK, passed 5 tests.\n" for i in range(20)
+        f"{name} -- Verification:\n+++ OK, passed 5 tests.\n"
+        for name in testrig.DEFAULT_TEMPLATES
     )
     session.sail = session.frost = [(n, n) for n in (0, 40, 80, 120, 160)] * 20
     assert session.run(["--tests", "5"]) == 0
@@ -645,7 +658,7 @@ def test_parallel_runs_do_not_share_or_delete_images(
                 barrier.wait(timeout=30)
                 for image in images:
                     image.unlink(missing_ok=True)
-        except BaseException as error:  # noqa: BLE001
+        except BaseException as error:
             errors.append(error)
             barrier.abort()
 
@@ -665,3 +678,54 @@ def test_parallel_runs_do_not_share_or_delete_images(
         if symlinks:
             assert image.readlink() == target
         assert image.read_text() == target.read_text() == contents
+
+
+@pytest.mark.parametrize("peer", ["sail", "frost"])
+@pytest.mark.parametrize("status", [2, -9, None])
+def test_late_peer_failure(
+    session: SimpleNamespace, tmp_path: Path, peer: str, status: int | None
+) -> None:
+    """A peer crash or forced shutdown overrides successful comparisons."""
+    trace = tmp_path / "trace.S"
+    trace.write_text(".4byte 0x13\n")
+    setattr(session, f"{peer}_status", status)
+    assert session.run(["--trace", str(trace)]) == 2
+    session.status = 1
+    assert session.run(["--trace", str(trace)]) == 2
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        "",
+        "<testsuite/>",
+        '<testsuite><testcase name="test_rvfi_dii"><skipped/></testcase></testsuite>',
+    ],
+)
+def test_testrig_requires_fresh_result(
+    session: SimpleNamespace, tmp_path: Path, xml: str
+) -> None:
+    """A successful log alone cannot replace a passing simulation report."""
+    trace = tmp_path / "trace.S"
+    trace.write_text(".4byte 0x13\n")
+    session.xml = xml
+    assert session.run(["--trace", str(trace)]) != 0
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "empty"])
+def test_default_template_roster(session: SimpleNamespace, fault: str) -> None:
+    """Reject partial template lists and blocks without real comparisons."""
+    names = list(testrig.DEFAULT_TEMPLATES)
+    assert len(names) == 20
+    if fault == "missing":
+        names.pop()
+    if fault == "duplicate":
+        names[-1] = names[0]
+    session.output = "".join(
+        f"{name} -- Verification:\n+++ OK, passed 2 tests.\n" for name in names
+    )
+    traces = [(1, 1)] * (2 * len(names))
+    if fault == "empty":
+        traces[2:4] = [(0, 0), (0, 0)]
+    session.sail = session.frost = traces
+    assert session.run(["--tests", "2"]) != 0

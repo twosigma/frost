@@ -58,7 +58,8 @@ SECTIONS
         . = ALIGN(4);
     } > RAM
 
-    .sdata : AT(LOADADDR(.data) + SIZEOF(.data)) {
+    /* Startup copies one span. Mirror any input-alignment gap in ROM. */
+    .sdata : AT(LOADADDR(.data) + (ADDR(.sdata) - ADDR(.data))) {
         *(.sdata*)
         . = ALIGN(4);
         __data_end = .;
@@ -127,3 +128,6 @@ ASSERT(LOADADDR(.sdata) + SIZEOF(.sdata) <= ORIGIN(ROM) + LENGTH(ROM),
        "Boot ROM overflow: code + rodata + data exceeds 12 KiB")
 ASSERT(__bss_end <= _end_of_stack - __stack_reserve,
        "Boot ROM RAM overflow: data + bss exceeds 2 KiB")
+
+ASSERT(LOADADDR(.sdata) - __data_load_start == ADDR(.sdata) - __data_start,
+       "startup copy requires equal .sdata offsets")

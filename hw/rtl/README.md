@@ -101,7 +101,7 @@ entry.
 | Region | Address | Size | Contents |
 |--------|---------|------|----------|
 | ROM | `0x0000_0000` | 95 KiB | Code and read-only data (low BRAM) |
-| DEBUG | `0x0001_7C00` | 1 KiB | Debug-module execution slice (see [Debug](#debug)); reserved by every linker script that uses low BRAM and written only by the debug module |
+| DEBUG | `0x0001_7C00` | 1 KiB | Debug-module execution slice (see [Debug](#debug)); reserved by every linker script that uses low BRAM. The hart can also write the program buffer in Debug Mode |
 | RAM | `0x0001_8000` | 160 KiB | Data, BSS, and stack (low BRAM) |
 | MMIO | `0x4000_0000` | 196 KiB | Device registers (table below) |
 | APLIC | `0x4400_0000` | 4 MiB | AIA direct and MSI delivery, M and S domains of 32 KiB each |
@@ -162,19 +162,23 @@ store with two fill engines in front of the L1I. See the
 writes, invalidates the L1I, and flushes the fetch buffer before refetch.
 The home probes L1D for instruction refills and PTE reads, so dirty data can
 remain in L1D. Reset invalidates the caches.
-With `ENABLE_CACHED_TIER=0` there is no hierarchy: cached-region loads return
-zero, stores complete without effect, fetch uses low BRAM only, and the NIC
-and DMA test engine windows read zero. `USE_BEHAVIORAL_DDR=0` connects the
-DDR bridge to the board's `o_ddr_axi_*` ports.
+
+With `ENABLE_CACHED_TIER=0`, fetch uses low BRAM only. The load queue
+rejects DDR loads and LR with a load access fault (cause 5) and AMOs with
+a store/AMO access fault (cause 7). Vector DDR loads and stores fault on
+DECERR from the uncached port. Plain scalar DDR stores complete without
+writing data. The NIC and DMA test engine windows read zero. With the
+cached tier enabled, `USE_BEHAVIORAL_DDR=0` connects the DDR bridge to the
+board's `o_ddr_axi_*` ports.
 
 MMIO registers:
 
 | Address | Name | Description |
 |---------|------|-------------|
 | `0x4000_0000` | UART_TX | UART transmit write |
-| `0x4000_0004` | UART_RX_DATA | UART receive read, pops one byte |
-| `0x4000_0008` | FIFO0 | MMIO FIFO channel 0 |
-| `0x4000_000C` | FIFO1 | MMIO FIFO channel 1 |
+| `0x4000_0004` | UART_RX_DATA | Pops one byte when data is available |
+| `0x4000_0008` | FIFO0 | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
+| `0x4000_000C` | FIFO1 | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
 | `0x4000_0010` | MTIME_LO | Machine timer low word |
 | `0x4000_0014` | MTIME_HI | Machine timer high word |
 | `0x4000_0018` | MTIMECMP_LO | Timer compare low word |
@@ -186,11 +190,19 @@ MMIO registers:
 | `0x4001_0000` | CLINT MSIP | SiFive CLINT alias of MSIP |
 | `0x4001_4000`/`4004` | CLINT MTIMECMP_LO/HI | SiFive CLINT alias of MTIMECMP |
 | `0x4001_BFF8`/`BFFC` | CLINT MTIME_LO/HI | SiFive CLINT alias of MTIME |
-| `0x4002_0000`–`0057` | DMA test engine | Legacy CTRL/ACK/SRC/DST/LEN/MODE/PATTERN/STATUS_ADDR/STATUS_VALUE/LINES plus versioned ABI_CTRL and SRC64/DST64/STATUS_ADDR64 (`dma_test_engine.sv`, `sw/lib/include/dma_engine.h`) |
+| `0x4002_0000`–`0057` | [DMA test engine](#dma-test-engine) | Legacy CTRL/ACK/SRC/DST/LEN/MODE/PATTERN/STATUS_ADDR/STATUS_VALUE/LINES plus versioned ABI_CTRL and SRC64/DST64/STATUS_ADDR64 (`dma_test_engine.sv`, `sw/lib/include/dma_engine.h`) |
 | `0x4002_1000`–`1038` | Memory error unit | CAPS/STATUS/IRQ_EN/CE_COUNT/UE_COUNT/AXI_RD_ERRS/AXI_WR_ERRS/CE_ADDR/UE_ADDR/AXI_ERR/ECC_POLLS (`memory_error_unit.sv`, `sw/lib/include/memory_error.h`) |
 | `0x4002_4000`–`7FFF` | External AXI4-Lite window | Optional 16 KiB board peripheral window (`EXT_AXIL_WINDOW=1`) behind an `axil_register_slice` ([AXI integration guide](lib/axi/README.md#integrating-board-level-blocks)) |
 | `0x4002_F000` | SYSRESET | Stores at this address with both low byte strobes set and low 16 bits `0x7777` reset the core domain like `ndmreset`, including doubleword stores; upper data bits are ignored and reads return zero. The CPU restarts at the boot address. BRAM and DDR storage survive, but dirty cache lines are discarded. OpenSBI uses it through `syscon-reboot` (see [reset contract](soc_top/README.md)). |
 | `0x4003_0000`–`0FFF` | NIC | 4 KiB window: control and status, station address, rings, link and PHY, 64-bit counters (`peripherals/nic/nic_pkg.sv`, `sw/lib/include/nic.h`) |
+
+Byte, halfword and word stores at a FIFO's register address each push one
+32-bit word. Byte and halfword values repeat across the word. A doubleword
+store at FIFO0 pushes only the low word into FIFO0.
+Each FIFO holds 512 words and exposes no full flag to software. A store to a
+full FIFO overwrites the oldest word and increments the count past capacity.
+Further stores can wrap the count to zero. Software must keep at most 512
+words queued in each FIFO.
 
 The UART console runs at 115200 baud, 8N1. For Linux, the same UART also
 appears as an ns16550a at `0x4000_1000` (word stride: device tree
@@ -199,8 +211,28 @@ as a SiFive CLINT at `0x4001_0000` (`mtimecmp` at `+0x4000`, `mtime` at
 `+0xBFF8`). Both are aliases of the native registers, so the kernel's
 standard 8250 and CLINT drivers work without a board-specific driver. The
 16550's LSR.THRE and its THRE interrupt follow UART_TX_STATUS, so the 8250
-driver's 16-byte burst per THRE always fits, and LSR.TEMT reads 1 only once
-every byte written has been sent.
+driver's 16-byte burst per THRE always fits. LSR.TEMT reads 1 when the
+transmit queue and shifter are both empty.
+
+The native `UART_RX_DATA` register and the ns16550 RBR (with DLAB clear)
+consume a byte only if it is available when the read captures its data.
+Use `UART_RX_STATUS[0]` or `LSR.DR` to check for a byte. The data from an
+empty read is unspecified, and the read leaves any later arrival queued.
+If a frame completes while the receiver is still waiting to enqueue a
+byte and the RX FIFO has no room, the receiver keeps the pending byte and
+drops the newly completed frame.
+
+At `0x4000_1008` a write accesses FCR and a read accesses IIR. FCR bit 0
+resets to 0 and sets both IIR bits 7:6 when enabled. A write that changes
+bit 0 clears both queues. With bit 0 set, writing a 1 to FCR bit 1 clears
+RX and writing a 1 to bit 2 clears TX. The clear bits are one-shot
+commands. They discard queued bytes, including those waiting at a FIFO
+output, while a frame in
+either serial shifter continues. The physical buffers serve both MMIO
+interfaces in either mode. The alias implements FIFO reporting and clears
+with a fixed RX interrupt threshold of one byte and the existing TX status
+threshold. Receive trigger selection and DMA mode are ignored. Line format
+and baud stay fixed at 115200, 8N1.
 
 The [APLIC](peripherals/aplic/README.md) implements AIA 1.0 direct and MSI delivery.
 Its machine and supervisor domains at `0x4400_0000` and `0x4400_8000`
@@ -227,7 +259,7 @@ bridge. It keeps the physical address of the latest ECC report of each kind
 and the response code and AXI id of the latest error response, and interrupts
 for the kinds `IRQ_EN` enables. The unit records an AXI error when the bridge
 accepts the DDR error response. A failed fill leaves the line out of the
-cache and a waiting demand load takes a load access fault. A failed dirty
+cache and a waiting demand load takes a precise load access fault (cause 5). A failed dirty
 writeback stops the hart. On X3, `boards/x3/x3_ecc_reader.sv` reports the DDR4
 controller's ECC status and waits 262,144 CPU clocks between polls. With
 no ECC reader, `CAPS` bit 0 reads zero and only AXI error responses count.
@@ -244,6 +276,25 @@ stops at time zero if the device-window pages disagree with the windows in
 check in `soc_top/soc_top.sv`). The debug slice's location is
 `riscv_pkg::DebugSliceBase`; every FROST linker script that uses low BRAM
 reserves it as the `DEBUG` region.
+
+### DMA test engine
+
+`CTRL` bit 3 reports the engine's IRQ level on APLIC source 3. An accepted
+`START` clears `DONE` and `ERROR` and retains the current IRQ level. When the
+transfer finishes, including after an abort or a coherent response error, the
+engine sets the level to `MODE` bit 2 latched at `START`. If the IRQ is already
+asserted, it stays high with that bit set and drops with it clear. A rejected
+idle `START` clears `DONE`, sets `ERROR` and retains the IRQ level. To service
+each completion by interrupt, read its status and write `ACK` while idle
+before issuing the next `START`. The acknowledgement clears `DONE`, `ERROR`
+and the IRQ level.
+
+Copy mode requires `SRC` and `DST` to have the same offset within a 32-byte
+line. The engine walks both ranges in increasing address order, completing
+each destination write before reading the next source line. Overlapping
+ranges are accepted. If `SRC < DST < SRC + LEN`, an earlier write can overwrite
+bytes before a later source read. With no concurrent writes, copying two full
+lines to a destination one line higher writes the first source line twice.
 
 ### Data-tier bus contract
 
@@ -288,19 +339,27 @@ byte offset *i*. Producers position data by
   optional Normal read caching widens only eligible reads. See the
   [CPU interface](cpu_top/README.md).
 
-The MMIO bus follows the same rules. The dword-aligned timer pairs, native
-and CLINT alias, support 64-bit access: an 8-byte load of `mtime`
-(`0x4001_BFF8`) returns the whole counter atomically, and an 8-byte
-`mtimecmp` store lands atomically. The 32-bit lo/hi aliases keep their word
-behavior. UART and FIFO registers are 32-bit-access-max: a wider store writes
-only the addressed word. Each empty FIFO contributes zero to its 32-bit read
+The MMIO bus follows the same rules. Both the native timer window and the
+CLINT alias update `mtime` and `mtimecmp` byte by byte using the write
+strobes. A write to any byte of `mtime` takes the place of that cycle's
+tick. An aligned 64-bit load of either pair returns the whole register
+atomically, and an aligned 64-bit store updates it on one edge.
+MTIP registers the result of comparing the complete 64-bit values with
+`mtime >= mtimecmp`, including after partial writes to either register.
+An MSIP store updates bit 0 when byte 0 is strobed.
+UART writes use the low byte of the addressed register. FIFO pushes require
+all four bytes of the addressed word. A wider UART or FIFO store affects only
+the addressed register. Each empty FIFO contributes zero to its 32-bit read
 lane and an empty read pops nothing. A non-empty FIFO returns its head word;
 only the addressed FIFO is popped. The response is captured before the pop
 and stays stable through backpressure. The APLIC accepts only 32-bit accesses. Byte,
 halfword and doubleword writes are ignored; reads of those sizes return zero without side effects. The DMA
-test engine, memory error unit, and NIC windows provide 32-bit registers:
-a 64-bit load returns an aligned register pair, and a 64-bit store writes
-only the upper register. The NIC's RX_BASE64/TX_BASE64 registers and the DMA
+test engine, memory error unit, and NIC windows provide 32-bit registers.
+A narrow write selects bytes within a word. Memory-error STATUS and IRQ_EN
+use only the low byte of their respective words. DMA ACK is an address-only
+command that accepts any strobed write. A 64-bit load returns an aligned
+register pair, and a 64-bit store writes only the upper register.
+The NIC's RX_BASE64/TX_BASE64 registers and the DMA
 engine's SRC64/DST64/STATUS_ADDR64 bank accept complete aligned 64-bit
 stores; partial writes to those dwords have no effect. The NIC and DMA
 register windows use 64-bit AXI4-Lite. Each block's register bridge buffers
@@ -322,9 +381,11 @@ asynchronous boundary, a FIFO carries the MSI stores to that decoder.
 MMIO is strongly ordered: accesses from one hart complete in program order
 without fences. Uncached stores retire only after B; reads wait for R. Errors
 raise precise access faults. Failed cached reads do not fill caches, and late
-errors on buffered cached stores stop the CPU with a sticky fatal indication. A device read waits for committed stores to drain and is
-shielded from interrupt replay, so a destructive read (the UART RX pop, a
-APLIC claim) happens exactly once. See the
+errors on buffered cached stores stop the CPU with a sticky fatal indication.
+Scalar reads of physical devices and Svpbmt IO pages wait for committed
+stores to drain. The interrupt and debug shield stays up from before
+acceptance through retirement, so a UART RX pop or an APLIC claim happens
+exactly once. NC memory loads remain replayable. See the
 [load queue guide](cpu_and_mem/cpu/tomasulo/load_queue/README.md).
 
 ## Debug
@@ -333,15 +394,30 @@ The debug module in `cpu_and_mem/debug/` implements the RISC-V Debug Spec
 0.13.2: a debugger can halt, inspect, patch, single-step, and resume the hart
 over JTAG. In simulation and the portable synthesis targets, the transport is
 a generic TAP with a five-bit IR on `frost`'s `i_jtag_*` pins
-(`DEBUG_JTAG_TAP=1`). Board builds drive it instead from two BSCANE2 USER
-chains on the FPGA's own TAP (`boards/`, with the OpenOCD configuration in
-`fpga/debug/`).
+(`DEBUG_JTAG_TAP=1`). Its default IDCODE is `0x1F057093` with the Xilinx
+JEP106 manufacturer field (bank 0, identity `0x49`). Set `jtag_tap.IDCODE`
+to the implementing manufacturer's part ID for other targets. On Xilinx
+FPGAs the transport uses two BSCANE2 USER chains on the FPGA's own TAP.
+See the OpenOCD configurations in `fpga/debug/`.
 
 Halt and single-step requests use the trap machinery, which drains stores and
 protects atomic operations and device reads. Debug Mode saves `dpc` and
 `dcsr`, masks interrupts, and runs the module's commands from the reserved
-low-BRAM debug slice. The module supports abstract GPR access and an 8-word
-program buffer. Debugger memory accesses run through that buffer; there is no
+low-BRAM debug slice. If a write sets both `haltreq` and `resumereq`, the
+module ignores the resume request and leaves the resume acknowledgement
+alone. A halt requested across reset release saves the boot address in `dpc`.
+
+The module supports 64-bit GPR transfers, 32-bit GPR reads into `data0`
+that preserve `data1`, and an eight-word program buffer. The write-only
+`command` register reads as zero. The module retains the last command for
+autoexec. Unsupported commands and options report `cmderr` 2 even on a
+running hart. A supported command needs a halted, parked hart.
+
+While a command runs, writes to `abstractcs`, `abstractauto` or `command`,
+and reads or writes of data or program-buffer words set `cmderr` to 1 if
+it was clear. These writes have no other effect. Poll `abstractcs.busy`
+until clear before clearing error bits by writing ones.
+Debugger memory accesses run through the program buffer. There is no
 system bus access.
 
 The Debug Module registers GO and its target after the instruction slice is
@@ -354,37 +430,50 @@ The system reset (the board-level reset, which on X3 follows the clock lock
 and DDR readiness, and the image-load reset) also resets the debug module, so
 `dmactive`, a pending halt request, and the program buffer do not survive it.
 Debug Spec 0.13.2 (section 3.2) resets the module only at power-up and while
-`dmactive` is 0; FROST treats these resets as power-up. `ndmreset` and SYSRESET reset only
-the core. A DMI access that arrives while the system reset is held waits, with
-the DTM reporting busy, and is handled when the reset ends, with `dmactive` 0.
+`dmactive` is 0. FROST treats these resets as power-up. Inactive `dmstatus`
+still reports version 2, authenticated and implicit `ebreak`. `ndmreset`
+and SYSRESET reset only the core.
+
+A DMI request arriving during system reset waits for release. Writing
+`dtmcs.dmireset` clears sticky status and keeps the request. Writing
+`dtmcs.dmihardreset` also abandons the request immediately, so a new scan
+can start without the old reply. The transport holds the old payload until
+the core acknowledges cancellation and can buffer one replacement during
+that handshake. Cancellation discards a reply racing with hard reset.
+A write that already took effect stays in effect.
 
 A fatal memory-error stop of the hart makes the debug module report it as
 unavailable: `dmstatus` `allunavail` and `anyunavail` read 1, and `allrunning`,
 `anyrunning`, `allhalted` and `anyhalted` read 0, also for a hart that was
 already in Debug Mode when the stop arrived. `haltsum0` reads 0. The hart
 refuses halt and step requests after the stop, in every configuration. An
-abstract command written while the hart is unavailable is not started and sets
-`cmderr` 4; a command in flight when the stop arrives ends the same way, so
-`abstractcs.busy` clears. A `resumereq` write clears the resume acknowledge and
-starts no resume; a resume in flight when the stop arrives ends with the
-acknowledge still 0. `haltreq` remains the
-level the debugger wrote, so a set `haltreq` halts the hart once the reset has
-cleared the stop. The resets that clear the hart's stop end the report: the
-system reset, `ndmreset`, SYSRESET and the DDR or fabric reset; clearing
-`dmactive` does not. Inspecting a hart after a fatal stop is not supported
+otherwise supported abstract command written while the hart is unavailable
+sets `cmderr` 4 without starting. A command in flight when the stop arrives
+ends the same way, so `abstractcs.busy` clears. A `resumereq` write without
+`haltreq` clears the resume acknowledge and starts no resume. A resume
+in flight when the stop arrives ends with the acknowledgement still 0.
+`haltreq` remains at the level the debugger wrote, so a set `haltreq`
+halts the hart once the reset has cleared the stop. System reset, `ndmreset`,
+SYSRESET and the DDR or fabric reset clear the stop. Clearing `dmactive`
+leaves the hart stopped. Inspecting a hart after a fatal stop is not supported
 (see the roadmap).
 
 A debugger write of the SYSRESET key executes through the program buffer and
 can leave its abstract command busy across the reset; halt the hart so it
 parks again and completes the command.
 
-`debug_slice_writer` writes the module's words into the slice through the
-BRAM programming port. It also mirrors Debug-Mode stores to the low BRAM's
-code region into the instruction copy, so software breakpoints and debugger
-writes to BRAM code are fetched. FENCE.I waits for the mirror completion
-before invalidating fetch state. With asynchronous CPU and SoC clocks, the
-store response waits for the mirror, so the committed-store drain supplies
-that ordering. For code in DDR, OpenOCD executes `fence.i`; refills obtain
+[`debug_slice_writer`](cpu_and_mem/debug/README.md) programs the module's
+words through the BRAM programming port. It also mirrors Debug-Mode stores
+to the low BRAM's code region into the instruction copy, so software
+breakpoints and debugger writes to BRAM code are fetched. A mirror at the
+FIFO head can read and write in isolated openings between loader accesses.
+It captures the word one clock after the read and writes on the first free
+edge after capture. A hart store into the program buffer also updates the
+corresponding bytes of `progbuf0` through `progbuf7` for DMI readback.
+FENCE.I waits for the mirror before invalidating fetch state.
+With asynchronous CPU and SoC clocks, the store response waits for both
+the mirror and the debug module's copy. The committed-store drain then
+supplies that ordering. For code in DDR, OpenOCD executes `fence.i` and refills obtain
 the patch through the home probe. Debug CSRs and `dret` are illegal outside Debug
 Mode.
 
@@ -506,12 +595,12 @@ The main parameters; `frost.sv` documents the rest.
 | `frost.sv` | `L2_PREFETCH` | `1` | 1 builds the coherence home's prefetch agent (`coherence_prefetch_agent`): Prefetch requests for the lines ahead of the hart's ascending data and instruction streams |
 | `frost.sv` | `L2_PREFETCH_DISTANCE` / `L2_PREFETCH_INFLIGHT` | `8` / `3` | Lines read ahead of a stream, within its 4 KiB page, and the data requests in flight, 1 to 3, beside one instruction request |
 | `frost.sv` | `USE_BEHAVIORAL_DDR` | `1` | 1 ends the tier in the simulation DDR model; 0 exports the bridge's AXI master on `o_ddr_axi_*` |
-| `frost.sv` | `DDR_MODEL_BYTES` / `DDR_MODEL_LATENCY` | `64 MiB` / `80` | DDR model size and access latency in cycles (simulation) |
+| `frost.sv` | `DDR_MODEL_BYTES` / `DDR_MODEL_LATENCY` | `64 MiB` / `80` | DDR size and base delay in cycles before jitter, scheduling and backpressure ([simulation timing](lib/cache/README.md)) |
 | `frost.sv` | `DDR_MODEL_LATENCY_JITTER` / `DDR_MODEL_REORDER` | `0` / `0` | DDR model per-transaction latency jitter, and out-of-order completion across ids (simulation); `FROST_DDR_MODEL_SEED` draws these and the latency for a test run ([tests/README.md](../../tests/README.md#environment-and-output)) |
 | `frost.sv` | `SIM_FAST_MAINT` | `0` | Simulation only: 1 clears coherent-array tags, states and replacement bits in one cycle and bulk-clears the L1I tag and replacement RAMs on reset and every invalidate-all; 0 keeps the per-set reset sweep. L1I invalidate-all clears valid flip-flops in one cycle in either mode |
 | `frost.sv` | `FETCH_VALID_FUZZ` | `0` | Simulation only: 1 delays local instruction AXI responses to exercise variable fetch latency |
 | `frost.sv` | `L1D_NUM_MSHR` | `8` | L1D request endpoints, 1 to 8. Endpoint 0 serves stores and atomics and also loads when it is the only endpoint. Nonzero endpoints serve load misses and optional stream prefetches. Look-ahead stores can borrow one with at least three endpoints. With at least four, a head store can also borrow one while endpoint 0 releases its request. |
-| `frost.sv` | `PERF_COUNTERS` | `0` | 1 builds the `mperf*` profiling counters |
+| `frost.sv` | `PERF_COUNTERS` | `0` | 1 builds the `mperf*` profiling counters and sets `misa.X` |
 | `frost.sv` | `VECTOR` / `VLEN` | `0` / `256` | 1 builds the RV64V vector unit (VRF, integer, floating-point and crypto execution units, VIQ, VMT, VMU, `vec_cfg_unit`, legality checks, `mstatus.VS` and vector CSRs); `VLEN` is the vector register width, 128, 256 or 512 bits ([CPU README](cpu_and_mem/cpu/README.md#vector-state)) |
 | `frost.sv` | `VECTOR_ADVERTISE` | `0` | 1 requires `VECTOR=1` and sets `misa.V`; X3 enables both with `VLEN=256`, and VCU118 enables both with `--vector`. Software enables the vector state through `mstatus.VS` |
 | `frost.sv` | `MISALIGNED_HW` | `0` | Enables hardware completion of plain misaligned loads and stores to cached DDR. Requires `ENABLE_CACHED_TIER`. The X3, VCU118 and simulation defaults enable it ([CPU README](cpu_and_mem/cpu/README.md#misaligned-accesses)) |

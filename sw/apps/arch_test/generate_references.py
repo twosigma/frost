@@ -20,9 +20,13 @@ stores the resulting memory signature as the golden reference for
 comparison against FROST's RTL simulation. Every test is built for RV64
 (XLEN=64, FLEN=64), including the F and D tests that RV32 and RV64 share,
 which the suite keeps under rv32i_m. References mirror the source path:
-references/<suite>/<extension>/<test>.reference_output. Each test is built
+references/<suite>/<extension>/[<subdir>/]<test>.reference_output. Each test is built
 from a copy with its malformed data constants repaired (repair_constants.py),
 as the FROST build does.
+
+The Zvk DDR shards call generate_one_reference with a temporary directory
+and a specific VLEN. They use the same local VX and SHA register corrections
+as FROST and keep the checked-in VLEN 128 signatures intact.
 
 The DDR tier performs misaligned loads and stores in hardware (the CPU's
 misaligned-access engine), which the pinned Spike cannot model. The eight
@@ -37,6 +41,7 @@ references are reproducible.
 
 Usage:
     ./generate_references.py --extensions I M A
+    ./generate_references.py --extensions b15 --parallel 1
     ./generate_references.py --all
     ./generate_references.py --ddr-misaligned
     ./generate_references.py --test rv64i_m/I/src/add-01.S
@@ -59,7 +64,8 @@ SCRIPT_DIR = Path(__file__).parent.resolve()
 # path, so make the directory importable in either case.
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from repair_constants import repair  # noqa: E402
+from arch_sources import b15_sample, reference_name, relative_source  # noqa: E402
+from repair_constants import source_text  # noqa: E402
 
 ARCH_TEST_DIR = SCRIPT_DIR / "riscv-arch-test"
 SUITE_ROOT = ARCH_TEST_DIR / "riscv-test-suite"
@@ -82,7 +88,7 @@ DDR_MISALIGNED_TESTS = {
 # rv32i_m; rv64i_m/F and rv64i_m/D hold just the RV64-only conversions and
 # moves. Only tests whose RVTEST_ISA lists RV64 are selected, and only the .S
 # files directly in each src directory (the *_b15 fused multiply-add sets in
-# its subdirectories are not). This must match EXTENSION_SUITES in
+# its subdirectories have a dedicated b15 sample). This must match EXTENSION_SUITES in
 # tests/test_arch_compliance.py.
 DEFAULT_SUITES = ("rv64i_m",)
 # The vector crypto tests (Zvk) are under rv32i_m too, and declare RV64.
@@ -162,11 +168,10 @@ NO_COMPRESS_TESTS = {
 
 
 # The default scalar matrix excludes vector extensions. Generate their references with
-# --extensions Zvk. Each test turns on mstatus.VS itself. The references are
-# made at VLEN 128, and so are for a core at VLEN 128: the suite's macros skip a
-# case when AVL * SEW exceeds VLEN, so selected SHA-2 tests at SEW 64 or large
-# AVL check little at 128. Another length needs references
-# made with its own zvl<N>b. Keep FROST_VECTOR_MARCH equal to VECTOR_ARCH in
+# --extensions Zvk. Each test turns on mstatus.VS itself. The committed
+# references are for VLEN 128. The suite skips a case when AVL * SEW exceeds
+# VLEN, so each DDR shard requests its own zvl<N>b for both GCC and Spike.
+# Keep FROST_VECTOR_MARCH equal to VECTOR_ARCH in
 # tests/test_arch_compliance.py.
 VECTOR_EXTENSIONS = {"Zvk"}
 FROST_VECTOR_MARCH = "rv64imafdcv_zicsr_zifencei_zvbb_zvbc_zvkg_zvkned_zvknhb_zvkt"
@@ -241,9 +246,8 @@ SUPPORTED_EXTENSIONS = [
 ]
 
 # Allowed filename prefixes for extensions where only a subset of tests
-# applies. privilege: FROST implements M, S, and U modes but no hypervisor.
-# The envcfg tests are left out: they declare Ssdtso, which FROST does not
-# implement. CMO supplies the Zicboz cbo.zero test. The K directory supplies
+# applies. All 21 RV64 privilege files at this pin match the prefixes.
+# CMO supplies the Zicboz cbo.zero test. The K directory supplies
 # Zbkb's pack/packh/packw/brev8 tests; zip/unzip are RV32-only. The B
 # directory supplies the Zbc/Zbkc carry-less multiply tests.
 EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
@@ -251,7 +255,7 @@ EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
     "K": {"pack", "packh", "packw", "brev8"},
     "CMO": {"cbo.zero"},
     # Zfh supplies the Zfhmin tests (FLH/FSH, FMV.X.H/FMV.H.X, FCVT between H and
-    # S/D); FROST has no other Zfh instruction.
+    # S/D). The separate FLI.H test uses the X3 oracle with Zvfh enabled.
     "Zfh": {
         "flh",
         "fsh",
@@ -266,11 +270,10 @@ EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
 
 # Excluded by filename prefix. The C directory's Zcb tests run: FROST
 # implements Zcb.
-# Zvk: five of the 37 tests in the pinned suite trap on Spike at RV64 and then
-# loop at address 0. vandn.vx, vrol.vx and vror.vx load their scalar operand into
-# the register that holds the test's data pointer, and vsha2ch-e32 and
-# vsha2cl-e32 give the vector SHA-2 instructions overlapping operands, which are
-# illegal. Five more exercise unimplemented SM3/SM4 instructions; 27 remain.
+# For the original VLEN 128 inputs, three VX files clobber the data pointer
+# and two e32 SHA files overlap operands. The e64 SHA cases all skip at 128.
+# Only the counted DDR shards use the corrected copies, including e64 SHA.
+# Five more files exercise unimplemented SM3/SM4 instructions.
 EXTENSION_TEST_EXCLUDES: dict[str, set[str]] = {
     "Zvk": {
         "vandn.vx",
@@ -321,14 +324,15 @@ def declares_rv64(test_src: Path) -> bool:
 
 
 def reference_path(test_src: Path) -> Path:
-    """Return the reference file for a test: references/<suite>/<extension>/<test>."""
+    """Return the reference path, including any nested source directory."""
     # Path shape: .../riscv-test-suite/<suite>/<extension>/src/[<subdir>/]<test>.S
-    suite, extension = test_src.relative_to(SUITE_ROOT).parts[:2]
-    return REFERENCES_DIR / suite / extension / f"{test_src.stem}.reference_output"
+    return REFERENCES_DIR / reference_name(relative_source(test_src, SUITE_ROOT))
 
 
 def discover_tests(extension: str) -> list[Path]:
     """Find the RV64 .S test files for an extension, applying filters."""
+    if extension == "b15":
+        return b15_sample(SUITE_ROOT)
     tests: list[Path] = []
     for suite in EXTENSION_SUITES.get(extension, DEFAULT_SUITES):
         src_dir = SUITE_ROOT / suite / extension / "src"
@@ -390,16 +394,28 @@ def generate_one_reference(
     env_dir: Path,
     verbose: bool = False,
     model: str = "spike",
+    *,
+    zvk_vlen: int | None = None,
+    output_dir: Path | None = None,
 ) -> tuple[str, str, str]:
     """Compile a test, run it on Spike (or Sail), and save the signature.
 
     model "sail" writes the DDR-tier reference of a DDR_MISALIGNED_TESTS test.
+    A Zvk shard must supply a separate output directory for its VLEN.
     Returns (test_name, status, message) where status is
     "OK", "SKIP", or "ERROR".
     """
-    test_name = test_src.stem
-    extension = test_src.relative_to(SUITE_ROOT).parts[1]
+    source = relative_source(test_src, SUITE_ROOT)
+    test_name = source.as_posix()
+    extension = source.parts[1]
     ref_path = reference_path(test_src)
+    march = test_march(test_src.stem, extension)
+    vector_isa = SPIKE_VECTOR_ISA
+    if zvk_vlen is not None:
+        if extension != "Zvk" or model != "spike" or output_dir is None:
+            raise ValueError("Zvk needs Spike and a separate reference directory")
+        march = vector_isa = f"{FROST_VECTOR_MARCH}_zvl{zvk_vlen}b"
+        ref_path = output_dir / ref_path.name
     if model == "sail":
         ref_path = DDR_REFERENCES_DIR / ref_path.relative_to(REFERENCES_DIR)
     ref_path.parent.mkdir(parents=True, exist_ok=True)
@@ -407,21 +423,18 @@ def generate_one_reference(
     defines = test_defines(test_src)
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        if (
-            test_src.relative_to(SUITE_ROOT).parts[1]
-            in BLOCK_ALIGNED_SIGNATURE_EXTENSIONS
-        ):
+        if source.parts[1] in BLOCK_ALIGNED_SIGNATURE_EXTENSIONS:
             env_dir = block_aligned_env(env_dir, Path(tmpdir) / "env")
         elf_path = Path(tmpdir) / "test.elf"
         sig_path = Path(tmpdir) / "test.sig"
         repaired_src = Path(tmpdir) / "test.S"
-        repaired_src.write_text(repair(test_src.read_text())[0])
+        repaired_src.write_text(source_text(test_src, counted_zvk=zvk_vlen is not None))
 
         cc = f"{RISCV_PREFIX}gcc"
         # FLEN=64: FROST has the D extension (64-bit FP registers).
         cmd = [
             cc,
-            f"-march={test_march(test_name, extension)}",
+            f"-march={march}",
             f"-mabi={FROST_ABI}",
             "-static",
             "-fno-pie",
@@ -469,9 +482,9 @@ def generate_one_reference(
         else:
             label = "Spike"
             spike_isa = (
-                SPIKE_VECTOR_ISA
+                vector_isa
                 if extension in VECTOR_EXTENSIONS
-                else f"{SPIKE_ISA}{ZC_MOP_EXTENSIONS if is_zc_mop_test(test_name) else ''}"
+                else f"{SPIKE_ISA}{ZC_MOP_EXTENSIONS if is_zc_mop_test(test_src.stem) else ''}"
             )
             run_cmd = [
                 os.environ.get("FROST_SPIKE", "spike"),
@@ -527,6 +540,14 @@ def main() -> int:
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()
 
+    targets = {"vm_sv39", "Zfa_H"}
+    if targets.intersection(args.extensions or ()) or (
+        args.test and targets.intersection(Path(args.test).parts)
+    ):
+        parser.error(
+            "Sv39 and FLI.H use target_reference.py, outside the Spike selector"
+        )
+
     if not shutil.which(os.environ.get("FROST_SPIKE", "spike")):
         print(
             "Error: spike not found in PATH. "
@@ -558,7 +579,7 @@ def main() -> int:
         print(f"{name:40s} {status}  {msg}")
         return 0 if status == "OK" else 1
 
-    extensions = SUPPORTED_EXTENSIONS if args.all else args.extensions
+    extensions = [*SUPPORTED_EXTENSIONS, "b15"] if args.all else args.extensions
 
     print(f"Generating references for: {', '.join(extensions)}")
     print(f"march: {FROST_MARCH}  spike --isa: {SPIKE_ISA}")
@@ -604,6 +625,8 @@ def main() -> int:
                 n_err += 1
                 print(f"  {name:40s} ERROR  ({msg})")
 
+        if ext == "b15" and n_skip:
+            return 1
         print(f"  => {n_ok} OK, {n_skip} SKIP, {n_err} ERROR")
         total_ok += n_ok
         total_skip += n_skip

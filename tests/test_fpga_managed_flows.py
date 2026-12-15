@@ -495,7 +495,11 @@ def test_debug_profile_emits_dwarf_and_validates_settings(
 
 
 def minimal_debug_elf(
-    *, main: bool = True, writable_ddr: bool = False, entry: int = 0
+    *,
+    main: bool = True,
+    writable_ddr: bool = False,
+    entry: int = 0,
+    ddr_address: int = 0x80000000,
 ) -> bytes:
     """Build a minimal RISC-V ELF for the start-strategy and malformed-ELF tests."""
     definitions = [
@@ -515,7 +519,7 @@ def minimal_debug_elf(
         ),
     ]
     if writable_ddr:
-        definitions.append((".ddr_data", 1, 3, 0x80000000, b"data", 0, 0))
+        definitions.append((".ddr_data", 1, 3, ddr_address, b"data", 0, 0))
     names = b"\0"
     for definition in definitions[1:]:
         names += definition[0].encode() + b"\0"
@@ -687,8 +691,13 @@ def test_config_hash_binds_build_before_cable(
 ) -> None:
     """The config hash must match, in either letter case, before the cable is used."""
     directory = tmp_path / "sw/apps/hello_world"
-    write_prebuilt(directory, minimal_debug_elf())
-    descriptor = loader.validate_prebuilt_app(directory, 161132812, "bram", True)
+    write_prebuilt(
+        directory, minimal_debug_elf(), CFLAGS="-DFROST_DDR_CAPACITY_LOG2_BYTES=30"
+    )
+    descriptor = loader.validate_prebuilt_app(
+        directory, 161_132_812, "bram", True, ddr_bytes=1 << 30
+    )
+    monkeypatch.setattr(loader, "board_ddr_bytes", lambda board: 1 << 30)
     monkeypatch.setattr(loader, "PROJECT_ROOT", tmp_path)
     monkeypatch.setenv("FROST_CPU_CLK_HZ", "161132812")
     monkeypatch.delenv("MEM_CONFIG", raising=False)
@@ -998,15 +1007,18 @@ source $actual_script
 
 
 @pytest.mark.parametrize("failure", [False, True])
-def test_tcl_loader_transfer_and_cleanup(tmp_path: Path, failure: bool) -> None:
+@pytest.mark.parametrize("ddr_words", [0, 1, 2])
+def test_tcl_loader_transfer_and_cleanup(
+    tmp_path: Path, failure: bool, ddr_words: int
+) -> None:
     """load_software.tcl loads BRAM and DDR and disconnects, pass or fail.
 
     Stub Vivado commands stand in for the hardware manager and AXI transactions.
     """
     app_dir = tmp_path / "sw/apps/debug_target"
     app_dir.mkdir(parents=True)
-    for name in ("sw.txt", "sw_ddr.txt"):
-        (app_dir / name).write_text("00000013\n00000013\n")
+    (app_dir / "sw.txt").write_text("00000013\n")
+    (app_dir / "sw_ddr.txt").write_text("00000013\n" * ddr_words)
     harness = tmp_path / "mock-load.tcl"
     harness.write_text("""
 set actual_script [lindex $argv 0]
@@ -1067,6 +1079,121 @@ source $actual_script
     assert "CONNECT:-url 127.0.0.1:3219" in result.stdout
     assert result.stdout.endswith("CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n")
     assert ("FROST_LOAD_COMPLETE" in result.stdout) is not failure
+    if not failure:
+        assert ("words into DDR" in result.stdout) == bool(ddr_words)
+        if ddr_words:
+            assert f"Loaded {ddr_words} DDR words" in result.stdout
+
+
+@pytest.mark.parametrize("name", ["ddr_walk", "x3_ecc_capture_order"])
+@pytest.mark.parametrize(
+    ("protocol", "ddr_image", "error"),
+    [
+        ("AXI4", "", ""),
+        ("", "", "without writing DDR"),
+        ("AXI4", "00000013\n", "Expected a BRAM-only image"),
+    ],
+)
+def test_bram_diagnostic_loader_never_probes_ddr(
+    tmp_path: Path, protocol: str, ddr_image: str, error: str, name: str
+) -> None:
+    """Detect the full master without writing DDR, including image validation."""
+    app = tmp_path / "sw/apps" / name
+    app.mkdir(parents=True)
+    (app / "sw.txt").write_text("00000013\n")
+    (app / "sw_ddr.txt").write_text(ddr_image)
+    harness = tmp_path / "walk.tcl"
+    harness.write_text("""
+set script [lindex $argv 0]
+set argv [list [lindex $argv 1] [lindex $argv 2] cable "" 1]
+set argc [llength $argv]
+proc open_hw_manager {} {}
+proc connect_hw_server {} {}
+proc get_hw_targets {} {return cable}
+proc current_hw_target {target} {}
+proc open_hw_target {} {}
+proc get_hw_devices {} {return device0}
+proc refresh_hw_device {device} {}
+proc reset_hw_axi {axi} {}
+proc get_hw_axis {args} {
+    if {[llength $args] == 1} {return [lindex $args 0]}
+    return {ddr bram}
+}
+proc get_property {key object} {
+    if {$key eq "CELL_NAME"} {return ""}
+    if {$key eq "PROTOCOL"} {
+        if {$object eq "bram"} {return AXI4LITE}
+        return $::env(TEST_PROTOCOL)
+    }
+    return $object
+}
+proc create_hw_axi_txn {name axi args} {puts "TXN $name $axi"}
+proc get_hw_axi_txns {args} {return [lindex $args end]}
+proc delete_hw_axi_txn {args} {}
+proc run_hw_axi {args} {}
+proc close_hw_target {} {}
+proc disconnect_hw_server {} {}
+proc close_hw_manager {} {}
+source $script
+""")
+    result = subprocess.run(
+        [
+            "tclsh",
+            str(harness),
+            str(ROOT / "fpga/load_software/load_software.tcl"),
+            str(tmp_path),
+            name,
+        ],
+        env={**os.environ, "TEST_PROTOCOL": protocol},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == int(bool(error)), result.stderr
+    assert [line for line in result.stdout.splitlines() if line.startswith("TXN ")] == (
+        [] if error else ["TXN bramwr0 bram"]
+    )
+    if error:
+        assert error in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("board", "app", "options", "error"),
+    [
+        ("x3", "ddr_walk", ["--ddr"], "ddr_walk must run from BRAM"),
+        (
+            "x3",
+            "x3_ecc_capture_order",
+            ["--ddr"],
+            "x3_ecc_capture_order must run from BRAM",
+        ),
+        (
+            "vcu118",
+            "x3_ecc_capture_order",
+            [],
+            "x3_ecc_capture_order is not supported on vcu118",
+        ),
+    ],
+)
+def test_bram_diagnostic_rejects_invalid_target(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    board: str,
+    app: str,
+    options: list[str],
+    error: str,
+) -> None:
+    """Check memory placement and board support before setup touches hardware."""
+    monkeypatch.setattr(sys, "argv", ["load_software.py", board, app, *options])
+    monkeypatch.setattr(
+        loader, "compile_app_for_board", lambda *a, **kw: pytest.fail("app build")
+    )
+    monkeypatch.setattr(loader, "select_target", lambda *a, **kw: pytest.fail("JTAG"))
+    with pytest.raises(SystemExit) as rejected:
+        loader.main()
+    assert rejected.value.code == 2
+    assert error in capsys.readouterr().err
+    assert app in loader.valid_apps_for_board("x3")
 
 
 # --- DDR4 ECC state ----------------------------------------------------------
@@ -1100,6 +1227,7 @@ proc get_property {key object} {
         CELL_NAME {return [dict get {bram jtag_to_axi_bridge ddr ddr_subsys/jtag_axi_ddr} $object]}
         NAME {return $object}
         DATA {
+            if {$object eq "walkrd"} {return [dict get $::env(TEST_WALK_DATA) $::address]}
             if {[info exists ::env(TEST_ECC_WRONG_WINDOW)]} {
                 switch -- $::address {
                     0x80000000 {return 00000003}
@@ -1412,6 +1540,60 @@ def test_ecc_cli_rejects_invalid_design_windows(
     assert reason in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "board,part,offsets",
+    [
+        ("x3", "xcu26_ux35", (0, 0x1FFFFFC0, 0x20000000, 0x3FFFFFC0)),
+        ("vcu118", "xcvu9p", (0, 0x3FFFFFC0, 0x40000000, 0x7FFFFFC0)),
+    ],
+)
+def test_walk_jtag_readback(
+    ecc_tcl_harness: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    board: str,
+    part: str,
+    offsets: tuple[int, ...],
+) -> None:
+    """Read all four complete lines before status. Reject alias and lane errors."""
+    monkeypatch.setattr(sys, "argv", ["ddr_ecc_status.py", board, "--check-walk"])
+    monkeypatch.setenv("TEST_ECC_PART", part)
+    monkeypatch.setattr(ecc, "select_target", lambda *a, **kw: TARGET)
+    results = run_ecc_with_tcl_harness(monkeypatch, ecc_tcl_harness)
+    lines = [
+        bytes((base ^ lane) for lane in reversed(range(64))).hex()
+        for base in (0xA5, 0xE5, 0x25, 0x65)
+    ]
+    for fault in ("none", "alias", "wrong_byte", "short"):
+        data = lines.copy()
+        if fault == "alias":
+            data[2] = data[0]
+        if fault == "wrong_byte":
+            data[-1] = "00" + data[-1][2:]
+        if fault == "short":
+            data[1] = data[1][8:]
+        monkeypatch.setenv(
+            "TEST_WALK_DATA",
+            " ".join(
+                f"{addr:#010x} {value}"
+                for addr, value in zip(offsets, data, strict=True)
+            ),
+        )
+        assert ecc.main() == int(fault != "none")
+        captured = capsys.readouterr()
+        if fault == "none":
+            assert "all 256 bytes match" in captured.out
+        else:
+            assert "DDR walk" in captured.err
+        txns = [
+            line for line in results[-1].stdout.splitlines() if line.startswith("TXN ")
+        ]
+        assert txns[:4] == [
+            f"TXN ddr -type read -address {a:#010x} -len 16" for a in offsets
+        ]
+        assert txns[4] == f"TXN ddr -type read -address {offsets[-1] + 64:#010x} -len 1"
+
+
 def test_ecc_register_offsets_match_the_controller() -> None:
     """ECC_REGISTERS has the controller's offsets and every register verdict() reads."""
     offsets = dict(ecc.ECC_REGISTERS)
@@ -1674,7 +1856,9 @@ def test_board_loader_configuration(board: str, capacity: int, clock: int) -> No
             loader.board_clock_freq(board, {"FROST_CPU_CLK_HZ": "250000000"})
 
 
-@pytest.mark.parametrize("app", ["memerr_readback", "svpbmt_cmo_test"])
+@pytest.mark.parametrize(
+    "app", ["memerr_readback", "svpbmt_cmo_test", "x3_ue_each_ddr_read"]
+)
 def test_loader_refuses_apps_requiring_x3_memory_features(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], app: str
 ) -> None:
@@ -1973,12 +2157,13 @@ def test_coremark_pro_zip_timeout_preserves_board_and_caller_budgets(
         ("vcu118", "bootrom", ["--ddr"]),
         ("x3", "fsbl", []),
         ("vcu118", "fsbl", []),
+        ("x3", "x3_ue_each_ddr_read", ["--ddr"]),
     ],
 )
-def test_flash_stage_loader_rejects_invalid_execution(
+def test_loader_rejects_invalid_execution_mode(
     monkeypatch: pytest.MonkeyPatch, board: str, app: str, options: list[str]
 ) -> None:
-    """A flash-stage address must not be relocated to the JTAG reset vector."""
+    """Check execution-region constraints before building or selecting hardware."""
     monkeypatch.setattr(sys, "argv", ["load_software.py", board, app, *options])
     monkeypatch.setattr(
         loader, "select_target", lambda *a, **kw: pytest.fail("cable touched")
@@ -2246,11 +2431,18 @@ def test_board_vector_config_reads_rtl_defaults_and_variants(tmp_path: Path) -> 
             ["--vlen", "256", "--vec-advertise"],
             "-DVEC_VLEN=256 -DVEC_ADVERTISE=1",
         ),
+        ("x3", "vec_arith_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
+        ("x3", "vec_vsetvl_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
+        ("x3", "vec_index_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
+        ("x3", "vec_stride_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
+        ("x3", "vec_mem_reserved_forms_test", [], "-DVEC_VLEN=256"),
         ("x3", "vec_fp_test", [], "-DVEC_VLEN=256"),
         ("x3", "vec_fp_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
+        ("x3", "vec_ff_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
         ("x3", "vec_integer_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
         ("x3", "vec_crypto_exec_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
         ("x3", "vec_source_eew_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
+        ("x3", "vec_vsetvl_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
         ("x3", "vec_vstart_reload_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
         ("x3", "vec_vtype_handoff_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
     ],
@@ -2321,7 +2513,7 @@ def test_loader_vector_options_build_expected_make_vars(
             "only valid for vector-width applications",
         ),
         (
-            ["x3", "vec_arith_test", "--vlen", "128"],
+            ["x3", "vec_mem_test", "--vlen", "128"],
             None,
             "only valid for vector-width applications",
         ),
@@ -2787,7 +2979,7 @@ def test_vcu118_vector_loader_options_and_clocks(
         (
             ["vcu118", "vec_arith_test", "--vector", "--build-only"],
             162_500_000,
-            {},
+            {"EXTRA_CFLAGS": "-DVEC_VLEN=256"},
             True,
         ),
         (
@@ -3307,3 +3499,76 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
             ["load_software.py", "vcu118", "linux_boot", "--vector", "--build-only"],
         )
         loader.main()
+
+
+def test_standalone_asm_prebuilt_has_no_capacity_cflag(tmp_path: Path) -> None:
+    """Raw assembly uses ASM_FLAGS and defines _start directly."""
+    app = tmp_path / "c_ext_test"
+    write_prebuilt(
+        app,
+        minimal_debug_elf(main=False),
+        ASM_SRC="c_ext_test.S",
+        ASM_FLAGS="-march=rv64gc -mabi=lp64d",
+        BOOT_CFLAGS="-nostdlib",
+    )
+    result = loader.validate_prebuilt_app(
+        app, 161_132_812, "bram", True, ddr_bytes=loader.board_ddr_bytes("x3")
+    )
+    assert result["startStrategy"] == "reset"
+
+
+def test_common_prebuilt_requires_cflags(tmp_path: Path) -> None:
+    """A truncated common.mk stamp must still fail the board check."""
+    app = tmp_path / "hello_world"
+    write_prebuilt(app, minimal_debug_elf(), SRC_C="main.c")
+    with pytest.raises(ValueError, match="DDR capacity"):
+        loader.validate_prebuilt_app(
+            app, 161_132_812, "bram", True, ddr_bytes=loader.board_ddr_bytes("x3")
+        )
+
+
+@pytest.mark.parametrize("bits", [None, 30, 31, 32])
+def test_prebuilt_checks_board_aperture_and_initialized_ddr(
+    tmp_path: Path, bits: int | None
+) -> None:
+    """Even a single initialized DDR word must reach the matching board."""
+    app = tmp_path / "pma_fault_test"
+    flags = f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}" if bits else ""
+    write_prebuilt(app, minimal_debug_elf(writable_ddr=True), CFLAGS=flags)
+
+    def validate() -> None:
+        loader.validate_prebuilt_app(
+            app, 161_132_812, "bram", True, ddr_bytes=loader.board_ddr_bytes("x3")
+        )
+
+    if bits != 30:
+        with pytest.raises(ValueError, match="DDR capacity"):
+            validate()
+    else:
+        validate()
+        (app / "sw_ddr.txt").write_text("")
+        with pytest.raises(ValueError, match="sw_ddr.txt is empty"):
+            validate()
+
+
+@pytest.mark.parametrize("app", ["linux_boot", "opensbi_smoke"])
+def test_composite_build_reports_no_single_elf(
+    app: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The composite recipes have no single application ELF."""
+    monkeypatch.setattr(sys, "argv", ["load_software.py", "x3", app, "--build-only"])
+    monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
+    monkeypatch.setattr(loader, "compile_app_for_board", lambda *a, **kw: True)
+    loader.main()
+    output = capsys.readouterr().out
+    assert "FROST_BUILD_COMPLETE" in output
+    assert "FROST_ELF=" not in output
+
+
+def test_upper_vcu118_ddr_needs_an_image() -> None:
+    """The second GiB of VCU118 DDR needs the same checks as the first."""
+    elf = minimal_debug_elf(writable_ddr=True, ddr_address=0xC0000000)
+    with pytest.raises(ValueError, match="sw_ddr.txt is empty"):
+        loader.inspect_debug_elf(
+            elf, True, empty_ddr=True, ddr_bytes=loader.board_ddr_bytes("vcu118")
+        )

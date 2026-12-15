@@ -15,13 +15,21 @@
 """Exercise the home with independent hart and memory responders."""
 
 import os
+from hashlib import blake2s
 from collections.abc import Callable
 from typing import Any
 
 import cocotb
+import pytest
 from cocotb.triggers import Timer
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
+from cocotb_tests.cache.coherence_oracle import (
+    Demand,
+    MemoryPort,
+    merge,
+    unpack as unpack,
+)
 
 # The first fill TID, coherence_pkg::fill_base(1): one per completion slot
 # (12 per hart, 8 DMA credits and 4 prefetch identities) comes first.
@@ -40,16 +48,6 @@ def parallel_reads(dut: Any) -> bool:
     return os.environ.get("FROST_TEST_HOME_PARALLEL", "1") != "0"
 
 
-def unpack(value: int, widths: tuple[int, ...]) -> tuple[int, ...]:
-    """Decode fields in their declared order."""
-    fields = []
-    for width in reversed(widths):
-        fields.append(value & ((1 << width) - 1))
-        value >>= width
-    assert value == 0
-    return tuple(reversed(fields))
-
-
 class Home:
     """Drive a private cache and memory with independently delayed replies."""
 
@@ -65,6 +63,15 @@ class Home:
         self.conflict_stride = self.line << (2 * self.set_bits + self.way_bits)
         self.cycle = 0
         self.memory: dict[int, int] = {}
+        self.generation = 0
+        self.mem = MemoryPort(dut, self.line)
+        self.requests: dict[int, Demand] = {}
+        self.history: list[Demand] = []
+        self.dma_done: dict[int, bool] = {}
+        self.coherent: dict[int, int] = {}
+        self.put_keys: dict[int, tuple[int, ...]] = {}
+        self.put_images: dict[int, tuple[int, int]] = {}
+        self.failed_puts: set[int] = set()
         self.private: dict[int, tuple[int, int]] = {}
         self.home_current: set[int] = set()
         self.frozen: dict[int, tuple[int, int]] = {}
@@ -76,8 +83,8 @@ class Home:
         self.acks: list[tuple[int, ...]] = []
         self.read_delay = 3
         self.write_delay = 40
-        self.probe_delay = 2
-        self.reservation = False
+        self.probe_delay = 1  # extra stalled edges after the mandatory one
+        self.reservation: tuple[int, int] | None = None
         self.errors: set[int] = set()
         self.probe_errors: set[int] = set()
         self.responses: list[tuple[int, int, int, int, int, bool]] = []
@@ -101,8 +108,100 @@ class Home:
 
     def set_modified(self, address: int, data: int) -> None:
         """Install private bytes and mark them owed to the home."""
+        self.cut(address)
+        self.coherent[address] = data
         self.private[address] = (3, data)
         self.home_current.discard(address)
+
+    def reserve(self, address: int, size: int) -> None:
+        """Seed a specific LR.W or LR.D at a physical byte address."""
+        assert size in (2, 3) and address % (1 << size) == 0
+        self.reservation = (address, size)
+
+    def cut(self, sector: int) -> None:
+        """Cut the whole reservation set on a conflict or invalidation."""
+        if self.reservation and self.reservation[0] & -32 == sector:
+            self.reservation = None
+
+    def check_sc(
+        self, requester: int, q: int, address: int, offset: int, size: int
+    ) -> bool:
+        """Check the acquisition identity before consulting the LR reservation."""
+        assert q in self.requests
+        op = self.requests[q]
+        assert op.opcode == 4 and op.sc_success is None and op.tid is None
+        assert (requester, address, offset, size) == (
+            op.q >> 7,
+            op.address,
+            op.offset,
+            op.size,
+        )
+        op.sc_success = self.reservation == (address + offset, size)
+        self.reservation = None
+        return op.sc_success
+
+    def value(self, address: int) -> int:
+        """Compute bytes from initial contents, local stores and ordered writes."""
+        return self.coherent.get(address, self.expected(address))
+
+    def check_channels(self, grant: tuple[int, ...]) -> None:
+        """Track external D generations independently of home scheduling."""
+        if self.get("o_u_valid"):
+            u = unpack(self.get("o_u"), (9, 6, self.p))
+            op = self.requests[u[0]]
+            assert op.done and (op.q, op.tid, op.address) == u, (op, u)
+            if self.get("i_u_ready"):
+                op.release(u)
+                del self.requests[op.q]
+        if self.get("i_c_valid") and self.get("o_c_ready"):
+            c = unpack(self.get("i_c"), (9, 6, self.p, 2, 1))
+            op = self.requests[c[0]]
+            written = op.opcode in (1, 3, 10) or op.sc_success is True
+            # The DMA port permits either write_done value on a write ack.
+            if op.opcode == 8:
+                written = self.dma_done.pop(op.q, True)
+            op.complete(c, written and not op.error)
+        if self.get("o_g_valid"):
+            op = self.requests[grant[1]]
+            op.check_grant(grant, self.line)
+            assert all(other.tid != grant[2] for other in self.requests.values())
+            if self.get("i_g_ready"):
+                op.tid = grant[2]
+                if op.opcode == 8 and not op.error:
+                    self.cut(op.address)
+                    self.coherent[op.address] = merge(
+                        self.value(op.address), op.data, op.mask
+                    )
+                if op.opcode == 10 and not op.error:
+                    for addr in range(op.address, op.address + self.line, 32):
+                        self.cut(addr)
+                        self.coherent[addr] = 0
+        if self.get("i_d_valid") and self.get("o_d_ready"):
+            op = Demand.decode(self.get("i_d"), self.p)
+            assert op.q not in self.requests and op.address % 32 == 0
+            op.image = self.value(op.address)
+            op.error = op.opcode not in (8, 9) and (
+                op.address & -self.line in self.errors
+                or op.address in self.probe_errors
+            )
+            self.requests[op.q] = op
+            self.history.append(op)
+
+    def check_put_ack(self, ack: tuple[int, ...]) -> None:
+        """Freeze both the dirty image and its cancellation debt on error."""
+        slot = ack[1]
+        assert (
+            slot in self.put_keys
+            and slot in self.frozen
+            and slot not in self.failed_puts
+        )
+        assert ack[:-1] == self.put_keys[slot], (ack, self.put_keys[slot])
+        assert self.frozen[slot] == self.put_images[slot]
+        if ack[-1]:
+            self.failed_puts.add(slot)
+            return
+        self.accepted_puts.discard(slot)
+        del self.put_keys[slot], self.frozen[slot], self.put_images[slot]
 
     def get(self, name: str) -> int:
         """Read a signal."""
@@ -115,9 +214,16 @@ class Home:
         await Timer(1, unit="ns")
 
     def initial(self, address: int) -> int:
-        """Give each byte a deterministic address-dependent value."""
+        """Use the complete physical sector and reset generation for each lane."""
         return int.from_bytes(
-            bytes(((address >> 5) + i * 17) & 255 for i in range(self.line)), "little"
+            b"".join(
+                blake2s(
+                    (address + i).to_bytes(8, "little")
+                    + self.generation.to_bytes(4, "little")
+                ).digest()
+                for i in range(0, self.line, 32)
+            ),
+            "little",
         )
 
     def expected(self, address: int) -> int:
@@ -128,6 +234,19 @@ class Home:
 
     async def reset(self, cycles: int = 2) -> None:
         """Reset all ownership and wait for tag initialization."""
+        self.generation += 1
+        self.requests.clear()
+        self.dma_done.clear()
+        self.coherent.clear()
+        self.memory.clear()
+        self.responses.clear()
+        self.mem.live.clear()
+        self.private.clear()
+        self.frozen.clear()
+        self.put_keys.clear()
+        self.put_images.clear()
+        self.failed_puts.clear()
+        self.reservation = None
         self.accepted_puts.clear()
         self.home_current.clear()
         for signal in self.dut:
@@ -158,10 +277,30 @@ class Home:
                 i_r_valid=int(reply is not None),
                 i_r=reply[1] if reply else 0,
             )
-            if memory:
-                self.responses.remove(memory)
-                if memory[5] and not memory[3]:
-                    self.memory[memory[4]] = memory[2]
+            if self.failed_puts:
+                assert self.get("o_fatal")
+                for failed in self.failed_puts:
+                    assert self.frozen[failed] == self.put_images[failed]
+            # W wins a simultaneous claim. A later P cannot absorb that slot.
+            accepted = self.get("i_w_valid") and self.get("o_w_ready")
+            if accepted:
+                hart, put_slot, epoch, address, data, _ = unpack(
+                    self.get("i_w"), (1, 1, 1, self.p, 256, 1)
+                )
+                assert (hart, epoch) == (0, 0) and put_slot not in self.put_keys
+                assert self.frozen[put_slot] == (address, data)
+                self.accepted_puts.add(put_slot)
+                self.put_keys[put_slot] = (
+                    hart,
+                    put_slot,
+                    epoch,
+                    address,
+                    0,
+                    FILL_TID_BASE + self.mem.fills + put_slot,
+                )
+                self.put_images[put_slot] = (address, data)
+                self.coherent[address] = data
+                drop_put = True
             if self.get("array_updated"):
                 token = self.get("array_updated_token")
                 if token < len(self.dut.engine_idle):
@@ -199,7 +338,17 @@ class Home:
                 slot = next(
                     (s for s, item in self.frozen.items() if item[0] == address), None
                 )
-                absorbed = slot is not None and op != 2
+                sc_valid = False
+                if op == 2:
+                    assert reason == 3 and epoch == 0
+                    sc_valid = self.check_sc(requester, q, address, offset, size)
+                elif op == 1:
+                    self.cut(address)
+                absorbed = (
+                    slot is not None
+                    and op != 2
+                    and not (accepted and slot in self.accepted_puts)
+                )
                 if absorbed:
                     assert slot not in self.accepted_puts, (
                         "probe crossed an accepted Put"
@@ -212,6 +361,14 @@ class Home:
                 if absorbed:
                     assert slot is not None
                     data = self.frozen[slot][1]
+                    assert slot not in self.put_keys and epoch == 0
+                    self.put_keys[slot] = (0, slot, 0, address, 1, tid)
+                    self.put_images[slot] = (address, data)
+                    self.coherent[address] = data
+                if reason != 2 and q in self.requests:
+                    owner = self.requests[q]
+                    assert owner.address == address
+                    owner.image = self.value(address)
                 if op == 3 and state == 3 and not absorbed:
                     self.home_current.add(address)
                 elif op in (0, 1):
@@ -234,18 +391,15 @@ class Home:
                     (1, int(absorbed)),
                     (1, slot or 0),
                     (1, epoch),
-                    (1, int(self.reservation)),
+                    (1, int(sc_valid)),
                     (1, int(address in self.probe_errors)),
                 )
-                self.replies.append((self.cycle + self.probe_delay, response))
+                self.replies.append((self.cycle + 1 + self.probe_delay, response))
             if self.get("o_wa_valid") and self.get("i_wa_ready"):
                 ack = unpack(self.get("o_wa"), (1, 1, 1, self.p, 1, 6, 1))
                 self.acks.append(ack)
-                if ack[1] in self.frozen:
-                    assert self.frozen[ack[1]][0] == ack[3]
-                    del self.frozen[ack[1]]
-                self.accepted_puts.discard(ack[1])
-                if ack[4]:
+                self.check_put_ack(ack)
+                if ack[4] and not ack[6]:
                     if self.frozen:
                         slot, (address, data) = next(iter(self.frozen.items()))
                         next_put = pack(
@@ -258,30 +412,34 @@ class Home:
                         )
                     else:
                         drop_put = True
-            if self.get("i_w_valid") and self.get("o_w_ready"):
-                packet = unpack(self.get("i_w"), (1, 1, 1, self.p, 256, 1))
-                self.accepted_puts.add(packet[1])
-                drop_put = True
             if self.get("o_mem_req_valid") and self.get("i_mem_req_ready"):
                 address = self.get("o_mem_req_addr")
-                write = bool(self.get("o_mem_req_write"))
-                data = (
-                    self.get("o_mem_req_data")
-                    if write
-                    else self.memory.get(address, self.initial(address))
+                request = self.mem.accept(
+                    self.get,
+                    self.cycle,
+                    self.memory.get(address, self.initial(address)),
                 )
-                delay = self.write_delay if write else self.read_delay
-                self.transactions.append((self.cycle, int(write), address))
+                if request.write:
+                    expected_line = sum(
+                        self.value(address + i) << (8 * i)
+                        for i in range(0, self.line, 32)
+                    )
+                    assert request.data == expected_line, (request, expected_line)
+                delay = self.write_delay if request.write else self.read_delay
+                self.transactions.append((self.cycle, int(request.write), address))
                 self.responses.append(
                     (
-                        self.cycle + delay,
-                        self.get("o_mem_req_id"),
-                        data,
+                        self.cycle + max(1, delay),
+                        request.ident,
+                        request.data,
                         int(address in self.errors),
                         address,
-                        write,
+                        request.write,
                     )
                 )
+            if memory:
+                self.responses.remove(memory)
+                self.mem.complete(self.get, self.cycle, self.memory, bool(memory[3]))
             accepted_read = (
                 self.get("o_mem_req_valid")
                 and self.get("i_mem_req_ready")
@@ -293,6 +451,8 @@ class Home:
             if prefetch_grant:
                 self.prefetch_grants.append(grant)
                 await self.set(i_g_ready=1)
+            if not self.get("i_rst"):
+                self.check_channels(grant)
             for observer in self.before_edge:
                 observer()
             await self.set(i_clk=1)
@@ -320,10 +480,12 @@ class Home:
         slot: int = 0,
         non_alloc: int = 0,
         source: int | None = None,
+        offset: int = 0,
+        sc_size: int = 3,
     ) -> tuple[int, int]:
         """Encode hart or agent requests with disjoint source identities."""
         cmo = op in CMO_OPCODES
-        size = 5 if op in (7, 8, PREFETCH) else 3
+        size = 5 if op in (7, 8, PREFETCH) else sc_size
         if cmo:
             size = 0
             q = pack((2, 0), (2, 3), (4, 8), (1, 0))
@@ -341,7 +503,7 @@ class Home:
             (4, op),
             (9, q),
             (self.p, address),
-            (5, 0),
+            (5, offset),
             (3, size),
             (32, mask),
             (1, 0),
@@ -438,13 +600,17 @@ class Home:
         for _ in range(completion_delay):
             await self.tick()
             assert not self.get("o_d_ready")
+        op = self.requests[grant[1]]
+        assert op.tid is not None and grant[1:4] == (op.q, op.tid, op.address)
+        if op.opcode == 8:
+            self.dma_done[op.q] = written
         await self.set(
             i_c_valid=1,
             i_c=pack(
-                (9, grant[1]),
-                (6, grant[2]),
-                (self.p, grant[3]),
-                (2, 2 if grant[5] else 0),
+                (9, op.q),
+                (6, op.tid),
+                (self.p, op.address),
+                (2, 2 if op.error else 0),
                 (1, int(written)),
             ),
         )
@@ -628,6 +794,248 @@ async def streaming_residency_and_dirty_hits(dut: Any) -> None:
 
 
 @cocotb.test()
+async def home_overwrite_while_victim_write_unaccepted(dut: Any) -> None:
+    """Reuse streaming way zero with a frozen write stalled through install and U."""
+    b = Home(dut)
+    if b.line != 64:
+        return
+    await b.reset()
+    assert b.get("array_init_done")
+    x = 0x80000080
+    y = x + b.conflict_stride
+    assert b.set_index(x) == b.set_index(y)
+    original = b.memory[x] = int.from_bytes(bytes(range(64)), "little")
+    b.memory[y] = int.from_bytes(bytes(range(64, 128)), "little")
+    low = int.from_bytes(bytes(range(128, 160)), "little")
+    high = b.expected(x + 32)
+    image = low | (high << 256)
+    full = (1 << 64) - 1
+    edges: dict[str, int] = {}
+    row = dut.array.gen_banked.gen_bank[0].data_bank.gen_ultra_storage.memory[
+        b.set_index(x)
+    ]
+    deadline = b.cycle + 2048
+    transfers: list[tuple[int, str, tuple[int, ...]]] = []
+    fill = -1
+    wb = -1
+
+    def record(event: str) -> None:
+        assert event not in edges, (event, edges)
+        edges[event] = b.cycle
+        dut._log.info("home edge %d %s", b.cycle, event)
+
+    def before_edge() -> None:
+        nonlocal fill, wb
+        assert b.cycle < deadline, (edges, transfers)
+        assert not b.get("o_fatal") and not b.get("o_wa_valid")
+        if b.get("i_d_valid") and b.get("o_d_ready"):
+            d = unpack(b.get("i_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+            transfers.append((b.cycle, "D", d[1:3]))
+        if b.get("o_g_valid") and b.get("i_g_ready"):
+            transfers.append(
+                (b.cycle, "G", unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))[1:4])
+            )
+        if b.get("i_c_valid") and b.get("o_c_ready"):
+            transfers.append(
+                (b.cycle, "C", unpack(b.get("i_c"), (9, 6, b.p, 2, 1))[:3])
+            )
+        if b.get("o_u_valid") and b.get("i_u_ready"):
+            transfers.append((b.cycle, "U", unpack(b.get("o_u"), (9, 6, b.p))))
+        if (
+            b.get("array_response")
+            and b.get("decision_fill")
+            and b.get("array_query") == y
+        ):
+            assert b.get("array_way") == 0 and not (b.get("array_exclude") & 1)
+            assert b.get("array_state") == 3 and b.get("array_addr") == x
+            assert not b.get("wb_valid_q") and not b.get("fill_live_q")
+            fill, wb = b.get("fill_free_index"), b.get("wb_free_index")
+            record("displace X")
+
+        a = dut.array
+        if int(a.update_fire.value) and int(a.i_update_addr.value) == y:
+            assert int(a.i_update_token.value) == len(dut.engine_idle) + fill
+            assert int(a.i_update_way.value) == 0 and int(
+                a.write_set.value
+            ) == b.set_index(x)
+            assert (
+                int(a.i_update_mask.value) == full
+                and int(a.i_update_data.value) == b.memory[y]
+            )
+            assert edges["freeze"] < b.cycle
+            record("update")
+        if (
+            fill >= 0
+            and b.get("array_updated")
+            and b.get("array_updated_token") == len(dut.engine_idle) + fill
+        ):
+            phase = FILL_PHASES[int(dut.fill_phase_q[fill].value)]
+            if phase == "install_wait" and "update" in edges and "install" not in edges:
+                record("install")
+
+        valid = b.get("o_mem_req_valid")
+        write = valid and b.get("o_mem_req_write")
+        ready = b.get("i_mem_req_ready")
+        if "held" in edges and "write" not in edges:
+            assert write, "victim offer withdrawn"
+        if write:
+            assert b.get("o_mem_req_id") == 16 + wb and b.get("o_mem_req_addr") == x
+            assert b.get("o_mem_req_data") == image and b.get("o_mem_req_mask") == full
+            if ready:
+                record("write")
+            elif "held" not in edges:
+                record("held")
+        elif valid and ready:
+            addr = b.get("o_mem_req_addr")
+            if addr == y:
+                assert b.get("o_mem_req_id") == fill
+                record("read Y")
+            elif "displace X" in edges:
+                assert addr == x and edges["B"] < b.cycle
+                record("refetch")
+        if b.get("i_mem_resp_valid"):
+            assert not b.get("i_mem_resp_error")
+            if b.get("i_mem_resp_id") >= 16:
+                assert b.get("i_mem_resp_id") == 16 + wb and "write" in edges
+                record("B")
+        if (
+            b.get("retry_valid")
+            and not b.get("retry_park")
+            and b.get("decision_addr") == x + 32
+        ):
+            if "retry" not in edges:
+                assert b.get("wb_blocks") == 1 << wb
+                record("retry")
+
+    def after_edge() -> None:
+        if (
+            "read Y" in edges
+            and b.cycle == edges["read Y"] + 1024
+            and not b.get("i_mem_req_ready")
+        ):
+            dut.i_mem_req_ready.value = 1
+            record("hold expired")
+        if "displace X" in edges and "overwrite" not in edges:
+            if int(row.value) == b.memory[y]:
+                assert (
+                    b.cycle
+                    == edges["update"] + int(dut.array.DATA_WRITE_LATENCY.value) - 1
+                )
+                record("overwrite")
+            else:
+                assert int(row.value) == image
+        if b.get("wb_frozen_q"):
+            assert b.get("wb_frozen_q") == b.get("wb_valid_q") == 1 << wb
+            assert int(dut.wb_addr_q[wb].value) == x
+            assert int(dut.wb_data_q[wb].value) == image
+            if "freeze" not in edges:
+                record("freeze")
+        if "freeze" in edges and "B" not in edges:
+            assert b.get("wb_frozen_q") == 1 << wb and b.memory[x] == original
+
+    async def finish(slot: int, addr: int, expected: int | None) -> int:
+        nonlocal deadline
+        grant = await b.take_grant()
+        op = 8 if expected is None else 7
+        q = b.demand(op, addr, slot=slot)[0]
+        assert grant[1] == q and grant[3] == addr and not grant[5]
+        assert grant[0] == (GRANT_ACK if expected is None else 3)
+        if expected is not None:
+            assert grant[4] == expected
+        await b.complete(grant, written=expected is None)
+        assert [(name, key) for _, name, key in transfers] == [
+            ("D", (q, addr)),
+            ("G", grant[1:4]),
+            ("C", grant[1:4]),
+            ("U", grant[1:4]),
+        ]
+        dut._log.info("home %s", transfers)
+        transfers.clear()
+        deadline = b.cycle + 2048
+        return grant[2]
+
+    b.before_edge.append(before_edge)
+    b.observers.append(after_edge)
+    await b.submit(8, x, low, (1 << 32) - 1, non_alloc=1)
+    await finish(0, x, None)
+    assert b.allocations == [(x, 0)]
+    start = len(b.probes)
+    await b.submit(7, y, slot=1, non_alloc=1)
+    for _ in range(2048):
+        await b.tick()
+        if "read Y" in edges:
+            break
+    assert "read Y" in edges, edges
+    await b.set(i_mem_req_ready=0)
+    try:
+        await finish(1, y, b.expected(y))
+        assert (
+            edges["held"]
+            <= edges["update"]
+            <= edges["overwrite"]
+            < edges["install"]
+            < b.cycle
+        )
+        assert "write" not in edges and b.allocations == [(x, 0), (y, 0)]
+        assert b.probes[start : start + 2] == [
+            (0, addr, 2, FILL_TID_BASE + fill) for addr in (x, x + 32)
+        ]
+        await b.submit(7, x + 32, slot=2)
+    finally:
+        await b.set(i_mem_req_ready=1)
+
+    # Keep the memory image unchanged until B. Advance the scheduled response
+    # as soon as a real, non-parking retry witnesses the address lock.
+    b.write_delay = 256
+    await b.tick()
+    assert "write" in edges
+    for _ in range(255):
+        if "retry" in edges:
+            break
+        await b.tick()
+    (response,) = b.responses
+    assert response[5] and response[1] == 16 + wb
+    b.responses[0] = (b.cycle, *response[1:])
+    upper_tid = await finish(2, x + 32, high)
+    assert edges["write"] < edges["retry"] < edges["B"] < edges["refetch"]
+    await b.submit(7, x, slot=3)
+    lower_tid = await finish(3, x, low)
+    await b.submit(7, y + 32, slot=4)
+    await finish(4, y + 32, b.expected(y + 32))
+    await b.tick(64)
+    assert [(wr, addr) for _, wr, addr in b.transactions] == [
+        (0, x),
+        (0, y),
+        (1, x),
+        (0, x),
+    ]
+    assert b.memory[x] == image
+    service = [
+        (cycle, op, addr, tid)
+        for cycle, (op, addr, reason, tid) in zip(
+            b.probe_cycles[start:], b.probes[start:], strict=True
+        )
+        if addr & -b.line == x and reason != 2
+    ]
+    assert [(op, addr, tid) for _, op, addr, tid in service] == [
+        (3, x + 32, upper_tid),
+        (3, x, lower_tid),
+    ]
+    assert service[0][0] > edges["refetch"]
+    assert not b.responses and not b.replies and not transfers and not b.acks
+    assert not (
+        b.get("wb_valid_q") or b.get("fill_live_q") or int(dut.completions.live.value)
+    )
+    dut._log.info(
+        "home edges %s memory %s P %s R %s",
+        edges,
+        b.transactions,
+        list(zip(b.probe_cycles, b.probes, strict=True)),
+        [r for r in b.arrivals if r[1] == "reply"],
+    )
+
+
+@cocotb.test()
 async def streaming_waits_for_its_pinned_way(dut: Any) -> None:
     """Keep one set waiting for its streaming way while another completes."""
     b = Home(dut)
@@ -648,6 +1056,41 @@ async def streaming_waits_for_its_pinned_way(dut: Any) -> None:
     assert waiting[3] == base + b.conflict_stride and not waiting[5]
     await b.complete(waiting)
     assert all(way == 0 for _, way in b.allocations)
+
+
+@cocotb.test()
+async def streaming_write_retries_after_a_new_pin(dut: Any) -> None:
+    """Check that a new pin lets just this masked write use a spare way."""
+    b = Home(dut)
+    if b.line != 64:
+        return
+    await b.reset()
+    base = 0x80000000
+    target = base + b.conflict_stride
+    await b.submit(7, base, non_alloc=1)
+    held = await b.take_grant()
+    await b.submit(8, target, 0xAB, 1, slot=1, non_alloc=1)
+    await b.tick(50)
+    assert b.allocations == [(base, 0)]
+    await b.submit(7, base + 32, slot=2)
+    for _ in range(2):
+        grant = await b.take_grant()
+        assert grant[3] in (base + 32, target) and not grant[5]
+        if grant[3] == base + 32:
+            assert grant[4] == b.expected(base + 32)
+        await b.complete(grant)
+    assert len(b.allocations) == 2
+    assert b.allocations[1][0] == target and b.allocations[1][1] != 0
+
+    # Reuse the released write's slot with just the original pin left.
+    await b.submit(7, target + b.conflict_stride, slot=1, non_alloc=1)
+    await b.tick(50)
+    assert len(b.allocations) == 2 and not b.get("o_g_valid")
+    await b.complete(held)
+    waiting = await b.take_grant()
+    assert b.allocations[2:] == [(target + b.conflict_stride, 0)]
+    await b.complete(waiting)
+    assert await b.read(target) == (b.expected(target) & ~0xFF) | 0xAB
 
 
 @cocotb.test()
@@ -885,6 +1328,35 @@ async def recall_all_sectors_and_keep_victim_lock(dut: Any) -> None:
 
 
 @cocotb.test()
+async def put_before_dma_service(dut: Any) -> None:
+    """W beside a new DMA read owns the sector through ordinary WA."""
+    b = Home(dut)
+    await b.reset()
+    address = 0x80000000
+    dirty = int.from_bytes(bytes(range(32)), "little")
+    await b.read(address)
+    b.frozen[0] = (address, dirty)
+    await b.set(
+        i_w_valid=1,
+        i_w=pack((1, 0), (1, 0), (1, 0), (b.p, address), (256, dirty), (1, 0)),
+        i_wa_ready=0,
+    )
+    await b.submit(7, address)
+    assert b.get("o_w_ready") and b.get("put_busy") and not b.get("put_issued")
+    await b.tick()
+    assert b.accepted_puts == {0}
+    await b.wait("o_wa_valid")
+    await b.tick(10)
+    assert not b.probes and not b.get("o_g_valid")
+    await b.set(i_wa_ready=1)
+    await b.tick()
+    assert len(b.acks) == 1 and b.acks[0][3:5] == (address, 0)
+    grant = await b.take_grant()
+    assert grant[3:] == (address, dirty, 0)
+    await b.complete(grant)
+
+
+@cocotb.test()
 async def absorbed_put_cancellation_and_sc_entitlement(dut: Any) -> None:
     """Absorbed data stays owned through cancellation and SC checks precede self reads."""
     b = Home(dut)
@@ -894,12 +1366,12 @@ async def absorbed_put_cancellation_and_sc_entitlement(dut: Any) -> None:
     await b.read(address + 32)
     b.frozen[0] = (address + 32, 0xFEED0001)
     b.frozen[1] = (address, 0x9876543210)
-    _, request = b.demand(7, address)
-    await b.set(i_d_valid=1, i_d=request)
-    await b.wait("o_d_ready")
-    await b.tick()
+    # Give the DMA read its engine before presenting W so the probe
+    # absorbs this slot even with direct tag launch disabled.
+    await b.submit(7, address)
+    await b.tick(2)
+    assert int(dut.completions.issued_q.value)
     await b.set(
-        i_d_valid=0,
         i_w_valid=1,
         i_w=pack((1, 0), (1, 1), (1, 0), (b.p, address), (256, 0x9876543210), (1, 0)),
         i_wa_ready=0,
@@ -912,6 +1384,7 @@ async def absorbed_put_cancellation_and_sc_entitlement(dut: Any) -> None:
         assert not b.get("o_w_ready") and not b.get("o_g_valid")
     await b.set(i_wa_ready=1)
     await b.tick()
+    assert b.acks[0][3:5] == (address, 1)
     await b.wait("o_g_valid")
     grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))
     assert grant[4] == 0x9876543210
@@ -929,8 +1402,8 @@ async def absorbed_put_cancellation_and_sc_entitlement(dut: Any) -> None:
     assert grant[0] == 5
     assert [p[0] for p in b.probes[count:]] == [2]
     await b.finish(grant)
-    b.reservation = True
     b.set_modified(address, 0x11223344)
+    b.reserve(address, 3)
     count = len(b.probes)
     grant = await b.start(4, address)
     assert grant[0] == 2 and grant[4] == 0x11223344
@@ -1079,6 +1552,7 @@ async def missing_put_destination_preserves_dirty_ownership(dut: Any) -> None:
     b = Home(dut)
     await b.reset()
     address = 0x80000000
+    b.frozen[0] = (address, 0xDEADBEEF)
     payload = pack((1, 0), (1, 0), (1, 0), (b.p, address), (256, 0xDEADBEEF), (1, 0))
     await b.set(i_w_valid=1, i_w=payload)
     await b.wait("o_w_ready")
@@ -1150,7 +1624,7 @@ async def full_result_pool_keeps_both_put_slots_moving(dut: Any) -> None:
     for _ in range(8):
         grant = await b.take_grant()
         returned.add(grant[3])
-        assert grant[4] == b.expected(grant[3])
+        assert grant[4] == b.expected(b.requests[grant[1]].address)
         await b.complete(grant)
     assert returned == {base + 32 * slot for slot in range(8)}
     for address, data in puts:
@@ -1331,7 +1805,7 @@ async def parked_fills_release_engines_and_reenter_under_miss_pressure(
     for _ in addresses:
         grant = await b.take_grant()
         assert grant[3] in addresses and grant[3] not in received
-        assert grant[4] == b.expected(grant[3]) and not grant[5]
+        assert grant[4] == b.expected(b.requests[grant[1]].address) and not grant[5]
         received.add(grant[3])
         await b.complete(grant)
     assert received == set(addresses)
@@ -1405,6 +1879,12 @@ async def dirty_reply_overrides_each_baseline_arrival_order(dut: Any) -> None:
         assert grant[4] == changed and not grant[5]
         events = {kind: cycle for cycle, kind, tid in b.arrivals if tid == grant[2]}
         assert "data" in events and "reply" in events
+        assert events["reply"] - b.probe_cycles[-1] == delay + 1
+        dut._log.info(
+            "P to R %d edges, R minus array arrival %+d",
+            delay + 1,
+            events["reply"] - events["data"],
+        )
         observed.add(
             (events["reply"] > events["data"]) - (events["reply"] < events["data"])
         )
@@ -1496,6 +1976,9 @@ async def returned_fills_install_during_same_set_retries(dut: Any) -> None:
     stride = b.conflict_stride
     b.read_delay = 500
     addresses = [base + i * stride for i in range(4)]
+    assert len(
+        {b.value(a + offset) for a in addresses for offset in range(0, b.line, 32)}
+    ) == len(addresses) * (b.line // 32)
     for i, address in enumerate(addresses):
         await b.submit(7, address, slot=i)
     await b.tick(150)
@@ -1506,10 +1989,89 @@ async def returned_fills_install_during_same_set_retries(dut: Any) -> None:
     grants = set()
     for _ in addresses + extras:
         grant = await b.take_grant()
-        assert grant[3] not in grants and grant[4] == b.expected(grant[3])
+        assert grant[3] not in grants and grant[4] == b.expected(
+            b.requests[grant[1]].address
+        )
         grants.add(grant[3])
         await b.complete(grant)
     assert grants == set(addresses + extras)
+
+
+async def put_at_selection(b: Home, target: int, victim: int, data: int) -> None:
+    """Accept a PutM on the edge selecting the demand's way."""
+    dut = b.dut
+    await b.submit(0, target)
+    await b.wait("array_req_valid")
+    assert int(dut.array.request_fire.value) and b.get("array_req_addr") == target
+    # Offer W one edge before selection so the home accepts it on selection.
+    # UltraRAM selects in the third tag cycle. BRAM selects after one.
+    await b.tick(2 if hasattr(dut.array, "gen_tag_ultra") else 1)
+    b.frozen[0] = (victim, data)
+    del b.private[victim]
+    await b.set(
+        i_w_valid=1,
+        i_w=pack((1, 0), (1, 0), (1, 0), (b.p, victim), (256, data), (1, 0)),
+    )
+    await b.tick()
+    assert int(dut.array.selecting.value) and b.get("o_w_ready")
+    await b.tick()
+    assert b.accepted_puts == {0} and b.get("array_response")
+
+
+@cocotb.test()
+async def victim_put_conflict_stall(dut: Any) -> None:
+    """Count the demand retry when a PutM takes the selected victim."""
+    b = Home(dut)
+    await b.reset()
+    victim, data = 0x80000000, 0xBEEF
+    grant = await b.start(1, victim)
+    assert grant[0] == 2 and not grant[5]
+    b.set_modified(victim, data)
+    await b.finish(grant, written=True)
+    # Filling ways 0 through 3 leaves way 0 next in the PLRU tree.
+    for i in range(1, 4):
+        await b.read(victim + i * b.conflict_stride)
+    target = victim + 4 * b.conflict_stride
+    await put_at_selection(b, target, victim, data)
+    assert b.get("array_query") == target and b.get("array_addr") == victim
+    assert b.get("array_state") and b.get("fill_pre") and not b.get("decision_blocked")
+    assert b.get("put_victims") == 1 and b.get("victim_blocked")
+    assert b.get("retry_valid") and not b.get("retry_park")
+    await b.tick()
+    events = b.get("o_perf_events")
+    slot_full, conflict = (events >> 1) & 1, events & 1
+    dut._log.info(
+        "Victim PutM retry with slot_full=%d conflict=%d", slot_full, conflict
+    )
+    assert slot_full
+    grant = await b.take_grant()
+    assert grant[3] == target and not grant[5]
+    await b.complete(grant)
+    assert not b.frozen and not b.get("o_fatal")
+    assert conflict
+
+
+@cocotb.test()
+async def sibling_put_does_not_stall_hit(dut: Any) -> None:
+    """Keep a PutM on the other sector of a hit out of both stall counts."""
+    b = Home(dut)
+    if b.line != 64:
+        pytest.skip("A sibling sector requires a 64-byte home line")
+    await b.reset()
+    target, sibling, data = 0x80000000, 0x80000020, 0xBEEF
+    grant = await b.start(1, sibling)
+    assert grant[0] == 2 and not grant[5]
+    b.set_modified(sibling, data)
+    await b.finish(grant, written=True)
+    await put_at_selection(b, target, sibling, data)
+    assert b.get("put_victims") == 1 and b.get("victim_blocked")
+    assert b.get("decision_hit") and not b.get("fill_pre")
+    await b.tick()
+    assert b.get("o_perf_events") & 3 == 0
+    grant = await b.take_grant()
+    assert grant[3] == target and grant[4] == b.expected(target) and not grant[5]
+    await b.complete(grant)
+    assert await b.read(sibling) == data and not b.frozen and not b.get("o_fatal")
 
 
 @cocotb.test()
@@ -1745,7 +2307,7 @@ async def sibling_misses_reuse_invalidated_clean_victim(dut: Any) -> None:
     assert {g[3] for g in grants} == {victim, victim + 32}
     assert not any(g[5] for g in grants)
     for response in grants:
-        assert response[4] == b.expected(response[3])
+        assert response[4] == b.expected(b.requests[response[1]].address)
         await b.complete(response)
     assert any(t[1] == 0 and t[2] == victim for t in b.transactions[transactions:])
     assert not b.get("o_fatal")
@@ -2080,7 +2642,7 @@ async def fill_waiters_wake_once_when_the_install_is_accepted(dut: Any) -> None:
     for _ in range(readers):
         grant = await b.take_grant()
         taken.append(b.cycle - 1)
-        assert grant[4] == b.expected(grant[3]) and not grant[5]
+        assert grant[4] == b.expected(b.requests[grant[1]].address) and not grant[5]
         received.append((grant[1], grant[3]))
         await b.complete(grant)
     # Slot 0's grant is the forward and comes first.
@@ -2140,7 +2702,7 @@ async def two_fills_install_in_one_set(dut: Any) -> None:
     received = set()
     for _ in addresses:
         grant = await b.take_grant()
-        assert grant[4] == b.expected(grant[3]) and not grant[5]
+        assert grant[4] == b.expected(b.requests[grant[1]].address) and not grant[5]
         received.add(grant[3])
         await b.complete(grant)
     assert received == set(addresses)
@@ -2559,11 +3121,9 @@ async def dma_write_and_cmo_skip_parallel_way_read(dut: Any) -> None:
         )
 
 
-@cocotb.test()
+@cocotb.test(skip=os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1")
 async def service_counter_windows(dut: Any) -> None:
     """Count delayed writes, recall ownership, admission and blocked prefetches."""
-    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
-        return
     b = Home(dut)
     await b.reset()
     sums = [0] * 7
@@ -2642,11 +3202,9 @@ async def service_counter_windows(dut: Any) -> None:
     assert sums[5] == 0  # Pause is observed by the cluster, outside the home.
 
 
-@cocotb.test()
+@cocotb.test(skip=os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1")
 async def service_counter_dma_sources(dut: Any) -> None:
     """Count both SoC DMA opcodes but exclude both hart line-client opcodes."""
-    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
-        return
     b = Home(dut)
     await b.reset()
     accepted = []
@@ -2662,11 +3220,9 @@ async def service_counter_dma_sources(dut: Any) -> None:
         assert sum(accepted) == total
 
 
-@cocotb.test()
+@cocotb.test(skip=os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1")
 async def service_counter_clean_recall(dut: Any) -> None:
     """Check that a delayed clean recall owns a WB slot without a frozen write."""
-    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
-        return
     b = Home(dut)
     await b.reset()
     lines = [0x80000000 + i * b.conflict_stride for i in range(5)]
@@ -2691,3 +3247,140 @@ async def service_counter_clean_recall(dut: Any) -> None:
     assert any(valid > frozen for sent, valid, frozen in recall_levels)
     assert sums[1] > sums[2] >= sums[0] == 0
     assert sums[3:] == [1, 0, 0, 0]
+
+
+@cocotb.test()
+async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
+    """A new way-zero hit lets a waiting streaming read use a spare way."""
+    b = Home(dut)
+    await b.reset()
+    assert b.line in (32, 64)
+    base = 0x80000000
+    target = base + b.conflict_stride
+    assert b.set_index(base) == b.set_index(target)
+
+    granted_at = [0, 0]
+    delays: list[int] = []
+    fills: list[int] = []
+    retries: list[int] = []
+    masks: list[int] = []
+
+    def observe() -> None:
+        if b.get("i_c_valid") and b.get("o_c_ready"):
+            _, _, addr, _, _ = unpack(b.get("i_c"), (9, 6, b.p, 2, 1))
+            if addr in (base, base + 32):
+                delays.append(b.cycle + 1 - granted_at[(addr - base) // 32])
+        if fills or b.get("array_query") != target:
+            return
+        if dut.array.selecting.value:
+            # The array samples exclusions one cycle before its reply.
+            masks.append(b.get("streaming_exclude"))
+            assert b.get("array_exclude") & 1 == b.get("completion_exclude") & 1
+        if b.get("array_response"):
+            if b.get("decision_fill"):
+                fills.append(b.cycle + 1)
+            else:
+                assert b.get("retry_valid") and not b.get("retry_park")
+                assert b.get("fill_free") and not b.get("array_available")
+                retries.append(b.get("decision_tid"))
+
+    b.before_edge.append(observe)
+
+    async def read(slot: int) -> tuple[int, ...]:
+        addr = base + slot * 32
+        await b.submit(7, addr, slot=slot)
+        g = await b.take_grant()
+        assert g[1] == b.demand(7, addr, slot=slot)[0]
+        assert g[3:] == (addr, b.expected(addr), 0)
+        granted_at[slot] = b.cycle
+        return g
+
+    await b.complete(await read(0))
+    pins = [await read(slot) for slot in range(b.line // 32)]
+    assert b.allocations == [(base, 0)]
+    # An ordinary DMA miss can still allocate another way in the same set.
+    control = target + b.conflict_stride
+    assert b.set_index(control) == b.set_index(base)
+    await b.submit(7, control, slot=3)
+    grant = await b.take_grant()
+    assert grant[3:] == (control, b.expected(control), 0)
+    assert b.allocations[-1][0] == control and b.allocations[-1][1] != 0
+    await b.complete(grant)
+
+    await b.submit(7, target, slot=2, non_alloc=1)
+    start = b.cycle
+    # Existing pins alone must not relax the way-zero policy.
+    await b.tick(32)
+    assert retries and not fills
+    turns = 0
+    if len(pins) == 1:
+        # No sibling sector can hold a second pin across this one's release.
+        await b.complete(pins.pop())
+    else:
+        # Renew one hit at a time. Way zero stays pinned through allocation.
+        while not fills and b.cycle - start < 128:
+            slot = turns % 2
+            await b.complete(pins[slot])
+            pins[slot] = await read(slot)
+            turns += 1
+        assert fills and turns
+
+    waiting = await b.take_grant()
+    assert len(set(retries)) == 1 and not b.get("o_fatal")
+    assert waiting[1] == b.demand(7, target, slot=2, non_alloc=1)[0]
+    assert waiting[2] == retries[0] and waiting[3:] == (target, b.expected(target), 0)
+    restricted = (1 << len(dut.streaming_exclude)) - 2
+    assert masks == [restricted] * len(retries) + [0 if turns else restricted]
+    assert len(b.allocations) == 3 and len(fills) == 1
+    assert b.allocations[2][0] == target
+    assert (b.allocations[2][1] != 0) == bool(turns)
+    assert fills[0] - start < (128 if turns else 64)
+    assert b.cycle - start < 128
+    await b.complete(waiting)
+    for pin in pins:
+        await b.complete(pin)
+    assert len(delays) == turns + b.line // 32 + 1 and max(delays) < 128
+
+
+@cocotb.test()
+async def sc_checks_exact_reservation_and_consumes_it(dut: Any) -> None:
+    """Check width, byte address, acquisition, second SC and an intervening cut."""
+    b = Home(dut)
+    await b.reset()
+    address = 0x80000100
+    await b.read(address)
+
+    async def attempt(offset: int, size: int, success: bool) -> None:
+        q, packet = b.demand(4, address, slot=2, offset=offset, sc_size=size)
+        await b.set(i_d_valid=1, i_d=packet)
+        await b.wait("o_d_ready")
+        await b.tick()
+        await b.set(i_d_valid=0)
+        for wrong in (
+            (0, q ^ 2, address, offset, size),
+            (0, q, address, offset ^ 8, size),
+            (0, q, address, offset, size ^ 1),
+        ):
+            try:
+                b.check_sc(*wrong)
+            except AssertionError:
+                continue
+            raise AssertionError(f"accepted malformed CheckSC {wrong}")
+        grant = await b.take_grant()
+        assert grant[0] == (2 if success else 5)
+        assert b.reservation is None
+        await b.complete(grant, written=success)
+        if success:
+            b.set_modified(address, b.value(address))
+
+    b.reserve(address + 8, 2)
+    await attempt(8, 3, False)
+    b.reserve(address + 16, 3)
+    await attempt(8, 3, False)
+    b.reserve(address + 8, 2)
+    await attempt(8, 2, True)
+    await attempt(8, 2, False)
+    b.reserve(address + 8, 3)
+    grant = await b.start(8, address, 0x71, 1)
+    await b.finish(grant, written=True)
+    await attempt(8, 3, False)

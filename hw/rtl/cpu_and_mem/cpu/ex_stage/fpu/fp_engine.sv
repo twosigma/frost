@@ -37,8 +37,9 @@
   only in iteration counts, exponent limits and the column where rounding
   happens (59 for double, 88 for single). Rounding happens once, from R's full
   contents, at the result precision. Half precision (Zfhmin) is a third
-  precision of the format conversions only: its fraction loads at [111:102]
-  and it rounds at column 101.
+  precision for format conversions. Its hidden bit loads at column 111 and
+  its ten fraction bits at [110:101]. It rounds at column 101. Widening H to S or D
+  and S to D skips the rounding increment and carry check after normalization.
 
   Multiply takes the 106-bit significand product from a pipelined DSP-tiled
   multiplier (dsp_tiled_multiplier_unsigned, 53 x 53) started in decode, and
@@ -1916,7 +1917,10 @@ module fp_engine (
 
     unique case (state_q)
       ST_IDLE: begin
+        // Make the idle self-loop explicit so late issue readiness selects
+        // the next state without feeding the shared enable for iterative states.
         if (i_start) state_d = ST_DEC1;
+        else state_d = ST_IDLE;
       end
 
       ST_DEC1: begin
@@ -2461,7 +2465,10 @@ module fp_engine (
             riscv_pkg::fp_compute_round_up(rm_q, rb_guard, rb_round, rb_sticky, rb_lsb, sr_q);
         // inexact_q is zero here except after FROUND's integer rounding.
         inexact_d = rb_guard || rb_round || rb_sticky || inexact_q;
-        state_d = ST_BE_ROUND;
+        // Widening a finite value is exact, including a source subnormal
+        // after normalization. No increment or carry can change the result.
+        if (dec_q.cls == CL_F2F && (dec_q.src_h || dec_q.dst_d)) state_d = ST_BE_PACK;
+        else state_d = ST_BE_ROUND;
       end
 
       ST_BE_ROUND: begin
@@ -2565,6 +2572,9 @@ module fp_engine (
 
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin
+    if (reset_seen_q && i_rst_n && state_q == ST_BE_RPREP && state_d == ST_BE_PACK) begin
+      p_exact_widen : assert (!(rb_guard || rb_round || rb_sticky || inexact_q || r_q[112]));
+    end
     if (reset_seen_q && i_rst_n && i_start && (state_q != ST_IDLE)) begin
 `ifdef FROST_SIM_ASSERTIONS
       assert (1'b0) else

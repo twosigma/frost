@@ -272,4 +272,17 @@ module pd_history_twin_side (
   assign state.retired_fold = history.retired_dir_fold_q;
   assign state.early_fold = history.early_dir_fold_q;
 `endif
+`ifdef PD_JAL_LEGACY_PROOF
+  // The original candidate can decode a JAL. Can it write its history?
+  logic f_started = 0;
+  always_ff @(posedge i_clk) begin
+    f_started <= 1;
+    if (!f_started) assume (i.pipeline_ctrl.reset);
+    if (f_started && !i.pipeline_ctrl.reset && history.pd_accept_q &&
+        $onehot(cf) && cond_branch == 0 && jalr == 0) begin
+      c_legacy_decode : cover (1'b1);
+      c_legacy_save : cover (history.pd_entry_pending);
+    end
+  end
+`endif
 endmodule

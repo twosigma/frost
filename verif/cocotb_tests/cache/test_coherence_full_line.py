@@ -18,17 +18,32 @@ Each test drives scalar stores the way the store queue launches them: on the
 cycle after the readiness they use, at the store queue's cadence, with
 i_write_more set while another committed store follows. A 64-byte block that
 the stores cover completely acquires with GetMZero and installs without a
-memory read; a partial block fills as before. Every test checks every byte's
-final value through the L1D and through the agent port.
+memory read. A partial block fills as before. The stream tests check final
+values through the L1D and the agent port. The directed pair case checks
+both installation edges and a queued reader before any reload.
 """
 
+import os
 import random
 from collections import Counter
 from typing import Any
 
 import cocotb
+import pytest
 
+from cocotb_tests.cache.sector_race import RaceCluster
+
+from cocotb_tests.cache.fence_pair import (
+    STORES,
+    UPPER,
+    X,
+    Z,
+    PairTrace,
+    backing,
+    check_words,
+)
 from cocotb_tests.cache.test_coherence_cbo_zero import BLOCK, ZeroCluster, line_pattern
+from cocotb_tests.cache.test_coherence_cluster_fill_cycle import take_response
 from cocotb_tests.cache.test_coherence_home import unpack
 
 MASK64 = (1 << 64) - 1
@@ -170,6 +185,10 @@ def block_stores(
     return [(block + offset, dword(seed, offset), 0xFF) for offset in offsets]
 
 
+class FullRace(FullCluster, RaceCluster):
+    """Record home and installation edges during directed DMA races."""
+
+
 @cocotb.test()
 async def partial_stream_preserves_independent_lookahead(dut: Any) -> None:
     """Overlap two partial blocks while preserving every untouched byte."""
@@ -299,39 +318,45 @@ async def dma_meets_the_block(dut: Any) -> None:
     the block was acquired without a fill, so a DMA write to it must come after
     the stores, and its bytes must survive.
     """
-    b = FullCluster(dut)
+    b = FullRace(dut)
     await b.reset()
     nofill = 0
-    for delay in range(0, 60, 4):
-        block = 0x80050000 + 0x400 * delay
-        b.preload(block, 0xA0 + delay)
-        written = line_pattern(32, 0x5A + delay)
-        stores = block_stores(block, 0xB0 + delay)
-        if delay % 8 == 0:
-            # A read of the upper sector between the stores of the two
-            # sectors: the old bytes. It fills the line in the home, so this
-            # block reads memory.
-            await b.stream(stores[:4])
-            data = await b.dma(block + 32)
-            assert data & MASK64 == b.expect[block + 32], f"delay {delay}: {data:#x}"
-            await b.stream(stores[4:])
-        else:
-            await b.stream(stores)
-        await b.tick(delay)
-        await b.dma(block + 32, written)
-        await b.drain()
-        upper = await b.read(block + 32)
-        kept = upper == written & MASK64
-        assert kept or upper == b.expect[block + 32], f"delay {delay}: {upper:#x}"
-        reads = b.reads_of(block)
-        if reads == 0:
-            nofill += 1
-            assert kept, f"delay {delay}: the stores were performed after the DMA write"
-        if kept:
-            for word in range(4):
-                b.expect[block + 32 + 8 * word] = (written >> (64 * word)) & MASK64
-        await b.check(block)
+    for prior_read in (False, True):
+        for delay in range(64):
+            block = 0x80050000 + 0x400 * (delay + 64 * int(prior_read))
+            b.preload(block, 0xA0 + delay)
+            written = line_pattern(32, 0x5A + delay)
+            stores = block_stores(block, 0xB0 + delay)
+            if prior_read:
+                await b.stream(stores[:4])
+                old = sum(b.expect[block + 32 + 8 * i] << (64 * i) for i in range(4))
+                assert await b.dma(block + 32) == old
+                await b.stream(stores[4:])
+            else:
+                await b.stream(stores)
+            await b.tick(delay)
+            await b.dma(block + 32, written)
+            await b.drain()
+            await b.finish_race()
+            sectors = [
+                sum(b.expect[block + offset + 8 * i] << (64 * i) for i in range(4))
+                for offset in (0, 32)
+            ]
+            expected = b.images(
+                block + 32,
+                sectors[1],
+                written,
+                read=False,
+                label="with read" if prior_read else "without read",
+            )
+            if b.reads_of(block) == 0:
+                nofill += 1
+                assert expected == {written}, (
+                    f"delay {delay}: the stores were performed after the DMA write"
+                )
+            await b.check_images(block, {0: {sectors[0]}, 32: expected})
     assert nofill > 0
+    dut._log.info("Home order %s", b.bins)
 
 
 @cocotb.test()
@@ -372,19 +397,39 @@ async def streams_through_evictions(dut: Any) -> None:
         await b.check(block)
 
 
+class ServiceCluster(FullCluster):
+    """Count the home's service-instrumented DMA acceptance pulses."""
+
+    def __init__(self, dut: Any) -> None:
+        """Start with no observed DMA acceptances."""
+        super().__init__(dut)
+        self.dma_accepts = 0
+
+    async def tick(self, count: int = 1) -> None:
+        """Sample the registered acceptance pulse after each cycle."""
+        for _ in range(count):
+            await super().tick()
+            # dma_accepted sits immediately above the original write costs.
+            self.dma_accepts += (self.get("o_l2_write_perf") >> 8) & 1
+
+
 @cocotb.test()
 async def stream_cycles_with_and_without_hint(dut: Any) -> None:
-    """Report cycles for a memset-like stream with and without i_write_more."""
-    b = FullCluster(dut)
+    """Time each hint workload and check the data in the paired service builds."""
+    service = os.environ.get("FROST_FULL_LINE_SERVICE_COUNTERS")
+    b = FullCluster(dut) if service is None else ServiceCluster(dut)
     await b.reset()
     # A large home clears its tags one set per cycle after reset.
     await b.tick(2500)
     b.read_delay = 60
     results = []
+    unchecked = []
+    checked = 0
+    blocks_per_stream = 32
     for more in (False, True):
         for gap in (3, 1):
             base = 0x80100000 + (0x10000 if more else 0) + (0x8000 if gap == 1 else 0)
-            blocks = [base + 0x40 * n for n in range(32)]
+            blocks = [base + 0x40 * n for n in range(blocks_per_stream)]
             stores = [s for n, blk in enumerate(blocks) for s in block_stores(blk, n)]
             start = b.cycle
             twins = b.twin_installs
@@ -395,10 +440,11 @@ async def stream_cycles_with_and_without_hint(dut: Any) -> None:
                 f"more={int(more)} gap={gap} cycles={b.cycle - start} "
                 f"twins={b.twin_installs - twins} reads={len(b.memory_reads) - reads}"
             )
+            unchecked.extend(blocks)
     # Word stores: sixteen per block.
     for gap in (3, 1):
         base = 0x80140000 + (0x8000 if gap == 1 else 0)
-        blocks = [base + 0x40 * n for n in range(32)]
+        blocks = [base + 0x40 * n for n in range(blocks_per_stream)]
         stores = [
             (
                 blk + 4 * i,
@@ -419,6 +465,38 @@ async def stream_cycles_with_and_without_hint(dut: Any) -> None:
         )
         for blk in blocks[:2]:
             await b.check(blk)
+            checked += 1
+        unchecked.extend(blocks[2:])
+
+    if isinstance(b, ServiceCluster):
+        for blk in unchecked:
+            await b.check(blk)
+            checked += 1
+        await b.drain()
+        await b.tick(32)
+        assert not b.responses and not any(
+            b.get(signal)
+            for signal in (
+                "o_mem_req_valid",
+                "o_read_valid",
+                "o_agent_g_valid",
+                "o_agent_u_valid",
+            )
+        ), "store stream left requests or responses pending"
+        expected_blocks = 6 * blocks_per_stream
+        assert checked == expected_blocks, (
+            f"checked {checked} of {expected_blocks} blocks"
+        )
+        expected_accepts = 2 * expected_blocks if service == "1" else 0
+        assert b.dma_accepts == expected_accepts, (
+            f"home DMA service pulses {b.dma_accepts} != {expected_accepts}"
+        )
+        dut._log.info(
+            "FULL_LINE_SERVICE enabled=%s blocks_checked=%d dma_accepted=%d",
+            service,
+            checked,
+            b.dma_accepts,
+        )
     for line in results:
         dut._log.info("FULL_LINE_PERF %s", line)
 
@@ -620,3 +698,100 @@ async def reset_during_holds(dut: Any) -> None:
         wanted += ["pair:pair_wait", "lookahead:look_held"]
     for term in wanted:
         assert at_reset[term], f"no reset with {term}: {dict(at_reset)}"
+
+
+class PairCluster(FullCluster):
+    """Run the store stream with just the response for Z held out of service."""
+
+    def __init__(self, dut: Any, reader: bool) -> None:
+        """Use the same DMA identity as Cluster.dma."""
+        super().__init__(dut)
+        self.trace = PairTrace(dut, dut.hart, dut.home, reader, 13)
+        self.memory = {block: backing(block) for block in (X, Z & -64)}
+
+    async def tick(self, count: int = 1) -> None:
+        """Keep all eligible replies flowing, as in the delayed fill test."""
+        for _ in range(count):
+            if self.get("i_rst"):
+                await super().tick()
+                continue
+            t = self.trace
+            response = take_response(
+                self.responses, self.cycle, not t.release_due(), Z & -64
+            )
+            t.cycle = self.cycle
+            if response and not response[1] & 16 and response[3] == Z & -64:
+                t.event("Z return", f"id={response[1]}")
+            self.cut_age = self.cut_age + 1 if self.get("o_cut_inval_valid") else 0
+            await self.set(
+                i_mem_resp_valid=int(response is not None),
+                i_mem_resp_id=response[1] if response else 0,
+                i_mem_resp_data=response[2] if response else 0,
+                i_cut_admit_ready=1,
+                i_cut_inval_done=int(self.cut_age >= 3),
+                i_read_ready=1,
+            )
+            if self.get("i_agent_valid") and self.get("o_agent_ready"):
+                t.event("agent")
+            t.observe(self.cycle)
+            if self.get("o_mem_req_valid") and self.get("i_mem_req_ready"):
+                addr = self.get("o_mem_req_addr")
+                ident = self.get("o_mem_req_id")
+                write = self.get("o_mem_req_write")
+                if write:
+                    mask = self.get("o_mem_req_mask")
+                    data = self.get("o_mem_req_data")
+                    for i in range(self.line):
+                        if mask >> i & 1:
+                            bits = 255 << (8 * i)
+                            self.memory[addr] = (self.memory[addr] & ~bits) | (
+                                data & bits
+                            )
+                reply = (self.cycle + 1, ident, self.memory[addr], addr)
+                if not write and addr == Z & -64:
+                    t.event("Z read", f"id={ident}")
+                self.responses.append(reply)
+            await self.set(i_clk=1)
+            await self.set(i_clk=0)
+            self.cycle += 1
+            assert not self.get("o_fatal")
+            t.check_drain(True)
+            if self.cycle >= 32768:
+                t.timeout("run limit")
+
+    async def wait(self, signal: str, value: int = 1, limit: int = 32768) -> None:
+        """Let the per-edge setup and drain bounds also cover Cluster.dma."""
+        await super().wait(signal, value, limit)
+
+
+@cocotb.test()
+async def fence_pair_upper_put_behind_reader(dut: Any) -> None:
+    """Replace a dirty upper sector while a borrowed pair waits behind Z."""
+    if (
+        int(dut.L1D_MISSES.value),
+        int(dut.L1D_CACHE_BYTES.value),
+        int(dut.L1D_WAYS.value),
+        int(dut.LINK_STAGES.value),
+        int(dut.LINE_BYTES.value),
+    ) != (3, 128, 1, 0, 64):
+        pytest.skip("requires the direct-link coherence_full_line_pressure geometry")
+    assert int(dut.HOME_CACHE_BYTES.value) == 512 and int(dut.HOME_WAYS.value) == 4
+    assert int(dut.L1D_FULL_LINE.value) and not int(dut.L1D_STREAM_PREFETCH.value)
+    for reader in (False, True):
+        b = PairCluster(dut, reader)
+        await b.reset()
+        events = b.trace.events
+        await b.stream([(*STORES[0], 255)])
+        while "old U" not in events:
+            await b.tick()
+        await b.stream([(*STORES[1], 255)])
+        while "Z read" not in events:
+            await b.tick()
+        await b.stream([(addr, word, 255) for addr, word in STORES[2:]], gap=1)
+        while "X G" not in events:
+            await b.tick()
+        if reader:
+            check_words(UPPER, await b.dma(UPPER))
+        while "drained" not in events:
+            await b.tick()
+        await b.tick(32)

@@ -123,6 +123,8 @@ endif
 ifeq ($(SAVABLE),1)
 VERILATOR_FLAGS += --savable
 NATIVE_DEFINES += -DFROST_NATIVE_SAVABLE
+CHECKPOINT_LDFLAGS := -lcrypto
+CHECKPOINT_BUILD := $(MODEL_DIR)/checkpoint_build.h
 else ifneq ($(SAVABLE),0)
 $(error SAVABLE must be 0 or 1 (got '$(SAVABLE)'))
 endif
@@ -145,7 +147,7 @@ STATIC_RUNTIME_LDFLAGS :=
 ifeq ($(STATIC_RUNTIME),1)
 STATIC_RUNTIME_LDFLAGS := -static-libstdc++ -static-libgcc -Wl,-Bstatic -latomic -Wl,-Bdynamic -Wl,--as-needed
 endif
-EFFECTIVE_LDFLAGS := $(strip $(STATIC_RUNTIME_LDFLAGS) $(NATIVE_LDFLAGS))
+EFFECTIVE_LDFLAGS := $(strip $(STATIC_RUNTIME_LDFLAGS) $(NATIVE_LDFLAGS) $(CHECKPOINT_LDFLAGS))
 ifneq ($(EFFECTIVE_LDFLAGS),)
 VERILATOR_FLAGS += -LDFLAGS "$(EFFECTIVE_LDFLAGS)"
 endif
@@ -171,6 +173,12 @@ RUN_ARGS := \
 	--threads "$(THREADS)" \
 	--stop "$(STOP_MARKER)" \
 	--drain "$(DRAIN_CYCLES)"
+
+# A successful app run must match the requested workload, even when a
+# different image could print the same stop marker.
+ifneq ($(filter hello_world coremark,$(APP)),)
+RUN_ARGS += --expect "$(APP)"
+endif
 
 ifneq ($(strip $(MAX_CYCLES)),)
 RUN_ARGS += --max-cycles "$(MAX_CYCLES)"
@@ -210,7 +218,26 @@ ifneq ($(THREADS),1)
 	python3 "$(MTASK_ID_FIXER)" "$(MODEL_DIR)"
 endif
 
-$(MODEL_BIN): $(MODEL_DIR)/Vtop.mk $(ROOT)/hw/sim/native/main.cpp $(ROOT)/hw/sim/native/coremark_report.h $(ROOT)/hw/sim/sim_assertions.cpp
+ifeq ($(SAVABLE),1)
+# Embed the actual source contents (including local edits) and elaboration
+# options. Regenerate after Verilation so the dependency list includes all
+# RTL, nested file lists, includes and any extra Verilator inputs.
+$(CHECKPOINT_BUILD): $(MODEL_DIR)/Vtop.mk $(CONFIG_STAMP) FORCE
+	@set -euo pipefail; \
+	tmp=$$(mktemp "$@.XXXXXX"); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	deps=$$(sed 's/^[^:]*: //' "$(MODEL_DIR)/Vtop__ver.d"); \
+	test -n "$$deps"; \
+	source_hash=$$(sha256sum "$(ROOT)"/hw/sim/native/{Makefile,main.cpp,coremark_report.h} \
+		"$(ROOT)/hw/sim/sim_assertions.cpp" \
+		"$(MTASK_ID_FIXER)" $$deps | sha256sum | cut -d' ' -f1); \
+	model_hash=$$(sha256sum "$(CONFIG_STAMP)" | cut -d' ' -f1); \
+	printf '#define FROST_SOURCE_SHA256 "%s"\n#define FROST_MODEL_SHA256 "%s"\n' \
+		"$$source_hash" "$$model_hash" > "$$tmp"; \
+	if ! cmp -s "$$tmp" "$@"; then mv "$$tmp" "$@"; fi
+endif
+
+$(MODEL_BIN): $(MODEL_DIR)/Vtop.mk $(CHECKPOINT_BUILD) $(ROOT)/hw/sim/native/main.cpp $(ROOT)/hw/sim/native/coremark_report.h $(ROOT)/hw/sim/sim_assertions.cpp
 	$(MAKE) -C "$(MODEL_DIR)" -f Vtop.mk -j"$(NUMBER_OF_CPU_CORES)" \
 		OPT_FAST="$(CXX_OPT_FAST)" \
 		OPT_SLOW="$(CXX_OPT_SLOW)" \

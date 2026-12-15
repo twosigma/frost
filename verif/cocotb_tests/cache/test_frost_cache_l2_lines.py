@@ -25,17 +25,21 @@ those transfers and against the L2's tag-stage decisions on a line's writes.
 """
 
 from collections import deque
+import os
 from collections.abc import Iterable
 from typing import Any
 
 import cocotb
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.cache.line_scoreboard import drained, ports
 from cocotb_tests.cache.test_frost_cache import (
     BASE_ADDR,
+    CLOCK_PERIOD_NS,
     LINE_BYTES,
     ReferenceModel,
     _copy_perf_counts,
+    _l2_ways_state,
     _monitor_perf_events,
     _new_perf_counts,
     _perf_field,
@@ -76,6 +80,7 @@ RESET_BASE = BASE_ADDR + 0xD00000
 SLOTS_BASE = BASE_ADDR + 0xD40000
 WRITE_FILL_BASE = BASE_ADDR + 0xE40000
 WRITE_WAIT_BASE = BASE_ADDR + 0xE80000
+VICTIM_BASE = BASE_ADDR + 0xEC0000
 
 
 async def _setup(dut: Any) -> None:
@@ -441,6 +446,7 @@ class WriteDecisions:
 
 
 @cocotb.test()
+@drained
 async def test_halves_share_one_fill_and_a_reader_past_the_seats_waits(
     dut: Any,
 ) -> None:
@@ -502,6 +508,7 @@ async def test_halves_share_one_fill_and_a_reader_past_the_seats_waits(
 
 
 @cocotb.test()
+@drained
 async def test_dirty_writeback_missing_in_l2_fills_then_merges(dut: Any) -> None:
     """A dirty 32-byte writeback whose line the L2 lacks fills, then merges.
 
@@ -521,7 +528,7 @@ async def test_dirty_writeback_missing_in_l2_fills_then_merges(dut: Any) -> None
         _ddr_put_line(dut, model, a, whole)
         new = _pattern(7 + k)
 
-        # A whole-line store allocates in the L1D without a fill; the walker
+        # Four dword stores dirty the L1D sector. The walker
         # reads of new lines of its L2 set make sure the L2 lacks the line.
         model.write_line(dirty, new, FULL)
         await _port_transaction(
@@ -550,6 +557,7 @@ async def test_dirty_writeback_missing_in_l2_fills_then_merges(dut: Any) -> None
 
 
 @cocotb.test()
+@drained
 async def test_writeback_waits_behind_the_lines_read_fill(dut: Any) -> None:
     """A 32-byte writeback that arrives while its line's read fill is out waits.
 
@@ -609,6 +617,7 @@ async def test_writeback_waits_behind_the_lines_read_fill(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_both_halves_written_back_separately_combine(dut: Any) -> None:
     """Writebacks of both halves combine in one L2 line and leave as one write.
 
@@ -627,7 +636,7 @@ async def test_both_halves_written_back_separately_combine(dut: Any) -> None:
         new_lo, new_hi = _pattern(20 + k), _pattern(30 + k)
         if not held:
             await _read(dut, "wup", a)  # the line becomes resident in the L2
-        # Whole-line stores allocate in the L1D without a fill.
+        # Store both sectors using legal dword strobes.
         model.write_line(a, new_lo, FULL)
         model.write_line(b, new_hi, FULL)
         await _port_transaction(dut, "up", write=True, addr=a, wdata=new_lo, wstrb=FULL)
@@ -669,6 +678,7 @@ async def test_both_halves_written_back_separately_combine(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_dma_writes_change_only_their_half(dut: Any) -> None:
     """DMA writes, whole and four-byte like NIC status words, keep the other half.
 
@@ -829,6 +839,7 @@ async def test_dma_writes_change_only_their_half(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_l2_orders_both_halves_in_acceptance_order(dut: Any) -> None:
     """A read between two DMA writes of one line sees the first, not the second.
 
@@ -878,6 +889,7 @@ async def test_l2_orders_both_halves_in_acceptance_order(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
     """Many misses on both halves of many lines are in flight at the AXI port.
 
@@ -914,11 +926,19 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
     for port, req_id, addr in plan:
         got = (await cols[port].wait_for(req_id))[1]
         assert got == model.read_line(addr), f"{port} id {req_id} @0x{addr:08x}"
-    num_mshr = int(_l2(dut).NUM_MSHR.value)
+    args = dict(
+        arg[2:].split("=", 1)
+        for arg in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
+        if arg.startswith("-G") and "=" in arg
+    )
+    num_mshr = int(args.get("L2_NUM_MSHR", "4"))
+    reorder = int(args.get("MEM_REORDER", "0"))
+    assert int(_l2(dut).NUM_MSHR.value) == num_mshr
+    assert int(dut.MEM_REORDER.value) == reorder
     assert mon.max_outstanding_reads >= min(num_mshr, 4), (
         f"at most {mon.max_outstanding_reads} reads were outstanding"
     )
-    if int(dut.MEM_REORDER.value):
+    if reorder:
         assert mon.out_of_order_reads > 0, "no read completed out of order"
     for col in cols.values():
         col.stop()
@@ -928,6 +948,7 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_fence_writes_back_into_lines_the_l2_lacks(dut: Any) -> None:
     """fence.i completes while its writebacks' L2 fills are still pending.
 
@@ -979,21 +1000,9 @@ async def test_fence_writes_back_into_lines_the_l2_lacks(dut: Any) -> None:
     mon.stop()
 
 
-@cocotb.test()
-async def test_refill_waits_for_the_lines_writeback(dut: Any) -> None:
-    """A line evicted dirty is fetched again only after its writeback lands.
-
-    With the bridge held, a read of a new line of its L2 set evicts a dirty
-    L2 line into a writeback slot, and a read of the line's other half then
-    misses. That
-    miss must not read DDR until the writeback has been acknowledged, and
-    the line must not be written back twice.
-    """
-    await _setup(dut)
-    mon = AxiMonitor(dut)
-    model = ReferenceModel()
+async def _prepare_dirty_victim(dut: Any, model: ReferenceModel, a: int) -> None:
+    """Leave a modified low half and the original high half in the next L2 victim."""
     _, _, whole = _two_halves(130)
-    a, b = _half(REFILL_BASE + 3 * L2_LINE_BYTES)
     _ddr_put_line(dut, model, a, whole)
     new = _pattern(131)
     model.write_line(a, new, FULL)
@@ -1001,6 +1010,226 @@ async def test_refill_waits_for_the_lines_writeback(dut: Any) -> None:
     await _evict_from_l1d(dut, [a])  # the L2 now holds the line dirty
     # Read new lines of its L2 set until the set's next miss would evict it.
     await make_l2_next_victim(dut, a)
+
+
+@cocotb.test()
+async def component_install_before_victim_acceptance(dut: Any) -> None:
+    """Check both halves at victim capture, physical row reuse and downstream acceptance."""
+    budget = 2048 * CLOCK_PERIOD_NS
+    await cocotb.triggers.with_timeout(_setup(dut), budget, "ns")
+    mon = AxiMonitor(dut)
+    model = ReferenceModel()
+    geom = cache_geometry(dut)
+    x = VICTIM_BASE + 3 * L2_LINE_BYTES
+    y = x + geom.l2_way_bytes
+    await cocotb.triggers.with_timeout(
+        _prepare_dirty_victim(dut, model, x), budget, "ns"
+    )
+    image = model.read_line(x) | (model.read_line(x + LINE_BYTES) << 256)
+    replacement = _two_halves(170)[2]
+    _ddr_put_line(dut, model, y, replacement)
+    # The cache model already includes the store. Commit it to the backing
+    # image only at B, even if the behavioral DDR updates its words earlier.
+    backing = {x: _two_halves(130)[2], y: replacement}
+    assert _ddr_get_line(dut, x) == backing[x] != image
+    way = _l2_ways_state(dut, x).index((True, True, x // geom.l2_way_bytes))
+    index = geom.l2_set(x)
+    row = way * (geom.l2_way_bytes // L2_LINE_BYTES) + index
+    l2 = _l2(dut)
+    l1d = dut.cache_hierarchy.hart_cache.l1_cache
+    ram = l2.gen_data_array.data_array.gen_ultra_storage.memory[row]
+    assert int(ram.value) == image
+    assert not int(l2.wb_valid.value) and not int(l2.mshr_valid.value)
+    latency = int(dut.L2_DATA_WRITE_LATENCY.value)
+    full = (1 << L2_LINE_BYTES) - 1
+    edges: dict[str, int] = {}
+    pending: dict[int, tuple[str, int]] = {}
+    wb = -1
+
+    def record(event: str) -> None:
+        assert event not in edges, (event, edges)
+        edges[event] = mon.cycle
+        dut._log.info("L2 edge %d %s", mon.cycle, event)
+
+    async def observe() -> None:
+        nonlocal wb
+        while True:
+            await FallingEdge(dut.i_clk)
+            await ReadOnly()
+            assert not int(dut.o_fatal_error.value)
+            if (
+                int(l1d.i_up_req_valid.value)
+                and int(l1d.i_up_req_probe.value)
+                and int(l1d.o_up_req_ready.value)
+            ):
+                probe = int(l1d.i_up_req_addr.value)
+                if probe & -L2_LINE_BYTES == x:
+                    assert edges["B"] < mon.cycle
+                record(f"probe {probe:#x}")
+            if int(l2.w_allocs_wb.value):
+                assert int(l2.w_victim_line.value) == x >> 6
+                assert int(l2.w_line_q.value) == y >> 6
+                assert (int(l2.w_set_q.value), int(l2.w_way_q.value)) == (index, way)
+                wb = int(l2.w_wb_q.value)
+                record("displace X")
+            if int(l2.rp_out_valid.value) and int(l2.rp_out_victim.value):
+                assert (
+                    int(l2.rp_out_wb.value) == wb and int(l2.data_rdata.value) == image
+                )
+                record("capture")
+            if int(l2.mshr_write_fire.value):
+                slot = int(l2.fw_sel_q.value)
+                if int(l2.mshr_line_q[slot].value) == y >> 6:
+                    assert (int(l2.fw_set_q.value), int(l2.fw_way_q.value)) == (
+                        index,
+                        way,
+                    )
+                    assert int(l2.data_row_we.value) and int(l2.data_waddr.value) == row
+                    assert (
+                        int(l2.data_wbyte_en.value) == full
+                        and int(l2.data_wdata.value) == replacement
+                    )
+                    assert edges["capture"] < mon.cycle and edges["held"] <= mon.cycle
+                    record("row write")
+
+            valid = int(dut.stack_down_req_valid.value)
+            ready = int(dut.stack_down_req_ready.value)
+            write = valid and int(dut.stack_down_req_write.value)
+            addr = int(dut.stack_down_req_addr.value)
+            ident = int(dut.stack_down_req_id.value)
+            if "held" in edges and "write" not in edges:
+                assert write, "victim write withdrawn"
+            if write:
+                assert (
+                    addr == x and ident == (1 << (len(dut.stack_down_req_id) - 1)) | wb
+                )
+                assert int(dut.stack_down_req_wstrb.value) == full
+                assert int(dut.stack_down_req_wdata.value) == image
+                if not ready and "held" not in edges:
+                    record("held")
+            if valid and ready:
+                assert ident not in pending and addr in (x, y)
+                event = "write" if write else "refetch" if addr == x else "read Y"
+                if event == "refetch":
+                    assert edges["B"] < mon.cycle
+                record(event)
+                pending[ident] = event, addr
+                dut._log.info("L2 request id=%d addr=%#x", ident, addr)
+            if int(dut.stack_down_resp_valid.value):
+                assert not int(dut.i_down_response_error.value)
+                event, line = pending.pop(int(dut.stack_down_resp_id.value))
+                if event == "write":
+                    assert int(l2.resp_is_wb.value)
+                    backing[line] = image
+                    record("B")
+                else:
+                    assert int(dut.stack_down_resp_rdata.value) == backing[line]
+                    record(event + " return")
+            if int(dut.axi_bvalid.value):
+                assert not int(dut.axi_bresp.value)
+                if int(dut.axi_bready.value):
+                    record("AXI B")
+            for port in ("wup", "iup"):
+                if int(getattr(dut, f"o_{port}_resp_valid").value):
+                    assert not int(getattr(dut, f"o_{port}_resp_error").value)
+                    record(
+                        f"{port} response {int(getattr(dut, f'o_{port}_resp_id').value)}"
+                    )
+
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            if "capture" in edges and "B" not in edges:
+                assert int(l2.wb_valid.value) == 1 << wb
+                assert int(l2.wb_line_q[wb].value) == x >> 6
+                assert int(l2.wb_data_q[wb].value) == image
+            if "visible" not in edges:
+                if (
+                    "row write" in edges
+                    and mon.cycle == edges["row write"] + latency - 1
+                ):
+                    assert int(ram.value) == replacement
+                    record("visible")
+                else:
+                    assert int(ram.value) == image
+
+    wup, iup = _Collector(dut, "wup"), _Collector(dut, "iup")
+    monitor = cocotb.start_soon(observe())
+    mark = mon.cycle
+
+    async def install() -> None:
+        await _hold(dut, 1)
+        await _fire(dut, "wup", write=False, addr=y, req_id=1)
+        while not int(dut.stack_down_req_valid.value):
+            await FallingEdge(dut.i_clk)
+        assert await _release_downstream_once(dut) == (True, False, y)
+        assert (await wup.wait_for(1))[1] == model.read_line(y)
+        while "visible" not in edges:
+            await FallingEdge(dut.i_clk)
+        # A fresh hit on the other half checks the installed row independently of the fill.
+        await _fire(dut, "wup", write=False, addr=y + LINE_BYTES, req_id=2)
+        assert (await wup.wait_for(2))[1] == model.read_line(y + LINE_BYTES)
+        await _fire(dut, "iup", write=False, addr=x + LINE_BYTES, req_id=1)
+        while not (slots := _l2_slots_for(dut, x)):
+            await FallingEdge(dut.i_clk)
+        assert len(slots) == 1 and int(l2.mshr_wb_wait_q[slots[0][0]].value) == 1 << wb
+        assert "write" not in edges and _ddr_get_line(dut, x) == backing[x]
+
+    async def drain() -> None:
+        assert (await iup.wait_for(1))[1] == model.read_line(x + LINE_BYTES)
+        await _fire(dut, "wup", write=False, addr=x, req_id=3)
+        assert (await wup.wait_for(3))[1] == model.read_line(x)
+        while int(l2.wb_valid.value) or int(l2.mshr_valid.value):
+            await FallingEdge(dut.i_clk)
+
+    try:
+        await cocotb.triggers.with_timeout(install(), 1024 * CLOCK_PERIOD_NS, "ns")
+    finally:
+        await _hold(dut, 0)
+    await cocotb.triggers.with_timeout(drain(), budget, "ns")
+    await _settle(dut, 64)
+    assert (
+        edges["visible"]
+        < edges["write"]
+        < edges["AXI B"]
+        < edges["B"]
+        < edges["refetch"]
+        < edges["refetch return"]
+        < edges["iup response 1"]
+    )
+    assert (
+        not pending and not any(wup.pending.values()) and not any(iup.pending.values())
+    )
+    assert len(mon.writes_of(x, mark)) == len(mon.reads_of(x, mark)) == 1
+    [(aw, ident, offset)] = [entry for entry in mon.writes if entry[0] > mark]
+    assert offset == x - BASE_ADDR and aw < edges["AXI B"]
+    assert [data for c, data in mon.write_data if c > mark] == [image]
+    assert [entry for entry in mon.write_done if entry[0] > mark] == [
+        (edges["AXI B"], ident)
+    ]
+    assert not mon.violations and not mon.outstanding_reads
+    assert _ddr_get_line(dut, x) == backing[x] == image
+    dut._log.info("L2 X=%#x Y=%#x set=%d way=%d wb=%d %s", x, y, index, way, wb, edges)
+    monitor.cancel()
+    wup.stop()
+    iup.stop()
+    mon.stop()
+
+
+@cocotb.test()
+@drained
+async def test_refill_waits_for_the_lines_writeback(dut: Any) -> None:
+    """A line evicted dirty is fetched again only after its writeback lands.
+
+    With the bridge held, a read of a new line of its L2 set evicts a dirty
+    L2 line into a writeback slot, and a read of the line's other half then
+    misses. That miss must not read DDR until the writeback has been
+    acknowledged, and the line must not be written back twice.
+    """
+    await _setup(dut)
+    mon = AxiMonitor(dut)
+    model = ReferenceModel()
+    a, b = _half(REFILL_BASE + 3 * L2_LINE_BYTES)
+    await _prepare_dirty_victim(dut, model, a)
     evictor = fresh_aliases(a, cache_geometry(dut).l2_way_bytes, 1)[0]
     mark = mon.cycle
     wup, iup = _Collector(dut, "wup"), _Collector(dut, "iup")
@@ -1032,14 +1261,15 @@ async def test_refill_waits_for_the_lines_writeback(dut: Any) -> None:
     assert acks and reads[0] > acks[0], (
         f"the line was read in cycle {reads[0]} before its writeback landed"
     )
-    await _check(dut, model, "wup", a)
     wup.stop()
     iup.stop()
+    await _check(dut, model, "wup", a)
     await mon.assert_clean()
     mon.stop()
 
 
 @cocotb.test()
+@drained
 async def test_reset_with_misses_in_flight(dut: Any) -> None:
     """A reset with fills in flight leaves every line reading its DDR contents.
 
@@ -1058,6 +1288,8 @@ async def test_reset_with_misses_in_flight(dut: Any) -> None:
     await _fire(dut, "iup", write=False, addr=lines[0] + LINE_BYTES, req_id=0)
     await _settle(dut, 30)
     await FallingEdge(dut.i_clk)
+    ports["up"].reset_with_reads(set(range(4)))
+    ports["iup"].reset_with_reads({0})
     dut.i_rst.value = 1
     dut.i_down_hold.value = 0
     dut.i_up_req_valid.value = 0
@@ -1080,6 +1312,7 @@ async def test_reset_with_misses_in_flight(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_many_misses_reach_the_high_miss_slots(dut: Any) -> None:
     """Every port's misses together fill the L2's miss slots.
 
@@ -1149,6 +1382,8 @@ async def test_many_misses_reach_the_high_miss_slots(dut: Any) -> None:
     watcher.cancel()
     dut._log.info(f"peak L2 miss slots in use: {peak[0]} of {num_mshr}")
     assert peak[0] >= min(num_mshr, 12), f"only {peak[0]} miss slots were ever busy"
+    for col in cols.values():
+        col.stop()
     for line in lines:
         for half in _half(line):
             await _check(dut, model, "wup", half)
@@ -1160,6 +1395,7 @@ async def test_many_misses_reach_the_high_miss_slots(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_write_fill_counts_the_writes_that_fetch_their_line(dut: Any) -> None:
     """The write-fill event counts each 32-byte write that fetches its L2 line.
 
@@ -1191,10 +1427,11 @@ async def test_write_fill_counts_the_writes_that_fetch_their_line(dut: Any) -> N
         _ddr_put_line(dut, model, a, whole)
         new = _pattern(210 + k)
         model.write_line(dirty, new, FULL)
-        # A whole-line store allocates in the L1D without reaching the L2.
+        # Displace the clean L2 copy fetched by the first dword store.
         await _port_transaction(
             dut, "up", write=True, addr=dirty, wdata=new, wstrb=FULL
         )
+        await _evict_from_l2(dut, [a])
         mark = mon.cycle
         watch = WriteDecisions(dut, a)
         before = _copy_perf_counts(counts)
@@ -1239,7 +1476,7 @@ async def test_write_fill_counts_the_writes_that_fetch_their_line(dut: Any) -> N
     model.write_line(b, new_hi, FULL)
     await _port_transaction(dut, "up", write=True, addr=a, wdata=new_lo, wstrb=FULL)
     await _port_transaction(dut, "up", write=True, addr=b, wdata=new_hi, wstrb=FULL)
-    await _settle(dut)  # the stores are acknowledged before they install
+    await _evict_from_l2(dut, [a])
     evict_a = await _next_miss_evicts_from_l1d(dut, a)
     evict_b = await _next_miss_evicts_from_l1d(dut, b)
     mark = mon.cycle
@@ -1329,6 +1566,7 @@ async def test_write_fill_counts_the_writes_that_fetch_their_line(dut: Any) -> N
 
 
 @cocotb.test()
+@drained
 async def test_write_read_wait_counts_writes_held_behind_a_read(dut: Any) -> None:
     """The write-read wait events count writes that wait for a read of their line.
 
@@ -1383,7 +1621,7 @@ async def test_write_read_wait_counts_writes_held_behind_a_read(dut: Any) -> Non
         await _port_transaction(
             dut, "up", write=True, addr=dirty, wdata=new, wstrb=FULL
         )
-        await _settle(dut)  # the store is acknowledged before it installs
+        await _evict_from_l2(dut, [a])
         evictor = await _next_miss_evicts_from_l1d(dut, dirty)
         watch = WriteDecisions(dut, a)
         before = _copy_perf_counts(counts)
