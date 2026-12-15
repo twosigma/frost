@@ -3,7 +3,8 @@
     "3f0dfa615012f6707b0ed498f272ed275b003af0",
     "0d22c6a3965b447c3217a3fff92c5cd62aedf400",
     "06ee14d6e904b930b14c3bb882a33411e76fc359",
-    "1dd791d1ca0ad8ee1e3a4a8e666f281fd89d8dbd"
+    "1dd791d1ca0ad8ee1e3a4a8e666f281fd89d8dbd",
+    "0e9a904c42887db34ed3dc6c65423c5ac4750410"
   ],
   "measurement_kind": "Maximum historical or fresh pinned-container duration, including proof setup; explicitly recorded interrupted-attempt floors are retained; pytest case time for mutations",
   "tasks": [
@@ -699,6 +700,48 @@
       "seconds": 20,
       "reference_seconds": 20,
       "rerun_seconds": 16.12
+    },
+    {
+      "target": "vec_head_admission",
+      "task": "decode_cover",
+      "seconds": 14.429,
+      "reference_seconds": 9,
+      "rerun_seconds": 14.429
+    },
+    {
+      "target": "vec_head_admission",
+      "task": "decode_prove",
+      "seconds": 7.331,
+      "reference_seconds": 5,
+      "rerun_seconds": 7.331
+    },
+    {
+      "target": "vec_head_admission",
+      "task": "overlap_bmc",
+      "seconds": 907.496,
+      "reference_seconds": 682,
+      "rerun_seconds": 907.496
+    },
+    {
+      "target": "vec_head_admission",
+      "task": "overlap_cover",
+      "seconds": 60.867,
+      "reference_seconds": 60,
+      "rerun_seconds": 60.867
+    },
+    {
+      "target": "vec_issue_admission",
+      "task": "cover",
+      "seconds": 8,
+      "reference_seconds": 8,
+      "rerun_seconds": 7.136
+    },
+    {
+      "target": "vec_issue_admission",
+      "task": "prove",
+      "seconds": 3,
+      "reference_seconds": 3,
+      "rerun_seconds": 2.667
     },
     {
       "target": "vec_csr_ring",

@@ -27,8 +27,8 @@ import ci_verilator
 from ci_matrix import expand_matrix, workflow_jobs
 from ci_parallel import _collect_pytest_nodes
 from ci_required import GROUPS, NEGATIVE_PROBES
-from ci_sim_plan import aperture_tests, config_for, plan, registry_tests
-from ci_verilator import job_matrix
+from ci_sim_plan import config_for, plan, registry_tests
+from ci_verilator import aperture_matrix, job_matrix
 from test_run_cocotb import TEST_REGISTRY
 
 
@@ -57,10 +57,30 @@ LOCAL = {
         "compressed",
         "directed_atomics",
     ],
+    "Alias ordering, memory errors and reset with directed bus traffic": [
+        "cluster_alias_redirect",
+        "cluster_alias_two_fetch_progress",
+        "coherence_home_progress_cpu",
+        "cpu_top_memory_errors",
+        "memory_cdc_late_alias_core_reset",
+    ],
+    "Alternate issue configurations and the one-row dispatch reserve": [
+        "rs_reserve_one",
+        "tomasulo_issue_default",
+        "tomasulo_issue_split",
+    ],
+    "UART backpressure and MMIO reproducers": [
+        "uart_mmio_repro",
+        "uart_rx_backpressure",
+    ],
     "Intermediate PA capacities between CI boundary points": [
         f"{base}_{width}g"
-        for base in """dma_test_engine_wide pa_dma_test pa_nic_mmio_test pa_nic_packet_test
-            pa_vm_fetch_test pa_width_test pma_fault_test vm_test""".split()
+        for base in (
+            "dma_test_engine_wide",
+            "pa_nic_packet_test",
+            "pma_fault_test",
+            "vm_test",
+        )
         for width in (2, 4, 8, 16, 32)
     ],
     "Additional widths of VLEN 256 program checks": [
@@ -106,9 +126,7 @@ def _assert_registry_owners(jobs: dict[str, Any]) -> None:
         for name in registry_tests(row)
     ]
     boundary = [
-        name
-        for row in expand_matrix(jobs["test-pa-width"]["strategy"]["matrix"])
-        for name in aperture_tests(row["capacity_gib"], row["shard"])
+        name for row in aperture_matrix(sweep=True)["include"] for name in row["tests"]
     ]
     overlap = {
         "frost_cache",
@@ -159,6 +177,85 @@ def test_debug_program_buffer_uses_one_job_local_model(toggle: bool) -> None:
     assert config_for(TEST_REGISTRY["debug_test"], {}) == config_for(
         TEST_REGISTRY["debug_fence_test"], {}
     )
+
+
+def test_aperture_sweep_owners() -> None:
+    """Require each intermediate CPU, fetch, DMA and NIC case exactly once."""
+    job = workflow_jobs()["test-pa-width"]
+    assert job["strategy"]["matrix"] == (
+        "${{ fromJSON(needs.build-docker.outputs.pa_width_matrix) }}"
+    )
+    run = next(
+        step for step in job["steps"] if step.get("name") == "Run aperture checks"
+    )
+    assert run["env"]["FROST_COCOTB_MEM_CONFIG"] == "bram"
+    assert run["env"]["PA_TESTS"] == "${{ join(matrix.tests, ' ') }}"
+    ordinary = aperture_matrix()["include"]
+    opted_in = aperture_matrix(sweep=True)["include"]
+    assert {row["capacity_gib"] for row in ordinary} == {1, 64, 128}
+    assert opted_in[: len(ordinary)] == ordinary  # Coverage indices stay stable.
+    added = opted_in[len(ordinary) :]
+    expected = Counter(
+        f"{program}_{capacity}g"
+        for capacity in (2, 4, 8, 16, 32)
+        for program in (
+            "pa_width_test",
+            "pa_vm_fetch_test",
+            "pa_dma_test",
+            "pa_nic_mmio_test",
+        )
+    )
+    actual = Counter(name for row in added for name in row["tests"])
+    assert actual == expected, (
+        f"missing {expected - actual}, unexpected {actual - expected}"
+    )
+    assert not expected.keys() & {name for row in ordinary for name in row["tests"]}
+    assert len(
+        {(row["capacity_gib"], row["shard"]["name"]) for row in opted_in}
+    ) == len(opted_in)
+    for row in added:
+        assert len(row["tests"]) == 2
+        assert all(name.endswith(f"_{row['capacity_gib']}g") for name in row["tests"])
+        assert (
+            sum(
+                name.startswith(("pa_width_test_", "pa_vm_fetch_test_"))
+                for name in row["tests"]
+            )
+            == 1
+        )
+        assert not row["shard"]["coverage"]
+        assert row["shard"]["workers"] == 1
+        assert row["shard"]["timeout_minutes"] == 45
+
+
+@pytest.mark.parametrize(
+    "capacity, exponent", [(2, 31), (4, 32), (8, 33), (16, 34), (32, 35)]
+)
+@pytest.mark.parametrize(
+    "app, mac_clocks, extra_flags",
+    [
+        ("pa_width_test", False, ["-DFROST_PA_CHECK_BOUNDARY"]),
+        ("pa_vm_fetch_test", False, []),
+        ("pa_dma_test", False, []),
+        ("pa_nic_mmio_test", True, []),
+    ],
+)
+def test_aperture_sweep_configuration(
+    capacity: int, exponent: int, app: str, mac_clocks: bool, extra_flags: list[str]
+) -> None:
+    """Check the firmware exponent against the sparse DDR elaboration for each app."""
+    cfg = TEST_REGISTRY[f"{app}_{capacity}g"]
+    assert cfg.app_name == app
+    assert cfg.required_cases == ("test_real_program",)
+    assert cfg.rerun_after_reset
+    assert cfg.nic_mac_clocks == mac_clocks
+    capacity_flag = f"-DFROST_DDR_CAPACITY_LOG2_BYTES={exponent}"
+    assert cfg.verilator_extra_args == (
+        "-DFROST_WIDE_DDR_TEST",
+        capacity_flag,
+        "--assert",
+    )
+    assert dict(cfg.extra_env)["EXTRA_CFLAGS"].split() == [capacity_flag, *extra_flags]
 
 
 def test_required_jobs_and_slow_owners() -> None:

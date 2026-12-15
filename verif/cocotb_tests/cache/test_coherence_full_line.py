@@ -18,8 +18,9 @@ Each test drives scalar stores the way the store queue launches them: on the
 cycle after the readiness they use, at the store queue's cadence, with
 i_write_more set while another committed store follows. A 64-byte block that
 the stores cover completely acquires with GetMZero and installs without a
-memory read; a partial block fills as before. Every test checks every byte's
-final value through the L1D and through the agent port.
+memory read. A partial block fills as before. The stream tests check final
+values through the L1D and the agent port. The directed pair case checks
+both installation edges and a queued reader before any reload.
 """
 
 import os
@@ -28,8 +29,19 @@ from collections import Counter
 from typing import Any
 
 import cocotb
+import pytest
 
+from cocotb_tests.cache.fence_pair import (
+    STORES,
+    UPPER,
+    X,
+    Z,
+    PairTrace,
+    backing,
+    check_words,
+)
 from cocotb_tests.cache.test_coherence_cbo_zero import BLOCK, ZeroCluster, line_pattern
+from cocotb_tests.cache.test_coherence_cluster_fill_cycle import take_response
 from cocotb_tests.cache.test_coherence_home import unpack
 
 MASK64 = (1 << 64) - 1
@@ -674,3 +686,100 @@ async def reset_during_holds(dut: Any) -> None:
         wanted += ["pair:pair_wait", "lookahead:look_held"]
     for term in wanted:
         assert at_reset[term], f"no reset with {term}: {dict(at_reset)}"
+
+
+class PairCluster(FullCluster):
+    """Run the store stream with just the response for Z held out of service."""
+
+    def __init__(self, dut: Any, reader: bool) -> None:
+        """Use the same DMA identity as Cluster.dma."""
+        super().__init__(dut)
+        self.trace = PairTrace(dut, dut.hart, dut.home, reader, 13)
+        self.memory = {block: backing(block) for block in (X, Z & -64)}
+
+    async def tick(self, count: int = 1) -> None:
+        """Keep all eligible replies flowing, as in the delayed fill test."""
+        for _ in range(count):
+            if self.get("i_rst"):
+                await super().tick()
+                continue
+            t = self.trace
+            response = take_response(
+                self.responses, self.cycle, not t.release_due(), Z & -64
+            )
+            t.cycle = self.cycle
+            if response and not response[1] & 16 and response[3] == Z & -64:
+                t.event("Z return", f"id={response[1]}")
+            self.cut_age = self.cut_age + 1 if self.get("o_cut_inval_valid") else 0
+            await self.set(
+                i_mem_resp_valid=int(response is not None),
+                i_mem_resp_id=response[1] if response else 0,
+                i_mem_resp_data=response[2] if response else 0,
+                i_cut_admit_ready=1,
+                i_cut_inval_done=int(self.cut_age >= 3),
+                i_read_ready=1,
+            )
+            if self.get("i_agent_valid") and self.get("o_agent_ready"):
+                t.event("agent")
+            t.observe(self.cycle)
+            if self.get("o_mem_req_valid") and self.get("i_mem_req_ready"):
+                addr = self.get("o_mem_req_addr")
+                ident = self.get("o_mem_req_id")
+                write = self.get("o_mem_req_write")
+                if write:
+                    mask = self.get("o_mem_req_mask")
+                    data = self.get("o_mem_req_data")
+                    for i in range(self.line):
+                        if mask >> i & 1:
+                            bits = 255 << (8 * i)
+                            self.memory[addr] = (self.memory[addr] & ~bits) | (
+                                data & bits
+                            )
+                reply = (self.cycle + 1, ident, self.memory[addr], addr)
+                if not write and addr == Z & -64:
+                    t.event("Z read", f"id={ident}")
+                self.responses.append(reply)
+            await self.set(i_clk=1)
+            await self.set(i_clk=0)
+            self.cycle += 1
+            assert not self.get("o_fatal")
+            t.check_drain(True)
+            if self.cycle >= 32768:
+                t.timeout("run limit")
+
+    async def wait(self, signal: str, value: int = 1, limit: int = 32768) -> None:
+        """Let the per-edge setup and drain bounds also cover Cluster.dma."""
+        await super().wait(signal, value, limit)
+
+
+@cocotb.test()
+async def fence_pair_upper_put_behind_reader(dut: Any) -> None:
+    """Replace a dirty upper sector while a borrowed pair waits behind Z."""
+    if (
+        int(dut.L1D_MISSES.value),
+        int(dut.L1D_CACHE_BYTES.value),
+        int(dut.L1D_WAYS.value),
+        int(dut.LINK_STAGES.value),
+        int(dut.LINE_BYTES.value),
+    ) != (3, 128, 1, 0, 64):
+        pytest.skip("requires the direct-link coherence_full_line_pressure geometry")
+    assert int(dut.HOME_CACHE_BYTES.value) == 512 and int(dut.HOME_WAYS.value) == 4
+    assert int(dut.L1D_FULL_LINE.value) and not int(dut.L1D_STREAM_PREFETCH.value)
+    for reader in (False, True):
+        b = PairCluster(dut, reader)
+        await b.reset()
+        events = b.trace.events
+        await b.stream([(*STORES[0], 255)])
+        while "old U" not in events:
+            await b.tick()
+        await b.stream([(*STORES[1], 255)])
+        while "Z read" not in events:
+            await b.tick()
+        await b.stream([(addr, word, 255) for addr, word in STORES[2:]], gap=1)
+        while "X G" not in events:
+            await b.tick()
+        if reader:
+            check_words(UPPER, await b.dma(UPPER))
+        while "drained" not in events:
+            await b.tick()
+        await b.tick(32)

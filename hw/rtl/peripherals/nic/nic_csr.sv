@@ -18,7 +18,7 @@
  * nic_csr: the NIC's register file (nic_pkg for the map; the interrupt
  * block's registers live in nic_irq and are only read through here).
  *
- * Writes are 32-bit lane writes by window offset, reads return the
+ * Writes are byte-strobed 32-bit writes by window offset, reads return the
  * addressed 64-bit pair (counters are read whole). Configuration writes
  * are ignored while RESET is in progress; a CTRL write with RESET set
  * requests the reset and nothing else of that write applies.
@@ -52,6 +52,7 @@ module nic_csr #(
     input  logic        i_wr_en,
     input  logic [11:0] i_wr_offset,
     input  logic [31:0] i_wr_data,
+    input  logic [ 3:0] i_wr_strb,
     input  logic        i_wr64_en,
     input  logic [63:0] i_wr64_data,
     /* verilator lint_off UNUSEDSIGNAL */  // reads are 64-bit aligned: bits 2:0 are ignored
@@ -109,11 +110,13 @@ module nic_csr #(
     input  logic [nic_pkg::PhyDiagBits-1:0] i_phy_diag,
     output logic                            o_phy_diag_ack,
 
-    // Completions and drops from the engines.
+    // Error counts are independent of completion, which requires a successful status write.
+    input logic i_rx_desc_err,
     input logic i_rx_complete,
     input logic [2:0] i_rx_complete_flags,  // {ABORT, ERR, TRUNC}
     input logic [15:0] i_rx_complete_bytes,
     input logic i_rx_filtered,
+    input logic i_tx_desc_err,
     input logic i_tx_complete,
     input logic [2:0] i_tx_complete_flags,
     input logic [15:0] i_tx_complete_bytes,
@@ -136,6 +139,7 @@ module nic_csr #(
   logic [ADDR_WIDTH-1:0] rx_base_q, tx_base_q;
   logic [4:0] rx_size_q, tx_size_q;
   localparam int unsigned LimitBits = $clog2(RX_FIFO_DEPTH) + 1;
+  localparam int unsigned LimitBytes = (LimitBits + 7) / 8;
   localparam logic [LimitBits-1:0] LimitDefault =
       LimitBits'((nic_pkg::RxFifoLimitDefault < RX_FIFO_DEPTH) ?
       nic_pkg::RxFifoLimitDefault : RX_FIFO_DEPTH);
@@ -182,13 +186,17 @@ module nic_csr #(
   assign reset_busy = i_reset_busy || o_reset_req;
   logic wr;  // a configuration write (none while RESET is in progress)
   assign wr = i_wr_en && !reset_busy;
-  logic wr_ctrl;
+  logic wr_ctrl, wr_abi;
   assign wr_ctrl = wr && (i_wr_offset == nic_pkg::CtrlOffset);
+  assign wr_abi = wr && i_wr_strb[0] && (i_wr_offset == nic_pkg::AbiCtrlOffset) &&
+      !rx_en_q && !tx_en_q && i_rx_idle && i_tx_idle;
   logic reset_write;
-  assign reset_write = wr_ctrl && i_wr_data[nic_pkg::CtrlBitReset];
+  assign reset_write = wr_ctrl && i_wr_strb[1] && i_wr_data[nic_pkg::CtrlBitReset];
+  logic wr_ctrl_config;
+  assign wr_ctrl_config = wr_ctrl && i_wr_strb[0] && !reset_write;
   logic rx_enable_try, tx_enable_try, rx_enable_ok, tx_enable_ok;
-  assign rx_enable_try = wr_ctrl && !reset_write && i_wr_data[nic_pkg::CtrlBitRxEn] && !rx_en_q;
-  assign tx_enable_try = wr_ctrl && !reset_write && i_wr_data[nic_pkg::CtrlBitTxEn] && !tx_en_q;
+  assign rx_enable_try = wr_ctrl_config && i_wr_data[nic_pkg::CtrlBitRxEn] && !rx_en_q;
+  assign tx_enable_try = wr_ctrl_config && i_wr_data[nic_pkg::CtrlBitTxEn] && !tx_en_q;
   assign rx_enable_ok = ring_ok(
       rx_base_q, rx_size_q
   ) && i_rx_ready && !i_rx_fifo_limit_busy && !o_rx_fifo_limit_wr && !cfg_pend_q;
@@ -196,6 +204,21 @@ module nic_csr #(
   logic rx_ring_writable, tx_ring_writable;
   assign rx_ring_writable = !reset_busy && (i_wr_en || i_wr64_en) && !rx_en_q && i_rx_idle;
   assign tx_ring_writable = !reset_busy && (i_wr_en || i_wr64_en) && !tx_en_q && i_tx_idle;
+
+  logic [31:0] wr_mask, wr_data;
+  for (genvar lane = 0; lane < 4; lane++) begin : gen_wr_mask
+    assign wr_mask[8*lane+:8] = {8{i_wr_strb[lane]}};
+  end
+  assign wr_data = i_wr_data & wr_mask;
+  wire wr_limit_byte = |i_wr_strb[LimitBytes-1:0];
+
+  // Range and alignment checks use the value after merging the selected bytes.
+  wire [31:0] rx_base_write = (32'(rx_base_q) & ~wr_mask) | wr_data;
+  wire [31:0] tx_base_write = (32'(tx_base_q) & ~wr_mask) | wr_data;
+  wire [31:0] rx_limit_write = (32'(rx_limit_q) & ~wr_mask) | wr_data;
+  wire [31:0] pause_high_write = (32'(pause_high_water_q) & ~wr_mask) | wr_data;
+  wire [31:0] pause_low_write = (32'(pause_low_water_q) & ~wr_mask) | wr_data;
+  wire [15:0] pause_interval_write = (pause_interval_q & ~wr_mask[15:0]) | wr_data[15:0];
 
   // ---- link ------------------------------------------------------------------------------
   // A stopped clock can leave lock and link-ready frozen high. Wait for
@@ -225,12 +248,15 @@ module nic_csr #(
       promisc_q  <= 1'b0;
       mac_q      <= '0;
       phy_ctrl_q <= '0;
-    end else if (wr_ctrl && !reset_write) begin
+    end else if (wr_ctrl_config) begin
       promisc_q <= i_wr_data[nic_pkg::CtrlBitPromisc];
     end else begin
-      if (wr && (i_wr_offset == nic_pkg::MacLoOffset)) mac_q[31:0] <= i_wr_data;
-      if (wr && (i_wr_offset == nic_pkg::MacHiOffset)) mac_q[47:32] <= i_wr_data[15:0];
-      if (wr && (i_wr_offset == nic_pkg::PhyCtrlOffset)) phy_ctrl_q <= i_wr_data[3:0];
+      if (wr && (i_wr_offset == nic_pkg::MacLoOffset))
+        mac_q[31:0] <= (mac_q[31:0] & ~wr_mask) | wr_data;
+      if (wr && (i_wr_offset == nic_pkg::MacHiOffset))
+        mac_q[47:32] <= (mac_q[47:32] & ~wr_mask[15:0]) | wr_data[15:0];
+      if (wr && i_wr_strb[0] && (i_wr_offset == nic_pkg::PhyCtrlOffset))
+        phy_ctrl_q <= i_wr_data[3:0];
     end
   end
 
@@ -279,7 +305,7 @@ module nic_csr #(
       o_reset_req <= reset_write;
       o_link_change <= carrier != carrier_q;
       carrier_q <= carrier;
-      o_desc_err    <= rx_err || rx_abort || tx_err || tx_abort || i_segment_err ||
+      o_desc_err    <= i_rx_desc_err || i_tx_desc_err || rx_abort || tx_abort || i_segment_err ||
           (rx_enable_try && !rx_enable_ok) ||
           (tx_enable_try && !tx_enable_ok);
       o_rx_drop <= i_rx_filtered || rx_err || rx_abort || mac_overflow_event;
@@ -289,14 +315,14 @@ module nic_csr #(
       if (rx_enable_try) begin
         rx_en_q      <= rx_enable_ok;
         rx_cfg_err_q <= !rx_enable_ok;
-      end else if (wr_ctrl && !reset_write && !i_wr_data[nic_pkg::CtrlBitRxEn]) begin
+      end else if (wr_ctrl_config && !i_wr_data[nic_pkg::CtrlBitRxEn]) begin
         rx_en_q      <= 1'b0;
         rx_cfg_err_q <= 1'b0;
       end
       if (tx_enable_try) begin
         tx_en_q      <= tx_enable_ok;
         tx_cfg_err_q <= !tx_enable_ok;
-      end else if (wr_ctrl && !reset_write && !i_wr_data[nic_pkg::CtrlBitTxEn]) begin
+      end else if (wr_ctrl_config && !i_wr_data[nic_pkg::CtrlBitTxEn]) begin
         tx_en_q      <= 1'b0;
         tx_cfg_err_q <= 1'b0;
       end
@@ -305,12 +331,9 @@ module nic_csr #(
       if (!i_tx_ready) tx_en_q <= 1'b0;
 
       // ABI_CTRL bit 2: the RX checksum, changed only while both directions are idle.
-      if (wr && (i_wr_offset == nic_pkg::AbiCtrlOffset) && !rx_en_q && !tx_en_q &&
-          i_rx_idle && i_tx_idle)
-        rx_csum_q <= i_wr_data[2];
+      if (wr_abi) rx_csum_q <= i_wr_data[2];
       // Rings.
-      if (wr && (i_wr_offset == nic_pkg::AbiCtrlOffset) && !rx_en_q && !tx_en_q &&
-          i_rx_idle && i_tx_idle && (i_wr_data[0] != wide_mode_q)) begin
+      if (wr_abi && (i_wr_data[0] != wide_mode_q)) begin
         wide_mode_q  <= i_wr_data[0];
         rx_base_q    <= '0;
         tx_base_q    <= '0;
@@ -323,7 +346,7 @@ module nic_csr #(
       end
       if (rx_ring_writable && i_wr_en && !wide_mode_q &&
           (i_wr_offset == nic_pkg::RxBaseOffset)) begin
-        rx_base_q    <= ADDR_WIDTH'({i_wr_data[31:5], 5'b0});
+        rx_base_q    <= ADDR_WIDTH'({rx_base_write[31:5], 5'b0});
         rx_tail_q    <= '0;
         o_rx_restart <= 1'b1;
       end
@@ -335,46 +358,49 @@ module nic_csr #(
         rx_tail_q    <= '0;
         o_rx_restart <= 1'b1;
       end
-      if (rx_ring_writable && i_wr_en && (i_wr_offset == nic_pkg::RxSizeOffset)) begin
+      if (rx_ring_writable && i_wr_en && i_wr_strb[0] &&
+          (i_wr_offset == nic_pkg::RxSizeOffset)) begin
         rx_size_q    <= i_wr_data[4:0];
         rx_tail_q    <= '0;
         o_rx_restart <= 1'b1;
       end
-      // The limit is clamped to what the FIFO supports; a write while an earlier value is
-      // crossing to the MAC clock is retained in cfg_pend_q and sent after it.
-      if (rx_ring_writable && i_wr_en && (i_wr_offset == nic_pkg::RxFifoLimitOffset)) begin
-        if (i_wr_data > 32'(RX_FIFO_DEPTH)) rx_limit_q <= LimitBits'(RX_FIFO_DEPTH);
-        else if (i_wr_data < 32'(nic_pkg::RxFifoLimitMin))
+      // A write to an implemented byte applies the FIFO range check. A write
+      // while a value crosses to the MAC stays pending until the crossing is free.
+      if (rx_ring_writable && i_wr_en && wr_limit_byte &&
+          (i_wr_offset == nic_pkg::RxFifoLimitOffset)) begin
+        if (rx_limit_write > 32'(RX_FIFO_DEPTH)) rx_limit_q <= LimitBits'(RX_FIFO_DEPTH);
+        else if (rx_limit_write < 32'(nic_pkg::RxFifoLimitMin))
           rx_limit_q <= LimitBits'(nic_pkg::RxFifoLimitMin);
-        else rx_limit_q <= LimitBits'(i_wr_data);
+        else rx_limit_q <= LimitBits'(rx_limit_write);
         cfg_pend_q <= 1'b1;
       end
       // The 802.3x registers follow the same rule and share the mailbox with the limit. A
       // threshold of 0 keeps its default; others are clamped to the FIFO depth.
       if (rx_ring_writable && i_wr_en) begin
-        if (i_wr_offset == nic_pkg::PauseCtrlOffset) begin
+        if (i_wr_strb[0] && (i_wr_offset == nic_pkg::PauseCtrlOffset)) begin
           pause_ctrl_q <= i_wr_data[1:0];
           cfg_pend_q   <= 1'b1;
         end
-        if (i_wr_offset == nic_pkg::PauseHighWaterOffset) begin
+        if (wr_limit_byte && (i_wr_offset == nic_pkg::PauseHighWaterOffset)) begin
           pause_high_water_q <= LimitBits'(
-              (i_wr_data > 32'(RX_FIFO_DEPTH)) ? 32'(RX_FIFO_DEPTH) : i_wr_data);
+              (pause_high_write > 32'(RX_FIFO_DEPTH)) ? 32'(RX_FIFO_DEPTH) : pause_high_write);
           cfg_pend_q <= 1'b1;
         end
-        if (i_wr_offset == nic_pkg::PauseLowWaterOffset) begin
+        if (wr_limit_byte && (i_wr_offset == nic_pkg::PauseLowWaterOffset)) begin
           pause_low_water_q <= LimitBits'(
-              (i_wr_data > 32'(RX_FIFO_DEPTH)) ? 32'(RX_FIFO_DEPTH) : i_wr_data);
+              (pause_low_write > 32'(RX_FIFO_DEPTH)) ? 32'(RX_FIFO_DEPTH) : pause_low_write);
           cfg_pend_q <= 1'b1;
         end
-        if (i_wr_offset == nic_pkg::PauseIntervalOffset) begin
-          pause_interval_q <= (i_wr_data[15:0] == 16'h0) ? 16'h1 : i_wr_data[15:0];
+        if ((|i_wr_strb[1:0]) && (i_wr_offset == nic_pkg::PauseIntervalOffset)) begin
+          pause_interval_q <= (pause_interval_write == 16'h0) ? 16'h1 : pause_interval_write;
           cfg_pend_q       <= 1'b1;
         end
       end
-      if (wr && (i_wr_offset == nic_pkg::RxTailOffset)) rx_tail_q <= i_wr_data[15:0];
+      if (wr && (i_wr_offset == nic_pkg::RxTailOffset))
+        rx_tail_q <= (rx_tail_q & ~wr_mask[15:0]) | wr_data[15:0];
       if (tx_ring_writable && i_wr_en && !wide_mode_q &&
           (i_wr_offset == nic_pkg::TxBaseOffset)) begin
-        tx_base_q    <= ADDR_WIDTH'({i_wr_data[31:5], 5'b0});
+        tx_base_q    <= ADDR_WIDTH'({tx_base_write[31:5], 5'b0});
         tx_tail_q    <= '0;
         o_tx_restart <= 1'b1;
       end
@@ -386,12 +412,14 @@ module nic_csr #(
         tx_tail_q    <= '0;
         o_tx_restart <= 1'b1;
       end
-      if (tx_ring_writable && i_wr_en && (i_wr_offset == nic_pkg::TxSizeOffset)) begin
+      if (tx_ring_writable && i_wr_en && i_wr_strb[0] &&
+          (i_wr_offset == nic_pkg::TxSizeOffset)) begin
         tx_size_q    <= i_wr_data[4:0];
         tx_tail_q    <= '0;
         o_tx_restart <= 1'b1;
       end
-      if (wr && (i_wr_offset == nic_pkg::TxTailOffset)) tx_tail_q <= i_wr_data[15:0];
+      if (wr && (i_wr_offset == nic_pkg::TxTailOffset))
+        tx_tail_q <= (tx_tail_q & ~wr_mask[15:0]) | wr_data[15:0];
 
       // Counters.
       if (rx_clean) begin
@@ -400,7 +428,7 @@ module nic_csr #(
       end
       if (i_rx_filtered) cnt_q[nic_pkg::CntRxFiltered] <= cnt_q[nic_pkg::CntRxFiltered] + 64'd1;
       if (rx_trunc) cnt_q[nic_pkg::CntRxTruncated] <= cnt_q[nic_pkg::CntRxTruncated] + 64'd1;
-      if (rx_err) cnt_q[nic_pkg::CntRxDescErr] <= cnt_q[nic_pkg::CntRxDescErr] + 64'd1;
+      if (i_rx_desc_err) cnt_q[nic_pkg::CntRxDescErr] <= cnt_q[nic_pkg::CntRxDescErr] + 64'd1;
       if (rx_abort) cnt_q[nic_pkg::CntRxAborted] <= cnt_q[nic_pkg::CntRxAborted] + 64'd1;
       // Each acknowledged DONE write counts once with its descriptor length,
       // including errors and aborts. A parameter descriptor contributes zero bytes.
@@ -408,7 +436,7 @@ module nic_csr #(
         cnt_q[nic_pkg::CntTxFrames] <= cnt_q[nic_pkg::CntTxFrames] + 64'd1;
         cnt_q[nic_pkg::CntTxBytes]  <= cnt_q[nic_pkg::CntTxBytes] + 64'(i_tx_complete_bytes);
       end
-      if (tx_err) cnt_q[nic_pkg::CntTxDescErr] <= cnt_q[nic_pkg::CntTxDescErr] + 64'd1;
+      if (i_tx_desc_err) cnt_q[nic_pkg::CntTxDescErr] <= cnt_q[nic_pkg::CntTxDescErr] + 64'd1;
       if (tx_abort) cnt_q[nic_pkg::CntTxAborted] <= cnt_q[nic_pkg::CntTxAborted] + 64'd1;
     end
   end
