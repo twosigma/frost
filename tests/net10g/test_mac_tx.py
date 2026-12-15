@@ -126,6 +126,11 @@ class TxBench:
 
     async def reset(self) -> None:
         """Reset both sides of the transmitter."""
+        self.dut.i_paused.value = 0
+        self.dut.i_tx_pause.value = 0
+        self.dut.i_csum_en.value = 0
+        self.dut.i_csum_start.value = 0
+        self.dut.i_csum_offset.value = 0
         for _ in range(3):
             await self.cycle(reset=True, enable=True)
         await self.cycle(enable=True)
@@ -263,6 +268,81 @@ async def transmit_checksum_offload(dut: Any) -> None:
     await bench.drain(len(expected))
     dut.i_csum_en.value = 0
     assert bench.frames == expected
+    assert bench.drops == 0
+
+
+def pause_packet(quanta: int) -> bytes:
+    """Build the NIC's three-beat PAUSE before padding and FCS."""
+    return bytes.fromhex("0180c200000102112233445588080001") + quanta.to_bytes(2, "big")
+
+
+@cocotb.test()
+@cocotb.parametrize(held=[1, 2])
+async def pause_bypasses_held_checksums(dut: Any, held: int) -> None:
+    """Keep each held packet's checksum intact as local PAUSE packets pass."""
+    bench = TxBench(dut)
+    await bench.reset()
+    dut.i_paused.value = 1
+    expected = []
+    for bank in range(held):
+        body = bench.rng.randbytes(81 + bank)
+        dut.i_csum_en.value = 1
+        dut.i_csum_start.value = 2
+        dut.i_csum_offset.value = 4 + 2 * bank
+        expected.append(wire_frame(csum_reference(body, 2, 4 + 2 * bank)))
+        await bench.packet(body)
+    assert not bench.frames and bench.partial is None
+
+    dut.i_csum_en.value = 0
+    dut.i_tx_pause.value = 1
+    controls = [pause_packet(0x1234), pause_packet(0x1234), pause_packet(0)]
+    for packet in controls:
+        await bench.packet(packet)
+    dut.i_tx_pause.value = 0
+    await bench.drain(len(controls))
+    wire = [wire_frame(packet) for packet in controls]
+    assert bench.frames == wire
+
+    dut.i_paused.value = 0
+    tail = bench.rng.randbytes(115)
+    await bench.packet(tail)
+    await bench.drain(len(controls) + held + 1)
+    assert bench.frames == wire + expected + [wire_frame(tail)]
+    assert bench.drops == 0
+
+
+@cocotb.test()
+async def pause_at_gap_with_full_banks(dut: Any) -> None:
+    """Fill the final bank in the gap and release the hold mid-control packet."""
+    bench = TxBench(dut)
+    await bench.reset()
+    first, second, third = (bench.rng.randbytes(n) for n in (256, 73, 8))
+    await bench.packet(first)
+    await bench.packet(second)
+    for _ in range(48):
+        if bench.frames:
+            break
+        await bench.cycle(enable=True)
+    assert bench.frames == [wire_frame(first)]
+    # The first gap word accepts the short third packet. Even before the
+    # hold rises the upstream stage must leave room for a local request.
+    beat = (int.from_bytes(third, "little"), 255, 1, 0)
+    assert not await bench.cycle(beat, enable=False)
+    assert int(dut.o_tx_no_prefetch.value)
+    assert await bench.cycle(beat, enable=True)
+    dut.i_paused.value = 1
+    for _ in range(5):
+        await bench.cycle(enable=True)
+        assert int(dut.o_tx_no_prefetch.value)
+    dut.i_tx_pause.value = 1
+    control = pause_packet(0x2345)
+    await bench.beat(int.from_bytes(control[:8], "little"))
+    dut.i_paused.value = 0
+    await bench.beat(int.from_bytes(control[8:16], "little"))
+    await bench.beat(int.from_bytes(control[16:], "little"), 3, last=True)
+    dut.i_tx_pause.value = 0
+    await bench.drain(4)
+    assert bench.frames == [wire_frame(p) for p in (first, second, control, third)]
     assert bench.drops == 0
 
 

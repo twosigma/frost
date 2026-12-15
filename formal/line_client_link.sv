@@ -51,6 +51,7 @@ module line_client_link #(
     input logic [3:0] i_home_u_id
 );
   `FROST_COHERENCE_TYPES(P)
+  localparam int unsigned DCredits = 2 * STAGES + 1;
   coh_d_t client_d, home_d;
   coh_c_t client_c, home_c;
   coh_g_t home_g, client_g;
@@ -98,9 +99,10 @@ module line_client_link #(
       .i_u(client_u)
   );
   coherence_link #(
-      .WIDTH (P + 312),
+      .WIDTH(P + 312),
       .STAGES(STAGES),
-      .KIND  (1)
+      .CREDITS(DCredits),
+      .KIND(1)
   ) link_d (
       .i_clk,
       .i_rst,
@@ -268,6 +270,38 @@ module line_client_link #(
       cover_u_then_write_resp :
       cover ($past(client_u_valid && client_u_ready) && resp_valid && home_write_q[resp_id]);
       cover_id_reuse_d : cover (d_take && home_released_q[home_d.q.id]);
+
+      // The staged link can hold a D at the home even when it has enough
+      // credits for every client ID. Stalling the client needs one more ID
+      // than credits, and queueing a successor needs another.
+      if (STAGES != 0) begin
+        c_link_stop_hold :
+        cover ($past(home_d_valid && !home_d_ready) && i_fatal_stop && home_d_valid);
+        c_link_stop_transfer :
+        cover ($past(home_d_valid && !home_d_ready) && i_fatal_stop && d_take);
+      end
+      if (STAGES == 0 || IDS > DCredits) begin
+        c_d_stop_hold :
+        cover ($past(client_d_valid && !client_d_ready) && i_fatal_stop && client_d_valid);
+        c_d_stop_transfer :
+        cover ($past(
+            client_d_valid && !client_d_ready
+        ) && i_fatal_stop && client_d_valid && client_d_ready);
+      end else begin
+        p_d_has_credit : assert (!client_d_valid || client_d_ready);
+      end
+      if (STAGES == 0 || IDS > DCredits + 1) begin
+        // Accept a distinct successor on the stall edge, transfer only
+        // the head on the next edge, then observe D idle under stop.
+        c_d_stop_successor :
+        cover ($past(
+            !i_rst && client_d_valid && !client_d_ready && i_req_valid && req_ready, 2
+        ) && $past(
+            i_fatal_stop && client_d_valid && client_d_ready
+        ) && i_fatal_stop && !client_d_valid);
+      end else if (IDS > DCredits) begin
+        p_d_no_spare_id : assert (!client_d_valid || client_d_ready || !req_ready);
+      end
     end
   end
 

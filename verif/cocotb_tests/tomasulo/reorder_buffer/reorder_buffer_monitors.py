@@ -24,12 +24,13 @@ from .reorder_buffer_interface import (
     unpack_alloc_response,
     unpack_commit,
     read_commit_output,
+    read_commit_output_2,
     ALLOC_REQ_WIDTH,
 )
 
 
 class CommitMonitor:
-    """Compare slot-1 commits with queued expectations each cycle.
+    """Compare slot 1 or both commit slots with queued expectations each cycle.
 
     _check_commit_dict checks only applicable fields: value requires a
     destination, exc_cause an exception, and redirect_pc a misprediction or
@@ -65,17 +66,20 @@ class CommitMonitor:
         self.commits_seen = 0
         self.errors: list[str] = []
 
-    async def run(self) -> None:
-        """Run the monitor continuously."""
+    async def run(self, *, both_slots: bool = False) -> None:
+        """Sample the commit slots in retirement order on each rising edge."""
         while True:
             await RisingEdge(self.dut.i_clk)
 
             if not self.dut.i_rst_n.value:
                 continue
 
-            commit = read_commit_output(self.dut)
-
-            if commit["valid"]:
+            commits = [read_commit_output(self.dut)]
+            if both_slots:
+                commits.append(read_commit_output_2(self.dut))
+            for slot, commit in enumerate(commits, 1):
+                if not commit["valid"]:
+                    continue
                 self.commits_seen += 1
 
                 if not self.expected_queue:
@@ -87,9 +91,11 @@ class CommitMonitor:
                     continue
 
                 expected = self.expected_queue.popleft()
-                self._check_commit_dict(commit, expected)
+                self._check_commit_dict(commit, expected, slot)
 
-    def _check_commit_dict(self, commit: dict, expected: ExpectedCommit) -> None:
+    def _check_commit_dict(
+        self, commit: dict, expected: ExpectedCommit, slot: int
+    ) -> None:
         """Check commit output (unpacked dict) against expected."""
         errors = []
 
@@ -141,6 +147,11 @@ class CommitMonitor:
         if commit["pc"] != expected.pc:
             errors.append(f"pc: got {commit['pc']:08x}, expected {expected.pc:08x}")
 
+        if commit["has_fp_flags"] != expected.has_fp_flags:
+            errors.append(
+                f"has_fp_flags: got {commit['has_fp_flags']}, expected {expected.has_fp_flags}"
+            )
+
         if commit["fp_flags"] != expected.fp_flags:
             errors.append(
                 f"fp_flags: got {commit['fp_flags']:05b}, expected {expected.fp_flags:05b}"
@@ -168,7 +179,12 @@ class CommitMonitor:
             "is_jalr",
         ]:
             actual = commit[flag]
-            expected_val = getattr(expected, flag)
+            # The widened commit port ties predicted_taken low.
+            expected_val = (
+                False
+                if slot == 2 and flag == "predicted_taken"
+                else getattr(expected, flag)
+            )
             if actual != expected_val:
                 errors.append(f"{flag}: got {actual}, expected {expected_val}")
 

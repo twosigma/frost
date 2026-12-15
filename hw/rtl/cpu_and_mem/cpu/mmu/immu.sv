@@ -21,8 +21,8 @@
  *
  * With translation off (Bare mode or M-mode), the outputs are a combinational,
  * cycle-exact function of i_pc and never bubble:
- *   pa0    = i_pc[31:0]
- *   pa1    = the aligned word after i_pc, with 32-bit wrap
+ *   pa0    = i_pc[riscv_pkg::PhysAddrBits-1:0]
+ *   pa1    = the next aligned word address, wrapping at PhysAddrBits
  *   faults = the Bare PMA check of the full-XLEN PC
  *
  * Under Sv39 the registered page result is tagged with the virtual page and
@@ -290,6 +290,7 @@ module immu #(
       .o_entry_load_ok(),
       .o_entry_store_ok(),
       .o_entry_device(),
+      .o_entry_pbmt_io(),
       .o_entry_atomic_ok(),
       .o_entry_whole_leaf(),
       .i_fetch_priv_u(i_priv_u),

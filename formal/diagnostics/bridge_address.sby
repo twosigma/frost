@@ -1,0 +1,37 @@
+[tasks]
+bmc early
+reuse_cover early witness
+dma_write_cover witness
+
+[options]
+bmc: mode bmc
+bmc: depth 12
+witness: mode cover
+witness: depth 20
+timeout 180
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -sv coherence_pkg.sv
+bmc: read -formal -sv coherence_line_bridge.sv
+witness: read -formal -sv -D BRIDGE_REQUEST_WITNESS coherence_line_bridge.sv
+early: chparam -set EARLY_RESPONSE 1 coherence_line_bridge
+dma_write_cover: chparam -set SOURCE 2 -set PORT_CLASS 3 -set ID_BITS 4 coherence_line_bridge
+hierarchy -top coherence_line_bridge
+script free_undefined.ys
+prep -top coherence_line_bridge
+# Only the early bridge BMC frees the home's address. Both positive
+# controls keep the alignment, request type and grant contract.
+bmc: select -assert-count 1 c:*a_home_grant_address t:$check %i r:FLAVOR=assume %i
+bmc: chformal -assume -remove c:*a_home_grant_address
+select -assert-count 24 t:$check r:FLAVOR=assert %i
+witness: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_witness_* %d
+witness: select -assert-count 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../../hw/rtl/lib/cache/coherence_pkg.sv
+../../hw/rtl/lib/cache/coherence_types.svh
+../../hw/rtl/lib/cache/coherence_line_bridge.sv
+../free_undefined.ys

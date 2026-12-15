@@ -459,10 +459,8 @@ module vcu118_nic_gty (
       .o_rx_signal_ok     (o_rx_signal_ok)
   );
 
-  /* verilator lint_off UNUSEDSIGNAL */
   logic tx_raw_valid_unused;
   logic tx_disable_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign tx_raw_valid_unused = i_tx_raw_valid;
   assign tx_disable_unused   = i_phy_ctrl[nic_pkg::PhyCtrlBitTxDisable];
   always_ff @(posedge tx_usrclk2) tx_word_q <= i_tx_raw_data;
