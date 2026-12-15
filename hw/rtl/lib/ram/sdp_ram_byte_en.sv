@@ -61,7 +61,7 @@ module sdp_ram_byte_en #(
     // propagated into xpm_memory_sdpram's MEMORY_PRIMITIVE.
     // verilog_lint: waive-start explicit-parameter-storage-type
     parameter MEMORY_PRIMITIVE = "block",  // "block" | "ultra" | "auto"
-    // verilog_lint: waive-end explicit-parameter-storage-type
+    // verilog_lint: waive-stop explicit-parameter-storage-type
     // 1 = register i_re/i_raddr at the boundary; 0 = present i_raddr to the
     // array directly (see the header).
     parameter bit REGISTER_READ_INPUT = 1'b1,

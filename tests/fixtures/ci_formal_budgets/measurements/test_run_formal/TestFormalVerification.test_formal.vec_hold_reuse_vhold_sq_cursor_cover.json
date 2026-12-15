@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_hold_reuse_vhold_sq_cursor_cover]": {
+    "seconds": 16,
+    "source": "local-formal-reachability"
+  }
+}

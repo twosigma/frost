@@ -1886,6 +1886,50 @@ def test_cpu_clock_divider_reaches_synthesis_and_the_block_design() -> None:
     assert ".CLK_FREQ_HZ(CpuClkHz)," in top
 
 
+def test_x3_ddr_ui_reset_wiring(tmp_path: Path) -> None:
+    """Trace the reset of the controller's AXI ports out to the board wrapper."""
+    harness = tmp_path / "ddr_reset.tcl"
+    harness.write_text(
+        """
+source fpga/build/x3_ddr_bd.tcl
+foreach cmd {create_bd_design create_bd_cell create_bd_intf_port
+             get_bd_intf_ports get_bd_intf_pins connect_bd_intf_net get_bd_pins
+             get_bd_addr_segs get_bd_addr_spaces assign_bd_address exclude_bd_addr_seg
+             validate_bd_design save_bd_design} {
+    proc $cmd {args} {return [lindex $args end]}
+}
+proc create_bd_port {args} {
+    set name [lindex $args end]
+    set ::ports($name) $args
+    return $name
+}
+proc set_property {args} {
+    if {[lindex $args 0] eq "CONFIG.POLARITY"} {
+        set ::polarity([lindex $args end]) [lindex $args 1]
+    }
+}
+proc get_bd_ports {name} {return [lindex $::ports($name) end]}
+proc connect_bd_net {args} {puts $args}
+create_x3_ddr_bd
+if {[lsearch -exact $ports(ui_reset) O] < 0} {error "ui_reset must be an output"}
+if {$polarity(ui_reset) ne "ACTIVE_HIGH"} {error "ui_reset must be active high"}
+"""
+    )
+    result = subprocess.run(
+        ["tclsh", str(harness)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    nets = [set(line.split()) for line in result.stdout.splitlines()]
+    assert {"ddr4_0/c0_ddr4_ui_clk_sync_rst", "rst_inv/Op1", "ui_reset"} in nets
+    assert {"rst_inv/Res", "ddr4_0/c0_ddr4_aresetn"} in nets
+    assert {"ddr4_0/c0_init_calib_complete", "mem_ok"} in nets
+    assert {"sys_reset", "ddr4_0/sys_rst"} in nets
+
+
 def test_x3_ddr_capacity_reaches_synthesis_without_board_truncation(
     tmp_path: Path,
 ) -> None:

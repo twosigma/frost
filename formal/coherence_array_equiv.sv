@@ -170,7 +170,13 @@ module coherence_array_equiv #(
   );
 
   // Rows whose compared byte was written since the first reset, by {way, set}.
+`ifdef COHERENCE_ARRAY_SYMBOLIC_LANE
+  // Keep the DATA_BYTE enable, but let the solver watch any one of 32
+  // lanes for the whole trace, including the write that arms the check.
+  (* anyconst *) logic [4:0] Lane;
+`else
   localparam int unsigned Lane = DATA_BYTE < 0 ? 0 : DATA_BYTE;
+`endif
   logic [Rows-1:0] written_q;
   logic [WayBits-1:0] lookup_way_q;
   wire [SetBits-1:0] update_set = i_update_addr[5+:SetBits];
@@ -228,6 +234,29 @@ Rows
 
   wire data_mismatch = DATA_BYTE >= 0 && written_q[response_row] &&
       resp_data[0][8*Lane+:8] != resp_data[1][8*Lane+:8];
+`ifdef COHERENCE_ARRAY_LANE_WITNESS
+  // Require both bytes to have been written, so a difference cannot come
+  // from unconstrained RAM contents. Track the last accepted update only.
+  wire [4:0] neighbor = 5'(Lane) ^ 5'd1;
+  logic masked_pair_q;
+  logic [$clog2(Rows)-1:0] masked_row_q;
+  wire held_pair = f_past_valid && !i_rst && masked_pair_q && masked_row_q == response_row &&
+      resp_valid[1] && resp_hit[1] && resp_data_valid[1] && written_q[response_row] &&
+      resp_data[1][8*Lane+:8] != resp_data[1][8*neighbor+:8];
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      masked_pair_q <= 1'b0;
+    end else if (i_update_valid && update_ready[1]) begin
+      masked_pair_q <= !(&i_update_mask) && i_update_mask[Lane] && i_update_mask[neighbor] &&
+          i_update_data[8*Lane+:8] != i_update_data[8*neighbor+:8];
+      masked_row_q <= update_row;
+    end
+    if (held_pair && $past(held_pair && !i_resp_ready) && response_row == $past(response_row)) begin
+      c_witness_held_pair : cover (1'b1);
+      c_witness_data_enabled : cover (DATA_BYTE >= 0);
+    end
+  end
+`endif
   always_ff @(posedge i_clk) begin
     if (f_past_valid) begin
       p_equiv_ready :

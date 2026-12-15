@@ -49,6 +49,8 @@ class Bench:
             "write_done",
             "write_status",
             "write_inflight",
+            "fatal_error",
+            "fatal_addr",
             "idle",
             "req_valid",
             "req_write",
@@ -90,6 +92,7 @@ class Bench:
             write_addr=0,
             write_size=0,
             write_device=0,
+            write_buffered=0,
             write_data=0,
             write_strb=0,
             req_ready=0,
@@ -98,6 +101,38 @@ class Bench:
             resp_status=0,
         )
         await self.step(rst=0)
+
+
+async def debug_byte_requests(dut: Any) -> tuple[int, int, int]:
+    """Check both byte lanes and return the second page's request attributes."""
+    b = Bench(dut)
+    await b.reset()
+    dut._log.info("debug base=%#x", int(cocotb.packages.riscv_pkg.DebugSliceBase.value))
+
+    async def read(addr: int) -> tuple[int, int, int]:
+        s = await b.step(read_enable=1, read_addr=addr, read_size=0, read_device=0)
+        assert s["read_ready"]
+        s = await b.step(read_enable=0, req_ready=1)
+        assert s["req_valid"] and not s["req_write"]
+        issued, size, cache = s["req_addr"], s["req_size"], s["req_cache"]
+        dut._log.info(
+            f"byte {addr:#x} -> addr={issued:#x} size={size} cache={cache:04b}"
+        )
+        await b.step(req_ready=0, resp_valid=1, resp_rdata=0xA5 << (8 * (addr & 63)))
+        s = await b.step(resp_valid=0, read_resp_ready=1)
+        assert s["read_valid"] and s["read_status"] == 0
+        assert (s["read_data"] >> (8 * (addr & 7))) & 255 == 0xA5
+        assert (await b.step(read_resp_ready=0))["idle"]
+        return issued, size, cache
+
+    assert await read(0x17FFF) == (0x17FFF, 0, 2)
+    return await read(0x18003)
+
+
+@cocotb.test()
+async def strict_byte_reads_across_debug_page(dut: Any) -> None:
+    """With Normal caching off, neither page may widen a byte read."""
+    assert await debug_byte_requests(dut) == (0x18003, 0, 2)
 
 
 @cocotb.test()
@@ -230,6 +265,91 @@ async def two_stores_wait_for_real_completion_and_propagate_errors(dut: Any) -> 
 
 
 @cocotb.test()
+async def full_queue_write_turnover(dut: Any) -> None:
+    """Replace W0 with W2 as W1 takes the port, then attribute W1's reply."""
+    for ready in (0, 1):
+        for buffered in (0, 1):
+            for status in (0, 2, 3):
+                await _write_turnover(dut, ready, buffered, status)
+
+
+async def _write_turnover(dut: Any, ready: int, buffered: int, status: int) -> None:
+    b = Bench(dut)
+    await b.reset()
+    # Address, size, AxCACHE, data, byte strobes within the CPU dword.
+    w0 = (0x4000_0000, 2, 0, 0x1234_5678, 0x0F)
+    w1 = (0x10008, 3, 2, 0xA1B2_C3D4_E5F6_0718, 0xFF)
+    w2 = (0x10010, 1, 2, 0x9ABC, 0x03)
+
+    async def edge(
+        request: tuple[int, ...] | None = None,
+        *,
+        push: tuple[int, ...] | None = None,
+        done: int | None = None,
+        fatal: bool = False,
+        **inputs: int,
+    ) -> dict[str, int]:
+        if push is not None:
+            addr, size, cache, data, strb = push
+            inputs.update(
+                write_addr=addr,
+                write_size=size,
+                write_device=int(cache == 0),
+                write_data=data,
+                write_strb=strb,
+            )
+        s = await b.step(write_enable=int(push is not None), **inputs)
+        if push is not None:
+            assert s["write_ready"]
+        assert s["req_valid"] == (request is not None)
+        if request is not None:
+            addr, size, cache, data, strb = request
+            assert s["req_write"]
+            assert (s["req_addr"], s["req_size"], s["req_cache"]) == (addr, size, cache)
+            assert s["req_wstrb"] == strb << (addr & 63)
+            assert (s["req_wdata"] >> (8 * (addr & 63))) & ((1 << 64) - 1) == data
+        assert s["write_done"] == (done is not None)
+        if done is not None:
+            assert s["write_status"] == done
+        assert s["fatal_error"] == fatal
+        if fatal:
+            assert s["fatal_addr"] == w1[0]
+            assert not s["write_ready"] and not s["read_ready"]
+        return s
+
+    await edge(push=w0, write_buffered=0)
+    await edge(w0, push=w1, write_buffered=buffered)
+    assert not (await edge(w0, req_ready=1))["write_ready"]
+    assert not (await edge(req_ready=ready))["write_ready"]
+
+    # W0 is still counted until this edge. Only its OKAY frees room for W2.
+    s = await edge(w1, push=w2, write_buffered=0, resp_valid=1, resp_status=0)
+    assert s["write_inflight"] and dut.i_write_enable.value and dut.i_resp_valid.value
+    assert int(dut.i_req_ready.value) == ready
+    s = await edge(None if ready else w1, done=0, resp_valid=0)
+    assert not s["write_ready"]
+    if not ready:
+        assert not (await edge(w1))["write_ready"]
+        assert not (await edge(w1, req_ready=1))["write_ready"]
+    assert not (await edge(req_ready=0))["write_ready"]
+
+    # An error cannot turn over the request on the response edge.
+    s = await edge(None if status else w2, resp_valid=1, resp_status=status)
+    assert s["write_ready"] == (not (buffered and status))
+    if buffered and status:
+        for _ in range(12):
+            await edge(fatal=True, resp_valid=0, req_ready=1)
+        await b.reset()
+    else:
+        await edge(w2, done=status, resp_valid=0, req_ready=1)
+        await edge()
+        await edge(resp_valid=1, resp_status=0)
+        await edge(done=0, resp_valid=0)
+    s = await edge()
+    assert s["idle"] and s["write_ready"] and not s["write_inflight"]
+
+
+@cocotb.test()
 async def side_effect_read_issues_once_and_holds_its_result(dut: Any) -> None:
     """One request handoff produces one read despite long request/response stalls."""
     b = Bench(dut)
@@ -282,3 +402,49 @@ async def stalled_read_does_not_change_when_store_arrives(dut: Any) -> None:
     await b.step(resp_valid=1)
     await b.step(resp_valid=0)
     assert (await b.step())["idle"]
+
+
+class ReadStarvedError(AssertionError):
+    """A queued write wins every successful response turnover over a pending read."""
+
+
+@cocotb.test(expect_error=ReadStarvedError)
+async def test_pending_read_under_write_turnover(dut: Any) -> None:
+    """Replace the write tail on every pop, then drain with no backpressure."""
+    b = Bench(dut)
+    await b.reset()
+    store, load = 0x4000_0000, 0x4000_0040
+    s = await b.step(
+        write_enable=1,
+        write_addr=store,
+        write_device=1,
+        write_size=3,
+        write_data=123,
+        write_strb=0xFF,
+        req_ready=1,
+    )
+    assert s["write_ready"]
+    s = await b.step()
+    assert s["write_ready"] and s["req_valid"] and s["req_write"]
+    s = await b.step(
+        write_enable=0, read_enable=1, read_addr=load, read_size=3, read_device=1
+    )
+    assert s["read_ready"] and s["write_inflight"]
+    turns = 2048
+    for waited in range(turns + 2):
+        s = await b.step(read_enable=0, resp_valid=1, write_enable=int(waited < turns))
+        assert s["req_valid"] and s["write_ready"]
+        if not s["req_write"]:
+            break
+        assert s["req_addr"] == store and dut.read_pending_q.value
+        assert s["write_done"] == int(waited > 0)
+    else:
+        raise AssertionError("Read did not drain")
+    assert s["req_addr"] == load
+    s = await b.step(write_enable=0, resp_rdata=0xABCD)
+    assert s["write_done"]
+    s = await b.step(resp_valid=0, read_resp_ready=1)
+    assert s["read_valid"] and s["read_data"] == 0xABCD
+    assert (await b.step())["idle"]
+    if waited >= turns:
+        raise ReadStarvedError(f"Read lost {waited} consecutive turnovers")

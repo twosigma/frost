@@ -107,7 +107,7 @@ class MretWatch:
     def sample(self) -> None:
         """Sample the combinational retirement and transfer events at the CPU edge."""
         cpu, rob = self.cpu, self.rob
-        if int(cpu.i_rst.value):
+        if int(cpu.rst_self.value):
             return
         if (
             not self.timer
