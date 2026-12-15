@@ -3246,11 +3246,11 @@ module csr_file #(
       p_reset_mcountinhibit :
       assert (!mcountinhibit_cy && !mcountinhibit_ir && (mcountinhibit_hpm == '0));
       p_reset_scounteren : assert (&scounteren_q);
-      // Sscofpmf state: selectors, OF and xINH clear; no pending LCOFI.
+      // HPM selectors, profiling validity and Sscofpmf state clear on reset.
       p_reset_hpm :
       assert ((hpm_select == '0) && (hpm_alt == '0) && (hpm_perf == '0) && (hpm_perf_idx == '0) &&
-              (hpm_of == '0) && (hpm_minh == '0) &&
-              (hpm_sinh == '0) && (hpm_uinh == '0) && (mhpmcounter == '0) && !hpm_lcof_request_q);
+              (hpm_perf_valid_q == '0) && (hpm_of == '0) && (hpm_minh == '0) && (hpm_sinh == '0) &&
+              (hpm_uinh == '0) && (mhpmcounter == '0) && !hpm_lcof_request_q);
       // FS resets to Initial (not Off) so FP runs without OS setup.
       p_reset_fs : assert (mstatus_fs == FsInitial);
       // VS resets to Off and the vector CSRs to zero (vill aside).

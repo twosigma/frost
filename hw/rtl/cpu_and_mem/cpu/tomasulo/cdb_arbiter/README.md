@@ -73,6 +73,12 @@ follows one clock later. The unit test checks both a single ROB of distinct
 tags and a synthetic stream that reuses winning tags for 2,048 clocks.
 `cpu_cdb_progress` checks a head square root against real younger execution.
 
+In the wrapper, the FP pipeline shares slot 6 with VTOX and VTOF. A younger
+vector completion can win the slot's input mux before a queued FP result
+reaches the arbiter. Each such loss uses at least one younger ROB tag, even
+when the second lane is idle. Without a rewind, a head FP result can lose
+at most 31 clocks at that mux.
+
 ## Structure
 
 One balanced tree computes both winners at once. It merges the eight inputs in

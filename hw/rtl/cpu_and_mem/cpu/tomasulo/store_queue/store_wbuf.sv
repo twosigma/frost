@@ -731,7 +731,7 @@ module store_wbuf #(
       if (unused_drain_error)
         p_drain_no_error :
         assert (1'b0)
-        else $error("store_wbuf: error on a buffered write");
+        else $error("store_wbuf: write error with a buffered write in flight");
       if (i_write_done && inflight_q == 2'd0)
         p_pass_done_owned :
         assert (pt_inflight_q != 3'd0)
