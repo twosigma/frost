@@ -173,14 +173,17 @@ async def same_sector_waits_for_release_while_other_lines_progress(dut: Any) -> 
     await b.tick(10)
     assert b.get("o_u_valid") and b.get("o_u") == held
     assert b.get("o_exclude") == 4 and not b.get("o_work_valid")
+    assert b.get("o_put_issued")
     await b.release(first)
     assert b.get("o_exclude") == 0
+    assert b.get("o_put_busy") and not b.get("o_put_issued")
     second = await b.dispatch()
-    assert second[0] == 2
+    assert second[0] == 2 and b.get("o_put_issued")
     await b.result(second, 0xBEEF)
     await b.grant(second, 0xBEEF)
     await b.complete(second)
     await b.release(second)
+    assert not b.get("o_put_busy") and not b.get("o_put_issued")
     await b.admit(0, 0x80000100)
     reused = await b.dispatch()
     assert reused[0] == 0
@@ -237,6 +240,7 @@ async def single_cycle_reset_with_every_channel_offered(dut: Any) -> None:
 
     assert not b.get("o_work_valid") and not b.get("o_g_valid")
     assert not b.get("o_u_valid") and not b.get("o_put_busy")
+    assert not b.get("o_put_issued") and not b.get("o_work_repinned")
     assert not b.get("o_accepted") and not b.get("released_q")
     assert not b.get("buffer_live_q") and not b.get("buffer_owned_q")
     await b.tick(4)
@@ -859,3 +863,41 @@ async def pins_follow_hashed_sets_until_release(dut: Any) -> None:
     await b.release(item)
     await b.tick(2)
     assert b.get("o_exclude") == 0
+
+
+@cocotb.test()
+async def way_zero_repin_expires_at_release(dut: Any) -> None:
+    """Remember a new way-zero pin on retry and forget it on slot reuse."""
+    b = Completions(dut)
+    await b.reset()
+    await b.admit(352, 0x80000000, op=7)
+    miss = await b.dispatch()
+    await b.admit(0, 0x80000480)  # Different block in the same hashed set.
+    hit = await b.dispatch()
+    await b.set(
+        i_count_valid=1,
+        i_count_tid=miss[1],
+        i_retry_valid=1,
+        i_retry_tid=miss[1],
+        i_query_addr=hit[2],
+    )
+    await b.tick()
+    assert not b.get("repinned_q")
+    await b.set(
+        i_retry_valid=0, i_count_valid=0, i_pin_valid=1, i_pin_tid=hit[1], i_pin_way=0
+    )
+    await b.tick()
+    await b.set(i_pin_valid=0)
+    await b.wait("o_work_valid")
+    assert b.get("o_work_counted") and b.get("o_work_repinned")
+    assert await b.dispatch() == miss
+    for item in (hit, miss):
+        await b.result(item, 0x11)
+        await b.grant(item, 0x11)
+        await b.complete(item)
+        assert b.get("repinned_q") == 1 << miss[1]
+        await b.release(item)
+    assert not b.get("repinned_q")
+    await b.admit(352, miss[2], op=7)
+    await b.wait("o_work_valid")
+    assert b.get("o_work_tid") == miss[1] and not b.get("o_work_repinned")

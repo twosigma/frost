@@ -616,6 +616,9 @@ async def test_mul_div_boundaries(dut: Any) -> None:
 # operands, so a latency regression fails here.
 LATENCY_LIMITS = {
     "FSGNJ_D": 2,
+    "FCVT_S_H": 7,
+    "FCVT_D_H": 7,
+    "FCVT_D_S": 7,
     "FADD_D": 16,
     "FMUL_S": 11,
     "FMUL_D": 11,
@@ -652,6 +655,7 @@ async def test_latency_table(dut: Any) -> None:
         return cycles
 
     operands = {
+        "H": (box16(hp(1.375)), 0, 0),
         "S": (box(sp(1.375)), box(sp(3.0625)), box(sp(-0.75))),
         "D": (dp(1.375), dp(3.0625), dp(-0.75)),
     }
