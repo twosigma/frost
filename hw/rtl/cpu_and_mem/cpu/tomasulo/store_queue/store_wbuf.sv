@@ -20,11 +20,13 @@
  *
  * The buffer extends the SQ's committed tail: its stores are committed and
  * not yet written to the L1D, and it holds no coherence permission. A cached
- * plain store or a cached cbo.zero from the SQ is absorbed and acknowledged on
- * the next cycle, as the L1D acknowledges a write. Each entry is one 32-byte
- * L1D sector (a zero entry: one 64-byte block); a plain store merges into the
- * youngest entry when it is unsealed and of the same sector, otherwise it
- * allocates at the tail, so entries stay in program order. The head entry
+ * plain store or a cached cbo.zero gets an SQ acknowledgement one cycle
+ * after absorption. A zero remains pending in the buffer until the L1D
+ * allocates the twin record and acknowledges the drain.
+ * Each entry holds one 32-byte L1D sector or one 64-byte zero block.
+ * A plain store merges into the youngest entry when that entry is unsealed
+ * and in the same sector. Otherwise the store allocates at the tail, so
+ * entries stay in program order. The head entry
  * drains one dword per write, with the L1D's store credit, at most two writes
  * outstanding, and a zero entry alone. Loads win the port: the head yields
  * for one cycle after a staged load found the port busy, unless the buffer is
@@ -463,10 +465,11 @@ module store_wbuf #(
   // Formal properties (formal/store_wbuf.sby)
   // ===========================================================================
   // One symbolic byte, f_addr. The harness side of the environment is assumed
-  // here: the SQ writes absorbed stores only under the previous cycle's credit,
-  // the L1D may acknowledge the oldest previously launched drain after any
-  // delay, and pass-through writes (a mux, covered in simulation) are left
-  // out. SQ cursor waits, load contention and L1D credit vary independently.
+  // here for the standalone tasks. The SQ needs the previous cycle's credit
+  // and the oldest launched drain can wait arbitrarily long for completion.
+  // The response diagnostic also allows serial pass-through writes, with
+  // next-cycle scalar drain replies and arbitrary delay for a zero write.
+  // The wrapper diagnostic supplies a real SQ and tracks router replies.
   //   - no lost store: an entry that holds the byte has written it before it
   //     frees;
   //   - no reordering: the drain writes of the byte carry strictly increasing
@@ -484,6 +487,21 @@ module store_wbuf #(
   // and their last-beat FIFO. At most one response per cycle, never for a
   // beat just arriving on the port. No fairness or maximum delay assumption.
   logic [1:0] f_outstanding_q;
+`ifdef WRAPPER_MEMORY_BOUNDARY
+  localparam bit TrackPass = 1;
+`elsif WBUF_RESPONSE_PROOF
+  localparam bit TrackPass = 1;
+`else
+  localparam bit TrackPass = 0;
+`endif
+  // The serial paths have separate reply owners. A pass completion cannot
+  // retire a drain or return its credit. Count launches at the router pins.
+  wire f_pass_done = TrackPass && i_write_done && f_outstanding_q == 0;
+  wire f_drain_done = i_write_done && !f_pass_done;
+  logic [2:0] f_pass_debt_q;
+  always_ff @(posedge i_clk)
+    if (!i_rst_n) f_pass_debt_q <= '0;
+    else f_pass_debt_q <= f_pass_debt_q + 3'(o_write_en && !o_drain_write) - 3'(f_pass_done);
   logic f_ready_q, f_l1d_ready_q, f_waits_q, f_absorb_q;
   always_ff @(posedge i_clk) begin
     f_ready_q <= o_sq_store_ready;
@@ -491,8 +509,13 @@ module store_wbuf #(
     f_waits_q <= i_rst_n && i_sq_waits_drain;
     f_absorb_q <= i_rst_n && absorb;
     if (!i_rst_n) f_outstanding_q <= '0;
-    else f_outstanding_q <= f_outstanding_q + 2'(o_drain_write) - 2'(i_write_done);
+    else f_outstanding_q <= f_outstanding_q + 2'(o_drain_write) - 2'(f_drain_done);
   end
+`ifdef WRAPPER_MEMORY_BOUNDARY
+  // The wrapper supplies the real SQ and the router reply model.
+`elsif WBUF_RESPONSE_PROOF
+  `include "store_wbuf_responses.svh"
+`else
   always_comb begin
     assume (!i_sq_write_sc && !i_sq_write_is_mmio && i_sq_write_is_cached);
     if (i_sq_write_en) assume (f_ready_q && i_rst_n);
@@ -506,6 +529,7 @@ module store_wbuf #(
     if (i_rst_n && i_write_done) assume (f_outstanding_q != 0);
     assume (!i_write_error);
   end
+`endif
 
   // Does a write cover the symbolic byte, and with which value?
   wire f_sq_hits = i_sq_write_zero ?
@@ -525,6 +549,22 @@ module store_wbuf #(
   // The drain on the bus this cycle came from the entry chosen a cycle ago.
   logic [IdxW-1:0] f_fire_idx_q;
   wire [IdxW-1:0] f_bus_idx = f_fire_idx_q;
+`ifdef WRAPPER_MEMORY_BOUNDARY
+  // The real SQ drives this instance. The wrapper tracks response debt.
+  logic [DEPTH-1:0] f_merged_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) f_merged_q <= '0;
+    else begin
+      if (f_past_q && $past(i_rst_n && zero_inflight_q && i_write_done))
+        p_wbuf_zero_pop : assert (head_q == $past(head_q) + IdxW'(1));
+      if (alloc) f_merged_q[tail] <= 0;
+      if (merge) f_merged_q[yng] <= 1;
+      c_wbuf_merged_lookup :
+      cover (dr_en_q && f_merged_q[f_fire_idx_q] &&
+          i_check_capture_valid && i_check_addr[XLEN-1:3] == o_write_addr[XLEN-1:3]);
+    end
+  end
+`endif
   // At launch the sealed entry's pending mask already excludes this beat.
   // Remember the two most recent launches. With one response owed the newest
   // beat completes, with two the previous one does, even on a refill cycle.
@@ -539,10 +579,11 @@ module store_wbuf #(
       f_zero_q <= o_write_zero;
     end
   end
-  wire f_last_done = i_write_done && f_last_q[f_outstanding_q==2];
+  wire f_last_done = f_drain_done && f_last_q[f_outstanding_q==2];
   wire [IdxW-1:0] f_oldest_idx = f_outstanding_q == 2 ? f_previous_idx_q : f_recent_idx_q;
   wire f_cursor_ready = f_waits_q && d_avail && !d_zero && !zero_inflight_q &&
-      i_l1d_store_ready && (inflight_q < 2 || i_write_done);
+      i_l1d_store_ready && (inflight_q < 2 || f_drain_done) &&
+      (!TrackPass || (f_pass_debt_q == 0 && !pass));
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
       f_seq_q <= '0;
@@ -609,7 +650,7 @@ module store_wbuf #(
       p_zero_alone : assert (!o_drain_write || f_outstanding_q == 0 || !(o_write_zero || f_zero_q));
       p_held_until_done : assert (f_outstanding_q == 0 || (head_q == f_oldest_idx && v_q[head_q]));
       p_free_on_last_done : assert ((own_done && last_fifo_q[0]) == f_last_done);
-      p_sq_done_owner : assert (o_sq_write_done == f_absorb_q);
+      p_sq_done_owner : assert (o_sq_write_done == (f_absorb_q || f_pass_done));
       p_cursor_forces_drain : assert (!f_cursor_ready || fire);
       p_count_bound : assert (count_q <= CntW'(DEPTH));
       p_pending_covers : assert (!(|v_q) || o_sq_store_pending);
@@ -655,8 +696,12 @@ module store_wbuf #(
       c_absorb_match : cover (f_chk_q && f_chk_absorb_q && !f_chk_held_q);
       c_full : cover (count_q == CntW'(DEPTH));
       c_two_out : cover (inflight_q == 2'd2);
+`ifndef WBUF_RESPONSE_PROOF
+      // This pair needs delayed scalar replies. The serial response task
+      // requires next-cycle scalar service and exercises delayed zeros.
       c_two_waiting : cover (f_outstanding_q == 2 && !i_write_done);
       c_pop_refill : cover (f_delayed_q && f_outstanding_q == 2 && i_write_done && fire);
+`endif
       c_late_last_done :
       cover (f_delayed_q && f_outstanding_q == 1 && f_last_done && count_q == 1 &&
              !o_drain_write && !absorb && !i_l1d_store_pending);

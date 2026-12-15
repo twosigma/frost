@@ -5,9 +5,11 @@ as simulation. The targets cover the fetch stage, the out-of-order back end
 (ROB, rename, reservation stations, load and store queues), the execution
 units, the MMU and caches, clock-domain crossings and distributed-RAM
 structures, the NIC's clock-crossing FIFO, TX stream, DMA front end, and
-interrupt controller, the APLIC, and the IMSIC. Each `.sby` file in this
-directory is one target, registered in `FORMAL_TARGETS` in
-`tests/test_run_formal.py`, and CI runs every task of every target. A CI job
+interrupt controller, the APLIC, and the IMSIC. In
+`tests/test_run_formal.py`, `FORMAL_TARGETS` lists the targets checked in
+CI. The runner also lists opt-in diagnostics in `LOCAL_FORMAL_TARGETS`.
+Only an explicit `--target` selects one of these local jobs. CI schedules
+every task of each CI target. A CI job
 skips a task whose inputs are unchanged since a run in which
 it passed ([reuse in CI](../tests/README.md#reusing-formal-and-synthesis-results)).
 Most properties live in the RTL module they check, under
@@ -147,8 +149,8 @@ Run through the pinned Docker image:
 ./scripts/frost.py formal --list-targets                            # targets, their tasks, and task descriptions
 ./scripts/frost.py formal --target trap_unit                        # every task of one target
 ./scripts/frost.py formal --target pc_tage_events --task pc_tage_events_prove  # one task of one target
-./scripts/frost.py formal --task bmc                                # one task on every target that declares it
-./scripts/frost.py formal                                           # all registered SBY tasks
+./scripts/frost.py formal --task bmc                                # one task on every CI target that declares it
+./scripts/frost.py formal                                           # all CI targets
 ```
 
 | Task | Checks |
@@ -163,7 +165,7 @@ run. The runner's default timeout is 40 minutes; per-task overrides live in
 each `.sby` file and `SBY_TASK_TIMEOUT_OVERRIDES_S` in
 `tests/test_run_formal.py`, calibrated from recorded measurements in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/) so
-every task retains at least 2.2 times its parallel-load duration. The
+each CI task retains at least 2.2 times its parallel-load duration. The
 `reorder_buffer:bmc` check retains every assertion at depth 12 (3,962 seconds
 in a serial container run; its cover reached all 14 statements in 229 seconds).
 The five `coherence_l1d:coh_l1d_control_*_bmc` tasks partition the
@@ -1291,7 +1293,7 @@ Fast tests pin the complete contracts, source
 specialization, registration, shard membership and allowances.
 
 Opening undefined values with `free_undefined.ys` adds per-RAM free inputs
-that lengthen the boundary tasks; all formal tasks are grouped into
+that lengthen the boundary tasks. The regression tasks are grouped into
 subsystem-balanced CI jobs in the `test-formal` matrix of
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) so every task
 executes in exactly one shard with `workers` in `1..4`. The exact shard
@@ -2813,6 +2815,36 @@ checked-sector tasks and their response-class mutation. The measured
 `Vector head uncached`, `Vector arithmetic reservations` and
 `Vector write ownership` jobs separate those cases from the larger vector
 groups; all cases remain selected exactly once.
+
+## Memory and packet reachability diagnostics
+
+Use an explicit target, for example
+`./scripts/frost.py formal --target store_wbuf_responses --task cover`.
+The CLI lists these jobs separately. They share the normal script, define,
+model and solver checks. They are local because some deliberately ask for
+a trace excluded by an interface premise, others can violate a conditional
+deadline, and the larger unconstrained searches have no CI budget.
+A failed cover gives a bound on reachability only if the solver completed
+the search. A positive cover alone does not prove a safety property.
+
+| Target | Scope and reason to run it |
+| --- | --- |
+| `coherence_l1d_arbitration` | Free channels on the original burst. Count arbitration opportunities while another offer is held. Check readiness independently. Cover two distinct pending replies, the first at the age limit, on each of G, U and WA through cycles 156 and 158. |
+| `store_wbuf_responses` | Preserve the scalar next-cycle acknowledgement. Permit an unbounded wait for zero allocation or a serial pass reply, including a pass error. Launch a pass only after idle and empty. Allow two symbolic 128-byte windows. Check response routing and zero retention alongside the original byte properties. |
+| `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. The three cover tasks separate forwarding and drain, L0, and recovery. The BMC keeps all wrapper, buffer and cache assertions. |
+| `coherence_l1d_boundary` | Single-endpoint CPU-side triggers, with the original protocol assumptions. The accepted SC plus simultaneous ordinary store is a negative control, also isolated in `cover_sc_pressure`. LocalCheck, ID reuse, delayed local SC write and checked probe are separate goals. This checks the consumer's scope only. |
+| `coherence_l1d_cut_wait` | A single invalidating probe and a competing read, with both cut latencies free. Check owner and payload retention and keep the original bounded probe-age assertion. Cover release after exceeding both partner deadlines. |
+| `coherent_hart_cache_publication` | Production caches with both DMA requesters. Check and witness all four symbolic RSW values on the finite schedule, including a PTW access-fault exit. Require IF, line and walk completion by frame 199 on that schedule. Trace four records, accepted DMA and the fence separately, and search through frame 239 for late responses. `bmc_free_channels` uses the free driver and retains the original four-record assertion even if early service may drain a record. |
+| `coherence_sc_wa_overlap` | Extend the unscripted general SC check to 80 frames. For each slot track a waiting SC with same-sector ownership during an active DMA transaction and a stalled DMA or memory link, then an ordinary or absorbed acknowledgement and GrantM on the same attempt. Require a blocked home put decision for ordinary writes. |
+| `rs_payload_first_use` | Keep both sets of assumptions, common zero start, FMA abstraction and all 175 comparisons. Cover the two CDB lanes, commit, SC, reservation and FP and memory issue at depth five. Include the second commit at depth six and test a divergent idle memory payload followed by valid issue. |
+
+The publication driver can also suppress its own post-fence traffic.
+Before the first reset edge, `fence_seen_q` can be high. With both ready
+inputs high the driver can set `after_fetch_q` and `walked_q` on that
+edge, even as the fence state clears. Both requests then stay suppressed
+after the real fence. Check the initial flags when interpreting a missing
+completion. This is a driver issue. The successful delayed-publication
+witness starts with both requests still available.
 
 ## Property Style
 

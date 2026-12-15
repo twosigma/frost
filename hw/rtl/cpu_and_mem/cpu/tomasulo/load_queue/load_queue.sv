@@ -7641,6 +7641,9 @@ module load_queue #(
     end
   end
 `endif  // F_LQ_PORT1_AMO_PROOF
+`ifdef WRAPPER_MEMORY_BOUNDARY
+  `include "load_queue_boundary.svh"
+`endif
 `ifdef F_LQ_CACHED_SLOTS_PROOF
   // Unbounded proof that cached-slot exhaustion arms cached_launch_hold_q,
   // blocking memory handoff and ensuring every cached handoff claims a free
