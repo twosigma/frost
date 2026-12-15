@@ -32,6 +32,8 @@ from types import SimpleNamespace
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+from ci_required import AXIL_CHECKER_VIOLATIONS
+
 ROOT = Path(__file__).resolve().parents[1]
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 VISIBILITY_FILE = ROOT / "hw" / "sim" / "frost_cocotb_visibility.vlt"
@@ -2425,6 +2427,7 @@ def test_ci_workflow_verilator_threads_bounded() -> None:
         "test-testrig",
         "test-testrig-vector",
         "test-native",
+        "test-required",
     )
     for job_id in expected_jobs:
         job = jobs[job_id]
@@ -2580,25 +2583,7 @@ def _require_axil_checker_assertion(returncode: int, output: str, pin: str) -> N
 
 @pytest.mark.cocotb
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "pin",
-    (
-        "aw.valid",
-        "aw.addr",
-        "aw.prot",
-        "w.valid",
-        "w.data",
-        "w.strb",
-        "b.valid",
-        "b.resp",
-        "ar.valid",
-        "ar.addr",
-        "ar.prot",
-        "r.valid",
-        "r.data",
-        "r.resp",
-    ),
-)
+@pytest.mark.parametrize("pin", AXIL_CHECKER_VIOLATIONS)
 def test_axil_checker_rejects_held_change(tmp_path: Path, pin: str) -> None:
     """Each held VALID or payload change trips its channel's stability assertion."""
     returncode, output = _run_negative_probe(

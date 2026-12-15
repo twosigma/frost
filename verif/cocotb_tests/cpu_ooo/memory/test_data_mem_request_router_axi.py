@@ -127,6 +127,56 @@ async def device_read_waits_for_drain_admission_and_response(dut: Any) -> None:
 
 
 @cocotb.test()
+async def nc_memory_reads_accept_live(dut: Any) -> None:
+    """NC memory can issue with older committed stores and interrupt hold set."""
+    b = Bench(dut)
+    for addr in (0x104, 0xC000_0104):
+        await b.reset()
+        s = await b.step(
+            lq_mem_read_en=1,
+            lq_mem_addr_valid=1,
+            lq_mem_read_addr=addr,
+            coherent_read_kind=0,
+            sq_committed_empty=0,
+            device_start_hold=1,
+        )
+        assert s["uncached_read_enable"] and s["data_mem_addr"] == addr
+        assert not s["mmio_read_pulse"] and not s["device_request_pending"]
+        s = await b.step(lq_mem_read_en=0, uncached_read_valid=1)
+        assert s["lq_mem_read_valid"] and not s["lq_mem_request_valid"]
+
+
+@cocotb.test()
+async def io_memory_reads_wait_without_peripheral_strobes(dut: Any) -> None:
+    """Keep the effective type with a parked address until stores drain."""
+    b = Bench(dut)
+    for addr in (0x104, 0xC000_0104):
+        await b.reset()
+        s = await b.step(
+            lq_mem_read_en=1,
+            lq_mem_addr_valid=1,
+            lq_mem_read_addr=addr,
+            coherent_read_kind=3,  # LqReadDevice
+            sq_committed_empty=0,
+        )
+        assert not s["uncached_read_enable"]
+        # Replace the live payload with an ordinary load while the router
+        # owns the request. Keep the drain closed past the arming delay.
+        for _ in range(4):
+            s = await b.step(
+                lq_mem_read_en=0, lq_mem_read_addr=0x200, coherent_read_kind=0
+            )
+            assert s["device_request_pending"] and not s["uncached_read_enable"]
+        s = await b.step(sq_committed_empty=1)
+        assert not s["uncached_read_enable"]
+        s = await b.step()
+        assert s["uncached_read_enable"] and s["data_mem_addr"] == addr
+        assert not s["mmio_read_pulse"]
+        s = await b.step(uncached_read_valid=1)
+        assert s["lq_mem_read_valid"] and not s["uncached_read_enable"]
+
+
+@cocotb.test()
 async def flush_cancels_unaccepted_device_read(dut: Any) -> None:
     """Cancel the held request before the peripheral sees a transaction."""
     b = Bench(dut)

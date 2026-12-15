@@ -2047,6 +2047,16 @@ def prove(
     )
 
 
+def verify_logs() -> None:
+    """Validate the generic synthesis job's complete set of comparison logs."""
+    root = Path(os.environ["FROST_YOSYS_EQUIV_DIR"])
+    paths = [root / route / "elaborate.log" for route in ("slang", "native")]
+    paths.extend(root / case / "prove.log" for case in CASES)
+    for path in paths:
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing comparison log: {path}")
+
+
 @pytest.fixture(scope="module")
 def frontend_cuts(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
