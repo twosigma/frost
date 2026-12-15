@@ -204,6 +204,7 @@
     "fp_engine_equiv": 97,
     "fp_fma_pipe_equiv": 69,
     "fp_shim": 20,
+    "fp_shim_pipe": 60,
     "frontend_validity_tracker": 15,
     "frost_cache": 21,
     "frost_cache_concurrency": 41,

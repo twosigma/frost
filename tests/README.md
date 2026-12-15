@@ -522,7 +522,8 @@ backpressure, simultaneous dequeue and replacement, and reset of a full queue.
 
 `coherence_home_array` and its BRAM and packed-tag variants check concurrent
 tag decisions, explicit row reads and masked updates, including the banked
-UltraRAM form, and verify that `o_resp_spec` holds through stage
+UltraRAM form. They track the token and row at each read and update stage
+and verify that `o_resp_spec` holds through stage
 `DATA_READ_LATENCY - 1` and clears at stage `DATA_READ_LATENCY`. They exercise physical-row
 aliases, live victim exclusions, continuous read/write contention and reset
 with responses in flight. The `coherence_array_reset_*` and
@@ -1068,7 +1069,7 @@ f-string paths. A bench whose every registry configuration forces full VPI still
 requires valid RTL paths, but does not require selective visibility rules.
 Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs keep
 selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe
-(`FROST_HANG_PROBE`), `FROST_FULL_VISIBILITY=1`, and unit-bench builds expose
+(`FROST_HANG_PROBE`), `FROST_FULL_VISIBILITY=1`, and default unit-bench builds expose
 every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
 non-waveform selective-visibility `frost` builds (default 1), capped at
@@ -1081,6 +1082,24 @@ before C++ compilation, so assertion `$stop` calls in `mtask0` queue cleanly
 for `evalEnd()` on the main thread instead of deadlocking.
 `FROST_RETIRE_TRACE=1` compiles and writes `tests/retire_trace.log` in `frost`
 runs.
+
+The `int_muldiv_shim`, [`fp_shim_pipe`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim_pipe.py)
+and `coherence_home_array` benches
+compare each stage against a Python queue through an isolated pulse, a gap,
+three consecutive inputs and a full drain. The FP bench checks each ROB tag
+from issue through forward wake, the result cycle and FIFO completion.
+The multiplier check uses
+`MULHU` to exercise all six tiles and each reduction level even when short
+word operations are enabled. To repeat these checks with selective VPI and
+two simulation threads, add the [unit probes](../verif/cocotb_tests/pipeline_visibility.vlt)
+to the system visibility list and override cocotb's `--public-flat-rw` flag.
+
+```bash
+for key in int_muldiv_shim fp_shim_pipe coherence_home_array; do
+    FROST_VERILATOR_EXTRA_ARGS='--no-public-flat-rw -fico-change-detect ../hw/sim/frost_cocotb_visibility.vlt ../verif/cocotb_tests/pipeline_visibility.vlt --threads 2 -Wno-UNOPTTHREADS' \
+        ./scripts/frost.py cocotb "$key"
+done
+```
 
 PD packet tests treat `inject_nop` as the only invalidation state. Payload
 loads or holds without a reset or bubble clear. The PD bench checks held
@@ -4951,8 +4970,8 @@ and `vec_integer_exec_v256`. D and E split the four VLEN
 256 and 512 vector FP executor benches. D also runs `coherence_stale_line`,
 the external-DDR reset variants listed in `UNIT_TESTS_IN_JOB_D`,
 `nic_pause_gmii` and `rvfi_no_cached_tier`. E runs `platform_asic_bram` and
-`platform_no_cached_tier` alongside `pmu_accounting` and
-`perf_vector_and_store_accounting`. The shard checks require each unit
+`platform_no_cached_tier` alongside `pmu_accounting`,
+`perf_vector_and_store_accounting` and the `fp_shim_pipe` stage timing bench. The shard checks require each unit
 bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
