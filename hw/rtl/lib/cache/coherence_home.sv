@@ -126,8 +126,7 @@ module coherence_home #(
   localparam int unsigned RstLeafSelf = 0;
   localparam int unsigned RstLeafCompletions = 1;
   localparam int unsigned RstLeafService = RstLeafCompletions + 1;
-  localparam int unsigned RstLeafResultArbiter = RstLeafService + RESULTS;
-  localparam int unsigned RstLeafTagArbiter = RstLeafResultArbiter + 1;
+  localparam int unsigned RstLeafTagArbiter = RstLeafService + RESULTS;
   localparam int unsigned RstLeafReadArbiter = RstLeafTagArbiter + 1;
   localparam int unsigned RstLeafUpdateArbiter = RstLeafReadArbiter + 1;
   localparam int unsigned RstLeafProbeArbiter = RstLeafUpdateArbiter + 1;

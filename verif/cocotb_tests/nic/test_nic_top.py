@@ -736,7 +736,8 @@ async def test_rx_fifo_limit_register(dut: Any) -> None:
     # DEPTH is read-only.
     await nic.wr(RX_FIFO_DEPTH_REG, 4)
     assert await nic.rd(RX_FIFO_DEPTH_REG) == depth
-    # A write is clamped to 8..depth; the readback is the value in effect.
+    # A write is clamped to 8..depth and reads back immediately. The FIFO applies
+    # the programmed limit one RX clock edge after mailbox delivery.
     for value, expected in (
         (100, 100),
         (0, RX_FIFO_LIMIT_MIN),
