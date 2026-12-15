@@ -3490,6 +3490,57 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "overwritten"
         ),
     ),
+    "vcu118_boot_chain": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_vcu118_boot_chain",
+        hdl_toplevel_module="frost",
+        app_name="bootrom",
+        description=(
+            "VCU118 SPI boot, serialized SRAM writes, FSBL image checks, "
+            "OpenSBI entry and SYSRESET reload"
+        ),
+        include_in_pytest=False,
+        nic_mac_clocks=False,
+        rerun_after_reset=False,
+        extra_env=(("FROST_COCOTB_MEM_CONFIG", "bram"), ("FROST_CPU_PERIOD_PS", "")),
+        verilator_extra_args=(
+            "-GENABLE_1G_ETH=1",
+            "-DFROST_WIDE_DDR_TEST",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+            # Eight divided clocks per UART bit keep the ROM's TX drain bounded.
+            "-GCLK_FREQ_HZ=3686400",
+        ),
+    ),
+    # Compare the board clocking with the optional FROST CPU/SoC crossing.
+    # Both stop at the SRAM copy, before the ROM waits for the UART to drain.
+    **{
+        f"vcu118_boot_sram{suffix}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_vcu118_boot_sram",
+            hdl_toplevel_module="frost",
+            app_name="bootrom",
+            description=f"VCU118 ROM serialized SRAM writes with {clock_mode}",
+            include_in_pytest=False,
+            nic_mac_clocks=False,
+            rerun_after_reset=False,
+            extra_env=(
+                ("FROST_COCOTB_MEM_CONFIG", "bram"),
+                ("FROST_CPU_PERIOD_PS", period),
+                ("FROST_CPU_PHASE_PS", "700"),
+                ("SIM_FAST_MAINT", "0"),
+            ),
+            verilator_extra_args=(
+                "-GENABLE_1G_ETH=1",
+                "-DFROST_WIDE_DDR_TEST",
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+                "-GCLK_FREQ_HZ=200000000",
+                "-GL1I_CACHE_BYTES=32768",
+                "-GL2_CACHE_BYTES=4194304",
+            ),
+        )
+        for suffix, clock_mode, period in (
+            ("", "the shared board clock", ""),
+            ("_async", "an independent FROST CPU clock", "3000"),
+        )
+    },
     # Linux boots in fpga/hw_regression.py and fpga/linux_boot_soak.py.
     # Simulation exercises OpenSBI and isolated kernel instruction patterns.
     "opensbi_smoke": CocotbRunConfig(

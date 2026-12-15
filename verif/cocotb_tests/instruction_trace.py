@@ -71,6 +71,19 @@ def elf_segments(path: Path) -> list[tuple[int, bytes]]:
     return segments
 
 
+class IntegerRegisters(dict[int, int]):
+    """Shadow the architectural integer registers in retirement order."""
+
+    def __init__(self) -> None:
+        """Only x0 has a known value before the first write."""
+        super().__init__({0: 0})
+
+    def retire(self, commit: dict[str, int]) -> None:
+        """Apply one integer write after observing this instruction's sources."""
+        if commit["dest_valid"] and not commit["dest_rf"] and commit["dest_reg"]:
+            self[commit["dest_reg"]] = commit["value"] & MASK64
+
+
 class InstructionTrace:
     """Capture a complete window, with binary and predictor provenance."""
 
@@ -135,7 +148,7 @@ class InstructionTrace:
                     raise AssertionError(
                         f"instruction capture: layout mismatch: {name}{suffix}"
                     )
-        self.registers = {0: 0}
+        self.registers = IntegerRegisters()
         self.allocated: dict[int, dict[str, Any]] = {}
         self.producer: list[dict[str, Any]] = []
         self.decoded: deque[list[dict[str, Any]]] = deque()
@@ -348,8 +361,7 @@ class InstructionTrace:
                 }
             )
             self.count += 1
-        if commit["dest_valid"] and not commit["dest_rf"] and commit["dest_reg"]:
-            self.registers[commit["dest_reg"]] = commit["value"] & MASK64
+        self.registers.retire(commit)
 
     def write(self, record: dict[str, Any]) -> None:
         """Keep repetitive records compact before compression too."""
