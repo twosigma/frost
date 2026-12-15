@@ -1411,6 +1411,53 @@ It traces the L2 set walk after each external reset and each SYSRESET write.
 In the BRAM tier a SYSRESET can interrupt the preceding walk. The bench
 waits for the final walk after each reload.
 
+Run `./scripts/frost.py cocotb vcu118_boot_chain` separately from regular
+CI. Allow over an hour of simulation time on a shared host for the six
+cases, most of it for the two boots and the two rejected images.
+
+The test starts `frost` in the BRAM boot ROM. A mode-0 SPI NOR
+serves an image packed by `fpga/flash/make_flash_image.py` with the FSBL,
+the compiled VCU118 device tree and small OpenSBI and U-Boot stand-ins.
+At each board clock period the test checks the SPI startup sequence and
+compares SCK with the limit in the matching scalar or vector device tree.
+It checks the bytes received by the ROM and the first firmware retirement
+in either slot. The stand-ins check the images with CPU loads, write
+back a marker and a changed entry word, request SYSRESET, and check
+the reload. If the core retries a U-Boot load after a cache flush, the
+monitor checks that it retires at the same PC without a machine trap
+save. Bad OpenSBI bounds must halt before copying. A bad CRC must halt
+after the copy, fence and readback, before the DTB or U-Boot copy.
+
+The ROM writes each word to `BOOT_SRAM_DATA_REG`, waits for SRAM busy to
+clear, then stores the same word through the CPU. It also polls SRAM busy
+before programming and after the copy. The bench requires programming
+port A to write before CPU port B for every word and rejects same-edge
+writes to overlapping bytes. It reports the minimum B minus A separation
+by request phase, with phase 0 on a rising `i_clk_div4` edge. A short
+FSBL fixture also reserves port A through the loader input
+for the final word, checks the ROM's busy poll and executes that word
+after FENCE.I. The shared-clock signature checks vary the reset release
+phase across boots to cover all four request and FIFO acceptance phases.
+
+Two shorter runs isolate the SRAM copy with the loader idle. Both use the
+scalar board's clock period, UART setting, 32 KiB L1I and 4 MiB L2.
+They drive only top-level pins and check the four-clock local response.
+
+- `./scripts/frost.py cocotb vcu118_boot_sram` checks the write order on the
+  shared CPU and SoC clock used by the VCU118.
+- `./scripts/frost.py cocotb vcu118_boot_sram_async` uses FROST's optional
+  independent CPU clock (3,000 ps period, 700 ps offset) and checks the
+  same ordering across the AXI clock crossing. The VCU118 wrapper leaves
+  `ASYNC_CPU_CLOCK` at zero.
+
+Equal data on the two buses cannot establish the result in physical RAM.
+All three runs use sparse 2 GiB behavioral DDR with both ready bits asserted
+and the scalar core. The full chain uses simulation cache sizes and sets
+`CLK_FREQ_HZ` to 3,686,400 for the timer and UART so that the serial drain
+fits the progress deadline. The board clock generator, STARTUPE3, real
+DDR initialization, clock skew and flash startup in continuous-read or
+deep-power-down mode are outside the simulation.
+
 `opensbi_smoke` uses a twenty-million-cycle budget for firmware boot and
 its S-mode payload. It requires the SRST extension and checks that shutdown
 returns `SBI_ERR_NOT_SUPPORTED`. The observer compares the DBCN message bytes

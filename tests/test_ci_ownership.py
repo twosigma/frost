@@ -37,6 +37,11 @@ from test_run_cocotb import TEST_REGISTRY
 # Configurations that stay local unless assigned to a dedicated manual job.
 # Enumerate bases and widths so new variants need an explicit owner.
 LOCAL = {
+    "VCU118 flash boot and SRAM write-order checks": [
+        "vcu118_boot_chain",
+        "vcu118_boot_sram",
+        "vcu118_boot_sram_async",
+    ],
     "Directed X3 cached-memory profile checks with coherent DMA": [
         "rva23_cached_memory"
     ],
