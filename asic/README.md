@@ -69,9 +69,10 @@ is best effort. A failed command still fails the flow. The container's
 processes have the highest out-of-memory score, so that when the host
 runs out of memory, the kernel's
 choice of a process to stop favors them over every process with a lower
-score. While the flow runs, `run` logs a line every minute with the RAM and
-swap in use, the container's share and limit, and the share of the last
-minute that tasks waited for memory. The [CI job](#ci) sets the limit.
+score. With readable host memory counters, `run` logs host RAM and swap use
+every minute. It adds the container's RAM use, limit, swap use, and memory
+pressure when the corresponding cgroup counters are available. The
+[CI job](#ci) sets the limit.
 
 Every container that `orfs.py` starts for the flow, its summary, and `paths`
 carries the label `org.frost.asic-flow`, and the flow's and the summary's
@@ -193,12 +194,14 @@ do. Under it, the RAM wrappers in
 port, for `sdp_block_ram`, `sdp_block_ram_dc`, `sdp_block_ram_dc_init`,
 `sdp_ram_byte_en`, and `sdp_packed_tag_uram`; and
 [`frost_sram_2rw`](sram/frost_sram_2rw.sv), with two read and write ports on
-their own clocks, for `tdp_bram_dc_byte_en`. The 1W1R wrapper tiles an array
-larger than 4,096 bits when the depth, width and write-mask granularity
-fit. High address bits select a row and each column holds a slice of the
-word. Other 1W1R shapes remain behavioral arrays. A 2RW memory must have
-at least 12 address bits, 64-bit data and byte enables. Other shapes
-trigger `$fatal`.
+their own clocks, for `tdp_bram_dc_byte_en`. The 1W1R wrapper tiles memories
+larger than 4,096 bits when the depth, width, and write-mask lanes fit a
+macro. High address bits select a row of macros, and each column holds a
+slice of the word. Other 1W1R shapes stay behavioral arrays, which synthesis
+builds from flip-flops or mocks above 4,096 bits. The 2RW wrapper stacks
+4,096 × 64 macros by depth, with one 64-bit word and byte enables per port.
+It requires at least 12 address bits (4,096 words), 64-bit data, and byte
+enables. Unsupported shapes trigger `$fatal`.
 
 | Macro | Words x bits | Write mask | Size (um) | Read (ns) | Minimum period (ns) | Instances | Memories |
 | --- | --- | --- | --- | ---: | ---: | ---: | --- |
@@ -296,23 +299,22 @@ The registry's `sram_macros_*` benches check the macro grid and compare
 random reads and writes with a wrapper model, including forwarded reads
 and quarter-rate instruction writes. The data RAM case also writes
 the last word of every bank before reading them through the opposite port,
-in both directions. `sram_macros_btb_payload` tests the 256 x 36 tile in
-isolation. No memory in the current design uses this shape.
-The backing BTB uses two 512 x 62 payload images and a
-512 x 177 update array, all mocked in synthesis.
+in both directions. `sram_macros_btb_payload` tests a standalone 256 × 36
+tile. The current backing BTB uses two 512 × 62 payload images and a
+512 × 177 update array, all behavioral arrays that synthesis mocks.
 
 The `*_sram_macros` programs run `isa_test`, `ddr_test`, `ddr_exec_test`
 and `nic_loopback` with the SRAM models and full-depth behavioral arrays.
 The loopback simulation supplies a shared MAC clock.
 
-Collision detection has limits. Only 1W1R macros with `COMMON_CLOCK`
-inject X on a same-address read and write, and forwarding can override
-that X. `sdp_block_ram_dc_init` sets the parameter to zero even for the
-MAC buffers on a common clock. The 2RW wrapper also lacks that check.
-The models' collision warnings are disabled. Separate falling-edge
-processes can return data after the temporary X at a rising edge.
-Randomizing X values therefore cannot catch every collision. The MAC RX
-check separately rejects consumption of a word fetched on a write edge.
+The benches use seeded randomization of explicit X values. Common-clock
+1W1R macros inject X on a same-address read and write unless the held write
+supplies forwarded data. Independent-clock 1W1R and 2RW paths use the
+model's collision data. `sdp_block_ram_dc_init` sets `COMMON_CLOCK` to zero
+even for the MAC buffers on a common clock. The models' collision warnings
+are disabled, and separate falling-edge processes can return data after a
+temporary X at a rising edge. The MAC RX check independently rejects a
+copied word fetched on a write edge.
 
 The standalone [Ethernet benches](../tests/net10g/README.md) also run their
 TX, RX, and MAC/PCS integration cases with `FROST_SRAM_MACROS`, including
@@ -752,7 +754,7 @@ with the parasitics and clocks of the stage's own report, logs OpenROAD to
 | Table | Contents |
 | --- | --- |
 | Capture clocks | Each clock's period (including generated frequency ratios), distinct endpoint pins, failing pins, signed worst setup margin and sum of negative margins |
-| Paths between core clock registers | The worst path between registers for each pair of core clocks and launching edge, and the fmax it allows |
+| Paths between core clock registers | The qualifying register path with the smallest setup margin for each core clock pair and launch edge, and its estimated fmax |
 | Core clock endpoints by block | The blocks whose registers have the worst core clock slack |
 | Core clock paths by start and end block | Each endpoint's worst path, grouped by the blocks of its startpoint and endpoint, with its cells and notes on ports, the quarter-rate clock, and mocked memories |
 
@@ -767,12 +769,13 @@ wire parasitics.
 
 For the frequency estimate, OpenSTA starts at register clock pins,
 including the registers on I/O copies, before ranking the paths. Each
-launch domain, edge and capture domain is searched separately. The
-clock on each pin disambiguates dual-clock SRAMs. The script reports
-empty edge combinations and rejects mismatched paths. The
-estimate assumes fixed delays and excludes port paths, hold checks,
-FIFO bounds, SRAM minimum periods and a separate CPU clock. It cannot
-establish an operating frequency.
+launch domain, edge, and capture domain is searched separately, with one
+path per group and endpoint. The report uses the first result ranked by
+setup margin. The clock on each pin disambiguates dual-clock SRAMs. The
+script reports empty edge combinations and rejects mismatched paths. The
+estimate assumes fixed delays on register setup paths. Operating frequency
+also depends on port paths, hold checks, FIFO bounds, SRAM minimum
+periods, and paths on a separate CPU clock.
 
 In `reports/nangate45/frost/base/`, `<database>_paths.tsv` holds one worst
 path per endpoint per group. `<database>_register_paths.tsv` includes the

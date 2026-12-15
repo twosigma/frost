@@ -3939,6 +3939,7 @@ def regression_stages(board: str, *, vector: bool = False) -> list[str]:
     Exclude apps for other boards, interactive diagnostics and those needing an
     external link partner. Long measurement stages require explicit selection.
     VCU118 omits additional measurement-only applications.
+    The ECC demand-read diagnostic uses an interactive fixture.
     Keep ECC last so it covers all earlier traffic.
     """
     phase1 = [
@@ -3949,6 +3950,7 @@ def regression_stages(board: str, *, vector: bool = False) -> list[str]:
         and app not in COREMARK_PRO_APP_NAMES
         and app not in DEBUGGER_DRIVEN_APPS
         and app not in EXTERNAL_LINK_APPS
+        and app != "x3_ue_each_ddr_read"
         and app not in MEASUREMENT_STAGES
         and (board != "vcu118" or app not in VCU118_MEASUREMENT_APPS)
     ]

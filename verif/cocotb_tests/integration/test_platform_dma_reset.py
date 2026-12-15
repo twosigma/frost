@@ -79,6 +79,7 @@ async def _start_dma(
     core_clk: Any,
     *,
     clock: Clock | None = None,
+    cpu_clock: Clock | None = None,
     image: list[tuple[int, int]] | None = None,
     reset_ddr: bool = False,
 ) -> AxiSlaveMemory:
@@ -123,7 +124,7 @@ async def _start_dma(
         Clock(dut.i_clk_div4, 40, unit="ns").start()
     if CPU_PERIOD_PS:
         await Timer(500, unit="ps")
-        Clock(core_clk, CPU_PERIOD_PS, unit="ps").start()
+        (cpu_clock or Clock(core_clk, CPU_PERIOD_PS, unit="ps")).start()
 
     memory = {0: 0x39}
     # All platform DDR reset configurations use 64-byte L2 lines.
