@@ -733,7 +733,11 @@ and fatal acquisition errors. Stream cases witness registered LR/AMO cancellatio
 at hint acceptance, complete atomic drain through U, and check used or empty
 read opportunities between grants. Held probe replies preserve unused credit.
 The composed stream bench checks reservation suppression when a cut overtakes
-an attached LR response. The `coherent_cut` bench delays old load responses
+an attached LR response. Both the stream and hit-path benches track each load
+through its CDB packet and both retirement lanes. A replay must trap at the
+load PC without retiring and read fresh bytes on reissue.
+The `coherent_cut` bench returns distinct beats to accepted slots in reverse
+order on consecutive edges, including killed loads. It delays old load responses
 across acceptance, acknowledgement and installation of partial stores, then
 checks that a subsequent load cannot use their stale data from L0.
 `hitpath_probe_order` sweeps an invalidating probe across a younger load's
@@ -1022,7 +1026,9 @@ next-cycle acknowledgements for comparable drain counts.
 `tomasulo_wrapper_wbuf` enables the post-commit buffer, deferred L0 store
 writes and probe-cycle launches. It checks load forwarding and retries
 with stale probe data, then holds a drain response across fences, atomics,
-Zicbom, CBO.ZERO and MMIO stores.
+Zicbom, CBO.ZERO and MMIO stores. The wrapper checks the store port's address,
+width, byte lanes and tag, and checks the full AMOADD.W write payload before
+acknowledging it.
 
 `cpu_uncached_adapter` replaces a store in a full queue on the oldest
 store's response edge. It checks the next request under backpressure and
@@ -1930,8 +1936,10 @@ use `--test rv64si/dirty --mem-config ddr --env p`.
 
 The `vec_order_test_v128`, `vec_order_test_v256`, and `vec_order_test_v512`
 programs check vector stores before instruction fetch, page walks, and the
-SoC DMA START register. Their observer counts fence waits, overlapping
-vector/DMA requests on shared and separate lines, and balanced completions.
+SoC DMA START register. Their observer tracks retired vector memory through
+line replies, VRF writes and owner release. It checks quiet, fence stall,
+sync and retirement each cycle, and counts overlapping vector/DMA requests
+on shared and separate lines and balanced completions.
 It distinguishes each pairing of vector loads/stores with DMA reads/writes.
 DMA writes racing vector loads must return a complete old or new sector image;
 the observer requires concurrent requests to a shared sector for this case.
@@ -1940,6 +1948,10 @@ vector store without an intervening fence and checks complete old or new DMA
 sector images. START precedes the store because scalar NC/IO accesses wait for
 older vector memory owners; placing START afterward would serialize the race.
 The observer requires shared-sector overlap for both race directions.
+It checks each sector against client intervals and home admission order.
+A separate race requires the vector and DMA writers to overlap on a shared
+sector with different patterns. After both writers drain, a vector readback
+checks the last writer's bytes for every sector.
 The VLEN 256 memory and ordering programs run in the Vector programs, memory and strides CI shard.
 `FROST_VEC_ORDER_CHECK_WAITS=0` disables only the observer's wait assertions
 for negative tests; the program still checks all three architectural results.
@@ -1995,6 +2007,10 @@ The off-head bench checks consecutive scalar-result handoffs under grant
 backpressure and partial flush. The composed unit bench checks that an admitted store retires
 while the load before it is still in flight and launches on the first idle
 cycle.
+Both the VMU and memory-order program benches predict the sector set and
+active bytes of every command from the instruction stream. They check
+stalled offers, ID ownership, posted-store conflicts and completion of the
+correct VMT generation after its replies and load writebacks.
 The `vec_unit_memorder_v*` benches run retired programs of vector loads,
 stores and arithmetic on shared registers through the production unit, with
 stalled requests and responses returned after random delays in random order,
@@ -2004,7 +2020,12 @@ while older arithmetic on other registers runs, two independent loads to be
 in the memory unit at once, arithmetic to overwrite a store's source
 registers once the store has captured them, and a copy loop's load to start
 beside the previous strip's posted store, with a load of a just-stored
-sector and two stores to one sector in the same program.
+sector and two stores to one sector in the same program. A separate result
+range preserves the loaded version. Mixed streams include strided and
+fault-only-first loads. The scalar operand port returns the requested
+register on the following cycle, and a directed line-client test exercises
+the earliest response edge.
+
 A delayed-response test fills both memory contexts and queues a third load.
 A register-disjoint add issues while that load is still waiting. Stores check
 the independent result and the sum from a second add that reads the load.
