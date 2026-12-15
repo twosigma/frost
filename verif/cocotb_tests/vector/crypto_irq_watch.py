@@ -307,10 +307,15 @@ class GrantWatch:
         else:
             op = {0x2D: "MS", 0x2E: "CH", 0x2F: "CL"}[f6]
             self.result = pack(sha(op, 64, [5] * 4, [3] * 4, list(range(4))), 64)
+        self.trial: GrantTrial | None
+        self.clear()
+
+    def clear(self) -> None:
+        """Restart the sweep and measure its timing on the new boot."""
         self.index = 0
         self.delay = 0
         self.write_delay = 0
-        self.trial: GrantTrial | None = None
+        self.trial = None
 
     def check(self, q: GrantTrial) -> None:
         """Verify each committed write and consumer, including the split high half."""
@@ -414,6 +419,11 @@ class GrantWatch:
             )
             q.trap = now
             q.mepc = int(c.trap_pc_internal.value)
+            if not q.commit:
+                # Preserve the sweep's original timestamps, but discard the
+                # squashed attempt's ownership of a current or pending result.
+                q.last_grant = 0
+                q.last_registered = 0
         for valid, address, result, tag in (
             (c.dbg_commit_valid, c.dbg_commit_pc, c.dbg_commit_value, r.head_idx),
             (
@@ -427,7 +437,10 @@ class GrantWatch:
                 continue
             pc = int(address.value)
             if pc == self.pc:
-                assert not q.commit and q.last_registered
+                assert not q.commit, "crypto operation committed twice"
+                assert q.last_registered, (
+                    "crypto commit has no registered completion for the current attempt"
+                )
                 assert int(tag.value) == q.winner
                 q.commit = now
             elif q.commit:
@@ -473,11 +486,17 @@ class GrantWatch:
         c, v = self.cpu, self.vec
         t = c.u_tomasulo
         now = 0
+        forced = False
         while True:
             await FallingEdge(self.hart.i_clk)
-            now += 1
             if int(self.hart.rst_self.value):
+                if forced:
+                    self.platform.cpu_interrupts.value = Release()
+                    forced = False
+                self.clear()
+                now = 0
                 continue
+            now += 1
             q = self.trial
             if int(v.xs.value) == 3:  # X_OUT, held until grant or flush
                 assert (
@@ -494,8 +513,6 @@ class GrantWatch:
                 if int(v.i_grant.value):
                     q.winner = tag
                     q.last_grant = now
-                    # A replay needs its own broadcast even if the discarded
-                    # attempt reached a registered lane on the trap edge.
                     q.last_registered = 0
                 if not q.trap:
                     assert tag == q.tag
@@ -519,10 +536,12 @@ class GrantWatch:
             self.observe(q, now)
             if self.inject(q, now):
                 self.platform.cpu_interrupts.value = Force(2)
+                forced = True
                 q.irq = now
             if q.trap == now:
                 await RisingEdge(self.hart.i_clk)
                 self.platform.cpu_interrupts.value = Release()
+                forced = False
 
     def verify(self) -> None:
         """Every directed interrupt must have executed and returned."""

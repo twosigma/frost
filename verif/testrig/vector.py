@@ -18,8 +18,8 @@ QuickCheckVEngine has no vector templates, so the traces are raw instruction
 words, as in atomics.py and crypto.py. Each trace
 
 1. turns on mstatus.FS and mstatus.VS,
-2. zeroes v0..v31, vxrm and vxsat, because Sail does not reset them (FROST's
-   vector registers are not reset either), and sets vtype with a non-x0 AVL,
+2. seeds v0..v31 and a separate scalar, clears vxrm and vxsat (Sail leaves
+   them uninitialized), and sets vtype with a non-x0 AVL,
    since ``vsetvli x0, x0`` is illegal while vtype.vill is set,
 3. runs random integer vector operations under random SEW, LMUL and AVL with
    tail- and mask-undisturbed policies (agnostic elements may legally differ
@@ -34,9 +34,7 @@ Directed vector memory traces also use scalar destinations to compare loaded
 lanes and read back stored elements.
 The instructions are chosen to avoid reserved encodings: destination and
 source registers are multiples of LMUL, and widening or narrowing forms are
-left out and a masked operation never has vd = v0. A small share of operations
-may still trap on some register or mask combinations, which both implementations
-must report alike.
+left out. Masked operations exclude v0 as both a data source and destination.
 """
 
 import random
@@ -65,6 +63,7 @@ MSTATUS_VS_DIRTY = 3 << 9
 T0 = 5
 BASE_AVL = 11  # a1: the AVL register
 VL_RESULT = 12  # a2: receives vl from vsetvli
+SCALAR = 14  # a4: full-width .vx data, independent of AVL
 EXFIL = 13  # a3: receives vector elements
 
 # Vector arithmetic encodings: name -> (funct6, funct3). funct3 selects the
@@ -171,23 +170,25 @@ def _random_operations(
     rng: random.Random, lmul: int, count: int
 ) -> list[tuple[int, str]]:
     """Return `count` random vector operations as (word, text) pairs."""
-    registers = list(range(0, 31, lmul))
+    registers = list(range(0, 32, lmul))
     operations = []
     for _ in range(count):
-        vd, vs2, vs1 = (rng.choice(registers) for _ in range(3))
-        masked = rng.randrange(2) if vd != 0 else 1
-        suffix = "" if masked else ", v0.t"
+        vd = rng.choice(registers)
+        vm = rng.randrange(2) if vd != 0 else 1
+        sources = registers if vm else registers[1:]
+        vs2, vs1 = rng.choice(sources), rng.choice(sources)
+        suffix = "" if vm else ", v0.t"
         kind = rng.random()
         if kind < 0.6:
             name = rng.choice(list(OPERATIONS_VV))
             funct6, funct3 = OPERATIONS_VV[name]
-            word = _op_v(funct6, masked, vs2, vs1, funct3, vd)
+            word = _op_v(funct6, vm, vs2, vs1, funct3, vd)
             text = f"{name} v{vd}, v{vs2}, v{vs1}{suffix}"
         elif kind < 0.8:
             name = rng.choice(list(OPERATIONS_VI))
             funct6, funct3 = OPERATIONS_VI[name]
             immediate = rng.randrange(32)
-            word = _op_v(funct6, masked, vs2, immediate, funct3, vd)
+            word = _op_v(funct6, vm, vs2, immediate, funct3, vd)
             shown = (
                 immediate - 32
                 if name in SIGNED_IMMEDIATE and immediate > 15
@@ -197,8 +198,8 @@ def _random_operations(
         else:
             name = rng.choice(list(OPERATIONS_VX))
             funct6, funct3 = OPERATIONS_VX[name]
-            word = _op_v(funct6, masked, vs2, BASE_AVL, funct3, vd)
-            text = f"{name} v{vd}, v{vs2}, a1{suffix}"
+            word = _op_v(funct6, vm, vs2, SCALAR, funct3, vd)
+            text = f"{name} v{vd}, v{vs2}, a4{suffix}"
         operations.append((word, text))
     return operations
 
@@ -212,12 +213,26 @@ def trace(rng: random.Random, vlen: int, length: int) -> list[str]:
         (_csrrs(0, CSR_MSTATUS, T0), "csrrs x0, mstatus, t0  # VS = Dirty"),
         (_addi(BASE_AVL, 0, -1), "addi a1, x0, -1"),
         (
-            _vsetvli(0, BASE_AVL, _vtype(64, 8, 0, 0)),
-            "vsetvli x0, a1, e64,m8,tu,mu",
+            _vsetvli(0, BASE_AVL, _vtype(64, 1, 0, 0)),
+            "vsetvli x0, a1, e64,m1,tu,mu",
         ),
     ]
-    for group in (0, 8, 16, 24):
-        setup.append((_op_v(0x17, 1, 0, 0, 3, group), f"vmv.v.i v{group}, 0"))
+
+    # A different splat in every physical register, including v31. Seed
+    # v0 from a full-width mixed pattern before shrinking can begin.
+    def constant(value: int) -> None:
+        setup.append((_addi(SCALAR, 0, value >> 56), f"addi a4, x0, {value >> 56}"))
+        for shift in range(48, -1, -8):
+            byte = (value >> shift) & 255
+            setup.append((_i_type(0x13, 1, SCALAR, SCALAR, 8), "slli a4, a4, 8"))
+            setup.append((_addi(SCALAR, SCALAR, byte), f"addi a4, a4, {byte}"))
+
+    constant(0xA55A_936C_3AC5_6996)
+    setup.append((_op_v(0x17, 1, 0, SCALAR, 4, 0), "vmv.v.x v0, a4"))
+    for reg in range(1, 32):
+        value = reg if reg < 16 else reg - 32
+        setup.append((_op_v(0x17, 1, 0, reg, 3, reg), f"vmv.v.i v{reg}, {value}"))
+    constant(rng.getrandbits(64))
     setup.append((_csrwi(CSR_VXRM, 0), "csrwi vxrm, 0"))
     setup.append((_csrwi(CSR_VXSAT, 0), "csrwi vxsat, 0"))
 

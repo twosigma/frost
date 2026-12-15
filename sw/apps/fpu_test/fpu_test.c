@@ -65,19 +65,19 @@ static volatile uint64_t scratch64[2] __attribute__((aligned(8)));
 static uint32_t tests_passed;
 static uint32_t tests_failed;
 
-static void test_u32(const char *name, uint32_t got, uint32_t expected)
+static void test_u32(const char *name, uint64_t got, uint32_t expected)
 {
-    if (got == expected) {
+    uint64_t extended = (uint64_t) (int64_t) (int32_t) expected;
+    if (got == extended) {
         tests_passed++;
         uart_printf("\n[PASS] %s", name);
         return;
     }
     tests_failed++;
-    uart_printf(
-        "\n[FAIL] %s: got 0x%08x expected 0x%08x", name, (unsigned) got, (unsigned) expected);
+    uart_printf("\n[FAIL] %s: got 0x%016lx expected 0x%016lx", name, got, extended);
 }
 
-static void test_i32(const char *name, int32_t got, int32_t expected)
+static void test_xlen(const char *name, int64_t got, int64_t expected)
 {
     if (got == expected) {
         tests_passed++;
@@ -104,9 +104,9 @@ static void test_u64(const char *name, uint64_t got, uint64_t expected)
                 (unsigned) expected);
 }
 
-static inline uint32_t fadd_u32(uint32_t a, uint32_t b)
+static inline uint64_t fadd_u32(uint32_t a, uint32_t b)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fmv.w.x ft1, %2\n\t"
                      "fadd.s ft2, ft0, ft1\n\t"
@@ -131,9 +131,9 @@ static inline uint64_t fadd_u64(uint64_t a, uint64_t b)
     return scratch64[0];
 }
 
-static inline uint32_t fsub_u32(uint32_t a, uint32_t b)
+static inline uint64_t fsub_u32(uint32_t a, uint32_t b)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fmv.w.x ft1, %2\n\t"
                      "fsub.s ft2, ft0, ft1\n\t"
@@ -158,9 +158,9 @@ static inline uint64_t fsub_u64(uint64_t a, uint64_t b)
     return scratch64[0];
 }
 
-static inline uint32_t fmul_u32(uint32_t a, uint32_t b)
+static inline uint64_t fmul_u32(uint32_t a, uint32_t b)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fmv.w.x ft1, %2\n\t"
                      "fmul.s ft2, ft0, ft1\n\t"
@@ -185,9 +185,9 @@ static inline uint64_t fmul_u64(uint64_t a, uint64_t b)
     return scratch64[0];
 }
 
-static inline uint32_t fdiv_u32(uint32_t a, uint32_t b)
+static inline uint64_t fdiv_u32(uint32_t a, uint32_t b)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fmv.w.x ft1, %2\n\t"
                      "fdiv.s ft2, ft0, ft1\n\t"
@@ -212,9 +212,9 @@ static inline uint64_t fdiv_u64(uint64_t a, uint64_t b)
     return scratch64[0];
 }
 
-static inline uint32_t fsqrt_u32(uint32_t a)
+static inline uint64_t fsqrt_u32(uint32_t a)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fsqrt.s ft1, ft0\n\t"
                      "fmv.x.w %0, ft1"
@@ -236,9 +236,9 @@ static inline uint64_t fsqrt_u64(uint64_t a)
     return scratch64[0];
 }
 
-static inline uint32_t fmadd_u32(uint32_t a, uint32_t b, uint32_t c)
+static inline uint64_t fmadd_u32(uint32_t a, uint32_t b, uint32_t c)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fmv.w.x ft1, %2\n\t"
                      "fmv.w.x ft2, %3\n\t"
@@ -265,9 +265,9 @@ static inline uint64_t fmadd_u64(uint64_t a, uint64_t b, uint64_t c)
     return scratch64[0];
 }
 
-static inline uint32_t fmin_u32(uint32_t a, uint32_t b)
+static inline uint64_t fmin_u32(uint32_t a, uint32_t b)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fmv.w.x ft1, %2\n\t"
                      "fmin.s ft2, ft0, ft1\n\t"
@@ -292,9 +292,9 @@ static inline uint64_t fmin_u64(uint64_t a, uint64_t b)
     return scratch64[0];
 }
 
-static inline uint32_t fmax_u32(uint32_t a, uint32_t b)
+static inline uint64_t fmax_u32(uint32_t a, uint32_t b)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fmv.w.x ft1, %2\n\t"
                      "fmax.s ft2, ft0, ft1\n\t"
@@ -319,9 +319,9 @@ static inline uint64_t fmax_u64(uint64_t a, uint64_t b)
     return scratch64[0];
 }
 
-static inline uint32_t fcvt_s_w(int32_t a)
+static inline uint64_t fcvt_s_w(int32_t a)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fcvt.s.w ft0, %1\n\t"
                      "fmv.x.w %0, ft0"
                      : "=r"(result)
@@ -341,9 +341,9 @@ static inline uint64_t fcvt_d_w(int32_t a)
     return scratch64[0];
 }
 
-static inline int32_t fcvt_w_s(uint32_t a)
+static inline int64_t fcvt_w_s(uint32_t a)
 {
-    int32_t result;
+    int64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.w.s %0, ft0"
                      : "=r"(result)
@@ -352,9 +352,9 @@ static inline int32_t fcvt_w_s(uint32_t a)
     return result;
 }
 
-static inline int32_t fcvt_w_d(uint64_t a)
+static inline int64_t fcvt_w_d(uint64_t a)
 {
-    int32_t result;
+    int64_t result;
     scratch64[0] = a;
     __asm__ volatile("fld ft0, 0(%1)\n\t"
                      "fcvt.w.d %0, ft0"
@@ -364,9 +364,9 @@ static inline int32_t fcvt_w_d(uint64_t a)
     return result;
 }
 
-static inline int32_t fcvt_w_s_rup(uint32_t a)
+static inline int64_t fcvt_w_s_rup(uint32_t a)
 {
-    int32_t result;
+    int64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.w.s %0, ft0, rup"
                      : "=r"(result)
@@ -375,9 +375,9 @@ static inline int32_t fcvt_w_s_rup(uint32_t a)
     return result;
 }
 
-static inline int32_t fcvt_w_d_rup(uint64_t a)
+static inline int64_t fcvt_w_d_rup(uint64_t a)
 {
-    int32_t result;
+    int64_t result;
     scratch64[0] = a;
     __asm__ volatile("fld ft0, 0(%1)\n\t"
                      "fcvt.w.d %0, ft0, rup"
@@ -387,9 +387,9 @@ static inline int32_t fcvt_w_d_rup(uint64_t a)
     return result;
 }
 
-static inline int32_t fcvt_w_s_rdn(uint32_t a)
+static inline int64_t fcvt_w_s_rdn(uint32_t a)
 {
-    int32_t result;
+    int64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.w.s %0, ft0, rdn"
                      : "=r"(result)
@@ -398,9 +398,9 @@ static inline int32_t fcvt_w_s_rdn(uint32_t a)
     return result;
 }
 
-static inline int32_t fcvt_w_d_rdn(uint64_t a)
+static inline int64_t fcvt_w_d_rdn(uint64_t a)
 {
-    int32_t result;
+    int64_t result;
     scratch64[0] = a;
     __asm__ volatile("fld ft0, 0(%1)\n\t"
                      "fcvt.w.d %0, ft0, rdn"
@@ -410,9 +410,9 @@ static inline int32_t fcvt_w_d_rdn(uint64_t a)
     return result;
 }
 
-static inline int32_t fcvt_w_s_rtz(uint32_t a)
+static inline int64_t fcvt_w_s_rtz(uint32_t a)
 {
-    int32_t result;
+    int64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.w.s %0, ft0, rtz"
                      : "=r"(result)
@@ -421,9 +421,9 @@ static inline int32_t fcvt_w_s_rtz(uint32_t a)
     return result;
 }
 
-static inline int32_t fcvt_w_d_rtz(uint64_t a)
+static inline int64_t fcvt_w_d_rtz(uint64_t a)
 {
-    int32_t result;
+    int64_t result;
     scratch64[0] = a;
     __asm__ volatile("fld ft0, 0(%1)\n\t"
                      "fcvt.w.d %0, ft0, rtz"
@@ -433,9 +433,9 @@ static inline int32_t fcvt_w_d_rtz(uint64_t a)
     return result;
 }
 
-static inline int32_t fcvt_w_s_rmm(uint32_t a)
+static inline int64_t fcvt_w_s_rmm(uint32_t a)
 {
-    int32_t result;
+    int64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.w.s %0, ft0, rmm"
                      : "=r"(result)
@@ -444,9 +444,9 @@ static inline int32_t fcvt_w_s_rmm(uint32_t a)
     return result;
 }
 
-static inline int32_t fcvt_w_d_rmm(uint64_t a)
+static inline int64_t fcvt_w_d_rmm(uint64_t a)
 {
-    int32_t result;
+    int64_t result;
     scratch64[0] = a;
     __asm__ volatile("fld ft0, 0(%1)\n\t"
                      "fcvt.w.d %0, ft0, rmm"
@@ -456,9 +456,9 @@ static inline int32_t fcvt_w_d_rmm(uint64_t a)
     return result;
 }
 
-static inline uint32_t fadd_rtz(uint32_t a, uint32_t b)
+static inline uint64_t fadd_rtz(uint32_t a, uint32_t b)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fmv.w.x ft1, %2\n\t"
                      "fadd.s ft2, ft0, ft1, rtz\n\t"
@@ -483,9 +483,9 @@ static inline uint64_t fadd_d_rtz(uint64_t a, uint64_t b)
     return scratch64[0];
 }
 
-static inline uint32_t fadd_rup(uint32_t a, uint32_t b)
+static inline uint64_t fadd_rup(uint32_t a, uint32_t b)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fmv.w.x ft1, %2\n\t"
                      "fadd.s ft2, ft0, ft1, rup\n\t"
@@ -510,9 +510,9 @@ static inline uint64_t fadd_d_rup(uint64_t a, uint64_t b)
     return scratch64[0];
 }
 
-static inline uint32_t fadd_rdn(uint32_t a, uint32_t b)
+static inline uint64_t fadd_rdn(uint32_t a, uint32_t b)
 {
-    uint32_t result;
+    uint64_t result;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fmv.w.x ft1, %2\n\t"
                      "fadd.s ft2, ft0, ft1, rdn\n\t"
@@ -563,11 +563,45 @@ static inline uint64_t fld_fsd_roundtrip(uint64_t a)
     return scratch64[1];
 }
 
+static unsigned flags(void)
+{
+    unsigned result;
+    __asm__ volatile("frflags %0" : "=r"(result));
+    return result;
+}
+
+static void check_flags(void)
+{
+    /* Observe flags before any helper calls, including the UART reports. */
+#define ISOLATED(name, op, expected)                                                               \
+    do {                                                                                           \
+        __asm__ volatile("fsflags zero");                                                          \
+        (void) (op);                                                                               \
+        test_u32(name, flags(), expected);                                                         \
+    } while (0)
+    ISOLATED("fmul.s exact tiny", fmul_u32(FP_MIN_NORMAL, FP_POS_HALF), 0);
+    ISOLATED("fdiv.s UF|NX", fdiv_u32(FP_MIN_SUBNORMAL, FP_POS_TWO), 3);
+    ISOLATED("fsqrt.s NV", fsqrt_u32(FP_NEG_ONE), 16);
+    ISOLATED("fmul.d exact tiny", fmul_u64(DP_MIN_NORMAL, DP_POS_HALF), 0);
+    ISOLATED("fdiv.d UF|NX", fdiv_u64(DP_MIN_SUBNORMAL, DP_POS_TWO), 3);
+    ISOLATED("fsqrt.d NV", fsqrt_u64(DP_NEG_ONE), 16);
+#undef ISOLATED
+    __asm__ volatile("fsflags zero");
+    (void) fdiv_u32(FP_MIN_SUBNORMAL, FP_POS_TWO);
+    (void) fsqrt_u32(FP_NEG_ONE);
+    test_u32("S accrued UF|NX|NV", flags(), 0x13);
+    __asm__ volatile("fsflags zero");
+    (void) fdiv_u64(DP_MIN_SUBNORMAL, DP_POS_TWO);
+    (void) fsqrt_u64(DP_NEG_ONE);
+    test_u32("D accrued UF|NX|NV", flags(), 0x13);
+}
+
 int main(void)
 {
     uart_printf("\n=== FPU Compliance Test ===\n");
 
     __asm__ volatile("csrw frm, zero");
+    check_flags();
     __asm__ volatile("csrw fflags, zero");
 
     uart_printf("\n-- Load/Store --\n");
@@ -607,32 +641,32 @@ int main(void)
 
     uart_printf("\n-- Conversions --\n");
     test_u32("fcvt.s.w 16777217", fcvt_s_w(16777217), 0x4b800000u);
-    test_i32("fcvt.w.s 1.5 -> 2", fcvt_w_s(FP_POS_ONE_HALF), 2);
-    test_i32("fcvt.w.s -1.5 -> -2", fcvt_w_s(FP_NEG_ONE_HALF), -2);
-    test_i32("fcvt.w.s min_sub (RUP)", fcvt_w_s_rup(FP_MIN_SUBNORMAL), 1);
+    test_xlen("fcvt.w.s 1.5 -> 2", fcvt_w_s(FP_POS_ONE_HALF), 2);
+    test_xlen("fcvt.w.s -1.5 -> -2", fcvt_w_s(FP_NEG_ONE_HALF), -2);
+    test_xlen("fcvt.w.s min_sub (RUP)", fcvt_w_s_rup(FP_MIN_SUBNORMAL), 1);
 
     uart_printf("\n-- Rounding Modes (FCVT.W.S) --\n");
     /* 1.5 with different rounding modes */
-    test_i32("fcvt.w.s 1.5 RNE -> 2", fcvt_w_s(FP_POS_ONE_HALF), 2);     /* ties to even */
-    test_i32("fcvt.w.s 1.5 RTZ -> 1", fcvt_w_s_rtz(FP_POS_ONE_HALF), 1); /* toward zero */
-    test_i32("fcvt.w.s 1.5 RDN -> 1", fcvt_w_s_rdn(FP_POS_ONE_HALF), 1); /* toward -inf */
-    test_i32("fcvt.w.s 1.5 RUP -> 2", fcvt_w_s_rup(FP_POS_ONE_HALF), 2); /* toward +inf */
-    test_i32("fcvt.w.s 1.5 RMM -> 2", fcvt_w_s_rmm(FP_POS_ONE_HALF), 2); /* ties to max mag */
+    test_xlen("fcvt.w.s 1.5 RNE -> 2", fcvt_w_s(FP_POS_ONE_HALF), 2);     /* ties to even */
+    test_xlen("fcvt.w.s 1.5 RTZ -> 1", fcvt_w_s_rtz(FP_POS_ONE_HALF), 1); /* toward zero */
+    test_xlen("fcvt.w.s 1.5 RDN -> 1", fcvt_w_s_rdn(FP_POS_ONE_HALF), 1); /* toward -inf */
+    test_xlen("fcvt.w.s 1.5 RUP -> 2", fcvt_w_s_rup(FP_POS_ONE_HALF), 2); /* toward +inf */
+    test_xlen("fcvt.w.s 1.5 RMM -> 2", fcvt_w_s_rmm(FP_POS_ONE_HALF), 2); /* ties to max mag */
 
     /* -1.5 with different rounding modes */
-    test_i32("fcvt.w.s -1.5 RNE -> -2", fcvt_w_s(FP_NEG_ONE_HALF), -2);
-    test_i32("fcvt.w.s -1.5 RTZ -> -1", fcvt_w_s_rtz(FP_NEG_ONE_HALF), -1);
-    test_i32("fcvt.w.s -1.5 RDN -> -2", fcvt_w_s_rdn(FP_NEG_ONE_HALF), -2);
-    test_i32("fcvt.w.s -1.5 RUP -> -1", fcvt_w_s_rup(FP_NEG_ONE_HALF), -1);
-    test_i32("fcvt.w.s -1.5 RMM -> -2", fcvt_w_s_rmm(FP_NEG_ONE_HALF), -2);
+    test_xlen("fcvt.w.s -1.5 RNE -> -2", fcvt_w_s(FP_NEG_ONE_HALF), -2);
+    test_xlen("fcvt.w.s -1.5 RTZ -> -1", fcvt_w_s_rtz(FP_NEG_ONE_HALF), -1);
+    test_xlen("fcvt.w.s -1.5 RDN -> -2", fcvt_w_s_rdn(FP_NEG_ONE_HALF), -2);
+    test_xlen("fcvt.w.s -1.5 RUP -> -1", fcvt_w_s_rup(FP_NEG_ONE_HALF), -1);
+    test_xlen("fcvt.w.s -1.5 RMM -> -2", fcvt_w_s_rmm(FP_NEG_ONE_HALF), -2);
 
     /* 2.5: ties-to-even against ties-to-max-magnitude */
-#define FP_POS_TWO_HALF 0x40200000u                                      /* 2.5f */
-#define FP_NEG_TWO_HALF 0xc0200000u                                      /* -2.5f */
-    test_i32("fcvt.w.s 2.5 RNE -> 2", fcvt_w_s(FP_POS_TWO_HALF), 2);     /* even is 2 */
-    test_i32("fcvt.w.s 2.5 RMM -> 3", fcvt_w_s_rmm(FP_POS_TWO_HALF), 3); /* max mag is 3 */
-    test_i32("fcvt.w.s -2.5 RNE -> -2", fcvt_w_s(FP_NEG_TWO_HALF), -2);
-    test_i32("fcvt.w.s -2.5 RMM -> -3", fcvt_w_s_rmm(FP_NEG_TWO_HALF), -3);
+#define FP_POS_TWO_HALF 0x40200000u                                       /* 2.5f */
+#define FP_NEG_TWO_HALF 0xc0200000u                                       /* -2.5f */
+    test_xlen("fcvt.w.s 2.5 RNE -> 2", fcvt_w_s(FP_POS_TWO_HALF), 2);     /* even is 2 */
+    test_xlen("fcvt.w.s 2.5 RMM -> 3", fcvt_w_s_rmm(FP_POS_TWO_HALF), 3); /* max mag is 3 */
+    test_xlen("fcvt.w.s -2.5 RNE -> -2", fcvt_w_s(FP_NEG_TWO_HALF), -2);
+    test_xlen("fcvt.w.s -2.5 RMM -> -3", fcvt_w_s_rmm(FP_NEG_TWO_HALF), -3);
 
     uart_printf("\n-- Rounding Modes (FADD.S) --\n");
     /* 1.0 + 2^-24 lies exactly halfway between 1.0 and 1.0 + ulp (ulp = 2^-23). */
@@ -692,29 +726,29 @@ int main(void)
 
     uart_printf("\n-- Conversions (Double) --\n");
     test_u64("fcvt.d.w 16777217", fcvt_d_w(16777217), 0x4170000010000000ull);
-    test_i32("fcvt.w.d 1.5 -> 2", fcvt_w_d(DP_POS_ONE_HALF), 2);
-    test_i32("fcvt.w.d -1.5 -> -2", fcvt_w_d(DP_NEG_ONE_HALF), -2);
-    test_i32("fcvt.w.d min_sub (RUP)", fcvt_w_d_rup(DP_MIN_SUBNORMAL), 1);
+    test_xlen("fcvt.w.d 1.5 -> 2", fcvt_w_d(DP_POS_ONE_HALF), 2);
+    test_xlen("fcvt.w.d -1.5 -> -2", fcvt_w_d(DP_NEG_ONE_HALF), -2);
+    test_xlen("fcvt.w.d min_sub (RUP)", fcvt_w_d_rup(DP_MIN_SUBNORMAL), 1);
 
     uart_printf("\n-- Rounding Modes (FCVT.W.D) --\n");
-    test_i32("fcvt.w.d 1.5 RNE -> 2", fcvt_w_d(DP_POS_ONE_HALF), 2);
-    test_i32("fcvt.w.d 1.5 RTZ -> 1", fcvt_w_d_rtz(DP_POS_ONE_HALF), 1);
-    test_i32("fcvt.w.d 1.5 RDN -> 1", fcvt_w_d_rdn(DP_POS_ONE_HALF), 1);
-    test_i32("fcvt.w.d 1.5 RUP -> 2", fcvt_w_d_rup(DP_POS_ONE_HALF), 2);
-    test_i32("fcvt.w.d 1.5 RMM -> 2", fcvt_w_d_rmm(DP_POS_ONE_HALF), 2);
+    test_xlen("fcvt.w.d 1.5 RNE -> 2", fcvt_w_d(DP_POS_ONE_HALF), 2);
+    test_xlen("fcvt.w.d 1.5 RTZ -> 1", fcvt_w_d_rtz(DP_POS_ONE_HALF), 1);
+    test_xlen("fcvt.w.d 1.5 RDN -> 1", fcvt_w_d_rdn(DP_POS_ONE_HALF), 1);
+    test_xlen("fcvt.w.d 1.5 RUP -> 2", fcvt_w_d_rup(DP_POS_ONE_HALF), 2);
+    test_xlen("fcvt.w.d 1.5 RMM -> 2", fcvt_w_d_rmm(DP_POS_ONE_HALF), 2);
 
-    test_i32("fcvt.w.d -1.5 RNE -> -2", fcvt_w_d(DP_NEG_ONE_HALF), -2);
-    test_i32("fcvt.w.d -1.5 RTZ -> -1", fcvt_w_d_rtz(DP_NEG_ONE_HALF), -1);
-    test_i32("fcvt.w.d -1.5 RDN -> -2", fcvt_w_d_rdn(DP_NEG_ONE_HALF), -2);
-    test_i32("fcvt.w.d -1.5 RUP -> -1", fcvt_w_d_rup(DP_NEG_ONE_HALF), -1);
-    test_i32("fcvt.w.d -1.5 RMM -> -2", fcvt_w_d_rmm(DP_NEG_ONE_HALF), -2);
+    test_xlen("fcvt.w.d -1.5 RNE -> -2", fcvt_w_d(DP_NEG_ONE_HALF), -2);
+    test_xlen("fcvt.w.d -1.5 RTZ -> -1", fcvt_w_d_rtz(DP_NEG_ONE_HALF), -1);
+    test_xlen("fcvt.w.d -1.5 RDN -> -2", fcvt_w_d_rdn(DP_NEG_ONE_HALF), -2);
+    test_xlen("fcvt.w.d -1.5 RUP -> -1", fcvt_w_d_rup(DP_NEG_ONE_HALF), -1);
+    test_xlen("fcvt.w.d -1.5 RMM -> -2", fcvt_w_d_rmm(DP_NEG_ONE_HALF), -2);
 
 #define DP_POS_TWO_HALF 0x4004000000000000ull /* 2.5 */
 #define DP_NEG_TWO_HALF 0xc004000000000000ull /* -2.5 */
-    test_i32("fcvt.w.d 2.5 RNE -> 2", fcvt_w_d(DP_POS_TWO_HALF), 2);
-    test_i32("fcvt.w.d 2.5 RMM -> 3", fcvt_w_d_rmm(DP_POS_TWO_HALF), 3);
-    test_i32("fcvt.w.d -2.5 RNE -> -2", fcvt_w_d(DP_NEG_TWO_HALF), -2);
-    test_i32("fcvt.w.d -2.5 RMM -> -3", fcvt_w_d_rmm(DP_NEG_TWO_HALF), -3);
+    test_xlen("fcvt.w.d 2.5 RNE -> 2", fcvt_w_d(DP_POS_TWO_HALF), 2);
+    test_xlen("fcvt.w.d 2.5 RMM -> 3", fcvt_w_d_rmm(DP_POS_TWO_HALF), 3);
+    test_xlen("fcvt.w.d -2.5 RNE -> -2", fcvt_w_d(DP_NEG_TWO_HALF), -2);
+    test_xlen("fcvt.w.d -2.5 RMM -> -3", fcvt_w_d_rmm(DP_NEG_TWO_HALF), -3);
 
     uart_printf("\n-- Rounding Modes (FADD.D) --\n");
 #define DP_TINY_POSITIVE 0x3ca0000000000000ull /* 2^-53 */

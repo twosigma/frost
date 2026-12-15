@@ -22,8 +22,10 @@ module vec_legality_reference #(
     // Architectural vl and vstart, judged for element groups at the ROB head
     input logic [15:0] i_vl,
     input logic [15:0] i_vstart,
+    output logic [31:0] o_vlen,
     output logic o_illegal
 );
+  assign o_vlen = VLEN;
   riscv_pkg::instr_op_e op;
   logic decode_illegal;
   instr_decoder #(

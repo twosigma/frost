@@ -125,10 +125,9 @@ class TomasuloModel:
 
     def try_commit(self) -> dict | None:
         """Try to commit the head entry, propagating to RAT."""
-        if not self.rob.can_commit():
+        expected = self.rob.advance()
+        if expected is None:
             return None
-
-        expected = self.rob.commit()
 
         if expected.valid and expected.dest_valid:
             self.rat.commit(expected.dest_rf, expected.dest_reg, expected.tag)

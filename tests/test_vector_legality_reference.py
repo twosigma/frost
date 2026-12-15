@@ -127,12 +127,17 @@ def compare(binary: Path, vlen: int, output: Path, *, negative: bool = False) ->
     not HEADERS.is_dir() or shutil.which("verilator") is None,
     reason="needs the frost image's reference headers and Verilator",
 )
-def test_integer_legality_reference(tmp_path: Path) -> None:
-    """Compare every integer form at all supported vector lengths."""
-    binary = build(tmp_path)
-    for vlen in (128, 256, 512):
-        compare(binary, vlen, tmp_path / f"legality_{vlen}.log")
-    compare(binary, 128, tmp_path / "negative.log", negative=True)
+@pytest.mark.parametrize("vlen", (128, 256, 512))
+def test_integer_legality_reference(tmp_path: Path, vlen: int) -> None:
+    """Compare each integer form at matching RTL and reference lengths."""
+    binary = build(tmp_path / f"v{vlen}", "integer", vlen)
+    compare(binary, vlen, tmp_path / f"legality_integer_{vlen}.log")
+    if vlen == 128:
+        compare(binary, vlen, tmp_path / "negative_integer.log", negative=True)
+        mismatch = subprocess.run(
+            [str(binary), "256"], capture_output=True, text=True, timeout=30
+        )
+        assert mismatch.returncode == 2 and "VLEN mismatch" in mismatch.stderr
 
 
 @pytest.mark.slow
@@ -140,12 +145,17 @@ def test_integer_legality_reference(tmp_path: Path) -> None:
     not HEADERS.is_dir() or shutil.which("verilator") is None,
     reason="needs the frost image's reference headers and Verilator",
 )
-def test_fp_legality_reference(tmp_path: Path) -> None:
-    """Compare every floating-point form at all supported vector lengths."""
-    binary = build(tmp_path, "fp")
-    for vlen in (128, 256, 512):
-        compare(binary, vlen, tmp_path / f"legality_fp_{vlen}.log")
-    compare(binary, 128, tmp_path / "negative_fp.log", negative=True)
+@pytest.mark.parametrize("vlen", (128, 256, 512))
+def test_fp_legality_reference(tmp_path: Path, vlen: int) -> None:
+    """Compare each fp form at matching RTL and reference lengths."""
+    binary = build(tmp_path / f"v{vlen}", "fp", vlen)
+    compare(binary, vlen, tmp_path / f"legality_fp_{vlen}.log")
+    if vlen == 128:
+        compare(binary, vlen, tmp_path / "negative_fp.log", negative=True)
+        mismatch = subprocess.run(
+            [str(binary), "256"], capture_output=True, text=True, timeout=30
+        )
+        assert mismatch.returncode == 2 and "VLEN mismatch" in mismatch.stderr
 
 
 @pytest.mark.slow
@@ -171,7 +181,7 @@ if __name__ == "__main__":
     parser.add_argument("--negative-control", action="store_true")
     parser.add_argument("--forms", choices=sorted(FORM_SETS), default="integer")
     args = parser.parse_args()
-    build_path = args.build_dir.resolve() / args.forms
+    build_path = args.build_dir.resolve() / args.forms / f"v{args.vlen}"
     executable = build(build_path, args.forms, args.vlen)
     compare(
         executable,

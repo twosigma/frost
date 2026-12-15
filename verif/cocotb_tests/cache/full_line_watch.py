@@ -23,20 +23,23 @@ holds, full-pair acquisitions at the head and by look-ahead, data-twin
 installs, and store-queue flushes (full or partial) while a gather or pair
 window is open.
 
-The home holds a block from its GetMZero until the L1D's Done, which follows
-the data twin's install, so a DMA access to the block in that window waits at
-the home. The watch counts DMA requests that the home's DMA ingress accepts for
-a block whose pair acquisition is in flight (from the acquisition to the data
-twin's install), probes that reach the L1D for such a block (possible only for
-a copy the L1D held before), probes during an owed twin, and probes of a block
-within 64 cycles after its data twin installed: the snoops that waited.
+Track each GetMZero from admission on either home D port to its U. For
+full_line_test, a waiting DMA witness needs its own ingress acceptance,
+home admission during that pair, probe after Release, result and external
+response. Check the tagged program image on the probe and read paths.
+The local acquisition-to-install and 64-cycle proximity counts describe
+traffic independently of this witness.
 A program that names the events it must reach fails without them.
 """
 
-from collections import Counter
+from collections import Counter, deque
+from dataclasses import dataclass
 from typing import Any
 
 from cocotb.triggers import FallingEdge
+
+from cocotb_tests.cache.home_order import HomeOrder, Transaction
+from cocotb_tests.cache.test_coherence_home import unpack
 
 # coherence_l1d operation_t: StoreOp 1, LookaheadOp 8, TwinOp 9.
 STORE_OP = 1
@@ -59,10 +62,36 @@ FULL_LINE_TEST_EVENTS = (
     "squash_in_window",
     "dma_in_window",
     "probe_after_window",
+    "ordered_dma",
 )
-# Cycles after a data twin's install in which a probe of its block counts as
-# one that waited for the window.
+# Proximity is diagnostic only. It never qualifies an ordered follower.
 AFTER_WINDOW = 64
+# The program initializes all 32 lines, writes each three times per mixed
+# round, then sweeps the first eight starting lines in both DMA modes.
+DMA_R = 0x81300000
+DMA_END = DMA_R + 32 * 64
+MIXED_VERSION = 1 + 3 * 12
+SWEEP_LINES = 8
+
+
+@dataclass
+class Dma:
+    """Retain one accepted line operation through both response and Release."""
+
+    edge: int
+    ident: int
+    address: int
+    write: int
+    mask: int
+    data: int
+    pair: Transaction | None = None
+    request: Transaction | None = None
+    expected: int | None = None
+    first: bool = False
+    modified: bool = False
+    probe: int | None = None
+    reply: int | None = None
+    response: tuple[int, int, int] | None = None
 
 
 def _bits(value: int, low: int, width: int) -> int:
@@ -83,6 +112,7 @@ class FullLineWatch:
         self.addr_bits = len(self.l1d.i_address)
         memory = dut.cpu_and_memory_subsystem.cpu.cluster_memory
         self.ingress = memory.gen_coherent_tier.gen_dma_ingress.ingress
+        self.home = memory.gen_coherent_tier.home
         self.required = required
         self.hits: Counter[str] = Counter()
         self.runs: list[dict[str, int]] = []
@@ -96,6 +126,17 @@ class FullLineWatch:
         # Cycle of each block's last data twin install.
         self.installed: dict[int, int] = {}
         self.cycle = 0
+        self.order = HomeOrder(self.home, self.addr_bits)
+        self.versions: Counter[int] = Counter()
+        self.known: dict[int, int] = {}
+        self.pairs: dict[int, Transaction] = {}
+        # A sector's first ordered follower recalls private data. A snapshot
+        # makes that version home-current, while a write removes the copy.
+        self.snapshots: dict[int, bool] = {}
+        self.dma: dict[int, Dma] = {}
+        self.queued: deque[Dma] = deque()
+        self.late: Dma | None = None
+        self.finished: list[Dma] = []
 
     def _record_block(self, index: int) -> int:
         value = int(self.l1d.store_addr.value)
@@ -113,10 +154,166 @@ class FullLineWatch:
                 continue
             self.sample()
 
+    def _tagged(self, address: int) -> int:
+        """Predict tagged(line, dw, version) from program-order scalar writes."""
+        return (
+            (self.versions[address] << 32)
+            | (((address - DMA_R) // 64) << 8)
+            | (address % 64 // 8)
+        )
+
+    def _sample_home(self) -> None:
+        """Correlate a DMA follower with the exact pair that blocked its decision."""
+        l1d, ingress, home = self.l1d, self.ingress, self.home
+        edge = self.cycle
+        if int(l1d.i_write_mask.value):
+            addr = int(l1d.i_address.value)
+            if DMA_R <= addr < DMA_END:
+                assert addr % 8 == 0 and int(l1d.i_write_mask.value) == 255
+                self.versions[addr] += 1
+                assert int(l1d.i_write_data.value) == self._tagged(addr), (
+                    edge,
+                    hex(addr),
+                    self.versions[addr],
+                )
+                self.known.pop(addr & -32, None)
+        if int(ingress.i_req_valid.value) and int(ingress.o_req_ready.value):
+            addr = int(ingress.i_req_addr.value)
+            ident = int(ingress.i_req_id.value)
+            assert ident not in self.dma
+            op = Dma(
+                edge,
+                ident,
+                addr,
+                int(ingress.i_req_write.value),
+                int(ingress.i_req_mask.value),
+                int(ingress.i_req_data.value),
+            )
+            self.queued.append(op)
+            self.dma[ident] = op
+        if self.late is not None:
+            # D_DATA_LATE carries this operation's payload one cycle after D.
+            bits = int(home.i_d.value)
+            op = self.late
+            if op.write:
+                assert _bits(bits, 259, 32) == op.mask
+                assert _bits(bits, 0, 256) == op.data
+            self.late = None
+        t = self.order.sample(edge)
+        if t and t.opcode == 10 and DMA_R <= t.address < DMA_END:
+            assert t.address % 64 == 0 and t.address not in self.pairs
+            assert t.address >> 6 in self.pending, t
+            self.pairs[t.address] = t
+            for sector in (t.address, t.address + 32):
+                self.snapshots.pop(sector, None)
+                self.known[sector] = sum(
+                    self._tagged(sector + 8 * i) << (64 * i) for i in range(4)
+                )
+        if t and t.q >> 7 == 2:
+            op = self.queued.popleft()
+            assert (t.q, t.address, t.opcode) == (
+                0x160 | op.ident << 1,
+                op.address,
+                7 + op.write,
+            )
+            op.request = t
+            self.late = op
+            # Include requests that reached ingress before the pair when
+            # predicting the first snapshot. Only later arrivals count as
+            # the required ingress-to-response witness.
+            pair = self.pairs.get(op.address & -64)
+            op.pair = pair if pair and pair.u is None else None
+            op.expected = self.known.get(op.address)
+            if op.pair:
+                assert op.expected is not None, (op, edge)
+                op.first = op.address not in self.snapshots
+                op.modified = not op.write and self.snapshots.get(op.address, True)
+                self.snapshots[op.address] = op.modified
+            if op.write and op.expected is not None:
+                mask = sum(255 << (8 * i) for i in range(32) if op.mask >> i & 1)
+                self.known[op.address] = (op.expected & ~mask) | (op.data & mask)
+        for block, pair in tuple(self.pairs.items()):
+            if pair.c == edge:
+                assert (
+                    pair.g is not None and pair.g < self.installed[block >> 6] < edge
+                ), pair
+            if pair.u == edge:
+                del self.pairs[block]
+        if not self.dma:
+            assert not int(ingress.o_resp_valid.value), "unsolicited DMA response"
+            return
+        if int(home.o_p_valid.value) and int(home.i_p_ready.value):
+            kind, tid, epoch, addr, src, reason, q, _, _ = unpack(
+                int(home.o_p.value), (2, 6, 1, self.addr_bits, 2, 2, 9, 5, 3)
+            )
+            if src == 2 and tid < 20:
+                op = self.dma[q >> 1 & 15]
+                t = op.request
+                assert t and (q, tid, addr, epoch) == (t.q, t.tid, op.address, 0)
+                assert (kind, reason) == (1 if op.write else 3, op.write)
+                assert op.probe is None
+                op.probe = edge
+        if int(home.i_r_valid.value) and int(home.o_r_ready.value):
+            reply = unpack(
+                int(home.i_r.value),
+                (2, 6, 1, 1, self.addr_bits, 2, 1, 1, 256, 1, 1, 1, 1, 1),
+            )
+            for op in self.dma.values():
+                t = op.request
+                if t is not None and t.u is None and t.tid == reply[1]:
+                    assert op.probe is not None and op.reply is None
+                    assert reply[2:5] == (0, 0, op.address) and not reply[-1]
+                    if op.pair:
+                        assert reply[5] == (3 if op.modified else 0), (op, reply)
+                        assert reply[0] == reply[7] == int(op.first), (op, reply)
+                        if op.first:
+                            assert reply[8] == op.expected, (op, reply)
+                        else:
+                            self.hits["repeat_probe_ack"] += 1
+                    op.reply = edge
+        if int(ingress.o_resp_valid.value):
+            ident = int(ingress.o_resp_id.value)
+            op = self.dma[ident]
+            t = op.request
+            assert t is not None and t.g is not None and op.response is None
+            assert not int(ingress.o_resp_error.value)
+            data = int(ingress.o_resp_data.value)
+            if op.write:
+                assert t.u is not None and edge == t.u + 1
+            else:
+                assert edge >= t.g + 2
+                if op.expected is not None:
+                    assert data == op.expected and t.data == op.expected, op
+            op.response = (edge, ident, data)
+        for ident, op in tuple(self.dma.items()):
+            t = op.request
+            if not t or t.u is None:
+                continue
+            if op.response is None:
+                assert edge == t.u, ("missing DMA response", op)
+                continue
+            if op.pair is not None:
+                pair = op.pair
+                assert (
+                    pair.u is not None and pair.c is not None and t.decision is not None
+                )
+                assert op.edge <= t.d and pair.d < t.d < pair.u < t.decision, op
+                assert op.probe is not None and op.reply is not None and t.g is not None
+                assert t.decision < op.probe < op.reply < t.g, op
+                if pair.d < op.edge:
+                    self.hits["ordered_dma"] += 1
+                    if self.versions[op.address] > MIXED_VERSION:
+                        self.hits["sweep_dma"] += 1
+                    self.hits["ordered_write" if op.write else "ordered_read"] += 1
+            self.finished.append(op)
+            del self.dma[ident]
+
     def sample(self) -> None:
         """Count this cycle's events."""
         l1d, sq, hits = self.l1d, self.sq, self.hits
         self.cycle += 1
+        if self.required:
+            self._sample_home()
         push = int(l1d.store_push.value)
         claim = int(l1d.merge_claim.value)
         count = int(l1d.store_count.value)
@@ -181,6 +378,22 @@ class FullLineWatch:
 
     def verify(self, log: Any) -> None:
         """Log the run's counts and require the named events."""
+        if self.required:
+            assert not self.dma and not self.pairs, (self.dma, self.pairs)
+            for addr in range(DMA_R, DMA_END, 8):
+                version = MIXED_VERSION
+                if addr < DMA_R + SWEEP_LINES * 64:
+                    version += 3 * 2 * SWEEP_LINES
+                assert self.versions[addr] == version, (
+                    hex(addr),
+                    self.versions[addr],
+                    version,
+                )
+            witnesses = [op for op in self.finished if op.pair and op.pair.d < op.edge]
+            for direction in (0, 1):
+                match = next((op for op in witnesses if op.write == direction), None)
+                if match is not None:
+                    log.info("Ordered DMA witness %s", match)
         counts = dict(self.hits)
         log.info(f"FULL_LINE_WATCH {sorted(counts.items())}")
         missing = [event for event in self.required if not counts.get(event)]

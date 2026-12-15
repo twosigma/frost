@@ -360,11 +360,11 @@ perfretime: smtbmc boolector
 singleparts: abc bmc3
 # With zero writes and full-line stores in the model, Glucose finishes the
 # single-endpoint control BMCs in about half the default engine's time.
-# Optimize the combinational AIG before the zero and grant BMCs. The
-# transition relation, inputs, assertions and depth remain unchanged.
+# Optimize the AIG before the zero-line, full-line withdrawal and grant BMCs.
+# The rewrite preserves the transition relation, inputs, assertions and depth.
 coh_l1d_zero_bmc: abc dc2; bmc3 -g
 coh_l1d_full_bmc: abc bmc3 -g
-coh_l1d_withdraw_full_bmc: abc bmc3 -g
+coh_l1d_withdraw_full_bmc: abc dc2; bmc3 -g
 coh_l1d_withdraw_zero_bmc: abc bmc3 -g
 pdr: abc pdr
 ~multigrant:

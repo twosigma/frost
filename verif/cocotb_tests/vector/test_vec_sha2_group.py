@@ -17,7 +17,7 @@
 The model's operations first compress the padded one-block message "abc" into
 the SHA-256 and SHA-512 digests that hashlib computes, using the instruction
 sequence a vector SHA-2 kernel uses. Then random groups run through every
-operation at both element widths back to back; each result is compared four
+operation at both element widths in bursts with bubbles; each result is compared four
 cycles after the cycle that takes the input.
 """
 
@@ -29,6 +29,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+from .pipeline import issue_slots
 
 LATENCY = 4
 OPS = {"MS": 0, "CL": 1, "CH": 2}
@@ -232,7 +234,7 @@ def pack(words: list[int], w: int) -> int:
 
 @cocotb.test()
 async def test_vec_sha2_group_random(dut: Any) -> None:
-    """Every operation at SEW 32 and 64, back to back."""
+    """Every operation at SEW 32 and 64, in bursts with bubbles."""
     check_model()
     rng = random.Random(2033)
     Clock(dut.i_clk, 2, unit="ns").start()
@@ -248,8 +250,8 @@ async def test_vec_sha2_group_random(dut: Any) -> None:
     count = 3000
     pending: dict[int, tuple[str, int, int]] = {}
     checked = 0
-    for cycle in range(count + LATENCY + 1):
-        if cycle < count:
+    for cycle, index in enumerate(issue_slots(count, LATENCY)):
+        if index is not None:
             op = rng.choice(names)
             w = rng.choice([32, 64])
             vd, vs2, vs1 = ([rng.getrandbits(w) for _ in range(4)] for _ in range(3))
@@ -265,12 +267,14 @@ async def test_vec_sha2_group_random(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
         origin = cycle - LATENCY
+        assert int(dut.o_valid.value) == int(origin in pending), (
+            f"cycle {cycle}: incorrect valid for input cycle {origin}"
+        )
         if origin in pending:
             op, w, want = pending.pop(origin)
-            assert int(dut.o_valid.value) == 1
             got = int(dut.o_result.value)
             assert got == want, f"{op} SEW {w}: {got:#x} want {want:#x}"
             checked += 1
         await FallingEdge(dut.i_clk)
-    assert checked == count
+    assert not pending and checked == count
     dut._log.info(f"{checked} SHA-2 operations checked")
