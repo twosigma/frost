@@ -58,7 +58,7 @@ Each channel uses one kind of `coherence_link`
 | G, U, WA | home to hart | always taken: the requester or put slot waits for each one |
 | line client D, C; G, U | hart to home; home to hart | credit; always taken, as for the L1D's channels |
 | fatal stop, L2 events | both | always taken |
-| coherent DMA request, response | SoC to cluster memory and back | credit (enable and address checks precede the link), always taken |
+| coherent DMA request, response | SoC to cluster memory and back | Requests use credits. With stages, acceptance requires enabled coherence and cached tier and a cached, 32-byte-aligned address. Reset clears the link's credits. After a fatal stop the link can still take requests on any remaining credits. They wait until CPU reset discards them. Responses are always taken. |
 | memory request, response | home to `cpu_memory_fabric` and back | credit, always taken |
 
 The hart's uncached data and instruction ports are not staged: they reach
@@ -81,9 +81,34 @@ sample arrives after reset, even if the link is deeper than the reset duration.
 
 ## Clock, reset and boot
 
-All ports are synchronous to the rising edge of `i_clk`. There are no clock crossings in `cpu_top`; the integrating wrapper must synchronize external controls and interrupt levels and provide a coherent snapshot of multibit inputs.
+The CPU tile runs on the rising edge of `i_clk`. Its integrating wrapper
+synchronizes external controls and interrupt levels and supplies coherent
+snapshots of multibit inputs.
 
-- `i_rst` is the active-high synchronous CPU reset. Hold it for at least two clock edges. Keep the halfword-aligned `i_boot_addr` stable throughout reset. The shared fetch PC samples it on reset edges and the predictor lookup registers capture the corresponding address bits. Both fetch providers use that PC. After release, cache initialization and normal fetch handshakes determine when execution starts. `o_rst_done` clears on reset and rises after 255 rising edges without CPU reset. It is a reset-duration indication; it does not gate execution or indicate fabric idle.
+- `i_rst` is the active-high CPU reset. In a standalone tile, hold it high
+  for at least two clock edges. With `RESET_NEXT=0` and `RESET_LEAVES=1`
+  (the defaults), the local resets in the tile, hart and cluster memory
+  assert and release two rising edges after changes on `i_rst`. With
+  `RESET_LEAVES=0`, the reset copies feed those loads directly and the
+  delay is one edge.
+- With `RESET_NEXT=1`, connect `i_rst_next` to the value that `i_rst`
+  will take at the next rising edge. The reset leaves or copies load
+  `i_rst_next` directly so the local resets track `i_rst` in either
+  `RESET_LEAVES` setting. `platform_top` connects these inputs to
+  `soc_top.o_cpu_rst_next` and `soc_top.o_cpu_rst`, respectively, to align
+  the CPU and DMA bridge resets. `i_rst_next` defaults to zero and may be
+  omitted with `RESET_NEXT=0`.
+- `RESET_ASYNC=1` applies with `RESET_NEXT=1`. On an independent CPU clock,
+  supply `i_rst_next` and `i_rst` from adjacent stages of the reset
+  synchronizer. Both assert asynchronously, so the local reset copies or
+  leaves assert even with the CPU clock stopped. `i_rst_next` releases
+  one CPU edge before `i_rst`, and the local resets release with `i_rst`.
+- Keep the halfword-aligned `i_boot_addr` stable through the local reset.
+  The shared fetch PC samples it on reset edges and the predictor lookup
+  registers capture the corresponding address bits. Both fetch providers
+  use that PC. After release, cache initialization and normal fetch
+  handshakes determine when execution starts. `o_rst_done` clears on reset
+  and rises after 255 rising edges without CPU reset.
 - `i_axi_rst` resets **both sides** of the AXI connection. Assert it during initial system reset and whenever the fabric discards outstanding transactions. The CPU must discard its owners before the transport accepts new work. On the first common-clock fabric reset edge, the transport blocks outgoing VALID and incoming READY. The SoC sets the CPU and DMA bridge reset registers on that edge. Both discard their owners on the next edge, and the CPU remains in reset for one edge after the bridge reset clears. Transport reset releases synchronously to `i_clk`.
 - A CPU-only reset does not withdraw an already presented AXI request. The master completes outstanding AW/W/AR handshakes, drains R/B responses from the old CPU epoch, and blocks new requests until that debt is gone. The fabric must continue making progress. A previously accepted device access can still have its side effect during this drain.
 - CPU reset invalidates caches and discards dirty lines in the writeback region. The Normal read-cache policy creates no dirty lines. Drain stores and write back cached data that must survive reset before asserting it; reset itself performs no cache writeback.
@@ -166,6 +191,15 @@ address in `xtval`, as Sstvala requires: the load, store or atomic's address
 (`rs1` plus the offset), the misaligned-access engine's first byte of the
 failed part, or the fetch address of the failed instruction parcel. See the
 [privileged architecture](https://docs.riscv.org/reference/isa/priv/machine.html).
+
+The standalone default currently misses the same-address guarantee for a
+Normal fetch that returns SLVERR on the registered branch redirect. With
+`CACHE_NORMAL_MEMORY=0`, `frost_hart` invalidates the fetch slots and the
+provider reads the address again. The test
+`instruction_bus_error_on_same_pc_retarget` records execution of the retried
+EBREAK as an expected failure in `cpu_top_boundary`. With
+`CACHE_NORMAL_MEMORY=1`, `cpu_top_writethrough` observes the instruction
+access fault from the first response.
 
 Buffered cached stores may already have retired when a writeback or write-allocated refill fails; the same holds for a failed sector read or write response on a retired vector load or store (or on the first-page elements executed ahead of a second-page fault). Such failures retain any dirty cache ownership, suppress vector register writes, assert sticky `o_fatal_error`, record `o_fatal_addr`, and stop further CPU retirement and new side effects. They do not fabricate a precise exception for an instruction that has already retired. The wrapper must handle the fatal indication and eventually reset the CPU; automatic retries are not performed.
 
@@ -253,8 +287,8 @@ indirect register map and simultaneous-event rules.
 The Debug Module interface uses the core clock:
 
 - `i_dbg_haltreq`: halt-request level; CPU entry is precise at the architectural boundary. A fatal stop ignores it until reset.
-- `i_dbg_go` and `i_dbg_go_addr`: hold the request and 32-bit execution address until `o_dbg_go_taken` pulses. Go releases a parked hart to its debug code.
-- `i_dbg_data`: stable 64-bit debug data input. `o_dbg_data_we` is a one-cycle write pulse with `o_dbg_data_wdata`.
+- `i_dbg_go` and `i_dbg_go_addr`: hold the request and 32-bit execution address until `o_dbg_go_taken` pulses. Go releases a parked hart to its debug code. The address must be halfword-aligned (bit 0 zero). The fetch PC retains bit 0 of an odd address, and the fetched packet starts at the halfword-aligned address. The debug module supplies aligned addresses.
+- `i_dbg_data`: stable 64-bit debug data input. `o_dbg_data_we` pulses for one cycle with `o_dbg_data_wdata` on every committed access to the `ddata` CSR (`0x7B4`), including reads. A plain read writes back the value it read.
 - `o_debug_mode` is high throughout Debug Mode; `o_dbg_parked` is high there while no debug command runs. `o_dbg_cmd_err` latches a debug-command exception until the next accepted go or CPU reset. All three clear on CPU reset. Transport and Debug Module state belong outside the tile.
 
 An integration without debug ties the input controls/data low and supplies ordinary executable memory at its boot address. The optional commit and IRQ-status outputs are passive observations, not execution-control handshakes.
@@ -384,12 +418,32 @@ The standalone bench executes real instructions while an external AXI model vari
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
 | AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure; `ptw_errors` checks walker failures |
 | Ordering and fences | `cpu_top_boundary`, `data_mem_request_router_axi`, and `tomasulo_wrapper_axi` check store draining, delayed B responses, and store-conditional completion |
-| Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access |
+| Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access. `cpu_top_writethrough` checks saved CSRs, handler-visible results and both retirement slots across WFI wake, writes to interrupt controls and privilege returns |
 | Reset and boot address | `cpu_top_boundary`, `cpu_axi_master`, and `cpu_memory_fabric` distinguish queued cancellation from draining presented transactions, check retained external RAM, and boot at a new address |
 | Disabled DMA ingress | `cpu_top_boundary` checks that the disabled ingress remains inactive while outgoing traffic runs |
 | Configurable PMA | `cpu_top_custom_map` checks relocated regions. `cpu_top_boundary` and `cpu_top_strict_map` check rejection outside the device windows with both address decoders |
 | Optional Normal read caching | `cpu_top_writethrough` repeats the standalone boundary cases and checks FENCE.I, read faults, precise SC/AMO errors, fatal buffered writes and a device read parked behind the post-commit write buffer. `cpu_top_writethrough_custom_map` relocates the regions above 4 GiB |
 | Read-cache coherence and fills | `load_queue_writethrough` prevents stale responses from replacing newer store data; `lq_l0_cache_128` / `256` / `512` check byte updates and invalidation priority; `fetch_provider_direct` checks hits, conflicts, straddles, late fills and executable-region limits |
+
+When SEIP is already pending and `i_mtime` reaches `stimecmp` on SRET or
+the write setting SIE, the interrupt tests accept either entry order. They
+check both saves and vectors within one 256-clock test timeout. If SEI enters
+first, STI interrupts the S handler. If STI enters first, the M handler masks
+STIE and returns so SEI can enter at the original resume PC.
+
+The interrupt suite also checks these entry and retirement boundaries.
+
+- SSI enabled by a write to `sie` waits for an older store to drain and
+  enters before a queued SC.D or AMOADD.D can update memory.
+- Enabling MSIE takes MSI at the queued instruction's PC and leaves it
+  unretired, whether it is a WFI or a misaligned LR.D.
+- After MRET, LCOFI enters M ahead of SSI when STIP clears before the
+  [CPU rechecks pending sources](../cpu_and_mem/cpu/README.md#aia-interrupt-files).
+  The steady-timer control expects STI.
+
+A queued SC.D or AMOADD.D can still retire before the timer interrupt that
+woke WFI. The two WFI wake tests expect that specific failure. The ADDI
+control requires the interrupt to enter before ADDI retires.
 
 The full-platform `debug_openocd_test` additionally checks halt, resume,
 single-step, breakpoints, register/memory access, privilege, and reset through

@@ -608,11 +608,11 @@ async def _calibration_trace(
     assert first_ar is not None and first_aw is not None
     assert main[-1] and loader[-1] and board.cpu_r[-1][2] == OKAY
     assert board.scrub_b == [OKAY] * WORDS and board.epoch == 1
+    drop = high + 2
 
     def width(samples: list[int]) -> tuple[int, int]:
         # Exclude time already spent in reset before this synchronized
         # drop. A later reset cannot repair an intervening early release.
-        drop = high + 2
         assert synced[drop - 1] and not synced[drop]
         if 0 not in samples[drop:]:
             return 0, 0
@@ -630,23 +630,38 @@ async def _calibration_trace(
         f"frost_rst_n=i_rst_n={bits(main)} jtag_aresetn={bits(loader)} "
         f"low(main,/4)={widths} first AR/AW={first_ar}/{first_aw}"
     )
-    # Check a new release against both the input and its synchronized
-    # copy. Do not count propagation delay on an existing high.
+    # The release flop sees the synchronized value from before the edge.
+    # At the threshold it can rise on the edge that drops the synchronizer.
     early = any(
-        not samples[n - 1] and samples[n] and not (synced[n] and raw[n])
+        not samples[n - 1]
+        and samples[n]
+        and (n < HOLD_CYCLES or not all(synced[n - HOLD_CYCLES : n]))
         for samples in (main, loader)
         for n in range(1, len(levels))
     )
+    if high == HOLD_CYCLES:
+        assert main[: drop + 2] == [0] * drop + [1, 0], trace
+        assert not any(loader[: drop + 2]), trace
     if not high or (high == 1 and low == 8):
         board.dut._log.info(trace)
-    return early, any(m < 20 or slow < 5 for m, slow in widths), trace
+    return (
+        early,
+        any(m < HOLD_CYCLES or slow < HOLD_CYCLES // 4 for m, slow in widths),
+        trace,
+    )
 
 
 @cocotb.test(timeout_time=2, timeout_unit="ms")
 @cocotb.parametrize(phase=(0, 1, 2, 3))
 async def test_calibration_bounce(dut: Any, phase: int) -> None:
-    """Exercise short bounces and interrupt the last cycle of a pending release."""
-    for high in (*range(1, 9), HOLD_CYCLES - 1):
+    """Sweep bounces below, at, and above the release threshold."""
+    for high in (
+        *range(1, 9),
+        HOLD_CYCLES - 1,
+        HOLD_CYCLES,
+        HOLD_CYCLES + 1,
+        HOLD_CYCLES + 8,
+    ):
         for low in range(1, 9):
             board = Board(dut)
             await board.prepare()

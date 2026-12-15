@@ -177,7 +177,7 @@ class Model:
 
 @cocotb.test()
 async def test_vec_engine_integer(dut: Any) -> None:
-    """Random integer instructions against the model."""
+    """Require idle before issue and within 500 clocks, then compare all registers."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(2040 + vlen)
     Clock(dut.i_clk, 2, unit="ns").start()
@@ -276,6 +276,8 @@ async def test_vec_engine_integer(dut: Any) -> None:
         )
         model.execute(name, form, sew, vl, vstart, vm, vd, vs1, vs2, scalar)
 
+        op = f"op {n} {name}.{form} insn={insn:#010x}"
+        assert int(dut.o_idle.value), f"{op}: engine busy before issue"
         dut.i_valid.value = 1
         dut.i_insn.value = insn
         dut.i_vsew.value = {8: 0, 16: 1, 32: 2, 64: 3}[sew]
@@ -291,6 +293,8 @@ async def test_vec_engine_integer(dut: Any) -> None:
             assert int(dut.o_unsupported.value) == 0, f"unsupported {name}.{form}"
             if int(dut.o_idle.value):
                 break
+        else:
+            raise AssertionError(f"{op}: engine did not return idle within 500 clocks")
         await FallingEdge(dut.i_clk)
         for r in range(32):
             dut.i_xr_addr.value = r

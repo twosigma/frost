@@ -1379,16 +1379,11 @@ module dispatch #(
   assign o_station_bypass_valid = station_bypass_valid_q;
   assign o_station_bypass_tag   = station_bypass_tag_q;
 `ifdef FORMAL
-  // The valid copies reset with the requests; the tags do not reset, so only
-  // their initial state is assumed equal. Every later cycle asserts equality.
+  // The valid copies share reset with the requests. The first edge establishes
+  // equality for both the valid bits and the unreset tags.
   always_comb
     for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++) begin
-      if ($initstate) begin
-        assume (station_bypass_valid_q[copy] == {o_bypass_valid_6, o_bypass_valid_5,
-            o_bypass_valid_4, o_bypass_valid_3, o_bypass_valid_2, o_bypass_valid_1});
-        assume (station_bypass_tag_q[copy] == {bypass_tag_6_q, bypass_tag_5_q,
-            bypass_tag_4_q, bypass_tag_3_q, bypass_tag_2_q, bypass_tag_1_q});
-      end else begin
+      if (!$initstate) begin
         assert (station_bypass_valid_q[copy] == {o_bypass_valid_6, o_bypass_valid_5,
             o_bypass_valid_4, o_bypass_valid_3, o_bypass_valid_2, o_bypass_valid_1});
         assert (station_bypass_tag_q[copy] == {bypass_tag_6_q, bypass_tag_5_q,

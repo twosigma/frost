@@ -161,7 +161,8 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world           # th
 the wrapper, which cleans `tests/` and runs the pinned image. Running `make`
 in `tests/` with no arguments runs the `directed_traps` suite. Pass a quoted
 regex to `--testcase`. The runner appends `$` and sets `COCOTB_TEST_FILTER`.
-Targets with a fixed filter or seed reject conflicting selections. The
+Targets with a fixed filter or seed reject conflicting selections. At least
+one matching test must execute. The
 [environment table](../tests/README.md#environment-and-output) lists the
 cycle budgets and run counts for applications.
 
@@ -223,7 +224,8 @@ instructions. `TestConfig` in
 Most applications and the architecture-test, riscv-tests and torture
 runners use `cocotb_tests/test_real_program.py`. It normally boots the
 program `COCOTB_NUM_RUNS` times with a reset between runs and checks the
-UART for the success or failure marker. The `fatal_stop_irq` and
+UART for the success or failure marker. For `print_clock_speed`, the
+exact frequency for `FPGA_CPU_CLK_FREQ` must precede the success marker. The `fatal_stop_irq` and
 `fatal_stop_irq_with_engine` tests each boot once per interrupt case.
 SYSRESET and OpenSBI reboot tests use dedicated benches.
 

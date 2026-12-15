@@ -89,9 +89,9 @@ module nic_domain_reset #(
     end
   end
 
-  // A stopped clock can retain the same generation that the core will
-  // request again after reset. Clear valid without waiting for an edge.
-  // sync_core releases the clear synchronously with this clock.
+  // A stopped clock can retain a generation that the core will request again.
+  // Clear valid asynchronously while the counters and sync_gen sample
+  // core_arst on clock edges. sync_core releases it on this clock.
   always_ff @(posedge i_clk or posedge core_arst) begin
     if (core_arst) applied_valid_q <= 1'b0;
     else if (req_arst && assert_cnt_q == CountBits'(HOLD_CYCLES)) applied_valid_q <= 1'b1;
