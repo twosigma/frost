@@ -135,9 +135,7 @@ module x3_frost #(
         .o_locked     (cpu_clock_locked)
     );
   end else begin : gen_mmcm_cpu_clock
-    /* verilator lint_off UNUSEDSIGNAL */
     logic gty_clock_unused, gty_clock_div4_unused, gty_clock_locked_unused;
-    /* verilator lint_on UNUSEDSIGNAL */
     x3_cpu_clock_gty #(
         .CPU_CLK_DIV(CPU_CLK_DIV)
     ) cpu_clock_source (

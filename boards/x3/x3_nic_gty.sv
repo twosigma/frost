@@ -550,10 +550,8 @@ module x3_nic_gty (
   // valid is not needed here. PHY_CTRL.TX_DISABLE has no effect: the module's
   // transmit disable is not an FPGA pin on this card, and electrical idle
   // does not turn off an optical module's laser.
-  /* verilator lint_off UNUSEDSIGNAL */
   logic tx_raw_valid_unused;
   logic tx_disable_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign tx_raw_valid_unused = i_tx_raw_valid;
   assign tx_disable_unused   = i_phy_ctrl[nic_pkg::PhyCtrlBitTxDisable];
   always_ff @(posedge tx_usrclk2) tx_word_q <= i_tx_raw_data;

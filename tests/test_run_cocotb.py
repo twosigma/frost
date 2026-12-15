@@ -4719,7 +4719,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_page_reuse",
         description=(
             "Head translation reuse: two entries, registered per-page lookups, held copies, "
-            "least-recently-used replacement and clearing ahead of fills, against a model"
+            "victim selection by slot and clearing ahead of fills, against a model"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -7908,7 +7908,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     # Negative probe invoked by tests/test_frost_signal_visibility.py: the
     # bench never answers the external AXI4-Lite window, so a device store
     # there holds the interrupt shield after the cached stores ahead of it
-    # drain, and the shield check must fire.
+    # drain, exceeding the shield's service budget.
     "device_shield_stall_probe": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -7921,8 +7921,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("COCOTB_MAX_CYCLES", "200000"),
         ),
         description=(
-            "Negative probe: a device store the external window never answers trips "
-            "the interrupt shield check once older stores drain"
+            "Negative probe: an unanswered external window store exceeds the "
+            "device interrupt shield's service budget after older stores drain"
         ),
         include_in_pytest=False,
     ),
@@ -8603,6 +8603,9 @@ UNIT_TEST_PARAMS = [
 #     CACHED_BASE). A whole-program DDR relocation would be redundant or would
 #     clobber their fixed-address writes, so they run in the bram-tier job only.
 #   - rvfi_memory*: real-DDR fixture checks already select their memory tier.
+#   - vec_string_*: the string correctness shards run once in the bram tier.
+#   - device_shield_test: the driver starts in BRAM during the L2 reset sweep
+#     to exercise a stalled device store.
 #   - ecc_scrub_test: the patterned line must be at CACHED_BASE, with the
 #     program in BRAM, so the write-error plusarg counts only its writebacks.
 #   - fencei_jit_bench: the BRAM driver already executes its generated code
@@ -9665,7 +9668,7 @@ def test_mret_programs_reject_false_pass(
     )
     dut = MagicMock()
     cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
-    cpu.i_rst.value = cpu.trap_taken.value = cpu.mret_taken.value = 0
+    cpu.rst_self.value = cpu.trap_taken.value = cpu.mret_taken.value = 0
     cpu.u_tomasulo.u_rob.serial_state.value = 0
     for packet in (cpu.rob_commit_comb, cpu.rob_commit_comb_2):
         packet.__len__.return_value = struct_width(bench.COMMIT_FIELDS)
