@@ -17,6 +17,9 @@ copies.
 | `axil_register_slice.sv` | Five-channel AXI4-Lite two-entry skid register slice isolating VALID, payload and READY outputs |
 | `axil_reg_bridge.sv` | 64-bit AXI4-Lite register-file adapter with byte-strobed 32-bit writes (`o_wr_strb`), aligned 64-bit reads and optional full-dword writes |
 | `axi_checker.sv` | Simulation-only protocol monitor for one AXI4 interface |
+| `axi_mux_checker.sv` | Observes both sides of the mux to check ownership, routing and available offers |
+| `axi_bridge_checker.sv` | Matches bridge bursts to line operations, replies, data and status |
+| `axi_source_checker.sv` | Checks DMA master progress from an accepted engine command |
 | `axil_checker.sv` | Simulation-only protocol monitor for one AXI4-Lite interface |
 | `axi_mux_test_harness.sv` | cocotb top: `axi_mux` with three ports, each named separately |
 | `coherent_axi_test_harness.sv` | cocotb top: `axi_coherent_bridge` connected to `coherence_dma_ingress` |
@@ -27,6 +30,7 @@ In `soc_top` and the TestRIG platform:
 nic_engine (line_port_axi_bridge inside) --+
                                         +-- axi_mux -- axi_coherent_bridge -- coherent ingress
 dma_test_engine_axi ---------------------+
+hart non-cacheable alias ----------------+
 ```
 
 The bus is 256 bits. The NIC moves one 32-byte beat per line. The engine
@@ -39,11 +43,11 @@ and its destination changes a beat at a time. Without concurrent stores to
 either region both modes produce the same data, and in both the data writes
 complete before the optional status write and interrupt.
 
-The primary NIC is port 0 and the engine port 1. In the two-port TestRIG
-platform (`frost_rvfi_platform.sv`), their 3-bit ids reach the bridge as
-4-bit ids. In `soc_top`, `axi_mux` also carries the hart's non-cacheable
-alias port (plus the secondary 1G NIC when `ENABLE_1G_ETH != 0`), so default
-builds (`BaseDmaPorts` = 3 or 4, `EXT_DMA_PORTS = 0`) present 5-bit ids to
+The primary NIC is port 0 and the engine port 1. The TestRIG platform
+(`frost_rvfi_platform.sv`) includes the hart alias at port 2, so 3-bit
+ids reach the bridge as 5-bit ids. In `soc_top`, the optional secondary
+1G NIC precedes the alias when `ENABLE_1G_ETH != 0`. Default builds
+(`BaseDmaPorts` = 3 or 4, `EXT_DMA_PORTS = 0`) present 5-bit ids to
 the bridge, widening to `max(3, EXT_DMA_ID_BITS) + clog2(BaseDmaPorts +
 EXT_DMA_PORTS)` when external DMA ports are enabled. An `axi_checker`
 watches each upstream port and `axi_mux`'s downstream output (which connects
@@ -188,11 +192,65 @@ targeting the optional external AXI4-Lite window).
 
 ## axi_checker
 
-The checker reports `$error` when a VALID that has not been accepted drops or
-changes its payload, when WLAST is not on beat AWLEN + 1 of its AW (checked
-while each W beat follows its AW or comes with it), or when an AW or AR
-carries an illegal AxSIZE or burst. An exclusive access reports a `$warning`.
-Its body is empty in synthesis and formal builds.
+The monitor samples its inputs on rising edges. It ignores history before
+the first synchronous reset, discards live offers and queues on that edge,
+and requires all five VALIDs low on further reset edges and the release
+edge. Violations report `$error` with the interface number. With
+`FROST_SIM_ASSERTIONS` these errors are immediate assertion actions under
+the system bench's runtime control. Synthesis and formal omit the checks.
+
+* VALID and the full payload hold through backpressure, including the
+  accepting edge. This includes AxCACHE, AxPROT and AxQOS. Four-state
+  simulators also check defined handshakes, valid controls, strobed WDATA
+  and active bytes of successful RDATA.
+* Every offered address must have legal burst geometry and an assigned
+  AxCACHE encoding. Exclusive bursts must be aligned to their power-of-two
+  span, at most 128 bytes and 16 beats. An exclusive AW offered while
+  an exclusive read of the same ID is still in flight is an error, even
+  on the final R handshake. See [Arm IHI 0022H A7.2.2 and A7.2.4](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/IHI0022H_amba_axi_protocol_spec.pdf#page=96).
+  A missing pair or mismatched attributes produce a warning, following
+  [AMD PG101](https://docs.amd.com/r/en-US/pg101-axi-protocol-checker/AXI-Protocol-Checks-and-Descriptions)
+  (`AXI_RECM_EXCL_PAIR` and `AXI_RECM_EXCL_MATCH`). AxQOS may differ.
+  FROST warns on every accepted exclusive and rejects EXOKAY. A standalone
+  checker with `SUPPORT_EXCLUSIVE=1` permits EXOKAY on exclusive reads and
+  their paired writes with matching attributes, only if the read returned EXOKAY.
+  It also rejects mixed OKAY and EXOKAY responses in one read burst.
+* W follows AW order. A first AW offer suffices to check WLAST and WSTRB,
+  including a stalled W. Earlier W transfers retain their LAST and strobes
+  until their addresses arrive. Empty and partial strobes are legal.
+  `MAX_PENDING_AW` counts accepted addresses awaiting data after simultaneous
+  transfers. Zero selects unbounded storage. The mux output allows
+  `W_DEPTH` (4), each input adds one AW skid (5), and each raw external
+  port adds its two AW slice slots (7).
+* BVALID requires an earlier AW and final W handshake. RVALID requires an
+  earlier AR handshake and RLAST on exactly the last beat, including on
+  errors. Responses match the oldest eligible request of the same full ID
+  and direction. Only handshakes advance the queues.
+* Set `+axi_check_drain=1` when the bench stops issuing and supplies all
+  remaining beats, replies and READYs before finishing. It checks for
+  unfinished transfers at simulation end. AXI specifies no fixed timeout.
+
+Some checks need a second observation point. The mux monitor reconstructs
+skid contents from transfers and reserves the W owner on each first AW
+offer. It checks W data and response routing even for equally shaped bursts.
+The DMA source monitor checks that an accepted line command produces its
+address and all W beats independently of READY and accepts returned R beats
+without another command. These progress checks use FROST's known source
+availability. Silence on an arbitrary external port cannot establish intent.
+The external register slice compares both sets of output pins against
+their registers on both clock edges.
+
+The bridge monitor checks the stronger local order across IDs in each
+direction, line addresses, strobed bytes, error mapping, B after all written
+line replies and R data against the matching reply. It observes the
+bridge clock after any CDC. From accepted beats and line replies it
+predicts when the head write is complete and when the head read's line
+has returned. The bridge must then present BVALID or RVALID regardless
+of READY. Rejected reads have no line reply to establish their timing.
+The isolated `axi_coherent_bridge` bench also sets
+`+axi_check_memory=1` to check readback of written bytes at line issue
+order. This requires a single writer and the bench's line memory semantics.
+In a shared system the hart can change memory independently.
 
 ## Verification
 
@@ -204,11 +262,12 @@ Its body is empty in synthesis and formal builds.
 | `axi_cdc_reset_pair` | Queued traffic in both directions with either clock stopped across a paired reset, including a second pulse during staggered release |
 | `platform_ext_dma_b_visibility` | At the real L2, B after the last Release for a four-beat write, immediate strobe-merged readback, and propagation of a final-line error |
 | `axi_mux` | Three masters sharing id values against a slave interleaving read beats, exact downstream addresses, prefixed IDs, granted W beats and byte maps, early and late write data, and reset with simultaneous AW, W and AR offers followed by a fresh W owner. Directed tests check W before AW with a competing writer, sustained full rate and READY isolation on all five channels. |
-| `axi_register_slice`, `axil_register_slice` | Full-rate streaming, random upstream/downstream stalls, full-skid backpressure and synchronous reset cancellation across all five channels |
+| `axi_register_slice`, `axil_register_slice` | Full-rate streaming, random upstream/downstream stalls, full-skid backpressure, synchronous reset cancellation and individual input perturbations with all five channels empty and full |
 | `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR and reset cancellation of a stalled external read with one zero doubleword response |
 | `soc_ext_axil_bram` | `soc_top` BRAM-only build (`ENABLE_CACHED_TIER=0`, `EXT_AXIL_WINDOW=1`), filtered to `ext_axil_window`: external 16 KiB AXI4-Lite reads and writes across all four pages, SLVERR propagation, and core reset after external read acceptance with one zero doubleword response |
 | `axil_reg_bridge` | 32-bit and wide 64-bit register mapping across all strobes, AW/W skew, aligned 64-bit reads, concurrent read/write serialization, uninterrupted response offers through stalls, reset abandonment on each channel and bounded read service under sustained writes |
-| `axi_checker` | Cold-start wait-history suppression before reset and legal held-VALID stalls across all five channels |
+| `axi_checker` | Cold-start history, causal stalls on all five channels, leading W bursts, narrow lanes, 256 beats, queue turnover, interleaved IDs and exclusive pairing |
+| `pytest -v -rs tests/test_axi_checker_negative.py` | Fast Python Tests runs the Verilator cases in the frost image. Each trace checks the first error or the expected warning and exit status. The four-state cases skip in that image and run when Icarus Verilog supplies both `iverilog` and `vvp` on PATH. |
 
 Unbounded formal safety tasks check the bridge (`axi_coherent_bridge`: AXI4 slave
 rules, B and R order and codes, each line write carrying exactly the bytes

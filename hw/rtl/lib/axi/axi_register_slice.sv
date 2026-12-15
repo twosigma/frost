@@ -413,4 +413,29 @@ module axi_register_slice #(
   assign o_m_rready = r_ready_q;
   assign o_s_rvalid = r_v0_q;
   assign {o_s_rid, o_s_rdata, o_s_rresp, o_s_rlast} = r_d0_q;
+
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  // External boundary only. Compare both sets of pins with their driving
+  // registers between rising edges as well as on the sampling edge. This
+  // includes idle payloads and READY when the two slots are full.
+  logic armed = 1'b0;
+  always_ff @(posedge i_clk) if (i_rst) armed <= 1'b1;
+  always @(posedge i_clk or negedge i_clk) begin
+    if (armed && {o_s_awready, o_s_wready, o_m_bready, o_s_arready, o_m_rready,
+                  o_m_awvalid, o_m_wvalid, o_s_bvalid, o_m_arvalid, o_s_rvalid,
+                  o_m_awid, o_m_awaddr, o_m_awlen, o_m_awsize, o_m_awburst, o_m_awlock,
+                  o_m_awcache, o_m_awprot, o_m_awqos, o_m_wdata, o_m_wstrb, o_m_wlast,
+                  o_s_bid, o_s_bresp, o_m_arid, o_m_araddr, o_m_arlen, o_m_arsize,
+                  o_m_arburst, o_m_arlock, o_m_arcache, o_m_arprot, o_m_arqos,
+                  o_s_rid, o_s_rdata, o_s_rresp, o_s_rlast} !==
+        {aw_ready_q, w_ready_q, b_ready_q, ar_ready_q, r_ready_q,
+         aw_v0_q, w_v0_q, b_v0_q, ar_v0_q, r_v0_q, aw_d0_q, w_d0_q, b_d0_q, ar_d0_q, r_d0_q})
+`ifdef FROST_SIM_ASSERTIONS
+      assert (1'b0) else
+`endif
+      $error("axi_checker slice: output differs from register between transfers");
+  end
+`endif
+`endif
 endmodule : axi_register_slice

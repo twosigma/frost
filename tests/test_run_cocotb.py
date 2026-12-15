@@ -7721,7 +7721,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "axi_checker": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_axi_checker",
         hdl_toplevel_module="axi_checker",
-        description="AXI checker reset history and held channel payloads",
+        description="AXI checker reset, stalls, early W, lane masks, response IDs and burst order",
     ),
     "axil_checker": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_axil_checker",

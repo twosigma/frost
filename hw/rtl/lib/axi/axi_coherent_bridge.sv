@@ -1903,4 +1903,18 @@ module axi_coherent_bridge #(
 `endif
 `endif
 
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  axi_bridge_checker #(
+      .ADDR_WIDTH(ADDR_WIDTH),
+      .DATA_WIDTH(DATA_WIDTH),
+      .LINE_BYTES(LINE_BYTES),
+      .ID_WIDTH(ID_WIDTH),
+      .LINE_ADDR_WIDTH(LINE_ADDR_WIDTH),
+      .LINE_ID_BITS(LINE_ID_BITS),
+      .REGION_BASE(REGION_BASE),
+      .REGION_BYTES(REGION_BYTES)
+  ) u_check_bridge (.*);
+`endif
+`endif
 endmodule : axi_coherent_bridge

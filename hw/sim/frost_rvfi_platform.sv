@@ -2372,6 +2372,8 @@ module frost_rvfi_platform #(
     // shared home through dma_bridge. The ingress bridge zero-extends its
     // line transaction IDs.
     localparam int unsigned AliasPort = 2;
+    // Each mux input also has one AW skid ahead of these reservations.
+    localparam int unsigned DmaWriteDepth = 4;
     localparam int unsigned DmaDownIdBits = DmaUpIdBits + $clog2(DmaPorts);
     localparam int unsigned DmaLineIdBits = 3;
     logic dma_req_valid, dma_req_ready, dma_req_write;
@@ -2984,7 +2986,7 @@ module frost_rvfi_platform #(
         .ADDR_WIDTH(DmaAxiAddrBits),
         .DATA_WIDTH(DmaAxiDataBits),
         .UP_ID_WIDTH(DmaUpIdBits),
-        .W_DEPTH(4)
+        .W_DEPTH(DmaWriteDepth)
     ) dma_interconnect (
         .i_clk(i_clk),
         .i_rst(rst_core),
@@ -3127,12 +3129,13 @@ module frost_rvfi_platform #(
     );
 
 `ifndef SYNTHESIS
-    // Protocol checks on the two masters' ports and the bridge's.
+    // Check each mux input and the combined interface before any CDC.
     for (genvar g = 0; g < DmaPorts; g++) begin : gen_dma_port_check
       axi_checker #(
           .ADDR_WIDTH(DmaAxiAddrBits),
           .DATA_WIDTH(DmaAxiDataBits),
           .ID_WIDTH(DmaUpIdBits),
+          .MAX_PENDING_AW(DmaWriteDepth + 1),
           .PORT(g)
       ) u_check (
           .i_clk(i_clk),
@@ -3145,6 +3148,9 @@ module frost_rvfi_platform #(
           .i_awsize(up_awsize[g]),
           .i_awburst(up_awburst[g]),
           .i_awlock(up_awlock[g]),
+          .i_awcache(up_awcache[g]),
+          .i_awprot(up_awprot[g]),
+          .i_awqos(up_awqos[g]),
           .i_wvalid(up_wvalid[g]),
           .i_wready(up_wready[g]),
           .i_wdata(up_wdata[g]),
@@ -3162,6 +3168,9 @@ module frost_rvfi_platform #(
           .i_arsize(up_arsize[g]),
           .i_arburst(up_arburst[g]),
           .i_arlock(up_arlock[g]),
+          .i_arcache(up_arcache[g]),
+          .i_arprot(up_arprot[g]),
+          .i_arqos(up_arqos[g]),
           .i_rvalid(up_rvalid[g]),
           .i_rready(up_rready[g]),
           .i_rid(up_rid[g]),
@@ -3174,6 +3183,7 @@ module frost_rvfi_platform #(
         .ADDR_WIDTH(DmaAxiAddrBits),
         .DATA_WIDTH(DmaAxiDataBits),
         .ID_WIDTH(DmaDownIdBits),
+        .MAX_PENDING_AW(DmaWriteDepth),
         .PORT(DmaPorts)
     ) u_dma_bridge_check (
         .i_clk(i_clk),
@@ -3186,6 +3196,9 @@ module frost_rvfi_platform #(
         .i_awsize(dn_awsize),
         .i_awburst(dn_awburst),
         .i_awlock(dn_awlock),
+        .i_awcache(dn_awcache),
+        .i_awprot(dn_awprot),
+        .i_awqos(dn_awqos),
         .i_wvalid(dn_wvalid),
         .i_wready(dn_wready),
         .i_wdata(dn_wdata),
@@ -3203,6 +3216,9 @@ module frost_rvfi_platform #(
         .i_arsize(dn_arsize),
         .i_arburst(dn_arburst),
         .i_arlock(dn_arlock),
+        .i_arcache(dn_arcache),
+        .i_arprot(dn_arprot),
+        .i_arqos(dn_arqos),
         .i_rvalid(dn_rvalid),
         .i_rready(dn_rready),
         .i_rid(dn_rid),
