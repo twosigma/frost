@@ -2760,7 +2760,7 @@ module frost_cache #(
     end
   end
 
-  // Dump state if a held request makes no progress for this many cycles.
+  // Dump state after more than this many consecutive clock edges with a stall.
   localparam int unsigned WedgeWatchdogCycles = 2048;
   // A waiter or merge must land on an MSHR fetching its own line; a
   // cross-line attach silently serves one line's data for another's address.
@@ -2772,8 +2772,8 @@ module frost_cache #(
 
   int unsigned wedge_cnt;
   logic wedge_live;
-  // Anything held without advancing: a request waiting in A, or one parked
-  // in T that has not retired (decide/re-read loop).
+  // Count an edge when a request waits in A or T holds a request without
+  // retiring (decide/re-read loop). Either condition keeps the count running.
   assign wedge_live = (in_valid && !t_accept) || (t_valid_q && !t_done);
   always_ff @(posedge i_clk) begin
     if (!reset_seen_q || i_rst || !wedge_live) begin
@@ -2819,7 +2819,7 @@ module frost_cache #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("frost_cache: request stuck for %0d cycles (forward progress lost)",
+        $error("frost_cache: input or T stage blocked at each of more than %0d consecutive edges",
                WedgeWatchdogCycles);
       end
     end
