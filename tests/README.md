@@ -1210,6 +1210,10 @@ committed stores, invalidate L1I and flush fetch and translation state.
 requests, invalid writes, reset state and BRAM retention. Its marker is
 part of both load images, so loading the program clears state from an
 earlier invocation without clearing it on the resets under test.
+`sysreset_test_hw_init` runs the same cases with `SIM_FAST_MAINT=0`.
+It traces the L2 set walk after each external reset and each SYSRESET write.
+In the BRAM tier a SYSRESET can interrupt the preceding walk. The bench
+waits for the final walk after each reload.
 
 `opensbi_smoke` uses a twenty-million-cycle budget for firmware boot and
 its S-mode payload. It requires the SRST extension and checks that shutdown
@@ -4168,11 +4172,19 @@ the same line checks the precise access fault and another counted read error.
 The `async_hello_world`, `async_nic_loopback` and `async_dma_torture`
 program configurations exercise equal periods with a phase offset, a
 faster CPU, and a slower CPU. They run in both memory configurations in the
-DMA, NIC and coherence shard. `axi_cdc`, `cdc_mailbox` and `cdc_reset_pair`
-unit benches cover channel conservation, coherent snapshots, backpressure,
-reset cancellation and reset release with a stopped clock. The reset pair
-bench also steps each clock separately to check asynchronous assertion
-and the one-edge lead of each synchronized reset tap. The explicit
+DMA, NIC and coherence shard. `axi_cdc` and `axi_cdc_256` stream all five
+channels at 512 and 256 bits with 6/17 ns, 17/6 ns and phase-shifted 10/10 ns
+clocks. They check six outstanding beats per stalled channel, progress on
+the other channels, and ordered delivery through FIFO
+wraparound and single-cycle READY pulses. Their reset cases flush traffic
+at the RAM read, skid arrival and a stalled head in both assertion and
+release orders, including a second pulse during release. `axi_cdc_reset_pair`
+repeats the queued-traffic reset with either clock stopped. `cdc_mailbox`
+checks coherent snapshots. `cdc_reset_pair` checks reset release with a
+stopped clock. It steps each clock separately to check asynchronous
+assertion and the one-edge lead of each synchronized reset tap. The unit
+budgets allow 30 seconds for `axi_cdc_256` and 24 seconds for
+`axi_cdc_reset_pair` pending hosted measurements. The
 `soc_axil_async_1300`, `soc_axil_async_3000` and `soc_axil_async_7000`
 targets check register mapping, subsystem reset and fabric reset across the
 CPU boundary at those CPU periods in ps, with a SoC period of 3000 ps. The
@@ -4234,6 +4246,21 @@ compare all CPU reset leaves with the SoC's CPU reset, reuse the read and
 write IDs after release, and check the copied byte and the returned credits.
 The independent-clock bench also interrupts a live read or write with a
 DDR-only pulse between clock edges and checks reset in both domains.
+`platform_dma_reset_async_hw_init` runs the same cases with the hardware
+L2 set walk. `frost_reset_release` checks the reset synchronizers and their
+consumer edges, then runs a cached load from BRAM firmware. The
+`frost_reset_release_hw_init` variant checks all 8,192 L2 sets and covers
+the load reaching the home during the walk.
+The hardware-initialization keys are CLI-only because each needs a separate
+full-platform or full-system build. They log initialization cycles and
+request offers observed during the walk.
+
+`platform_ext_ddr_reset` and `platform_ext_ddr_reset_link` interrupt external
+DMA and AXI4-Lite traffic with a DDR reset. The CLI-only
+`platform_ext_dma_b_visibility` uses the same external DMA path and a
+32-byte L2 line build. It holds the real home's last Release for a four-beat
+write, checks the stalled response and immediate byte-for-byte readback,
+and checks that a last-line fill error produces one SLVERR B.
 
 `ddr_dma_reset` and `ddr_dma_reset_link` interrupt a coherent read or write
 when its completion is due, or a fresh DMA request when the bridge offers it.
@@ -4964,7 +4991,7 @@ lighter unit benches backfill beside them within the 11.5 GB ceiling (leaving
 headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
-under toggle coverage in a 4-CPU/16 GB container) or `assumed` (147 ceilings of
+under toggle coverage in a 4-CPU/16 GB container) or `assumed` (ceilings of
 1.5 GB or 2.0 GB and an 8.7 GB ceiling for `frost_rvfi_platform` based on
 the full `frost` build). The vector and store accounting bench has its own
 `case_memory_peak_bytes` entry for its vector-enabled model with full signal

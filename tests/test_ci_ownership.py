@@ -56,6 +56,12 @@ LOCAL = {
     "Additional asynchronous reset and clock-ratio experiments": """
         frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
     """.split(),
+    "Reset with the full cache initialization walk and external DMA visibility": [
+        "frost_reset_release_hw_init",
+        "platform_dma_reset_async_hw_init",
+        "platform_ext_dma_b_visibility",
+        "sysreset_test_hw_init",
+    ],
     "Legacy directed benches, covered by ISA and real programs": [
         "compressed",
         "directed_atomics",

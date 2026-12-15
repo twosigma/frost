@@ -24,6 +24,7 @@ from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 from cocotb_tests.axi.axi_models import AxiSlaveMemory, bus_rng
 from cocotb_tests.bram_programmer import program_bram_image
+from cocotb_tests.cache_init_monitor import CacheInitMonitor
 from cocotb_tests.test_real_program import generate_divided_clock, prepare_program_start
 from encoders.instruction_encode import enc_b, enc_i, enc_i_load, enc_j, enc_lui, enc_s
 
@@ -226,6 +227,7 @@ async def _check_restarted_copy(
 async def independent_ddr_pulse(dut: Any, write: bool) -> None:
     """Cancel a live DMA line with a DDR pulse between independent clock edges."""
     soc, core_clk = dut.soc, dut.i_cpu_clk
+    init = CacheInitMonitor(dut, core_clk)
     bridge = soc.gen_cached_tier.dma_bridge
     ingress = dut.cpu.cluster_memory.gen_coherent_tier.gen_dma_ingress.ingress
     ram = await _start_dma(dut, core_clk, reset_ddr=True)
@@ -265,6 +267,7 @@ async def independent_ddr_pulse(dut: Any, write: bool) -> None:
         "DDR-only pulse sampled on %d SoC and %d CPU edges", fabric_edges, cpu_edges
     )
     await _check_restarted_copy(dut, core_clk, bridge, ingress, ram)
+    init.check(2)
 
 
 @cocotb.test()
@@ -274,6 +277,7 @@ async def independent_ddr_pulse(dut: Any, write: bool) -> None:
 async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
     """Cancel a due coherent reply and reuse its ID and credit after release."""
     core_clk = dut.i_cpu_clk if CPU_PERIOD_PS else dut.i_clk
+    init = CacheInitMonitor(dut, core_clk)
     bridge = dut.soc.gen_cached_tier.dma_bridge
     ingress = dut.cpu.cluster_memory.gen_coherent_tier.gen_dma_ingress.ingress
     ram = await _start_dma(dut, core_clk)
@@ -361,3 +365,4 @@ async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
     assert not int(ingress.o_resp_valid.value) and not int(ingress.count_q.value)
     assert int(ingress.occupied_q.value) == 0
     await _check_restarted_copy(dut, core_clk, bridge, ingress, ram)
+    init.check(2)
