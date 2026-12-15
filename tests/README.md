@@ -197,6 +197,13 @@ design. The lookup's flow-specific assumptions are documented in
 
 ### Strict SystemVerilog elaboration
 
+`load_queue_probe_inval` runs with a 512-entry Normal-memory L0. It
+invalidates an outstanding load's line on the same edge that another
+cached load launches during its SQ probe. Both loads complete and only
+the second response fills the L0. The [formal guide](../formal/README.md)
+describes the complementary `lq_state_pins` comparison of the portable
+and FPGA implementations.
+
 The fast Python suite executes [`slang_frontend.py`](slang_frontend.py)
 inside FROST's pinned Yosys, without nested Docker. The dedicated CI job and
 manual hook use the same checker. The CI job reuses the shared FROST image
@@ -4843,18 +4850,18 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 464 benches, with 237 in A, 195 in B, 19 in C, seven in D
-and six in E. A includes `cpu_top_writethrough` and `debug_conformance`.
-B runs `nic_mac_cdc` alongside the other NIC unit tests. C contains the
-other five `cpu_top_*` cases, the four `platform_*_reset*` cases,
-`coherence_stale_line_prefetch_l2`, `coherence_stale_line_pressure`, both
-`coherence_home_progress*` configurations, the two fence retirement tests,
-`cpu_cdb_progress`, `directed_traps`, `vec_fp_exec_v128` and
-`vec_integer_exec_v256`. D and E split the four VLEN 256 and 512 vector FP
-executor benches. D also runs `coherence_stale_line`, the two external-DDR
-reset variants, `nic_pause_gmii` and `rvfi_no_cached_tier`. E runs
-`platform_asic_bram` and `platform_no_cached_tier` alongside
-`pmu_accounting` and `perf_vector_and_store_accounting`. The shard checks require each unit
+The registry assigns each unit bench to one of five jobs. A includes
+`cpu_top_writethrough` and `debug_conformance`. B runs `nic_mac_cdc` with
+the other NIC unit tests. C includes the CPU boundary and map cases,
+platform DMA reset cases, `coherence_stale_line_prefetch_l2`,
+`coherence_stale_line_pressure`, both `coherence_home_progress*` cases, the
+two fence retirement tests, `cpu_cdb_progress`, `directed_traps`,
+and `vec_integer_exec_v256`. D and E split the four VLEN
+256 and 512 vector FP executor benches. D also runs `coherence_stale_line`,
+the external-DDR reset variants listed in `UNIT_TESTS_IN_JOB_D`,
+`nic_pause_gmii` and `rvfi_no_cached_tier`. E runs `platform_asic_bram` and
+`platform_no_cached_tier` alongside `pmu_accounting` and
+`perf_vector_and_store_accounting`. The shard checks require each unit
 bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
@@ -4940,6 +4947,13 @@ remaining toggle entries retain the file's original source run. All five
 manual unit jobs use `toggle_job_minutes` within the 360-minute limit. The
 216-minute split policy above applies to toggle program jobs; unit benches
 follow the 288-minute policy here.
+
+The `platform_ext_ddr_reset_async` case stops the CPU clock during DDR reset
+with a stalled external DMA read reply and a partial write. It reuses both
+IDs and checks AXI across the clock crossing and DDR contents across reset.
+Job A runs the split-clock case with a 553-second allowance. Job E runs
+the probe-invalidation case with a 50-second allowance and takes
+`tomasulo_wrapper_wbuf` from Job A to keep the plan within budget.
 
 ### Reusing formal and synthesis results
 
