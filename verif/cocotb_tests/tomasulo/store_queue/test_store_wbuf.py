@@ -19,9 +19,13 @@ its credit, an L1D model gives random credit and returns in-order completions
 with variable latency, and a load checker probes the buffer during the stream.
 The reference gathers only into the open tail and predicts each registered
 drain, including byte masks, last beats, credits and completion ownership.
+It tracks repeated same-sector byte writes that extend the gather window.
 It checks the youngest conflicting entry and capture-edge hazards, the full
 serial pass-through tuple and error, and both final byte images. A separate
 test forces a waiting SQ cursor to override gathering and load priority.
+
+The byte-reuse test checks that repeated byte stores extend gathering only
+within one sector between fences.
 """
 
 import random
@@ -109,6 +113,9 @@ class Model:
         self.entries: list[Entry] = []
         self.launch: tuple[Write, Entry, bool] | None = None
         self.idle = self.age = 0
+        self.byte_sector: int | None = None
+        self.seen_bytes: set[int] = set()
+        self.extend_gather = False
         self.blocked = self.force = False
 
     def probe(
@@ -138,7 +145,7 @@ class Model:
 
     def step(
         self,
-        absorb: Write | None,
+        write: Write | None,
         ready: bool,
         blocked: bool,
         force: bool,
@@ -146,6 +153,7 @@ class Model:
         done: PendingWrite | None,
     ) -> None:
         """Reserve next cycle's port before merging the incoming write."""
+        absorb = write if write is not None and not write.serial else None
         self.launch = None
         head = next((e for e in self.entries if e.unsent), None)
         urgent = self.force or self.age >= 16
@@ -203,13 +211,25 @@ class Model:
         if done is not None and done.last:
             assert self.entries.pop(0) is done.owner
         self.age = self.age + 1 if head is not None and self.launch is None else 0
-        self.idle = 0 if absorb else self.idle + 1
+        self.idle = 0 if absorb or self.extend_gather else self.idle + 1
+        self.extend_gather = False
+        if write is not None:
+            if absorb is None or write.zero or write.size != 0:
+                self.seen_bytes.clear()
+            else:
+                sector = write.addr & ~31
+                if sector != self.byte_sector:
+                    self.byte_sector = sector
+                    self.seen_bytes.clear()
+                self.extend_gather = write.addr in self.seen_bytes
+                self.seen_bytes.add(write.addr)
         self.blocked, self.force = blocked, force
 
 
 async def reset(dut: Any) -> None:
     """Clear every input and pulse the reset."""
     for name in (
+        "i_fence",
         "i_sq_write_en",
         "i_sq_write_addr",
         "i_sq_write_data",
@@ -437,7 +457,12 @@ async def run_stream(
             assert sq_write
             sq_write.apply(m.latest)
         m.step(
-            absorb, ready, blocked, probe_wait or waiting_pass is not None, writes, done
+            sq_write,
+            ready,
+            blocked,
+            probe_wait or waiting_pass is not None,
+            writes,
+            done,
         )
         if done:
             writes.popleft()
@@ -485,6 +510,56 @@ async def run_stream(
         )
     dut._log.info(f"store_wbuf seed {seed}: {stats}")
     return stats
+
+
+@cocotb.test()
+async def test_byte_reuse_window(dut: Any) -> None:
+    """Only repeated bytes within a sector and fence interval get an extra cycle."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    await reset(dut)
+    dut.i_l1d_store_ready.value = 1
+    dut.i_sq_write_is_cached.value = 1
+
+    async def cycle() -> None:
+        await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
+
+    async def isolated_store(addr: int, size: int, expected: int) -> None:
+        dut.i_sq_write_addr.value = addr
+        dut.i_sq_write_size.value = size
+        dut.i_sq_write_byte_en.value = strobe(size, addr & 7)
+        dut.i_sq_write_en.value = 1
+        await cycle()
+        dut.i_sq_write_en.value = 0
+        assert int(dut.o_sq_write_done.value)
+        for waited in range(1, expected + 1):
+            await cycle()
+            assert int(dut.o_drain_write.value) == int(waited == expected)
+        await cycle()
+        dut.i_write_done.value = 1
+        await cycle()
+        dut.i_write_done.value = 0
+        assert int(dut.o_empty.value)
+
+    await isolated_store(BASE, 0, 5)
+    await isolated_store(BASE + 8, 0, 5)
+    await isolated_store(BASE, 0, 6)
+    for i in range(1, 32):
+        if i != 8:
+            await isolated_store(BASE + i, 0, 5)
+    await isolated_store(BASE, 0, 6)
+    await isolated_store(BASE + 31, 0, 6)
+    await isolated_store(BASE + 4096, 0, 5)
+    for i in range(1, 32):
+        await isolated_store(BASE + 4096 + i, 0, 5)
+    await isolated_store(BASE + 4096, 2, 5)
+    await isolated_store(BASE + 4096, 0, 5)
+    for i in range(1, 32):
+        await isolated_store(BASE + 4096 + i, 0, 5)
+    dut.i_fence.value = 1
+    await cycle()
+    dut.i_fence.value = 0
+    await isolated_store(BASE + 4096, 0, 5)
 
 
 @cocotb.test()

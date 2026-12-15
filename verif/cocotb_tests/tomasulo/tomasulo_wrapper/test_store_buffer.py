@@ -48,7 +48,7 @@ CMOS = {"CBO_INVAL": 0, "CBO_CLEAN": 1, "CBO_FLUSH": 2}
 async def dispatch(
     tb: TomasuloInterface, op: str, address: int, *, size: int = 2
 ) -> int:
-    """Allocate through the ROB and register expectations before memory issue."""
+    """Allocate at the ROB, record expectations and present the memory dispatch packet."""
     store = op in CMOS or op in ("STORE", "SC", "CBO_ZERO")
     req = AllocationRequest(
         pc=0x1000 if address == CACHED and store else 0x1004,
@@ -249,7 +249,7 @@ async def test_buffered_load(dut: Any, size: int) -> None:
     op=["FENCE", "FENCE_I", "LR", "AMOADD", "SC", *CMOS, "CBO_ZERO", "STORE"]
 )
 async def test_drain_order(dut: Any, op: str) -> None:
-    """Hold each ordering point behind a retired SW, then require progress."""
+    """Check issue and retirement while a retired SW waits for its drain."""
     tb = await buffered_store(dut, reserve=op == "SC")
     dut.i_fence_i_sync_done.value = 0
     dut.i_uncached_store_shield.value = 1
@@ -262,6 +262,9 @@ async def test_drain_order(dut: Any, op: str) -> None:
         await Timer(1, unit="ps")
         check_held(tb, allow_zero=op == "CBO_ZERO")
         assert not dut.o_lq_mem_read_en.value
+        if op == "FENCE":
+            # Plain FENCE waits at the ROB without occupying a MEM_RS row.
+            assert tb.rs_count_for(RS_MEM) == 0
         issue = tb.read_rs_issue_for(RS_MEM)
         if issue["valid"]:
             assert issue["rob_tag"] == tag
@@ -271,7 +274,7 @@ async def test_drain_order(dut: Any, op: str) -> None:
         if op not in CMOS and op != "CBO_ZERO":
             assert not tb.commit_valid and tb.rob_count == 1
         if cycle == 15:
-            assert issued
+            assert issued == (op != "FENCE")
             if op in CMOS or op == "STORE":
                 assert dut.sq_waits_drain.value and tb.sq_count == 1
             if op in CMOS:

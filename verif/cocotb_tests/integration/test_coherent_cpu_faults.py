@@ -1013,16 +1013,23 @@ def _pbmt_load_program(s: System, pbmt: int, frame: int, *, sweep: bool) -> int:
 
 async def _pbmt_interrupt_trial(
     dut: Any, pbmt: int, frame: int, register: int, fire: int | None
-) -> tuple[list[int], int, int, int]:
-    """Return AR cycles, retirement cycle, resume offset and result byte."""
+) -> tuple[int, list[int], int, int, int]:
+    """Return first router acceptance, AR cycles, retirement, resume offset and byte."""
     s = System(dut)
     load_pc = _pbmt_load_program(s, pbmt, frame, sweep=True)
     s.memory[register] = 0xA5
     await s.reset()
+    cpu = dut.hart.cpu_inst
     commits: list[int] = []
+    launches: list[int] = []
     reads: list[int] = []
 
     def observe() -> None:
+        if (
+            int(cpu.o_uncached_read_enable.value)
+            and int(cpu.o_uncached_addr.value) == register
+        ):
+            launches.append(s.cycle)
         valid = int(dut.o_debug_commit_valid.value)
         if valid & 1 and int(dut.o_debug_commit_pc.value) == load_pc:
             commits.append(s.cycle)
@@ -1045,8 +1052,9 @@ async def _pbmt_interrupt_trial(
                 # The AXI model has already sampled the first value.
                 s.memory[register] = 0x5A
         if fire is None and commits:
-            assert len(reads) == 1
-            return reads, commits[0], 0, 0
+            assert len(launches) == len(reads) == 1
+            assert launches[0] < reads[0] < commits[0]
+            return launches[0], reads, commits[0], 0, 0
         if s.effects:
             dut.i_interrupts.value = 0
             if s.effects[-1][1] == 0x40000028:
@@ -1054,11 +1062,12 @@ async def _pbmt_interrupt_trial(
     else:
         raise AssertionError((hex(register), fire, reads, s.effects[-5:]))
     assert len(commits) == 1, commits
+    assert len(launches) == len(reads) and launches, (fire, launches, reads)
     assert [a for _, a, _ in s.effects] == [0x40000010, 0x40000018, 0x40000028]
     assert s.effects[0][2] == (1 << 63) | 3
     resume = s.effects[1][2] - load_pc
     assert resume in (0, 4), (fire, resume)
-    return reads, commits[0], resume, s.effects[2][2]
+    return launches[0], reads, commits[0], resume, s.effects[2][2]
 
 
 async def _pbmt_interrupt_sweep(dut: Any, pbmt: int) -> None:
@@ -1071,24 +1080,25 @@ async def _pbmt_interrupt_sweep(dut: Any, pbmt: int) -> None:
     ):
         # Calibrate against the actual load, including the walk and AXI stalls.
         # Start early enough to interrupt before the router can accept it.
-        accepts, retire, _, _ = await _pbmt_interrupt_trial(
+        launch, accepts, retire, _, _ = await _pbmt_interrupt_trial(
             dut, pbmt, frame, register, None
         )
         dut._log.info(
-            "PBMT_%s reg=%#x baseline AR=%d commit=%d",
+            "PBMT_%s reg=%#x baseline router=%d AR=%d commit=%d",
             name,
             register,
+            launch,
             accepts[0],
             retire,
         )
-        # PMA devices are protected even with PBMT=NC. For NC memory the
-        # unshielded path in this system accepts a read for MSIP as early
-        # as seven cycles before AR. Entry can still preempt retirement
-        # through the penultimate cycle before the baseline commit.
+        # PMA devices are protected even with PBMT=NC. For NC memory MSIP
+        # reaches trap entry two cycles later. Entry on the router acceptance
+        # edge cancels the read. Later entry through the commit indication
+        # requires replay. AXI backpressure changes the gap from launch to AR.
         replayable = pbmt == 1 and frame != 0x40000000
         seen_before = seen_after = False
         for fire in range(accepts[0] - 20, retire + 5):
-            reads, commit, resume, result = await _pbmt_interrupt_trial(
+            first, reads, commit, resume, result = await _pbmt_interrupt_trial(
                 dut, pbmt, frame, register, fire
             )
             seen_before |= resume == 0
@@ -1103,11 +1113,14 @@ async def _pbmt_interrupt_sweep(dut: Any, pbmt: int) -> None:
                 resume,
                 result,
             )
-            replay = replayable and accepts[0] - 7 <= fire < retire - 1
+            replay = replayable and launch < fire + 2 <= retire
             if (
                 len(reads) != (2 if replay else 1)
                 or result != (0x5A if replay else 0xA5)
-                or (replay and (resume != 0 or reads[0] != accepts[0]))
+                or (
+                    replay
+                    and (resume != 0 or first != launch or reads[0] != accepts[0])
+                )
                 or (not replay and fire >= accepts[0] and resume == 0)
             ):
                 failures.append((hex(register), fire, reads, resume, result))

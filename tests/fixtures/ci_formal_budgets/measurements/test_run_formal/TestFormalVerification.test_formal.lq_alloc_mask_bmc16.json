@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_alloc_mask_bmc16]": {
-    "seconds": 59.62,
-    "source": "ci-46098319719"
+    "seconds": 114,
+    "source": "local-load-store-regression",
+    "observations": [
+      {
+        "seconds": 59.62,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }
