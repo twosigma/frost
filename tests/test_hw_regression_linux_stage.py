@@ -2897,7 +2897,8 @@ def test_stage_loader_extra_forwards_vector_options_selectively() -> None:
     ) == ["--ddr", "--vlen", "512"]
     assert hw.stage_loader_extra(
         "vec_arith_test", ["--ddr"], vlen=128, vec_advertise=True
-    ) == ["--ddr"]
+    ) == ["--ddr", "--vlen", "128"]
+    assert hw.stage_loader_extra("vec_mem_test", ["--ddr"], vlen=128) == ["--ddr"]
     assert hw.stage_loader_extra("hello_world", [], vlen=128, vec_advertise=False) == []
     assert hw.stage_loader_extra(
         "linux_boot", [], vlen=128, board="vcu118", vector=True
@@ -2918,7 +2919,7 @@ def test_stage_loader_extra_forwards_vector_options_selectively() -> None:
             ["--vlen", "128", "--vec-advertise"],
             ["vec_arith_test", "vec_fp_test", "vec_state_test"],
             {
-                "vec_arith_test": {},
+                "vec_arith_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128"},
                 "vec_fp_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128"},
                 "vec_state_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128 -DVEC_ADVERTISE=1"},
             },

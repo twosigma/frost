@@ -110,7 +110,6 @@ extern char mem_trap_entry[];
 #define BUF_BYTES 0x200u
 #define BUF_WORDS (BUF_BYTES / 8u)
 #define BUF_FILL64 0xA5A5A5A5A5A5A5A5ull
-#define SNAPSHOT_OFFSET 0x200u
 #define INSN_RET 0x00008067u
 
 #ifdef VT_SPIKE
@@ -177,7 +176,15 @@ static volatile uint32_t *const code_buf = (volatile uint32_t *) CODE_ADDR;
 
 static unsigned vlenb_val(void)
 {
-    return (unsigned) VT_CSR_READ(vlenb);
+#ifdef VEC_VLEN
+    return VEC_VLEN / 8u;
+#elif defined(VT_SPIKE)
+    /* The reference builds set -march=..._zvl<VLEN>b for the selected run. */
+    return __riscv_v_min_vlen / 8u;
+#else
+    /* Match the standalone FROST configuration. */
+    return 256u / 8u;
+#endif
 }
 
 /* Populate v0..v15 with known patterns and buf with 0xA5. */
@@ -470,9 +477,9 @@ static unsigned state_case_num = CASE_BASE_STATE;
 static void check_reserved_state(unsigned vtype, uint32_t insn, const char *what, int check_dest)
 {
     unsigned case_num = state_case_num++;
+    mem_trap_vs = ~0ul;
     setup();
-    if (check_dest)
-        STORE_GROUP8(8u, OUT_ADDR);
+    VT_EQ(vt_trap_count, 0, "reserved setup did not trap");
     set_vtype(vtype);
     VT_CSR_WRITE(vstart, 1ul);
     VT_CSR_WRITE(mstatus, (VT_CSR_READ(mstatus) & ~(3ul << 9)) | (2ul << 9));
@@ -490,10 +497,15 @@ static void check_reserved_state(unsigned vtype, uint32_t insn, const char *what
 
     unsigned bad_dest = 0u;
     if (check_dest) {
-        STORE_GROUP8(8u, OUT_ADDR + SNAPSHOT_OFFSET);
-        unsigned words = vlenb_val();
-        for (unsigned i = 0; i < words; i++)
-            bad_dest += out64[i] != out64[(SNAPSHOT_OFFSET / 8u) + i];
+        unsigned n = vlenb_val();
+        for (unsigned i = 0; i < n; i++)
+            out64[i] = ~0ul;
+        STORE_GROUP8(8u, OUT_ADDR);
+        for (unsigned i = 0; i < 8 * n; i++) {
+            unsigned reg = 8 + i / n;
+            unsigned expected = reg == 8 ? i : (reg == 9 || reg == 10 || reg == 12) ? reg : 7;
+            bad_dest += out[i] != expected;
+        }
     }
 
     VT_EQ(vt_trap_count, 1ul, what);
@@ -667,6 +679,12 @@ int main(void)
     state_case_num = CASE_BASE_STATE;
     vt_enable_vector();
     vt_trap_install();
+    unsigned n = vlenb_val();
+    VT_EQ(VT_CSR_READ(vlenb), n, "configured VLEN");
+    if (n != 16 && n != 32 && n != 64) {
+        VT_EQ(n, 32, "unsupported VLEN");
+        return vt_finish("vec_mem_reserved_forms_test");
+    }
     verify_tables_against_oracle();
     if (vt_failures == 0)
         sweep_unit_stride_space();

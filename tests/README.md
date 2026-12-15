@@ -282,7 +282,7 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Checks |
 | --- | --- |
-| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags against Berkeley SoftFloat, including fused cancellation and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
+| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags against Berkeley SoftFloat, including boxed single and double neighbors of exact cancellation, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
 | [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar division routed to the radix-16 unit. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench checks result bits, flags and seven-cycle slot order across a bubble and a reset with two operations in flight. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags and flush handling. |
@@ -387,8 +387,9 @@ reload and checkpoint recovery, and the tracked `vtype` in every cycle.
 legal scalar-zero operands, unmasked v0 sources and mask destinations, on the
 four-class `vec_lmul_legality` that builds without the vector unit use.
 `vec_source_eew_test_v128/v256/v512` check illegal-instruction cause and
-trap value, unchanged destination registers, `vstart` and `mstatus.VS` for
-masked instructions that use v0 as data.
+fault PC, trap value, unchanged destination registers, `vstart` and
+`mstatus.VS` for masked instructions that use v0 as data, mixed-width
+accumulator aliases and FP broadcasts with a nonzero vs2.
 `vec_mem_source_eew_test_v128/v256/v512` do the same for vector loads and
 stores that read one register at two widths. They check masked stores of v0,
 masked indexed accesses with v0 as the index, and indexed stores whose data
@@ -2078,11 +2079,13 @@ mismatch through 80. Ordinary buffers stay in BRAM; page-crossing and page-end
 buffers stay in cached memory. Setup initializes every source byte and
 destination guard that its checks read.
 
-The CLI-only dot-product sweeps have watchdog planning ceilings of at least
-ten times their largest matched-ISA reference instruction count at
-VLEN 128/256/512, rounded up to ten million cycles:
+The CLI-only dot-product sweeps retain the original watchdog limits. The
+planning runs used ten times the largest matched-ISA instruction count at
+VLEN 128/256/512, rounded up to ten million cycles. Those counts predate
+the full-width integer inputs, independent strip checks and fused half
+reference.
 
-| Program | Largest reference instruction count | Cycle ceiling |
+| Program | Original maximum reference instruction count | Cycle ceiling |
 |---|---:|---:|
 | vec_dot_int | 8,604,058 | 90,000,000 |
 | vec_dot_fp | 5,229,393 | 60,000,000 |
@@ -2312,7 +2315,9 @@ element and with a negative stride, with `vstart`, `mtval`, the elements
 performed before the fault and resumption at `vstart`; scalar loads, stores,
 an AMO and LR/SC on element addresses on both sides; pointer masking under
 MPRV with MPP = U in Bare and Sv39; illegal forms; and timer interrupts during
-long element runs.
+long element runs. Zero stride uses both `rs2=x0` and a nonzero register
+containing zero. The head MMU bench checks each active element descriptor,
+including the accesses required in the latter case.
 
 The `vec_index_test_v128`, `vec_index_test_v256`, and `vec_index_test_v512`
 programs check indexed vector loads and stores, ordered and unordered: data
@@ -2325,6 +2330,9 @@ addresses; pointer masking; illegal forms; timer interrupts during long
 gathers; and a gather whose destination is its own index group under timer
 interrupts, verifying mid-run interruption at an element boundary with
 `vstart` set and resumption without re-reading overwritten indices.
+Every offset pattern runs in both orders. The last active writer must win
+for indexed-ordered stores. FROST also guarantees this for indexed-unordered
+and strided stores.
 
 The `vec_segment_test_v128`, `vec_segment_test_v256`, and
 `vec_segment_test_v512` programs check segment loads and stores with
@@ -2828,15 +2836,23 @@ after earlier results have accumulated flags; a fresh reduction checks that no
 partial result or flag survives. Widening sums retain exact
 conversion and sequential rounding; inactive elements preserve the accumulator
 and raise no flags.
-Each configuration retains 13,260 reference cases and adds 900 directed sum
-cases and 180 directed widening cases with either `vs1` or `vs2` occupying the
-highest registers of the destination group: 86,040 cases across all six
-configurations. The original 2,112 initiation-interval checks remain unchanged.
+Each configuration runs 13,300 reference cases, 900 directed sum cases,
+two LMUL=8 widening sums with the only signaling NaN in the last lane of
+v15, and 180 directed widening cases with either `vs1` or `vs2` occupying the
+highest registers of the destination group. This gives 86,292 cases across
+six configurations. Each complete active group in the multiply and
+accumulate throughput checks must launch consecutive beats.
 All six executor configurations enable RTL assertions and run the full
 generated set in CI. They sweep legal instruction forms, widths, LMULs and
 rounding modes. Boundary cases sample lengths, masks, register overlap and
-restarts with a seed fixed by VLEN. The bench adds directed sums and
-widening overlaps.
+restarts with a seed fixed by VLEN.
+
+The VLEN 256 seed exercises a half-precision rounding boundary in
+`vfmacc.vf`. Element 10 of v8 evaluates `0x0001 * 0xf003 + 0x0001`. With RNE
+the exact value is −8215 × 2⁻²⁴ and the nearest result is `0x9003` with NX.
+Both VLEN 256 executor runs require the reference register values and flags.
+The named `vec_fma16` case checks the same input and the exact result cycle.
+
 The core program also checks OPFVF traps for FS Off, VS Off and nonzero
 `vstart`. At both zero and positive `vl`, each of `frm` 5, 6 and 7 traps on
 `vfadd.vv`, `vfcvt.rtz.x.f.v`, `vfsgnj.vv`, `vfmv.v.f` and `vmfeq.vv`.
@@ -2875,10 +2891,12 @@ directed cases cover negated zero products, signaling NaNs in ignored operands,
 all four FP32 upper-half boundary patterns on each input, and asymmetric
 seven-to-one FP32/64 format runs. `vec_fp_lane`
 mixes arithmetic and conversion returns, including widened arithmetic reentry,
-with exclusive divide, square root and estimate returns at all three widths.
-It checks exact results, flags and consecutive launches. All nine widening
-operations draw their inputs and accumulator at the actual operand widths,
-and each launches at both source widths and every rounding mode.
+with exclusive divide, square root and estimate returns at all three FP widths.
+It predicts return cycles, ready and next-ready signals, exact results and flags.
+It checks consecutive launches and issues an FMA on the first cycle after each
+iterative return. All nine widening operations draw their inputs and accumulator
+at the actual operand widths, and each launches at both source widths and every
+rounding mode. The conversion sweep includes 8-bit integer operands and results.
 `vec_fma16`, `vec_fma32` and `vec_fma64` each run 60,000 general SoftFloat
 comparisons. The vector lane instantiates the FP16 core. The standalone
 FP32 and FP64 cores also serve as references for ordered addition.
@@ -4500,7 +4518,8 @@ Regular CI also runs `tests/ci_required.py` in the image. The `negative`
 group requires all five expected failures to produce the intended diagnostic.
 The `reference` group runs the integer, FP and crypto legality checks and
 three full vector inventories, including all 20 rotation selections
-at each width. The `controls` group sets
+at each width. It requires all nine legality comparisons across VLEN 128,
+256 and 512. The `controls` group sets
 `FROST_RVV_TESTS_RTL=1` to check native parity, corrupt data and modified
 RTL. The `dependencies` group fetches CoreMark-PRO, the architecture suite
 and riscv-tests including its environment. It checks the release/debug
@@ -5200,7 +5219,9 @@ implementations. It covers all 231 integer arithmetic forms, and with
 Zvfh), or with `--forms crypto` the 20 Zvbc and element-group forms. It tests
 all 512 vtype encodings (reserved configurations normalize to
 vill), both mask encodings where permitted, each register field and pairwise
-alias/adjacent layouts, at VLEN 128/256/512. The requested length is four elements for OP-VE and
+alias/adjacent layouts, at VLEN 128/256/512. Each binary checks its
+elaborated VLEN against the reference. The integer sweep includes all 64
+`vror.vi` immediates at SEW 64. The requested length is four elements for OP-VE and
 one otherwise, with vstart zero and a valid rounding mode; the tracker and dispatch proofs cover restart policy, and
 `vec_fp_test` the reserved rounding modes. The crypto forms are also compared at requested lengths of
 0, 6, 8 and 32 elements and at vstart values of 1, 2, 4, 8 and 12, with the ROB head's element-group
@@ -5220,7 +5241,9 @@ with Spike. Every other legality outcome must agree with the reference. Use
 and divide files with explicit boundary operands, at e64,m1 and e8,mf8. Narrowing
 clips use e32,m1 with 64-bit sources, since 128-bit elements are unsupported.
 The reference patcher records destination bytes and vxsat for every case; both
-mask modes and all four fixed-point rounding modes run. Use `--resume` to retain
+mask modes and all four fixed-point rounding modes run. Mixed-lane cases
+distinguish divide results and check active, masked, tail and sticky saturation.
+The manifest records nominal pairs and effective operands. Use `--resume` to retain
 an existing prepared corpus and completed results. Use `--test` with exact
 program stems to select a subset. With `--rtl --resume`, `--negative-control`
 reruns the first program with a flipped Spike expectation. Clean `tests/` before

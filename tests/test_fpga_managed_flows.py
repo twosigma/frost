@@ -2431,6 +2431,11 @@ def test_board_vector_config_reads_rtl_defaults_and_variants(tmp_path: Path) -> 
             ["--vlen", "256", "--vec-advertise"],
             "-DVEC_VLEN=256 -DVEC_ADVERTISE=1",
         ),
+        ("x3", "vec_arith_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
+        ("x3", "vec_vsetvl_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
+        ("x3", "vec_index_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
+        ("x3", "vec_stride_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
+        ("x3", "vec_mem_reserved_forms_test", [], "-DVEC_VLEN=256"),
         ("x3", "vec_fp_test", [], "-DVEC_VLEN=256"),
         ("x3", "vec_fp_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
         ("x3", "vec_ff_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
@@ -2507,7 +2512,7 @@ def test_loader_vector_options_build_expected_make_vars(
             "only valid for vector-width applications",
         ),
         (
-            ["x3", "vec_arith_test", "--vlen", "128"],
+            ["x3", "vec_mem_test", "--vlen", "128"],
             None,
             "only valid for vector-width applications",
         ),
@@ -2973,7 +2978,7 @@ def test_vcu118_vector_loader_options_and_clocks(
         (
             ["vcu118", "vec_arith_test", "--vector", "--build-only"],
             162_500_000,
-            {},
+            {"EXTRA_CFLAGS": "-DVEC_VLEN=256"},
             True,
         ),
         (
