@@ -23,6 +23,7 @@
 // prediction for the next clock and the reported lane latency are arbitrary.
 // Reset cancels pipeline contents. Numerical results are checked against the
 // differential reference separately.
+`ifndef VEC_FP_REAL
 module vec_fp_lane (
     input logic i_clk,
     i_rst,
@@ -79,6 +80,7 @@ module vec_ordered_sum (
   assign o_flags  = flags;
 endmodule
 
+`endif
 module vec_fp_stream_formal #(
     parameter bit VRF_REG_DATA = 1'b0,
     // The full 32-entry ring is first visible to a cover at step 77 (86 with
@@ -213,6 +215,18 @@ module vec_fp_stream_formal #(
   // or, for FP32/FP64 sums, the ordered adder.
   always_comb begin
     if (!rst) begin
+`ifdef VEC_FP_REAL
+      if (pending_q == 0) assert (dut.lane_returns == 0);
+      if (ordered_pending_q == 0 || ordered_launch_q) assert (!dut.ordered_valid);
+      if (pending_q != 0 && dut.stream_q) begin
+        assert (!(|dut.lane_returns) || dut.lane_returns == dut.tag_active_q[dut.tag_head_q]);
+        assert (!dut.ordered_valid);
+      end
+      if (pending_q != 0 && !dut.stream_q) begin
+        assert (!dut.lane_returns[1]);
+        assert (!dut.lane_returns[0] || !dut.ordered_sum_q);
+        assert (!dut.ordered_valid || dut.ordered_sum_q);
+`else
       if (pending_q == 0) assume (dut.lane_returns == 0);
       if (ordered_pending_q == 0 || ordered_launch_q) assume (!dut.ordered_valid);
       if (pending_q != 0 && dut.stream_q) begin
@@ -223,6 +237,7 @@ module vec_fp_stream_formal #(
         assume (!dut.lane_returns[1]);
         assume (!dut.lane_returns[0] || !dut.ordered_sum_q);
         assume (!dut.ordered_valid || dut.ordered_sum_q);
+`endif
       end
     end
   end
@@ -473,6 +488,41 @@ module vec_fp_stream_formal #(
     end
   end
 
+`ifdef VEC_FP_REAL
+`ifdef F16_DUE
+logic [1:0] due [0:16];
+logic wrapped;
+always @(posedge clk) begin
+  if (rst) begin
+    for (int k = 0; k < 17; k++) due[k] <= 0;
+    wrapped <= 0;
+  end else begin
+    if (valid) begin
+      assume (family == 0 && input_width == 1 && !masked && restart == 0);
+      assume (length == 63 || length == 64);
+      assume (wr_mask == 32'h00ff0000 && rw_mask == 32'hffffff00);
+    end
+    due[0] <= dut.stream_launch ? dut.stream_active_q : 2'b00;
+    for (int k = 1; k < 17; k++) due[k] <= due[k-1];
+    p_lane_due: assert (dut.lane_returns == due[16]);
+    p_lane_accept: assert (!(|(dut.lane_launch & ~dut.lane_readies)));
+    p_f16_bound: assert (pending_q <= 17);
+    if (dut.stream_launch && dut.tag_tail_q == 31) wrapped <= 1;
+    c_wrap: cover (dut.stream_launch && dut.tag_tail_q == 31 && pending_q != 0);
+    c_pop_push: cover (dut.stream_launch && (|due[16]) && pending_q != 0);
+    c_pair: cover (wrapped && dut.tag_head_q == 31 && due[16] == 2'b11);
+    c_one: cover (wrapped && dut.tag_head_q == 31 && due[16] == 2'b01);
+    c_drain: cover (wrapped && idle && instruction_q && we == 0);
+  end
+end
+`else
+always @(posedge clk) if (!rst) begin
+  if (valid) assume (family == 5 && input_width == 2 && !masked && length == 3);
+  c_chain: cover (dut.ordered_launch && ordered_active_return);
+  c_final: cover (acc_seen_q && we && dut.ordered_sum_q);
+end
+`endif
+`else
   if (FULL_RING_COVER) begin : g_ring_cover
     // One witness suffices: an unmasked FP16 multiply over eight registers
     // whose lanes stay ready, report zero latency and hold every result.
@@ -509,4 +559,5 @@ module vec_fp_stream_formal #(
       end
     end
   end
+`endif
 endmodule

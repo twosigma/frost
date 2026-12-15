@@ -60,4 +60,9 @@ module coherence_read_owners #(
       p_read_owner_exact : assert (o_owned == reference_owned);
 `endif
 `endif
+
+`ifdef COHERENCE_HELPER_COVER
+  always_comb c_all_owned : cover ((&i_live) && $countones(o_owned) == SLOTS);
+`endif
+
 endmodule

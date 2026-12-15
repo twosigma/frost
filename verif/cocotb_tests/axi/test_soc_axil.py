@@ -299,6 +299,48 @@ async def fifo_reads(dut: Any) -> None:
         task.cancel()
 
 
+class TimerWordReplacementError(AssertionError):
+    """A byte or halfword store replaced the entire timer word."""
+
+
+@cocotb.test()
+@cocotb.xfail(
+    reason="Narrow stores replace a timer word",
+    raises=TimerWordReplacementError,
+)
+@cocotb.parametrize(timer=["mtimecmp", "mtime"], size=[0, 1])
+async def timer_narrow_store(dut: Any, timer: str, size: int) -> None:
+    """Preserve unselected timer bytes across the native and CLINT aliases."""
+    b = Bench(dut)
+    await b.reset()
+    # Check mtime's high word so normal ticks cannot change the readback.
+    if timer == "mtime":
+        clint, native, shift = 0x4001_BFF8, 0x4000_0010, 32
+    else:
+        clint, native, shift = 0x4001_4000, 0x4000_0018, 0
+    write, read = (clint, native) if size == 0 else (native, clint)
+    await b.write(write, 0x1234_5678 << shift, size=3)
+    assert (await b.read(read, size=3)) >> shift == 0x1234_5678
+    assert not (int(dut.o_cpu_interrupts.value) & 0b010)
+
+    offset, expected = (1, 0x1234_0078) if size == 0 else (2, 0x0000_5678)
+    addr = write + shift // 8 + offset
+    await b.write(addr, 0, size=size)
+    actual = (await b.read(read, size=3)) >> shift
+    dut._log.info(
+        "%s write zero at %#x size=%d read=%#010x expected=%#010x MTIP=%d",
+        timer,
+        addr,
+        size,
+        actual,
+        expected,
+        (int(dut.o_cpu_interrupts.value) >> 1) & 1,
+    )
+    if actual == 0:
+        raise TimerWordReplacementError(f"{timer} cleared the entire word")
+    assert actual == expected
+
+
 @cocotb.test()
 async def device_windows(dut: Any) -> None:
     """Check lane mapping, wide-register suppression, errors and reset recovery."""

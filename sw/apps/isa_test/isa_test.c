@@ -23,6 +23,7 @@
  * written 0x80000000 is 0xFFFFFFFF80000000 to the instruction.
  */
 
+#include "csr.h"
 #include "mmio.h"
 #include "string.h"
 #include "timer.h"
@@ -3148,6 +3149,18 @@ __attribute__((naked, aligned(4))) static void test_trap_handler(void)
         "mret\n");
 }
 
+/* Allow the MMIO write to propagate to the pending bit. */
+static uint64_t wait_msip(uint64_t expected)
+{
+    uint64_t pending = 0;
+    for (int i = 0; i < 100; i++) {
+        pending = csr_read(mip) & MIP_MSIP;
+        if (pending == expected)
+            break;
+    }
+    return pending;
+}
+
 static void test_mmode(void)
 {
     BEGIN_EXTENSION(EXT_MMODE);
@@ -3174,44 +3187,34 @@ static void test_mmode(void)
     TEST("MSCRATCH clear", result2, 0xDEF0BEEF);
 
     /* ===== MTVEC: Machine Trap Vector ===== */
-    uintptr_t old_mtvec;
-    __asm__ volatile("csrr %0, mtvec" : "=r"(old_mtvec));
-    TEST("MTVEC readable", 1, 1);
-
-    __asm__ volatile("csrw mtvec, %0" ::"r"(0x00001000));
-    __asm__ volatile("csrr %0, mtvec" : "=r"(result1));
-    TEST("MTVEC write", result1, 0x00001000);
-    __asm__ volatile("csrw mtvec, %0" ::"r"(old_mtvec)); /* Restore */
+    csr_write(mie, 0ul);
+    uintptr_t handler = (uintptr_t) test_trap_handler;
+    uintptr_t old_mtvec = csr_swap(mtvec, handler);
+    TEST64("MTVEC handler", csr_read(mtvec), handler);
+    csr_write(mtvec, 0x1000ul);
+    TEST64("MTVEC write", csr_read(mtvec), 0x1000ul);
+    csr_write(mtvec, handler);
 
     /* ===== MSTATUS: Machine Status ===== */
-    __asm__ volatile("csrr %0, mstatus" : "=r"(result1));
-    TEST("MSTATUS readable", 1, 1);
-
-    /* Check clearing and setting MIE. */
-    __asm__ volatile("csrc mstatus, %0" ::"r"(0x8)); /* Clear MIE */
-    __asm__ volatile("csrr %0, mstatus" : "=r"(result1));
-    TEST("MSTATUS MIE clear", (result1 & 0x8), 0);
-
-    __asm__ volatile("csrs mstatus, %0" ::"r"(0x8)); /* Set MIE */
-    __asm__ volatile("csrr %0, mstatus" : "=r"(result1));
-    TEST("MSTATUS MIE set", (result1 & 0x8), 0x8);
+    const uint64_t status_mask = MSTATUS_MPIE | MSTATUS_MIE;
+    csr_set(mstatus, status_mask);
+    TEST64("MSTATUS interrupt enables", csr_read(mstatus) & status_mask, status_mask);
+    csr_clear(mstatus, MSTATUS_MIE);
+    TEST64("MSTATUS MIE clear", csr_read(mstatus) & status_mask, MSTATUS_MPIE);
+    csr_set(mstatus, MSTATUS_MIE);
+    TEST64("MSTATUS MIE set", csr_read(mstatus) & status_mask, status_mask);
 
     /* ===== MIE: Machine Interrupt Enable ===== */
-    __asm__ volatile("csrr %0, mie" : "=r"(result1));
-    TEST("MIE readable", 1, 1);
-
-    /* Test timer interrupt enable bit */
-    __asm__ volatile("csrs mie, %0" ::"r"(0x80)); /* Set MTIE */
-    __asm__ volatile("csrr %0, mie" : "=r"(result1));
-    TEST("MIE MTIE set", (result1 & 0x80), 0x80);
-
-    __asm__ volatile("csrc mie, %0" ::"r"(0x80)); /* Clear MTIE */
-    __asm__ volatile("csrr %0, mie" : "=r"(result1));
-    TEST("MIE MTIE clear", (result1 & 0x80), 0);
+    csr_clear(mstatus, MSTATUS_MIE);
+    const uint64_t enable_mask = MIE_MEIE | MIE_MTIE | MIE_MSIE;
+    TEST64("MIE sources masked", csr_read(mie) & enable_mask, 0);
+    csr_set(mie, MIE_MTIE);
+    TEST64("MIE MTIE set", csr_read(mie) & enable_mask, MIE_MTIE);
+    csr_clear(mie, MIE_MTIE);
+    TEST64("MIE MTIE clear", csr_read(mie) & enable_mask, 0);
 
     /* ===== MIP: Machine Interrupt Pending ===== */
-    __asm__ volatile("csrr %0, mip" : "=r"(result1));
-    TEST("MIP readable", 1, 1);
+    TEST64("MIP MSIP initially clear", csr_read(mip) & MIP_MSIP, 0);
 
     /* ===== MISA: Machine ISA (read-only) ===== */
     {
@@ -3230,18 +3233,13 @@ static void test_mmode(void)
      * interrupt is raised first so WFI has something to wake on instead of
      * hanging here forever. */
     MSIP = 1;
+    TEST64("MIP MSIP set", wait_msip(MIP_MSIP), MIP_MSIP);
     __asm__ volatile("wfi" ::: "memory");
-    MSIP = 0; /* Clear software interrupt */
+    MSIP = 0;
+    TEST64("MIP MSIP clear", wait_msip(0), 0);
     TEST_NO_CRASH("WFI");
 
     /* ===== ECALL/EBREAK/MRET: Test trap handling ===== */
-    /* Install the test trap handler. The cast must be uintptr_t: uint32_t would truncate the
-     * handler address at RV64. */
-    __asm__ volatile("csrw mtvec, %0" ::"r"((uintptr_t) test_trap_handler));
-
-    /* Disable interrupts during trap tests to avoid interference */
-    __asm__ volatile("csrc mstatus, %0" ::"r"(0x8));
-
     /* Test ECALL (mcause should be 11 for M-mode environment call) */
     trap_taken = 0;
     trap_cause = 0;
