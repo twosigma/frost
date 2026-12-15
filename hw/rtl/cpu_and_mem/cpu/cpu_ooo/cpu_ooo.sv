@@ -705,6 +705,9 @@ module cpu_ooo #(
   logic rvy_ddc_settling;
   // drootc's P bit (csr_file): the mode Debug Mode runs in.
   logic rvy_drootc_int;
+  // The pointer mode of what fetch returns (rvy_pcc), which selects the
+  // 16-bit expansion table in IF.
+  logic rvy_fetch_int_mode;
 `endif
   logic [riscv_pkg::YPccW-1:0] rvy_mtvec_cap, rvy_stvec_cap, rvy_mepc_cap, rvy_sepc_cap;
   logic [riscv_pkg::YPccW-1:0] rvy_dpc_cap;
@@ -1141,6 +1144,9 @@ module cpu_ooo #(
       .i_instr_high,
       .i_instr_window_high,
       .i_instr_sideband,
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(rvy_fetch_int_mode),
+`endif
       .i_instr_pc_metadata,
       .i_instr_pc_metadata_by_provider_parity,
       .i_pc_pairability_by_provider_parity,
@@ -1282,6 +1288,9 @@ module cpu_ooo #(
       .i_pipeline_ctrl(pipeline_ctrl),
       .i_from_if_to_pd(from_if_to_pd),
       .o_from_pd_to_id(from_pd_to_id),
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(rvy_int_mode),
+`endif
       .i_from_if_to_pd_2(from_if_to_pd_2),
       .o_from_pd_to_id_2(from_pd_to_id_2),
       .i_rvy_pcc_chk(rvy_pcc_chk),
@@ -5866,6 +5875,10 @@ module cpu_ooo #(
         .o_save_pcc(rvy_save_pcc),
         .o_save_pcc_addr(rvy_save_pcc_addr),
         .o_int_mode(rvy_int_mode)
+`ifdef FROST_RVY_HYBRID
+        ,
+        .o_fetch_int_mode(rvy_fetch_int_mode)
+`endif
     );
     assign rvy_link_hi = rvy_int_mode ? '0 : riscv_pkg::ylink_hi(rvy_arch_pcc);
 `ifdef FROST_RVY_HYBRID
@@ -5909,6 +5922,11 @@ module cpu_ooo #(
         assert ((rvy_int_mode == rvy_int_mode_prev_q) || rvy_pcc_flushing_q2);
         // A YMODESW's registered commit carries its FENCE.I flush.
         if (rvy_modesw_commit) p_rvy_modesw_flushes : assert (fence_i_flush);
+        // IF expands 16-bit parcels in the mode of the installed PCC, which
+        // changes only in the cycle after a flushing install, when the
+        // fetch path holds nothing older.
+        p_rvy_fetch_int_mode_changes_at_flush :
+        assert ((rvy_fetch_int_mode == $past(rvy_fetch_int_mode)) || rvy_pcc_flushing_q);
         // Dispatch never admits these behind a branch (branch_pair_block), so
         // the fetch predecode must not offer them there, a YMODESW included:
         // the bundle would wait for good.

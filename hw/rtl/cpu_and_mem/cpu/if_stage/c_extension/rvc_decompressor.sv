@@ -45,7 +45,8 @@
   C.MV is the capability move C.YMV, C.ADDI4SPN and C.ADDI16SP are YADDI, and
   the RV64Y-reserved hints (C.ADDI rd != x0 with a zero immediate, C.SLLI
   rd != x0, C.SRLI and C.SRAI with a zero shift amount) are illegal. The
-  RV64C forms, including Zcd, are the integer-pointer-mode table.
+  RV64C forms, including Zcd, are the integer-pointer-mode table, which the hybrid
+  build (FROST_RVY_HYBRID) selects in Integer Pointer Mode.
 
   IF and PD use expansions computed on instruction-memory writes by
   riscv_pkg::imem_rvc_expand and the related imem_rvc_* functions. PD
@@ -56,6 +57,11 @@ module rvc_decompressor (
     output logic [31:0] o_instr_expanded,
     output logic        o_is_compressed,
     output logic        o_illegal
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: Integer Pointer Mode, which takes the RV64C table.
+    ,
+    input  logic        i_int_mode = 1'b0
+`endif
 );
 
   logic [1:0] quadrant;
@@ -451,7 +457,11 @@ module rvc_decompressor (
     // offset[9:6|5|4] in bits [5:2], [12], [6]; C.SYSP offset[9:6|5:4] in
     // bits [10:7], [12:11]. LY is I-type with funct3 001 and SY S-type with
     // funct3 010 on the capability opcode.
+`ifdef FROST_RVY_HYBRID
+    if (riscv_pkg::ImemRvcCapMode && !i_int_mode) begin
+`else
     if (riscv_pkg::ImemRvcCapMode) begin
+`endif
       unique case ({
         quadrant, funct3
       })

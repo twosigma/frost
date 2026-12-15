@@ -3788,8 +3788,9 @@ FORMAL_TARGETS = [
         "RV64C/Zcb/Zcmop expansion and sources match every parcel, MOPs permit pairing, "
         "compressed direct jumps expand to legal JAL x0, and both halves match the "
         "control, branch and slot-2 start predicates; the same for the RV64Y "
-        "capability-mode expansion of an RVY build",
-        tasks=("bmc", "rvy_bmc", "rvy_nop_bmc"),
+        "capability-mode expansion of an RVY build, and in either pointer mode of a "
+        "Zyhybrid build",
+        tasks=("bmc", "rvy_bmc", "rvy_nop_bmc", "rvy_hybrid_bmc"),
     ),
     FormalTarget(
         "dispatch_admission.sby",
@@ -3808,6 +3809,13 @@ FORMAL_TARGETS = [
         "Direct instruction operand classes match operation decoding and fault "
         "overrides, without and with the vector floating-point decode, and with "
         "the RVY capability operations",
+        tasks=("bmc", "vector_bmc", "rvy_bmc", "rvy_hybrid_bmc"),
+    ),
+    FormalTarget(
+        "rvy_slot2_class.sby",
+        "The fetch predecode never offers an instruction that dispatch refuses "
+        "behind a branch, as native or 16-bit code, without and with the vector "
+        "unit, in an RVY build, and in either pointer mode of a Zyhybrid build",
         tasks=("bmc", "vector_bmc", "rvy_bmc", "rvy_hybrid_bmc"),
     ),
     FormalTarget(

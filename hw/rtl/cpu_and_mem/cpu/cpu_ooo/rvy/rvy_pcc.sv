@@ -117,6 +117,13 @@ module rvy_pcc #(
     output riscv_pkg::ypcc_t                       o_save_pcc,
     output logic                 [riscv_pkg::XLEN-1:0] o_save_pcc_addr,
     output logic                                   o_int_mode
+`ifdef FROST_RVY_HYBRID
+    // The mode o_int_mode takes in the next cycle, from the installed PCC
+    // and enable: the mode of what fetch returns in this cycle, which
+    // follows a flush.
+    ,
+    output logic                                   o_fetch_int_mode
+`endif
 `ifdef FROST_PROBE_PORTS
     // Observation port for proofs and checkers: the side RAM row at a tag,
     // as {change, derived fields, capability tag, metadata, address}.
@@ -253,12 +260,14 @@ module rvy_pcc #(
 `ifdef FROST_RVY_HYBRID
   // Reset: M-mode, where the enable is set, and the Infinite capability,
   // whose P is 1 with Zyhybrid.
-  logic int_mode_q;
+  logic int_mode_q, int_mode_d;
+  assign int_mode_d = !i_y_enabled || riscv_pkg::ymoder(pcc_q.meta, pcc_q.drv.malformed);
   always_ff @(posedge i_clk) begin
     if (i_rst) int_mode_q <= 1'b1;
-    else int_mode_q <= !i_y_enabled || riscv_pkg::ymoder(pcc_q.meta, pcc_q.drv.malformed);
+    else int_mode_q <= int_mode_d;
   end
   assign o_int_mode = int_mode_q;
+  assign o_fetch_int_mode = int_mode_d;
 `else
   assign o_int_mode      = 1'b0;
 `endif

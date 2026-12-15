@@ -18,15 +18,33 @@
 // independent reference decoder for every 16-bit parcel, including reserved
 // and native encodings. With FROST_RVY=1 both are the RV64Y capability-mode
 // expansion, and the capability opcode is told from c.ebreak's by bit 3.
+// With FROST_RVY_HYBRID=1 the reference decoder also runs in Integer Pointer
+// Mode, with the RV64C table, from which IF takes a parcel's fields in that
+// mode (if_stage's gen_rvc_int_table): there the fill-time functions, which
+// have the capability-mode table, are not compared, and c.ebreak is told
+// the same way.
 module rvc_predecode_equiv;
   (* anyconst *) logic [15:0] parcel;
   logic [31:0] expanded;
   logic illegal;
+  logic cap_table;
+`ifdef FROST_RVY_HYBRID
+  (* anyconst *) logic int_mode;
+  assign cap_table = !int_mode;
+  rvc_decompressor dut (
+      .i_instr_compressed(parcel),
+      .o_instr_expanded(expanded),
+      .o_illegal(illegal),
+      .i_int_mode(int_mode)
+  );
+`else
+  assign cap_table = 1'b1;
   rvc_decompressor dut (
       .i_instr_compressed(parcel),
       .o_instr_expanded(expanded),
       .o_illegal(illegal)
   );
+`endif
   // The stored source fields equal the expansion's: bits [24:20], rs1 and
   // rs2[1], for every compressed parcel including reserved ones.
   logic rd_is_x2;
@@ -72,10 +90,12 @@ module rvc_predecode_equiv;
       assert (!extra_lo[22] && extra_lo[11:7] == 0);
     if (sideband[riscv_pkg::ImemSbIsCompressedHi] && extra_hi[6:0] == riscv_pkg::OPC_JAL)
       assert (!extra_hi[22] && extra_hi[11:7] == 0);
-    assert (riscv_pkg::imem_rvc_expand(parcel) == {illegal, expanded});
+    if (cap_table) assert (riscv_pkg::imem_rvc_expand(parcel) == {illegal, expanded});
     if (parcel[1:0] != 2'b11) begin
-      assert (riscv_pkg::imem_rvc_bits24_20(parcel, rd_is_x2) == expanded[24:20]);
-      assert (source_fields == {expanded[21], expanded[19:15]});
+      if (cap_table) begin
+        assert (riscv_pkg::imem_rvc_bits24_20(parcel, rd_is_x2) == expanded[24:20]);
+        assert (source_fields == {expanded[21], expanded[19:15]});
+      end
       assert ((expanded[6] && expanded[4] && !(riscv_pkg::RVY && expanded[3])) ==
               (parcel == 16'h9002));
     end

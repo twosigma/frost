@@ -2,6 +2,7 @@
 bmc
 rvy_bmc
 rvy_nop_bmc
+rvy_hybrid_bmc
 
 [options]
 mode bmc
@@ -13,13 +14,16 @@ smtbmc boolector
 [script]
 # bmc is the default build. rvy_bmc is the build with FROST_RVY=1, whose
 # 16-bit instructions expand in RV64Y capability mode; rvy_nop_bmc is that
-# build with C.ADDI rd, 0 a no-op instead of illegal.
+# build with C.ADDI rd, 0 a no-op instead of illegal. rvy_hybrid_bmc is the
+# Zyhybrid build (FROST_RVY_HYBRID=1), in either pointer mode.
 bmc: read -sv riscv_pkg.sv rvc_decompressor.sv
 bmc: read -formal -sv rvc_predecode_equiv.sv
 rvy_bmc: read -sv -D FROST_RVY=1 riscv_pkg.sv rvc_decompressor.sv
 rvy_bmc: read -formal -sv -D FROST_RVY=1 rvc_predecode_equiv.sv
 rvy_nop_bmc: read -sv -D FROST_RVY=1 -D FROST_RVY_C_ADDI_ZERO_NOP riscv_pkg.sv rvc_decompressor.sv
 rvy_nop_bmc: read -formal -sv -D FROST_RVY=1 -D FROST_RVY_C_ADDI_ZERO_NOP rvc_predecode_equiv.sv
+rvy_hybrid_bmc: read -sv -D FROST_RVY=1 -D FROST_RVY_HYBRID=1 riscv_pkg.sv rvc_decompressor.sv
+rvy_hybrid_bmc: read -formal -sv -D FROST_RVY=1 -D FROST_RVY_HYBRID=1 rvc_predecode_equiv.sv
 hierarchy -top rvc_predecode_equiv
 script free_undefined.ys
 prep -top rvc_predecode_equiv

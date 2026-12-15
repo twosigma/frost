@@ -69,6 +69,12 @@ module if_stage #(
     input logic [63:0] i_instr_high,
     input logic i_instr_window_high,
     input logic [riscv_pkg::ImemFetchSidebandWidth-1:0] i_instr_sideband,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: Integer Pointer Mode for the parcels this cycle's fetch
+    // returns (rvy_pcc's o_fetch_int_mode), which selects the RV64C table
+    // for their 16-bit expansions.
+    input logic i_rvy_int_mode = 1'b0,
+`endif
     input logic [7:0] i_instr_pc_metadata,
     input logic [15:0] i_instr_pc_metadata_by_provider_parity,
     input logic [7:0] i_pc_pairability_by_provider_parity,
@@ -1589,6 +1595,64 @@ module if_stage #(
   assign hw_is_indirect[2] = sb_w1[riscv_pkg::ImemSbIsIndirectLo];
   assign hw_is_indirect[3] = sb_w1[riscv_pkg::ImemSbIsIndirectHi];
 
+`ifdef FROST_RVY_HYBRID
+  // Zyhybrid: instruction memory holds the capability-mode table's fields
+  // (riscv_pkg::imem_make_sideband). In Integer Pointer Mode the 16-bit
+  // encodings are the RV64C ones (riscv-priv-integration.adoc, "16-bit RVY
+  // instructions available"; Zcd included), so each compressed halfword is
+  // expanded again from the raw parcel by the reference decoder with the
+  // RV64C table, and its fields are taken from that expansion as
+  // imem_make_sideband takes them from its own (rvc_predecode_equiv checks
+  // the two expansions equal, and the fields theirs). A native halfword's
+  // fields do not depend on the mode. The mode changes only at a flush,
+  // which empties the fetch path, and is the PCC's already in the cycle
+  // after it (cpu_ooo checks it), so every parcel is expanded in the mode it
+  // executes in.
+  logic [1:0] hw_rvc_src_hot_cap[4];
+  logic [4:0] hw_rvc_b24_20_cap[4];
+  logic [2:0] hw_rvc_rs1_rest_cap[4];
+  logic [22:0] hw_rvc_extra_cap[4];
+  for (genvar h = 0; h < 4; h++) begin : gen_rvc_int_table
+    logic [31:0] expanded;
+    logic illegal;
+    logic int_table;
+    rvc_decompressor int_decompressor (
+        .i_instr_compressed(hw_raw[h]),
+        .o_instr_expanded(expanded),
+        .o_is_compressed(),
+        .o_illegal(illegal),
+        .i_int_mode(1'b1)
+    );
+    assign int_table = i_rvy_int_mode && (hw_raw[h][1:0] != 2'b11);
+    // rs1 (bits [19:15]) split as the sideband holds it: bits [2:1] and the
+    // rest, {rs1[4:3], rs1[0]}.
+    assign hw_rvc_src_hot[h] = int_table ? expanded[17:16] : hw_rvc_src_hot_cap[h];
+    assign hw_rvc_b24_20[h] = int_table ? expanded[24:20] : hw_rvc_b24_20_cap[h];
+    assign hw_rvc_rs1_rest[h] = int_table ? {expanded[19:18], expanded[15]} :
+                                            hw_rvc_rs1_rest_cap[h];
+    assign hw_rvc_extra[h] = int_table ? {illegal, expanded[31:25], expanded[14:0]} :
+                                         hw_rvc_extra_cap[h];
+  end
+  assign hw_rvc_src_hot_cap[0] = sb_w0[riscv_pkg::ImemSbRvcSourceHotLoLsb+:2];
+  assign hw_rvc_src_hot_cap[1] = sb_w0[riscv_pkg::ImemSbRvcSourceHotHiLsb+:2];
+  assign hw_rvc_src_hot_cap[2] = sb_w1[riscv_pkg::ImemSbRvcSourceHotLoLsb+:2];
+  assign hw_rvc_src_hot_cap[3] = sb_w1[riscv_pkg::ImemSbRvcSourceHotHiLsb+:2];
+
+  assign hw_rvc_b24_20_cap[0] = sb_w0[riscv_pkg::ImemSbRvcBits24To20LoLsb+:5];
+  assign hw_rvc_b24_20_cap[1] = sb_w0[riscv_pkg::ImemSbRvcBits24To20HiLsb+:5];
+  assign hw_rvc_b24_20_cap[2] = sb_w1[riscv_pkg::ImemSbRvcBits24To20LoLsb+:5];
+  assign hw_rvc_b24_20_cap[3] = sb_w1[riscv_pkg::ImemSbRvcBits24To20HiLsb+:5];
+
+  assign hw_rvc_rs1_rest_cap[0] = sb_w0[riscv_pkg::ImemSbRvcRs1RestLoLsb+:3];
+  assign hw_rvc_rs1_rest_cap[1] = sb_w0[riscv_pkg::ImemSbRvcRs1RestHiLsb+:3];
+  assign hw_rvc_rs1_rest_cap[2] = sb_w1[riscv_pkg::ImemSbRvcRs1RestLoLsb+:3];
+  assign hw_rvc_rs1_rest_cap[3] = sb_w1[riscv_pkg::ImemSbRvcRs1RestHiLsb+:3];
+
+  assign hw_rvc_extra_cap[0] = sb_w0[riscv_pkg::ImemSbRvcExtraLoLsb+:23];
+  assign hw_rvc_extra_cap[1] = sb_w0[riscv_pkg::ImemSbRvcExtraHiLsb+:23];
+  assign hw_rvc_extra_cap[2] = sb_w1[riscv_pkg::ImemSbRvcExtraLoLsb+:23];
+  assign hw_rvc_extra_cap[3] = sb_w1[riscv_pkg::ImemSbRvcExtraHiLsb+:23];
+`else
   assign hw_rvc_src_hot[0] = sb_w0[riscv_pkg::ImemSbRvcSourceHotLoLsb+:2];
   assign hw_rvc_src_hot[1] = sb_w0[riscv_pkg::ImemSbRvcSourceHotHiLsb+:2];
   assign hw_rvc_src_hot[2] = sb_w1[riscv_pkg::ImemSbRvcSourceHotLoLsb+:2];
@@ -1608,6 +1672,7 @@ module if_stage #(
   assign hw_rvc_extra[1] = sb_w0[riscv_pkg::ImemSbRvcExtraHiLsb+:23];
   assign hw_rvc_extra[2] = sb_w1[riscv_pkg::ImemSbRvcExtraLoLsb+:23];
   assign hw_rvc_extra[3] = sb_w1[riscv_pkg::ImemSbRvcExtraHiLsb+:23];
+`endif
 
   // Propagate launch-cycle spanning-branch fault vetoes into F1 word-0 fault
   // purely from registered f1_req_q.span_veto (captured on both F0 launch and

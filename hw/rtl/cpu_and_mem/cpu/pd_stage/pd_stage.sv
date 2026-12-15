@@ -51,6 +51,10 @@ module pd_stage #(
     input riscv_pkg::pipeline_ctrl_t i_pipeline_ctrl,
     input riscv_pkg::from_if_to_pd_t i_from_if_to_pd,
     output riscv_pkg::from_pd_to_id_t o_from_pd_to_id,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: Integer Pointer Mode, for the reference expansions below.
+    input logic i_rvy_int_mode = 1'b0,
+`endif
     // Slot 2 arrives expanded in effective_instr, with decomp_illegal and
     // sel_nop. PD extracts its source fields and carries invalidation in
     // inject_nop. A backing jump, a cold return, a tagged (or, with
@@ -159,6 +163,10 @@ module pd_stage #(
       .o_instr_expanded(decompressed_instr),
       .o_is_compressed(),
       .o_illegal(decomp_illegal_reference)
+`ifdef FROST_RVY_HYBRID
+      ,
+      .i_int_mode(i_rvy_int_mode)
+`endif
   );
   assign instruction_non_nop = pd_sel_compressed ? decompressed_instr :
                                                    i_from_if_to_pd.effective_instr;
@@ -266,6 +274,10 @@ module pd_stage #(
       .o_instr_expanded(decompressed_instr_2),
       .o_is_compressed(),
       .o_illegal(decomp_illegal_reference_2)
+`ifdef FROST_RVY_HYBRID
+      ,
+      .i_int_mode(i_rvy_int_mode)
+`endif
   );
 
   // Check that predecoded fields and early source registers match the
