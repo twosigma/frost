@@ -4,7 +4,8 @@
 # instruction (decoding it as compressed), which lands mid-instruction.
 #
 # Run a cold DDR stream to exercise line-fill stalls near 32-bit instructions
-# at line boundaries. A stall selects sel_nop when fetch_progress is false.
+# at line boundaries. Queued parcels can still drain during a fill stall.
+# Invalid delivery slots select NOPs.
 #
 # The stream is [compressed-nop run][32-bit nops] blocks; a compressed run length
 # of 3..6 sweeps the 32-bit nops across every alignment against the line
