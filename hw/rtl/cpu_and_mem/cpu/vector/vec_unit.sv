@@ -717,6 +717,7 @@ module vec_unit #(
   logic non_grp_busy_q;
   logic [31:0] non_grp_wr_mask_q, non_grp_rw_mask_q;
   logic eng_idle, eng_grp_ready, eng_fp_ready;
+  logic eng_int_stream_ready, eng_int_final_read, eng_int_finishing;
   logic [31:0] eng_wr_mask, eng_rd_mask;
 
   // The memory unit's live commands own registers: a load's destination
@@ -796,13 +797,104 @@ module vec_unit #(
       push_vs1, push_vs1_log2
   ) : 32'd0) | {31'd0, push_rd_v0};
 
+  logic pop_grp, pop_non_grp_base, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_non_grp;
+  localparam int unsigned MulDrain = 10;
+
+  // Predecode a possible stream successor at VIQ insertion. Explicit
+  // sources include the scalar seed of a reduction and v0 when masked.
+  // Only MACs also consume the old destination. Ordered byte writes alone
+  // need no WAW stall.
+  typedef struct packed {
+    logic valid, mul, mac, wide, long_run, single;
+    logic [4:0] vd;
+  } stream_t;
+  stream_t push_stream, next_stream, active_stream_q;
+  logic [$bits(push_stream)-1:0] viq_stream_q[Depth];
+  logic [31:0] viq_src_mask_q[Depth];
+
+  always_comb begin
+    logic [31:0] insn;
+    logic [15:0] vl, start;
+    logic [ 8:0] vtype;
+    logic [63:0] unused_scalar;
+    logic [ 4:0] unused_rounding;
+    logic [ 5:0] f6;
+    logic [ 2:0] f3;
+    logic mul, red;
+    logic [15:0] beats_m1;
+    {insn, unused_scalar, vl, vtype, start, unused_rounding} = cpush_entry_q;
+    f6 = insn[31:26];
+    f3 = insn[14:12];
+    mul = (f3 == 2 || f3 == 6) && (f6[5:2] == 4'b1001 ||
+        (f6[5:3] == 3'b101 && f6[0]) || f6[5:3] == 3'b111);
+    red = (f3 == 2 && f6 < 8) || (f3 == 0 && f6[5:1] == 5'b11000);
+    beats_m1 = (vl - 16'd1) >> (3'd3 - {1'b0, vtype[4:3]});
+    push_stream.valid = (mul || red) && start == 0 && vl != 0;
+    push_stream.mul = mul;
+    push_stream.mac = mul && (f6[5:3] == 3'b101 || f6[5:2] == 4'b1111);
+    push_stream.wide = f6[5:3] == 3'b111;
+    push_stream.vd = insn[11:7];
+    push_stream.single = beats_m1 == 0;
+    push_stream.long_run = beats_m1 >= 16'(MulDrain + VLEN / 64 - 1);
+  end
+
+  // Reserve the destinations of every draining stream through the edge
+  // that writes its last beat. Starting at the last VRF address, multiply
+  // takes two read stages, seven product registers and the write register.
+  // Reduction takes one fewer. A new stream can replace the current read
+  // reservation immediately because the VRF samples pre-edge contents.
+  logic [31:0] tail_wr_q[MulDrain], tail_wr;
+  logic stream_read_done;
+  assign stream_read_done = active_stream_q.valid && eng_int_final_read;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      for (int i = 0; i < MulDrain; i++) tail_wr_q[i] <= '0;
+    end else begin
+      tail_wr_q[0] <= stream_read_done && active_stream_q.mul ? non_grp_wr_mask_q : '0;
+      tail_wr_q[1] <= stream_read_done && !active_stream_q.mul ? non_grp_wr_mask_q : tail_wr_q[0];
+      for (int i = 2; i < MulDrain; i++) tail_wr_q[i] <= tail_wr_q[i-1];
+    end
+  end
+  always_comb begin
+    tail_wr = '0;
+    for (int i = 0; i < MulDrain; i++) tail_wr |= tail_wr_q[i];
+  end
+
+  // The verdict is usable only for a stationary VIQ head. The prior
+  // issue interlock gives the newly installed owner a full check cycle.
+  // For an in-place MAC traversal, corresponding words are read in the
+  // same order. With N beats between first reads and at most L beats per
+  // register, the producer's last write is at most L-1+MulDrain cycles
+  // after its first read. Require N >= L+MulDrain for the old-vd port.
+  // This exemption never applies to either explicit source or the mask.
+  logic aligned_mac, stream_clear_q;
+  assign next_stream = viq_stream_q[head_q];
+  assign aligned_mac = active_stream_q.mul && active_stream_q.long_run &&
+      active_stream_q.wide == next_stream.wide && active_stream_q.vd == next_stream.vd;
+  always_ff @(posedge i_clk) begin
+    if (push) begin
+      viq_stream_q[tail_q]   <= push_stream;
+      viq_src_mask_q[tail_q] <= push_rd_mask;
+    end
+    if (i_rst) active_stream_q <= '0;
+    else if (pop_int_exec) active_stream_q <= next_stream;
+    else if (eng_idle) active_stream_q <= '0;
+    // A single-beat reduction directly after a product would return on
+    // the same edge. Keep that transition on the final-write path.
+    stream_clear_q <= !i_rst && count_q != 0 && !pop &&
+        active_stream_q.valid && next_stream.valid &&
+        !(active_stream_q.mul && !next_stream.mul && next_stream.single) &&
+        !(|(viq_src_mask_q[head_q] & (non_grp_wr_mask_q | tail_wr))) &&
+        !(next_stream.mac && (|(e_wr_mask & tail_wr) ||
+          (!aligned_mac && |(e_wr_mask & non_grp_wr_mask_q))));
+  end
+
   // Queued instructions run beside an active VMU transfer unless they read
   // or write a load's destination registers or write a store's source
   // registers (vmu_hazard_q, from context groups gated by their report flags).
-  // Integer and cryptographic auxiliary executors wait for an idle engine,
-  // while independent FP instructions can overlap via eng_fp_ready; each
-  // executor receives its own pre-decoded issue pulse.
-  logic pop_grp, pop_non_grp_base, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_non_grp;
+  // A checked integer stream can issue with the last older read. All
+  // integer reads start after issue, so even a dependent instruction
+  // can issue on the final write edge. FP uses its own context checks.
   logic fp_candidate;
   assign push = cpush_valid_q;
   // Issue reads the hazard verdict from a register: it is computed a cycle
@@ -821,30 +913,31 @@ module vec_unit #(
   assign pop_grp = (count_q != '0) && group_memory_ready && !vmu_hazard_q &&
       !issued_non_grp_q && e_is_grp_alu && eng_grp_ready;
   assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
-      !issued_non_grp_q && eng_idle;
-  assign pop_int_exec = pop_non_grp_base && e_is_extra;
+      !issued_non_grp_q;
+  assign pop_int_exec = pop_non_grp_base && e_is_extra &&
+      (eng_idle || eng_int_finishing || (eng_int_stream_ready && stream_clear_q));
   assign fp_candidate = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
       !issued_non_grp_q && e_is_fp;
   assign pop_fp_exec = fp_candidate && eng_fp_ready;
-  assign pop_crypto_exec = pop_non_grp_base && e_is_crypto;
+  assign pop_crypto_exec = pop_non_grp_base && e_is_crypto && eng_idle;
   assign pop_non_grp = pop_int_exec || pop_fp_exec || pop_crypto_exec;
   assign pop = pop_grp || pop_non_grp;
-  // Read the next entry alongside the current issue. Empty-queue insertion
-  // and simultaneous replacement of the last entry use the arriving masks.
-  logic head_from_push, fp_head_from_push;
-  assign head_from_push = push && (count_q == 0 || (count_q == 1 && pop));
+  // Select the next head's masks before the final read hazard resolves.
+  // The issue decision gates the register enable only. An insertion into
+  // an empty queue or a just-vacated singleton uses the arriving masks.
+  logic load_head_masks, head_from_push, fp_head_from_push;
+  assign load_head_masks = pop || (push && count_q == 0);
+  assign head_from_push = push && (count_q == 0 || count_q == 1);
   // Only an FP issue can advance the head with a live or newly allocated
   // FP owner. Every other issue requires fp_idle. Keep the integer group's
   // last-read hazard out of the FP conflict registers. An empty-queue push
   // must still update them while an earlier FP instruction drains.
   assign fp_head_from_push = push && (count_q == 0 || (count_q == 1 && pop_fp_exec));
   always_ff @(posedge i_clk) begin
-    if (head_from_push) begin
-      head_rw_mask_q <= push_rd_mask | push_wr_mask;
-      head_wr_mask_q <= push_wr_mask;
-    end else if (pop) begin
-      head_rw_mask_q <= viq_rw_mask_q[following_head];
-      head_wr_mask_q <= viq_wr_mask_q[following_head];
+    if (load_head_masks) begin
+      head_rw_mask_q <= head_from_push ? (push_rd_mask | push_wr_mask) :
+          viq_rw_mask_q[following_head];
+      head_wr_mask_q <= head_from_push ? push_wr_mask : viq_wr_mask_q[following_head];
     end
   end
   always_ff @(posedge i_clk) begin
@@ -862,6 +955,10 @@ module vec_unit #(
       // Independent FP instructions can share the executor. Retain every
       // outstanding CSR effect until it drains, including its final flags.
       active_csr_q <= viq_csr_q[head_q] | (eng_idle ? 2'b00 : active_csr_q);
+    end else if (stream_read_done && !active_stream_q.mac) begin
+      // Retain a MAC owner's combined reservation until replacement
+      // or completion. Other streams can release their sources early.
+      non_grp_rw_mask_q <= non_grp_wr_mask_q;
     end
     if (i_rst) begin
       viq_valid_q      <= '0;
@@ -901,15 +998,13 @@ module vec_unit #(
 
   // Register reservations of retired vector arithmetic that has left the
   // queue. The engine exports the group pipeline's pending writes and reads
-  // as well as every live FP context's write and read/write masks; the
-  // single-op integer and crypto auxiliary executors keep their whole
-  // instruction's registers in non_grp_*_mask_q from the edge after their
-  // issue pulse until the engine is idle. The queue's entries carry
-  // read-and-write masks (an old destination counts as read) and are ordered
-  // by the queue itself.
+  // and the live FP context masks. The MAC owner retains its sources
+  // until replacement or idle. Every owner reserves its writes
+  // until replacement or idle. Older stream writes remain in tail_wr.
+  // The VIQ orders its own entries, including old destination reads.
   logic [31:0] arith_res_rd, arith_res_wr;
-  assign arith_res_wr = eng_wr_mask | (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0);
-  assign arith_res_rd = eng_rd_mask | (non_grp_busy_q ? non_grp_rw_mask_q : 32'd0);
+  assign arith_res_wr = eng_wr_mask | tail_wr | (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0);
+  assign arith_res_rd = eng_rd_mask | tail_wr | (non_grp_busy_q ? non_grp_rw_mask_q : 32'd0);
   // Memory checks these registered reservations before accepting a command.
   // Hold acceptance for one cycle after any issue, until the new arithmetic
   // reservations have reached these registers.
@@ -943,6 +1038,9 @@ module vec_unit #(
       .i_crypto_valid     (pop_crypto_exec),
       .o_idle             (eng_idle),
       .o_grp_ready        (eng_grp_ready),
+      .o_int_stream_ready (eng_int_stream_ready),
+      .o_int_final_read   (eng_int_final_read),
+      .o_int_finishing    (eng_int_finishing),
       .o_fp_ready         (eng_fp_ready),
       .i_fp_rw_mask       (e_rw_mask),
       .i_fp_wr_mask       (e_wr_mask),
@@ -1210,8 +1308,7 @@ module vec_unit #(
   // 1-bit flags so backend_wr_mask_q never misses a live write.
   logic [31:0] backend_wr_mask_live, backend_wr_mask_q;
   logic backend_vload_live, backend_push_d1_q, backend_vload_d1_q;
-  assign backend_wr_mask_live = viq_all_wr_mask | eng_wr_mask |
-      (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0) | vmu_load_mask;
+  assign backend_wr_mask_live = viq_all_wr_mask | arith_res_wr | vmu_load_mask;
   assign backend_vload_live = (desc_launch_valid && !desc_launch_is_store) ||
       (vmem_desc_valid_q && !vmem_desc_is_store_q) ||
       (vmem_tail_valid_q && !vmem_tail_q.is_store);
@@ -1420,6 +1517,16 @@ module vec_unit #(
   assign o_rf_read_en   = hmmu_rf_read_en || fp_read_q;
   assign o_rf_read_addr = fp_read_q ? fp_read_addr_q : hmmu_rf_read_addr;
 
+  // An early branch redirect preserves every older instruction. With an
+  // idle backend and a safe, nonempty ROB, any different live flush tag
+  // is younger than the head. Keep the head's bare-mode preparation.
+  // Translated requests restart as usual. Full flushes and changes of
+  // context cancel preparation independently.
+  logic cancel_head_prepare;
+  assign cancel_head_prepare = i_flush_en &&
+      !(vec_backend_idle_q && !i_translate && i_head_safe && !i_rob_empty &&
+        i_flush_tag != i_head_tag);
+
   vec_head_mmu #(
       .VLEN          (VLEN),
       .CACHED_TIER_EN(CACHED_TIER_EN)
@@ -1444,7 +1551,7 @@ module vec_unit #(
       .i_older_vec_store_busy   (older_vec_store_busy_q),
       .i_vcfg_commit_valid      (i_vcfg_commit_valid),
       .i_vl_trim_pending        (o_vl_trim_valid),
-      .i_flush_en               (i_flush_en),
+      .i_flush_en               (cancel_head_prepare),
       .i_csr_wb_pending         (i_csr_wb_pending),
       .i_sq_committed_empty     (i_sq_committed_empty),
       .i_int_take_armed         (i_int_take_armed),
@@ -1852,9 +1959,14 @@ module vec_unit #(
       else $error("vec_unit: a serial memory command launched beside another");
       assert (!(alloc_q_valid && i_commit_valid && (i_commit_tag == alloc_q_tag)))
       else $error("vec_unit: commit arrived for tag still in alloc_q (%0d)", alloc_q_tag);
+      assert (!u_engine.aux_we || arith_res_wr[u_engine.aux_waddr])
+      else $error("vec_unit: unreserved integer write");
+      assert (!(stream_read_done && !active_stream_q.mul && |tail_wr_q[0]))
+      else $error("vec_unit: product and reduction scheduled for the same write edge");
       assert ($onehot0({pop_grp, pop_int_exec, pop_fp_exec, pop_crypto_exec}))
       else $error("vec_unit: multiple engine issue pulses active at once");
-      assert (u_engine.fp_idle || (pop == pop_fp_exec && head_from_push == fp_head_from_push))
+      assert (u_engine.fp_idle ||
+              (pop == pop_fp_exec && (load_head_masks && head_from_push) == fp_head_from_push))
       else $error("vec_unit: FP conflict query missed a head change with the FP unit busy");
       assert (backend_push_d1_q || backend_vload_d1_q ||
               ((backend_wr_mask_live & ~backend_wr_mask_q) == 32'd0))
@@ -2475,8 +2587,8 @@ module vec_unit #(
     assume (!i_lc_resp_error && i_lc_resp_valid == (f_reply && f_pending_ids[i_lc_resp_id]));
     // A full flush after the four retirements discards only younger work;
     // one while the head is armed discards the head and every younger
-    // instruction. Partial flushes retain this head and cancel its private
-    // preparation.
+    // instruction. Partial flushes retain this head. A younger redirect
+    // can preserve its preparation if the older backend has drained.
     assume (i_flush_all == (f_flush && (f_retired_count == 4 || f_armed_ok)));
     assume (i_flush_spec == i_flush_all);
     assume (i_flush_en == (f_partial && f_alloc_count == 4 &&

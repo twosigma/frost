@@ -22,6 +22,8 @@ sector and VRF writeback, including stores later overwritten. Programs copy
 selected registers to memory for a final byte-image check. Overlap counters
 check concurrency. A directed FP case holds both memory contexts through
 flags and a full flush after retirement.
+Integer streams check uninterrupted feed, retired writes across a flush,
+source hazards, widening accumulator halves and memory ordering.
 Masked reductions and viota.m race individual source overwrites and stores of
 the result, with a full flush after the conflicting pair retires.
 
@@ -180,6 +182,17 @@ class Op:
             return enc_vfmacc_vv(self.vd, self.vs1, self.vs2)
         if self.kind == "vfmv":
             return enc_vfmv_vf(self.vd)
+        if self.kind in ("vmul", "vwmul", "vwmacc"):
+            f6 = {"vmul": 0x25, "vwmul": 0x3B, "vwmacc": 0x3D}[self.kind]
+            return (
+                f6 << 26
+                | 1 << 25
+                | self.vs2 << 20
+                | self.vs1 << 15
+                | 2 << 12
+                | self.vd << 7
+                | 0x57
+            )
         assert self.kind == "vmacc"
         return enc_vmacc_vv(self.vd, self.vs1, self.vs2)
 
@@ -253,10 +266,16 @@ class Reference:
             self.regs[op.vd] = (self.regs[op.vd] & ~mask) | (reduction & mask)
         elif op.kind == "vadd":
             self.put(op.vd, [e + op.scalar for e in self.elems(op.vs2)])
-        elif op.kind == "vwaddu":
+        elif op.kind in ("vwaddu", "vwmul", "vwmacc"):
             wide = []
-            for a, b in zip(self.elems(op.vs2), self.elems(op.vs1)):
-                wide.extend([a + b, (a + b) >> 32])
+            old = self.elems(op.vd) + self.elems(op.vd + self.lmul)
+            for i, (a, b) in enumerate(zip(self.elems(op.vs2), self.elems(op.vs1))):
+                value = a + b
+                if op.kind != "vwaddu":
+                    value = ctypes.c_int32(a).value * ctypes.c_int32(b).value
+                    if op.kind == "vwmacc":
+                        value += old[2 * i] | (old[2 * i + 1] << 32)
+                wide.extend([value, value >> 32])
             self.put(op.vd, wide)
             self.put(op.vd + self.lmul, wide[len(wide) // 2 :])
         elif op.kind == "vnsrl":
@@ -296,7 +315,14 @@ class Reference:
             )
         else:
             x, y, acc = self.elems(op.vs1), self.elems(op.vs2), self.elems(op.vd)
-            self.put(op.vd, [acc[i] + x[i] * y[i] for i in range(len(x))])
+            assert op.kind in ("vmul", "vmacc")
+            self.put(
+                op.vd,
+                [
+                    (acc[i] if op.kind == "vmacc" else 0) + x[i] * y[i]
+                    for i in range(len(x))
+                ],
+            )
 
 
 class Harness:
@@ -724,6 +750,202 @@ def check_memory(h: Harness, ref: Reference) -> None:
 def stride(vlen: int) -> int:
     """Return the bytes of one register."""
     return vlen // 8
+
+
+class HeadRedirectHarness(Harness):
+    """Redirect behind the head load while its address is being prepared."""
+
+    restart = False
+    redirected = False
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Keep the load and its consumers older than the redirecting branch."""
+        await Timer(1, unit="ns")
+        head = self.dut.u_head_mmu
+        redirect = (
+            not self.redirected
+            and int(head.preparing_q.value)
+            and int(head.state_q.value) == 6  # HM_SPAN2
+        )
+        if redirect:
+            assert self.bench.state["i_head_tag"] == 0 and head.i_vec_idle.value
+            pulses.update(
+                i_flush_en=1, i_flush_tag=4, i_vcfg_commit_valid=int(self.restart)
+            )
+            assert not self.bench.operands[0]
+            if self.restart:
+                # Re-preparation reads the scalar base a second time.
+                self.bench.operands[0].append(10)
+            self.redirected = True
+        sample = await super().step(pulses)
+        if redirect:
+            assert not sample["req_valid"] and not sample["comp"]["valid"]
+            await Timer(1, unit="ns")
+            assert (int(head.state_q.value) == 0) == self.restart
+        return sample
+
+
+@cocotb.test()
+async def test_integer_load_across_redirect(dut: Any) -> None:
+    """Keep a safe head on a younger redirect, but restart on a configuration change."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for restart in (False, True):
+        rng = random.Random(0x51BA)
+        mem = initial_memory(rng)
+        h = HeadRedirectHarness(dut, rng, mem)
+        h.restart = restart
+        await h.bench.reset()
+        program = [
+            Op("vle", vd=4, addr=BASE),
+            Op("vmul", vd=8, vs1=4, vs2=4),
+            Op("vse", vd=8, addr=BASE + 2048),
+        ]
+        ref = Reference(h.vlen, mem, lmul=1)
+        for op in program:
+            ref.run(op)
+        await h.run(program, lmul=1)
+        assert h.redirected and not h.bench.operands[0]
+        check_memory(h, ref)
+
+
+class StreamHarness(Harness):
+    """Record incoming beats and reserved writes across instruction boundaries."""
+
+    def __init__(self, dut: Any, rng: random.Random) -> None:
+        """Start with independent memory and an empty issue trace."""
+        super().__init__(dut, rng, initial_memory(rng))
+        self.feed: list[int] = []
+        self.writes: list[int] = []
+        self.flush_tail = False
+        self.single_element = False
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Drive a short body or flush after retirement with a draining write."""
+        if self.single_element:
+            pulses["i_vl"] = 1
+        if (
+            self.flush_tail
+            and not self.flushed
+            and self.bench.state["i_rob_empty"]
+            and not pulses.get("i_commit_valid")
+            and int(self.dut.tail_wr.value)
+        ):
+            pulses.update(i_flush_all=1, i_flush_spec=1)
+            self.flushed = True
+        return await super().step(pulses)
+
+    def observe(self) -> None:
+        """Check write ownership and record the lane schedule."""
+        d = self.dut
+        unit = d.u_engine.u_int_exec
+        if (int(unit.gm_read_q.value) | int(unit.red_read_q.value)) & 2:
+            self.feed.append(self.cycle)
+        if d.u_engine.aux_we.value:
+            r = int(d.u_engine.aux_waddr.value)
+            assert int(d.arith_res_wr.value) & (1 << r)
+            self.writes.append(r)
+        assert not d.o_vxsat_set.value and not d.o_fp_flags_valid.value
+
+
+@cocotb.test()
+async def test_continuous_integer_issue(dut: Any) -> None:
+    """Stream independent destinations through retirement, then flush and store."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for lm in (1, 4):
+        h = StreamHarness(dut, random.Random(0xA17 + lm))
+        await h.bench.reset()
+        await h.run(
+            [Op("vmv", vd=r, scalar=0xA5A5A5A5 + r) for r in range(0, 32, lm)],
+            lmul=lm,
+        )
+        products = [Op("vmacc", vd=r, vs1=4, vs2=8) for r in range(12, 32, lm)]
+        reductions = [
+            Op(kind, vd=r, vs1=4, vs2=8)
+            for r, kind in enumerate(("vredsum", "vwredsum") * 3, 12)
+        ]
+        h.flush_tail = True
+        await h.run(products + reductions, lmul=lm)
+        assert h.flushed
+        beats = h.vlen // 64
+        expected = (len(products) + len(reductions)) * lm * beats
+        assert h.feed == list(range(h.feed[0], h.feed[0] + expected)), h.feed
+        assert h.writes == [r for r in range(12, 32) for _ in range(beats)] + [
+            op.vd for op in reductions
+        ]
+        await h.run(
+            [
+                Op("vse", vd=r, addr=BASE + r * stride(h.vlen))
+                for r in range(12, 32, lm)
+            ],
+            lmul=lm,
+        )
+
+
+@cocotb.test()
+async def test_one_beat_reduction_after_product(dut: Any) -> None:
+    """Separate returns when a reduction takes one beat less than a product."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    h = StreamHarness(dut, random.Random(0x51A))
+    await h.bench.reset()
+    # Only element zero is nonzero, so the reference's full-width multiply
+    # and masked reduction give exactly the one-element architectural state.
+    regs = (0, 1, 2, 3, 4, 5)
+    for r in regs:
+        addr = BASE + r * stride(h.vlen)
+        for i in range(stride(h.vlen)):
+            h.ref.mem[addr + i] = h.mem[addr + i] = r + 1 if i == 0 else 0
+    await h.run([Op("vle", vd=r, addr=BASE + r * stride(h.vlen)) for r in regs])
+    h.single_element = True
+    await h.run(
+        [
+            Op("vmacc", vd=3, vs1=1, vs2=2),
+            Op("vredsum", vd=4, vs1=1, vs2=2),
+            Op("vmacc", vd=5, vs1=1, vs2=2),
+            Op("vwredsum", vd=4, vs1=3, vs2=2),
+        ]
+    )
+    assert len(h.feed) == 4 and h.writes == [3, 4, 5, 4]
+    h.single_element = False
+    await h.run([Op("vse", vd=r, addr=BASE + 4096 + r * stride(h.vlen)) for r in regs])
+
+
+@cocotb.test()
+async def test_integer_stream_dependencies(dut: Any) -> None:
+    """Exercise old vd, mask and seed hazards with several live writebacks."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for lm in (1, 4):
+        h = StreamHarness(dut, random.Random(0xB17 + lm))
+        await h.bench.reset()
+        await h.run(
+            [Op("vle", vd=r, addr=BASE + r * stride(h.vlen)) for r in range(0, 32, lm)],
+            lmul=lm,
+        )
+        mac = Op("vmacc", vd=12, vs1=4, vs2=8)
+        await h.run([mac] * 4, lmul=lm)
+        if lm == 4 and h.vlen >= 256:
+            assert h.feed[-1] - h.feed[0] + 1 == 4 * lm * h.vlen // 64, h.feed
+        await h.run(
+            [
+                Op("vmul", vd=0, vs1=4, vs2=8),
+                Op("vmul", vd=16, vs1=8, vs2=12),
+                Op("vredsum", vd=20, vs1=4, vs2=8),
+                Op("vmacc", vd=16, vs1=8, vs2=12),
+                Op("vwredsum", vd=24, vs1=20, vs2=4),
+                Op("vmul", vd=28, vs1=4, vs2=16),
+                Op("vwmul", vd=16, vs1=4, vs2=8),
+                Op("vwmacc", vd=16, vs1=4, vs2=8),
+                Op("vwmacc", vd=16, vs1=4, vs2=8),
+                Op("vle", vd=4, addr=BASE + 4096),
+                Op("vse", vd=16, addr=BASE + 6144),
+                Op("vse", vd=16 + lm, addr=BASE + 6656),
+                Op("vmacc", vd=8, vs1=4, vs2=16),
+                *(
+                    Op("vse", vd=r, addr=BASE + r * stride(h.vlen))
+                    for r in range(0, 32, lm)
+                ),
+            ],
+            lmul=lm,
+        )
 
 
 @cocotb.test()
