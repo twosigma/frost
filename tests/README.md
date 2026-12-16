@@ -3705,7 +3705,11 @@ Fast Python tests in `test_arch_compliance.py` supply smaller-width
 fixtures and corrupt individual capacities and signature words.
 
 Each run requires 16 results checked against the vector unit benches'
-Python models and scalar bit operations. Zvkn functional coverage requires
+Python models and scalar bit operations. The firmware seeds all three
+16-word operand images once for both the profile and ordinary interrupt
+builds. The signature oracle reconstructs the first eight words of each
+image. Fast Python compares the firmware's fixed CLMUL and SHA-2 answers
+with the oracle's active result words. Zvkn functional coverage requires
 AES, ANDN, ROR and SHA-256 and SHA-512 MS, CH and CL together. Zvknc adds
 CLMUL and CLMULH. Zvkng adds GHASH and GMUL. Whole-core Zvkt timing
 remains separate. These are FROST companions outside both pinned ISA suites.
