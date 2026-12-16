@@ -663,17 +663,16 @@ int main(void)
 {
     vt_enable_vector();
     g_words = (unsigned) (2 * vt_vlenb() / 8); /* 64-bit words in two registers */
+    uint64_t seed = 0x9e3779b97f4a7c15ull;
+    /* Fill all 16 words per image so the operands are independent of VLEN.
+     * Keep this layout in sync with arch_signature.py. */
+    for (unsigned w = 0; w < 3 * 16; w++)
+        IMG(IMAGES_BASE)[w] = vt_rand(&seed);
 #ifdef ARCH_VLEN
     arch_cases();
 #endif
     __asm__ volatile("csrw mscratch, %0" ::"r"(irq_save));
     __asm__ volatile("csrw mtvec, %0" ::"r"(irq_entry));
-#ifndef ARCH_VLEN
-    uint64_t seed = 0x9e3779b97f4a7c15ull;
-    /* Fill all 16 words of each image so the operands are independent of VLEN. */
-    for (unsigned w = 0; w < 3 * 16; w++)
-        IMG(IMAGES_BASE)[w] = vt_rand(&seed);
-#endif
     MTIMECMP_HI = ~0u;
     __asm__ volatile("csrs mie, %0" ::"r"(1ul << 7));
     unsigned expected_exceptions = 0;
