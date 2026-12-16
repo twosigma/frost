@@ -69,9 +69,20 @@ masks need not be one-hot: head data uses the encoded index even when tags
 repeat. Address-update valid and head priority select the prepared candidate
 data and write match; capture take then selects a stored or shared update match
 at the final selector. Entry flags and payloads keep their encoded writes.
-Holder zero changes
-only when an atomic starts or ends, and in that cycle the hold covers every
-staged load. The raw LQ compares the staged address with the holders directly.
+The raw LQ compares the staged address with the holders directly. Both
+implementations qualify the sector matches with the current word masks.
+An aligned byte, halfword or word load selects one 4-byte word. A doubleword
+selects both words. Each matching record can block the load, including
+after a combine adds bytes without changing the address. LR, AMO and Device
+accesses check the whole sector. Misaligned accesses wait for all records
+because they can cross a sector boundary. Holder zero covers the entire
+atomic sector and retains the conservative hold on ownership changes.
+
+A response returns the entire dword. A load that passes a same-sector store
+can therefore receive stale bytes outside its result. The launch sets the
+slot's invalidation bit for any matching buffered store, same-edge store
+push, or same-edge L0 invalidation, suppressing the L0 fill through the
+response even if that store drains in the meantime.
 
 ## Allocation and capacity
 
@@ -392,7 +403,7 @@ cycle (atomic writes continue to hold `i_cached_write_inflight` without
 `i_cached_write_done`). A store that pushed into the L1D on the prior cycle is
 covered on that `store_ack` cycle by the registered `push_prev_q` branch of
 `coherent_sector_hold`; a store pushed earlier is covered by the holder-address
-match, as for any launch. A store in the SQ during the probe that overlaps the
+match. Both paths check the live word masks. A store in the SQ that overlaps the
 load makes the verdict forward or block.
 
 A cached `cbo.zero` initially matches through the SQ. After absorption it
@@ -407,8 +418,8 @@ also blocks probe launches on a block invalidation from `cbo.zero`,
 operations need no hold of their own: an AMO older than the load keeps it
 from launching (`older_amo_write_pending`); an SC, store or Zicbom operation
 in the SQ that overlaps the load's dword or block makes the verdict drop the
-read, and once handed to the L1D a store is covered by the same-sector hold
-and an SC keeps the port busy until its write completes; a store
+read. After handoff to the L1D, a store holds its written words
+and an SC keeps the port busy until its write completes. A store
 never spans two sectors, since a misaligned access runs on the
 misaligned-access engine while nothing younger is in flight.
 
@@ -851,7 +862,7 @@ recreating the reservation.
 
 The local cut hold blocks L0 hits, forwarding and memory-read launch during
 capture. Returned-load observations remain replayable after their LQ rows
-are released. Four registered L1D sector holds name the pending store records,
+are released. Eight registered L1D holds name the pending store records,
 or a selected atomic while the store records are empty. A matching load is
 parked until a holder changes. Other rows remain eligible for issue.
 

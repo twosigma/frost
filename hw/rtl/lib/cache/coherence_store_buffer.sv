@@ -74,6 +74,8 @@ module coherence_store_buffer #(
     // Keep this priority on the data input instead of a combined enable.
     (* extract_reset = "no", extract_enable = "no" *) output logic [RECORDS-1:0] o_acquired,
     output logic [RECORDS-1:0][ADDR_WIDTH-1:0] o_addr,
+    // Valid with o_valid. Each bit covers one word in the sector.
+    output logic [RECORDS-1:0][7:0] o_block_word_mask,
     output logic [255:0] o_head_data,
     output logic [31:0] o_head_mask,
     output logic [31:0] o_read_mask,
@@ -249,6 +251,16 @@ module coherence_store_buffer #(
   initial for (int row = 0; row < RECORDS; row++) mask_ram[row] = 32'($urandom);
 `endif
   always_ff @(posedge i_clk) if (payload_we) mask_ram[mask_write_idx] <= next_mask;
+  // Mirror the byte enables at word granularity without adding read ports
+  // to the mask RAM. A combine writes the union, a new record replaces it,
+  // and either half of a zero block writes all ones.
+  for (genvar slot = 0; slot < RECORDS; slot++) begin : gen_block_mask
+    for (genvar lane = 0; lane < 8; lane++) begin : gen_lane
+      always_ff @(posedge i_clk)
+        if (payload_we && mask_write_idx == IndexBits'(slot))
+          o_block_word_mask[slot][lane] <= |next_mask[4*lane+:4];
+    end
+  end
   assign o_head_mask = mask_ram[o_head];
   assign o_read_mask = mask_ram[i_read_index];
 `ifdef COH_MAINT_OWNED
@@ -579,7 +591,11 @@ module coherence_store_buffer #(
               if (o_head_mask[f_byte]) assert (o_head_data[8*f_byte+:8] == f_byte_value_q);
             end
           end
-          assert (o_full[age] == (&mask_ram[age]));
+          // Check the exported summary against the actual byte RAM, including
+          // combines, reuse and both halves of a zero or full-line store.
+          assert (o_full[age] == (&mask_ram[age]) &&
+              o_block_word_mask[age][f_byte[4:2]] ==
+              (|mask_ram[age][{f_byte[4:2], 2'b00}+:4]));
           if (o_twin[age])
             assert (o_addr[age][5] && (o_zero[age] || (FULL_LINE && o_sealed[age] && o_full[age])));
           if (o_zero[age]) begin

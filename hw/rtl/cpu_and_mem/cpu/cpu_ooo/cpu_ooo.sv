@@ -95,6 +95,7 @@ module cpu_ooo #(
     input logic i_coherent_sc_pending = 1'b0,
     input logic i_coherent_atomic_live = 1'b0,
     input logic [7:0] i_coherent_block_valid = '0,
+    input logic [7:0][7:0] i_coherent_block_word_mask = '1,
     input logic [7:0][riscv_pkg::XLEN-1:0] i_coherent_block_addr = '0,
     input logic i_coherent_cut_hold = 1'b0,
     output logic o_coherent_sc_valid,
@@ -2949,6 +2950,7 @@ module cpu_ooo #(
       .i_coherent_sc_pending(i_coherent_sc_pending),
       .i_coherent_atomic_live(i_coherent_atomic_live),
       .i_coherent_block_valid(i_coherent_block_valid),
+      .i_coherent_block_word_mask(i_coherent_block_word_mask),
       .i_coherent_block_addr(i_coherent_block_addr),
       .i_coherent_store_push(coherent_store_push),
       .i_coherent_store_push_addr(i_coherent_twin_push ? i_coherent_twin_push_addr :

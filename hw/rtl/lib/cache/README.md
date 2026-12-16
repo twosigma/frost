@@ -447,8 +447,12 @@ yield to waiting reads. Probes and atomic operations have priority. A selected
 array operation completes before probe capture; queued bytes and held grants
 are excluded from probe replies.
 
-Eight sector holds block local loads until their records install. Atomic
-ownership uses the first hold while the ordinary store records are empty.
+Each of the eight records exports its sector and eight word bits. A bit
+is set if any of its four bytes is enabled. The buffer updates the bits
+from the next byte mask on allocation and combining, so the extra state
+costs 64 bits and needs no extra RAM read ports. An aligned local load
+waits for every record that covers a word it reads. An atomic owner
+uses all eight bits of the first hold while the store records are empty.
 The first hold captures store and atomic addresses on their ownership edges
 and restores the stored sector address when atomic ownership releases.
 Sector data, byte masks and tags sit in distributed RAM read at the head and at
@@ -864,7 +868,8 @@ without an allocation. It qualifies forwarding and writes to the slot storage.
 The forwarding mux makes each allocation visible on the allocation edge. Each
 slot keeps its allocated payload until reset or another allocation to that
 slot.
-Allocation marks an empty slot valid. Read eligibility compares each physical slot with pending, atomic and frozen
+Allocation marks an empty slot valid. Controller read eligibility compares
+each physical slot with pending, atomic and frozen
 writeback sectors on 18 sector index bits. An alias waits for its holder like
 a match, and holders do not wait for reads. The comparisons use the stored slot addresses and the
 buffered allocation's address, and the slot mask selects between their
@@ -886,9 +891,13 @@ that endpoint, and a returning twin lookup leaves it unchanged. Twin address
 selection stays ahead of grant selection.
 Loads also have a hit path beside the controller. In the cycle after a load
 arrives, the L1D offers it to the array's hit port from registers, unless a
-probe is in service, an owner holds its slot, or a holder blocks its sector
-by the rule above. The sector hold lasts through the older store's masked
-write, including when another sector reads beside its ownership lookup.
+probe is in service, an owner holds its slot, or a holder blocks the read.
+On the first offer, an aligned ordinary load can pass buffered stores
+to disjoint words in its sector. The L1D samples the word conflicts on
+arrival and keeps the sector hold if a store push or zero-twin allocation
+could change them on the same edge. Atomic owners, frozen writebacks
+and pending zero twins still block the sector. Attachments, misses, merges
+and controller retries keep their sector checks through the masked write.
 A bank refusal during a non-read controller lookup keeps the offer for another
 attempt if no new load arrives. A refusal during a read lookup falls back to
 the controller, so delayed hit-path retries do not add shadow lookups to

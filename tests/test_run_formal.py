@@ -8557,11 +8557,11 @@ SBY_TASKS = [
     ),
     (
         "coh_lq_reg_sector_cover",
-        "Reachability of registered-sector coherent load-queue selection scenarios.",
+        "Registered sector holds, atomic turnover and a disjoint load past record seven.",
     ),
     (
         "coh_lq_reg_sector_prove",
-        "Unbounded proof of registered-sector coherent load-queue selection.",
+        "Unbounded registered sector matching and exclusion of every overlapping load byte.",
     ),
     (
         "coh_reader_late_cover",
@@ -17683,7 +17683,7 @@ def test_rs_payload_twin_assertion_groups(
     if not source:
         hashes = {
             "rs_payload_twin.sby": "223c126072b1c07eb27cdcbf03addda62e539760552886df1dde2eab479f454f",
-            "rs_payload_twin_formal.sv": "2d3b85fceb6d21b556fb00da8e9450001c56368199ffab9b0707dd20879fcf13",
+            "rs_payload_twin_formal.sv": "58cea377b269b76eff9ff3dbdfe37273f83d25c6a5b31105b093a5a71b5ed672",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (

@@ -187,6 +187,49 @@ class Stream(Private):
 
 
 @cocotb.test()
+async def resident_word_passes_disjoint_stores(dut: Any) -> None:
+    """Check one hit past two records and wait for all overlapping stores."""
+    b = Stream(dut)
+    await b.reset()
+    hot, head, other = 0x80000020, 0x80000100, 0x80000140
+    initial = 0x11223344_55667788
+    await store(b, hot, initial)
+    await b.grant(hot)
+    await b.release(hot)
+    await store(b, head, 1)
+    await b.issued(head)
+    # Delay the head grant to keep both hot records active. A single
+    # written byte occupies its whole word. The last record must also
+    # block the upper half of a doubleword read at hot + 8.
+    await store(b, hot, 0xCC, mask=1)
+    await store(b, other, 2)
+    await store(b, hot + 8, 0xDD << 56, mask=0x80)
+    await b.issued(other)
+    for slot, (offset, size) in enumerate(((1, 0), (0, 3), (8, 3), (4, 2))):
+        await b.set(
+            i_read_valid=1,
+            i_read_kind=0,
+            i_read_id=slot,
+            i_read_size=size,
+            i_address=hot + offset,
+        )
+        await b.tick()
+    await b.set(i_read_valid=0)
+    await b.tick(20)
+    assert b.read_results == [(3, initial, 0)]
+    await b.grant(head)
+    await b.grant(other)
+    await b.release(head)
+    await b.release(other)
+    await b.tick(80)
+    assert sorted(b.read_results[1:]) == [
+        (0, 0x11223344_556677CC, 0),
+        (1, 0x11223344_556677CC, 0),
+        (2, 0xDD << 56, 0),
+    ]
+
+
+@cocotb.test()
 async def reverse_grants_combine_and_install_in_order(dut: Any) -> None:
     """Hold a younger grant while every accepted byte stays under a sector hold."""
     b = Stream(dut)

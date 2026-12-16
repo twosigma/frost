@@ -109,6 +109,11 @@ class Buffer:
                 ("zero", 1, r.zero),
                 ("twin", 1, r.twin),
                 ("full", 1, len(r.image) == 32),
+                (
+                    "block_word_mask",
+                    8,
+                    sum(1 << word for word in {b // 4 for b in r.image}),
+                ),
                 ("upper", 1, upper),
             ):
                 actual = (self.get(f"o_{name}") >> (slot * width)) & ((1 << width) - 1)
