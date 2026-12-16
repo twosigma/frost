@@ -3203,8 +3203,9 @@ reject duplicate, missing or inconsistent program identities and record
 the commit, tools and simulator inputs. A rotation checks its exact
 selection against the source weights in `fixtures/rvv_ci_profile.csv`.
 
-The fast Python tests run a Spike sample at VLEN 128 and 256. The complete
-inventory test runs in the required reference job. The local cocotb sample requires
+The fast Python tests run a Spike sample at VLEN 128 and 256. The required
+reference job checks the complete inventory, one-per-form source weights and
+all rotation slices at VLEN 128, 256 and 512. The local cocotb sample requires
 `FROST_RVV_TESTS_RTL=1`. `FROST_RVV_TESTS_VLEN` selects its vector length.
 
 
@@ -3239,6 +3240,10 @@ done
 For each program, get its source weight from `cycle_weight(path, vlen)`
 in `tests/test_riscv_vector_tests.py`, with `path` pointing to
 `profile-v<VLEN>/stage1/<name>.S`.
+
+For a source-only refresh, generate the assembly from the current revision
+with the matching frost image. Recompute `source_weight` for the affected
+one-per-form rows. The calibrated columns record the hosted measurements.
 
 1. Use one passing, assertion-armed hosted result per form and VLEN.
    For each shard, `shard_rate` is the sum of `cycles` divided by the
