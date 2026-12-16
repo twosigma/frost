@@ -218,8 +218,11 @@ select one of two slots per hart. An ordinary W transfer wins a simultaneous
 absorption claim. An absorbed slot keeps W presented, and the home must mask
 ordinary selection until the absorbed WA handshake cancels it. The L1D stops presenting an absorbed slot when register
 stages separate it from the home (see Hart and home links). WA ready
-certifies removal of that exact slot on the edge. `o_cancel_valid` reports
-successful cancellation; another slot may keep the shared W port valid.
+certifies removal of that exact slot on the edge. The endpoint compares
+address bytes in parallel with slot identity and phase, including the
+absorbing transaction ID when required. The home uses the handshake to
+select its DMA merge mask. `o_cancel_valid` reports successful cancellation.
+Another slot may keep the shared W port valid.
 Ordinary WA is accepted only after W. Error WA preserves the frozen bytes
 and asserts fatal until reset. The home holds an ordinary PutM's line lock
 through successful WA consumption.
