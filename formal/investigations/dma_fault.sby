@@ -32,6 +32,7 @@ setundef -anyseq
 opt_clean
 check -assert
 [files]
+coherence_line_stop_cover.svh
 dma_fault.svh
 ../hw/rtl/lib/cache/coherence_l2_index.svh
 coherence_snapshot_formal.sv

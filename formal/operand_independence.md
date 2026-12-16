@@ -133,12 +133,12 @@ functional tests.
 | Instructions | Evidence |
 | --- | --- |
 | VANDN.{VV,VX}; VBREV.V, VBREV8.V, VREV8.V, VCLZ.V, VCTZ.V, VCPOP.V; VROL.{VV,VX}, VROR.{VV,VX,VI} | `zvkt_lane`, `zvkt_group` |
-| VWSLL.{VV,VX,VI} | `zvkt_exec:int*` |
+| VWSLL.{VV,VX,VI} | `zvkt_lane`, `zvkt_group` |
 | VCLMUL.{VV,VX}, VCLMULH.{VV,VX} | `zvkt_exec:crypto*` with the real carry-less lane |
-| VADD.{VV,VX,VI}, VSUB.{VV,VX}, VRSUB.{VX,VI}; VWADD/U and VWSUB/U in .VV/.VX/.WV/.WX forms | Group/lane for single-width, `int*` for widening |
+| VADD.{VV,VX,VI}, VSUB.{VV,VX}, VRSUB.{VX,VI}; VWADD/U and VWSUB/U in .VV/.VX/.WV/.WX forms | `zvkt_lane`, `zvkt_group` |
 | VADC, VMADC, VSBC, VMSBC in their supported vector/scalar/immediate carry forms | `int*`, with independent carry mask data |
 | VMSEQ, VMSNE, VMSLT/U, VMSLE/U, VMSGT/U in their supported vector/scalar/immediate forms | `zvkt_lane`, `zvkt_group` |
-| VMV.V.{V,X,I}, VMV.S.X, VMV1R.V, VMV2R.V, VMV4R.V, VMV8R.V | Group/lane for broadcasts; `int*` for scalar-element and whole-register moves |
+| VMV.V.{V,X,I}, VMV.S.X, VMV1R.V, VMV2R.V, VMV4R.V, VMV8R.V | Group/lane for broadcasts and whole-register moves, `int*` for scalar-element moves |
 | VMV.X.S | `zvkt_vtox:move*`, including signed element-zero extraction at every SEW |
 | VSEXT.VF{2,4,8}, VZEXT.VF{2,4,8} | `int*` |
 | VAND, VOR, VXOR in .VV/.VX/.VI forms | `zvkt_lane`, `zvkt_group` |
@@ -147,7 +147,7 @@ functional tests.
 | VMACC, VMADD, VNMSAC, VNMSUB, VWMACC, VWMACCU, VWMACCSU in .VV/.VX forms; VWMACCUS.VX | `int*`, including independent accumulator operands |
 | VMERGE.{VVM,VXM,VIM} | `zvkt_lane`, `zvkt_group` |
 | VRGATHER.{VV,VX,VI}, VRGATHEREI16.VV | `int*`; index operands are public controls |
-| VSLL, VSRL, VSRA in .VV/.VX/.VI forms; VNSRL/VNSRA in .WV/.WX/.WI forms | Group/lane for single-width, `int*` for narrowing |
+| VSLL, VSRL, VSRA in .VV/.VX/.VI forms; VNSRL/VNSRA in .WV/.WX/.WI forms | `zvkt_lane`, `zvkt_group` |
 | VSLIDEUP/DOWN.{VX,VI}, VSLIDE1UP/DOWN.VX | `int*`; only the variable slide amount is public |
 | VFSLIDE1UP/DOWN.VF | `zvkt_exec:slide*`; scalar FP bits, including NaNs, remain free |
 | VAESDF/DM/EF/EM.{VV,VS}, VAESZ.VS, VAESKF1/2.VI; VSHA2MS.VV, VSHA2CH/CL.VV at SEW32/64; VGHSH.VV, VGMUL.VV | `crypto*`, including real AES, SHA-2 and GHASH groups |
@@ -228,9 +228,11 @@ strobes. They separately reach ordinary writes, compare-mask writes, active
 overlap, RAW stalls and recovery, multiple register groups, and four accepted
 instructions completing. The recovery cover follows the stalled sequencer
 entry through issue and the pipeline to that entry's own final writeback,
-including the extra compare-mask write cycle. Differing vs2 data are tracked
-from E0 to writeback and require a nonzero byte enable, so an unused scalar
-input cannot satisfy the witness.
+including the extra compare-mask write cycle. Additional covers track the
+final writes of whole moves, widening arithmetic, narrowing shifts and
+widening shifts. The witness requires differing register operands at E0
+after half selection and a nonzero byte enable at writeback. Register
+moves use operand B and arithmetic uses operand A.
 
 The three RAW recovery traces issue the previously stalled instruction at
 step 8 and write its own destination at step 13; the differing source bits

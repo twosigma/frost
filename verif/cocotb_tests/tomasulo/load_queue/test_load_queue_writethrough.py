@@ -30,6 +30,7 @@ from .lq_model import (
     MEM_SIZE_HALF,
     MEM_SIZE_WORD,
     MEM_SIZE_DOUBLE,
+    cached,
     load_unit_model,
 )
 
@@ -205,7 +206,7 @@ async def older_read_never_refills_after_overlapping_store(dut: Any) -> None:
 
 @cocotb.test()
 async def fill_uses_selected_store_address(dut: Any) -> None:
-    """Only the winning SQ or drain address may suppress a returning fill."""
+    """Check the selected SQ or drain address on fast and cached fills."""
     interface, _ = await setup(dut)
     for addr in (0x5000, 0x80005000):
         for drain in (False, True):
@@ -219,20 +220,18 @@ async def fill_uses_selected_store_address(dut: Any) -> None:
                 dut.i_cache_drain.value = int(drain)
                 dut.i_cache_drain_addr.value = addr + offset if drain else other
                 dut.i_cache_store_strb.value = 0
-                interface.drive_mem_response(0x1234)
+                interface.drive_mem_response(0x1234, cached=cached(addr))
                 await Timer(1, unit="ns")
                 expect_fill = offset >= (64 if block else 8)
-                assert bool(dut.o_l0_fill.value) == expect_fill, (
-                    addr,
-                    drain,
-                    block,
-                    offset,
-                )
+                case = (hex(addr), drain, block, offset)
+                assert bool(dut.o_l0_fill.value) == expect_fill, case
                 await interface.step()
                 interface.clear_mem_response()
                 interface.clear_cache_invalidate()
                 result = await wait_for_fu_complete(interface, max_cycles=12)
-                assert result.valid and result.tag == 1 and result.value == 0x1234
+                assert result.valid and not result.exception, (case, result)
+                assert result.tag == 1 and result.value == 0x1234, (case, result)
+                assert not interface.mem_outstanding, case
                 await accept_fu_complete(interface)
 
 

@@ -1184,7 +1184,7 @@ def test_integer_corner_signed_clip(tmp_path: Path, vlen: int, name: str) -> Non
 @pytest.mark.slow
 @pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
 def test_complete_rtl_inventory(tmp_path: Path, vlen: int) -> None:
-    """Pin the upstream split count in each class and reject repeated names."""
+    """Check split counts, unique names and rotation weights against the suite."""
     names = generate_tests(tmp_path, vlen, ".*", rtl=True)
     assert len(names) == len(set(names)) == 3017
     assert Counter(map(instruction_class, names)) == {
@@ -1201,6 +1201,7 @@ def test_complete_rtl_inventory(tmp_path: Path, vlen: int) -> None:
     forms = one_per_form(names, vlen)
     assert len(forms) == 665
     weights = shard_weights(tmp_path / "stage1", forms, vlen, b"", one=True)
+    assert weights == rvv_ci.rotation_source_weights(vlen)
     for index in range(rvv_ci.SLICES):
         assert select_shard(weights, index + 1, rvv_ci.SLICES) == rvv_ci.rotation_names(
             vlen, str(index)

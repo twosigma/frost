@@ -3905,11 +3905,26 @@ static void special_cases(void)
     EMIT(OPV(0x21, 1, 8, 8, 0, 16));
     VT_EQ((VT_CSR_READ(mstatus) >> 9) & 3, 3, "arithmetic dirties VS");
 #ifndef VT_SPIKE
+    setvl(0, 0);
+    VT_CSR_WRITE(mstatus, (status & ~0x600ul) | 0x200ul);
+    EMIT(OPV(0x27, 1, 8, 7, 3, 16));
+    VT_EQ((VT_CSR_READ(mstatus) >> 9) & 3, 3, "whole move dirties VS at vl=0");
+    ILLEGAL(OPV(0x27, 1, 8, 7, 3, 12));  /* Misaligned, partially overlapping vd. */
+    ILLEGAL(OPV(0x27, 1, 10, 3, 3, 16)); /* Misaligned vs2. */
+    ILLEGAL(OPV(0x27, 1, 8, 1, 3, 17));
+    ILLEGAL(OPV(0x27, 0, 8, 0, 3, 16)); /* Reserved mask encoding. */
+    ILLEGAL(OPV(0x27, 1, 8, 2, 3, 16)); /* Reserved count. */
     /* The reference simulator reserves all nonzero arithmetic vstart values. */
     setvl(~0ul, 24);
     splat(8, 0x81726354a5b6c7d8ull);
     splat(16, 0xaaaaaaaaaaaaaaaaull);
     setvl(0, 0); /* Whole-register moves ignore vl and start in SEW units. */
+    VT_CSR_WRITE(vstart, VEC_VLEN / 8);
+    EMIT(OPV(0x27, 1, 8, 0, 3, 16));
+    VT_EQ(VT_CSR_READ(vstart), 0, "empty whole move clears vstart");
+    setvl(~0ul, 24);
+    VT_EQ(extract(16), 0xaaaaaaaaaaaaaaaaull, "whole move at evl does not write");
+    setvl(0, 0);
     VT_CSR_WRITE(vstart, 1);
     EMIT(OPV(0x27, 1, 8, 0, 3, 16));
     VT_EQ(VT_CSR_READ(vstart), 0, "whole move clears vstart");
@@ -3941,8 +3956,46 @@ static void special_cases(void)
     VT_EQ(vt_trap_count, 0, "scalar insert at vstart equal to vl does not trap");
     VT_EQ(VT_CSR_READ(vstart), 0, "scalar insert at vstart equal to vl clears vstart");
     VT_EQ(extract(16), 0x4321, "scalar insert at vstart equal to vl is a no-op");
+    /* Inactive elements are undisturbed under all four vta/vma policies.
+       Chain a narrowing write into a dependent widening shift. */
+    VT_CSR_WRITE(vxsat, 1);
+    for (unsigned policy = 0; policy != 4; ++policy) {
+        setvl(~0ul, 24);
+        splat(0, 5);
+        splat(8, 0x8181818181818181ull);
+        splat(24, ~0ull);
+        splat(16, 0x5555555555555555ull);
+        splat(20, 0x5555555555555555ull);
+        splat(22, 0x5555555555555555ull);
+        setvl(3, policy << 6);
+        EMIT(OPV(0x31, 0, 8, 24, 2, 16)); /* vwadd.vv */
+        EMIT(OPV(0x2d, 0, 16, 1, 3, 20)); /* vnsra.wi */
+        EMIT(OPV(0x35, 0, 20, 8, 3, 22)); /* vwsll.vi */
+        setvl(1, 24);
+        VT_EQ(extract(16), 0x5555ff805555ff80ull, "masked signed widening");
+        VT_EQ(extract(20), 0x5555555555c055c0ull, "masked arithmetic narrowing");
+        VT_EQ(extract(22), 0x5555c0005555c000ull, "masked widening shift");
+        VT_EQ(VT_CSR_READ(vxsat), 1, "mixed-width operations preserve saturation");
+    }
+    VT_CSR_WRITE(vxsat, 0);
     setvl(~0ul, 0);
+    ILLEGAL(OPV(0x31, 1, 16, 24, 2, 16)); /* Widen into low source. */
+    ILLEGAL(OPV(0x2c, 1, 16, 1, 3, 17));  /* Narrow into high source. */
+    ILLEGAL(OPV(0x35, 1, 8, 24, 0, 17));  /* Misaligned widened destination. */
+    setvl(~0ul, 24);
+    ILLEGAL(OPV(0x35, 1, 8, 1, 3, 16));
+    ILLEGAL(OPV(0x2d, 1, 8, 1, 3, 16));
     /* This implementation never interrupts arithmetic mid-instruction. */
+    setvl(~0ul, 0);
+    VT_CSR_WRITE(vstart, 1);
+    ILLEGAL_AT(OPV(0x31, 1, 8, 24, 2, 16), 1);
+    setvl(~0ul, 0);
+    VT_CSR_WRITE(vstart, 1);
+    ILLEGAL_AT(OPV(0x2c, 1, 8, 1, 3, 16), 1);
+    setvl(~0ul, 0);
+    VT_CSR_WRITE(vstart, 1);
+    ILLEGAL_AT(OPV(0x35, 1, 8, 1, 3, 16), 1);
+    setvl(~0ul, 0);
     VT_CSR_WRITE(vstart, 1);
     ILLEGAL_AT(OPV(0, 1, 8, 24, 0, 16), 1);
 #endif

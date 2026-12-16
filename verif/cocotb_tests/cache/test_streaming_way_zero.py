@@ -56,6 +56,8 @@ class IngressBench:
         if self.cluster:
             b = self.cluster
             b.probe_delay = 24
+            # Keep the expected sectors separate from the mutable AXI lines.
+            b.image.update(self.data)
             for addr, data in self.data.items():
                 base = addr & -64
                 b.memory[base] = b.memory.get(base, 0) | data << (8 * (addr - base))

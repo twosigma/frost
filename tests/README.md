@@ -842,9 +842,12 @@ The same benches rotate hits to the two sectors of way 0 around an accepted
 streaming DMA miss. It must first retry, allocate once in a spare way and
 release during traffic within 1,024 cycles. `frost_cluster_memory` repeats
 the check with production DMA ingress, a single outstanding probe and a
-24-cycle reply delay. The opt-in `coherence_home_progress_cpu` runs the
-ingress and the hart together during WFI. They allow 4,096 and 6,144 cycles
-respectively and check one correct external response per request.
+24-cycle reply delay. The bench seeds the AXI lines and the expected
+32-byte sectors from the same initial data, then checks DMA replies
+independently of AXI writebacks. The opt-in `coherence_home_progress_cpu`
+runs the ingress and the hart together during WFI. The two tests allow
+4,096 and 6,144 cycles respectively and check one correct external
+response per request.
 
 `coherence_l1d` checks that a row hit with seven peers produces eight hits
 even when the CPU reuses each read ID immediately after its response.
@@ -1162,6 +1165,15 @@ for the limits that retirement and recovery impose on a running program.
 | Gather reads, head and off-head service and sector writeback | `vec_vrf_read_arbiter`, `vec_unit_offhead_v128`, `vec_vmu_v128` |
 | Fixed interrupt priority, mirror copies in isolated openings and writes queued behind mirrors | `imsic_default`, `imsic_msi_test`, `debug_slice_writer`, `debug_fence_test` |
 
+The portable and Xilinx `data_mem_response_mux` benches check that a parked
+load keeps its address and slot ID through serialized SQ and AMO writes
+and while the cached adapter finishes an outstanding write. Randomized
+traffic holds a cached AMO's request through its completion edge.
+
+The `cpu_axi_master` bench checks admission while old responses drain after
+CPU reset. A request needs a drain mark, a free ID, and an available issue
+slot during the drain. A stale ID stays blocked until its response arrives.
+
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
 selects another path, relative to `tests/` or absolute. ROB allocation maps issue
@@ -1217,7 +1229,10 @@ independent aligned integer loads of all four widths. It also exercises
 matching and unknown stores, partial-key aliases, buffer and translation
 vetoes, faults and misaligned loads. A rejected Normal SC exercises a younger
 hit on the delayed clear edge, tag reuse after flush, simultaneous fill and
-DMA invalidation, and reservation preservation until the trap.
+DMA invalidation, and reservation preservation until the trap. For both
+fast reads and tagged DDR reads, the bench checks that only an overlapping
+store from the selected SQ or drain port suppresses the L0 fill. The load
+must still complete with the returned data.
 
 `tomasulo_wrapper_shared_link` adds the CPU's shared link bank to the
 `tomasulo_wrapper_split_rs` configuration. It checks both CDB lanes when
@@ -2095,7 +2110,8 @@ own file; the same check still validates its RTL paths and imported helpers.
 The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `nic_top_rx_fifo`,
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
 `nic_rx_engine` checks status write order through ring wrap. It checks buffer
-byte lanes and preserved descriptor fields in both checksum layouts. The RX and TX
+byte lanes and preserved descriptor fields in both checksum layouts, including
+the status address and mask on failed attempts and their retries. The RX and TX
 rate checks verify six 1514-byte payloads and their completions at each memory
 latency before computing bytes per cycle.
 The other registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
@@ -2730,8 +2746,9 @@ an admitted workload. An unlisted ordinary loss
 or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
-measurements so predictor and cache state come from the measured kernel itself;
-the list now retains 55 (21/20/14). Reusing ordinary decode across aligned
+measurements so predictor and cache state come from the measured kernel itself.
+The list now retains 54 (21/20/13). Whole-register bursts recover
+`layernorm_f32_n64` at VLEN 512. Reusing ordinary decode across aligned
 operands and overlapping admission recovers `dot_i8_n64` at VLEN 128 and
 `dot_f32_ord_n64` at VLEN 512. The 512-bit `saxpy_f32_n64` remains faster
 than scalar. Checked cached-sector runs remove the
@@ -3208,8 +3225,9 @@ reject duplicate, missing or inconsistent program identities and record
 the commit, tools and simulator inputs. A rotation checks its exact
 selection against the source weights in `fixtures/rvv_ci_profile.csv`.
 
-The fast Python tests run a Spike sample at VLEN 128 and 256. The complete
-inventory test runs in the required reference job. The local cocotb sample requires
+The fast Python tests run a Spike sample at VLEN 128 and 256. The required
+reference job checks the complete inventory, one-per-form source weights and
+all rotation slices at VLEN 128, 256 and 512. The local cocotb sample requires
 `FROST_RVV_TESTS_RTL=1`. `FROST_RVV_TESTS_VLEN` selects its vector length.
 
 
@@ -3244,6 +3262,10 @@ done
 For each program, get its source weight from `cycle_weight(path, vlen)`
 in `tests/test_riscv_vector_tests.py`, with `path` pointing to
 `profile-v<VLEN>/stage1/<name>.S`.
+
+For a source-only refresh, generate the assembly from the current revision
+with the matching frost image. Recompute `source_weight` for the affected
+one-per-form rows. The calibrated columns record the hosted measurements.
 
 1. Use one passing, assertion-armed hosted result per form and VLEN.
    For each shard, `shard_rate` is the sum of `cycles` divided by the
@@ -3705,7 +3727,11 @@ Fast Python tests in `test_arch_compliance.py` supply smaller-width
 fixtures and corrupt individual capacities and signature words.
 
 Each run requires 16 results checked against the vector unit benches'
-Python models and scalar bit operations. Zvkn functional coverage requires
+Python models and scalar bit operations. The firmware seeds all three
+16-word operand images once for both the profile and ordinary interrupt
+builds. The signature oracle reconstructs the first eight words of each
+image. Fast Python compares the firmware's fixed CLMUL and SHA-2 answers
+with the oracle's active result words. Zvkn functional coverage requires
 AES, ANDN, ROR and SHA-256 and SHA-512 MS, CH and CL together. Zvknc adds
 CLMUL and CLMULH. Zvkng adds GHASH and GMUL. Whole-core Zvkt timing
 remains separate. These are FROST companions outside both pinned ISA suites.
@@ -4936,9 +4962,10 @@ The independent-clock bench also interrupts a live read or write with a
 DDR-only pulse between clock edges and checks reset in both domains.
 `platform_dma_reset_async_hw_init` runs the same cases with the hardware
 L2 set walk. `frost_reset_release` checks the reset synchronizers and their
-consumer edges, then runs a cached load from BRAM firmware. The
-`frost_reset_release_hw_init` variant checks all 8,192 L2 sets and covers
-the load reaching the home during the walk.
+consumer edges, then runs a cached load from BRAM firmware. Its L2 monitor
+starts at the synchronized platform reset assertion and checks one walk.
+The `frost_reset_release_hw_init` variant checks all 8,192 L2 sets and
+covers the load reaching the home during the walk.
 The hardware-initialization keys are CLI-only because each needs a separate
 full-platform or full-system build. They log initialization cycles and
 request offers observed during the walk.
@@ -5763,6 +5790,7 @@ follow the 288-minute policy here.
 The `platform_ext_ddr_reset_async` case stops the CPU clock during DDR reset
 with a stalled external DMA read reply and a partial write. It reuses both
 IDs and checks AXI across the clock crossing and DDR contents across reset.
+At boot it waits up to 16 SoC cycles for both the SoC and CPU resets to release.
 Job A runs the split-clock case with a 553-second allowance. Job E runs
 the probe-invalidation case with a 50-second allowance and takes
 `tomasulo_wrapper_wbuf` from Job A to keep the plan within budget.

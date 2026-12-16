@@ -401,10 +401,8 @@ def save_failure(work: Path, output: Path, name: str, row: dict) -> str:
     return "No verified pass." if row else "No result recorded."
 
 
-def rotation_names(vlen: int, part: str) -> list[str]:
-    """Compute the requested slice independently of the generated Makefrag."""
-    from test_riscv_vector_tests import select_shard
-
+def rotation_source_weights(vlen: int) -> dict[str, int]:
+    """Read the pinned source weights for the one-per-form rotation."""
     with (ROOT / CYCLE_PROFILE).open() as stream:
         weights = {
             row["name"]: int(row["source_weight"])
@@ -413,7 +411,14 @@ def rotation_names(vlen: int, part: str) -> list[str]:
         }
     if len(weights) != FORMS_PER_WIDTH:
         raise ValueError(f"Incomplete rotation inventory at VLEN {vlen}")
-    return select_shard(weights, int(part) + 1, SLICES)
+    return weights
+
+
+def rotation_names(vlen: int, part: str) -> list[str]:
+    """Compute the requested slice independently of the generated Makefrag."""
+    from test_riscv_vector_tests import select_shard
+
+    return select_shard(rotation_source_weights(vlen), int(part) + 1, SLICES)
 
 
 def run_shard(

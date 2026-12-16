@@ -166,6 +166,12 @@ class Op:
             return enc_vle32(self.vd) | (2 << 26) | (11 << 20)
         if self.kind == "vadd":
             return enc_vadd_vx(self.vd, self.vs2)
+        if self.kind == "vwaddu":
+            return 0xC2002057 | self.vs2 << 20 | self.vs1 << 15 | self.vd << 7
+        if self.kind == "vnsrl":
+            return 0xB200B057 | self.vs2 << 20 | self.vd << 7  # vnsrl.wi by one
+        if self.kind == "vmv8r":
+            return 0x9E03B057 | self.vs2 << 20 | self.vd << 7
         if self.kind == "vmv":
             return enc_vmv_vx(self.vd)
         if self.kind == "vfadd":
@@ -247,6 +253,20 @@ class Reference:
             self.regs[op.vd] = (self.regs[op.vd] & ~mask) | (reduction & mask)
         elif op.kind == "vadd":
             self.put(op.vd, [e + op.scalar for e in self.elems(op.vs2)])
+        elif op.kind == "vwaddu":
+            wide = []
+            for a, b in zip(self.elems(op.vs2), self.elems(op.vs1)):
+                wide.extend([a + b, (a + b) >> 32])
+            self.put(op.vd, wide)
+            self.put(op.vd + self.lmul, wide[len(wide) // 2 :])
+        elif op.kind == "vnsrl":
+            parts = self.elems(op.vs2) + self.elems(op.vs2 + self.lmul)
+            self.put(
+                op.vd,
+                [(lo >> 1) | (hi << 31) for lo, hi in zip(parts[::2], parts[1::2])],
+            )
+        elif op.kind == "vmv8r":
+            self.regs[op.vd : op.vd + 8] = self.regs[op.vs2 : op.vs2 + 8]
         elif op.kind == "vmv":
             self.put(op.vd, [op.scalar] * (self.lmul * (self.vlen // 32)))
         elif op.kind == "vfmv":
@@ -834,6 +854,47 @@ async def test_copy_posts_stores(dut: Any) -> None:
     assert events.get("memory_beside_posted_store", 0) > 0, events
     assert events.get("forwarded_store", 0) > 0, events
     assert events.get("store_in_record", 0) > 0, events
+
+
+@cocotb.test()
+async def test_whole_move_memory_order(dut: Any) -> None:
+    """LMUL=1 loads and stores alias the last of eight reserved registers."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = [
+        *(Op("vmv", vd=k, scalar=k) for k in range(8, 16)),
+        Op("vle", vd=15, addr=BASE),
+        Op("vmv8r", vd=16, vs2=8),
+        Op("vadd", vd=7, vs2=23, scalar=13),
+        Op("vmv8r", vd=24, vs2=16),
+        Op("vse", vd=31, addr=BASE + 4096),
+        Op("vle", vd=23, addr=BASE + r),
+        Op("vmv8r", vd=24, vs2=16),
+        Op("vse", vd=7, addr=BASE + 4096 + r),
+        *(Op("vse", vd=24 + k, addr=BASE + 4096 + (2 + k) * r) for k in range(8)),
+    ]
+    await check_program(dut, 0x8F + vlen, program, response_delay=35)
+
+
+@cocotb.test()
+async def test_mixed_width_memory_order(dut: Any) -> None:
+    """Chain eight wide registers and two writes per narrow destination."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = 4 * stride(vlen)
+    program = [
+        Op("vle", vd=8, addr=BASE),
+        Op("vle", vd=12, addr=BASE + r),
+        Op("vwaddu", vd=16, vs2=8, vs1=12),
+        Op("vnsrl", vd=24, vs2=16),
+        Op("vadd", vd=28, vs2=24, scalar=13),
+        Op("vse", vd=20, addr=BASE + 4096),
+        Op("vle", vd=20, addr=BASE + 2 * r),
+        Op("vnsrl", vd=16, vs2=16),
+        Op("vse", vd=16, addr=BASE + 4096 + r),
+        Op("vse", vd=24, addr=BASE + 4096 + 2 * r),
+        Op("vse", vd=28, addr=BASE + 4096 + 3 * r),
+    ]
+    await check_program(dut, 0x52 + vlen, program, lmul=4, response_delay=35)
 
 
 @cocotb.test()

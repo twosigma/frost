@@ -23,7 +23,8 @@
   taken, whatever the operation and operand values (an input register and
   two computing stages), so every operation has data-independent latency.
   Compares put one bit per element in o_mask (bit k for element k) and zero
-  o_result; other operations zero o_mask.
+  o_result; other operations zero o_mask. For narrowing shifts, o_narrow
+  packs the low half of each shifted element in the same output stage.
 
   The adder works on 72 bits: each byte is followed by a separator bit. Inside
   an element the separator propagates the carry (a-side 1, b-side 0); at an
@@ -43,6 +44,7 @@ module vec_int_lane (
     input  logic             [ 7:0] i_mask,
     output logic                    o_valid,
     output logic             [63:0] o_result,
+    output logic             [31:0] o_narrow,
     output logic             [ 7:0] o_mask
 );
 
@@ -410,6 +412,13 @@ module vec_int_lane (
   always_ff @(posedge i_clk) begin
     if (i_rst) o_valid <= 1'b0;
     else o_valid <= s1_valid;
+    // Pack locally before the engine combines the lanes into a half word.
+    unique case (s1_sew)
+      vec_pkg::SEW16:
+      o_narrow <= {s1_shift[55:48], s1_shift[39:32], s1_shift[23:16], s1_shift[7:0]};
+      vec_pkg::SEW32: o_narrow <= {s1_shift[47:32], s1_shift[15:0]};
+      default: o_narrow <= s1_shift[31:0];
+    endcase
     o_result <= result;
     o_mask   <= pack(mask_at_top, s1_sew);
   end
