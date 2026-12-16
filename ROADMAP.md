@@ -241,6 +241,18 @@ Extend the unbounded `coherence_l1d_home` and `coherence_l1d_link`
 compositions to discharge the CPU-side contracts and cover four-way
 replacement and 32-byte home lines.
 
+The earlier 32-byte home-line snapshot induction failure at `p_snap_op_wb_2`
+was a reset-reachable bug in `coherence_l1d` (`look_snapshot_valid_q` and
+`look_valid_q` were not invalidated on `store_twin_alloc`, letting look-ahead
+select a `cbo.zero` twin using stale conflict bits behind a live write-back).
+It is fixed for 32-byte home lines while leaving 64-byte builds unchanged,
+covered by the `cbo_zero_twin_waits_for_live_writeback` regression in
+`verif/cocotb_tests/cache/test_coherence_cbo_zero.py`, and closed by the
+32-byte unbounded induction chain (`owned_prove_32`, `match_prove_32`,
+`snapshot_prove_32`, `prove_32`) in `formal/coherence_l1d_grant_line.sby` (the
+same eight-endpoint, one-way standalone geometry with eight store records,
+without four-way replacement, delayed links or home composition).
+
 Extend the `coherent_hart_cache` and `coherence_store_home` proofs to cover
 arbitrary concurrent stores, byte masks and stalls under explicit progress
 assumptions. Include page-table walk-cache effects in the coherent-hart proof.

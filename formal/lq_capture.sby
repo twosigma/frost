@@ -11,7 +11,7 @@ coh_lq_capture_plain_prove d8 no_forward no_l0 portable portable8
 mode prove
 depth 2
 timeout 90
-coh_lq_capture16_prove: timeout 210
+coh_lq_capture16_prove: timeout 240
 aigsmt boolector
 
 [engines]
@@ -144,7 +144,8 @@ check -assert
 techmap
 opt -keepdc
 setundef -undriven -anyseq
-abc -g AND
+# Flush ABC replies to the interactive pipe before Yosys waits for them.
+abc -g AND -exe "stdbuf -o0 yosys-abc"
 opt_clean
 
 [files]

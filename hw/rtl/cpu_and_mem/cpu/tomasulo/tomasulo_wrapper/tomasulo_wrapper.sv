@@ -87,8 +87,8 @@ module tomasulo_wrapper #(
     input logic i_coherent_store_ready = 1'b1,
     input logic i_coherent_sc_pending = 1'b0,
     input logic i_coherent_atomic_live = 1'b0,
-    input logic [3:0] i_coherent_block_valid = '0,
-    input logic [3:0][riscv_pkg::XLEN-1:0] i_coherent_block_addr = '0,
+    input logic [7:0] i_coherent_block_valid = '0,
+    input logic [7:0][riscv_pkg::XLEN-1:0] i_coherent_block_addr = '0,
     // The L1D write port's store push and its address.
     input logic i_coherent_store_push = 1'b0,
     input logic [riscv_pkg::XLEN-1:0] i_coherent_store_push_addr = '0,

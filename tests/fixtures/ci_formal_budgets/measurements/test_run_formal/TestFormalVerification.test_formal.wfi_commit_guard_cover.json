@@ -39,6 +39,7 @@
         "seconds": 40.0,
         "source": "local-vector-sectors"
       }
-    ]
+    ],
+    "peak_bytes": 298192896
   }
 }

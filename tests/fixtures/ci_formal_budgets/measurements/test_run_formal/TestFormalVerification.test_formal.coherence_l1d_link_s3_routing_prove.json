@@ -3,6 +3,14 @@
     "seconds": 1406,
     "source": "local-l1d-links",
     "memory_peak_bytes": 1637231412,
-    "memory_source": "ci-48579603996"
+    "memory_source": "ci-48579603996",
+    "observations": [
+      {
+        "seconds": 1237.0,
+        "source": "local-eight-record-budget-refresh",
+        "memory_peak_bytes": 1637231412,
+        "memory_source": "ci-48579603996"
+      }
+    ]
   }
 }

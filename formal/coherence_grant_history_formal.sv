@@ -1159,22 +1159,30 @@ coherence_cluster_test_harness #(
       .LINE_BYTES(LINE_BYTES),
       .TAG_BITS(2),
       .L1D_MISSES(8),
+      // The pending history needs a cbo.zero twin that waits for a free
+      // record behind a held head store. Eight records leave room for it
+      // at once, so this history fills four, as the original model did.
+      .L1D_STORE_RECORDS(HISTORY == 6 ? 4 : 8),
       .L1D_CACHE_BYTES(64 * WAYS),
       .L1D_WAYS(WAYS),
       .HOME_CACHE_BYTES(512),
       .HOME_WAYS(1),
-
+      // Four completions (six for the pending history) keep the model small,
+      // below the ten that the hart's completion reserve needs with eight
+      // endpoints, so the reserve is off.
 `ifdef GRANT_PROBE_RACE
       .HOME_COMPLETIONS(6),
       .HOME_RESULTS(3),
-      .HOME_FILLS(4),
-
 `else
-      .HOME_COMPLETIONS(HISTORY == 6 ? 6 : HISTORY == 7 ? 3 : 2),
+      .HOME_COMPLETIONS(HISTORY == 6 ? 6 : 4),
       .HOME_RESULTS(HISTORY == 6 ? 3 : HISTORY == 7 ? 2 : 1),
-      .HOME_FILLS(HISTORY == 6 ? 4 : 2),
 `endif
+      // Eight endpoints lend up to three lookahead stores, each of which can
+      // hold a home fill until the head store completes, so the home needs
+      // 1 + coherence_pkg::borrowed_store_limit(8) = 4 fills.
+      .HOME_FILLS(4),
       .HOME_PREFETCH_SLOTS(0),
+      .HART_COMPLETION_RESERVE(1'b0),
       .L1D_STREAM_PREFETCH(1),
       .L1D_FULL_LINE(1),
       .LINK_STAGES(LINK_STAGES)

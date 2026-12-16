@@ -6,6 +6,15 @@
       {
         "seconds": 153.39,
         "source": "ci-48847619461"
+      },
+      {
+        "seconds": 218.0,
+        "source": "local-eight-record-grant-port",
+        "peak_bytes": 1313275904
+      },
+      {
+        "seconds": 209.0,
+        "source": "local-eight-record-budget-refresh"
       }
     ]
   }

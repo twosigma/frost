@@ -18,7 +18,7 @@ from typing import Any
 
 import cocotb
 
-from cocotb_tests.cache.test_coherence_line_client import LineCluster
+from cocotb_tests.cache.test_coherence_line_client import LineCluster, Transfer
 from cocotb_tests.cache.vector_store_retry import (
     A,
     COLD,
@@ -76,6 +76,7 @@ async def exercise(dut: Any, phase: int | None) -> None:
     b.memory.update(
         {a: int.from_bytes(b"\xa5" * 64, "little") for a in range(A, X + 1, 64)}
     )
+    b.ref.update(dict.fromkeys(range(A, X + 64), 0xA5))
     arrivals = ARRIVALS[int(dut.LINK_STAGES.value)]
     watch = StoreWatch(dut.home, dut.line_client, phase)
     tags = [b.home_alias(X, X + index * 0x80000) for index in range(1, 13)]
@@ -145,8 +146,14 @@ async def exercise(dut: Any, phase: int | None) -> None:
             if watch.retry and X not in watch.updates:
                 competing += 1
         if send and b.get("o_line_req_ready"):
-            watch.accept(
-                now, rid, sector, b.get("i_line_req_data"), b.get("i_line_req_mask")
+            data = b.get("i_line_req_data")
+            mask = b.get("i_line_req_mask")
+            watch.accept(now, rid, sector, data, mask)
+            # These manually interleaved requests also pass through the
+            # line client's independent response and byte checks.
+            assert rid not in b.live
+            b.live[rid] = Transfer(
+                rid, sector, data, mask, b.ref_bytes(sector, 32), now
             )
         if b.get("o_line_resp_valid"):
             watch.answer(b.get("o_line_resp_id"), b.get("o_line_resp_error"))
@@ -180,6 +187,8 @@ async def exercise(dut: Any, phase: int | None) -> None:
         raise AssertionError(f"timeout: {watch.attempts[:8]} {waiting} {watch.live}")
     await b.set(i_read_valid=0, i_line_req_valid=0, i_read_ready=0)
     watch.verify()
+    assert not b.live and len(b.replies) == len(watch.answered)
+    b.replies.clear()
     dut._log.info(
         "phase=%s loads=%d scalar completions=%d new cold reads before X=%d stop=%d drained=%d",
         phase,

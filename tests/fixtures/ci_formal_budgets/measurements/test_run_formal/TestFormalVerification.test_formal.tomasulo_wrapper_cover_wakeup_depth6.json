@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_cover_wakeup_depth6]": {
-    "seconds": 103.88,
-    "source": "ci-46098319719"
+    "seconds": 214.0,
+    "peak_bytes": 2333466624,
+    "source": "local-eight-record-peak-refresh"
   }
 }

@@ -376,14 +376,14 @@ class NodeCluster(FullCluster):
                 int(h.store_valid.value),
                 [
                     hex(int(h.store_addr.value) >> (p * i) & ((1 << p) - 1))
-                    for i in range(4)
+                    for i in range(len(h.store_valid))
                 ],
                 int(h.store_zero.value),
                 int(h.store_twin.value),
                 self.get("o_block_valid"),
                 [
                     hex(self.get("o_block_addr") >> (p * i) & ((1 << p) - 1))
-                    for i in range(4)
+                    for i in range(len(h.o_block_valid))
                 ],
                 int(h.phase_q.value),
                 int(h.operation_q.value),
@@ -1159,25 +1159,27 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     """Keep look-ahead and stream prefetches off a waiting cbo.zero twin.
 
     When an older cbo.zero's upper twin holds the store-buffer head on endpoint
-    0, two same-home-set scalar stores sit behind it, and a younger cbo.zero
-    fills the fourth record, 2'(slot + 1) wraps to the head twin, whose o_upper
-    bit cleared when its lower record popped. Neither LookaheadOp (GetMZero or
-    GetM) nor an ascending load stream trained in that window may acquire the
-    younger block before its own upper twin allocates; the block acquires with
-    GetMZero once it has.
+    0, same-home-set scalar stores fill the intervening records, and a younger
+    cbo.zero fills the last record, the next-slot index wraps to the head twin,
+    whose o_upper bit cleared when its lower record popped. Neither LookaheadOp
+    (GetMZero or GetM) nor an ascending load stream trained in that window may
+    acquire the younger block before its own upper twin allocates; the block
+    acquires with GetMZero once it has.
     """
     c = FullCluster(dut)
     await c.reset()
     page = 0x80960000
     block = page + 0x80
     head_block = 0x80F01040
-    s1_addr = c.home_alias(head_block, head_block + 0x4000)
-    s2_addr = c.home_alias(head_block, head_block + 0x8000)
+    records = len(dut.hart.store_valid)
+    filler_addrs = [
+        c.home_alias(head_block, head_block + k * 0x4000) for k in range(1, records - 1)
+    ]
     for offset in range(0, 0x140, 64):
         c.preload(page + offset, 0xA100 + offset)
     c.preload(head_block, 0xA200)
-    c.preload(s1_addr, 0xA300)
-    c.preload(s2_addr, 0xA400)
+    for idx, addr in enumerate(filler_addrs):
+        c.preload(addr, 0xA300 + idx * 0x100)
 
     # Warm the three preceding stream sectors into the 64 KiB L2 and evict them
     # from the 1 KiB L1D, leaving block itself cold in DDR with nonzero bytes.
@@ -1283,15 +1285,15 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
 
     # Give L1D set 3 a clean way for page + 0x60, then launch a 220-cycle L2
     # prefetch fill on block while the stream trains on L2-resident page + 0x20,
-    # +0x40, +0x60 beside the held fourth record and pending twin.
+    # +0x40, +0x60 beside the held last record and pending twin.
     c.preload(0x80E40040, 0xA500)
     await c.read(0x80E40060)
 
-    for addr, val in ((s1_addr, 0x1111), (s2_addr, 0x2222)):
+    for idx, addr in enumerate(filler_addrs):
         assert c.get("o_store_ready") == 1
         await c.set(
             i_address=addr,
-            i_write_data=val,
+            i_write_data=0x1111 * (idx + 1),
             i_write_mask=0xFF,
             i_write_zero=0,
             i_write_tag=7,
@@ -1339,7 +1341,7 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     await c.tick()
     await c.set(i_write_mask=0, i_write_zero=0)
 
-    assert int(dut.hart.store_count.value) == 4
+    assert int(dut.hart.store_count.value) == records
     assert int(dut.hart.store_twin_pending.value) == 1
     assert int(dut.hart.store_twin_addr.value) == block + 32
     for _ in range(80):
@@ -1347,14 +1349,14 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
             addr in (block, block + 32) for _, _, _, addr, _ in c.requests[req_before:]
         ), "younger cbo.zero acquired while its own twin still waited"
         await c.tick()
-    assert int(dut.hart.store_count.value) == 4
+    assert int(dut.hart.store_count.value) == records
     assert int(dut.hart.store_twin_pending.value) == 1
     assert not any(
         addr in (block, block + 32) for _, _, _, addr, _ in c.requests[req_before:]
     ), "LookaheadOp acquired block while its own upper twin still waited"
 
     # Train and confirm an ascending stream on page + 0x20, +0x40, +0x60 while
-    # the fourth record and store_twin_pending hold block and block + 32.
+    # the last record and store_twin_pending hold block and block + 32.
     for addr in (page + 0x20, page + 0x40, page + 0x60):
         await c.read(addr)
     for _ in range(60):
@@ -1369,7 +1371,7 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     # Complete the source-3 L2 prefetch of block, then let the older head finish
     # so the younger twin materializes, GetMZero(block) installs Modified zeros
     # across both sectors without any speculative GetS(block + 32), and all
-    # four records drain.
+    # records drain.
     for _ in range(1200):
         if len(c.agent_grants) > grants_before:
             break
@@ -1421,12 +1423,14 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
     await c.reset()
     block = 0x80960080
     head_block = 0x80F01040
-    s1_addr = c.home_alias(head_block, head_block + 0x4000)
-    s2_addr = c.home_alias(head_block, head_block + 0x8000)
+    records = len(dut.hart.store_valid)
+    filler_addrs = [
+        c.home_alias(head_block, head_block + k * 0x4000) for k in range(1, records - 1)
+    ]
     c.preload(block, 0xA180)
     c.preload(head_block, 0xA200)
-    c.preload(s1_addr, 0xA300)
-    c.preload(s2_addr, 0xA400)
+    for idx, addr in enumerate(filler_addrs):
+        c.preload(addr, 0xA300 + idx * 0x100)
 
     # Warm block Clean in the 64 KiB L2 with nonzero data, then evict it from
     # the 1 KiB L1D using lines in disjoint L2 sets.
@@ -1595,14 +1599,14 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
     assert (int(dut.hart.rd_owned.value) >> 7) & 1 == 0
 
     # After the branch flushes slot 7 into cs_drop in the load queue, the
-    # architectural path commits two same-home-set stores and cbo.zero(block),
-    # filling store_count == 4 with store_twin_pending == 1.
+    # architectural path commits same-home-set stores and cbo.zero(block),
+    # filling the store buffer with store_twin_pending == 1.
     req_before = len(c.requests)
-    for addr, val in ((s1_addr, 0x1111), (s2_addr, 0x2222)):
+    for idx, addr in enumerate(filler_addrs):
         assert c.get("o_store_ready") == 1
         await c.set(
             i_address=addr,
-            i_write_data=val,
+            i_write_data=0x1111 * (idx + 1),
             i_write_mask=0xFF,
             i_write_zero=0,
             i_write_tag=7,
@@ -1621,7 +1625,7 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
     c.pushes += 1
     await c.tick()
     await c.set(i_write_mask=0, i_write_zero=0)
-    assert int(dut.hart.store_count.value) == 4
+    assert int(dut.hart.store_count.value) == records
     assert int(dut.hart.store_twin_pending.value) == 1
     assert int(dut.hart.store_twin_addr.value) == block + 32
 

@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_s1_cover]": {
-    "seconds": 364.93,
-    "source": "ci-46807564232"
+    "seconds": 992.0,
+    "peak_bytes": 2472837120,
+    "source": "local-eight-record-peak-refresh"
   }
 }

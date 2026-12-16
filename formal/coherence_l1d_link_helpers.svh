@@ -235,7 +235,7 @@ if (LINK_STAGES != 0) begin : gen_sc_linked_put
             hart.gen_put[wb].put.absorbed_q && hart.wb_addr[wb]==ack_packet.addr &&
             hart.gen_put[wb].put.absorb_tid_q==ack_packet.tid);
     end
-    for (genvar record = 0; record < 4; record++) begin : gen_record
+    for (genvar record = 0; record < L1dStoreRecords; record++) begin : gen_record
       always_ff @(posedge i_clk)
         if (!rst && hart.active && hart.phase_q==L1dUpdate &&
           hart.operation_q!=L1dGrantOp && hart.operation_q!=L1dMaintOp &&
@@ -292,11 +292,12 @@ end
 logic sc_look_pair_sample;
 always_comb begin
   sc_look_pair_sample = 1'b1;
-  for (int slot = 0; slot < 4; slot++)
-  for (int older = 0; older < 4; older++)
+  for (int slot = 0; slot < L1dStoreRecords; slot++)
+  for (int older = 0; older < L1dStoreRecords; older++)
   if (hart.look_snapshot_valid_q && hart.store_valid[slot] && !hart.store_twin[slot] &&
-          hart.store_valid[older] && 2'(2'(older)-hart.store_head_index) <
-          2'(2'(slot)-hart.store_head_index) &&
+          hart.store_valid[older] &&
+          L1dStoreIdxBits'(L1dStoreIdxBits'(older)-hart.store_head_index) <
+          L1dStoreIdxBits'(L1dStoreIdxBits'(slot)-hart.store_head_index) &&
           hart.look_pair_conflict_q[slot][older] !=
           ((hart.store_addr[slot][31:5] == hart.store_addr[older][31:5]) ||
            ((hart.l2_set(
@@ -309,11 +310,12 @@ end
 always_ff @(posedge i_clk) if (!rst) p_sc_look_pair_sample : assert (sc_look_pair_sample);
 
 // The store ring's valid mask remains exact even after service stops.
-for (genvar age = 0; age < 4; age++) begin : gen_sc_store_valid
+for (genvar age = 0; age < L1dStoreRecords; age++) begin : gen_sc_store_valid
   always_ff @(posedge i_clk)
     if (!rst)
       p_sc_store_valid :
-      assert (hart.store_valid[2'(hart.store_head_index+2'(age))] == (3'(age) < hart.store_count));
+      assert (hart.store_valid[L1dStoreIdxBits'(hart.store_head_index+L1dStoreIdxBits'(age))] ==
+          (L1dStoreCountBits'(age) < hart.store_count));
 end
 
 // A data probe has prepared these fields before claiming a frozen put.
@@ -379,8 +381,8 @@ always_ff @(posedge i_clk)
     p_route_twin_lookup_address : assert (hart.lookup_addr_q == hart.pending_addr_q);
 
 // The lower record has popped when its endpoint owes a twin installation.
-logic [3:0] twin_acquired_record;
-for (genvar slot = 0; slot < 4; slot++) begin : gen_route_twin_record
+logic [L1dStoreRecords-1:0] twin_acquired_record;
+for (genvar slot = 0; slot < L1dStoreRecords; slot++) begin : gen_route_twin_record
   assign twin_acquired_record[slot] = hart.store_valid[slot] && hart.store_acquired[slot] &&
       hart.store_ep[slot] == hart.twin_ep_q;
 end

@@ -1,6 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_payload_twin_bmc_operands]": {
     "seconds": 3126.27,
-    "source": "local-issue-repair"
+    "source": "local-issue-repair",
+    "observations": [
+      {
+        "seconds": 1473.0,
+        "source": "local-eight-record-peak-refresh",
+        "peak_bytes": 4438085632
+      },
+      {
+        "seconds": 1286.0,
+        "source": "local-eight-record-budget-refresh"
+      }
+    ]
   }
 }

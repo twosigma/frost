@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_hart_cache_coh_hart_maint_prove]": {
-    "seconds": 278.78,
-    "source": "ci-46807564232"
+    "seconds": 710.0,
+    "peak_bytes": 1170771968,
+    "source": "local-eight-record-peak-refresh"
   }
 }

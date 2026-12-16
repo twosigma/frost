@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_commit_bus_cover]": {
     "seconds": 177.5,
-    "source": "local-issue-repair"
+    "source": "local-issue-repair",
+    "observations": [
+      {
+        "seconds": 89.0,
+        "peak_bytes": 520073216,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

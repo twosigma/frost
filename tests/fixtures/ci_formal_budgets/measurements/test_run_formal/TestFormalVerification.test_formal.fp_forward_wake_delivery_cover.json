@@ -14,6 +14,11 @@
       {
         "seconds": 105.77,
         "source": "local-vector-fp-forwarding-retained"
+      },
+      {
+        "seconds": 134.0,
+        "peak_bytes": 1379094528,
+        "source": "local-eight-record-peak-refresh"
       }
     ]
   }

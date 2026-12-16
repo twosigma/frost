@@ -1,0 +1,8 @@
+{
+  "local-store-boundary-solo-rebudget": {
+    "description": "Solo pinned-container pytest tests/test_run_formal.py -m formal runs of coherence_store_boundary bmc_amo_same_owner and bmc_intervening_other_value_w0a1b on 2026-12-08 in FR_MEM=13.75g containers with no other containers of this session running and no reuse markers; seconds records full container wall time and memory_peak_bytes records container cgroup memory.peak.",
+    "sby_sha256": {
+      "coherence_store_boundary": "9807eeea2a80add7473b08734fb1251a80eb45405f4959402394111268efc363"
+    }
+  }
+}
