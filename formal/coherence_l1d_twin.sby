@@ -127,10 +127,10 @@ l1d_twin_single: select -assert-min 238 @blk
 l1d_twin_multi: select -assert-min 241 @blk
 l1d_twin_stream: select -assert-min 243 @blk
 l1d_twin_line32: select -assert-min 243 @blk
-l1d_twin_single: select -assert-min 34171 t:$equiv
-l1d_twin_multi: select -assert-min 44039 t:$equiv
-l1d_twin_stream: select -assert-min 68417 t:$equiv
-l1d_twin_line32: select -assert-min 68371 t:$equiv
+l1d_twin_single: select -assert-min 34174 t:$equiv
+l1d_twin_multi: select -assert-min 44042 t:$equiv
+l1d_twin_stream: select -assert-min 68420 t:$equiv
+l1d_twin_line32: select -assert-min 68374 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

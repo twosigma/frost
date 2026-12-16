@@ -500,6 +500,7 @@ module coherence_l1d #(
   logic acquisition_store_q, acquisition_sc_q;
   logic [2:0] acquisition_read_q;
   logic grant_valid, grant_ready, grant_accept, grant_read_failure, zero_grant_failed;
+  logic grant_for_retry;
   logic grant_read_turn_q, grant_retry_q, grant_read_hold, grant_read_yield, load_acquire_block;
   logic atomic_sc_selected, read_selected, acquire_ready;
   logic store_credit_enter, ep0_credit_wait, ep0_credit_yield;
@@ -1356,7 +1357,7 @@ module coherence_l1d #(
   assign grant_read_hold = StreamEnabled && grant_read_turn_q &&
       grant_valid && !ep_grant_valid[0] && !local_turn_q;
   assign grant_read_yield = grant_read_hold && rd_candidate && !prefetch_cancel;
-  assign load_acquire_block = StreamEnabled && grant_retry_q && grant_valid;
+  assign load_acquire_block = StreamEnabled && grant_retry_q && grant_for_retry;
   always_ff @(posedge i_clk) begin
     if (i_rst || prefetch_cancel) grant_read_turn_q <= 1'b0;
     else begin
@@ -1985,6 +1986,17 @@ module coherence_l1d #(
   // second demand can pass it. Only registered flags feed each local offer.
   (* keep = "true" *) wire store_grant_open;
   assign store_grant_open = !(store_read_turn_q && read_waiting_q) && !demand_load_grant_hold_q;
+  // Retry and store continuation only need to know whether a grant can
+  // install. Prepare both outcomes of the store turn before the shared
+  // packet selection. When stores are closed only load grants qualify.
+  // When open a waiting head masks nonzero loads, but never endpoint zero.
+  (* keep = "true" *) wire grant_if_open;
+  wire nonzero_store_offer = |(ep_grant_valid[EpSlots-1:1] & ep_store[EpSlots-1:1] &
+      store_grant_head_q[EpSlots-1:1]);
+  assign grant_if_open = (wb_reserved_q && ep_grant_valid[0] &&
+      (!ep_store[0] || store_grant_head_q[0])) ||
+      (wb_free && (nonzero_store_offer || (load_grant_waiting && !store_grant_head_waiting)));
+  assign grant_for_retry = store_grant_open ? grant_if_open : load_grant_eligible;
   always_comb begin
     for (int ep = 0; ep < EpSlots; ep++) begin
       grant_offer[ep] = ep_grant_valid[ep];
@@ -3336,7 +3348,7 @@ module coherence_l1d #(
   assign store_continue = tail_q && tail_checked_q && !tail_wb_blocked_q &&
       !(store_read_turn_q && read_waiting_q) &&
       !(store_twin_pending && store_count == StoreCountBits'(2)) &&
-      !i_p_valid && !probe_valid_q && !o_r_valid && !grant_valid &&
+      !i_p_valid && !probe_valid_q && !o_r_valid && !grant_for_retry &&
       !store_acquired[store_next_index] && !gather_hold_next;
   assign array_skip_data = active && phase_q == Lookup &&
       (operation_q == StoreOp || operation_q == LookaheadOp) &&
@@ -4327,8 +4339,7 @@ module coherence_l1d #(
             phase_base = (!array_hit || array_state != coherence_pkg::Modified) &&
                 acquire_ready && !same_line ? Acquire : Idle;
             TwinOp: phase_base = victim_dirty ? Freeze : Update;
-            PrefetchOp:
-            phase_base = (!array_hit && prefetch_ep_free && prefetch_accept) ? Acquire : Idle;
+            PrefetchOp: phase_base = Idle;
             AtomicWriteOp: begin
               if (!(!array_hit || array_state != coherence_pkg::Modified ||
                   (atomic_sc_q && (!i_reservation_valid || i_reservation_addr != atomic_addr_q ||
@@ -4376,7 +4387,7 @@ module coherence_l1d #(
         UpdateWait:
         if (update_ready) begin
           case (operation_q)
-            StoreOp: phase_base = store_continue ? Lookup : Idle;
+            StoreOp: phase_base = Idle;
             AtomicWriteOp: phase_base = atomic_local_q ? LocalRelease : Idle;
             default: phase_base = Idle;
           endcase
@@ -4390,7 +4401,15 @@ module coherence_l1d #(
   // When inactive only phase_base contributes, holding the current phase.
   wire [3:0] phase_credit = (phase_store_miss || phase_read_miss || phase_acquire_hold ||
       (phase_fast_prefetch && !store_push)) ? Acquire : Idle;
-  wire [3:0] phase_choice = phase_base | idle_phase_rest | phase_credit;
+  // Grant availability also controls a prefetch miss and a store tail
+  // lookup. Both return Idle in phase_base. Let the grant veto reach the
+  // phase flops without crossing the operation and phase priority muxes.
+  wire phase_prefetch_miss = active && phase_q == LookupWait && array_valid &&
+      operation_q == PrefetchOp && !array_hit && prefetch_ep_free && prefetch_accept;
+  wire phase_continue = active && phase_q == UpdateWait && update_ready &&
+      operation_q == StoreOp && store_continue;
+  wire [3:0] phase_choice = phase_base | idle_phase_rest | phase_credit |
+      (phase_prefetch_miss ? Acquire : Idle) | (phase_continue ? Lookup : Idle);
   wire [3:0] phase_next;
   for (genvar bit_index = 0; bit_index < 4; bit_index++) begin : gen_phase_select
     (* dont_touch = "true" *) LUT6 #(

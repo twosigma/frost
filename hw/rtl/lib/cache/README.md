@@ -565,6 +565,11 @@ failure bit. Owner, failure and error fields and the packet use the nonzero
 priority decision before shared credit qualification. Endpoint zero's selection
 takes the packet ahead of it. An idle decision reads endpoint zero's fields,
 and a packet without a selection goes unread.
+Acquisition retry and store continuation use grant availability for each
+outcome of the store turn. Closing the turn allows only eligible loads.
+Opening it allows the head store and excludes nonzero loads if a head
+grant is waiting. A credited endpoint-zero load is eligible in either
+case. The packet selector retains priority over the eligible endpoints.
 A younger store grant waits
 in its endpoint while the head and eligible reads continue. Endpoint 0
 reserves a free dirty-victim slot through installation. A nonzero endpoint
