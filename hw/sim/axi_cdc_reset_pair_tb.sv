@@ -121,7 +121,9 @@ module axi_cdc_reset_pair_tb #(
       .i_a_clk(i_src_clk),
       .i_b_clk(i_dst_clk),
       .o_a_rst(o_src_rst),
-      .o_b_rst(o_dst_rst)
+      .o_b_rst(o_dst_rst),
+      .o_a_rst_next(),
+      .o_b_rst_next()
   );
 
   axi_cdc #(

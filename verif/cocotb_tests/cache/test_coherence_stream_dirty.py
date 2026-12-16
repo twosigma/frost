@@ -45,20 +45,18 @@ class DirtyStream(StreamPrivate):
                 self.checked_before_freeze = True
             await super().tick()
 
-    async def send_shared_grant(
-        self, index: int, data: int, *, error: bool = False
-    ) -> None:
-        """Send a GrantS with the specified payload and error bit."""
+    async def send_shared_grant(self, index: int, data: int) -> None:
+        """Send a GrantS with the reserved transaction ID and specified payload."""
         ep, request = self.requests[index]
         await self.set(
             i_g_valid=1,
             i_g=pack(
                 (3, 0),
                 (9, request[1]),
-                (6, ep),
+                (6, self.tid(ep)),
                 (self.p, request[2]),
                 (256, data),
-                (1, error),
+                (1, 0),
             ),
         )
         await self.wait("o_g_ready")
@@ -279,9 +277,9 @@ async def failed_hint_requires_a_fresh_demand_grant(
         hint
     ]
 
-    await b.send_shared_grant(hint, (1 << 256) - 1, error=True)
+    await b.send_grant(hint, error=True)
     await b.wait("o_c_valid", 1 << hint_ep)
-    assert b.completion(hint) == (hint_request[1], hint_ep, target, 2, 0)
+    assert b.completion(hint) == (hint_request[1], b.tid(hint_ep), target, 2, 0)
     await b.accept_completion(hint)
     assert b.get("live") >> hint_ep & 1, "Hint released its credit before U"
     await b.release(hint)
