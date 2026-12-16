@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_record_equiv_buf_equiv_4_prove]": {
+    "seconds": 127.0,
+    "source": "local-ci-formal-splits"
+  }
+}

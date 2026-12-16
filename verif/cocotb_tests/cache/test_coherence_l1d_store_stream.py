@@ -493,8 +493,9 @@ async def queued_predecessor_blocks_duplicate_lookahead(dut: Any) -> None:
     b.installs.clear()
     await store(b, h, 0x11, 1)
     await b.issued(h)
+    records = len(dut.store_valid)
     await store(b, x, 0xAA, 1)
-    x1 = (b.get("store_head_index") + 1) % 4
+    x1 = (b.get("store_head_index") + 1) % records
     for _ in range(100):
         if b.get("store_checked_q") & (1 << x1):
             break
@@ -506,7 +507,7 @@ async def queued_predecessor_blocks_duplicate_lookahead(dut: Any) -> None:
     await b.issued(y)
     assert b.get("store_count") == 4
     head = b.get("store_head_index")
-    x1, x2 = (head + 1) % 4, (head + 3) % 4
+    x1, x2 = (head + 1) % records, (head + 3) % records
     assert not b.get("store_acquired") & (1 << x1)
     assert b.get("look_blocked") & (1 << x2)
     assert [d[2] for _, d in b.demands] == [h, y]

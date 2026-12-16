@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_cover_edges_same]": {
-    "seconds": 124.76,
-    "source": "ci-46098319719"
+    "seconds": 161.0,
+    "peak_bytes": 895131648,
+    "source": "local-eight-record-peak-refresh"
   }
 }

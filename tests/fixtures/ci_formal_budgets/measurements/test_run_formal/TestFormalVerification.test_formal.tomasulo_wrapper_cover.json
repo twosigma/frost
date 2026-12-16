@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_cover]": {
     "seconds": 243.08,
-    "source": "local-admission-cover-partitions"
+    "source": "local-admission-cover-partitions",
+    "observations": [
+      {
+        "seconds": 238.0,
+        "peak_bytes": 1582612480,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

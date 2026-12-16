@@ -45,8 +45,8 @@
     the system view below. Cached instruction fetch uses a 64-line
     direct-mapped fetch store and 16 KiB L1I with two miss slots; cached data
     uses a 128 KiB MSI L1D with eight read slots, eight request endpoints
-    (seven available for ordinary load misses, two supporting stream prefetch),
-    four ordered store records and a Zicbom CMO requester. A read-hit pipeline
+    (seven available for ordinary load misses, four supporting stream prefetch),
+    eight ordered store records and a Zicbom CMO requester. A read-hit pipeline
     serves eligible loads beside miss, store, grant and probe service. The
     shared walker's ReadOncePTW requests and instruction ReadOnceIF refills
     reach the L2 home, which probes L1D and merges dirty data. Coherent ingress
@@ -434,7 +434,7 @@
     <text x="462" y="1582" class="xs">Walk cache · ReadOncePTW</text>
     <rect x="616" y="1498" width="244" height="100" rx="12" class="memory"/>
     <text x="738" y="1530" class="heading">L1D · 128 KiB</text>
-    <text x="738" y="1557" class="small">Hits · 4 stores · prefetch</text>
+    <text x="738" y="1557" class="small">Hits · 8 stores · prefetch</text>
     <text x="738" y="1582" class="small">4-way BRAM · 8 endpoints</text>
     <rect x="892" y="1498" width="244" height="100" rx="12" class="memory"/>
     <text x="1014" y="1530" class="heading">Coherent ingress</text>

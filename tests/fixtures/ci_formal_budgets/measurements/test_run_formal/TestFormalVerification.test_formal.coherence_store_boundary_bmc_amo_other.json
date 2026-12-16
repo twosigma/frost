@@ -14,12 +14,13 @@
         "source": "ci-48847619461-store-boundary"
       },
       {
-        "seconds": 6599.562,
+        "seconds": 6088.998,
         "source": "local-store-boundary-issue-windows"
       },
       {
-        "seconds": 6088.998,
-        "source": "local-store-boundary-issue-windows"
+        "seconds": 6538.43,
+        "peak_bytes": 1220341760,
+        "source": "local-r3-merge-refresh"
       }
     ]
   }

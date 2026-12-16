@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_path_cover]": {
     "seconds": 717.66,
-    "source": "local-b79-pmiss32-r4"
+    "source": "local-b79-pmiss32-r4",
+    "observations": [
+      {
+        "seconds": 547.0,
+        "peak_bytes": 2912989184,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

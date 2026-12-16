@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_d_fast_path_coh_d_fast_path_cover]": {
-    "seconds": 3.02,
-    "source": "local-home-fast-d-followups",
+    "seconds": 10.0,
+    "source": "local-completion-reserve",
     "memory_peak_bytes": 427225498,
     "memory_source": "ci-48579603996"
   }

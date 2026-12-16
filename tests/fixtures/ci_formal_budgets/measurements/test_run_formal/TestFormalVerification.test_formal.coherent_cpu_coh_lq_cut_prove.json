@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_cut_prove]": {
-    "seconds": 121.25,
-    "source": "ci-46749865194"
+    "seconds": 293.0,
+    "peak_bytes": 534073344,
+    "source": "local-eight-record-peak-refresh"
   }
 }

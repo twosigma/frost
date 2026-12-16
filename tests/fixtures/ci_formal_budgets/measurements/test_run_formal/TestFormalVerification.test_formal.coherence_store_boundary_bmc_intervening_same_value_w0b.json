@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_intervening_same_value_w0b]": {
+    "seconds": 1482.0,
+    "source": "local-ci-formal-splits"
+  }
+}

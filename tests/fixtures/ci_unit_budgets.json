@@ -92,13 +92,15 @@
     "coherence_cluster_fast_tag": 19,
     "coherence_cluster_fill_cycle_2": 87,
     "coherence_cluster_fill_cycle_4": 5,
+    "coherence_cluster_fill_cycle_8": 120,
+    "coherence_cluster_completion_reserve": 120,
     "coherence_cluster_lr_credit": 120,
     "coherence_cluster_misses": 19,
     "coherence_cluster_misses_link1": 19,
     "coherence_cluster_stream": 136,
-    "coherence_cluster_stress": 129,
-    "coherence_cluster_stress_direct_mapped": 131,
-    "coherence_cluster_stress_wide": 145,
+    "coherence_cluster_stress": 210,
+    "coherence_cluster_stress_direct_mapped": 250,
+    "coherence_cluster_stress_wide": 180,
     "coherence_dma_ingress": 18,
     "coherence_dma_ingress_8": 22,
     "coherence_endpoints": 19,
@@ -528,6 +530,54 @@
     "vec_fp_overlap_reg_v256": 145,
     "vec_fp_overlap_reg_v512": 150
   },
+  "stress_calibration": {
+    "main_commit": "e9bd5360348560292f9471ec8bd0d485394edb83",
+    "branch_parent": "177aff5601726d9c98d7b144e8d315ecdbf6b4b4",
+    "image_sha256": "a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "cpu_quota": 4,
+    "compiler_jobs": 4,
+    "simulator_threads": 1,
+    "coverage": [
+      "line",
+      "branch",
+      "user",
+      "toggle"
+    ],
+    "clean_build": true,
+    "budget_rule": "Round up to ten seconds after adding 10% to the maximum of the merged local duration, the prior CI maximum scaled by the paired local ratio, and the prior CI maximum.",
+    "cases": {
+      "coherence_cluster_stress": {
+        "baseline_stores": 1200,
+        "stores": 3000,
+        "prior_ci_seconds": 129,
+        "baseline_local_seconds": 144.29,
+        "merged_local_seconds": 188.83,
+        "local_ratio": 1.308684,
+        "scaled_ci_seconds": 168.82,
+        "budget_seconds": 210
+      },
+      "coherence_cluster_stress_direct_mapped": {
+        "baseline_stores": 1500,
+        "stores": 4000,
+        "prior_ci_seconds": 131,
+        "baseline_local_seconds": 162.04,
+        "merged_local_seconds": 219.87,
+        "local_ratio": 1.356887,
+        "scaled_ci_seconds": 177.75,
+        "budget_seconds": 250
+      },
+      "coherence_cluster_stress_wide": {
+        "baseline_stores": 1500,
+        "stores": 1500,
+        "prior_ci_seconds": 145,
+        "baseline_local_seconds": 145.6,
+        "merged_local_seconds": 159.52,
+        "local_ratio": 1.095604,
+        "scaled_ci_seconds": 158.86,
+        "budget_seconds": 180
+      }
+    }
+  },
   "local_measurements": [
     {
       "commit": "eb6781920e363238e4a4c5167f15eecebd44350c",
@@ -744,11 +794,11 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9770,
-    "Unit Tests B": 9714,
+    "Unit Tests A": 9799,
+    "Unit Tests B": 9795,
     "Unit Tests C": 9656,
     "Unit Tests D": 9648,
-    "Unit Tests E": 9622
+    "Unit Tests E": 9796
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",

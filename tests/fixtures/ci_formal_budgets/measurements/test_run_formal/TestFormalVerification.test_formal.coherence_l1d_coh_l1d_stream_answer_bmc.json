@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_answer_bmc]": {
     "seconds": 356.19,
+    "peak_bytes": 960995328,
     "source": "local-integrated-l0-buffer-main-refresh",
     "observations": [
       {

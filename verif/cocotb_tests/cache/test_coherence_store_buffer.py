@@ -42,6 +42,7 @@ class Buffer:
     def __init__(self, dut: Any) -> None:
         """Start with no previous launch credit."""
         self.dut = dut
+        self.capacity = len(dut.o_valid)
         self.records: list[Record] = []
         self.head = self.accepted = self.retired = self.acks = 0
         self.credit = False
@@ -70,27 +71,30 @@ class Buffer:
         self.dut.i_clk.value = 0
         await Timer(1, unit="ns")
 
-    def check(self) -> None:
-        """Check the entire valid vector and every field of each live record."""
+    async def check(self) -> None:
+        """Check every live record and the payload at the head."""
         assert self.get("o_count") == len(self.records)
         assert self.get("o_head") == self.head
         assert self.get("o_valid") == sum(
-            1 << ((self.head + age) % 4) for age in range(len(self.records))
+            1 << ((self.head + age) % self.capacity) for age in range(len(self.records))
         )
         assert (
             sum(r.contributors for r in self.records)
             == self.accepted - self.retired
-            <= 128
+            <= self.capacity * 32
         )
         assert self.get("o_twin_pending") == (self.twin is not None)
         assert self.get("o_twin_alloc") == (
-            self.twin is not None and len(self.records) < 4
+            self.twin is not None and len(self.records) < self.capacity
         )
         if self.twin:
             assert self.get("o_twin_addr") == self.twin.address
-            assert self.get("o_twin_index") == (self.head + len(self.records)) % 4
+            assert (
+                self.get("o_twin_index")
+                == (self.head + len(self.records)) % self.capacity
+            )
         for age, r in enumerate(self.records):
-            slot = (self.head + age) % 4
+            slot = (self.head + age) % self.capacity
             upper = bool(
                 age
                 and r.address & 32
@@ -100,9 +104,7 @@ class Buffer:
                 ("sealed", 1, r.sealed),
                 ("acquired", 1, r.endpoint is not None),
                 ("ep", 3, r.endpoint or 0),
-                ("tag", 7, r.tag),
                 ("addr", 32, r.address),
-                ("mask", 32, sum(1 << b for b in r.image)),
                 ("contributors", 6, r.contributors),
                 ("zero", 1, r.zero),
                 ("twin", 1, r.twin),
@@ -111,9 +113,18 @@ class Buffer:
             ):
                 actual = (self.get(f"o_{name}") >> (slot * width)) & ((1 << width) - 1)
                 assert actual == expected, (slot, name, actual, expected, r)
-            data = self.get("o_data") >> (256 * slot)
-            for byte, value in r.image.items():
-                assert data >> (8 * byte) & 255 == value
+            self.dut.i_read_index.value = slot
+            await Timer(1, unit="ns")
+            mask = sum(1 << byte for byte in r.image)
+            assert self.get("o_read_mask") == mask
+            # Payload RAM exposes data and tag only at the head. Draining
+            # every test checks these fields for every allocated record.
+            if age == 0:
+                assert self.get("o_head_mask") == mask
+                assert self.get("o_head_tag") == r.tag
+                data = self.get("o_head_data")
+                for byte, value in r.image.items():
+                    assert data >> (8 * byte) & 255 == value
 
     async def step(
         self,
@@ -148,15 +159,15 @@ class Buffer:
             and not records[-1].sealed
             and records[-1].address == addr & -32
         )
-        allocate_twin = bool(self.twin and n < 4)
+        allocate_twin = bool(self.twin and n < self.capacity)
         # Reserve an arriving pulse without borrowing this edge's pop. A
-        # claim at three reserves the new record. At four it needs room for
+        # claim on the last allocation reserves it. At capacity we need room for
         # two more contributors in the youngest unsealed, partial sector.
-        ready = not self.twin and not zero and n + int(push) < 4
+        ready = not self.twin and not zero and n + int(push) < self.capacity
         if claim and not self.twin and not zero:
-            if n == 3 and push:
+            if n == self.capacity - 1 and push:
                 ready = True
-            elif n == 4:
+            elif n == self.capacity:
                 last = records[-1]
                 ready = (
                     not last.sealed and len(last.image) < 32 and last.contributors < 30
@@ -171,9 +182,9 @@ class Buffer:
             i_merge_claim=int(claim),
             i_pop=int(pop),
             i_seal=int(seal is not None),
-            i_seal_index=(self.head + (seal or 0)) % 4,
+            i_seal_index=(self.head + (seal or 0)) % self.capacity,
             i_acquire=int(acquire is not None),
-            i_acquire_index=(self.head + (acquire or 0)) % 4,
+            i_acquire_index=(self.head + (acquire or 0)) % self.capacity,
             i_acquire_ep=ep,
             i_acquire_pair=int(pair),
         )
@@ -239,17 +250,17 @@ class Buffer:
                 upper.twin = upper.sealed = True
         if pop:
             self.retired += records.pop(0).contributors
-            self.head = (self.head + 1) % 4
+            self.head = (self.head + 1) % self.capacity
         await self.clock()
         done = (push and not zero) or allocate_twin
         assert self.get("o_done") == done
         self.acks += done
-        self.check()
+        await self.check()
 
     async def drain(self) -> None:
         """Install all remaining records, counting a zero pair exactly once."""
         while self.records or self.twin:
-            if self.twin and len(self.records) < 4:
+            if self.twin and len(self.records) < self.capacity:
                 await self.step()
             elif not self.records[0].sealed:
                 await self.step(seal=0)
@@ -269,7 +280,7 @@ async def random_records(dut: Any, arbitrary: bool) -> None:
         push = b.credit and (cycle < 100 or rng.randrange(4) != 0)
         addr = (
             0x80000000
-            + (0 if cycle < 100 else rng.randrange(5) * 32)
+            + (0 if cycle < 100 else rng.randrange(b.capacity + 1) * 32)
             + rng.randrange(4) * 8
         )
         data = rng.getrandbits(64)
@@ -315,7 +326,7 @@ async def zero_waits_for_twin_credit(dut: Any) -> None:
     """Fill the last record with a zero and delay its ack through a pop."""
     b = Buffer(dut)
     await b.reset()
-    for i in range(3):
+    for i in range(b.capacity - 1):
         await b.step(64 * i, 42 + i)
     await b.step(0x100, zero=True, seal=0)
     await b.step()
@@ -329,7 +340,7 @@ async def acquire_data_pair(dut: Any) -> None:
     """Build a full pair across wrap and acquire the lower half on endpoint six."""
     b = Buffer(dut)
     await b.reset()
-    for i in range(3):
+    for i in range(b.capacity - 1):
         await b.step(i * 64, 123)
     await b.drain()
     for offset in range(0, 64, 8):
@@ -340,10 +351,10 @@ async def acquire_data_pair(dut: Any) -> None:
 
 @cocotb.test()
 async def persistent_claim_at_capacity(dut: Any) -> None:
-    """Hold credit through gaps, merge at four, and stop at the contributor guard."""
+    """Hold credit through gaps, merge at capacity, and stop at the contributor guard."""
     b = Buffer(dut)
     await b.reset()
-    for i in range(3):
+    for i in range(b.capacity - 1):
         await b.step(i * 64, i)
     await b.step(0x100, 42, claim=True)
     for _ in range(4):

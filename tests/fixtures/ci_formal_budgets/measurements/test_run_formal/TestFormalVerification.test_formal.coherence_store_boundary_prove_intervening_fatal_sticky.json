@@ -15,6 +15,7 @@
         "source": "recorded-merged-fetch-cache",
         "memory_peak_bytes": 777170944
       }
-    ]
+    ],
+    "peak_bytes": 782069760
   }
 }

@@ -121,6 +121,7 @@ class Demand:
     tid: int | None = None
     done: bool = False
     released: bool = False
+    error_payload: int = 0  # A directed error can carry poison data.
 
     @classmethod
     def decode(cls, packet: int, p: int) -> "Demand":
@@ -158,7 +159,9 @@ class Demand:
         assert tid in (range(20, 24) if self.opcode == 9 else range(20)), (self, grant)
         if self.opcode == 4:
             assert self.sc_success is not None
-        if error or code == 4:
+        if error:
+            assert payload == self.error_payload, (self, grant)
+        elif code == 4:
             assert payload == 0, (self, grant)
         elif self.image is not None and code != 5 and self.opcode != 10:
             assert payload == self.image, (self, grant)
@@ -257,8 +260,9 @@ class StoreRecord:
 class StoreQueue:
     """Track scalar stores, seal decisions and attainable installation prefixes."""
 
-    def __init__(self) -> None:
+    def __init__(self, capacity: int = 8) -> None:
         """Start with no records and just the initial image."""
+        self.capacity = capacity
         self.records: list[StoreRecord] = []
         self.head = 0
         self.boundaries = [0]
@@ -269,34 +273,43 @@ class StoreQueue:
         tail = self.records[-1] if self.records else None
         combine = tail is not None and not tail.sealed and tail.address == sector
         if not combine:
-            assert len(self.records) < 4
+            assert len(self.records) < self.capacity
             self.records.append(
-                StoreRecord((self.head + len(self.records)) % 4, sector)
+                StoreRecord((self.head + len(self.records)) % self.capacity, sector)
             )
         self.records[-1].add(data << (8 * (address & 31)), mask << (address & 31))
         return combine
 
-    def observe(self, get: Callable[[str], int], p: int) -> None:
+    def observe(self, get: Callable[[str], int], p: int, buffer: Any) -> None:
         """Check every surviving record, including the head before any pop."""
         assert get("store_head_index") == self.head
         assert get("store_count") == len(self.records)
         assert get("store_valid") == sum(1 << r.slot for r in self.records)
         if self.records:
-            addresses, masks, data, counts, seals = (
-                get("store_" + name)
-                for name in ("addr", "mask", "data", "contributors", "sealed")
+            addresses, counts, seals = (
+                get("store_" + name) for name in ("addr", "contributors", "sealed")
             )
             for r in self.records:
                 assert addresses >> (p * r.slot) & ((1 << p) - 1) == r.address, r
-                assert masks >> (32 * r.slot) & 0xFFFFFFFF == r.mask, r
+                assert int(buffer.mask_ram[r.slot].value) == r.mask, r
                 assert counts >> (6 * r.slot) & 63 == r.count, r
                 assert seals >> r.slot & 1 == r.sealed, r
-                assert merge(0, data >> (256 * r.slot), r.mask) == r.data, r
+                # Read each written byte from its physical RAM, including
+                # younger records whose payload has no external read port.
+                mask = r.mask
+                while mask:
+                    lane = (mask & -mask).bit_length() - 1
+                    byte = buffer.gen_data_byte[lane].data_ram[r.slot]
+                    assert int(byte.value) == (r.data >> (8 * lane)) & 255, r
+                    mask &= mask - 1
+            head = self.records[0]
+            assert get("store_head_mask") == head.mask
+            assert merge(0, get("store_head_data"), head.mask) == head.data
 
     def pop(self) -> StoreRecord:
         """Only a whole record, never an intermediate scalar, is installed."""
         r = self.records.pop(0)
         assert r.slot == self.head and r.sealed, r
-        self.head = (self.head + 1) % 4
+        self.head = (self.head + 1) % self.capacity
         self.boundaries.append(self.boundaries[-1] + r.count)
         return r

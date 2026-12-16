@@ -662,8 +662,8 @@ module frost_rvfi_platform #(
   logic [riscv_pkg::PhysAddrBits-1:0] coherent_twin_push_addr;
   logic coherent_sc_pending;
   logic coherent_atomic_live;
-  logic [3:0] coherent_block_valid;
-  logic [3:0][riscv_pkg::XLEN-1:0] coherent_block_addr;
+  logic [7:0] coherent_block_valid;
+  logic [7:0][riscv_pkg::XLEN-1:0] coherent_block_addr;
   logic coherent_cut_hold;
   logic coherent_sc_valid;
   logic coherent_sc_ready;
@@ -691,8 +691,8 @@ module frost_rvfi_platform #(
   logic cut_admit, cut_admit_ready, cut_admit_clean, cut_inval, cut_inval_done, cut_release;
   logic [riscv_pkg::PhysAddrBits-1:0] cut_addr;
   logic [riscv_pkg::PhysAddrBits-1:0] cut_capture_addr;
-  logic [3:0][riscv_pkg::PhysAddrBits-1:0] block_addr;
-  for (genvar holder = 0; holder < 4; holder++)
+  logic [7:0][riscv_pkg::PhysAddrBits-1:0] block_addr;
+  for (genvar holder = 0; holder < 8; holder++)
     assign coherent_block_addr[holder] = riscv_pkg::XLEN'(block_addr[holder]);
   logic data_memory_cached_read_error, walk_line_resp_error, iup_resp_error;
   logic hart_fatal, home_fatal;
@@ -2683,12 +2683,25 @@ module frost_rvfi_platform #(
     // home's fast port on the cycle they are presented while the registered
     // arbiter holds no selection and the home reports room, and take the
     // arbiter with DMA and the line client otherwise. Write data and byte
-    // masks follow each header by one cycle (D_DATA_LATE).
+    // masks follow each header by one cycle (D_DATA_LATE). As there, the
+    // home's demand partition keeps one completion for each identity of the
+    // hart's demand link, and DMA and the line client share the rest.
+    localparam int unsigned HomeCompletions = coherence_pkg::completion_count(1);
+    localparam int unsigned HomePrefetchSlots = coherence_pkg::PrefetchIds;
+    localparam int unsigned HartLinkIds = 8 + 2 + 2 + 1;
+    if (HomeCompletions <= HomePrefetchSlots + HartLinkIds) begin : gen_invalid_completions
+      initial
+        $fatal(
+            1, "frost_rvfi_platform: home demand completions must exceed the hart link's identities"
+        );
+    end
     logic home_fast_valid, home_fast_ready;
     coh_d_t home_fast_d;
     coherence_d_fast_path #(
         .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
-        .OTHERS(2)
+        .OTHERS(2),
+        .OTHER_COMPLETIONS(HomeCompletions - HomePrefetchSlots - HartLinkIds),
+        .PREFETCH_PARTITION(1'b1)
     ) demands (
         .i_clk(i_clk),
         .i_rst(cpu_cache_rst),
@@ -2704,7 +2717,9 @@ module frost_rvfi_platform #(
         .o_d(home_d),
         .o_fast_valid(home_fast_valid),
         .i_fast_ready(home_fast_ready),
-        .o_fast_d(home_fast_d)
+        .o_fast_d(home_fast_d),
+        .i_u_taken(u_valid && u_ready),
+        .i_u_q(release_message.q)
     );
     assign hart_g_valid = g_valid && grant_hart && !grant_line;
     assign line_g_valid = g_valid && grant_line;
@@ -2747,7 +2762,9 @@ module frost_rvfi_platform #(
         .FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH),
         .SIM_FAST_MAINT(SIM_FAST_MAINT),
         .D_DATA_LATE(1'b1),
-        .FAST_D(1'b1)
+        .FAST_D(1'b1),
+        .COMPLETIONS(HomeCompletions),
+        .PREFETCH_SLOTS(HomePrefetchSlots)
     ) home (
         .i_clk(i_clk),
         .i_rst(cpu_cache_rst),

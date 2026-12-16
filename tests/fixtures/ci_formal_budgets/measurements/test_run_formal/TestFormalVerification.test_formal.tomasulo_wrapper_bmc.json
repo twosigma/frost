@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_bmc]": {
     "seconds": 959.13,
-    "source": "ci-46098319719"
+    "source": "ci-46098319719",
+    "observations": [
+      {
+        "seconds": 146.0,
+        "source": "local-eight-record-peak-refresh",
+        "peak_bytes": 1589989376
+      }
+    ]
   }
 }

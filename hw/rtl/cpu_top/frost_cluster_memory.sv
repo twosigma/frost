@@ -389,6 +389,25 @@ module frost_cluster_memory #(
     // port, so while it is idle the rotation among the other three is
     // unchanged. The home's write data and byte masks follow each header by
     // one cycle (D_DATA_LATE).
+    //   The home's demand partition keeps one completion for each identity
+    // of the hart's demand link: the identities legal_q allows a hart's
+    // classes 0 to 2 (eight L1D, two fetch, two walker) and its Zicbom
+    // requester. The line client and DMA share the other seven, and their
+    // offers wait while they hold them all (OTHER_COMPLETIONS), so a hart
+    // demand always finds a completion and requests ordered behind a younger
+    // store cannot keep the head store out of the home. Prefetches have a
+    // partition of one completion for each prefetch identity.
+    localparam int unsigned HomeCompletions = coherence_pkg::completion_count(1);
+    localparam int unsigned HomePrefetchSlots = coherence_pkg::PrefetchIds;
+    localparam int unsigned HartLinkIds = 8 + 2 + 2 + 1;
+    localparam int unsigned OtherCompletions = HomeCompletions - HomePrefetchSlots - HartLinkIds;
+    if (HomeCompletions <= HomePrefetchSlots + HartLinkIds) begin : gen_invalid_completions
+      initial
+        $fatal(
+            1,
+            "frost_cluster_memory: home demand completions must exceed the hart link's identities"
+        );
+    end
     logic home_fast_valid, home_fast_ready;
     coh_d_t home_fast_d;
     // During alias drain only the coherent ingress can start new demand
@@ -399,7 +418,9 @@ module frost_cluster_memory #(
     assign o_line_d_ready = line_ready && !alias_drain;
     coherence_d_fast_path #(
         .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
-        .OTHERS(3)
+        .OTHERS(3),
+        .OTHER_COMPLETIONS(OtherCompletions),
+        .PREFETCH_PARTITION(1'b1)
     ) demands (
         .i_clk(i_clk),
         .i_rst(rst_leaf[RstLeafDemands]),
@@ -415,7 +436,9 @@ module frost_cluster_memory #(
         .o_d(home_d),
         .o_fast_valid(home_fast_valid),
         .i_fast_ready(home_fast_ready),
-        .o_fast_d(home_fast_d)
+        .o_fast_d(home_fast_d),
+        .i_u_taken(u_valid && u_ready),
+        .i_u_q(release_message.q)
     );
     // Source 0 class 3 with an ID below HartLineIds names the hart's line
     // client, whose G and U are always taken; class 3 ID CmoId is the hart's
@@ -490,6 +513,8 @@ module frost_cluster_memory #(
         .SIM_FAST_MAINT(SIM_FAST_MAINT),
         .D_DATA_LATE(1'b1),
         .FAST_D(1'b1),
+        .COMPLETIONS(HomeCompletions),
+        .PREFETCH_SLOTS(HomePrefetchSlots),
         .FILLS(L2_NUM_MSHR),
         .PREFETCH_RESERVE(L2_NUM_MSHR / 4)
     ) home (
@@ -544,6 +569,16 @@ module frost_cluster_memory #(
         .o_fatal(o_cache_fatal),
         .o_fatal_addr(o_cache_fatal_addr)
     );
+`ifndef SYNTHESIS
+    // A request presented on the home's D port finds a free completion of
+    // its partition (see OTHER_COMPLETIONS above).
+    logic reserve_reset_seen_q = 1'b0;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) reserve_reset_seen_q <= 1'b1;
+      if (reserve_reset_seen_q && !i_rst && !i_fatal_error && !o_cache_fatal && home_d_valid)
+        p_home_d_room : assert (home.completions.free_slot);
+    end
+`endif
   end else begin : gen_no_cached_tier
     assign o_cache_fatal = 1'b0;
     assign o_cache_fatal_addr = '0;

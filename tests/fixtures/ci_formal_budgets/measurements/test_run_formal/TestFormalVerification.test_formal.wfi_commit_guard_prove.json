@@ -38,6 +38,7 @@
         "source": "local-vector-admission"
       }
     ],
+    "peak_bytes": 278507520,
     "previous_measurements": [
       {
         "seconds": 20.0,

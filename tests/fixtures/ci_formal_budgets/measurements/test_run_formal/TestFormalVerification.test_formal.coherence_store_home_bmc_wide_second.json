@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_wide_second]": {
+    "seconds": 496.0,
+    "peak_bytes": 10579152896,
+    "source": "local-eight-record-peak-refresh"
+  }
+}

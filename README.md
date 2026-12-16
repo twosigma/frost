@@ -314,7 +314,7 @@ through the configured VLEN.
   load queue. The L1D holds 32-byte sectors in I, S or M states, with eight
   read slots and up to eight requests in flight to the L2, seven of them for
   load misses. A read-hit pipeline serves eligible loads while the controller
-  handles misses or stores. Four ordered store records install Modified-sector
+  handles misses or stores. Eight ordered store records install Modified-sector
   hits with masked writes and give waiting reads turns between stores.
   The L2's coherence home orders the L1s, page-table walks and DMA by sector
   and has eight fills with data and instruction stream prefetching. The build

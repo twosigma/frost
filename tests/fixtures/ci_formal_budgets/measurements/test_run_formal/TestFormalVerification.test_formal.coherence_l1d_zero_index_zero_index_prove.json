@@ -1,8 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_zero_index_zero_index_prove]": {
-    "seconds": 33.26,
-    "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 255225856,
+    "seconds": 42.0,
+    "peak_bytes": 284540928,
+    "source": "local-eight-record-peak-refresh",
     "observations": [
       {
         "seconds": 16.78,

@@ -237,7 +237,7 @@ each entry's claim before the cursor choices select one entry per launch
 outcome, dispatch valids apply next, and the write launch selects last.
 
 A plain cached write is acknowledged when the write buffer takes it, or
-when a direct write reaches one of the L1D's four ordered sector records.
+when a direct write reaches one of the L1D's eight ordered sector records.
 L1D credit permits further drains while accepted bytes await installation.
 The committed-store status includes pending work in the buffer and the L1D
 for fences, Device accesses, traps and serializers. Uncached writes and SC

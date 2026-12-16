@@ -1,0 +1,5 @@
+{
+  "local-eight-record-peak-refresh": {
+    "description": "Successful fresh pinned-container checks of changed batch tasks, measured separately on the merged eight-record branch. Seconds are the maximum of whole-invocation wall, SBY elapsed clock and SBY process seconds; peak_bytes is the measured container memory.peak value."
+  }
+}

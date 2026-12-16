@@ -15,6 +15,7 @@
         "seconds": 684,
         "source": "local-l2-set-hash"
       }
-    ]
+    ],
+    "peak_bytes": 2779328512
   }
 }
