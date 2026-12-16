@@ -78,12 +78,36 @@ single-register mask and selector operands. Include the `vcompress.vm`
 selector, `vs1` and `vs2` of mask-logical instructions, `vs2` of `viota.m`
 and `vmsbf.m`, and `vs1` of `OP-VE`.
 
-After these vector improvements land, check end-to-end throughput alongside
-`vec_perf_bench`. Run `llama.cpp`/`ggml` with `stories15m` and one worker on
-physical hardware running Linux. Compare baseline and updated token
-generation rates in tokens/s for each supported quantization format,
-including `Q4_0`, packed Q4 and `Q8_0`. Keep the hardware, model, prompt and
-generation settings fixed within each comparison.
+### CPU-integrated AI ISA
+
+1. **Saturate the existing RVV execution and memory path.** Finish the RVV
+   pipeline improvements and vector memory work on prefetch, sector
+   coalescing, full-line vector stores and coherent L1D hits to sustain high
+   lane and memory-beat utilization. Alongside `vec_perf_bench`, profile
+   `llama.cpp`/`ggml` with `stories15m` and one worker on physical hardware
+   running Linux. Measure compute utilization, DDR traffic and sustained
+   DDR bandwidth to distinguish compute limits from bandwidth limits.
+   Compare baseline and updated token generation rates in tokens/s for
+   each supported quantization format, including `Q4_0`, packed Q4 and
+   `Q8_0`. Keep hardware, model, prompt and generation settings fixed within
+   each comparison.
+2. **Add targeted integer and mixed-precision instructions.** Use the
+   profile to evaluate packed 4×8-bit integer dot products with 32-bit
+   accumulation for `Q4` and `Q8` matrix-vector inference. Add the proposed
+   instructions in the existing integer vector lanes where they improve
+   throughput at low area cost. Evaluate optional BF16 widening fused
+   multiply-add (`Zvfbfwma`) in the existing FP vector lanes for mixed-precision
+   kernels. Route all operands and results through the CPU's existing
+   coherent vector load/store path. [RISC-V integer dot-product proposal](https://github.com/riscv/riscv-isa-manual/pull/2576)
+3. **Balance single-core vector width against scalar SMP scaling.** Use
+   measured sustained DDR bandwidth to compare a wider single-core vector
+   engine with the scalar throughput gained from additional harts before
+   prioritizing SMP for AI workloads. Evaluate wider execution datapaths
+   and memory beats, `VLEN=512`, and RISC-V Integrated Matrix Extension
+   (IME)-style tile loads, stores and multiply-accumulates. Keep tiles in
+   the architectural vector register file and reuse the vector multipliers
+   and memory path. Compare inference throughput per unit area to balance
+   scalar, vector/matrix and memory resources.
 
 ## SMP
 
@@ -605,7 +629,3 @@ Recheck the remaining control paths as the design changes.
   revoker, so that the toolchains and Linux work for other RISC-V CHERI
   cores also apply to FROST
 - Complete scalar Zkn and Zks with Zbkx, Zknh, Zkne, Zknd, Zksh and Zksed.
-- The Integrated Matrix Extension (Zvvm), after the vector unit is
-  complete. Its matrix multiply-accumulate and tile load and store
-  instructions keep matrix tiles in the vector registers, so it would
-  reuse the vector unit's register file, multipliers and memory path.

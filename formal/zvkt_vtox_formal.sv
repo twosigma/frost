@@ -37,8 +37,9 @@ module zvkt_vtox_formal #(
   for (genvar t = 0; t < RobDepth; t++) begin : gen_meta
     assign vtox_meta_q[t] = {meta_sew[t], meta_vs2[t], 4'b0};
   end
-  (* anyseq *) logic [31:0] viq_all_wr_mask, eng_wr_mask, non_grp_wr_mask_q, vmu_load_mask;
-  (* anyseq *) logic non_grp_busy_q, desc_launch_valid, desc_launch_is_store;
+  // The arithmetic mask includes products and reductions awaiting writeback.
+  (* anyseq *) logic [31:0] viq_all_wr_mask, arith_res_wr, vmu_load_mask;
+  (* anyseq *) logic desc_launch_valid, desc_launch_is_store;
   (* anyseq *) logic vmem_desc_valid_q, vmem_desc_is_store_q, push, varith_commit_only;
   // The second retired descriptor entry; the projection reads only its kind.
   typedef struct packed {logic is_store;} vmem_tail_t;

@@ -2541,7 +2541,11 @@ sector and two stores to one sector in the same program. A separate result
 range preserves the loaded version. Mixed streams include strided and
 fault-only-first loads. The scalar operand port returns the requested
 register on the following cycle, and a directed line-client test exercises
-the earliest response edge.
+the earliest response edge. Integer streams check continuous issue through
+independent multiply-adds and reductions, repeated accumulator reads,
+one-beat returns, mask and seed dependencies and a flush while retired
+writes drain. An older load feeding a multiply retains its base across a
+younger branch redirect but reads it again on a configuration change.
 
 A delayed-response test fills both memory contexts and queues a third load.
 A register-disjoint add issues while that load is still waiting. Stores check
@@ -2747,7 +2751,9 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself.
-The list now retains 54 (21/20/13). Whole-register bursts recover
+The list now retains 50 (19/18/13). Continuous integer multiply and reduction
+feed recovers `dot_i32_wrap_n64` and `dot_i32_vmacc_n64` at VLEN 128
+and 256. Whole-register bursts recover
 `layernorm_f32_n64` at VLEN 512. Reusing ordinary decode across aligned
 operands and overlapping admission recovers `dot_i8_n64` at VLEN 128 and
 `dot_f32_ord_n64` at VLEN 512. The 512-bit `saxpy_f32_n64` remains faster
@@ -3355,7 +3361,11 @@ The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
 tails, inactive elements and saturation against an element model across SEW,
-LMUL and rounding modes.
+LMUL and rounding modes. For all 39 multiply, MAC and reduction forms,
+they check consecutive lane launches, tagged write addresses and byte
+enables, including fractional groups, restart boundaries and legal overlap.
+The `vec_engine_split_v*` tests overlap the next instruction's setup with
+compare writeback and check both old-destination and mask dependencies.
 
 Mask-register logical instructions process 64 packed bits per cycle. The
 engine benches check all eight operations and the `vmmv`, `vmclr`, `vmset`
@@ -5532,7 +5542,12 @@ four workers under the 240-minute default. Debug program buffer runs
 `debug_progbuf` and `debug_progbuf_btb_test` together in both memory tiers,
 with BRAM coverage. The two cases share one job-local model configured for
 handshake forcing and one startup sweep. The ordinary and toggle plans
-include the local build cost. CoreMark-PRO loops has a
+include the local build cost. FP load squash runs `fpu_assembly_test` alone
+in each memory tier with a Verilator overlay for forced fall-through
+predictions. Its dedicated build gets 69 startup samples per tier, and
+the CPU and fetch builds continue to get 33 samples each. The FP load
+squash plan reserves 700 seconds per tier for setup, the local build, and
+the startup sweep. CoreMark-PRO loops has a
 340-minute exception for its single workload. The OpenSBI smoke boots stay
 single-test shards because cold OpenSBI boot before S-mode `main()` accounts
 for 97 percent of simulation time, so splitting test sections saves under two
@@ -5953,14 +5968,14 @@ start order. Manual runs and pull requests retain the full fan-out.
 A job runs one random-start sweep with a fixed allocation, shared by the build
 configurations of its programs, so the grouping of programs into jobs and the
 settings the workflow gives a job change how many samples each program gets.
-`tests/fixtures/ci_startup_samples.json` holds, for main at commit 031f7b698,
-the samples per build of every program of the ordinary and the toggle coverage
-matrix, and lists the programs that intentionally have no sweep.
+`tests/fixtures/ci_startup_samples.json` records the sample floors per build
+for each program in the ordinary and toggle coverage matrices, starting with
+main at commit 031f7b698. It also lists the programs that have no sweep.
 `tests/test_ci_job_order.py` plans the sweep of every job from the workflow's own
 step environment and fails when a program is missing from the fixture, loses
 its sweep, or plans fewer samples than its floor. `python3
-tests/test_ci_job_order.py` adds new programs to the fixture; it refuses to
-lower or drop a floor unless given `--allow-reduction`.
+tests/test_ci_job_order.py` adds new programs to the fixture and requires
+`--allow-reduction` to lower or drop a floor.
 
 The standalone legality sweep compares the decoder and the dispatch
 legality module (`vec_arith_legality`) with the installed Spike instruction

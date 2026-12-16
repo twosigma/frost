@@ -3894,8 +3894,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Bit-exact FSGNJ.D and FADD.D results across load-use hazards "
-            "and branch/JAL FLD squashes"
+            "and decoded FLD squashes after branch and JAL fall-through predictions"
         ),
+        verilator_extra_args=("../verif/cocotb_tests/fpu_squash.vlt",),
     ),
     "fp_dyn_rm_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -4983,6 +4984,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 "Integer, fixed-point, mask and permutation results, packed mask logic "
                 "with overlap and vstart boundaries, whole-register bursts, mixed-width groups "
+                "and continuous multiply, MAC and reduction beats with byte enables "
                 "and Zvkt operand-independent latency"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
@@ -5130,7 +5132,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_engine_split",
             hdl_toplevel_module="vec_engine",
             description=(
-                f"Vector engine split-issue hazards, crypto port handoff and o_grp_ready at VLEN {vlen}"
+                f"Vector engine split-issue hazards, compare writeback overlap, crypto port handoff and o_grp_ready at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GSPLIT_ISSUE=1"),
         )
@@ -5157,6 +5159,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
                 f"reordered line-client responses, whole moves, mixed-width chains, "
+                f"continuous integer issue, short reductions, retired writes across flush, "
+                f"load preparation across a younger redirect, "
                 f"masked reductions and viota beside memory, "
                 f"FP CSR ownership across posted stores "
                 f"and a full flush, a full retired queue across flush, and a load response "

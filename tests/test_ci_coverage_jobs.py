@@ -238,7 +238,7 @@ def test_cocotb_matrix_output(tmp_path: Path, toggle: bool) -> None:
         if row["shard"]["name"] == "Real Programs (Vector profile checks)"
     ] == ([] if toggle else ["bram"])
     assert len(matrix["include"]) == (
-        EXPECTED_TOGGLE_JOBS if toggle else 100 + len(STRING_CI_NAMES)
+        EXPECTED_TOGGLE_JOBS if toggle else 102 + len(STRING_CI_NAMES)
     )
 
 

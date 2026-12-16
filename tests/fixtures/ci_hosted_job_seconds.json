@@ -1,5 +1,6 @@
 {
   "projections": {
+    "FP load squash": "Use the planned BRAM and DDR allowances until hosted measurements are available.",
     "Vector profile checks": "Use the planned BRAM job allowance until a hosted measurement is available."
   },
   "cocotb": {
@@ -22,6 +23,7 @@
       "Debug and UART": 4714,
       "Debug and UART, OpenOCD and GDB": 2804,
       "Debug program buffer": 2855,
+      "FP load squash": 762,
       "Fence.i JIT benchmark": 810,
       "Fetch and branch prediction, trap pair": 3849,
       "Fetch and branch prediction, probes": 2072,
@@ -133,6 +135,7 @@
       "Debug and UART": 1326,
       "Debug and UART, OpenOCD and GDB": 636,
       "Debug program buffer": 2310,
+      "FP load squash": 730,
       "Fetch and branch prediction": 321,
       "Full-line stores": 666,
       "ISA, NAPOT and pointer masking": 407,

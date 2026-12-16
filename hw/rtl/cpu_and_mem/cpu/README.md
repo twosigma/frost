@@ -1997,7 +1997,10 @@ legal; the FP16/FP32 conversions of Zvfhmin are always present.
 
 Group ALU instructions, including whole moves and mixed-width add, subtract
 and shift operations, stream through `vec_engine` back to back. They stall
-on RAW hazards or in-flight mask-destination compares. Register-independent
+on RAW hazards and while a compare builds its mask. The next setup can
+overlap the compare's last accumulation and mask write. A reader of that
+mask waits for the write, including a masked operation reading `v0` and a
+compare merging its result into the same destination. Register-independent
 instructions pop from the VIQ and run concurrently with `vec_vmu`. A load
 reserves its destination against reads and writes, and a store reserves its
 source against writes. Whole moves reserve both encoded groups, and each
@@ -2010,9 +2013,13 @@ The next VIQ head's overlaps with each memory
 context and the context's ownership after retirement are sampled separately
 on the same edge. Their narrow registered verdicts combine for issue, so a
 completed load or captured store releases its registers without another cycle.
-Multi-cycle `vec_int_exec` and `vec_crypto_exec` instructions keep every
-register they name reserved while they are busy and execute in order without
-overlapping other engine operations. Independent `vec_fp_exec` instructions
+Integer multiply, MAC and reduction instructions can share
+[`vec_int_exec`'s pipeline](vector/README.md#integer-multiply-and-reduction)
+in issue order. Each MAC reserves its inputs until replacement or
+completion. Other streams release their inputs on the last VRF read.
+All destinations stay reserved through the last write. Other
+integer operations and `vec_crypto_exec` reserve all named registers for the
+duration of execution. Independent `vec_fp_exec` instructions
 can overlap in `vec_fp_contexts` (ordered and iterative FP instructions remain
 exclusive among FP contexts), exporting every live FP context's write and
 read/write masks through `vec_engine` alongside the group pipeline's pending

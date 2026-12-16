@@ -131,8 +131,7 @@
   // 1-bit flags so backend_wr_mask_q never misses a live write.
   logic [31:0] backend_wr_mask_live, backend_wr_mask_q;
   logic backend_vload_live, backend_push_d1_q, backend_vload_d1_q;
-  assign backend_wr_mask_live = viq_all_wr_mask | eng_wr_mask |
-      (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0) | vmu_load_mask;
+  assign backend_wr_mask_live = viq_all_wr_mask | arith_res_wr | vmu_load_mask;
   assign backend_vload_live = (desc_launch_valid && !desc_launch_is_store) ||
       (vmem_desc_valid_q && !vmem_desc_is_store_q) ||
       (vmem_tail_valid_q && !vmem_tail_q.is_store);
