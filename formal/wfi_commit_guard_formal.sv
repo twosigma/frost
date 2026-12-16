@@ -219,8 +219,8 @@ module wfi_commit_guard_formal (
         assert (i_device_read_shield_q && !i_atomic_start_hold);
         c_wfi_admitted_store_shield_under_irq :
         cover (i_int_take_armed && i_device_read_shield_q && !i_atomic_start_hold && $past(
-            i_uncached_store_pending && !i_device_read_shield_q &&
-            (hold_from_drain_q || i_int_take_armed)
+            !i_lq_device_request_pending && i_uncached_store_pending &&
+            !i_device_read_shield_q && (hold_from_drain_q || i_int_take_armed)
         ));
       end
     end

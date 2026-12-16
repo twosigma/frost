@@ -538,11 +538,14 @@ flush, write-port and drain conditions are checked again at accept.
 
 A take that is already armed goes first. While the trap unit reports an armed
 interrupt or halt take (`o_int_take_armed`), `cpu_ooo` prevents the next device
-access from acquiring the shield. A shielded SC can still start its own
-precise store. The router keeps a held request parked without reporting it
-pending, so the shield does not rise and the request
-does not arm, and a precise uncached store does not raise the shield either.
-The take follows once committed stores drain, and its flush cancels the parked
+access from acquiring the shield: the router keeps a held request parked without
+reporting it pending, so the shield does not rise and the request does not arm,
+and a precise uncached store does not raise the shield either. During the
+registered drain wait before the take arms (as well as while armed), a deferred
+SC also cannot acquire the store-side device shield, whereas a previously
+admitted SC can still acquire or retain the store-side shield, start its precise
+store, and finish before the take. The take follows once committed stores drain,
+and its flush cancels the parked
 access, which executes again after the handler. The hold bounds interrupt
 latency in loops of closely spaced device accesses, where each access would
 raise the shield again before the take found it down with the committed stores

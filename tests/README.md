@@ -5137,7 +5137,7 @@ all of them.
 | `trap_unit` | `cover_interrupt_waits_for_amo` | An armed interrupt waits while the atomic shield is active |
 | `wfi_commit_guard` | `c_wfi_armed_before_atomic` | A waiting interrupt arms after WFI retires and holds the next atomic before issue |
 | `wfi_commit_guard` | `c_wfi_precise_gap` | A deferred head atomic with a pending uncached store stays unshielded across the drain-wait-to-armed gap |
-| `wfi_commit_guard` | `c_wfi_admitted_store_shield_under_irq` | An already-admitted head atomic acquires the store-side device shield while an interrupt drains or arms |
+| `wfi_commit_guard` | `c_wfi_admitted_store_shield_under_irq` | An already-admitted head atomic acquires the store-side device shield (with no parked device read) while an interrupt drains or arms |
 | `frost_cache` | `cover_read_takes_waiter_seat` | A read of a line with a pending miss takes a waiter seat |
 | `frost_cache` | `cover_read_takes_later_waiter_seat` | A second read joins a miss slot that already has a waiter (the L2) |
 | `frost_cache` | `cover_read_waits_for_waiter_seat` | A read waits because every seat of its line's miss slot is taken |
