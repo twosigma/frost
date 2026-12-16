@@ -318,7 +318,7 @@ class ModelConfig:
         False  # opt-in R2 CoherentHome recalls, parked requests and 2-reg prefetcher
     )
     l1d_store_lookahead: bool = (
-        True  # model lends one load endpoint (RTL lends up to 3 with >=6)
+        True  # model lends one load endpoint (RTL lends up to 3 with >=5)
     )
     l1d_read_slots: int = 8  # CPU read slots, including reads waiting on a fill
     l1d_hit_path: bool = True  # coherence_array HIT_PORT beside the controller
