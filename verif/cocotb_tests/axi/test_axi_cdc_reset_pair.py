@@ -79,11 +79,13 @@ async def axi_cdc_reset_stopped_peer(dut: Any) -> None:
             f"cover: both resets must stay held with {stopped} clock stopped"
         )
 
-        # The first resumed edge samples reset. The stopped side can then
-        # release first because the live side already advanced its own chain.
+        # The live clock has advanced its local reset chain. The resumed side
+        # needs three edges through its peer-release synchronizer.
+        for _ in range(2):
+            assert_held_gates(channels)
+            await step_clocks(dut, (stopped,))
+            assert all(int(reset.value) for reset in resets.values())
         assert_held_gates(channels)
-        await step_clocks(dut, (stopped,))
-        assert all(int(reset.value) for reset in resets.values())
         quiet_inputs(channels, ready=1)
         await Timer(1, unit="ns")
         await step_clocks(dut, (stopped,))
