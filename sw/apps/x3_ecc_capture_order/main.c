@@ -101,6 +101,12 @@ static unsigned paced(char op, uintptr_t pa, unsigned *status)
     for (;;) {
         uintptr_t line = op == 'T' ? (reads % 2 ? LINE_B : LINE_A) : pa;
         invalidate(line);
+        /* The fence holds the ROB head until cbo.flush drains. Make the
+         * probe address depend on the subsequent head-only MMIO read so a
+         * speculative cold miss cannot count an extra CE. The two XORs
+         * recover the original line address. */
+        uint32_t poll = polls();
+        __asm__ volatile("xor %0, %0, %1\n xor %0, %0, %1" : "+&r"(line) : "r"(poll));
         probe(line);
         reads++;
         wait_polls(1);

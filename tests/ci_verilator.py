@@ -242,12 +242,21 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "[branch_pred_test] or [c_ext_test] or [cf_ext_test] or [call_stress] "
-                "or [fpu_test] or [fpu_assembly_test] or [isa_test] or [rv64_smoke] or "
-                "[rv64_amo_test] or [spanning_test] or [ras_test] or [ras_stress_test] "
+                "or [fpu_test] or [isa_test] or [rv64_smoke] or [rv64_amo_test] "
+                "or [spanning_test] or [ras_test] or [ras_stress_test] "
                 "or [tomasulo_test] or [tomasulo_perf] or [jal_target_seam] or "
                 "[fetch_lead_repro] or [fetch_stall_repro] or [window_skip_repro] or "
                 "[l1i_set_test]"
             ),
+        },
+        {
+            # The prediction-forcing overlay needs a separate Verilator build.
+            # Give it a startup sweep of its own to preserve the shared builds' samples.
+            "name": "Real Programs (FP load squash)",
+            "workers": 1,
+            "coverage": [],
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": "[fpu_assembly_test]",
         },
         {
             "name": "Real Programs (32 KiB L1I)",

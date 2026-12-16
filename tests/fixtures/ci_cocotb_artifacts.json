@@ -147,5 +147,7 @@
   "ddr/Real Programs (Debug program buffer)",
   "bram/Real Programs (Fetch and branch prediction, trap pair)",
   "bram/Real Programs (Fetch and branch prediction, probes)",
-  "bram/Real Programs (Fetch and branch prediction, fuzz)"
+  "bram/Real Programs (Fetch and branch prediction, fuzz)",
+  "bram/Real Programs (FP load squash)",
+  "ddr/Real Programs (FP load squash)"
 ]

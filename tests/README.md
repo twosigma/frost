@@ -5542,7 +5542,12 @@ four workers under the 240-minute default. Debug program buffer runs
 `debug_progbuf` and `debug_progbuf_btb_test` together in both memory tiers,
 with BRAM coverage. The two cases share one job-local model configured for
 handshake forcing and one startup sweep. The ordinary and toggle plans
-include the local build cost. CoreMark-PRO loops has a
+include the local build cost. FP load squash runs `fpu_assembly_test` alone
+in each memory tier with a Verilator overlay for forced fall-through
+predictions. Its dedicated build gets 69 startup samples per tier, and
+the CPU and fetch builds continue to get 33 samples each. The FP load
+squash plan reserves 700 seconds per tier for setup, the local build, and
+the startup sweep. CoreMark-PRO loops has a
 340-minute exception for its single workload. The OpenSBI smoke boots stay
 single-test shards because cold OpenSBI boot before S-mode `main()` accounts
 for 97 percent of simulation time, so splitting test sections saves under two
@@ -5963,14 +5968,14 @@ start order. Manual runs and pull requests retain the full fan-out.
 A job runs one random-start sweep with a fixed allocation, shared by the build
 configurations of its programs, so the grouping of programs into jobs and the
 settings the workflow gives a job change how many samples each program gets.
-`tests/fixtures/ci_startup_samples.json` holds, for main at commit 031f7b698,
-the samples per build of every program of the ordinary and the toggle coverage
-matrix, and lists the programs that intentionally have no sweep.
+`tests/fixtures/ci_startup_samples.json` records the sample floors per build
+for each program in the ordinary and toggle coverage matrices, starting with
+main at commit 031f7b698. It also lists the programs that have no sweep.
 `tests/test_ci_job_order.py` plans the sweep of every job from the workflow's own
 step environment and fails when a program is missing from the fixture, loses
 its sweep, or plans fewer samples than its floor. `python3
-tests/test_ci_job_order.py` adds new programs to the fixture; it refuses to
-lower or drop a floor unless given `--allow-reduction`.
+tests/test_ci_job_order.py` adds new programs to the fixture and requires
+`--allow-reduction` to lower or drop a floor.
 
 The standalone legality sweep compares the decoder and the dispatch
 legality module (`vec_arith_legality`) with the installed Spike instruction
