@@ -1809,8 +1809,8 @@ Grouped by area; `--list-targets` shows each target's tasks.
 
 The files under [investigations](investigations/) contain companion tasks
 that still need a completed run and a measured CI budget, or a review of a
-failing trace. Run them from `formal/` so that source paths resolve. For
-example, from the repository root, run
+failing trace. Run them from `formal/`, the base for their `[files]` paths.
+For example, from the repository root, run
 
 ```sh
 ./scripts/frost.py run bash -c 'cd formal && sby -f -d /tmp/restore investigations/core_restore_wfi.sby core_restore_wfi_cover'
@@ -3200,7 +3200,10 @@ witness starts with both requests still available.
    path per line. SymbiYosys copies them into the task's source directory, and CI's
    reuse key holds these files, so a file the task reads without listing it
    is not in the key. Includes, `$readmemh` names and script reads name
-   listed files without a directory. SymbiYosys gives a register without an
+   listed files without a directory. Fast Python tests check active quoted
+   HDL includes recursively for every configuration under `formal/`. The
+   store completion cofactor runner generates its cone header from the
+   listed wrapper source. SymbiYosys gives a register without an
    initial value a free starting value, and makes undefined constants and
    undriven nets free inputs, only after the whole script. Every command line
    of every task's `[script]`, every inline `[file <name>.ys]` script, and
