@@ -125,8 +125,8 @@ async def test_event_deltas(dut: Any) -> None:
     await tick(pins=dict(mem_fu_to_adapter=mem))
     await tick(pins=dict(mem_adapter_result_pending=1))
     await tick(17, pins=dict(mem_fu_to_adapter=mem, mem_adapter_result_pending=1))
-    await tick(pins=dict(sq_check_valid=1, sq_all_older_addrs_known=1))
-    await tick(21, pins=dict(sq_check_valid=1))
+    await tick(pins=dict(sq_check_result_valid=1, sq_all_older_addrs_known=1))
+    await tick(21, pins=dict(sq_check_result_valid=1))
     await tick(22, pins=dict(sq_committed_empty=0))
     await tick(23, pins=dict(o_sq_mem_write_en=1))
     await tick(24, pins=dict(o_lq_mem_read_en=1))
@@ -151,7 +151,7 @@ async def test_event_deltas(dut: Any) -> None:
             o_fp_rs_empty=0,
             mem_fu_to_adapter=mem,
             mem_adapter_result_pending=1,
-            sq_check_valid=1,
+            sq_check_result_valid=1,
             lq_head_load_sq_disambig=1,
             sq_committed_empty=0,
             o_rob_count=32,
