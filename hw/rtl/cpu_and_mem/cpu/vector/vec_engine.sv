@@ -37,7 +37,7 @@
   sequences FP16/32/64 arithmetic, conversions and reductions. vec_crypto_exec
   gathers registered element groups for AES, SHA-2 and GHASH, and handles Zvbc
   carry-less multiplication. These auxiliary executors take exclusive ownership
-  of engine VRF ports while busy. Split issue can replace the integer
+  of engine VRF ports while busy. Split issue can replace an integer or crypto
   stream on its final VRF read. The caller checks the next descriptor's
   sources and retains older destination reservations through writeback. o_unsupported pulses for unrecognized
   encodings.
@@ -58,8 +58,8 @@
   the caller's i_rd_mask is held until the read address of its last group has
   been sampled; for FP, each live context holds its i_fp_rw_mask until its
   writes drain. The memory side orders its own VRF accesses against both. The
-  caller keeps the integer and crypto auxiliary executors' reservations for as
-  long as they are busy.
+  caller reserves integer and crypto operands through the last read and
+  destinations through the last write, including replaced streams.
 */
 module vec_engine #(
     parameter  int unsigned VLEN                  = 256,
@@ -85,6 +85,8 @@ module vec_engine #(
     output logic             o_int_stream_ready,
     output logic             o_int_final_read,
     output logic             o_int_finishing,
+    output logic             o_crypto_stream_ready,
+    output logic             o_crypto_final_read,
     output logic             o_fp_ready,
     input  logic [     31:0] i_fp_rw_mask = 32'hffffffff,
     input  logic [     31:0] i_fp_wr_mask = 32'hffffffff,
@@ -253,6 +255,8 @@ module vec_engine #(
       .i_vstart(i_vstart),
       .i_scalar(i_rs1),
       .o_idle(crypto_idle),
+      .o_stream_ready(o_crypto_stream_ready),
+      .o_final_read(o_crypto_final_read),
       .o_raddr(crypto_raddr),
       .i_rdata(rf_rdata_q),
       .o_we(crypto_we),

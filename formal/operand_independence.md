@@ -246,11 +246,17 @@ overlap active elements. Both ALU buffer traces capture at step 1, stall at
 step 2 and drain on a grant at step 3, retaining the original differing
 payload. These steps exclude the VCD's final clock-only frame.
 
-Crypto witnesses compare captured vs2 operands at actual writeback, restricted
-to the bits consumed by the operation: 64 for VCLMUL/H, 128 for AES, GHASH and
-SHA-256, and 256 for SHA-512. The unused upper bits of reset-free `a_q` do not
-participate. Every nonempty crypto completion cover requires differing
-captured operands, including the opcode loop for VCLMUL/H, VAESKF1/2 and VGHSH.
+The crypto proof compares the read and destination tags, valid bits,
+write strobes, addresses, enables and handoff controls across both copies.
+It allows replacement on the final read and during drain. Completion
+witnesses track an isolated instruction from idle through a write and
+return to idle. Replacement clears that witness. On the first valid
+VRF response, the first element must be active and the low 64 bits of
+the vs2 group being captured must differ between copies. Both copies
+must select the VRF. Scalar keys select lane zero even on restart.
+This comparison uses bits consumed by every form, including the first
+half of a split SHA-512 group. Every nonempty crypto completion cover
+requires this difference, including VCLMUL/H, VAESKF1/2 and VGHSH.
 The empty-length cover first completes a nonempty operation with differing
 captured operands, then completes the empty operation without a write.
 
@@ -260,12 +266,8 @@ SHA-512 covers require an actual write through `split_group`. Off-head covers
 complete VMV.X.S with differing captured results at each SEW, including hazard,
 port-ownership and CDB-grant stalls before completion.
 
-The crypto traces were checked against VRF reads and the production capture
-and extraction steps, independently tracking which operand bits had been
-initialized since acceptance. All 71 traces (23 at VLEN128, 24 each at VLEN256
-and VLEN512) contain a completed operation whose consumed captured operands
-differ. This includes all nine SHA-256 and all three VGMUL.VV witnesses, the
-AES encodings, both carry-less multiply opcodes, and SHA-512 at every VLEN.
+The first VRF response initializes the broadcast key and mask. In the
+split case the low half is captured before the high half triggers launch.
 
 The other cover operands were checked for the same use of uninitialized
 state. The integer executor captures the entire carry-mask register before

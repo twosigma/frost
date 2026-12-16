@@ -135,11 +135,6 @@ static inline __attribute__((always_inline)) void arch_restart(uint32_t word)
 
 static void arch_cases(void)
 {
-    /* Supply two groups even for the four-register restart at VLEN 128. */
-    uint64_t seed = 0x9e3779b97f4a7c15ull;
-    for (unsigned r = 0; r < 3; r++)
-        for (unsigned w = 0; w < 8; w++)
-            IMG(IMAGES_BASE)[16 * r + w] = vt_rand(&seed);
     vt_trap_install();
     vec_arch_signature.misa = VT_CSR_READ(misa);
     vec_arch_signature.vlenb = vt_vlenb();

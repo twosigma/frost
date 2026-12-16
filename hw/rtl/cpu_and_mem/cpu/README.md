@@ -1329,7 +1329,12 @@ source register, which may be unaligned to LMUL and must be outside the
 destination group. SHA-2 requires its destination to be disjoint from both
 sources. OP-VE rejects masked encodings, unsupported widths and partial
 groups with an illegal-instruction exception. The head checks the low two
-bits of architectural `vl` and `vstart` before retirement. The engine reads
+bits of architectural `vl` and `vstart` before retirement. A legal dispatch
+with an issue queue reservation may check them while older arithmetic drains.
+If arithmetic retires on that edge, the check uses the unchanged `vl` and the
+cleared `vstart` from that retirement. Other heads wait for the CSR updates.
+A pending CSR write or live memory head still blocks the check. A dispatch
+fault waits for the backend to drain. The engine reads
 all four elements of each source before writing the group, preserves prestart
 and tail elements, and uses a fixed sequence for a given instruction and
 configuration. Masked carry-less multiply suppresses only the destination write.
@@ -1826,17 +1831,16 @@ InvMixColumns in three fixed cycles, so the timing does not depend on the data.
 four 32-bit (SHA-256) or 64-bit (SHA-512) words: each round's sums use
 carry-save adders and one carry adder, and the two rounds, like the message
 schedule's two dependent word pairs, take four fixed cycles.
-`vec_crypto_exec` captures each AES, SHA-2 or GHASH operand group from a
-registered VRF read and publishes the result with one group byte-enable
-write. SHA-512 at VLEN 128 takes two 128-bit transfers in each direction,
-capturing both source halves before either destination half is written.
-Group selection and result formatting are registered separately from the
-arithmetic pipelines. Restart and tail boundaries remain four elements;
-carry-less multiplication retains its masked 64-bit element transfers.
-A single SHA-256 group (`vl=4`, `vstart=0`) uses the initial registered VRF
-read directly and registers its fixed first-group write from the SHA result.
-It releases the executor when that write completes. Other group geometries
-retain the general read, selection and write sequence.
+`vec_crypto_exec` issues one registered VRF read per group, or per 64-bit
+element for carry-less multiplication. It captures the first scalar AES key
+group once, including after a restart. Each read carries its destination and
+slice through operand extraction, the arithmetic pipeline and byte-enabled
+writeback. Including the arithmetic input registers, SHA-2 and GHASH take
+five stages, AES four and carry-less multiply three. The shorter pipelines
+delay their results so all writes return in order. Two adjacent instructions
+can share the [crypto pipeline](vector/README.md#crypto-groups) when the
+issue queue checks their layout and dependencies. SHA-512 at VLEN 128
+captures both source halves before writing either destination register.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
 physical one. Every write port has its own storage copy for every read port,
@@ -2017,9 +2021,10 @@ Integer multiply, MAC and reduction instructions can share
 [`vec_int_exec`'s pipeline](vector/README.md#integer-multiply-and-reduction)
 in issue order. Each MAC reserves its inputs until replacement or
 completion. Other streams release their inputs on the last VRF read.
-All destinations stay reserved through the last write. Other
-integer operations and `vec_crypto_exec` reserve all named registers for the
-duration of execution. Independent `vec_fp_exec` instructions
+Crypto uses the same source release rule except for split SHA-512 groups,
+which keep the full reservation. All destinations stay reserved through
+the last write. Other integer operations reserve all named registers
+for the duration of execution. Independent `vec_fp_exec` instructions
 can overlap in `vec_fp_contexts` (ordered and iterative FP instructions remain
 exclusive among FP contexts), exporting every live FP context's write and
 read/write masks through `vec_engine` alongside the group pipeline's pending

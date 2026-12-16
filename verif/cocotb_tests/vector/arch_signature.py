@@ -48,12 +48,13 @@ def operands() -> tuple[list[int], list[int], list[int]]:
     """Reconstruct three two-group inputs from vec_test.h's xorshift64* seed."""
     x = 0x9E3779B97F4A7C15
     data = []
-    for _ in range(24):
+    # main.c fills three 16-word images. The restart consumes two groups.
+    for _ in range(3 * 16):
         x ^= (x << 13) & MASK
         x ^= x >> 7
         x ^= (x << 17) & MASK
         data.append((x * 0x2545F4914F6CDD1D) & MASK)
-    return data[:8], data[8:16], data[16:]
+    return data[:8], data[16:24], data[32:40]
 
 
 def expected_results() -> dict[str, int]:
