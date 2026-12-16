@@ -171,7 +171,7 @@ class _Env:
     def check_written(
         self, expected_ranges: list[tuple[int, int]], first: int = 0
     ) -> None:
-        """Check each frame's accepted data lanes and exact status address and mask."""
+        """Check each frame's data lanes and every status attempt's address and mask."""
         wide = bool(self.dut.i_wide_mode.value)
         checksum = bool(self.dut.i_rx_csum_en.value)
         status_offset = 12 if wide and not checksum else 8
@@ -191,6 +191,11 @@ class _Env:
                     ) << (status % LINE), (
                         f"descriptor {index}: expected status at {status:#x}, got line {line:#x} mask {mask:#x}"
                     )
+                    assert not remaining, (
+                        f"descriptor {index}: missing {len(remaining)} bytes"
+                    )
+                    if r.get("withdrawn"):
+                        continue
                     break
                 assert r["kind"] == KIND_DATA, r
                 lanes = {line + i for i in range(LINE) if mask >> i & 1}
@@ -200,7 +205,6 @@ class _Env:
                 remaining -= lanes
             else:
                 raise AssertionError(f"missing status for descriptor {index}")
-            assert not remaining, f"descriptor {index}: missing {len(remaining)} bytes"
             before = self.posted[index]
             after = self.mem.read_bytes(base, 16)
             # Extended checksum writes repeat the buffer length in bytes 8-9.
