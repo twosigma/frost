@@ -828,9 +828,12 @@ The same benches rotate hits to the two sectors of way 0 around an accepted
 streaming DMA miss. It must first retry, allocate once in a spare way and
 release during traffic within 1,024 cycles. `frost_cluster_memory` repeats
 the check with production DMA ingress, a single outstanding probe and a
-24-cycle reply delay. The opt-in `coherence_home_progress_cpu` runs the
-ingress and the hart together during WFI. They allow 4,096 and 6,144 cycles
-respectively and check one correct external response per request.
+24-cycle reply delay. The bench seeds the AXI lines and the expected
+32-byte sectors from the same initial data, then checks DMA replies
+independently of AXI writebacks. The opt-in `coherence_home_progress_cpu`
+runs the ingress and the hart together during WFI. The two tests allow
+4,096 and 6,144 cycles respectively and check one correct external
+response per request.
 
 `coherence_l1d` checks that a row hit with seven peers produces eight hits
 even when the CPU reuses each read ID immediately after its response.
@@ -1212,7 +1215,10 @@ independent aligned integer loads of all four widths. It also exercises
 matching and unknown stores, partial-key aliases, buffer and translation
 vetoes, faults and misaligned loads. A rejected Normal SC exercises a younger
 hit on the delayed clear edge, tag reuse after flush, simultaneous fill and
-DMA invalidation, and reservation preservation until the trap.
+DMA invalidation, and reservation preservation until the trap. For both
+fast reads and tagged DDR reads, the bench checks that only an overlapping
+store from the selected SQ or drain port suppresses the L0 fill. The load
+must still complete with the returned data.
 
 `tomasulo_wrapper_shared_link` adds the CPU's shared link bank to the
 `tomasulo_wrapper_split_rs` configuration. It checks both CDB lanes when
