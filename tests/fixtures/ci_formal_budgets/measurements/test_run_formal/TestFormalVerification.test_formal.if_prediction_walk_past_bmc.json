@@ -13,6 +13,10 @@
       {
         "seconds": 491.459,
         "source": "local-complete-fetch-windows-composed"
+      },
+      {
+        "seconds": 396.0,
+        "source": "local-eight-record-budget-refresh"
       }
     ]
   }

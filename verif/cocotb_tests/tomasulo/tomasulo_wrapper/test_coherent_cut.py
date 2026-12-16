@@ -267,7 +267,7 @@ async def responses_cross_each_cut_edge(dut: Any) -> None:
 @cocotb.test()
 async def pending_store_blocks_same_sector_but_not_other_reads(dut: Any) -> None:
     """Check the pending-store interlock and unrelated-load progress."""
-    for holder in range(4):
+    for holder in range(len(dut.i_coherent_block_valid)):
         dut_if, _ = await setup_test(dut)
         dut.i_coherent_store_ready.value = 0
         dut.i_coherent_store_pending.value = 1

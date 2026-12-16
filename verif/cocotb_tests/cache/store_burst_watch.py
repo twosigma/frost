@@ -120,6 +120,7 @@ class StoreBurstWatch:
         self.hart = dut.cpu_and_memory_subsystem.cpu.hart
         self.cpu = self.hart.cpu_inst
         self.cache = self.hart.gen_coherent_tier.hart_cache.l1d
+        self.capacity = len(self.cache.o_block_valid)
         self.sq = self.cpu.u_tomasulo.u_sq
         self.wb = self.cpu.u_tomasulo.gen_store_wbuf.u_wbuf
         self.rob = self.cpu.u_tomasulo.u_rob
@@ -288,12 +289,12 @@ class StoreBurstWatch:
         assert int(c.tail_q.value) == (n > 1)
         atomic = int(c.o_atomic_live.value)
         if not atomic:
-            valid = sum(1 << ((self.head + i) % 4) for i in range(n))
+            valid = sum(1 << ((self.head + i) % self.capacity) for i in range(n))
             assert int(c.o_block_valid.value) == valid
         if n:
-            width = len(c.o_block_addr) // 4
+            width = len(c.o_block_addr) // self.capacity
             for i, record in enumerate(self.records):
-                slot = (self.head + i) % 4
+                slot = (self.head + i) % self.capacity
                 addr = (int(c.o_block_addr.value) >> (slot * width)) & (
                     (1 << width) - 1
                 )
@@ -349,7 +350,7 @@ class StoreBurstWatch:
             assert int(array.o_update_ready.value)
             self.hits["installed_beats"] += self.records.popleft().count
             self.hits["install"] += 1
-            self.head = (self.head + 1) % 4
+            self.head = (self.head + 1) % self.capacity
             self.install = None
         if (
             self.records
@@ -375,7 +376,7 @@ class StoreBurstWatch:
             )
             if not combined:
                 self.records.append(Sector(base))
-                assert len(self.records) <= 4
+                assert len(self.records) <= self.capacity
             record = self.records[-1]
             record.add(beat)
             if record.count == 32:
@@ -385,7 +386,9 @@ class StoreBurstWatch:
             self.records[0].sealed = True
         if int(c.store_acquire.value) and int(c.pair_acquire_q.value):
             # Look-ahead may acquire a pair behind the current head.
-            age = (int(c.store_buffer.i_acquire_index.value) - self.head) % 4
+            age = (
+                int(c.store_buffer.i_acquire_index.value) - self.head
+            ) % self.capacity
             lower, upper = self.records[age], self.records[age + 1]
             assert lower.address % 64 == 0 and lower.address + 32 == upper.address
             assert lower.mask == upper.mask == (1 << 32) - 1

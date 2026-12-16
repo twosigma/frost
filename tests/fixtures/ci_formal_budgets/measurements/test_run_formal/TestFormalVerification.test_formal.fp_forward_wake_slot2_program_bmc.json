@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_program_bmc]": {
     "seconds": 899.94,
-    "source": "local-issue-repair"
+    "source": "local-issue-repair",
+    "observations": [
+      {
+        "seconds": 798.0,
+        "peak_bytes": 7001337856,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

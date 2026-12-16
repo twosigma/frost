@@ -1,11 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_cached_hold_bmc]": {
-    "seconds": 23,
-    "source": "local-load-store-regression",
+    "seconds": 32.06,
+    "peak_bytes": 443727872,
+    "source": "local-eight-record-peak-refresh",
     "observations": [
       {
         "seconds": 16.0,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 23,
+        "source": "local-load-store-regression"
       }
     ]
   }

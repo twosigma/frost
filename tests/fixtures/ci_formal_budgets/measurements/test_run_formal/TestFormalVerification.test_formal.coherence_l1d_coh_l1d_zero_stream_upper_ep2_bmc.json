@@ -8,6 +8,15 @@
       {
         "seconds": 644.08,
         "source": "ci-46807564232"
+      },
+      {
+        "seconds": 1014.0,
+        "source": "local-eight-record-peak-refresh",
+        "peak_bytes": 679354368
+      },
+      {
+        "seconds": 841.0,
+        "source": "local-eight-record-budget-refresh"
       }
     ]
   }

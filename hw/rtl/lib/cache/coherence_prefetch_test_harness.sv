@@ -130,7 +130,10 @@ module coherence_prefetch_test_harness #(
       .o_d(home_d),
       .o_fast_valid(home_fast_valid),
       .i_fast_ready(home_fast_ready),
-      .o_fast_d(home_fast_d)
+      .o_fast_d(home_fast_d),
+      // No completion reserve (OTHER_COMPLETIONS is zero), so no U to count.
+      .i_u_taken(1'b0),
+      .i_u_q('0)
   );
   assign d_ready[0] = 1'b0;
   coherence_d_arbiter #(

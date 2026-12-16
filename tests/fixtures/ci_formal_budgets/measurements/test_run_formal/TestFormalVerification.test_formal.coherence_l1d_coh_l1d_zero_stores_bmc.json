@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_stores_bmc]": {
+    "seconds": 3110.78,
+    "peak_bytes": 1093001216,
+    "source": "local-r3-merge-refresh"
+  }
+}

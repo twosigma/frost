@@ -1,0 +1,8 @@
+{
+  "local-grant-history-mem-store-stream": {
+    "description": "All 36 coherence_grant_history tasks run individually through pytest tests/test_run_formal.py -m formal in 13.75 GB containers on 2026-12-08 with safety: abc bmc3 restored on the merged store-streaming tree (at most two containers running concurrently, no reuse markers); seconds records full container wall time and memory_peak_bytes records container cgroup memory.peak.",
+    "sby_sha256": {
+      "coherence_grant_history": "1198baf06291c861158b367df9216f5f5bb4c5781fc3d4598e7860b49b307ade"
+    }
+  }
+}

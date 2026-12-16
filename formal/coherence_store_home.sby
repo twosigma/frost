@@ -11,6 +11,9 @@ cover_conflict covers conflict deep compact_covers
 bmc_pressure bmc pressure deep first_watch direct_bmc
 bmc_pressure_second bmc pressure deep second_watch direct_bmc
 cover_pressure covers pressure deep compact_covers
+bmc_wide bmc wide deep first_watch compact_wide_bmc
+bmc_wide_second bmc wide deep second_watch compact_wide_bmc
+cover_wide covers wide deep compact_covers
 link_bmc_siblings bmc siblings linked ordinary_link first_watch linked_bmc
 link_bmc_siblings_second bmc siblings linked ordinary_link second_watch linked_bmc
 link_bmc_pressure bmc pressure deep_link linked first_watch
@@ -39,19 +42,30 @@ ordinary_link: depth 300
 deep_link: depth 420
 cover_conflict: depth 233
 cover_pressure: depth 235
+cover_wide: depth 240
 link_cover_pressure: depth 250
 timeout 2400
 compact_covers: timeout 900
 cover_free_siblings: timeout 2340
 cover_free_pressure: timeout 5520
+cover_wide: timeout 2400
 bmc: timeout 900
+bmc_wide: timeout 1200
+bmc_wide_second: timeout 1200
 bmc_free_siblings: timeout 3600
 free_pressure: timeout 3600
 bmc: aigsmt boolector
 free_bmc: aigsmt boolector
 
+cover_pressure: timeout 960
+link_bmc_pressure: timeout 960
+link_bmc_pressure_second: timeout 960
+link_cover_pressure: timeout 960
 [engines]
 direct_bmc: abc bmc3
+# Keep both exhaustive watched-byte cases and their 360-frame bound; compact
+# the combinational AIG before constructing the bounded SAT instance.
+compact_wide_bmc: abc dc2; bmc3 -g
 linked_bmc: abc bmc3 -c
 link_bmc_pressure: abc bmc3
 link_bmc_pressure_second: abc bmc3
@@ -74,6 +88,7 @@ read -formal -sv coherence_store_home_formal.sv
 rows: chparam -set SECTOR_CASE 1 coherence_store_home_formal
 conflict: chparam -set SECTOR_CASE 2 coherence_store_home_formal
 pressure: chparam -set PRESSURE 1 coherence_store_home_formal
+wide: chparam -set WIDE 1 coherence_store_home_formal
 free_deep: chparam -set PRESSURE 1 coherence_store_home_free_cover_wrapper
 free_deep: chparam -set MEM_STALL 2 coherence_store_home_free_cover_wrapper
 free_pressure: chparam -set FIXED_ORDER 1 coherence_store_home_free_cover_wrapper
@@ -134,6 +149,8 @@ bmc_conflict: select -assert-count 17 t:$check r:FLAVOR=assert %i
 bmc_conflict_second: select -assert-count 17 t:$check r:FLAVOR=assert %i
 bmc_pressure: select -assert-count 16 t:$check r:FLAVOR=assert %i
 bmc_pressure_second: select -assert-count 16 t:$check r:FLAVOR=assert %i
+bmc_wide: select -assert-count 16 t:$check r:FLAVOR=assert %i
+bmc_wide_second: select -assert-count 16 t:$check r:FLAVOR=assert %i
 link_bmc_siblings: select -assert-count 33 t:$check r:FLAVOR=assert %i
 link_bmc_siblings_second: select -assert-count 33 t:$check r:FLAVOR=assert %i
 link_bmc_pressure: select -assert-count 33 t:$check r:FLAVOR=assert %i
@@ -147,7 +164,11 @@ compact_covers: chformal -assert -remove
 compact_covers: setattr -unset keep
 compact_covers: techmap
 compact_covers: opt -fast -keepdc
-compact_covers: abc
+cover_conflict: abc -exe "stdbuf -o0 yosys-abc"
+cover_pressure: abc -exe "stdbuf -o0 yosys-abc"
+link_cover_pressure: abc -exe "stdbuf -o0 yosys-abc"
+# Flush ABC replies to the interactive pipe before Yosys waits for them.
+cover_wide: abc -exe "stdbuf -o0 yosys-abc"
 compact_covers: opt -keepdc -mux_bool -fine
 compact_covers: setundef -undriven -anyseq
 compact_covers: select -assert-count 4 t:$check r:FLAVOR=cover %i

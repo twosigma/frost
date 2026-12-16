@@ -274,8 +274,9 @@ always_ff @(posedge i_clk)
     if (hart.store_pop && hart.store_count == 1)
       p_sc_pop_twin_ready : assert (!hart.store_twin_pending);
     p_sc_store_ring :
-    assert(hart.store_count<=4 && hart.f_store_next==2'(hart.store_head_index+
-        2'(hart.store_count)));
+    assert(hart.store_count<=L1dStoreRecords &&
+        hart.f_store_next==L1dStoreIdxBits'(hart.store_head_index+
+            L1dStoreIdxBits'(hart.store_count)));
     if (hart.phase_q == 4)
       p_route_freeze_operation :
       assert (hart.operation_q == 2 || hart.operation_q == 4 || hart.operation_q == 9);

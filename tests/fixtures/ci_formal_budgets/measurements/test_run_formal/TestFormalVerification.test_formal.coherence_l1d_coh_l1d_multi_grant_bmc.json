@@ -12,6 +12,11 @@
         "seconds": 395.88,
         "source": "local-parallel-4cpu",
         "parallel_workers": 4
+      },
+      {
+        "seconds": 301.0,
+        "peak_bytes": 682450944,
+        "source": "local-eight-record-peak-refresh"
       }
     ]
   }

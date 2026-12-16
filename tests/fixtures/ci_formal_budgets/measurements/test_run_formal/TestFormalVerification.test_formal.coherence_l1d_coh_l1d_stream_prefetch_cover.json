@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_prefetch_cover]": {
     "seconds": 356.47,
-    "source": "ci-46807564232"
+    "source": "ci-46807564232",
+    "observations": [
+      {
+        "seconds": 169.0,
+        "source": "local-eight-record-grant-refresh",
+        "peak_bytes": 1775374336
+      }
+    ]
   }
 }

@@ -7,6 +7,11 @@
       {
         "seconds": 75,
         "source": "recorded-local-grant-histories"
+      },
+      {
+        "seconds": 48.75,
+        "source": "local-grant-history-mem-store-stream",
+        "memory_peak_bytes": 972345344
       }
     ]
   }

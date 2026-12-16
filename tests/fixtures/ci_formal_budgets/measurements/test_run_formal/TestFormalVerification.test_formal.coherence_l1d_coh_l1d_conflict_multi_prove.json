@@ -15,6 +15,7 @@
         "as_run_allowance_seconds": 600,
         "run": "closure-formal-155"
       }
-    ]
+    ],
+    "peak_bytes": 264507392
   }
 }

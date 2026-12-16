@@ -8,6 +8,11 @@
         "source": "recorded-local-l1d-followups"
       },
       {
+        "seconds": 3046.0,
+        "peak_bytes": 1532022784,
+        "source": "local-eight-record-peak-refresh"
+      },
+      {
         "seconds": 2457.271,
         "source": "local-integrated-l0-buffer-main-refresh"
       }
