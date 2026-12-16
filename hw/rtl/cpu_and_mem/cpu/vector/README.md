@@ -139,3 +139,40 @@ responses, operand readiness and completion acceptance. The standalone
 gather reads and checks release through the last capture. The
 `vec_unit_offhead_v*` tests run an eight-register store followed by a masked
 store and a scalar extraction at each supported VLEN.
+
+## Integer multiply and reduction
+
+`vec_int_exec` sends a 64-bit beat each cycle across register boundaries.
+The VRF output register holds the incoming word while the executor holds
+the current word. The first beat uses that incoming word directly. A
+widening MAC fetches the next old destination at the halfway point of the
+narrow source word. The mask is captured on the first beat. Each product
+carries its destination register, slice, active bytes and any wide addend
+through the multiplier. A reduction starts from the scalar seed and writes
+only the low element on the final return. The standalone
+executor skips whole input registers on a multiply restart. CPU dispatch
+traps nonzero `vstart` for these multiplies, MACs and reductions.
+
+The vector issue queue records source and destination groups and stream
+eligibility at insertion. A registered check on the waiting head lets a
+nonempty stream starting at zero follow another such stream on the same
+edge as the older instruction's last read. Explicit sources, including
+the reduction seed and `v0` when masked, must be clear of earlier writes.
+When an instruction needs its old destination, that input must also be
+clear. One case allows a MAC to reuse the current multiplier's destination
+before all its words have returned. Both traversals must start at the
+same register and agree on widening. If a register holds L input beats,
+the last write to it follows its first read by at most L - 1 + 10 cycles.
+The producer must therefore span at least L + 10 beats. Any older pending
+write to the same group blocks this reuse.
+
+From the last VRF address, a product takes ten cycles to write and a
+reduction takes nine. The queue tracks all draining destinations for
+those intervals, even after another instruction takes over the read
+ports. A one-beat reduction immediately following a multiply waits for
+the final write to avoid a collision. This also keeps writes to the same
+destination in program order. A MAC keeps its combined read and write
+reservation until another owner replaces it or it completes. Other streams
+release source-only registers after the last read. Draining destinations
+remain protected. Loads, store gathers and vector-to-scalar reads observe
+the outstanding destination reservations. Retired work survives a flush.

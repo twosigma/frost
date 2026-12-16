@@ -29,6 +29,11 @@ their own operand-independent latency requirement and are included here.
 | `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. The proofs also keep the idle FP executor's contexts, beats and lane entries empty, so the cover tasks replace both FP lanes and the ordered-sum adder with the same idle stand-ins. |
 | `zvkt_vtox` | Off-head VMV.X.S at VLEN 128/256/512: oldest-tag selection, older-ROB/backend hazards, the production port-4 arbiter, data capture and CDB grant. Compares state, acceptance, port-4 request/grant, read enable, active read address, completion valid/tag, grant completion and local idle. Independent port-4 data can change every cycle. |
 
+The integer executor proof uses standalone issue. It checks the read
+pipeline, product strobes and final-read tracking for an instruction
+accepted while idle. Overlapping issue by the vector queue is outside
+this proof. The group proof holds the auxiliary pipes empty.
+
 The off-head target includes a source projection of `vec_unit.sv`'s complete
 `OV_*` region and its two helper functions. The formal runner and a fast test
 require identical executable tokens; the projection retains the actual state
@@ -39,7 +44,8 @@ All six off-head task reuse keys include both `vec_unit.sv` and
 fixtures also stage both files, so changes to either invalidate those keys.
 Pending tags, per-tag VMV.X.S metadata, older-ROB metadata, backend write masks,
 memory and head-service requests and read strobes, head-service state, CDB grants
-and flush controls are equal symbolic boundary inputs. Each copy instantiates
+and flush controls are equal symbolic boundary inputs. The arithmetic
+write mask includes all draining integer destinations. Each copy instantiates
 the production port-4 arbiter, including retained read ownership. The four
 metadata flags are zero for VMV.X.S; SEW and vs2
 remain symbolic. VRF port-4 data are free independently. An address comparison

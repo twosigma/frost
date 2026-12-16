@@ -1081,8 +1081,8 @@ module vec_head_mmu #(
       ((i_vl != vl_q) || (i_vtype != vtype_q) || (i_vstart != vstart_q) ||
        (i_translate != translate_q) || (i_eff_priv_u != eff_priv_u_q) ||
        (i_sum != sum_q) || (i_mxr != mxr_q) || (i_pm_mode != pm_mode_q));
-  // Any partial flush conservatively restarts unpublished preparation. A cold
-  // descriptor keeps a WAIT bubble; a cached one already compared its candidate. A started
+  // A forwarded partial flush cancels unpublished preparation. Only a cold
+  // descriptor needs a WAIT bubble. The cached candidate was checked. A started
   // element run is never unpublished preparation: only a full flush or fatal
   // stop ends it, and a head mismatch holds it (midrun_mismatch_hold below).
   assign prepare_cancel = preparing_q && !run_started_q &&
