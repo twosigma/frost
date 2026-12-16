@@ -103,7 +103,7 @@ static const uint8_t expected_tests[EXT_COUNT] = {
     [EXT_ZICOND] = 8,
     [EXT_ZBKB] = 8,
     [EXT_ZIHINTPAUSE] = 2,
-    [EXT_MMODE] = 23,
+    [EXT_MMODE] = 25,
 };
 
 /* Test result tracking */

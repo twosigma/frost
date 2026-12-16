@@ -62,6 +62,13 @@ Close the remaining vector losses against scalar at VLEN 128, 256 and 512
 in [`vec_perf_bench`](sw/apps/vec_perf_bench/README.md). Keep the required
 comparisons and remove [exceptions](sw/apps/vec_perf_bench/known_slower.json)
 as the pairs recover.
+
+Target `>=80%` useful-work hardware utilization for each supported vector
+and vector-crypto datatype and instruction class. Divide useful active-lane
+or beat cycles by total lane or beat capacity over the full loop window
+(per-cycle capacity times loop cycles). Include inter-group serialization
+and final drain stalls in the window.
+
 Widen the integer datapath, pipeline admission for auxiliary integer and
 cryptographic operations that wait for an idle engine, and serve vector
 hits from the local L1D with continuous sector delivery and the same
@@ -70,6 +77,13 @@ Narrow LMUL-wide dependency reservations to the referenced register for
 single-register mask and selector operands. Include the `vcompress.vm`
 selector, `vs1` and `vs2` of mask-logical instructions, `vs2` of `viota.m`
 and `vmsbf.m`, and `vs1` of `OP-VE`.
+
+After these vector improvements land, check end-to-end throughput alongside
+`vec_perf_bench`. Run `llama.cpp`/`ggml` with `stories15m` and one worker on
+physical hardware running Linux. Compare baseline and updated token
+generation rates in tokens/s for each supported quantization format,
+including `Q4_0`, packed Q4 and `Q8_0`. Keep the hardware, model, prompt and
+generation settings fixed within each comparison.
 
 ## SMP
 
