@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_four_value_0_w3]": {
-    "seconds": 2597.18,
-    "source": "ci-46749865194"
+    "seconds": 7116.0,
+    "peak_bytes": 1272639488,
+    "source": "local-r3-merge-refresh"
   }
 }

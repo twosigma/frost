@@ -158,6 +158,16 @@ FIXTURE_PROOFS = {
         PROBE_BOUNDARY_PROOF
     ),
     **{
+        f"tests/test_coherence_l1d_lemma_mutations.py::{case}": (
+            ROOT / "formal/coherence_l1d.sby"
+        )
+        for case in (
+            "test_buffer_lemmas_reject_unrecorded_allocation_sector",
+            "test_zero_control_with_lemmas_rejects_cross_block_upper",
+            "test_zero_stream_line_with_lemmas_rejects_cross_block_upper",
+        )
+    },
+    **{
         f"tests/test_predictor_mutations.py::test_predictor_rejects_difference[{case}]": (
             ROOT / "formal" / f"{mutation.proof}.sby"
         )

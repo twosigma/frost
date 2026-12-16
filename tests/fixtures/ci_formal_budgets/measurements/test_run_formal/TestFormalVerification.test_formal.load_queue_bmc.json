@@ -10,6 +10,11 @@
       {
         "seconds": 989.731,
         "source": "local-aligned-integer-loads"
+      },
+      {
+        "seconds": 926.0,
+        "peak_bytes": 1387044864,
+        "source": "local-eight-record-peak-refresh"
       }
     ]
   }

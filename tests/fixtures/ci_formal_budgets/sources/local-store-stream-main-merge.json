@@ -1,0 +1,5 @@
+{
+  "local-store-stream-main-merge": {
+    "description": "Successful runner invocations (tests/test_run_formal.py --target <target> --task <task>) in the pinned CI image on 2026-12-11, on the merge of the store streaming work with main 0af9c95f3, at most two at a time. Each value is the whole-invocation wall clock."
+  }
+}

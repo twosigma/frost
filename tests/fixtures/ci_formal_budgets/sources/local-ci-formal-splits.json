@@ -1,0 +1,5 @@
+{
+  "local-ci-formal-splits": {
+    "description": "Successful pinned-container SymbiYosys runs on 2026-12-07 for the split multi-endpoint L1D, free-stream L1D, four-vs-eight store-record equivalence and store-boundary tasks. Each figure records the measured wall-clock seconds with no proof reuse enabled."
+  }
+}

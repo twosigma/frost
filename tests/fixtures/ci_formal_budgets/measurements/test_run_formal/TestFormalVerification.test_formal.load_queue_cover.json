@@ -6,6 +6,15 @@
       {
         "seconds": 566.4,
         "source": "local-dispatch-repair"
+      },
+      {
+        "seconds": 576.0,
+        "source": "local-eight-record-peak-refresh",
+        "peak_bytes": 1009758208
+      },
+      {
+        "seconds": 431.0,
+        "source": "local-eight-record-budget-refresh"
       }
     ]
   }

@@ -29,8 +29,8 @@ L1D = Path("hw/rtl/lib/cache/coherence_l1d.sv")
 MUTATION_TIMEOUT_S = 900
 MUTATIONS = {
     "lookahead_turn": (
-        "assign look_ready = look_available && !(read_waiting_q && store_read_turn_q);",
-        "assign look_ready = 1'b0 && look_available && !(read_waiting_q && store_read_turn_q);",
+        "assign look_ready = look_available &&",
+        "assign look_ready = 1'b0 && look_available &&",
         "p_look_progress",
     ),
     "borrowed_grant": (

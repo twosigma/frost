@@ -6,6 +6,11 @@
       {
         "seconds": 9.12,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 19.33,
+        "peak_bytes": 440152064,
+        "source": "local-eight-record-peak-refresh"
       }
     ]
   }

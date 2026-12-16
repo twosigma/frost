@@ -65,7 +65,7 @@ class Bench:
     def _request(self) -> None:
         d = self.dut
         ident = int(d.i_req_id.value)
-        assert ident not in self.live and not self.stale
+        assert ident not in self.live
         self.live.add(ident)
         write = bool(d.i_req_write.value)
         ch = "aw" if write else "ar"
@@ -119,7 +119,20 @@ class Bench:
 
     def _responses(self, result: dict[str, int], inject_unowned_r: bool) -> None:
         d = self.dut
-        if int(d.i_axi_rst.value):
+        cpu_reset = bool(d.i_rst.value)
+        fabric_reset = bool(d.i_axi_rst.value)
+        req_id = int(d.i_req_id.value)
+        issue_channels = ("aw", "w") if int(d.i_req_write.value) else ("ar",)
+        # Check readiness before this edge releases IDs or issue slots.
+        # Live IDs include stale fabric transactions and buffered replies.
+        expected_ready = (
+            not (cpu_reset or fabric_reset)
+            and req_id not in self.live
+            and (not self.stale or bool(d.i_req_drain.value))
+            and all(channel not in self.issue for channel in issue_channels)
+        )
+        assert result["req_ready"] == expected_ready, (req_id, self.live, self.stale)
+        if fabric_reset:
             # The response flops clear on this edge. Their old values can
             # predate this bench, including at randomized power-up.
             self.live.clear()
@@ -135,9 +148,7 @@ class Bench:
         # Check idle before retiring a visible response, even on CPU-only reset.
         assert result["idle"] == (not self.live)
         self._publish(result)
-        if self.stale:
-            assert not result["req_ready"]
-        if not int(d.i_rst.value):
+        if not cpu_reset:
             expected_capture = (
                 int(d.i_axi_rvalid.value)
                 and result["axi_rready"]
@@ -145,7 +156,7 @@ class Bench:
                 and int(d.i_axi_rid.value) not in self.stale
             )
             assert result["read_resp_capture"] == expected_capture
-        if int(d.i_rst.value):
+        if cpu_reset:
             for ident, _, _ in self.buffer.values():
                 self.live.remove(ident)
             self.buffer.clear()
@@ -299,6 +310,7 @@ class Bench:
         size: int,
         *,
         write: bool = False,
+        drain: bool = False,
         cache: int = 0,
         prot: int = 3,
         data: int = 0,
@@ -308,6 +320,7 @@ class Bench:
         for _ in range(80):
             s = await self.step(
                 req_valid=1,
+                req_drain=int(drain),
                 req_id=ident,
                 req_addr=addr,
                 req_size=size,
@@ -497,12 +510,15 @@ async def drain_cannot_reuse_a_stale_id(dut: Any) -> None:
     await b.step(rst=1)
     assert not (await b.step(rst=0, req_id=6))["req_ready"]
     assert not (await b.step(req_drain=1, req_id=5))["req_ready"]
-    await b.request(6, 0x80000040, 6)
-    assert (await b.step(req_drain=0))["axi_arid"] == 6
+    await b.request(6, 0x80000040, 6, drain=True)
+    s = await b.step()
+    assert s["axi_arvalid"] and s["axi_arid"] == 6
+    assert not (await b.step())["req_ready"]
     await b.read_response(6, 0xCAFE)
     s = await b.step()
     assert s["resp_valid"] and s["resp_id"] == 6 and s["resp_rdata"] == 0xCAFE
     assert not s["idle"] and not s["req_ready"]
+    assert not (await b.step(req_drain=0, req_id=5))["req_ready"]
     await b.read_response(5, 0xBAD)
     s = await b.step()
     assert s["idle"] and s["req_ready"] and not s["resp_valid"]

@@ -36,8 +36,8 @@ module lq_capture_equiv #(
 ) (
     input logic i_coherent_cut_hold,
     input logic [riscv_pkg::XLEN-1:0] i_coherent_cut_addr,
-    input logic [3:0] i_coherent_block_valid,
-    input logic [3:0][riscv_pkg::XLEN-1:0] i_coherent_block_addr,
+    input logic [7:0] i_coherent_block_valid,
+    input logic [7:0][riscv_pkg::XLEN-1:0] i_coherent_block_addr,
     input logic i_coherent_atomic_protected,
     input logic i_clk,
     input logic i_rst_n,
@@ -354,7 +354,7 @@ module lq_capture_equiv #(
   logic reference_sector_hold;
   always_comb begin
     reference_sector_hold = 1'b0;
-    for (int holder = 0; holder < 4; holder++)
+    for (int holder = 0; holder < 8; holder++)
     reference_sector_hold |= i_coherent_block_valid[holder] &&
           p_stage_address[riscv_pkg::XLEN-1:5] ==
           i_coherent_block_addr[holder][riscv_pkg::XLEN-1:5];

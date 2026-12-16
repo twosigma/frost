@@ -6020,6 +6020,32 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for fills in (4, 2)
     },
+    "coherence_cluster_fill_cycle_8": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GL1D_MISSES=8",
+            "-GHOME_FILLS=4",
+            "-GHOME_CACHE_BYTES=2048",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_cluster_fill_cycle",
+        hdl_toplevel_module="coherence_cluster_test_harness",
+        description="Store and three seated DMA readers with eight L1D endpoints and four home fills",
+    ),
+    "coherence_cluster_completion_reserve": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GL1D_MISSES=8",
+            "-GHOME_FILLS=4",
+            "-GHOME_CACHE_BYTES=2048",
+            "-GHOME_COMPLETIONS=10",
+            "-GHOME_PREFETCH_SLOTS=0",
+            "-GHOME_RESULTS=1",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_cluster_completion_reserve",
+        hdl_toplevel_module="coherence_cluster_test_harness",
+        description="Head store admission past seven DMA readers of three borrowed stores, "
+        "with the fewest home completions the hart's completion reserve allows",
+    ),
     **{
         f"coherence_home_progress{suffix}": CocotbRunConfig(
             verilator_extra_args=(
@@ -6029,6 +6055,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-GHOME_CACHE_BYTES=8192",
                 "-GHOME_FILLS=2",
                 f"-GHOME_COMPLETIONS={slots}",
+                # Exercise a saturated home with no DMA throttling.
+                "-GHART_COMPLETION_RESERVE=0",
             ),
             python_test_module="cocotb_tests.cache.test_coherence_home_progress",
             hdl_toplevel_module="coherence_cluster_test_harness",
@@ -9388,7 +9416,6 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "coherence_home_array_reset_uram_fast",
         "coherence_home_array_reset_uram_sweep",
         "coherence_home_equal",
-        "coherence_home_service_counters",
         "coherence_l1d_stream_2",
         "coherence_l1d_stream_8",
         "coherence_line_client",
@@ -9570,11 +9597,13 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "sfence_operand_store",
         "test_memerr_decerr_rd_preserved_retry",
         "tomasulo_perf_counters",
+        "vec_vrf_read_arbiter",
     }
 )
 # The VLEN 256/512 FP executor sweeps share D and E.
 UNIT_TESTS_IN_JOB_D = frozenset(
     {
+        "coherence_home_service_counters",
         "coherence_l1d_zero_two_set",
         "coherence_l1d_zero_two_set_store",
         "coherent_cpu_faults",
@@ -9594,6 +9623,7 @@ UNIT_TESTS_IN_JOB_D = frozenset(
 )
 UNIT_TESTS_IN_JOB_E = frozenset(
     {
+        "coherent_cut_fabric",
         "frost_reset_release_vcu118",
         "perf_vector_and_store_accounting",
         "platform_no_cached_tier",

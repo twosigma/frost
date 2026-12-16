@@ -61,7 +61,8 @@ Python checks live here, outside ACT discovery and reference selection.
 The independent VM signature tests below check the profile selection and
 the low RAM oracle for separate DDR programs. They add no ACT references.
 
-Fast tests also check the vector companions' profiles and signature.
+Fast tests also check the vector companions' profiles and signature, and
+compare the crypto interrupt firmware's known answers with the vector oracle.
 Select `vec_arch_test_v256` or `vec_arch_test_v128` in the cocotb runner.
 """
 
@@ -2340,6 +2341,35 @@ def vector_oracle(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
     return importlib.import_module("cocotb_tests.vector.arch_signature")
+
+
+def test_vector_crypto_firmware_answers(vector_oracle: Any) -> None:
+    """Compare each active word in the firmware table with the scalar models."""
+    source = (REPO_ROOT / "sw/apps/vec_crypto_irq_test/main.c").read_text()
+    table = re.search(
+        r"\banswers\s*\[\s*\]\s*\[\s*4\s*\]\s*=\s*\{(.*?)\}\s*;", source, re.S
+    )
+    assert table is not None, "missing firmware known-answer table"
+    rows = re.findall(r"\{([^{}]*)\}", table.group(1))
+    cases = (
+        ("CLMUL", 4),
+        ("SHA512-MS", 4),
+        ("SHA512-CH", 4),
+        ("SHA512-CL", 4),
+        ("SHA256-MS", 2),
+        ("SHA256-CH", 2),
+        ("SHA256-CL", 2),
+    )
+    expected = vector_oracle.expected_results()
+    for (name, active_words), row in zip(cases, rows, strict=True):
+        actual = [
+            int(word.strip().lower().removesuffix("ull"), 0)
+            for word in row.strip().removesuffix(",").split(",")
+        ]
+        assert actual == [
+            (expected[name] >> (64 * w)) & vector_oracle.MASK
+            for w in range(active_words)
+        ], name
 
 
 @pytest.mark.parametrize("bits", (32, 64, 128, 256))

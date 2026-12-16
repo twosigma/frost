@@ -1,0 +1,8 @@
+{
+  "local-completion-reserve": {
+    "description": "Successful complete runner invocations of the coherence_d_fast_path cover task in the pinned frost image on 2026-12-11, after the completion reserve's covers were added, with at most two containers running concurrently; elapsed time includes invocation startup and artifact validation.",
+    "sby_sha256": {
+      "coh_d_fast_path_cover": "7dbd7c035909613c42e185abfc7ff027c2a68ccce296fdea35addac815e889e6"
+    }
+  }
+}

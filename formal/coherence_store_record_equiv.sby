@@ -1,0 +1,71 @@
+[tasks]
+buf_equiv_3_prove buf buf3
+buf_equiv_4_prove buf buf4
+l1d_equiv_3_bmc l1d l1d3
+l1d_equiv_4_bmc l1d l1d4
+
+[options]
+buf: mode prove
+buf: timeout 600
+buf: aigsmt boolector
+l1d: mode bmc
+l1d: depth 14
+l1d: timeout 600
+l1d: aigsmt boolector
+
+[engines]
+buf: abc pdr
+l1d: abc bmc3 -c
+
+[script]
+read -sv cache_perf_pkg.sv coherence_pkg.sv
+read -sv coherence_read_stream.sv
+read -sv coherence_store_buffer.sv
+l1d: read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
+l1d: read -sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv
+l1d: read -sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv
+l1d: read -sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_array.sv
+l1d: read -sv coherence_l1d.sv
+read -formal -sv -noautowire coherence_store_record_equiv_formal.sv
+buf3: chparam -set MAX_PUSHES 3 coherence_store_buffer_equiv_formal
+buf4: chparam -set MAX_PUSHES 4 coherence_store_buffer_equiv_formal
+buf: hierarchy -top coherence_store_buffer_equiv_formal
+l1d3: chparam -set MAX_PUSHES 3 -set CACHE_BYTES 64 -set MISSES 1 coherence_l1d_record_equiv_formal
+l1d4: chparam -set MAX_PUSHES 4 -set CACHE_BYTES 128 -set MISSES 3 coherence_l1d_record_equiv_formal
+l1d: hierarchy -top coherence_l1d_record_equiv_formal
+script free_undefined.ys
+buf: prep -flatten -top coherence_store_buffer_equiv_formal
+buf: select -assert-count 54 t:$check r:FLAVOR=assert %i
+l1d: prep -flatten -top coherence_l1d_record_equiv_formal
+l1d3: select -assert-count 50 t:$check r:FLAVOR=assert %i
+l1d4: select -assert-count 118 t:$check r:FLAVOR=assert %i
+memory_map
+opt
+techmap
+opt -fast
+setundef -anyseq
+opt_clean
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+coherence_store_record_equiv_formal.sv
+free_undefined.ys

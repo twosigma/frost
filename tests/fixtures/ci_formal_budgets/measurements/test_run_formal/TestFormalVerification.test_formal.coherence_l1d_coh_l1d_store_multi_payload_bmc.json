@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_store_multi_payload_bmc]": {
-    "seconds": 928.19,
-    "source": "ci-46749865194"
+    "seconds": 894.0,
+    "source": "local-eight-record-budget-refresh",
+    "observations": [
+      {
+        "seconds": 929.0,
+        "source": "local-eight-record-peak-refresh",
+        "peak_bytes": 1191276544
+      }
+    ]
   }
 }

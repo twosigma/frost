@@ -50,12 +50,15 @@ class DirtyStream(StreamPrivate):
     ) -> None:
         """Send a GrantS with the specified payload and error bit."""
         ep, request = self.requests[index]
+        self.owners[ep].error = error
+        if error:
+            self.owners[ep].error_payload = data
         await self.set(
             i_g_valid=1,
             i_g=pack(
                 (3, 0),
                 (9, request[1]),
-                (6, ep),
+                (6, self.tid(ep)),
                 (self.p, request[2]),
                 (256, data),
                 (1, error),
@@ -198,10 +201,20 @@ async def installed_hint_evicted_before_attached_retry(dut: Any) -> None:
         )
         await b.issue(3, target, kind=kind)
         await b.issue(4, target + 512)
-        await b.requests_at_least(6)
-        other = next(
-            i for i, (_, fields) in enumerate(b.requests) if fields[2] == target + 512
-        )
+        for _ in range(400):
+            other = next(
+                (
+                    i
+                    for i, (_, fields) in enumerate(b.requests)
+                    if fields[2] == target + 512
+                ),
+                None,
+            )
+            if other is not None:
+                break
+            await b.tick()
+        else:
+            raise AssertionError(f"Missing request for {target + 512:#x}")
         assert b.get("rd_wait_q") & 8
 
         # An LR's retry ignores the hint's data, so its grant carries zeros.
@@ -281,7 +294,7 @@ async def failed_hint_requires_a_fresh_demand_grant(
 
     await b.send_shared_grant(hint, (1 << 256) - 1, error=True)
     await b.wait("o_c_valid", 1 << hint_ep)
-    assert b.completion(hint) == (hint_request[1], hint_ep, target, 2, 0)
+    assert b.completion(hint) == (hint_request[1], b.tid(hint_ep), target, 2, 0)
     await b.accept_completion(hint)
     assert b.get("live") >> hint_ep & 1, "Hint released its credit before U"
     await b.release(hint)
@@ -291,6 +304,22 @@ async def failed_hint_requires_a_fresh_demand_grant(
         await b.tick(20)
         assert sum(fields[2] == target for _, fields in b.requests) == 1
         await b.issue(3, target)
+        # The three unanswered demand requests and four speculative
+        # requests can occupy every nonzero endpoint. Return a different
+        # hint's credit so the new demand has a slot of its own.
+        if not b.get("load_ep_free"):
+            # Wait until the demand needs credit. Releasing before lookup
+            # allows the stream to reuse the free endpoint for another hint.
+            await b.wait("rd_miss_q", 0xF)
+            other = next(
+                i
+                for i, (ep, fields) in enumerate(b.requests)
+                if i not in b.completed
+                and fields[2] != target
+                and b.get("ld_prefetch_q") >> ep & 1
+            )
+            await b.grant(other)
+            await b.release(other)
 
     for _ in range(250):
         retries = [

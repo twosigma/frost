@@ -10,6 +10,11 @@
       {
         "seconds": 301.1,
         "source": "ci-48847619461"
+      },
+      {
+        "seconds": 362.0,
+        "peak_bytes": 806256640,
+        "source": "local-eight-record-grant-port"
       }
     ]
   }

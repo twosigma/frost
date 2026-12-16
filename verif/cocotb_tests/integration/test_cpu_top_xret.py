@@ -127,7 +127,7 @@ async def test_xret_borrow_error_after_interrupt(dut: Any) -> None:
 
     assert events == [
         ("cached", blocker, 0),
-        ("xret", target, 1),
+        ("xret", target, 0b11),  # Both fetch words use the cached provider.
         ("borrow", target, 0b01),
         ("cached", target, 1),
         ("low", handler, 1),

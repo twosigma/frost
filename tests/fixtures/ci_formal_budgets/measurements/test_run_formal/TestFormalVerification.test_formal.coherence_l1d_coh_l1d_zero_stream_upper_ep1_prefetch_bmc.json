@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_prefetch_bmc]": {
-    "seconds": 149.93,
-    "source": "ci-46807564232",
+    "seconds": 556.0,
+    "source": "local-eight-record-budget-refresh",
+    "observations": [
+      {
+        "seconds": 434.0,
+        "source": "local-eight-record-peak-refresh",
+        "peak_bytes": 666267648
+      }
+    ],
     "memory_peak_bytes": 1653420032,
     "memory_source": "ci-48579603996"
   }

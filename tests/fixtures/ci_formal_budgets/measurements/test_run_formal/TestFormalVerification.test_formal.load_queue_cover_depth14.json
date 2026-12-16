@@ -5,6 +5,7 @@
     "observations": [
       {
         "seconds": 382,
+        "peak_bytes": 746479616,
         "source": "local-l0-index-write-buffer"
       }
     ]

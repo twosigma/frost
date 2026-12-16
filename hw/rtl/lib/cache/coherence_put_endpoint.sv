@@ -71,10 +71,21 @@ module coherence_put_endpoint #(
   assign o_absorb_offer = phase_q == Present && !absorbed_q &&
       i_absorb_addr == frozen_q.addr && i_absorb_epoch == frozen_q.epoch;
   assign o_absorb_ready = o_absorb_offer && !i_w_ready;
-  assign o_wa_ready = ack_in.hart == 1'(HART) && ack_in.put_id == 1'(SLOT) &&
-      ack_in.epoch == frozen_q.epoch && ack_in.addr == frozen_q.addr &&
-      ((phase_q == Accepted && !ack_in.absorbed) ||
-       (phase_q == Present && absorbed_q && ack_in.absorbed && ack_in.tid == absorb_tid_q));
+  // The WA handshake also selects the home service's DMA merge bytes.
+  // Compare address groups, slot identity and phase in parallel so the
+  // 32-bit port needs just one final six-input reduction.
+  localparam int unsigned AckAddrGroups = (ADDR_WIDTH + 7) / 8;
+  (* keep = "true" *) wire [AckAddrGroups-1:0] ack_addr_equal;
+  (* keep = "true" *) wire ack_slot_match, ack_phase_match;
+  for (genvar group = 0; group < AckAddrGroups; group++) begin : gen_ack_addr_equal
+    localparam int unsigned Bits = ADDR_WIDTH - 8 * group < 8 ? ADDR_WIDTH - 8 * group : 8;
+    assign ack_addr_equal[group] = ack_in.addr[8*group+:Bits] == frozen_q.addr[8*group+:Bits];
+  end
+  assign ack_slot_match = ack_in.hart == 1'(HART) && ack_in.put_id == 1'(SLOT) &&
+      ack_in.epoch == frozen_q.epoch;
+  assign ack_phase_match = (phase_q == Accepted && !ack_in.absorbed) ||
+      (phase_q == Present && absorbed_q && ack_in.absorbed && ack_in.tid == absorb_tid_q);
+  assign o_wa_ready = (&ack_addr_equal) && ack_slot_match && ack_phase_match;
   assign o_cancel_valid = i_wa_valid && o_wa_ready && ack_in.absorbed && !ack_in.error;
 
   always_ff @(posedge i_clk) begin

@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_snapshot_prove]": {
     "seconds": 464.0,
-    "source": "recorded-local-l1d-followups"
+    "source": "recorded-local-l1d-followups",
+    "observations": [
+      {
+        "seconds": 292.0,
+        "peak_bytes": 1012740096,
+        "source": "local-eight-record-grant-refresh"
+      }
+    ]
   }
 }

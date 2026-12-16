@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_local_owned_prove]": {
-    "seconds": 81.17,
-    "source": "ci-46749865194"
+    "seconds": 174.0,
+    "peak_bytes": 1303752704,
+    "source": "local-eight-record-peak-refresh"
   }
 }

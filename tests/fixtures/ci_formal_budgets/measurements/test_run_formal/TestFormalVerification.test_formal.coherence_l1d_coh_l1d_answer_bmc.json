@@ -1,6 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_answer_bmc]": {
     "seconds": 2914.0,
-    "source": "recorded-local-l1d-followups"
+    "source": "recorded-local-l1d-followups",
+    "observations": [
+      {
+        "seconds": 1343.0,
+        "source": "local-eight-record-peak-refresh",
+        "peak_bytes": 844308480
+      },
+      {
+        "seconds": 1443.0,
+        "source": "local-eight-record-budget-refresh"
+      }
+    ]
   }
 }
