@@ -39,6 +39,7 @@ module zvkt_lane_formal (
         .i_mask(mask[c]),
         .o_valid(out_valid[c]),
         .o_result(),
+        .o_narrow(),
         .o_mask()
     );
   end

@@ -14,17 +14,16 @@
  *    limitations under the License.
  */
 
-// Committed integer operations outside the single-width ALU path.
+// Committed integer operations outside the group ALU path.
 // Single-width and widening integer multiply/multiply-accumulate execute
 // through one shared 64-bit multiply lane in pipelined 64-bit beats, skipping
 // register groups and upper beats outside vstart..vl. Integer and
 // widening-sum reductions stream one 64-bit lane per cycle through the
 // pipelined reduction tree. Mask-register logical operations write 64 packed
-// bits per cycle. Fixed-point, carry/borrow, widening/narrowing add/shift,
-// divide, mask scans and permutation instructions execute one element at a
-// time. Register-file read addresses, read data (two-cycle read latency via
-// vec_engine's registered VRF output) and write outputs are registered;
-// inactive bytes are held.
+// bits per cycle. Fixed-point, carry/borrow, extensions, divide, mask scans
+// and permutations execute one element at a time. Register-file read
+// addresses, read data (two cycles via vec_engine's registered VRF output)
+// and write outputs are registered. Inactive bytes are held.
 module vec_int_exec #(
     parameter int unsigned VLEN = 256,
     localparam int unsigned Lanes = VLEN / 64,
@@ -157,10 +156,10 @@ module vec_int_exec #(
   logic [5:0] f6;
   logic [2:0] f3;
   logic [4:0] vd, vs1, vs2;
-  logic iv, mv, whole, scalar_move, mask_logic, mask_scan, iota, id_op;
-  logic reduce_op, wide_reduce, widen, narrow, extend_op, mask_dest;
+  logic iv, mv, scalar_move, mask_logic, mask_scan, iota, id_op;
+  logic reduce_op, wide_reduce, narrow, extend_op, mask_dest;
   logic multiply_op, wide_mul, wide_mac, fractional, grp_mul_op, divide_op, permute, compress;
-  logic carry_op, use_scalar, wide_source;
+  logic carry_op, use_scalar;
   assign f6 = insn_q[31:26];
   assign f3 = insn_q[14:12];
   assign vd = insn_q[11:7];
@@ -168,7 +167,6 @@ module vec_int_exec #(
   assign vs2 = insn_q[24:20];
   assign iv = (f3 == 0) || (f3 == 3) || (f3 == 4);
   assign mv = (f3 == 2) || (f3 == 6);
-  assign whole = (f3 == 3) && (f6 == 6'h27);
   assign scalar_move = (f3 == 6) && (f6 == 6'h10);
   assign mask_logic = (f3 == 2) && (f6[5:3] == 3'b011);
   assign mask_scan = (f3 == 2) && (f6 == 6'h14) && (vs1 < 16);
@@ -176,13 +174,11 @@ module vec_int_exec #(
   assign id_op = (f3 == 2) && (f6 == 6'h14) && (vs1 == 17);
   assign wide_reduce = (f3 == 0) && ((f6 == 6'h30) || (f6 == 6'h31));
   assign reduce_op = ((f3 == 2) && (f6 < 8)) || wide_reduce;
-  assign widen = (mv && (f6 >= 6'h30)) || (iv && (f6 == 6'h35));
-  assign wide_source = mv && (f6 >= 6'h34) && (f6 <= 6'h37);
-  assign narrow = iv && (f6 >= 6'h2c) && (f6 <= 6'h2f);
+  assign narrow = iv && (f6[5:1] == 5'b10111);  // vnclip[u]
   assign extend_op = (f3 == 2) && (f6 == 6'h12);
   assign carry_op = iv && (f6 >= 6'h10) && (f6 <= 6'h13);
   assign mask_dest = mask_logic || mask_scan || (carry_op && f6[0]);
-  assign fractional = iv && (f6 == 6'h27) && !whole;
+  assign fractional = iv && (f6 == 6'h27) && (f3 != 3);
   assign wide_mul = mv && (f6 >= 6'h38);
   assign wide_mac = mv && (f6 >= 6'h3c);
   assign multiply_op = fractional || wide_mul ||
@@ -240,10 +236,10 @@ module vec_int_exec #(
   endfunction
 
   always_comb begin
-    aw = sew_q + 2'(narrow || wide_source);
+    aw = sew_q + 2'(narrow);
     if (extend_op) aw = sew_q - (2'd0 - vs1[2:1]);
     bw = (f3 == 0 && f6 == 6'h0e) ? 2'd1 : sew_q;
-    dw = sew_q + 2'(widen || wide_reduce);
+    dw = sew_q + 2'(wide_mul || wide_reduce);
     if (reduce_op) bw = dw;
     abyte = source_idx_q << aw;
     bbyte = idx_q << bw;
@@ -476,29 +472,22 @@ module vec_int_exec #(
         6'h23:   fixed_op = vec_pkg::VX_SUB;
         6'h2a:   fixed_op = vec_pkg::VX_SSRL;
         6'h2b:   fixed_op = vec_pkg::VX_SSRA;
-        6'h2c:   fixed_op = vec_pkg::VX_NSRL;
-        6'h2d:   fixed_op = vec_pkg::VX_NSRA;
         6'h2e:   fixed_op = vec_pkg::VX_CLIPU;
         6'h2f:   fixed_op = vec_pkg::VX_CLIP;
-        6'h35:   fixed_op = vec_pkg::VX_WSLL;
         default: ;
       endcase
     end else begin
       case (f6)
-        6'h08: fixed_op = vec_pkg::VX_AADDU;
-        6'h09: fixed_op = vec_pkg::VX_AADD;
-        6'h0a: fixed_op = vec_pkg::VX_ASUBU;
-        6'h0b: fixed_op = vec_pkg::VX_ASUB;
-        6'h30, 6'h34: fixed_op = vec_pkg::VX_WADDU;
-        6'h31, 6'h35: fixed_op = vec_pkg::VX_WADD;
-        6'h32, 6'h36: fixed_op = vec_pkg::VX_WSUBU;
-        6'h33, 6'h37: fixed_op = vec_pkg::VX_WSUB;
+        6'h08:   fixed_op = vec_pkg::VX_AADDU;
+        6'h09:   fixed_op = vec_pkg::VX_AADD;
+        6'h0a:   fixed_op = vec_pkg::VX_ASUBU;
+        6'h0b:   fixed_op = vec_pkg::VX_ASUB;
         default: ;
       endcase
     end
   end
   logic simple_op, mask_op_sel, fixed_start;
-  assign simple_op = whole || scalar_move || compress || permute;
+  assign simple_op = scalar_move || compress || permute;
   assign mask_op_sel = mask_logic || mask_scan || iota || id_op;
   assign fixed_start = (state == ROUND_START) ||
       ((state == LAUNCH) && !simple_op && !mask_op_sel && !reduce_op &&
@@ -839,8 +828,7 @@ module vec_int_exec #(
         mask1_q <= i_rdata[1];
         mask0_q <= i_rdata[3];
         if (mask_logic) regs_q[2] <= i_rdata[2];
-        if (whole) limit_q <= (16'(Bytes) * (16'(vs1) + 1)) >> sew_q;
-        else if (scalar_move) begin
+        if (scalar_move) begin
           limit_q <= (idx_q < vl_q) ? 16'd1 : 16'd0;
           idx_q   <= 0;
         end
@@ -863,7 +851,7 @@ module vec_int_exec #(
         a_q <= cut(64'(regs_q[0] >> (8 * int'(abyte[ByteBits-1:0]))), aw);
         b_q <= cut(use_scalar ? scalar_q : 64'(regs_q[1] >> (8 * int'(bbyte[ByteBits-1:0]))), bw);
         c_q <= cut(64'(regs_q[2] >> (8 * int'(dbyte[ByteBits-1:0]))), dw_q);
-        active_q <= whole || scalar_move || carry_op || insn_q[25] || mask0_q[MaskBits'(idx_q)];
+        active_q <= scalar_move || carry_op || insn_q[25] || mask0_q[MaskBits'(idx_q)];
         sat_q <= 1'b0;
       end
       INDEX: begin

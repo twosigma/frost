@@ -1875,10 +1875,21 @@ precision: 21, 34 and 63 cycles for FP16, FP32 and FP64).
 
 `vec_engine` combines the register file with registered execution blocks, with
 engine-side throughput and latency shaped by John Goodacre's vector performance
-study. Single-width ALU operations run through a six-stage, one-group-per-cycle
+study. Group ALU operations run through a six-stage, one-group-per-cycle
 pipeline (with registered VRF read data between the read and execute stages)
 with per-register RAW hazard stalls, skipping register groups outside
 `vstart..vl` and chaining element groups across multi-register LMUL operations.
+Whole-register moves feed the encoded source through the same pipeline's
+move operand. They copy one register per cycle using the encoded count
+independently of `vl` and LMUL. A restart skips complete registers and
+preserves the prestart bytes of the first partial register. Both groups
+must be aligned to the count, so legal overlap can only be a self-copy.
+Widening integer add/subtract, `vwsll` and narrowing right shifts issue
+one wide register per cycle. Each narrow operand supplies two successive
+halves for expansion into the existing lanes. Narrowing packs the low
+half of each shifted element and enables bytes in just the corresponding
+half of the destination. Mask, tail and restart checks use the element
+index of the wide group. No extra register file port is needed.
 `vec_int_exec` streams single-width and widening integer multiply and
 multiply-accumulate through one shared 64-bit multiply lane in pipelined 64-bit
 beats (skipping register groups and upper beats outside `vstart..vl`), streams
@@ -1886,7 +1897,7 @@ integer and widening-sum reductions one 64-bit lane per cycle through the
 pipelined reduction tree, runs the mask logical instructions (`vmand.mm`
 through `vmxnor.mm` and their `vmmv`, `vmclr`, `vmset` and `vmnot` aliases) on
 64 packed mask bits per beat, and executes one element at a time for divide,
-carry and borrow, widening and narrowing add and shift, extension, fixed point,
+carry and borrow, extension, fixed point,
 the mask scans (`vmsbf`, `vmsif`, `vmsof`, `viota` and `vid`) and permutations.
 The VLEN-128 `vec_int_exec_mask` formal target compares the packed mask path
 with per-bit truth tables, checking restart and tail preservation, empty
@@ -1898,8 +1909,7 @@ saturation into registered stages; `vec_div_lane` uses 64 restoring steps. The
 multiply, mask and reduction units supply their respective results. Gathers and
 slides read the selected source element in a separate registered step. Compress
 visits every source element, including unselected elements, and advances a
-packed destination cursor. Whole-register moves use the encoded register count
-independently of `vl` and LMUL.
+packed destination cursor.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements
 through two `vec_fp_lane` instances. Pipelined arithmetic and conversions accept one
@@ -1985,12 +1995,14 @@ flags. The FP16 arithmetic, estimate and FP16/integer conversion instances
 exist only with `riscv_pkg::VectorZvfh`, which also makes SEW=16 FP arithmetic
 legal; the FP16/FP32 conversions of Zvfhmin are always present.
 
-Single-width group-ALU instructions stream through the `vec_engine` pipeline
-back to back (stalling on RAW hazards or in-flight mask-destination compares),
-and register-independent instructions pop from the VIQ and run in
-`vec_engine` concurrently with an active `vec_vmu` transfer: an instruction
-waits only while it would read or write a load's destination group or write a
-store's source group. A group instruction can also issue while a single older
+Group ALU instructions, including whole moves and mixed-width add, subtract
+and shift operations, stream through `vec_engine` back to back. They stall
+on RAW hazards or in-flight mask-destination compares. Register-independent
+instructions pop from the VIQ and run concurrently with `vec_vmu`. A load
+reserves its destination against reads and writes, and a store reserves its
+source against writes. Whole moves reserve both encoded groups, and each
+mixed-width operand reserves its own effective register group.
+A group instruction can also issue while a single older
 retired descriptor waits for acceptance. Its register mask must have passed
 the same dependency check on the preceding cycle, and the head must have no
 reserved descriptor entry. A second waiting descriptor holds group issue.
