@@ -21,7 +21,7 @@
       (is_varith_q, head_xs_q, ov_pend_q, is_vmem_q) plus the allocated VMT
       index of each vector memory op.
     - An 8-entry queue (VIQ) filled when a vector arithmetic entry retires,
-      feeding vec_engine with pipelined single-width group ALU issue and
+      feeding vec_engine with pipelined group ALU issue and
       register-independent overlap with vec_vmu.
     - Off-head vector-to-scalar execution (VTOX: vmv.x.s, vcpop.m, vfirst.m;
       VTOF: vfmv.f.s, NaN-boxed) completing on CDB slot 6 once older in-flight
@@ -275,7 +275,7 @@ module vec_unit #(
     has_vs1 = is_opve || (f3 == 3'd0) ||
         ((f3 == 3'd1) && (f6 != 6'h12) && (f6 != 6'h13)) ||
         ((f3 == 3'd2) && (f6 != 6'h12) && (f6 != 6'h14));
-    is_extra = riscv_pkg::vector_int_extra_ok(insn);
+    is_extra = riscv_pkg::vector_int_exec_ok(insn);
     is_fp_exec = riscv_pkg::vector_fp_ok(insn) && !(f3 == 3'd1 && f6 == 6'h10);
     is_crypto = riscv_pkg::vector_crypto_ok(insn);
     rd_v0 = !is_opve && !vm;

@@ -65,8 +65,10 @@ production with streaming store gather), plus checked cached-sector runs,
 the set retained 57 entries (`22/20/15` by VLEN). Reusing ordinary decode
 across aligned operand registers and overlapping admission recovers
 `dot_i8_n64` at VLEN 128 (267 vector cycles against 286 scalar) and
-`dot_f32_ord_n64` at VLEN 512 (486 against 487). The list now has 55
-entries (`21/20/14` by VLEN). Sector runs recover
+`dot_f32_ord_n64` at VLEN 512 (486 against 487). Streaming whole-register
+moves through the group ALU recovers `layernorm_f32_n64` at VLEN 512
+(1,545 vector cycles against 1,614 scalar). The list now has 54 entries
+(`21/20/13` by VLEN). Sector runs recover
 `strlen_255`, `strcpy_255`, `strchr_miss_255` and `strchr_last_255` at every
 VLEN. The earlier pipeline also dropped `memset_256` at VLEN 128 beyond the
 prior vector floating-point and integer recoveries. At VLEN 512,

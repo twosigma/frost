@@ -36,7 +36,7 @@ cutpoint w:gen_copy[0].dut.rf_rdata_q w:gen_copy[1].dut.rf_rdata_q
 opt_clean
 prep -top zvkt_group_formal -flatten
 select -assert-min 4 t:$check r:FLAVOR=assert %i
-select -assert-count 7 t:$check r:FLAVOR=cover %i
+select -assert-count 11 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

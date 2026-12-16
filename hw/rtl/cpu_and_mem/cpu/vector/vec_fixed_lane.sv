@@ -48,7 +48,7 @@ module vec_fixed_lane (
   logic [64:0] a0, b0, rounded3;
   logic [127:0] value1, shifted2;
   logic [6:0] shift1;
-  logic signed1, increment2, carry0;
+  logic increment2, carry0;
   logic [127:0] product0;
   logic [ 63:0] braw0;
   logic sign_a, sign_b;
@@ -56,11 +56,9 @@ module vec_fixed_lane (
     sign_a = (i_op == vec_pkg::VX_ADD) || (i_op == vec_pkg::VX_SUB) ||
         (i_op == vec_pkg::VX_AADD) || (i_op == vec_pkg::VX_ASUB) ||
         (i_op == vec_pkg::VX_SSRA) || (i_op == vec_pkg::VX_CLIP) ||
-        (i_op == vec_pkg::VX_WADD) || (i_op == vec_pkg::VX_WSUB) ||
-        (i_op == vec_pkg::VX_NSRA) || (i_op == vec_pkg::VX_SEXT);
+        (i_op == vec_pkg::VX_SEXT);
     sign_b = (i_op == vec_pkg::VX_ADD) || (i_op == vec_pkg::VX_SUB) ||
-        (i_op == vec_pkg::VX_AADD) || (i_op == vec_pkg::VX_ASUB) ||
-        (i_op == vec_pkg::VX_WADD) || (i_op == vec_pkg::VX_WSUB);
+        (i_op == vec_pkg::VX_AADD) || (i_op == vec_pkg::VX_ASUB);
   end
   always_ff @(posedge i_clk) begin
     if (i_rst) v0 <= 1'b0;
@@ -80,8 +78,7 @@ module vec_fixed_lane (
   always_comb begin
     sub_d = (op0 == vec_pkg::VX_SUBU) || (op0 == vec_pkg::VX_SUB) ||
         (op0 == vec_pkg::VX_ASUBU) || (op0 == vec_pkg::VX_ASUB) ||
-        (op0 == vec_pkg::VX_SBC) || (op0 == vec_pkg::VX_MSBC) ||
-        (op0 == vec_pkg::VX_WSUBU) || (op0 == vec_pkg::VX_WSUB);
+        (op0 == vec_pkg::VX_SBC) || (op0 == vec_pkg::VX_MSBC);
     carry_d = carry0 && ((op0 == vec_pkg::VX_ADC) || (op0 == vec_pkg::VX_MADC) ||
         (op0 == vec_pkg::VX_SBC) || (op0 == vec_pkg::VX_MSBC));
     add_d = sub_d ? a0 - b0 - 65'(carry_d) : a0 + b0 + 65'(carry_d);
@@ -94,11 +91,9 @@ module vec_fixed_lane (
     rm1 <= rm0;
     value1 <= {{63{add_d[64]}}, add_d};
     shift1 <= 0;
-    signed1 <= 1'b1;
     case (op0)
       vec_pkg::VX_AADDU, vec_pkg::VX_AADD, vec_pkg::VX_ASUBU, vec_pkg::VX_ASUB: shift1 <= 1;
-      vec_pkg::VX_SSRL, vec_pkg::VX_SSRA, vec_pkg::VX_CLIPU, vec_pkg::VX_CLIP,
-      vec_pkg::VX_NSRL, vec_pkg::VX_NSRA: begin
+      vec_pkg::VX_SSRL, vec_pkg::VX_SSRA, vec_pkg::VX_CLIPU, vec_pkg::VX_CLIP: begin
         value1 <= {{63{a0[64]}}, a0};
         shift1 <= 7'(braw0 & ((64'd8 << aw0) - 1));
       end
@@ -107,17 +102,13 @@ module vec_fixed_lane (
         shift1 <= (7'd8 << w0) - 1;
       end
       vec_pkg::VX_ZEXT, vec_pkg::VX_SEXT: value1 <= {{63{a0[64]}}, a0};
-      vec_pkg::VX_WSLL: begin
-        value1  <= {63'd0, a0} << (braw0[5:0] & ((6'd16 << w0) - 1));
-        signed1 <= 1'b0;
-      end
       default: ;
     endcase
   end
   logic round_d, discarded_d, halfway_d, low_d;
   logic [127:0] shifted_d, low_mask;
   always_comb begin
-    shifted_d = signed1 ? 128'($signed(value1) >>> shift1) : (value1 >> shift1);
+    shifted_d = 128'($signed(value1) >>> shift1);
     low_mask = (128'd1 << shift1) - 1;
     discarded_d = |(value1 & low_mask);
     halfway_d = (shift1 != 0) && value1[shift1-1];
@@ -128,7 +119,6 @@ module vec_fixed_lane (
       2: round_d = 1'b0;
       default: round_d = !shifted_d[0] && discarded_d;
     endcase
-    if ((op1 == vec_pkg::VX_NSRL) || (op1 == vec_pkg::VX_NSRA)) round_d = 1'b0;
   end
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
