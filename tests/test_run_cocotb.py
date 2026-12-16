@@ -3894,8 +3894,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Bit-exact FSGNJ.D and FADD.D results across load-use hazards "
-            "and branch/JAL FLD squashes"
+            "and decoded FLD squashes after branch and JAL fall-through predictions"
         ),
+        verilator_extra_args=("../verif/cocotb_tests/fpu_squash.vlt",),
     ),
     "fp_dyn_rm_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",

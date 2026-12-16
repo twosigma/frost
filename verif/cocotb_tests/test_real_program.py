@@ -2121,7 +2121,15 @@ class FpuSquashCoverage:
 
     def __init__(self, dut: Any) -> None:
         """Locate the two fall-through instructions and both decode slots."""
-        self.cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        cpu_top = dut.cpu_and_memory_subsystem.cpu
+        self.cpu = cpu_top.hart.cpu_inst
+        # Drive fall-through predictions even when direction tables are warm
+        # across reset. The verification input covers the BTBs and ITTAGE.
+        # Predecode can still steer from the bimodal and TAGE predictors.
+        cpu_top.i_disable_branch_prediction.value = Force(1)
+        fetch = self.cpu.if_stage_inst
+        fetch.dir_taken_f0.value = Force(0)
+        fetch.f1_tage_cov.value = Force(0)
         self.clock = cpu_clock(dut)
         labels = ["test1a_wrong_fld", "test1b_wrong_fld"]
         ranges = _load_symbol_ranges(labels, "fpu_assembly_test")
@@ -2169,7 +2177,7 @@ class FpuSquashCoverage:
                     )
 
     def verify(self, run_number: int) -> None:
-        """Predicted transfers may bypass the fall-through entirely."""
+        """Require a decoded wrong-path FLD at both sites on every boot."""
         counts = {label: self.hits[pc] for pc, label in self.sites.items()}
         cocotb.log.info("Run %d squashed FLDs: %s", run_number, counts)
         assert all(counts.values()), f"missing FLD squash: {counts}"
