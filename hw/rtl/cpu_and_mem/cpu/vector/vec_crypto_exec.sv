@@ -403,6 +403,7 @@ module vec_crypto_exec #(
       check_valid_q <= '0;
     end else if (crypto_reset_seen_q) begin
       if (accept) begin
+        assert (!o_stream_ready || i_vstart < i_vl);
         start_check_q <= i_vstart;
         vl_check_q <= i_vl;
         if (i_insn[6:0] == 7'h57) begin

@@ -162,9 +162,12 @@ the two previous write registers and the current write register. Matching
 both the register and the slice forwards only the required group. A scalar
 key can name an interior register, so it waits for all writes to that
 register to drain. SHA-512 and carry-less multiply require ten cycles on
-a dependency so the VRF is already current. The queue holds the write
-reservations of every draining instruction through its final write.
-Other clients still see the combined reservations.
+a dependency so the VRF is already current.
+
+Only a crypto instruction eligible for streaming can release its source
+registers on the last read. Other crypto instructions keep their source
+and destination reservations until the engine is idle. The queue holds
+each draining stream's destination reservations through its final write.
 
 ## Integer multiply and reduction
 

@@ -840,20 +840,27 @@ module vec_unit #(
     push_stream.long_run = beats_m1 >= 16'(MulDrain + VLEN / 64 - 1);
   end
 
+  typedef struct packed {
+    logic valid, carry, wide, key;
+    logic [2:0] lmul;
+  } crypto_t;
+  crypto_t crypto_push, crypto_next, crypto_owner_q;
+
   // Reserve the destinations of every draining stream through the edge
   // that writes its last beat. Starting at the last VRF address, multiply
   // takes two read stages, seven product registers and the write register.
   // Reduction and nonsplit crypto take nine. A new stream can replace the current read
   // reservation immediately because the VRF samples pre-edge contents.
   logic [31:0] tail_wr_q[MulDrain], tail_wr;
-  logic stream_read_done;
+  logic stream_read_done, crypto_read_done;
   assign stream_read_done = active_stream_q.valid && eng_int_final_read;
+  assign crypto_read_done = crypto_owner_q.valid && eng_crypto_final_read;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       for (int i = 0; i < MulDrain; i++) tail_wr_q[i] <= '0;
     end else begin
       tail_wr_q[0] <= stream_read_done && active_stream_q.mul ? non_grp_wr_mask_q : '0;
-      tail_wr_q[1] <= (stream_read_done && !active_stream_q.mul) || eng_crypto_final_read ?
+      tail_wr_q[1] <= crypto_read_done || (stream_read_done && !active_stream_q.mul) ?
           non_grp_wr_mask_q : tail_wr_q[0];
       for (int i = 2; i < MulDrain; i++) tail_wr_q[i] <= tail_wr_q[i-1];
     end
@@ -897,11 +904,6 @@ module vec_unit #(
   // same physical slices as its producer, in the same order. This also
   // holds for different vl, up to the end of the shorter instruction.
   // Never apply that argument to a scalar key or a mask.
-  typedef struct packed {
-    logic valid, carry, wide, key;
-    logic [2:0] lmul;
-  } crypto_t;
-  crypto_t crypto_push, crypto_next, crypto_owner_q;
   logic [$bits(crypto_push)-1:0] viq_crypto_q[Depth];
   logic crypto_clear_q;
   always_comb begin
@@ -1036,7 +1038,7 @@ module vec_unit #(
       // Independent FP instructions can share the executor. Retain every
       // outstanding CSR effect until it drains, including its final flags.
       active_csr_q <= viq_csr_q[head_q] | (eng_idle ? 2'b00 : active_csr_q);
-    end else if ((stream_read_done && !active_stream_q.mac) || eng_crypto_final_read) begin
+    end else if (crypto_read_done || (stream_read_done && !active_stream_q.mac)) begin
       // Retain a MAC owner's combined reservation until replacement
       // or completion. Other streams can release their sources early.
       non_grp_rw_mask_q <= non_grp_wr_mask_q;
