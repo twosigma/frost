@@ -183,7 +183,9 @@ divided-clock rise after `i_rst_n` is released occurs while main-clock reset
 is asserted. The test checks the release edge and reset levels at both
 outputs and at the reset ports of the CPU and memory subsystem, the MMIO
 FIFOs, the UART transmitter and receiver, and both sides of the UART
-clock-crossing FIFOs.
+clock-crossing FIFOs. The L2 monitor starts when synchronized system reset
+reaches the platform and checks that one initialization walk completes. BRAM
+firmware then reports a cached load through the UART.
 
 ## Directed CPU tests
 

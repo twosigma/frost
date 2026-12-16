@@ -16,9 +16,9 @@
 
 #ifdef ARCH_VLEN
 
-/* The profile runs use the same operands for the group checks and the
- * interrupt sweep. Preserve complete results in low BRAM for the independent
- * cocotb models. Every record is 256 bits, including undisturbed words. */
+/* The group checks and interrupt sweep use the operands seeded in main.c.
+ * Preserve complete results in low BRAM for the independent cocotb models.
+ * Every record is 256 bits, including undisturbed words. */
 #define ARCH_E64 VT_VTYPE(VT_E64, SHA_LMUL, 0)
 #define ARCH_E32 VT_VTYPE(VT_E32, VT_M1, 0)
 #define ARCH_RECORDS 16
@@ -81,7 +81,8 @@ static void arch_trap(unsigned long pc, uint32_t word, unsigned start)
     } while (0)
 
 /* A minimum-sized group can only restart at its end. Double LMUL for a
- * second, active group with different operands and a preserved prefix. */
+ * second, active group with different operands and a preserved prefix.
+ * Both transfer sizes read eight words from each operand image. */
 #if ARCH_VLEN == 128
 #define ARCH_TRANSFER "0x31" /* four whole registers */
 #else

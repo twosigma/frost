@@ -56,9 +56,20 @@ async def _boot(
     )
     ram.mem.clear()
     ram.mem.update(initial)
-    await ClockCycles(dut.i_clk, 8)
-    assert not int(dut.o_soc_rst.value)
-    return ram
+    assert int(dut.o_soc_rst.value) and int(dut.cpu_rst.value), (
+        "SoC and CPU resets must be asserted during boot"
+    )
+    # With independent clocks, the CPU fabric reset holds the core reset pair.
+    # Budget both three-plus-three-edge releases and the SoC output register.
+    max_reset_cycles = 16
+    for cycle in range(1, max_reset_cycles + 1):
+        await FallingEdge(dut.i_clk)
+        if not (int(dut.o_soc_rst.value) or int(dut.cpu_rst.value)):
+            dut._log.info("SoC and CPU resets released in %d SoC cycles", cycle)
+            return ram
+    raise AssertionError(
+        f"SoC or CPU reset still asserted after {max_reset_cycles} cycles"
+    )
 
 
 class ResetEdge(NamedTuple):

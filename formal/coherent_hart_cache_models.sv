@@ -65,8 +65,8 @@ module coherence_l1d #(
     output logic o_pending_store,
     output logic o_sc_write_pending,
     output logic o_atomic_live,
-    output logic [3:0] o_block_valid,
-    output logic [3:0][ADDR_WIDTH-1:0] o_block_addr,
+    output logic [7:0] o_block_valid,
+    output logic [7:0][ADDR_WIDTH-1:0] o_block_addr,
     input logic i_atomic_protected,
     input logic i_sc_valid,
     output logic o_sc_ready,
@@ -130,10 +130,12 @@ module coherence_l1d #(
     output logic [ADDR_WIDTH-1:0] o_fatal_addr
 );
   `FROST_COHERENCE_TYPES(ADDR_WIDTH)
-  logic [2:0] record_count;
+  logic [3:0] record_count;
 `ifdef COH_MAINT_OWNED
   logic [6:0] f_maint_ep_phase;
-  logic [3:0][5:0] f_seq_contributors;
+  logic [7:0][5:0] f_seq_contributors;
+  logic [7:0][255:0] record_data;
+  logic [7:0][31:0] record_mask;
   logic f_seq_ever_pop = 0, f_seq_final = 0;
   logic [2:0] f_seq_pushed = 0, f_seq_popped = 0;
 `endif
@@ -158,11 +160,11 @@ module coherence_l1d #(
 `endif
   logic pending_q, tail_q, sent_q, granted_q, written_q, live, request_ready;
   logic pop, credit, accepted_q, acquire;
-  logic [1:0] head_index;
-  logic [3:0] record_valid, record_sealed;
-  logic [3:0][ADDR_WIDTH-1:0] record_addr;
-  logic [3:0][255:0] record_data;
-  logic [3:0][31:0] record_mask;
+  logic [2:0] head_index;
+  logic [7:0] record_valid, record_sealed;
+  logic [7:0][ADDR_WIDTH-1:0] record_addr;
+  logic [255:0] head_data;
+  logic [31:0] head_mask;
   logic [7:0] mask_q;
   logic resident_q, shared_q, home_current_q, reply_snapshot_q;
   // The unbounded schedule may keep or evict a snapshot owner. The older
@@ -201,8 +203,8 @@ module coherence_l1d #(
   assign o_twin_push_addr = '0;
   assign pending_q = record_count != 0;
   assign tail_q = record_count > 1;
-  assign store_q = record_data[head_index][63:0];
-  assign mask_q = record_mask[head_index][7:0];
+  assign store_q = head_data[63:0];
+  assign mask_q = head_mask[7:0];
   assign acquire = pending_q && !sent_q && !live && !resident_q && !put_q;
   assign pop = pending_q && record_sealed[head_index] && install &&
       !reply_valid_q && !i_p_valid && !put_q &&
@@ -226,19 +228,24 @@ module coherence_l1d #(
       .i_acquire(1'b0),
       .i_acquire_index('0),
       .i_acquire_ep('0),
+      .i_read_index('0),
       .o_ready(credit),
       .o_done(accepted_q),
       .o_count(record_count),
       .o_head(head_index),
+      .o_next(),
       .o_valid(record_valid),
       .o_sealed(record_sealed),
       .o_acquired(),
       .o_addr(record_addr),
-      .o_data(record_data),
-      .o_mask(record_mask),
-      .o_tag(),
+      .o_head_data(head_data),
+      .o_head_mask(head_mask),
+      .o_read_mask(),
+      .o_head_tag(),
 `ifdef COH_MAINT_OWNED
       .o_contributors(f_seq_contributors),
+      .o_f_data(record_data),
+      .o_f_mask(record_mask),
 `else
       .o_contributors(),
 `endif
@@ -449,7 +456,7 @@ module coherence_l1d #(
   assign f_demand = o_d[0];
   always_comb begin
     f_record_shapes = 1;
-    for (int n = 0; n < 4; n++)
+    for (int n = 0; n < 8; n++)
     for (int b = 0; b < 8; b++)
     if (record_valid[n] && record_mask[n][b] &&
             (record_data[n][8*b+:8] & ShapeMask[8*b+:8]) != ShapeBase[8*b+:8])
@@ -529,14 +536,14 @@ module coherence_l1d #(
 `ifdef COH_MAINT_OWNED
   // Retired contributors identify the first complete word and later byte writes.
   // Only bytes selected by each record's mask carry a data invariant.
-  logic [7:0] f_seq_total;
+  logic [8:0] f_seq_total;
   logic f_seq_records;
   always_comb begin
     f_seq_total   = 0;
     f_seq_records = 1;
-    for (int n = 0; n < 4; n++) begin
+    for (int n = 0; n < 8; n++) begin
       if (record_valid[n]) begin
-        f_seq_total += 8'(f_seq_contributors[n]);
+        f_seq_total += 9'(f_seq_contributors[n]);
         if (record_mask[n][7:0] == 8'hff &&
             record_data[n][63:0] != i_maint_first &&
             record_data[n][63:0] != i_maint_final)
@@ -545,7 +552,7 @@ module coherence_l1d #(
           f_seq_records = 0;
         if (record_mask[n][7:0] != 8'hff && record_mask[n][7:0] != 8'h02) f_seq_records = 0;
         if (record_data[n][15:8] != i_maint_final[15:8] &&
-            (head_index != 2'(n) ||
+            (head_index != 3'(n) ||
                 f_seq_ever_pop ||
                 f_seq_contributors[n] != 1 ||
                 record_mask[n][7:0] != 8'hff))
@@ -569,7 +576,7 @@ module coherence_l1d #(
       p_maint_seq_count :
       assert (f_seq_pushed <= 4 &&
           f_seq_popped <= f_seq_pushed &&
-          f_seq_total + 8'(f_seq_popped) == 8'(f_seq_pushed));
+          f_seq_total + 9'(f_seq_popped) == 9'(f_seq_pushed));
       p_maint_seq_pop_history : assert (f_seq_ever_pop == (f_seq_popped != 0));
       p_maint_seq_records : assert (f_seq_records);
       if (|i_write_mask) begin

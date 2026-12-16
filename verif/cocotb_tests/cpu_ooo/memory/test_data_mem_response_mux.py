@@ -295,14 +295,10 @@ async def test_device_drain_stalls_flush_reset_and_side_effects(dut: Any) -> Non
 
 @cocotb.test()
 async def test_parked_request_identity_and_write_arbitration(dut: Any) -> None:
-    """A load parked behind SQ, AMO, and in-flight cached writes keeps its address and id."""
+    """Keep a parked load's identity through serialized AMO and SQ writes."""
     pair = RouterPair(dut)
     await pair.reset()
     pair.drive(
-        sq_mem_write_en=1,
-        sq_mem_write_addr=0x300,
-        sq_mem_write_data=0x11223344,
-        sq_mem_write_byte_en=0xF0,
         amo_mem_write_en=1,
         amo_mem_write_addr=0x408,
         amo_mem_write_data=0x55667788,
@@ -311,37 +307,62 @@ async def test_parked_request_identity_and_write_arbitration(dut: Any) -> None:
         lq_mem_addr_valid=1,
         lq_mem_read_addr=CACHED_ADDR,
         lq_mem_read_id=pair.id_mask,
+        lq_mem_read_no_merge=1,
+    )
+    out = await pair.sample()
+    assert out["data_mem_addr"] == 0x408
+    assert out["data_mem_wr_data"] == 0x55667788
+    assert out["data_mem_bram_byte_wr_en"] == 0xFF
+    assert out["amo_mem_write_done"] == 1
+    assert out["data_mem_read_enable"] == 0
+    assert (await pair.edge())["lq_mem_request_valid"] == 1
+
+    # Hand the port to SQ after the BRAM AMO completes.
+    pair.drive(
+        amo_mem_write_en=0,
+        sq_mem_write_en=1,
+        sq_mem_write_addr=0x300,
+        sq_mem_write_data=0x11223344,
+        sq_mem_write_byte_en=0xF0,
+        sq_committed_empty=0,
+        lq_mem_read_en=0,
+        lq_mem_addr_valid=0,
+        lq_mem_read_addr=FAST_ADDR,
+        lq_mem_read_id=0,
+        lq_mem_read_no_merge=0,
     )
     out = await pair.sample()
     assert out["data_mem_addr"] == 0x300
     assert out["data_mem_wr_data"] == 0x11223344
     assert out["data_mem_bram_byte_wr_en"] == 0xF0
     assert out["data_mem_read_enable"] == 0
-    await pair.edge()
-    pair.drive(
-        sq_mem_write_en=0,
-        lq_mem_read_en=0,
-        lq_mem_addr_valid=0,
-        lq_mem_read_addr=FAST_ADDR,
-        lq_mem_read_id=0,
-    )
+    assert (await pair.edge())["sq_mem_write_done"] == 1
+
+    # The next SQ write leaves the adapter busy after the launch pulse ends.
+    pair.drive(sq_mem_write_addr=CACHED_ADDR + 8, sq_mem_write_is_cached=1)
     out = await pair.sample()
-    assert out["data_mem_addr"] == 0x408
-    assert out["data_mem_bram_byte_wr_en"] == 0xFF
-    assert out["amo_mem_write_done"] == 1
-    await pair.edge()
-    pair.drive(amo_mem_write_en=0, cached_write_inflight=1)
+    assert out["data_mem_addr"] == CACHED_ADDR + 8
+    assert out["data_mem_bram_byte_wr_en"] == 0
+    assert out["data_mem_cached_byte_wr_en"] == 0xF0
+    assert out["data_mem_cached_wr_data"] == 0x11223344
+    assert out["data_mem_read_enable"] == 0
+    assert (await pair.edge())["lq_mem_request_valid"] == 1
+    pair.drive(sq_mem_write_en=0, cached_write_inflight=1)
     for _ in range(3):
         out = await pair.edge()
         assert out["lq_mem_request_valid"] == 1
         assert out["data_mem_read_enable"] == 0
-    pair.drive(cached_write_inflight=0)
+    pair.drive(cached_write_inflight=0, cached_write_done=1)
     out = await pair.sample()
+    assert out["sq_mem_write_done"] == 1
     assert out["data_mem_cached_read_enable"] == 1
     assert out["data_mem_addr"] == CACHED_ADDR
     assert out["data_mem_cached_read_id"] == pair.id_mask
-    await pair.edge()
+    assert out["data_mem_cached_read_no_merge"] == 1
+    assert (await pair.edge())["lq_mem_request_valid"] == 0
     pair.drive(
+        cached_write_done=0,
+        sq_committed_empty=1,
         cached_read_valid=1,
         cached_read_id=pair.id_mask,
         cached_read_data=0x1234FEDCBA987654,
@@ -349,6 +370,7 @@ async def test_parked_request_identity_and_write_arbitration(dut: Any) -> None:
         mmio_read_data=0x1111111111111111,
     )
     out = await pair.sample()
+    assert out["lq_mem_read_valid"] == 1
     assert out["lq_mem_read_is_cached"] == 1
     assert out["lq_mem_read_id"] == pair.id_mask
     assert out["lq_mem_read_data"] == 0x1234FEDCBA987654
@@ -360,43 +382,65 @@ async def test_randomized_exact_cycle_router_pair(dut: Any) -> None:
     pair = RouterPair(dut)
     await pair.reset()
     rng = random.Random(0x5EA064)
-    addresses = (
-        0x100,
-        0x108,
-        CACHED_ADDR,
-        CACHED_ADDR + 8,
-        FIFO_ADDR,
-        FIFO_ADDR + 4,
-        FIFO_ADDR - 4,
-        0x50001234,
-    )
+    ram_addresses = (FAST_ADDR, FAST_ADDR + 8, CACHED_ADDR, CACHED_ADDR + 8)
+    addresses = (*ram_addresses, FIFO_ADDR, FIFO_ADDR + 4, FIFO_ADDR - 4, 0x50001234)
     coverage = dict.fromkeys(
-        ("fast", "cached", "overlap", "stale", "pending", "flush_pending"), 0
+        (
+            "fast",
+            "cached",
+            "overlap",
+            "stale",
+            "pending",
+            "flush_pending",
+            "sq_stall",
+            "amo_stall",
+            "cached_write_stall",
+            "cached_amo_done",
+        ),
+        0,
     )
+    amo_request: tuple[int, int, int] | None = None
+    cached_write_cycles = 0
     for cycle in range(1200):
         pending = pair.value("o_lq_mem_request_valid")
-        sq_addr, amo_addr = rng.choice(addresses), rng.choice(addresses)
-        flush = int(rng.randrange(23) == 0)
+        reset = cycle % 137 == 136
+        flush = rng.randrange(23) == 0
+        lq_read = not pending and rng.randrange(3) == 0
+        sq_addr = rng.choice(addresses)
+        # An AMO owns the port from its first enable through its done edge.
+        # Delay new writes while the cached adapter still owes a completion.
+        sq_empty = amo_request is not None or rng.randrange(2) == 0
+        write_available = not reset and amo_request is None and not cached_write_cycles
+        sq_write = write_available and not sq_empty and rng.randrange(4) == 0
+        if write_available and sq_empty and rng.randrange(5) == 0:
+            amo_request = (
+                rng.choice(ram_addresses),
+                rng.getrandbits(64),
+                rng.randrange(2),
+            )
+        amo_addr, amo_data, amo_is_dword = amo_request or (0, 0, 0)
+        cached_write_inflight = cached_write_cycles > 1
+        cached_write_done = cached_write_cycles == 1
         pair.drive(
-            rst=int(cycle % 137 == 136),
-            flush_all=flush,
-            sq_mem_write_en=int(rng.randrange(7) == 0),
+            rst=int(reset),
+            flush_all=int(flush),
+            sq_mem_write_en=int(sq_write),
             sq_mem_write_addr=sq_addr,
             sq_mem_write_data=rng.getrandbits(64),
             sq_mem_write_byte_en=rng.randrange(256),
             sq_mem_write_is_mmio=int(0x40000000 <= sq_addr < 0x4000002C),
             sq_mem_write_is_cached=int(sq_addr >= 0x80000000),
-            amo_mem_write_en=int(rng.randrange(9) == 0),
+            amo_mem_write_en=int(amo_request is not None),
             amo_mem_write_addr=amo_addr,
-            amo_mem_write_data=rng.getrandbits(64),
-            amo_mem_write_is_dword=rng.randrange(2),
-            lq_mem_read_en=int(not pending and rng.randrange(3) == 0),
+            amo_mem_write_data=amo_data,
+            amo_mem_write_is_dword=amo_is_dword,
+            lq_mem_read_en=int(lq_read),
             lq_mem_read_addr=rng.choice(addresses),
             lq_mem_addr_valid=rng.randrange(2),
             lq_mem_read_id=rng.randrange(pair.id_mask + 1),
-            sq_committed_empty=rng.randrange(2),
-            cached_write_inflight=int(rng.randrange(5) == 0),
-            cached_write_done=int(rng.randrange(7) == 0),
+            sq_committed_empty=int(sq_empty),
+            cached_write_inflight=int(cached_write_inflight),
+            cached_write_done=int(cached_write_done),
             cached_read_valid=rng.randrange(2),
             cached_read_id=rng.randrange(pair.id_mask + 1),
             data_mem_rd_data=rng.getrandbits(64),
@@ -414,6 +458,24 @@ async def test_randomized_exact_cycle_router_pair(dut: Any) -> None:
         )
         coverage["pending"] += pending
         coverage["flush_pending"] += pending * flush
+        stalled = (pending or lq_read) and not (
+            flush or reset or out["data_mem_read_enable"]
+        )
+        coverage["sq_stall"] += stalled and sq_write
+        coverage["amo_stall"] += stalled and amo_request is not None
+        coverage["cached_write_stall"] += (
+            stalled and cached_write_inflight and amo_request is None
+        )
+        coverage["cached_amo_done"] += cached_write_done and out["amo_mem_write_done"]
         await pair.edge()
+        if reset or out["amo_mem_write_done"]:
+            amo_request = None
+        if reset:
+            cached_write_cycles = 0
+        elif out["data_mem_cached_byte_wr_en"]:
+            assert not cached_write_cycles, "cached write launched before completion"
+            cached_write_cycles = rng.randrange(2, 7)
+        elif cached_write_cycles:
+            cached_write_cycles -= 1
     assert all(coverage.values()), coverage
     dut._log.info("exact-cycle samples=%d coverage=%s", pair.samples, coverage)

@@ -39,6 +39,7 @@ module rob_serializer_formal (
       Csr = 5, Translation = 6, Xret = 7, Amo = 8, Lr = 9;
 
   logic started, saved_fault, drained, acknowledged, translation_retired;
+  logic wfi_wake_seen;
   logic [3:0] saved_kind;
   logic booted = 1'b0;
   always_ff @(posedge i_clk) booted <= 1'b1;
@@ -88,14 +89,16 @@ module rob_serializer_formal (
   // Score each outstanding obligation from accepted inputs alone. A drain
   // sampled when a native fence starts counts. Cache done before the request
   // and CSR done before execution do not. Translation requires a new drain
-  // sample *after* the acknowledgement, even on an empty queue.
+  // sample *after* the acknowledgement, even on an empty queue. An interrupt
+  // seen during WFI ownership satisfies that head's wake obligation.
   wire  permit = !(i_flush_all || i_flush_en || i_commit_hold || i_early_recovery_en);
+  wire  wfi_owned = started && !fault && kind == Wfi;
   wire  sync_due = started && !fault && native_fence && drained;
   wire  translation_due = started && !fault && kind == Translation && acknowledged;
   logic complete;
   always_comb begin
     case (kind)
-      Wfi: complete = i_interrupt_pending;
+      Wfi: complete = i_interrupt_pending || (wfi_owned && wfi_wake_seen);
       Fence: complete = i_sq_committed_empty;
       FenceI, Sfence: complete = sync_due && i_fence_i_sync_done;
       Csr: complete = started && i_csr_done;
@@ -112,16 +115,17 @@ module rob_serializer_formal (
   // no commit output. A partial flush blocks commit but can retain the head.
   wire retire = ready && !fault && permit && !retire_stall;
 
-  // For WFI, plain FENCE, xRET and ordinary CSR the response ends the
-  // wait even when retirement is inhibited. A surviving ROB head can retry.
-  // Native fences and translation CSRs keep the same request until permitted.
+  // WFI, native fences and translation CSRs keep the head through a blocked
+  // response. Plain FENCE, xRET and ordinary CSR can release on the response
+  // and retry from IDLE if the head survives.
   wire release_owner = fault ? i_trap_taken :
-      (complete && (permit || !(native_fence || kind == Translation)));
+      (complete && (permit || !(kind == Wfi || native_fence || kind == Translation)));
   always_ff @(posedge i_clk) begin
     if (!rst_n || i_flush_all) begin
       started <= 1'b0;
       drained <= 1'b0;
       acknowledged <= 1'b0;
+      wfi_wake_seen <= 1'b0;
       translation_retired <= 1'b0;
     end else begin
       translation_retired <= expected_retire && kind == Translation;
@@ -131,15 +135,18 @@ module rob_serializer_formal (
         started <= 1'b1;
         drained <= i_sq_committed_empty;
         acknowledged <= 1'b0;
+        wfi_wake_seen <= 1'b0;
       end else if (started) begin
         started <= !release_owner;
         drained <= drained || i_sq_committed_empty;
         acknowledged <= acknowledged || i_csr_done;
+        if (wfi_owned && i_interrupt_pending) wfi_wake_seen <= 1'b1;
       end
     end
   end
 
   wire idle = state == riscv_pkg::SERIAL_IDLE;
+  wire waiting_wfi = state == riscv_pkg::SERIAL_WFI_WAIT;
   wire waiting_sq = state == riscv_pkg::SERIAL_WAIT_SQ;
   wire executing_csr = state == riscv_pkg::SERIAL_CSR_EXEC;
   always_ff @(posedge i_clk) begin
@@ -148,7 +155,7 @@ module rob_serializer_formal (
       // execution phase is possible before its response or cancellation.
       assert (idle == !started);
       assert ((state == riscv_pkg::SERIAL_TRAP_WAIT) == (started && fault));
-      assert ((state == riscv_pkg::SERIAL_WFI_WAIT) == (started && !fault && kind == Wfi));
+      assert (waiting_wfi == wfi_owned);
       assert ((state == riscv_pkg::SERIAL_MRET_EXEC) == (started && !fault && kind == Xret));
       assert (waiting_sq == (started && !fault && (kind == Fence || native_fence) && !drained));
       assert (executing_csr == (started && !fault && csr && !translation_due));
@@ -168,8 +175,23 @@ module rob_serializer_formal (
       if ($past(rst_n && sync_req && !retire && !i_flush_all)) assert (sync_req);
       if ($past(rst_n && accept)) assert (!idle);
 
-      cover (state == riscv_pkg::SERIAL_WFI_WAIT && i_interrupt_pending && retire);
+      cover (waiting_wfi && i_interrupt_pending && retire);
       cover (idle && ready && kind == Wfi && retire);
+      c_wfi_retire_on_saved_wake :
+      cover (idle && $past(
+          rst_n && waiting_wfi && !i_interrupt_pending && retire
+      ) && $past(
+          rst_n && waiting_wfi && !i_interrupt_pending && !permit && !i_flush_all && !stall, 2
+      ) && $past(
+          rst_n && waiting_wfi && i_interrupt_pending && !permit && !i_flush_all && !wfi_wake_seen,
+          3
+      ));
+      c_wfi_flush_discards_wake :
+      cover (waiting_wfi && !i_interrupt_pending && permit && stall && retire_stall && $past(
+          rst_n && idle && accept && !fault && kind == Wfi
+      ) && $past(
+          rst_n && waiting_wfi && !i_interrupt_pending && wfi_wake_seen && i_flush_all && !stall, 2
+      ));
       cover (waiting_sq && kind == Fence && retire);
       cover (kind == FenceI && fence_event && $past(rst_n && waiting_sq));
       cover (window && fence_event && $past(

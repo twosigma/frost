@@ -45,10 +45,9 @@ def check_minimum(bits: int, vlenb: int, capacities: list[int]) -> None:
 
 
 def operands() -> tuple[list[int], list[int], list[int]]:
-    """Reconstruct three two-group inputs from vec_test.h's xorshift64* seed."""
+    """Reproduce the first eight words of each 16-word firmware image."""
     x = 0x9E3779B97F4A7C15
     data = []
-    # main.c fills three 16-word images. The restart consumes two groups.
     for _ in range(3 * 16):
         x ^= (x << 13) & MASK
         x ^= x >> 7

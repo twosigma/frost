@@ -1,0 +1,5 @@
+{
+  "local-r4-eight-record": {
+    "description": "Successful runner invocations (tests/test_run_formal.py --target <target> --task <task>) and pytest call durations in the pinned frost image (frost:toolchain-linux) on 2026-12-03, on the store streaming merge at b44b02652 with four home fills and completions in the grant proofs; proof inputs unchanged by the later merge of main 2fd83d38b. Each container was capped at 14 GiB of memory, so every recorded task peaked below it. Each proof value is the larger of the whole-invocation wall, SBY elapsed clock and SBY process seconds."
+  }
+}

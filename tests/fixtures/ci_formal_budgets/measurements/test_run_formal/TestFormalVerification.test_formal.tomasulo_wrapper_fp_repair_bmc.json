@@ -1,7 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_fp_repair_bmc]": {
-    "seconds": 151.618,
-    "source": "local-vector-fp-owner-admission",
+    "seconds": 180.0,
+    "peak_bytes": 1587085312,
+    "source": "local-eight-record-peak-refresh",
     "observations": [
       {
         "seconds": 127.03,

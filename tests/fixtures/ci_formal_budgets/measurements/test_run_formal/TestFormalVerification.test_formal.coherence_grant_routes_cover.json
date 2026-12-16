@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_routes_cover]": {
-    "seconds": 67,
-    "source": "recorded-local-grant-histories"
+    "seconds": 69.0,
+    "peak_bytes": 2250235904,
+    "source": "local-eight-record-grant-refresh"
   }
 }

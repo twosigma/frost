@@ -68,6 +68,10 @@ module coherence_l1d_link_formal #(
     input logic i_fatal_stop
 );
   localparam int AddrWidth = 32, AddrBits = 32, LineBytes = 64, L1dMisses = 8;
+  // The L1D's production store ring: eight ordered records.
+  localparam int L1dStoreRecords = 8;
+  localparam int L1dStoreIdxBits = $clog2(L1dStoreRecords);
+  localparam int L1dStoreCountBits = $clog2(L1dStoreRecords + 1);
   `FROST_COHERENCE_TYPES(32)
   logic [7:0] d_inflight, c_inflight, g_inflight, u_inflight;
   logic [1:0] wa_inflight;
@@ -160,6 +164,7 @@ module coherence_l1d_link_formal #(
       .WAYS(1),
       .TAG_BITS(2),
       .MISSES(8),
+      .STORE_RECORDS(L1dStoreRecords),
       .HOME_CACHE_BYTES(128),
       .HOME_WAYS(1),
       .HOME_LINE_BYTES(64),

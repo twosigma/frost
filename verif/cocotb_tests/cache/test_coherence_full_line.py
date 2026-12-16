@@ -514,13 +514,14 @@ class HoldCluster(FullCluster):
     def terms(self) -> dict[str, int]:
         """Return the hold and claim terms of this cycle, before its edge."""
         l1d = self.dut.hart
+        records = len(l1d.store_valid)
         count = int(l1d.store_count.value)
         head = int(l1d.store_head_index.value)
         grow = int(l1d.gather_grow.value)
         wait = int(l1d.gather_pair_wait.value)
         push = int(l1d.store_push.value)
-        youngest = (head + count - 1) % 4
-        lower = (head + count - 2) % 4
+        youngest = (head + count - 1) % records
+        lower = (head + count - 2) % records
         # A look-ahead candidate (never the head) held by the gather window
         # or by a pair wait.
         look_held = (
@@ -530,10 +531,21 @@ class HoldCluster(FullCluster):
             "hold_head": int(l1d.gather_hold_head.value),
             "hold_next": int(l1d.gather_hold_next.value),
             "pair_wait": int(wait != 0 and int(l1d.pair_open.value)),
+            "early_pair": int(
+                count == 2
+                and wait >> head & 1
+                and int(l1d.pair_open.value)
+                and int(l1d.store_seal.value)
+            ),
             "look_held": int(bool(look_held)),
             "claim_gap": int(int(l1d.merge_claim.value) and not push),
-            "merge_four": int(push and count == 4),
-            "claim_three": int(l1d.store_buffer.claim_ready.value),
+            "merge_four": int(push and count == records),
+            "claim_three": int(
+                push
+                and int(l1d.merge_claim.value)
+                and count == records - 1
+                and l1d.store_buffer.o_ready.value
+            ),
             "pair_acquire": int(l1d.store_acquire.value)
             & int(l1d.pair_acquire_q.value),
         }
@@ -544,6 +556,30 @@ class HoldCluster(FullCluster):
             if not self.get("i_rst"):
                 self.seen.update(self.terms())
             await super().tick()
+
+
+@cocotb.test()
+async def upper_burst_starts_lower_lookup(dut: Any) -> None:
+    """Start the lookup before a pair fills and require both masks for GetMZero."""
+    for complete in (True, False):
+        b = HoldCluster(dut)
+        await b.reset()
+        if b.line != 64:
+            return
+        block = 0x801C0000
+        b.preload(block, 0x52)
+        stores = block_stores(block, 0xA3)
+        if complete:
+            await b.stream(stores, gap=1)
+        else:
+            # The same two claims start the lookup. Delay the next write
+            # beyond LookupWait and leave the last dword untouched.
+            await b.stream(stores[:-1], gaps=[1] * 6 + [6])
+        await b.drain()
+        assert b.seen["early_pair"], dict(b.seen)
+        assert b.seen["pair_acquire"] == int(complete)
+        assert b.reads_of(block) == int(not complete)
+        await b.check(block)
 
 
 def mixed_block_stores(
@@ -590,9 +626,9 @@ def mixed_block_stores(
 async def irregular_streams_and_claims(dut: Any) -> None:
     """Check copy- and memset-like streams with irregular gaps and partial last lines.
 
-    The gaps leave the store queue's claim standing over cycles without a
-    write, and the records fill to four, so claimed writes combine into the
-    youngest record. Every byte is checked through the L1D and the agent.
+    The store queue can maintain a claim across a gap. When the buffer
+    fills, claimed writes combine into the youngest record. Every byte
+    is checked through the L1D and the agent.
     """
     b = HoldCluster(dut)
     await b.reset()
@@ -614,8 +650,8 @@ async def irregular_streams_and_claims(dut: Any) -> None:
         "FULL_LINE_IRREGULAR nofill=%d/%d %s", nofill, len(blocks), dict(b.seen)
     )
     required = ["claim_gap", "hold_head"]
-    # With 64-byte home lines the records also fill to four and full pairs
-    # acquire; with 32-byte lines each full sector acquires on its own.
+    # With 64-byte home lines the buffer fills and full pairs acquire.
+    # With 32-byte lines each full sector acquires on its own.
     if b.line == 64:
         required += ["merge_four", "claim_three", "pair_acquire"]
         assert nofill > 0

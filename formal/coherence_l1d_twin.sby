@@ -41,17 +41,17 @@ check -assert
 select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-count 4 a:init
 select -assert-none i:* o:* %i
-single: select -assert-count 311 t:$dff
-multi: select -assert-count 352 t:$dff
-stream: select -assert-count 457 t:$dff
-line32: select -assert-count 451 t:$dff
+single: select -assert-count 606 t:$dff
+multi: select -assert-count 646 t:$dff
+stream: select -assert-count 773 t:$dff
+line32: select -assert-count 763 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 533 t:$anyseq
-multi: select -assert-count 548 t:$anyseq
-stream: select -assert-count 597 t:$anyseq
-line32: select -assert-count 597 t:$anyseq
+single: select -assert-count 607 t:$anyseq
+multi: select -assert-count 620 t:$anyseq
+stream: select -assert-count 676 t:$anyseq
+line32: select -assert-count 676 t:$anyseq
 autoname t:$anyseq
 rename -top gold
 design -stash gold
@@ -83,17 +83,17 @@ check -assert
 select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-count 4 a:init
 select -assert-none i:* o:* %i
-single: select -assert-count 311 t:$dff
-multi: select -assert-count 352 t:$dff
-stream: select -assert-count 457 t:$dff
-line32: select -assert-count 451 t:$dff
+single: select -assert-count 606 t:$dff
+multi: select -assert-count 646 t:$dff
+stream: select -assert-count 773 t:$dff
+line32: select -assert-count 763 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 631 t:$anyseq
-multi: select -assert-count 646 t:$anyseq
-stream: select -assert-count 695 t:$anyseq
-line32: select -assert-count 695 t:$anyseq
+single: select -assert-count 705 t:$anyseq
+multi: select -assert-count 718 t:$anyseq
+stream: select -assert-count 774 t:$anyseq
+line32: select -assert-count 774 t:$anyseq
 autoname t:$anyseq
 rename -top gate
 design -stash gate
@@ -109,28 +109,28 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-single: select -assert-count 728 t:$anyseq
+single: select -assert-count 822 t:$anyseq
 single: select -assert-count 57 t:$anyseq n:*_gold %i
 single: select -assert-count 155 t:$anyseq n:*_gate %i
-multi: select -assert-count 726 t:$anyseq
+multi: select -assert-count 818 t:$anyseq
 multi: select -assert-count 52 t:$anyseq n:*_gold %i
 multi: select -assert-count 150 t:$anyseq n:*_gate %i
-stream: select -assert-count 754 t:$anyseq
+stream: select -assert-count 837 t:$anyseq
 stream: select -assert-count 56 t:$anyseq n:*_gold %i
 stream: select -assert-count 154 t:$anyseq n:*_gate %i
-line32: select -assert-count 754 t:$anyseq
+line32: select -assert-count 837 t:$anyseq
 line32: select -assert-count 56 t:$anyseq n:*_gold %i
 line32: select -assert-count 154 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
-l1d_twin_single: select -assert-min 13 @blk
-l1d_twin_multi: select -assert-min 16 @blk
-l1d_twin_stream: select -assert-min 18 @blk
-l1d_twin_line32: select -assert-min 18 @blk
-l1d_twin_single: select -assert-min 31898 t:$equiv
-l1d_twin_multi: select -assert-min 41550 t:$equiv
-l1d_twin_stream: select -assert-min 65436 t:$equiv
-l1d_twin_line32: select -assert-min 65413 t:$equiv
+l1d_twin_single: select -assert-min 238 @blk
+l1d_twin_multi: select -assert-min 241 @blk
+l1d_twin_stream: select -assert-min 243 @blk
+l1d_twin_line32: select -assert-min 243 @blk
+l1d_twin_single: select -assert-min 34174 t:$equiv
+l1d_twin_multi: select -assert-min 44042 t:$equiv
+l1d_twin_stream: select -assert-min 68420 t:$equiv
+l1d_twin_line32: select -assert-min 68374 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

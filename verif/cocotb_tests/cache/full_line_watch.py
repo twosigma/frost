@@ -18,7 +18,7 @@ The watch samples the production store queue and L1D of a frost build on
 every CPU cycle. It counts the store queue's hints as the L1D receives them
 (i_write_more with a write, the next-same claim with and without a write and
 a claim that ends without one), overlapped cached plain writes, the store
-buffer's claimed credit at three and four records, the L1D's gather and pair
+buffer's claimed credit at seven and eight records, the L1D's gather and pair
 holds, full-pair acquisitions at the head and by look-ahead, data-twin
 installs, and store-queue flushes (full or partial) while a gather or pair
 window is open.
@@ -320,13 +320,18 @@ class FullLineWatch:
         if push:
             hits["writes"] += 1
             hits["write_more"] += int(l1d.i_write_more.value)
-            hits["merge_four"] += int(count == 4)
+            hits["merge_four"] += int(count == len(l1d.store_zero))
         if claim:
             hits["claim_write" if push else "claim_gap"] += 1
         if self.prev_claim and not self.prev_push and not claim and not push:
             hits["claim_drop"] += 1
         self.prev_claim, self.prev_push = claim, push
-        hits["claim_three"] += int(self.buffer.claim_ready.value)
+        hits["claim_three"] += int(
+            push
+            and claim
+            and count == len(l1d.store_zero) - 1
+            and self.buffer.o_ready.value
+        )
         if (
             int(sq.o_mem_write_en.value)
             and int(sq.o_mem_write_is_cached.value)

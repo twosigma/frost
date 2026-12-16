@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_fp_repair_bmc_depth6]": {
-    "seconds": 1196.79,
-    "source": "local-issue-repair"
+    "seconds": 1198.0,
+    "peak_bytes": 9176092672,
+    "source": "local-eight-record-peak-refresh",
+    "observations": [
+      {
+        "seconds": 1196.79,
+        "source": "local-issue-repair"
+      }
+    ]
   }
 }

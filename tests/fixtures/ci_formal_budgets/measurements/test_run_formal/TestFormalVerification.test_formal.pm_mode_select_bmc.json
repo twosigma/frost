@@ -1,8 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[pm_mode_select_bmc]": {
-    "seconds": 5.05,
-    "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 254849024,
+    "seconds": 5.65,
+    "peak_bytes": 264630272,
+    "source": "local-eight-record-peak-refresh",
     "observations": [
       {
         "seconds": 1.75,

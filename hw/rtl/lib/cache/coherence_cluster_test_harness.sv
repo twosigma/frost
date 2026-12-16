@@ -24,12 +24,21 @@ module coherence_cluster_test_harness #(
     parameter int unsigned L1D_MISSES = 1,
     parameter int unsigned L1D_CACHE_BYTES = 1024,
     parameter int unsigned L1D_WAYS = 4,
+    // Ordered store records in the L1D: eight in the core, at most eight here.
+    parameter int unsigned L1D_STORE_RECORDS = 8,
     parameter int unsigned HOME_CACHE_BYTES = 512,
     parameter int unsigned HOME_WAYS = 4,
     parameter int unsigned HOME_COMPLETIONS = coherence_pkg::completion_count(1),
     parameter int unsigned HOME_RESULTS = 8,
     parameter int unsigned HOME_FILLS = 8,
     parameter int unsigned HOME_PREFETCH_SLOTS = coherence_pkg::PrefetchIds,
+    // Leave one of the home's demand completions to each identity of the
+    // hart's demand link (the L1D endpoints and the Zicbom requester): the D
+    // fast path admits the line client's and the agent's requests only while
+    // they hold fewer than the rest (coherence_d_fast_path
+    // OTHER_COMPLETIONS). The bounded formal compositions with reduced homes
+    // turn it off; nothing then keeps a completion for the head store.
+    parameter bit HART_COMPLETION_RESERVE = 1'b1,
     parameter bit L1D_STREAM_PREFETCH = 1'b0,
     // Register stages between the L1D and the home, as cpu_top's
     // MEMORY_LINK_STAGES places them. With stages, the grant, put-ack and
@@ -77,8 +86,8 @@ module coherence_cluster_test_harness #(
     output logic o_pending_store,
     output logic o_sc_write_pending,
     output logic o_atomic_live,
-    output logic [3:0] o_block_valid,
-    output logic [3:0][ADDR_WIDTH-1:0] o_block_addr,
+    output logic [7:0] o_block_valid,
+    output logic [7:0][ADDR_WIDTH-1:0] o_block_addr,
     input logic i_atomic_protected,
     input logic i_sc_valid,
     output logic o_sc_ready,
@@ -233,10 +242,34 @@ module coherence_cluster_test_harness #(
   logic [ADDR_WIDTH-1:0] hart_fatal_addr, home_fatal_addr;
   assign o_fatal = hart_fatal || home_fatal;
   assign o_fatal_addr = hart_fatal ? hart_fatal_addr : home_fatal_addr;
-  // A reader ordered behind a lookahead store can hold that store's fill,
-  // so the head store's acquisition needs a second fill.
-  if (L1D_MISSES >= 3 && HOME_FILLS < 2) begin : gen_invalid_fills
-    initial $fatal(1, "coherence_cluster_test_harness: three or more L1D endpoints need two fills");
+  // Each borrowed lookahead store can have a reader seated in its home fill
+  // until the head store completes, so the home needs one fill per borrowed
+  // store plus one for the head store.
+  // Reduced progress tests can have fewer fills than the core. Limit
+  // borrowing there so the head has the same guarantee at any depth.
+  if (HOME_FILLS == 0) begin : gen_invalid_fills
+    initial $fatal(1, "coherence_cluster_test_harness: at least one home fill is required");
+  end
+  // A request ordered behind a borrowed store, like the store's granted
+  // acquisition, keeps its home completion until the head store completes.
+  // Each identity holds one completion at most, so with one of the demand
+  // completions left to each identity of the hart's demand link, a hart
+  // demand, the head store's among them, always finds one; the line client
+  // and the agent share the rest. A prefetch partition needs a completion
+  // for each prefetch identity for the same reason.
+  localparam int unsigned HartLinkIds = L1D_MISSES + 1;
+  localparam int unsigned HomeDemandCompletions = HOME_COMPLETIONS - HOME_PREFETCH_SLOTS;
+  localparam int unsigned OtherCompletions = HART_COMPLETION_RESERVE &&
+      HOME_COMPLETIONS > HOME_PREFETCH_SLOTS + HartLinkIds ?
+      HOME_COMPLETIONS - HOME_PREFETCH_SLOTS - HartLinkIds : 0;
+  if (HART_COMPLETION_RESERVE && (OtherCompletions == 0 ||
+      (HOME_PREFETCH_SLOTS != 0 && HOME_PREFETCH_SLOTS < coherence_pkg::PrefetchIds)))
+  begin : gen_invalid_completions
+    initial
+      $fatal(
+          1,
+          "coherence_cluster_test_harness: home demand completions must exceed the hart link's identities"
+      );
   end
 `ifdef COHERENCE_SNAPSHOT_PROOF
   assign o_probe_taken = p_valid && p_ready;
@@ -270,12 +303,22 @@ module coherence_cluster_test_harness #(
       end
     end
   end
+  // Records beyond the L1D's own count read as idle.
+  logic [L1D_STORE_RECORDS-1:0] hart_block_valid;
+  logic [L1D_STORE_RECORDS-1:0][ADDR_WIDTH-1:0] hart_block_addr;
+  assign o_block_valid = 8'(hart_block_valid);
+  assign o_block_addr  = (8 * ADDR_WIDTH)'(hart_block_addr);
+  if (L1D_STORE_RECORDS < 1 || L1D_STORE_RECORDS > 8) begin : gen_invalid_records
+    initial $fatal(1, "coherence_cluster_test_harness: L1D_STORE_RECORDS must be 1 to 8");
+  end
   coherence_l1d #(
       .ADDR_WIDTH(ADDR_WIDTH),
       .CACHE_BYTES(L1D_CACHE_BYTES),
       .WAYS(L1D_WAYS),
       .TAG_BITS(TAG_BITS),
       .MISSES(L1D_MISSES),
+      .STORE_BORROW_LIMIT(HOME_FILLS - 1),
+      .STORE_RECORDS(L1D_STORE_RECORDS),
       .HOME_CACHE_BYTES(HOME_CACHE_BYTES),
       .HOME_WAYS(HOME_WAYS),
       .HOME_LINE_BYTES(LINE_BYTES),
@@ -316,8 +359,8 @@ module coherence_cluster_test_harness #(
       .o_pending_store(o_pending_store),
       .o_sc_write_pending(o_sc_write_pending),
       .o_atomic_live(o_atomic_live),
-      .o_block_valid(o_block_valid),
-      .o_block_addr(o_block_addr),
+      .o_block_valid(hart_block_valid),
+      .o_block_addr(hart_block_addr),
       .i_atomic_protected(i_atomic_protected),
       .i_sc_valid(i_sc_valid),
       .o_sc_ready(o_sc_ready),
@@ -757,10 +800,14 @@ module coherence_cluster_test_harness #(
   );
   // As in frost_cluster_memory: the hart's demands reach the home's fast
   // port while the registered arbiter of the D sources holds no selection
-  // and the home reports room, and take that arbiter otherwise.
+  // and the home reports room, and take that arbiter otherwise. The line
+  // client's and the agent's offers wait while their requests hold the
+  // demand completions that the hart's link leaves them.
   coherence_d_fast_path #(
       .ADDR_WIDTH(ADDR_WIDTH),
-      .OTHERS(OTHERS)
+      .OTHERS(OTHERS),
+      .OTHER_COMPLETIONS(OtherCompletions),
+      .PREFETCH_PARTITION(HOME_PREFETCH_SLOTS != 0)
   ) demands (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -776,8 +823,39 @@ module coherence_cluster_test_harness #(
       .o_d(home_d),
       .o_fast_valid(home_fast_valid),
       .i_fast_ready(home_fast_ready),
-      .o_fast_d(home_fast_d)
+      .o_fast_d(home_fast_d),
+      .i_u_taken(u_valid && u_ready),
+      .i_u_q(release_message.q)
   );
+`ifndef SYNTHESIS
+  // With the reserve, the fast path's count is the home's live demand
+  // completions held by the line client's and the agent's requests, and a
+  // request presented on the home's D port finds a free completion of its
+  // partition.
+  function automatic logic reserve_counts(input coherence_pkg::q_t q);
+    reserve_counts = q.src == 2'd2 || (q.src == 2'd3 && HOME_PREFETCH_SLOTS == 0) ||
+        (q.src <= 2'd1 && q.port_class == 2'd3 && int'(q.id) < coherence_pkg::HartLineIds);
+  endfunction
+  if (OtherCompletions != 0) begin : gen_reserve_checks
+    logic reserve_reset_seen_q = 1'b0;
+    int   reserve_live;
+    always_comb begin
+      reserve_live = 0;
+      for (int slot = 0; slot < int'(HomeDemandCompletions); slot++)
+      if (home.completions.live[slot] && reserve_counts(
+              coherence_pkg::q_t'(home.completions.work_identity[slot])
+          ))
+        reserve_live++;
+    end
+    always_ff @(posedge i_clk) begin
+      if (i_rst) reserve_reset_seen_q <= 1'b1;
+      if (reserve_reset_seen_q && !i_rst && !o_fatal && !i_fatal_stop) begin
+        p_reserve_count : assert (int'(demands.gen_reserve.others_live_q) == reserve_live);
+        if (home_d_valid) p_home_d_room : assert (home.completions.free_slot);
+      end
+    end
+  end
+`endif
   // The agent port carries DMA (source 2) and prefetch (source 3) traffic.
   // The home takes a source-3 G as accepted when it is presented, so the
   // agent must take it on that cycle.

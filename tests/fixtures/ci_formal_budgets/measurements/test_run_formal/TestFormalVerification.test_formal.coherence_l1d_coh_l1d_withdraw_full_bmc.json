@@ -5,7 +5,8 @@
     "observations": [
       {
         "seconds": 5957.65,
-        "source": "ci-46749865194"
+        "source": "ci-46749865194",
+        "peak_bytes": 1036177408
       }
     ]
   }

@@ -1,8 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_prove]": {
-    "seconds": 3234,
-    "source": "local-l2-set-hash",
+    "seconds": 3632.0,
+    "peak_bytes": 1624600576,
+    "source": "local-r3-merge-refresh",
     "observations": [
+      {
+        "seconds": 3234,
+        "source": "local-l2-set-hash"
+      },
       {
         "seconds": 2139,
         "source": "local-l1d-path-facts",

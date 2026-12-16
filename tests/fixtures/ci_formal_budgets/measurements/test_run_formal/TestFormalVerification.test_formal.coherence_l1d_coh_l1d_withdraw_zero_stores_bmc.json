@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_withdraw_zero_stores_bmc]": {
+    "seconds": 3622.45,
+    "peak_bytes": 957542400,
+    "source": "local-eight-record-peak-refresh"
+  }
+}

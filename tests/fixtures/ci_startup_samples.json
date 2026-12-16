@@ -1,7 +1,7 @@
 {
  "baseline": {
   "commit": "031f7b69883582cfe860b608914e8b7cdcf2c377",
-  "description": "Samples per build planned by the startup sweep on main at this commit, program by program. A floor may only rise or stay; tests/test_ci_job_order.py writes new programs only, and lowering one needs --allow-reduction."
+  "description": "Startup sample floors per build, starting from the plan on main at this commit. The fpu_assembly_test floors record the dedicated FP load squash shard. A floor may only rise or stay unless --allow-reduction is given."
  },
  "floors": {
   "ordinary": {
@@ -107,7 +107,7 @@
     "fetch_stall_repro": 33,
     "fp_dyn_rm_test": 2,
     "fplat_probe": 2,
-    "fpu_assembly_test": 33,
+    "fpu_assembly_test": 69,
     "fpu_test": 33,
     "freertos_demo": 69,
     "fs_off_test": 39,
@@ -1701,7 +1701,7 @@
     "fetch_stall_repro": 33,
     "fp_dyn_rm_test": 15,
     "fplat_probe": 15,
-    "fpu_assembly_test": 33,
+    "fpu_assembly_test": 69,
     "fpu_test": 33,
     "freertos_demo": 39,
     "fs_off_test": 69,
@@ -2137,9 +2137,11 @@
     "coherence_cbo_zero_links",
     "coherence_cbo_zero_misses",
     "coherence_cluster",
+    "coherence_cluster_completion_reserve",
     "coherence_cluster_fast_tag",
     "coherence_cluster_fill_cycle_2",
     "coherence_cluster_fill_cycle_4",
+    "coherence_cluster_fill_cycle_8",
     "coherence_cluster_lr_credit",
     "coherence_cluster_misses",
     "coherence_cluster_misses_link1",
@@ -2647,9 +2649,11 @@
     "coherence_cbo_zero_links",
     "coherence_cbo_zero_misses",
     "coherence_cluster",
+    "coherence_cluster_completion_reserve",
     "coherence_cluster_fast_tag",
     "coherence_cluster_fill_cycle_2",
     "coherence_cluster_fill_cycle_4",
+    "coherence_cluster_fill_cycle_8",
     "coherence_cluster_lr_credit",
     "coherence_cluster_misses",
     "coherence_cluster_misses_link1",

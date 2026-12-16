@@ -161,6 +161,8 @@ class DmaModel:
                 "addr": addr,
                 "write": write,
             }
+            if write:
+                rec["wstrb"] = int(dut.o_req_wstrb.value)
             rdata = 0
             error = 0
             counted = True  # the request counts toward the in-flight checks
@@ -174,8 +176,7 @@ class DmaModel:
                 rec["withdrawn"] = True
             elif write:
                 wdata = int(dut.o_req_wdata.value)
-                wstrb = int(dut.o_req_wstrb.value)
-                rec["wstrb"] = wstrb
+                wstrb = rec["wstrb"]
                 for b in range(LINE):
                     if (wstrb >> b) & 1:
                         self.mem.write(addr + b, (wdata >> (8 * b)) & 0xFF)

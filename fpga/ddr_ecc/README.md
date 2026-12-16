@@ -75,11 +75,13 @@ The first query requires zero counts and empty captures. A clean read must
 return `a55aa55aa55aa55a` without an error. The CE pilot at `0x80000040`
 must return the same data, show live ECC_STATUS 2, raw CE_FFA
 `0100000000000004`, advance both counts, publish the line and leave CE
-status clear. The program flushes each line before a demand load. The CE
-stream uses one load per poll so the host can sample the first-error latch
-before the reader clears it. The host retries samples interrupted by a
-clear and requires a complete match. The reader must publish the right
-line on every stable poll.
+status clear. The program flushes each line before a demand load. In paced
+streams the probe address depends on an ECC_POLLS MMIO read issued after
+the flush drains. This prevents a speculative cold read from adding an extra
+correction. The CE stream uses one DDR load per poll so the host can sample
+the first-error latch before the reader clears it. The host retries samples
+interrupted by a clear and requires a complete match. The reader must publish
+the right line on every stable poll.
 
 Each UE must give a precise cause-5 fault on the labelled load with the
 requested address in mtval. The memory error unit must record one read

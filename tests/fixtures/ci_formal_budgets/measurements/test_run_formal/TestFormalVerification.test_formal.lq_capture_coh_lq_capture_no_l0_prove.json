@@ -10,6 +10,11 @@
       {
         "seconds": 14.226,
         "source": "local-integrated-l0-buffer"
+      },
+      {
+        "seconds": 19.76,
+        "peak_bytes": 452509696,
+        "source": "local-eight-record-peak-refresh"
       }
     ]
   }
