@@ -18,7 +18,14 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
+from cocotb.triggers import (
+    ClockCycles,
+    FallingEdge,
+    ReadOnly,
+    RisingEdge,
+    Timer,
+    with_timeout,
+)
 from cocotb.utils import get_sim_time
 
 from cocotb_tests.bram_programmer import program_bram_image
@@ -82,12 +89,16 @@ async def test_frost_reset_release(dut: Any) -> None:
     dut.i_instr_mem_we.value = 0
     dut.i_uart_rx.value = 1
     platform = dut.cpu_and_memory_subsystem
-    init = CacheInitMonitor(platform, dut.i_clk)
     await Timer(1, unit="ns")
     Clock(dut.i_clk, 10, unit="ns").start()
     # Separate the rising edges so a release on the wrong clock is visible.
     await Timer(2, unit="ns")
     Clock(dut.i_clk_div4, 40, unit="ns").start()
+    # The L2 reset leaf starts asserted and can briefly drop while the
+    # synchronous wrapper reset fills. Arm before the real reset reaches L2.
+    if not int(platform.i_rst.value):
+        await with_timeout(RisingEdge(platform.i_rst), 40, "ns")
+    init = CacheInitMonitor(platform, dut.i_clk)
     await ClockCycles(dut.i_clk_div4, 5)
     await Timer(1, unit="ns")
     dut.i_power_on_rst.value = 0
@@ -132,6 +143,7 @@ async def test_frost_reset_release(dut: Any) -> None:
     # Release shortly before the next divided-clock rise, with main reset held.
     await FallingEdge(dut.i_clk_div4)
     await Timer(12, unit="ns")
+    assert int(init.array.i_rst.value), "L2 left reset before i_rst_n was released"
     dut.i_ddr_axi_rst_n.value = 1
     reset_in_n.value = 1
     await RisingEdge(reset_in_n)

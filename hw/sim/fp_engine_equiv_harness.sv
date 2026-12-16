@@ -434,7 +434,9 @@ module fp_engine_equiv_harness #(
   logic [31:0] wait_count;
   logic [9:0] kill_delay_q;
   logic use_reset_q;
+  logic gen_ready;
 
+  assign gen_ready = i_gen_enable && (o_vectors < 64'(VECTOR_TARGET));
   assign o_vector_target = 32'(VECTOR_TARGET);
   assign o_ext_ready = seq_state == SEQ_IDLE;
   assign o_done = (o_vectors >= 64'(VECTOR_TARGET)) && o_ext_ready;
@@ -614,7 +616,7 @@ module fp_engine_equiv_harness #(
 
       case (seq_state)
         SEQ_IDLE: begin
-          if (i_ext_valid || (i_gen_enable && o_vectors < 64'(VECTOR_TARGET))) begin
+          if (i_ext_valid || gen_ready) begin
             phase <= i_kill_enable ? CANCEL : NORMAL;
             use_reset_q <= i_use_reset;
             kill_delay_q <= (!i_ext_valid && i_kill_delay == 0) ? 10'(rnd_d[9:5]) : i_kill_delay;

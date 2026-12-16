@@ -2096,7 +2096,8 @@ own file; the same check still validates its RTL paths and imported helpers.
 The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `nic_top_rx_fifo`,
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
 `nic_rx_engine` checks status write order through ring wrap. It checks buffer
-byte lanes and preserved descriptor fields in both checksum layouts. The RX and TX
+byte lanes and preserved descriptor fields in both checksum layouts, including
+the status address and mask on failed attempts and their retries. The RX and TX
 rate checks verify six 1514-byte payloads and their completions at each memory
 latency before computing bytes per cycle.
 The other registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
@@ -4931,9 +4932,10 @@ The independent-clock bench also interrupts a live read or write with a
 DDR-only pulse between clock edges and checks reset in both domains.
 `platform_dma_reset_async_hw_init` runs the same cases with the hardware
 L2 set walk. `frost_reset_release` checks the reset synchronizers and their
-consumer edges, then runs a cached load from BRAM firmware. The
-`frost_reset_release_hw_init` variant checks all 8,192 L2 sets and covers
-the load reaching the home during the walk.
+consumer edges, then runs a cached load from BRAM firmware. Its L2 monitor
+starts at the synchronized platform reset assertion and checks one walk.
+The `frost_reset_release_hw_init` variant checks all 8,192 L2 sets and
+covers the load reaching the home during the walk.
 The hardware-initialization keys are CLI-only because each needs a separate
 full-platform or full-system build. They log initialization cycles and
 request offers observed during the walk.
@@ -5746,6 +5748,7 @@ follow the 288-minute policy here.
 The `platform_ext_ddr_reset_async` case stops the CPU clock during DDR reset
 with a stalled external DMA read reply and a partial write. It reuses both
 IDs and checks AXI across the clock crossing and DDR contents across reset.
+At boot it waits up to 16 SoC cycles for both the SoC and CPU resets to release.
 Job A runs the split-clock case with a 553-second allowance. Job E runs
 the probe-invalidation case with a 50-second allowance and takes
 `tomasulo_wrapper_wbuf` from Job A to keep the plan within budget.
