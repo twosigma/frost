@@ -478,6 +478,158 @@ async def whole_register_bursts(dut: Any) -> None:
 
 
 @cocotb.test()
+async def continuous_integer_beats(dut: Any) -> None:
+    """Check lane cadence, return tags and all VRF bytes against a snapshot."""
+    vlen = len(dut.i_xw_data)
+    rng = random.Random(0xC017 + vlen)
+    model = Model(vlen)
+    Clock(dut.i_clk, 10, unit="ns").start()
+    dut.i_rst.value = 1
+    dut.i_valid.value = dut.i_xw_en.value = 0
+    dut.i_xw_be.value = (1 << (vlen // 8)) - 1
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    forms = [
+        spec
+        for spec in SPECS
+        if spec[0].startswith(("mul", "wmul", "wmacc", "red", "wred"))
+        or spec[0] in {"macc", "madd", "nmsac", "nmsub"}
+    ]
+    assert len(forms) == 39
+    checked = 0
+    for name, f6, f3, _ in forms:
+        red = name.startswith(("red", "wred"))
+        wide = name.startswith("w")
+        for sew in (8, 16, 32, 64):
+            if wide and sew == 64:
+                continue
+            per_reg = vlen // sew
+            per_beat = 64 // sew
+            size = sew // 8 * (2 if wide else 1)
+            for code in (5, 6, 7, 0, 2, 3):
+                lm = 2 ** (code if code < 4 else code - 8)
+                if sew > 64 * lm or (wide and not red and lm > 4):
+                    continue
+                limit = int(per_reg * lm)
+                cases = [
+                    (limit, 0, 1),
+                    (limit, 0, 0),
+                    (limit - 1, min(per_reg + 1, limit - 2), 0),
+                    (limit, limit - 1, 1),
+                    (limit, limit, 0),
+                    (0, 0, 1),
+                ]
+                for mode, (vl, start, vm) in enumerate(cases):
+                    vd, vs2, vs1 = 8, 16, 24
+                    if mode == 1:
+                        if red:
+                            vd = vs1
+                        elif not wide:
+                            vs2 = vd
+                        elif lm >= 1 and name.startswith("wmul"):
+                            vs2 = vd + int(lm)
+                    if mode == 3 and red:
+                        vd = vs2
+                    check_operands(name, f3, f6, None, vm, vd, vs1, vs2, sew, lm)
+                    model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+                    if mode == 1:
+                        model.regs[0] = int("a5" * (vlen // 8), 16)
+                    mask = model.regs[0]
+                    dut.i_xw_en.value = 1
+                    for r, value in enumerate(model.regs):
+                        dut.i_xw_addr.value = r
+                        dut.i_xw_data.value = value
+                        await FallingEdge(dut.i_clk)
+                    dut.i_xw_en.value = 0
+                    scalar = rng.getrandbits(64)
+                    execute(
+                        model,
+                        name,
+                        sew,
+                        lm,
+                        vl,
+                        vm,
+                        vd,
+                        vs1,
+                        vs2,
+                        scalar,
+                        f3 == 6,
+                        0,
+                        start,
+                    )
+                    dut.i_insn.value = (
+                        f6 << 26
+                        | vm << 25
+                        | vs2 << 20
+                        | vs1 << 15
+                        | f3 << 12
+                        | vd << 7
+                        | 0x57
+                    )
+                    dut.i_vsew.value = sew.bit_length() - 4
+                    dut.i_vlmul.value = code
+                    dut.i_vl.value = vl
+                    dut.i_vstart.value = start
+                    dut.i_rs1.value = scalar
+                    dut.i_vxrm.value = 0
+                    dut.i_valid.value = 1
+                    await FallingEdge(dut.i_clk)
+                    dut.i_valid.value = 0
+                    ctx = (name, f3, sew, lm, vl, start, vm, vd, vs2, vs1)
+                    launches = []
+                    writes = []
+                    for cycle in range(90):
+                        assert not dut.o_sat.value and not dut.o_unsupported.value, ctx
+                        if dut.o_idle.value:
+                            break
+                        unit = dut.u_int_exec
+                        if int((unit.red_read_q if red else unit.gm_read_q).value) & 2:
+                            launches.append(cycle)
+                        if dut.aux_we.value:
+                            writes.append(
+                                (
+                                    cycle,
+                                    int(dut.aux_waddr.value),
+                                    int(dut.aux_wbe.value),
+                                )
+                            )
+                        await FallingEdge(dut.i_clk)
+                    else:
+                        raise AssertionError(f"integer stream timeout {ctx}")
+                    first = 0 if red else start // per_reg * per_reg
+                    beats = range(first, vl, per_beat) if start < vl else range(0)
+                    assert len(launches) == len(beats), ctx
+                    if launches:
+                        assert launches[-1] - launches[0] + 1 == len(beats), ctx
+                    expected = []
+                    if red and beats:
+                        expected.append((vd, (1 << size) - 1))
+                    elif not red:
+                        for base in beats:
+                            enables = sum(
+                                ((1 << size) - 1) << (i * size % (vlen // 8))
+                                for i in range(
+                                    max(base, start), min(base + per_beat, vl)
+                                )
+                                if vm or mask >> i & 1
+                            )
+                            expected.append((vd + base * size // (vlen // 8), enables))
+                    assert [(r, be) for _, r, be in writes] == expected, (
+                        ctx,
+                        writes,
+                        expected,
+                    )
+                    if writes:
+                        assert writes[-1][0] - writes[0][0] + 1 == len(expected), ctx
+                    for r in range(32):
+                        dut.i_xr_addr.value = r
+                        await FallingEdge(dut.i_clk)
+                        assert int(dut.o_xr_data.value) == model.regs[r], (ctx, r)
+                    checked += 1
+    dut._log.info("%d stream cases matched across %d forms", checked, len(forms))
+
+
+@cocotb.test()
 async def mixed_width_groups(dut: Any) -> None:
     """Compare every accelerated form and legal geometry to the snapshot model."""
     vlen = len(dut.i_xw_data)

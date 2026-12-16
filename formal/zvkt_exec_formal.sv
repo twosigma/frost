@@ -148,6 +148,9 @@ module zvkt_exec_formal #(
           .i_vstart(vstart),
           .i_scalar(scalar_data[c]),
           .i_vxrm(vxrm),
+          .o_stream_ready(),
+          .o_final_read(),
+          .o_finishing(),
           .o_idle(idle[c]),
           .o_sat(),
           .o_raddr(),
@@ -236,12 +239,15 @@ module zvkt_exec_formal #(
         assert (gen_copy[0].gen_int.dut.u_mul.pv[1] == gen_copy[1].gen_int.dut.u_mul.pv[1]);
         assert (gen_copy[0].gen_int.dut.u_mul.pv[2] == gen_copy[1].gen_int.dut.u_mul.pv[2]);
         assert (!gen_copy[0].gen_int.dut.u_div.busy_q && !gen_copy[1].gen_int.dut.u_div.busy_q);
-        // States 22..25 are grouped multiply, 26..28 are excluded reductions,
-        // and 29 is ML_WRITE. Packed masks have their own beat controls.
+        // The read and return tags advance independently of operand data.
+        assert (gen_copy[0].gen_int.dut.gm_read_q == gen_copy[1].gen_int.dut.gm_read_q);
+        assert (gen_copy[0].gen_int.dut.gm_valid_q == gen_copy[1].gen_int.dut.gm_valid_q);
+        assert (gen_copy[0].gen_int.dut.final_read_q == gen_copy[1].gen_int.dut.final_read_q);
+        assert (!gen_copy[0].gen_int.dut.red_read_q && !gen_copy[1].gen_int.dut.red_read_q);
+        assert (!gen_copy[0].gen_int.dut.red_last_sr_q && !gen_copy[1].gen_int.dut.red_last_sr_q);
         assert (gen_copy[0].gen_int.dut.state <= 25 ||
             gen_copy[0].gen_int.dut.state == 29);
-        if (gen_copy[0].gen_int.dut.state >= 22 &&
-            gen_copy[0].gen_int.dut.state <= 25)
+        if (gen_copy[0].gen_int.dut.state inside {5'd24, 5'd25})
           assert (gen_copy[0].gen_int.dut.grp_mul_op);
         if (gen_copy[0].gen_int.dut.state == 29)
           assert (gen_copy[0].gen_int.dut.mask_logic);
@@ -262,16 +268,9 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_int.dut.lmul_q == gen_copy[1].gen_int.dut.lmul_q);
           assert (gen_copy[0].gen_int.dut.vstart_q == gen_copy[1].gen_int.dut.vstart_q);
           assert (gen_copy[0].gen_int.dut.vlmax_q == gen_copy[1].gen_int.dut.vlmax_q);
-          if (gen_copy[0].gen_int.dut.state >= 22 &&
-              gen_copy[0].gen_int.dut.state <= 25) begin
-            assert (gen_copy[0].gen_int.dut.g_q == gen_copy[1].gen_int.dut.g_q);
-            assert (gen_copy[0].gen_int.dut.last_g_q == gen_copy[1].gen_int.dut.last_g_q);
-            assert (gen_copy[0].gen_int.dut.gm_beat_q == gen_copy[1].gen_int.dut.gm_beat_q);
-            assert (
-                gen_copy[0].gen_int.dut.gm_last_beat_q
-                == gen_copy[1].gen_int.dut.gm_last_beat_q
-            );
-            assert (gen_copy[0].gen_int.dut.gm_wr_beat_q == gen_copy[1].gen_int.dut.gm_wr_beat_q);
+          if (gen_copy[0].gen_int.dut.state inside {5'd24, 5'd25}) begin
+            assert (gen_copy[0].gen_int.dut.rd_beat_q == gen_copy[1].gen_int.dut.rd_beat_q);
+            assert (gen_copy[0].gen_int.dut.rd_last_q == gen_copy[1].gen_int.dut.rd_last_q);
           end
           if (gen_copy[0].gen_int.dut.state == 2 ||
               gen_copy[0].gen_int.dut.state == 3 ||

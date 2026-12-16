@@ -85,6 +85,9 @@ module zvkt_group_formal #(
         .i_int_valid(1'b0),
         .i_fp_valid(1'b0),
         .i_crypto_valid(1'b0),
+        .o_int_stream_ready(),
+        .o_int_final_read(),
+        .o_int_finishing(),
         .o_idle(idle[c]),
         .o_grp_ready(ready[c]),
         .o_wr_mask(wr_mask[c]),
@@ -119,6 +122,18 @@ module zvkt_group_formal #(
                 gen_copy[1].dut.u_fp_exec.u_lane.select_valid_q == 0);
         assert (!gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.entry_valid_q &&
                 gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.select_valid_q == 0);
+      end
+    end
+  end
+  // With group-only issue no auxiliary read can enter the response
+  // pipelines. Include the in-flight strobes in the idle invariant.
+  for (genvar c = 0; c < 2; c++) begin : gen_int_empty
+    always_ff @(posedge i_clk) begin
+      if (started && !rst) begin
+        assert (gen_copy[c].dut.u_int_exec.gm_read_q == 0);
+        assert (gen_copy[c].dut.u_int_exec.red_read_q == 0);
+        assert (gen_copy[c].dut.u_int_exec.gm_valid_q == 0);
+        assert (gen_copy[c].dut.u_int_exec.red_last_sr_q == 0);
       end
     end
   end

@@ -37,7 +37,9 @@
   sequences FP16/32/64 arithmetic, conversions and reductions. vec_crypto_exec
   gathers registered element groups for AES, SHA-2 and GHASH, and handles Zvbc
   carry-less multiplication. These auxiliary executors take exclusive ownership
-  of engine VRF ports while busy. o_unsupported pulses for unrecognized
+  of engine VRF ports while busy. Split issue can replace the integer
+  stream on its final VRF read. The caller checks the next descriptor's
+  sources and retains older destination reservations through writeback. o_unsupported pulses for unrecognized
   encodings.
 
   Masking and the tail use the register file's byte enables: only active body
@@ -80,6 +82,9 @@ module vec_engine #(
     input  logic             i_crypto_valid = 1'b0,
     output logic             o_idle,
     output logic             o_grp_ready,
+    output logic             o_int_stream_ready,
+    output logic             o_int_final_read,
+    output logic             o_int_finishing,
     output logic             o_fp_ready,
     input  logic [     31:0] i_fp_rw_mask = 32'hffffffff,
     input  logic [     31:0] i_fp_wr_mask = 32'hffffffff,
@@ -159,7 +164,8 @@ module vec_engine #(
   logic int_we, d_extra;
   assign d_extra = riscv_pkg::vector_int_exec_ok(i_insn);
   vec_int_exec #(
-      .VLEN(VLEN)
+      .VLEN(VLEN),
+      .STREAM_ISSUE(SPLIT_ISSUE)
   ) u_int_exec (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -171,6 +177,9 @@ module vec_engine #(
       .i_vstart(i_vstart),
       .i_scalar(i_rs1),
       .i_vxrm(i_vxrm),
+      .o_stream_ready(o_int_stream_ready),
+      .o_final_read(o_int_final_read),
+      .o_finishing(o_int_finishing),
       .o_idle(aux_idle),
       .o_sat(o_sat),
       .o_raddr(aux_raddr),
@@ -572,9 +581,13 @@ module vec_engine #(
   logic grp_pipe_busy, cmp_in_flight, seq_issue_fire, seq_finishing, seq_accept;
   assign grp_pipe_busy = r1_valid_q || e0_valid_q || e1_valid_q || e2_valid_q ||
       w_valid_q || mwr_pending_q;
+  // Allow the next setup during the final mask accumulation and MWR.
+  // On the next R edge the registered tail mask includes the MWR tag,
+  // so a reader of v0 or old vd waits for the pre-edge VRF data to clear.
+  // No new result can reach W before the accumulator has been written.
   assign cmp_in_flight = (seq_valid_q && seq_mask_dest_q) || (r1_valid_q && r1_mask_dest_q) ||
       (e0_valid_q && e0_mask_dest_q) || (e1_valid_q && e1_mask_dest_q) ||
-      (e2_valid_q && e2_mask_dest_q) || (w_valid_q && w_mask_dest_q) || mwr_pending_q;
+      (e2_valid_q && e2_mask_dest_q) || (w_valid_q && w_mask_dest_q && !w_last_q);
   logic seq_last_fire;
   assign seq_issue_fire = seq_valid_q && seq_ok_q && !seq_no_body_q && !raw_hazard;
   assign seq_last_fire = seq_issue_fire && !seq_mask_dest_q && seq_on_last_q;

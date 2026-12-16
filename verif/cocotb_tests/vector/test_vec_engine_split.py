@@ -17,7 +17,7 @@
 Drives vec_engine the same way vec_unit does: group-ALU instructions issue on
 the first cycle o_grp_ready is high without waiting for o_idle, exercising the
 R1/E0/E1/E2/W/MWR RAW hazard logic, pipe_tail_wr_mask_q, group skipping past
-vl, mask-destination compare serialization, v0 hazards, and split i_int_valid
+vl, compare writeback overlap, v0 hazards, and split i_int_valid
 handoff (including multi-beat single-width and widening multiply-accumulate).
 Crypto instructions also take the shared ports between an ALU producer and
 dependent ALU and integer consumers, including both SHA-512 registers.
@@ -570,6 +570,22 @@ async def test_vec_engine_split_directed(dut: Any) -> None:
         ]
     )
     await run_burst(dut, model, v0_ops, "v0_and_compare_hazards")
+
+    # The next setup can coincide with the previous compare's last W.
+    # Read old vd again with a short masked body, then read the new v0.
+    cmps = [
+        encode_grp_op("mslt", "vv", 32, 2, 4 * epr32, 0, 1, r, 8, 12)
+        for r in (1, 2, 3, 0)
+    ]
+    cmps.extend(
+        [
+            encode_grp_op("mseq", "vv", 32, 2, 3 * epr32 - 1, 1, 0, 3, 8, 12),
+            encode_grp_op("mslt", "vv", 32, 2, 4 * epr32 - 1, 0, 0, 3, 12, 8),
+            encode_grp_op("xor", "vv", 32, 2, 4 * epr32, 0, 0, 16, 20, 24),
+        ]
+    )
+    ov, _, _ = await run_burst(dut, model, cmps, "compare_writeback")
+    assert ov == len(cmps) - 1, "compare setup waited for idle"
 
     # 5. Zvbb unary vs2->r_vs1 hazard, VI_MV (vs2 ignored), and split i_int_valid
     #    handoff (single-beat, multi-beat, and widening vwmacc at m1 and m2).

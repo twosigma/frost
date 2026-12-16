@@ -2541,7 +2541,11 @@ sector and two stores to one sector in the same program. A separate result
 range preserves the loaded version. Mixed streams include strided and
 fault-only-first loads. The scalar operand port returns the requested
 register on the following cycle, and a directed line-client test exercises
-the earliest response edge.
+the earliest response edge. Integer streams check continuous issue through
+independent multiply-adds and reductions, repeated accumulator reads,
+one-beat returns, mask and seed dependencies and a flush while retired
+writes drain. An older load feeding a multiply retains its base across a
+younger branch redirect but reads it again on a configuration change.
 
 A delayed-response test fills both memory contexts and queues a third load.
 A register-disjoint add issues while that load is still waiting. Stores check
@@ -2747,7 +2751,9 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself.
-The list now retains 54 (21/20/13). Whole-register bursts recover
+The list now retains 50 (19/18/13). Continuous integer multiply and reduction
+feed recovers `dot_i32_wrap_n64` and `dot_i32_vmacc_n64` at VLEN 128
+and 256. Whole-register bursts recover
 `layernorm_f32_n64` at VLEN 512. Reusing ordinary decode across aligned
 operands and overlapping admission recovers `dot_i8_n64` at VLEN 128 and
 `dot_f32_ord_n64` at VLEN 512. The 512-bit `saxpy_f32_n64` remains faster
@@ -3355,7 +3361,11 @@ The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
 tails, inactive elements and saturation against an element model across SEW,
-LMUL and rounding modes.
+LMUL and rounding modes. For all 39 multiply, MAC and reduction forms,
+they check consecutive lane launches, tagged write addresses and byte
+enables, including fractional groups, restart boundaries and legal overlap.
+The `vec_engine_split_v*` tests overlap the next instruction's setup with
+compare writeback and check both old-destination and mask dependencies.
 
 Mask-register logical instructions process 64 packed bits per cycle. The
 engine benches check all eight operations and the `vmmv`, `vmclr`, `vmset`

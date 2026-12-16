@@ -97,6 +97,9 @@ module vec_int_exec_mask_pair_formal #(
       .i_scalar(case_inputs[92:29]),
       .i_vxrm(case_inputs[94:93]),
 
+      .o_stream_ready(),
+      .o_final_read(),
+      .o_finishing(),
       .o_idle(idle),
       .o_sat(sat),
       .o_raddr(raddr),
