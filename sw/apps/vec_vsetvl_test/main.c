@@ -420,9 +420,9 @@ int main(void)
     }
 
     check("VS Dirty after vsetvl", csr_read(mstatus) & MSTATUS_VS, VS_DIRTY);
+    check("no other traps", g_traps, 3);
     reserved_vset_encodings();
 
-    check("no other traps", g_traps, 3);
     uart_printf(g_ok ? "<<PASS>>\n" : "<<FAIL>>\n");
     for (;;) {
     }

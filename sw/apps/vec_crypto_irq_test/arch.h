@@ -16,9 +16,9 @@
 
 #ifdef ARCH_VLEN
 
-/* The profile runs use the same operands for the group checks and the
- * interrupt sweep. Preserve complete results in low BRAM for the independent
- * cocotb models. Every record is 256 bits, including undisturbed words. */
+/* The group checks and interrupt sweep use the operands seeded in main.c.
+ * Preserve complete results in low BRAM for the independent cocotb models.
+ * Every record is 256 bits, including undisturbed words. */
 #define ARCH_E64 VT_VTYPE(VT_E64, SHA_LMUL, 0)
 #define ARCH_E32 VT_VTYPE(VT_E32, VT_M1, 0)
 #define ARCH_RECORDS 16
@@ -81,7 +81,8 @@ static void arch_trap(unsigned long pc, uint32_t word, unsigned start)
     } while (0)
 
 /* A minimum-sized group can only restart at its end. Double LMUL for a
- * second, active group with different operands and a preserved prefix. */
+ * second, active group with different operands and a preserved prefix.
+ * Both transfer sizes read eight words from each operand image. */
 #if ARCH_VLEN == 128
 #define ARCH_TRANSFER "0x31" /* four whole registers */
 #else
@@ -135,11 +136,6 @@ static inline __attribute__((always_inline)) void arch_restart(uint32_t word)
 
 static void arch_cases(void)
 {
-    /* Supply two groups even for the four-register restart at VLEN 128. */
-    uint64_t seed = 0x9e3779b97f4a7c15ull;
-    for (unsigned r = 0; r < 3; r++)
-        for (unsigned w = 0; w < 8; w++)
-            IMG(IMAGES_BASE)[16 * r + w] = vt_rand(&seed);
     vt_trap_install();
     vec_arch_signature.misa = VT_CSR_READ(misa);
     vec_arch_signature.vlenb = vt_vlenb();
