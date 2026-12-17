@@ -3078,9 +3078,9 @@ line naming the program on standard error.
 
 | Main VLEN | Jobs | Inner deadline (min) | Step limit (min) | Job limit (min) |
 | ---: | ---: | ---: | ---: | ---: |
-| 128 | 4 | 92 | 95 | 135 |
-| 256 | 7 | 92 | 95 | 135 |
-| 512 | 13 | 96 | 99 | 139 |
+| 128 | 4 | 92 | 95 | 145 |
+| 256 | 7 | 92 | 95 | 145 |
+| 512 | 13 | 96 | 99 | 149 |
 
 To refresh the main profile, download the vector artifacts from the
 calibration runs and verify their published SHA-256, revision, native
@@ -3106,19 +3106,19 @@ whose modeled inner time stays below 54 minutes at each width. Each width's
 inner deadline is 1.8 times its longest modeled inner time, rounded up to
 a whole minute.
 The vector step gets three additional minutes for container startup and
-saving partial results. The job limit is the vector step limit plus 35
-minutes for the five setup steps (5, 5, 15, 5 and 5 minutes) and five
+saving partial results. The job limit is the vector step limit plus 45
+minutes for the five setup steps (5, 5, 15, 15 and 5 minutes) and five
 minutes for the summary and artifact upload. Actual times depend on the
 runner and DDR seed.
 
-The complete campaign assigns all 9,051 programs to 43 vector jobs, with
+The complete campaign assigns all 9,051 programs to 44 vector jobs, with
 at least three waves on 20 runners.
 
 | Complete VLEN | Jobs | Inner deadline (min) | Step limit (min) | Job limit (min) |
 | ---: | ---: | ---: | ---: | ---: |
-| 128 | 7 | 297 | 300 | 340 |
-| 256 | 11 | 296 | 299 | 339 |
-| 512 | 25 | 316 | 319 | 359 |
+| 128 | 7 | 297 | 300 | 350 |
+| 256 | 11 | 296 | 299 | 349 |
+| 512 | 26 | 304 | 307 | 357 |
 
 The complete profile weights each measured program by its process wall time.
 Each width uses its largest measured model build. Guest preparation uses
@@ -3204,7 +3204,7 @@ fails the job. Each program has a
 20,000,000-cycle limit and a 7,200-second process timeout. Main and
 complete runs use the limits in their tables above. Slice replays,
 rotations and crypto shards have a 90-minute inner deadline, a 100-minute step and a
-140-minute job limit. Each job reserves time to publish partial results.
+150-minute job limit. Each job reserves time to publish partial results.
 
 For one-per-form, slice and complete-campaign runs, the shard summary gives
 the DDR seed and local command. After the image expires, check out the tested
