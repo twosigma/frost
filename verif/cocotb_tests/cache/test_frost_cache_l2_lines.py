@@ -130,6 +130,17 @@ def _two_halves(seed: int) -> tuple[int, int, int]:
     return lo, hi, lo | (hi << (8 * LINE_BYTES))
 
 
+def _burst_line(burst: int, i: int) -> int:
+    """Return the data of line i in a burst of misses.
+
+    Seeds recur between bursts, so the burst number is XORed into one byte of
+    each half to keep every half distinct (two _pattern lines are equal or
+    differ in every byte). Burst 0 keeps the _two_halves data.
+    """
+    tag = burst | burst << (8 * LINE_BYTES)
+    return _two_halves(90 + 10 * burst + i)[2] ^ tag
+
+
 class AxiMonitor:
     """Record every AXI transfer below the bridge and check its shape.
 
@@ -926,7 +937,7 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
     for burst in range(MAX_MISS_BURSTS):
         lines = [OOO_BASE + (3 + 20 * burst + 2 * i) * L2_LINE_BYTES for i in range(10)]
         for i, line in enumerate(lines):
-            _ddr_put_line(dut, model, line, _two_halves(90 + 10 * burst + i)[2])
+            _ddr_put_line(dut, model, line, _burst_line(burst, i))
         plan = [
             ("up", 0, lines[0]),
             ("up", 1, lines[1] + LINE_BYTES),
