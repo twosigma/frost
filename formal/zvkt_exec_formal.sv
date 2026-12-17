@@ -44,7 +44,7 @@ module zvkt_exec_formal #(
   logic [2:0] running_lmul;
   logic [15:0] running_start, running_vl;
   logic issued, wrote, different, legal_q;
-  logic split_seen, crypto_completed_different;
+  logic split_seen, crypto_completed_different, crypto_launch, crypto_replace;
   logic [15:0] vlmax;
   assign vlmax = lmul[2] ? (16'(VLEN/8) >> (4'(sew) + (4'd8 - {1'b0,lmul}))) :
       ((16'(VLEN/8) << lmul) >> sew);
@@ -94,18 +94,30 @@ module zvkt_exec_formal #(
     end
   end
   if (KIND == 1) begin : gen_crypto_witness
-    assign crypto_split = gen_copy[0].gen_crypto.dut.split_group;
-    // Only the consumed slice is initialized by this operation. Upper bits
-    // of a_q retain arbitrary old state for CLMUL and 128-bit crypto groups.
-    wire [255:0] captured_a0 = gen_copy[0].gen_crypto.dut.a_q;
-    wire [255:0] captured_a1 = gen_copy[1].gen_crypto.dut.a_q;
-    assign crypto_operand_different = gen_copy[0].gen_crypto.dut.clmul ?
-        (captured_a0[63:0] != captured_a1[63:0]) :
-        (gen_copy[0].gen_crypto.dut.sha && gen_copy[0].gen_crypto.dut.sew_q == 2'd3) ?
-        (captured_a0 != captured_a1) : (captured_a0[127:0] != captured_a1[127:0]);
+    assign crypto_split   = gen_copy[0].gen_crypto.dut.split_group;
+    assign crypto_launch  = gen_copy[0].gen_crypto.dut.valid_q[0];
+    assign crypto_replace = valid && gen_copy[0].gen_crypto.dut.o_stream_ready;
+    // Witness the low 64 bits of the first active vs2 group on its
+    // capture edge. Require the VRF source in both copies. This avoids
+    // pulling the entire arithmetic feedback loop into each cover.
+    // Scalar keys always use lane zero, even on a restart. A split
+    // SHA-512 transfer captures this word in the low half.
+    localparam int unsigned R = REG_DATA ? 1 : 0;
+    wire [$clog2(
+VLEN/64
+)-1:0] lane = gen_copy[0].gen_crypto.dut.extract.key ? '0 :
+        gen_copy[0].gen_crypto.dut.extract.dest.lane;
+    wire [2:0][2:0] bypass0 = gen_copy[0].gen_crypto.dut.bypass_q[R];
+    wire [2:0][2:0] bypass1 = gen_copy[1].gen_crypto.dut.bypass_q[R];
+    assign crypto_operand_different = gen_copy[0].gen_crypto.dut.read_valid_q[R] &&
+        gen_copy[0].gen_crypto.dut.extract.first && gen_copy[0].gen_crypto.dut.active &&
+        !(|bypass0[0]) && !(|bypass1[0]) &&
+        operand_data[0][0][64*lane+:64] != operand_data[1][0][64*lane+:64];
   end else begin : gen_no_crypto_witness
     assign crypto_operand_different = 1'b0;
     assign crypto_split = 1'b0;
+    assign crypto_launch = 1'b0;
+    assign crypto_replace = 1'b0;
   end
   always_comb begin
     if (!started) assume (rst);
@@ -173,6 +185,8 @@ module zvkt_exec_formal #(
           .i_vl(vl),
           .i_vstart(vstart),
           .i_scalar(scalar_data[c]),
+          .o_stream_ready(),
+          .o_final_read(),
           .o_idle(idle[c]),
           .o_raddr(),
           .i_rdata(operand_data[c]),
@@ -310,7 +324,7 @@ module zvkt_exec_formal #(
     end
   end
   if (KIND == 1) begin : gen_relation_1
-    always_ff @(posedge i_clk) begin
+    always @(posedge i_clk) begin
       if (started && !rst) begin
         assert (gen_copy[0].gen_crypto.dut.state == gen_copy[1].gen_crypto.dut.state);
         if (!issued)
@@ -367,16 +381,70 @@ module zvkt_exec_formal #(
         assert (gen_copy[0].gen_crypto.dut.sv == gen_copy[1].gen_crypto.dut.sv);
         assert (gen_copy[0].gen_crypto.dut.gv == gen_copy[1].gen_crypto.dut.gv);
         assert (gen_copy[0].gen_crypto.dut.cv == gen_copy[1].gen_crypto.dut.cv);
+        assert (gen_copy[0].gen_crypto.dut.o_stream_ready ==
+                gen_copy[1].gen_crypto.dut.o_stream_ready);
+        assert (gen_copy[0].gen_crypto.dut.o_final_read == gen_copy[1].gen_crypto.dut.o_final_read);
+        assert (gen_copy[0].gen_crypto.dut.read_valid_q == gen_copy[1].gen_crypto.dut.read_valid_q);
+        assert (gen_copy[0].gen_crypto.dut.valid_q == gen_copy[1].gen_crypto.dut.valid_q);
+        assert (gen_copy[0].gen_crypto.dut.last_q == gen_copy[1].gen_crypto.dut.last_q);
+        assert (gen_copy[0].gen_crypto.dut.split_q == gen_copy[1].gen_crypto.dut.split_q);
+        if (gen_copy[0].gen_crypto.dut.split_q[0])
+          assert (gen_copy[0].gen_crypto.dut.split_addr_q ==
+                  gen_copy[1].gen_crypto.dut.split_addr_q);
+        if (gen_copy[0].gen_crypto.dut.split_q[1])
+          assert (gen_copy[0].gen_crypto.dut.split_delay_addr_q ==
+                  gen_copy[1].gen_crypto.dut.split_delay_addr_q);
+        if (we[0]) begin
+          assert (gen_copy[0].gen_crypto.dut.o_waddr == gen_copy[1].gen_crypto.dut.o_waddr);
+          assert (gen_copy[0].gen_crypto.dut.o_wbe == gen_copy[1].gen_crypto.dut.o_wbe);
+        end
+        assert (gen_copy[0].gen_crypto.dut.u_aes.s2_valid ==
+                gen_copy[1].gen_crypto.dut.u_aes.s2_valid);
+        assert (gen_copy[0].gen_crypto.dut.aes_valid_q == gen_copy[1].gen_crypto.dut.aes_valid_q);
+        assert (gen_copy[0].gen_crypto.dut.carry_valid_q ==
+                gen_copy[1].gen_crypto.dut.carry_valid_q);
+        assert (gen_copy[0].gen_crypto.dut.carry_delay_valid_q ==
+                gen_copy[1].gen_crypto.dut.carry_delay_valid_q);
+        // Unreset control tags matter only for occupied slots.
+        for (int j = 0; j < 6; j++) begin
+          if (gen_copy[0].gen_crypto.dut.valid_q[j]) begin
+            assert (gen_copy[0].gen_crypto.dut.active_q[j] ==
+                    gen_copy[1].gen_crypto.dut.active_q[j]);
+            assert (gen_copy[0].gen_crypto.dut.tag_q[j] ==
+                    gen_copy[1].gen_crypto.dut.tag_q[j]);
+          end
+        end
+        if (crypto_launch)
+          assert (gen_copy[0].gen_crypto.dut.op_q == gen_copy[1].gen_crypto.dut.op_q);
         if (issued) begin
           assert (gen_copy[0].gen_crypto.dut.insn_q == gen_copy[1].gen_crypto.dut.insn_q);
           assert (gen_copy[0].gen_crypto.dut.sew_q == gen_copy[1].gen_crypto.dut.sew_q);
-          assert (gen_copy[0].gen_crypto.dut.vl_q == gen_copy[1].gen_crypto.dut.vl_q);
           assert (gen_copy[0].gen_crypto.dut.idx_q == gen_copy[1].gen_crypto.dut.idx_q);
-          assert (gen_copy[0].gen_crypto.dut.word_q == gen_copy[1].gen_crypto.dut.word_q);
-          assert (gen_copy[0].gen_crypto.dut.insn_q == running_insn);
-          if (gen_copy[0].gen_crypto.dut.clmul && gen_copy[0].gen_crypto.dut.state >= 4) begin
-            assert (gen_copy[0].gen_crypto.dut.mask_q == gen_copy[1].gen_crypto.dut.mask_q);
+          assert (gen_copy[0].gen_crypto.dut.last_idx_q == gen_copy[1].gen_crypto.dut.last_idx_q);
+          assert (gen_copy[0].gen_crypto.dut.final_q == gen_copy[1].gen_crypto.dut.final_q);
+          assert (gen_copy[0].gen_crypto.dut.first_q == gen_copy[1].gen_crypto.dut.first_q);
+          assert (gen_copy[0].gen_crypto.dut.pause_q == gen_copy[1].gen_crypto.dut.pause_q);
+          assert (gen_copy[0].gen_crypto.dut.raddr_q == gen_copy[1].gen_crypto.dut.raddr_q);
+          if (legal_q) assert (gen_copy[0].gen_crypto.dut.insn_q == running_insn);
+        end
+        // Before the first response the saved masks may be unrelated.
+        // Every later request has either seen that response or has a
+        // first request ahead of it. Mask data itself is shared control.
+        begin
+          logic mask_ready;
+          mask_ready = gen_copy[0].gen_crypto.dut.mask_q == gen_copy[1].gen_crypto.dut.mask_q;
+          if (gen_copy[0].gen_crypto.dut.read_valid_q[REG_DATA ? 1 : 0]) begin
+            assert (gen_copy[0].gen_crypto.dut.extract == gen_copy[1].gen_crypto.dut.extract);
+            mask_ready |= gen_copy[0].gen_crypto.dut.extract.first;
+            assert (mask_ready);
           end
+          if (REG_DATA && gen_copy[0].gen_crypto.dut.read_valid_q[0]) begin
+            assert (gen_copy[0].gen_crypto.dut.read0_q == gen_copy[1].gen_crypto.dut.read0_q);
+            mask_ready |= gen_copy[0].gen_crypto.dut.read0_q.first;
+            assert (mask_ready);
+          end
+          if (gen_copy[0].gen_crypto.dut.state == 1)
+            assert (mask_ready || gen_copy[0].gen_crypto.dut.first_q);
         end
       end
     end
@@ -559,7 +627,10 @@ module zvkt_exec_formal #(
         different <= KIND != 1 && scalar_data[0] != scalar_data[1];
       end
       if (KIND != 1 && !idle[0] && data[0][0] != data[1][0]) different <= 1'b1;
-      if (KIND == 1 && we[0] && crypto_operand_different) different <= 1'b1;
+      // Completion covers describe isolated instructions. The relational
+      // assertions also run on arbitrary replacements during drain.
+      if (crypto_replace) legal_q <= 1'b0;
+      if (crypto_operand_different) different <= 1'b1;
       if (KIND == 1 && legal_q && issued && idle[0] && wrote && different)
         crypto_completed_different <= 1'b1;
       if (we[0]) wrote <= 1'b1;

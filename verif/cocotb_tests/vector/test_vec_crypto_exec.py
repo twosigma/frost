@@ -323,22 +323,27 @@ async def crypto_families(dut: Any) -> None:
                         for step in range(100000):
                             if int(dut.o_idle.value):
                                 break
+                            if f6 == 0x29:
+                                # One broadcast read, also on a nonzero restart.
+                                key_addr = int(dut.o_raddr.value) & 31
+                                assert key_addr == (vs2 if step == 0 else 0)
                             await FallingEdge(dut.i_clk)
                         else:
                             raise AssertionError("timeout")
                         cycles.append(step)
                         context = f"{name} sew={sew} lm={lm} vl={vl} start={start} vm={vm} field={field} sample={sample}"
+                        groups = max(0, vl - start) // unit
+                        split = not carry and sew == 64 and vlen == 128
+                        expected_cycles = 0
+                        if groups:
+                            # A split transfer needs two reads and two writes,
+                            # with one intervening cycle in each direction.
+                            extra = 4 * groups if split else groups - 1
+                            expected_cycles = 9 + reg_data + extra
+                        assert step == expected_cycles, (
+                            f"{context}: {step} cycles != {expected_cycles}"
+                        )
                         if name in ("MS", "CL", "CH") and vl == 4 and start == 0:
-                            expected_cycles = (
-                                9 + reg_data
-                                if sew == 32
-                                else 22 + 3 * reg_data
-                                if vlen == 128
-                                else 16 + 2 * reg_data
-                            )
-                            assert step == expected_cycles, (
-                                f"{context}: {step} cycles != {expected_cycles}"
-                            )
                             single_sha.add((name, sew))
                         if key_case:
                             if field < 16:
@@ -377,7 +382,7 @@ async def crypto_families(dut: Any) -> None:
         ("clmulh", 6),
     ):
         assert (name, 64, f3) in combined, (name, f3, combined)
-    # Reset at each cycle of the short path, then execute a fresh group. A
+    # Reset at each cycle of a single group, then execute a fresh group. A
     # write already offered at the reset edge may complete; none may appear
     # afterward, and the next instruction must reread its operands.
     reset_cases = 0

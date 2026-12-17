@@ -24,6 +24,8 @@ check concurrency. A directed FP case holds both memory contexts through
 flags and a full flush after retirement.
 Integer streams check uninterrupted feed, retired writes across a flush,
 source hazards, widening accumulator halves and memory ordering.
+Crypto streams check the head bounds service, dependent bypasses, key
+broadcast and draining reservations across a speculative flush.
 Masked reductions and viota.m race individual source overwrites and stores of
 the result, with a full flush after the conflicting pair retires.
 
@@ -43,6 +45,8 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 from cocotb_tests.vector.memory_service import Command, Service
+from cocotb_tests.vector.test_vec_crypto_exec import execute as execute_crypto
+from cocotb_tests.vector.test_vec_engine import Model
 from cocotb_tests.vector.test_vec_unit_offhead import (
     MASK64,
     ROB_DEPTH,
@@ -126,6 +130,15 @@ def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
 
 
 # Masked forms, with vs1 selecting the seed (or the viota.m subopcode).
+# Reference operation, funct6 and optional fixed vs1 field.
+CRYPTO = {
+    "vaesem.vs": ("EM", 0x29, 2),
+    "vaesef.vv": ("EF", 0x28, 3),
+    "vghsh": ("GHSH", 0x2C, None),
+    "vsha2cl": ("CL", 0x2F, None),
+    "vsha2ch": ("CH", 0x2E, None),
+    "vsha2ms": ("MS", 0x2D, None),
+}
 MASKED = {
     "vredsum": (0, 2),
     "vwredsum": (0x31, 0),
@@ -148,6 +161,18 @@ class Op:
 
     def insn(self) -> int:
         """Return the instruction word."""
+        if self.kind in CRYPTO:
+            _, f6, fixed = CRYPTO[self.kind]
+            field = self.vs1 if fixed is None else fixed
+            return (
+                f6 << 26
+                | 1 << 25
+                | self.vs2 << 20
+                | field << 15
+                | 2 << 12
+                | self.vd << 7
+                | 0x77
+            )
         if self.kind in MASKED:
             f6, f3 = MASKED[self.kind]
             vs1 = 16 if self.kind == "viota" else self.vs1
@@ -245,6 +270,25 @@ class Reference:
                 data = self.regs[op.vd + g].to_bytes(nbytes, "little")
                 for b in range(nbytes):
                     self.mem[base + b] = data[b]
+        elif op.kind in CRYPTO:
+            model = Model(self.vlen)
+            model.regs = self.regs
+            name, f6, fixed = CRYPTO[op.kind]
+            execute_crypto(
+                model,
+                name,
+                32,
+                self.lmul * self.vlen // 32,
+                0,
+                1,
+                op.vd,
+                op.vs2,
+                op.vs1,
+                0,
+                f6,
+                2,
+                fixed or 0,
+            )
         elif op.kind == "viota":
             bits = self.regs[op.vs2] & self.regs[0]
             values = self.elems(op.vd)
@@ -654,23 +698,30 @@ class Harness:
                 assert rob and s["comp"]["tag"] == rob[0]["tag"], (s["comp"], rob)
                 tag = rob[0]["tag"]
                 gen = rob[0]["generation"]
-                assert (
-                    s["comp"]["exception"] == 0
-                    and tag not in cdb_at
-                    and gen in self.plans
-                )
-                assert not b.operands[tag], ("missing RF request", tag, b.operands[tag])
-                assert self.plans[gen][0].span or all(
-                    c.finished for c in self.plans[gen]
-                )
+                assert s["comp"]["exception"] == 0 and tag not in cdb_at
+                if rob[0]["op"].kind in CRYPTO:
+                    assert s["comp"]["value"] == rob[0]["op"].insn()
+                else:
+                    assert gen in self.plans
+                    assert not b.operands[tag], (
+                        "missing RF request",
+                        tag,
+                        b.operands[tag],
+                    )
+                    assert self.plans[gen][0].span or all(
+                        c.finished for c in self.plans[gen]
+                    )
                 cdb_at[tag] = self.cycle
-            # Retire the head on this cycle; the registered commit bus carries
-            # it on the next. Arithmetic retires two cycles after allocation,
-            # memory one cycle after its completion entered the reorder buffer.
+            # The registered commit bus follows raw retirement by one cycle.
+            # Memory and group crypto require a head completion first.
             if rob:
                 head = rob[0]
-                if head["op"].kind in ("vle", "vleff", "vlse", "vse"):
-                    ok = head["tag"] in cdb_at and self.cycle - cdb_at[head["tag"]] >= 1
+                if head["op"].kind in ("vle", "vleff", "vlse", "vse", *CRYPTO):
+                    ok = (
+                        head["tag"] in cdb_at
+                        and self.cycle - cdb_at[head["tag"]] >= 1
+                        and not s["commit_hold"]
+                    )
                 else:
                     ok = self.cycle - head["alloc"] >= 2 and not s["commit_hold"]
                 if ok:
@@ -845,6 +896,89 @@ class StreamHarness(Harness):
             assert int(d.arith_res_wr.value) & (1 << r)
             self.writes.append(r)
         assert not d.o_vxsat_set.value and not d.o_fp_flags_valid.value
+
+
+class CryptoHarness(StreamHarness):
+    """Track launch and return slots independently of instruction retirement."""
+
+    def observe(self) -> None:
+        """Check the physical key address, issue class and outstanding writes."""
+        d = self.dut
+        c = d.u_engine.u_crypto_exec
+        if d.push.value and int(d.push_class.value) & 4:
+            assert not (int(d.push_stream.value) >> (len(d.push_stream) - 1))
+        if c.read_fire.value and c.scalar_key.value:
+            key = int(c.insn_q.value) >> 20 & 31
+            first = bool(c.first_q.value)
+            assert int(c.o_raddr.value) & 31 == (key if first else 0)
+            self.note("key_read", first)
+        if int(c.valid_q.value) & 1:
+            self.feed.append(self.cycle)
+        if c.o_we.value:
+            r = int(c.o_waddr.value)
+            assert int(d.arith_res_wr.value) & (1 << r)
+            self.writes.append(self.cycle)
+        self.note("handoff", bool(d.pop_crypto_exec.value) and not d.eng_idle.value)
+        self.note("bypass", bool(c.launch.value) and bool(int(c.bypass_q[1].value)))
+        assert not d.o_vxsat_set.value and not d.o_fp_flags_valid.value
+
+
+@cocotb.test()
+async def test_crypto_handoff(dut: Any) -> None:
+    """Check mixed cores, scalar keys, dependent reads, flush and memory order."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for lm in (1, 4):
+        traces = []
+        for seed in (143, 716):
+            h = CryptoHarness(dut, random.Random(seed))
+            # Change operand bytes while repeating the same service delays.
+            h.rng = random.Random(42)
+            await h.bench.reset()
+            await h.run(
+                [Op("vle", vd=r, addr=BASE + 64 * r) for r in range(0, 32, lm)], lmul=lm
+            )
+            # Keep the VIQ populated behind a multiply. AES .vs and SHA
+            # must not qualify as integer stream replacements.
+            ops = [
+                Op("vaesem.vs", vd=0, vs2=27),
+                Op("vsha2ms", vd=4, vs2=16, vs1=24),
+                Op("vghsh", vd=8, vs2=16, vs1=24),
+                Op("vsha2cl", vd=12, vs2=16, vs1=24),
+            ] * 3
+            h.flush_tail = True
+            await h.run([Op("vmacc", vd=0, vs2=16, vs1=24), *ops], lmul=lm)
+            assert h.flushed and h.events["handoff"]
+            assert h.events["key_read"] == 3
+            assert len(h.feed) == len(ops) * lm * h.vlen // 128
+            if lm == 4:
+                assert h.feed == list(range(h.feed[0], h.feed[0] + len(h.feed)))
+            assert h.writes == [t + 6 for t in h.feed]
+            # Read the preceding destination through vd, vs2 and vs1.
+            # The last broadcast needs a non-base key from a pending group.
+            await h.run(
+                [
+                    Op("vaesem.vs", vd=8, vs2=27),
+                    Op("vaesef.vv", vd=8, vs2=24),
+                    Op("vsha2cl", vd=12, vs2=8, vs1=24),
+                    Op("vsha2ch", vd=8, vs2=12, vs1=24),
+                    Op("vsha2ms", vd=16, vs2=12, vs1=8),
+                    Op("vaesem.vs", vd=4, vs2=16 + lm - 1),
+                    Op("vle", vd=16, addr=BASE + 2048),
+                    Op("vadd", vd=12, vs2=12, scalar=1),
+                    Op("vmacc", vd=8, vs2=4, vs1=12),
+                    *[
+                        Op("vse", vd=r, addr=BASE + 4096 + 64 * r)
+                        for r in (0, 4, 8, 12, 16)
+                    ],
+                ],
+                lmul=lm,
+            )
+            if lm == 1 or h.vlen == 256:
+                assert h.events["bypass"]
+            traces.append(
+                ([t - h.feed[0] for t in h.feed], [t - h.feed[0] for t in h.writes])
+            )
+        assert traces[0] == traces[1], "operand-dependent crypto schedule"
 
 
 @cocotb.test()

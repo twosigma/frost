@@ -73,6 +73,8 @@ __asm__(
     "vmv.v.i v16,5\n"
     "csrr t2,vl\n"
     ".rept 8\naddi t2,zero,2\n.endr\n"
+    /* Hold the head until both younger integer pipes can contest slot 6. */
+    ".rept 2\naddi t2,t2,1\n.endr\n"
     "grant_op: .word (" STR(
         CRYPTO_IRQ_GRANT) " << 26) | 0x028c2877\n" /* vd=v16, vs2=v8, vs1=v24 */
                           "vmv.x.s t1,v16\n"
