@@ -208,9 +208,8 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
     start_cpu_clock(dut)
     cocotb.start_soon(generate_divided_clock(dut))
     await _reset(dut)
-    # Resume and haltreq are two DMI scans apart. At four clocks per TCK a
-    # fast FoF load can finish all three valid sectors before haltreq arrives.
-    # Use two clocks per TCK to leave a valid sector for the resume check.
+    # Resume and haltreq are two DMI scans apart. Use two clocks per TCK so
+    # that haltreq arrives while a fast fault-only-first load is still running.
     jtag = JtagDriver(dut, half_period=1)
     await jtag.reset()
     dm = DebugModule(Dtm(jtag, idle_cycles=0), cocotb.log)
@@ -340,7 +339,12 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
         await dm.write_gpr(a4, int(flush))
         await dm.write_gpr(a5, int(nf2))
         await fast_wr_csr(CSR_DPC, init_pc)
-        await dm.resume(wait_halted=True)
+        # With flush set, an iteration costs up to two DDR accesses, the store
+        # miss and the write-back. At long DDR latencies the 256 iterations for
+        # fof_trim outlast the 400 polls of resume(wait_halted=True), so wait
+        # for the ebreak with a larger limit.
+        await dm.resume()
+        await dm.wait_status(DMSTATUS_ALLHALTED, timeout=2000)
         assert await fast_rd_csr(CSR_DPC) == init_pc + 44
 
     async def prepare_case(
