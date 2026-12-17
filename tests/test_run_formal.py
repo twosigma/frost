@@ -376,7 +376,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant", "prefetch_cover"): 300,
     ("coherence_l1d_grant_line", "owned_prove"): 1200,
     ("coherence_l1d_grant_line", "snapshot_prove"): 9000,
-    ("coherence_l1d_grant_line", "prove"): 1500,
+    ("coherence_l1d_grant_line", "prove"): 3600,
     ("coherence_l1d_grant_line", "owned_prove_32"): 960,
     ("coherence_l1d_grant_line", "snapshot_prove_32"): 4114,
     ("coherence_l1d_grant_line", "prove_32"): 1200,
@@ -11055,10 +11055,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     grant_line_a = {
         f"{grant_line_prefix}{task}]" for task in ("snapshot_prove", "zero_cover")
     }
+    grant_line_proof = f"{grant_line_prefix}prove]"
     assert set(selected_by_shard["Coherence L1D grant line A"]) == grant_line_a
     assert set(selected_by_shard["Coherence L1D grant line B"]) == (
-        grant_line - grant_line_a
+        grant_line - grant_line_a - {grant_line_proof}
     )
+    assert selected_by_shard["Coherence L1D 64-byte grant proof"] == [grant_line_proof]
     for pair in (
         "nic_tx_hold",
         "cdb_live_value_restore",
@@ -19842,7 +19844,7 @@ def test_l1d_grant_induction_contract() -> None:
 
 @pytest.mark.parametrize("suffix", ["", "_32"])
 def test_l1d_grant_line_induction_contract(suffix: str) -> None:
-    """Require the combined-feature grant stages to share one model."""
+    """Check the shared grant model, proof stages and measured task budgets."""
     target = "coherence_l1d_grant_line"
     proofs = tuple(
         name + suffix
@@ -20084,35 +20086,13 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         "formal/coherence_l1d_line_properties.svh",
     ):
         assert not re.search(r"\bassume\s*\(", (root / name).read_text())
-    for task, measured_s in (
-        ("owned_prove", 523),
-        ("match_prove", 74),
-        ("array_prove", 62),
-        ("records_prove", 1521),
-        ("snapshot_prove", 4068),
-        ("prove", 471),
-        ("cover", 349),
-        ("zero_cover", 270),
-        ("hit_cover", 764),
-        ("buffer_cover", 204),
-        ("owned_prove_32", 342),
-        ("match_prove_32", 93),
-        ("snapshot_prove_32", 1870),
-        ("prove_32", 340),
-        ("cover_32", 210),
-        ("zero_cover_32", 661),
-        ("hit_cover_32", 675),
-        ("buffer_cover_32", 157),
-    ):
-        if suffix:
-            continue
-        task_options = dict(
-            line.split(maxsplit=1)
-            for line in formal_task_config(target, task)["[options]"]
-        )
+    measurements = load_formal_budgets()["measurements"]
+    for task, config in configs.items():
+        node = f"tests/test_run_formal.py::TestFormalVerification::test_formal[{target}_{task}]"
+        task_options = dict(line.split(maxsplit=1) for line in config["[options]"])
         limit_s = formal_task_timeout_s(target, task)
-        assert int(task_options["timeout"]) == limit_s
-        assert limit_s >= 2.2 * measured_s
+        assert int(task_options["timeout"]) == limit_s, task
+        assert limit_s >= 2.2 * measurements[node]["seconds"], task
 
 
 def test_l1d_grant_installation_witness_model() -> None:
