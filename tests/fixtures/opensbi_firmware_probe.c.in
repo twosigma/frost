@@ -1,0 +1,104 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+/* Spike supplies RV64 registers and memory. The small stubs provide the
+ * OpenSBI domain and trap context needed to call the production handlers. */
+#include "sbi_pmu.c"
+#include "sbi_trap_ldst.c"
+
+static struct sbi_scratch scratch;
+static struct sbi_pmu_hw_event events[] = {
+    {.start_idx = 1, .end_idx = 1, .counters = 1 << 9},
+    {.start_idx = SBI_PMU_EVENT_RAW_IDX, .end_idx = SBI_PMU_EVENT_RAW_V2_IDX,
+     .select = 7, .select_mask = ~(uint64_t)0, .counters = 1 << 7},
+};
+
+struct sbi_domain *sbi_hartindex_to_domain(u32 index) { return NULL; }
+bool sbi_domain_check_addr_range(const struct sbi_domain *domain, ulong addr,
+                                ulong size, ulong mode, ulong flags) { return true; }
+int sbi_hart_protection_map_range(ulong base, ulong size) { return 0; }
+int sbi_hart_protection_unmap_range(ulong base, ulong size) { return 0; }
+
+ulong sbi_get_insn(ulong pc, struct sbi_trap_info *trap)
+{
+    trap->cause = 0;
+    return *(const u32 *)pc;
+}
+
+void sbi_load_loop(u8 *buf, ulong addr, ulong len, struct sbi_trap_info *trap)
+{
+    trap->cause = 0;
+    for (ulong n = 0; n < len; n++)
+        buf[n] = ((const u8 *)addr)[n];
+}
+
+void sbi_store_loop(u8 *buf, ulong addr, ulong len, struct sbi_trap_info *trap)
+{
+    trap->cause = 0;
+    for (ulong n = 0; n < len; n++)
+        ((u8 *)addr)[n] = buf[n];
+}
+
+int sbi_trap_redirect(struct sbi_trap_regs *regs, const struct sbi_trap_info *trap)
+{
+    return -1;
+}
+
+int sbi_misaligned_v_ld_emulator(ulong insn, struct sbi_trap_context *ctx) { return -2; }
+int sbi_misaligned_v_st_emulator(ulong insn, struct sbi_trap_context *ctx) { return -2; }
+
+void *memset(void *p, int c, size_t n) { return sbi_memset(p, c, n); }
+
+int main(void)
+{
+    _Alignas(16) struct sbi_pmu_event_info info[] = {
+        {.event_idx = SBI_PMU_EVENT_RAW_IDX, .event_data = 7},
+        {.event_idx = SBI_PMU_EVENT_RAW_IDX, .event_data = 0xfe},
+        {.event_idx = SBI_PMU_EVENT_RAW_V2_IDX, .event_data = 7},
+        {.event_idx = SBI_PMU_EVENT_RAW_V2_IDX, .event_data = 0xfe},
+    };
+    _Alignas(8) u8 bytes[] = {0xa5, 0x01, 0x80, 0xa5, 0xa5, 0xa5};
+    static const u32 flh = 0x1007, fsh = 0x1027; /* ft0, 0(zero) */
+    struct sbi_trap_context ctx = {0};
+    uint64_t boxed;
+    int verdict = 0;
+
+    csr_write(CSR_MSCRATCH, &scratch);
+    csr_set(CSR_MSTATUS, MSTATUS_FS);
+    hw_event_map = events;
+    num_hw_events = sizeof(events) / sizeof(*events);
+    if (sbi_pmu_event_get_info((ulong)info, 0, 4, 0) ||
+        info[0].output != 1 || info[1].output != 0 ||
+        info[2].output != 1 || info[3].output != 0)
+        verdict |= 1;
+
+    ctx.trap.cause = CAUSE_MISALIGNED_LOAD;
+    ctx.trap.tval = (ulong)(bytes + 1);
+    ctx.regs.mepc = (ulong)&flh;
+    int result = sbi_misaligned_load_handler(&ctx);
+    asm volatile ("fmv.x.d %0, ft0" : "=r"(boxed));
+    if (result || ctx.regs.mepc != (ulong)&flh + 4 || boxed != 0xffffffffffff8001UL)
+        verdict |= 2;
+
+    asm volatile ("fmv.d.x ft0, %0" :: "r"(0x8001UL) : "ft0");
+    ctx.trap.cause = CAUSE_MISALIGNED_STORE;
+    ctx.trap.tval = (ulong)(bytes + 3);
+    ctx.regs.mepc = (ulong)&fsh;
+    if (sbi_misaligned_store_handler(&ctx) || ctx.regs.mepc != (ulong)&fsh + 4 ||
+        bytes[2] != 0x80 || bytes[3] != 1 || bytes[4] != 0x80 || bytes[5] != 0xa5)
+        verdict |= 4;
+    return verdict;
+}

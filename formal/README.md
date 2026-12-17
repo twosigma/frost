@@ -429,6 +429,7 @@ six grant tasks (endpoint 1 split exhaustively by `pending_q` between
 path and read assertions split among `coh_l1d_multi_prefetch_bmc`,
 `coh_l1d_multi_path_bmc`, `coh_l1d_multi_shadow_bmc`,
 `coh_l1d_multi_insert_bmc` and `coh_l1d_multi_read_bmc`.
+The prefetch task checks its 11 assertions with ABC BMC3 using Glucose.
 `coh_l1d_multi_path_prove` proves `p_bounded_path_slots` and
 `p_bounded_path_answer_once` unboundedly by four-step induction over the array
 and hit-path cutpoints, assuming only the lemmas that

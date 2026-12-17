@@ -122,6 +122,17 @@ of a queued WFI or misaligned LR.D, and M-mode counter overflow taking
 priority over SSI at Sstc timer rollover. The tests check saved trap state,
 retirement and handler-visible values.
 
+The `timer_interrupt_arrival_sweep` case runs in `cpu_top_writethrough`.
+It samples MTIP on every cycle from eight before to 24 after the
+predecessor's reference retirement, then either holds MTIP through trap
+entry or withdraws it after two edges. The uncached SC case keeps the
+LR/ADDI/SC sequence adjacent. Arrival sweeps for the cached store and
+destructive MMIO load span a full write buffer draining to empty, and
+the CSR write runs with one older store. A bounded store-credit stall
+creates the backlog while all AXI responses remain live. Each run
+checks the retirement-derived `mepc`, timer `mcause`, bounded trap or
+withdrawal progress, and exactly-once memory and CSR effects.
+
 The `interrupt_boundaries` bench loads short RV64 programs through the BRAM
 programming port of `frost`. Run them with
 `./scripts/frost.py cocotb interrupt_boundaries`, or select a case with
@@ -1584,8 +1595,10 @@ deep-power-down mode are outside the simulation.
 `opensbi_smoke` uses a twenty-million-cycle budget for firmware boot and
 its S-mode payload. It requires the SRST extension and checks that shutdown
 returns `SBI_ERR_NOT_SUPPORTED`. The observer compares the DBCN message bytes
-and the payload checks the returned byte count. Phase F checks both
-compressed store payloads and their adjacent guards in S and U mode. Its
+and the payload checks the returned byte count. Phase F checks that PMU
+event-info accepts mapped raw selectors and rejects unmapped ones. It also
+checks that misaligned `FLH` NaN-boxes the halfword, `FSH` preserves adjacent
+bytes, and compressed stores preserve their guards in S and U mode. Its
 misaligned accesses to DDR use the misaligned-access engine.
 `opensbi_smoke_no_misaligned_hw` exercises the same checks with the engine
 disabled, so OpenSBI emulates those accesses, as it does for low BRAM.
@@ -1824,6 +1837,17 @@ reload. It sweeps memory-controller and PTW response latency so old acceptance
 and responses land before, on, and after invalidation across 4 KiB pages, 2 MiB
 superpages, and page-crossing instruction fetches whose second page changes,
 while plain branch recovery with no mapping change retains its clean fill.
+
+Run the standalone Sv39 physical address map checks with
+`./scripts/frost.py run bash -ec 'cd tests && make clean && pytest -v test_pmap.py'`.
+This opt-in matrix runs `cpu_top_pmap_32`, `cpu_top_pmap_55` and
+`cpu_top_pmap_56` with 1 GiB of DDR and generic region decoding. It checks
+the highest implemented PPN bit on fetch, load and S1-cache DTLB refill, excess
+bits on narrower maps, and the first reserved PTE bit. The 32-bit build also
+maps a 2 MiB leaf and a 1 GiB leaf across the DDR base at `0x8010_0000`. It
+checks cached service and unmapped-half faults across warm DTLB hits, Device 1
+MMIO with the disabled bit-30 alias, permission-fault priority, and access-fault
+refusal of NC/IO mappings overlapping DDR on both cold and follow-up walks.
 
 #### CPU memory error responses
 
@@ -5017,22 +5041,34 @@ holds ARREADY high across the clock stop. The external DDR request VALIDs
 and response READYs must drop before any clock edge and remain low on the
 first resumed edge. Restarted firmware must copy a fresh byte.
 
-`./scripts/frost.py cocotb memory_cdc_late_alias_core_reset` runs a
-command-line-only `platform_top` test with a 1.3 ns CPU clock, a 3 ns SoC
-clock and external DDR. A non-cacheable Sv39 leaf sends a byte load to
+`./scripts/frost.py cocotb memory_cdc_late_alias_core_reset` tests
+`platform_top` with a 1.3 ns CPU clock, a 3 ns SoC clock and external DDR.
+A non-cacheable Sv39 leaf sends a byte load to
 `0xC000_0000` (AXI ID 32). With no reset it must fetch the cold line at
 `0x8000_0000` and deliver `0xa5`. A CPU-only reset during local state 6 must
 drain the aborted reply without publishing it and allow the rebooted hart
 to repeat the load.
 
 The [original queued-read trace](fixtures/memory_cdc_late_alias_core_reset_trace.txt)
-shows how the boot fetch once blocked the cold fill. In this case reset
-ends with the read still in the AR FIFO. The SoC clears the abort before
-starting the alias. The test requires a DDR fill and its `0xa5` data
-while ID 32 is stale. The master must discard the old alias reply before
-issuing the reboot fetch. The new hart must repeat the page walk and
-receive `0xa5` from the now resident line within the 4,096-cycle test
-window. The test checks both coherent reads and the single DDR line fill.
+shows how the boot fetch once blocked the cold fill. The queued read and
+store pulse CPU reset after pushing the request into the crossing. They
+briefly pause the SoC clock to let the CPU's local release chain advance
+so both synchronized resets clear before the request leaves its FIFO.
+The SoC clears the abort before starting the alias. The read test requires
+a DDR fill and its `0xa5` data while ID 32 is stale. The master must discard
+the old alias reply before issuing the reboot fetch. The new hart must
+repeat the page walk and receive `0xa5` from the resident line within
+4,096 CPU cycles. The test checks both coherent reads and the single DDR
+line fill.
+
+The stalled-AR cases hold DDR ARREADY low with an older speculative cold
+read in the SoC's AR skid buffer and the alias queued behind it in the
+crossing's AR FIFO. The no-reset control releases ARREADY and completes
+the original alias load. The reset case holds the stall through a CPU-only
+reset of 24 SoC clocks and releases ARREADY after reset. The older DDR
+response must drain before the alias can fill its line while ID 32 is stale.
+The master discards both old responses before the reboot fetch, and the
+rebooted load returns `0xa5` from the line filled by the old alias.
 
 The store cases write `0x39` to the same byte. A fenced BRAM marker
 makes the rebooted hart skip the store. A halfword load checks the
@@ -5043,6 +5079,17 @@ With AW and W still queued at reset, the home must fill the line and
 merge the byte once. Only the old B response can retire stale ID 32.
 The test checks that the master discards it, the rebooted hart issues
 no write and its load returns `0xd239` without another fill of that line.
+
+`./scripts/frost.py cocotb memory_late_alias_core_reset` uses a 10 ns
+common clock and external DDR. It issues a cold doubleword load at
+`0xC000_0000` with AXI ID 32. A one-edge CPU reset at master acceptance
+lets the stale alias fill the line at `0x8000_0000`. The master discards
+the old reply before reboot, and the rebooted load returns the full
+doubleword from the line filled by the old alias. The two- and twenty-edge
+acceptance resets and the active-alias reset check that the aborted reply
+drains and the load succeeds after reboot. The no-reset control completes
+the original load. Both clock shapes run in the
+[Extended Cocotb alias-core-reset shard](#extended-cocotb-cache-checks).
 
 ## Coverage
 
@@ -5440,6 +5487,14 @@ shards 1, 2 and 4; and all five unit-bench jobs. Debug and UART collects
 substantially increase build and simulation time, so the other jobs build
 without it. The `coverage` field of a matrix entry sets `FROST_COVERAGE` and
 enables the merge and upload steps.
+
+In both jobs, `irq_take_hold_test` sweeps machine timer deadlines across
+LR/SC to an uncached BRAM word and runs an LR/SC and AMO control in
+read-cached BRAM. The program checks the saved PC, the word seen by the
+handler, and the result after returning and retrying. The simulation also
+requires the timer to take while an SC is deferred and checks the full
+sequence of writes to the word.
+
 When a change adds a job or moves tests between jobs, check the points
 the report reaches and move the field if a job it relied on no longer
 contributes. In regular CI the unit-bench jobs also set
@@ -5558,9 +5613,11 @@ handshake forcing and one startup sweep. The ordinary and toggle plans
 include the local build cost. FP load squash runs `fpu_assembly_test` alone
 in each memory tier with a Verilator overlay for forced fall-through
 predictions. Its dedicated build gets 69 startup samples per tier, and
-the CPU and fetch builds continue to get 33 samples each. The FP load
-squash plan reserves 700 seconds per tier for setup, the local build, and
-the startup sweep. CoreMark-PRO loops has a
+the CPU and fetch builds continue to get 33 samples each. Both FP load squash
+jobs download the same simulator artifact from `build-sim-models`. The plan
+rounds up 2.2 times the hosted run step and 2.2 times the remaining job time
+for allowances of 421 seconds in BRAM and 302 seconds in DDR.
+CoreMark-PRO loops has a
 340-minute exception for its single workload. The OpenSBI smoke boots stay
 single-test shards because cold OpenSBI boot before S-mode `main()` accounts
 for 97 percent of simulation time, so splitting test sections saves under two
@@ -5640,6 +5697,7 @@ counts this selection alongside the regular and physical-address jobs.
 | `coherence_full_line_perf_on`, `coherence_full_line_perf_off` | Pair hinted and unhinted stores with full-line stores and home service events enabled or disabled. Both builds check the written data and the DMA acceptance pulses. The enabled build also runs the full-line functional cases. |
 | `fence_speed_slow`, `fence_speed_fast` | At full cache sizes, check writeback and invalidation intervals, tagged instruction refetches and idle state after maintenance. |
 | `l2_slots_8x2`, `l2_slots_16x4` | Hold the downstream port while cold misses accumulate, then check data, IDs, the 1,000-cycle wait bound and quiescence. |
+| `memory_late_alias_core_reset`, `memory_cdc_late_alias_core_reset` | Check stale-response drain and reload with CPU-only reset on common and split clocks, including a stalled DDR AR ahead of the split-clock alias read. |
 
 Run a case locally with
 `FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb <key>`. The runner

@@ -19640,13 +19640,17 @@ def test_l1d_multi_partitions_complete() -> None:
         "chformal -assert2assume c:p_prefetch_conflict_split",
         "chformal -assert2assume c:p_bounded_rd_store_match",
     ]
+    engine_overrides = {
+        "coh_l1d_multi_grant_bmc": "abc dc2; bmc3 -c",
+        "coh_l1d_multi_prefetch_bmc": "abc bmc3 -g",
+    }
     for name in names:
         assert not any(
             line.startswith(("cutpoint ", "connect ", "chformal -assert2assume"))
             for line in parts[name]
         )
         grant = name == "coh_l1d_multi_grant_bmc"
-        engine = "abc dc2; bmc3 -c" if grant else "abc bmc3 -c"
+        engine = engine_overrides.get(name, "abc bmc3 -c")
         assert configs[name]["[engines]"] == [engine]
         opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
         assert opts["mode"] == "bmc"

@@ -18,17 +18,26 @@ from typing import Any, Literal
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import RisingEdge, Timer
+from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 from cocotb_tests.axi.axi_models import AxiSlaveMemory
 from cocotb_tests.integration.test_ddr_dma_reset import _alias_program, _alias_setup
 from cocotb_tests.integration.test_platform_dma_reset import _start_dma
-from encoders.instruction_encode import enc_b, enc_i, enc_i_load, enc_j, enc_s
+from encoders.instruction_encode import (
+    enc_b,
+    enc_csr,
+    enc_i,
+    enc_i_load,
+    enc_j,
+    enc_r,
+    enc_s,
+)
 
 
 LIMIT = 4096
 ALIAS = 0xC000_0000
 TARGET = 0x8000_0000
+COLD_DDR_LINE = 0x8000_0200
 BYTE = 0xA5
 STORED = 0x39
 NEIGHBOR = 0xD2
@@ -67,17 +76,33 @@ def _address(bus: Any, channel: str) -> tuple[int, int] | None:
     return None
 
 
-async def _crossing(dut: Any, reset: ResetPoint, *, write: bool = False) -> None:
+async def _crossing(
+    dut: Any, reset: ResetPoint, soc_clock: Clock, *, write: bool = False
+) -> None:
     """Pulse only i_rst and follow the old request from the crossing to local state 6."""
     soc = dut.soc
     tier = soc.gen_cached_tier
     master = dut.cpu.cluster_memory.memory_fabric.master
     channel = "aw" if write else "ar"
-    # The CPU has just pushed the request. Assert before the next SoC edge S1
-    # and release just after S1. Two CPU edges fit between S1 and S2.
+    # Let the CPU push settle before pulsing reset while the request is queued.
     await Timer(1, unit="ps")
     if reset == "queued":
+        # Let the CPU's local release chain advance before the SoC clock
+        # carries the request across. The paired reset still holds the CPU
+        # until the SoC runs again, and both resets clear before the pop.
+        soc_clock.stop()
         dut.i_rst.value = 1
+        await RisingEdge(dut.i_cpu_clk)
+        assert int(dut.cpu_rst.value) and not int(soc.soc_axi_rst.value)
+        await Timer(1, unit="ps")
+        assert int(master.stale_q.value) == 1 << 32
+        dut.i_rst.value = 0
+        for _ in range(3):
+            await RisingEdge(dut.i_cpu_clk)
+        await Timer(1, unit="ps")
+        assert int(dut.cpu_rst.value) and not int(soc.rst_core.value)
+        assert not int(getattr(soc, f"mem_{channel}valid").value)
+        soc_clock.start(start_high=False)
     accepted = False
     data_accepted = False
     launched = False
@@ -141,18 +166,18 @@ async def _crossing(dut: Any, reset: ResetPoint, *, write: bool = False) -> None
         if edge == 1 and reset == "queued":
             await Timer(1, unit="ps")
             assert int(soc.rst_core.value) and int(dut.cpu_rst.value)
-            dut.i_rst.value = 0
     raise AssertionError("Old alias did not reach state 6")
 
 
 async def _push_alias(
     dut: Any, reset: ResetPoint, *, write: bool = False
-) -> AxiSlaveMemory:
+) -> tuple[AxiSlaveMemory, Clock]:
     """Boot through the page walk and stop on the first alias handshake."""
+    soc_clock = Clock(dut.i_clk, 3000, unit="ps")
     ram = await _start_dma(
         dut,
         dut.i_cpu_clk,
-        clock=Clock(dut.i_clk, 3000, unit="ps"),
+        clock=soc_clock,
         image=_store_program() if write else _alias_program(),
         reset_ddr=True,
     )
@@ -195,17 +220,17 @@ async def _push_alias(
             ALIAS,
             ram.reads,
         )
-        return ram
+        return ram, soc_clock
     raise AssertionError(f"Missing CPU {channel.upper()} for the alias")
 
 
 async def _read(dut: Any, reset: ResetPoint) -> None:
     """Require one reply per load and publish only the live hart's byte."""
-    ram = await _push_alias(dut, reset)
+    ram, soc_clock = await _push_alias(dut, reset)
     fabric = dut.cpu.cluster_memory.memory_fabric
     master = fabric.master
 
-    crossing = cocotb.start_soon(_crossing(dut, reset))
+    crossing = cocotb.start_soon(_crossing(dut, reset, soc_clock))
     old_pending = reset != "none"
     boot_id = None
     booted = False
@@ -321,10 +346,10 @@ async def memory_cdc_late_alias_core_reset(dut: Any) -> None:
 @cocotb.parametrize(reset=["none", "active", "queued"])
 async def alias_store(dut: Any, reset: ResetPoint) -> None:
     """Check a cold byte store and a live readback with no second store."""
-    ram = await _push_alias(dut, reset, write=True)
+    ram, soc_clock = await _push_alias(dut, reset, write=True)
     fabric = dut.cpu.cluster_memory.memory_fabric
     master = fabric.master
-    crossing = cocotb.start_soon(_crossing(dut, reset, write=True))
+    crossing = cocotb.start_soon(_crossing(dut, reset, soc_clock, write=True))
     expected = (NEIGHBOR << 8) | (BYTE if reset == "active" else STORED)
     coherent: list[str] = []
     b_seen = False
@@ -431,3 +456,315 @@ async def alias_store(dut: Any, reset: ResetPoint) -> None:
         f"queued_id={int(fabric.queued_id.value)}, home_valid={int(fabric.i_cache_valid.value)}, "
         f"home_ready={int(fabric.o_cache_ready.value)}"
     )
+
+
+def _stalled_ddr_ar_program() -> list[tuple[int, int]]:
+    """Train a branch not-taken, then mispredict into a cold DDR read before the alias."""
+    va, value, mask, tmp = 5, 6, 7, 28
+    cached_va, cond, divres, three, cnt = 27, 29, 30, 31, 26
+    words = [
+        *_alias_setup(va, mask),
+        enc_i(1, 0, 0, cached_va),
+        enc_i(31, cached_va, 1, cached_va),  # 0x8000_0000
+        enc_i(3, 0, 0, three),
+        enc_i_load(0x100, cached_va, 3, cond),  # warm PT line 0x1000 and read 1
+        enc_i(3, cond, 0, cnt),  # cnt = 4 (depends on warm load)
+        # loop:
+        enc_i(1, cnt, 3, cond),  # cond = (cnt == 0)
+        enc_i(62, cond, 1, divres),  # (1 << 62) if cnt == 0 else 0
+        enc_r(1, three, divres, 5, divres),  # divu
+        enc_r(1, three, divres, 5, divres),  # divu
+        enc_b(0, divres, 1, 24),  # bne divres, x0, skip (trained not-taken 4x)
+        enc_i(8, cond, 1, tmp),  # 0x100 if cnt == 0 else 0
+        enc_r(0, tmp, cached_va, 0, tmp),  # Base plus 0x100 on the last iteration
+        enc_i_load(0x100, tmp, 3, tmp),  # Warm hit or speculative cold read
+        enc_i(-1, cnt, 0, cnt),  # cnt -= 1
+        enc_j(0, -36),  # j loop
+        # skip:
+        enc_i_load(0, va, 4, value),  # NC alias load 0xC000_0000
+        enc_s(value, va, 0, 64),
+        0x0FF0000F,
+        enc_i_load(64, va, 4, value),
+        enc_csr(0x300, mask, 3, 0),
+        enc_s(value, va, 0, 0),
+        enc_j(0, 0),
+    ]
+    return [(4 * i, word) for i, word in enumerate(words)]
+
+
+async def _run_stalled_ddr_ar_case(dut: Any, *, apply_reset: bool) -> None:
+    """Hold the older DDR AR through 24 SoC clocks with optional CPU reset."""
+    ram = await _start_dma(
+        dut,
+        dut.i_cpu_clk,
+        clock=Clock(dut.i_clk, 3000, unit="ps"),
+        image=_stalled_ddr_ar_program(),
+        reset_ddr=True,
+    )
+    ram.ready_bias = 1.0
+    ram.max_latency = 1
+    ram.mem[0] = BYTE
+    ram.mem.update({0x100 + n: b for n, b in enumerate((1).to_bytes(8, "little"))})
+    # Sv39 root entry 1: VA 0x4000_0000 -> PA 0x8000_0000 (PBMT=NC -> alias 0xC000_0000)
+    # Sv39 root entry 2: VA 0x8000_0000 -> PA 0x8000_0000 (PBMT=PMA -> cached)
+    nc_leaf = (1 << 61) | ((TARGET >> 12) << 10) | 0xC7
+    cached_leaf = ((TARGET >> 12) << 10) | 0xC7
+    ram.mem.update({0x1008 + n: b for n, b in enumerate(nc_leaf.to_bytes(8, "little"))})
+    ram.mem.update(
+        {0x1010 + n: b for n, b in enumerate(cached_leaf.to_bytes(8, "little"))}
+    )
+
+    soc = dut.soc
+    tier = soc.gen_cached_tier
+    fabric = dut.cpu.cluster_memory.memory_fabric
+    master = fabric.master
+
+    # Wait for the DDR model to return the warm-up reads, then stall ARREADY
+    # before the speculative cold read reaches the SoC.
+    ddr_r_count = 0
+    for _ in range(LIMIT):
+        await RisingEdge(dut.i_clk)
+        if int(dut.i_ddr_axi_rvalid.value) and int(dut.o_ddr_axi_rready.value):
+            ddr_r_count += 1
+        if len(ram.reads) >= 2 and ddr_r_count >= 2:
+            assert [addr for _, addr, *_ in ram.reads] == [0x1000, 0x100]
+            ram.ready_bias = 0.0
+            await FallingEdge(dut.i_clk)
+            await Timer(1, unit="ps")
+            break
+    else:
+        raise AssertionError(
+            f"Warm-up DDR reads did not finish: reads={ram.reads} ddr_r_count={ddr_r_count}"
+        )
+
+    # The SoC takes the speculative read into its AR skid. That read must
+    # still hold the DDR port when the CPU pushes the alias into the crossing.
+    for _ in range(LIMIT):
+        await RisingEdge(dut.i_cpu_clk)
+        assert not int(dut.i_ddr_axi_arready.value)
+        transfer = _address(dut, "axi_ar")
+        if transfer is not None and transfer[0] == 32:
+            assert transfer == (32, ALIAS)
+            assert int(dut.axi_arsize.value) == 0 and int(dut.axi_arlen.value) == 0
+            stalled_ddr_id = int(dut.o_ddr_axi_arid.value)
+            assert stalled_ddr_id < 32
+            assert [addr for _, addr, *_ in ram.reads] == [0x1000, 0x100]
+            dut._log.info(
+                "stalled_ddr(reset=%s) CPU pushed AR id=32 behind DDR AR id=%d addr=%#x",
+                apply_reset,
+                stalled_ddr_id,
+                COLD_DDR_LINE,
+            )
+            break
+    else:
+        raise AssertionError(
+            "Alias AR was not pushed behind stalled DDR AR, "
+            f"mem_arvalid={int(soc.mem_arvalid.value)}, "
+            f"mem_araddr={int(soc.mem_araddr.value):#x}, DDR reads={ram.reads}"
+        )
+    expected_stale = (1 << 32) | (1 << stalled_ddr_id)
+    ddr_offset = COLD_DDR_LINE - TARGET
+
+    def check_ddr_stalled() -> None:
+        assert not int(soc.soc_axi_rst.value)
+        assert not int(dut.cpu_axi_rst.value) and not int(dut.i_ddr_axi_rst.value)
+        assert int(soc.bus_slave.ar_skid.full_q.value)
+        assert not int(soc.mem_arready.value) and not int(soc.local_state_q.value)
+        assert int(dut.o_ddr_axi_arvalid.value) and not int(dut.i_ddr_axi_arready.value)
+        assert int(dut.o_ddr_axi_arid.value) == stalled_ddr_id
+        assert int(dut.o_ddr_axi_araddr.value) == ddr_offset
+        assert int(dut.o_ddr_axi_arsize.value) == 6 and not int(
+            dut.o_ddr_axi_arlen.value
+        )
+
+    check_ddr_stalled()
+
+    # Allow the alias AR pointer to advance into the AR FIFO before reset rises.
+    for _ in range(4):
+        await RisingEdge(dut.i_clk)
+        check_ddr_stalled()
+
+    if apply_reset:
+        await Timer(1, unit="ps")
+        dut.i_rst.value = 1
+        for _ in range(24):
+            await RisingEdge(dut.i_clk)
+            check_ddr_stalled()
+        await Timer(1, unit="ps")
+        assert int(soc.rst_core.value) == 1 and int(dut.cpu_rst.value) == 1
+        dut.i_rst.value = 0
+        for _ in range(16):
+            await RisingEdge(dut.i_clk)
+            check_ddr_stalled()
+            if not int(soc.rst_core.value) and not int(dut.cpu_rst.value):
+                break
+        else:
+            raise AssertionError("CPU and SoC did not exit 24-cycle reset")
+        assert int(master.stale_q.value) == expected_stale
+    else:
+        for _ in range(24):
+            await RisingEdge(dut.i_clk)
+            check_ddr_stalled()
+
+    # Release DDR ARREADY only after the reset has completely ended.
+    assert int(soc.mem_arvalid.value) and int(soc.mem_arid.value) == 32
+    assert int(soc.mem_araddr.value) == ALIAS and not int(soc.mem_arready.value)
+    ram.ready_bias = 1.0
+
+    async def watch_soc() -> None:
+        saw_ddr = False
+        saw_alias = False
+        launched = False
+        for edge in range(1, 40):
+            await RisingEdge(dut.i_clk)
+            assert not int(soc.soc_axi_rst.value)
+            if int(dut.o_ddr_axi_arvalid.value) and int(dut.i_ddr_axi_arready.value):
+                assert not saw_ddr
+                assert int(dut.o_ddr_axi_arid.value) == stalled_ddr_id
+                assert int(dut.o_ddr_axi_araddr.value) == ddr_offset
+                assert not int(soc.rst_core.value) and not int(dut.cpu_rst.value)
+                saw_ddr = True
+            transfer = _address(soc, "mem_ar")
+            if transfer is not None:
+                assert saw_ddr and not saw_alias and transfer == (32, ALIAS)
+                assert not int(soc.rst_core.value) and not int(dut.cpu_rst.value)
+                assert ((int(master.stale_q.value) >> 32) & 1) == int(apply_reset)
+                saw_alias = True
+            if int(tier.alias_start.value):
+                assert saw_ddr and saw_alias and not launched
+                assert not int(soc.rst_core.value)
+                assert int(soc.local_addr.value) == ALIAS and not int(
+                    soc.local_write.value
+                )
+                launched = True
+            if int(tier.alias_wait.value):
+                assert launched and not int(tier.alias_aborted_q.value)
+                dut._log.info(
+                    "stalled_ddr(reset=%s) S%d state=6 abort=0 stale=%#x",
+                    apply_reset,
+                    edge,
+                    int(master.stale_q.value),
+                )
+                return
+        raise AssertionError("Alias behind stalled DDR AR did not reach state 6")
+
+    crossing = cocotb.start_soon(watch_soc())
+    old_alias_pending = apply_reset
+    old_ddr_pending = apply_reset
+    boot_id = None
+    booted = False
+    live = not apply_reset
+    replied = False
+    coherent_reads = 0
+    drain_fill_id = None
+    drain_fill_returned = False
+
+    for cycle in range(1, LIMIT + 1):
+        await RisingEdge(dut.i_cpu_clk)
+        assert not int(dut.cpu_axi_rst.value) and not int(dut.i_ddr_axi_rst.value)
+        if not old_alias_pending and not old_ddr_pending:
+            assert not int(master.stale_q.value)
+        if int(dut.coherent_req_valid.value) and int(dut.coherent_req_ready.value):
+            assert not int(dut.coherent_req_write.value)
+            assert int(dut.coherent_req_addr.value) == TARGET
+            coherent_reads += 1
+            dut._log.info(
+                "stalled_ddr(reset=%s) C%d coherent read addr=%#x",
+                apply_reset,
+                cycle,
+                TARGET,
+            )
+        transfer = _address(dut, "axi_ar")
+        if transfer is not None:
+            ident, addr = transfer
+            if old_alias_pending:
+                # The stalled DDR ID must drain before the old alias can
+                # use a fresh ID for its cold fill.
+                assert not old_ddr_pending and int(master.stale_q.value) == 1 << 32
+                assert coherent_reads == 1 and drain_fill_id is None
+                assert ident < 32 and addr == TARGET
+                assert int(dut.axi_arsize.value) == 6 and not int(dut.axi_arlen.value)
+                drain_fill_id = ident
+                dut._log.info("stalled_ddr C%d fill AR id=%d", cycle, ident)
+            if ident in (34, 35) and addr == 0:
+                assert not old_alias_pending and not old_ddr_pending
+                boot_id = ident
+            if ident == 32:
+                assert booted and not live and addr == ALIAS
+                assert not int(dut.axi_arsize.value) and not int(dut.axi_arlen.value)
+                live = True
+        if int(dut.axi_rvalid.value) and int(dut.axi_rready.value):
+            ident = int(dut.axi_rid.value)
+            assert int(dut.axi_rlast.value) and not int(dut.axi_rresp.value)
+            if old_ddr_pending and ident == stalled_ddr_id:
+                assert int(master.stale_q.value) == expected_stale
+                assert not int(master.o_read_resp_capture.value)
+                old_ddr_pending = False
+                dut._log.info(
+                    "stalled_ddr(reset=%s) C%d drained stale DDR R id=%d",
+                    apply_reset,
+                    cycle,
+                    ident,
+                )
+            elif old_alias_pending and ident == drain_fill_id:
+                assert not drain_fill_returned and int(master.o_read_resp_capture.value)
+                assert int(dut.axi_rdata.value) & 0xFF == BYTE
+                drain_fill_returned = True
+                dut._log.info("stalled_ddr C%d fill R id=%d", cycle, ident)
+            elif ident == boot_id:
+                boot_id = None
+                booted = True
+            elif ident == 32:
+                byte = int(dut.axi_rdata.value) & 0xFF
+                assert byte == BYTE
+                if old_alias_pending:
+                    assert not old_ddr_pending and drain_fill_returned
+                    assert int(master.stale_q.value) == 1 << 32
+                    assert not int(master.o_read_resp_capture.value)
+                    old_alias_pending = False
+                    dut._log.info("stalled_ddr C%d drained stale alias R", cycle)
+                else:
+                    assert (
+                        live and not replied and int(master.o_read_resp_capture.value)
+                    )
+                    replied = True
+        if int(fabric.o_data_resp_valid.value):
+            assert replied and not int(master.stale_q.value)
+            assert int(fabric.o_data_resp_ok.value)
+            assert int(fabric.o_data_resp_data.value) & 0xFF == BYTE
+            assert not ram.violations and not ram.writes
+            if apply_reset:
+                ddr_reads = [addr for _, addr, *_ in ram.reads]
+                assert coherent_reads == 2 and ddr_reads.count(0) == 1
+                assert ddr_reads[:4] == [0x1000, 0x100, 0x200, 0]
+            else:
+                assert coherent_reads >= 1 and ram.reads[-1][1] == 0
+            await crossing
+            dut._log.info(
+                "stalled_ddr(reset=%s) C%d published byte=%#x",
+                apply_reset,
+                cycle,
+                BYTE,
+            )
+            return
+
+    await crossing
+    raise AssertionError(
+        f"No live load completion after {LIMIT} CPU cycles behind stalled DDR AR, "
+        f"reset={apply_reset}, old_alias={old_alias_pending}, old_ddr={old_ddr_pending}, "
+        f"stale={int(master.stale_q.value):#x}, coherent_reads={coherent_reads}, "
+        f"fill_returned={drain_fill_returned}, DDR reads={ram.reads}, "
+        f"violations={ram.violations}"
+    )
+
+
+@cocotb.test(timeout_time=40, timeout_unit="us")
+async def stalled_ddr_ar_no_reset(dut: Any) -> None:
+    """Release an older stalled DDR AR without reset and complete the alias behind it."""
+    await _run_stalled_ddr_ar_case(dut, apply_reset=False)
+
+
+@cocotb.test(timeout_time=40, timeout_unit="us")
+async def stalled_ddr_ar_long_reset(dut: Any) -> None:
+    """Drain both stale reads after a 24-cycle reset and publish the rebooted load."""
+    await _run_stalled_ddr_ar_case(dut, apply_reset=True)

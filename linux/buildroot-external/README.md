@@ -85,7 +85,9 @@ clock and DDR size:
 ```
 
 It sets `FPGA_CPU_CLK_FREQ` and `FROST_LINUX_MEM_SIZE` (1 GiB on X3). A
-standalone build defaults to the X3 clock setting and 64 MiB:
+standalone build derives the clock from `FROST_LINUX_BOARD` (default
+`x3`) and `FROST_LINUX_VECTOR`. VCU118 uses 200 MHz for scalar builds and
+162.5 MHz for vector builds. Standalone images default to 64 MiB of DDR.
 
 ```bash
 ./scripts/frost.py run make -C sw/apps/linux_boot
@@ -117,8 +119,10 @@ cp "$image_dir"/{sw.mem,sw.txt,sw_ddr.mem,sw_ddr.txt} sw/apps/linux_boot/
 FROST_LINUX_PREBUILT=1 ./fpga/load_software/load_software.py x3 linux_boot
 ```
 
-The loader's clean step then keeps the staged files, and the build skips
-Buildroot. The images must already match the board's clock and DDR size.
+The loader's clean step keeps the staged files and the build skips Buildroot.
+The loader checks the DTB at the address passed by each staged BRAM shim.
+Use images that match the board, enabled hart's vector configuration, clock
+and DDR capacity.
 
 ## The kernel and the driver modules
 
