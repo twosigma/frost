@@ -19875,8 +19875,15 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
                         result[words[index + 1]] = words[index + 2]
         return result
 
+    records_define = " -D GRANT_LINE_RECORDS_PROOF"
+    remove_outputs = "delete -output w:*"
+
     def model(lines: list[str]) -> list[str]:
-        return [line for line in lines if not assertion_command(line)]
+        return [
+            line.replace(records_define, "")
+            for line in lines
+            if not assertion_command(line) and line != remove_outputs
+        ]
 
     reference = model(configs["prove" + suffix]["[script]"])
     for task, config in configs.items():
@@ -19895,12 +19902,16 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         assert not any(line.startswith("cutpoint ") for line in script), task
         l1d_read = next(line for line in script if line.endswith("coherence_l1d.sv"))
         assert "-D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF" in l1d_read
+        assert (records_define in l1d_read) == (task == "records_prove")
         assert all("COVER" not in line for line in script if line.startswith("read"))
         if task in proofs:
-            # One model: identical sources, defines, parameters and passes,
-            # with every input free.
+            # One model with every input free. The records define adds only
+            # the read-acquisition assertions. Unused outputs can be pruned.
             assert model(script) == reference, task
-            assert not any(line.startswith(("connect ", "delete ")) for line in script)
+            edits = [
+                line for line in script if line.startswith(("connect ", "delete "))
+            ]
+            assert edits == ([remove_outputs] if task == "records_prove" else [])
         else:
             # A cover narrows only its witness search: it removes the
             # assertions and ties public inputs to constants.
@@ -19933,7 +19944,7 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
     }
     if not suffix:
         stages["array_prove"] = ("5", 14, ["owned", "match"])
-        stages["records_prove"] = ("3", 43, ["owned", "match", "array"])
+        stages["records_prove"] = ("3", 45, ["owned", "match", "array"])
     array_facts = {
         "c:p_snap_active_sticky",
         "c:p_snap_ep_meta_3",
@@ -20024,7 +20035,10 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
             }
             expected = owned_kept | {"c:p_snap_line_read_match"} | array_facts
             if task == "records_prove":
-                expected |= records_facts
+                expected |= records_facts | {
+                    "c:p_gl_amo_latched_kind",
+                    "c:p_gl_read_acquire_atomic_kind",
+                }
             assert kept == expected
         if "snapshot" in assumed_stages:
             assert assumed[1].split()[2:] == [
