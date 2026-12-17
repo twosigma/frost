@@ -81,7 +81,7 @@ On X3, the single-context CoreMark-PRO score across all nine workloads was
 
 | Option | Behavior |
 |--------|----------|
-| `--ddr` | Build an eligible application to run from cached DDR. `bootrom` runs from BRAM to keep the reset entry fixed. `ddr_test`, `ddr_walk` and `x3_ecc_capture_order` run from BRAM to preserve their DDR test regions. |
+| `--ddr` | Build an eligible application to run from cached DDR. `bootrom` runs from BRAM to keep the reset entry fixed. `ddr_test`, `ddr_walk` and `x3_ecc_capture_order` run from BRAM to preserve their DDR test regions. The loader runs `irq_take_hold_test` from BRAM. |
 | `--debug` | Debug build (`-Og -g3` for C) |
 | `--build-only` | Build without accessing the cable. For single-ELF applications, validate the ELF, build settings and JTAG images and print their build configuration hash. |
 | `--skip-build` | Load the existing build after checking its images and build settings |
@@ -271,6 +271,11 @@ FROST_LINUX_IP=192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off
 ./fpga/hw_regression.py --board x3 linux_boot            # selected stage
 ./fpga/hw_regression.py --board x3 copy_pair dram_timing  # opt-in measurements
 ```
+
+The default `irq_take_hold_test` stage checks that a machine timer interrupt
+can enter before a pending uncached store-conditional and that resuming and
+retrying it increments the BRAM word exactly once. The same image checks
+LR/SC and AMO results in read-cached BRAM.
 
 Use the standalone loader and the interactive fixture procedure for the
 [ECC demand-read diagnostic](../sw/apps/x3_ue_each_ddr_read/README.md).

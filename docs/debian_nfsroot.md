@@ -331,7 +331,8 @@ file. `site.env` accepts these overrides too, and the environment wins over
 the file. The packer uses a supplied DTB (`--linux-dtb` or
 `FROST_LINUX_DTB`) as-is. Include the NFS boot arguments and IP settings in
 its `/chosen/bootargs`, and match `/chosen/linux,initrd-start` and
-`/chosen/linux,initrd-end` to the packed initramfs.
+`/chosen/linux,initrd-end` to the packed initramfs. The tree must match the
+selected board, enabled hart's vector ISA, clock and DDR capacity.
 
 Beyond a root that boots by hand, the stage needs:
 
