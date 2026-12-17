@@ -23,6 +23,8 @@ read dpc, resume), confirms the hart is running in a separate OpenOCD process,
 and runs only when ``FROST_JTAG_SERIAL`` names the JTAG cable; otherwise it is
 reported as skipped.
 ``perf_off_test`` requires a bitstream built without ``--perf-counters``.
+``irq_take_hold_test`` checks timer interrupt progress and LR/SC in low BRAM.
+It uses the normal UART verdict and stage timeout.
 
 Linux preflight reads ``fpga/site.env`` and environment overrides before board
 access, unpacks the initramfs with ``unmkinitramfs``, and requires every
