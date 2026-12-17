@@ -333,15 +333,40 @@ async def s1_cache_refill_preserves_top_ppn_bit(dut: Any) -> None:
         _put(s, page_pa, VALUE + i)
 
     mmu = dut.hart.cpu_inst.u_tomasulo.u_dmmu
+    dtlb = mmu.u_dtlb
+    ppn_bits = BITS - 12
+    ppn_mask = (1 << ppn_bits) - 1
+    expected_vpn = base_va >> 12
+    expected_ppn = DATA >> 12
+    assert expected_ppn & (1 << (ppn_bits - 1))
+    assert (expected_ppn >> ppn_bits) == 0
+
     walks: list[int] = []
     results: list[tuple[int, int, int]] = []
-    s1c_refills = 0
+    sources: list[tuple[str, int, int]] = []
+    refills: list[tuple[int, int]] = []
+    installed_slots: list[tuple[int, int, int, int, int, int]] = []
+    s1c_refill_pending = 0
+    pending_source: tuple[str, int, int] | None = None
+    pending_refill_slot: int | None = None
 
     def sample() -> None:
-        nonlocal s1c_refills
-        if int(mmu.o_walk_req_valid.value) and int(mmu.i_walk_req_ready.value):
-            walks.append(int(mmu.o_walk_vpn.value))
+        nonlocal s1c_refill_pending, pending_source, pending_refill_slot
+        if pending_refill_slot is not None:
+            slot = pending_refill_slot
+            installed_slots.append(
+                (
+                    slot,
+                    (int(dtlb.e_valid.value) >> slot) & 1,
+                    int(dtlb.e_vpn[slot].value),
+                    int(dtlb.e_level[slot].value),
+                    int(dtlb.e_ppn[slot].value),
+                    (int(dtlb.e_ppn_hi_nonzero.value) >> slot) & 1,
+                )
+            )
+            pending_refill_slot = None
         if int(mmu.o_iss_out_valid.value):
+            assert pending_source is not None
             results.append(
                 (
                     int(mmu.o_iss_out_fault.value),
@@ -349,8 +374,39 @@ async def s1_cache_refill_preserves_top_ppn_bit(dut: Any) -> None:
                     int(mmu.o_iss_out_is_mmio.value),
                 )
             )
+            sources.append(pending_source)
+        if int(mmu.o_walk_req_valid.value) and int(mmu.i_walk_req_ready.value):
+            walks.append(int(mmu.o_walk_vpn.value))
         if int(mmu.s1c_refill_valid_q.value):
-            s1c_refills += 1
+            s1c_refill_pending += 1
+        if int(mmu.s1c_refill_fire.value):
+            assert int(mmu.dtlb_install_valid.value)
+            slot = int(dtlb.repl_ptr_q.value)
+            refills.append((int(mmu.s1c_refill_vpn_q.value), slot))
+            pending_refill_slot = slot
+        if int(mmu.i_flush_all.value):
+            pending_source = None
+        elif int(mmu.iss_can_bypass.value):
+            pending_source = (
+                "dtlb_bypass",
+                int(mmu.bypass_ppn.value),
+                int(mmu.issue_match.value),
+            )
+        elif int(mmu.s1_move.value):
+            if int(mmu.tlb_hit.value) & 1:
+                pending_source = (
+                    "dtlb_s1",
+                    int(mmu.tlb_ppn.value) & ppn_mask,
+                    int(dtlb.lowest_match.value) & 0xFFFF,
+                )
+            elif int(mmu.s1c_hit.value):
+                pending_source = ("s1c", int(mmu.s1c_ppn.value), 0)
+            elif int(mmu.walk_resp_for_s1.value):
+                pending_source = ("walk", int(mmu.walk_ppn.value), 0)
+            else:
+                pending_source = ("other", 0, 0)
+        else:
+            pending_source = None
 
     await s.reset()
     s.before_edge = sample
@@ -359,13 +415,24 @@ async def s1_cache_refill_preserves_top_ppn_bit(dut: Any) -> None:
     reports = {addr: value for _, addr, value in s.effects}
     cause, epc, _, result = (reports[box + i] for i in (0, 8, 16, 24))
     assert (cause, epc, result) == (S_ECALL, PC + 4 * (len(body) - 2), VALUE)
-    assert walks == [(base_va >> 12) + i for i in range(17)], walks
-    assert s1c_refills >= 1
+    assert walks == [expected_vpn + i for i in range(17)], walks
+    assert s1c_refill_pending == 1, s1c_refill_pending
+    assert len(refills) == 1 and refills[0][0] == expected_vpn, refills
+    refill_slot = refills[0][1]
+    assert installed_slots == [(refill_slot, 1, expected_vpn, 0, expected_ppn, 0)], (
+        installed_slots
+    )
     expected_results = [(DFAULT_NONE, DATA + i * 0x1000, 0) for i in range(17)] + [
         (DFAULT_NONE, DATA, 0),
         (DFAULT_NONE, DATA, 0),
     ]
     assert results == expected_results
+    assert sources[:17] == [("walk", expected_ppn + i, 0) for i in range(17)], sources
+    assert sources[17] == ("s1c", expected_ppn, 0), sources[17]
+    assert sources[18] in (
+        ("dtlb_bypass", expected_ppn, 1 << refill_slot),
+        ("dtlb_s1", expected_ppn, 1 << refill_slot),
+    ), sources[18]
 
 
 @cocotb.test(skip=BITS == 56)
@@ -453,6 +520,16 @@ async def mixed_superpage_no_alias(
 async def mixed_giga_superpage_and_perm_priority(dut: Any) -> None:
     """Check 1 GiB DDR-overlap refusal/warm-PMA service and permission fault priority."""
     await _probe(dut, 0x4010_0000, DDR, S_ECALL, level=2, warm_va=GIGA_BELOW)
+    await _probe(
+        dut,
+        0x4050_4000,
+        DDR + 0x40_4000,
+        S_ECALL,
+        level=2,
+        warm_va=0x4020_4000,
+        warm_pa=DDR + 0x10_4000,
+        warm_expected=S_ECALL,
+    )
     for pbmt in (1, 2):
         for warm_va in (None, GIGA_BELOW):
             await _probe(
