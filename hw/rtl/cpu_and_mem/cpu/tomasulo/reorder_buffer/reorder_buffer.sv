@@ -2016,27 +2016,35 @@ module reorder_buffer #(
   // Report the exact next occupancy from a register. Compare each possible
   // retirement width before selecting it, so external commit backpressure
   // does not pass through the current pointer comparison. Include accepted
-  // allocations in every case, including simultaneous two-wide retirement.
-  logic [ReorderBufferTagWidth:0] status_count_after_alloc;
-  logic [2:0] status_empty_by_retire_width;
+  // allocations in every case, including simultaneous two-wide retirement:
+  // the count plus this cycle's allocations equals a width exactly when the
+  // count equals that width less the allocations (in count-width
+  // arithmetic), so each width compares the count with constants and the
+  // allocation enables pick the result. The comparisons and the value
+  // without a retirement are kept nets, so only the retirement select
+  // follows commit_en and commit_2_fire.
+  (* keep = "true" *) logic [2:0] status_empty_by_retire_width;
+  (* keep = "true" *) logic status_empty_no_retire;
   logic status_empty_q;
-  assign status_count_after_alloc = count + (alloc_en ?
-      {{ReorderBufferTagWidth - 1{1'b0}}, alloc_en_2, !alloc_en_2} : '0);
   for (genvar width = 0; width < 3; width++) begin : g_status_empty_width
     assign status_empty_by_retire_width[width] =
-        status_count_after_alloc == ReorderBufferCountWidth'(width);
+        !alloc_en ? count == ReorderBufferCountWidth'(width) :
+        !alloc_en_2 ? count == ReorderBufferCountWidth'(width - 1) :
+        count == ReorderBufferCountWidth'(width - 2);
   end
+  // commit_ready_early excludes both flushes, so commit_en never fires
+  // beside one. An ordinary partial flush retains its target, even across
+  // wrap.
+  assign status_empty_no_retire = i_flush_all ||
+      (i_flush_en ? flush_after_head_commit : status_empty_by_retire_width[0]);
   always_ff @(posedge i_clk) begin
-    if (!i_rst_n || i_flush_all) begin
+    if (!i_rst_n) begin
       status_empty_q <= 1'b1;
-    end else if (i_flush_en) begin
-      // An ordinary partial flush retains its target, even across wrap.
-      status_empty_q <= flush_after_head_commit;
     end else if (commit_en) begin
       status_empty_q <= commit_2_fire ? status_empty_by_retire_width[2] :
                                       status_empty_by_retire_width[1];
     end else begin
-      status_empty_q <= status_empty_by_retire_width[0];
+      status_empty_q <= status_empty_no_retire;
     end
   end
 
