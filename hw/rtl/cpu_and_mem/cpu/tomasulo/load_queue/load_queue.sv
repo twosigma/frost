@@ -2114,16 +2114,16 @@ module load_queue #(
   //   L2: per-holder filtered block signal, 1 LUT6 per holder
   //   L3: two 4-holder group ORs (LUT6 + LUT5) feeding coherent_local_hold and
   //       the launch gates directly.
-  (* keep = "true" *) wire sector_only =
-      sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q;
-  (* keep = "true" *) wire word_lo_en =
-      (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) || !sq_check_addr_q[2];
-  (* keep = "true" *) wire word_hi_en =
-      (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) || sq_check_addr_q[2];
-  (* keep = "true" *) wire misaligned_hold_lo =
-      coherent_staged_misaligned && |i_coherent_block_valid[3:0];
-  (* keep = "true" *) wire misaligned_hold_hi =
-      coherent_staged_misaligned && |i_coherent_block_valid[7:4];
+  (* keep = "true" *) wire sector_only;
+  assign sector_only = sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q;
+  (* keep = "true" *) wire word_lo_en;
+  assign word_lo_en = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) || !sq_check_addr_q[2];
+  (* keep = "true" *) wire word_hi_en;
+  assign word_hi_en = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) || sq_check_addr_q[2];
+  (* keep = "true" *) wire misaligned_hold_lo;
+  assign misaligned_hold_lo = coherent_staged_misaligned && |i_coherent_block_valid[3:0];
+  (* keep = "true" *) wire misaligned_hold_hi;
+  assign misaligned_hold_hi = coherent_staged_misaligned && |i_coherent_block_valid[7:4];
   logic [7:0] holder_match;
   (* keep = "true" *) logic [7:0] sector_hits, mask_lo, mask_hi, holder_hold;
   for (genvar h = 0; h < 8; h++) begin : gen_holder_overlap

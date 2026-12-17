@@ -3675,8 +3675,8 @@ module coherence_l1d #(
   end
   // Isolate the early store-conflict check so i_read_valid enters only the
   // final LUT feeding path_clear_q.
-  (* keep = "true" *) wire path_conflict_free =
-      !store_push && !store_twin_alloc && !(|path_conflict);
+  (* keep = "true" *) wire path_conflict_free;
+  assign path_conflict_free = !store_push && !store_twin_alloc && !(|path_conflict);
   always_ff @(posedge i_clk) path_clear_q <= i_read_valid && path_conflict_free;
 
   // These sector holds apply to both initial and retained offers.
