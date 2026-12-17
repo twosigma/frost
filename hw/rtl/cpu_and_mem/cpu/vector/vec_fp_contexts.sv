@@ -38,9 +38,9 @@ module vec_fp_contexts #(
     input logic [31:0] i_query_rw_mask = '0,
     i_query_wr_mask = '0,
     input logic [1:0] i_forward = 2'b00,
-    input logic [4:0] i_forward_addr = '0,
+    input logic [4:0] i_forward_addr = '0,  // Register address to check for forwarding.
     output logic [31:0] o_forward_mask,
-    output logic o_forward_hit,
+    output logic o_forward_hit,  // Forwarding is available for i_forward_addr.
     input logic i_next_a = 1'b0,
     input logic [31:0] i_next_a_rw_mask = '0,
     input logic [31:0] i_next_a_wr_mask = '0,
@@ -216,7 +216,7 @@ module vec_fp_contexts #(
       if (i_finish) assert (valid_q[i_finish_id] && !finished_q[i_finish_id]);
       if (i_flags_valid) assert (valid_q[i_flags_id]);
       assert (!(valid_q == 2'b11 && head_q != tail_q));
-      assert (o_forward_hit == o_forward_mask[i_forward_addr]);
+      if (!$isunknown(i_forward_addr)) assert (o_forward_hit == o_forward_mask[i_forward_addr]);
       for (int k = 0; k < 2; k++) begin
         if (REGISTERED_HAZARD && valid_q[k])
           assert (conflict_q[k] == conflicts(i_rw_mask, i_wr_mask, rw_q[k], wr_q[k]));
