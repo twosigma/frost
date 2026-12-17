@@ -1137,6 +1137,49 @@ async def test_tx_read_error_closes_stalled_prefix(dut: Any) -> None:
     bench.stop()
 
 
+@cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
+@cocotb.parametrize(prefix_len=[5, 13], restart=[False, True])
+async def test_tx_disable_with_open_frame(
+    dut: Any, prefix_len: int, restart: bool
+) -> None:
+    """Rebasing discards a partial beat and closes only a prefix seen by the MAC."""
+    bench = _RingBench(dut, tx=True)
+    await bench.start()
+    prefix = bytes(range(prefix_len))
+    await bench.send_tx(prefix, FIRST)
+    assert await bench.wait_desc(TX_RING, 0) == DONE
+    await bench.wr(CTRL, 0)
+    # An incomplete chain must allow a BASE write even if LAST is never posted.
+    await bench.wait_status(ST_TX_IDLE, ST_TX_IDLE)
+    assert await bench.rd(TX_HEAD) == 1
+    if restart:
+        ring = TX_RING + 0x8000
+        bench.dma.allocating_ranges.append((ring, ring + 64))
+        bench.mac.hold_tx = True
+        await bench.wr(TX_BASE, ring)
+        assert await bench.rd(TX_HEAD) == await bench.rd(TX_TAIL) == 0
+        if prefix_len >= 8:
+            assert int(dut.o_mac_tx_tvalid.value) and int(dut.o_mac_tx_tuser.value)
+            assert not (await bench.rd(STATUS) & ST_TX_IDLE)
+        bench.mac.hold_tx = False
+        bench.mem.write_bytes(TX_BUF, _PLAIN)
+        post_desc(bench.mem, ring, 0, TX_BUF, FIRST | LAST | len(_PLAIN))
+        await bench.wr(TX_TAIL, 1)
+        await bench.wr(CTRL, CTRL_TX_EN)
+        assert await bench.wait_desc(ring, 0) == DONE
+        expected = [(prefix[:8] + b"\0", 0, True)] if prefix_len >= 8 else []
+        expected.append((_PLAIN, 0, False))
+    else:
+        await bench.wr(CTRL, CTRL_TX_EN)
+        await bench.send_tx(_PLAIN, LAST)
+        assert await bench.wait_desc(TX_RING, 1) == DONE
+        expected = [(prefix + _PLAIN, 0, False)]
+    await bench.wait_status(ST_TX_IDLE, ST_TX_IDLE)
+    assert bench.mac.tx_frames == expected
+    assert await bench.tx_counters() == (2, prefix_len + len(_PLAIN), 0, 0)
+    bench.stop()
+
+
 class _LostFinalBeatError(AssertionError):
     """The MAC lost its held final beat but the pending status stayed clean."""
 
