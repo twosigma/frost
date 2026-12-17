@@ -82,6 +82,10 @@ WRITE_FILL_BASE = BASE_ADDR + 0xE40000
 WRITE_WAIT_BASE = BASE_ADDR + 0xE80000
 VICTIM_BASE = BASE_ADDR + 0xEC0000
 
+# Most bursts of misses test_outstanding_misses_across_both_halves fires
+# before it fails.
+MAX_MISS_BURSTS = 16
+
 
 async def _setup(dut: Any) -> None:
     """Reset the harness and check it was built with 64-byte L2 lines."""
@@ -897,35 +901,17 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
     released. The AXI side must see several reads outstanding at once and,
     when the memory model reorders (MEM_REORDER=1), responses out of request
     order. Every response carries its own id and its own half.
+
+    One burst need not show both, depending on the model's pseudo-random
+    timing: ARREADY stalls can hold back the fourth read until the first has
+    returned, and reads issued a few cycles apart can complete in order. The
+    burst repeats on new lines, up to MAX_MISS_BURSTS times, until both have
+    been seen.
     """
     await _setup(dut)
     lq = LoadQueueStub(dut)
     mon = AxiMonitor(dut)
     model = ReferenceModel()
-    lines = [OOO_BASE + (3 + 2 * i) * L2_LINE_BYTES for i in range(10)]
-    for i, line in enumerate(lines):
-        _ddr_put_line(dut, model, line, _two_halves(90 + i)[2])
-    cols = {port: _Collector(dut, port) for port in ("up", "iup", "wup", "dma")}
-    plan = [
-        ("up", 0, lines[0]),
-        ("up", 1, lines[1] + LINE_BYTES),
-        ("up", 2, lines[2]),
-        ("up", 3, lines[3] + LINE_BYTES),
-        ("iup", 0, lines[0] + LINE_BYTES),  # the other half of an L1D miss
-        ("iup", 1, lines[4]),
-        ("wup", 0, lines[5] + LINE_BYTES),
-        ("dma", 0, lines[6]),
-        ("dma", 1, lines[7] + LINE_BYTES),
-        ("dma", 2, lines[8]),
-    ]
-    await _hold(dut, 1)
-    for port, req_id, addr in plan:
-        await _fire(dut, port, write=False, addr=addr, req_id=req_id)
-    await _settle(dut, 60)
-    await _hold(dut, 0)
-    for port, req_id, addr in plan:
-        got = (await cols[port].wait_for(req_id))[1]
-        assert got == model.read_line(addr), f"{port} id {req_id} @0x{addr:08x}"
     args = dict(
         arg[2:].split("=", 1)
         for arg in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
@@ -935,7 +921,37 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
     reorder = int(args.get("MEM_REORDER", "0"))
     assert int(_l2(dut).NUM_MSHR.value) == num_mshr
     assert int(dut.MEM_REORDER.value) == reorder
-    assert mon.max_outstanding_reads >= min(num_mshr, 4), (
+    want_outstanding = min(num_mshr, 4)
+    cols = {port: _Collector(dut, port) for port in ("up", "iup", "wup", "dma")}
+    for burst in range(MAX_MISS_BURSTS):
+        lines = [OOO_BASE + (3 + 20 * burst + 2 * i) * L2_LINE_BYTES for i in range(10)]
+        for i, line in enumerate(lines):
+            _ddr_put_line(dut, model, line, _two_halves(90 + 10 * burst + i)[2])
+        plan = [
+            ("up", 0, lines[0]),
+            ("up", 1, lines[1] + LINE_BYTES),
+            ("up", 2, lines[2]),
+            ("up", 3, lines[3] + LINE_BYTES),
+            ("iup", 0, lines[0] + LINE_BYTES),  # the other half of an L1D miss
+            ("iup", 1, lines[4]),
+            ("wup", 0, lines[5] + LINE_BYTES),
+            ("dma", 0, lines[6]),
+            ("dma", 1, lines[7] + LINE_BYTES),
+            ("dma", 2, lines[8]),
+        ]
+        await _hold(dut, 1)
+        for port, req_id, addr in plan:
+            await _fire(dut, port, write=False, addr=addr, req_id=req_id)
+        await _settle(dut, 60)
+        await _hold(dut, 0)
+        for port, req_id, addr in plan:
+            got = (await cols[port].wait_for(req_id))[1]
+            assert got == model.read_line(addr), f"{port} id {req_id} @0x{addr:08x}"
+        if mon.max_outstanding_reads >= want_outstanding and (
+            mon.out_of_order_reads or not reorder
+        ):
+            break
+    assert mon.max_outstanding_reads >= want_outstanding, (
         f"at most {mon.max_outstanding_reads} reads were outstanding"
     )
     if reorder:
