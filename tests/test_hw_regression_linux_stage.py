@@ -2607,6 +2607,7 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
         "fpu_assembly_test",
         "fpu_test",
         "full_line_test",
+        "irq_take_hold_test",
         "isa_test",
         "itlb_test",
         "l1i_set_test",

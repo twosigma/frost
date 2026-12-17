@@ -94,6 +94,7 @@ VALID_APPS = [
     "fpu_test",
     "full_line_test",
     "hello_world",
+    "irq_take_hold_test",
     "isa_test",
     "itlb_test",
     "l1i_set_test",
@@ -1472,12 +1473,13 @@ def main() -> None:
 
     if not args.software_app:
         parser.error("software_app is required unless using --list-targets")
-    if args.software_app in {"ddr_walk", "x3_ecc_capture_order"} and (
-        args.ddr or os.environ.get("MEM_CONFIG", "bram") != "bram"
-    ):
-        parser.error(
-            f"{args.software_app} must run from BRAM to preserve initialized DDR"
-        )
+    if args.ddr or os.environ.get("MEM_CONFIG", "bram") != "bram":
+        if args.software_app == "irq_take_hold_test":
+            parser.error("irq_take_hold_test requires BRAM execution")
+        if args.software_app in {"ddr_walk", "x3_ecc_capture_order"}:
+            parser.error(
+                f"{args.software_app} must run from BRAM to preserve initialized DDR"
+            )
     if (args.debug or args.skip_build) and args.software_app not in DEBUG_APPS:
         parser.error(f"'{args.software_app}': {DEBUG_UNSUPPORTED[args.software_app]}")
 

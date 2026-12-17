@@ -14,190 +14,217 @@
  *    limitations under the License.
  */
 
-/*
- * Interrupt takes around precise stores at the ROB head.
- *
- * Device store loops: a machine timer interrupt arrives while a loop of
- * device stores (sw; j, sw; nop; j, sw; sw; j) runs. Each store holds the
- * device shield until it retires, and the next store reaches the head as the
- * previous one retires. The take must come within 500 cycles; the handler
- * returns to a stub that ends the loop.
- *
- * LR/SC: the timer handler re-arms mtimecmp a short, varying time ahead, so
- * interrupts arrive at every point of an LR/SC increment loop, including
- * while an LR or an SC waits at the ROB head. The counter lives in .data:
- * uncached BRAM in the bram configuration, where the SC writes through the
- * precise uncached store path, and cached DDR in the ddr configuration.
- * Every increment must land exactly once and interrupts must be taken.
- */
-
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "trap.h"
+#include "uart.h"
 
-#define ITERS 3000u
-#define REARM 300u
+#define TAKE_LIMIT 500u
+#define STORE_LOOP_DELAY 2000u
+#define FIRST_OFFSET 32u
+#define OFFSETS 384u
+#define INITIAL_WORD UINT64_C(0x12345678fffffff0)
+#define GUARD_WORD UINT64_C(0xfedcba9876543210)
 
-volatile uint32_t g_taken;
-volatile uint64_t g_count;
+struct test_words {
+    uint64_t counter;
+    uint64_t guard;
+};
 
-static void uart_putc(char c)
-{
-    UART_TX = (uint8_t) c;
-}
-static void uart_puts(const char *s)
-{
-    while (*s)
-        uart_putc(*s++);
-}
-static void uart_dec(unsigned long v)
-{
-    char b[24];
-    int i = 0;
-    do {
-        b[i++] = (char) ('0' + v % 10);
-        v /= 10;
-    } while (v);
-    while (i)
-        uart_putc(b[--i]);
-}
+struct sc_result {
+    uint64_t old;
+    uint64_t status;
+};
 
-/* Count the take and move mtimecmp REARM ticks ahead. */
-__attribute__((naked, aligned(4))) static void timer_handler(void)
+extern volatile struct test_words irq_uncached_words;
+extern struct sc_result irq_lrsc_increment(volatile uint64_t *word);
+extern const char irq_probe_sc[];
+extern void irq_store_loop(volatile uint32_t *reg);
+extern void irq_store_nop_loop(volatile uint32_t *reg);
+extern void irq_store_pair_loop(volatile uint32_t *reg);
+extern void irq_store_exit(void);
+
+static volatile struct {
+    uint64_t time;
+    uintptr_t pc;
+    uint64_t word;
+    unsigned count;
+} trap;
+static const volatile uint64_t *volatile observe_word;
+static volatile bool exit_store_loop;
+
+static _Noreturn void finish(bool pass)
 {
-    __asm__ volatile("addi sp, sp, -32\n"
-                     "sd   t0, 0(sp)\n"
-                     "sd   t1, 8(sp)\n"
-                     "sd   t2, 16(sp)\n"
-                     "la   t0, g_taken\n"
-                     "lw   t1, 0(t0)\n"
-                     "addi t1, t1, 1\n"
-                     "sw   t1, 0(t0)\n"
-                     "li   t0, 0x4000001C\n" /* MTIMECMP_HI */
-                     "li   t1, -1\n"
-                     "sw   t1, 0(t0)\n"
-                     "li   t0, 0x40000010\n" /* MTIME_LO */
-                     "lw   t1, 0(t0)\n"
-                     "lw   t2, 4(t0)\n" /* MTIME_HI */
-                     "la   t0, g_taken\n"
-                     "lw   t0, 0(t0)\n"
-                     "andi t0, t0, 15\n" /* vary the arrival phase */
-                     "add  t1, t1, t0\n"
-                     "addi t1, t1, %0\n"
-                     "li   t0, 0x40000018\n" /* MTIMECMP_LO */
-                     "sw   t1, 0(t0)\n"
-                     "sw   t2, 4(t0)\n" /* MTIMECMP_HI */
-                     "ld   t0, 0(sp)\n"
-                     "ld   t1, 8(sp)\n"
-                     "ld   t2, 16(sp)\n"
-                     "addi sp, sp, 32\n"
-                     "mret\n" ::"i"(REARM));
+    uart_puts(pass ? "<<PASS>>\n" : "<<FAIL>>\n");
+    for (;;)
+        wfi();
 }
 
-/* Phase 2: a device store loop that never exits on its own. The handler
- * records the take latency and returns to st_exit. */
-volatile uint64_t g_lat[3];
-volatile uint32_t g_trial;
-__attribute__((naked, aligned(64))) static void st_loop_j(void)
+static _Noreturn void unexpected_trap(void)
 {
-    __asm__ volatile("1: sw zero, 0(a0)\n j 1b\n");
-}
-__attribute__((naked, aligned(64))) static void st_loop_jj(void)
-{
-    __asm__ volatile("1: sw zero, 0(a0)\n nop\n j 1b\n");
-}
-__attribute__((naked, aligned(64))) static void st_loop_ss(void)
-{
-    __asm__ volatile("1: sw zero, 0(a0)\n sw zero, 0(a0)\n j 1b\n");
-}
-__attribute__((naked, used, aligned(4))) void st_exit(void)
-{
-    __asm__ volatile("ret\n");
-}
-__attribute__((naked, aligned(4))) static void loop_handler(void)
-{
-    __asm__ volatile("li   t0, 0x40000010\n" /* MTIME_LO */
-                     "lw   t1, 0(t0)\n"
-                     "lw   t2, 8(t0)\n" /* MTIMECMP_LO */
-                     "sub  t1, t1, t2\n"
-                     "la   t0, g_trial\n"
-                     "lw   t2, 0(t0)\n"
-                     "slli t2, t2, 3\n"
-                     "la   t0, g_lat\n"
-                     "add  t0, t0, t2\n"
-                     "sd   t1, 0(t0)\n"
-                     "li   t0, 0x4000001C\n" /* MTIMECMP_HI */
-                     "li   t1, -1\n"
-                     "sw   t1, 0(t0)\n"
-                     "la   t0, st_exit\n"
-                     "csrw mepc, t0\n"
-                     "mret\n");
+    uart_printf("[FAIL] mcause=%lx mepc=%lx mtval=%lx\n",
+                csr_read(mcause),
+                csr_read(mepc),
+                csr_read(mtval));
+    finish(false);
 }
 
-static void run_store_loop(uint32_t trial, void (*fn)(void))
+__attribute__((interrupt("machine"), aligned(4))) static void timer_handler(void)
 {
-    g_trial = trial;
-    g_lat[trial] = ~0ull;
-    set_trap_handler(&loop_handler);
-    MTIMECMP_HI = 0xFFFFFFFFu;
-    uint32_t now = MTIME_LO;
-    MTIMECMP_LO = now + 2000u;
-    MTIMECMP_HI = MTIME_HI;
-    enable_timer_interrupt();
-    enable_interrupts();
-    register unsigned long a0 __asm__("a0") = 0x40000020ul; /* MSIP */
-    __asm__ volatile("jalr ra, 0(%1)\n" : "+r"(a0) : "r"(fn) : "ra", "t0", "t1", "t2", "memory");
-    disable_interrupts();
-    disable_timer_interrupt();
+    if (csr_read(mcause) != (MCAUSE_INTERRUPT_BIT | INT_MTI)) {
+        csr_write(mie, 0);
+        csr_write(mepc, (uintptr_t) unexpected_trap);
+        return;
+    }
+
+    trap.time = rdmtime();
+    uintptr_t pc = csr_read(mepc);
+    trap.pc = pc;
+    MTIMECMP_HI = UINT32_MAX;
+    const volatile uint64_t *word = observe_word;
+    if (word)
+        trap.word = *word;
+    if (exit_store_loop) {
+        /* The return stub needs the loop caller's return address. */
+        bool in_loop = pc >= (uintptr_t) irq_store_loop && pc < (uintptr_t) irq_store_exit;
+        csr_write(mepc, (uintptr_t) (in_loop ? irq_store_exit : unexpected_trap));
+    }
+    trap.count++;
+}
+
+static bool check_take(uint64_t deadline)
+{
+    uint64_t elapsed = trap.time - deadline;
+    if (trap.count == 1 && elapsed <= TAKE_LIMIT)
+        return true;
+
+    uart_printf("[FAIL] timer traps=%u elapsed=%lu pc=%lx\n", trap.count, elapsed, trap.pc);
+    return false;
+}
+
+static bool check_device_stores(void)
+{
+    void (*const loops[])(volatile uint32_t *) = {
+        irq_store_loop,
+        irq_store_nop_loop,
+        irq_store_pair_loop,
+    };
+
+    exit_store_loop = true;
+    for (unsigned i = 0; i < sizeof(loops) / sizeof(loops[0]); i++) {
+        trap.count = 0;
+        uint64_t deadline = rdmtime() + STORE_LOOP_DELAY;
+        set_timer_cmp(deadline);
+        loops[i](&MSIP);
+        if (!check_take(deadline))
+            return false;
+    }
+    exit_store_loop = false;
+    return true;
+}
+
+static bool check_cached_control(void)
+{
+    /* The scalar startup keeps the stack in read-cached on-chip BRAM in
+     * both link configurations. The aligned access fills or hits L0. */
+    _Alignas(32) volatile struct test_words words = {INITIAL_WORD, GUARD_WORD};
+    uint64_t warm = words.counter;
+    struct sc_result result = irq_lrsc_increment(&words.counter);
+    uint64_t after_sc = words.counter;
+    uint64_t amo_old;
+    __asm__ volatile("amoadd.d %0, %2, (%1)"
+                     : "=r"(amo_old)
+                     : "r"(&words.counter), "r"(UINT64_C(1))
+                     : "memory");
+    if (warm != INITIAL_WORD || result.old != INITIAL_WORD || result.status != 0 ||
+        after_sc != INITIAL_WORD + 1 || amo_old != INITIAL_WORD + 1 ||
+        words.counter != INITIAL_WORD + 2 || words.guard != GUARD_WORD) {
+        uart_puts("[FAIL] cached BRAM LR/SC or AMO result\n");
+        return false;
+    }
+    uart_puts("cached BRAM LR/SC and AMO passed\n");
+    return true;
+}
+
+static bool check_uncached_sc(void)
+{
+    volatile struct test_words *const words = &irq_uncached_words;
+    uint64_t max_latency = 0;
+    unsigned sc_interrupts = 0;
+    words->counter = INITIAL_WORD;
+    words->guard = GUARD_WORD;
+    observe_word = &words->counter;
+
+    /* Move the timer deadline one tick at a time past LR, ADDI and SC.
+     * Require MEPC at the SC itself, with the old word visible in the
+     * handler and a failed SC when execution resumes at that instruction. */
+    for (unsigned offset = FIRST_OFFSET; offset < FIRST_OFFSET + OFFSETS; offset++) {
+        const uint64_t old = INITIAL_WORD + (offset - FIRST_OFFSET);
+        trap.count = 0;
+        trap.time = 0;
+        uint64_t start = rdmtime();
+        uint64_t deadline = start + offset;
+        set_timer_cmp(deadline);
+        struct sc_result result = irq_lrsc_increment(&words->counter);
+        while (!trap.count && rdmtime() - start <= offset + TAKE_LIMIT) {
+        }
+        if (!check_take(deadline))
+            return false;
+
+        uint64_t elapsed = trap.time - deadline;
+        if (elapsed > max_latency)
+            max_latency = elapsed;
+        bool at_sc = trap.pc == (uintptr_t) irq_probe_sc;
+        uint64_t updated = old + (result.status == 0);
+        if (result.old != old || words->counter != updated || words->guard != GUARD_WORD ||
+            (at_sc && (result.status == 0 || trap.word != old))) {
+            uart_printf(
+                "[FAIL] uncached SC offset=%u pc=%lx LR=%lx SC=%lu word=%lx trap word=%lx\n",
+                offset,
+                trap.pc,
+                result.old,
+                result.status,
+                words->counter,
+                trap.word);
+            return false;
+        }
+        if (at_sc)
+            sc_interrupts++;
+
+        if (result.status != 0) {
+            /* Interrupt entry clears FROST's LR reservation. Start a fresh
+             * pair and require exactly one increment after the failed SC. */
+            struct sc_result retry = irq_lrsc_increment(&words->counter);
+            if (retry.status != 0 || retry.old != old || words->counter != old + 1 ||
+                words->guard != GUARD_WORD || trap.count != 1) {
+                uart_printf("[FAIL] uncached LR/SC retry at offset %u\n", offset);
+                return false;
+            }
+        }
+    }
+
+    uart_printf("uncached SC timer traps at SC=%u max=%lu ticks\n", sc_interrupts, max_latency);
+    if (sc_interrupts == 0) {
+        uart_puts("[FAIL] timer never took at the uncached SC\n");
+        return false;
+    }
+    return true;
 }
 
 int main(void)
 {
-    uart_puts("\r\n=== interrupt takes around precise stores ===\r\n");
-    run_store_loop(0, st_loop_j);
-    run_store_loop(1, st_loop_jj);
-    run_store_loop(2, st_loop_ss);
-    int lat_ok = 1;
-    for (uint32_t t = 0; t < 3; t++) {
-        uart_puts("store loop ");
-        uart_dec(t);
-        uart_puts(" latency=");
-        uart_dec((unsigned long) g_lat[t]);
-        uart_puts("\r\n");
-        if (g_lat[t] > 500u)
-            lat_ok = 0;
-    }
-    set_trap_handler(&timer_handler);
-    g_taken = 0;
-    g_count = 0;
-    MTIMECMP_HI = 0;
-    MTIMECMP_LO = 0;
+    uart_puts("\n=== timer interrupts during precise stores ===\n");
+    csr_write(mie, 0);
+    set_trap_handler(timer_handler);
+    if (!check_cached_control())
+        finish(false);
+
+    set_timer_cmp(UINT64_MAX);
     enable_timer_interrupt();
     enable_interrupts();
-
-    for (uint32_t i = 0; i < ITERS; i++) {
-        uint64_t old, fail;
-        __asm__ volatile("1: lr.d %0, (%2)\n"
-                         "   addi %0, %0, 1\n"
-                         "   sc.d %1, %0, (%2)\n"
-                         "   bnez %1, 1b\n"
-                         : "=&r"(old), "=&r"(fail)
-                         : "r"(&g_count)
-                         : "memory");
-    }
-
+    bool pass = check_device_stores() && check_uncached_sc();
     disable_interrupts();
     disable_timer_interrupt();
-    uart_puts("count=");
-    uart_dec((unsigned long) g_count);
-    uart_puts(" taken=");
-    uart_dec(g_taken);
-    uart_puts("\r\n");
-    if (g_count == ITERS && g_taken >= 10u && lat_ok)
-        uart_puts("<<PASS>>\r\n");
-    else
-        uart_puts("[FAIL] slow take, lost increment or no interrupts\r\n<<FAIL>>\r\n");
-    for (;;) {
-    }
-    return 0;
+    finish(pass);
 }

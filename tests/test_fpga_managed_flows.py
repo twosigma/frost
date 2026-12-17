@@ -1162,6 +1162,12 @@ source $script
     [
         ("x3", "ddr_walk", ["--ddr"], "ddr_walk must run from BRAM"),
         (
+            "vcu118",
+            "irq_take_hold_test",
+            ["--ddr"],
+            "irq_take_hold_test requires BRAM execution",
+        ),
+        (
             "x3",
             "x3_ecc_capture_order",
             ["--ddr"],
