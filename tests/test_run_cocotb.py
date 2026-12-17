@@ -8887,12 +8887,36 @@ TEST_REGISTRY["cpu_top_memory_errors"] = replace(
     include_in_pytest=False,
 )
 
+TEST_REGISTRY["memory_late_alias_core_reset"] = replace(
+    TEST_REGISTRY["platform_dma_reset"],
+    python_test_module="cocotb_tests.integration.test_memory_late_alias_core_reset",
+    description="Cold DDR alias doubleword reads across common-clock CPU resets",
+    include_in_pytest=False,
+    required_cases=(
+        "no_reset",
+        "reset_during_alias",
+        "memory_late_alias_core_reset",
+        "multi_cycle_reset_at_acceptance/reset_cycles=2",
+        "multi_cycle_reset_at_acceptance/reset_cycles=20",
+    ),
+)
+
 TEST_REGISTRY["memory_cdc_late_alias_core_reset"] = replace(
     TEST_REGISTRY["platform_dma_reset_async"],
     python_test_module="cocotb_tests.integration.test_memory_cdc_late_alias_core_reset",
-    description="Cold DDR alias loads and stores with no reset or CPU reset during queued and active accesses",
+    description="Cold DDR alias loads and stores across split-clock CPU reset and DDR AR backpressure",
     extra_env=(("FROST_CPU_PERIOD_PS", "1300"),),
     include_in_pytest=False,
+    required_cases=(
+        "no_reset",
+        "reset_during_alias",
+        "memory_cdc_late_alias_core_reset",
+        "alias_store/reset=none",
+        "alias_store/reset=active",
+        "alias_store/reset=queued",
+        "stalled_ddr_ar_no_reset",
+        "stalled_ddr_ar_long_reset",
+    ),
 )
 
 TEST_REGISTRY["vec_crypto_irq_gate_v256"] = replace(

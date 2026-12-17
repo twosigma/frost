@@ -5017,22 +5017,34 @@ holds ARREADY high across the clock stop. The external DDR request VALIDs
 and response READYs must drop before any clock edge and remain low on the
 first resumed edge. Restarted firmware must copy a fresh byte.
 
-`./scripts/frost.py cocotb memory_cdc_late_alias_core_reset` runs a
-command-line-only `platform_top` test with a 1.3 ns CPU clock, a 3 ns SoC
-clock and external DDR. A non-cacheable Sv39 leaf sends a byte load to
+`./scripts/frost.py cocotb memory_cdc_late_alias_core_reset` tests
+`platform_top` with a 1.3 ns CPU clock, a 3 ns SoC clock and external DDR.
+A non-cacheable Sv39 leaf sends a byte load to
 `0xC000_0000` (AXI ID 32). With no reset it must fetch the cold line at
 `0x8000_0000` and deliver `0xa5`. A CPU-only reset during local state 6 must
 drain the aborted reply without publishing it and allow the rebooted hart
 to repeat the load.
 
 The [original queued-read trace](fixtures/memory_cdc_late_alias_core_reset_trace.txt)
-shows how the boot fetch once blocked the cold fill. In this case reset
-ends with the read still in the AR FIFO. The SoC clears the abort before
-starting the alias. The test requires a DDR fill and its `0xa5` data
-while ID 32 is stale. The master must discard the old alias reply before
-issuing the reboot fetch. The new hart must repeat the page walk and
-receive `0xa5` from the now resident line within the 4,096-cycle test
-window. The test checks both coherent reads and the single DDR line fill.
+shows how the boot fetch once blocked the cold fill. The queued read and
+store pulse CPU reset after pushing the request into the crossing. They
+briefly pause the SoC clock to let the CPU's local release chain advance
+so both synchronized resets clear before the request leaves its FIFO.
+The SoC clears the abort before starting the alias. The read test requires
+a DDR fill and its `0xa5` data while ID 32 is stale. The master must discard
+the old alias reply before issuing the reboot fetch. The new hart must
+repeat the page walk and receive `0xa5` from the resident line within
+4,096 CPU cycles. The test checks both coherent reads and the single DDR
+line fill.
+
+The stalled-AR cases hold DDR ARREADY low with an older speculative cold
+read in the SoC's AR skid buffer and the alias queued behind it in the
+crossing's AR FIFO. The no-reset control releases ARREADY and completes
+the original alias load. The reset case holds the stall through a CPU-only
+reset of 24 SoC clocks and releases ARREADY after reset. The older DDR
+response must drain before the alias can fill its line while ID 32 is stale.
+The master discards both old responses before the reboot fetch, and the
+rebooted load returns `0xa5` from the line filled by the old alias.
 
 The store cases write `0x39` to the same byte. A fenced BRAM marker
 makes the rebooted hart skip the store. A halfword load checks the
@@ -5043,6 +5055,17 @@ With AW and W still queued at reset, the home must fill the line and
 merge the byte once. Only the old B response can retire stale ID 32.
 The test checks that the master discards it, the rebooted hart issues
 no write and its load returns `0xd239` without another fill of that line.
+
+`./scripts/frost.py cocotb memory_late_alias_core_reset` uses a 10 ns
+common clock and external DDR. It issues a cold doubleword load at
+`0xC000_0000` with AXI ID 32. A one-edge CPU reset at master acceptance
+lets the stale alias fill the line at `0x8000_0000`. The master discards
+the old reply before reboot, and the rebooted load returns the full
+doubleword from the line filled by the old alias. The two- and twenty-edge
+acceptance resets and the active-alias reset check that the aborted reply
+drains and the load succeeds after reboot. The no-reset control completes
+the original load. Both clock shapes run in the
+[Extended Cocotb alias-core-reset shard](#extended-cocotb-cache-checks).
 
 ## Coverage
 
@@ -5637,6 +5660,7 @@ counts this selection alongside the regular and physical-address jobs.
 | `coherence_full_line_perf_on`, `coherence_full_line_perf_off` | Pair hinted and unhinted stores with full-line stores and home service events enabled or disabled. Both builds check the written data and the DMA acceptance pulses. The enabled build also runs the full-line functional cases. |
 | `fence_speed_slow`, `fence_speed_fast` | At full cache sizes, check writeback and invalidation intervals, tagged instruction refetches and idle state after maintenance. |
 | `l2_slots_8x2`, `l2_slots_16x4` | Hold the downstream port while cold misses accumulate, then check data, IDs, the 1,000-cycle wait bound and quiescence. |
+| `memory_late_alias_core_reset`, `memory_cdc_late_alias_core_reset` | Check stale-response drain and reload with CPU-only reset on common and split clocks, including a stalled DDR AR ahead of the split-clock alias read. |
 
 Run a case locally with
 `FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb <key>`. The runner
