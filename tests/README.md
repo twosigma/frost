@@ -2544,7 +2544,11 @@ register on the following cycle, and a directed line-client test exercises
 the earliest response edge. Integer streams check continuous issue through
 independent multiply-adds and reductions, repeated accumulator reads,
 one-beat returns, mask and seed dependencies and a flush while retired
-writes drain. An older load feeding a multiply retains its base across a
+writes drain. Crypto programs compare issue and write cycles for two operand
+sets, exercising independent and dependent streams, all three vector source
+ports, a scalar key inside an earlier destination, memory and integer
+dependencies, and flush during writeback.
+An older load feeding a multiply retains its base across a
 younger branch redirect but reads it again on a configuration change.
 
 A delayed-response test fills both memory contexts and queues a third load.
@@ -3590,17 +3594,16 @@ restart with an active body and a tail, including SHA-512 and both carry-less
 multiply forms. GHASH and GMUL use distinct registers for zero and field-identity
 keys, with nonzero multiplicands and explicit expected products. The benches
 check each write address and byte enable: a contained crypto group writes once,
-while SHA-512 at VLEN 128 writes two 128-bit beats. Final register images
-check the operand capture indirectly; the bench does not inspect the read
-sequence. Unused words, prestart elements and tails must receive no write
-enables. The
+while SHA-512 at VLEN 128 writes two 128-bit beats. For AES `.vs` the bench
+checks the key address on the first read and the parked port thereafter.
+Unused words, prestart
+elements and tails must receive no write enables. The
 `vec_crypto_exec_reg_v*` variants repeat these checks with the engine's extra
-VRF output register. AES, SHA-2 and GHASH retain their arithmetic pipelines;
-only operand and result transfers operate on whole groups.
-Single SHA-256 groups also check the shorter initial-read and final-write
-sequence, reset and reuse at each active cycle, and unchanged SHA-512 group
-latencies. The split-engine tests put dependent crypto and ALU operations
-immediately after the shorter path.
+VRF output register. Every case checks the exact latency for its active
+group count, including empty bodies, masked elements and split SHA-512
+transfers. Single SHA-256 groups exercise reset and reuse at each active
+cycle. The split-engine tests put dependent crypto and ALU operations
+immediately after those writes.
 They are built with assertions on, so the engine's element-group bounds and
 key-register checks run against every case, and all three run in CI.
 
@@ -3655,7 +3658,9 @@ producers and dependent ALU/integer consumers, checking all registers after each
 burst.
 
 The standalone `vec_crypto_irq_test_v{128,256,512}_grant_{vsha2ms,vsha2ch,vsha2cl,vghsh}`
-variants use a separate loop in `grant.c`. Both CDB lanes must be busy while
+variants use a separate loop in `grant.c`. Two dependent scalar adds delay
+the crypto head until younger integer operations can request both lanes.
+Both CDB lanes must be busy while
 the crypto result waits on slot 6. The timer sweep covers denied and winning
 requests, registered completion, retirement and register writes, then repeats
 after ROB tag reuse. A handler reads the vector CSRs and destination and
@@ -3720,7 +3725,10 @@ audit](../docs/vector-retirement.md) explains which effects require a wait.
 
 Regular CI runs both cocotb keys in the Vector profile checks job. They
 reuse the crypto interrupt program with BRAM code and signature storage
-and vector operands in cached DDR. To replay one width locally, run
+and vector operands in cached DDR. The signature and interrupt checks
+use the same three 16-word input images. The Python model takes the first
+eight words of each image for the two-group restart cases.
+To replay one width locally, run
 the corresponding command.
 
 ```bash
@@ -5146,6 +5154,8 @@ all of them.
 | `trap_unit` | `cover_interrupt_waits_for_device_read` | An armed interrupt waits while a device read is at the ROB head |
 | `trap_unit` | `cover_interrupt_waits_for_amo` | An armed interrupt waits while the atomic shield is active |
 | `wfi_commit_guard` | `c_wfi_armed_before_atomic` | A waiting interrupt arms after WFI retires and holds the next atomic before issue |
+| `wfi_commit_guard` | `c_wfi_precise_gap` | A deferred head atomic with a pending uncached store stays unshielded across the drain-wait-to-armed gap |
+| `wfi_commit_guard` | `c_wfi_admitted_store_shield_under_irq` | An already-admitted head atomic acquires the store-side device shield (with no parked device read) while an interrupt drains or arms |
 | `frost_cache` | `cover_read_takes_waiter_seat` | A read of a line with a pending miss takes a waiter seat |
 | `frost_cache` | `cover_read_takes_later_waiter_seat` | A second read joins a miss slot that already has a waiter (the L2) |
 | `frost_cache` | `cover_read_waits_for_waiter_seat` | A read waits because every seat of its line's miss slot is taken |

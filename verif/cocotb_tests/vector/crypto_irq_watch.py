@@ -137,9 +137,13 @@ class CryptoIrqWatch:
 
     async def run(self) -> None:
         """Wake prepared ECALL gates and sample accepted trap controls."""
+        read_gaps = 0
+        write_gap = False
         while True:
             await FallingEdge(self.hart.i_clk)
             if int(self.hart.rst_self.value):
+                read_gaps = 0
+                write_gap = False
                 self.hits.clear()
                 self.sha256_hits.clear()
                 self.gate_hits.clear()
@@ -154,6 +158,21 @@ class CryptoIrqWatch:
             insn = int(self.crypto.insn_q.value)
             f6 = insn >> 26
             sew = int(self.crypto.sew_q.value)
+            # The split reader advances word_q after each address.
+            # Delay its high-half interval by the two VRF stages to
+            # observe the gap between actual captures. Each pair of
+            # write strobes opens and closes the corresponding write gap.
+            read_gap = bool(read_gaps & 2)
+            high_pending = write_gap
+            if self.vlen == 128 and state and sew == 3:
+                read_gaps = (read_gaps & 1) << 1 | int(
+                    int(self.crypto.word_q.value) == 2
+                )
+                if self.crypto.o_we.value:
+                    write_gap = not write_gap
+            else:
+                read_gaps = 0
+                write_gap = False
             if (
                 state == 0
                 or insn & 0x7F != 0x77
@@ -171,14 +190,10 @@ class CryptoIrqWatch:
                 hits[f6, "exception"] += 1
             elif cause == (1 << 63) | 7:
                 hits[f6, "interrupt"] += 1
-                # word_q becomes 2 only after the first EXTRACT or WRITE.
-                # ADDRESS..EXTRACT precede the second operand capture;
-                # FORMAT/WRITE precede the second result write.
-                if sew == 3 and int(self.crypto.word_q.value) == 2:
-                    if state in (4, 5, 6, 7, 8):
-                        self.hits[f6, "read_gap"] += 1
-                    if state in (12, 13):
-                        self.hits[f6, "write_gap"] += 1
+                if sew == 3 and read_gap:
+                    self.hits[f6, "read_gap"] += 1
+                if sew == 3 and high_pending:
+                    self.hits[f6, "write_gap"] += 1
 
     @staticmethod
     def expected_sha_cases() -> set[tuple[int, int]]:

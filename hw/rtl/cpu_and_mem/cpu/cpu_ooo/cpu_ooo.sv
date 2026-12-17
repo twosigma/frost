@@ -6678,8 +6678,10 @@ module cpu_ooo #(
   // arms. The retiring atomic's exemption must not pass to its successor.
   logic atomic_drain_wait_q;
   logic defer_atomic_start;
+  logic atomic_start_hold_d;
   assign defer_atomic_start = (atomic_drain_wait_q || int_take_armed) &&
       (!amo_at_head_shield_q || rob_commit_valid);
+  assign atomic_start_hold_d = rob_head_is_amo && head_valid && defer_atomic_start;
 
 
   // A retiring atomic cannot shield its successor. Keep the registered
@@ -6719,7 +6721,7 @@ module cpu_ooo #(
       atomic_start_hold_q <= 1'b0;
     end else begin
       amo_at_head_shield_q <= rob_head_is_amo && head_valid && !defer_atomic_start;
-      atomic_start_hold_q <= rob_head_is_amo && head_valid && defer_atomic_start;
+      atomic_start_hold_q <= atomic_start_hold_d;
     end
   end
 
@@ -6743,7 +6745,9 @@ module cpu_ooo #(
   // interrupt flush after arming.
   always_ff @(posedge i_clk) begin
     if (rst_self || lq_router_flush_all) device_read_shield_q <= 1'b0;
-    else if ((lq_device_request_pending || (uncached_store_pending && !device_start_hold)) &&
+    // A deferred SC cannot obtain the permit needed to retire under this shield.
+    else if ((lq_device_request_pending ||
+              (uncached_store_pending && !device_start_hold && !atomic_start_hold_d)) &&
              !(step_done_q))
       device_read_shield_q <= 1'b1;
     else if (rob_commit_valid) device_read_shield_q <= 1'b0;

@@ -272,7 +272,8 @@ module vec_unit #(
         (!is_opve && (f3 == 3'd5) && (f6 == 6'h10));
     no_vs2 = is_smove || ((is_iv || is_fp) && (f6 == 6'h17) && vm) ||
         (is_mv && (f3 == 3'd2) && (f6 == 6'h14) && (vs1 == 5'd17));
-    has_vs1 = is_opve || (f3 == 3'd0) ||
+    // AES encodes a suboperation or round number here, as does vgmul.
+    has_vs1 = is_opve ? f6 >= 6'h2c : (f3 == 3'd0) ||
         ((f3 == 3'd1) && (f6 != 6'h12) && (f6 != 6'h13)) ||
         ((f3 == 3'd2) && (f6 != 6'h12) && (f6 != 6'h14));
     is_extra = riscv_pkg::vector_int_exec_ok(insn);
@@ -718,6 +719,7 @@ module vec_unit #(
   logic [31:0] non_grp_wr_mask_q, non_grp_rw_mask_q;
   logic eng_idle, eng_grp_ready, eng_fp_ready;
   logic eng_int_stream_ready, eng_int_final_read, eng_int_finishing;
+  logic eng_crypto_stream_ready, eng_crypto_final_read;
   logic [31:0] eng_wr_mask, eng_rd_mask;
 
   // The memory unit's live commands own registers: a load's destination
@@ -829,7 +831,7 @@ module vec_unit #(
         (f6[5:3] == 3'b101 && f6[0]) || f6[5:3] == 3'b111);
     red = (f3 == 2 && f6 < 8) || (f3 == 0 && f6[5:1] == 5'b11000);
     beats_m1 = (vl - 16'd1) >> (3'd3 - {1'b0, vtype[4:3]});
-    push_stream.valid = (mul || red) && start == 0 && vl != 0;
+    push_stream.valid = push_class[0] && (mul || red) && start == 0 && vl != 0;
     push_stream.mul = mul;
     push_stream.mac = mul && (f6[5:3] == 3'b101 || f6[5:2] == 4'b1111);
     push_stream.wide = f6[5:3] == 3'b111;
@@ -838,20 +840,28 @@ module vec_unit #(
     push_stream.long_run = beats_m1 >= 16'(MulDrain + VLEN / 64 - 1);
   end
 
+  typedef struct packed {
+    logic valid, carry, wide, key;
+    logic [2:0] lmul;
+  } crypto_t;
+  crypto_t crypto_push, crypto_next, crypto_owner_q;
+
   // Reserve the destinations of every draining stream through the edge
   // that writes its last beat. Starting at the last VRF address, multiply
   // takes two read stages, seven product registers and the write register.
-  // Reduction takes one fewer. A new stream can replace the current read
+  // Reduction and nonsplit crypto take nine. A new stream can replace the current read
   // reservation immediately because the VRF samples pre-edge contents.
   logic [31:0] tail_wr_q[MulDrain], tail_wr;
-  logic stream_read_done;
+  logic stream_read_done, crypto_read_done;
   assign stream_read_done = active_stream_q.valid && eng_int_final_read;
+  assign crypto_read_done = crypto_owner_q.valid && eng_crypto_final_read;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       for (int i = 0; i < MulDrain; i++) tail_wr_q[i] <= '0;
     end else begin
       tail_wr_q[0] <= stream_read_done && active_stream_q.mul ? non_grp_wr_mask_q : '0;
-      tail_wr_q[1] <= stream_read_done && !active_stream_q.mul ? non_grp_wr_mask_q : tail_wr_q[0];
+      tail_wr_q[1] <= crypto_read_done || (stream_read_done && !active_stream_q.mul) ?
+          non_grp_wr_mask_q : tail_wr_q[0];
       for (int i = 2; i < MulDrain; i++) tail_wr_q[i] <= tail_wr_q[i-1];
     end
   end
@@ -889,6 +899,78 @@ module vec_unit #(
           (!aligned_mac && |(e_wr_mask & non_grp_wr_mask_q))));
   end
 
+  // A crypto stream has a fixed group size and aligned register layout.
+  // Starting at zero makes every overlapping vector source traverse the
+  // same physical slices as its producer, in the same order. This also
+  // holds for different vl, up to the end of the shorter instruction.
+  // Never apply that argument to a scalar key or a mask.
+  logic [$bits(crypto_push)-1:0] viq_crypto_q[Depth];
+  logic crypto_clear_q;
+  always_comb begin
+    logic [31:0] insn;
+    logic [15:0] vl, start;
+    logic [ 8:0] vtype;
+    logic [63:0] unused_scalar;
+    logic [ 4:0] unused_rounding;
+    {insn, unused_scalar, vl, vtype, start, unused_rounding} = cpush_entry_q;
+    crypto_push.carry = insn[6:0] == riscv_pkg::OPC_OP_V;
+    crypto_push.wide = vtype[4:3] == 3;
+    crypto_push.key = insn[31:26] == 6'h29;
+    crypto_push.lmul = vtype[2:0];
+    crypto_push.valid = push_class[2] && start == 0 && vl != 0 && insn[25] &&
+        !(VLEN == 128 && crypto_push.wide && !crypto_push.carry);
+  end
+  assign crypto_next = viq_crypto_q[head_q];
+
+  // The first read follows issue by one clock, and writes nine clocks
+  // after that read. For e32, the three bypass slots cover read distances
+  // of seven through nine. Other widths require ten. The registered
+  // verdict is for the following edge, so check ages 1..5 or 1..8 now.
+  // This history gates only crypto RAWs. tail_wr independently protects
+  // every draining destination against all other clients.
+  // Aligned groups of equal LMUL either share their base or are
+  // disjoint. Keep the producer's base and remaining hazard time.
+  // A broadcast key has a separate full-register check below.
+  // issued_non_grp_q leaves at least two clocks between issues, so
+  // at most four producers can be live in the eight-clock window.
+  // The fifth issue may replace the oldest on its last check cycle.
+  logic [1:0] crypto_slot_q;
+  logic [4:0] crypto_vd_q[4];
+  logic [3:0] crypto_left_q[4];
+  logic [3:0] crypto_conflict;
+  always_comb begin
+    for (int i = 0; i < 4; i++) begin
+      crypto_conflict[i] = e_rw_mask[crypto_vd_q[i]] &&
+          (crypto_next.wide ? crypto_left_q[i] != 0 : crypto_left_q[i] >= 4);
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    if (push) viq_crypto_q[tail_q] <= crypto_push;
+    if (i_rst) begin
+      crypto_owner_q <= '0;
+      crypto_slot_q  <= '0;
+      for (int i = 0; i < 4; i++) crypto_left_q[i] <= '0;
+    end else begin
+      if (pop_crypto_exec) begin
+        crypto_owner_q <= crypto_next;
+        crypto_slot_q  <= crypto_slot_q + 1'b1;
+      end else if (eng_idle) crypto_owner_q <= '0;
+      for (int i = 0; i < 4; i++) begin
+        if (pop_crypto_exec && crypto_slot_q == 2'(i)) begin
+          crypto_vd_q[i]   <= e_insn[11:7];
+          crypto_left_q[i] <= 4'd8;
+        end else if (crypto_left_q[i] != 0) crypto_left_q[i] <= crypto_left_q[i] - 1'b1;
+      end
+    end
+    crypto_clear_q <= !i_rst && count_q != 0 && !pop &&
+        crypto_owner_q.valid && crypto_next.valid &&
+        crypto_owner_q.carry == crypto_next.carry &&
+        crypto_owner_q.wide == crypto_next.wide &&
+        crypto_owner_q.lmul == crypto_next.lmul &&
+        !(|crypto_conflict) &&
+        !(crypto_next.key && |(viq_src_mask_q[head_q] & (non_grp_wr_mask_q | tail_wr)));
+  end
+
   // Queued instructions run beside an active VMU transfer unless they read
   // or write a load's destination registers or write a store's source
   // registers (vmu_hazard_q, from context groups gated by their report flags).
@@ -919,7 +1001,8 @@ module vec_unit #(
   assign fp_candidate = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
       !issued_non_grp_q && e_is_fp;
   assign pop_fp_exec = fp_candidate && eng_fp_ready;
-  assign pop_crypto_exec = pop_non_grp_base && e_is_crypto && eng_idle;
+  assign pop_crypto_exec = pop_non_grp_base && e_is_crypto &&
+      (eng_idle || (eng_crypto_stream_ready && crypto_clear_q));
   assign pop_non_grp = pop_int_exec || pop_fp_exec || pop_crypto_exec;
   assign pop = pop_grp || pop_non_grp;
   // Select the next head's masks before the final read hazard resolves.
@@ -955,7 +1038,7 @@ module vec_unit #(
       // Independent FP instructions can share the executor. Retain every
       // outstanding CSR effect until it drains, including its final flags.
       active_csr_q <= viq_csr_q[head_q] | (eng_idle ? 2'b00 : active_csr_q);
-    end else if (stream_read_done && !active_stream_q.mac) begin
+    end else if (crypto_read_done || (stream_read_done && !active_stream_q.mac)) begin
       // Retain a MAC owner's combined reservation until replacement
       // or completion. Other streams can release their sources early.
       non_grp_rw_mask_q <= non_grp_wr_mask_q;
@@ -1028,49 +1111,51 @@ module vec_unit #(
       .FP_PREDECODED_OVERLAP(1'b1),
       .FP_REGISTERED_HAZARD (1'b1)
   ) u_engine (
-      .i_clk              (i_clk),
-      .i_rst              (i_rst),
-      .i_valid            (pop_grp),
-      .i_int_valid        (pop_int_exec),
-      .i_fp_valid         (pop_fp_exec),
-      .i_fp_prepare       (fp_candidate),
-      .i_fp_overlap       (viq_fp_overlap_q[head_q]),
-      .i_crypto_valid     (pop_crypto_exec),
-      .o_idle             (eng_idle),
-      .o_grp_ready        (eng_grp_ready),
-      .o_int_stream_ready (eng_int_stream_ready),
-      .o_int_final_read   (eng_int_final_read),
-      .o_int_finishing    (eng_int_finishing),
-      .o_fp_ready         (eng_fp_ready),
-      .i_fp_rw_mask       (e_rw_mask),
-      .i_fp_wr_mask       (e_wr_mask),
-      .i_fp_next_a        (fp_head_from_push),
-      .i_fp_next_a_rw_mask(push_rd_mask | push_wr_mask),
-      .i_fp_next_a_wr_mask(push_wr_mask),
-      .i_fp_next_b        (pop_fp_exec),
-      .i_fp_next_b_rw_mask(viq_rw_mask_q[following_head]),
-      .i_fp_next_b_wr_mask(viq_wr_mask_q[following_head]),
-      .o_wr_mask          (eng_wr_mask),
-      .i_rd_mask          (e_rw_mask),
-      .o_rd_mask          (eng_rd_mask),
-      .i_insn             (e_insn),
-      .i_vsew             (e_vtype[5:3]),
-      .i_vlmul            (e_vtype[2:0]),
-      .i_vl               (e_vl),
-      .i_vstart           (e_vstart),
-      .i_rs1              (e_scalar),
-      .o_unsupported      (),
-      .i_vxrm             (e_vxrm),
-      .o_sat              (o_vxsat_set),
-      .i_frm              (e_frm),
-      .o_flags_valid      (o_fp_flags_valid),
-      .o_flags            (o_fp_flags),
-      .i_xr_addr          (xr_addr),
-      .o_xr_data          (xr_data),
-      .i_xw_en            (xw_en),
-      .i_xw_addr          (xw_addr),
-      .i_xw_data          (xw_data),
-      .i_xw_be            (xw_be)
+      .i_clk                (i_clk),
+      .i_rst                (i_rst),
+      .i_valid              (pop_grp),
+      .i_int_valid          (pop_int_exec),
+      .i_fp_valid           (pop_fp_exec),
+      .i_fp_prepare         (fp_candidate),
+      .i_fp_overlap         (viq_fp_overlap_q[head_q]),
+      .i_crypto_valid       (pop_crypto_exec),
+      .o_idle               (eng_idle),
+      .o_grp_ready          (eng_grp_ready),
+      .o_int_stream_ready   (eng_int_stream_ready),
+      .o_int_final_read     (eng_int_final_read),
+      .o_int_finishing      (eng_int_finishing),
+      .o_crypto_stream_ready(eng_crypto_stream_ready),
+      .o_crypto_final_read  (eng_crypto_final_read),
+      .o_fp_ready           (eng_fp_ready),
+      .i_fp_rw_mask         (e_rw_mask),
+      .i_fp_wr_mask         (e_wr_mask),
+      .i_fp_next_a          (fp_head_from_push),
+      .i_fp_next_a_rw_mask  (push_rd_mask | push_wr_mask),
+      .i_fp_next_a_wr_mask  (push_wr_mask),
+      .i_fp_next_b          (pop_fp_exec),
+      .i_fp_next_b_rw_mask  (viq_rw_mask_q[following_head]),
+      .i_fp_next_b_wr_mask  (viq_wr_mask_q[following_head]),
+      .o_wr_mask            (eng_wr_mask),
+      .i_rd_mask            (e_rw_mask),
+      .o_rd_mask            (eng_rd_mask),
+      .i_insn               (e_insn),
+      .i_vsew               (e_vtype[5:3]),
+      .i_vlmul              (e_vtype[2:0]),
+      .i_vl                 (e_vl),
+      .i_vstart             (e_vstart),
+      .i_rs1                (e_scalar),
+      .o_unsupported        (),
+      .i_vxrm               (e_vxrm),
+      .o_sat                (o_vxsat_set),
+      .i_frm                (e_frm),
+      .o_flags_valid        (o_fp_flags_valid),
+      .o_flags              (o_fp_flags),
+      .i_xr_addr            (xr_addr),
+      .o_xr_data            (xr_data),
+      .i_xw_en              (xw_en),
+      .i_xw_addr            (xw_addr),
+      .i_xw_data            (xw_data),
+      .i_xw_be              (xw_be)
   );
 
   // --------------------------------------------------------------------------
@@ -1097,7 +1182,7 @@ module vec_unit #(
   logic desc_launch_is_store;
   logic vec_backend_idle, vec_backend_idle_q;
   logic older_vec_store_busy_q;
-  logic vtox_backend_ready;
+  logic vtox_backend_ready, xs_start, group_head, group_fast;
   assign vec_backend_idle = eng_idle && (count_q == '0) && !cpush_valid_q && !issued_non_grp_q &&
                             vmu_idle && !vmem_desc_valid_q;
   always_ff @(posedge i_clk) begin
@@ -1107,7 +1192,19 @@ module vec_unit #(
                             vmu_idle_next && !vmem_desc_valid_q &&
                             !varith_commit_only && !desc_launch_valid;
   end
-  assign vtox_backend_ready = vec_backend_idle_q && !o_vmem_head_shield && !i_csr_wb_pending;
+  // OP-VE checks only architectural bounds here. Its operands and all
+  // writes stay behind retirement and the VIQ hazards. A preceding
+  // arithmetic retirement preserves vl and clears vstart on this edge,
+  // so consecutive groups can check the forwarded bounds immediately.
+  // Otherwise wait for registered architectural updates as before.
+  // A dispatch fault owns no VIQ slot. Keep its original drain before
+  // completing the precise exception, even with a full issue queue.
+  assign group_head = head_uses_viq_q[i_head_tag] &&
+      insn_q[i_head_tag][6:0] == riscv_pkg::OPC_OP_VE;
+  assign vtox_backend_ready = (vec_backend_idle_q || group_head) &&
+      !o_vmem_head_shield && !i_csr_wb_pending;
+  assign xs_start = !i_rob_empty && head_xs_q[i_head_tag] && i_head_safe && vtox_backend_ready;
+  assign group_fast = group_head && varith_commit_only;
 
   // A prepared cached span may arm while older vector work executes once its
   // retirement handoff has an unreserved entry and all older arithmetic has
@@ -1148,9 +1245,10 @@ module vec_unit #(
     end else begin
       unique case (xs)
         X_IDLE:
-        if (!i_rob_empty && head_xs_q[i_head_tag] && i_head_safe && vtox_backend_ready) begin
+        if (xs_start) begin
           fp_read_q <= insn_q[i_head_tag][14:12] == 3'b101;
-          xs        <= X_WAIT;
+          xs <= group_fast ? X_OUT : X_WAIT;
+          if (group_fast) group_bounds_fault_q <= |i_vl[1:0];
         end
         X_WAIT: begin
           if (xwait_q == 2'd1) begin
@@ -1181,10 +1279,11 @@ module vec_unit #(
   always_ff @(posedge i_clk) begin
     unique case (xs)
       X_IDLE:
-      if (!i_rob_empty && head_xs_q[i_head_tag] && i_head_safe && vtox_backend_ready) begin
+      if (xs_start) begin
         vtox_tag_q     <= i_head_tag;
         fp_read_addr_q <= insn_q[i_head_tag][19:15];
         xwait_q        <= '0;
+        if (group_fast) xres_q <= 64'(insn_q[i_head_tag]);
       end
       X_WAIT: begin
         xwait_q <= xwait_q + 2'd1;
@@ -1876,7 +1975,11 @@ module vec_unit #(
   logic [15:0] x_group_vl_q, x_group_vstart_q;
   always @(posedge i_clk) begin
     if (i_rst) x_group_sampled_q <= 1'b0;
-    else if (xs == X_WAIT && xwait_q == 2'd1 && xi[6:0] == riscv_pkg::OPC_OP_VE) begin
+    else if (xs == X_IDLE && xs_start && group_fast) begin
+      x_group_sampled_q <= 1'b1;
+      x_group_vl_q <= i_vl;
+      x_group_vstart_q <= '0;
+    end else if (xs == X_WAIT && xwait_q == 2'd1 && xi[6:0] == riscv_pkg::OPC_OP_VE) begin
       x_group_sampled_q <= 1'b1;
       x_group_vl_q <= i_vl;
       x_group_vstart_q <= i_vstart;
@@ -1959,6 +2062,8 @@ module vec_unit #(
       else $error("vec_unit: a serial memory command launched beside another");
       assert (!(alloc_q_valid && i_commit_valid && (i_commit_tag == alloc_q_tag)))
       else $error("vec_unit: commit arrived for tag still in alloc_q (%0d)", alloc_q_tag);
+      assert (!u_engine.crypto_we || arith_res_wr[u_engine.crypto_waddr]);
+      assert (!(eng_crypto_final_read && |tail_wr_q[0]));
       assert (!u_engine.aux_we || arith_res_wr[u_engine.aux_waddr])
       else $error("vec_unit: unreserved integer write");
       assert (!(stream_read_done && !active_stream_q.mul && |tail_wr_q[0]))

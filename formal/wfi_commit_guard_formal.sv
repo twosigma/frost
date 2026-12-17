@@ -35,8 +35,14 @@ module wfi_commit_guard_formal (
     input logic i_prior_commit,
     input logic i_atomic_start_hold,
     input logic i_amo_at_head_shield_q,
+    input logic i_atomic_live_shield_q,
     input logic i_coherent_atomic_active,
     input logic i_trap_amo_shield,
+    input logic i_device_read_shield_q,
+    input logic i_uncached_store_pending,
+    input logic i_lq_device_request_pending,
+    input logic i_device_start_hold,
+    input logic i_router_flush_all,
     input logic i_step_done_set,
     input logic i_step_done_q,
     input logic i_step_armed_q,
@@ -185,6 +191,38 @@ module wfi_commit_guard_formal (
       ) && $past(
           i_atomic_head && hold_from_drain_q && !i_int_take_armed
       ) && i_int_take_armed && i_atomic_start_hold && !i_trap_amo_shield);
+      // A deferred atomic holds SC/LR/AMO issue via atomic_start_hold_q. It
+      // must not acquire or retain the store-side device interrupt shield
+      // across a clear or commit-releasing shield boundary, or interrupt entry
+      // and uncached SC completion would wait on each other indefinitely.
+      if (!i_rst && i_atomic_start_hold && $past(
+              reset_seen && !i_rst && !i_lq_device_request_pending &&
+              (!i_device_read_shield_q || i_prior_commit)
+          )) begin
+        p_wfi_no_deferred_store_shield :
+        assert (!i_device_read_shield_q && !i_amo_at_head_shield_q && !i_atomic_live_shield_q);
+        c_wfi_precise_gap :
+        cover (i_int_take_armed && !i_trap_amo_shield && !i_device_read_shield_q && $past(
+            !i_router_flush_all && i_atomic_head && i_uncached_store_pending &&
+            hold_from_drain_q && !i_int_take_armed && i_prior_commit && !i_step_done_q
+        ));
+      end
+      // An already-admitted atomic (amo_at_head_shield_q held without a prior
+      // commit) must not be blocked from acquiring or retaining its store-side
+      // device shield when an interrupt drains or arms.
+      if (!i_rst && $past(
+              reset_seen && !i_rst && !i_router_flush_all && i_atomic_head && !i_prior_commit &&
+              i_amo_at_head_shield_q && !i_step_done_q &&
+              (i_device_read_shield_q || (i_uncached_store_pending && !i_device_start_hold))
+          )) begin
+        p_wfi_admitted_atomic_keeps_device_shield :
+        assert (i_device_read_shield_q && !i_atomic_start_hold);
+        c_wfi_admitted_store_shield_under_irq :
+        cover (i_int_take_armed && i_device_read_shield_q && !i_atomic_start_hold && $past(
+            !i_lq_device_request_pending && i_uncached_store_pending &&
+            !i_device_read_shield_q && (hold_from_drain_q || i_int_take_armed)
+        ));
+      end
     end
     if (i_coherent_atomic_active)
       p_wfi_coherent_ownership_shields_entry : assert (i_trap_amo_shield);
@@ -339,8 +377,14 @@ bind cpu_ooo wfi_commit_guard_formal wfi_guard (
     .i_prior_commit(rob_commit_valid),
     .i_atomic_start_hold(u_tomasulo.i_atomic_start_hold),
     .i_amo_at_head_shield_q(amo_at_head_shield_q),
+    .i_atomic_live_shield_q(atomic_live_shield_q),
     .i_coherent_atomic_active(coherent_atomic_active),
     .i_trap_amo_shield(trap_amo_shield),
+    .i_device_read_shield_q(device_read_shield_q),
+    .i_uncached_store_pending(uncached_store_pending),
+    .i_lq_device_request_pending(lq_device_request_pending),
+    .i_device_start_hold(device_start_hold),
+    .i_router_flush_all(lq_router_flush_all),
     .i_step_done_set(step_done_set),
     .i_step_done_q(step_done_q),
     .i_step_armed_q(step_armed_q),

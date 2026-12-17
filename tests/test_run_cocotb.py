@@ -4583,7 +4583,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_crypto_exec_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_crypto_exec",
             hdl_toplevel_module="vec_crypto_exec",
-            description=f"Zvbc, AES, SHA-2 and GHASH results, restart and operand-independent latency at VLEN {vlen}",
+            description=f"Zvbc, AES, SHA-2 and GHASH results, restart, key broadcast and exact pipeline latency at VLEN {vlen}",
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
         for vlen in (128, 256, 512)
@@ -4593,7 +4593,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_crypto_exec",
             hdl_toplevel_module="vec_crypto_exec",
             description=(
-                f"Zvbc, AES, SHA-2 and GHASH results with VRF_REG_DATA=1 at VLEN {vlen}"
+                f"Zvbc, AES, SHA-2 and GHASH results, key broadcast and pipeline latency with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
@@ -5159,7 +5159,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
                 f"reordered line-client responses, whole moves, mixed-width chains, "
-                f"continuous integer issue, short reductions, retired writes across flush, "
+                f"continuous integer issue, short reductions, crypto forwarding and key dependencies, retired writes across flush, "
                 f"load preparation across a younger redirect, "
                 f"masked reductions and viota beside memory, "
                 f"FP CSR ownership across posted stores "

@@ -6,7 +6,7 @@ retirement_cover retirement witness
 
 [options]
 prove: mode prove
-prove: depth 3
+prove: depth 6
 prove: timeout 90
 cover: mode cover
 cover: depth 7
@@ -41,9 +41,9 @@ retirement: chformal -assume -remove c:wfi_guard.a_*
 retirement: chformal -cover -remove c:wfi_guard.c_wfi_*
 
 prep -top cpu_ooo -flatten
-resume: select -assert-count 15 t:$check r:FLAVOR=assert %i
+resume: select -assert-count 17 t:$check r:FLAVOR=assert %i
 resume: select -assert-count 3 t:$check r:FLAVOR=assume %i
-resume: select -assert-count 13 t:$check r:FLAVOR=cover %i
+resume: select -assert-count 15 t:$check r:FLAVOR=cover %i
 retirement: select -assert-count 4 t:$check r:FLAVOR=assert %i
 retirement: select -assert-none t:$check r:FLAVOR=assume %i
 retirement: select -assert-none t:$assume

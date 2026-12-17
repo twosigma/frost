@@ -14,17 +14,15 @@
  *    limitations under the License.
  */
 
-// Committed Zvbc and AES/SHA2/GHASH execution. Registered transfers gather
-// a complete crypto group before any write: one register slice, or two
-// 128-bit beats for SHA-512 at VLEN128. Setting VRF_REG_DATA=1 accommodates
-// an extra VRF output register stage in vec_engine. Every operation has data-independent
-// execution time.
+// Committed crypto stream. One address per group (per element for Zvbc),
+// one registered slice into the cores and one common, ordered write port.
+// The VIQ qualifies replacement on the last address or during drain. See
+// vec_unit for the matching layout and minimum RAW separation checks.
 module vec_crypto_exec #(
     parameter int unsigned VLEN = 256,
     parameter bit VRF_REG_DATA = 1'b0,
     localparam int unsigned Bytes = VLEN / 8,
-    localparam int unsigned ByteBits = $clog2(Bytes),
-    localparam int unsigned MaskBits = $clog2(VLEN)
+    localparam int unsigned LaneBits = $clog2(VLEN / 64)
 ) (
     input logic i_clk,
     i_rst,
@@ -35,6 +33,8 @@ module vec_crypto_exec #(
     i_vstart,
     input logic [63:0] i_scalar,
     output logic o_idle,
+    output logic o_stream_ready,
+    output logic o_final_read,
     output logic [3:0][4:0] o_raddr,
     input logic [3:0][VLEN-1:0] i_rdata,
     output logic o_we,
@@ -42,61 +42,101 @@ module vec_crypto_exec #(
     output logic [VLEN-1:0] o_wdata,
     output logic [Bytes-1:0] o_wbe
 );
-  typedef enum logic [3:0] {
+  localparam int unsigned ReadStages = VRF_REG_DATA ? 2 : 1;
+  localparam int unsigned Drain = ReadStages + 1 + 5 + 1;
+  typedef enum logic [1:0] {
     IDLE,
-    PRE,
-    PRE2,
-    SNAP,
-    ADDRESS,
     READ,
-    READ2,
-    CAPTURE,
-    EXTRACT,
-    NEXT_WORD,
-    LAUNCH,
-    WAIT_RESULT,
-    FORMAT,
-    WRITE,
-    ADVANCE
+    DRAIN
   } state_e;
   state_e state;
   logic [31:0] insn_q;
-  logic [1:0] sew_q, word_q;
-  logic [15:0] vl_q, idx_q;
+  logic [1:0] sew_q;
+  logic [15:0] idx_q, last_idx_q;
   logic [63:0] scalar_q;
-  logic [VLEN-1:0] mask_q;
-  logic [2:0][VLEN-1:0] regs_q;
-  logic [3:0][4:0] raddr_q;
-  logic [255:0] a_q, b_q, d_q, result_q;
-  logic clmul, scalar_key, sha, ghash, active;
-  logic split_group, last_beat, sha256_one;
-  // An LMUL group spans at most eight registers. OP-VE starts on a
-  // four-element boundary, so its word index supplies the low two bits.
-  localparam int unsigned AddrBits = ByteBits + 3;
-  logic [AddrBits-1:0] byte_index;
-  logic [AddrBits-3:0] element;
-  logic [ByteBits-3:0] key_word;
-  logic [63:0] write_word;
+  logic first_q, pause_q, final_q;
+  logic [4:0] offset;
+  logic carry, split;
+  logic [15:0] last_idx, next_idx;
+  assign carry = i_insn[6:0] == 7'h57;
+  assign split = VLEN == 128 && !carry && i_sew == 3;
+  assign offset = 5'(i_vstart >> (i_sew == 3 ? LaneBits : LaneBits + 1));
+  assign last_idx = i_vl - (carry ? 16'd1 : split ? 16'd2 : 16'd4);
+  logic [Drain+1:0] last_q;
+  logic clmul, scalar_key, sha, ghash, split_group;
   logic [5:0] f6;
-  logic [4:0] vd, vs1, vs2;
+  logic [4:0] vs1;
+  logic [1:0] word_q;
+  logic [LaneBits-1:0] lane;
+  logic [3:0][4:0] raddr_q;
+  logic read_fire, last_read, accept, next_reg;
   assign f6 = insn_q[31:26];
-  assign vd = insn_q[11:7];
   assign vs1 = insn_q[19:15];
-  assign vs2 = insn_q[24:20];
   assign clmul = insn_q[6:0] == 7'h57;
   assign scalar_key = !clmul && f6 == 6'h29;
   assign sha = !clmul && f6 >= 6'h2d;
   assign ghash = !clmul && (f6 == 6'h2c || (f6 == 6'h28 && vs1 == 17));
-  assign element = clmul ? idx_q[AddrBits-3:0] : {idx_q[AddrBits-3:2], word_q};
-  assign byte_index = (sew_q == 3) ? {element[AddrBits-4:0], 3'b0} : {element, 2'b0};
-  assign key_word = scalar_key ? (ByteBits - 2)'(word_q) : byte_index[ByteBits-1:2];
-  assign write_word = result_q[63:0];
-  assign active = !clmul || insn_q[25] || mask_q[MaskBits'(idx_q)];
-  assign split_group = !clmul && VLEN == 128 && sew_q == 3;
-  assign last_beat = !split_group || word_q[1];
-  // The initial addresses already select this complete, unmasked group.
-  assign sha256_one = sha && sew_q == 2 && vl_q == 16'd4 && idx_q == 0;
+  assign split_group = VLEN == 128 && !clmul && sew_q == 3;
+  assign word_q = split_group ? idx_q[1:0] : 2'd0;
+  assign lane = sew_q == 3 ? idx_q[LaneBits-1:0] : idx_q[LaneBits:1];
+  assign next_reg = clmul ? &lane : (int'(lane) + (sew_q == 3 ? 4 : 2) >= VLEN / 64);
   assign o_raddr = raddr_q;
+  assign read_fire = state == READ && !pause_q;
+  assign next_idx = idx_q + (clmul ? 16'd1 : split_group ? 16'd2 : 16'd4);
+  assign last_read = read_fire && final_q;
+  assign o_final_read = last_read && !split_group;
+  assign o_stream_ready = VRF_REG_DATA && !split_group && (last_read || state == DRAIN);
+  assign o_idle = state == IDLE;
+  assign accept = i_valid && (o_idle || o_stream_ready);
+
+  // The final marker belongs to the youngest descriptor. Replacement
+  // cancels only that marker, never an older request or pending write.
+  logic split_high;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      state  <= IDLE;
+      last_q <= '0;
+    end else if (accept) begin
+      state  <= i_vstart < i_vl ? READ : IDLE;
+      last_q <= '0;
+    end else begin
+      last_q <= {last_q[Drain:0], last_read};
+      if (last_read) state <= DRAIN;
+      else if (split_group ? last_q[Drain+1] : last_q[Drain-1]) state <= IDLE;
+    end
+  end
+
+  // Reads see the pre-edge VRF. Address registers advance only on register
+  // boundaries. A broadcast requests the low key group on the first read
+  // even on restart, then parks that port at zero.
+  always_ff @(posedge i_clk) begin
+    if (accept) begin
+      insn_q <= i_insn;
+      sew_q <= i_sew;
+      idx_q <= i_vstart;
+      last_idx_q <= last_idx;
+      final_q <= i_vstart == last_idx;
+      scalar_q <= i_scalar;
+      first_q <= 1'b1;
+      pause_q <= 1'b0;
+      raddr_q[0] <= i_insn[24:20] + (i_insn[31:26] == 6'h29 ? 5'd0 : offset);
+      raddr_q[1] <= i_insn[19:15] + offset;
+      raddr_q[2] <= i_insn[11:7] + offset;
+      raddr_q[3] <= 5'd0;
+    end else if (state == READ) begin
+      // Leave a cycle between halves of a split SHA-512 transfer in
+      // each direction. Its high write uses the otherwise empty slot.
+      pause_q <= split_group && !pause_q;
+      if (read_fire) begin
+        first_q <= 1'b0;
+        idx_q <= next_idx;
+        final_q <= next_idx == last_idx_q;
+        raddr_q[0] <= scalar_key ? 5'd0 : raddr_q[0] + 5'(next_reg);
+        raddr_q[1] <= raddr_q[1] + 5'(next_reg);
+        raddr_q[2] <= raddr_q[2] + 5'(next_reg);
+      end
+    end
+  end
   vec_pkg::aes_op_e aes_op;
   vec_pkg::sha_op_e sha_op;
   always_comb begin
@@ -113,6 +153,135 @@ module vec_crypto_exec #(
       endcase
     sha_op = f6 == 6'h2d ? vec_pkg::VS_MS : f6 == 6'h2e ? vec_pkg::VS_CH : vec_pkg::VS_CL;
   end
+
+  typedef struct packed {
+    logic [4:0] addr;
+    logic [LaneBits-1:0] lane;
+    logic carry, wide, split;
+  } dest_t;
+  typedef struct packed {
+    dest_t dest;
+    logic first, high_half, key, masked;
+    logic [LaneBits+2:0] index;
+    logic [3:0] rnd;
+    logic ghash, gmul, sha, high, vx;
+    vec_pkg::aes_op_e aes_op;
+    vec_pkg::sha_op_e sha_op;
+  } request_t;
+  request_t request, read0_q, read1_q, extract, op_q;
+  logic [ReadStages-1:0] read_valid_q;
+  logic [63:0] scalar_pipe_q[ReadStages];
+  logic [5:0] valid_q;
+  // Keep the array elements as vectors. The native Verilog frontend
+  // treats an unpacked array of packed structs as a single packed word.
+  dest_t penultimate, retiring, write_q;
+  logic [$bits(retiring)-1:0] tag_q[6];
+  assign penultimate = tag_q[4];
+  assign retiring = tag_q[5];
+  logic write_valid_q;
+  logic [255:0] a_q, b_q, d_q;
+  logic [127:0] key_q;
+  logic [VLEN/8-1:0] mask_q;
+  logic launch, active;
+
+  always_comb begin
+    request.dest.addr = raddr_q[2];
+    request.dest.lane = lane;
+    request.dest.carry = clmul;
+    request.dest.wide = !clmul && sew_q == 3;
+    request.dest.split = split_group;
+    request.first = first_q;
+    request.high_half = word_q[1];
+    request.key = scalar_key;
+    request.masked = clmul && !insn_q[25];
+    request.index = idx_q[LaneBits+2:0];
+    request.rnd = vs1[3:0];
+    request.ghash = ghash;
+    request.gmul = f6 == 6'h28;
+    request.sha = sha;
+    request.high = f6[0];
+    request.vx = insn_q[14:12] == 6;
+    request.aes_op = aes_op;
+    request.sha_op = sha_op;
+  end
+  assign extract = VRF_REG_DATA ? read1_q : read0_q;
+  // A masked-off element consumes the same launch slot. Only the write
+  // strobe changes. The first VRF response supplies the entire mask.
+  assign active = !extract.masked || (extract.first ?
+      i_rdata[3][int'(extract.index)] : mask_q[extract.index]);
+  assign launch = read_valid_q[ReadStages-1] && (!extract.dest.split || extract.high_half);
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      read_valid_q <= '0;
+      valid_q <= '0;
+    end else begin
+      read_valid_q[0] <= read_fire;
+      for (int i = 1; i < ReadStages; i++) read_valid_q[i] <= read_valid_q[i-1];
+      valid_q <= {valid_q[4:0], launch};
+    end
+  end
+
+  // The registered VRF returns pre-write data. Compare addresses on the
+  // read edge against the write on that edge and the next two writes.
+  // Those are the only possibly stale e32 groups at extraction. An older
+  // overlapping producer is at least seven requests ahead, so at most
+  // one entry matches. Other widths interlock until the VRF is current.
+  logic [2:0][2:0] bypass, bypass_q[ReadStages];
+  logic [127:0] prev_q, older_q;
+  logic [2:0][127:0] group_data, low_q;
+  always_comb begin
+    for (int p = 0; p < 3; p++) begin
+      bypass[p][0]  = write_valid_q && write_q.addr == raddr_q[p] && write_q.lane == lane;
+      bypass[p][1]  = valid_q[5] && retiring.addr == raddr_q[p] && retiring.lane == lane;
+      bypass[p][2]  = valid_q[4] && penultimate.addr == raddr_q[p] && penultimate.lane == lane;
+      group_data[p] = i_rdata[p][128*(int'(extract.dest.lane)>>1)+:128];
+      if (VRF_REG_DATA && !extract.dest.carry && !extract.dest.wide) begin
+        if (bypass_q[ReadStages-1][p][0]) group_data[p] = older_q;
+        if (bypass_q[ReadStages-1][p][1]) group_data[p] = prev_q;
+        if (bypass_q[ReadStages-1][p][2]) group_data[p] = o_wdata[127:0];
+      end
+    end
+  end
+
+  always_ff @(posedge i_clk) begin
+    read0_q <= request;
+    read1_q <= read0_q;
+    scalar_pipe_q[0] <= scalar_q;
+    bypass_q[0] <= bypass;
+    for (int i = 1; i < ReadStages; i++) begin
+      scalar_pipe_q[i] <= scalar_pipe_q[i-1];
+      bypass_q[i] <= bypass_q[i-1];
+    end
+    prev_q  <= o_wdata[127:0];
+    older_q <= prev_q;
+    if (read_valid_q[ReadStages-1] && extract.first) begin
+      mask_q <= i_rdata[3][VLEN/8-1:0];
+      key_q  <= i_rdata[0][127:0];
+    end
+    if (read_valid_q[ReadStages-1] && !extract.high_half) low_q <= group_data;
+    op_q <= extract;
+    if (extract.dest.carry) begin
+      a_q <= 256'(i_rdata[0][64*extract.dest.lane+:64]);
+      b_q <= 256'(extract.vx ? scalar_pipe_q[ReadStages-1] : i_rdata[1][64*extract.dest.lane+:64]);
+      d_q <= '0;
+    end else if (extract.dest.wide) begin
+      if (VLEN == 128) begin
+        a_q <= {group_data[0], low_q[0]};
+        b_q <= {group_data[1], low_q[1]};
+        d_q <= {group_data[2], low_q[2]};
+      end else begin
+        a_q <= 256'(i_rdata[0] >> (256 * (int'(extract.dest.lane) >> 2)));
+        b_q <= 256'(i_rdata[1] >> (256 * (int'(extract.dest.lane) >> 2)));
+        d_q <= 256'(i_rdata[2] >> (256 * (int'(extract.dest.lane) >> 2)));
+      end
+    end else begin
+      a_q <= {128'b0, extract.key ? (extract.first ? i_rdata[0][127:0] : key_q) : group_data[0]};
+      b_q <= 256'(group_data[1]);
+      d_q <= 256'(group_data[2]);
+    end
+    tag_q[0] <= extract.dest;
+    for (int i = 1; i <= 5; i++) tag_q[i] <= tag_q[i-1];
+  end
   logic av, sv, gv, cv;
   logic [127:0] ar, gr;
   logic [255:0] sr;
@@ -120,9 +289,9 @@ module vec_crypto_exec #(
   vec_aes_group u_aes (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid(state == LAUNCH && !clmul && !sha && !ghash),
-      .i_op(aes_op),
-      .i_rnd(vs1[3:0]),
+      .i_valid(valid_q[0] && !op_q.dest.carry && !op_q.sha && !op_q.ghash),
+      .i_op(op_q.aes_op),
+      .i_rnd(op_q.rnd),
       .i_state(d_q[127:0]),
       .i_key(a_q[127:0]),
       .o_valid(av),
@@ -131,9 +300,9 @@ module vec_crypto_exec #(
   vec_sha2_group u_sha (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid(state == LAUNCH && sha),
-      .i_op(sha_op),
-      .i_sew64(sew_q == 3),
+      .i_valid(valid_q[0] && op_q.sha),
+      .i_op(op_q.sha_op),
+      .i_sew64(op_q.dest.wide),
       .i_vd(d_q),
       .i_vs2(a_q),
       .i_vs1(b_q),
@@ -143,8 +312,8 @@ module vec_crypto_exec #(
   vec_ghash_group u_ghash (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid(state == LAUNCH && ghash),
-      .i_gmul(f6 == 6'h28),
+      .i_valid(valid_q[0] && op_q.ghash),
+      .i_gmul(op_q.gmul),
       .i_vd(d_q[127:0]),
       .i_vs2(a_q[127:0]),
       .i_vs1(b_q[127:0]),
@@ -154,182 +323,114 @@ module vec_crypto_exec #(
   vec_clmul_lane u_clmul (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid(state == LAUNCH && clmul),
-      .i_high(f6[0]),
+      .i_valid(valid_q[0] && op_q.dest.carry),
+      .i_high(op_q.high),
       .i_a(a_q[63:0]),
-      .i_b(insn_q[14:12] == 6 ? scalar_q : b_q[63:0]),
+      .i_b(b_q[63:0]),
       .o_valid(cv),
       .o_result(cr),
       .o_product()
   );
-  assign o_idle = state == IDLE;
-  assign o_we   = state == WRITE && active;
 
-  // Control state machine (reset-bearing flop only).
+  // Equalize the four- and three-stage cores with SHA and GHASH (five).
+  // The result mux and byte selection end at the write register.
+  logic [127:0] aes_q, split_data_q, split_delay_q;
+  logic [63:0] carry_q, carry_delay_q;
+  logic [5:0] active_q;
+  logic aes_valid_q, carry_valid_q, carry_delay_valid_q;
+  logic [255:0] result;
+  logic [  1:0] split_q;
+  logic [4:0] split_addr_q, split_delay_addr_q;
+  assign result = sv ? sr : gv ? 256'(gr) : aes_valid_q ? 256'(aes_q) : 256'(carry_delay_q);
+  assign split_high = VLEN == 128 && split_q[1];
+  assign o_we = write_valid_q;
+  assign o_waddr = write_q.addr;
   always_ff @(posedge i_clk) begin
-    if (i_rst) state <= IDLE;
-    else
-      case (state)
-        IDLE: if (i_valid) state <= PRE;
-        PRE: state <= VRF_REG_DATA ? PRE2 : sha256_one ? CAPTURE : SNAP;
-        PRE2: state <= sha256_one ? CAPTURE : SNAP;
-        SNAP: state <= ADDRESS;
-        ADDRESS: state <= idx_q >= vl_q ? IDLE : READ;
-        READ: state <= VRF_REG_DATA ? READ2 : CAPTURE;
-        READ2: state <= CAPTURE;
-        CAPTURE: state <= sha256_one ? LAUNCH : EXTRACT;
-        EXTRACT: state <= clmul ? NEXT_WORD : last_beat ? LAUNCH : ADDRESS;
-        NEXT_WORD: state <= LAUNCH;
-        LAUNCH: state <= WAIT_RESULT;
-        WAIT_RESULT: if (av || sv || gv || cv) state <= sha256_one ? WRITE : FORMAT;
-        FORMAT: state <= WRITE;
-        WRITE: state <= sha256_one ? IDLE : last_beat ? ADVANCE : FORMAT;
-        ADVANCE: state <= ADDRESS;
-        default: state <= IDLE;
-      endcase
+    if (i_rst) begin
+      aes_valid_q <= 1'b0;
+      carry_valid_q <= 1'b0;
+      carry_delay_valid_q <= 1'b0;
+      split_q <= '0;
+      write_valid_q <= 1'b0;
+    end else begin
+      aes_valid_q <= av;
+      carry_valid_q <= cv;
+      carry_delay_valid_q <= carry_valid_q;
+      split_q <= {split_q[0], valid_q[5] && retiring.split};
+      write_valid_q <= (valid_q[5] && active_q[5]) || split_high;
+    end
   end
-
-  // Reset-free datapath registers (no i_rst fanout on wide datapath flops).
   always_ff @(posedge i_clk) begin
-    case (state)
-      IDLE:
-      if (i_valid) begin
-        insn_q <= i_insn;
-        sew_q <= i_sew;
-        vl_q <= i_vl;
-        idx_q <= i_vstart;
-        scalar_q <= i_scalar;
-        word_q <= 0;
-        raddr_q[0] <= i_insn[24:20];
-        raddr_q[1] <= i_insn[19:15];
-        raddr_q[2] <= i_insn[11:7];
-        raddr_q[3] <= 5'd0;
+    aes_q <= ar;
+    carry_q <= cr;
+    carry_delay_q <= carry_q;
+    active_q <= {active_q[4:0], active};
+    split_data_q <= sr[255:128];
+    split_delay_q <= split_data_q;
+    split_addr_q <= retiring.addr;
+    split_delay_addr_q <= split_addr_q;
+    write_q <= retiring;
+    if (retiring.split) write_q.addr <= retiring.addr - 5'd1;
+    if (split_high) write_q.addr <= split_delay_addr_q;
+    for (int k = 0; k < VLEN / 64; k++) begin
+      if (VLEN == 128 && split_high) begin
+        o_wdata[64*k+:64] <= split_delay_q[64*(k%2)+:64];
+        o_wbe[8*k+:8] <= '1;
+      end else if (retiring.carry) begin
+        o_wdata[64*k+:64] <= result[63:0];
+        o_wbe[8*k+:8] <= {8{int'(retiring.lane) == k}};
+      end else if (retiring.wide) begin
+        o_wdata[64*k+:64] <= result[64*(k%4)+:64];
+        o_wbe[8*k+:8] <= {8{(int'(retiring.lane) >> 2) == k / 4}};
+      end else begin
+        o_wdata[64*k+:64] <= result[64*(k%2)+:64];
+        o_wbe[8*k+:8] <= {8{(int'(retiring.lane) >> 1) == k / 2}};
       end
-      SNAP: mask_q <= i_rdata[3];
-      ADDRESS: begin
-        raddr_q[0] <= scalar_key ? vs2 : (vs2 + 5'(byte_index >> ByteBits));
-        raddr_q[1] <= vs1 + 5'(byte_index >> ByteBits);
-        raddr_q[2] <= vd + 5'(byte_index >> ByteBits);
-        raddr_q[3] <= 5'd0;
-      end
-      CAPTURE: begin
-        if (sha256_one) begin
-          // A single SHA-256 group needs no slice selection or mask read.
-          a_q[127:0] <= i_rdata[0][127:0];
-          b_q[127:0] <= i_rdata[1][127:0];
-          d_q[127:0] <= i_rdata[2][127:0];
-        end else regs_q <= i_rdata[2:0];
-      end
-      EXTRACT: begin
-        if (clmul) begin
-          a_q[64*word_q+:64] <= regs_q[0][64*byte_index[ByteBits-1:3]+:64];
-          b_q[64*word_q+:64] <= regs_q[1][64*byte_index[ByteBits-1:3]+:64];
-          d_q[64*word_q+:64] <= regs_q[2][64*byte_index[ByteBits-1:3]+:64];
-        end else if (VLEN >= 256 && sew_q == 3) begin
-          // SHA-512 groups fit in one register at these lengths. The
-          // shift selects only an aligned 256-bit slice of the saved read.
-          a_q <= 256'(regs_q[0] >> (256 * (int'(byte_index[ByteBits-1:0]) >> 5)));
-          b_q <= 256'(regs_q[1] >> (256 * (int'(byte_index[ByteBits-1:0]) >> 5)));
-          d_q <= 256'(regs_q[2] >> (256 * (int'(byte_index[ByteBits-1:0]) >> 5)));
-        end else begin
-          a_q[128*word_q[1]+:128] <= regs_q[0][128*(int'(key_word)>>2)+:128];
-          b_q[128*word_q[1]+:128] <= regs_q[1][128*(int'(byte_index[ByteBits-1:0])>>4)+:128];
-          d_q[128*word_q[1]+:128] <= regs_q[2][128*(int'(byte_index[ByteBits-1:0])>>4)+:128];
-        end
-        if (!clmul) word_q <= last_beat ? 2'd0 : 2'd2;
-      end
-      NEXT_WORD: word_q <= 2'd0;
-      WAIT_RESULT:
-      if (av || sv || gv || cv) begin
-        result_q <= cv ? 256'(cr) : gv ? 256'(gr) : av ? 256'(ar) : sr;
-        if (sha256_one) begin
-          // Register the fixed first-group write directly from the SHA result.
-          o_waddr <= vd;
-          for (int k = 0; k < VLEN / 128; k++) begin
-            o_wdata[128*k+:128] <= sr[127:0];
-            o_wbe[16*k+:16] <= {16{k == 0}};
-          end
-        end
-      end
-      FORMAT: begin
-        o_waddr <= vd + 5'(byte_index >> ByteBits);
-        if (clmul) begin
-          // Zvbc keeps its element write and mask behavior.
-          for (int k = 0; k < VLEN / 32; k++) begin
-            o_wdata[32*k+:32] <= k % 2 == 1 ? write_word[63:32] : write_word[31:0];
-            o_wbe[4*k+:4] <= {4{int'(byte_index[ByteBits-1:3]) == k / 2}};
-          end
-        end else begin
-          // Replicate the group across the port; enable only its aligned
-          // slice. Both SHA-512 halves are captured before either is written.
-          for (int k = 0; k < VLEN / 128; k++) begin
-            o_wdata[128*k+:128] <= (VLEN == 128) ? result_q[128*word_q[1]+:128] :
-                (sew_q == 3) ? result_q[128*(k%2)+:128] : result_q[127:0];
-            o_wbe[16*k+:16] <= {16{(sew_q == 3) ?
-                ((int'(byte_index[ByteBits-1:0]) >> 5) == k/2) :
-                ((int'(byte_index[ByteBits-1:0]) >> 4) == k)}};
-          end
-        end
-      end
-      WRITE: word_q <= last_beat ? 2'd0 : 2'd2;
-      ADVANCE: begin
-        word_q <= 0;
-        idx_q  <= idx_q + (clmul ? 16'd1 : 16'd4);
-      end
-      default: ;
-    endcase
+    end
   end
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
-  // The element index above takes its low two bits from the word counter, so
-  // an OP-VE accepted with vl or vstart off a four-element boundary would write
-  // a whole group across the boundary. The ROB head traps that case; these
-  // checks catch an operand that reaches the engine without passing it.
+  // Follow bounds through the same number of clocks even when the next
+  // descriptor has already replaced the address generator.
   logic crypto_reset_seen_q = 1'b0;
-  logic [15:0] vstart_chk_q, write_element, write_last_element;
-  logic [5:0] f6_in;
-  assign f6_in = i_insn[31:26];
-  assign write_element = clmul ? idx_q : {idx_q[15:2], word_q};
-  assign write_last_element = write_element + (clmul ? 16'd0 : split_group ? 16'd1 : 16'd3);
+  logic [15:0] start_check_q, vl_check_q;
+  logic [Drain-1:0] check_valid_q;
+  logic [4:0] addr_check_q[Drain];
   always @(posedge i_clk) begin
-    if (i_rst) crypto_reset_seen_q <= 1'b1;
-    if (state == IDLE && i_valid) vstart_chk_q <= i_vstart;
-    if (crypto_reset_seen_q && !i_rst) begin
-      if (state == IDLE && i_valid) begin
+    if (i_rst) begin
+      crypto_reset_seen_q <= 1'b1;
+      check_valid_q <= '0;
+    end else if (crypto_reset_seen_q) begin
+      if (accept) begin
+        assert (!o_stream_ready || i_vstart < i_vl);
+        start_check_q <= i_vstart;
+        vl_check_q <= i_vl;
         if (i_insn[6:0] == 7'h57) begin
-          assert (i_sew == 2'd3)
-          else $error("vec_crypto_exec: opcode 0x57 request at unsupported SEW %0d", 8 << i_sew);
+          assert (i_sew == 2'd3);
         end else begin
-          assert (i_vl[1:0] == 2'b00 && i_vstart[1:0] == 2'b00)
+          assert (i_vl[1:0] == 0 && i_vstart[1:0] == 0)
           else
             $error(
                 "vec_crypto_exec: element group accepted with vl %0d, vstart %0d", i_vl, i_vstart
             );
-          assert ((f6_in >= 6'h2d) ? (i_sew >= 2'd2) : (i_sew == 2'd2))
-          else $error("vec_crypto_exec: funct6 %0h accepted at SEW %0d", f6_in, 8 << i_sew);
+          assert (i_insn[31:26] >= 6'h2d ? i_sew >= 2'd2 : i_sew == 2'd2);
         end
       end
-      if (o_we) begin
-        assert (write_element >= vstart_chk_q && write_element < vl_q)
-        else
-          $error(
-              "vec_crypto_exec: element %0d written outside vstart %0d to vl %0d",
-              write_element,
-              vstart_chk_q,
-              vl_q
-          );
-        assert (write_last_element < vl_q)
-        else
-          $error(
-              "vec_crypto_exec: group write ends at element %0d at or beyond exclusive vl %0d",
-              write_last_element,
-              vl_q
-          );
-        // Dispatch rejects a .vs or vaesz.vs destination group that holds the
-        // key register; each group reads the key again.
-        assert (!scalar_key || o_waddr != vs2)
-        else $error("vec_crypto_exec: write to key register v%0d", vs2);
+      if (read_fire) begin
+        assert (idx_q >= start_check_q && idx_q < vl_check_q);
+        assert (clmul || idx_q + (split_group ? 16'd1 : 16'd3) < vl_check_q);
+        assert (!scalar_key || raddr_q[2] != insn_q[24:20]);
+      end
+      check_valid_q   <= {check_valid_q[Drain-2:0], read_fire && !split_group};
+      addr_check_q[0] <= raddr_q[2];
+      for (int i = 1; i < Drain; i++) addr_check_q[i] <= addr_check_q[i-1];
+      assert ($onehot0({aes_valid_q, gv, sv, carry_delay_valid_q}));
+      assert ((aes_valid_q || gv || sv || carry_delay_valid_q) == valid_q[5]);
+      assert (!(split_high && valid_q[5]));
+      assert (!o_we || !o_idle);
+      if (o_we && !split_group) begin
+        assert (check_valid_q[Drain-1] && o_waddr == addr_check_q[Drain-1]);
       end
     end
   end

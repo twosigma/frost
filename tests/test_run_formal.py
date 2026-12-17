@@ -1495,7 +1495,9 @@ FORMAL_TARGETS = [
     FormalTarget(
         "wfi_commit_guard.sby",
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
-        "retirement qualification. A pending take blocks new atomics and protects admitted ones. "
+        "retirement qualification. A pending take blocks new atomics, keeps "
+        "deferred head atomics from acquiring the store-side device shield, "
+        "and protects admitted ones. "
         "A held WFI after WFI retirement cannot advance "
         "the PC. A WFI behind a store can seed during drain. A waiting WFI "
         "retains its wake across recovery and cannot retire during a redirect "
@@ -21142,13 +21144,13 @@ def test_l1d_link_composition_contract() -> None:
                 in scripts[stage]
             )
         transport_counts = {
-            (1, "routing"): 349,
+            (1, "routing"): 350,
             (2, "routing"): 354,
             (3, "routing"): 406,
             (2, "channel"): 78,
             (3, "channel"): 86,
-            (1, "mirror"): 4,
-            (1, "writeback"): 57,
+            (1, "mirror"): 5,
+            (1, "writeback"): 58,
             (2, "writeback"): 82,
             (3, "wcontrol"): 96,
         }

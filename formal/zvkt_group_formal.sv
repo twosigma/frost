@@ -88,6 +88,8 @@ module zvkt_group_formal #(
         .o_int_stream_ready(),
         .o_int_final_read(),
         .o_int_finishing(),
+        .o_crypto_stream_ready(),
+        .o_crypto_final_read(),
         .o_idle(idle[c]),
         .o_grp_ready(ready[c]),
         .o_wr_mask(wr_mask[c]),
