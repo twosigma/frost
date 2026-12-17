@@ -5448,6 +5448,14 @@ shards 1, 2 and 4; and all five unit-bench jobs. Debug and UART collects
 substantially increase build and simulation time, so the other jobs build
 without it. The `coverage` field of a matrix entry sets `FROST_COVERAGE` and
 enables the merge and upload steps.
+
+In both jobs, `irq_take_hold_test` sweeps machine timer deadlines across
+LR/SC to an uncached BRAM word and runs an LR/SC and AMO control in
+read-cached BRAM. The program checks the saved PC, the word seen by the
+handler, and the result after returning and retrying. The simulation also
+requires the timer to take while an SC is deferred and checks the full
+sequence of writes to the word.
+
 When a change adds a job or moves tests between jobs, check the points
 the report reaches and move the field if a job it relied on no longer
 contributes. In regular CI the unit-bench jobs also set
