@@ -21144,13 +21144,13 @@ def test_l1d_link_composition_contract() -> None:
                 in scripts[stage]
             )
         transport_counts = {
-            (1, "routing"): 349,
+            (1, "routing"): 350,
             (2, "routing"): 354,
             (3, "routing"): 406,
             (2, "channel"): 78,
             (3, "channel"): 86,
-            (1, "mirror"): 4,
-            (1, "writeback"): 57,
+            (1, "mirror"): 5,
+            (1, "writeback"): 58,
             (2, "writeback"): 82,
             (3, "wcontrol"): 96,
         }
