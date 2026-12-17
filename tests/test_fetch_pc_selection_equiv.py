@@ -27,6 +27,13 @@ LEGACY_EARLY = """\
   // collapsed-lead target, and sequential next window) in parallel with both
   // late targets (PD redirect and live F0 BTB) so only one 3:1 LUT5 sits
   // behind i_pd_redirect_target and i_btb_target.
+  // The sequential window as one rule, collapsed accept included.
+  logic legacy_short_window;
+  logic [XLEN-1:0] legacy_seq_next_pc;
+  assign legacy_short_window = (&pc_q[LineOffsetBits-1:2]) &&
+      (o_realign_allowed || (i_f0_split_tier && !i_f1_collapsed_accept));
+  assign legacy_seq_next_pc =
+      {pc_q[XLEN-1:3] + (XLEN - 3)'(1), pc_q[2] & !legacy_short_window, 2'b00};
   logic [XLEN-1:0] early_next_pc_comb;
   logic [EvenDirBits-1:0] early_even_dir_comb;
   logic early_next_realign_comb;
@@ -63,12 +70,13 @@ LEGACY_EARLY = """\
       early_next_realign_comb = !i_early_entry_protect;
       early_next_cross_comb   = page_last_word(i_collapsed_btb_target);
     end else begin
-      early_next_pc_comb = seq_next_pc;
-      early_even_dir_comb = arm13_dir;
+      early_next_pc_comb = legacy_seq_next_pc;
+      early_even_dir_comb = legacy_short_window ?
+          pc_even_dir_idx_q : pc_even_dir_idx_q + EvenDirBits'(1);
       early_next_realign_comb =
           (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2)) ?
           1'b1 : o_realign_allowed;
-      early_next_cross_comb = page_last_word(seq_next_pc);
+      early_next_cross_comb = page_last_word(legacy_seq_next_pc);
     end
   end
 
@@ -77,12 +85,14 @@ LEGACY_EARLY = """\
 
 # Each mutation replaces every occurrence of a fragment of the grouped select.
 MUTATIONS = {
-    "span": (
-        "!early_recovery && span_btb_fire",
-        "!early_recovery && !span_btb_fire",
-        3,
-    ),
+    "span": ("i_f0_span_btb_fire ?", "!i_f0_span_btb_fire ?", 4),
     "seq_page_end": ("(pc_q[11:2] == 10'h3FD)", "(pc_q[11:2] == 10'h3FF)", 1),
+    "collapsed_window": (
+        "assign collapsed_short_window = pc_line_last_word && o_realign_allowed;",
+        "assign collapsed_short_window = pc_line_last_word && "
+        "(o_realign_allowed || i_f0_split_tier);",
+        1,
+    ),
 }
 
 
@@ -94,6 +104,7 @@ MUTATIONS = {
         (1, 12, 6, None),
         (1, 8, 10, "span"),
         (0, 8, 10, "seq_page_end"),
+        (1, 8, 10, "collapsed_window"),
     ],
     ids=[
         "direct",
@@ -101,16 +112,20 @@ MUTATIONS = {
         "wide_btb",
         "reject_span_change",
         "reject_seq_page_end_change",
+        "reject_collapsed_window_change",
     ],
 )
 def test_pc_selection_equivalence(
     tmp_path: Path, precomputed: int, btb_bits: int, bim_bits: int, corrupt: str | None
 ) -> None:
-    """Compare every output and state bit, and reject a changed span arm or page-end bit.
+    """Compare every output and state bit, and reject each planted select change.
 
     The reference takes the page-end bit of each arm's target, including the
     sequential +8 target, so the grouped select's offset compare is checked
-    against it.
+    against it. It also forms the sequential window with the collapsed accept
+    inside one rule, so the select's two windows are checked against it. The
+    planted changes are a span arm, the sequential page-end bit and the
+    collapsed-accept window.
     """
     yosys = shutil.which("yosys")
     if yosys is None:

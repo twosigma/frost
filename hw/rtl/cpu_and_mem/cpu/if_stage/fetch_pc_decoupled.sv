@@ -156,14 +156,28 @@ module fetch_pc_decoupled #(
   // +8. A stalled tier change releases protection. The run resets on redirects
   // and predicted transfers, including a transfer back to the same PC.
   localparam int unsigned LineOffsetBits = $clog2(FETCH_LINE_BYTES);
-  logic pc_short_window;
   // The launch enable already checks the translation tag. Keep that wide
   // comparison out of the sequential PC and both even index data paths.
-  // A collapsed response consumes the width already armed on the stall.
-  assign pc_short_window = (&pc_q[LineOffsetBits-1:2]) &&
-      (o_realign_allowed || (i_f0_split_tier && !i_f1_collapsed_accept));
+  // A collapsed response consumes the width already armed on the stall, so
+  // only an F0 launch also shortens on a tier change. i_f1_collapsed_accept
+  // arrives late, so the window is formed for each of its values and the
+  // early select below picks between finished targets. Keeping each window
+  // bit as a net lets every step select below fit one LUT per bit.
+  logic pc_line_last_word;
+  (* keep = "true" *)logic f0_short_window;
+  (* keep = "true" *)logic collapsed_short_window;
+  assign pc_line_last_word = &pc_q[LineOffsetBits-1:2];
+  assign f0_short_window = pc_line_last_word && (o_realign_allowed || i_f0_split_tier);
+  assign collapsed_short_window = pc_line_last_word && o_realign_allowed;
+  logic [XLEN-1:3] seq_next_dword;
+  logic [XLEN-1:0] f0_seq_next_pc;
+  logic [XLEN-1:0] collapsed_seq_next_pc;
   logic [XLEN-1:0] seq_next_pc;
-  assign seq_next_pc = {pc_q[XLEN-1:3] + (XLEN - 3)'(1), pc_q[2] & !pc_short_window, 2'b00};
+  assign seq_next_dword = pc_q[XLEN-1:3] + (XLEN - 3)'(1);
+  assign f0_seq_next_pc = {seq_next_dword, pc_q[2] & !f0_short_window, 2'b00};
+  assign collapsed_seq_next_pc = {seq_next_dword, pc_q[2] & !collapsed_short_window, 2'b00};
+  // Arm 13's observed value; the next-PC path reads the two forms above.
+  assign seq_next_pc = i_f1_collapsed_accept ? collapsed_seq_next_pc : f0_seq_next_pc;
 
   logic trap_or_mret;
   assign trap_or_mret = i_trap_taken || i_mret_taken;
@@ -233,7 +247,6 @@ module fetch_pc_decoupled #(
   logic [EvenDirBits-1:0] arm3_dir;
   logic [EvenDirBits-1:0] arm4_dir;
   logic [EvenDirBits-1:0] arm5_dir;
-  logic [EvenDirBits-1:0] arm13_dir;
   assign arm1_dir = calc_even_dir(i_trap_target);
   assign arm2_dir = calc_even_dir(i_fence_i_target);
   assign arm3_dir = calc_even_dir(i_branch_target);
@@ -250,7 +263,12 @@ module fetch_pc_decoupled #(
   // Keep the window decision out of the incrementer's carry input.
   (* keep = "true" *) logic [EvenDirBits-1:0] pc_even_dir_idx_p1;
   assign pc_even_dir_idx_p1 = pc_even_dir_idx_q + EvenDirBits'(1);
-  assign arm13_dir = pc_short_window ? pc_even_dir_idx_q : pc_even_dir_idx_p1;
+  // Form both sequential indices first so each step select below fits one
+  // LUT per bit.
+  (* keep = "true" *)logic [EvenDirBits-1:0] f0_seq_dir;
+  (* keep = "true" *)logic [EvenDirBits-1:0] collapsed_seq_dir;
+  assign f0_seq_dir = f0_short_window ? pc_even_dir_idx_q : pc_even_dir_idx_p1;
+  assign collapsed_seq_dir = collapsed_short_window ? pc_even_dir_idx_q : pc_even_dir_idx_p1;
 
   // Two-level carry-lookahead increment for PD's late redirect target so the
   // even-bank index never ripples through four serial LUT2 stages.
@@ -270,74 +288,93 @@ module fetch_pc_decoupled #(
     end
   endgenerate
 
-  // Resolve early arms in groups. Backend recovery and the sequential target
-  // are independent of F1 validation. The last group combines spanning and
-  // collapsed targets with the already selected recovery/resteer target.
-  // PD redirect and live F0 BTB retain the final 3:1 selection below. The
-  // entry-policy realignment bit and the page-end bit follow the same grouping.
+  // Resolve early arms in two levels so the late F1 bits select last.
+  // i_f1_collapsed_accept, i_f1_resteer and the resteer target, index and
+  // page-end bit all follow the served-word comparison, so the first level
+  // reads none of them. It forms backend recovery (trap, fence or EX branch)
+  // or else the F0 step, which takes the spanning target or the sequential
+  // window, and separately the collapsed step, which takes the spanning
+  // target, its BTB target or its own sequential window. One select per bit
+  // then takes backend recovery, the resteer or the step
+  // i_f1_collapsed_accept names. A resteer clears the realignment window, so
+  // that bit needs no resteer value and keeps recovery apart from the F0
+  // step. PD redirect and live F0 BTB retain the final 3:1 selection below.
   (* keep = "true" *) logic backend_recovery;
   assign backend_recovery = trap_or_mret || i_fence_i_flush || i_branch_taken;
-  (* keep = "true" *) logic [XLEN-1:0] recovery_or_seq_pc;
-  (* keep = "true" *) logic [EvenDirBits-1:0] recovery_or_seq_dir;
-  logic recovery_or_seq_realign;
-  logic recovery_or_seq_cross;
-  always_comb begin
-    if (trap_or_mret) begin
-      recovery_or_seq_pc      = i_trap_target;
-      recovery_or_seq_dir     = arm1_dir;
-      recovery_or_seq_realign = 1'b1;
-      recovery_or_seq_cross   = page_last_word(i_trap_target);
-    end else if (i_fence_i_flush) begin
-      recovery_or_seq_pc      = i_fence_i_target;
-      recovery_or_seq_dir     = arm2_dir;
-      recovery_or_seq_realign = 1'b1;
-      recovery_or_seq_cross   = page_last_word(i_fence_i_target);
-    end else if (i_branch_taken) begin
-      recovery_or_seq_pc      = i_branch_target;
-      recovery_or_seq_dir     = arm3_dir;
-      recovery_or_seq_realign = !i_ex_redirect_protect;
-      recovery_or_seq_cross   = page_last_word(i_branch_target);
-    end else begin
-      recovery_or_seq_pc = seq_next_pc;
-      recovery_or_seq_dir = arm13_dir;
-      recovery_or_seq_realign =
-          (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2)) ?
-          1'b1 : o_realign_allowed;
-      // A +8 step reaches a page's last word only from the word at offset
-      // 0xFF4. Bit 3 is clear there, so that window cannot be a short one.
-      recovery_or_seq_cross = (pc_q[11:2] == 10'h3FD);
-    end
-  end
+  // Read only under backend_recovery, so the EX branch needs no test of its own.
+  (* keep = "true" *) logic [XLEN-1:0] recovery_pc;
+  (* keep = "true" *) logic [EvenDirBits-1:0] recovery_dir;
+  (* keep = "true" *) logic recovery_realign;
+  (* keep = "true" *) logic recovery_cross;
+  assign recovery_pc = trap_or_mret ? i_trap_target :
+      i_fence_i_flush ? i_fence_i_target : i_branch_target;
+  assign recovery_dir = trap_or_mret ? arm1_dir : i_fence_i_flush ? arm2_dir : arm3_dir;
+  assign recovery_realign = trap_or_mret || i_fence_i_flush || !i_ex_redirect_protect;
+  assign recovery_cross = trap_or_mret ? page_last_word(
+      i_trap_target
+  ) : i_fence_i_flush ? page_last_word(
+      i_fence_i_target
+  ) : page_last_word(
+      i_branch_target
+  );
 
-  (* keep = "true" *) logic [XLEN-1:0] recovery_or_resteer_pc;
-  (* keep = "true" *) logic [EvenDirBits-1:0] recovery_or_resteer_dir;
-  assign recovery_or_resteer_pc = !backend_recovery && i_f1_resteer ?
-      i_f1_resteer_target : recovery_or_seq_pc;
-  assign recovery_or_resteer_dir = !backend_recovery && i_f1_resteer ?
-      arm5_dir : recovery_or_seq_dir;
-  logic recovery_or_resteer_cross;
-  assign recovery_or_resteer_cross = !backend_recovery && i_f1_resteer ?
-      resteer_cross : recovery_or_seq_cross;
-  (* keep = "true" *)logic early_recovery;
-  (* keep = "true" *)logic collapsed_taken;
-  assign early_recovery  = backend_recovery || i_f1_resteer;
-  assign collapsed_taken = i_f1_collapsed_accept && i_collapsed_btb_taken;
+  logic seq_realign;
+  (* keep = "true" *)logic seq_cross;
+  (* keep = "true" *)logic span_cross;
+  (* keep = "true" *)logic collapsed_cross;
+  assign seq_realign =
+      (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2)) ||
+      o_realign_allowed;
+  // A +8 step reaches a page's last word only from the word at offset
+  // 0xFF4. Bit 3 is clear there, so that window cannot be a short one.
+  assign seq_cross = (pc_q[11:2] == 10'h3FD);
+  assign span_cross = page_last_word(i_span_btb_target);
+  assign collapsed_cross = page_last_word(i_collapsed_btb_target);
+
+  (* keep = "true" *) logic [XLEN-1:0] recovery_or_f0_pc;
+  (* keep = "true" *) logic [EvenDirBits-1:0] recovery_or_f0_dir;
+  (* keep = "true" *) logic recovery_or_f0_cross;
+  (* keep = "true" *) logic f0_step_realign;
+  assign recovery_or_f0_pc = backend_recovery ? recovery_pc :
+      i_f0_span_btb_fire ? i_span_btb_target : f0_seq_next_pc;
+  assign recovery_or_f0_dir = backend_recovery ? recovery_dir :
+      i_f0_span_btb_fire ? i_span_btb_even_dir_idx : f0_seq_dir;
+  assign recovery_or_f0_cross = backend_recovery ? recovery_cross :
+      i_f0_span_btb_fire ? span_cross : seq_cross;
+  assign f0_step_realign = i_f0_span_btb_fire ? !i_early_entry_protect : seq_realign;
+
+  (* keep = "true" *) logic [XLEN-1:0] collapsed_step_pc;
+  (* keep = "true" *) logic [EvenDirBits-1:0] collapsed_step_dir;
+  (* keep = "true" *) logic collapsed_step_realign;
+  (* keep = "true" *) logic collapsed_step_cross;
+  assign collapsed_step_pc = i_collapsed_span_btb_fire ? i_span_btb_target :
+      i_collapsed_btb_taken ? i_collapsed_btb_target : collapsed_seq_next_pc;
+  assign collapsed_step_dir = i_collapsed_span_btb_fire ? i_span_btb_even_dir_idx :
+      i_collapsed_btb_taken ? i_collapsed_btb_even_dir_idx : collapsed_seq_dir;
+  assign collapsed_step_realign = i_collapsed_span_btb_fire || i_collapsed_btb_taken ?
+      !i_early_entry_protect : seq_realign;
+  assign collapsed_step_cross = i_collapsed_span_btb_fire ? span_cross :
+      i_collapsed_btb_taken ? collapsed_cross : seq_cross;
 
   logic [XLEN-1:0] early_next_pc_comb;
   logic [EvenDirBits-1:0] early_even_dir_comb;
-  assign early_next_pc_comb = !early_recovery && span_btb_fire ? i_span_btb_target :
-      !early_recovery && collapsed_taken ? i_collapsed_btb_target : recovery_or_resteer_pc;
-  assign early_even_dir_comb = !early_recovery && span_btb_fire ? i_span_btb_even_dir_idx :
-      !early_recovery && collapsed_taken ? i_collapsed_btb_even_dir_idx : recovery_or_resteer_dir;
   logic early_next_realign_comb;
-  assign early_next_realign_comb = !early_recovery && (span_btb_fire || collapsed_taken) ?
-      !i_early_entry_protect : (!backend_recovery && i_f1_resteer ? 1'b0 : recovery_or_seq_realign);
   logic early_next_cross_comb;
-  assign early_next_cross_comb = !early_recovery && span_btb_fire ? page_last_word(
-      i_span_btb_target
-  ) : !early_recovery && collapsed_taken ? page_last_word(
-      i_collapsed_btb_target
-  ) : recovery_or_resteer_cross;
+  assign early_next_pc_comb = !backend_recovery && i_f1_resteer ? i_f1_resteer_target :
+      !backend_recovery && i_f1_collapsed_accept ? collapsed_step_pc : recovery_or_f0_pc;
+  assign early_even_dir_comb = !backend_recovery && i_f1_resteer ? arm5_dir :
+      !backend_recovery && i_f1_collapsed_accept ? collapsed_step_dir : recovery_or_f0_dir;
+  assign early_next_realign_comb = backend_recovery ? recovery_realign :
+      !i_f1_resteer && (i_f1_collapsed_accept ? collapsed_step_realign : f0_step_realign);
+  assign early_next_cross_comb = !backend_recovery && i_f1_resteer ? resteer_cross :
+      !backend_recovery && i_f1_collapsed_accept ? collapsed_step_cross : recovery_or_f0_cross;
+
+  // Only the entry-protection cover in if_prediction_walk_past_formal reads
+  // these.
+  logic early_recovery;
+  logic collapsed_taken;
+  assign early_recovery  = backend_recovery || i_f1_resteer;
+  assign collapsed_taken = i_f1_collapsed_accept && i_collapsed_btb_taken;
 
   (* keep = "true" *) logic [XLEN-1:0] early_next_pc;
   (* keep = "true" *) logic [EvenDirBits-1:0] early_even_dir;
@@ -453,8 +490,8 @@ module fetch_pc_decoupled #(
     for (int unsigned k = 0; k < NPcArms; k++) o_npc_val[k] = npc_val[k];
   end
 
-  // recovery_or_seq_cross, and if_stage's resteer page-end bit, rely on a
-  // short window having bit 3 set.
+  // seq_cross, and if_stage's resteer page-end bit, rely on a short window
+  // having bit 3 set.
   if (FETCH_LINE_BYTES < 16) begin : gen_invalid_fetch_line_bytes
     $fatal(1, "fetch_pc_decoupled: the sequential page-end bit needs FETCH_LINE_BYTES >= 16");
   end
