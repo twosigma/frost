@@ -242,14 +242,45 @@ module fetch_pc_decoupled #(
     calc_even_dir = addr[BIM_BITS:3] + EvenDirBits'(addr[2]);
   endfunction
 
-  logic [EvenDirBits-1:0] arm1_dir;
-  logic [EvenDirBits-1:0] arm2_dir;
-  logic [EvenDirBits-1:0] arm3_dir;
+  // calc_even_dir as a carry-lookahead sum: bit k flips when address bits
+  // k+2..2 are all set. Bits 5 and up read the AND of bits 7:2 from c5, so
+  // no carry passes from bit to bit.
+  function automatic logic [EvenDirBits-1:0] cla_even_dir(input logic [XLEN-1:0] addr,
+                                                          input logic c5);
+    logic carry;
+    for (int unsigned k = 0; k < EvenDirBits; k++) begin
+      carry = (k < 5) ? 1'b1 : c5;
+      for (int unsigned j = ((k < 5) ? 2 : 8); j <= k + 2; j++) carry = carry & addr[j];
+      cla_even_dir[k] = addr[k+3] ^ carry;
+    end
+  endfunction
+
+  // Each backend target forms its own index, from a kept carry into bit 5,
+  // and recovery_dir selects among the finished indices. A single
+  // incrementer shared behind that select would chain one LUT per address
+  // bit through the select inputs.
+  (* keep = "true" *)logic [EvenDirBits-1:0] arm1_dir;
+  (* keep = "true" *)logic [EvenDirBits-1:0] arm2_dir;
+  (* keep = "true" *)logic [EvenDirBits-1:0] arm3_dir;
   logic [EvenDirBits-1:0] arm4_dir;
   logic [EvenDirBits-1:0] arm5_dir;
-  assign arm1_dir = calc_even_dir(i_trap_target);
-  assign arm2_dir = calc_even_dir(i_fence_i_target);
-  assign arm3_dir = calc_even_dir(i_branch_target);
+  generate
+    if (EvenDirBits > 5) begin : gen_backend_dir_cla
+      (* keep = "true" *)logic arm1_c5;
+      (* keep = "true" *)logic arm2_c5;
+      (* keep = "true" *)logic arm3_c5;
+      assign arm1_c5  = &i_trap_target[7:2];
+      assign arm2_c5  = &i_fence_i_target[7:2];
+      assign arm3_c5  = &i_branch_target[7:2];
+      assign arm1_dir = cla_even_dir(i_trap_target, arm1_c5);
+      assign arm2_dir = cla_even_dir(i_fence_i_target, arm2_c5);
+      assign arm3_dir = cla_even_dir(i_branch_target, arm3_c5);
+    end else begin : gen_backend_dir_plain
+      assign arm1_dir = calc_even_dir(i_trap_target);
+      assign arm2_dir = calc_even_dir(i_fence_i_target);
+      assign arm3_dir = calc_even_dir(i_branch_target);
+    end
+  endgenerate
   assign arm5_dir = PRECOMPUTED_RESTEER_DIR ? i_f1_resteer_even_dir_idx : calc_even_dir(
       i_f1_resteer_target
   );
