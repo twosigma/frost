@@ -159,17 +159,18 @@ jobs:
   #
   # Every step has a time limit of its own. The existing setup steps' limits
   # are at least three times their earlier measured maxima (2.75 minutes
-  # at most); swap setup gets five minutes of its own. The run step keeps
-  # 265 minutes: the longest of the recent passing steps was 200m25s (job
+  # at most). Swap setup gets five minutes, and the Docker image load gets
+  # 15 minutes. The run step keeps 265 minutes for synthesis and
+  # floorplanning. The longest of the recent passing steps was 200m25s (job
   # 142624736508), leaving 64m35s, about 32%, for swapping and other growth.
   # Heavier swapping has not yet been measured. The steps after the run
-  # take seconds. The job's 320 minutes are the sum of the steps' limits
+  # take seconds. The job's 330 minutes are the sum of the steps' limits
   # plus four for the runner's own setup and completion.
   asic-flow-synth:
     name: ASIC Flow (synthesis and floorplan)
     runs-on: ubuntu-26.04
     needs: build-docker
-    timeout-minutes: 320
+    timeout-minutes: 330
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -205,7 +206,7 @@ jobs:
           path: /tmp
 
       - name: Load Docker image
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: |
           docker load --input /tmp/frost-dev.tar
           rm -f /tmp/frost-dev.tar

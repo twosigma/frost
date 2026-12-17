@@ -3113,7 +3113,7 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [build-docker, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && !inputs.toggle_coverage }}
-    timeout-minutes: ${{ matrix.job_minutes || 140 }}
+    timeout-minutes: ${{ matrix.job_minutes || 150 }}
     strategy:
       fail-fast: false
       max-parallel: ${{ github.event_name == 'push' && 7 || 256 }}
@@ -3137,7 +3137,7 @@ jobs:
           name: frost-docker-image
           path: /tmp
       - name: Load Docker image
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: |
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
