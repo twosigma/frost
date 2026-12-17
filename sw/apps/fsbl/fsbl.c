@@ -62,6 +62,7 @@
 /* DRAM layout */
 #define DRAM_BASE_ADDR 0x80000000UL
 #define DRAM_SIZE_BYTES 0x80000000UL /* 2 GiB on VCU118 */
+#define DRAM_BLOCK_BYTES 64UL
 #define DRAM_OPENSBI_ADDR 0x80000000UL
 #define DRAM_UBOOT_ADDR 0x80200000UL
 #define DRAM_DTB_ADDR 0x82200000UL
@@ -162,6 +163,18 @@ static void dram_zero_region(uintptr_t start, uint32_t num_bytes)
     }
 }
 
+static void dram_flush_probes(void)
+{
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    for (uintptr_t offset = 0; offset < DRAM_SIZE_BYTES;
+         offset = offset ? offset << 1 : DRAM_BLOCK_BYTES) {
+        uintptr_t addr = DRAM_BASE_ADDR + offset;
+        /* cbo.flush writes back and invalidates the block through the last-level cache. */
+        __asm__ volatile(".insn i 0x0f, 2, x0, %0, 2" : : "r"(addr) : "memory");
+    }
+    __asm__ volatile("fence rw, rw" ::: "memory");
+}
+
 static void dram_init_and_verify(void)
 {
     uart_puts("[FSBL] Waiting for DDR4 MIG calibration and hardware ECC scrub...\n");
@@ -170,39 +183,32 @@ static void dram_init_and_verify(void)
     }
     uart_printf("[FSBL] DDR4 controller ready (SYS_STATUS=0x%08x)\n", BOOT_SYS_STATUS_REG);
 
-    /* Address uniqueness & data bus verification across 2 GiB DDR4 aperture */
-    static const uint64_t test_offsets[] = {0x00000000ULL,
-                                            0x00100000ULL,
-                                            0x00200000ULL,
-                                            0x01000000ULL,
-                                            0x04000000ULL,
-                                            0x10000000ULL,
-                                            0x20000000ULL,
-                                            0x40000000ULL};
-    const uint32_t num_pts = sizeof(test_offsets) / sizeof(test_offsets[0]);
-
-    for (uint32_t i = 0; i < num_pts; i++) {
-        volatile uint64_t *ptr =
-            (volatile uint64_t *) (uintptr_t) (DRAM_BASE_ADDR + test_offsets[i]);
-        uint64_t pattern = 0xA5A55A5AF00DCAFEULL ^ (DRAM_BASE_ADDR + test_offsets[i]);
-        *ptr = pattern;
+    /* Tag the base block and one block for each DDR address bit above it. */
+    for (uintptr_t offset = 0; offset < DRAM_SIZE_BYTES;
+         offset = offset ? offset << 1 : DRAM_BLOCK_BYTES) {
+        uintptr_t addr = DRAM_BASE_ADDR + offset;
+        *(volatile uint64_t *) addr = 0xA5A55A5AF00DCAFEULL ^ addr;
     }
-    __asm__ volatile("fence rw, rw" ::: "memory");
+    dram_flush_probes();
 
-    for (uint32_t i = 0; i < num_pts; i++) {
-        volatile uint64_t *ptr =
-            (volatile uint64_t *) (uintptr_t) (DRAM_BASE_ADDR + test_offsets[i]);
-        uint64_t expected = 0xA5A55A5AF00DCAFEULL ^ (DRAM_BASE_ADDR + test_offsets[i]);
-        uint64_t actual = *ptr;
+    for (uintptr_t offset = 0; offset < DRAM_SIZE_BYTES;
+         offset = offset ? offset << 1 : DRAM_BLOCK_BYTES) {
+        uintptr_t addr = DRAM_BASE_ADDR + offset;
+        uint64_t expected = 0xA5A55A5AF00DCAFEULL ^ addr;
+        uint64_t actual = *(volatile uint64_t *) addr;
         if (actual != expected) {
             uart_printf("[FSBL] DRAM verify failed @ 0x%08x: exp=0x%016llx got=0x%016llx\n",
-                        (uint32_t) (DRAM_BASE_ADDR + test_offsets[i]),
+                        (uint32_t) addr,
                         (unsigned long long) expected,
                         (unsigned long long) actual);
             fsbl_halt("DDR4 memory verification failed");
         }
-        *ptr = 0ULL;
     }
+
+    for (uintptr_t offset = 0; offset < DRAM_SIZE_BYTES;
+         offset = offset ? offset << 1 : DRAM_BLOCK_BYTES)
+        *(volatile uint64_t *) (DRAM_BASE_ADDR + offset) = 0;
+    dram_flush_probes();
 
     /* Zero-initialize OpenSBI, U-Boot, and DTB DRAM regions */
     dram_zero_region(DRAM_OPENSBI_ADDR, 0x00040000u); /* 256 KiB */
@@ -210,7 +216,7 @@ static void dram_init_and_verify(void)
     dram_zero_region(DRAM_DTB_ADDR, 0x00020000u);     /* 128 KiB */
     __asm__ volatile("fence rw, rw" ::: "memory");
 
-    uart_puts("[FSBL] DDR4 2 GiB @ 0x80000000 verified and boot regions scrubbed.\n");
+    uart_puts("[FSBL] DDR4 address probes passed; boot regions scrubbed.\n");
 }
 
 static uintptr_t

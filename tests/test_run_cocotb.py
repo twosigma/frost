@@ -3429,8 +3429,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="irq_take_hold_test",
         nic_mac_clocks=False,
-        description="Machine timer interrupts are taken promptly in device store "
-        "loops and during an LR/SC increment loop, and every increment lands once",
+        description="Bounded timer takes in device store loops and before a deferred "
+        "uncached BRAM SC, exact BRAM writes, and a cached on-chip LR/SC control",
         extra_env=(("COCOTB_MAX_CYCLES", "400000"),),
     ),
     # The hardware's L2 reset sweep (SIM_FAST_MAINT=0) runs while the program
@@ -3582,7 +3582,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         description=(
             "Scalar OpenSBI boot, SBI services, SRST presence, unsupported shutdown and "
-            "delegated APLIC interrupts, exact DBCN output and misaligned store guards "
+            "delegated APLIC interrupts, exact DBCN output, raw PMU event info and "
+            "guarded misaligned accesses including half-precision loads and stores "
             "(fixed memory layout)"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "20000000"),),
@@ -3629,7 +3630,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         description=(
             "Scalar OpenSBI boot, SBI services, SRST presence and unsupported shutdown, "
-            "with checked DBCN output and OpenSBI emulating guarded misaligned accesses "
+            "with checked DBCN output, raw PMU event info and OpenSBI emulating guarded "
+            "misaligned accesses including half-precision loads and stores "
             "(no misaligned-access engine)"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "20000000"),),
@@ -7442,6 +7444,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_top_writethrough": CocotbRunConfig(
         unit_shard="d",
         python_test_module=(
+            "cocotb_tests.integration.test_cpu_top_irq_arrival,"
             "cocotb_tests.integration.test_cpu_top_interrupts,"
             "cocotb_tests.integration.test_cpu_top,"
             "cocotb_tests.integration.test_cpu_top_store_amo,"
@@ -7452,7 +7455,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
         "buffered stores, fences, reset, precise atomic and debug-slice errors, "
-        "Svpbmt BRAM accesses, interrupt entry around WFI and atomics, split fetch faults, "
+        "Svpbmt BRAM accesses, deterministic timer arrivals across ROB heads and store "
+        "buffer occupancies, interrupt entry around WFI and atomics, split fetch faults, "
         "compressed trap holds, write-buffer ordering, L0 invalidation and forwarding",
         verilator_extra_args=(
             "--assert",
