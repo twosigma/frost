@@ -1097,10 +1097,10 @@ module immu #(
       if (!$isunknown({i_pc, i_pc_page_cross})) begin
         p_pc_page_cross_input : assert (i_pc_page_cross == (&i_pc[11:2]));
       end
-      if (!$isunknown({i_active, i_pc, o_pa1}) && !i_active) begin
+      if (!$isunknown({i_active, i_pc, i_pc_page_cross, o_pa1}) && !i_active) begin
         p_bare_pa1_exact : assert (o_pa1 == bare_pa1);
       end
-      if (!$isunknown({o_pa1, pa1_live_ref})) begin
+      if (!$isunknown({i_active, i_pc, i_pc_page_cross, key_cross_q, o_pa1, pa1_live_ref})) begin
         p_pa1_live_select_exact : assert (o_pa1 == pa1_live_ref);
       end
       if (!$isunknown({translated_split, translated_split_ref})) begin

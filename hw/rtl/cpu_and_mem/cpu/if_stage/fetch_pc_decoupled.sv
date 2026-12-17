@@ -456,8 +456,7 @@ module fetch_pc_decoupled #(
   // recovery_or_seq_cross, and if_stage's resteer page-end bit, rely on a
   // short window having bit 3 set.
   if (FETCH_LINE_BYTES < 16) begin : gen_invalid_fetch_line_bytes
-    initial
-      $fatal(1, "fetch_pc_decoupled: the sequential page-end bit needs FETCH_LINE_BYTES >= 16");
+    $fatal(1, "fetch_pc_decoupled: the sequential page-end bit needs FETCH_LINE_BYTES >= 16");
   end
 
 `ifndef SYNTHESIS
