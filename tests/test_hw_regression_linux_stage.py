@@ -2251,7 +2251,7 @@ FLASH_BOOT_TRANSCRIPT = (
     + "FROST 2nd-Stage Bootloader (FSBL) v1.0 (SRAM @ 0x00004000)\n"
     "[FSBL] Waiting for DDR4 MIG calibration and hardware ECC scrub...\n"
     "[FSBL] DDR4 controller ready (SYS_STATUS=0x46520300)\n"
-    "[FSBL] DDR4 2 GiB @ 0x80000000 verified and boot regions scrubbed.\n"
+    "[FSBL] DDR4 address probes passed; boot regions scrubbed.\n"
     "[FSBL] Loading      OpenSBI ( 267864 bytes) flash 0x04100020 -> DRAM 0x80000000..."
     " CRC OK (0x01234567)\n"
     "[FSBL] Loading   DeviceTree (   3416 bytes) flash 0x04200020 -> DRAM 0x82200000..."
@@ -5940,7 +5940,7 @@ def test_linux_dtb_option_env_preflight_and_cli_dispatch(
     """--linux-dtb and FROST_LINUX_DTB validate the DTB and forward it to the loader."""
     root, environment = prepared
     dtb = tmp_path / "custom.dtb"
-    dtb.write_bytes(_valid_dtb_bytes())
+    dtb.write_bytes(_build_fdt_with_cpu_isa("rv64imafdcv_zvl256b", ("v", "zvl256b")))
 
     # Env resolution and loader_env forwarding.
     base_env = {hw.LINUX_NFSROOT_ENV: NFSROOT, hw.LINUX_IP_ENV: BOARD_IP}
@@ -6022,9 +6022,11 @@ def _build_fdt_with_cpu_isa(isa_str: str, ext_list: tuple[str, ...]) -> bytes:
         rem = len(data) & 3
         return data if rem == 0 else data + b"\x00" * (4 - rem)
 
-    strings = b"riscv,isa\x00riscv,isa-extensions\x00"
+    strings = b"riscv,isa\x00riscv,isa-extensions\x00device_type\x00reg\x00"
     off_isa = 0
     off_ext = len(b"riscv,isa\x00")
+    off_type = strings.index(b"device_type")
+    off_reg = strings.index(b"reg\x00")
     val_isa = isa_str.encode("ascii") + b"\x00"
     val_ext = b"".join(tok.encode("ascii") + b"\x00" for tok in ext_list)
 
@@ -6035,6 +6037,9 @@ def _build_fdt_with_cpu_isa(isa_str: str, ext_list: tuple[str, ...]) -> bytes:
         pad4(b"cpus\x00"),
         struct.pack(">I", 1),
         pad4(b"cpu@0\x00"),
+        struct.pack(">3I", 3, 4, off_type),
+        b"cpu\x00",
+        struct.pack(">4I", 3, 4, off_reg, 0),
         struct.pack(">3I", 3, len(val_isa), off_isa),
         pad4(val_isa),
         struct.pack(">3I", 3, len(val_ext), off_ext),

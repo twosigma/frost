@@ -3582,7 +3582,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         description=(
             "Scalar OpenSBI boot, SBI services, SRST presence, unsupported shutdown and "
-            "delegated APLIC interrupts, exact DBCN output and misaligned store guards "
+            "delegated APLIC interrupts, exact DBCN output, raw PMU event info and "
+            "guarded misaligned accesses including half-precision loads and stores "
             "(fixed memory layout)"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "20000000"),),
@@ -3629,7 +3630,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         description=(
             "Scalar OpenSBI boot, SBI services, SRST presence and unsupported shutdown, "
-            "with checked DBCN output and OpenSBI emulating guarded misaligned accesses "
+            "with checked DBCN output, raw PMU event info and OpenSBI emulating guarded "
+            "misaligned accesses including half-precision loads and stores "
             "(no misaligned-access engine)"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "20000000"),),

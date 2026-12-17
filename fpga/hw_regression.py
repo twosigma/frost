@@ -104,6 +104,7 @@ from sweep_coremark_pro import (  # noqa: E402
     serial_holders,
 )
 from vcu118_metadata import (  # noqa: E402
+    fdt_cpu_isa_info,
     read_vcu118_bitstream_metadata,
     verify_dtb_vector_config,
 )
@@ -2161,71 +2162,14 @@ def _max_zvl_vlenb_from_tokens(tokens: list[str]) -> int | None:
 
 
 def dtb_isa_vlenb(dtb: Path) -> int | None:
-    """Return the ``vlenb`` implied by ``zvl<N>b`` in a DTB's ``/cpus/cpu@0``, or None."""
+    """Return the ``vlenb`` advertised by enabled hart 0, or None."""
     try:
-        blob = dtb.read_bytes()
-    except OSError:
+        info = fdt_cpu_isa_info(dtb.read_bytes())
+    except (OSError, ValueError):
         return None
-    if len(blob) < 40:
-        return None
-    magic, totalsize, off_struct, off_strings, _, _, _, _, size_strings, size_struct = (
-        struct.unpack_from(">10I", blob, 0)
+    return _max_zvl_vlenb_from_tokens(
+        (info["isa_tokens"] or []) + (info["ext_tokens"] or [])
     )
-    if (
-        magic != 0xD00DFEED
-        or totalsize != len(blob)
-        or off_struct + size_struct > totalsize
-        or off_strings + size_strings > totalsize
-    ):
-        return None
-    pos = off_struct
-    end = off_struct + size_struct
-    stack: list[str] = []
-    tokens: list[str] = []
-    while pos + 4 <= end:
-        (tag,) = struct.unpack_from(">I", blob, pos)
-        pos += 4
-        if tag == 1:  # FDT_BEGIN_NODE
-            nul = blob.find(b"\x00", pos, end)
-            if nul < 0:
-                break
-            stack.append(blob[pos:nul].decode("ascii", errors="ignore"))
-            pos = (nul + 4) & ~3
-        elif tag == 2:  # FDT_END_NODE
-            if stack:
-                stack.pop()
-        elif tag == 3:  # FDT_PROP
-            if pos + 8 > end:
-                break
-            prop_len, nameoff = struct.unpack_from(">2I", blob, pos)
-            pos += 8
-            val = blob[pos : pos + prop_len]
-            pos = (pos + prop_len + 3) & ~3
-            if len(stack) == 3 and stack[1] == "cpus" and stack[2].startswith("cpu"):
-                str_end = blob.find(
-                    b"\x00", off_strings + nameoff, off_strings + size_strings
-                )
-                if str_end < 0:
-                    continue
-                pname = blob[off_strings + nameoff : str_end].decode(
-                    "ascii", errors="ignore"
-                )
-                if pname == "riscv,isa-extensions":
-                    tokens.extend(
-                        part.decode("ascii", errors="ignore")
-                        for part in val.split(b"\x00")
-                        if part
-                    )
-                elif pname == "riscv,isa":
-                    isa = val.split(b"\x00", 1)[0].decode("ascii", errors="ignore")
-                    tokens.extend(isa.split("_")[1:])
-        elif tag == 4:  # FDT_NOP
-            continue
-        elif tag == 9:  # FDT_END
-            break
-        else:
-            break
-    return _max_zvl_vlenb_from_tokens(tokens)
 
 
 def resolve_isa_vlenb(
@@ -4351,7 +4295,6 @@ def _main() -> int:
                                 expected_vector=expected_linux_vector,
                                 expected_vlen=expected_linux_vlen,
                                 source=f"linux_dtb ({linux_root.dtb})",
-                                require_cpu_isa=False,
                             )
                         except (OSError, ValueError) as error:
                             parser.error(str(error))

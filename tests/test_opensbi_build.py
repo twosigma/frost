@@ -61,9 +61,7 @@ def revision(source: Path, message: str) -> None:
     git(source, "update-ref", "HEAD", commit)
 
 
-@pytest.fixture
-def builder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """Load the helper with fake tools; each make requires an empty output tree."""
+def _load_builder() -> ModuleType:
     spec = importlib.util.spec_from_file_location(
         "opensbi_build", ROOT / "linux/opensbi_build.py"
     )
@@ -74,20 +72,30 @@ def builder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
         spec.loader.exec_module(helper)
     finally:
         sys.path[:] = saved_path
+    return helper
+
+
+@pytest.fixture
+def builder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Load the helper with fake tools. Each make requires an empty output tree."""
+    helper = _load_builder()
     source = tmp_path / "source"
     source.mkdir()
     (source / "Makefile").write_text("all:\n")
     (source / "driver.c").write_text("driver one\n")
+    (source / "platform.c").write_text("before patch\n")
     git(source, "init", "-q")
     git(source, "add", ".")
     revision(source, "first")
     config = tmp_path / "defconfig"
     config.write_text("CONFIG_DRIVER=y\n")
-    monkeypatch.setattr(helper, "OPENSBI_DIR", source)
-    monkeypatch.setattr(
-        helper, "GENERIC_CONFIGS_DIR", source / "platform/generic/configs"
+    patch = tmp_path / "opensbi.patch"
+    patch.write_text(
+        "--- a/platform.c\n+++ b/platform.c\n@@ -1 +1 @@\n-before patch\n+after patch\n"
     )
+    monkeypatch.setattr(helper, "OPENSBI_DIR", source)
     monkeypatch.setattr(helper, "FROST_DEFCONFIG", config)
+    monkeypatch.setattr(helper, "FROST_PATCH", patch)
     script = tmp_path / "builder.py"
     script.write_bytes((ROOT / "linux/opensbi_build.py").read_bytes())
     helper.__file__ = str(script)
@@ -104,6 +112,7 @@ def builder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
         "import sys\n"
         "from pathlib import Path\n"
         "out = Path(next(a[2:] for a in sys.argv if a.startswith('O=')))\n"
+        "assert Path('platform.c').read_text().startswith('after patch')\n"
         "assert not (out / 'old.o').exists(), 'incremental output was reused'\n"
         "assert not (out / '.frost-build.json').exists()\n"
         "with (out.parent / 'make-calls').open('a') as log: log.write('make\\n')\n"
@@ -118,6 +127,60 @@ def builder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     return helper
 
 
+@pytest.mark.skipif(
+    not shutil.which("spike") or not shutil.which("riscv64-linux-gcc"),
+    reason="needs Spike and the RV64 Linux toolchain",
+)
+def test_firmware_pmu_and_halfword_traps(tmp_path: Path) -> None:
+    """Execute the patched PMU and scalar trap handlers with real RV64 registers."""
+    helper = _load_builder()
+    if not (helper.OPENSBI_DIR / "Makefile").is_file():
+        pytest.skip("OpenSBI submodule is not checked out")
+    source = tmp_path / "opensbi"
+    helper.stage_source(
+        source, helper.FROST_PATCH.read_bytes(), helper.build_environment()
+    )
+    fixture = tmp_path / "probe.c"
+    shutil.copyfile(ROOT / "tests/fixtures/opensbi_firmware_probe.c.in", fixture)
+    spike_harness = ROOT / "sw/apps/strings_test"
+    elf = tmp_path / "probe.elf"
+    subprocess.run(
+        [
+            "riscv64-linux-gcc",
+            "-march=rv64imafdc_zicsr_zifencei",
+            "-mabi=lp64d",
+            "-O2",
+            "-mcmodel=medany",
+            "-nostdlib",
+            "-static",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-mno-relax",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-Wl,--gc-sections,--no-relax,--build-id=none",
+            "-I",
+            source / "include",
+            "-I",
+            source / "lib/sbi",
+            "-T",
+            spike_harness / "memcpy_host.ld",
+            spike_harness / "memcpy_host_start.S",
+            fixture,
+            source / "lib/sbi/riscv_hardfp.S",
+            source / "lib/sbi/sbi_string.c",
+            "-o",
+            elf,
+        ],
+        check=True,
+        timeout=30,
+    )
+    result = subprocess.run(
+        ["spike", "--isa=rv64imafdc_zicsr_zifencei", elf], timeout=30
+    )
+    assert result.returncode == 0, f"PMU/FLH/FSH failure mask {result.returncode:#x}"
+
+
 def test_unchanged_inputs_reuse_firmware(builder: ModuleType, tmp_path: Path) -> None:
     """A repeated invocation preserves intermediates and firmware timestamps."""
     out = tmp_path / "out"
@@ -126,12 +189,14 @@ def test_unchanged_inputs_reuse_firmware(builder: ModuleType, tmp_path: Path) ->
     assert builder.build(out, "riscv64-linux-", 8, verbose=True) == firmware
     assert firmware.stat().st_mtime_ns == before
     assert (tmp_path / "make-calls").read_text().splitlines() == ["make"]
+    assert (builder.OPENSBI_DIR / "platform.c").read_text() == "before patch\n"
 
 
 @pytest.mark.parametrize(
     "change",
     [
         "defconfig",
+        "patch",
         "revision",
         "tracked",
         "staged",
@@ -185,6 +250,11 @@ def test_changed_input_discards_intermediates(
         os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
         if change == "staged":
             git(source, "add", "driver.c")
+    elif change == "patch":
+        patch = builder.FROST_PATCH
+        old = patch.stat()
+        patch.write_text(patch.read_text().replace("+after patch", "+after patch v2"))
+        os.utime(patch, ns=(old.st_atime_ns, old.st_mtime_ns))
     elif change == "untracked":
         (source / "added.c").write_text("driver two\n")
     elif change == "untracked_edit":
@@ -283,7 +353,7 @@ def test_concurrent_callers_build_once(builder: ModuleType, tmp_path: Path) -> N
 
 def test_refuse_to_delete_build_inputs(builder: ModuleType, tmp_path: Path) -> None:
     """An invalid output path must not remove its own sources or configuration."""
-    with pytest.raises(SystemExit, match="contains build inputs"):
+    with pytest.raises(SystemExit, match="overlaps build inputs"):
         builder.build(tmp_path, "riscv64-linux-", 1)
     assert (builder.OPENSBI_DIR / "driver.c").exists()
 
@@ -520,9 +590,6 @@ def test_checkout_under_a_linked_parent_builds_and_reuses(
     alias = tmp_path / "linked"
     alias.symlink_to(tmp_path)
     monkeypatch.setattr(builder, "OPENSBI_DIR", alias / "source")
-    monkeypatch.setattr(
-        builder, "GENERIC_CONFIGS_DIR", alias / "source/platform/generic/configs"
-    )
     monkeypatch.setattr(builder, "FROST_DEFCONFIG", alias / "defconfig")
     monkeypatch.setattr(builder, "__file__", str(alias / "builder.py"))
     out = alias / "out"
