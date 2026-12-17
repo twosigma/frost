@@ -1435,6 +1435,7 @@ module coherence_l1d #(
       .i_acquire_ep(acq_ep_q),
       .i_acquire_pair(pair_acquire_q),
       .i_merge_claim(merge_claim),
+      .i_head_miss(pending_q && pending_miss_q),
       .i_read_index(store_selected_q),
       .o_ready(store_credit),
       .o_done(store_ack),

@@ -60,6 +60,8 @@ module coherence_store_buffer #(
     // queue's claim, registered with the last write or presented with this
     // cycle's write), so a full buffer still grants credit for it.
     input logic i_merge_claim = 1'b0,
+    // The head record's lookup found no Modified line (registered).
+    input logic i_head_miss = 1'b0,
     // Selected-record index for reading its stored byte mask (GetM payload).
     input logic [IndexBits-1:0] i_read_index = '0,
     output logic o_ready,
@@ -133,6 +135,13 @@ module coherence_store_buffer #(
   // other sector: the new upper sector of a lower record.
   wire alloc_upper = o_count != 0 && !zero_in && i_addr[5] && !youngest_addr_q[0] &&
       youngest_addr_q[SectorBits-1:1] == i_addr[ADDR_WIDTH-1:6];
+  // Compare 64-byte lines within one 4 KiB page. The step wraps within
+  // that page, so its last line followed by its first also counts as a run.
+  localparam int unsigned LineBits = ADDR_WIDTH - 6;
+  localparam int unsigned StepBits = LineBits < 6 ? LineBits : 6;
+  wire [StepBits-1:0] line_step = i_addr[6+:StepBits] - youngest_addr_q[1+:StepBits];
+  wire continues = line_step <= StepBits'(1) &&
+      (i_addr[ADDR_WIDTH-1:6] >> StepBits) == (youngest_addr_q[SectorBits-1:1] >> StepBits);
   logic [ADDR_WIDTH-1:0] twin_addr_q;
   logic [TAG_BITS-1:0] twin_tag_q;
   assign youngest = next_q - IndexBits'(1);
@@ -189,9 +198,33 @@ module coherence_store_buffer #(
   // and holding one write.
   // The arriving strobe selects between the two precomputed space decisions.
   (* keep = "true" *) wire space_idle, space_after_push;
-  assign space_idle = !twin_pending && o_count < CountBits'(RECORDS);
-  assign space_after_push = space_idle && !zero_in &&
-      (o_count != CountBits'(RECORDS - 1) || (FULL_LINE && i_merge_claim));
+  // Keep scattered stores where they can forward while older misses delay
+  // installation. A claim or the last allocation's run bit permits deeper
+  // credit. Only the idle case can use the youngest record's full flag, as
+  // an arriving write may change it. Keep the address compare off o_ready.
+  // Each head miss restarts the interval of 1,024 quiet cycles.
+  localparam int unsigned ShallowRecords = RECORDS < 4 ? RECORDS : 4;
+  localparam int unsigned QuietBits = 10;
+  logic run_q, quiet_q;
+  logic [QuietBits-1:0] quiet_count_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      run_q <= 1'b0;
+      quiet_q <= 1'b1;
+      quiet_count_q <= '0;
+    end else begin
+      if (allocate) run_q <= continues;
+      quiet_q <= !i_head_miss && (quiet_q || &quiet_count_q);
+      quiet_count_q <= i_head_miss ? '0 : quiet_count_q + QuietBits'(1);
+    end
+  end
+  wire claim = FULL_LINE && i_merge_claim;
+  wire deep = run_q || quiet_q;
+  assign space_idle = !twin_pending && o_count < CountBits'(RECORDS) &&
+      (o_count < CountBits'(ShallowRecords) || deep || full_q[youngest] || claim);
+  assign space_after_push = !twin_pending && !zero_in && o_count < CountBits'(RECORDS) &&
+      (claim || o_count < CountBits'(ShallowRecords - 1) ||
+       (deep && o_count != CountBits'(RECORDS - 1)));
   assign o_ready = merge_ready || (i_push ? space_after_push : space_idle);
 
   // Payload write path shared across distributed RAMs and youngest trackers.

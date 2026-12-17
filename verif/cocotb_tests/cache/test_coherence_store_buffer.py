@@ -21,6 +21,11 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Timer
 
+# Past this many records a scattered write waits while the head misses.
+SHALLOW_RECORDS = 4
+# Cycles without a head miss before scattered writes may use every record.
+QUIET_CYCLES = 1024
+
 
 @dataclass
 class Record:
@@ -46,6 +51,8 @@ class Buffer:
         self.records: list[Record] = []
         self.head = self.accepted = self.retired = self.acks = 0
         self.credit = False
+        self.run = False
+        self.quiet = QUIET_CYCLES
         self.twin: Record | None = None
         self.claim: int | None = None
 
@@ -144,6 +151,7 @@ class Buffer:
         acquire: int | None = None,
         ep: int = 0,
         pair: bool = False,
+        head_miss: bool = False,
     ) -> None:
         """Drive one cycle. Indices are ages before this edge's head pop."""
         records = self.records
@@ -169,6 +177,9 @@ class Buffer:
         # claim on the last allocation reserves it. At capacity we need room for
         # two more contributors in the youngest unsealed, partial sector.
         ready = not self.twin and not zero and n + int(push) < self.capacity
+        if n + int(push) >= min(self.capacity, SHALLOW_RECORDS) and not claim:
+            full = not push and len(records[-1].image) == 32
+            ready = ready and (full or self.run or self.quiet >= QUIET_CYCLES)
         if claim and not self.twin and not zero:
             if n == self.capacity - 1 and push:
                 ready = True
@@ -192,6 +203,7 @@ class Buffer:
             i_acquire_index=(self.head + (acquire or 0)) % self.capacity,
             i_acquire_ep=ep,
             i_acquire_pair=int(pair),
+            i_head_miss=int(head_miss),
         )
         for name, value in values.items():
             getattr(self.dut, name).value = value
@@ -204,6 +216,11 @@ class Buffer:
                 await Timer(1, unit="ns")
                 assert self.get("o_ready") == ready
         self.credit = ready
+        self.quiet = 0 if head_miss else self.quiet + 1
+        if push and not merge and records:
+            previous = records[-1].address
+            step = ((addr >> 6) - (previous >> 6)) % 64
+            self.run = step <= 1 and addr >> 12 == previous >> 12
         if push:
             self.accepted += 1
             if zero:
@@ -309,6 +326,7 @@ async def random_records(dut: Any, arbitrary: bool) -> None:
             seal=seal,
             acquire=acquire,
             ep=cycle % 8,
+            head_miss=cycle in (100, 1800),
         )
     assert b.accepted > 500 and b.retired > 400
     await b.drain()
@@ -368,4 +386,119 @@ async def persistent_claim_at_capacity(dut: Any) -> None:
         await b.step(0x108, i, claim=True)
     assert not b.credit
     await b.step(claim=True)
+    await b.drain()
+
+
+@cocotb.test()
+async def scattered_records_wait_after_a_head_miss(dut: Any) -> None:
+    """Require 1,024 consecutive quiet cycles before a fifth scattered store."""
+    b = Buffer(dut)
+    await b.reset()
+    for i in range(SHALLOW_RECORDS):
+        await b.step(0x1000 * (i + 1), i, head_miss=i > 0)
+    for _ in range(17):
+        await b.step()
+        assert not b.credit
+    # Restart the interval. Credit is sampled before each edge.
+    await b.step(head_miss=True)
+    for _ in range(QUIET_CYCLES):
+        await b.step()
+        assert not b.credit
+    await b.step()
+    for i in range(SHALLOW_RECORDS, b.capacity):
+        await b.step(0x1000 * (i + 1), i)
+    assert len(b.records) == b.capacity and not b.credit
+    await b.drain()
+
+
+@cocotb.test()
+async def partial_run_stays_in_one_page(dut: Any) -> None:
+    """Check the line step of a partial fourth record at the page boundary."""
+    for fourth, continues in (
+        (0x1FE0, True),  # Same line.
+        (0x1000, True),  # Six-bit line index wraps in this page.
+        (0x2000, False),  # Physically adjacent but in the next page.
+        (0x1F80, False),  # Backwards by one line.
+    ):
+        b = Buffer(dut)
+        await b.reset()
+        for addr in (0x1200, 0x1400, 0x1FC0, fourth):
+            await b.step(addr, addr, head_miss=b.accepted > 0)
+        assert not b.credit  # The incoming address cannot supply credit.
+        await b.step()
+        assert b.credit == continues
+        await b.drain()
+
+
+@cocotb.test()
+async def claim_and_full_sector_restore_credit(dut: Any) -> None:
+    """Combine at the limit, then follow a full sector even without a run."""
+    b = Buffer(dut)
+    await b.reset()
+    for i in range(1, 5):
+        await b.step(i * 0x1000, i, head_miss=i > 1)
+    assert not b.credit
+    await b.step(claim=True)
+    for offset in (8, 16, 24):
+        await b.step(0x4000 + offset, offset, claim=offset < 24)
+    # The final mask becomes visible only after the write.
+    assert not b.credit
+    await b.step()
+    await b.step(0x5000, 5, seal=0)
+    assert len(b.records) == 5 and not b.credit
+    await b.step(pop=True, seal=1)
+    await b.step()
+    assert not b.credit
+    await b.step(pop=True)
+    assert not b.credit  # No speculative credit from the simultaneous pop.
+    await b.step()
+    await b.step(0x6000, 6)
+    await b.drain()
+
+
+@cocotb.test()
+async def streaming_sectors_use_all_records_during_a_miss(dut: Any) -> None:
+    """Fill eight records with write/memset_sd, partial48 and cbo.zero bursts."""
+    for size in (64, 48, 0):
+        b = Buffer(dut)
+        await b.reset()
+        for line in range(4):
+            base = 0x80001000 + 64 * line
+            if size == 0:
+                await b.step(base, zero=True, head_miss=line > 0)
+                await b.step(head_miss=True)  # Allocate the upper twin.
+                assert not b.credit
+                await b.step(head_miss=True)
+            else:
+                for offset in range(0, size, 8):
+                    if line == 3 and offset == 32:
+                        # At seven records the preceding write reserved the
+                        # last slot. Its merge frees that credit one cycle later.
+                        assert not b.credit
+                        await b.step(head_miss=True)
+                    claim = offset + 8 < size and (offset + 8) % 32 != 0
+                    await b.step(
+                        base + offset,
+                        base ^ offset,
+                        claim=claim,
+                        head_miss=b.accepted > 0,
+                    )
+        assert len(b.records) == b.capacity == 8 and not b.credit
+        await b.drain()
+
+
+@cocotb.test()
+async def reset_discards_miss_and_pending_twin(dut: Any) -> None:
+    """Clear the miss history and cancel an unacknowledged zero on reset."""
+    b = Buffer(dut)
+    await b.reset()
+    for i in range(1, 4):
+        await b.step(0x1000 * i, i, head_miss=i > 1)
+    await b.step(0x4000, zero=True, head_miss=True)
+    assert b.twin and not b.credit
+    b = Buffer(dut)
+    await b.reset()
+    for i in range(b.capacity):
+        await b.step(0x1000 * (i + 1), 100 + i)
+    assert len(b.records) == b.capacity and not b.credit
     await b.drain()

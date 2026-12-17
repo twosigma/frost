@@ -397,6 +397,22 @@ lower record to the 64-byte block.
 Launch credit reserves an arriving scalar without comparing its address or
 borrowing a simultaneous installation. The buffer computes space with and
 without an arriving write in parallel with the full-buffer merge check.
+
+When the head store misses, an overlapping load can wait behind that miss
+and every older store. Keeping scattered writes upstream lets the store
+queue and write buffer forward their bytes. From the first sampled head
+miss until 1,024 consecutive cycles without one, the buffer normally limits
+new launch credit to four records. Reset restores unrestricted credit.
+
+Streams can still use all eight records. A combining claim or a run of
+stores permits deeper credit. With no arriving write, a fully masked
+youngest record also qualifies. Each new store allocation records whether
+it followed the previous record in the same 64-byte line or the next one
+within a 4 KiB page. The six-bit line step wraps within a page, so a jump
+from the last line to the first of that page also qualifies. Crossing into
+another page ends the run. These decisions use registered history, so
+already granted writes and pending `cbo.zero` twins still arrive in order.
+
 The lookahead scheduler samples physical record conflicts before selecting
 by age. Queue changes invalidate that sample except for a write that combines
 into the youngest record with full-line stores enabled. Physical slot
@@ -1556,7 +1572,9 @@ by prefetches. `coherence_prefetch` and `coherence_prefetch_equal` run the
 agent against the home at both line sizes. `coherence_cluster_misses` repeats the cluster cases with three
 L1D request endpoints, including several loads in flight.
 `coherence_l1d_stream_*` checks look-ahead capacity, occupied response IDs,
-resident hints, error disposal, cancellation and atomic drain. It also sweeps
+resident hints, error disposal, cancellation and atomic drain. With eight
+endpoints it fills all eight store records, starts four store acquisitions
+and services four independent read misses before the head grant. It also sweeps
 PutM acknowledgements across a load or LR lookup and checks that a waiting
 SC acquires its own sector before the read miss retries.
 `coherence_stream_dirty` checks frozen dirty ownership and writeback errors.
@@ -1567,12 +1585,16 @@ check clean invalidation, stale observations and same-address load replay.
 controls grants and releases around the real L1I, fetch provider and PTW. It checks overlapping fills, invalidation, discarded fetches
 and walks, errors, reset, fatal stop and reuse of reader IDs before U.
 The whole-SoC program configurations use this hierarchy.
-`coherence_l1d_store_stream` checks ordered store installation, combining,
-independent grants, duplicate-sector exclusion and read turns. It buffers a
-successful load grant and an endpoint-zero LR error while a `cbo.zero` lower
-sector installs, and checks that neither completes until the owed twin has
-installed. A completed load grant supplies read service between resident stores
-while another read waits. A head store that misses while both write-back slots
+`coherence_store_buffer` checks the four-record limit, its expiry and reset,
+combining credit, and eight-record full, partial and zero streams during a
+head miss. `coherence_l1d_store_stream` checks ordered store installation,
+combining, independent grants, duplicate-sector exclusion and read turns.
+It checks both overlapping and disjoint loads while a miss holds four
+scattered records. It buffers a successful load grant and an endpoint-zero
+LR error while a `cbo.zero` lower sector installs, and checks that neither
+completes until the owed twin has installed. A completed load grant supplies
+read service between resident stores while another read waits. A head store
+that misses while both write-back slots
 are live acquires on endpoint 0 as soon as one acknowledgement arrives, ahead of
 a younger store that lookahead could otherwise have acquired first. A probe, a
 read demand or a load grant that becomes selectable ends that wait, and a head

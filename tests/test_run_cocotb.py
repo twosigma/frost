@@ -5784,7 +5784,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert",),
         python_test_module="cocotb_tests.cache.test_coherence_store_buffer",
         hdl_toplevel_module="coherence_store_buffer",
-        description="Ordered combining records, byte and word masks, delayed credit and bounded contributors",
+        description=(
+            "Ordered combining records, byte and word masks, bounded contributors, "
+            "delayed credit for scattered stores after a miss, full-depth streams and reset"
+        ),
     ),
     "coherence_read_stream": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GADDR_WIDTH=56"),
@@ -5852,7 +5855,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Speculative ownership, attached data, merged-load counts, grant acceptance beside owned reads, response fairness and store/probe races with 8 endpoints",
+        description=(
+            "Speculative ownership, attached data, merged-load counts, grant acceptance "
+            "beside owned reads, response fairness, store/probe races and four independent "
+            "read misses beside eight store records with 8 endpoints"
+        ),
     ),
     "coherence_l1d_zero_two_set": CocotbRunConfig(
         verilator_extra_args=(

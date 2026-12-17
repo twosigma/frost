@@ -205,6 +205,10 @@ async def resident_word_passes_disjoint_stores(dut: Any) -> None:
     await store(b, other, 2)
     await store(b, hot + 8, 0xDD << 56, mask=0x80)
     await b.issued(other)
+    # The missing head and three scattered successors stop new drains,
+    # while the disjoint word can still hit beside the two hot records.
+    assert b.get("store_count") == 4 and b.get("pending_miss_q")
+    assert not b.get("o_store_ready")
     for slot, (offset, size) in enumerate(((1, 0), (0, 3), (8, 3), (4, 2))):
         await b.set(
             i_read_valid=1,
@@ -217,11 +221,14 @@ async def resident_word_passes_disjoint_stores(dut: Any) -> None:
     await b.set(i_read_valid=0)
     await b.tick(20)
     assert b.read_results == [(3, initial, 0)]
+    assert not b.get("o_store_ready")
     await b.grant(head)
     await b.grant(other)
     await b.release(head)
     await b.release(other)
     await b.tick(80)
+    assert b.installs == [hot, head, hot, other, hot]
+    assert b.get("o_store_ready") and not b.get("o_pending_store")
     assert sorted(b.read_results[1:]) == [
         (0, 0x11223344_556677CC, 0),
         (1, 0x11223344_556677CC, 0),
