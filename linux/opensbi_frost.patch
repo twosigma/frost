@@ -1,0 +1,132 @@
+--- a/lib/sbi/sbi_pmu.c
++++ b/lib/sbi/sbi_pmu.c
+@@ -775,6 +775,19 @@
+ 		return SBI_EINVAL;
+ }
+
++static bool pmu_hw_event_matches(const struct sbi_pmu_hw_event *event,
++				 uint32_t event_idx, uint64_t data)
++{
++	if (event_idx < event->start_idx || event_idx > event->end_idx)
++		return false;
++
++	if (event_idx == SBI_PMU_EVENT_RAW_IDX ||
++	    event_idx == SBI_PMU_EVENT_RAW_V2_IDX)
++		return event->select == (data & event->select_mask);
++
++	return true;
++}
++
+ static int pmu_ctr_find_hw(struct sbi_pmu_hart_state *phs,
+ 			   unsigned long cbase, unsigned long cmask,
+ 			   unsigned long flags,
+@@ -803,19 +816,8 @@
+ 		mctr_inhbt = csr_read(CSR_MCOUNTINHIBIT);
+ 	for (i = 0; i < num_hw_events; i++) {
+ 		temp = &hw_event_map[i];
+-		if ((temp->start_idx > event_idx && event_idx < temp->end_idx) ||
+-		    (temp->start_idx < event_idx && event_idx > temp->end_idx))
++		if (!pmu_hw_event_matches(temp, event_idx, data))
+ 			continue;
+-
+-		/* For raw events, event data is used as the select value */
+-		if (event_idx == SBI_PMU_EVENT_RAW_IDX ||
+-			event_idx == SBI_PMU_EVENT_RAW_V2_IDX) {
+-			uint64_t select_mask = temp->select_mask;
+-
+-			/* The non-event map bits of data should match the selector */
+-			if (temp->select != (data & select_mask))
+-				continue;
+-		}
+ 		/* Fixed counters should not be part of the search */
+ 		ctr_mask = temp->counters & (cmask << cbase) &
+ 			   (~SBI_PMU_FIXED_CTR_MASK);
+@@ -1104,17 +1106,8 @@
+ 		} else {
+ 			for (j = 0; j < num_hw_events; j++) {
+ 				temp = &hw_event_map[j];
+-				/* For raw events, event data is used as the select value */
+-				if (event_idx == SBI_PMU_EVENT_RAW_IDX ||
+-					event_idx == SBI_PMU_EVENT_RAW_V2_IDX) {
+-					/* just match the selector */
+-					if (temp->select == (einfo[i].event_data &
+-									temp->select_mask)) {
+-						found = true;
+-						break;
+-					}
+-				} else if (temp->start_idx <= event_idx &&
+-					   event_idx <= temp->end_idx) {
++				if (pmu_hw_event_matches(temp, event_idx,
++							 einfo[i].event_data)) {
+ 					found = true;
+ 					break;
+ 				}
+--- a/include/sbi/riscv_encoding.h
++++ b/include/sbi/riscv_encoding.h
+@@ -917,12 +917,16 @@
+ #define INSN_MATCH_SD			0x3023
+ #define INSN_MASK_SD			0x707f
+
++#define INSN_MATCH_FLH			0x1007
++#define INSN_MASK_FLH			0x707f
+ #define INSN_MATCH_FLW			0x2007
+ #define INSN_MASK_FLW			0x707f
+ #define INSN_MATCH_FLD			0x3007
+ #define INSN_MASK_FLD			0x707f
+ #define INSN_MATCH_FLQ			0x4007
+ #define INSN_MASK_FLQ			0x707f
++#define INSN_MATCH_FSH			0x1027
++#define INSN_MASK_FSH			0x707f
+ #define INSN_MATCH_FSW			0x2027
+ #define INSN_MASK_FSW			0x707f
+ #define INSN_MATCH_FSD			0x3027
+--- a/lib/sbi/sbi_trap_ldst.c
++++ b/lib/sbi/sbi_trap_ldst.c
+@@ -105,7 +105,7 @@
+
+ 	/**
+ 	 * Common for RV32/RV64:
+-	 *    lb, lbu, lh, lhu, lw, flw, flw
++	 *    lb, lbu, lh, lhu, lw, flh, flw, fld
+ 	 *    c.lbu, c.lh, c.lhu, c.lw, c.lwsp, c.fld, c.fldsp
+ 	 */
+ 	if ((insn & INSN_MASK_LB) == INSN_MATCH_LB) {
+@@ -145,6 +145,9 @@
+ 		imm = RVC_LWSP_IMM(insn);
+ 		c_ldsp = true;
+ #ifdef __riscv_flen
++	} else if ((insn & INSN_MASK_FLH) == INSN_MATCH_FLH) {
++		len = 2;
++		fp = true;
+ 	} else if ((insn & INSN_MASK_FLW) == INSN_MATCH_FLW) {
+ 		len = 4;
+ 		fp = true;
+@@ -266,6 +269,9 @@
+ 			SET_F64_RDS(insn, regs, val.data_u64);
+ 		else
+ 			SET_F64_RD(insn, regs, val.data_u64);
++	} else if (len == 2) {
++		/* Box the halfword in the word passed to fmv.w.x. */
++		SET_F32_RD(insn, regs, 0xffff0000U | val.data_ulong);
+ 	} else {
+ 		if (c_load)
+ 			SET_F32_RDS(insn, regs, val.data_ulong);
+@@ -306,7 +312,7 @@
+
+ 	/**
+ 	 * Common for RV32/RV64:
+-	 *    sb, sh, sw, fsw, fsd
++	 *    sb, sh, sw, fsh, fsw, fsd
+ 	 *    c.sb, c.sh, c.sw, c.swsp, c.fsd, c.fsdsp
+ 	 */
+ 	if ((insn & INSN_MASK_SB) == INSN_MATCH_SB) {
+@@ -336,6 +342,9 @@
+ 		imm = RVC_SWSP_IMM(insn);
+ 		c_stsp = true;
+ #ifdef __riscv_flen
++	} else if ((insn & INSN_MASK_FSH) == INSN_MATCH_FSH) {
++		len = 2;
++		fp = true;
+ 	} else if ((insn & INSN_MASK_FSW) == INSN_MATCH_FSW) {
+ 		len = 4;
+ 		fp = true;

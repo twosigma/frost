@@ -11,11 +11,11 @@
 / {
 	#address-cells = <0x02>;
 	#size-cells = <0x02>;
-	compatible = "frost,rv64", "frost";
+	compatible = "frost,vcu118", "frost,rv64", "frost";
 	model = "FROST RV64 VCU118 (Sv39, OpenSBI, U-Boot)";
 
 	chosen {
-		stdout-path = "/soc@0/serial@40001000:115200";
+		stdout-path = "/soc@0/serial@40001000:115200n8";
 		bootargs = "console=ttyS0,115200 earlycon";
 	};
 
@@ -143,6 +143,7 @@
 			reg = <0x40001000 0x100>;
 			reg-shift = <0x02>;
 			reg-io-width = <0x04>;
+			current-speed = <115200>;
 			clock-frequency = <200000000>;
 			interrupt-parent = <&aplic_s>;
 			interrupts = <1 4>;
@@ -200,7 +201,7 @@
 
 		dma-test-engine@40020000 {
 			compatible = "frost,dma-test-engine";
-			reg = <0x40020000 0x1000>;
+			reg = <0x40020000 0x100>;
 			interrupt-parent = <&aplic_s>;
 			interrupts = <3 4>;
 		};

@@ -59,10 +59,6 @@ $(error python3 "$(DEBIAN_KERNEL)" image --no-fetch printed no path; run it by \
 hand to see why)
 endif
 
-# DTB timebase + UART clock. load_software.py exports this per board; the bare
-# `make` default matches X3.
-FPGA_CPU_CLK_FREQ ?= 322265625
-
 # Kernel, root filesystem and NIC address. Unset, Debian's kernel and the test
 # initramfs are packed with the packer's default bootargs.
 # FROST_LINUX_KERNEL=<path> packs that Linux Image in place of Debian's, and
@@ -96,6 +92,8 @@ PACK_ARGS := --initrd "$(PACK_INITRD)"
 endif
 PACK_ARGS += $(if $(FROST_LINUX_IP),--ip "$(FROST_LINUX_IP)")
 PACK_ARGS += --board "$(or $(FROST_LINUX_BOARD),x3)"
+# The packer defaults the clock after selecting the board and vector profile.
+PACK_ARGS += $(if $(strip $(FPGA_CPU_CLK_FREQ)),--clk "$(FPGA_CPU_CLK_FREQ)")
 ifeq ($(FROST_LINUX_VECTOR),1)
 PACK_ARGS += --vector
 else ifeq ($(FROST_LINUX_VECTOR),0)
@@ -257,7 +255,7 @@ rootfs.uimg: $(INITRD_IMG)
 # Board, clock, DTB, memory and command-line settings may change without
 # touching any input files. Include the selected paths as well as their mtimes.
 .pack-config.stamp: FORCE_PACK_CONFIG
-	$(file >$@.tmp,$(FPGA_CPU_CLK_FREQ) $(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX))
+	$(file >$@.tmp,$(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX))
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 .PHONY: FORCE_PACK_CONFIG
@@ -268,8 +266,9 @@ FORCE_PACK_CONFIG:
 # Grouped target (&:): one packer run writes all four files, so make -j must
 # not start a second run for another of them.
 sw_ddr.mem sw.mem sw_ddr.txt sw.txt &: $(PAYLOAD) $(PACK_INITRD) $(FW_JUMP) \
-    $(FROST_LINUX_DTB) $(BOARD_DIR)/frost_boot_image.py .pack-config.stamp
-	FPGA_CPU_CLK_FREQ=$(FPGA_CPU_CLK_FREQ) $(SHIM_CROSS) \
+    $(FROST_LINUX_DTB) $(BOARD_DIR)/frost_boot_image.py \
+    $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py) .pack-config.stamp
+	$(SHIM_CROSS) \
 	  python3 "$(BOARD_DIR)/frost_boot_image.py" \
 	    --firmware "$(FW_JUMP)" --payload "$(PAYLOAD)" $(PACK_ARGS) \
 	    --out "$(CURDIR)"

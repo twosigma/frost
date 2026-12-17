@@ -21,6 +21,7 @@ import re
 import struct
 import subprocess
 import sys
+import zlib
 
 import pytest
 
@@ -36,13 +37,19 @@ TCL_HARNESS = (
 )
 
 
-def memory_tree(directory: Path, name: str) -> bytes:
+def memory_tree(directory: Path, name: str, *, vector: bool = False) -> bytes:
     """Supply a real one-bank DTB for the flash image selection tests."""
+    isa = "rv64imafdcv_zvl256b" if vector else "rv64imafdc"
     dts = f"""/dts-v1/;
 / {{
     #address-cells = <2>;
     #size-cells = <2>;
     model = "{name}";
+    cpus {{
+        #address-cells = <1>;
+        #size-cells = <0>;
+        cpu@0 {{ device_type = "cpu"; reg = <0>; riscv,isa = "{isa}"; }};
+    }};
     memory@80000000 {{ device_type = "memory"; reg = <0 0x80000000 0 0x80000000>; }};
 }};
 """
@@ -106,6 +113,39 @@ def test_flash_headers_and_padding(tmp_path: Path) -> None:
         )
         assert image[offset + 32 : offset + 32 + len(payload)] == payload
         assert set(image[offset + 32 + len(payload) : offset + 0x100000]) == {255}
+
+
+@pytest.mark.parametrize(
+    "malformed", [False, True], ids=["missing-isa", "bad-structure"]
+)
+def test_flash_rejects_unverifiable_hart(tmp_path: Path, malformed: bool) -> None:
+    """Reject invalid CPU descriptions before packing or programming flash."""
+    paths = components(tmp_path)
+    boot = tmp_path / "flash.bin"
+    packer.build_flash_image(ROOT, boot, paths)
+    original = boot.read_bytes()
+    path = paths["DTB"]
+    if malformed:
+        damaged = bytearray(path.read_bytes())
+        offset = int.from_bytes(damaged[8:12], "big")
+        damaged[offset : offset + 4] = b"\xff" * 4
+        path.write_bytes(damaged)
+    else:
+        subprocess.run(["fdtput", "-d", path, "/cpus/cpu@0", "riscv,isa"], check=True)
+    blob = path.read_bytes()
+    diagnostic = "unknown FDT token" if malformed else "lacks riscv,isa"
+    with pytest.raises(ValueError, match=diagnostic):
+        packer.build_flash_image(ROOT, boot, paths)
+    assert boot.read_bytes() == original
+
+    raw = bytearray(original)
+    part = 0x200000
+    struct.pack_into("<II", raw, part + 12, len(blob), zlib.crc32(blob))
+    start = part + packer.HEADER_SIZE
+    raw[start : start + len(blob)] = blob
+    boot.write_bytes(raw)
+    with pytest.raises(ValueError, match=diagnostic):
+        programmer._check_flash_boot_vlen(boot)
 
 
 @pytest.mark.parametrize(
@@ -340,8 +380,8 @@ def test_flash_packer_vector_selects_vector_dtb(
     """--vector picks boards/vcu118/frost_vector.dtb unless --dtb overrides it."""
     fake_repo = tmp_path / "repo"
     scalar_dtb = memory_tree(tmp_path, "SCLR")
-    vector_dtb = memory_tree(tmp_path, "VECT")
-    custom_dtb = memory_tree(tmp_path, "CUST")
+    vector_dtb = memory_tree(tmp_path, "VECT", vector=True)
+    custom_dtb = memory_tree(tmp_path, "CUST", vector=True)
     for part in packer.PARTITIONS:
         target = fake_repo / str(part["default_file"])
         target.parent.mkdir(parents=True, exist_ok=True)

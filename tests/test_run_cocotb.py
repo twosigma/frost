@@ -3582,7 +3582,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         description=(
             "Scalar OpenSBI boot, SBI services, SRST presence, unsupported shutdown and "
-            "delegated APLIC interrupts, exact DBCN output and misaligned store guards "
+            "delegated APLIC interrupts, exact DBCN output, raw PMU event info and "
+            "guarded misaligned accesses including half-precision loads and stores "
             "(fixed memory layout)"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "20000000"),),
@@ -3629,7 +3630,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         description=(
             "Scalar OpenSBI boot, SBI services, SRST presence and unsupported shutdown, "
-            "with checked DBCN output and OpenSBI emulating guarded misaligned accesses "
+            "with checked DBCN output, raw PMU event info and OpenSBI emulating guarded "
+            "misaligned accesses including half-precision loads and stores "
             "(no misaligned-access engine)"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "20000000"),),
@@ -7340,6 +7342,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Tagged line-port arbitration with out-of-order DDR responses",
         verilator_extra_args=("-GMEM_REORDER=1",),
     ),
+    **{
+        f"cpu_top_pmap_{bits}": CocotbRunConfig(
+            python_test_module="cocotb_tests.integration.test_cpu_top_pmap",
+            hdl_toplevel_module="cpu_top",
+            description=(
+                f"Sv39 fetch and data PPN limits on a {bits}-bit generic map"
+                + (" and Svpbmt across the DDR boundary" if bits == 32 else "")
+            ),
+            include_in_pytest=False,
+            extra_env=(("FROST_TEST_PA_BITS", str(bits)),),
+            verilator_extra_args=(
+                "--assert",
+                "-GSIM_FAST_MAINT=1",
+                "-GL1_CACHE_BYTES=2048",
+                "-GL1I_CACHE_BYTES=2048",
+                "-GL2_CACHE_BYTES=4096",
+                "-GL2_PREFETCH=0",
+                "-DFROST_PMA_LEGACY_DEVICE_STORES=0",
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+                f'"-DFROST_PMA_CACHED_BASE=64\'h{base:x}"',
+            ),
+        )
+        for bits, base in ((32, 0x8010_0000), (55, 1 << 54), (56, 1 << 55))
+    },
     "cpu_top_custom_map": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_cpu_top_custom_map",
         hdl_toplevel_module="cpu_top",
@@ -8889,12 +8915,36 @@ TEST_REGISTRY["cpu_top_memory_errors"] = replace(
     include_in_pytest=False,
 )
 
+TEST_REGISTRY["memory_late_alias_core_reset"] = replace(
+    TEST_REGISTRY["platform_dma_reset"],
+    python_test_module="cocotb_tests.integration.test_memory_late_alias_core_reset",
+    description="Cold DDR alias doubleword reads across common-clock CPU resets",
+    include_in_pytest=False,
+    required_cases=(
+        "no_reset",
+        "reset_during_alias",
+        "memory_late_alias_core_reset",
+        "multi_cycle_reset_at_acceptance/reset_cycles=2",
+        "multi_cycle_reset_at_acceptance/reset_cycles=20",
+    ),
+)
+
 TEST_REGISTRY["memory_cdc_late_alias_core_reset"] = replace(
     TEST_REGISTRY["platform_dma_reset_async"],
     python_test_module="cocotb_tests.integration.test_memory_cdc_late_alias_core_reset",
-    description="Cold DDR alias loads and stores with no reset or CPU reset during queued and active accesses",
+    description="Cold DDR alias loads and stores across split-clock CPU reset and DDR AR backpressure",
     extra_env=(("FROST_CPU_PERIOD_PS", "1300"),),
     include_in_pytest=False,
+    required_cases=(
+        "no_reset",
+        "reset_during_alias",
+        "memory_cdc_late_alias_core_reset",
+        "alias_store/reset=none",
+        "alias_store/reset=active",
+        "alias_store/reset=queued",
+        "stalled_ddr_ar_no_reset",
+        "stalled_ddr_ar_long_reset",
+    ),
 )
 
 TEST_REGISTRY["vec_crypto_irq_gate_v256"] = replace(

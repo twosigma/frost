@@ -23,8 +23,8 @@
 FROST_ROOT := $(abspath $(CURDIR)/../../..)
 BOARD_DIR  := $(FROST_ROOT)/linux/buildroot-external/board/frost
 RISCV_PREFIX ?= riscv64-linux-
-FPGA_CPU_CLK_FREQ ?= 322265625
 FROST_LINUX_BOARD ?= x3
+FROST_LINUX_VECTOR ?= 0
 FROST_LINUX_MEM_SIZE ?= 67108864
 OPENSBI_SMOKE_PAYLOAD_SRC ?= main.c
 OPENSBI_SMOKE_PACKER ?= $(BOARD_DIR)/frost_boot_image.py
@@ -54,7 +54,7 @@ FORCE_CONFIG:
 # replaced only when its content changes, so the payload and packed
 # images are rebuilt exactly when one of them changes between invocations.
 CONFIG_STAMP := .config.stamp
-CONFIG_TEXT  := board=$(FROST_LINUX_BOARD) memory=$(FROST_LINUX_MEM_SIZE) clock=$(FPGA_CPU_CLK_FREQ) payload=$(OPENSBI_SMOKE_PAYLOAD_SRC) packer=$(OPENSBI_SMOKE_PACKER) cflags=$(EXTRA_CFLAGS)
+CONFIG_TEXT  := board=$(FROST_LINUX_BOARD) vector=$(FROST_LINUX_VECTOR) vlen=$(FROST_LINUX_VLEN) memory=$(FROST_LINUX_MEM_SIZE) clock=$(FPGA_CPU_CLK_FREQ) payload=$(OPENSBI_SMOKE_PAYLOAD_SRC) packer=$(OPENSBI_SMOKE_PACKER) cflags=$(EXTRA_CFLAGS)
 
 $(CONFIG_STAMP): FORCE_CONFIG
 	$(file >$@.tmp,$(CONFIG_TEXT))
@@ -74,9 +74,13 @@ payload.S: payload.elf
 
 # One packer run writes every image. Group the outputs so parallel make cannot
 # launch competing packers that overwrite the shared DTS/DTB and shim files.
-sw.mem sw.txt sw_ddr.mem sw_ddr.txt &: payload.bin $(FW_BIN) $(OPENSBI_SMOKE_PACKER) $(BOARD_DIR)/frost_boot_image.py $(CONFIG_STAMP)
-	FPGA_CPU_CLK_FREQ=$(FPGA_CPU_CLK_FREQ) python3 $(OPENSBI_SMOKE_PACKER) \
-	    --board $(FROST_LINUX_BOARD) --mem-size $(FROST_LINUX_MEM_SIZE) --no-vector \
+sw.mem sw.txt sw_ddr.mem sw_ddr.txt &: payload.bin $(FW_BIN) $(OPENSBI_SMOKE_PACKER) \
+    $(BOARD_DIR)/frost_boot_image.py $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py) $(CONFIG_STAMP)
+	python3 $(OPENSBI_SMOKE_PACKER) \
+	    --board $(FROST_LINUX_BOARD) --mem-size $(FROST_LINUX_MEM_SIZE) \
+	    $(if $(filter 1,$(FROST_LINUX_VECTOR)),--vector,--no-vector) \
+	    $(if $(FROST_LINUX_VLEN),--vlen $(FROST_LINUX_VLEN)) \
+	    $(if $(strip $(FPGA_CPU_CLK_FREQ)),--clk "$(FPGA_CPU_CLK_FREQ)") \
 	    --firmware $(FW_BIN) --payload payload.bin --out . --cross $(RISCV_PREFIX) \
 	    --bootargs "" --model "FROST OpenSBI smoke"
 

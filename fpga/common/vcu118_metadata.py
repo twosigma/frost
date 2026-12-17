@@ -273,84 +273,137 @@ def _split_riscv_isa_string(isa: str) -> list[str]:
     return [*single, *(tok for tok in multi if tok)]
 
 
-def fdt_cpu_isa_info(blob: bytes) -> dict[str, Any]:
-    """Parse ``/cpus/cpu*`` ISA properties from a compiled FDT blob."""
-    if len(blob) < 40:
-        raise ValueError("DTB is shorter than the 40-byte FDT header")
+FDT_HEADER_BYTES = 40
+FDT_BEGIN_NODE = 1
+FDT_END_NODE = 2
+FDT_PROP = 3
+FDT_NOP = 4
+FDT_END = 9
+
+
+def fdt_nodes(dtb: bytes) -> dict[tuple[str, ...], dict[str, bytes]]:
+    """Read the node properties of a compiled FDT, including its root node."""
+    if len(dtb) < FDT_HEADER_BYTES:
+        raise ValueError(
+            f"DTB is {len(dtb)} bytes; shorter than the 40-byte FDT header"
+        )
     (
         magic,
         totalsize,
         off_struct,
         off_strings,
-        _off_mem_rsvmap,
-        _version,
-        _last_comp_version,
-        _boot_cpuid_phys,
-        size_strings,
-        size_struct,
-    ) = struct.unpack_from(">10I", blob, 0)
+        _off_rsv,
+        _ver,
+        _compat,
+        _boot,
+        sz_strings,
+        sz_struct,
+    ) = struct.unpack_from(">10I", dtb, 0)
     if magic != _FDT_MAGIC:
-        raise ValueError(f"invalid DTB magic 0x{magic:08x}")
-    if totalsize != len(blob):
         raise ValueError(
-            f"DTB totalsize {totalsize} does not match payload size {len(blob)}"
+            f"invalid DTB magic 0x{magic:08x}; expected 0x{_FDT_MAGIC:08x}"
         )
-    if off_struct + size_struct > totalsize or off_strings + size_strings > totalsize:
-        raise ValueError("DTB section extends past totalsize")
+    if totalsize != len(dtb):
+        raise ValueError(
+            f"DTB header totalsize {totalsize} does not match file size {len(dtb)}"
+        )
+    if not (
+        FDT_HEADER_BYTES <= off_struct <= off_struct + sz_struct <= totalsize
+        and FDT_HEADER_BYTES <= off_strings <= off_strings + sz_strings <= totalsize
+        and (
+            off_struct + sz_struct <= off_strings
+            or off_strings + sz_strings <= off_struct
+        )
+    ):
+        raise ValueError("DTB structure or strings block exceeds totalsize")
 
-    pos = off_struct
-    end = off_struct + size_struct
-    stack: list[str] = []
-    isa_tokens: list[str] | None = None
-    ext_tokens: list[str] | None = None
-    while pos + 4 <= end:
-        (tag,) = struct.unpack_from(">I", blob, pos)
-        pos += 4
-        if tag == 1:  # FDT_BEGIN_NODE
-            nul = blob.find(b"\x00", pos, end)
+    strings = dtb[off_strings : off_strings + sz_strings]
+    cursor = off_struct
+    end = off_struct + sz_struct
+    path: list[str] = []
+    nodes: dict[tuple[str, ...], dict[str, bytes]] = {}
+
+    while cursor + 4 <= end:
+        (token,) = struct.unpack_from(">I", dtb, cursor)
+        cursor += 4
+        if token == FDT_BEGIN_NODE:
+            nul = dtb.find(b"\x00", cursor, end)
             if nul < 0:
-                raise ValueError("unterminated FDT node name")
-            stack.append(blob[pos:nul].decode("ascii", errors="ignore"))
-            pos = (nul + 4) & ~3
-        elif tag == 2:  # FDT_END_NODE
-            if stack:
-                stack.pop()
-        elif tag == 3:  # FDT_PROP
-            if pos + 8 > end:
-                raise ValueError("truncated FDT property")
-            prop_len, nameoff = struct.unpack_from(">2I", blob, pos)
-            pos += 8
-            if pos + prop_len > end:
-                raise ValueError("FDT property extends past struct block")
-            val = blob[pos : pos + prop_len]
-            pos = (pos + prop_len + 3) & ~3
-            if len(stack) == 3 and stack[1] == "cpus" and stack[2].startswith("cpu"):
-                str_end = blob.find(
-                    b"\x00", off_strings + nameoff, off_strings + size_strings
-                )
-                if str_end < 0:
-                    raise ValueError("unterminated FDT property name")
-                pname = blob[off_strings + nameoff : str_end].decode(
-                    "ascii", errors="ignore"
-                )
-                if pname == "riscv,isa":
-                    isa_str = val.split(b"\x00", 1)[0].decode("ascii", errors="ignore")
-                    isa_tokens = _split_riscv_isa_string(isa_str)
-                elif pname == "riscv,isa-extensions":
-                    ext_tokens = [
-                        part.decode("ascii", errors="ignore").strip().lower()
-                        for part in val.split(b"\x00")
-                        if part
-                    ]
-        elif tag == 4:  # FDT_NOP
+                raise ValueError("unterminated node name in DTB")
+            path.append(dtb[cursor:nul].decode("ascii", errors="replace"))
+            if (len(path) == 1) != (path[-1] == "") or tuple(path) in nodes:
+                raise ValueError("invalid or duplicate node in DTB")
+            nodes[tuple(path)] = {}
+            cursor = (nul + 4) & ~3
+        elif token == FDT_END_NODE:
+            if not path:
+                raise ValueError("unbalanced FDT_END_NODE in DTB")
+            path.pop()
+        elif token == FDT_PROP:
+            if cursor + 8 > end:
+                raise ValueError("truncated FDT_PROP header in DTB")
+            prop_len, nameoff = struct.unpack_from(">II", dtb, cursor)
+            cursor += 8
+            if cursor + prop_len > end or nameoff >= len(strings):
+                raise ValueError("truncated FDT_PROP payload or name offset in DTB")
+            nul = strings.find(b"\x00", nameoff)
+            if nul < 0:
+                raise ValueError("unterminated property name in DTB")
+            prop_name = strings[nameoff:nul].decode("ascii", errors="replace")
+            value = dtb[cursor : cursor + prop_len]
+            cursor = (cursor + prop_len + 3) & ~3
+            if not path:
+                raise ValueError("FDT_PROP outside a node in DTB")
+            props = nodes[tuple(path)]
+            if prop_name in props:
+                raise ValueError(f"duplicate DTB property {prop_name}")
+            props[prop_name] = value
+        elif token == FDT_NOP:
             continue
-        elif tag == 9:  # FDT_END
-            break
+        elif token == FDT_END:
+            if path or ("",) not in nodes:
+                raise ValueError("unbalanced FDT_END in DTB")
+            return nodes
         else:
-            raise ValueError(f"unknown FDT token 0x{tag:08x}")
+            raise ValueError(f"unknown FDT token 0x{token:08x} in DTB")
+    raise ValueError("missing FDT_END in DTB")
 
+
+def fdt_node_enabled(props: dict[str, bytes]) -> bool:
+    """Return whether the DTB node has an enabled status."""
+    return props.get("status", b"okay\0") in (b"ok\0", b"okay\0")
+
+
+def fdt_cpu_isa_info(blob: bytes) -> dict[str, Any]:
+    """Read the ISA properties of enabled hart 0, using reg as the hart ID."""
+    nodes = fdt_nodes(blob)
+    cpus = nodes.get(("", "cpus"), {})
+    address_cells = int.from_bytes(cpus.get("#address-cells", b"\0\0\0\1"), "big")
+    boot_harts = [
+        props
+        for path, props in nodes.items()
+        if len(path) == 3
+        and path[:2] == ("", "cpus")
+        and props.get("device_type") == b"cpu\0"
+        and address_cells in (1, 2)
+        and props.get("reg") == bytes(4 * address_cells)
+        and fdt_node_enabled(props)
+    ]
+    if len(boot_harts) != 1:
+        raise ValueError("DTB must describe exactly one enabled hart 0")
+    cpu = boot_harts[0]
+    isa = cpu.get("riscv,isa")
+    extensions = cpu.get("riscv,isa-extensions")
+    isa_tokens = (
+        _split_riscv_isa_string(isa.rstrip(b"\0").decode("ascii")) if isa else None
+    )
+    ext_tokens = (
+        [token.decode("ascii").lower() for token in extensions.split(b"\0") if token]
+        if extensions
+        else None
+    )
     return {
-        "has_cpu_isa": isa_tokens is not None or ext_tokens is not None,
+        "has_cpu_isa": bool(isa_tokens or ext_tokens),
         "isa_tokens": isa_tokens,
         "ext_tokens": ext_tokens,
     }
@@ -370,24 +423,19 @@ def _summarize_zvl_and_v(tokens: list[str]) -> tuple[bool, int | None]:
 def verify_dtb_vector_config(
     blob: bytes,
     *,
-    expected_vector: bool,
+    expected_vector: bool | None,
     expected_vlen: int,
     source: str,
-    require_cpu_isa: bool = True,
-) -> None:
-    """Verify that a compiled DTB's V and Zvl*b match ``(expected_vector, expected_vlen)``."""
+) -> set[str]:
+    """Validate hart 0's vector configuration and return its advertised extensions."""
     try:
         info = fdt_cpu_isa_info(blob)
-    except ValueError:
-        if require_cpu_isa:
-            raise
-        return
+    except ValueError as error:
+        raise ValueError(f"{source}: {error}") from error
     if not info["has_cpu_isa"]:
-        if require_cpu_isa:
-            raise ValueError(
-                f"{source}: DTB /cpus/cpu@0 lacks riscv,isa and riscv,isa-extensions"
-            )
-        return
+        raise ValueError(
+            f"{source}: DTB hart 0 lacks riscv,isa and riscv,isa-extensions"
+        )
 
     token_sets = [
         (label, tokens)
@@ -397,10 +445,12 @@ def verify_dtb_vector_config(
         )
         if tokens is not None
     ]
+    if expected_vector is None:
+        expected_vector = any("v" in tokens for _, tokens in token_sets)
     for label, tokens in token_sets:
         has_v, max_zvl = _summarize_zvl_and_v(tokens)
         if not expected_vector:
-            if has_v or max_zvl is not None:
+            if has_v or any(token.startswith("zv") for token in tokens):
                 raise ValueError(
                     f"{source}: scalar target cannot use a DTB advertising vector "
                     f"({label} has v={has_v}, max Zvl={max_zvl})"
@@ -415,90 +465,7 @@ def verify_dtb_vector_config(
                     f"{source}: DTB {label} advertises VLEN {max_zvl}, "
                     f"expected VLEN {expected_vlen}"
                 )
-
-
-def _unpack_fdt_from_le_words(
-    words: list[int], start_idx: int, source: Path, *, strict_truncated: bool = True
-) -> bytes | None:
-    """Unpack an FDT blob starting at little-endian word index ``start_idx``."""
-    if start_idx + 10 > len(words):
-        return None
-    header = struct.pack("<2I", words[start_idx], words[start_idx + 1])
-    magic, totalsize = struct.unpack(">2I", header)
-    if magic != _FDT_MAGIC or totalsize < 40:
-        return None
-    word_count = (totalsize + 3) // 4
-    if start_idx + word_count > len(words):
-        if strict_truncated:
-            raise ValueError(f"{source}: truncated packed DTB region")
-        return None
-    return b"".join(
-        struct.pack("<I", w) for w in words[start_idx : start_idx + word_count]
-    )[:totalsize]
-
-
-def extract_dtb_from_sw_ddr_mem(mem_path: Path) -> bytes:
-    """Extract the packed compiled DTB from a ``sw_ddr.mem`` Verilog hex image."""
-    regions: list[list[int]] = []
-    current: list[int] | None = None
-    for raw_line in mem_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if line.startswith("@"):
-            current = []
-            regions.append(current)
-            continue
-        if current is None:
-            raise ValueError(f"{mem_path}: data word before @address header")
-        for token in line.split():
-            current.append(int(token, 16))
-    for words in regions:
-        blob = _unpack_fdt_from_le_words(words, 0, mem_path)
-        if blob is not None:
-            return blob
-    raise ValueError(f"{mem_path}: no packed FDT device tree found")
-
-
-def extract_dtb_from_sw_ddr_txt(txt_path: Path) -> bytes:
-    """Extract the packed compiled DTB from a flat ``sw_ddr.txt`` DDR word image."""
-    raw_lines = [
-        line.strip()
-        for line in txt_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    # Check PMD boundaries (2 MiB = 0x80000 32-bit words) first, then full scan.
-    pmd_words = 0x80000
-    pmd_indices = [
-        idx
-        for idx in range(pmd_words, len(raw_lines), pmd_words)
-        if raw_lines[idx].lower() == "edfe0dd0"
-    ]
-    scan_indices = pmd_indices or [
-        idx for idx, tok in enumerate(raw_lines) if tok.lower() == "edfe0dd0"
-    ]
-    for idx in scan_indices:
-        if idx + 10 > len(raw_lines):
-            continue
-        header_words = [int(raw_lines[idx], 16), int(raw_lines[idx + 1], 16)]
-        magic, totalsize = struct.unpack(">2I", struct.pack("<2I", *header_words))
-        if magic != _FDT_MAGIC or totalsize < 40:
-            continue
-        word_count = (totalsize + 3) // 4
-        if idx + word_count > len(raw_lines):
-            if idx in pmd_indices:
-                raise ValueError(f"{txt_path}: truncated packed DTB region")
-            continue
-        words = [int(tok, 16) for tok in raw_lines[idx : idx + word_count]]
-        blob = b"".join(struct.pack("<I", w) for w in words)[:totalsize]
-        try:
-            fdt_cpu_isa_info(blob)
-        except ValueError:
-            if idx in pmd_indices:
-                raise
-            continue
-        return blob
-    raise ValueError(f"{txt_path}: no packed FDT device tree found")
+    return {token for _, tokens in token_sets for token in tokens}
 
 
 def extract_dtb_from_flash_image(flash_image: Path) -> bytes:

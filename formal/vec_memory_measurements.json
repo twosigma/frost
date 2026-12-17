@@ -169,6 +169,18 @@
       "rerun_seconds": 15.55
     },
     {
+      "target": "wfi_commit_guard",
+      "task": "armed_prove",
+      "seconds": 40,
+      "source": "local-wfi-armed"
+    },
+    {
+      "target": "wfi_commit_guard",
+      "task": "armed_cover",
+      "seconds": 133,
+      "source": "local-wfi-armed"
+    },
+    {
       "target": "vec_unit_csr_memory",
       "task": "csr_memory_bmc",
       "seconds": 388.0,
