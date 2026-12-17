@@ -122,6 +122,17 @@ of a queued WFI or misaligned LR.D, and M-mode counter overflow taking
 priority over SSI at Sstc timer rollover. The tests check saved trap state,
 retirement and handler-visible values.
 
+The `timer_interrupt_arrival_sweep` case runs in `cpu_top_writethrough`.
+It samples MTIP on every cycle from eight before to 24 after the
+predecessor's reference retirement, then either holds MTIP through trap
+entry or withdraws it after two edges. The uncached SC case keeps the
+LR/ADDI/SC sequence adjacent. Arrival sweeps for the cached store and
+destructive MMIO load span a full write buffer draining to empty, and
+the CSR write runs with one older store. A bounded store-credit stall
+creates the backlog while all AXI responses remain live. Each run
+checks the retirement-derived `mepc`, timer `mcause`, bounded trap or
+withdrawal progress, and exactly-once memory and CSR effects.
+
 The `interrupt_boundaries` bench loads short RV64 programs through the BRAM
 programming port of `frost`. Run them with
 `./scripts/frost.py cocotb interrupt_boundaries`, or select a case with
@@ -5563,9 +5574,11 @@ handshake forcing and one startup sweep. The ordinary and toggle plans
 include the local build cost. FP load squash runs `fpu_assembly_test` alone
 in each memory tier with a Verilator overlay for forced fall-through
 predictions. Its dedicated build gets 69 startup samples per tier, and
-the CPU and fetch builds continue to get 33 samples each. The FP load
-squash plan reserves 700 seconds per tier for setup, the local build, and
-the startup sweep. CoreMark-PRO loops has a
+the CPU and fetch builds continue to get 33 samples each. Both FP load squash
+jobs download the same simulator artifact from `build-sim-models`. The plan
+rounds up 2.2 times the hosted run step and 2.2 times the remaining job time
+for allowances of 421 seconds in BRAM and 302 seconds in DDR.
+CoreMark-PRO loops has a
 340-minute exception for its single workload. The OpenSBI smoke boots stay
 single-test shards because cold OpenSBI boot before S-mode `main()` accounts
 for 97 percent of simulation time, so splitting test sections saves under two
