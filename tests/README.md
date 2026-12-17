@@ -5203,6 +5203,9 @@ all of them.
 | `wfi_commit_guard` | `c_wfi_armed_before_atomic` | A waiting interrupt arms after WFI retires and holds the next atomic before issue |
 | `wfi_commit_guard` | `c_wfi_precise_gap` | A deferred head atomic with a pending uncached store stays unshielded across the drain-wait-to-armed gap |
 | `wfi_commit_guard` | `c_wfi_admitted_store_shield_under_irq` | An already-admitted head atomic acquires the store-side device shield (with no parked device read) while an interrupt drains or arms |
+| `wfi_commit_guard` | `c_deferred_store_take`, `c_parked_take` | An armed interrupt takes with an SC held at the pre-arm boundary or a parked device read hidden by the start hold |
+| `wfi_commit_guard` | `c_load_service`, `c_store_service`, `c_atomic_service` | A shielded load, precise store or coherent atomic retires at the five-cycle deadline |
+| `wfi_commit_guard` | `c_vector_service`, `c_assist_release`, `c_home_release`, `c_withdrawal` | An armed request reaches the deadline and takes after service or is withdrawn |
 | `frost_cache` | `cover_read_takes_waiter_seat` | A read of a line with a pending miss takes a waiter seat |
 | `frost_cache` | `cover_read_takes_later_waiter_seat` | A second read joins a miss slot that already has a waiter (the L2) |
 | `frost_cache` | `cover_read_waits_for_waiter_seat` | A read waits because every seat of its line's miss slot is taken |
