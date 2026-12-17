@@ -51,14 +51,14 @@ CYCLE_PROFILE = Path("tests/fixtures/rvv_ci_profile.csv")
 FORM_PROFILE = Path("tests/fixtures/rvv_ci_form_times.csv")
 COMPLETE_PROFILE = Path("tests/fixtures/rvv_ci_complete_times.csv")
 FORM_PLANS = {
-    128: ShardPlan(4, 92, 135),
-    256: ShardPlan(7, 92, 135),
-    512: ShardPlan(13, 96, 139),
+    128: ShardPlan(4, 92, 145),
+    256: ShardPlan(7, 92, 145),
+    512: ShardPlan(13, 96, 149),
 }
 COMPLETE_PLANS = {
-    128: ShardPlan(7, 297, 340),
-    256: ShardPlan(11, 296, 339),
-    512: ShardPlan(25, 316, 359),
+    128: ShardPlan(7, 297, 350),
+    256: ShardPlan(11, 296, 349),
+    512: ShardPlan(26, 304, 357),
 }
 PROGRAMS_PER_WIDTH = 3017
 FORMS_PER_WIDTH = 665

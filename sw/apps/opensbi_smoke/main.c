@@ -23,6 +23,7 @@
 #include <stdint.h>
 
 #include "aplic.h"
+#include "csr.h"
 
 /* ---- native UART (identity-mapped under the MMIO megapage) ---- */
 #define UART_TX (*(volatile uint8_t *) 0x40000000ul)
@@ -76,16 +77,6 @@ static void check_eq(const char *name, uint64_t got, uint64_t want)
 }
 
 /* ---- CSRs ---- */
-#define csr_read(csr)                                                                              \
-    ({                                                                                             \
-        uint64_t __v;                                                                              \
-        __asm__ volatile("csrr %0, " #csr : "=r"(__v));                                            \
-        __v;                                                                                       \
-    })
-#define csr_write(csr, v) __asm__ volatile("csrw " #csr ", %0" ::"r"((uint64_t) (v)))
-#define csr_set(csr, v) __asm__ volatile("csrs " #csr ", %0" ::"r"((uint64_t) (v)))
-#define csr_clear(csr, v) __asm__ volatile("csrc " #csr ", %0" ::"r"((uint64_t) (v)))
-
 #define SSTATUS_SIE (1ul << 1)
 #define SSTATUS_SPP (1ul << 8)
 #define SSTATUS_FS (3ul << 13)
@@ -142,6 +133,9 @@ static struct sbiret sbi_ecall(
 
 #define SBI_PMU_HW_CPU_CYCLES 1
 #define SBI_PMU_HW_INSTRUCTIONS 2
+#define SBI_PMU_EVENT_GET_INFO 8
+#define SBI_PMU_RAW 0x20000
+#define SBI_PMU_RAW_V2 0x30000
 #define SBI_PMU_START_FLAG_SET_INIT_VALUE 1ul
 #define SBI_PMU_STOP_FLAG_RESET 1ul
 #define SBI_PMU_CFG_FLAG_CLEAR_VALUE (1ul << 1)
@@ -150,6 +144,27 @@ static struct sbiret sbi_ecall(
 #define SBI_ERR_ALREADY_STARTED (-7)
 #define SBI_ERR_ALREADY_STOPPED (-8)
 #define SBI_FWFT_MISALIGNED_EXC_DELEG 0
+
+static void check_raw_event_info(void)
+{
+    _Alignas(16) volatile struct {
+        uint32_t index;
+        uint32_t supported;
+        uint64_t selector;
+    } events[] = {
+        {SBI_PMU_RAW, 0, 7},
+        {SBI_PMU_RAW, 1, 0xfe},
+        {SBI_PMU_RAW_V2, 0, 7},
+        {SBI_PMU_RAW_V2, 1, 0xfe},
+    };
+    struct sbiret result =
+        sbi_ecall(SBI_EXT_PMU, SBI_PMU_EVENT_GET_INFO, (uintptr_t) events, 0, 4, 0);
+    check("PMU raw event-info accepted", result.error == 0);
+    check("PMU raw selector 7 reported supported",
+          events[0].supported == 1 && events[2].supported == 1);
+    check("PMU unmapped raw selector rejected",
+          events[1].supported == 0 && events[3].supported == 0);
+}
 
 /* ---- trap record (filled by handle_trap) ---- */
 static volatile uint64_t g_timer_irqs, g_soft_irqs, g_external_irqs, g_external_claim;
@@ -382,6 +397,28 @@ static uint64_t __attribute__((noinline)) body_fp(uint8_t *b)
                      : "r"(b)
                      : "a1", "ft0", "fa0", "memory");
     return d ^ (cd << 1);
+}
+
+static void check_misaligned_half(void)
+{
+    _Alignas(8) uint8_t bytes[] = {0xa5, 0x01, 0x80, 0xa5, 0xa5, 0xa5};
+    uint64_t boxed;
+
+    csr_set(sstatus, SSTATUS_FS);
+    g_trap_count = 0;
+    __asm__ volatile(".option push\n"
+                     ".option arch, +zfhmin\n"
+                     "flh ft0, 1(%1)\n"
+                     "fmv.x.d %0, ft0\n"
+                     "fsh ft0, 3(%1)\n"
+                     ".option pop\n"
+                     : "=&r"(boxed)
+                     : "r"(bytes)
+                     : "ft0", "memory");
+    check_eq("misaligned FLH NaN-boxes its halfword", boxed, 0xffffffffffff8001ul);
+    check("misaligned FSH writes only its two bytes",
+          bytes[2] == 0x80 && bytes[3] == 0x01 && bytes[4] == 0x80 && bytes[5] == 0xa5);
+    check("misaligned half-precision accesses do not trap to S", g_trap_count == 0);
 }
 
 /* U-mode wrapper: runs a body and hands its value back through the ecall. */
@@ -679,6 +716,8 @@ int main(unsigned long hartid, unsigned long fdt)
 
     /* F: misaligned accesses emulated by the firmware. */
     puts_("F: misaligned emulation\n");
+    check_raw_event_info();
+    check_misaligned_half();
     misaligned_suite("  F1: satp Bare", g_buf, view_identity, code_identity);
     enable_sv39();
     check_eq("satp holds Sv39", csr_read(satp) >> 60, 8);

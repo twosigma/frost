@@ -24,9 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 from hw_target import add_target_args, select_target, validate_target_args
 from vcu118_metadata import (
     VCU118_DEFAULT_VECTOR_VLEN,
-    _summarize_zvl_and_v,
     extract_dtb_from_flash_image,
-    fdt_cpu_isa_info,
     read_bitstream_sidecar,
     verify_dtb_vector_config,
 )
@@ -41,38 +39,18 @@ def _check_flash_boot_vlen(
     """Verify the flash boot image's packed DTB does not use a non-256 VLEN."""
     dtb_blob = extract_dtb_from_flash_image(boot)
     try:
-        info = fdt_cpu_isa_info(dtb_blob)
-    except ValueError:
-        info = None
-    if info is not None and info["has_cpu_isa"]:
-        for label, tokens in (
-            ("riscv,isa", info["isa_tokens"]),
-            ("riscv,isa-extensions", info["ext_tokens"]),
-        ):
-            if tokens is None:
-                continue
-            has_v, max_zvl = _summarize_zvl_and_v(tokens)
-            if (has_v and max_zvl != VCU118_DEFAULT_VECTOR_VLEN) or (
-                not has_v and max_zvl is not None
-            ):
-                raise ValueError(
-                    f"flash boot image {boot} {label} advertises VLEN {max_zvl}; "
-                    f"flash supports only default VLEN {VCU118_DEFAULT_VECTOR_VLEN} "
-                    "(non-default VLENs are supported over JTAG loading only)"
-                )
-    if expected_vector is not None and expected_vlen is not None:
-        try:
-            verify_dtb_vector_config(
-                dtb_blob,
-                expected_vector=expected_vector,
-                expected_vlen=expected_vlen,
-                source=f"flash boot image {boot}",
-                require_cpu_isa=False,
-            )
-        except ValueError as error:
-            raise ValueError(
-                f"{error} (non-default VLENs are supported over JTAG loading only)"
-            ) from error
+        verify_dtb_vector_config(
+            dtb_blob,
+            expected_vector=expected_vector,
+            expected_vlen=expected_vlen
+            if expected_vlen is not None
+            else VCU118_DEFAULT_VECTOR_VLEN,
+            source=f"flash boot image {boot}",
+        )
+    except ValueError as error:
+        raise ValueError(
+            f"{error} (non-default VLENs are supported over JTAG loading only)"
+        ) from error
 
 
 def main() -> None:

@@ -141,7 +141,6 @@ def build_flash_image(
                     expected_vector=vector,
                     expected_vlen=effective_vlen,
                     source=str(source),
-                    require_cpu_isa=False,
                 )
             except ValueError as error:
                 raise ValueError(

@@ -106,7 +106,7 @@
       "fetch_stall_repro": 44,
       "fp_dyn_rm_test": 498,
       "fplat_probe": 116,
-      "fpu_assembly_test": 62,
+      "fpu_assembly_test": 137,
       "fpu_test": 203,
       "freertos_demo": 830,
       "fs_off_test": 482,
@@ -1706,7 +1706,7 @@
       "fetch_stall_repro": 22,
       "fp_dyn_rm_test": 167,
       "fplat_probe": 83,
-      "fpu_assembly_test": 30,
+      "fpu_assembly_test": 143,
       "fpu_test": 95,
       "freertos_demo": 1185,
       "fs_off_test": 173,
@@ -1892,7 +1892,7 @@
       "Debug and UART": 130,
       "Debug and UART, OpenOCD and GDB": 130,
       "Debug program buffer": 900,
-      "FP load squash": 700,
+      "FP load squash": 284,
       "Fence.i JIT benchmark": 128,
       "Fetch and branch prediction, trap pair": 219,
       "Fetch and branch prediction, probes": 219,
@@ -1999,7 +1999,7 @@
       "Debug and UART": 145,
       "Debug and UART, OpenOCD and GDB": 145,
       "Debug program buffer": 700,
-      "FP load squash": 700,
+      "FP load squash": 159,
       "Fetch and branch prediction": 130,
       "Full-line stores": 123,
       "ISA, NAPOT and pointer masking": 130,
@@ -2238,6 +2238,19 @@
   },
   "hosted_measurements": [
     {
+      "program": "fpu_assembly_test",
+      "description": "Successful Cocotb run steps, including the startup sweep. Round up 2.2 times the run-step duration for the program and 2.2 times the remaining job time for overhead.",
+      "measured_seconds": {
+        "bram": 62,
+        "ddr": 65
+      },
+      "allowance_multiplier": 2.2,
+      "source_jobs": {
+        "bram": "https://github.com/twosigma/frost/actions/runs/49905458299/job/153987523384",
+        "ddr": "https://github.com/twosigma/frost/actions/runs/49905458299/job/153987524622"
+      }
+    },
+    {
       "program": "node_reuse_test",
       "description": "Maximum successful whole-job durations from six main runs, including setup, retained conservatively as program measurements. Planned seconds round up a 2.2x allowance.",
       "measured_seconds": {
@@ -2271,7 +2284,7 @@
       "Debug and UART": 3604,
       "Debug and UART, OpenOCD and GDB": 2448,
       "Debug program buffer": 2855,
-      "FP load squash": 762,
+      "FP load squash": 421,
       "Fence.i JIT benchmark": 3617,
       "Fetch and branch prediction, trap pair": 3849,
       "Fetch and branch prediction, probes": 2072,
@@ -2378,7 +2391,7 @@
       "Debug and UART": 2149,
       "Debug and UART, OpenOCD and GDB": 1485,
       "Debug program buffer": 2310,
-      "FP load squash": 730,
+      "FP load squash": 302,
       "Fetch and branch prediction": 792,
       "Full-line stores": 1824,
       "ISA, NAPOT and pointer masking": 913,

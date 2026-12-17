@@ -203,10 +203,7 @@ def compile_app(
         ]
         try:
             packer = import_module("frost_boot_image")
-            metadata = import_module("vcu118_metadata")
-            image = app_dir / "sw_ddr.mem"
-            dtb = metadata.extract_dtb_from_sw_ddr_mem(image)
-            packer.check_prebuilt_memory(image, dtb, model_bytes)
+            packer.read_prebuilt_dtb(app_dir / "sw_ddr.mem", model_bytes)
         except (OSError, ValueError) as error:
             print(f"Error: {error}", file=sys.stderr)
             return False
