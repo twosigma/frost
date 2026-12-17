@@ -1878,3 +1878,113 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
         s.cycle,
         list(map(hex, retired)),
     )
+
+
+@cocotb.test()
+async def deferred_uncached_sc_takes_timer_and_retries(dut: Any) -> None:
+    """Take MTIP before a deferred uncached SC without deadlocking the device shield."""
+    from encoders.instruction_encode import enc_b, enc_lui, enc_mret
+
+    def atomic_d(funct5: int, rd: int, base: int, src: int = 0) -> int:
+        return (
+            (funct5 << 27) | (src << 20) | (base << 15) | (3 << 12) | (rd << 7) | 0x2F
+        )
+
+    b = TrapBench(dut)
+    target = 0x5000  # Low Normal (uncached) memory; SC forces sq_precise_class.
+    b.program([41, 0], target)
+    b.setup += [
+        enc_lui(10, target >> 12),  # a0 = 0x5000 (uncached Normal address)
+        *write_csr(0x304, 128),  # mie.MTIE = 1
+        *write_csr(0x300, 8),  # mstatus.MIE = 1
+    ]
+    ack_addr = b.device_base + 0x08
+    b.program(
+        [
+            addi(7, 0, 1),
+            store(7, 1, 0x08, 3),  # MMIO ack -> bench lowers MTIP before MRET
+            0x0FF0000F,  # fence iorw, iorw
+            enc_mret(),
+        ],
+        MTVEC,
+    )
+    loop = [
+        atomic_d(2, 11, 10),  # lr.d  a1, (a0)       [pc + 0]
+        addi(11, 11, 1),  # addi  a1, a1, 1      [pc + 4]
+        atomic_d(3, 5, 10, 11),  # sc.d  t0, a1, (a0)   [pc + 8]
+        enc_b(0, 5, 1, -12),  # bne   t0, x0, -12    [pc + 12]
+        store(11, 1, 16, 3),  # sd    a1, 16(ra)
+        load(8, 10, 0, 3),  # ld    s0, 0(a0)
+        store(8, 1, 24, 3),  # sd    s0, 24(ra)
+        0x6F,
+    ]
+    pc = await b.start(loop)
+    addi_pc = pc + 4
+    sc_pc = pc + 8
+    cpu, r = b.cpu, b.rob
+
+    # Wait until the predecessor ADDI is ready to retire raw behind LR.D, then
+    # assert MTIP on that exact edge so atomic_drain_wait_q rises one cycle
+    # before int_take_armed while SC.D reaches the ROB head.
+    await b.wait_for(
+        lambda: (
+            bool(r.head_valid.value)
+            and int(r.head_pc.value) == addi_pc
+            and bool(cpu.rob_commit_valid_raw.value)
+        ),
+        "ADDI predecessor ready to retire before uncached SC.D",
+    )
+    assert cpu.u_tomasulo.lq_reservation_valid.value
+    assert not cpu.atomic_drain_wait_q.value and not cpu.int_take_armed.value
+    assert not cpu.device_read_shield_q.value
+
+    b.arm()
+    dut.i_interrupts.value = 2  # Hold MTIP asserted until the handler clears it.
+    await b.step()  # Edge T: ADDI retires raw; trap_drain_wait sampled.
+
+    # Edge T+1 (settled before rising edge): exact deadlock race phase.
+    assert b.retired == [addi_pc], f"expected ADDI retirement, got {b.retired}"
+    assert bool(r.head_valid.value) and int(r.head_pc.value) == sc_pc
+    assert bool(cpu.rob_head_is_amo.value)
+    assert bool(cpu.rob_commit_valid.value)
+    assert bool(cpu.atomic_drain_wait_q.value) and not bool(cpu.int_take_armed.value)
+    assert bool(cpu.uncached_store_pending.value)
+    assert bool(cpu.defer_atomic_start.value) and not bool(cpu.device_start_hold.value)
+    assert not bool(cpu.device_read_shield_q.value)
+
+    await b.step()  # Edge T+1: SC deferred; device_read_shield_q must stay clear.
+
+    # Edge T+2: MTIP is now armed and SC issue is held; device shield must NOT
+    # be set, otherwise interrupt entry and SC completion deadlock each other.
+    assert bool(cpu.int_take_armed.value)
+    assert bool(cpu.atomic_start_hold_q.value)
+    assert not bool(cpu.device_read_shield_q.value), (
+        "deadlock: deferred uncached SC acquired device_read_shield_q alongside "
+        "atomic_start_hold_q"
+    )
+
+    saved = await b.wait_for_save(limit=64)
+    assert saved == ("m", ((1 << 63) | 7, 0, sc_pc), MTVEC), saved
+    assert all(addr != target for _, addr, _ in b.effects), (
+        f"SC wrote {target:#x} before interrupt entry: {b.effects}"
+    )
+
+    # Handler acknowledges via MMIO; clear MTIP so MRET resumes and SC retries.
+    assert await b.until_write(ack_addr, 1024) == 1
+    dut.i_interrupts.value = 0
+
+    readback = await b.until_write(b.device_base + 24, 2048)
+    reported = [v for _, a, v in b.effects if a == b.device_base + 16]
+    sc_writes = [v for _, a, v in b.effects if a == target]
+    assert reported == [42] and readback == 42 and sc_writes == [42], (
+        f"reported={reported}, readback={readback}, sc_writes={sc_writes}"
+    )
+    await b.wait_for(
+        lambda: not bool(cpu.device_read_shield_q.value),
+        "final MMIO report commit clears device_read_shield_q",
+    )
+    dut._log.info(
+        "deferred uncached SC at %#x took MTIP cleanly and retried to write %d",
+        sc_pc,
+        readback,
+    )

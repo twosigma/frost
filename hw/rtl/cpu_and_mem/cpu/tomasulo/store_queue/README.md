@@ -6,10 +6,13 @@ write cached memory after commit, in program order. With `PRECISE_UNCACHED=1`
 (as in `cpu_top`), Device and strict uncached stores execute at the ROB head
 with the interrupt and debug shield armed, and retire only after the AXI B
 response. While an interrupt take is armed, cpu_ooo keeps that shield from
-rising for a new precise store. An SC already under the atomic shield can
-still start its precise store and finish before the take. `CACHE_NORMAL_MEMORY=1` permits ordinary stores to the configured
-Normal read-cache region to commit before draining as narrow write-through
-transactions. SC and debug-page stores remain precise. The SQ also answers
+rising for a new precise store; during the registered drain wait before the take
+arms (as well as while armed), a deferred SC cannot acquire the store-side
+device shield either. An SC previously admitted under the atomic shield can
+still acquire or retain the store-side shield, start its precise store, and
+finish before the take. `CACHE_NORMAL_MEMORY=1` permits ordinary stores to the
+configured Normal read-cache region to commit before draining as narrow
+write-through transactions. SC and debug-page stores remain precise. The SQ also answers
 the load queue's store-to-load forwarding checks.
 
 After allocation, a cached or buffered write-through entry receives its
