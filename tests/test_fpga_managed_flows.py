@@ -2954,10 +2954,8 @@ def test_vcu118_vector_loader_options_and_clocks(
     assert loader.board_clock_freq(
         "vcu118", {"FROST_CPU_CLK_HZ": "162500000"}, vector=True
     ) == (162_500_000, True)
-    assert loader.board_clock_freq("vcu118", {"FROST_CPU_CLK_HZ": "162500000"}) == (
-        162_500_000,
-        True,
-    )
+    with pytest.raises(ValueError, match="fixed CPU clock"):
+        loader.board_clock_freq("vcu118", {"FROST_CPU_CLK_HZ": "162500000"})
     assert loader.board_vector_config("vcu118", vector=True) == (256, True)
     assert loader.VECTOR_UNIT_APPS <= set(
         loader.valid_apps_for_board("vcu118", vector=True)
@@ -3424,13 +3422,13 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
         )
         loader.main()
     vcu118_meta.verify_dtb_vector_config(
-        vcu118_meta.extract_dtb_from_sw_ddr_txt(linux_make_dir / "sw_ddr.txt"),
+        packer_mod.read_prebuilt_dtb(linux_make_dir / "sw_ddr.txt", 2 << 30),
         expected_vector=True,
         expected_vlen=128,
         source="real packaged sw_ddr.txt",
     )
     vcu118_meta.verify_dtb_vector_config(
-        vcu118_meta.extract_dtb_from_sw_ddr_mem(linux_make_dir / "sw_ddr.mem"),
+        packer_mod.read_prebuilt_dtb(linux_make_dir / "sw_ddr.mem", 2 << 30),
         expected_vector=True,
         expected_vlen=128,
         source="real packaged sw_ddr.mem",
@@ -3441,10 +3439,13 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
     # must be refused.
     prebuilt_dir = fake_root / "sw/apps/linux_boot"
     layout = packer_mod.plan_layout(0x1000)
+    shim = packer_mod.build_shim(
+        prebuilt_dir, layout, "riscv64-linux-", "rv64i_zicsr", "lp64"
+    )
     packer_mod.write_images(
         prebuilt_dir,
         layout,
-        b"\x13\x00\x00\x00" * 4,
+        shim,
         b"\x00" * 64,
         b"\x00" * 64,
         dtb_256.read_bytes(),
@@ -3454,7 +3455,7 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
     packer_mod.write_images(
         prebuilt_dir,
         layout,
-        b"\x13\x00\x00\x00" * 4,
+        shim,
         b"\x00" * 64,
         b"\x00" * 64,
         dtb_128.read_bytes(),
@@ -3485,12 +3486,12 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
         with pytest.raises(SystemExit) as stopped:
             loader.main()
         assert stopped.value.code == 2
-        assert "FROST_LINUX_PREBUILT=1 requires" in capsys.readouterr().err
+        assert "Prebuilt Linux boot requires" in capsys.readouterr().err
 
     packer_mod.write_images(
         prebuilt_dir,
         layout,
-        b"\x13\x00\x00\x00" * 4,
+        shim,
         b"\x00" * 64,
         b"\x00" * 64,
         dtb_128.read_bytes(),

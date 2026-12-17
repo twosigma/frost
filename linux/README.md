@@ -57,7 +57,10 @@ selected with `FROST_LINUX_CROSS_COMPILE` or `--cross`, must be Linux-targeted
 with a PIE-capable linker: OpenSBI links position-independent.
 
 Every invocation checks a content stamp for the configuration, OpenSBI revision
-and local source edits, build options, and toolchain prefix and versions. A
+and local source edits, [firmware patch](opensbi_frost.patch), build options,
+and toolchain prefix and versions. The build applies the patch to a temporary
+copy of the OpenSBI sources using `patch`. Raw PMU event queries and counter
+configuration share the same event-map match. A
 missing or different stamp causes a build in an empty output directory; matching
 firmware is reused without running make.
 If Git cannot identify the source directory, every invocation builds from scratch
@@ -76,6 +79,8 @@ plain misaligned loads and stores to cached DDR complete in hardware. With
 the engine disabled those accesses trap. Misaligned accesses to low BRAM
 and misaligned LR, SC and AMOs also trap. OpenSBI handles address-misaligned
 exceptions in M-mode until the kernel requests their delegation through FWFT.
+The firmware emulates misaligned `FLH` and `FSH` alongside the wider scalar
+floating-point loads and stores.
 
 ## Memory map
 
@@ -86,7 +91,7 @@ a 1G NIC and flash boot registers.
 |---|---|
 | `[0x0000_0000, 256 KiB)` | Boot BRAM outside Linux's memory node. FROST caches instruction fetches and ordinary loads. Stores write through to BRAM. Code runs only from the first 128 KiB. The debug module uses `[0x17C00, 0x18000)`, within the page that bypasses the data read cache. |
 | `[0x4000_0000, 0x4003_1000)` | Native MMIO for UART, FIFOs, the timer, DMA test engine, memory error unit, SYSRESET, and networking. See the [software memory map](../sw/README.md#memory-map). |
-| `[0x4000_1000, +0x100)` | ns16550a UART alias, APLIC source 1, with `reg-shift=2` and `reg-io-width=4` |
+| `[0x4000_1000, +0x100)` | ns16550a UART alias, APLIC source 1, with `reg-shift=2`, `reg-io-width=4`, and a fixed console rate of 115200 baud |
 | `[0x4001_0000, +0xC000)` | SiFive CLINT alias: `msip` at `+0`, `mtimecmp` at `+0x4000`, `mtime` at `+0xBFF8` |
 | `[0x4002_1000, +0x100)` | Memory error unit, APLIC source 5, bound by the `frost_memerr` driver ([device-tree binding](buildroot-external/board/frost/frost,memory-error.yaml)) |
 | `[0x4002_2000, +4 KiB)` | VCU118 RJ-45 1G NIC, APLIC source 2 |
@@ -103,8 +108,10 @@ entering OpenSBI. A reset without a fresh preload returns to that shim,
 which prints `Reload BRAM and DDR` on the native UART and stops. This protects
 against reusing OpenSBI boot state in `.data`. Always reload both images
 together, including when using `opensbi_smoke`. For VCU118 flash boot the
-surviving BRAM ROM reloads the FSBL. The FSBL reloads OpenSBI, the DTB and
-U-Boot, checking each payload's CRC after loading it into DDR. U-Boot
+surviving BRAM ROM reloads the FSBL. The FSBL writes distinct tags to the DDR
+address probes, flushes the tagged blocks through to DRAM, and reloads them
+to check for address aliasing. It reloads OpenSBI, the DTB and U-Boot and
+checks each payload's CRC. U-Boot
 then follows its configured boot command.
 Linux uses SBI SRST when it detects this firmware service. Only cold and
 warm reboot are supported; there is no shutdown device.
@@ -169,11 +176,14 @@ hi/lo/hi loop, and an 8-byte store to `mtimecmp` lands atomically.
 The free-running `mtime` counter advances by one per SoC `i_clk` tick at the
 default `SIM_TIMER_SPEEDUP=1`. Simulation builds can increase the increment
 with that parameter. In the supplied Linux configurations the CPU and SoC
-run at the same rate. The packer writes `timebase-frequency` and the UART's
-`clock-frequency` into the DTB from `FPGA_CPU_CLK_FREQ`. The loader supplies
-the selected board's default CPU clock, and `FROST_CPU_CLK_HZ` overrides it
-on X3 divided-clock builds. An integration with independent clocks must set
-`timebase-frequency` to the timer tick rate.
+run at the same rate. The packer derives the DTB timer and peripheral clocks
+from the selected board and scalar or vector build. Use `--clk` or
+`FPGA_CPU_CLK_FREQ` for an explicit clock. VCU118 accepts only the clock for
+the selected build. The loader accepts `FROST_CPU_CLK_HZ` for X3 builds with
+a different CPU frequency. The UART's `clock-frequency` supplies the 8250
+driver's divisor calculation. DLL and DLM store and return the programmed
+divisor bytes. The transmitter and receiver operate at 115200 baud regardless
+of those values.
 Because OpenSBI leaves `menvcfg.STCE=1`, the kernel programs its timer
 directly through Sstc (`stimecmp`) instead of an SBI call.
 
@@ -522,10 +532,14 @@ clocks and the memory node in that tree. When packing an initramfs, set
 
 A supplied DTB must describe a single enabled memory bank starting at
 `0x80000000`, within the selected board or simulator capacity. Its usable
-size bounds the packed images. The chosen initrd range must match the packed
-initrd exactly and be absent for a boot without one. Regenerate prebuilt
-images after changing the board, memory size or payload. The packer rejects
-OpenSBI heap-size overrides.
+size bounds the packed images. The packer checks the board compatible
+(`frost,x3` or `frost,vcu118`), enabled hart 0's vector ISA, and the timer and
+peripheral clocks. Older trees can identify X3 through Svpbmt or VCU118
+through its RJ45 or boot SPI node. The chosen initrd range must match the
+packed initrd exactly and be absent for a boot without one. The loader uses
+the DTB address passed by the staged BRAM shim to validate prebuilt images.
+Regenerate prebuilt images after changing the board, memory size or payload.
+The packer rejects OpenSBI heap-size overrides.
 
 For custom raw inputs to `frost_boot_image.py`, supply
 `--payload-footprint` and `--firmware-footprint` in bytes if the live spans

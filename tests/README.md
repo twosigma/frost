@@ -1595,8 +1595,10 @@ deep-power-down mode are outside the simulation.
 `opensbi_smoke` uses a twenty-million-cycle budget for firmware boot and
 its S-mode payload. It requires the SRST extension and checks that shutdown
 returns `SBI_ERR_NOT_SUPPORTED`. The observer compares the DBCN message bytes
-and the payload checks the returned byte count. Phase F checks both
-compressed store payloads and their adjacent guards in S and U mode. Its
+and the payload checks the returned byte count. Phase F checks that PMU
+event-info accepts mapped raw selectors and rejects unmapped ones. It also
+checks that misaligned `FLH` NaN-boxes the halfword, `FSH` preserves adjacent
+bytes, and compressed stores preserve their guards in S and U mode. Its
 misaligned accesses to DDR use the misaligned-access engine.
 `opensbi_smoke_no_misaligned_hw` exercises the same checks with the engine
 disabled, so OpenSBI emulates those accesses, as it does for low BRAM.
