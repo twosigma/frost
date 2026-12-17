@@ -17,7 +17,10 @@
 /*
  * immu: instruction-side Sv39 translation of the fetch PC.
  *
- * Translate fetch_pc_decoupled's registered fetch PC (i_pc), for timing.
+ * Translate fetch_pc_decoupled's registered fetch PC (i_pc), for timing. The
+ * PC's page-end bit (i_pc_page_cross) is registered beside it, so word 1's
+ * page, its faults and the split hint do not wait for a test of the PC's
+ * offset bits.
  *
  * With translation off (Bare mode or M-mode), the outputs are a combinational,
  * cycle-exact function of i_pc and never bubble:
@@ -74,6 +77,9 @@ module immu #(
     // unrelated translations; crossing windows require the exact PC tag.
     // The Bare outputs are formed directly from this input.
     input logic [XLEN-1:0] i_pc,
+    // &i_pc[11:2], registered beside the fetch PC: i_pc is the last word of
+    // its 4 KiB page, so word 1 of its window lies on the next page.
+    input logic i_pc_page_cross,
 
     output logic [riscv_pkg::PhysAddrBits-1:0] o_pa0,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_pa1,
@@ -130,12 +136,12 @@ module immu #(
   // ---------------------------------------------------------------------------
   riscv_pkg::fetch_verdict_t bare_verdict;
   logic [riscv_pkg::PhysAddrBits-1:0] bare_pc;
-  logic [riscv_pkg::PhysAddrBits-1:0] bare_pc_aligned;
-  logic [riscv_pkg::PhysAddrBits-1:0] bare_pa1;
+  // Word 1's page for a crossing window. A PC narrower than PhysAddrBits is
+  // zero-extended first, so the page number carries past XLEN.
+  logic [PpnBits-1:0] bare_np_ppn;
   assign bare_verdict = riscv_pkg::fetch_verdict(i_pc);
   assign bare_pc = riscv_pkg::PhysAddrBits'(i_pc);
-  assign bare_pc_aligned = {bare_pc[riscv_pkg::PhysAddrBits-1:2], 2'b00};
-  assign bare_pa1 = bare_pc_aligned + riscv_pkg::PhysAddrBits'(4);
+  assign bare_np_ppn = bare_pc[riscv_pkg::PhysAddrBits-1:12] + 1'b1;
 
 `ifndef SYNTHESIS
   // Sample the settled bypass at its consuming edge; continuous struct-field
@@ -187,12 +193,7 @@ module immu #(
   // while selecting the same VPN bits for ordinary Sv39 configurations.
   assign pc_vpn = VpnBits'({{VpnBits{1'bx}}, i_pc} >> 12);
   assign pc_noncanon = !riscv_pkg::sv39_va_canonical(i_pc);
-  // Keep local halves for page-crossing detection so pc_page_cross stays off
-  // shared line-end fanout nets in downstream fetch providers.
-  (* keep = "true" *) logic pc_page_cross_lo, pc_page_cross_hi;
-  assign pc_page_cross_lo = &i_pc[6:2];
-  assign pc_page_cross_hi = &i_pc[11:7];
-  assign pc_page_cross = pc_page_cross_lo && pc_page_cross_hi;
+  assign pc_page_cross = i_pc_page_cross;
   assign pc_np_va = i_pc[XLEN-1:12] + 1'b1;
   assign pc_plus4_lo = i_pc[11:2] + 1'b1;
 
@@ -681,7 +682,8 @@ module immu #(
   // Word 1's page. A crossing key's page joins np_va_q's low 18 bits for a
   // gigapage and its low 9 for a megapage (np_va_q loads with the key, and
   // np_sample_matches leaves it unchanged); any other key's word 1 lies in
-  // pa0_q's page, chosen by key_cross_q.
+  // pa0_q's page, chosen by key_cross_q. o_pa1 selects the same pages with
+  // the live page-end bit; pa1_ppn is the reference for its checks.
   logic [PpnBits-1:0] pa1_join, pa1_ppn;
   always_comb begin
     pa1_join = pa1_own_q;
@@ -983,13 +985,23 @@ module immu #(
     i_active ? pa0_q[riscv_pkg::PhysAddrBits-1:12] : bare_pc[riscv_pkg::PhysAddrBits-1:12],
     i_pc[11:0]
   };
-  assign o_pa1 = {
-    i_active ? (pc_page_cross ? pa1_ppn :
-                               pa0_q[riscv_pkg::PhysAddrBits-1:12]) :
-               bare_pa1[riscv_pkg::PhysAddrBits-1:12],
-    pc_plus4_lo,
-    2'b00
-  };
+  // Word 1's page. A crossing window under translation reads the captured
+  // next page only when the key crosses too; a key that stays in its page
+  // has word 1 in pa0_q's page.
+  logic word1_next_page;
+  logic [PpnBits-1:0] pa1_page;
+  assign word1_next_page = pc_page_cross && (!i_active || key_cross_q);
+  always_comb begin
+    case ({
+      i_active, word1_next_page
+    })
+      2'b11:   pa1_page = pa1_use_va_q ? np_va_q[PpnBits-1:0] : pa1_join;
+      2'b10:   pa1_page = pa0_q[riscv_pkg::PhysAddrBits-1:12];
+      2'b01:   pa1_page = bare_np_ppn;
+      default: pa1_page = bare_pc[riscv_pkg::PhysAddrBits-1:12];
+    endcase
+  end
+  assign o_pa1 = {pa1_page, pc_plus4_lo, 2'b00};
   // Bare can change ports only between adjacent executable regions.
   // These comparisons fold away on the standard map. Compare the current
   // page with a constant so word 1 needs no live address increment.
@@ -1008,12 +1020,11 @@ module immu #(
   assign o_split_tier = o_pa_valid && o_split_tier_early;
 
   // A resolved crossing key can also serve a non-crossing PC in its
-  // first page. Qualify the saved page pair with just the live offset so
-  // F1 sees entry and exit immediately, without the page tag comparison.
-  // A fault's placeholder PPN must never force a second provider.
-  wire translated_split = resolved_q && !f0_q && !f1_q &&
-      (riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(pa0_q)) !=
-       riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({pa1_ppn, 12'b0})));
+  // first page. Qualify the captured split with just the live page-end bit
+  // so F1 sees entry and exit immediately, without the page tag comparison.
+  // The capture clears split_tier_q for a fault, so a placeholder PPN never
+  // forces a second provider, and for a key that stays in its page.
+  wire translated_split = resolved_q && split_tier_q;
   assign o_split_hint = pc_page_cross && (i_active ? translated_split : bare_split_tier);
 
   // Apply the live-PC compare last, for timing.
@@ -1064,6 +1075,40 @@ module immu #(
   end
 
 `ifndef SYNTHESIS
+  // The registered page-end bit equals the live test, and the outputs that
+  // select on it equal their earlier forms, which tested the live PC. Before
+  // the first reset the bit need not match i_pc, so these wait for it. Each
+  // check also waits for its operands and reference to be known.
+  logic [riscv_pkg::PhysAddrBits-1:0] bare_pa1;
+  logic [riscv_pkg::PhysAddrBits-1:0] pa1_live_ref;
+  logic translated_split_ref;
+  assign bare_pa1 = {bare_pc[riscv_pkg::PhysAddrBits-1:2], 2'b00} + riscv_pkg::PhysAddrBits'(4);
+  assign pa1_live_ref = {
+    i_active ? ((&i_pc[11:2]) ? pa1_ppn : pa0_q[riscv_pkg::PhysAddrBits-1:12]) :
+               bare_pa1[riscv_pkg::PhysAddrBits-1:12],
+    pc_plus4_lo,
+    2'b00
+  };
+  assign translated_split_ref = resolved_q && !f0_q && !f1_q &&
+      (riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(pa0_q)) !=
+       riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({pa1_ppn, 12'b0})));
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && !i_rst) begin
+      if (!$isunknown({i_pc, i_pc_page_cross})) begin
+        p_pc_page_cross_input : assert (i_pc_page_cross == (&i_pc[11:2]));
+      end
+      if (!$isunknown({i_active, i_pc, o_pa1}) && !i_active) begin
+        p_bare_pa1_exact : assert (o_pa1 == bare_pa1);
+      end
+      if (!$isunknown({o_pa1, pa1_live_ref})) begin
+        p_pa1_live_select_exact : assert (o_pa1 == pa1_live_ref);
+      end
+      if (!$isunknown({translated_split, translated_split_ref})) begin
+        p_translated_split_exact : assert (translated_split == translated_split_ref);
+      end
+    end
+  end
+
   // Check result visibility, timing, and tag matching.
 `ifdef FORMAL
   always_comb begin
@@ -1084,7 +1129,6 @@ module immu #(
         )) begin
       if (!i_active) begin
         p_bare_pa0_exact : assert (o_pa0 == bare_pc);
-        p_bare_pa1_exact : assert (o_pa1 == bare_pa1);
         p_bare_valid : assert (o_pa_valid);
         p_bare_faults_exact :
         assert (o_fault0 == bare_verdict.bare_fault0 &&
@@ -1133,9 +1177,13 @@ module immu #(
   // The translation result and its VA key load together. Prove that the page
   // offset is preserved even for arbitrary ITLB answers, faults, and retargets,
   // and that visible PAs combine captured physical pages with live offsets.
-  // The reference selects a fault's VA before the capture.
+  // The reference selects a fault's VA before the capture. The page-end input
+  // is the test of i_pc that fetch_pc_decoupled registers beside it; o_pa1 and
+  // the split hint must equal their forms with that live test.
   logic f_offset_past_valid = 1'b0;
   logic [PpnBits-1:0] f_pa1_ppn_ref_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] f_bare_pa1;
+  assign f_bare_pa1 = {bare_pc[riscv_pkg::PhysAddrBits-1:2], 2'b00} + riscv_pkg::PhysAddrBits'(4);
   // The dtlb gives arbitrary answers here, within its output contract (which
   // tlb.sby checks): o_ppn and o_fetch_next_ppn are the stored part with the
   // lookup VPN's or the next VPN's low bits joined for the superpage size,
@@ -1147,6 +1195,7 @@ module immu #(
     if (mega) f_join[8:0] = va[8:0];
   endfunction
   always_comb begin
+    assume (i_pc_page_cross == (&i_pc[11:2]));
     for (int p = 0; p < 2; p++) begin
       assume (!(tlb_giga[p] && tlb_mega[p]));
       assume (!tlb_giga[p] || tlb_ppn_own[p][17:0] == '0);
@@ -1202,7 +1251,20 @@ module immu #(
       p_same_page_word1_faults :
       assert (!translated_visible || pc_page_cross ||
               {o_fault1, o_fault1_page} == {o_fault0, o_fault0_page});
+      p_word1_page_select_exact :
+      assert (o_pa1 == {
+        i_active ? ((&i_pc[11:2]) ? pa1_ppn : pa0_q[riscv_pkg::PhysAddrBits-1:12]) :
+                   f_bare_pa1[riscv_pkg::PhysAddrBits-1:12],
+        pc_plus4_lo,
+        2'b00
+      });
+      p_translated_split_select_exact :
+      assert (translated_split == (resolved_q && !f0_q && !f1_q &&
+          (riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(pa0_q)) !=
+           riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({pa1_ppn, 12'b0})))));
       c_visible_split : cover (translated_visible && o_split_tier);
+      c_crossing_pc_same_page_key :
+      cover (i_active && key_valid_q && !key_cross_q && pc_page_cross);
       c_visible_same_page : cover (translated_visible && !pc_page_cross);
       c_visible_crossing_superpage :
       cover (translated_visible && pc_page_cross && (pa1_giga_q || pa1_mega_q) && !pa1_use_va_q);
