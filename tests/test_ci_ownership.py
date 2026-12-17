@@ -104,7 +104,6 @@ LOCAL = {
         "cluster_alias_two_fetch_progress",
         "coherence_home_progress_cpu",
         "cpu_top_memory_errors",
-        "memory_cdc_late_alias_core_reset",
     ],
     "Alternate issue configurations and the one-row dispatch reserve": [
         "rs_reserve_one",
