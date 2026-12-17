@@ -3203,8 +3203,10 @@ An empty shard, missing results or a pass without armed assertions
 fails the job. Each program has a
 20,000,000-cycle limit and a 7,200-second process timeout. Main and
 complete runs use the limits in their tables above. Slice replays,
-rotations and crypto shards have a 90-minute inner deadline, a 100-minute step and a
-150-minute job limit. Each job reserves time to publish partial results.
+rotations and crypto shards have a 90-minute inner deadline, a 100-minute
+step and a 150-minute job limit. Integer-corner shards have a 60-minute
+step and a 110-minute job limit. Each job reserves time to publish partial
+results.
 
 For one-per-form, slice and complete-campaign runs, the shard summary gives
 the DDR seed and local command. After the image expires, check out the tested
