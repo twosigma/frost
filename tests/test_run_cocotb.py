@@ -7340,6 +7340,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Tagged line-port arbitration with out-of-order DDR responses",
         verilator_extra_args=("-GMEM_REORDER=1",),
     ),
+    **{
+        f"cpu_top_pmap_{bits}": CocotbRunConfig(
+            python_test_module="cocotb_tests.integration.test_cpu_top_pmap",
+            hdl_toplevel_module="cpu_top",
+            description=(
+                f"Sv39 fetch and data PPN limits on a {bits}-bit generic map"
+                + (" and Svpbmt across the DDR boundary" if bits == 32 else "")
+            ),
+            include_in_pytest=False,
+            extra_env=(("FROST_TEST_PA_BITS", str(bits)),),
+            verilator_extra_args=(
+                "--assert",
+                "-GSIM_FAST_MAINT=1",
+                "-GL1_CACHE_BYTES=2048",
+                "-GL1I_CACHE_BYTES=2048",
+                "-GL2_CACHE_BYTES=4096",
+                "-GL2_PREFETCH=0",
+                "-DFROST_PMA_LEGACY_DEVICE_STORES=0",
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+                f'"-DFROST_PMA_CACHED_BASE=64\'h{base:x}"',
+            ),
+        )
+        for bits, base in ((32, 0x8010_0000), (55, 1 << 54), (56, 1 << 55))
+    },
     "cpu_top_custom_map": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_cpu_top_custom_map",
         hdl_toplevel_module="cpu_top",
