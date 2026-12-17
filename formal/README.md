@@ -1487,6 +1487,11 @@ one through three register stages and the production shared D/C links.
 Fast tests pin the complete contracts, source
 specialization, registration, shard membership and allowances.
 
+For the absorbed-writeback cover, the DMA read holds its completion on C until
+the hart accepts the StoreConditional's `CheckSC` probe. The issued
+StoreConditional then keeps W blocked when DMA releases its slot, so its
+`ProbeRead` absorbs the same-sector writeback before `GrantM`.
+
 Opening undefined values with `free_undefined.ys` adds per-RAM free inputs
 that lengthen the boundary tasks. The regression tasks are grouped into
 subsystem-balanced CI jobs in the `test-formal` matrix of
