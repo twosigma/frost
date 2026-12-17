@@ -140,6 +140,35 @@ gather reads and checks release through the last capture. The
 `vec_unit_offhead_v*` tests run an eight-register store followed by a masked
 store and a scalar extraction at each supported VLEN.
 
+## Crypto groups
+
+The production VRF samples a group before that edge's writes. Two cycles
+later `vec_crypto_exec` selects the operand slices, then five arithmetic
+stages and a write register put the write nine cycles after the address.
+Consecutive addresses can name different slices of one physical register.
+The first response supplies the mask and, for AES `.vs`, the low key group.
+Masked carry-less multiplies keep their slots and suppress only the write.
+SHA-512 at VLEN 128 reads the two halves two cycles apart and writes them
+in the same order and spacing. It reserves the executor through both writes.
+
+The issue queue can replace the instruction on its last address or as its
+writes drain. Both streams must be unmasked, nonempty, start at zero and
+match in LMUL and transfer size. Aligned overlapping groups then visit
+the same slices at the same relative cycles, even if their lengths differ.
+For 128-bit groups the queue requires at least seven cycles between issues
+with a dependency. The executor compares each read against the write on
+that edge and the following two writes. At extraction those values are in
+the two previous write registers and the current write register. Matching
+both the register and the slice forwards only the required group. A scalar
+key can name an interior register, so it waits for all writes to that
+register to drain. SHA-512 and carry-less multiply require ten cycles on
+a dependency so the VRF is already current.
+
+Only a crypto instruction eligible for streaming can release its source
+registers on the last read. Other crypto instructions keep their source
+and destination reservations until the engine is idle. The queue holds
+each draining stream's destination reservations through its final write.
+
 ## Integer multiply and reduction
 
 `vec_int_exec` sends a 64-bit beat each cycle across register boundaries.
