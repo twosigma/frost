@@ -1838,6 +1838,17 @@ and responses land before, on, and after invalidation across 4 KiB pages, 2 MiB
 superpages, and page-crossing instruction fetches whose second page changes,
 while plain branch recovery with no mapping change retains its clean fill.
 
+Run the standalone Sv39 physical address map checks with
+`./scripts/frost.py run bash -ec 'cd tests && make clean && pytest -v test_pmap.py'`.
+This opt-in matrix runs `cpu_top_pmap_32`, `cpu_top_pmap_55` and
+`cpu_top_pmap_56` with 1 GiB of DDR and generic region decoding. It checks
+the highest implemented PPN bit on fetch, load and S1-cache DTLB refill, excess
+bits on narrower maps, and the first reserved PTE bit. The 32-bit build also
+maps a 2 MiB leaf and a 1 GiB leaf across the DDR base at `0x8010_0000`. It
+checks cached service and unmapped-half faults across warm DTLB hits, Device 1
+MMIO with the disabled bit-30 alias, permission-fault priority, and access-fault
+refusal of NC/IO mappings overlapping DDR on both cold and follow-up walks.
+
 #### CPU memory error responses
 
 Run the [standalone AXI bench](../verif/cocotb_tests/integration/test_cpu_top_memory_errors.py)

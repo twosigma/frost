@@ -39,6 +39,9 @@ from test_run_cocotb import TEST_REGISTRY
 LOCAL = {
     "Directed physical address limits, relocated DDR and cross-tier fetch": [
         "cpu_top_fetch_dirty_span",
+        "cpu_top_pmap_32",
+        "cpu_top_pmap_55",
+        "cpu_top_pmap_56",
         "dmmu_pa56",
         "immu_pa56",
         "platform_fetch_tier_span",
@@ -392,6 +395,8 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_linux_stress.py::test_stress_counters_exec",
         "tests/test_linux_stress.py::test_unavailable_counters",
         "tests/test_linux_stress.py::test_stress_vector_first_use_restore",
+        # Opt-in cpu_top Sv39 physical address map matrix (32-, 55- and 56-bit).
+        "tests/test_pmap.py::test_cpu_top_pmap",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
 
