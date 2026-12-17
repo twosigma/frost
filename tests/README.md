@@ -5566,9 +5566,11 @@ handshake forcing and one startup sweep. The ordinary and toggle plans
 include the local build cost. FP load squash runs `fpu_assembly_test` alone
 in each memory tier with a Verilator overlay for forced fall-through
 predictions. Its dedicated build gets 69 startup samples per tier, and
-the CPU and fetch builds continue to get 33 samples each. The FP load
-squash plan reserves 700 seconds per tier for setup, the local build, and
-the startup sweep. CoreMark-PRO loops has a
+the CPU and fetch builds continue to get 33 samples each. Both FP load squash
+jobs download the same simulator artifact from `build-sim-models`. The plan
+rounds up 2.2 times the hosted run step and 2.2 times the remaining job time
+for allowances of 421 seconds in BRAM and 302 seconds in DDR.
+CoreMark-PRO loops has a
 340-minute exception for its single workload. The OpenSBI smoke boots stay
 single-test shards because cold OpenSBI boot before S-mode `main()` accounts
 for 97 percent of simulation time, so splitting test sections saves under two
