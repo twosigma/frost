@@ -15,6 +15,7 @@
 """Exercise software layout and RV64 library boundaries with the CI toolchain."""
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -133,6 +134,46 @@ def test_bram_only_apps(app: str) -> None:
         capture_output=True,
     )
     assert result.returncode and "requires MEM_CONFIG=bram" in result.stderr
+
+
+def test_fsbl_ddr_probe_emits_writeback_and_invalidate(tmp_path: Path) -> None:
+    """Check the cross-compiled probe forces writes out of cache before reloading."""
+    obj = tmp_path / "fsbl.o"
+    subprocess.run(
+        [
+            CC,
+            "-O2",
+            "-fno-inline",
+            "-march=rv64imafdc_zicsr_zicbom_zifencei",
+            "-DFPGA_CPU_CLK_FREQ=200000000",
+            "-I",
+            SW / "lib/include",
+            "-c",
+            SW / "apps/fsbl/fsbl.c",
+            "-o",
+            obj,
+        ],
+        check=True,
+    )
+
+    def disassemble(function: str) -> str:
+        return subprocess.check_output(
+            ["riscv64-linux-objdump", "-dr", f"--disassemble={function}", obj],
+            text=True,
+        )
+
+    # The flush routine brackets the cache operation with fences. Its first
+    # call precedes the load/comparison, and the second writes the zeros back.
+    assert re.search(
+        r"fence\s+rw,rw.*cbo\.flush.*fence\s+rw,rw",
+        disassemble("dram_flush_probes"),
+        re.S,
+    )
+    verify = disassemble("dram_init_and_verify")
+    before, found, after = verify.partition("R_RISCV_CALL_PLT\tdram_flush_probes")
+    assert found and re.search(r"\bsd\s+", before)
+    verify_loads, found, _ = after.partition("R_RISCV_CALL_PLT\tdram_flush_probes")
+    assert found and re.search(r"\bld\s+", verify_loads)
 
 
 @pytest.mark.skipif(not shutil.which("spike"), reason="needs Spike")

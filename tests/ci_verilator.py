@@ -57,6 +57,10 @@ EXTENDED_COCOTB_SHARDS = {
     "full-line-off": ("coherence_full_line_perf_off",),
     "fence": ("fence_speed_slow", "fence_speed_fast"),
     "l2-slots": ("l2_slots_8x2", "l2_slots_16x4"),
+    "alias-core-reset": (
+        "memory_late_alias_core_reset",
+        "memory_cdc_late_alias_core_reset",
+    ),
 }
 
 

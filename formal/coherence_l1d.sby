@@ -24,7 +24,7 @@ coh_l1d_multi_grant_ep1_store_bmc multi narrow control_multi multiparts multigra
 coh_l1d_multi_grant_ep2_bmc multi narrow control_multi multiparts multigrant grantmodified grant2 padded
 coh_l1d_multi_grant_ep3_bmc multi narrow control_multi multiparts multigrant grantmodified grant3 padded
 coh_l1d_multi_acquire_bmc multi narrow control control_multi multiparts multiacquire padded
-coh_l1d_multi_prefetch_bmc multi narrow control control_multi multiparts multipath_prefetch padded
+coh_l1d_multi_prefetch_bmc multi narrow control multiparts multipath_prefetch padded
 coh_l1d_multi_path_bmc multi narrow control control_multi multiparts multipath_hit padded
 coh_l1d_multi_path_prove multi narrow pathslots padded epphase
 coh_l1d_multi_shadow_bmc multi narrow control control_multi multiparts multipath_shadow padded
@@ -461,6 +461,7 @@ pdr: abc pdr
 control_multi: abc bmc3 -c
 --
 multigrant: abc dc2; bmc3 -c
+multipath_prefetch: abc bmc3 -g
 control_stream: abc bmc3
 data: abc bmc3 -c
 cadical: abc bmc3 -c
