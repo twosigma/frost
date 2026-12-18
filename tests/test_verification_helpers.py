@@ -982,6 +982,23 @@ def test_assert_port_width_and_mmu_schemas_match_riscv_pkg() -> None:
                 packed_structs.assert_port_width(_VectorHandle(bad_width, 0), schema)
 
 
+def test_store_to_amo_read_with_coincident_write() -> None:
+    """Find the accepted AR even when AW is logged later in the same cycle."""
+    bench = importlib.import_module("cocotb_tests.integration.test_cpu_top_store_amo")
+    s = bench.System(None)
+    s.cycle = 35
+    s.transactions = [
+        (30, "read", 0x1000, 6, 15, 0),
+        (35, "read", 0x8000_0000, 6, 15, 0),
+        (35, "write", 0x5008, 3, 0, 0),
+    ]
+    assert bench._read_address_this_cycle(s) == 0x8000_0000
+
+    s.cycle = 42
+    s.transactions.append((42, "write", 0x5018, 3, 0, 0))
+    assert bench._read_address_this_cycle(s) is None
+
+
 def test_vector_order_quiet_cannot_pulse_before_last_writeback() -> None:
     """Reject a single early quiet cycle even after a legitimate fence stall."""
     watch = importlib.import_module("cocotb_tests.vector.memory_watch")
