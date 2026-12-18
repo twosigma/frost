@@ -113,6 +113,15 @@
 #define HINVAL_GVMA_BITS 0x66000073ul
 #define MOP_R_0_T2_S0_BITS 0x81C443F3ul
 
+/* Code-page instructions (a0 = x10, s6 = x22, t6 = x31): li a0, <imm>;
+ * csrw sepc, t6; csrs sstatus, s6; sret. */
+#define LI_A0_11_BITS 0x01100513ul
+#define LI_A0_22_BITS 0x02200513ul
+#define LI_A0_33_BITS 0x03300513ul
+#define CSRW_SEPC_T6_BITS 0x141F9073ul
+#define CSRS_SSTATUS_S6_BITS 0x100B2073ul
+#define SRET_BITS 0x10200073ul
+
 #define STR1(x) #x
 #define STR(x) STR1(x)
 #define WORD_INSN(bits) "    .word " STR(bits) "\n"
@@ -215,11 +224,20 @@ __asm__(".section .text\n"
     "    sd   a0, " #v "*8(s1)\n"                                                                  \
     "    sd   t1, " #w "*8(s1)\n"
 
-/* Sample the ITLB walk counter before a fetch restart. A predicted JALR can
- * fetch the code page before the instruction preceding the JALR retires. */
+/* Sample the ITLB walk counter around a fetch restart and call the code page.
+ * The call and the return are both SRET (SPP = S, sepc = target), not JALR:
+ * a JALR takes its fetch target from the indirect-target predictor, and in
+ * simulation that predictor's RAM can power up holding any entry. A wrong-path
+ * fetch of such a target starts an ITLB walk for an unrelated page, which the
+ * counter cannot tell apart from a walk for the code page. SRET has no
+ * predicted target, so the only pages fetched in the window are this body's
+ * and the code page. SRET clears SPP, so s6 (SPP) re-arms it before each one. */
 #define CALL_AFTER(change, v, w)                                                                   \
-    "    csrr t0, 0xC05\n" change "    jalr t6, 0(s3)\n"                                           \
-    "    csrr t1, 0xC05\n"                                                                         \
+    "    csrr t0, 0xC05\n" change "    la   t6, 8f\n"                                              \
+    "    csrw sepc, s3\n"                                                                          \
+    "    csrs sstatus, s6\n"                                                                       \
+    "    sret\n"                                                                                   \
+    "8:  csrr t1, 0xC05\n"                                                                         \
     "    sub  t1, t1, t0\n"                                                                        \
     "    sd   a0, " #v "*8(s1)\n"                                                                  \
     "    sd   t1, " #w "*8(s1)\n"
@@ -233,6 +251,7 @@ __asm__(".section .text\n"
         "svinval_s_body:\n"
         "    li   a6, 1\n"
         "    li   a7, 2\n"
+        "    li   s6, 0x100\n" /* sstatus.SPP, set before each SRET in CALL_AFTER */
         /* Populate A (ASID 1: VA_X, VA_G, VA_Y) and B (ASID 2: VA_X). */
         "    csrw satp, s4\n"
         WORD_INSN(SINVAL_ALL_BITS)
@@ -321,11 +340,11 @@ __asm__(".section .text\n"
         WORD_INSN(SINVAL_ALL_BITS)
         /* Evict A's code page inside the window while keeping the caller's
          * global translation resident. Keep every fetch-restarting satp switch
-         * and invalidation batch inside the walk-counter window as well so an
-         * unwanted walk from an early predicted JALR on a warm boot cannot
-         * finish before sampling. Switch to B before invalidating A so a
-         * speculative JALR fetch ahead of sfence.inval.ir stays in B's
-         * resident translation rather than refilling A early. */
+         * and invalidation batch inside the walk-counter window as well, so no
+         * walk they cause goes uncounted. Invalidate A's entry while B is
+         * current: the code-page fetch that follows the batch hits B's
+         * resident entry, and A's new PTE is walked at the later switch back
+         * to A. */
         CALL_AFTER(WORD_INSN(SINVAL_S3_A6_BITS), 62, 63)
         CALL_AFTER("    csrw satp, s5\n", 64, 65)
         CALL_AFTER("    csrw satp, s4\n", 66, 67)
@@ -717,6 +736,18 @@ build_space(unsigned long root, unsigned long x_pa, unsigned long y_pa, unsigned
         l0[3] = PTE_PPN(y_pa) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;
 }
 
+/* Code-page body: load the result into a0, then SRET back to the address in t6
+ * in S-mode (SPP is cleared by every SRET, so it is set again first). */
+static void write_code_page(unsigned long pa, uint32_t li_a0)
+{
+    volatile uint32_t *page = (volatile uint32_t *) pa;
+
+    page[0] = li_a0;
+    page[1] = CSRW_SEPC_T6_BITS;
+    page[2] = CSRS_SSTATUS_S6_BITS;
+    page[3] = SRET_BITS;
+}
+
 int main(void)
 {
     int ok = 1;
@@ -738,13 +769,9 @@ int main(void)
     *(volatile unsigned long *) PA_G = 0x6C;
     *(volatile unsigned long *) PA_YA = 0xD5;
     *(volatile unsigned long *) PA_YA2 = 0xD9;
-    /* li a0, <imm> ; jr t6 */
-    ((volatile uint32_t *) PA_CA)[0] = 0x01100513;
-    ((volatile uint32_t *) PA_CA)[1] = 0x000F8067;
-    ((volatile uint32_t *) PA_CB)[0] = 0x02200513;
-    ((volatile uint32_t *) PA_CB)[1] = 0x000F8067;
-    ((volatile uint32_t *) PA_CA2)[0] = 0x03300513;
-    ((volatile uint32_t *) PA_CA2)[1] = 0x000F8067;
+    write_code_page(PA_CA, LI_A0_11_BITS);
+    write_code_page(PA_CB, LI_A0_22_BITS);
+    write_code_page(PA_CA2, LI_A0_33_BITS);
     __asm__ volatile("fence rw, rw\n fence.i\n" ::: "memory");
 
     /* Enable ITLB walk (HPM5) and DTLB walk (HPM6) counters for S-mode reads. */
