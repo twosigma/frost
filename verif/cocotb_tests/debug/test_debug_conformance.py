@@ -19,6 +19,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import Immediate
 from cocotb.triggers import ClockCycles, FallingEdge, Timer
 
 from cocotb_tests.bram_programmer import program_bram_image
@@ -28,6 +29,8 @@ from cocotb_tests.debug.jtag_dtm import (
     CMDERR_HALT_RESUME,
     CMDERR_NONE,
     CMDERR_NOT_SUPPORTED,
+    CSR_DCSR,
+    CSR_DPC,
     CSR_MSTATUS,
     DCSR_CAUSE_HALTREQ,
     DCSR_CAUSE_MASK,
@@ -49,30 +52,38 @@ from cocotb_tests.debug.jtag_dtm import (
     DMSTATUS_ALLHAVERESET,
     DMSTATUS_ALLRUNNING,
     DMSTATUS_ALLUNAVAIL,
+    DMSTATUS_ANYHAVERESET,
     DMSTATUS_AUTHENTICATED,
     DMSTATUS_IMPEBREAK,
     DTMCS_DMIHARDRESET,
     DTMCS_DMIRESET,
     INSN_EBREAK,
+    INSN_FENCE,
     INSN_FENCE_I,
     INSN_NOP,
     DebugModule,
     Dtm,
     JtagDriver,
     addi,
+    csrr,
     load,
     store,
 )
+from cocotb_tests.test_real_program import start_cpu_clock
 from encoders.instruction_encode import Opcode, UType, enc_b, enc_j
 
 BOOT_ADDR = 0x1000
+BOOT_STORE_ADDR = 0x400
+BOOT_STORE_SENTINEL = 0x5A
 READ_X5 = 0x0032_1005
 POSTEXEC_ONLY = 0x0004_0000
 DM_PROGBUF7 = DM_PROGBUF0 + 7
 
 
-async def _start_dtm(dut: Any, *, hold_reset: bool = False) -> Dtm:
-    """Load a marker and a self-loop, then reset the TAP to select IDCODE."""
+async def _start_dtm(
+    dut: Any, *, hold_reset: bool = False, image: list[tuple[int, int]] | None = None
+) -> Dtm:
+    """Load the BRAM image, then reset the TAP to select IDCODE."""
     jtag = JtagDriver(dut, half_period=1)
     dut.i_instr_mem_en.value = 0
     dut.i_instr_mem_we.value = 0
@@ -83,12 +94,16 @@ async def _start_dtm(dut: Any, *, hold_reset: bool = False) -> Dtm:
     await Timer(1, unit="ps")
     Clock(dut.i_clk, 10, unit="ns").start()
     Clock(dut.i_clk_div4, 40, unit="ns").start()
+    assert bool(int(dut.ASYNC_CPU_CLOCK.value)) == bool(
+        os.environ.get("FROST_CPU_PERIOD_PS")
+    )
+    start_cpu_clock(dut)
     await ClockCycles(dut.i_clk_div4, 4)
     dut.i_power_on_rst.value = 0
     await ClockCycles(dut.i_clk_div4, 4)
-    await program_bram_image(
-        dut, [(BOOT_ADDR, addi(5, 0, 0x5A)), (BOOT_ADDR + 4, enc_j(0, 0))]
-    )
+    if image is None:
+        image = [(BOOT_ADDR, addi(5, 0, 0x5A)), (BOOT_ADDR + 4, enc_j(0, 0))]
+    await program_bram_image(dut, image)
     if not hold_reset:
         await FallingEdge(dut.i_clk)
         dut.i_rst.value = 0
@@ -98,9 +113,11 @@ async def _start_dtm(dut: Any, *, hold_reset: bool = False) -> Dtm:
     return dtm
 
 
-async def _start(dut: Any, *, halt: bool = True) -> DebugModule:
+async def _start(
+    dut: Any, *, halt: bool = True, image: list[tuple[int, int]] | None = None
+) -> DebugModule:
     """Connect the debugger to a running hart and optionally halt it."""
-    dm = DebugModule(await _start_dtm(dut))
+    dm = DebugModule(await _start_dtm(dut, image=image))
     await dm.activate()
     status = await dm.wait_status(DMSTATUS_ALLRUNNING)
     assert not status & (DMSTATUS_ALLHALTED | DMSTATUS_ALLUNAVAIL)
@@ -374,31 +391,99 @@ async def test_progbuf_store_readback(dut: Any) -> None:
     assert readbacks == (INSN_EBREAK,) * 3
 
 
-@cocotb.test()
-async def test_halt_out_of_reset_dpc(dut: Any) -> None:
-    """Reset (§§3.2, 4.5, 4.8.2) must halt before executing at BOOT_ADDR."""
-    dm = await _start(dut)
-    # Verify the boot instruction ran and the ordinary halt saved the loop PC.
-    loop_pc = await dm.read_dpc()
-    assert loop_pc == BOOT_ADDR + 4
-    assert await dm.read_gpr(5) == 0x5A
-    await dm.resume()
-    await dm.ack_havereset()
-    assert not (await dm.dmstatus()) & DMSTATUS_ALLHAVERESET
+async def _watch_boot_stores(dut: Any, writes: list[tuple[int, int]]) -> None:
+    """Record writes to the marker at the BRAM port on the SoC clock."""
+    bram = dut.soc.data_memory
+    edge = FallingEdge(dut.i_clk)
+    while True:
+        # The next rising edge samples the address and byte enables.
+        await edge
+        mask = int(bram.i_port_b_byte_write_enable.value)
+        if mask and int(bram.port_b_word_address.value) == BOOT_STORE_ADDR // 8:
+            writes.append((mask, int(bram.i_port_b_write_data.value) & 0xFFFF_FFFF))
 
-    # Only dmcontrol accesses are defined while ndmreset is asserted.
+
+@cocotb.test()
+@cocotb.parametrize(after_fatal_stop=(False, True))
+async def test_halt_out_of_reset_dpc(dut: Any, after_fatal_stop: bool) -> None:
+    """Reset (§§3.2, 4.5, 4.8.2) must halt before executing at BOOT_ADDR."""
+    dm = await _start(
+        dut,
+        image=[
+            (BOOT_ADDR, store(0, 0, 4, BOOT_STORE_ADDR)),
+            (BOOT_ADDR + 4, enc_j(0, 0)),
+            (BOOT_STORE_ADDR, BOOT_STORE_SENTINEL),
+        ],
+    )
+    # The boot program only uses x0, leaving x5-x7 as scratch for the probes.
+    read_marker = load(7, 0, 4, BOOT_STORE_ADDR, unsigned=True)
+    await dm.exec_progbuf([csrr(5, CSR_DPC), read_marker])
+    assert await dm.read_gpr(5) == BOOT_ADDR + 4
+    assert await dm.read_gpr(7, size=32) == 0, "initial boot store did not run"
+    await dm.exec_progbuf(
+        [addi(7, 0, BOOT_STORE_SENTINEL), store(7, 0, 4, BOOT_STORE_ADDR), INSN_FENCE]
+    )
+    await dm.resume()
+
+    havereset = DMSTATUS_ALLHAVERESET | DMSTATUS_ANYHAVERESET
+    await dm.ack_havereset()
+    assert not (await dm.dmstatus()) & havereset
+
     halt = DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ
-    await dm.ndmreset(True)
+    cpu = dut.cpu
+    if after_fatal_stop:
+        # Inject at the adapter's registered error output. The CPU latches
+        # the stop from this signal and core reset clears both registers.
+        cpu.hart.uncached_adapter.o_fatal_error.value = Immediate(1)
+        await dm.dtm.write(DM_DMCONTROL, halt)
+        status = await dm.dmstatus()
+        assert int(cpu.hart_fatal_stop_q.value), "the CPU did not latch the fatal stop"
+        assert status & DMSTATUS_ALLUNAVAIL, f"fatally stopped hart status {status:#x}"
+        assert not status & (DMSTATUS_ALLRUNNING | DMSTATUS_ALLHALTED | havereset)
+        assert not int(cpu.o_debug_mode.value), "haltreq took effect during fatal stop"
+
+    writes: list[tuple[int, int]] = []
+    watcher = cocotb.start_soon(_watch_boot_stores(dut, writes))
+    # Back-to-back DMI writes give the shortest reset pulse this driver issues.
+    # Only dmcontrol accesses are defined while ndmreset is asserted.
     await dm.dtm.write(DM_DMCONTROL, halt | DMCONTROL_NDMRESET)
     await dm.dtm.write(DM_DMCONTROL, halt)
     status = await dm.wait_status(DMSTATUS_ALLHALTED)
-    assert status & DMSTATUS_ALLHAVERESET
-    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
-    dpc = await dm.read_dpc()
-    cause = (await dm.read_dcsr() & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT
-    cocotb.log.info(
-        f"Reset BOOT_ADDR={BOOT_ADDR:#x} normal dpc={loop_pc:#x} "
-        f"dmstatus={status:#010x} dcsr.cause={cause} dpc={dpc:#x}"
-    )
+    assert status & havereset == havereset, f"reset did not set both bits: {status:#x}"
+    assert not status & DMSTATUS_ALLUNAVAIL and not int(cpu.hart_fatal_stop_q.value)
+    assert int(dut.soc.u_debug_module.i_parked.value), "hart did not park after reset"
+    await dm.exec_progbuf([csrr(5, CSR_DPC), csrr(6, CSR_DCSR), read_marker])
+    dpc = await dm.read_gpr(5)
+    cause = (await dm.read_gpr(6, size=32) & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT
     assert cause == DCSR_CAUSE_HALTREQ
     assert dpc == BOOT_ADDR
+    assert await dm.read_gpr(7, size=32) == BOOT_STORE_SENTINEL
+
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    sticky = await dm.dmstatus()
+    assert sticky & havereset == havereset, f"reset bits did not stick: {sticky:#x}"
+    await dm.ack_havereset()
+    acked = await dm.dmstatus()
+    assert acked & DMSTATUS_ALLHALTED and not acked & havereset, f"{acked:#x}"
+    assert not writes, f"boot store reached memory before resume: {writes}"
+
+    resumed = await dm.resume()
+    assert not resumed & havereset, (
+        f"reset bits set again after acknowledgement: {resumed:#x}"
+    )
+    await dm.halt()
+    await dm.exec_progbuf([read_marker])
+    assert await dm.read_gpr(7, size=32) == 0, "boot store missing after resume"
+    assert writes == [(0xF, 0)], f"expected one boot word store after resume: {writes}"
+    watcher.cancel()
+    cocotb.log.info(
+        "after_fatal_stop=%s async_cpu_clock=%d dpc=%#x dcsr.cause=%d "
+        "dmstatus=%#x acked=%#x boot stores before/after resume=0/%d",
+        after_fatal_stop,
+        int(dut.ASYNC_CPU_CLOCK.value),
+        dpc,
+        cause,
+        status,
+        acked,
+        len(writes),
+    )
