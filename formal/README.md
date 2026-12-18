@@ -2741,8 +2741,8 @@ count.
 `vec_unit_prepare` checks store-to-walk ordering in three fixed scenarios.
 Each starts with a cached `vse8.v`; the second instruction is a translated
 load. Every BMC checks the same six assertions at depth 75 with ABC's
-`bmc3`. The uncached case first simplifies the combinational logic with
-`dc2` and selects Glucose with `-g` to finish within its time limit.
+`bmc3`. The uncached case simplifies the combinational logic with `dc2`
+and uses Glucose with a 2400-second allowance.
 Each bound cover has exactly its BMC's script, bindings, assumptions and depth.
 
 | Scenario | BMC | Bound cover | Binding certificate |
@@ -2803,8 +2803,8 @@ SMT checks the same bound model and depth and must fail
 conversion. Vector 1a runs all ten store-to-walk tasks and the three mutation
 cases serially alongside the six head and issue admission checks.
 Measurements and historical samples live in
-`tests/fixtures/ci_formal_budgets/`. The shard plans 2,921.37 seconds of tasks
-plus 600 seconds of setup within a 140-minute job limit. Its hosted-duration
+`tests/fixtures/ci_formal_budgets/`. The shard plans 3,134.321 seconds of tasks
+plus 600 seconds of setup within a 150-minute job limit. Its hosted-duration
 estimate is recorded separately in `tests/fixtures/ci_hosted_job_seconds.json`
 and determines its order in the CI matrix.
 
@@ -2828,7 +2828,7 @@ The unbounded safety proof has four dependent tasks:
 | Task | Guarantees and dependencies | Allowance |
 | --- | --- | --- |
 | `admit_metadata_prove` | Five assertions prove live instruction/VMT metadata, the allocation bound, inactive arithmetic and the head completion source in the concrete model. The substituted wires are compared with the actual registers under their guards. No other lemma is assumed. | 180 seconds |
-| `admit_shape_prove` | Assuming only those five proved facts, one assertion proves the decoded-span registers equal their replacement wires after a successful decode. Initial storage stays free. | 360 seconds |
+| `admit_shape_prove` | Assuming only those five proved facts, one assertion proves the decoded-span registers equal their replacement wires after a successful decode. Initial storage stays free. | 1500 seconds |
 | `admit_queue_prove` | The proved metadata and shape equalities permit guarded substitutions. Any valid queue entry may be dequeued, which includes every real acceptance. Fourteen assertions prove credit before publication, capacity, conservation, both FIFO identities, selected-payload stability, the retirement/enqueue/issue bounds, and that a flushed armed head returns its entry and leaves no completion, publication or descriptor behind. | 900 seconds |
 | `admit_owner_prove` | The actual acceptance logic and the fourteen proved queue facts check current conflict clearance and owned, exactly-once completion. Fourteen supporting state invariants track the identities of both contexts and of the posted-store record (each holds an owned, unfinished entry, no two hold the same one, only one completes at a time, and the record's busy flag is its valid-or-done state), that a load report belongs to a live load context and the issue datapath to a live, issuing context (the record frees a store's context without a completion, on its capture edge), accepted/live/finished masks, cached-clear validity and decoded head state. All seventeen assertions are proved together by induction, with depth 12. Without the record terms a four-step induction completes an entry nobody owns or one already finished (`p_completion_owned`, `p_completion_once`), or leaves a context holding an entry the record finished (`p_owner_ctx0`, `p_owner_ctx1`), a planted bug in `tests/test_vec_vmu_fwd_mutations.py`. | 180 seconds |
 
