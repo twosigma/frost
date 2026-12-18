@@ -1,0 +1,7 @@
+{
+  "ci-49905458299": {
+    "measurement": "Pytest call duration in seconds and sampled cgroup peak in bytes.",
+    "url": "https://github.com/twosigma/frost/actions/runs/49905458299/job/153948256092",
+    "description": "Passing 64-byte coherence_l1d_grant_line:prove in the 2026-12-17 hosted Coherence L1D grant line B job at d5e17582e. SBY reported 1214 seconds. The formal-memory-85 artifact records 1214.904 seconds including the runner."
+  }
+}
