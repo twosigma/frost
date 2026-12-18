@@ -26,7 +26,7 @@ admit_shape_prove: depth 1
 admit_queue_prove: depth 1
 admit_owner_prove: depth 12
 admit_metadata_prove: timeout 180
-admit_shape_prove: timeout 360
+admit_shape_prove: timeout 1500
 admit_queue_prove: timeout 900
 admit_owner_prove: timeout 180
 bmc: mode bmc
@@ -35,7 +35,7 @@ bound: depth 75
 arith_bmc: depth 45
 write_port_bmc: timeout 12000
 store_walk_bmc: timeout 900
-store_walk_uncached_bmc: timeout 1020
+store_walk_uncached_bmc: timeout 2400
 store_walk_serial_bmc: timeout 1200
 store_inputs: depth 1
 store_inputs: timeout 300

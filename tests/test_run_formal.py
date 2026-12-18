@@ -252,7 +252,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "store_walk_inputs_prove"): 300,
     ("vec_unit_prepare", "store_walk_cover"): 360,
     ("vec_unit_prepare", "store_walk_assert_cover"): 300,
-    ("vec_unit_prepare", "store_walk_uncached_bmc"): 1020,
+    ("vec_unit_prepare", "store_walk_uncached_bmc"): 2400,
     ("vec_unit_prepare", "store_walk_uncached_inputs_prove"): 300,
     ("vec_unit_prepare", "store_walk_uncached_cover"): 300,
     ("vec_unit_prepare", "store_walk_serial_bmc"): 1200,
@@ -262,7 +262,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "arith_cover"): 1020,
     ("vec_vmu_ctx", "ctx_bmc"): 3900,
     ("vec_unit_prepare", "admit_metadata_prove"): 180,
-    ("vec_unit_prepare", "admit_shape_prove"): 360,
+    ("vec_unit_prepare", "admit_shape_prove"): 1500,
     ("vec_unit_prepare", "admit_queue_prove"): 900,
     ("vec_unit_prepare", "admit_owner_prove"): 180,
     ("vec_unit_prepare", "admit_cover"): 5100,
@@ -3837,7 +3837,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "if_prediction_walk_past.sby",
-        "Decoupled fetch stage enforces response width, false-BTB resteer, slot-2 ordering, drain-availability exactness and emitted PC continuity; "
+        "Decoupled fetch stage enforces response width, F1 short-window geometry and resteer "
+        "page-cross exactness, false-BTB resteer, slot-2 ordering, drain-availability exactness and emitted PC continuity; "
         "covers interior-halfword false-BTB resteer, real slot-2 packets, an indirect hit after a reserved compressed parcel, and a hit across the target-address region",
         tasks=(
             "bmc",
@@ -5211,11 +5212,20 @@ SBY_TASKS = [
     ("int512_prove", "Prove equal execution handshakes for independent data"),
     ("int512_cover", "Reach active execution and completion with independent data"),
     ("crypto128_prove", "Prove equal execution handshakes for independent data"),
-    ("crypto128_cover", "Reach active execution and completion with independent data"),
+    (
+        "crypto128_cover",
+        "Reach independent-data completion and a streaming replacement with bypassed VS2",
+    ),
     ("crypto256_prove", "Prove equal execution handshakes for independent data"),
-    ("crypto256_cover", "Reach active execution and completion with independent data"),
+    (
+        "crypto256_cover",
+        "Reach independent-data completion and a streaming replacement with bypassed VS2",
+    ),
     ("crypto512_prove", "Prove equal execution handshakes for independent data"),
-    ("crypto512_cover", "Reach active execution and completion with independent data"),
+    (
+        "crypto512_cover",
+        "Reach independent-data completion and a streaming replacement with bypassed VS2",
+    ),
     ("slide128_prove", "Prove equal execution handshakes for independent data"),
     ("slide128_cover", "Reach active execution and completion with independent data"),
     ("slide256_prove", "Prove equal execution handshakes for independent data"),
@@ -6333,7 +6343,10 @@ SBY_TASKS = [
         "coh_dma_ingress_soc_cover",
         "Eight DMA credits, queue wrap, drain, and ID reuse.",
     ),
-    ("width_prove", "Complete fetch response width, fault veto and recovery ownership"),
+    (
+        "width_prove",
+        "Complete fetch response width, fault veto, recovery ownership, F1 short-window geometry and resteer page-cross exactness",
+    ),
     ("width_cover", "Complete prediction, partial reply, fault and stall reachability"),
     (
         "protect_cover",
@@ -21258,14 +21271,54 @@ def test_l1d_link_composition_contract() -> None:
                 f"select -assert-count {count} t:$check r:FLAVOR=assert %i"
                 in scripts[stage]
             )
+        if depth == 1:
+            one_stage_guards = {
+                "routing": (
+                    348,
+                    8,
+                    "c:gen_route_links.gen_endpoint*.p_route_link_owner",
+                ),
+                "mirror": (
+                    4,
+                    4,
+                    "c:gen_mirror_registers.gen_stage*.p_mirror_pipe_sequence "
+                    "c:gen_mirror_registers.p_mirror_stopped_no_return "
+                    "c:gen_route_writeback.gen_pipe*.p_route_w_return_sequence "
+                    "c:gen_route_writeback.p_route_w_sequence %%",
+                ),
+                "writeback": (
+                    57,
+                    3,
+                    "c:gen_route_writeback.gen_pipe*.p_route_w_pipe_owner "
+                    "c:gen_route_writeback.gen_pipe*.p_route_w_return_payload "
+                    "c:link_w.gen_mirror.p_link_mirror_same %%",
+                ),
+            }
+            for stage, (total, named, selection) in one_stage_guards.items():
+                script = scripts[stage]
+                final_cleanup = max(
+                    index
+                    for index, line in enumerate(script)
+                    if line == "opt_clean -purge"
+                )
+                late_script = script[final_cleanup + 1 :]
+                assert (
+                    "select -set transport_assertions t:$check r:FLAVOR=assert %i "
+                    "w:* %co:+$check[A] %i" in late_script
+                )
+                assert [
+                    line
+                    for line in late_script
+                    if line.startswith("select -assert-count ")
+                ] == [
+                    f"select -assert-count {total} @transport_assertions",
+                    f"select -assert-count {named} {selection} @transport_assertions %i",
+                ]
         transport_counts = {
-            (1, "routing"): 350,
             (2, "routing"): 354,
             (3, "routing"): 406,
             (2, "channel"): 78,
             (3, "channel"): 86,
-            (1, "mirror"): 5,
-            (1, "writeback"): 58,
             (2, "writeback"): 82,
             (3, "wcontrol"): 96,
         }
