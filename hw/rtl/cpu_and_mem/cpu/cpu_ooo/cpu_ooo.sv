@@ -7099,7 +7099,11 @@ module cpu_ooo #(
     );
     // Arithmetic legality of the queue head under the tracked vtype, from
     // registers to a register; vector arithmetic waits one cycle at the
-    // head for it
+    // head for it.
+    // The tracker predicts only clears. Until a clear, the CSR holds the
+    // restart index installed by the last trap or serializing CSR write.
+    logic [15:0] vec_start_spec;
+    assign vec_start_spec = vec_vstart_nonzero ? csr_vec_vstart : 16'd0;
     vec_dispatch_legality #(
         .VLEN(VLEN)
     ) u_dispatch_legality (
@@ -7108,6 +7112,7 @@ module cpu_ooo #(
         .i_head_valid (decoded_queue_valid),
         .i_head_insn  (32'(from_id_to_ex.instruction)),
         .i_vtype      (vec_vtype_spec),
+        .i_vstart     (vec_start_spec),
         .i_vtype_valid(vec_tracker_valid),
         .i_pop        (rob_alloc_req.alloc_valid),
         .i_flush      (flush_pipeline),
@@ -7331,7 +7336,8 @@ module cpu_ooo #(
           p_vec_arith_alloc_ready : assert (vec_arith_ready && vec_tracker_valid);
           p_vec_arith_legality_registered :
           assert (vec_arith_illegal == riscv_pkg::vector_arith_illegal(
-              vec_vtype_spec, 32'(from_id_to_ex.instruction), VLEN, 0, 0
+              vec_vtype_spec, 32'(from_id_to_ex.instruction), VLEN, 0,
+              riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0
           ));
         end
       end
@@ -7383,7 +7389,8 @@ module cpu_ooo #(
         fv80_insn[31:25] == 7'b1100001 && fv80_insn[19:0] ==
         {5'd12,3'b010,5'd8,7'h57};
     wire fv80_arith = riscv_pkg::vector_arith_illegal(
-        vec_vtype_spec,32'(from_id_to_ex.instruction),VLEN,0,0);
+        vec_vtype_spec,32'(from_id_to_ex.instruction),VLEN,0,
+        riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0);
     wire fv80_bad = (fv80_cls[0] && vec_vtype_spec[8]) ||
         (fv80_cls[1] && fv80_arith) || (fv80_cls[2] && vec_vstart_nonzero);
     wire fv80_head = decoded_queue_valid && (vec_alloc_is_varith || vec_alloc_is_vtox);

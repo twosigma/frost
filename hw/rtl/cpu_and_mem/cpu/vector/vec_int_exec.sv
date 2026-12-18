@@ -15,7 +15,7 @@
  */
 
 // Committed integer operations outside the group ALU path.
-// Single-width and widening integer multiply/multiply-accumulate execute
+// Integer multiply, multiply-accumulate and packed dot products execute
 // through one shared 64-bit multiply lane in pipelined 64-bit beats, skipping
 // register groups and upper beats outside vstart..vl. Integer and
 // widening-sum reductions stream one 64-bit lane per cycle through the
@@ -209,9 +209,7 @@ module vec_int_exec #(
   assign fractional = iv && (f6 == 6'h27) && (f3 != 3);
   assign wide_mul = mv && (f6 >= 6'h38);
   assign wide_mac = mv && (f6 >= 6'h3c);
-  assign multiply_op = fractional || wide_mul ||
-      (mv && ((f6 >= 6'h24 && f6 <= 6'h27) || f6 == 6'h29 ||
-               f6 == 6'h2b || f6 == 6'h2d || f6 == 6'h2f));
+  assign multiply_op = fractional || wide_mul || (mv && (f6[5:2] == 4'b1001 || f6[5:3] == 3'b101));
   assign grp_mul_op = multiply_op && !fractional;
   assign divide_op = mv && (f6 >= 6'h20) && (f6 <= 6'h23);
   assign permute = (iv && (f6 == 6'h0c || f6 == 6'h0e || f6 == 6'h0f)) ||
@@ -421,6 +419,12 @@ module vec_int_exec #(
       6'h24, 6'h38, 6'h3c: rd.mul_op = vec_pkg::VM_MULHU;
       6'h26, 6'h3a, 6'h3e, 6'h3f: rd.mul_op = vec_pkg::VM_MULHSU;
       6'h27, 6'h3b, 6'h3d: rd.mul_op = vec_pkg::VM_MULH;
+      // Only admitted OPM forms reach the product stream. The even
+      // 101xxx encodings use the same old-vd port as vmacc.
+      6'h28: rd.mul_op = vec_pkg::VM_DOT_UU;
+      6'h2a: rd.mul_op = vec_pkg::VM_DOT_SU;
+      6'h2c: rd.mul_op = vec_pkg::VM_DOT_SS;
+      6'h2e: rd.mul_op = vec_pkg::VM_DOT_US;
       6'h29, 6'h2d: rd.mul_op = vec_pkg::VM_MACC;
       6'h2b, 6'h2f: rd.mul_op = vec_pkg::VM_NMSAC;
       default: rd.mul_op = vec_pkg::VM_MUL;

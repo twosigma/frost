@@ -1771,6 +1771,33 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         include_in_pytest=False,
     ),
     **{
+        f"vec_dot4{suffix}_v256": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_dot4_test",
+            nic_mac_clocks=False,
+            description=(
+                "Packed byte dot instructions trap when disabled"
+                if disabled
+                else "Packed byte dot vv/vx results, masks, restart and traps in cached DDR"
+            ),
+            verilator_extra_args=(
+                "-GVECTOR=1",
+                "-GVLEN=256",
+                *(("-DFROST_VECTOR_DOT4=0",) if disabled else ()),
+            ),
+            extra_env=(
+                ("EXTRA_CFLAGS", f"-DDOT_DISABLED={disabled}"),
+                # Each result check transfers whole register groups. Keep
+                # these images in cached DDR for the full policy sweep.
+                ("FROST_COCOTB_MEM_CONFIG", "bram" if disabled else "ddr"),
+                ("COCOTB_MAX_CYCLES", "5000000"),
+            ),
+            include_in_pytest=False,
+        )
+        for suffix, disabled in (("", 0), ("_disabled", 1))
+    },
+    **{
         f"vec_integer_test_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",
@@ -4679,7 +4706,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_operand_widths",
         hdl_toplevel_module="vec_arith_legality",
         description=(
-            "Integer and floating-point source widths and widening accumulator overlap "
+            "Integer and FP operand widths, packed dot bounds and widening accumulator overlap "
             "legality"
         ),
         extra_env=(("FROST_VECTOR_TEST_FP", "1"),),
@@ -4702,7 +4729,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_mul_lane",
         description=(
             "Vector multiply lane: low, high and accumulate results and widening products "
-            "at every element width against a Python model, with a fixed latency"
+            "at every element width, plus exhaustive signed and unsigned dot byte pairs"
         ),
     ),
     "vec_mask_unit": CocotbRunConfig(
@@ -4995,7 +5022,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 "Integer, fixed-point, mask and permutation results, packed mask logic "
                 "with overlap and vstart boundaries, whole-register bursts, mixed-width groups "
-                "and continuous multiply, MAC and reduction beats with byte enables "
+                "and continuous multiply, MAC, packed dot and reduction beats with byte enables "
                 "and Zvkt operand-independent latency"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),

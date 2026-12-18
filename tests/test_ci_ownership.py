@@ -115,6 +115,10 @@ LOCAL = {
             vtype_handoff""".split()
         for width in (128, 512)
     ],
+    "Draft packed dot instructions with default and disabled decode": [
+        "vec_dot4_v256",
+        "vec_dot4_disabled_v256",
+    ],
     "Vector bring-up, performance and unsplit crypto cases": [
         "vec_crypto_exec_test_v512",
         "vec_crypto_irq_gate_v256",

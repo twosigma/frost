@@ -42,6 +42,8 @@ module vec_legality_reference #(
   ) legality (
       .i_vtype  (i_vtype),
       .i_insn   (i_insn),
+      .i_vl     (i_vl),
+      .i_vstart (i_vstart),
       .o_illegal(arith_illegal)
   );
   always_comb begin

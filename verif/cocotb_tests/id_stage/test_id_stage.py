@@ -1338,6 +1338,34 @@ async def test_extension_encodings_and_operands(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_packed_dots_require_vector(dut: Any) -> None:
+    """With VS enabled, VECTOR=0 must reject both mask settings in both slots."""
+    await _setup_test(dut)
+    dut.i_mstatus_vs_off.value = 0
+    for slot2 in (False, True):
+        for match in (
+            0xA0002057,
+            0xA8002057,
+            0xB0002057,
+            0xB8002057,  # reserved even with vector support
+            0xA0006057,
+            0xA8006057,
+            0xB0006057,
+            0xB8006057,
+        ):
+            for vm in (0, 1):
+                word = match | (vm << 25) | (8 << 20) | (16 << 15) | (24 << 7)
+                _drive_pd_packet(dut, {}, slot2=not slot2)
+                _drive_pd_packet(
+                    dut, {"program_counter": BASE_PC, "instruction": word}, slot2=slot2
+                )
+                await _advance_cycle(dut)
+                packet = _read_id_packet(dut, slot2=slot2)
+                assert packet["is_illegal_instruction"] is True, (slot2, hex(word))
+                assert not packet["has_int_dest"] and not packet["has_fp_dest"]
+
+
+@cocotb.test()
 async def test_cbo_mgmt_class_and_gates(dut: Any) -> None:
     """cbo.clean/flush/inval decode as store-queue entries of rs1, gated in ID.
 
