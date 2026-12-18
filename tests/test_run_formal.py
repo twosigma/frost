@@ -3822,7 +3822,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pc_tage_events.sby",
-        "Decoupled fetch PC priority, entry-policy guard, direction index, load/hold, history events and retarget pulses match reference",
+        "Decoupled fetch PC priority, entry-policy guard, direction index, load/hold, page-end bit, history events and retarget pulses match reference",
         tasks=("pc_tage_events_prove", "pc_tage_events_cover"),
     ),
     FormalTarget(
@@ -12462,7 +12462,7 @@ TWIN_COMPARISONS = {
     ),
     ("immu_twin", "immu_twin"): TwinComparison(
         primitive_points=6,
-        all_points=6465,
+        all_points=6440,
         top="immu",
         gold_inputs=("read -sv -D SYNTHESIS riscv_pkg.sv dtlb.sv immu.sv",),
         gate_inputs=(
@@ -12471,12 +12471,12 @@ TWIN_COMPARISONS = {
         ),
         registers=118,
         clock="i_clk",
-        gold_only_free=1412,
-        gate_only_free=1412,
+        gold_only_free=1408,
+        gate_only_free=1408,
     ),
     ("immu_twin", "immu_twin_hold"): TwinComparison(
         primitive_points=12,
-        all_points=6471,
+        all_points=6446,
         top="immu",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dtlb.sv immu.sv",
@@ -12489,8 +12489,8 @@ TWIN_COMPARISONS = {
         ),
         registers=118,
         clock="i_clk",
-        gold_only_free=1412,
-        gate_only_free=1412,
+        gold_only_free=1408,
+        gate_only_free=1408,
     ),
     ("coherence_home_engine_twin", "home_engine_twin32"): TwinComparison(
         primitive_points=1,
