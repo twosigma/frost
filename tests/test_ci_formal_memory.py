@@ -128,6 +128,35 @@ def test_load_records_rejects_malformed_lines(tmp_path: Path, line: str) -> None
         ci_formal_memory.load_records(path)
 
 
+@pytest.mark.parametrize("max_overlap", [None, "2", 2.0, True, False, 0, -1])
+def test_load_records_rejects_invalid_max_overlap(
+    tmp_path: Path, max_overlap: object
+) -> None:
+    """Reject malformed overlap counts with the offending line's location."""
+    path = tmp_path / "records.jsonl"
+    ci_formal_memory.append_record(path, _record(TASK_A, 100))
+    ci_formal_memory.append_record(
+        path, {**_record(TASK_B, 200), "max_overlap": max_overlap}
+    )
+    with pytest.raises(ValueError) as error:
+        ci_formal_memory.load_records(path)
+    assert str(error.value) == f"{path}:2: max_overlap must be a positive integer"
+
+
+def test_legacy_record_without_max_overlap_is_importable(tmp_path: Path) -> None:
+    """Preserve legacy records and import their peaks with the solo default."""
+    path = tmp_path / "legacy.jsonl"
+    record = _record(TASK_A, 100)
+    del record["max_overlap"]
+    ci_formal_memory.append_record(path, record)
+    assert ci_formal_memory.load_records(path) == [record]
+    assert import_formal_memory.collect_peaks([path], margin=1.0) == (
+        {TASK_A: 100},
+        [],
+        [],
+    )
+
+
 def test_parallel_runner_writes_a_record_per_passed_task(tmp_path: Path) -> None:
     """--memory-records keeps one worker on the measuring path and records passes only."""
     suite = tmp_path / "test_rec.py"
@@ -162,6 +191,80 @@ def test_parallel_runner_writes_a_record_per_passed_task(tmp_path: Path) -> None
         ci_formal_memory.METHOD_CGROUP,
         ci_formal_memory.METHOD_RSS,
     )
+
+
+def test_parallel_runner_records_overlap_with_short_failure(tmp_path: Path) -> None:
+    """A short failure affects a concurrent pass and emits no memory record."""
+    suite = tmp_path / "test_overlap.py"
+    suite.write_text(
+        """\
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+
+def wait_until(ready, message):
+    deadline = time.monotonic() + 60
+    while not ready():
+        if time.monotonic() >= deadline:
+            pytest.fail(message, pytrace=False)
+        time.sleep(0.01)
+
+
+def test_survivor():
+    queue = Path(os.environ['FROST_PARALLEL_QUEUE_DIR'])
+    (queue / 'survivor-ready').touch()
+    # The sibling reports its result only after releasing its slot.
+    results = queue / 'results.jsonl'
+    wait_until(lambda: results.stat().st_size > 0, 'sibling did not report its failure')
+
+
+def test_short_failure():
+    queue = Path(os.environ['FROST_PARALLEL_QUEUE_DIR'])
+    wait_until((queue / 'survivor-ready').exists, 'survivor did not start')
+    pytest.fail('injected short failure', pytrace=False)
+"""
+    )
+    records = tmp_path / "records.jsonl"
+    report = tmp_path / "queue-report.json"
+    rc = ci_parallel.main(
+        [
+            "formal",
+            "--workers",
+            "2",
+            "--memory-budget-bytes",
+            "0",
+            "--memory-records",
+            str(records),
+            "--report-json",
+            str(report),
+            "--",
+            "pytest",
+            "--rootdir",
+            str(tmp_path),
+            str(suite),
+        ]
+    )
+    assert rc == 1
+    data = json.loads(report.read_text())
+    survivor = f"{suite.name}::test_survivor"
+    sibling = f"{suite.name}::test_short_failure"
+    assert data["missing"] == []
+    assert data["max_concurrent_workers"] == 2
+    tasks = {task["nodeid"]: task for task in data["tasks"]}
+    assert {nodeid: task["outcome"] for nodeid, task in tasks.items()} == {
+        survivor: "passed",
+        sibling: "failed",
+    }
+    assert "injected short failure" in tasks[sibling]["error"]
+    (record,) = ci_formal_memory.load_records(records)
+    assert record["task"] == survivor
+    assert record["max_overlap"] == 2
+    assert record["exact"] is False
+    assert record["method"] == ci_formal_memory.METHOD_RSS
+    assert import_formal_memory.collect_peaks([records]) == ({}, [], [survivor])
 
 
 @pytest.mark.parametrize("timed_out", [False, True], ids=["failed", "timed-out"])
