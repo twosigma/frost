@@ -15,6 +15,10 @@ read_slang --top vec_int_exec_mask_pair_formal --single-unit -DSYNTHESIS vec_pkg
 hierarchy -top vec_int_exec_mask_pair_formal
 script free_undefined.ys
 prep -top vec_int_exec_mask_pair_formal -flatten
+# Map memories to registers for replay. The BTOR witness map omits the
+# nonzero starting index of the multiply byte-enable pipeline.
+memory_map -keepdc
+opt -keepdc
 select -assert-count 3 t:$check r:FLAVOR=assume %i
 select -assert-count 11 t:$check r:FLAVOR=assert %i
 select -assert-count 27 t:$check r:FLAVOR=cover %i
