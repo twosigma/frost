@@ -108,7 +108,7 @@ def ci_matrix() -> list[dict[str, object]]:
             "part": shard,
             "tests": " ".join(names),
             "step_minutes": 60,
-            "job_minutes": 100,
+            "job_minutes": 110,
         }
         for vlen in reversed(VLENS)
         for shard, names in CI_SHARDS.items()

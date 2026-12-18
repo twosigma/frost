@@ -745,11 +745,13 @@ module fetch_btb_2w #(
     input  logic                      i_ras_nonempty,
     input  logic                      i_ras_top_is_cached,
     input  logic [          XLEN-1:0] i_ras_top,
+    input  logic                      i_ras_page_cross,
     input  logic [      BIM_BITS-3:0] i_ras_even_dir_idx,
     output logic                      o_taken,
     output logic                      o_taken_steer,
     output logic [               1:0] o_taken_pos,
     output logic [          XLEN-1:0] o_target,
+    output logic                      o_target_page_cross,
     output logic [      BIM_BITS-3:0] o_target_even_dir_idx,
     output logic                      o_compressed,
     output logic                      o_is_call,
@@ -811,6 +813,7 @@ module fetch_btb_2w #(
   assign o_taken_steer         = o_taken && !o_is_span;
   assign o_taken_pos           = f_pos;
   assign o_target              = eff_target;
+  assign o_target_page_cross   = &eff_target[11:2];
   assign o_target_even_dir_idx = eff_target[BIM_BITS:3] + (BIM_BITS - 2)'(eff_target[2]);
   assign o_compressed          = f_comp;
   assign o_is_call_raw         = f_call;
@@ -1024,6 +1027,7 @@ module immu #(
     input  logic                  [    riscv_pkg::AsidBits-1:0] i_asid,
     input  logic                                                i_full_flush = 1'b0,
     input  logic                  [                   XLEN-1:0] i_pc,
+    input  logic                                                i_pc_page_cross,
     output logic                  [riscv_pkg::PhysAddrBits-1:0] o_pa0,
     output logic                  [riscv_pkg::PhysAddrBits-1:0] o_pa1,
     output logic                                                o_split_hint,

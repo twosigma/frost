@@ -46,8 +46,7 @@ from riscv_toolchain import default_riscv_prefix  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OPENSBI_DIR = REPO_ROOT / "linux" / "opensbi"
 FROST_DEFCONFIG = REPO_ROOT / "linux" / "opensbi_frost_defconfig"
-# The Makefile resolves PLATFORM_DEFCONFIG under platform/generic/configs/.
-GENERIC_CONFIGS_DIR = OPENSBI_DIR / "platform" / "generic" / "configs"
+FROST_PATCH = REPO_ROOT / "linux" / "opensbi_frost.patch"
 LIBFDT_ASSUME_MASK = 0x7  # ASSUME_VALID_DTB | ASSUME_VALID_INPUT | ASSUME_LATEST
 
 FW_TEXT_START = 0x8000_0000
@@ -94,9 +93,10 @@ def make_arguments(cross: str, description: str = "") -> list[str]:
         "FW_JUMP_FDT_OFFSET=",
         "FW_PAYLOAD=n",
         "FW_DYNAMIC=n",
-        "PLATFORM_DEFCONFIG=" + os.path.relpath(FROST_DEFCONFIG, GENERIC_CONFIGS_DIR),
+        f"PLATFORM_DEFCONFIG={FROST_DEFCONFIG.name}",
         f"platform-cflags-y=-DFDT_ASSUME_MASK={LIBFDT_ASSUME_MASK:#x}",
         f"OPENSBI_VERSION_GIT={description}",
+        "REPRODUCIBLE=y",
     ]
 
 
@@ -184,7 +184,7 @@ def source_identity(environment: Mapping[str, str]) -> dict[str, str] | None:
 
 
 def build_inputs(
-    cross: str, environment: Mapping[str, str], source: dict[str, str]
+    cross: str, environment: Mapping[str, str], source: dict[str, str], patch: bytes
 ) -> dict[str, object]:
     """Describe every selected input without relying on file timestamps."""
     tools = {}
@@ -200,6 +200,7 @@ def build_inputs(
         "source_path": str(OPENSBI_DIR.resolve()),
         "source": source,
         "defconfig": hashlib.sha256(FROST_DEFCONFIG.read_bytes()).hexdigest(),
+        "patch": hashlib.sha256(patch).hexdigest(),
         "arguments": make_arguments(cross, source["description"]),
         "environment": {
             key: value
@@ -273,12 +274,12 @@ def checked_output_directory(path: Path) -> Path:
     if absolute.is_symlink():
         sys.exit(f"opensbi_build.py: refusing symlink output path: {path}")
     absolute = absolute.resolve()
-    if any(
+    if absolute.is_relative_to(OPENSBI_DIR.resolve()) or any(
         source.resolve().is_relative_to(absolute)
-        for source in (OPENSBI_DIR, FROST_DEFCONFIG, Path(__file__))
+        for source in (OPENSBI_DIR, FROST_DEFCONFIG, FROST_PATCH, Path(__file__))
     ):
         sys.exit(
-            f"opensbi_build.py: output directory contains build inputs: {absolute}"
+            f"opensbi_build.py: output directory overlaps build inputs: {absolute}"
         )
     return absolute
 
@@ -313,6 +314,36 @@ def remove_output_directory(out_dir: Path) -> None:
     shutil.rmtree(out_dir)
 
 
+def stage_source(
+    source_dir: Path, patch: bytes, environment: Mapping[str, str]
+) -> None:
+    """Apply the firmware fixes to a private copy of the pinned sources."""
+    shutil.copytree(
+        OPENSBI_DIR,
+        source_dir,
+        symlinks=True,
+        ignore=shutil.ignore_patterns(".git", "build"),
+    )
+    config_dir = source_dir / "platform" / "generic" / "configs"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(FROST_DEFCONFIG, config_dir / FROST_DEFCONFIG.name)
+    result = subprocess.run(
+        ["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+        cwd=source_dir,
+        env=environment,
+        input=patch,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+        timeout=30,
+    )
+    if result.returncode:
+        sys.exit(
+            f"opensbi_build.py: cannot apply {FROST_PATCH.name}\n"
+            + result.stdout.decode(errors="replace")
+        )
+
+
 def build(out_dir: Path, cross: str, jobs: int, verbose: bool = False) -> Path:
     """Reuse matching firmware, or build fw_jump in an empty output directory."""
     if not (OPENSBI_DIR / "Makefile").exists():
@@ -327,7 +358,8 @@ def build(out_dir: Path, cross: str, jobs: int, verbose: bool = False) -> Path:
         fcntl.flock(lock, fcntl.LOCK_EX)
         environment = build_environment()
         source = source_identity(environment)
-        inputs = build_inputs(cross, environment, source) if source else None
+        patch = FROST_PATCH.read_bytes()
+        inputs = build_inputs(cross, environment, source, patch) if source else None
         stamp = out_dir / BUILD_STAMP
         fw_bin, _ = firmware_paths(out_dir)
         recorded = read_stamp(stamp)
@@ -340,20 +372,27 @@ def build(out_dir: Path, cross: str, jobs: int, verbose: bool = False) -> Path:
             and recorded.get("outputs") == outputs
         ):
             return fw_bin
-        remove_output_directory(out_dir)
-        out_dir.mkdir()
-        cmd = [
-            "make",
-            "-C",
-            str(OPENSBI_DIR),
-            f"-j{jobs}",
-            f"O={out_dir}",
-            *make_arguments(cross, source["description"] if source else ""),
-        ]
-        with tempfile.TemporaryFile(mode="w+t") as log:
+        with (
+            tempfile.TemporaryDirectory(
+                prefix=".opensbi-source-", dir=out_dir.parent
+            ) as stage,
+            tempfile.TemporaryFile(mode="w+t") as log,
+        ):
+            source_dir = Path(stage) / "opensbi"
+            stage_source(source_dir, patch, environment)
+            remove_output_directory(out_dir)
+            out_dir.mkdir()
+            cmd = [
+                "make",
+                "-C",
+                str(source_dir),
+                f"-j{jobs}",
+                f"O={out_dir}",
+                *make_arguments(cross, source["description"] if source else ""),
+            ]
             result = subprocess.run(
                 cmd,
-                cwd=OPENSBI_DIR,
+                cwd=source_dir,
                 env=environment,
                 stdout=None if verbose else log,
                 stderr=subprocess.STDOUT,

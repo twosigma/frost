@@ -288,9 +288,14 @@ def test_asic_workflow_runs_one_flow_job_within_its_limits() -> None:
         limits[name] = limit
     assert limits.pop("Run synthesis and floorplanning") == 265
     assert limits["Enable swap"] == 5
+    assert limits["Load Docker image"] == 15
     assert "if" not in steps["Enable swap"]
     assert steps["Enable swap"].get("continue-on-error", False) is False
-    assert all(1 <= limit <= 10 for limit in limits.values())
+    assert all(
+        1 <= limit <= 10
+        for name, limit in limits.items()
+        if name != "Load Docker image"
+    )
     for name, seconds in MEASURED_SETUP_SECONDS.items():
         assert limits[name] * 60 >= 3 * seconds, name
     # Four minutes for the runner's own setup and completion.

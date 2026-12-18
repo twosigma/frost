@@ -56,6 +56,7 @@ module fetch_btb_2w #(
     input logic i_ras_nonempty,
     input logic i_ras_top_is_cached,
     input logic [XLEN-1:0] i_ras_top,
+    input logic i_ras_page_cross,  // &i_ras_top[11:2]
     input logic [BIM_BITS-3:0] i_ras_even_dir_idx,
 
     // Winning predicted-taken result across words W and W+1 (W has priority)
@@ -63,6 +64,7 @@ module fetch_btb_2w #(
     output logic                o_taken_steer,          // o_taken && !o_is_span
     output logic [         1:0] o_taken_pos,            // {word_in_win, halfword}: 0..3
     output logic [    XLEN-1:0] o_target,
+    output logic                o_target_page_cross,    // &o_target[11:2]
     output logic [BIM_BITS-3:0] o_target_even_dir_idx,
     output logic                o_compressed,
     output logic                o_is_call,
@@ -326,6 +328,7 @@ module fetch_btb_2w #(
   logic [1:0] bank_w0_elig;
   logic [1:0] bank_is_span;
   logic [XLEN-1:0] bank_eff_target[2];
+  logic [1:0] bank_eff_page_cross;
   logic [EvenDirBits-1:0] bank_eff_even_dir[2];
 
   for (genvar b = 0; b < 2; b++) begin : gen_bank_meta
@@ -352,6 +355,10 @@ module fetch_btb_2w #(
         {i_pc[XLEN-1:TargetBits], bank_payload_lookup[b][PayloadBits-2:4+EvenDirBits], 1'b0};
     assign bank_eff_even_dir[b] = bank_use_ras[b] ?
         i_ras_even_dir_idx : bank_payload_lookup[b][4+:EvenDirBits];
+    // The page-end test of bank_eff_target[b], in parallel with the tag
+    // compare: the stored target's bits 11:2 sit just above its bit 1.
+    assign bank_eff_page_cross[b] = bank_use_ras[b] ?
+        i_ras_page_cross : (&bank_payload_lookup[b][4+EvenDirBits+1+:10]);
   end
 
   // Combine valid, counter direction, tier check, W0 halfword eligibility, and
@@ -462,6 +469,7 @@ module fetch_btb_2w #(
   assign o_taken_steer = w0_taken || (!w0_raw_taken && w1_steer_cand);
   assign o_taken_pos = {!w0_raw_taken, sel_bank1 ? bank_hw_lookup[1] : bank_hw_lookup[0]};
   assign o_target = sel_bank1 ? bank_eff_target[1] : bank_eff_target[0];
+  assign o_target_page_cross = sel_bank1 ? bank_eff_page_cross[1] : bank_eff_page_cross[0];
   assign o_target_even_dir_idx = sel_bank1 ? bank_eff_even_dir[1] : bank_eff_even_dir[0];
   assign o_target_is_cached = sel_bank1 ? bank_eff_cached[1] : bank_eff_cached[0];
   assign o_compressed = sel_bank1 ? bank_is_comp[1] : bank_is_comp[0];
@@ -606,6 +614,12 @@ module fetch_btb_2w #(
       if (!$isunknown({o_taken, o_is_return, o_target_halfword, o_target[1]})) begin
         p_target_halfword_matches_target :
         assert (!(o_taken && !o_is_return) || (o_target_halfword == o_target[1]));
+      end
+      if (!$isunknown({i_ras_top, i_ras_page_cross})) begin
+        p_ras_page_cross_input : assert (i_ras_page_cross == (&i_ras_top[11:2]));
+      end
+      if (!$isunknown({o_target, o_target_page_cross})) begin
+        p_target_page_cross_exact : assert (o_target_page_cross == (&o_target[11:2]));
       end
     end
   end
