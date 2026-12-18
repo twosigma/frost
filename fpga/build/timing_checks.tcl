@@ -70,14 +70,21 @@ proc require_internal_coverage {path} {
     # clock definitions and partial delays have no such exemption.
     set fh [open $path]
     try {set report [read $fh]} finally {close $fh}
+    # The summary and details can repeat the same heading.
+    set issues [dict create]
     foreach check {no_clock constant_clock pulse_width_clock unconstrained_internal_endpoints
                    multiple_clock generated_clocks loops partial_input_delay partial_output_delay latch_loops} {
         set pattern [format {^[ \t]*[0-9]+\. checking %s \(([0-9]+)\)[ \t]*$} $check]
         set matches [regexp -all -inline -line $pattern $report]
-        if {![llength $matches]} {error "Missing check_timing result for $check"}
-        foreach {heading count} $matches {
-            if {$count != 0} {error "Internal timing coverage failed: $heading"}
+        if {![llength $matches]} {
+            dict set issues "Missing check_timing result for $check" 1
         }
+        foreach {heading count} $matches {
+            if {$count != 0} {dict set issues [string trim $heading] 1}
+        }
+    }
+    if {[dict size $issues]} {
+        error "Internal timing coverage failed: [join [dict keys $issues] {, }]"
     }
 }
 
@@ -105,7 +112,9 @@ proc require_final_clocks {board} {
             }
         }
     } else {
-        set cpu [get_clocks -quiet -of_objects [get_pins u_clock_gen/u_mmcm/CLKOUT0]]
+        set cpu_pin [get_pins -quiet u_clock_gen/u_mmcm/CLKOUT0]
+        if {[llength $cpu_pin] != 1} {error "Expected a single VCU118 CPU clock pin"}
+        set cpu [get_clocks -quiet -of_objects $cpu_pin]
         set expected [expr {[vcu118_vector_enabled] ? 3.333 * 24 / 13 : 3.333 * 6 / 4}]
     }
     if {[llength $cpu] != 1 || abs([get_property PERIOD $cpu] - $expected) > 0.001} {

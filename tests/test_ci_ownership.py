@@ -83,7 +83,8 @@ LOCAL = {
         mem_divergence_probe tomasulo_wrapper_sc_checker window_skip_repro_fetch_fuzz
     """.split(),
     "Additional asynchronous debug, reset and clock-ratio experiments": """
-        debug_fence_async frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
+        debug_conformance_async debug_fence_async frost_async_reset soc_async_reset
+        soc_axil_async_1300 soc_axil_async_3000
     """.split(),
     "Reset with the full cache initialization walk and external DMA visibility": [
         "frost_reset_release_hw_init",
@@ -94,21 +95,6 @@ LOCAL = {
     "Legacy directed benches, covered by ISA and real programs": [
         "compressed",
         "directed_atomics",
-    ],
-    "Alias ordering, memory errors and reset with directed bus traffic": [
-        "cluster_alias_redirect",
-        "cluster_alias_two_fetch_progress",
-        "coherence_home_progress_cpu",
-        "cpu_top_memory_errors",
-    ],
-    "Alternate issue configurations and the one-row dispatch reserve": [
-        "rs_reserve_one",
-        "tomasulo_issue_default",
-        "tomasulo_issue_split",
-    ],
-    "UART backpressure and MMIO reproducers": [
-        "uart_mmio_repro",
-        "uart_rx_backpressure",
     ],
     "Periodic greeting with a shortened timer interval": ["hello_world_period"],
     "Intermediate PA capacities between CI boundary points": [

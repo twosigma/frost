@@ -207,6 +207,7 @@ module coherence_l1d_link_formal #(
       .o_atomic_live(),
       .o_block_valid(),
       .o_block_addr(),
+      .o_block_word_mask(),
       .i_atomic_protected(i_atomic_protected),
       .i_sc_valid(i_sc_valid),
       .o_sc_ready(),

@@ -1319,13 +1319,15 @@ if {$step eq "synth"} {
 
     set bitstream_name ${board_name}_frost.bit
     set image_status plain
+    if {[getenv_default FROST_DEBUG_ILA 0] eq "1" &&
+        [llength [get_debug_cores -quiet u_ila_fetch]] != 1} {
+        error "Expected the fetch debug core in the final checkpoint"
+    }
     if {[llength [get_debug_cores -quiet]] > 0} {
         set image_status probes
         # The Hardware Manager needs the probes file to see the ILA.
         write_debug_probes -force $work_directory/${board_name}_frost.ltx
         puts "** Debug probes: $work_directory/${board_name}_frost.ltx"
-    } elseif {[getenv_default FROST_DEBUG_ILA 0] eq "1"} {
-        error "Expected debug cores in the final checkpoint"
     }
 
     write_bitstream -force $work_directory/$bitstream_name
