@@ -231,6 +231,10 @@ def extract_flags_for_file(
             f"{values['INCLUDES']}"
         )
         clock = default_clock
+    elif app_name == "opensbi_smoke":
+        # The packer selects the clock. The payload builds with just CFLAGS.
+        flags = _evaluate_make_variables(app_dir, "Makefile", ("CFLAGS",))["CFLAGS"]
+        clock = default_clock
     else:
         values = _evaluate_make_variables(
             app_dir,

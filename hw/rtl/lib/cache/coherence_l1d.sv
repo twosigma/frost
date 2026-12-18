@@ -8202,7 +8202,9 @@ module coherence_l1d #(
         p_ps_req_valid : assert (rd_valid_q[path_id_q] && !rd_ready_q[path_id_q] &&
             rd_kind_q[path_id_q] == ReadLoad && !rd_wait_q[path_id_q]);
         p_ps_req_distinct : assert (!f_ps_stages[path_id_q]);
-        p_ps_req_merge : assert (!merge_sector_q[path_id_q]);
+        // A non-read lookup can retain a refused offer and sample its sector.
+        // Only reads use the match, and Lookup refreshes it before LookupWait.
+        if (operation_q == ReadOp) p_ps_req_merge : assert (!merge_sector_q[path_id_q]);
       end
       p_ps_not_owned : assert ((f_ps_stages & rd_owned_q) == '0);
       p_ps_not_wait : assert ((f_ps_stages & rd_wait_q) == '0);

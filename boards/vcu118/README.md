@@ -169,7 +169,9 @@ the low byte, and the word-transfer and SRAM-data commands require a full
 word payload. To consume programmed data, wait for
 bit 1 of `0x40023004` to clear, then execute `FENCE I,R` before reading
 it. Executing new code also requires `FENCE.I`. The initial BRAM
-application loads an FSBL from flash into executable SRAM. For each of
+application loads an FSBL from flash into executable SRAM. The FSBL waits
+for DDR calibration and ECC scrub, then checks for aliasing by flushing and
+rereading address probes. For each of
 OpenSBI, the device tree and U-Boot, the FSBL validates the flash header,
 copies the payload into DDR and checks the CRC-32 over the loaded bytes.
 A CRC mismatch halts the FSBL before handoff and leaves the payload in DDR.
