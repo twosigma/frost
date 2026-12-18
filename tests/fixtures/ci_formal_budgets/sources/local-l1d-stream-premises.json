@@ -1,0 +1,6 @@
+{
+  "local-l1d-stream-premises": {
+    "description": "Passing three-endpoint streaming premise proofs on 2026-12-18 in frost-dev:latest (SBY v0.70 and Yosys 0.70). The CI formal runner used one worker with proof reuse disabled. Seconds are task wall time including model preparation, rounded up to hundredths. Memory values are measured container cgroup peaks.",
+    "image_id": "sha256:b91eb710ac1d87ebd8224890b61ee1cffd41f51cc72cb15973b0016ab9808bfe"
+  }
+}

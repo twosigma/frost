@@ -1,0 +1,7 @@
+{
+  "ci-49978176607-store-boundary": {
+    "measurement": "Pytest call duration in seconds and sampled cgroup peak in bytes from formal-memory-18.",
+    "url": "https://github.com/twosigma/frost/actions/runs/49978176607/job/154516806992",
+    "description": "The Store boundary 1c job passed the depth-140 AMO home completion check in 11,475.441 seconds. The entire job took 11,560 seconds."
+  }
+}
