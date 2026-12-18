@@ -35,6 +35,7 @@ async def ordered_ownership(dut: Any) -> None:
         "query_rw_mask",
         "query_wr_mask",
         "forward",
+        "forward_addr",
         "reserve",
         "reserve_id",
         "write",
@@ -52,6 +53,7 @@ async def ordered_ownership(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
     rng = random.Random(156921)
+    addr_rng = random.Random(156922)
     owners: list[dict[str, int] | None] = [None, None]
     head = tail = 0
     completes = blocked = full = simultaneous = 0
@@ -71,6 +73,7 @@ async def ordered_ownership(dut: Any) -> None:
             query_rw_mask=rw,
         )
         events["forward"] = rng.randrange(4)
+        events["forward_addr"] = addr_rng.randrange(32)
         live = [i for i, owner in enumerate(owners) if owner is not None]
         for event in ("reserve", "write", "finish", "flags"):
             candidates = [
@@ -140,6 +143,9 @@ async def ordered_ownership(dut: Any) -> None:
                 ):
                     forward_mask |= candidate["wr"]
             assert int(dut.o_forward_mask.value) == forward_mask
+            assert int(dut.o_forward_hit.value) == (
+                (forward_mask >> events["forward_addr"]) & 1
+            )
             blocked += int(not ready)
             full += int(len(live) == 2)
         owner = owners[head]

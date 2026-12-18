@@ -27,8 +27,8 @@
  * buffer has been read, not that the frame reached the wire. Only one status
  * write is in flight.
  *
- * While beats remain, i_abort (the MAC domain is resetting) abandons the
- * frame: stop pushing beats, wait for outstanding reads, then complete with
+ * During data transfer to the merge stage, i_abort (the MAC domain is
+ * resetting) stops the frame, drains outstanding reads and completes with
  * DONE|ERR|ABORT. i_stop (the RESET drain) abandons it without completion.
  * A failed data read drains the other reads and completes with DONE|ERR.
  * Like rejection inside an open frame, it abandons the frame at the FIFO. Any outstanding FIFO
@@ -37,7 +37,8 @@
  * A frame's first segment is at most MaxFrameBytes (65535 after a parameter descriptor);
  * later segments may carry 65535.
  * i_enable low stops admission and descriptor fetching only; an admitted
- * descriptor finishes. BASE/SIZE change only while disabled and idle.
+ * descriptor finishes. Re-enabling resumes the chain at HEAD. A ring
+ * restart while disabled and idle discards the chain and any unused PARAM.
  */
 module nic_tx_engine #(
     parameter int unsigned ADDR_WIDTH = 32,
@@ -209,7 +210,7 @@ module nic_tx_engine #(
   logic [63:0] mg_out_data;
   logic [ 3:0] mg_out_code;
   logic mg_flush, mg_busy, seg_busy;
-  // kill_q discards unsent bytes after rejection or a read error. The segment
+  // kill_q discards unsent bytes after rejection, read error or ring restart. The segment
   // output already holds a stalled beat, so defer its flush until acceptance.
   // inj_q then closes any frame left open at the FIFO.
   logic kill_q, fifo_open_q, inj_q;
@@ -268,11 +269,12 @@ module nic_tx_engine #(
   // S_IDLE registers descriptor validation; S_ADMIT starts the unpacker and
   // takes the descriptor. Recheck i_enable in S_ADMIT so a disable cancels
   // admission before the descriptor is taken.
-  logic consider, admit;
+  logic pipeline_ready, consider, admit;
   // Retain the current frame until the entire pipeline drains. Continuations may proceed
   // while that same frame is buffered, but a new frame's cancellation must not flush its predecessor.
-  assign consider = (state_q == S_IDLE) && i_enable && !i_stop && !i_abort &&
-      !kill_q && !inj_q && !mg_busy && (in_frame_q || !seg_busy) && df_desc_valid;
+  assign pipeline_ready = !kill_q && !inj_q && !mg_busy && (in_frame_q || !seg_busy);
+  assign consider = (state_q == S_IDLE) && i_enable && !i_stop && !i_abort && pipeline_ready &&
+      df_desc_valid;
   assign admit = (state_q == S_ADMIT) && i_enable && !i_stop && !i_abort && df_desc_valid;
   assign df_take = admit;
   assign up_start = admit && desc_ok_q;
@@ -414,7 +416,10 @@ module nic_tx_engine #(
   logic [SlotBits-1:0] resp_slot;
   assign resp_slot = i_resp_tag[SlotBits-1:0];
 
-  assign o_idle = (state_q == S_IDLE) && (outstanding_q == '0) && !st_busy && !df_pending;
+  // A complete frame must drain. An open chain may wait indefinitely for LAST,
+  // so allow a ring restart between descriptors once the FIFO offer clears.
+  assign o_idle = (state_q == S_IDLE) && (outstanding_q == '0) && !st_busy && !df_pending &&
+      pipeline_ready && !seg_out_valid;
 
   logic abandon;
   assign abandon  = (i_stop || i_abort || (data_resp && i_resp_error)) && (state_q == S_DATA);
@@ -454,14 +459,20 @@ module nic_tx_engine #(
         // A held beat transfers on this edge and can itself open or close the frame.
         inj_q  <= stalled_q ? !o_fifo_code[3] : fifo_open_q;
       end
+      // Loss of MAC readiness preserves HEAD, which is already past any
+      // pending PARAM. Only RESET or a new ring discards it before FIRST.
+      if (i_stop || i_restart) param_pending_q <= 1'b0;
       // RESET drain preserves an outstanding offer. Loss of MAC readiness
       // resets the FIFO itself and cancels both sides of the transfer.
       if (i_stop || i_abort) begin
-        in_frame_q      <= 1'b0;
-        param_pending_q <= 1'b0;
-        kill_q          <= 1'b0;
+        in_frame_q <= 1'b0;
+        kill_q     <= 1'b0;
         if (i_abort || can_flush_segment) inj_q <= 1'b0;
-        fifo_open_q     <= 1'b0;
+        fifo_open_q <= 1'b0;
+      end else if (i_restart && in_frame_q) begin
+        // Discard the partial beat and close any prefix already in the FIFO.
+        in_frame_q <= 1'b0;
+        kill_q     <= 1'b1;
       end
       outstanding_q <= outstanding_q + (SlotBits + 1)'(rd_fire) - (SlotBits + 1)'(data_resp);
       if (rd_fire) begin
