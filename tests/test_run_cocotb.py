@@ -7676,24 +7676,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.mmu.test_pa56",
             hdl_toplevel_module=top,
             description=f"Sv39 {unit.upper()} at the last page of a 56-bit physical map",
-            include_in_pytest=False,
+            unit_shard=shard,
             extra_env=(("COCOTB_TEST_FILTER", f"{unit}_last_page$"),),
             verilator_extra_args=(
                 '"-DFROST_PMA_CACHED_BASE=64\'h00ffffffc0000000"',
                 "--assert",
             ),
         )
-        for unit, top in (
-            ("ptw", "ptw"),
-            ("dmmu", "dmmu"),
-            ("immu", "immu_test_harness"),
+        for unit, top, shard in (
+            ("ptw", "ptw", "b"),
+            ("dmmu", "dmmu", "e"),
+            ("immu", "immu_test_harness", "b"),
         )
     },
     "ptw_relocated_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.mmu.test_ptw_relocated_ddr",
         hdl_toplevel_module="ptw",
         description="Svpbmt NC and IO walks across the relocated DDR base without an alias",
-        include_in_pytest=False,
+        unit_shard="b",
         verilator_extra_args=('"-DFROST_PMA_CACHED_BASE=64\'h80001000"',),
     ),
     "ma_engine": CocotbRunConfig(
@@ -9421,11 +9421,10 @@ UNIT_TESTS = [
     if config.app_name is None and config.include_in_pytest
 ]
 # CI runs the unit benches in jobs A through E.
-# The benches below carry cocotb_unit_b, cocotb_unit_c, cocotb_unit_d or cocotb_unit_e;
-# every other bench carries cocotb_unit_a. The fast shard check charges each bench against
-# fixtures/ci_unit_budgets.json and requires every job to stay below 288
-# minutes, including setup and uploads. New benches join A; add their budget
-# and move benches to another shard when needed.
+# A registry entry can select a job with unit_shard. The sets below assign
+# B through E for other benches, and the remaining benches run in A. The fast
+# shard check uses fixtures/ci_unit_budgets.json to keep each plan below 288
+# minutes, including setup and uploads.
 UNIT_TESTS_IN_JOB_B = frozenset(
     {
         "aplic_default",
@@ -9535,7 +9534,6 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "load_queue_sq_forward",
         "lq_l0_cache_256",
         "lq_l0_cache_512",
-        "mops",
         "nic_byte_unpack",
         "nic_dma_front",
         "nic_irq",
@@ -9644,6 +9642,7 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "imsic_predecode_alignment",
         "interrupt_boundaries",
         "l1d_lookup_cpu",
+        "mops",
         "platform_ext_ddr_reset",
         "platform_ext_ddr_reset_link",
         "reorder_buffer_sfence",
