@@ -1,6 +1,6 @@
 {
   "local-l1d-home-proof-split": {
-    "measurement": "Pytest call duration in seconds and sampled container peak in bytes.",
-    "description": "Passing direct L1D home proof stages measured by the formal queue in the pinned image on a shared host, with proof reuse disabled. Earlier runs describe the original monolithic theorem."
+    "measurement": "Pytest call duration in seconds and the sampled container peak upper bound in bytes.",
+    "description": "Passing direct L1D home stages and hit-path mutation checks measured by the formal queue in the pinned image on a shared host, with proof reuse disabled. Earlier runs describe the original monolithic theorem."
   }
 }
