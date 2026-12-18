@@ -3753,13 +3753,16 @@ audit](../docs/vector-retirement.md) explains which effects require a wait.
 
 ### Vector profile checks
 
-Regular CI runs both cocotb keys in the Vector profile checks job. They
-reuse the crypto interrupt program with BRAM code and signature storage
-and vector operands in cached DDR. The signature and interrupt checks
-use the same three 16-word input images. The Python model takes the first
-eight words of each image for the two-group restart cases.
-To replay one width locally, run
-the corresponding command.
+The `test-verilator` CI matrix runs `vec_arch_test_v128` and
+`vec_arch_test_v256` in the BRAM **Real Programs (Vector profile checks)**
+shard. Its BRAM and DDR **Real Programs (Vector crypto interrupts)** shards
+run both interrupt case masks at each width and compare the computed crypto
+results with the firmware's known answers. The profiles reuse the crypto
+interrupt program with BRAM code and signature storage and vector operands
+in cached DDR. Both builds seed all three 16-word input images once before
+running their checks. The signature oracle reconstructs the first eight words
+of each image for the two-group restart cases. To replay one width locally,
+run the corresponding command.
 
 ```bash
 ./scripts/frost.py cocotb vec_arch_test_v256
@@ -3774,15 +3777,16 @@ Zvl32b, Zvl64b, Zvl128b and Zvl256b lower bounds independently.
 Fast Python tests in `test_arch_compliance.py` supply smaller-width
 fixtures and corrupt individual capacities and signature words.
 
-Each run requires 16 results checked against the vector unit benches'
-Python models and scalar bit operations. The firmware seeds all three
-16-word operand images once for both the profile and ordinary interrupt
-builds. The signature oracle reconstructs the first eight words of each
-image. Fast Python compares the firmware's fixed CLMUL and SHA-2 answers
-with the oracle's active result words. Zvkn functional coverage requires
-AES, ANDN, ROR and SHA-256 and SHA-512 MS, CH and CL together. Zvknc adds
-CLMUL and CLMULH. Zvkng adds GHASH and GMUL. Whole-core Zvkt timing
-remains separate. These are FROST companions outside both pinned ISA suites.
+Each profile run requires 16 results checked against the vector unit benches'
+Python models and scalar bit operations. Fast Python reconstructs the operands
+from the firmware seed, generator and image layout and compares them with the
+oracle. It also compares the firmware's fixed CLMUL and SHA-2 answers with the
+oracle's active result words and checks that the CI shards select both profile
+widths and all four ordinary interrupt slices. Zvkn functional coverage
+requires AES, ANDN, ROR and SHA-256 and SHA-512 MS, CH and CL together.
+Zvknc adds CLMUL and CLMULH. Zvkng adds GHASH and GMUL. Whole-core Zvkt
+timing remains separate. These are FROST companions outside both pinned ISA
+suites.
 
 For SHA-512, the independent comparisons include the uninterrupted images
 used by the timer and younger ECALL sweeps, at 256/m1 and 128/m2.

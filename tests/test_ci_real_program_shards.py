@@ -236,6 +236,40 @@ def real_program_shards(program_nodes: dict[str, str]) -> list[ProgramShard]:
     return _program_shards(rows, program_nodes)
 
 
+def test_vector_crypto_seed_runtime_ci_coverage(
+    real_program_shards: list[ProgramShard],
+) -> None:
+    """Keep the profile signatures and ordinary IRQ sweeps in regular CI."""
+    job = workflow_jobs()["test-verilator"]
+    assert job["strategy"]["matrix"] == (
+        "${{ fromJSON(needs.build-docker.outputs.verilator_matrix) }}"
+    )
+    (run_step,) = (
+        step for step in job["steps"] if "PYTEST_MARK" in step.get("env", {})
+    )
+    assert "if" not in run_step
+    assert (
+        'pytest tests/test_run_cocotb.py -m "$PYTEST_MARK" -k "$PYTEST_FILTER"'
+        in " ".join(run_step["run"].split())
+    )
+
+    profiles = {"vec_arch_test_v128", "vec_arch_test_v256"}
+    irq_slices = {
+        f"vec_crypto_irq_test_v{width}_{part}"
+        for width in (128, 256)
+        for part in ("sha512", "aes_sha256")
+    }
+    assert {
+        (shard.tier, shard.name): shard.cases
+        for shard in real_program_shards
+        if shard.name in ("Vector profile checks", "Vector crypto interrupts")
+    } == {
+        ("bram", "Vector profile checks"): profiles,
+        ("bram", "Vector crypto interrupts"): irq_slices,
+        ("ddr", "Vector crypto interrupts"): irq_slices,
+    }
+
+
 @pytest.mark.parametrize("program", ("vec_perf_bench", "vec_perf_bench_shapes"))
 def test_vector_comparisons_use_dedicated_normal_build_shards(
     real_program_shards: list[ProgramShard],
