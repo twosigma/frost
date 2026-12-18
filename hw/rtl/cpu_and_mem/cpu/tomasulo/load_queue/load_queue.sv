@@ -85,6 +85,7 @@ module load_queue #(
     // the probe channel's address, which i_coherent_cut_addr equals then.
     input logic [riscv_pkg::XLEN-1:0] i_coherent_cut_capture_addr = '0,
     input logic [7:0] i_coherent_block_valid = '0,
+    input logic [7:0][7:0] i_coherent_block_word_mask = '1,
     input logic [7:0][riscv_pkg::XLEN-1:0] i_coherent_block_addr = '0,
     // The L1D's write port as it pushes a store into the store buffer, and
     // whether an atomic owns holder zero.
@@ -2091,7 +2092,8 @@ module load_queue #(
   // to write. A store older than an LR, to the other word of its dword, does
   // not overlap the LR, so without the wait it could write after the LR's
   // response, and its write-launch snoop would cancel the reservation.
-  assign coherent_local_hold = i_coherent_cut_hold || coherent_sector_hold;
+  (* keep = "true" *) logic sector_hold_lo, sector_hold_hi;
+  assign coherent_local_hold = i_coherent_cut_hold || sector_hold_lo || sector_hold_hi;
   // Address faults complete without arming atomic ownership.
   logic sq_check_fault_eligible;
   assign sq_check_fault_eligible = sq_check_entry_valid &&
@@ -2105,8 +2107,43 @@ module load_queue #(
       !(sq_check_is_amo_q && sq_check_is_cached_region &&
         !i_coherent_atomic_protected);
 
-  // A staged load waits while a holder covers its sector.
-  logic reference_sector_hold;
+  // Filter the staged sector comparisons with the live word masks in a shallow
+  // 3-LUT tree so coherent_sector_hold stays off the launch critical path:
+  //   L1: per-holder even/odd word selects (LUT6), sector hits (LUT5), and
+  //       word-enable/class/misaligned terms (LUT3-LUT5)
+  //   L2: per-holder filtered block signal, 1 LUT6 per holder
+  //   L3: two 4-holder group ORs (LUT6 + LUT5) feeding coherent_local_hold and
+  //       the launch gates directly.
+  (* keep = "true" *) wire sector_only;
+  assign sector_only = sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q;
+  (* keep = "true" *) wire word_lo_en;
+  assign word_lo_en = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) || !sq_check_addr_q[2];
+  (* keep = "true" *) wire word_hi_en;
+  assign word_hi_en = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) || sq_check_addr_q[2];
+  (* keep = "true" *) wire misaligned_hold_lo;
+  assign misaligned_hold_lo = coherent_staged_misaligned && |i_coherent_block_valid[3:0];
+  (* keep = "true" *) wire misaligned_hold_hi;
+  assign misaligned_hold_hi = coherent_staged_misaligned && |i_coherent_block_valid[7:4];
+  logic [7:0] holder_match;
+  (* keep = "true" *) logic [7:0] sector_hits, mask_lo, mask_hi, holder_hold;
+  for (genvar h = 0; h < 8; h++) begin : gen_holder_overlap
+    wire [7:0] hmask = i_coherent_block_word_mask[h];
+    wire [3:0] hmask_even = {hmask[6], hmask[4], hmask[2], hmask[0]};
+    wire [3:0] hmask_odd = {hmask[7], hmask[5], hmask[3], hmask[1]};
+    assign sector_hits[h] = i_coherent_block_valid[h] && holder_match[h];
+    assign mask_lo[h] = hmask_even[sq_check_addr_q[4:3]];
+    assign mask_hi[h] = hmask_odd[sq_check_addr_q[4:3]];
+    assign holder_hold[h] = sector_hits[h] &&
+        (sector_only || (mask_lo[h] && word_lo_en) || (mask_hi[h] && word_hi_en));
+  end
+  // L0 installs a full dword. A bypass may return an old neighboring word,
+  // so suppress the fill for any same-sector bypass, even if the holder
+  // drains before the response. The load itself still completes normally.
+  wire fill_conflict = |sector_hits;
+  logic atomic_edge_hold;
+  assign sector_hold_lo = (|holder_hold[3:0]) || misaligned_hold_lo || atomic_edge_hold;
+  assign sector_hold_hi = (|holder_hold[7:4]) || misaligned_hold_hi;
+  assign coherent_sector_hold = sector_hold_lo || sector_hold_hi;
   // Registered same-sector matches (REGISTERED_SECTOR_MATCH): each entry's
   // sector above the 32-byte offset and below PhysAddrBits.
   localparam int unsigned SectorMsb = riscv_pkg::PhysAddrBits - 1;
@@ -2128,12 +2165,6 @@ module load_queue #(
   logic staged_push_match_q;
   logic [7:0] holder_valid_prev_q;
   logic push_prev_q, atomic_prev_q;
-  always_comb begin
-    reference_sector_hold = 1'b0;
-    for (int holder = 0; holder < 8; holder++)
-    reference_sector_hold |= i_coherent_block_valid[holder] &&
-          sq_check_addr_q[XLEN-1:5] == i_coherent_block_addr[holder][XLEN-1:5];
-  end
   if (REGISTERED_SECTOR_MATCH) begin : gen_registered_sector_match
     // Each entry's sector and its match against every holder are registered,
     // from the entry's next address and the holders' current addresses, so
@@ -2196,14 +2227,11 @@ module load_queue #(
       end
     end
     wire atomic_edge = i_coherent_atomic_live != atomic_prev_q;
-    always_comb begin
-      coherent_sector_hold = 1'b0;
-      for (int holder = 0; holder < 8; holder++)
-      coherent_sector_hold |= i_coherent_block_valid[holder] &&
-            ((holder == 0 && atomic_edge) ||
-             ((push_prev_q && !holder_valid_prev_q[holder]) ?
-              staged_push_match_q : staged_holder_match_q[holder]));
+    for (genvar h = 0; h < 8; h++) begin : gen_holder_match
+      assign holder_match[h] = (push_prev_q && !holder_valid_prev_q[h]) ?
+          staged_push_match_q : staged_holder_match_q[h];
     end
+    assign atomic_edge_hold = i_coherent_block_valid[0] && atomic_edge;
 `ifdef FORMAL
 `ifndef SYNTHESIS
     // Mirror the L1D holder-update protocol for standalone REGISTERED_SECTOR_MATCH
@@ -2247,6 +2275,24 @@ module load_queue #(
 `define LQ_SECTOR_MATCH_CHECKS
 `endif
 `ifdef LQ_SECTOR_MATCH_CHECKS
+    // Independent decode from the staged address and size. Include either
+    // word of an aligned doubleword and every holder for a split access.
+    logic reference_sector_hold, reference_fill_conflict;
+    always_comb begin
+      reference_sector_hold = is_load_misaligned(sq_check_size_q, sq_check_addr_q) &&
+          |i_coherent_block_valid;
+      reference_fill_conflict = 1'b0;
+      for (int h = 0; h < 8; h++) begin
+        if (i_coherent_block_valid[h] &&
+            sq_check_addr_q[XLEN-1:5] == i_coherent_block_addr[h][XLEN-1:5]) begin
+          reference_fill_conflict = 1'b1;
+          reference_sector_hold |= sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q ||
+              i_coherent_block_word_mask[h][sq_check_addr_q[4:2]] ||
+              (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE &&
+               i_coherent_block_word_mask[h][{sq_check_addr_q[4:3], 1'b1}]);
+        end
+      end
+    end
 `ifdef FORMAL
 `ifdef COHERENT_LQ_LOCAL_PROOF
     // Pure reset history (independent of data values): after the first
@@ -2254,6 +2300,19 @@ module load_queue #(
     // matches, entry sector/high bits, and staged address are inductively
     // proved against address_store under COHERENT_LQ_REG_SECTOR_PROOF.
 `ifdef COHERENT_LQ_REG_SECTOR_PROOF
+    // Pick any requested byte and any holder. The store-buffer proof
+    // ties the selected word bit to the actual four byte enables. Derive
+    // the byte address independently of both load_words and alignment.
+    (* anyconst *) logic [2:0] f_load_byte, f_store_holder;
+    wire [XLEN-1:0] f_byte_addr = sq_check_addr_q + XLEN'(f_load_byte);
+    wire f_byte_overlap = {1'b0, f_load_byte} < (4'd1 << sq_check_size_q) &&
+        i_coherent_block_valid[f_store_holder] &&
+        f_byte_addr[XLEN-1:5] == i_coherent_block_addr[f_store_holder][XLEN-1:5] &&
+        i_coherent_block_word_mask[f_store_holder][f_byte_addr[4:2]];
+    always_comb begin
+      if (reset_seen_q && i_rst_n && sq_check_entry_valid && f_byte_overlap)
+        p_any_byte_held : assert (coherent_sector_hold);
+    end
     // Mirror the MEM_RS pre-issue look-ahead, unique ROB-tag, and memory-
     // response contracts from the standalone load_queue environment (its
     // structural constraints, in the formal section below) so registered-
@@ -2347,6 +2406,7 @@ module load_queue #(
         f_reg_sec_entries_ok &= lq_valid[sq_check_idx] && lq_addr_valid[sq_check_idx] &&
             (sq_check_rob_tag_q == lq_rob_tag[sq_check_idx]) &&
             (sq_check_is_cached_region == is_cached_addr(sq_check_addr_q)) &&
+            (coherent_staged_misaligned == is_load_misaligned(sq_check_size_q, sq_check_addr_q)) &&
             !lq_data_valid[sq_check_idx] &&
             (probe_launched_q ? (lq_issued[sq_check_idx] && !sq_check_is_amo_q)
                               : !lq_issued[sq_check_idx]);
@@ -2409,9 +2469,10 @@ module load_queue #(
       p_staged_sector_copy :
       assert (staged_holder_match_q == entry_holder_match_q[sq_check_idx] &&
               staged_push_match_q == entry_push_match_q[sq_check_idx]);
-      if (atomic_edge)
-        p_sector_hold_covers : assert (coherent_sector_hold || !reference_sector_hold);
-      else p_sector_hold_exact : assert (coherent_sector_hold == reference_sector_hold);
+      p_sector_hold_covers : assert (coherent_sector_hold || !reference_sector_hold);
+      if (!atomic_edge)
+        p_sector_hold_exact : assert (coherent_sector_hold == reference_sector_hold &&
+            fill_conflict == reference_fill_conflict);
     end
 `ifdef FORMAL
 `ifdef COHERENT_LQ_LOCAL_PROOF
@@ -2425,6 +2486,10 @@ module load_queue #(
 `endif
         c_lq_reg_sector_hold : cover (coherent_sector_hold && !atomic_edge);
         c_lq_reg_sector_atomic_edge : cover (atomic_edge);
+`ifdef COHERENT_LQ_REG_SECTOR_PROOF
+        c_word_bypass :
+        cover (!coherent_sector_hold && sector_hits[7] && |i_coherent_block_word_mask[7]);
+`endif
       end
     end
 `endif
@@ -2432,13 +2497,16 @@ module load_queue #(
 `undef LQ_SECTOR_MATCH_CHECKS
 `endif
   end else begin : gen_combinational_sector_match
-    assign coherent_sector_hold = reference_sector_hold;
+    for (genvar h = 0; h < 8; h++) begin : gen_holder_match
+      assign holder_match[h] = sq_check_addr_q[XLEN-1:5] == i_coherent_block_addr[h][XLEN-1:5];
+    end
+    assign atomic_edge_hold = 1'b0;
     assign entry_holder_match_d = '0;
     assign entry_push_match_d = '0;
     assign staged_stored_matches = '0;
     assign staged_updated_match = '0;
     logic unused_holder_protocol;
-    assign unused_holder_protocol = ^{i_coherent_store_push, i_coherent_store_push_addr,
+    assign unused_holder_protocol = ^{i_coherent_store_push_addr[4:0],
                                       i_coherent_atomic_live};
   end
   logic sq_check_pma_ok;
@@ -3388,7 +3456,8 @@ module load_queue #(
           sq_check_entry_valid && !older_amo_write_pending && !sq_commit_interlock &&
           !probe_launched_q;
     end
-    assign launch_permitted = !coherent_local_hold && launch_choice[i_sq_committed_empty];
+    assign launch_permitted = !i_coherent_cut_hold && !sector_hold_lo && !sector_hold_hi &&
+        launch_choice[i_sq_committed_empty];
     assign launch_hit_blocks = ENABLE_L0_FAST_PATH && sq_check_cacheable &&
         !sq_check_is_mmio_q && !sq_check_is_lr_q && !sq_check_is_amo_q;
     assign launch_if_miss = 1'b0;
@@ -3404,7 +3473,7 @@ module load_queue #(
         !i_sq_commit_pending && !older_amo_write_pending && !cached_launch_hold_q &&
         !coh_launch_hold_q && !probe_zero_hold;
     assign probe_launch_permitted = probe_launch_pre_hold &&
-        !i_coherent_cut_hold && !coherent_sector_hold;
+        !i_coherent_cut_hold && !sector_hold_lo && !sector_hold_hi;
 `ifdef FV041
     assign fv_pre = probe_launch_pre_hold && !i_mem_bus_busy && !i_coherent_cut_hold &&
         !(cache_lookup_hit && launch_hit_blocks);
@@ -3473,7 +3542,7 @@ module load_queue #(
   assign probe_verdict_pre_hold = probe_verdict_early && probe_verdict_sq_clear &&
       !i_sq_commit_pending && !older_amo_write_pending;
   assign probe_verdict_settle = probe_verdict_pre_hold &&
-      !i_coherent_cut_hold && !coherent_sector_hold;
+      !i_coherent_cut_hold && !sector_hold_lo && !sector_hold_hi;
   assign probe_settle = probe_launched_q && sq_can_issue && !i_flush_en && !i_flush_all;
   assign probe_keep = probe_verdict_settle &&
       !(ENABLE_L0_FAST_PATH && !l0_lookup_busy && cache_lookup_hit) && !probe_resp_now;
@@ -5611,11 +5680,20 @@ module load_queue #(
   // -----------------------------------------------------------------
   // Response handling reads stable launch snapshots rather than entry arrays.
   // Invalidation and LR-suppression bits accumulate hits until slot relaunch,
-  // which clears them. Keep launch on D for timing.
+  // which seeds invalidation from same-sector store conflicts (already buffered
+  // holders, a store pushed on the launch edge, or a same-edge L0 invalidation)
+  // and clears LR suppression.
+  wire launch_push_conflict = i_coherent_store_push &&
+      (i_coherent_store_push_addr[XLEN-1:5] == sq_check_addr_q[XLEN-1:5]);
+  wire launch_store_inval = i_cache_invalidate_valid &&
+      (cache_invalidate_addr[XLEN-1:6] == sq_check_addr_q[XLEN-1:6]) &&
+      (i_cache_invalidate_block ||
+       cache_invalidate_addr[5:3] == sq_check_addr_q[5:3]);
+  wire launch_fill_conflict = fill_conflict || launch_push_conflict || launch_store_inval;
   logic [CachedSlots-1:0] cs_inval_next, cs_lr_suppress_next;
   for (genvar sl = 0; sl < CachedSlots; sl++) begin : gen_cached_inval
     wire launch_slot = cs_capture[sl];
-    assign cs_inval_next[sl] = !launch_slot &&
+    assign cs_inval_next[sl] = launch_slot ? launch_fill_conflict :
         (cs_inval[sl] || cs_inval_now[sl] || cs_coh_inval_now[sl]);
     assign cs_lr_suppress_next[sl] = !launch_slot &&
         (cs_lr_suppress[sl] || (cs_coh_inval_now[sl] && cs_is_lr[sl]));
@@ -5655,7 +5733,13 @@ module load_queue #(
       f_inval_next = cs_inval[sl];
       f_lr_next = cs_lr_suppress[sl];
       if (mem_read_en && launching_is_cached && (cs_alloc_idx == CachedSlotBits'(sl))) begin
-        f_inval_next = 1'b0;
+        f_inval_next = fill_conflict ||
+            (i_coherent_store_push &&
+             i_coherent_store_push_addr[XLEN-1:5] == sq_check_addr_q[XLEN-1:5]) ||
+            (i_cache_invalidate_valid &&
+             cache_invalidate_addr[XLEN-1:6] == sq_check_addr_q[XLEN-1:6] &&
+             (i_cache_invalidate_block ||
+              cache_invalidate_addr[5:3] == sq_check_addr_q[5:3]));
         f_lr_next = 1'b0;
       end else begin
         if (cs_inval_now[sl] || cs_coh_inval_now[sl]) f_inval_next = 1'b1;
@@ -5666,6 +5750,32 @@ module load_queue #(
     end
 `endif
   end
+`ifdef FORMAL
+`ifdef COHERENT_LQ_REG_SECTOR_PROOF
+  // Any same-sector buffered store, same-edge store push, or same-edge L0
+  // invalidation on a cached slot allocation must seed cs_inval_next so the
+  // full-dword response cannot refill L0 with stale neighboring bytes.
+  (* anyconst *) logic [2:0] f_fill_holder;
+  wire f_same_sector_launch_conflict =
+      (i_coherent_block_valid[f_fill_holder] &&
+       sq_check_addr_q[XLEN-1:5] == i_coherent_block_addr[f_fill_holder][XLEN-1:5]) ||
+      (i_coherent_store_push &&
+       i_coherent_store_push_addr[XLEN-1:5] == sq_check_addr_q[XLEN-1:5]) ||
+      (i_cache_invalidate_valid &&
+       cache_invalidate_addr[XLEN-1:6] == sq_check_addr_q[XLEN-1:6] &&
+       (i_cache_invalidate_block ||
+        cache_invalidate_addr[5:3] == sq_check_addr_q[5:3]));
+  always_comb begin
+    if (reset_seen_q && i_rst_n && (|cs_capture) && f_same_sector_launch_conflict)
+      p_same_sector_launch_inval : assert (cs_inval_next[cs_alloc_idx]);
+  end
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && i_rst_n && (|cs_capture) && i_coherent_store_push &&
+        i_coherent_store_push_addr[XLEN-1:5] == sq_check_addr_q[XLEN-1:5])
+      c_push_on_launch_inval : cover (cs_inval_next[cs_alloc_idx]);
+  end
+`endif
+`endif
 
   // AMOs cannot hit L0. Omit its lookup from the AMO snapshot enable for timing;
   // amo_launch equals mem_read_en && sq_check_is_amo_q.

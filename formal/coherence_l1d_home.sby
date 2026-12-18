@@ -1,10 +1,32 @@
 [tasks]
-env_prove env
-metadata_prove metadata theorem
-owned_prove owned theorem
-request_prove request theorem
-path_prove path theorem
-prove proof theorem
+env_prove env core_model
+metadata_prove metadata theorem core_model
+owned_prove owned theorem core_model
+request_prove request theorem core_model
+path_prove path theorem core_model
+routing_prove routing lemma joint core_model
+match_prove match lemma joint core_model
+probe_prove probe lemma joint core_model
+store_ring_prove store_ring joint partition history core_model
+store_pair_prove store_pair joint partition history core_model
+store_shape_prove store_shape joint partition history core_model
+store_lookup_prove store_lookup joint partition history lookup_model
+store_zero_shape_prove zero_shape lookup_aux joint partition history lookup_model
+store_zero_conflict_0_prove zero_conflict0 lookup_aux joint partition history lookup_model
+store_zero_conflict_1_prove zero_conflict1 lookup_aux joint partition history lookup_model
+store_zero_conflict_2_prove zero_conflict2 lookup_aux joint partition history lookup_model
+store_zero_conflict_3_prove zero_conflict3 lookup_aux joint partition history lookup_model
+store_zero_conflict_4_prove zero_conflict4 lookup_aux joint partition history lookup_model
+store_zero_conflict_5_prove zero_conflict5 lookup_aux joint partition history lookup_model
+store_zero_conflict_6_prove zero_conflict6 lookup_aux joint partition history lookup_model
+store_zero_conflict_7_prove zero_conflict7 lookup_aux joint partition history lookup_model
+store_install_prove store_install joint partition history core_model
+lookahead_prove lookahead joint partition history core_model
+put_owner_prove put_owner joint partition history core_model
+writeback_prove writeback joint partition history core_model
+array_prove array joint partition history core_model
+controller_prove controller joint partition history core_model
+prove proof theorem joint partition history core_model
 atomic_cover covers profile0
 ordinary_cover covers profile1
 absorbed_cover covers profile2
@@ -18,7 +40,10 @@ metadata: depth 4
 owned: depth 8
 request: depth 4
 path: depth 3
-proof: depth 3
+routing: depth 3
+match: depth 3
+probe: depth 3
+partition: depth 3
 covers: mode cover
 covers: vcd_sim on
 profile0: depth 101
@@ -36,13 +61,16 @@ metadata: timeout 450
 owned: timeout 2400
 request: timeout 480
 path: timeout 600
-proof: timeout 8820
+routing: timeout 480
+match: timeout 240
+probe: timeout 240
+partition: timeout 600
+store_pair: timeout 900
 covers: timeout 360
 endpoints_cover: timeout 420
 env_prove: timeout 390
 metadata_prove: timeout 450
 other_cover: timeout 420
-prove: timeout 8820
 
 [engines]
 env: smtbmc --nopresat boolector -- --noincr
@@ -50,11 +78,12 @@ metadata: smtbmc --nopresat boolector -- --noincr
 owned: smtbmc --nopresat boolector -- --noincr
 request: smtbmc --nopresat boolector -- --noincr
 path: smtbmc --nopresat boolector -- --noincr
-proof: smtbmc --nopresat boolector -- --noincr
+joint: smtbmc --nopresat boolector -- --noincr
 covers: btor btormc
 
 [script]
-~covers: read_slang --top coherence_l1d_home_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF coherence_l1d_home_unit.sv
+core_model: read_slang --top coherence_l1d_home_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF coherence_l1d_home_unit.sv
+lookup_model: read_slang --top coherence_l1d_home_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DL1D_HOME_ZERO_AUX coherence_l1d_home_unit.sv
 profile0: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GCOVER_PROFILE=0 coherence_l1d_home_cover_unit.sv
 profile1: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GCOVER_PROFILE=1 coherence_l1d_home_cover_unit.sv
 profile2: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GCOVER_PROFILE=2 coherence_l1d_home_cover_unit.sv
@@ -64,7 +93,7 @@ profile7: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis
 covers: hierarchy -top coherence_l1d_home_cover
 script free_undefined.ys
 # Keep equivalent arbiter checks distinct until their proof stages are selected.
-proof: setattr -set keep 1 c:*p_valid_select
+joint: setattr -set keep 1 c:*p_valid_select
 ~covers: prep -flatten -top coherence_l1d_home_formal
 covers: prep -flatten -top coherence_l1d_home_cover
 # Only the original CPU contracts remain; the L1D home contracts are absent.
@@ -96,24 +125,42 @@ path: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_rou
 path: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_path_* c:gen_slot_owner* c:p_slot_* c:hart.p_bounded_path_slots c:hart.p_bounded_path_answer_once c:hart.p_atomic_read_onehot c:hart.p_local_read c:p_route_path_request c:gen_route_read_kind* %u %u %u %u %u %u %u %u %d
 path: select -assert-count 32 t:$check r:FLAVOR=assert %i
 path: select -assert-count 1 c:p_route_path_request t:$check %i r:FLAVOR=assert %i
-# Finally check snapshot ownership and the interface premises together,
-# using the independent metadata and read-ownership stages.
-# The snapshot facts cannot be assumed here: their standalone proof assumed
-# the SC/write-back exclusion that this joint proof must discharge.
-proof: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
-proof: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
-proof: chformal -assert2assume c:p_path_* c:gen_slot_owner* c:p_slot_* c:hart.p_bounded_path_slots c:hart.p_bounded_path_answer_once c:hart.p_atomic_read_onehot c:hart.p_local_read
-proof: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable c:hart.p_snapshot_absorbed_clean c:hart.p_snapshot_put_owner c:hart.p_snap_* c:hart.p_store_head_address c:hart.p_block_zero_exact %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u c:*p_route_* c:*p_sc_* c:hart.p_atomic_no_load_endpoint c:hart.p_bounded_pending_atomic c:hart.p_atomic_store_exclusive c:hart.p_acquire_read_role %u %u %u %u %u %u a:src=coherence_d_arbiter.sv:* %u %d
+# Select the original joint theorem before partitioning its obligations.
+joint: select -set lookup_facts c:p_lookup_zero_shape c:gen_lookup_zero_conflict*.p_lookup_zero_conflict %u t:$check %i r:FLAVOR=assert %i
+lookup_model: select -assert-count 9 @lookup_facts
+# The final induction checks the snapshot facts that depend on the
+# SC/write-back exclusion alongside the exclusion itself.
+joint: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
+joint: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
+joint: chformal -assert2assume c:p_path_* c:gen_slot_owner* c:p_slot_* c:hart.p_bounded_path_slots c:hart.p_bounded_path_answer_once c:hart.p_atomic_read_onehot c:hart.p_local_read
+joint: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable c:hart.p_snapshot_absorbed_clean c:hart.p_snapshot_put_owner c:hart.p_snap_* c:hart.p_store_head_address c:hart.p_block_zero_exact %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u c:*p_route_* c:*p_sc_* c:hart.p_atomic_no_load_endpoint c:hart.p_bounded_pending_atomic c:hart.p_atomic_store_exclusive c:hart.p_acquire_read_role %u %u %u %u %u %u a:src=coherence_d_arbiter.sv:* %u @lookup_facts %u %d
 # Retain the original probe-format target as an assertion in the joint proof.
-proof: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:p_sc_released_not_live c:p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header
-proof: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
-proof: select -assert-count 327 t:$check r:FLAVOR=assert %i
-proof: select -assert-count 1 c:c_arbiter.p_valid_select t:$check %i r:FLAVOR=assert %i
-proof: select -assert-count 2 c:*p_sc_grant_wb t:$check %i r:FLAVOR=assert %i
-proof: select -assert-count 1 c:p_sc_atomic_probe t:$check %i r:FLAVOR=assert %i
-proof: select -assert-count 1 c:p_sc_checked_identity t:$check %i r:FLAVOR=assert %i
-proof: select -assert-count 1 c:p_route_probe_format t:$check %i r:FLAVOR=assert %i
-proof: select -assert-count 11 c:*p_route_l1d_* t:$check %i r:FLAVOR=assert %i
+joint: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:p_sc_released_not_live c:p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header
+joint: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
+joint: select -assert-count 327 t:$check r:FLAVOR=assert %i @lookup_facts %d
+# Prove D/C arbitration, DMA packet routing and home completion ownership
+# through the returns to each endpoint. The read/store match has its own proof.
+# Both stages use the original joint premises.
+joint: select -set routing_checks c:p_route_dma_* c:p_route_darb_* c:p_route_carb_* c:gen_sc_home_owner* c:gen_sc_endpoint*.p_route_grant_class c:gen_route_return* c:c_arbiter.* c:d_arbiter.* %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assert %i
+joint: select -assert-count 106 @routing_checks
+joint: select -set match_check c:hart.p_snap_line_read_match t:$check %i r:FLAVOR=assert %i
+joint: select -assert-count 1 @match_check
+joint: select -set probe_checks c:p_route_run_active c:p_route_reply_format c:p_route_captured_probe_format c:p_route_probe_owner c:p_route_captured_probe_owner c:p_route_reply_identity c:p_route_reply_opcode c:p_route_probe_operation c:p_route_probe_response c:p_route_probe_phase c:p_sc_check_reply c:gen_route_engine_packet* c:p_route_check_probe c:p_route_check_observed c:p_route_freeze_operation %u %u %u %u %u %u %u %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assert %i
+joint: select -assert-count 16 @probe_checks
+joint: select -assert-none @routing_checks @match_check %i
+joint: select -assert-none @routing_checks @match_check %u @probe_checks %i
+routing: chformal -assert -remove t:$check r:FLAVOR=assert %i @routing_checks %d
+routing: select -assert-count 106 t:$check r:FLAVOR=assert %i
+routing: select -assert-count 1 c:c_arbiter.p_valid_select t:$check %i r:FLAVOR=assert %i
+match: chformal -assert -remove t:$check r:FLAVOR=assert %i @match_check %d
+match: select -assert-count 1 t:$check r:FLAVOR=assert %i
+probe: chformal -assert2assume @routing_checks
+probe: chformal -assert -remove t:$check r:FLAVOR=assert %i @probe_checks %d
+probe: select -assert-count 16 t:$check r:FLAVOR=assert %i
+partition: chformal -assert2assume @routing_checks
+partition: chformal -assert2assume @match_check
+partition: chformal -assert2assume @probe_checks
+partition: select -assert-count 204 t:$check r:FLAVOR=assert %i @lookup_facts %d
 env: select -assert-count 22 t:$check r:FLAVOR=assert %i
 owned: select -assert-count 50 t:$check r:FLAVOR=assert %i
 covers: chformal -assert -remove
@@ -140,6 +187,110 @@ covers: opt -keepdc -mux_bool -fine
 setundef -undriven -anyseq
 setundef -anyseq
 opt_clean -purge
+# Use the same source sample as SBY's early lowering of these assumptions
+# in the consuming tasks. The lemma then holds even at the last legal sample.
+lemma: async2sync
+lemma: setundef -anyseq
+lemma: chformal -assert -early
+# Partition the original conclusions. At their first failure, all peer
+# history checks still hold. The same history establishes the zero-acquire
+# facts in that cycle, so the lookup task can use their current samples.
+# Together the tasks prove the original conjunction.
+partition: select -set joint_checks t:$check r:FLAVOR=assert %i @lookup_facts %d
+partition: select -set proof_checks c:*p_sc_grant_wb c:p_sc_atomic_probe c:p_sc_checked_identity c:p_route_probe_format c:*p_route_l1d_* c:p_route_path_request c:gen_route_read_kind* %u %u %u %u %u %u @joint_checks %i
+partition: select -assert-count 25 @proof_checks
+partition: select -set store_ring_checks c:hart.p_snap_store_* c:hart.p_store_head_address c:hart.p_block_zero_exact c:gen_sc_store_valid* c:p_sc_store_ring c:p_sc_twin_pending_count c:p_sc_pop_twin_ready %u %u %u %u %u %u @joint_checks %i
+partition: select -assert-count 26 @store_ring_checks
+partition: select -set store_pair_checks c:hart.p_snap_line_pair_* c:hart.p_snap_line_records c:hart.p_snap_line_order c:hart.p_snap_line_path %u %u %u @joint_checks %i
+partition: select -assert-count 6 @store_pair_checks
+partition: select -set store_lookup_checks c:hart.p_snap_line_acquire_* c:hart.p_snap_line_selected_record c:hart.p_snap_line_look* %u %u @joint_checks %i
+partition: select -assert-count 5 @store_lookup_checks
+partition: select -set store_install_checks c:hart.p_snap_line_class c:hart.p_snap_line_grant_* c:hart.p_snap_line_twin_lookup c:hart.p_snap_line_twin_owed c:hart.p_snap_line_twin_wb %u %u %u %u @joint_checks %i
+partition: select -assert-count 7 @store_install_checks
+partition: select -set store_shape_checks c:hart.p_snap_line_* @joint_checks %i @store_pair_checks %d @store_lookup_checks %d @store_install_checks %d
+partition: select -assert-count 7 @store_shape_checks
+partition: select -set lookahead_checks c:p_sc_look_pair_sample c:gen_sc_put_owner*.gen_record*.p_sc_update_look_sample %u @joint_checks %i
+partition: select -assert-count 17 @lookahead_checks
+partition: select -set put_owner_checks c:gen_sc_put_owner* @joint_checks %i @lookahead_checks %d
+partition: select -assert-count 28 @put_owner_checks
+partition: select -set writeback_checks c:gen_sc_ack* c:gen_sc_buffer* c:gen_sc_service* c:gen_wb*.p_sc_reply_wb c:hart.p_snap_ep_wb c:hart.p_snap_grant_wb c:hart.p_snap_op_wb_* c:hart.p_snap_wb_tag c:hart.p_snapshot_absorbed_clean c:hart.p_snapshot_put_owner c:p_sc_put_distinct c:p_sc_ack_taken c:p_route_ack_error c:p_route_wb_not_fatal c:p_sc_probe_reply_fields %u %u %u %u %u %u %u %u %u %u %u %u %u %u @joint_checks %i
+partition: select -assert-count 30 @writeback_checks
+partition: select -set array_checks c:hart.p_snap_arr_cons_* c:hart.p_snap_local_cons_* c:hart.p_snap_freeze_cons c:p_sc_freeze_tag c:p_route_array_count %u %u %u %u @joint_checks %i
+partition: select -assert-count 21 @array_checks
+partition: select -set assigned_checks @proof_checks @store_ring_checks @store_pair_checks @store_shape_checks @lookahead_checks @put_owner_checks @writeback_checks @array_checks @store_lookup_checks @store_install_checks %u %u %u %u %u %u %u %u %u
+partition: select -assert-count 172 @assigned_checks
+partition: select -set controller_checks @joint_checks @assigned_checks %d
+partition: select -assert-count 32 @controller_checks
+proof: select -set goals @proof_checks
+store_ring: select -set goals @store_ring_checks
+store_pair: select -set goals @store_pair_checks
+store_shape: select -set goals @store_shape_checks
+store_lookup: select -set goals @store_lookup_checks
+store_install: select -set goals @store_install_checks
+lookahead: select -set goals @lookahead_checks
+put_owner: select -set goals @put_owner_checks
+writeback: select -set goals @writeback_checks
+array: select -set goals @array_checks
+controller: select -set goals @controller_checks
+zero_shape: select -set goals c:p_lookup_zero_shape @lookup_facts %i
+zero_conflict0: select -set goals c:gen_lookup_zero_conflict[0].p_lookup_zero_conflict @lookup_facts %i
+zero_conflict1: select -set goals c:gen_lookup_zero_conflict[1].p_lookup_zero_conflict @lookup_facts %i
+zero_conflict2: select -set goals c:gen_lookup_zero_conflict[2].p_lookup_zero_conflict @lookup_facts %i
+zero_conflict3: select -set goals c:gen_lookup_zero_conflict[3].p_lookup_zero_conflict @lookup_facts %i
+zero_conflict4: select -set goals c:gen_lookup_zero_conflict[4].p_lookup_zero_conflict @lookup_facts %i
+zero_conflict5: select -set goals c:gen_lookup_zero_conflict[5].p_lookup_zero_conflict @lookup_facts %i
+zero_conflict6: select -set goals c:gen_lookup_zero_conflict[6].p_lookup_zero_conflict @lookup_facts %i
+zero_conflict7: select -set goals c:gen_lookup_zero_conflict[7].p_lookup_zero_conflict @lookup_facts %i
+lookup_aux: select -assert-count 1 @goals
+lookup_aux: chformal -assert -remove @lookup_facts @goals %d
+store_lookup: chformal -assert2assume @lookup_facts
+partition: select -set prior_checks @joint_checks @goals %d
+partition: chformal -assert2assume @prior_checks
+proof: select -assert-count 1 c:p_route_path_request t:$check %i r:FLAVOR=assert %i
+proof: select -assert-count 2 c:*p_sc_grant_wb t:$check %i r:FLAVOR=assert %i
+proof: select -assert-count 1 c:p_sc_atomic_probe t:$check %i r:FLAVOR=assert %i
+proof: select -assert-count 1 c:p_sc_checked_identity t:$check %i r:FLAVOR=assert %i
+proof: select -assert-count 1 c:p_route_probe_format t:$check %i r:FLAVOR=assert %i
+proof: select -assert-count 11 c:*p_route_l1d_* t:$check %i r:FLAVOR=assert %i
+# Store lookup uses the zero-acquire facts at the same clock sample as its goals.
+store_lookup: select -set original_dffs t:$dff
+partition: async2sync
+partition: setundef -anyseq
+# Count all assertions after converting the peer checks to assumptions.
+proof: select -assert-count 25 t:$assert
+store_ring: select -assert-count 26 t:$assert
+store_pair: select -assert-count 6 t:$assert
+store_shape: select -assert-count 7 t:$assert
+store_lookup: select -assert-count 5 t:$assert
+store_install: select -assert-count 7 t:$assert
+lookahead: select -assert-count 17 t:$assert
+put_owner: select -assert-count 28 t:$assert
+writeback: select -assert-count 30 t:$assert
+array: select -assert-count 21 t:$assert
+controller: select -assert-count 32 t:$assert
+lookup_aux: select -assert-count 1 t:$assert
+partition: select -assert-count 204 @joint_checks t:$assert t:$assume %u %i
+lookup_aux: select -assert-count 1 @goals t:$assert %i
+store_lookup: select -set lookup_sample_flops @lookup_facts %ci2 t:$dff %i @original_dffs %d
+store_lookup: select -assert-count 18 @lookup_sample_flops
+history: select -set original_flops t:$ff
+history: chformal -assume -delay 1 @prior_checks
+history: select -set history_flops t:$ff @original_flops %d
+proof: select -assert-count 358 @history_flops
+store_ring: select -assert-count 356 @history_flops
+store_pair: select -assert-count 396 @history_flops
+store_shape: select -assert-count 394 @history_flops
+store_lookup: select -set history_flops @history_flops @lookup_sample_flops %u
+store_lookup: select -assert-count 416 @history_flops
+lookup_aux: select -assert-count 408 @history_flops
+store_install: select -assert-count 394 @history_flops
+lookahead: select -assert-count 374 @history_flops
+put_owner: select -assert-count 352 @history_flops
+writeback: select -assert-count 348 @history_flops
+array: select -assert-count 366 @history_flops
+controller: select -assert-count 344 @history_flops
+# Fine-grain FFs preserve the sampling cycle when SBY runs chformal -assume -early.
+partition: simplemap @history_flops
 check -assert
 
 [files]

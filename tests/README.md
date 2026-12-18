@@ -1353,8 +1353,10 @@ flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
 those helpers return `False` or `None`, and `tests/test_frost_signal_visibility.py`
 statically resolves every `frost` bench path against the RTL hierarchy and the
 visibility file, requiring `public_flat_rw` for writes and rejecting unresolvable
-f-string paths. For shared modules it follows direct `COCOTB_TOPLEVEL`
-comparisons when resolving module-level imports and test definitions.
+f-string paths. The file uses one directive per exact module and variable pair.
+`public_flat_rw` covers both reads and writes. For shared modules the test follows
+direct `COCOTB_TOPLEVEL` comparisons when resolving module-level imports and test
+definitions.
 A bench whose every registry configuration forces full VPI still
 requires valid RTL paths, but does not require selective visibility rules.
 Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs keep
@@ -1780,12 +1782,17 @@ and starts nothing.
 generic TAP's IDCODE after TAP reset, `dmihardreset` while system reset
 delays a DMI reply, and `dmstatus` while the debug module is inactive.
 Hart checks cover halt priority, narrow register reads, busy accesses to
-`abstractcs` and the program buffer, `command` readback, unsupported options
-on a running hart, and `dpc` on a halt out of reset. After the hart stores
-to `progbuf7`, the test compares DMI readback with what the hart loads and
-executes. A separate control checks the countdown with and without
-a data read while busy. Set `FROST_DMI_TRACE=1` to log DMI reads and writes.
-The transport reset test logs its raw scan results directly.
+`abstractcs` and the program buffer, `command` readback, and unsupported
+options on a running hart. Back-to-back `dmcontrol` writes pulse `ndmreset`
+with `haltreq` held, both while running and after an injected fault latches
+a fatal stop. The hart parks with `dpc` at `BOOT_ADDR`, both `havereset` bits
+stay set until `ackhavereset`, and the first boot store reaches BRAM exactly
+once after resume. Run `./scripts/frost.py cocotb debug_conformance_async`
+to repeat the suite with independent CPU and SoC clocks.
+After the hart stores to `progbuf7`, the test compares DMI readback with what
+the hart loads and executes. A separate control checks the countdown with
+and without a data read while busy. Set `FROST_DMI_TRACE=1` to log DMI reads
+and writes. The transport reset test logs its raw scan results directly.
 `debug_fatal_stop` and `debug_fatal_stop_with_engine` run `memerr_test` through
 the JTAG debug module without and with the misaligned-access engine. A hart the
 debugger halted, and a running hart, stop on a real cached writeback error. The
@@ -3755,13 +3762,16 @@ audit](../docs/vector-retirement.md) explains which effects require a wait.
 
 ### Vector profile checks
 
-Regular CI runs both cocotb keys in the Vector profile checks job. They
-reuse the crypto interrupt program with BRAM code and signature storage
-and vector operands in cached DDR. The signature and interrupt checks
-use the same three 16-word input images. The Python model takes the first
-eight words of each image for the two-group restart cases.
-To replay one width locally, run
-the corresponding command.
+The `test-verilator` CI matrix runs `vec_arch_test_v128` and
+`vec_arch_test_v256` in the BRAM **Real Programs (Vector profile checks)**
+shard. Its BRAM and DDR **Real Programs (Vector crypto interrupts)** shards
+run both interrupt case masks at each width and compare the computed crypto
+results with the firmware's known answers. The profiles reuse the crypto
+interrupt program with BRAM code and signature storage and vector operands
+in cached DDR. Both builds seed all three 16-word input images once before
+running their checks. The signature oracle reconstructs the first eight words
+of each image for the two-group restart cases. To replay one width locally,
+run the corresponding command.
 
 ```bash
 ./scripts/frost.py cocotb vec_arch_test_v256
@@ -3776,15 +3786,16 @@ Zvl32b, Zvl64b, Zvl128b and Zvl256b lower bounds independently.
 Fast Python tests in `test_arch_compliance.py` supply smaller-width
 fixtures and corrupt individual capacities and signature words.
 
-Each run requires 16 results checked against the vector unit benches'
-Python models and scalar bit operations. The firmware seeds all three
-16-word operand images once for both the profile and ordinary interrupt
-builds. The signature oracle reconstructs the first eight words of each
-image. Fast Python compares the firmware's fixed CLMUL and SHA-2 answers
-with the oracle's active result words. Zvkn functional coverage requires
-AES, ANDN, ROR and SHA-256 and SHA-512 MS, CH and CL together. Zvknc adds
-CLMUL and CLMULH. Zvkng adds GHASH and GMUL. Whole-core Zvkt timing
-remains separate. These are FROST companions outside both pinned ISA suites.
+Each profile run requires 16 results checked against the vector unit benches'
+Python models and scalar bit operations. Fast Python reconstructs the operands
+from the firmware seed, generator and image layout and compares them with the
+oracle. It also compares the firmware's fixed CLMUL and SHA-2 answers with the
+oracle's active result words and checks that the CI shards select both profile
+widths and all four ordinary interrupt slices. Zvkn functional coverage
+requires AES, ANDN, ROR and SHA-256 and SHA-512 MS, CH and CL together.
+Zvknc adds CLMUL and CLMULH. Zvkng adds GHASH and GMUL. Whole-core Zvkt
+timing remains separate. These are FROST companions outside both pinned ISA
+suites.
 
 For SHA-512, the independent comparisons include the uninterrupted images
 used by the timer and younger ECALL sweeps, at 256/m1 and 128/m2.
@@ -4625,13 +4636,15 @@ induction rejection) and clearing the allocation-time `older_amo_dep_d` rebuild.
 and each stage that assumes them, must fail `p_route_path_request` with a
 counterexample, so the assumed facts do not hide either bug. Both bugs fail
 `coherence_l1d_link:s1_path_prove` and `s1_controller_prove` and
-`coherence_l1d_home:path_prove` and `prove`. The first lets every read kind,
-not only loads, raise the hit-path request. The second lets the response port
-free the slot of a request kept through a non-read lookup, which nothing has
-answered. Where a stage's induction base case is too short to reach the bug
-(the home stages for the first bug, which fails at step 3; every stage for the
-second, which fails at step 8), the case runs that stage's own premises and
-targets as a bounded check deep enough to reach it.
+`coherence_l1d_home:path_prove` and `prove`. The direct `prove` task checks
+the path request alongside the home premises and uses the other conclusion
+groups' previous-cycle checks. The first bug lets every read kind raise the
+hit-path request. The second lets the response port free the slot of an
+unanswered request held through a non-read lookup. The first bug fails at
+step 3, beyond the direct home stages' reset base cases. The second fails at
+step 8, beyond every stage's reset base case. In those cases, the test keeps
+the stage's premises and targets and runs a bounded check deep enough to
+reach the bug.
 
 `test_coherence_l1d_lemma_mutations.py` plants bugs in the store buffer
 against the helper lemmas that the one-endpoint zero-line, full-line and

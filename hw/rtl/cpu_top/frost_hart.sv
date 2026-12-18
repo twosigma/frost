@@ -313,6 +313,7 @@ module frost_hart #(
   logic coherent_sc_pending;
   logic coherent_atomic_live;
   logic [7:0] coherent_block_valid;
+  logic [7:0][7:0] coherent_block_word_mask;
   logic [7:0][riscv_pkg::XLEN-1:0] coherent_block_addr;
   logic coherent_cut_hold;
   logic coherent_sc_valid;
@@ -425,6 +426,7 @@ module frost_hart #(
       .i_coherent_sc_pending(coherent_sc_pending),
       .i_coherent_atomic_live(coherent_atomic_live),
       .i_coherent_block_valid(coherent_block_valid),
+      .i_coherent_block_word_mask(coherent_block_word_mask),
       .i_coherent_block_addr(coherent_block_addr),
       .i_coherent_cut_hold(coherent_cut_hold),
       .o_coherent_sc_valid(coherent_sc_valid),
@@ -894,6 +896,7 @@ module frost_hart #(
         .o_atomic_live(coherent_atomic_live),
         .o_block_valid(coherent_block_valid),
         .o_block_addr(block_addr),
+        .o_block_word_mask(coherent_block_word_mask),
         .i_atomic_protected(coherent_atomic_protected),
         .i_sc_valid(coherent_sc_valid),
         .o_sc_ready(coherent_sc_ready),
@@ -1119,6 +1122,7 @@ module frost_hart #(
     assign coherent_sc_pending = '0;
     assign coherent_atomic_live = '0;
     assign coherent_block_valid = '0;
+    assign coherent_block_word_mask = '1;
     assign coherent_cut_hold = '0;
     assign coherent_sc_ready = '0;
     assign coherent_sc_result_valid = '0;

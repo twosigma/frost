@@ -94,7 +94,7 @@ MUTATIONS = {
         HOME,
         "prove",
         f"{HOME_TOP}.p_route_path_request",
-        (BMC_MODE, ("proof: depth 3", "proof: depth 6")),
+        (BMC_MODE, ("partition: depth 3", "partition: depth 6")),
     ),
     "free_link_path": Mutation(
         RESPONSE_FREE,
@@ -122,7 +122,7 @@ MUTATIONS = {
         HOME,
         "prove",
         f"{HOME_TOP}.p_route_path_request",
-        (BMC_MODE, ("proof: depth 3", "proof: depth 12")),
+        (BMC_MODE, ("partition: depth 3", "partition: depth 12")),
     ),
 }
 

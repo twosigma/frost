@@ -430,6 +430,7 @@ module coherent_hart_cache_formal #(
       .o_atomic_live(),
       .o_block_valid(store_holds),
       .o_block_addr(),
+      .o_block_word_mask(),
       .i_atomic_protected('0),
       .i_sc_valid('0),
       .o_sc_ready(),

@@ -37,6 +37,7 @@ module lq_capture_equiv #(
     input logic i_coherent_cut_hold,
     input logic [riscv_pkg::XLEN-1:0] i_coherent_cut_addr,
     input logic [7:0] i_coherent_block_valid,
+    input logic [7:0][7:0] i_coherent_block_word_mask,
     input logic [7:0][riscv_pkg::XLEN-1:0] i_coherent_block_addr,
     input logic i_coherent_atomic_protected,
     input logic i_clk,
@@ -115,6 +116,7 @@ module lq_capture_equiv #(
       .i_coherent_cut_addr(i_coherent_cut_addr),
       .i_coherent_cut_capture_addr(i_coherent_cut_addr),
       .i_coherent_block_valid(i_coherent_block_valid),
+      .i_coherent_block_word_mask(i_coherent_block_word_mask),
       .i_coherent_block_addr(i_coherent_block_addr),
       .i_coherent_atomic_protected(i_coherent_atomic_protected),
 `ifdef FROST_XILINX_PRIMS
@@ -191,6 +193,8 @@ module lq_capture_equiv #(
   (* anyseq *) logic p_address_fault;
   (* anyseq *) logic p_protected;
   (* anyseq *) logic p_local_hold;
+  (* anyseq *) logic p_stage_misaligned;
+  (* anyseq *) logic [1:0] p_stage_size;
   (* anyseq *) logic p_sector_hold;
   (* anyseq *) logic p_older_amo;
   (* anyseq *) logic p_resp_bypass_ok;
@@ -353,11 +357,15 @@ module lq_capture_equiv #(
   end
   logic reference_sector_hold;
   always_comb begin
-    reference_sector_hold = 1'b0;
-    for (int holder = 0; holder < 8; holder++)
-    reference_sector_hold |= i_coherent_block_valid[holder] &&
-          p_stage_address[riscv_pkg::XLEN-1:5] ==
-          i_coherent_block_addr[holder][riscv_pkg::XLEN-1:5];
+    reference_sector_hold = p_stage_misaligned && |i_coherent_block_valid;
+    for (int holder = 0; holder < 8; holder++) begin
+      if (i_coherent_block_valid[holder] && p_stage_address[riscv_pkg::XLEN-1:5] ==
+          i_coherent_block_addr[holder][riscv_pkg::XLEN-1:5])
+        reference_sector_hold |= p_is_lr || p_is_amo || p_is_mmio ||
+            (p_stage_size == riscv_pkg::MEM_SIZE_DOUBLE ?
+             |i_coherent_block_word_mask[holder][{p_stage_address[4:3], 1'b0}+:2] :
+             i_coherent_block_word_mask[holder][p_stage_address[4:2]]);
+    end
   end
   always_comb begin
     assert (p_bypass_fire == reference_bypass_fire);
