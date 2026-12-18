@@ -7256,8 +7256,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_engine",
         description=(
             "Standalone NIC engine with core-clock AXI4-Stream and MAC sidebands, "
-            "TX segmentation parameters, descriptor error accounting, descriptor and "
-            "status retries and TX readiness loss"
+            "TX segmentation parameters, open-chain TX ring restart, TX readiness loss, "
+            "descriptor error accounting and descriptor and status retries"
         ),
     ),
     "nic_top": CocotbRunConfig(
