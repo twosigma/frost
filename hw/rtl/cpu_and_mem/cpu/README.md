@@ -224,6 +224,14 @@ including certified complete predicted windows. The sequential direction
 index uses that same increment; predicted history and RAS events retain their
 existing transfer and recovery owners.
 
+Beside `o_pc` the controller registers `o_pc_page_cross`, set when the PC is
+the last word of its 4 KiB page, so word 1 lies on the next page. Each arm
+supplies the bit with its target: the fast BTB tests its stored target bits
+or the RAS top, F1 resteer tests the request PC without the adder, and the
+sequential arm reaches a page's last word only from the word at offset
+`0xff4`. Reset loads the boot address's bit. The IMMU reads it in place of a test of the
+PC's offset bits for word 1's page, its faults and the split hint.
+
 The IMMU supplies the registered first-word fault and port-change bits to
 F0 in parallel with the translation tag comparison. Bare mode uses the
 live PMA check. F0 computes the sequential PC, both even predictor indices
@@ -603,8 +611,9 @@ the RVFI fixtures and component tests.
 At a translated page boundary, the two words may use different providers.
 Each fills its own physical line. A jump within the first page can reuse
 a resolved crossing translation even when the new window no longer crosses.
-The IMMU combines the saved page pair and fault bits with the live page
-offset to indicate a split before the virtual page comparison finishes.
+The IMMU qualifies the split it captured with the page pair and fault bits
+by the PC's registered page-end bit, so it indicates a split before the
+virtual page comparison finishes.
 The hart holds fetch on a change of word-0 owner or split state. On the
 following cycle a registered change involving a split suppresses any held
 reply and reloads both providers at the same PC. Only the full translation

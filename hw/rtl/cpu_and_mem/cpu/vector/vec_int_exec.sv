@@ -281,26 +281,60 @@ module vec_int_exec #(
   // PRE issues beat zero with the addresses registered at acceptance.
   // A restart in a later register takes one extra address cycle. As for
   // the element path, the bounds come from the saved configuration.
-  logic [2:0] epr_shift, epl_shift;
+  // A register holds Bytes >> SEW elements and a 64-bit beat 8 >> SEW, so
+  // the shifts of vstart and vl below are constants selected by sew_q.
+  logic [2:0] epl_shift;
   logic [3:0] max_g;
-  logic [15:0] first_g_raw, last_g_raw;
+  logic [15:0] vl_m1, first_g_raw, last_g_raw, last_lane_raw;
   logic [6:0] last_beat;
-  logic no_body, offset_start;
-  assign epr_shift = 3'(ByteBits) - {1'b0, sew_q};
+  logic body, offset_start, single_beat;
   assign epl_shift = 3'd3 - {1'b0, sew_q};
+  assign vl_m1 = vl_q - 16'd1;
+  always_comb begin
+    case (sew_q)
+      2'd0: begin
+        first_g_raw = vstart_q >> ByteBits;
+        last_g_raw = vl_m1 >> ByteBits;
+        last_lane_raw = vl_m1 >> 3;
+        single_beat = (vl_q != 16'd0) && (vl_q <= 16'd8);
+      end
+      2'd1: begin
+        first_g_raw = vstart_q >> (ByteBits - 1);
+        last_g_raw = vl_m1 >> (ByteBits - 1);
+        last_lane_raw = vl_m1 >> 2;
+        single_beat = (vl_q != 16'd0) && (vl_q <= 16'd4);
+      end
+      2'd2: begin
+        first_g_raw = vstart_q >> (ByteBits - 2);
+        last_g_raw = vl_m1 >> (ByteBits - 2);
+        last_lane_raw = vl_m1 >> 1;
+        single_beat = (vl_q != 16'd0) && (vl_q <= 16'd2);
+      end
+      default: begin
+        first_g_raw = vstart_q >> (ByteBits - 3);
+        last_g_raw = vl_m1 >> (ByteBits - 3);
+        last_lane_raw = vl_m1;
+        single_beat = vl_q == 16'd1;
+      end
+    endcase
+  end
   assign max_g = lmul_q[2] ? 4'd0 : ((4'd1 << lmul_q[1:0]) - 4'd1);
-  assign first_g_raw = vstart_q >> epr_shift;
-  assign last_g_raw = (vl_q - 16'd1) >> epr_shift;
-  assign no_body = (vstart_q >= vl_q) || (first_g_raw > {12'd0, max_g});
+  // The CSR file keeps vl at or below VLMAX, so a start below vl falls inside
+  // the register group and body alone decides whether PRE has work.
+  assign body = vstart_q < vl_q;
   assign offset_start = first_g_raw != 16'd0;
   assign last_beat = (grp_mul_op && last_g_raw > {12'd0, max_g}) ?
-      ((7'(max_g) << LaneBits) | 7'(Lanes - 1)) : 7'((vl_q - 16'd1) >> epl_shift);
-  assign rd_mul = (state == GM_LAUNCH) || (state == PRE && grp_mul_op && !no_body && !offset_start);
-  assign rd_red = (state == GR_FEED) || (state == PRE && reduce_op && vstart_q < vl_q);
-  assign rd_last = (state == PRE) ? (last_beat == 0) : (rd_beat_q == rd_last_q);
+      ((7'(max_g) << LaneBits) | 7'(Lanes - 1)) : 7'(last_lane_raw);
+  assign rd_mul = (state == GM_LAUNCH) || (state == PRE && grp_mul_op && body && !offset_start);
+  assign rd_red = (state == GR_FEED) || (state == PRE && reduce_op && body);
+  // In PRE, beat zero is the last read when one beat holds all of vl. For
+  // every vl up to VLMAX this equals last_beat == 0, and it keeps the
+  // decrement, shift and group comparison out of the issue, VRF enable and
+  // state paths.
+  assign rd_last = (state == PRE) ? single_beat : (rd_beat_q == rd_last_q);
   assign o_final_read = (rd_mul || rd_red) && rd_last;
   // PRE cannot hand off. Use the registered beat limit directly to keep
-  // the variable shift of vl out of the issue and VRF enable paths.
+  // the PRE bound tests out of the issue and VRF enable paths.
   assign o_stream_ready = (state == GM_WAIT || state == GR_WAIT) ||
       ((state == GM_LAUNCH || state == GR_FEED) && rd_beat_q == rd_last_q);
   assign o_finishing = (state == IDLE) && we_q;
@@ -632,12 +666,12 @@ module vec_int_exec #(
           IDLE: ;
           PRE: begin
             if (grp_mul_op) begin
-              if (no_body) state <= IDLE;
+              if (!body) state <= IDLE;
               else state <= o_final_read ? GM_WAIT : GM_LAUNCH;
             end else if (reduce_op) begin
-              if (vstart_q >= vl_q) state <= IDLE;
+              if (!body) state <= IDLE;
               else state <= rd_last ? GR_WAIT : GR_FEED;
-            end else if (mask_logic && (vstart_q >= vl_q)) begin
+            end else if (mask_logic && !body) begin
               state <= IDLE;
             end else begin
               state <= PRE_RD;

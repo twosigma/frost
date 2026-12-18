@@ -42,11 +42,11 @@
  * status and write ACK while idle before the next START. ACK clears DONE,
  * ERROR and the IRQ level.
  *
- * MODE_BURST moves each line as four 8-byte AXI beats, each a coherent line
- * request of its own. The default uses one 32-byte beat per line. Without
- * concurrent stores to the source or destination, both beat modes produce
- * the same data. Concurrent stores can make a burst copy mix older and
- * newer source data within a line.
+ * MODE_BURST moves each line as four 8-byte AXI beats. Each beat issues a
+ * coherent line request except a write beat with no byte strobes set.
+ * The default uses one 32-byte beat per line. Without concurrent stores to
+ * the source or destination, both beat modes produce the same data. Concurrent
+ * stores can make a burst copy mix older and newer source data within a line.
  */
 #ifndef DMA_ENGINE_H
 #define DMA_ENGINE_H
