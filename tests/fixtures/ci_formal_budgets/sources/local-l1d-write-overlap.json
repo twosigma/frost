@@ -1,0 +1,5 @@
+{
+  "local-l1d-write-overlap": {
+    "description": "Each L1D task ran alone in a fresh pinned container. Seconds measure the complete pytest invocation for the serial stream phase proof and the four-way snapshot cover. The peak is the container's cgroup memory.peak in bytes."
+  }
+}

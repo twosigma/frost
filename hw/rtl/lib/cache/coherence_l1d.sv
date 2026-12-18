@@ -6511,6 +6511,33 @@ module coherence_l1d #(
       if (ep != 0 && |f_ep_phase[ep][3:1] && installed_q[ep]) f_owner_pending = 1'b0;
       if (ep != 0 && ld_done_q[ep] && !installed_q[ep]) f_owner_pending = 1'b0;
     end
+`ifdef STREAM_UNBOUNDED_PROOF
+    // UpdateWait makes no write offer. With the array idle, a low update_ready
+    // therefore identifies a live write_pipe_q token. A clean maintenance
+    // visit skips the write and returns with update_ready already high.
+    if (Overlap && active && phase_q == UpdateWait &&
+        (operation_q != MaintOp || !update_ready)) begin
+      if (retiring != write_actions) f_owner_pending = 1'b0;
+      if (!update_done && (f_arr_phase != 4'd1 || update_ready)) f_owner_pending = 1'b0;
+    end
+    // A handoff takes exactly the commit cycle. The retiring reader remains
+    // the only one its installation can clear. The next grant already owns
+    // a different endpoint in Done, or a selected load still has no owner.
+    if (overlap_grant && (!grant_valid || grant_failure || grant_is_store || grant_pick == '0))
+      f_owner_pending = 1'b0;
+    if (next_lookup) begin
+      if (phase_q != UpdateWait || !update_done ||
+          !$onehot({next_grant_q, next_store_q, next_read_q})) f_owner_pending = 1'b0;
+      if (next_grant_q && (next_grant_ep_q == '0 || !f_ep_phase[next_grant_ep_q][4] ||
+          ep_store[next_grant_ep_q] || installed_q[next_grant_ep_q] ||
+          (retiring.op == GrantOp && retiring.ep == next_grant_ep_q))) f_owner_pending = 1'b0;
+      if (active && next_read_q && (!rd_valid_q[selected_read_q] || rd_ready_q[selected_read_q] ||
+          rd_owned_q[selected_read_q] || rd_wait_q[selected_read_q] ||
+          rd_kind_q[selected_read_q] != ReadLoad || path_owned[selected_read_q] ||
+          (s2_valid_q && s2_slot_q == selected_read_q) ||
+          (path_req_q && path_id_q == selected_read_q))) f_owner_pending = 1'b0;
+    end
+`endif
   end
   always_ff @(posedge i_clk)
     if (!i_rst) begin
@@ -6540,7 +6567,8 @@ module coherence_l1d #(
       // Grant lookup uses the captured prefetch class while the endpoint
       // retains the class of its current acquisition.
       if (operation_q == GrantOp && grant_ep_q != '0 &&
-          (phase_q == Lookup || phase_q == LookupWait))
+          (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
+           phase_q == Update || phase_q == UpdateWait))
         p_owned_grant_prefetch : assert (grant_prefetch_q == ld_prefetch_q[grant_ep_q]);
       c_owned_grant_prefetch : cover (operation_q == GrantOp && grant_ep_q != '0 &&
           (phase_q == Lookup || phase_q == LookupWait) && grant_prefetch_q);
@@ -7935,6 +7963,20 @@ module coherence_l1d #(
     if (active && phase_q == UpdateWait) begin
       if ((next_grant_q ? f_arr_phase != 4'd2 :
           (f_arr_phase != 4'd1 && f_arr_phase != 4'd5)) || array_valid) f_inv_arr_cons[9] = 1'b0;
+      // The grant's tag read starts one edge before its packet transfers.
+      // The read and store alternatives still need the array on this edge.
+      if (next_grant_q) begin
+        f_g_ep = ep_grant[next_grant_ep_q];
+        if (!wb_free || f_g_ep.error || f_g_ep.opcode == coherence_pkg::GrantFail ||
+            lookup_addr_q != f_g_ep.addr || f_arr_visit || f_arr_exclude != '0 ||
+            {f_arr_tag, f_arr_set} != lookup_addr_q[ADDR_WIDTH-1:5] ||
+            f_arr_tag_rdata0 != f_arr_tags[f_arr_set*FArrEntryBits+:FArrEntryBits])
+          f_inv_arr_cons[9] = 1'b0;
+      end
+      if ((next_store_q || next_read_q) && !array_ready) f_inv_arr_cons[9] = 1'b0;
+      if (next_store_q && (retiring.pop || !pending_q || pending_blocked ||
+          store_acquired[store_head_index] || store_selected_q != store_head_index ||
+          lookup_addr_q != pending_addr_q)) f_inv_store_buf[2] = 1'b0;
     end
     if (active && phase_q == LookupWait && f_arr_phase == 4'd2 && array_valid)
       f_inv_arr_cons[10] = 1'b0;
@@ -8175,8 +8217,11 @@ module coherence_l1d #(
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst) begin
       p_store_limit_ep0_head :
-      assert (!(live[0] && ep_store[0] && !done_q) || store_grant_head_q[0] ||
-          (twin_owed && twin_ep_q == '0));
+      assert ((!(live[0] && ep_store[0] && !done_q) || store_grant_head_q[0] ||
+          (twin_owed && twin_ep_q == '0)) &&
+          (!store_pop || (retiring.head == store_head_index &&
+           (!store_grant_head_q[0] ||
+            (retiring.op == GrantOp && retiring.store && retiring.ep == '0)))));
       p_store_limit_borrow_done :
       assert (!(active && phase_q == Acquire && operation_q == StoreOp && acq_ep_q != '0) ||
           !live[0] || done_q);
