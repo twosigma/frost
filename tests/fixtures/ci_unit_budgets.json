@@ -185,7 +185,7 @@
     "cpu_top_memory_errors": 2001,
     "cpu_top_strict_map": 435,
     "cpu_top_vec_ff_irq": 1440,
-
+    "cpu_top_vector_store_routes": 2302,
     "cpu_top_writethrough": 960,
     "cpu_top_writethrough_custom_map": 480,
     "cpu_uncached_adapter": 16,
@@ -836,6 +836,33 @@
         "coherent_zero_c0_link1": 3822333952
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "33eb12c2eed9aa7771d1f126fe7192e1f14eafe2",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds of cpu_top_vector_store_routes on the base_commit tree plus the bench registration, with two compiler jobs, one simulation thread, seed 1337 and the compiler cache disabled. Both modes include make clean, compilation and the full bench. The coverage measurement uses line, branch, cover-point and toggle coverage. Sampled anonymous cgroup peaks and cgroup memory.peak stay below the bench's 10 GB estimate.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/integration/test_vector_store_routes.py": "a3f1929814f20a6b8f598ecf8edc3ff34c2c526ad35bf7a59cafceba5f380fa6"
+      },
+      "measured_seconds": {
+        "cpu_top_vector_store_routes": 1046.36
+      },
+      "standard_measured_seconds": {
+        "cpu_top_vector_store_routes": 279.12
+      },
+      "coverage_peak_anon_bytes": {
+        "cpu_top_vector_store_routes": 7375888384
+      },
+      "standard_peak_anon_bytes": {
+        "cpu_top_vector_store_routes": 3741085696
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "cpu_top_vector_store_routes": 8374525952
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "cpu_top_vector_store_routes": 4333391872
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "vec_fp_exec_refresh": {
@@ -918,7 +945,8 @@
     "Unit Tests D": 9648,
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
-    "Unit Tests G": 9574
+    "Unit Tests G": 9574,
+    "Unit Tests H": 2902
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -953,6 +981,7 @@
     "cluster_alias_redirect": 8500000000,
     "cpu_top_memory_errors": 9000000000,
     "cpu_top_vec_ff_irq": 9000000000,
+    "cpu_top_vector_store_routes": 10000000000,
     "memory_cdc_late_alias_core_reset": 8600000000,
     "perf_vector_and_store_accounting": 10500000000,
     "rs_reserve_one": 1700000000,
