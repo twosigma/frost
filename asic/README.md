@@ -848,11 +848,12 @@ memory, and disk space.
 
 Each step has a time limit of its own. The existing setup steps' limits
 remain at least three times their earlier measured maxima, and swap setup
-has a separate five-minute limit. The run step keeps its 265-minute limit.
+has a separate five-minute limit. Loading the Docker image has a 15-minute
+limit. The run step keeps its 265-minute limit.
 The longest of the recent passing steps, job `142624736508`, took
 200 m 25 s, leaving 64 m 35 s (about 32%) for swapping and other growth.
 This allowance has not been measured under heavier swapping. The job's
-320-minute limit is the sum of the steps' limits and four minutes for the
+330-minute limit is the sum of the steps' limits and four minutes for the
 runner's own setup and completion. The run step starts `orfs.py` with
 `exec`, so that the signals with which the runner stops a step at its time
 limit or on a cancellation reach it. The runner kills the step ten seconds

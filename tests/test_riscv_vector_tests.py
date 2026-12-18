@@ -1005,7 +1005,13 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
         for width in SUPPORTED_VLENS
         for part in ("averaging-subtract", "signed-clip")
     )
+    job = jobs["test-rvv"]
+    steps = job["steps"]
+    run_at = next(i for i, step in enumerate(steps) if step.get("id") == "programs")
+    setup = sum(step["timeout-minutes"] for step in steps[:run_at])
     for row in rows:
+        assert 0 < row["step_minutes"]
+        assert row["job_minutes"] == setup + row["step_minutes"] + 5 <= 360
         expected = (
             SIGNED_CLIPS if row["part"] == "signed-clip" else AVERAGING_SUBTRACTIONS
         )
@@ -1020,7 +1026,6 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
             str(width): {"shared": [], "local": []} for width in SUPPORTED_VLENS
         }
     }
-    assert all(0 < r["step_minutes"] < r["job_minutes"] <= 140 for r in rows)
     selected = [(r["vlen"], name) for r in rows for name in r["tests"].split()]
 
     def check_union(actual: list[tuple[int, str]]) -> None:
@@ -1035,7 +1040,6 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
     for broken in (selected[1:], selected + selected[:1]):
         with pytest.raises(AssertionError, match="missing or repeated integer corner"):
             check_union(broken)
-    job = jobs["test-rvv"]
     assert job["env"]["CORNER_TESTS"] == "${{ matrix.tests }}"
     checkout = "sw/apps/riscv_tests/riscv-tests"
     assert any(
@@ -1045,9 +1049,9 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
             s.get("uses") == "./.github/actions/submodules"
             and checkout in s["with"].get("recursive", "").split()
         )
-        for s in job["steps"]
+        for s in steps
     )
-    run = next(s["run"] for s in job["steps"] if s.get("id") == "programs")
+    run = steps[run_at]["run"]
     assert 'if [[ "$MODE" == corners ]]' in run
     assert 'FROST_VERILATOR_EXTRA_ARGS="-GVECTOR=1 -GVLEN=$VLEN"' in run
     assert "FROST_COCOTB_MEM_CONFIG=ddr" in run

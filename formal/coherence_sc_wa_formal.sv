@@ -111,7 +111,7 @@ module coherence_sc_wa_formal #(
   logic c_dma_req, c_dma_write, c_dma_g_ready, c_dma_c_valid, c_dma_u_ready;
   logic [ADDR_BITS-1:5] c_dma_sector;
   logic c_mem_req_ready, c_mem_resp_valid, c_mem_resp_write;
-  logic sc_fire, ordinary_store_ok, dma_g_hit;
+  logic sc_fire, sc_check_fire, ordinary_store_ok, dma_g_hit;
 
   if (!COVER_MODE) begin : gen_free_inputs
     assign c_cpu_addr = i_cpu_addr;
@@ -141,16 +141,14 @@ module coherence_sc_wa_formal #(
     assign c_mem_resp_valid = i_mem_resp_valid;
     assign c_mem_resp_write = i_mem_resp_write;
   end else begin : gen_cover_driver
-    // Five deterministic primary-input scenarios selected on reset, using only
-    // public handshakes and LINK_STAGES-scaled DMA-C release timings so all 12
-    // covers are reached cleanly under depth 200 for LINK_STAGES = 0..3.
+    // Six primary-input scenarios selected on reset cover all 14 goals
+    // within depth 200 for LINK_STAGES = 0..3.
     logic [2:0] cover_case_q;
     logic [3:0] cover_step_q;
     logic [5:0] cover_wait_q;
     wire cover_idle = store_credit_q && o_sc_ready && !o_pending_store && !o_atomic_live;
     wire [5:0] dma_overlap = 6'd10 + 6'(LINK_STAGES);
     wire [5:0] case1_rel = 6'(LINK_STAGES);
-    wire [5:0] case2_rel = 6'd5 + 6'(LINK_STAGES);
     wire [5:0] case3_rel = 6'd17 + 6'(5 * LINK_STAGES);
 
     always_ff @(posedge i_clk) begin
@@ -293,8 +291,11 @@ module coherence_sc_wa_formal #(
               c_res_valid = 1'b1;
               c_res_addr = cover_case_q == 3'd3 ? 8'h20 : 8'h40;
               if (cover_case_q == 3'd1) c_dma_c_valid = cover_wait_q >= case1_rel;
-              else if (cover_case_q == 3'd2) c_dma_c_valid = cover_wait_q >= case2_rel;
-              else c_dma_c_valid = cover_wait_q >= case3_rel;
+              else if (cover_case_q == 3'd2) begin
+                // Keep DMA's issued slot holding W until SC is in probe service.
+                // Releasing C while SC is still queued lets W complete normally.
+                c_dma_c_valid = sc_check_fire;
+              end else c_dma_c_valid = cover_wait_q >= case3_rel;
             end
           endcase
         end
@@ -909,6 +910,8 @@ module coherence_sc_wa_formal #(
   logic dma_write_probe_seen_q, backpressure_seen_q;
   coh_p_t l1d_p_pkt;
   assign l1d_p_pkt = l1d_p;
+  assign sc_check_fire =
+      l1d_p_valid && l1d_p_ready && l1d_p_pkt.opcode == coherence_pkg::CheckSC;
   logic sc_same_put_token_seen_q, sc_put_blocked_seen_q, fill_recall_seen_q;
 
   wire ep0_send_d = hart.gen_request[0].request.send_d_phase;

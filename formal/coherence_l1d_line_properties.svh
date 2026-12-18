@@ -436,3 +436,19 @@ for (genvar e39 = 1; e39 < MISSES; e39++) begin : g_g39_hold
       assert (ep_grant_valid[e39] && $stable(ep_grant[e39]));
 end
 `endif
+
+`ifdef GRANT_LINE_RECORDS_PROOF
+// Lookup latches the selected read kind. LocalCheck carries it into Acquire,
+// where a waiting AMO must keep its latched kind to take the atomic path.
+always_ff @(posedge i_clk)
+  if (!i_rst && active && operation_q == ReadOp &&
+      (phase_q == LocalCheck || phase_q == Acquire) &&
+      rd_kind_q[selected_read_q] == ReadAMO)
+    p_gl_amo_latched_kind : assert (selected_kind_q == ReadAMO);
+
+// A load or LR miss enters Acquire with no live atomic. An AMO local check
+// starts the atomic before entering Acquire.
+always_ff @(posedge i_clk)
+  if (!i_rst && active && phase_q == Acquire && operation_q == ReadOp && atomic_q)
+    p_gl_read_acquire_atomic_kind : assert (rd_kind_q[selected_read_q] == ReadAMO);
+`endif

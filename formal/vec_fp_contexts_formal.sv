@@ -30,7 +30,9 @@ module vec_fp_contexts_formal (
     input logic [31:0] i_query_rw_mask,
     i_query_wr_mask,
     input logic [1:0] i_forward,
+    input logic [4:0] i_forward_addr,
     input logic [31:0] o_forward_mask,
+    input logic o_forward_hit,
     input logic o_ready,
     o_allocate_id,
     o_busy,
@@ -107,6 +109,7 @@ module vec_fp_contexts_formal (
       p_ownership : assert (valid_q == live && head_q == first_id && tail_q == next_id);
       p_mask : assert (o_busy == (count != 0) && o_wr_mask == write_union && o_rw_mask == rw_union);
       p_forward_mask : assert (o_forward_mask == forwarded);
+      p_forward_hit : assert (o_forward_hit == o_forward_mask[i_forward_addr]);
       p_count : assert (count == 2'({1'b0, live[0]} + {1'b0, live[1]}));
       p_head_live : assert (count == 0 || live[first_id]);
       p_tail_free : assert (live[next_id] == (count == 2));
