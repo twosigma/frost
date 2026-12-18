@@ -457,7 +457,7 @@
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests F": {
-      "observed_seconds": 6757,
+      "observed_seconds": 8157,
       "coverage_measurements": "ci_unit_budgets.json#/local_measurements/11"
     },
     "Unit Tests G": {

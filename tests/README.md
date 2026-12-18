@@ -785,6 +785,8 @@ FROST_CLUSTER_STRESS_SEEDS=1,2 ./scripts/frost.py cocotb coherence_cluster_stres
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_8
 ./scripts/frost.py cocotb coherence_cluster_completion_reserve
 ./scripts/frost.py cocotb coherence_full_line_pressure --testcase fence_pair_upper_put_behind_reader
+./scripts/frost.py cocotb coherent_zero_c0
+./scripts/frost.py cocotb coherent_zero_c0_link1
 ./scripts/frost.py cocotb fence_pair_drain
 ./scripts/frost.py cocotb fence_i_pair_drain
 ./scripts/frost.py cocotb coherence_home_progress
@@ -826,6 +828,15 @@ GrantMZero. The reader case waits for the home to admit a DMA read behind
 GetMZero. The replaced line must write back so the upper sector can install.
 One completion and release must follow both installations, and the reader
 must see all four new upper doublewords.
+
+`coherent_zero_c0` and `coherent_zero_c0_link1` run `cbo.zero` with the
+128 KiB, four-way L1D and eight endpoints on `cpu_top`. Delayed AXI read
+responses for two independent DMA reads and one side load place a DMA
+completion on the same edge that the home arbiter stalls GetMZero C0, behind
+a control run that completes GetMZero C0 first with a single arbiter selection
+cycle. Both runs check the exact C transfer order, zero release, dirty
+upper-sector writeback and reload, DMA read payloads, and zero data returned
+to the hart.
 
 `fence_pair_drain` and `fence_i_pair_drain` replay both schedules on
 `cpu_top`. They check the fence PC at the ROB head while the upper sector

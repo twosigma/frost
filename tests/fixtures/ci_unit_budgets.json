@@ -171,6 +171,8 @@
     "coherent_cut_fabric": 174,
     "coherent_stream_order": 19,
     "coherent_stream_order_probe_launch": 19,
+    "coherent_zero_c0": 700,
+    "coherent_zero_c0_link1": 700,
     "commit_actions": 15,
     "cpu_axi_master": 15,
     "cpu_cdb_progress": 379,
@@ -885,7 +887,7 @@
     "Unit Tests C": 9752,
     "Unit Tests D": 9648,
     "Unit Tests E": 9796,
-    "Unit Tests F": 6757,
+    "Unit Tests F": 8157,
     "Unit Tests G": 8338
   },
   "parallel_benchmark": {
