@@ -34,11 +34,12 @@
  *   0x14 MODE    bit 0: 0 = copy SRC to DST, 1 = fill DST;
  *                bit 1: write STATUS_VALUE to STATUS_ADDR after the data;
  *                bit 2: raise the interrupt on completion;
- *                bit 3 (BURST): move each line as four 8-byte AXI beats,
- *                each a coherent line request of its own, instead of one
- *                32-byte beat (o_burst); without concurrent stores to the
- *                source or destination the data is the same, and status
- *                and interrupt still follow all data writes
+ *                bit 3 (BURST): move each line as four 8-byte AXI beats
+ *                instead of one 32-byte beat (o_burst). Each beat issues a
+ *                coherent line request except a write beat with no byte
+ *                strobes set. Without concurrent stores to the source or
+ *                destination the data is the same, and status and interrupt
+ *                still follow all data writes
  *   0x18 PATTERN fill mode writes PATTERN + i to the i-th 32-bit word of the
  *                transfer (the word holding DST is word 0), so a reader can
  *                check the order in which values become visible
