@@ -746,8 +746,8 @@ module frost_rvfi_platform #(
   // Uncached data port: cpu_uncached_adapter routes low BRAM, TestRIG device
   // RAM, and the Svpbmt uncached DDR alias (into the coherent DMA ingress).
   localparam int unsigned UncDataBytes = L1LineBytes;
-  localparam int unsigned UncLaneLsb = 3;
-  localparam int unsigned UncLaneMsb = $clog2(UncDataBytes) - 1;
+  localparam int unsigned UncLaneLsb   = 3;
+  localparam int unsigned UncLaneMsb   = $clog2(UncDataBytes) - 1;
   logic uncached_read_request_ready;
   logic [riscv_pkg::XLEN-1:0] cpu_uncached_addr_xlen;
   logic [riscv_pkg::PhysAddrBits-1:0] uncached_memory_address;
