@@ -356,9 +356,9 @@ async def overlapping_fp_load_war(dut: Any) -> None:
     fp0 = enc_vfmacc_vv(vd=16, vs1=24, vs2=8)  # v16..17 += v24..25 * v8..9  (2.0)
     fp1 = enc_vfmacc_vv(vd=20, vs1=28, vs2=12)  # v20..21 += v28..29 * v12..13 (12.0)
 
-    # Part 1: Two overlapping LMUL=2 FP ops followed by a vecmem2 load targeting
-    # the older FP context's read-only source (v8..9), the younger FP context's
-    # read-only source (v12..13), or disjoint registers (v4..5).
+    # Two overlapping LMUL=2 FP ops are followed by a unit-stride vector load
+    # targeting the older FP context's read-only source (v8..9), the younger FP
+    # context's read-only source (v12..13), or disjoint registers (v4..5).
     for case, load_vd in (
         ("older_source", 8),
         ("younger_source", 12),
@@ -487,8 +487,8 @@ async def overlapping_fp_load_war(dut: Any) -> None:
                 f"{case}: v{reg} got {got:#x}, expected {expected:#x}"
             )
 
-    # Part 2: Active vecmem2 load overlaps two independent FP contexts while a
-    # third FP instruction reading the load's destination waits on vmu_hazard_q.
+    # A unit-stride vector load overlaps two independent FP contexts. A third FP
+    # instruction waits on vmu_hazard_q before reading the load's destination.
     await b.reset()
     for reg, value in (
         (4, f64_one),

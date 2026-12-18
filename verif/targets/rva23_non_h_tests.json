@@ -371,7 +371,6 @@
     "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
     "verilator_version": "5.054",
     "seeded_configuration": {
-      "random_start_seed": "rva23priv-qualification",
       "verilator_seed": 658909111,
       "verilator_threads": 1,
       "ddr_model_latency": 160,
@@ -453,7 +452,6 @@
     "image": "frost:toolchain-linux",
     "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
     "verilator_version": "5.054",
-    "random_start_seed": "rva23priv-qualification",
     "verilator_seed": 658909111,
     "verilator_threads": 1,
     "ddr_capacity_log2_bytes": 30,
