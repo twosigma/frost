@@ -736,10 +736,12 @@ outlier: select -assert-count 247 t:$check r:FLAVOR=assert %i
 streambounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 streambounded: select -assert-count 242 t:$check r:FLAVOR=assert %i
 # Partition the 242 non-outlier free-stream assertions into six disjoint
-# assumption-free tasks at depth 32: pairwise endpoint distinctness (1),
+# depth-32 tasks without cross-partition assumptions. Each task assumes the
+# independently proved p_prefetch_conflict_split and p_bounded_rd_store_match
+# lemmas via control. The partitions cover pairwise endpoint distinctness (1),
 # store head/exclusion (10), store acquisition/bounded (10), grant/probe/
-# snapshot (13), read/hit-path/shadow/insert (16), and every remaining
-# assertion in coh_l1d_stream_free_bmc (192).
+# snapshot (13), read/hit-path/shadow/insert (16), and every remaining assertion
+# in coh_l1d_stream_free_bmc (192).
 streamfree_ep: select -assert-count 1 c:p_bounded_ep_distinct
 streamfree_ep: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_bounded_ep_distinct %d
 streamfree_ep: select -assert-count 1 t:$check r:FLAVOR=assert %i
@@ -826,10 +828,12 @@ outlier: select -assert-count 5 t:$check r:FLAVOR=assert %i
 unbounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 unbounded: chformal -assert -remove c:*p_bounded_* c:p_acquire_read_payload c:p_acquire_read_role c:p_atomic_no_load_endpoint c:p_atomic_single_owner c:p_atomic_store_exclusive c:p_block_zero_exact c:p_borrowed_store_limit c:p_grant_live c:p_grant_prefetch_flag c:p_prefetch_hint_conflict c:p_prefetch_owner_conflict c:p_grant_keeps_modified c:p_prefetch_not_record c:p_read_owned_exact c:p_request_payload c:p_store_acquire_once c:p_store_endpoint_limit c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_read_service_bound c:p_store_yields_read
 unbounded: select -assert-count 161 t:$check r:FLAVOR=assert %i
-# Partition the 161 unbounded stream assertions into three disjoint,
-# assumption-free PDR tasks sharing the exact same model and proved lemmas:
-# store probe exclusion and yield (2), grant/read/probe/snapshot/atomic
-# checks (21), and every remaining assertion in coh_l1d_stream_prove (138).
+# Partition the 161 unbounded stream assertions into three disjoint PDR tasks
+# without cross-partition assumptions. All three use the same model and assume
+# p_prefetch_conflict_split and the ownership, local and snapshot lemmas
+# selected above by unbounded. The partitions cover store probe exclusion and
+# yield (2), grant/read/probe/snapshot/atomic behavior (21), and every remaining
+# assertion in coh_l1d_stream_prove (138).
 streamprove_store: select -assert-count 2 c:p_store_probe_exclusion c:p_store_yield_stops_continuation
 streamprove_store: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_probe_exclusion c:p_store_yield_stops_continuation %u %d
 streamprove_store: select -assert-count 2 t:$check r:FLAVOR=assert %i

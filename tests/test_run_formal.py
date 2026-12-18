@@ -22355,7 +22355,7 @@ def test_stream_owned_lemma_model_matches() -> None:
 
 
 def test_stream_prove_partitions_complete() -> None:
-    """Require disjoint, exhaustive assumption-free partitions of coh_l1d_stream_prove."""
+    """Check the disjoint union of the PDR partitions and their shared lemmas."""
     ctrl_name = "coh_l1d_stream_prove"
     kept_names = (
         "coh_l1d_stream_store_prove",
@@ -22853,7 +22853,7 @@ def test_stream_payload_proof_model_covers_bmcs() -> None:
 
 
 def test_stream_free_partitions_complete() -> None:
-    """Require disjoint, exhaustive assumption-free partitions of coh_l1d_stream_free_bmc."""
+    """Check the disjoint union of the stream BMC partitions and their shared lemmas."""
     ctrl_name = "coh_l1d_stream_free_bmc"
     kept_names = (
         "coh_l1d_stream_free_ep_bmc",
