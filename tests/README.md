@@ -1783,12 +1783,17 @@ and starts nothing.
 generic TAP's IDCODE after TAP reset, `dmihardreset` while system reset
 delays a DMI reply, and `dmstatus` while the debug module is inactive.
 Hart checks cover halt priority, narrow register reads, busy accesses to
-`abstractcs` and the program buffer, `command` readback, unsupported options
-on a running hart, and `dpc` on a halt out of reset. After the hart stores
-to `progbuf7`, the test compares DMI readback with what the hart loads and
-executes. A separate control checks the countdown with and without
-a data read while busy. Set `FROST_DMI_TRACE=1` to log DMI reads and writes.
-The transport reset test logs its raw scan results directly.
+`abstractcs` and the program buffer, `command` readback, and unsupported
+options on a running hart. Back-to-back `dmcontrol` writes pulse `ndmreset`
+with `haltreq` held, both while running and after an injected fault latches
+a fatal stop. The hart parks with `dpc` at `BOOT_ADDR`, both `havereset` bits
+stay set until `ackhavereset`, and the first boot store reaches BRAM exactly
+once after resume. Run `./scripts/frost.py cocotb debug_conformance_async`
+to repeat the suite with independent CPU and SoC clocks.
+After the hart stores to `progbuf7`, the test compares DMI readback with what
+the hart loads and executes. A separate control checks the countdown with
+and without a data read while busy. Set `FROST_DMI_TRACE=1` to log DMI reads
+and writes. The transport reset test logs its raw scan results directly.
 `debug_fatal_stop` and `debug_fatal_stop_with_engine` run `memerr_test` through
 the JTAG debug module without and with the misaligned-access engine. A hart the
 debugger halted, and a running hart, stop on a real cached writeback error. The
