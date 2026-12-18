@@ -22,7 +22,11 @@ proc unknown {cmd args} {
         current_design - current_fileset {return design}
         get_cells {return {scan0 scan1}}
         get_pins {
-            if {$args eq "u_clock_gen/u_mmcm/CLKOUT0"} {return clkout}
+            if {[lindex $args end] eq "u_clock_gen/u_mmcm/CLKOUT0"} {
+                if {$args ne {-quiet u_clock_gen/u_mmcm/CLKOUT0}} {error "Expected a quiet pin query"}
+                if {$::env(CASE) eq "missing_clock_pin"} {return {}}
+                return clkout
+            }
             if {[lsearch -exact $args -of_objects] >= 0} {return {tck0 tck1}}
             if {[string match *req_seen* $args]} {return receiver}
             return reg
@@ -56,7 +60,15 @@ proc unknown {cmd args} {
             return {path}
         }
         get_nets - list_property - get_ports {return {}}
-        get_debug_cores {return [expr {$::env(CASE) eq "debug_probes" ? "ila0" : ""}]}
+        get_debug_cores {
+            switch -- $::env(CASE) {
+                debug_probes {set cores {dbg_hub u_ila_fetch}}
+                missing_fetch_core {set cores {dbg_hub jtag_to_axi_bridge}}
+                default {set cores {}}
+            }
+            if {$args eq {-quiet}} {return $cores}
+            return [lsearch -all -inline -exact $cores [lindex $args end]]
+        }
         report_route_status {
             set fh [open [lindex $args end] w]
             puts $fh "# of nets with routing errors... : 0\n# of routable nets... : 1"
@@ -76,9 +88,17 @@ proc unknown {cmd args} {
             if {$::env(CASE) ne "truncated"} {puts $fh $row}
             foreach check {no_clock constant_clock pulse_width_clock unconstrained_internal_endpoints
                            multiple_clock generated_clocks loops partial_input_delay partial_output_delay latch_loops} {
-                set count [expr {$check eq $::env(CASE) ||
-                    ($check eq "no_clock" && $::env(CASE) eq "coverage_gaps")}]
-                puts $fh "1. checking $check ($count)"
+                set count [expr {$check eq $::env(CASE)}]
+                if {$::env(CASE) eq "coverage_gaps"} {
+                    switch -- $check {
+                        no_clock {set count 2}
+                        unconstrained_internal_endpoints {set count 3}
+                        latch_loops {continue}
+                    }
+                }
+                set heading "1. checking $check ($count)"
+                puts $fh $heading
+                if {$::env(CASE) eq "coverage_gaps" && $count > 0} {puts $fh $heading}
             }
             close $fh
         }

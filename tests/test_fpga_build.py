@@ -5093,15 +5093,94 @@ def test_build_usage_error_preserves_programmer_image(
     assert not list(work.glob("previous-*"))
 
 
-def test_bitstream_resume_cli_preserves_lineage_checks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Bitstream-only recovery uses the qualified final and rejects a stale one."""
+@pytest.fixture
+def x3_final_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Set up the final-stage CLI with a qualified X3 checkpoint."""
+    monkeypatch.setenv("FROST_CPU_CLK_DIV", "1")
     stage = "post_second_route_physopt"
     work = _sweep_input(tmp_path, stage)
-    final = _write_qualified_descendant(work, stage, final=True)
+    _write_qualified_descendant(work, stage, final=True)
     monkeypatch.setattr(fpga_build, "__file__", str(tmp_path / "build.py"))
     monkeypatch.setattr(sys, "argv", ["build.py", "x3", "--start-at", "bitstream"])
+    return work
+
+
+@pytest.mark.parametrize(
+    ("options", "exit_code", "diagnostic"),
+    (
+        (
+            ["--normal-fetch-lines", "512"],
+            1,
+            "checkpoint configuration differs from the X3 build",
+        ),
+        (
+            ["--num-uncertainties", "2"],
+            2,
+            "placer sweep overrides require a run that includes place",
+        ),
+        (
+            ["--directives", "ExtraTimingOpt"],
+            2,
+            "placer sweep overrides require a run that includes place",
+        ),
+    ),
+)
+def test_x3_final_resume_preserves_image_on_preflight_failure(
+    x3_final_resume: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    exit_code: int,
+    diagnostic: str,
+) -> None:
+    """Preflight leaves a published image intact and a corrected run replaces it."""
+    work = x3_final_resume
+    image = work / "x3_frost.bit"
+    probes = image.with_suffix(".ltx")
+    completion = image.with_suffix(".complete.json")
+    launches = 0
+
+    def complete(_command: list[str], *, cwd: Path) -> Any:
+        nonlocal launches
+        launches += 1
+        assert not any(path.exists() for path in (image, probes, completion))
+        _image_reports(cwd, status="probes")
+        (cwd / image.name).write_text(f"image {launches}")
+        (cwd / probes.name).write_text(f"probes {launches}")
+        return SimpleNamespace(returncode=0)
+
+    _fake_vivado_run(monkeypatch, complete)
+    fpga_build.main()
+    products = (image.name, probes.name, completion.name, *fpga_build.FINAL_REPORTS)
+    previous = {name: (work / name).read_bytes() for name in products}
+    with monkeypatch.context() as cli:
+        cli.setattr(sys, "argv", [*sys.argv, *options])
+        with pytest.raises(SystemExit) as stopped:
+            fpga_build.main()
+    assert stopped.value.code == exit_code
+    captured = capsys.readouterr()
+    assert diagnostic in captured.out + captured.err
+    assert launches == 1
+    assert not list(work.glob("previous-*"))
+    assert {name: (work / name).read_bytes() for name in products} == previous
+
+    fpga_build.main()
+    assert launches == 2
+    (retired,) = work.glob("previous-*")
+    assert {name: (retired / name).read_bytes() for name in products} == previous
+    assert image.read_text() == "image 2"
+    assert probes.read_text() == "probes 2"
+    record = json.loads(completion.read_text())
+    for path in (image, probes):
+        assert record[path.name] == fpga_build.file_sha256(path)
+
+
+def test_x3_final_resume_checks_checkpoint_lineage(
+    x3_final_resume: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A final-stage resume requires a qualified checkpoint."""
+    work = x3_final_resume
+    final = work / "final.dcp"
     monkeypatch.setenv("FROST_CPU_CLK_DIV", "2")
     calls = []
 
