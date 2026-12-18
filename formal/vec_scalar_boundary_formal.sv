@@ -203,6 +203,7 @@ module vec_scalar_boundary_formal #(
       .i_coherent_cut_hold('0),
       .i_coherent_cut_addr('0),
       .i_coherent_block_valid('0),
+      .i_coherent_block_word_mask('1),
       .i_coherent_block_addr('0),
       .i_coherent_store_push('0),
       .i_coherent_store_push_addr('0),

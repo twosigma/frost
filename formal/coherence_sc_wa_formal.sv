@@ -514,6 +514,7 @@ module coherence_sc_wa_formal #(
       .o_atomic_live(o_atomic_live),
       .o_block_valid(),
       .o_block_addr(),
+      .o_block_word_mask(),
       .i_atomic_protected(atomic_protected),
       .i_sc_valid(sc_valid),
       .o_sc_ready(o_sc_ready),

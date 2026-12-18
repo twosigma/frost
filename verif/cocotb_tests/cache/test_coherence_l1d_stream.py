@@ -2748,12 +2748,15 @@ async def attached_loads_replay_after_store_release(dut: Any) -> None:
         assert (ep != 0) == borrowed
         if borrowed:
             assert b.get("ld_store_q") >> ep & 1
-        # Store holders exclude pre-installation lookup and merge attachment.
+        # Only slot 0 overlaps the stored words. Slot 1 hits the untouched
+        # dword in the resident sector and waits at the stalled output.
         await b.issue(0, base + 8)
         await b.issue(1, base + 24)
         await b.tick(24)
-        assert b.get("rd_valid_q") & 3 == 3 and not b.get("rd_wait_q") & 3
+        assert b.get("rd_valid_q") & 3 == 1 and not b.get("rd_wait_q") & 3
         assert not b.get("rd_ready_q") & 3 and not b.grant_answers & 3
+        assert b.get("o_read_valid") and b.get("o_read_id") == 1
+        assert b.get("o_read_data") == b.expected[1] and not b.get("o_read_error")
         await b.send_grant(target)
         if borrowed:
             await b.tick(12)
@@ -3014,17 +3017,20 @@ async def invalidation_preserves_held_attached_answers(dut: Any) -> None:
 
 @cocotb.test()
 async def eight_records_and_three_borrowed_store_endpoints(dut: Any) -> None:
-    """Fill all eight store records and issue four concurrent store acquisitions."""
+    """Keep four store acquisitions and independent reads live at full depth."""
     b = AttachedMemory(dut)
     if b.endpoints < 6:
         return
     await b.reset()
     await b.set(i_read_ready=1)
     base = 0x80010000
-    stores = [base + 0x60 * idx for idx in range(8)]
+    # Continue a run across all eight lines while the head misses. Spread
+    # the sectors over every set of the smallest cache.
+    stores = [base + 32 * sector for sector in (0, 3, 4, 7, 9, 10, 13, 14)]
     for idx, address in enumerate(stores):
         await b.store(address, 0xCAFE000000000000 | (idx + 1))
     assert b.get("store_count") == 8
+    assert b.get("pending_miss_q")
     assert b.get("o_block_valid") == 0xFF
     assert not b.get("o_store_ready")
     await b.requests_at_least(4)
@@ -3039,23 +3045,25 @@ async def eight_records_and_three_borrowed_store_endpoints(dut: Any) -> None:
     assert [req[2] for _, req in b.requests[:4]] == stores[:4]
     assert all(req[0] == 1 for _, req in b.requests[:4])
 
-    # Four non-store endpoints remain free for concurrent load misses.
-    loads = [base + 0x400, base + 0x460]
+    # Start independent reads like streams_read on all remaining endpoints.
+    # Stagger the offsets to leave room for the stores in each set.
+    loads = [base + 0x8000 * (i + 1) + 32 * i for i in range(b.endpoints - 4)]
     for slot, address in enumerate(loads):
         await b.issue(slot, address)
-    await b.requests_at_least(6)
-    load_reqs = b.requests[4:6]
+    await b.requests_at_least(b.endpoints)
+    load_reqs = b.requests[4:]
+    assert len({ep for ep, _ in b.requests}) == b.endpoints
     assert all(ep != 0 and req[0] == 0 for ep, req in load_reqs)
     assert {req[2] for _, req in load_reqs} == set(loads)
 
     # Return the three borrowed store grants out of order before the head grant.
     for idx in (3, 2, 1):
         await b.send_grant(idx)
-    for idx in (4, 5):
+    for idx in range(4, b.endpoints):
         await b.send_grant(idx)
         await b.complete(idx)
     await b.checked()
-    assert len(b.responses) == 2
+    assert len(b.responses) == len(loads)
     assert not (b.get("o_c_valid") & sum(1 << ep for ep, _ in b.requests[:4]))
     assert b.get("store_count") == 8
 
@@ -3070,14 +3078,16 @@ async def eight_records_and_three_borrowed_store_endpoints(dut: Any) -> None:
         else:
             raise AssertionError(f"Store request {idx} on ep {ep} did not complete")
         await b.release(idx)
-    await b.requests_at_least(10)
-    assert [req[2] for _, req in b.requests[6:10]] == stores[4:8]
-    assert b.requests[6][0] == 0
-    assert all(ep != 0 and req[0] == 1 for ep, req in b.requests[7:10])
-    assert len({ep for ep, _ in b.requests[6:10]}) == 4
-    for idx in (9, 8, 7, 6):
+    remaining = range(b.endpoints, b.endpoints + 4)
+    await b.requests_at_least(remaining.stop)
+    tail = b.requests[remaining.start :]
+    assert [req[2] for _, req in tail] == stores[4:]
+    assert tail[0][0] == 0
+    assert all(ep != 0 and req[0] == 1 for ep, req in tail[1:])
+    assert len({ep for ep, _ in tail}) == 4
+    for idx in reversed(remaining):
         await b.send_grant(idx)
-    for idx in range(6, 10):
+    for idx in remaining:
         ep = b.requests[idx][0]
         for _ in range(200):
             if b.get("o_c_valid") >> ep & 1:
@@ -3092,8 +3102,8 @@ async def eight_records_and_three_borrowed_store_endpoints(dut: Any) -> None:
     for idx, address in enumerate(stores):
         await b.issue(idx, address)
     await b.checked()
-    assert len(b.responses) == 10
-    assert len(b.requests) == 10
+    assert len(b.responses) == len(stores) + len(loads)
+    assert len(b.requests) == len(stores) + len(loads)
     assert not b.get("o_fatal")
 
 

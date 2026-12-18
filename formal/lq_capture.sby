@@ -38,6 +38,8 @@ memory_map -keepdc
 cd lq_capture_equiv
 delete t:$anyseq
 connect -nounset -set p_stage_address dut.sq_check_addr_q
+connect -nounset -set p_stage_size dut.sq_check_size_q
+connect -nounset -set p_stage_misaligned dut.coherent_staged_misaligned
 connect -nounset -set p_hold dut.coh_launch_hold_q
 connect -nounset -set p_hold_valid dut.coh_hold_valid_q
 connect -nounset -set p_pending dut.sq_check_pending

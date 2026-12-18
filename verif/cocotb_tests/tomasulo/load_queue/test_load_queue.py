@@ -415,6 +415,125 @@ async def complete_warm_load(dut_if: LQInterface, model: LQModel) -> FuComplete:
 
 
 # ============================================================================
+# Buffered store conflicts and fill suppression
+# ============================================================================
+@cocotb.test()
+async def test_buffered_word_hazards(dut: Any) -> None:
+    """Check either half of a doubleword, aliases and a cross-sector load."""
+    dut_if, _ = await setup(dut)
+    base = CACHED_BASE + 0x240
+    # Only the final record overlaps. A disjoint record in the same sector
+    # must not hide it. The last load starts in the preceding sector.
+    for offset, size, word in (
+        (3, MEM_SIZE_BYTE, 0),
+        (6, MEM_SIZE_HALF, 1),
+        (28, MEM_SIZE_WORD, 7),
+        (16, MEM_SIZE_DOUBLE, 4),
+        (16, MEM_SIZE_DOUBLE, 5),
+        (2, MEM_SIZE_WORD, 1),
+        (-2, MEM_SIZE_WORD, 0),
+    ):
+        await dut_if.reset_dut()
+        model = LQModel(forwarding=SQ_FORWARD_FAST_PATH)
+        dut.i_coherent_block_addr.value = base | (base << (7 * 64))
+        dut.i_coherent_block_valid.value = 0x81
+        dut.i_coherent_block_word_mask.value = (1 << 3) | (1 << (56 + word))
+        dut_if.drive_rob_head_tag(1)
+        dut_if.drive_sq_all_older_known(True)
+        dut_if.drive_sq_forward(match=False, can_forward=False)
+        await alloc_and_addr(dut_if, model, 1, base + offset, size=size)
+        for _ in range(8):
+            await Timer(1, unit="ns")
+            assert not dut_if.read_sq_check()["valid"]
+            assert not dut_if.read_mem_request()["en"]
+            assert not dut_if.read_fu_complete().valid
+            await dut_if.step()
+        if offset >= 0 and offset % (1 << size) == 0:
+            dut.i_coherent_block_valid.value = 1
+            req = await wait_for_mem_request(dut_if, max_cycles=12, quiet_cdb=True)
+            assert req["en"] and req["addr"] == base + offset
+
+
+async def check_disjoint_reply(
+    dut: Any,
+    *,
+    simultaneous: bool,
+    drive_inval: bool = True,
+    push_offset: int = 0,
+) -> None:
+    """Satisfy the high word before the low word is installed."""
+    dut_if, model = await setup(dut)
+    base = CACHED_BASE + 0x280
+    push_addr = base + push_offset
+    same_sector = (push_addr >> 5) == (base >> 5)
+    dut.i_coherent_block_addr.value = push_addr << (6 * 64)
+    dut.i_coherent_block_valid.value = 0 if simultaneous else 1 << 6
+    dut.i_coherent_block_word_mask.value = 1 << (6 * 8)
+    dut_if.drive_rob_head_tag(1)
+    dut_if.drive_sq_all_older_known(True)
+    dut_if.drive_sq_forward(match=False, can_forward=False)
+    await alloc_and_addr(dut_if, model, 1, base + 4)
+    req = await wait_for_mem_request(dut_if, max_cycles=10, quiet_cdb=True)
+    if simultaneous:
+        # The router holds this read behind the older store. Its record
+        # first becomes visible on the cycle after slot allocation.
+        if drive_inval:
+            dut_if.drive_cache_invalidate(push_addr)
+        dut.i_coherent_store_push.value = 1
+        dut.i_coherent_store_push_addr.value = push_addr
+        await Timer(1, unit="ns")
+        req = dut_if.read_mem_request()
+    key = check_read(dut_if, model, req, head=1)
+    if same_sector:
+        model.reads[key].invalidated = True
+    await dut_if.step()
+    if simultaneous:
+        if drive_inval:
+            dut_if.clear_cache_invalidate()
+        dut.i_coherent_store_push.value = 0
+        dut.i_coherent_block_valid.value = 1 << 6
+        await dut_if.step()
+    dut.i_coherent_block_valid.value = 0
+    await step_past_probe_verdict(dut_if, base)
+    drive_reply(dut_if, model, key, 0x11223344_DEADBEEF)
+    await Timer(1, unit="ns")
+    if same_sector:
+        assert not dut.o_l0_fill.value
+    else:
+        assert dut.o_l0_fill.value
+    await dut_if.step()
+    dut_if.clear_mem_response()
+    await checked_completion(dut_if, model)
+    if same_sector:
+        await alloc_and_addr(dut_if, model, 2, base)
+        await complete_load_no_forward(dut_if, model, {base: 0x11223344_12345678}, 2)
+
+
+@cocotb.test()
+async def test_disjoint_word_does_not_cache_stale_neighbor(dut: Any) -> None:
+    """Return the clean word but never refill L0 with old bytes of its neighbor."""
+    await check_disjoint_reply(dut, simultaneous=False)
+
+
+@cocotb.test()
+async def test_store_on_launch_does_not_cache_stale_neighbor(dut: Any) -> None:
+    """The push on the slot allocation edge also excludes a full dword fill."""
+    await check_disjoint_reply(dut, simultaneous=True)
+
+
+@cocotb.test()
+async def test_push_only_on_launch_does_not_cache_stale_neighbor(dut: Any) -> None:
+    """A same-edge store push without an L0 invalidation still suppresses L0 fill."""
+    await check_disjoint_reply(dut, simultaneous=True, drive_inval=False)
+
+
+@cocotb.test()
+async def test_unrelated_push_on_launch_keeps_l0_fill(dut: Any) -> None:
+    """A same-edge push to another sector does not suppress L0 fill."""
+    await check_disjoint_reply(dut, simultaneous=True, push_offset=64)
+
+
+# ============================================================================
 # Reset state
 # ============================================================================
 @cocotb.test()
