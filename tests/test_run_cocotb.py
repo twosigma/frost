@@ -7106,7 +7106,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "uart_mmio_repro": CocotbRunConfig(
         python_test_module="cocotb_tests.test_uart_mmio_repro",
         hdl_toplevel_module="frost",
-        description="UART empty reads, 16550 FIFO clears, break status and interrupt priority",
+        description=(
+            "UART empty reads, 16550 FIFO clears, break interrupt priority and "
+            "acknowledgement reset"
+        ),
         include_in_pytest=False,
         extra_env=(("FROST_FULL_VISIBILITY", "1"),),
         verilator_extra_args=(
@@ -7256,8 +7259,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_engine",
         description=(
             "Standalone NIC engine with core-clock AXI4-Stream and MAC sidebands, "
-            "TX segmentation parameters, descriptor error accounting, descriptor and "
-            "status retries and TX readiness loss"
+            "TX segmentation parameters, open-chain TX ring restart, TX readiness loss, "
+            "descriptor error accounting and descriptor and status retries"
         ),
     ),
     "nic_top": CocotbRunConfig(
@@ -7646,7 +7649,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherence_readers": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_readers",
         hdl_toplevel_module="coherence_readers_test_harness",
-        description="Overlapping IF refills, fence drain, killed fetches and early PTW errors",
+        description=(
+            "Overlapping IF refills, fence drain, killed fetches, early PTW errors "
+            "and L1I eviction with refill errors"
+        ),
         verilator_extra_args=("--assert",),
     ),
     "ptw_leaf_change": CocotbRunConfig(

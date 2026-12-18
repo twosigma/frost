@@ -255,7 +255,7 @@ and fetch cycles while computing the lower-priority PC arms independently.
 | Return address stack (`return_address_stack`) | 8 entries | Target of a fast-BTB hit typed as a return (`jalr x0, 0(ra)`, `c.jr ra`) or coroutine swap (`jalr t0, 0(ra)`), and of a backing BTB redirect for one | Speculative F0 calls/returns (registered one cycle); restored uniformly from EX recovery, unstalled PD redirects, or F1 resteers/span-tail faults |
 | Bimodal direction predictor (`fetch_dir_4b`) | 1024 2-bit counters in four halfword banks | Direction of slot-1 conditional branches without a taken BTB prediction or a tagged match (looked up for all four halfwords in F0 and carried with each parcel) | Each conditional branch at commit |
 | Tagged direction predictor (`tage_predictor`) | Four tables of 1024 entries, hashed with 12, 24, 64 and 128 bits of direction history; 10-bit tags, 3-bit counters, 2-bit usefulness | Direction of conditional branches in either slot whose lookup matches a tag, either way (captured per window in F1 and carried in parcel-queue metadata) | Each conditional branch whose saved lookup covered its word, at commit using the saved indices |
-| Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a JALR that is not a return, in either slot, through a PD redirect when it differs from the BTB's | Each non-return JALR whose saved lookup covered its word, at commit using the saved indices |
+| Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a non-return JALR in either slot, with a PD redirect on a hit unless a taken fast-BTB prediction matches target bits `[PhysAddrBits-1:1]` | Each non-return JALR whose saved lookup covered its word, at commit using the saved indices |
 
 A return is predicted like any BTB hit, from the lookup at its fetch window, but
 its entry is typed, so its target is the top of the return address stack
@@ -432,20 +432,24 @@ The indirect target predictor (`ittage_predictor`) follows ITTAGE. Three
 tables hash a JALR's word address with the newest 8, 24 and 64 bits of the
 64-bit path history; each table is two 128-entry banks split by
 PC[2] and is looked up, registered and checked together with the tagged
-predictor, so the same coverage check applies. An entry holds a tag, the
-target's low bits. The upper bits come from the JALR's own PC, including
-when the second slot starts in the next virtual address region. The entry also holds a
-2-bit confidence and a usefulness bit, and the longest-history match
-provides the target. PD redirects a non-return JALR on a hit unless the
-fast BTB already predicted the same target. The redirect costs two bubbles
-and ID gives the JALR the new target to check. IF restores the pre-window
-return stack, discarding any speculative push by the fast BTB. It then
-pushes the link once for a call and leaves the checkpoint unchanged for
-a plain indirect jump. PD compares the two targets after registering them
-with the packet. An eligible hit supplies the jump's history bit directly
-because equal targets share that bit. At commit a correct target raises
-the provider's confidence. A wrong prediction lowers the confidence or
-replaces the target if confidence is zero. A mispredicted JALR allocates in the
+predictor, so the same coverage check applies. An entry holds a tag and
+target bits `[PhysAddrBits-1:1]`. For a redirect, PD clears bit 0 and takes
+the upper bits from the JALR's own PC, including when the second slot starts
+in the next virtual address region. The entry also holds a 2-bit confidence
+and a usefulness bit, and the longest-history match provides the target.
+PD redirects a non-return JALR on an ITTAGE hit unless a taken fast-BTB
+prediction has matching target bits `[PhysAddrBits-1:1]`. PD compares those
+bits in chunks and reduces the registered equality results. At execution,
+`branch_resolution.sv` compares the full resolved and predicted targets
+for a JALR predicted taken.
+
+The redirect costs two bubbles and ID gives the JALR the new target to check.
+IF restores the pre-window return stack, discarding any speculative push by
+the fast BTB. It then pushes the link once for a call and leaves the checkpoint
+unchanged for a plain indirect jump. An eligible hit supplies the jump's
+history bit directly because the comparison includes bit 2. At commit a correct
+target raises the provider's confidence. A wrong prediction lowers confidence
+or replaces the target if confidence is zero. A mispredicted JALR allocates in the
 shortest table above its provider whose entry is not useful. If the training
 row belongs to another tag, both copies receive that row. Because the BTB
 keeps only the last target, the indirect target predictor avoids repeated

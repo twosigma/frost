@@ -1,8 +1,40 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_admit_shape_prove]": {
-    "seconds": 116.83,
-    "source": "local-vector-sectors",
+    "seconds": 568.438,
+    "source": "local-vector-prepare-ci-budgets",
+    "memory_peak_bytes": 1106739200,
+    "memory_source": "local-vector-prepare-ci-budgets",
+    "observations": [
+      {
+        "seconds": 167.922,
+        "peak_bytes": 1053261824,
+        "source": "local-vector-prepare-ci-budgets",
+        "timeout_seconds": 1500
+      },
+      {
+        "seconds": 568.438,
+        "peak_bytes": 1106739200,
+        "source": "local-vector-prepare-ci-budgets",
+        "timeout_seconds": 900
+      },
+      {
+        "seconds": 361.53,
+        "source": "ci-49978176607-vector-prepare",
+        "kind": "timeout_lower_bound"
+      },
+      {
+        "seconds": 361.09,
+        "source": "ci-49905458299-vector-prepare",
+        "kind": "timeout_lower_bound"
+      }
+    ],
     "previous_measurements": [
+      {
+        "seconds": 600.934,
+        "peak_bytes": 1050865664,
+        "source": "local-vector-prepare-ci-budgets",
+        "engine": "abc pdr -r"
+      },
       {
         "seconds": 113.0,
         "source": "local-vector-forwarding"
