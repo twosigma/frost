@@ -1,0 +1,7 @@
+{
+  "local-vector-prepare-ci-budgets": {
+    "measurement": "Pytest call duration in seconds and cgroup peak in bytes from the single-worker formal queue.",
+    "description": "Fresh vector preparation proofs and solver comparisons in frost-dev:latest on a shared host using the production RTL from d605e636b.",
+    "image_id": "sha256:b91eb710ac1d87ebd8224890b61ee1cffd41f51cc72cb15973b0016ab9808bfe"
+  }
+}

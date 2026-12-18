@@ -1867,12 +1867,6 @@ jobs:
       max-parallel: 20
       matrix:
         include:
-          - shard: Store boundary 1c
-            memory_index: 18
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 295
-            pytest_filter: "(coherence_store_boundary and bmc_amo_other_home_id)"
           - shard: Coherence harts 1
             memory_index: 33
             workers: 1
@@ -2041,6 +2035,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 320
             pytest_filter: "((coh_l1d_multi_acquire_bmc) or (coh_l1d_store_ and not coh_l1d_store_payload_bmc)) and not (test_formal[coherence_l1d_coh_l1d_multi_acquire_bmc])"
+          - shard: Vector 1a
+            memory_index: 38
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 150
+            pytest_filter: "(vec_unit_prepare_store_walk) or test_vec_store_walk_mutations or vec_head_admission or vec_issue_admission"
           - shard: Store boundary 3b overflow
             memory_index: 43
             workers: 1
@@ -2059,12 +2059,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 340
             pytest_filter: "(((coherence_store_boundary_bmc_four_value_0_w3) or (coherence_store_boundary and amo and fatal) or (coherence_store_boundary_bmc_four_control or coherence_store_boundary_bmc_four_value_3)) and not (test_formal[coherence_store_boundary_bmc_amo_other_fatal] or test_formal[coherence_store_boundary_bmc_amo_same_fatal] or test_formal[coherence_store_boundary_bmc_four_value_3])) and not (test_formal[coherence_store_boundary_bmc_four_control])"
-          - shard: Vector 1a
-            memory_index: 38
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 140
-            pytest_filter: "(vec_unit_prepare_store_walk) or test_vec_store_walk_mutations or vec_head_admission or vec_issue_admission"
           - shard: Coherence L1D 5b
             memory_index: 4
             workers: 1
@@ -2551,6 +2545,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 170
             pytest_filter: "coherence_l1d_home"
+          - shard: Store boundary 1c
+            memory_index: 18
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 50
+            pytest_filter: "(coherence_store_boundary and (bmc_amo_other_home_id or bmc_amo_other_home_result))"
           - shard: Frontend and fetch 2
             memory_index: 91
             workers: 1
