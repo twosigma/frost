@@ -118,9 +118,9 @@ sector registers. The look-ahead arrives exactly one cycle before each
 address transfer, so the LQ registers the match and selects the load as
 its address arrives. If MEM_RS stage 2 stalls without translation, the
 wrapper repeats the staged tag for every cycle of the hold.
-The scalar mode compares `i_pre_issue_rob_tag`. Candidate mode compares
-every candidate and registers the match selected by `i_pre_issue_sel`
-early in the cycle. In the core
+The scalar mode compares `i_pre_issue_rob_tag`. Candidate mode registers
+all candidate matches with `i_pre_issue_sel`, then selects the corresponding
+match from those registers. In the core
 (`PREISSUE_READY_PICK=1`) the LQ compares its tags against every MEM_RS entry
 tag, and each candidate's ready vector picks the compare result of that
 candidate's winner (entry 0 when nothing is ready). For a held load or
@@ -164,12 +164,16 @@ precedence mask derived from pairwise comparisons of `lq_entry_age_q`, broken
 by physical index. An eligible entry wins when none of its predecessors is
 eligible. Scan indices and tags decode from the winning-entry masks. Selection
 is combinational. The coherent memory identity uses the merged age-order mask
-when an address update is valid and the stored mask otherwise. Eligible
-ROB-head entries precede the age-order scan. The coherent scan index and ROB
-tag decode from the selected age-order mask. Head matches use the head
-selector's index and tag. The pre-issue selector registers a binary index
-with the candidate tag matches. Staging capture uses candidate presence
-independently of age ordering. A helper prepares capture and clear outcomes
+when an address update is valid and the stored mask otherwise. For a valid
+update, the scan takes the arriving payload if the merged winner differs
+from the stored winner. Both scans use the same order, so an entry that
+wins both keeps its stored payload. The LQ compares the masks in groups
+of three entries. Eligible ROB-head entries precede the age-order scan.
+The coherent scan index and ROB tag decode from the selected age-order
+mask. Head matches use the head selector's index and tag.
+
+Staging capture uses candidate presence independently of age ordering.
+A helper prepares capture and clear outcomes
 for launch hold, an unheld miss and an unheld hit. These outcomes include the
 staged head match, SQ drain and forwarding permissions, memory-busy and
 L0-hit permission, phase and cut hold. Held implies miss, and miss implies
@@ -185,9 +189,11 @@ values. Replacement selects
 stored and arriving age predicates with ROB-head priority. Stored, arriving
 and head conditions form separate class permissions. Final eligibility
 requires the class permission, a valid row, and clear issued, data-valid and
-staged or parked flags. Alignment is evaluated separately for stored
-and arriving candidates before the selected result enters the staging
-register. The capture helper combines staging validity with issue and forwarding
+staged or parked flags. The LQ checks the stored address with its selected
+size. In parallel, it checks the arriving address against every row's size
+and selects the alignment bit at the winning update index. The chosen
+payload and its alignment bit enter the staging register together.
+The capture helper combines staging validity with issue and forwarding
 eligibility in each prepared outcome, with fault eligibility kept separate. An older pending
 AMO contributes to both capture and clear. Sector blocking permits capture
 and vetoes memory or forwarding release. Fault release requires both cut
@@ -212,14 +218,15 @@ Normal-memory classification and cache-region classification with its address.
 Stored and arriving payloads compute these classes before address-source
 selection. Staging selects the classes from the stored or arriving address.
 Alias membership permits only MMIO loads without AMO or LR semantics.
+Each row combines its LR and AMO flags before the stored and arriving
+indices select the atomic flags used for permission checks.
 The arriving address's permission is formed from its uncached,
 cached-DDR and device range checks, which meet the source select and the
 atomic flag in one final term. The captured Normal-memory class supplies
 L0-hit eligibility.
 Staging captures misalignment with the address and size. Fault checks apply
-the live trap setting to that captured result. The first candidate mask determines which
-address source wins age order. Candidate presence is independent of
-that ordering and the selected payload.
+the live trap setting to that captured result. Candidate presence is
+independent of age ordering and the selected payload.
 The coherent L0 computes lookup permission from validity, memory type and
 invalidation independently of the tag comparison. A hit requires both.
 Each entry's data-valid update prepares local completion outcomes for the
