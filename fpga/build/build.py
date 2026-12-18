@@ -2769,6 +2769,17 @@ def run_x3_default_place(
     )
 
 
+def require_x3_default_place_input(work: Path) -> bool:
+    """Check the optimized checkpoint and its timing report for default placement."""
+    opt_wns = extract_timing_from_report(work / "post_opt_timing.rpt").get("wns_ns")
+    if (work / "post_opt.dcp").is_file() and opt_wns is not None and opt_wns >= 0:
+        return True
+    print(
+        "Error: default X3 placement requires the current post-opt checkpoint with WNS >= 0 ns."
+    )
+    return False
+
+
 def run_x3_guided_place_candidate(
     script_dir: Path,
     vivado_path: str,
@@ -2801,11 +2812,7 @@ def run_x3_guided_place_candidate(
     ):
         (work / name).unlink(missing_ok=True)
     post_opt = work / "post_opt.dcp"
-    opt_wns = extract_timing_from_report(work / "post_opt_timing.rpt").get("wns_ns")
-    if not post_opt.is_file() or opt_wns is None or not opt_wns >= 0:
-        print(
-            "Error: default X3 placement requires the current post-opt checkpoint with WNS >= 0 ns."
-        )
+    if not require_x3_default_place_input(work):
         return False, None, ""
 
     # Explicit sweep controls are handled by the caller. The default recipe's
@@ -3478,8 +3485,8 @@ def generate_bitstream(
     main_work = board_build / "work"
     final_checkpoint = main_work / "final.dcp"
     try:
-        retire_image(main_work, board_name)
         digest = image_input(main_work, board_name)
+        retire_image(main_work, board_name)
         print(f"Generating bitstream from {final_checkpoint}")
         worker = Path(tempfile.mkdtemp(prefix="work_bitstream_", dir=board_build))
         command = [
@@ -4135,14 +4142,49 @@ Examples:
     print(f"{'#' * 70}")
 
     build_options = {"build_dir": args.build_dir} if args.build_dir is not None else {}
-    # A usage error must leave the current image alone. Once the build starts,
-    # even a failed software compile must take it out of service.
-    if main_work.is_dir() and args.snapshot_physopt_from is None:
-        retire_image(main_work, board_name)
     if args.snapshot_physopt_from is not None and not snapshot_x3_physopt(
         args.snapshot_physopt_from, board_build
     ):
         sys.exit(1)
+
+    # Validate the resume inputs before retiring the current image.
+    required_checkpoint = STEP_REQUIRES_CHECKPOINT[args.start_at]
+    if required_checkpoint:
+        checkpoint_path = main_work / required_checkpoint
+        if not checkpoint_path.is_file():
+            print(f"\nError: Cannot start at '{args.start_at}'")
+            print(f"Required checkpoint not found: {checkpoint_path}")
+            sys.exit(1)
+        if board_name == "x3" and not require_x3_netlist_configuration(
+            main_work,
+            functional_policy.cpu_clock_div,
+            board_ddr_log2,
+            args.normal_fetch_lines,
+        ):
+            sys.exit(1)
+        x3_downstream_resume = board_name == "x3" and start_idx > STEPS.index("place")
+        ancestor = "post_place.dcp" if x3_downstream_resume else required_checkpoint
+        try:
+            verify_stage(main_work, board_name, ancestor)
+        except (OSError, ValueError) as error:
+            parser.error(f"Cannot verify checkpoint ancestry: {error}")
+        if (
+            x3_downstream_resume
+            and capture_x3_input_lineage(main_work, required_checkpoint) is None
+        ):
+            sys.exit(1)
+        if (
+            args.start_at == "place"
+            and use_default_x3_place
+            and not require_x3_default_place_input(main_work)
+        ):
+            sys.exit(1)
+        print(f"Starting from checkpoint: {checkpoint_path}")
+
+    # Starting a build takes the current image out of service even if the
+    # software compile or a Vivado step fails.
+    if main_work.is_dir() and args.snapshot_physopt_from is None:
+        retire_image(main_work, board_name)
     if args.build_dir is not None:
         print(f"Build directory: {board_build}")
     software_mem_dir = main_work / "hello_world"
@@ -4162,32 +4204,6 @@ Examples:
         )
 
     print(f"\nSteps to run: {' -> '.join(steps_to_run)}")
-
-    # Resumed builds require the previous stage's checkpoint.
-    required_checkpoint = STEP_REQUIRES_CHECKPOINT[args.start_at]
-    if required_checkpoint:
-        checkpoint_path = main_work / required_checkpoint
-        if not checkpoint_path.exists():
-            print(f"\nError: Cannot start at '{args.start_at}'")
-            print(f"Required checkpoint not found: {checkpoint_path}")
-            sys.exit(1)
-        print(f"Starting from checkpoint: {checkpoint_path}")
-        if board_name == "x3" and not require_x3_netlist_configuration(
-            main_work,
-            functional_policy.cpu_clock_div,
-            board_ddr_log2,
-            args.normal_fetch_lines,
-        ):
-            sys.exit(1)
-        ancestor = (
-            "post_place.dcp"
-            if board_name == "x3" and start_idx > STEPS.index("place")
-            else required_checkpoint
-        )
-        try:
-            verify_stage(main_work, board_name, ancestor)
-        except (OSError, ValueError) as error:
-            parser.error(f"Cannot verify checkpoint ancestry: {error}")
 
     final_produced = False
     bitstream_generated = False
