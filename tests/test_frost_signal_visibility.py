@@ -254,8 +254,8 @@ def check_dead_rules(
     return dead
 
 
-def _is_frost_toplevel_check(node: ast.AST) -> bool | None:
-    """Evaluate a direct comparison against the active simulation top."""
+def _selective_frost_condition(node: ast.AST) -> bool | None:
+    """Evaluate a direct comparison against the selective frost configuration."""
     if (
         isinstance(node, ast.Compare)
         and len(node.ops) == 1
@@ -264,30 +264,31 @@ def _is_frost_toplevel_check(node: ast.AST) -> bool | None:
     ):
         left_src = ast.unparse(node.left)
         right = node.comparators[0]
-        if (
-            left_src
-            in (
-                "os.environ.get('COCOTB_TOPLEVEL')",
-                "os.environ['COCOTB_TOPLEVEL']",
-                "os.getenv('COCOTB_TOPLEVEL')",
-            )
-            and isinstance(right, ast.Constant)
-            and isinstance(right.value, str)
+        if left_src in (
+            "os.environ.get('COCOTB_TOPLEVEL')",
+            "os.environ['COCOTB_TOPLEVEL']",
+            "os.getenv('COCOTB_TOPLEVEL')",
         ):
-            is_eq = isinstance(node.ops[0], ast.Eq)
-            return (right.value == "frost") if is_eq else (right.value != "frost")
+            expected = "frost"
+        elif left_src == "os.environ.get('FROST_SELECTIVE_VISIBILITY')":
+            expected = "1"
+        else:
+            return None
+        if isinstance(right, ast.Constant) and isinstance(right.value, str):
+            matches = right.value == expected
+            return matches if isinstance(node.ops[0], ast.Eq) else not matches
     return None
 
 
 def _frost_bench_tree(path: Path) -> ast.Module:
-    """Resolve module-level top selection before following imports and DUT paths."""
+    """Resolve module-level configuration before following imports and DUT paths."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
 
     def active_statements(statements: list[ast.stmt]) -> list[ast.stmt]:
         active: list[ast.stmt] = []
         for stmt in statements:
             if isinstance(stmt, ast.If):
-                selected = _is_frost_toplevel_check(stmt.test)
+                selected = _selective_frost_condition(stmt.test)
                 if selected is not None:
                     active.extend(
                         active_statements(stmt.body if selected else stmt.orelse)
@@ -478,7 +479,7 @@ def extract_bench_dut_paths(
             and len(stmt.targets) == 1
             and isinstance(stmt.targets[0], ast.Name)
         ):
-            val_bool = _is_frost_toplevel_check(stmt.value)
+            val_bool = _selective_frost_condition(stmt.value)
             if val_bool is not None:
                 module_bool_consts[stmt.targets[0].id] = val_bool
 
@@ -490,7 +491,7 @@ def extract_bench_dut_paths(
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             inner = _eval_bool_const(node.operand)
             return None if inner is None else not inner
-        return _is_frost_toplevel_check(node)
+        return _selective_frost_condition(node)
 
     def _is_skipped_on_frost(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         for dec in fn.decorator_list:
@@ -1149,7 +1150,7 @@ def extract_bench_dut_paths(
             and isinstance(node.args[1].value, str)
         ):
             return bool(resolve_rtl_path(hierarchy, node.args[1].value))
-        return _is_frost_toplevel_check(node)
+        return _selective_frost_condition(node)
 
     def visit_expr(expr: ast.AST, aliases: dict[str, set[str]]) -> None:
         if isinstance(expr, ast.IfExp):
@@ -2136,6 +2137,23 @@ def test_visibility_resolver_checks_only_active_shared_top_branches(
         "cpu_tb.instruction_from_testbench requires public_flat_rw for write" in item
         for item in uncovered
     ), uncovered
+
+
+def test_visibility_resolver_skips_full_visibility_diagnostics(tmp_path: Path) -> None:
+    """The selective model needs rules only for code it can reach."""
+    source = (
+        "    def check(dut):\n"
+        "        return int(dut.cpu_and_memory_subsystem.soc.mtime.value)\n"
+    )
+    for mode in ("0", "1"):
+        bench = tmp_path / f"visibility_{mode}.py"
+        bench.write_text(
+            f'if os.environ.get("FROST_SELECTIVE_VISIBILITY") == "{mode}":\n' + source,
+            encoding="utf-8",
+        )
+        paths, errors = extract_bench_dut_paths(bench)
+        assert not errors
+        assert bool(paths) == (mode == "1")
 
 
 @pytest.mark.parametrize("name", ["read", "set"])

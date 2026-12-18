@@ -398,17 +398,17 @@ def test_vector_workflow(tmp_path: Path) -> None:
     assert int(default) == ci.SLICES == 20
     run = next(s for s in job["steps"] if s.get("name") == "Run vector programs")
     setup = [s["timeout-minutes"] for s in job["steps"][: job["steps"].index(run)]]
-    assert setup == [5, 5, 15, 5, 5]
+    assert setup == [5, 5, 15, 15, 5]
     setup_minutes = sum(setup)
     assert ci.FORM_PLANS == {
-        128: ci.ShardPlan(4, 92, 135),
-        256: ci.ShardPlan(7, 92, 135),
-        512: ci.ShardPlan(13, 96, 139),
+        128: ci.ShardPlan(4, 92, 145),
+        256: ci.ShardPlan(7, 92, 145),
+        512: ci.ShardPlan(13, 96, 149),
     }
     assert ci.COMPLETE_PLANS == {
-        128: ci.ShardPlan(7, 297, 340),
-        256: ci.ShardPlan(11, 296, 339),
-        512: ci.ShardPlan(25, 316, 359),
+        128: ci.ShardPlan(7, 297, 350),
+        256: ci.ShardPlan(11, 296, 349),
+        512: ci.ShardPlan(26, 304, 357),
     }
     for event, campaign, part, count, per_run, mode, parts in [
         ("push", "rotation", "", "0", default, "forms", []),
@@ -471,12 +471,12 @@ def test_vector_workflow(tmp_path: Path) -> None:
                 job_minutes = row["job_minutes"]
                 assert step_minutes == plan.deadline_minutes + 3
                 assert job_minutes == plan.job_minutes
-                assert job_minutes == setup_minutes + step_minutes + 5
             else:
                 assert "step_minutes" not in row and "job_minutes" not in row
-                step_minutes, job_minutes = 100, 140
+                step_minutes, job_minutes = 100, 150
                 assert ci.SLICE_SECONDS < step_minutes * 60
-            assert setup_minutes + step_minutes < job_minutes <= 360
+            assert job_minutes == setup_minutes + step_minutes + 5
+            assert job_minutes <= 360
     assert 'tests/rvv_ci.py run "$VLEN" "$MODE" "$PART"' in run["run"]
     assert run["env"] == {
         "VLEN": "${{ matrix.vlen }}",
@@ -485,7 +485,7 @@ def test_vector_workflow(tmp_path: Path) -> None:
     }
 
     assert run["timeout-minutes"] == "${{ matrix.step_minutes || 100 }}"
-    assert job["timeout-minutes"] == "${{ matrix.job_minutes || 140 }}"
+    assert job["timeout-minutes"] == "${{ matrix.job_minutes || 150 }}"
     summarize, freeze, upload, verify = job["steps"][job["steps"].index(run) + 1 :]
     assert summarize["if"] == freeze["if"] == verify["if"] == "${{ !cancelled() }}"
     assert all(not step.get("continue-on-error") for step in job["steps"])
@@ -1109,9 +1109,10 @@ def test_complete_shards_fit_measured_time(
     # Even a perfectly balanced layout with one fewer job must exceed a limit.
     assert ceil(len(names) / (plan.shards - 1)) >= largest
     mean_if_fewer_ms = setup_ms + program_ms / (plan.shards - 1)
+    job_overhead_minutes = plan.job_minutes - plan.deadline_minutes
     assert (
         mean_if_fewer_ms >= target_ms
-        or ceil(1.8 * mean_if_fewer_ms / 60_000) + 43 > 360
+        or ceil(1.8 * mean_if_fewer_ms / 60_000) + job_overhead_minutes > 360
     )
 
 
@@ -1722,7 +1723,7 @@ def test_weekly_split_union(tmp_path: Path) -> None:
         victim["name"] = "vfadd_vv-99999"
         with pytest.raises(ValueError, match="pinned complete inventory"):
             ci.check_campaign(runs, vlen)
-    assert len(rows) == 43 and len(seen) == 9051 and set(seen.values()) == {1}
+    assert len(rows) == 44 and len(seen) == 9051 and set(seen.values()) == {1}
 
 
 @suite.needs_suite
