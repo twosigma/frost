@@ -1883,7 +1883,8 @@ async def fast_hits_beside_full_resident_stores(dut: Any) -> None:
         await getm(b, address, pattern)
         await b.wait("o_pending_store", 0)
     await b.wait("phase_q", 0)
-    await b.tick(4)
+    # Scattered stores use every record 1,024 cycles after the last miss.
+    await b.tick(1024)
 
     records = int(dut.STORE_RECORDS.value)
     written = {address: pattern for address in addresses}

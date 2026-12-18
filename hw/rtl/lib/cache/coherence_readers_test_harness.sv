@@ -115,6 +115,7 @@ module coherence_readers_test_harness (
       .o_atomic_live(),
       .o_block_valid(),
       .o_block_addr(),
+      .o_block_word_mask(),
       .i_atomic_protected('0),
       .i_sc_valid('0),
       .o_sc_ready(),

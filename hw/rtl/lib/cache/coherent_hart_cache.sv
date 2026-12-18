@@ -74,6 +74,7 @@ module coherent_hart_cache #(
     output logic o_atomic_live,
     output logic [7:0] o_block_valid,
     output logic [7:0][ADDR_WIDTH-1:0] o_block_addr,
+    output logic [7:0][7:0] o_block_word_mask,
     // Protection covers request presentation as well as acceptance.
     input logic i_atomic_protected,
     input logic i_sc_valid,
@@ -346,6 +347,7 @@ module coherent_hart_cache #(
       .o_atomic_live(o_atomic_live),
       .o_block_valid(o_block_valid),
       .o_block_addr(o_block_addr),
+      .o_block_word_mask(o_block_word_mask),
       .i_atomic_protected(i_atomic_protected),
       .i_sc_valid(i_sc_valid),
       .o_sc_ready(o_sc_ready),

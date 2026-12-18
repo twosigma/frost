@@ -194,11 +194,14 @@ def test_c2b_sector_hold_push_prev_removed_rejected(tmp_path: Path) -> None:
         BOUNDARY_PROOF,
         "bmc_probe_kept_same",
         LOAD_QUEUE,
-        "             ((push_prev_q && !holder_valid_prev_q[holder]) ?\n"
-        "              staged_push_match_q : staged_holder_match_q[holder]));",
-        "             staged_holder_match_q[holder]);",
+        "(push_prev_q && !holder_valid_prev_q[h]) ?\n"
+        "          staged_push_match_q : staged_holder_match_q[h];",
+        "staged_holder_match_q[h];",
         timeout_s=MUTATION_TIMEOUTS_S[
             "test_c2b_sector_hold_push_prev_removed_rejected"
         ],
     )
-    assert "p_sector_hold_exact" in output or "p_no_fatal" in output, output
+    assert any(
+        check in output
+        for check in ("p_sector_hold_exact", "p_sector_hold_covers", "p_no_fatal")
+    ), output

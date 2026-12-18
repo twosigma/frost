@@ -1764,6 +1764,10 @@ def test_visibility_file_well_formed() -> None:
     assert ("frost", "o_*") in rd_rules
     assert len(rw_rules) == len(set(rw_rules)), "duplicate public_flat_rw rule"
     assert len(rd_rules) == len(set(rd_rules)), "duplicate public_flat_rd rule"
+    overlapping_rules = set(rw_rules).intersection(rd_rules)
+    assert not overlapping_rules, (
+        f"public_flat_rd rules covered by public_flat_rw: {sorted(overlapping_rules)}"
+    )
     assert rw_rules == sorted(rw_rules), "public_flat_rw rules are unsorted"
     assert rd_rules == sorted(rd_rules), "public_flat_rd rules are unsorted"
 
