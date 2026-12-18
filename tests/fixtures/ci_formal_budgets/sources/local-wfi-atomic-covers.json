@@ -1,0 +1,5 @@
+{
+  "local-wfi-atomic-covers": {
+    "description": "Successful individual WFI commit guard runs in the pinned Linux toolchain. Durations include formal runner startup and model preparation. Memory is the peak of each fresh container's cgroup. The budget retains larger historical durations and peaks."
+  }
+}

@@ -192,6 +192,27 @@ module wfi_commit_guard_formal (
       ) && $past(
           i_atomic_head && hold_from_drain_q && !i_int_take_armed
       ) && i_int_take_armed && i_atomic_start_hold && !i_trap_amo_shield);
+`ifndef FVTRI_049
+      // The resume model can exercise both branches with a pending take.
+      c_wfi_admitted_atomic_retained :
+      cover (!i_rst && i_atomic_head && i_int_take_armed && !i_atomic_start_hold &&
+             i_amo_at_head_shield_q && $past(
+          i_atomic_head && !i_prior_commit && !i_slot1_retires && !i_router_flush_all &&
+          i_amo_at_head_shield_q && i_int_take_armed
+      ));
+      // The first atomic retires with drain wait asserted. The commit of that
+      // atomic marks its successor as new while the old shield is still set.
+      c_wfi_back_to_back_atomic_deferred :
+      cover (!i_rst && i_atomic_head && !i_router_flush_all && i_atomic_start_hold &&
+             !i_amo_at_head_shield_q && $past(
+          i_atomic_head && i_prior_commit && i_amo_at_head_shield_q && !i_int_take_armed &&
+          !i_router_flush_all && !i_slot1_retires
+      ) && $past(
+          reset_seen && !i_rst && i_atomic_head && i_slot1_retires && i_trap_drain_wait &&
+          !i_router_flush_all,
+          2
+      ));
+`endif
       // This task leaves the router free. p_armed_exclusion below also
       // checks parked reads and inherited shields with the router connected.
       // A deferred atomic holds SC/LR/AMO issue via atomic_start_hold_q. It
@@ -452,6 +473,12 @@ module wfi_armed_formal (
     input logic i_atomic_live,
     input logic i_device_shield,
     input logic i_step_done,
+    input logic i_step_done_set,
+    input logic i_step_taken,
+    input logic i_amo_head,
+    input logic i_trap_amo_shield,
+    input logic i_sq_committed_empty_lq,
+    input logic i_scalar_sq_empty,
     input logic i_coherent_arm,
     input logic i_coherent_match,
     input logic i_retire_hold,
@@ -466,6 +493,8 @@ module wfi_armed_formal (
     input logic i_armed,
     input logic i_drained,
     input logic i_taken,
+    input logic i_timer_armed,
+    input logic i_timer_pending,
     input logic i_exception,
     input logic i_pick_live,
     input logic i_sources_settled,
@@ -559,6 +588,9 @@ module wfi_armed_formal (
   wire deadline = (&waiting_q) && i_drained && service_q &&
       i_retire_window && (!i_armed || i_pick_live) &&
       (!work_q || i_head_ready || i_exception);
+  wire atomic_head_waiting = i_atomic_head && !i_rst && !i_router_flush && !i_taken && !i_retire;
+  wire step_waiting_for_vector = atomic_head_waiting && i_step_done && i_scalar_sq_empty &&
+      !i_drained && i_trap_drain_wait;
   always_ff @(posedge i_clk) begin
     service_q <= service;
     if (i_rst) waiting_q <= '0;
@@ -601,6 +633,34 @@ module wfi_armed_formal (
         c_s_masked_pending : cover (i_s_masked_pending && $past(i_s_masked_pending));
       end
       c_withdrawal : cover (deadline && !i_armed && !i_taken && !i_retire);
+      // The timer drops before entry. Follow the pinned head through the
+      // registered arm clearing and the next edge that admits the atomic.
+      c_timer_withdrawal_releases_atomic :
+      cover (atomic_head_waiting && !i_armed && !i_trap_drain_wait && !i_atomic_hold &&
+             i_amo_admitted && $past(
+          atomic_head_waiting && i_atomic_hold && !i_armed && !i_trap_drain_wait
+      ) && $past(
+          atomic_head_waiting && i_atomic_hold && i_timer_armed && !i_timer_pending &&
+          !i_trap_drain_wait,
+          2
+      ) && $past(
+          atomic_head_waiting && i_atomic_hold && i_timer_armed && i_timer_pending &&
+          i_pick_live && !i_drained,
+          3
+      ));
+      // Single step holds retirement while retired vector memory drains.
+      // The load queue can see an empty SQ as the trap unit still waits.
+      c_step_takes_after_vector_drain :
+      cover (i_atomic_head && i_step_taken && i_drained && !i_retire && $past(
+          step_waiting_for_vector && i_amo_head && i_sq_committed_empty_lq && !i_atomic_hold &&
+          i_amo_admitted && i_atomic_live && !i_trap_amo_shield
+      ) && $past(
+          step_waiting_for_vector && i_commit && !drain_q && !i_armed, 2
+      ) && $past(
+          !i_rst && i_step_done_set && i_retire && !i_atomic_head && !i_router_flush &&
+          !i_trap_drain_wait && !i_armed,
+          3
+      ));
     end
   end
 endmodule
@@ -625,6 +685,12 @@ bind cpu_ooo wfi_armed_formal armed_guard (
     .i_atomic_live(atomic_live_shield_q),
     .i_device_shield(device_read_shield_q),
     .i_step_done(step_done_q),
+    .i_step_done_set(step_done_set),
+    .i_step_taken(trap_to_d && trap_dbg_cause == riscv_pkg::DcsrCauseStep),
+    .i_amo_head(u_tomasulo.u_rob.head_is_amo),
+    .i_trap_amo_shield(trap_amo_shield),
+    .i_sq_committed_empty_lq(u_tomasulo.sq_committed_empty_lq),
+    .i_scalar_sq_empty(sq_committed_empty_trap),
     .i_coherent_arm(coherent_arm_valid),
     .i_coherent_match(coherent_atomic_tag == head_tag),
     .i_retire_hold(atomic_retire_hold_q),
@@ -639,6 +705,9 @@ bind cpu_ooo wfi_armed_formal armed_guard (
     .i_armed(int_take_armed),
     .i_drained(sq_committed_empty_for_trap),
     .i_taken(trap_taken),
+    .i_timer_armed(trap_unit_inst.m_take_armed_q &&
+                   trap_unit_inst.m_int_cause == riscv_pkg::IntMachineTimer),
+    .i_timer_pending(trap_unit_inst.i_interrupts.mtip),
     .i_exception(trap_unit_inst.exception_pending),
     .i_pick_live(trap_unit_inst.interrupt_request && !fence_class_quiesce),
     .i_sources_settled(!csr_irq_update_q &&
