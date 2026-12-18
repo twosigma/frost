@@ -3172,9 +3172,12 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "ptw_pbmt_alias.sby",
-        "Svpbmt alias decode on enabled maps and NC/IO leaf faults on the small map",
+        "Svpbmt alias decode on enabled maps and whole-leaf NC/IO faults at all "
+        "three Sv39 levels on default and relocated 256 MiB DDR maps",
         tasks=(
             "bmc_small",
+            "bmc_relocated",
+            "cover_relocated",
             "bmc_1g",
             "bmc_4g",
             "bmc_8g",
@@ -7272,7 +7275,9 @@ SBY_TASKS = [
     ("bmc16", "Bounded local equivalence at depth 16"),
     ("bmc32", "Bounded local equivalence at depth 32"),
     ("bmc_1g", "Bounded physical-address check at a 1 GiB DDR capacity"),
-    ("bmc_small", "Disabled alias decode and NC/IO leaf faults on the 256 MiB DDR map"),
+    ("bmc_small", "Disabled alias decode and aligned Sv39 leaf faults at 256 MiB"),
+    ("bmc_relocated", "Whole-leaf NC/IO faults on a relocated 256 MiB DDR map"),
+    ("cover_relocated", "NC/IO faults at all Sv39 leaf sizes on the relocated DDR map"),
     ("bmc_2g", "Svpbmt translation and alias refusal at a 2 GiB DDR capacity"),
     ("cover_2g", "Svpbmt no-alias faults and device-page translations at 2 GiB"),
     ("bmc_4g", "Svpbmt alias range equivalence at a 4 GiB DDR capacity"),
