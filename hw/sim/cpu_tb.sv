@@ -435,7 +435,7 @@ module cpu_tb #(
   assign i_walk_line_resp_rdata = '0;
 
   // Memory addressing parameters
-  localparam int unsigned MemByteAddrWidth  = $clog2(MEM_SIZE_BYTES);
+  localparam int unsigned MemByteAddrWidth = $clog2(MEM_SIZE_BYTES);
   localparam int unsigned MemDwordAddrWidth = MemByteAddrWidth - 3;
 
   // Data memory (dual-port RAM, only port B used for data access): one
@@ -479,6 +479,7 @@ module cpu_tb #(
       .i_coherent_sc_pending(1'b0),
       .i_coherent_atomic_live(1'b0),
       .i_coherent_block_valid('0),
+      .i_coherent_block_word_mask('1),
       .i_coherent_block_addr('0),
       .i_coherent_cut_hold(1'b0),
       .o_coherent_sc_valid(),

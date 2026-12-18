@@ -152,6 +152,7 @@ module coherence_store_boundary_formal #(
   logic l1_atomic_live;
   logic [7:0][AddrWidth-1:0] l1_block_addr;
   logic [7:0] l1_block_valid;
+  logic [7:0][7:0] l1_block_word_mask;
   logic [Misses-1:0][AddrWidth+17:0] l1_c;
   logic [Misses-1:0] l1_c_valid;
   logic [AddrWidth-1:0] l1_cut_address;
@@ -1076,6 +1077,7 @@ module coherence_store_boundary_formal #(
       .i_coherent_cut_addr({32'b0, l1_cut_address}),
       .i_coherent_cut_capture_addr({32'b0, l1_cut_capture_address}),
       .i_coherent_block_valid(l1_block_valid),
+      .i_coherent_block_word_mask(l1_block_word_mask),
       .i_coherent_block_addr({
         32'b0,
         l1_block_addr[7],
@@ -1351,13 +1353,16 @@ module coherence_store_boundary_formal #(
   cache_perf_pkg::cache_instance_perf_events_t l1_perf_events;
   logic [AddrWidth-1:0] l1_fatal_addr;
   logic [STORE_RECORDS-1:0] l1_block_valid_raw;
+  logic [STORE_RECORDS-1:0][7:0] l1_block_word_mask_raw;
   logic [STORE_RECORDS-1:0][AddrWidth-1:0] l1_block_addr_raw;
   always_comb begin
     l1_block_valid = '0;
-    l1_block_addr  = '0;
+    l1_block_word_mask = '1;
+    l1_block_addr = '0;
     for (int s = 0; s < STORE_RECORDS; s++) begin
       l1_block_valid[s] = l1_block_valid_raw[s];
-      l1_block_addr[s]  = l1_block_addr_raw[s];
+      l1_block_word_mask[s] = l1_block_word_mask_raw[s];
+      l1_block_addr[s] = l1_block_addr_raw[s];
     end
   end
   coherence_l1d #(
@@ -1400,6 +1405,7 @@ module coherence_store_boundary_formal #(
       .o_atomic_live(l1_atomic_live),
       .o_block_valid(l1_block_valid_raw),
       .o_block_addr(l1_block_addr_raw),
+      .o_block_word_mask(l1_block_word_mask_raw),
       .i_atomic_protected(protected_q),
       .i_sc_valid(sc_coherent_valid),
       .o_sc_ready(l1_sc_ready),
@@ -1727,9 +1733,10 @@ module coherence_store_boundary_formal #(
     wire at2 = ack && attempt && accepted_q == 2 && acknowledged_q == 1 && probe_commit_mode == 2;
     wire done = lq_fu_complete.valid && lq_fu_complete.tag == 2 &&
         lq_fu_complete.value == {8{first_byte}};
-    wire [3:0] matching;
-    for (genvar h = 0; h < 4; h++)
-      assign matching[h] = l1_block_valid[h] && l1_block_addr[h][31:5] == address0[31:5];
+    wire [7:0] matching;
+    for (genvar h = 0; h < 8; h++)
+      assign matching[h] = l1_block_valid[h] && l1_block_addr[h][31:5] == address0[31:5] &&
+          |l1_block_word_mask[h][1:0];
     logic [riscv_pkg::CachedLoadSlotBits-1:0] sid;
     logic first_launch_q, expect_q, kept_ack_q, waiting_q, stalled_q, got_q;
     logic first_held_q, held_q, retry_q, retry_resp_q;
@@ -1749,11 +1756,13 @@ module coherence_store_boundary_formal #(
       end else begin
         c_fv041_first : cover (at1);
         c_fv041_second : cover (at2);
-        if (at1 || (at2 && !different_sector))
-          p_fv041_hold : assert (fv_new_match && fv_hold && !lq_mem_read_en && !lq_sq_check_valid);
-        if (at2 && different_sector)
+        // S1 is disjoint even in the same sector. S0 may still be live.
+        if (at1 || (at2 && |matching))
+          p_fv041_hold :
+          assert ((at2 || fv_new_match) && fv_hold && !lq_mem_read_en && !lq_sq_check_valid);
+        if (at2 && !(|matching))
           p_fv041_launch : assert (fv_launch && lq_mem_read_en && lq_sq_check_valid);
-        expect_q <= at2 && different_sector;
+        expect_q <= at2 && !(|matching);
         if (expect_q) p_fv041_verdict : assert (fv_verdict && fv_keep);
         first_launch_q <= fv_launch && !old_request_q;
         if (!old_request_q && lq_mem_read_en) sid <= lq_mem_read_id;
@@ -1773,7 +1782,7 @@ module coherence_store_boundary_formal #(
         c_fv041_keep : cover (waiting_q && !fv_resp && (|fv_wait[1:0]));
         c_fv041_answer : cover (got_q && done && fv_bytes);
         if (at1 && fv_new_match && fv_hold && !lq_mem_read_en) first_held_q <= 1;
-        if (at2 && !different_sector && fv_new_match && fv_hold && !lq_mem_read_en) held_q <= 1;
+        if (at2 && !different_sector && |matching && fv_hold && !lq_mem_read_en) held_q <= 1;
         if ((first_held_q || held_q) && (|matching)) p_fv041_parked : assert (!lq_mem_read_en);
         if ((first_held_q || held_q) && !(|matching) && !old_request_q && lq_mem_read_en &&
             lq_mem_read_addr == address0)
