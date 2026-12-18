@@ -5105,6 +5105,114 @@ def x3_final_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return work
 
 
+@pytest.fixture
+def published_x3_image(
+    x3_final_resume: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, bytes]:
+    """Publish an image with probes, reports and a completion record."""
+    image = x3_final_resume / "x3_frost.bit"
+    probes = image.with_suffix(".ltx")
+
+    def complete(_command: list[str], worker: Path) -> int:
+        _image_reports(worker, status="probes")
+        (worker / image.name).write_bytes(b"current image")
+        (worker / probes.name).write_bytes(b"current probes")
+        return 0
+
+    with monkeypatch.context() as publish:
+        publish.setattr(fpga_build, "run_vivado_step", complete)
+        fpga_build.main()
+    products = (image.name, probes.name, image.with_suffix(".complete.json").name)
+    return {
+        name: (x3_final_resume / name).read_bytes()
+        for name in (*products, *fpga_build.FINAL_REPORTS)
+    }
+
+
+@pytest.mark.parametrize(
+    "step", [*fpga_build.STEPS[1:], pytest.param(None, id="final-image")]
+)
+@pytest.mark.parametrize(
+    "missing_checkpoint",
+    (True, False),
+    ids=("missing-checkpoint", "incompatible-config"),
+)
+def test_x3_resume_rejection_preserves_published_image(
+    x3_final_resume: Path,
+    published_x3_image: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    step: str | None,
+    missing_checkpoint: bool,
+) -> None:
+    """Reject an invalid resume before launching Vivado or moving the image."""
+    work = x3_final_resume
+    argv = sys.argv.copy()
+    if step is not None:
+        argv[-1] = step
+    if missing_checkpoint:
+        name = (
+            "final.dcp" if step is None else fpga_build.STEP_REQUIRES_CHECKPOINT[step]
+        )
+        assert name is not None
+        (work / name).unlink()
+        diagnostic = (
+            "Unqualified X3 final checkpoint"
+            if step is None
+            else "Required checkpoint not found"
+        )
+    else:
+        argv.extend(["--normal-fetch-lines", "512"])
+        diagnostic = "checkpoint configuration differs from the X3 build"
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(
+        fpga_build.subprocess,
+        "Popen",
+        lambda *_a, **_k: pytest.fail("rejected resume launched Vivado"),
+    )
+
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 1
+    captured = capsys.readouterr()
+    assert diagnostic in captured.out + captured.err
+    assert not list(work.glob("previous-*"))
+    assert {name: (work / name).read_bytes() for name in published_x3_image} == (
+        published_x3_image
+    )
+
+
+def test_x3_resumed_step_failure_retires_published_image(
+    x3_final_resume: Path,
+    published_x3_image: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resumed stage that fails in Vivado leaves the old image archived."""
+    work = x3_final_resume
+    image = work / "x3_frost.bit"
+    products = (image, image.with_suffix(".ltx"), image.with_suffix(".complete.json"))
+    launched = False
+
+    def fail(command: list[str], _worker: Path) -> int:
+        nonlocal launched
+        assert command[command.index("-tclargs") + 2] == "opt"
+        assert not any(path.exists() for path in products)
+        launched = True
+        return 1
+
+    monkeypatch.setattr(sys, "argv", [*sys.argv[:-1], "opt"])
+    monkeypatch.setattr(fpga_build, "run_vivado_step", fail)
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 1
+    assert launched
+    assert not any(path.exists() for path in products)
+    (retired,) = work.glob("previous-*")
+    assert {name: (retired / name).read_bytes() for name in published_x3_image} == (
+        published_x3_image
+    )
+
+
 @pytest.mark.parametrize(
     ("options", "exit_code", "diagnostic"),
     (
