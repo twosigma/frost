@@ -83,7 +83,8 @@ LOCAL = {
         mem_divergence_probe tomasulo_wrapper_sc_checker window_skip_repro_fetch_fuzz
     """.split(),
     "Additional asynchronous debug, reset and clock-ratio experiments": """
-        debug_fence_async frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
+        debug_conformance_async debug_fence_async frost_async_reset soc_async_reset
+        soc_axil_async_1300 soc_axil_async_3000
     """.split(),
     "Reset with the full cache initialization walk and external DMA visibility": [
         "frost_reset_release_hw_init",
