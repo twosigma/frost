@@ -42,7 +42,8 @@ bmc_amo_same_8rec bmc regular amo same amo_8rec
 prove_amo_same_fatal_sticky rec4 amo same sticky
 bmc_amo_other bmc rec4 regular amo other other_partition other_flow
 bmc_amo_other_home_state bmc rec4 regular amo other other_partition other_home_state
-bmc_amo_other_home_id bmc rec4 regular amo other other_partition other_home_id
+bmc_amo_other_home_id bmc rec4 regular amo other other_partition other_home_id completion_identity
+bmc_amo_other_home_result bmc rec4 regular amo other other_partition other_home_id completion_result
 bmc_amo_other_c2b bmc rec4 regular amo other other_partition other_c2b
 bmc_amo_other_fatal bmc rec4 amo other amo_partition amo_fatal
 prove_amo_other_fatal_sticky rec4 amo other sticky
@@ -124,7 +125,8 @@ bmc_amo_same: timeout 17520
 bmc_amo_same_8rec: timeout 3060
 bmc_amo_other: timeout 16800
 bmc_amo_other_home_state: timeout 1380
-bmc_amo_other_home_id: timeout 16800
+bmc_amo_other_home_id: timeout 600
+bmc_amo_other_home_result: timeout 1800
 bmc_amo_other_c2b: timeout 12000
 bmc_amo_same_owner: timeout 10800
 bmc_amo_same_fatal: timeout 3900
@@ -228,6 +230,8 @@ watched2: chparam -set WATCHED_STORE 2 coherence_store_boundary_formal
 watched3: chparam -set WATCHED_STORE 3 coherence_store_boundary_formal
 intervening: chparam -set MODE 4 coherence_store_boundary_formal
 amo: chparam -set MODE 1 coherence_store_boundary_formal
+completion_identity: chparam -set HOME_COMPLETION_CHECK 1 coherence_store_boundary_formal
+completion_result: chparam -set HOME_COMPLETION_CHECK 2 coherence_store_boundary_formal
 sc: chparam -set MODE 2 coherence_store_boundary_formal
 old: chparam -set MODE 3 coherence_store_boundary_formal
 hierarchy -top coherence_store_boundary_formal
@@ -277,6 +281,18 @@ other_home_state: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_home_
 other_home_state: select -assert-count 1 t:$check r:FLAVOR=assert %i
 other_home_id: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_home_completion_id %d
 other_home_id: select -assert-count 1 t:$check r:FLAVOR=assert %i
+# The endpoint identity check permits arbitrary requests and local handshakes.
+# The serial home, endpoint state and D/G/C/U connections are in the proof cone.
+completion_identity: select -assert-none t:$assume
+completion_identity: select -assert-none t:$check r:FLAVOR=assume %i
+completion_identity: select -assert-count 1 w:l1.gen_request*.request.i_request
+completion_identity: select -assert-count 1 w:l1.gen_request*.request.i_request_valid
+completion_identity: select -assert-count 1 w:l1.gen_request*.request.i_grant_ready
+completion_identity: select -assert-count 1 w:l1.gen_request*.request.i_done_valid
+completion_identity: select -assert-count 1 w:l1.gen_request*.request.i_done_status
+completion_identity: select -assert-count 1 w:l1.gen_request*.request.i_write_done
+completion_identity: select -assert-count 1 w:l1.gen_request*.request.i_error_disposed
+completion_identity: cutpoint w:l1.gen_request*.request.i_request w:l1.gen_request*.request.i_request_valid w:l1.gen_request*.request.i_grant_ready w:l1.gen_request*.request.i_done_valid w:l1.gen_request*.request.i_done_status w:l1.gen_request*.request.i_write_done w:l1.gen_request*.request.i_error_disposed
 other_c2b: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_c2b_write_busy_atomic c:p_c2b_store_ack_unbusy %u %d
 other_c2b: select -assert-count 2 t:$check r:FLAVOR=assert %i
 amo_owner: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_no_buffered_atomic c:p_no_buffered_guard %u %d

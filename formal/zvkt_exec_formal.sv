@@ -119,6 +119,43 @@ VLEN/64
     assign crypto_launch = 1'b0;
     assign crypto_replace = 1'b0;
   end
+  if (KIND == 1 && REG_DATA) begin : gen_crypto_stream_bypass
+    logic first_producer_q;
+    logic [2:0] replacement_q;
+    wire legal_replacement = vl <= vlmax && !riscv_pkg::vector_crypto_illegal(
+        {4'b0, sew, lmul}, insn, VLEN, vl, vstart
+    );
+    // A busy accept is a streaming replacement. Start with an empty pipe
+    // after reset so only the producer can supply the first bypass.
+    wire replacement = gen_copy[0].gen_crypto.dut.accept && !idle[0] && first_producer_q &&
+        legal_q && legal_replacement &&
+        running_insn[6:0] == riscv_pkg::OPC_OP_VE && running_sew == 2'd2 &&
+        running_start == 0 && running_vl != 0 &&
+        insn[6:0] == riscv_pkg::OPC_OP_VE && sew == 2'd2 && lmul == running_lmul &&
+        vstart == 0 && vl != 0 && insn[24:20] == running_insn[11:7];
+    // Slot 2 forwards the current write to the active first vector VS2.
+    wire bypassed_vs2 = !rst && replacement_q[2] && we[0] &&
+        gen_copy[0].gen_crypto.dut.extract.first && gen_copy[0].gen_crypto.dut.active &&
+        !gen_copy[0].gen_crypto.dut.extract.key && !gen_copy[0].gen_crypto.dut.extract.dest.carry &&
+        !gen_copy[0].gen_crypto.dut.extract.dest.wide &&
+        gen_copy[0].gen_crypto.dut.bypass_q[1][0][2];
+
+    always_ff @(posedge i_clk) begin
+      // The first request follows acceptance by one clock. Two registered
+      // read stages take it to extraction, where a zero start selects group 0.
+      if (rst) begin
+        first_producer_q <= 1'b0;
+        replacement_q <= '0;
+      end else begin
+        if (valid && idle[0]) first_producer_q <= !issued;
+        replacement_q <= {replacement_q[1:0], replacement};
+      end
+      // The registered launch confirms the group that consumed the operand.
+      if (started && !rst) begin
+        stream_bypass : cover (crypto_launch && $past(bypassed_vs2));
+      end
+    end
+  end
   always_comb begin
     if (!started) assume (rst);
     // Choose the specified integer subset. Width/length controls are otherwise

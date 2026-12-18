@@ -412,6 +412,7 @@ runner compiles first. A failing RTL assertion fails the simulation.
 | Peripheral test | What it checks |
 | --- | --- |
 | `uart_echo` | Interactive echo, then fresh boots for a valid 8N1 byte and a 10.25-bit low. The bench checks the synchronized start and stop samples, one FIFO transfer, LSR, IIR, RBR and one APLIC source 1 interrupt per trial. The valid frame delivers `0xa5` with no errors. The break delivers one zero with FE and BI and no extra byte on release. |
+| `uart_mmio_repro` | Directed BRAM SoC checks for empty RX reads, 16550 FIFO clears and break interrupt priority. Under a held break, both a native `UART_RX_DATA` pop and a 16550 FCR RX clear reset the break acknowledgement. The queue stays empty while RX remains low, and a fresh break reports line status after mark. |
 | `dma_errors` | Read, data-write and status-write errors, interrupt lifetime on accepted and rejected restarts with an ACK control, and two-line copies with disjoint and overlapping buffers. The responder makes writes visible on completion. |
 | `dma_torture` | Cached DDR copies, CPU coherence, atomics, completion interrupts, abort and reuse. The bench samples raw APLIC source 3 across two starts without ACK and checks write completion before the second source read in both overlap directions and a disjoint copy. |
 

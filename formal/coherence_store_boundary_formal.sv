@@ -34,7 +34,10 @@ module coherence_store_boundary_formal #(
     parameter bit PROBE_READ_FIRST = 1'b0,
     parameter bit COVER_PROBE_KEPT = 1'b0,
     parameter int unsigned MODE = 0,
-    parameter int unsigned SECTOR_CASE = 2
+    parameter int unsigned SECTOR_CASE = 2,
+    // 0 checks the entire completion, 1 checks its identity, and 2 checks
+    // its status and write-done bit.
+    parameter int unsigned HOME_COMPLETION_CHECK = 0
 ) (
     input logic i_clk
 );
@@ -722,8 +725,25 @@ module coherence_store_boundary_formal #(
   coh_u_t release_message;
   assign demand = l1_d[0];
   if (!FOUR_STORES) begin : gen_serial_home
-    coh_c_t completion;
+    coh_c_t completion, expected_completion;
+    localparam int unsigned CompletionResultBits = $bits(
+        completion.status
+    ) + $bits(
+        completion.write_done
+    );
+    localparam int unsigned CompletionHigh = HOME_COMPLETION_CHECK == 2 ?
+        CompletionResultBits - 1 : $bits(
+        completion
+    ) - 1;
+    localparam int unsigned CompletionLow = HOME_COMPLETION_CHECK == 1 ? CompletionResultBits : 0;
     assign completion = l1_c[0];
+    assign expected_completion = {
+      demand_q.q,
+      6'd1,
+      demand_q.addr,
+      coherence_pkg::Consumed,
+      (demand_q.opcode != coherence_pkg::GetS)
+    };
     assign reverse_store_grant = 1'b0;
     assign home_live = Misses'(home_live_q);
     assign home_d_ready = {{(Misses - 1) {1'b1}}, (!home_live_q && permit_d)};
@@ -758,8 +778,8 @@ module coherence_store_boundary_formal #(
         if (l1_c_valid[0] && permit_c) begin
           p_home_consume_state : assert (home_live_q && granted_q && !complete_q);
           p_home_completion_id :
-          assert (completion == {demand_q.q, 6'd1, demand_q.addr,
-              coherence_pkg::Consumed, (demand_q.opcode != coherence_pkg::GetS)});
+          assert (completion[CompletionHigh:CompletionLow] ==
+              expected_completion[CompletionHigh:CompletionLow]);
           complete_q <= 1;
         end
         if (home_u_valid && l1_u_ready) begin
