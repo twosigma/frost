@@ -7106,7 +7106,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "uart_mmio_repro": CocotbRunConfig(
         python_test_module="cocotb_tests.test_uart_mmio_repro",
         hdl_toplevel_module="frost",
-        description="UART empty reads, 16550 FIFO clears, break status and interrupt priority",
+        description=(
+            "UART empty reads, 16550 FIFO clears, break interrupt priority and "
+            "acknowledgement reset"
+        ),
         include_in_pytest=False,
         extra_env=(("FROST_FULL_VISIBILITY", "1"),),
         verilator_extra_args=(
