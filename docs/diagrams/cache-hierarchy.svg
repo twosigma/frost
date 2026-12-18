@@ -12,14 +12,15 @@
     side array and Sv39 pointer-walk-cache PTW over two ReadOncePTW bridge
     slots, and an eight-ID coherent hart line client shared by the vector
     memory unit (six IDs) and the misaligned-access engine (two IDs). Coherent
-    channels (D, C, G, U, P, R, W, WA) join the hart to frost_cluster_memory,
-    where 4:1 D and C arbiters combine hart cache requests, eight-slot coherent
-    DMA ingress (NIC, DMA test engine and Svpbmt uncached DDR alias), a
-    coherent prefetch agent tracking four data and two instruction streams
+    channels (D, C, G, U, P, R, W, WA) join the hart to frost_cluster_memory.
+    The D path can bypass arbitration for eligible hart cache requests and the
+    C path uses a four-port arbiter. Each path serves the hart cache, eight-slot
+    coherent DMA ingress (NIC, DMA test engine and Svpbmt uncached DDR alias),
+    a coherent prefetch agent tracking four data and two instruction streams
     (three data and one instruction request in flight, paused during DMA), and
-    the hart line client into the 2 MiB four-way UltraRAM L2 coherence home
-    (64-byte lines, eight fills with two reserved for demand, two writeback
-    slots). The home orders sectors, probes L1D, merges dirty replies, recalls
+    the hart line client. The 2 MiB four-way UltraRAM L2 coherence home uses
+    64-byte lines, eight fills with two reserved for demand and two writeback
+    slots. The home orders sectors, probes L1D, merges dirty replies, recalls
     victims and issues load-queue cuts, then feeds cpu_memory_fabric (which
     combines L2 lines with narrow uncached traffic on a 512-bit AXI4 master)
     and DDR4 at 0x80000000. Section 02 shows the line-cache component hierarchy
@@ -38,8 +39,9 @@
     Source map (paths relative to the repository root):
       hw/rtl/cpu_top/{cpu_top,frost_hart,frost_cluster_memory}.sv:
         production coherent CPU cache integration, fetch_provider, hart line
-        client, DMA ingress, coherent prefetch agent, D/C arbiters, L2 home and
-        cpu_memory_fabric.
+        client, DMA ingress, coherent prefetch agent, L2 home and cpu_memory_fabric.
+      hw/rtl/lib/cache/{coherence_d_fast_path,coherence_d_arbiter}.sv:
+        four D sources with a hart bypass, four-port C arbiter.
       hw/rtl/lib/cache/coherent_hart_cache.sv:
         private L1D, read-only L1I (2 miss slots, flash invalidate), IF/PTW
         bridges and Zicbom CMO requester.
@@ -177,13 +179,13 @@
   <path d="M 118 676 V 366" class="probe" marker-start="url(#probe-arrow)" marker-end="url(#probe-arrow)"/>
   <text x="98" y="522" class="xs accent-gold center" transform="rotate(-90 98 522)">P / R / W / WA · L1D probes &amp; PutM</text>
 
-  <!-- Hart-cache D/C trunk joining L1D, L1I bridge and PTW bridge down into 4:1 D & C arbiters. -->
+  <!-- Hart-cache D/C trunk joining L1D, L1I bridge and PTW bridge to the cluster D/C paths. -->
   <path d="M 240 364 V 572" class="link" marker-end="url(#mem-arrow)"/>
   <path d="M 463 364 V 396 H 240" class="link"/>
   <path d="M 737 364 V 396 H 463" class="link"/>
   <text x="252" y="414" class="xs accent-mint">D / C (hart cache)</text>
 
-  <!-- Hart line client D/C path straight down into 4:1 D & C arbiters. -->
+  <!-- Hart line client D/C link into the cluster D/C paths. -->
   <path d="M 1011 364 V 572" class="link" marker-end="url(#mem-arrow)"/>
   <text x="1024" y="414" class="xs accent-mint">D / C (line client)</text>
 
@@ -202,9 +204,9 @@
   <path d="M 452 548 V 572" class="link" marker-end="url(#mem-arrow)"/>
   <path d="M 792 548 V 572" class="link" marker-end="url(#mem-arrow)"/>
 
-  <!-- 4:1 D & C arbiters (coherence_d_arbiter). -->
+  <!-- D arbitration with a hart bypass and four-port C arbitration. -->
   <rect x="196" y="572" width="872" height="66" rx="12" class="arbiter"/>
-  <text x="632" y="600" class="label center">4:1 D &amp; C arbiters · coherence_d_arbiter</text>
+  <text x="632" y="600" class="label center">D · coherence_d_fast_path (4:1 + hart bypass) | C · coherence_d_arbiter (4:1)</text>
   <text x="632" y="624" class="xs center">Hart cache (L1D / L1I / PTW / CMO) · DMA (8) · Prefetch (4) · Hart line client (8)  |  G / U route by q</text>
 
   <!-- Purple training feedback from L2 home (o_accepted + o_prefetch_room) to prefetch agent. -->
@@ -212,7 +214,7 @@
   <path d="M 444 676 V 656 H 1094 V 448 H 892 V 460" class="train" marker-end="url(#pf-arrow)"/>
   <text x="1120" y="556" class="xs accent-violet center" transform="rotate(-90 1120 556)">D accept + room</text>
 
-  <!-- Arbiter down into L2 coherence home. -->
+  <!-- D/C paths into the L2 coherence home. -->
   <path d="M 276 638 V 676" class="link" marker-end="url(#mem-arrow)"/>
   <text x="290" y="662" class="xs accent-mint">D / C</text>
 
