@@ -40,7 +40,8 @@
  *     one ASID, with neither flushes everything;
  *   - a changed PTE is seen after the page's SFENCE.VMA;
  *   - ASID 0x1FF (the top of the range) works and satp reads it back;
- *   - the ITLB follows the same rules (a per-ASID code page);
+ *   - the ITLB follows the same rules (a per-ASID code page, entered and left
+ *     with SRET inside the walk-counter windows);
  *   - Svvptc immediate retry: with a leaf PTE invalid (V=0) and never cached,
  *     storing a valid leaf PTE and accessing the page in the very next
  *     instruction (both for a data load and for an instruction fetch), with a
@@ -202,12 +203,27 @@ __asm__(".section .text\n"
     "    sd   a0, " #v "*8(s1)\n"                                                                  \
     "    sd   t1, " #w "*8(s1)\n"
 
-/* Include the translation change in the counter window: a predicted call can
- * fetch its target before the instruction preceding the JALR retires. The
- * caller and return site share a global mapping in every address space. */
-#define CALL_AFTER(change, v, w)                                                                   \
-    "    csrr t0, 0xC05\n" change "    jalr t6, 0(s3)\n"                                           \
-    "    csrr t1, 0xC05\n"                                                                         \
+/* CALL_AFTER(change, entry, v, w): sample the ITLB walk counter (hpmcounter5), apply the
+ * translation change, call the code page at the address in the register `entry`, and store
+ * a0 at s1 + 8 * v and the walks the interval caused at s1 + 8 * w. The change is inside
+ * the interval so that any walk it provokes is counted.
+ *
+ * The call and the return are both SRET (SPP = S, sepc = target), not JALR: a JALR takes
+ * its fetch target from the indirect-target predictor, and in simulation that predictor's
+ * RAM can power up holding any entry. A wrong-path fetch of such a target starts an ITLB
+ * walk for an unrelated page, which the counter cannot tell apart from a walk for the code
+ * page. SRET has no predicted target, so the only pages fetched in the interval are this
+ * body's and the code page. The caller and the return site share a global mapping in every
+ * address space. SRET clears SPP, so s11 (SPP) sets it again before each one.
+ *
+ * A's windows enter the code page at its tail (a1 = VA_CODE + 12) and B's at its start (s3),
+ * so no window runs the JALR at VA_CODE + 4 or any other indirect jump. */
+#define CALL_AFTER(change, entry, v, w)                                                            \
+    "    csrr t0, 0xC05\n" change "    la   t6, 8f\n"                                              \
+    "    csrw sepc, " entry "\n"                                                                   \
+    "    csrs sstatus, s11\n"                                                                      \
+    "    sret\n"                                                                                   \
+    "8:  csrr t1, 0xC05\n"                                                                         \
     "    sub  t1, t1, t0\n"                                                                        \
     "    sd   a0, " #v "*8(s1)\n"                                                                  \
     "    sd   t1, " #w "*8(s1)\n"
@@ -232,6 +248,8 @@ __asm__(".section .text\n"
         "asid_s_body:\n"
         "    li   a6, 1\n"
         "    li   a7, 2\n"
+        "    li   s11, 0x100\n" /* sstatus.SPP, set before each SRET in CALL_AFTER */
+        "    addi a1, s3, 12\n" /* the code page's JALR-free tail, VA_CODE + 12 */
         /* A: cold loads walk. */
         "    csrw satp, s4\n"
         "    sfence.vma\n"
@@ -302,16 +320,17 @@ __asm__(".section .text\n"
         /* The ITLB follows the same rules: a per-ASID code page. */
         "    csrw satp, s4\n"
         /* Invalidate only the code page, leaving the caller's translation hot. */
-        CALL_AFTER("    sfence.vma s3, zero\n", 45, 46)
+        CALL_AFTER("    sfence.vma s3, zero\n", "a1", 45, 46)
         /* Train the non-return JALR at VA_CODE + 4 in A. The same PC in B
-         * holds an addi, and the old target in B produces a different result. */
+         * holds an addi, and the old target in B produces a different result.
+         * Only this loop runs that JALR; the counter windows use SRET. */
         "    li t3, 64\n"
         "8:  jalr t6, 0(s3)\n"
         "    addi t3, t3, -1\n"
         "    bnez t3, 8b\n"
-        CALL_AFTER("    csrw satp, s5\n", 47, 48)
-        CALL_AFTER("    csrw satp, s4\n", 49, 50)
-        CALL_AFTER("    sfence.vma zero, a6\n", 51, 52)
+        CALL_AFTER("    csrw satp, s5\n", "s3", 47, 48)
+        CALL_AFTER("    csrw satp, s4\n", "a1", 49, 50)
+        CALL_AFTER("    sfence.vma zero, a6\n", "a1", 51, 52)
         /* Context switches: two address spaces of 32 pages each, entered by ASID
          * alone, then with the SFENCE.VMA an ASID-less kernel would run. */
         "    li   s10, 0xC0008000\n"
@@ -527,6 +546,15 @@ build_space(unsigned long root, unsigned long x_pa, unsigned long code_pa, unsig
         l0[2] = PTE_PPN(code_pa) | PTE_V | PTE_R | PTE_X | PTE_A;
 }
 
+/* Code-page exit at +16 of both images: sepc = t6, then SRET. SRET clears SPP, so s11 (SPP)
+ * sets it again first. */
+static void write_exit(volatile uint32_t *tail)
+{
+    tail[0] = 0x141f9073; /* csrw sepc, t6 */
+    tail[1] = 0x100da073; /* csrs sstatus, s11 */
+    tail[2] = 0x10200073; /* sret */
+}
+
 int main(void)
 {
     int ok = 1;
@@ -554,19 +582,22 @@ int main(void)
     *(volatile unsigned long *) PA_XA2 = 0xA3;
     *(volatile unsigned long *) PA_G = 0x6C;
     *(volatile unsigned long *) PA_SD = 0x5D;
-    /* Two images of VA_CODE. At +4, A jumps to +12; B increments a0. */
+    /* Two images of VA_CODE. At +4, A jumps to +12; B increments a0. B's +12, where A's
+     * JALR lands, loads a different value, so a stale target is visible in the result.
+     * Both leave through SRET, which needs no predicted target, back to t6.
+     * A's +12 is also the entry the walk windows use: it holds no JALR. */
     volatile uint32_t *code_a = (volatile uint32_t *) PA_CA;
     volatile uint32_t *code_b = (volatile uint32_t *) PA_CB;
     code_a[0] = 0x00000e97; /* auipc t4, 0 */
     code_a[1] = 0x00ce8067; /* jalr zero, 12(t4) */
-    code_a[2] = 0x000f8067; /* jr t6 */
+    code_a[2] = 0x0080006f; /* j +8 (not reached: the JALR skips it) */
     code_a[3] = 0x01100513; /* li a0, 0x11 */
-    code_a[4] = 0x000f8067; /* jr t6 */
     code_b[0] = 0x02100513; /* li a0, 0x21 */
     code_b[1] = 0x00150513; /* addi a0, a0, 1 */
-    code_b[2] = 0x000f8067; /* jr t6 */
-    code_b[3] = 0x01100513; /* li a0, 0x11 */
-    code_b[4] = 0x000f8067; /* jr t6 */
+    code_b[2] = 0x0080006f; /* j +8 (skips A's target) */
+    code_b[3] = 0x04400513; /* li a0, 0x44 */
+    write_exit(&code_a[4]);
+    write_exit(&code_b[4]);
     ((volatile uint32_t *) PA_SI)[0] = 0x03300513;
     ((volatile uint32_t *) PA_SI)[1] = 0x000F8067;
     g_svvptc_pte[0] = PTE_PPN(PA_SD) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;
