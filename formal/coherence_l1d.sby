@@ -482,9 +482,10 @@ zsingle: smtbmc boolector
 zlook: smtbmc boolector
 zstreamline: abc bmc3 -g
 upperglucose: abc bmc3 -g
-zprogress: smtbmc boolector
+# Unroll the scheduled covers directly in BTOR2, keeping every frame from reset.
+zprogress: btor btormc
 coh_l1d_zero_stream_bmc: abc bmc3 -c
-zrequestcover: smtbmc boolector
+zrequestcover: btor btormc
 fsingle: smtbmc boolector
 flook: smtbmc boolector
 fwcover: smtbmc boolector

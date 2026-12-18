@@ -5770,8 +5770,8 @@ module coherence_l1d #(
 `endif
 `ifdef L1D_ZERO_SCHEDULE
   // A scalar store makes the first zero's lower sector a Modified hit. Hold
-  // its twin's grant until the buffer is full with that twin, conflicting
-  // scalar stores and a lower zero awaiting its twin.
+  // its twin's grant while scalar stores to successive lines in the same page
+  // retain deep credit and fill the buffer up to a lower zero awaiting its twin.
   // Only public inputs are constrained; the controller and arrays run from reset.
   (* anyconst *) logic f_wrap_same;
   logic [StoreCountBits-1:0] f_wrap_writes_q;
@@ -5839,11 +5839,11 @@ module coherence_l1d #(
     assign f_wrap_c_addr[ep] = c.addr;
     assign f_wrap_c_tid[ep] = c.tid;
   end
-  assign f_wrap_target = ADDR_WIDTH'(f_wrap_same ? 32'h80000000 : 32'h800000c0);
+  assign f_wrap_target = ADDR_WIDTH'(f_wrap_same ? 32'h80000000 : 32'h800001c0);
   always_comb begin
     f_wrap_address = f_wrap_writes_q <= StoreCountBits'(1) ? ADDR_WIDTH'(32'h80000000) :
         f_wrap_writes_q < StoreCountBits'(STORE_RECORDS) ?
-        ADDR_WIDTH'(32'h80000000) + (ADDR_WIDTH'(f_wrap_writes_q - StoreCountBits'(1)) << 19) :
+        ADDR_WIDTH'(32'h80000000) + (ADDR_WIDTH'(f_wrap_writes_q - StoreCountBits'(1)) << 6) :
         f_wrap_target;
     f_wrap_write = active && store_launch_ready_q &&
         f_wrap_writes_q < StoreCountBits'(STORE_RECORDS + 1) &&
