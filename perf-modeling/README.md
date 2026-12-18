@@ -223,7 +223,11 @@ retains the validated UART report and the event trace's SHA-256 digest.
 
 Use the commit recorded in the event header if checking a different capture.
 For an aggregate-only comparison, `--model-run` records cycle and retirement
-deltas. The baseline and counter inputs enable the checks described under
+deltas. Generic comparisons require a `benchmark` label in the event header
+or the capture's manifest. CoreMark requires a manifest with validated UART
+output and a matching trace digest. Event validation accepts unlabeled traces
+without a model run, baseline or manifest.
+The baseline and counter inputs enable the checks described under
 [Calibration Check in CI](#calibration-check-in-ci).
 
 ---

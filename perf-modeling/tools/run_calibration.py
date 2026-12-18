@@ -20,6 +20,7 @@ baseline (perf-modeling/calibration/ci_baseline.json): print the model's and
 the RTL's figures and their deltas, and exit with 1 if a required event
 class is missing, the trace disagrees with --counters or --manifest, or the
 model's IPC differs from the RTL's by more than the baseline's tolerance.
+Generic comparisons require the trace or its manifest to identify the benchmark.
 CoreMark comparisons require the capture's UART validation evidence.
 With --refresh as well, a passing check rewrites the baseline's figures.
 """
@@ -191,12 +192,19 @@ def main() -> int:
     baseline = _read_json(args.baseline) if args.baseline else None
     manifest = _read_json(args.manifest) if args.manifest else None
     model = _read_json(args.model_run) if args.model_run else None
-    if (
-        events[0].get("benchmark") == "coremark"
-        or (baseline and baseline["benchmark"] == "coremark")
-        or (manifest and manifest.get("benchmark") == "coremark")
-        or (model and model.get("workload") in ("coremark", "coremark_bram"))
-    ):
+    trace_benchmark = events[0].get("benchmark")
+    manifest_benchmark = manifest.get("benchmark") if manifest else None
+    workloads = (
+        trace_benchmark,
+        manifest_benchmark,
+        baseline.get("benchmark") if baseline else None,
+        baseline.get("model_workload") if baseline else None,
+        model.get("workload") if model else None,
+    )
+    if any(
+        isinstance(name, str) and name.strip().lower() in ("coremark", "coremark_bram")
+        for name in workloads
+    ) or (manifest is not None and "coremark_uart" in manifest):
         if manifest is None or not isinstance(manifest.get("coremark_uart"), str):
             raise SystemExit(
                 "CoreMark comparison requires a manifest with validated UART output"
@@ -209,6 +217,13 @@ def main() -> int:
             parse_coremark_reports(manifest["coremark_uart"])
         except ValueError as error:
             raise SystemExit(f"CoreMark validation failed: {error}") from error
+    elif (args.model_run or args.baseline) and not any(
+        isinstance(name, str) and name.strip()
+        for name in (trace_benchmark, manifest_benchmark)
+    ):
+        raise SystemExit(
+            "Calibration comparison requires a trace benchmark label or a capture manifest with a benchmark label"
+        )
     if baseline and baseline["model_workload"] == "coremark_bram":
         if not args.instructions or manifest is None or args.model_run:
             raise SystemExit(

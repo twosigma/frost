@@ -43,6 +43,7 @@ from typing import Any
 import pytest
 
 from raytrace_uart import RENDERS, check_frame
+from test_coremark_sweep import invalid_native_reports
 from test_coremark_sweep import report as coremark_report
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -276,8 +277,8 @@ def _stats_line(
     )
 
 
-COREMARK_OK = coremark_report(iterations=3, ticks=660000).replace("\n", "\r\n")
-COREMARK_ONE_ITERATION = coremark_report(ticks=213390).replace("\n", "\r\n")
+COREMARK_OK = ("\n" + coremark_report(iterations=3, ticks=660000)).replace("\n", "\r\n")
+COREMARK_ONE_ITERATION = ("\n" + coremark_report(ticks=213390)).replace("\n", "\r\n")
 
 
 def _stage(
@@ -838,6 +839,7 @@ COREMARK_VARIANTS = {
     ),
     "partial_ticks": (COREMARK_OK.replace("660000", "660000?"), 0),
     "error_text": (COREMARK_OK.replace("<<PASS>>", "ERROR! crclist\r\n<<PASS>>"), 0),
+    **{name: (log, 0) for name, log in invalid_native_reports(COREMARK_OK).items()},
 }
 
 
@@ -845,7 +847,7 @@ COREMARK_VARIANTS = {
 def test_coremark_success_needs_clean_exit_marker_and_crcs(
     frost_show: Path, tmp_path: Path, variant: str
 ) -> None:
-    """Parsed counts and the validation sentence are not enough to report success."""
+    """Success requires a clean exit, matching startup banner, and terminal verdict."""
     text, code = COREMARK_VARIANTS[variant]
     bin_dir, apps = _stage(tmp_path, coremark=text, coremark_exit=code)
     proc = _run_show(frost_show, bin_dir, apps)

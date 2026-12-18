@@ -169,6 +169,21 @@ def _coremark_manifest(
     }
 
 
+def _calibration_command(trace: Path, commit: str, out: Path, *extra: str) -> list[str]:
+    """Build the comparator invocation shared by the CLI tests."""
+    return [
+        sys.executable,
+        str(PERF_MODELING / "tools" / "run_calibration.py"),
+        "--trace",
+        str(trace),
+        "--rtl-commit",
+        commit,
+        "--out",
+        str(out),
+        *extra,
+    ]
+
+
 def test_run_calibration_records_a_sample_trace(tmp_path: Path) -> None:
     """The calibration comparator validates a sample trace against a model run."""
     trace = PERF_MODELING / "traces" / "coremark_head5k.jsonl"
@@ -182,11 +197,7 @@ def test_run_calibration_records_a_sample_trace(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     out = tmp_path / "calibration.json"
-    command = (
-        [sys.executable, str(PERF_MODELING / "tools" / "run_calibration.py")]
-        + ["--trace", str(trace), "--out", str(out), "--rtl-commit", commit]
-        + ["--model-run", str(model_run)]
-    )
+    command = _calibration_command(trace, commit, out, "--model-run", str(model_run))
     missing = subprocess.run(command, capture_output=True, text=True, timeout=120)
     assert missing.returncode == 1 and "requires a manifest" in missing.stderr
     assert not out.exists()
@@ -198,7 +209,77 @@ def test_run_calibration_records_a_sample_trace(tmp_path: Path) -> None:
     assert record["observed"]["event_counts"]["dispatch"] > 0
 
 
-def _write_trace(path: Path, cycles: int, retired: int, events: set[str]) -> None:
+def test_run_calibration_rejects_unidentified_archived_comparison(
+    tmp_path: Path,
+) -> None:
+    """Require capture identity before comparing the archived CoreMark trace."""
+    trace = tmp_path / "events.jsonl"
+    trace.write_bytes((PERF_MODELING / "traces/coremark_head5k.jsonl").read_bytes())
+    meta = trace_contract.read_trace(trace)[0]
+    assert "benchmark" not in meta
+    model_run = tmp_path / "model.json"
+    run = _stored("coremark/model_coremark_output.json")
+    run["workload"] = "tomasulo_perf"
+    model_run.write_text(json.dumps(run))
+    out = tmp_path / "calibration.json"
+    command = _calibration_command(trace, meta["rtl_commit"], out)
+    result = subprocess.run(
+        command + ["--model-run", str(model_run)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert (
+        result.returncode == 1 and "requires a trace benchmark label" in result.stderr
+    )
+    assert not result.stdout and not out.exists()
+
+    subprocess.run(command, check=True, timeout=120)
+    record = json.loads(out.read_text())
+    assert record["status"] == "trace-valid"
+    assert record["model"] is None
+
+
+@pytest.mark.parametrize("identity", ["trace", "manifest"])
+def test_run_calibration_compares_identified_generic_trace(
+    tmp_path: Path, identity: str
+) -> None:
+    """Generic comparison accepts workload identity from either capture input."""
+    trace = tmp_path / "events.jsonl"
+    benchmark = "tomasulo_perf"
+    _write_trace(
+        trace,
+        100,
+        90,
+        {"dispatch"},
+        benchmark=benchmark if identity == "trace" else None,
+    )
+    model_run = tmp_path / "model.json"
+    model_run.write_text(
+        json.dumps({"workload": benchmark, "cycles": 95, "retired": 90})
+    )
+    out = tmp_path / "calibration.json"
+    command = _calibration_command(trace, "abc", out, "--model-run", str(model_run))
+    if identity == "manifest":
+        manifest = tmp_path / "manifest.json"
+        manifest.write_text(json.dumps({"benchmark": benchmark}))
+        command += ["--manifest", str(manifest)]
+
+    subprocess.run(command, check=True, timeout=120)
+    record = json.loads(out.read_text())
+    assert record["status"] == "comparison-recorded"
+    assert record["cycle_delta"] == 5
+    assert record["retired_uop_delta"] == 0
+
+
+def _write_trace(
+    path: Path,
+    cycles: int,
+    retired: int,
+    events: set[str],
+    *,
+    benchmark: str | None = None,
+) -> None:
     """Write a trace of cycles cycles that retires one micro-op in each of the first retired.
 
     Its records are the events named in events: dispatch, one each cycle,
@@ -214,6 +295,8 @@ def _write_trace(path: Path, cycles: int, retired: int, events: set[str]) -> Non
             "memory_configuration": "axi_behavioral_memory",
         }
     ]
+    if benchmark is not None:
+        rows[0]["benchmark"] = benchmark
     if "axi" in events:
         rows.append(
             {
@@ -286,10 +369,18 @@ def _check(
     model_run = tmp_path / "model.json"
     model_run.write_text(json.dumps({"cycles": 100, "retired": 100}), encoding="utf-8")
     return subprocess.run(
-        [sys.executable, str(PERF_MODELING / "tools" / "run_calibration.py")]
-        + ["--trace", str(trace), "--rtl-commit", "abc", "--model-run", str(model_run)]
-        + ["--baseline", str(tmp_path / "baseline.json"), "--manifest", str(manifest)]
-        + ["--out", str(tmp_path / "record.json"), *extra],
+        _calibration_command(
+            trace,
+            "abc",
+            tmp_path / "record.json",
+            "--model-run",
+            str(model_run),
+            "--baseline",
+            str(tmp_path / "baseline.json"),
+            "--manifest",
+            str(manifest),
+            *extra,
+        ),
         capture_output=True,
         text=True,
         timeout=120,
