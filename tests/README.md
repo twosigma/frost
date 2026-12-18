@@ -1180,11 +1180,14 @@ for the limits that retirement and recovery impose on a running program.
 The portable and Xilinx `data_mem_response_mux` benches check that a parked
 load keeps its address and slot ID through serialized SQ and AMO writes
 and while the cached adapter finishes an outstanding write. Randomized
-traffic holds a cached AMO's request through its completion edge.
+traffic holds a cached AMO's request through its completion edge and
+requires both `0x0F` and `0xF0` AMO.W strobes on BRAM and cached writes.
 
 The `cpu_axi_master` bench checks admission while old responses drain after
 CPU reset. A request needs a drain mark, a free ID, and an available issue
-slot during the drain. A stale ID stays blocked until its response arrives.
+slot during the drain. Directed cases stall marked requests behind AR, AW,
+and W independently and retire B while a stale read remains outstanding.
+A stale ID stays blocked until its response arrives.
 
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
@@ -4627,13 +4630,15 @@ induction rejection) and clearing the allocation-time `older_amo_dep_d` rebuild.
 and each stage that assumes them, must fail `p_route_path_request` with a
 counterexample, so the assumed facts do not hide either bug. Both bugs fail
 `coherence_l1d_link:s1_path_prove` and `s1_controller_prove` and
-`coherence_l1d_home:path_prove` and `prove`. The first lets every read kind,
-not only loads, raise the hit-path request. The second lets the response port
-free the slot of a request kept through a non-read lookup, which nothing has
-answered. Where a stage's induction base case is too short to reach the bug
-(the home stages for the first bug, which fails at step 3; every stage for the
-second, which fails at step 8), the case runs that stage's own premises and
-targets as a bounded check deep enough to reach it.
+`coherence_l1d_home:path_prove` and `prove`. The direct `prove` task checks
+the path request alongside the home premises and uses the other conclusion
+groups' previous-cycle checks. The first bug lets every read kind raise the
+hit-path request. The second lets the response port free the slot of an
+unanswered request held through a non-read lookup. The first bug fails at
+step 3, beyond the direct home stages' reset base cases. The second fails at
+step 8, beyond every stage's reset base case. In those cases, the test keeps
+the stage's premises and targets and runs a bounded check deep enough to
+reach the bug.
 
 `test_coherence_l1d_lemma_mutations.py` plants bugs in the store buffer
 against the helper lemmas that the one-endpoint zero-line, full-line and

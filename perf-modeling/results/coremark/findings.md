@@ -111,7 +111,7 @@ This archived comparison uses the synthetic CoreMark workload in
    - `perf-modeling/results/coremark/pipeline_counters.json`: Aggregated stall, occupancy, dispatch, and AXI distribution metrics.
    - `perf-modeling/results/coremark/calibration.json`: Formatted calibration delta and contract validation record.
    - `perf-modeling/results/coremark_optimization_report.md`: Synthetic DDR
-     sensitivity study. Its `Speedup` column reports cycles saved as a
-     percentage of the reference cycle count. The latency variants change the
+     sensitivity study. Its `Modeled cycles saved (%)` column divides cycles
+     saved by the modeled baseline cycle count. The latency variants change the
      assumed 80-cycle DDR setting. The 48-entry model ROB would require
      different wrap and full detection in the RTL's power-of-two pointer scheme.

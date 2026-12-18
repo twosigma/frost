@@ -383,6 +383,7 @@ async def test_randomized_exact_cycle_router_pair(dut: Any) -> None:
     await pair.reset()
     rng = random.Random(0x5EA064)
     ram_addresses = (FAST_ADDR, FAST_ADDR + 8, CACHED_ADDR, CACHED_ADDR + 8)
+    amo_word_addresses = (*ram_addresses, *(addr + 4 for addr in ram_addresses))
     addresses = (*ram_addresses, FIFO_ADDR, FIFO_ADDR + 4, FIFO_ADDR - 4, 0x50001234)
     coverage = dict.fromkeys(
         (
@@ -396,6 +397,10 @@ async def test_randomized_exact_cycle_router_pair(dut: Any) -> None:
             "amo_stall",
             "cached_write_stall",
             "cached_amo_done",
+            "bram_amo_w_0f",
+            "bram_amo_w_f0",
+            "cached_amo_w_0f",
+            "cached_amo_w_f0",
         ),
         0,
     )
@@ -413,10 +418,11 @@ async def test_randomized_exact_cycle_router_pair(dut: Any) -> None:
         write_available = not reset and amo_request is None and not cached_write_cycles
         sq_write = write_available and not sq_empty and rng.randrange(4) == 0
         if write_available and sq_empty and rng.randrange(5) == 0:
+            amo_is_dword = rng.randrange(2)
             amo_request = (
-                rng.choice(ram_addresses),
+                rng.choice(ram_addresses if amo_is_dword else amo_word_addresses),
                 rng.getrandbits(64),
-                rng.randrange(2),
+                amo_is_dword,
             )
         amo_addr, amo_data, amo_is_dword = amo_request or (0, 0, 0)
         cached_write_inflight = cached_write_cycles > 1
@@ -467,6 +473,20 @@ async def test_randomized_exact_cycle_router_pair(dut: Any) -> None:
             stalled and cached_write_inflight and amo_request is None
         )
         coverage["cached_amo_done"] += cached_write_done and out["amo_mem_write_done"]
+        if not reset and amo_request is not None and not amo_is_dword:
+            bram_strobe = out["data_mem_bram_byte_wr_en"]
+            cached_strobe = out["data_mem_cached_byte_wr_en"]
+            expected_strobe = 0xF0 if amo_addr & 4 else 0x0F
+            if amo_addr >= 0x80000000:
+                assert bram_strobe == 0
+                # Cached AMOs strobe only on launch.
+                assert cached_strobe in (0, expected_strobe)
+            else:
+                assert bram_strobe == expected_strobe and cached_strobe == 0
+            coverage["bram_amo_w_0f"] += bram_strobe == 0x0F
+            coverage["bram_amo_w_f0"] += bram_strobe == 0xF0
+            coverage["cached_amo_w_0f"] += cached_strobe == 0x0F
+            coverage["cached_amo_w_f0"] += cached_strobe == 0xF0
         await pair.edge()
         if reset or out["amo_mem_write_done"]:
             amo_request = None
