@@ -59,6 +59,7 @@ from native_result import (  # noqa: E402
     require,
 )
 from sw.apps.coremark_report import parse_coremark_simulation_reports  # noqa: E402
+from test_coremark_sweep import invalid_native_reports  # noqa: E402
 
 
 ROOT_README = REPO_ROOT / "README.md"
@@ -2098,6 +2099,7 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
         report.replace("0x1fd7", "0x1fd70"),
         report.replace("<<PASS>>", "embedded<<PASS>>"),
         report.replace("Baremetal", "extra\r\nBaremetal"),
+        *invalid_native_reports(report).values(),
     ):
         reject_save("invalid_verdict", corrupt, "--expect", "coremark")
     run("invalid_verdict", 1, "bogus<<PASS>>")

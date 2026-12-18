@@ -833,6 +833,7 @@ class TomasuloInterface:
         self.dut.i_coherent_sc_pending.value = 0
         self.dut.i_coherent_atomic_live.value = 0
         self.dut.i_coherent_block_valid.value = 0
+        self.dut.i_coherent_block_word_mask.value = (1 << 64) - 1
         self.dut.i_coherent_block_addr.value = 0
         self.dut.i_coherent_cut_hold.value = 0
         self.dut.i_coherent_atomic_protected.value = int(not self.model_coherent_cache)

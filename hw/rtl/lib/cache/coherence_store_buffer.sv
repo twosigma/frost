@@ -60,6 +60,8 @@ module coherence_store_buffer #(
     // queue's claim, registered with the last write or presented with this
     // cycle's write), so a full buffer still grants credit for it.
     input logic i_merge_claim = 1'b0,
+    // The head record's lookup found no Modified line (registered).
+    input logic i_head_miss = 1'b0,
     // Selected-record index for reading its stored byte mask (GetM payload).
     input logic [IndexBits-1:0] i_read_index = '0,
     output logic o_ready,
@@ -74,6 +76,8 @@ module coherence_store_buffer #(
     // Keep this priority on the data input instead of a combined enable.
     (* extract_reset = "no", extract_enable = "no" *) output logic [RECORDS-1:0] o_acquired,
     output logic [RECORDS-1:0][ADDR_WIDTH-1:0] o_addr,
+    // Valid with o_valid. Each bit covers one word in the sector.
+    output logic [RECORDS-1:0][7:0] o_block_word_mask,
     output logic [255:0] o_head_data,
     output logic [31:0] o_head_mask,
     output logic [31:0] o_read_mask,
@@ -131,6 +135,13 @@ module coherence_store_buffer #(
   // other sector: the new upper sector of a lower record.
   wire alloc_upper = o_count != 0 && !zero_in && i_addr[5] && !youngest_addr_q[0] &&
       youngest_addr_q[SectorBits-1:1] == i_addr[ADDR_WIDTH-1:6];
+  // Compare 64-byte lines within one 4 KiB page. The step wraps within
+  // that page, so its last line followed by its first also counts as a run.
+  localparam int unsigned LineBits = ADDR_WIDTH - 6;
+  localparam int unsigned StepBits = LineBits < 6 ? LineBits : 6;
+  wire [StepBits-1:0] line_step = i_addr[6+:StepBits] - youngest_addr_q[1+:StepBits];
+  wire continues = line_step <= StepBits'(1) &&
+      (i_addr[ADDR_WIDTH-1:6] >> StepBits) == (youngest_addr_q[SectorBits-1:1] >> StepBits);
   logic [ADDR_WIDTH-1:0] twin_addr_q;
   logic [TAG_BITS-1:0] twin_tag_q;
   assign youngest = next_q - IndexBits'(1);
@@ -187,9 +198,33 @@ module coherence_store_buffer #(
   // and holding one write.
   // The arriving strobe selects between the two precomputed space decisions.
   (* keep = "true" *) wire space_idle, space_after_push;
-  assign space_idle = !twin_pending && o_count < CountBits'(RECORDS);
-  assign space_after_push = space_idle && !zero_in &&
-      (o_count != CountBits'(RECORDS - 1) || (FULL_LINE && i_merge_claim));
+  // Keep scattered stores where they can forward while older misses delay
+  // installation. A claim or the last allocation's run bit permits deeper
+  // credit. Only the idle case can use the youngest record's full flag, as
+  // an arriving write may change it. Keep the address compare off o_ready.
+  // Each head miss restarts the interval of 1,024 quiet cycles.
+  localparam int unsigned ShallowRecords = RECORDS < 4 ? RECORDS : 4;
+  localparam int unsigned QuietBits = 10;
+  logic run_q, quiet_q;
+  logic [QuietBits-1:0] quiet_count_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      run_q <= 1'b0;
+      quiet_q <= 1'b1;
+      quiet_count_q <= '0;
+    end else begin
+      if (allocate) run_q <= continues;
+      quiet_q <= !i_head_miss && (quiet_q || &quiet_count_q);
+      quiet_count_q <= i_head_miss ? '0 : quiet_count_q + QuietBits'(1);
+    end
+  end
+  wire claim = FULL_LINE && i_merge_claim;
+  wire deep = run_q || quiet_q;
+  assign space_idle = !twin_pending && o_count < CountBits'(RECORDS) &&
+      (o_count < CountBits'(ShallowRecords) || deep || full_q[youngest] || claim);
+  assign space_after_push = !twin_pending && !zero_in && o_count < CountBits'(RECORDS) &&
+      (claim || o_count < CountBits'(ShallowRecords - 1) ||
+       (deep && o_count != CountBits'(RECORDS - 1)));
   assign o_ready = merge_ready || (i_push ? space_after_push : space_idle);
 
   // Payload write path shared across distributed RAMs and youngest trackers.
@@ -249,6 +284,16 @@ module coherence_store_buffer #(
   initial for (int row = 0; row < RECORDS; row++) mask_ram[row] = 32'($urandom);
 `endif
   always_ff @(posedge i_clk) if (payload_we) mask_ram[mask_write_idx] <= next_mask;
+  // Mirror the byte enables at word granularity without adding read ports
+  // to the mask RAM. A combine writes the union, a new record replaces it,
+  // and either half of a zero block writes all ones.
+  for (genvar slot = 0; slot < RECORDS; slot++) begin : gen_block_mask
+    for (genvar lane = 0; lane < 8; lane++) begin : gen_lane
+      always_ff @(posedge i_clk)
+        if (payload_we && mask_write_idx == IndexBits'(slot))
+          o_block_word_mask[slot][lane] <= |next_mask[4*lane+:4];
+    end
+  end
   assign o_head_mask = mask_ram[o_head];
   assign o_read_mask = mask_ram[i_read_index];
 `ifdef COH_MAINT_OWNED
@@ -579,7 +624,11 @@ module coherence_store_buffer #(
               if (o_head_mask[f_byte]) assert (o_head_data[8*f_byte+:8] == f_byte_value_q);
             end
           end
-          assert (o_full[age] == (&mask_ram[age]));
+          // Check the exported summary against the actual byte RAM, including
+          // combines, reuse and both halves of a zero or full-line store.
+          assert (o_full[age] == (&mask_ram[age]) &&
+              o_block_word_mask[age][f_byte[4:2]] ==
+              (|mask_ram[age][{f_byte[4:2], 2'b00}+:4]));
           if (o_twin[age])
             assert (o_addr[age][5] && (o_zero[age] || (FULL_LINE && o_sealed[age] && o_full[age])));
           if (o_zero[age]) begin

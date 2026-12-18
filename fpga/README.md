@@ -76,8 +76,8 @@ the CPU starts when the board's image-reset timer expires (see the
 [board guide](../boards/README.md#jtag-based-software-loading)).
 
 On X3, the single-context CoreMark-PRO score across all nine workloads was
-**116.67** with GCC 16.2.0 and Binutils 2.46.1.
-[PR #879](https://github.com/twosigma/frost/pull/879)
+**120.01** with GCC 16.2.0 and Binutils 2.46.1.
+[PR #1000](https://github.com/twosigma/frost/pull/1000)
 
 | Option | Behavior |
 |--------|----------|
@@ -555,9 +555,12 @@ datapath has no false-path or multicycle exceptions.
 
 The VCU118 constraints do not yet define the JTAG debug clock or constrain
 every endpoint. On VCU118, failures of the clock, internal coverage and
-skew coverage checks produce warnings. These checks will become mandatory
-when the VCU118 constraints define that clock and cover all endpoints.
+skew coverage checks produce warnings. The internal coverage warning lists
+missing results and every check with a nonzero count. These checks will become
+mandatory when the VCU118 constraints define that clock and cover all endpoints.
 
+When resuming from `final.dcp`, the build checks the requested settings against
+the saved netlist configuration before moving the current image.
 After argument validation, starting a build, including a partial run, moves
 the previous image and its companion files to `work/previous-*`. These
 directories can include a full checkpoint and remain until you remove them.
@@ -694,6 +697,8 @@ routing closes timing, the fork writes `final.dcp` and a bitstream even with
 `--debug-ila` adds a Vivado ILA on fetch, translation, commit, and trap
 signals, and writes a probes file beside the bitstream. Combine it with
 `--cpu-clock-div 2` for a faster build.
+With this option, image generation requires the fetch debug core in the
+final checkpoint.
 
 ```bash
 ./fpga/build/build.py x3 --cpu-clock-div 2 --debug-ila

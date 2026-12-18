@@ -1406,6 +1406,14 @@ bool Show::act_raytrace(std::string *failure)
     return true;
 }
 
+bool matches_coremark_startup(std::string_view uart, uint64_t iterations)
+{
+    const std::string banner = "\r\nBaremetal Coremark " + std::to_string(iterations) +
+                               " iterations, assuming 10000 Hz FPGA clock.\r\n";
+    return uart.substr(0, banner.size()) == banner &&
+           uart.find("Baremetal Coremark ", banner.size()) == uart.npos;
+}
+
 bool Show::act_coremark(std::string *failure)
 {
     const std::string app = opt_.apps_dir + "/coremark_bram";
@@ -1443,8 +1451,8 @@ bool Show::act_coremark(std::string *failure)
         return false;
     }
     const auto report = frost_coremark::parse_report(r.uart);
-    if (!report || !report->performance) {
-        *failure = "The CoreMark run failed: its own validation of its results did not pass.";
+    if (!report || !report->performance || !matches_coremark_startup(r.uart, report->iterations)) {
+        *failure = "The CoreMark run failed because its UART report was invalid.";
         return false;
     }
     const uint64_t ticks = report->ticks;
