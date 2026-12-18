@@ -109,7 +109,6 @@ static volatile unsigned long g_epc;
 static volatile unsigned long g_errors;
 static volatile unsigned long g_first_bad;
 static volatile unsigned long g_pages;
-unsigned long g_saved_regs[2];
 
 /* clear_page as Linux 6.12 patches it for a 64-byte block: the order 11, 10,
  * 9 and 8 early exits become nop pairs, leaving sixteen cbo.zero per
@@ -360,6 +359,7 @@ static void workload(void)
 #endif
 }
 
+/* The bounce handler records the trap with t0 and t1 and resumes at mscratch. */
 __attribute__((naked, aligned(4))) static void bounce_handler(void)
 {
     __asm__ volatile("csrr t0, mcause\n"
@@ -378,12 +378,15 @@ __attribute__((naked, aligned(4))) static void bounce_handler(void)
                      "mret\n");
 }
 
+#if !CBO_PAGES_MMODE
+static unsigned long g_saved_regs[2];
+
 __attribute__((noinline)) static void s_entry(void)
 {
     /* Linux 6.12 riscv_user_isa_enable: senvcfg.CBZE for user mode. */
-    __asm__ volatile("csrs 0x10A, %0" : : "r"(1ul << 7));
+    csr_set(0x10A, 1ul << 7);
     workload();
-    __asm__ volatile("ecall");
+    ecall();
     for (;;) {
     }
 }
@@ -417,6 +420,7 @@ static void build_tables(void)
     }
     __asm__ volatile("fence rw, rw" ::: "memory");
 }
+#endif
 
 int main(void)
 {
@@ -436,32 +440,59 @@ int main(void)
     g_cause = CAUSE_ECALL_S;
 #else
     build_tables();
-    csr_set(0x30c, 1ul << 62); /* mstateen0.ENVCFG grants S access to senvcfg. */
-    __asm__ volatile("csrw 0x30A, %0" : : "r"(1ul << 7)); /* menvcfg.CBZE */
-    __asm__ volatile("csrw satp, %0\n sfence.vma" : : "r"(SATP_SV39 | (PT_ROOT >> 12)));
-    /* S never returns: the trap comes back to the continuation, which
-     * restores sp and s0; the other callee-saved registers are clobbered. */
-    __asm__ volatile(
-        "la   t0, g_saved_regs\n"
-        "sd   sp, 0(t0)\n"
-        "sd   s0, 8(t0)\n"
-        "la   t0, 1f\n"
-        "csrw mscratch, t0\n"
-        "li   t0, 0x1800\n"
-        "csrc mstatus, t0\n"
-        "li   t0, 0x0800\n"
-        "csrs mstatus, t0\n"
-        "csrw mepc, %0\n"
-        "mret\n"
-        ".balign 4\n"
-        "1:\n"
-        "la   t0, g_saved_regs\n"
-        "ld   sp, 0(t0)\n"
-        "ld   s0, 8(t0)\n"
-        :
-        : "r"((unsigned long) &s_entry)
-        : "t0", "ra", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "memory");
-    __asm__ volatile("csrw satp, zero\n sfence.vma");
+    csr_set(0x30c, 1ul << 62);  /* mstateen0.ENVCFG grants S access to senvcfg. */
+    csr_write(0x30A, 1ul << 7); /* menvcfg.CBZE */
+    __asm__ volatile("csrw satp, %0\n sfence.vma" : : "r"(SATP_SV39 | (PT_ROOT >> 12)) : "memory");
+    /* The trap bypasses the S-mode C epilogue. The continuation restores sp
+     * and s0. The S workload may clobber the other allocatable integer registers. */
+    __asm__ volatile("la   t0, %[saved]\n"
+                     "sd   sp, 0(t0)\n"
+                     "sd   s0, 8(t0)\n"
+                     "la   t0, 1f\n"
+                     "csrw mscratch, t0\n"
+                     "li   t0, 0x1800\n"
+                     "csrc mstatus, t0\n"
+                     "li   t0, 0x0800\n"
+                     "csrs mstatus, t0\n"
+                     "la   t0, %[entry]\n"
+                     "csrw mepc, t0\n"
+                     "mret\n"
+                     ".balign 4\n"
+                     "1:\n"
+                     "la   t0, %[saved]\n"
+                     "ld   sp, 0(t0)\n"
+                     "ld   s0, 8(t0)\n"
+                     :
+                     : [entry] "S"(s_entry), [saved] "S"(g_saved_regs)
+                     : "ra",
+                       "t0",
+                       "t1",
+                       "t2",
+                       "t3",
+                       "t4",
+                       "t5",
+                       "t6",
+                       "a0",
+                       "a1",
+                       "a2",
+                       "a3",
+                       "a4",
+                       "a5",
+                       "a6",
+                       "a7",
+                       "s1",
+                       "s2",
+                       "s3",
+                       "s4",
+                       "s5",
+                       "s6",
+                       "s7",
+                       "s8",
+                       "s9",
+                       "s10",
+                       "s11",
+                       "memory");
+    __asm__ volatile("csrw satp, zero\n sfence.vma" ::: "memory");
 #endif
     uart_printf("pages %lu errors %lu first_bad 0x%016lx\r\n", g_pages, g_errors, g_first_bad);
     uart_printf("cause 0x%lx tval 0x%016lx epc 0x%016lx\r\n", g_cause, g_tval, g_epc);
