@@ -4706,14 +4706,14 @@ in exactly one CI job.
 The scripted stream checks use the same complementary property split through 42
 cycles: `coh_l1d_stream_bmc` retains every assertion except five wide payload
 identity and hold assertions, checked by `coh_l1d_stream_hold_bmc`. The
-free-input stream control BMC with stores keeps depth 32, and the free-input
-no-store stream model uses the same split at depth 24
+free-input no-store stream model uses the same split at depth 24
 (`coh_l1d_stream_free_nostore_hold_bmc` and `coh_l1d_stream_free_nostore_bmc`).
 Fast tests enforce the model match and complete property coverage.
 
-The free-input stream control BMC with stores keeps depth 32. The endpoint,
-store and data partitions of that same depth-32 stream model, together with the
-control partition, check every non-payload assertion.
+Six depth-32 free-input stream tasks with stores enabled check every
+non-payload assertion. The partitions cover endpoint distinctness, store
+head and exclusion, store acquisition, grant and snapshot handling, read
+and hit-path behavior, and the remaining control assertions.
 
 The four-record store-boundary BMC runs to depth 114 as twelve independent
 tasks. One checks control for all watched stores. The value check uses four
