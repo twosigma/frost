@@ -4439,7 +4439,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="load_queue",
         description=(
             "Load-queue request ownership, completion, fault progress during cached replies, "
-            "atomic ordering, flush and slot reuse, zero-block fill exclusion "
+            "atomic ordering, flush and slot reuse, store-word overlap, stale-fill exclusion "
             "and older-vector NC/IO alias holds"
         ),
     ),
@@ -5779,14 +5779,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherent_cut": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_coherent_cut",
         hdl_toplevel_module="tomasulo_wrapper",
-        description="The coherent cut covers observations, delayed LR, and stale fills.",
+        description="Coherent observations, delayed LR, stale fills and disjoint-word progress.",
         verilator_extra_args=("--assert",),
     ),
     "coherence_store_buffer": CocotbRunConfig(
         verilator_extra_args=("--assert",),
         python_test_module="cocotb_tests.cache.test_coherence_store_buffer",
         hdl_toplevel_module="coherence_store_buffer",
-        description="Ordered combining records, byte masks, delayed credit and bounded contributors",
+        description=(
+            "Ordered combining records, byte and word masks, bounded contributors, "
+            "delayed credit for scattered stores after a miss, full-depth streams and reset"
+        ),
     ),
     "coherence_read_stream": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GADDR_WIDTH=56"),
@@ -5854,7 +5857,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Speculative ownership, attached data, merged-load counts, grant acceptance beside owned reads, response fairness and store/probe races with 8 endpoints",
+        description=(
+            "Speculative ownership, attached data, merged-load counts, grant acceptance "
+            "beside owned reads, response fairness, store/probe races and four independent "
+            "read misses beside eight store records with 8 endpoints"
+        ),
     ),
     "coherence_l1d_zero_two_set": CocotbRunConfig(
         verilator_extra_args=(
@@ -5922,7 +5929,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_store_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Concurrent ordered store acquisitions, combining, probes, endpoint release, load grants, LR errors held by cbo.zero twins, a head store's write-back credit wait, the probes, loads and grants that end it, and the waiting load grant that keeps a head store out of it",
+        description="Concurrent ordered store acquisitions, combining, word interlocks, probes, endpoint release, load grants, LR errors held by cbo.zero twins, a head store's write-back credit wait, the probes, loads and grants that end it, and the waiting load grant that keeps a head store out of it",
     ),
     "coherence_l1d": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GCACHE_BYTES=512"),
