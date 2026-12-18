@@ -1867,12 +1867,6 @@ jobs:
       max-parallel: 20
       matrix:
         include:
-          - shard: Store boundary 1c
-            memory_index: 18
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 295
-            pytest_filter: "(coherence_store_boundary and bmc_amo_other_home_id)"
           - shard: Coherence harts 1
             memory_index: 33
             workers: 1
@@ -2551,6 +2545,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 170
             pytest_filter: "coherence_l1d_home"
+          - shard: Store boundary 1c
+            memory_index: 18
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 50
+            pytest_filter: "(coherence_store_boundary and (bmc_amo_other_home_id or bmc_amo_other_home_result))"
           - shard: Frontend and fetch 2
             memory_index: 91
             workers: 1
