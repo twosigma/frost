@@ -3628,9 +3628,10 @@ Examples:
         choices=list(BOARD_CONFIG),
         help="Target board (default: x3)",
     )
+    start_steps = [*STEPS, "bitstream"]
     parser.add_argument(
         "--start-at",
-        choices=[*STEPS, "bitstream"],
+        choices=start_steps,
         default="synth",
         help="Start at this step (default: synth); later steps require a saved "
         "checkpoint",
@@ -3884,42 +3885,15 @@ Examples:
         if args.debug_ila and not debug:
             parser.error("--debug-ila requires a checkpoint built with --debug-ila")
         os.environ["FROST_DEBUG_ILA"] = "1" if debug else "0"
-    if args.start_at == "bitstream":
-        if args.stop_after is not None:
+    start_idx = start_steps.index(args.start_at)
+    steps_to_run = STEPS[start_idx:]
+    if args.stop_after is not None:
+        if args.start_at == "bitstream":
             parser.error("--start-at bitstream cannot be combined with --stop-after")
-        build_options = (
-            {"build_dir": args.build_dir} if args.build_dir is not None else {}
-        )
-        if board_name == "x3":
-            try:
-                capacity = board_ddr_capacity_log2_bytes(
-                    BOARD_DESIGN_DIR / "x3_ddr_bd.tcl"
-                )
-            except (OSError, ValueError) as error:
-                parser.error(str(error))
-            if main_work.is_dir():
-                retire_image(main_work, board_name)
-            if not require_x3_netlist_configuration(
-                board_build / "work",
-                args.cpu_clock_div,
-                capacity,
-                args.normal_fetch_lines,
-            ):
-                sys.exit(1)
-        if not generate_bitstream(
-            script_dir,
-            board_name,
-            args.vivado_path,
-            **build_options,
-        ):
-            sys.exit(1)
-        return
-
-    start_idx = STEPS.index(args.start_at)
-    stop_idx = STEPS.index(args.stop_after) if args.stop_after else len(STEPS) - 1
-    if stop_idx < start_idx:
-        parser.error("--stop-after cannot precede --start-at")
-    steps_to_run = STEPS[start_idx : stop_idx + 1]
+        stop_idx = STEPS.index(args.stop_after)
+        if stop_idx < start_idx:
+            parser.error("--stop-after cannot precede --start-at")
+        steps_to_run = STEPS[start_idx : stop_idx + 1]
 
     if args.num_uncertainties is not None and not (
         1 <= args.num_uncertainties <= X3_PLACE_MAX_SETUP_UNCERTAINTY_COUNT
@@ -3946,6 +3920,30 @@ Examples:
         set(args.directives)
     ):
         parser.error("--directives must not contain duplicate values")
+
+    if args.start_at == "bitstream":
+        if board_name == "x3":
+            try:
+                capacity = board_ddr_capacity_log2_bytes(
+                    BOARD_DESIGN_DIR / "x3_ddr_bd.tcl"
+                )
+            except (OSError, ValueError) as error:
+                parser.error(str(error))
+            if not require_x3_netlist_configuration(
+                main_work, args.cpu_clock_div, capacity, args.normal_fetch_lines
+            ):
+                sys.exit(1)
+        build_options = (
+            {"build_dir": args.build_dir} if args.build_dir is not None else {}
+        )
+        if not generate_bitstream(
+            script_dir,
+            board_name,
+            args.vivado_path,
+            **build_options,
+        ):
+            sys.exit(1)
+        return
 
     place_sweep_directives = args.directives or X3_PLACER_SWEEP_DIRECTIVES
     place_uncertainty_count = (

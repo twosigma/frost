@@ -308,6 +308,7 @@ INTERNAL_CHECKS = (
         "passing",
         "debug_probes",
         "missing_debug_probes",
+        "missing_fetch_core",
         "top_fallback",
         "violated",
         "incomplete",
@@ -344,8 +345,9 @@ def test_bitstream_step_requires_bus_skew_evidence(tmp_path: Path, case: str) ->
     elif case == "debug_probes":
         assert (tmp_path / "x3_frost.ltx").is_file()
         assert (tmp_path / "image_status.txt").read_text().strip() == "probes"
-    elif case == "missing_debug_probes":
-        assert "Expected debug cores" in output
+    elif case in {"missing_debug_probes", "missing_fetch_core"}:
+        assert "Expected the fetch debug core in the final checkpoint" in output
+        assert not (tmp_path / "x3_frost.ltx").exists()
     elif case == "setup":
         assert "Wrote 1 failing setup paths" in output
 
@@ -385,6 +387,7 @@ def test_x3_final_clocks(
         "passing",
         "vector",
         "coverage_gaps",
+        "missing_clock_pin",
         "setup",
         "hold",
         "pulse",
@@ -396,12 +399,13 @@ def test_x3_final_clocks(
 def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
     """Missing constraints warn independently, while actual violations still stop."""
     output = _run_final_step(tmp_path, "vcu118", case)
-    passed = case in {"passing", "vector", "coverage_gaps"}
+    passed = case in {"passing", "vector", "coverage_gaps", "missing_clock_pin"}
     assert f"RESULT failed={int(not passed)} image={int(passed)}" in output
     if case == "coverage_gaps":
         assert (
-            "WARNING: VCU118 require_internal_coverage failed: Internal timing coverage failed"
-            in output
+            "WARNING: VCU118 require_internal_coverage failed: Internal timing coverage failed: "
+            "1. checking no_clock (2), 1. checking unconstrained_internal_endpoints (3), "
+            "Missing check_timing result for latch_loops." in output
         )
         assert (
             "WARNING: VCU118 require_final_clocks failed: Expected a single vcu118 CPU clock"
@@ -411,6 +415,12 @@ def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
             "WARNING: VCU118 require_skew_coverage failed: Missing bus-skew coverage"
             in output
         )
+    elif case == "missing_clock_pin":
+        assert (
+            "WARNING: VCU118 require_final_clocks failed: Expected a single VCU118 CPU clock pin"
+            in output
+        )
+        assert output.count("WARNING: VCU118") == 1
     else:
         assert "WARNING: VCU118" not in output
     if case in {"setup", "hold", "pulse", "unrouted", "violated"}:
@@ -469,7 +479,9 @@ def _run_final_step(
         MODEL_TCK_PERIOD=str(tck_period),
         FROST_CPU_CLK_DIV=str(divider),
         FROST_VECTOR=str(int(case == "vector")),
-        FROST_DEBUG_ILA=str(int(case in ("debug_probes", "missing_debug_probes"))),
+        FROST_DEBUG_ILA=str(
+            int(case in {"debug_probes", "missing_debug_probes", "missing_fetch_core"})
+        ),
         SKEW=str(fixture),
         BUILD=str(SCRIPT.with_name("build_step.tcl")),
     )
