@@ -1,0 +1,7 @@
+{
+  "ci-49905458299-store-boundary": {
+    "measurement": "Pytest call duration and completed frames from the hosted job log.",
+    "url": "https://github.com/twosigma/frost/actions/runs/49905458299/job/153948255779",
+    "description": "The Store boundary 1c job reached frame 138 of the different-sector AMO home completion check before the 16,800-second task timeout."
+  }
+}

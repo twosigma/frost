@@ -4751,7 +4751,8 @@ whether the job must upload a `formal-memory-<memory_index>` artifact.
 The matrix assigns each shard a stable index so reordering preserves upload
 names. A job that reuses every proof needs no upload. The scheduler tracks
 each task's maximum concurrency (`max_overlap`) at slot claims and releases,
-counting every occupied slot, including those held by failed and timed-out tasks.
+counting failed and timed-out tasks toward other tasks' overlap while they hold
+their slots. Only passed tasks emit memory records.
 `tests/import_formal_memory.py --run <run id>` writes `memory_peak_bytes`
 into `fixtures/ci_formal_budgets/measurements/`. By default, it takes the
 largest adjusted peak for each task with an exact peak or bound. A larger
@@ -5217,6 +5218,7 @@ all of them.
 | `wfi_commit_guard` | `c_deferred_store_take`, `c_parked_take` | An armed interrupt takes with an SC held at the pre-arm boundary or a parked device read hidden by the start hold |
 | `wfi_commit_guard` | `c_load_service`, `c_store_service`, `c_atomic_service` | A shielded load, precise store or coherent atomic retires at the five-cycle deadline |
 | `wfi_commit_guard` | `c_vector_service`, `c_assist_release`, `c_home_release`, `c_withdrawal` | An armed request reaches the deadline and takes after service or is withdrawn |
+| `wfi_commit_guard` | `c_m_masked_pending`, `c_s_masked_pending` | An armed interrupt or debug halt takes at the deadline while an M- or S-target class has a globally masked pending source |
 | `frost_cache` | `cover_read_takes_waiter_seat` | A read of a line with a pending miss takes a waiter seat |
 | `frost_cache` | `cover_read_takes_later_waiter_seat` | A second read joins a miss slot that already has a waiter (the L2) |
 | `frost_cache` | `cover_read_waits_for_waiter_seat` | A read waits because every seat of its line's miss slot is taken |

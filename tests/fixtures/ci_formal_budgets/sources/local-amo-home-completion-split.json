@@ -1,0 +1,6 @@
+{
+  "local-amo-home-completion-split": {
+    "measurement": "Elapsed wall-clock seconds for the formal runner in the pinned frost image.",
+    "description": "Fresh depth-140 checks on a shared host with SBY 0.70 and Yosys 0.70. The identity and result tasks started together in one container."
+  }
+}
