@@ -48,6 +48,12 @@ def pytest_configure(config: Any) -> None:
         "markers", "cocotb_unit_e: mark unit benches that CI runs in job E"
     )
     config.addinivalue_line(
+        "markers", "cocotb_unit_f: mark unit benches that CI runs in job F"
+    )
+    config.addinivalue_line(
+        "markers", "cocotb_unit_g: mark unit benches that CI runs in job G"
+    )
+    config.addinivalue_line(
         "markers", "coremark_pro: mark CoreMark-PRO real-program tests"
     )
 

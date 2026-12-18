@@ -1,6 +1,8 @@
 {
   "projections": {
-    "Vector profile checks": "Use the planned BRAM job allowance until a hosted measurement is available."
+    "Vector profile checks": "Use the planned BRAM job allowance until a hosted measurement is available.",
+    "Unit Tests F": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
+    "Unit Tests G": "Use the unit-shard plan based on local clean builds until a hosted measurement is available."
   },
   "cocotb": {
     "bram": {
@@ -53,6 +55,8 @@
       "Unit Tests C": 5946,
       "Unit Tests D": 1390,
       "Unit Tests E": 1017,
+      "Unit Tests F": 6757,
+      "Unit Tests G": 8338,
       "Vector crypto interrupts": 6129,
       "Vector profile checks": 9475,
       "Vector programs": 3979,
