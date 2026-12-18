@@ -90,7 +90,9 @@ module vec_int_exec #(
   logic [31:0] insn_q;
   logic [1:0] sew_q, rm_q;
   logic [2:0] lmul_q;
-  logic [15:0] vl_q, vstart_q, idx_q, out_idx_q, limit_q, vlmax_q;
+  logic [15:0] vl_q, vstart_q, idx_q, out_idx_q, limit_q;
+  // At e8 and m8 a group can hold exactly VLEN elements.
+  logic [MaskBits:0] vlmax_q;
   logic [63:0] scalar_q;
   logic [VLEN-1:0] mask0_q, mask1_q, mask2_q;
   logic [2:0][VLEN-1:0] regs_q;
@@ -757,8 +759,8 @@ module vec_int_exec #(
       idx_q <= i_vstart;
       out_idx_q <= 0;
       limit_q <= i_vl;
-      vlmax_q <= i_lmul[2] ? (16'(Bytes) >> (4'(i_sew) + (4'd8 - {1'b0,i_lmul}))) :
-            ((16'(Bytes) << i_lmul) >> i_sew);
+      vlmax_q <= i_lmul[2] ? ((MaskBits+1)'(Bytes) >> (4'(i_sew) + (4'd8 - {1'b0,i_lmul}))) :
+            (((MaskBits+1)'(Bytes) << i_lmul[1:0]) >> i_sew);
       raddr_q[0] <= i_insn[24:20];
       raddr_q[1] <= i_insn[19:15];
       raddr_q[2] <= i_insn[11:7];
