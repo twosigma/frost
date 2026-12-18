@@ -66,9 +66,28 @@ FORMAL_DIR = "formal"
 # Per-task hang backstop in seconds; proof depth is set by each .sby file.
 SBY_TASK_TIMEOUT_S = 2400
 SBY_VERSION_TIMEOUT_S = 10
+L1D_HOME_PARTITIONS = {
+    "store_ring_prove": 26,
+    "store_pair_prove": 6,
+    "store_shape_prove": 7,
+    "store_lookup_prove": 5,
+    "store_install_prove": 7,
+    "lookahead_prove": 17,
+    "put_owner_prove": 28,
+    "writeback_prove": 30,
+    "array_prove": 21,
+    "controller_prove": 32,
+    "prove": 25,
+}
+L1D_HOME_ZERO_LEMMAS = (
+    "store_zero_shape_prove",
+    *(f"store_zero_conflict_{slot}_prove" for slot in range(8)),
+)
+
 # Slow control, data and composed tasks have measured allowances in their
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
+# CI reuse reads each registry assignment without importing this module.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("wfi_commit_guard", "armed_prove"): 120,
     ("wfi_commit_guard", "armed_cover"): 300,
@@ -445,7 +464,25 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_home", "owned_prove"): 2400,
     ("coherence_l1d_home", "request_prove"): 480,
     ("coherence_l1d_home", "path_prove"): 600,
-    ("coherence_l1d_home", "prove"): 8820,
+    ("coherence_l1d_home", "routing_prove"): 480,
+    ("coherence_l1d_home", "match_prove"): 240,
+    ("coherence_l1d_home", "probe_prove"): 240,
+    ("coherence_l1d_home", "store_ring_prove"): 600,
+    ("coherence_l1d_home", "store_pair_prove"): 900,
+    ("coherence_l1d_home", "store_shape_prove"): 600,
+    ("coherence_l1d_home", "store_lookup_prove"): 600,
+    ("coherence_l1d_home", "store_install_prove"): 600,
+    ("coherence_l1d_home", "lookahead_prove"): 600,
+    ("coherence_l1d_home", "put_owner_prove"): 600,
+    ("coherence_l1d_home", "writeback_prove"): 600,
+    ("coherence_l1d_home", "array_prove"): 600,
+    ("coherence_l1d_home", "controller_prove"): 600,
+    ("coherence_l1d_home", "prove"): 600,
+    ("coherence_l1d_home", "store_zero_shape_prove"): 600,
+    **{
+        ("coherence_l1d_home", f"store_zero_conflict_{slot}_prove"): 600
+        for slot in range(8)
+    },
     ("coherence_l1d_home", "atomic_cover"): 360,
     ("coherence_l1d_home", "ordinary_cover"): 360,
     ("coherence_l1d_home", "absorbed_cover"): 360,
@@ -1859,14 +1896,29 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_l1d_home.sby",
-        "Home interface premises with eight L1D endpoints and direct channels.",
+        "Coherence and interface premises for eight directly connected L1D endpoints.",
         tasks=(
             "env_prove",
             "metadata_prove",
             "owned_prove",
             "request_prove",
             "path_prove",
+            "routing_prove",
+            "match_prove",
+            "probe_prove",
+            "store_ring_prove",
+            "store_pair_prove",
+            "store_shape_prove",
+            "store_lookup_prove",
+            "store_install_prove",
+            "lookahead_prove",
+            "put_owner_prove",
+            "writeback_prove",
+            "array_prove",
+            "controller_prove",
             "prove",
+            "store_zero_shape_prove",
+            *(f"store_zero_conflict_{slot}_prove" for slot in range(8)),
             "atomic_cover",
             "ordinary_cover",
             "absorbed_cover",
@@ -7098,6 +7150,25 @@ SBY_TASKS = [
     ),
     ("request_prove", "Unbounded coherent endpoint safety"),
     ("path_prove", "Prove hit-path request read slots before the joint home proof."),
+    ("routing_prove", "Prove direct L1D routing and home completion ownership."),
+    ("probe_prove", "Prove direct L1D probe and reply routing."),
+    ("store_ring_prove", "Prove direct L1D store-ring occupancy and ownership."),
+    ("store_pair_prove", "Prove direct L1D store-pair reservations and ordering."),
+    ("store_shape_prove", "Prove direct L1D store-record field consistency."),
+    ("store_lookup_prove", "Prove direct L1D store lookup and acquisition facts."),
+    ("store_zero_shape_prove", "Prove the record shape of a GetMZero acquisition."),
+    *(
+        (
+            f"store_zero_conflict_{slot}_prove",
+            f"Prove the GetMZero upper-sector conflict check for store slot {slot}.",
+        )
+        for slot in range(8)
+    ),
+    ("store_install_prove", "Prove direct L1D grants and twin installation facts."),
+    ("lookahead_prove", "Prove direct L1D look-ahead conflict samples."),
+    ("put_owner_prove", "Prove ownership of direct L1D PutM transactions."),
+    ("writeback_prove", "Prove direct L1D writeback and acknowledgement facts."),
+    ("controller_prove", "Prove direct L1D controller and atomic ownership facts."),
     ("request_cover", "Coherent endpoint completion reachability"),
     ("request_equiv32", "Request endpoint phase and payload equivalence at 32 bits"),
     ("request_equiv56", "Request endpoint phase and payload equivalence at 56 bits"),
@@ -11108,6 +11179,18 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         grant_line - grant_line_a - {grant_line_proof}
     )
     assert selected_by_shard["Coherence L1D 64-byte grant proof"] == [grant_line_proof]
+    home_prefix = (
+        "tests/test_run_formal.py::TestFormalVerification::"
+        "test_formal[coherence_l1d_home_"
+    )
+    home_tasks = (*L1D_HOME_PARTITIONS, *L1D_HOME_ZERO_LEMMAS)
+    home_proofs = {f"{home_prefix}{task}]" for task in home_tasks}
+    assert set(selected_by_shard["Coherence L1D home theorem"]) == home_proofs
+    assert set(selected_by_shard["Coherence L1D home premises"]) == {
+        node
+        for node in nodes
+        if node.startswith(home_prefix) and node not in home_proofs
+    }
     for pair in (
         "nic_tx_hold",
         "cdb_live_value_restore",
@@ -11502,7 +11585,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         },
     ),
     "coherence_l1d_home": (
-        "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; all five prove tasks stay in DONT_CARE_SAFE",
+        "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; the prove tasks stay in DONT_CARE_SAFE",
         {
             "atomic_cover ordinary_cover absorbed_cover other_cover endpoints_cover": [
                 'abc -exe "stdbuf -o0 yosys-abc"',
@@ -20707,7 +20790,7 @@ def test_home_serial_contract_model() -> None:
 
 
 def test_l1d_home_composition_contract() -> None:
-    """Keep CPU inputs free and consume only preceding stages' proven facts."""
+    """Preserve CPU traffic, assertion coverage and proof dependencies."""
     root = Path(__file__).resolve().parents[1]
     harness = (root / "formal/coherence_l1d_home_formal.sv").read_text()
     properties = (root / "formal/coherence_l1d_home_properties.svh").read_text()
@@ -20801,7 +20884,11 @@ def test_l1d_home_composition_contract() -> None:
             "owned_prove",
             "request_prove",
             "path_prove",
-            "prove",
+            "routing_prove",
+            "match_prove",
+            "probe_prove",
+            *L1D_HOME_PARTITIONS,
+            *L1D_HOME_ZERO_LEMMAS,
         )
     }
     scripts = {task: config["[script]"] for task, config in configs.items()}
@@ -20811,15 +20898,17 @@ def test_l1d_home_composition_contract() -> None:
             line.startswith(("connect ", "cutpoint ", "delete -input"))
             for line in script
         )
-    assert (
-        len(
-            {
-                next(line for line in script if line.startswith("read_slang "))
-                for script in scripts.values()
-            }
-        )
-        == 1
+    core_read = next(
+        line for line in scripts["prove"] if line.startswith("read_slang ")
     )
+    lookup_read = core_read.replace(
+        "-DL1D_HOME_PROOF", "-DL1D_HOME_PROOF -DL1D_HOME_ZERO_AUX"
+    )
+    lookup_tasks = {"store_lookup_prove", *L1D_HOME_ZERO_LEMMAS}
+    for task, script in scripts.items():
+        assert next(line for line in script if line.startswith("read_slang ")) == (
+            lookup_read if task in lookup_tasks else core_read
+        )
     assert scripts["prove"].index("setattr -set keep 1 c:*p_valid_select") < scripts[
         "prove"
     ].index("prep -flatten -top coherence_l1d_home_formal")
@@ -20831,7 +20920,21 @@ def test_l1d_home_composition_contract() -> None:
     assert len(conversions["owned_prove"]) == 1
     assert conversions["prove"][0:1] == conversions["owned_prove"]
     assert conversions["metadata_prove"] == conversions["owned_prove"]
-    assert len(conversions["prove"]) == 5
+    assert len(conversions["routing_prove"]) == 5
+    assert conversions["match_prove"] == conversions["routing_prove"]
+    assert conversions["probe_prove"] == [
+        *conversions["routing_prove"],
+        "chformal -assert2assume @routing_checks",
+    ]
+    for task in (*L1D_HOME_PARTITIONS, *L1D_HOME_ZERO_LEMMAS):
+        expected = [
+            *conversions["probe_prove"],
+            "chformal -assert2assume @match_check",
+            "chformal -assert2assume @probe_checks",
+        ]
+        if task == "store_lookup_prove":
+            expected.append("chformal -assert2assume @lookup_facts")
+        assert conversions[task] == [*expected, "chformal -assert2assume @prior_checks"]
     assert conversions["request_prove"] == conversions["prove"][:2]
     # The hit-path request stage proves its read-slot facts from the joint
     # stage's own premises; the joint stage assumes them before its targets.
@@ -20888,8 +20991,12 @@ def test_l1d_home_composition_contract() -> None:
             "p_route_l1d_",
         ):
             assert target not in conversion
+    assert (
+        "select -assert-count 1 c:c_arbiter.p_valid_select t:$check %i r:FLAVOR=assert %i"
+        in scripts["routing_prove"]
+    )
     for name, count in {
-        "c_arbiter.p_valid_select": 1,
+        "p_route_path_request": 1,
         "*p_sc_grant_wb": 2,
         "p_sc_atomic_probe": 1,
         "p_sc_checked_identity": 1,
@@ -20906,11 +21013,97 @@ def test_l1d_home_composition_contract() -> None:
         ("owned_prove", 50),
         ("request_prove", 31),
         ("path_prove", 32),
-        ("prove", 327),
+        ("routing_prove", 106),
+        ("match_prove", 1),
+        ("probe_prove", 16),
     ):
         assert (
             f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in scripts[task]
         )
+    for task in (
+        "routing_prove",
+        "match_prove",
+        "probe_prove",
+        *L1D_HOME_PARTITIONS,
+        *L1D_HOME_ZERO_LEMMAS,
+    ):
+        assert "depth 3" in configs[task]["[options]"]
+        assert (
+            "select -assert-count 327 t:$check r:FLAVOR=assert %i @lookup_facts %d"
+            in scripts[task]
+        )
+        assert "select -assert-count 106 @routing_checks" in scripts[task]
+        assert "select -assert-count 1 @match_check" in scripts[task]
+        assert "select -assert-count 16 @probe_checks" in scripts[task]
+        assert "select -assert-none @routing_checks @match_check %i" in scripts[task]
+        assert (
+            "select -assert-none @routing_checks @match_check %u @probe_checks %i"
+            in scripts[task]
+        )
+    for task, selection in (
+        ("routing_prove", "routing_checks"),
+        ("match_prove", "match_check"),
+        ("probe_prove", "probe_checks"),
+    ):
+        assert (
+            f"chformal -assert -remove t:$check r:FLAVOR=assert %i @{selection} %d"
+            in scripts[task]
+        )
+        assert "chformal -assert -early" in scripts[task]
+    total = sum(L1D_HOME_PARTITIONS.values())
+    for task, count in L1D_HOME_PARTITIONS.items():
+        script = scripts[task]
+        group = "proof" if task == "prove" else task.removesuffix("_prove")
+        assert f"select -set goals @{group}_checks" in script
+        assert f"select -assert-count {count} @{group}_checks" in script
+        assert (
+            f"select -assert-count {total} t:$check r:FLAVOR=assert %i @lookup_facts %d"
+            in script
+        )
+        timeout = formal_task_timeout_s("coherence_l1d_home", task)
+        assert f"timeout {timeout}" in configs[task]["[options]"]
+        sample: tuple[str, ...] = (
+            "select -set prior_checks @joint_checks @goals %d",
+            "chformal -assert2assume @prior_checks",
+        )
+        sample_flops = 2 * (total - count)
+        if task == "store_lookup_prove":
+            sample += ("select -set original_dffs t:$dff",)
+        sample += ("async2sync",)
+        assert script[script.index("async2sync") + 1] == "setundef -anyseq"
+        if task == "store_lookup_prove":
+            sample += (
+                "select -set lookup_sample_flops @lookup_facts %ci2 t:$dff %i @original_dffs %d",
+            )
+            sample_flops += 2 * len(L1D_HOME_ZERO_LEMMAS)
+        sample += (
+            "select -set original_flops t:$ff",
+            "chformal -assume -delay 1 @prior_checks",
+            "select -set history_flops t:$ff @original_flops %d",
+        )
+        if task == "store_lookup_prove":
+            sample += (
+                "select -set history_flops @history_flops @lookup_sample_flops %u",
+            )
+        assert f"select -assert-count {sample_flops} @history_flops" in script
+        sampling_order = [
+            script.index(line) for line in (*sample, "simplemap @history_flops")
+        ]
+        assert sampling_order == sorted(sampling_order), task
+    lemma_cells = (
+        "p_lookup_zero_shape",
+        *(
+            f"gen_lookup_zero_conflict[{slot}].p_lookup_zero_conflict"
+            for slot in range(8)
+        ),
+    )
+    for task, cell in zip(L1D_HOME_ZERO_LEMMAS, lemma_cells, strict=True):
+        script = scripts[task]
+        assert f"select -set goals c:{cell} @lookup_facts %i" in script
+        assert "chformal -assert -remove @lookup_facts @goals %d" in script
+        assert "select -set prior_checks @joint_checks @goals %d" in script
+        assert "chformal -assume -delay 1 @prior_checks" in script
+        assert f"select -assert-count {2 * total} @history_flops" in script
     for task, count in {
         "atomic_cover": 3,
         "ordinary_cover": 3,
@@ -20923,6 +21116,100 @@ def test_l1d_home_composition_contract() -> None:
         assert "chformal -assert -remove" in script
         assert not any(line.startswith("chformal -assert2assume") for line in script)
         assert f"select -assert-count {count} t:$check r:FLAVOR=cover %i" in script
+
+
+@pytest.mark.parametrize(
+    "task,peer,select_peers",
+    [
+        ("prove", "live && enable", "select -set prior_checks c:p_peer\n"),
+        (
+            "store_lookup_prove",
+            "!live && enable",
+            "select -set prior_checks t:$assume\n"
+            "select -set lookup_facts c:p_peer\n"
+            "chformal -assert2assume @lookup_facts\n",
+        ),
+    ],
+)
+def test_l1d_home_partition_history_preserves_first_failure(
+    tmp_path: Path, task: str, peer: str, select_peers: str
+) -> None:
+    """SBY preparation must keep a peer's sample from masking the initial failure."""
+    if shutil.which("sby") is None or shutil.which("boolector") is None:
+        pytest.skip("SymbiYosys and Boolector are required")
+    config = formal_task_config("coherence_l1d_home", task)
+    script = config["[script]"]
+    first = script.index("chformal -assert2assume @prior_checks")
+    last = script.index("simplemap @history_flops")
+    history = "\n".join(
+        line
+        for line in script[first : last + 1]
+        if not line.startswith("select -assert-count ")
+    )
+    (tmp_path / "history.sby").write_text(
+        "[options]\nmode prove\ndepth 3\ntimeout 30\n"
+        "[engines]\nsmtbmc boolector\n"
+        "[script]\nread -formal -sv history.sv\nprep -top history\n"
+        f"{select_peers}{history}\n"
+        "[file history.sv]\n"
+        "module history(input logic clk, enable);\n"
+        "  logic live = 1'b0;\n"
+        "  always_ff @(posedge clk) begin\n"
+        "    live <= 1'b1;\n"
+        "    p_goal: assert(live);\n"
+        f"    p_peer: assert({peer});\n"
+        "  end\n"
+        "endmodule\n",
+        encoding="ascii",
+    )
+    result = subprocess.run(
+        ["sby", "-f", "history.sby"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=45,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0 and "DONE (FAIL," in output, output
+    assert "failed assertion history.p_goal" in output, output
+
+
+def test_l1d_home_lemma_checks_the_last_legal_sample(tmp_path: Path) -> None:
+    """A consumed lemma must hold even when the environment has no next sample."""
+    if shutil.which("sby") is None or shutil.which("boolector") is None:
+        pytest.skip("SymbiYosys and Boolector are required")
+    script = formal_task_config("coherence_l1d_home", "routing_prove")["[script]"]
+    sample = script.index("async2sync")
+    early = script.index("chformal -assert -early")
+    sampling = "\n".join(script[sample : early + 1])
+    (tmp_path / "lemma.sby").write_text(
+        "[options]\nmode prove\ndepth 3\ntimeout 30\n"
+        "[engines]\nsmtbmc --nopresat boolector\n"
+        "[script]\nread -formal -sv lemma.sv\nprep -top lemma\n"
+        f"{sampling}\n"
+        "[file lemma.sv]\n"
+        "module lemma(input logic clk);\n"
+        "  logic live = 1'b0;\n"
+        "  always_ff @(posedge clk) begin\n"
+        "    live <= 1'b1;\n"
+        "    p_env: assume(!live);\n"
+        "    p_goal: assert(live);\n"
+        "  end\n"
+        "endmodule\n",
+        encoding="ascii",
+    )
+    result = subprocess.run(
+        ["sby", "-f", "lemma.sby"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=45,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0 and "DONE (FAIL," in output, output
+    assert "failed assertion lemma.p_goal" in output, output
 
 
 def test_l1d_link_composition_contract() -> None:
