@@ -256,6 +256,19 @@ proof: select -assert-count 11 c:*p_route_l1d_* t:$check %i r:FLAVOR=assert %i
 store_lookup: select -set original_dffs t:$dff
 partition: async2sync
 partition: setundef -anyseq
+# Count all assertions after converting the peer checks to assumptions.
+proof: select -assert-count 25 t:$assert
+store_ring: select -assert-count 26 t:$assert
+store_pair: select -assert-count 6 t:$assert
+store_shape: select -assert-count 7 t:$assert
+store_lookup: select -assert-count 5 t:$assert
+store_install: select -assert-count 7 t:$assert
+lookahead: select -assert-count 17 t:$assert
+put_owner: select -assert-count 28 t:$assert
+writeback: select -assert-count 30 t:$assert
+array: select -assert-count 21 t:$assert
+controller: select -assert-count 32 t:$assert
+lookup_aux: select -assert-count 1 t:$assert
 partition: select -assert-count 204 @joint_checks t:$assert t:$assume %u %i
 lookup_aux: select -assert-count 1 @goals t:$assert %i
 store_lookup: select -set lookup_sample_flops @lookup_facts %ci2 t:$dff %i @original_dffs %d
