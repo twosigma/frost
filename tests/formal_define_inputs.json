@@ -833,6 +833,7 @@
   "coherence_store_boundary:bmc_amo_other_c2b": ["design 0 read 31: read -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_l1d.sv", "design 0 read 32: read -formal -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_store_boundary_formal.sv"],
   "coherence_store_boundary:bmc_amo_other_fatal": ["design 0 read 31: read -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_l1d.sv", "design 0 read 32: read -formal -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_store_boundary_formal.sv"],
   "coherence_store_boundary:bmc_amo_other_home_id": ["design 0 read 31: read -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_l1d.sv", "design 0 read 32: read -formal -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_store_boundary_formal.sv"],
+  "coherence_store_boundary:bmc_amo_other_home_result": ["design 0 read 31: read -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_l1d.sv", "design 0 read 32: read -formal -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_store_boundary_formal.sv"],
   "coherence_store_boundary:bmc_amo_other_home_state": ["design 0 read 31: read -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_l1d.sv", "design 0 read 32: read -formal -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_store_boundary_formal.sv"],
   "coherence_store_boundary:bmc_amo_same": ["design 0 read 31: read -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_l1d.sv", "design 0 read 32: read -formal -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_store_boundary_formal.sv"],
   "coherence_store_boundary:bmc_amo_same_8rec": ["design 0 read 31: read -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_l1d.sv", "design 0 read 32: read -formal -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_store_boundary_formal.sv"],
