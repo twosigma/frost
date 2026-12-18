@@ -25,9 +25,9 @@
   },
   "bottlenecks": [
     {
-      "description": "Reorder Buffer (32 entries) fills up while waiting for long-latency instructions.",
+      "description": "The 32-entry modeled ROB reaches its dispatch occupancy limit.",
       "impact_stalls": 762,
-      "remedy": "Increase ROB_DEPTH from 32 to 48 or 64.",
+      "remedy": "Use the occupancy sweep to guide RTL experiments. `reorder_buffer.sv` takes indices from the low pointer bits and detects full when the indices match and the wrap bits differ. A non-power-of-two RTL ROB with 48 entries needs depth-specific wrap and full detection.",
       "resource": "rob"
     }
   ],

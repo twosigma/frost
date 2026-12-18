@@ -1,14 +1,13 @@
-# FROST Architectural Optimization & Design Refinement Report
+# FROST Architectural Sensitivity Report
 
-**Target Evaluation**: `coremark` (9328 micro-ops simulated)\
-**Baseline Performance**: 7054 cycles, **IPC 1.3224**\
-**Model Grounding**: FROST `platform_top.sv` (`cpu_top` + `soc_top` single-channel 512-bit AXI memory)
+The model ran `coremark` (9328 micro-ops) with a baseline of 7054 cycles at 1.3224 IPC. It uses the `platform_top.sv` architecture with `cpu_top` and `soc_top` connected by a single 512-bit AXI interface. Built-in workloads use synthetic micro-ops.
 
----
+## Design variants
 
-## 1. Design Variants Evaluation Summary
+**Modeled cycles saved (%)** is `100 × (baseline cycles − variant cycles) / baseline cycles`.
+The `ddr_*` variants vary the assumed behavioral DDR delay. The `core_rob_*` variants change only the model's ROB occupancy limit. Use RTL measurements to check whether the modeled savings carry over.
 
-| Variant | Cycles | Delta | Speedup | IPC | ROB Stalls | Mem RS Stalls | L2 MSHR Backpressure |
+| Variant | Cycles | Delta | Modeled cycles saved (%) | IPC | ROB Stalls | Mem RS Stalls | L2 MSHR Backpressure |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `ddr_fast_20cyc` | 6860 | -194 | **+2.75%** | 1.3598 | 784 | 0 | 0 |
 | `ddr_slow_45cyc` | 6952 | -102 | **+1.45%** | 1.3418 | 702 | 0 | 0 |
@@ -33,15 +32,15 @@
 | `l2_prefetch_off` | 9139 | +2085 | **-29.56%** | 1.0207 | 1533 | 0 | 0 |
 | `l0_fastpath_off` | 13963 | +6909 | **-97.94%** | 0.6681 | 8251 | 0 | 3 |
 
-## 2. Identified Hardware Bottlenecks in Current FROST Design
+## Modeled bottlenecks
 
-### Bottleneck: `rob` (762 stall cycles)
-- **Diagnosis**: Reorder Buffer (32 entries) fills up while waiting for long-latency instructions.
-- **Suggested RTL Refinement**: Increase ROB_DEPTH from 32 to 48 or 64.
+### `rob` (762 modeled events)
 
-## 3. Prioritized Design Recommendations for FROST RTL
+The 32-entry modeled ROB reaches its dispatch occupancy limit. Use the occupancy sweep to guide RTL experiments. `reorder_buffer.sv` takes indices from the low pointer bits and detects full when the indices match and the wrap bits differ. A non-power-of-two RTL ROB with 48 entries needs depth-specific wrap and full detection.
 
-1. **Adopt `ddr_fast_20cyc`**: Yields **+2.75% speedup** (194 cycles saved).
-2. **Adopt `ddr_slow_45cyc`**: Yields **+1.45% speedup** (102 cycles saved).
-3. **Adopt `core_rob_64`**: Yields **+0.81% speedup** (57 cycles saved).
-4. **Adopt `core_rob_48`**: Yields **+0.62% speedup** (44 cycles saved).
+## Largest modeled cycle savings
+
+1. `ddr_fast_20cyc` saved **2.75%** (194 modeled cycles).
+2. `ddr_slow_45cyc` saved **1.45%** (102 modeled cycles).
+3. `core_rob_64` saved **0.81%** (57 modeled cycles).
+4. `core_rob_48` saved **0.62%** (44 modeled cycles).

@@ -16,18 +16,19 @@
 
 This is a deterministic, event-driven *architectural performance model*, not an
 RTL simulator.  It models the FROST platform composition (``platform_top.sv``):
-  - ``CpuTopModel`` (``cpu_top.sv``): two-wide out-of-order pipeline, L1I, L1D,
-    the 32B-to-64B L2 sector adapter, L2 with stream prefetcher, and the
-    default 6-bit-ID, 512-bit (64B) AXI4 master fabric (``cpu_memory_fabric.sv``).
+  - ``FrostPipeline`` models two-wide out-of-order execution and uses
+    ``CpuTopMemoryHierarchy`` for L1I, L1D, the 32B-to-64B L2 sector adapter,
+    L2 with stream prefetcher, and the default 6-bit-ID, 512-bit (64B) AXI4
+    master fabric (``cpu_memory_fabric.sv``).
   - ``SocTopModel`` (``soc_top.sv``): replaceable SoC interconnect and memory
     subsystem consisting of ``soc_axi_slave.sv`` (physical address decode to
     local BRAM/MMIO vs. the default 5-bit-ID whole-line DDR port) and a default single-channel
     512-bit AXI4 DDR endpoint modelled after ``axi_behavioral_memory.sv``.
     ``InterleavedDdrController`` supplies configurable physical channels.
 
-Another project can swap ``SocTopModel`` (or ``DdrController``) while keeping
-``CpuTopModel`` unchanged.  All non-RTL-calibrated latencies remain explicit in
-``ModelConfig`` / ``SocConfig`` / ``DdrConfig``.
+``SocTopPort`` lets callers supply their own SoC model. ``SocTopModel`` also
+accepts a replaceable ``DdrController``. Non-RTL-calibrated latencies are
+explicit in ``ModelConfig`` / ``SocConfig`` / ``DdrConfig``.
 
 Grounding snapshot: twosigma/frost main @ 410aa8f3e866fffb078fc8f7fd3672866d83d131
 (2026-10-22); the coherent L1D, the store drain, the home's prefetch agent,
@@ -240,8 +241,8 @@ class SocConfig:
 class ModelConfig:
     """FROST ``platform_top.sv`` (``cpu_top`` + ``soc_top``) configuration.
 
-    Defaults match the RTL production parameters in ``cpu_top.sv``,
-    ``soc_top.sv``, and ``platform_top.sv`` at commit ``RTL_COMMIT``.
+    The modeled baseline uses eight L2 fill slots and an 80-cycle behavioral
+    DDR delay. ``RTL_COMMIT`` identifies the historical platform reference.
     """
 
     name: str = "rtl_baseline"
@@ -520,7 +521,7 @@ class EventLoop:
 
 @dataclass(frozen=True)
 class TransactionId:
-    """Explicit lower-level cache/AXI identity: FROST uses {type, slot}."""
+    """Model cache/AXI transaction identity encoded as {type, slot}."""
 
     owner: str
     kind: str  # "fill" maps to type 0; "writeback" maps to type 1.
@@ -1959,8 +1960,8 @@ class InterleavedDdrController:
 class SocTopModel:
     """FROST ``soc_top.sv`` + ``soc_axi_slave.sv`` model.
 
-    Receives physical-address AXI4 transactions from ``CpuTopModel`` across the
-    single AXI4 boundary with configured ID width and routes them by physical address:
+    Receives AXI4 transactions from ``CpuTopMemoryHierarchy`` via ``SocTopPort``
+    and routes them by physical address:
       - Cached DDR aperture ``[ddr_base, ddr_base + ddr_bytes)``: validates the
         configured DDR ID width and 64-byte line size, subtracts
         ``ddr_base``, models ``soc_axi_slave``'s write-address register stage
@@ -5709,7 +5710,9 @@ def explore_design_variants(
 ) -> dict[str, Any]:
     """Run baseline and candidate design variants against a workload or replayed trace.
 
-    Quantifies speedup, stall reduction, and resource bottlenecks.
+    Quantifies modeled cycle savings, stall reduction, and resource bottlenecks.
+    The JSON field ``speedup_pct`` stores cycles saved as a percentage of the
+    modeled baseline cycle count.
     """
     p = Path(str(workload_or_trace))
     if p.exists() or "/" in str(workload_or_trace):
@@ -5747,14 +5750,14 @@ def explore_design_variants(
         res = _run_candidate(cfg)
         v_cycles = int(res["cycles"])
         v_ipc = float(res["ipc"])
-        speedup_pct = ((base_cycles - v_cycles) / max(1, base_cycles)) * 100.0
+        cycles_saved_pct = ((base_cycles - v_cycles) / max(1, base_cycles)) * 100.0
         v_stalls = res["pipeline"]["stats"]
         variant_runs.append(
             {
                 "name": vname,
                 "cycles": v_cycles,
                 "cycle_delta": v_cycles - base_cycles,
-                "speedup_pct": round(speedup_pct, 2),
+                "speedup_pct": round(cycles_saved_pct, 2),
                 "ipc": round(v_ipc, 4),
                 "ipc_delta": round(v_ipc - base_ipc, 4),
                 "stalls": {
@@ -5778,7 +5781,7 @@ def explore_design_variants(
                 "resource": "mem_rs",
                 "impact_stalls": base_stalls["dispatch_stall_mem_rs"],
                 "description": "Memory Reservation Station (8 entries) limits concurrency under memory dependencies.",
-                "remedy": "Increase MEM_RS_DEPTH from 8 to 12 or 16.",
+                "remedy": "Compare the eight-entry model limit with 12 or 16 entries.",
             }
         )
     if base_stalls.get("dispatch_stall_rob", 0) > 20:
@@ -5786,8 +5789,13 @@ def explore_design_variants(
             {
                 "resource": "rob",
                 "impact_stalls": base_stalls["dispatch_stall_rob"],
-                "description": "Reorder Buffer (32 entries) fills up while waiting for long-latency instructions.",
-                "remedy": "Increase ROB_DEPTH from 32 to 48 or 64.",
+                "description": "The 32-entry modeled ROB reaches its dispatch occupancy limit.",
+                "remedy": (
+                    "Use the occupancy sweep to guide RTL experiments. `reorder_buffer.sv` "
+                    "takes indices from the low pointer bits and detects full when the indices "
+                    "match and the wrap bits differ. A non-power-of-two RTL ROB with 48 entries "
+                    "needs depth-specific wrap and full detection."
+                ),
             }
         )
     if base_res["memory"]["l2"]["stats"].get("mshr_backpressure", 0) > 10:
@@ -5795,8 +5803,8 @@ def explore_design_variants(
             {
                 "resource": "l2_mshr",
                 "impact_stalls": base_res["memory"]["l2"]["stats"]["mshr_backpressure"],
-                "description": "L2 MSHR concurrency limit (4 slots) causes backpressure during concurrent cache misses.",
-                "remedy": "Increase L2_NUM_MSHR from 4 to 8, with 4 writeback slots.",
+                "description": "The eight-fill modeled L2 limit causes backpressure during concurrent misses.",
+                "remedy": "Compare eight and twelve L2 fill slots at the same writeback capacity to isolate fill pressure.",
             }
         )
 
@@ -5826,7 +5834,7 @@ def explore_design_variants(
 
 
 def generate_optimization_report(exploration: dict[str, Any]) -> str:
-    """Render a GitHub-flavored Markdown report suggesting FROST design refinements."""
+    """Render a Markdown report of modeled sensitivities and bottlenecks."""
     workload = exploration["workload"]
     uops = exploration["micro_ops"]
     base = exploration["baseline"]
@@ -5835,17 +5843,19 @@ def generate_optimization_report(exploration: dict[str, Any]) -> str:
     recs = exploration["recommendations"]
 
     lines = [
-        "# FROST Architectural Optimization & Design Refinement Report",
+        "# FROST Architectural Sensitivity Report",
         "",
-        f"**Target Evaluation**: `{workload}` ({uops} micro-ops simulated)\\",
-        f"**Baseline Performance**: {base['cycles']} cycles, **IPC {base['ipc']}**\\",
-        "**Model Grounding**: FROST `platform_top.sv` (`cpu_top` + `soc_top` single-channel 512-bit AXI memory)",
+        f"The model ran `{workload}` ({uops} micro-ops) with a baseline of {base['cycles']} cycles "
+        f"at {base['ipc']} IPC. It uses the `platform_top.sv` architecture with `cpu_top` and `soc_top` "
+        "connected by a single 512-bit AXI interface. Built-in workloads use synthetic micro-ops.",
         "",
-        "---",
+        "## Design variants",
         "",
-        "## 1. Design Variants Evaluation Summary",
+        "**Modeled cycles saved (%)** is `100 × (baseline cycles − variant cycles) / baseline cycles`.",
+        "The `ddr_*` variants vary the assumed behavioral DDR delay. The `core_rob_*` variants "
+        "change only the model's ROB occupancy limit. Use RTL measurements to check whether the modeled savings carry over.",
         "",
-        "| Variant | Cycles | Delta | Speedup | IPC | ROB Stalls | Mem RS Stalls | L2 MSHR Backpressure |",
+        "| Variant | Cycles | Delta | Modeled cycles saved (%) | IPC | ROB Stalls | Mem RS Stalls | L2 MSHR Backpressure |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
@@ -5856,43 +5866,27 @@ def generate_optimization_report(exploration: dict[str, Any]) -> str:
             f"{v['ipc']:.4f} | {st['dispatch_stall_rob']} | {st['dispatch_stall_mem_rs']} | {v['l2_mshr_backpressure']} |"
         )
 
-    lines.extend(
-        [
-            "",
-            "## 2. Identified Hardware Bottlenecks in Current FROST Design",
-            "",
-        ]
-    )
-
+    lines.extend(["", "## Modeled bottlenecks"])
     if not bottlenecks:
-        lines.append(
-            "No major structural bottlenecks observed for this trace/workload."
+        lines.extend(["", "No modeled resource crossed the bottleneck thresholds."])
+    for b in bottlenecks:
+        lines.extend(
+            [
+                "",
+                f"### `{b['resource']}` ({b['impact_stalls']} modeled events)",
+                "",
+                f"{b['description']} {b['remedy']}",
+            ]
         )
-    else:
-        for b in bottlenecks:
-            lines.append(
-                f"### Bottleneck: `{b['resource']}` ({b['impact_stalls']} stall cycles)"
-            )
-            lines.append(f"- **Diagnosis**: {b['description']}")
-            lines.append(f"- **Suggested RTL Refinement**: {b['remedy']}")
-            lines.append("")
 
-    lines.extend(
-        [
-            "## 3. Prioritized Design Recommendations for FROST RTL",
-            "",
-        ]
-    )
-
+    lines.extend(["", "## Largest modeled cycle savings", ""])
     if recs:
         for i, r in enumerate(recs[:5], start=1):
             lines.append(
-                f"{i}. **Adopt `{r['variant']}`**: Yields **{r['speedup_pct']:+.2f}% speedup** ({r['cycles_saved']} cycles saved)."
+                f"{i}. `{r['variant']}` saved **{r['speedup_pct']:.2f}%** ({r['cycles_saved']} modeled cycles)."
             )
     else:
-        lines.append(
-            "The current baseline configuration is well-balanced for this workload."
-        )
+        lines.append("No variant crossed the threshold of 0.5% modeled cycles saved.")
 
     lines.append("")
     return "\n".join(lines)
@@ -5906,23 +5900,27 @@ def rtl_audit() -> dict[str, Any]:
         "source_proven_facts": [
             {
                 "fact": "Platform composition splits cpu_top and soc_top across a single 6-bit-ID, 512-bit (64B) AXI4 master/slave boundary.",
-                "source": "hw/rtl/platform_top.sv:18-21, 316-451; hw/rtl/cpu_top/cpu_memory_fabric.sv:17-26; hw/rtl/soc_top/soc_axi_slave.sv:17-29",
+                "source": "hw/rtl/platform_top.sv:18-21, 430-469; hw/rtl/cpu_top/cpu_memory_fabric.sv:20-26; hw/rtl/soc_top/soc_axi_slave.sv:22-29",
             },
             {
-                "fact": "Two-wide dispatch and commit; 32-entry ROB; 8-entry load and store queues; explicit RS capacities (16 INT RS, 8 MEM RS); 4-bundle decoded queue.",
-                "source": "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv:2241-2263; hw/rtl/cpu_and_mem/cpu/tomasulo/README.md",
+                "fact": "Two-wide dispatch and commit, 32-entry ROB, 8-entry load queue, 16-entry store queue, 16 INT RS entries, 8 MEM RS entries, and a 4-bundle decoded queue.",
+                "source": "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv:2801-2831; hw/rtl/cpu_and_mem/cpu/tomasulo/README.md",
             },
             {
-                "fact": "Production cache parameters in cpu_top are L1I 16 KiB, L1D 128 KiB, L2 2 MiB, four ways, L1D MSHR 8, L2 MSHR 4, L2 WB 2, L2 waiters 2, prefetch enabled.",
-                "source": "hw/rtl/cpu_top/cpu_top.sv:32-45",
+                "fact": "At 410aa8f3e, cpu_top defaulted to four L2 fill slots and soc_top defaulted to 30 cycles of behavioral DDR latency.",
+                "source": "hw/rtl/cpu_top/cpu_top.sv:39; hw/rtl/soc_top/soc_top.sv:35 (410aa8f3e)",
             },
             {
-                "fact": "L1 lines are 32 bytes; L2 and DDR-facing AXI lines are 64 bytes/512 bits; AXI transactions are single beat.",
-                "source": "hw/rtl/cpu_top/cpu_top.sv:45, 709-768; hw/rtl/lib/cache/line_port_axi_bridge.sv:18-24",
+                "fact": "Current cpu_top defaults are L1I 16 KiB, L1D 128 KiB, L2 2 MiB, four ways, eight L1D request endpoints, eight L2 fill slots, two L2 writeback slots and two L2 waiters. L2 prefetch is enabled with distance eight and three in flight.",
+                "source": "hw/rtl/cpu_top/cpu_top.sv:47-60",
             },
             {
-                "fact": "Cache MSHRs reserve their victim way until fill and downstream IDs encode {type,slot}; L1D uses four-bit IDs and L2 uses five-bit IDs (DdrAxiIdBits=5).",
-                "source": "hw/rtl/lib/cache/frost_cache.sv:124-132, 974-982; hw/rtl/lib/cache/frost_cache_hierarchy.sv:45-56; hw/rtl/soc_top/soc_top.sv:395-397",
+                "fact": "L1 lines are 32 bytes and L2 lines are 64 bytes. The DDR-facing AXI port transfers one L2 line in a single beat.",
+                "source": "hw/rtl/cpu_top/cpu_top.sv:60; hw/rtl/soc_top/soc_top.sv:622-625; hw/rtl/soc_top/soc_axi_slave.sv:189-198",
+            },
+            {
+                "fact": "Coherent L1D request identities encode source, port class, slot and epoch separately. Class 0 allows slots 0 through 7. Slot 0 serves the head store and atomics. The coherent L2's five-bit DDR IDs encode fill versus writeback in the high bit and the slot in the low bits.",
+                "source": "hw/rtl/lib/cache/coherence_request_endpoint.sv:88-101, 234-238; hw/rtl/lib/cache/coherence_l1d.sv:20-24, 1822-1827; hw/rtl/lib/cache/coherence_home.sv:3241-3250",
             },
             {
                 "fact": "A line-size adapter maps 32-byte L1 sectors into 64-byte L2 lines; L2 supports bounded MSHR waiters and stream prefetching.",
@@ -5933,16 +5931,12 @@ def rtl_audit() -> dict[str, Any]:
                 "source": "hw/rtl/lib/cache/coherence_l2_index.svh:20-34; hw/rtl/lib/cache/coherence_home_array.sv:131-138; hw/rtl/lib/cache/coherence_l1d.sv:272, 2480-2572; hw/rtl/lib/cache/README.md:897-910",
             },
             {
-                "fact": "soc_axi_slave routes physical DDR addresses [0x8000_0000, +DdrCapacityBytes) to a single 5-bit-ID, 512-bit DDR AXI port (backed in simulation by axi_behavioral_memory with latency=80, NUM_SLOTS=max(L2MaxSlots,8), optional LFSR jitter and reorder) and routes low BRAM/MMIO to a single local port.",
-                "source": "hw/rtl/soc_top/soc_axi_slave.sv:130-238; hw/rtl/soc_top/soc_top.sv:35-39, 396-399, 1396-1430; hw/rtl/lib/cache/axi_behavioral_memory.sv:18-67",
+                "fact": "soc_axi_slave routes physical DDR addresses [0x8000_0000, +DdrCapacityBytes) to a single 5-bit-ID, 512-bit DDR AXI port and routes low BRAM/MMIO to a single local port. Current soc_top defaults to 80 cycles for axi_behavioral_memory, with NUM_SLOTS=max(L2MaxSlots, 8) and optional latency jitter and reordering.",
+                "source": "hw/rtl/soc_top/soc_axi_slave.sv:187-225, 265-273; hw/rtl/soc_top/soc_top.sv:32-39, 622-625, 3401-3414",
             },
             {
                 "fact": "The direct-mapped L0 array has a combinational lookup and NormalLqL0Depth=512 dword entries. The registered RS/LQ/result path gives a measured three-cycle resident dependent load; early wakeup can use an idle registered CDB lane.",
                 "source": "hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv:18-47; hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv:1926-1928; hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv:43, 2806-2817",
-            },
-            {
-                "fact": "At ade0de67, cpu_top passes L1D_NUM_MSHR=8 request endpoints, L2_NUM_MSHR=8 home fills, L2_PREFETCH=1, L2_PREFETCH_DISTANCE=8 and L2_PREFETCH_INFLIGHT=3; the model's default keeps four L2 miss slots, and a board configuration states eight.",
-                "source": "hw/rtl/cpu_top/cpu_top.sv:41-47 (ade0de67)",
             },
             {
                 "fact": "MEM_RS frees an entry when it issues, and the LQ frees an entry when cdb_stage captures its result; an ordinary store marks its ROB entry done at issue, commits, and keeps its SQ entry until the L1D acknowledges its launch.",
@@ -5980,18 +5974,18 @@ def rtl_audit() -> dict[str, Any]:
         "implemented_features": [
             "Binary-bound BRAM CoreMark instruction replay with architectural dependencies, resolved addresses, recorded prediction tiers, decoupled F0/F1 fetch, parcel/metadata capacity, bypass/alignment, PD/ID and decoded queues, and redirect/refill service. Synthetic workloads retain their separate idealized feed.",
             "Binary replay reserves integer issue port 0 for branches and delays consumers of completed live ROB producers through registered allocation-indexed operand repair, including dispatch-cycle CDB delivery; resident CDB matches bypass and retired producers read the architectural register file (reservation_station/README.md; tomasulo_wrapper.sv).",
-            "Explicit CpuTopModel + SocTopModel separation across the 6-bit-ID, 512-bit AXI4 boundary so downstream projects can replace SocTopModel or DdrController independently.",
+            "FrostPipeline uses CpuTopMemoryHierarchy, which connects through SocTopPort across the 6-bit-ID, 512-bit AXI4 boundary. SocTopModel implements that port by default and accepts an independent DdrController.",
             "Two-wide dispatch/retire, bounded ROB/RS/LQ/SQ with MEM_RS release at issue and LQ release at the result, out-of-order load/ALU completion, two-lane CDB contention, and committed stores draining from the SQ into the L1D's store records.",
             "Configurable direct-mapped L0 with fills from memory responses: synthetic defaults use 256 dword entries and one-cycle dependent hits; BRAM calibration uses 512 entries and measured three-cycle dependent hits.",
             "Coherent L1D model with an independent four-cycle hit path, tags-only controller shadows, two-entry hit stream training, request endpoints held through U, attached loads that look up again after installation, stream look-ahead on the highest endpoints, four modeled ordered store records with one lent endpoint (RTL uses eight records and up to three lent endpoints), and victim writebacks frozen during grant installation after the acquisition response, with acquisition credit reserved only for endpoint zero and nonzero grants gated on a free writeback slot.",
             "Separate L1I and L1D caches; 32-byte to 64-byte sector adapter; L2 with reversible tag-folded set-index hashing, L1D store-ordering L2-set checks, and the home's stream prefetch agent; fill ownership; coalescing; writeback slots; write intent; cache-line dirty state.",
-            "Explicit cache lower transaction IDs ({type, slot}), 64-byte single-beat AXI transfers, soc_axi_slave physical address decode (DDR vs. local BRAM/MMIO), and a single-channel 512-bit AXI DDR model matching axi_behavioral_memory.sv.",
+            "Local four-bit L1D {type, slot} ID checks, modeled five-bit L2 transaction IDs, 64-byte single-beat DDR transfers, soc_axi_slave physical address decode, and a single-channel 512-bit AXI DDR model matching axi_behavioral_memory.sv.",
             "Deterministic workload generators, sweep driver, self-tests, and machine-readable bottleneck counters.",
         ],
         "assumptions_not_claimed_as_rtl_calibration": [
             "Cache stage timing, insertion-LFSR phase, and pipeline stage latencies are abstractions that require cycle-by-cycle calibration.",
             "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; victim ways are reserved and invalidated at acquisition before Freeze records their addresses, so intervening victim accesses can miss instead of hitting the still-valid RTL victim; the SQ launch interval and C-to-U interval (coherence_release_cycles) are abstractions. Optional L2 lookup occupancy and room sampled on the prefetch agent's home clock constrain admission; home engine scheduling, same-set claim hazards, transport queues, the instruction prefetch table and DMA pause remain outside the model.",
-            "The default DDR endpoint models FROST's single-channel axi_behavioral_memory.sv (LATENCY=80, NUM_SLOTS=max(L2MaxSlots,8)); board DDR4 MIG refresh and bank/row timing require hardware or VIP trace calibration.",
+            "The ModelConfig sweep baseline uses eight L2 fill slots and an 80-cycle behavioral DDR delay. The default endpoint uses NUM_SLOTS=max(L2MaxSlots, 8). DDR4 refresh and bank/row timing require hardware or VIP trace calibration.",
             "Sweep micro-ops are representative pressure patterns, not captured Redis, HTTP, Linux or FaaS execution traces. BRAM CoreMark uses a captured instruction stream but omits wrong-path execution/cache pollution and starts the timed window with empty pipeline/data caches.",
             "The model does not execute the RISC-V ISA, model Sv39 page walks/DMA coherence traffic as workload events, or prove functional RTL equivalence.",
             "The candidate sweep may rank sensitivities, but synthesis/Fmax/area and RTL waveform comparison are required before an RTL change is accepted.",
@@ -6114,7 +6108,7 @@ def selftest() -> dict[str, Any]:
         and soc.stats["local_bram_reads"] == 1,
     )
 
-    # Verify that SocTopPort is cleanly replaceable while keeping CpuTopModel unchanged.
+    # Verify that the pipeline can use another SocTopPort implementation.
     class CustomSocStub:
         def __init__(self, event_loop: EventLoop) -> None:
             self.event_loop = event_loop
@@ -6174,14 +6168,14 @@ def report_markdown(sweep: dict[str, Any]) -> str:
     """Render a sweep as the configuration study report."""
     aggregate = sweep["aggregate"]
     ranked = sorted(
-        aggregate.items(), key=lambda item: item[1]["geomean_cycle_ratio_to_baseline"]
+        aggregate.items(),
+        key=lambda item: (
+            item[1]["geomean_cycle_ratio_to_baseline"],
+            item[0] != "rtl_baseline",
+            item[0],
+        ),
     )
     recommended, rec = ranked[0]
-    recommended_mshrs = (
-        int(recommended.split("_")[2])
-        if "_" in recommended and recommended != "rtl_baseline"
-        else 4
-    )
     baseline = aggregate["rtl_baseline"]
     rows = [
         "| Candidate | Geomean cycles / baseline | Mean cycles | Mean IPC | L2-MSHR backpressure |",
@@ -6206,6 +6200,9 @@ def report_markdown(sweep: dict[str, Any]) -> str:
         for item in sweep["runs"]
         if item["config"] == recommended
     }
+    first_workload = next(iter(WORKLOADS))
+    base_config = base_runs[first_workload]["result"]["configuration"]
+    rec_config = rec_runs[first_workload]["result"]["configuration"]
     for workload in WORKLOADS:
         base_cycles = base_runs[workload]["score"]["cycles"]
         rec_cycles = rec_runs[workload]["score"]["cycles"]
@@ -6216,16 +6213,15 @@ def report_markdown(sweep: dict[str, Any]) -> str:
 
 ## Decision
 
-For the model's workload mix on FROST's single-channel 512-bit AXI memory architecture, the best evaluated configuration is **{recommended}**. Its comparative geomean cycle ratio is **{rec["geomean_cycle_ratio_to_baseline"]:.3f}** versus the RTL baseline (lower is better). The recommended model configuration is therefore **L2 MSHR = {recommended_mshrs}** with FROST's 64-byte/512-bit AXI boundary and single-channel DDR endpoint. Retain L1D MSHR = 8 because the current cached-load and L1D ID ownership are both eight-slot bounded. In implementation, stage 8 MSHRs first if it materially lowers Fmax/area risk, then validate the 12-slot endpoint against RTL traces and synthesis.
+**{recommended}** has the lowest modeled geomean cycle ratio (**{rec["geomean_cycle_ratio_to_baseline"]:.3f}**) relative to `rtl_baseline`. It uses **{rec_config["l2_mshrs"]} L2 fill slots**.
 
-This is an evidence-backed *model recommendation*, not a claim that the RTL already achieves the reported absolute cycle counts. The candidate remains subject to RTL waveform comparison, synthesis/Fmax/area review, and controller-timing calibration.
+## RTL reference and model baseline
 
-## Source-proven baseline
-
-- FROST main pinned at `{RTL_COMMIT}` (22 October 2026): `platform_top.sv` composes `cpu_top.sv` and `soc_top.sv` across a single 6-bit-ID, 512-bit (64B) AXI4 boundary.
-- `cpu_top`: two-wide OOO, 32-entry ROB, 8-entry LQ/SQ, 16 KiB L1I, 128 KiB L1D, 2 MiB L2, 4-way caches, L1D MSHR 8, L2 MSHR 4, L2 writeback slots 2, prefetch enabled.
-- L1 uses 32-byte lines; the sector adapter feeds a 64-byte L2 and a 512-bit, single-beat AXI boundary. Cache lower IDs are `{{type, slot}}` and pending fills reserve their victim ways.
-- `soc_top`: `soc_axi_slave.sv` decodes physical DDR addresses (`0x8000_0000..`) to a single 5-bit-ID, 512-bit DDR AXI port (connected in simulation to `axi_behavioral_memory.sv` with `LATENCY=80`, `NUM_SLOTS=max(L2MaxSlots, 8)`) and routes low BRAM/MMIO accesses to a single local port.
+- `platform_top.sv` joins `cpu_top.sv` and `soc_top.sv` across a 6-bit-ID, 512-bit AXI4 boundary. L1 uses 32-byte lines and L2 uses 64-byte lines.
+- At `{RTL_COMMIT}` (22 October 2026), `cpu_top.sv` defaulted to four L2 fill slots and `soc_top.sv` set behavioral DDR latency to 30 cycles.
+- Current `cpu_top.sv` uses a two-wide core, a 32-entry ROB, an eight-entry LQ and a 16-entry SQ. Its four-way caches default to 16 KiB L1I, 128 KiB L1D and 2 MiB L2. It defaults to eight L1D request endpoints, eight L2 fill slots and two L2 writeback slots, with L2 prefetch enabled.
+- `soc_axi_slave.sv` routes cached DDR addresses to a single 5-bit-ID, 512-bit DDR AXI port and low BRAM/MMIO addresses to a local port. `soc_top.sv` defaults to 80 cycles of behavioral DDR latency and `NUM_SLOTS=max(L2MaxSlots, 8)`.
+- The sweep's `rtl_baseline` uses **{base_config["l2_mshrs"]} L2 fill slots** and **{base_config["ddr"]["latency_cycles"]} cycles** of behavioral DDR latency as recorded in its `ModelConfig`.
 
 ## Sweep result
 
@@ -6233,18 +6229,19 @@ This is an evidence-backed *model recommendation*, not a claim that the RTL alre
 
 {chr(10).join(workload_rows)}
 
-The baseline has {baseline["total_l2_mshr_backpressure"]} modeled L2-MSHR backpressure events across the workload set. Enlarging L2 concurrency is a more focused next RTL experiment than enlarging L1D MSHRs: the latter cannot exceed eight without changing the existing four-bit L1D `{{type, slot}}` ownership/ID contract and is not useful beyond the 8-entry load queue in this model.
+The baseline has {baseline["total_l2_mshr_backpressure"]} modeled L2-MSHR backpressure events across the workload set. The sweep holds L1D capacity fixed at {base_config["l1d_mshrs"]} request endpoints.
 
-## Low-hanging-fruit refinements
+In RTL, `coherence_request_endpoint.sv` encodes source, port class, slot and epoch as separate fields. Class-0 L1D uses slots 0–7, with slot 0 serving the head store and atomics. The model's local four-bit `{{type, slot}}` abstraction checks a capacity of eight slots per type.
 
-1. **Take L2 MSHR from 4 to {recommended_mshrs} only after a staged 8-slot RTL build.** The five-bit DDR-facing `{{type, slot}}` contract can encode up to 16 slots of each type; the model shows lower L2 miss-slot pressure. Check URAM/route/Fmax and response/waiter ordering.
-2. **Keep the L2 writeback-slot count at 2 for the recommendation.** The 2-versus-4 paired candidates did not change this workload mix, so four slots have no demonstrated benefit here; revisit under a verified dirty-eviction trace.
-3. **Keep the existing L1D MSHR count for this pass.** Its eight slots align with the 8-entry cached-load/LQ resource and the four-bit local downstream ID envelope.
-4. **Calibrate before optimizing prefetch policy.** The model keeps the existing stream prefetcher enabled, but its benefit/risk requires traces showing useful-prefetch rate, L2 waiter pressure, and AXI/DDR queue occupancy.
+## Follow-up experiments
+
+1. **Use the current eight-fill RTL default as the reference for L2 capacity experiments.** The five-bit DDR-facing `{{type, slot}}` ID can encode up to 16 slots of each type. Check response and waiter ordering and synthesis resource use.
+2. **Start with two L2 writeback slots.** Both pairs of two- and four-writeback candidates produced the same cycle counts in this workload mix. Use a dirty-eviction trace to test writeback capacity.
+3. **Calibrate prefetch behavior with traces.** Compare useful-prefetch rate, L2 waiter pressure, and AXI/DDR queue occupancy.
 
 ## What the executable model contains
 
-- Explicit `CpuTopModel` (`cpu_top.sv`) and `SocTopModel` (`soc_top.sv`) separation joined by `SocTopPort` across the 6-bit-ID, 512-bit AXI4 boundary.
+- `FrostPipeline` models the pipeline and uses `CpuTopMemoryHierarchy` for the caches and AXI master. The hierarchy connects through `SocTopPort`, which `SocTopModel` implements by default.
 - Resource-bounded pipeline, ROB/RS/LQ/SQ ownership, CDB pressure, non-speculative stores and branch-recovery penalty.
 - Independent L1I/L1D, L2 sector adaptation, MSHR victim reservation/coalescing, writeback slots, transaction-ID checks and valid/ready-style backpressure.
 - `soc_axi_slave` physical address decode (DDR vs. local BRAM/MMIO) and a swappable single-channel 512-bit AXI DDR controller (`SingleChannelDdrController`) aligned with `axi_behavioral_memory.sv`.
@@ -6297,7 +6294,7 @@ def parse_args() -> argparse.Namespace:
     replay.add_argument("--out", type=Path, help="Optional output JSON path")
     explore = sub.add_parser(
         "explore",
-        help="Explore design variants and generate optimization suggestions for FROST",
+        help="Compare design variants and report modeled sensitivities for FROST",
     )
     explore.add_argument(
         "--workload",
@@ -6305,14 +6302,14 @@ def parse_args() -> argparse.Namespace:
         help="Built-in workload to evaluate",
     )
     explore.add_argument(
-        "--trace", type=Path, help="Execution trace file to replay and optimize against"
+        "--trace", type=Path, help="Execution trace file to replay across variants"
     )
     explore.add_argument("--seed", type=int, default=11)
     explore.add_argument(
         "--out", type=Path, help="Path to save exploration JSON results"
     )
     explore.add_argument(
-        "--report", type=Path, help="Path to save Markdown optimization report"
+        "--report", type=Path, help="Path to save the Markdown sensitivity report"
     )
     return parser.parse_args()
 
