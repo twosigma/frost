@@ -2256,8 +2256,9 @@ occur by `t+5`, under the following service conditions.
 - At `t+4` the home has released any retired context, the assist is idle
   or finishing without a new fault, and the nonfatal vector controller is
   idle. There is no hart stop, router flush, pending ROB trap, return,
-  single-step hold or CSR interrupt refresh. Live debug and interrupt
-  classes are armed with surviving candidates for M and S.
+  single-step hold or CSR interrupt refresh. A live debug source must be
+  armed. An M- or S-target class with a pending, locally enabled source
+  must be armed with a surviving candidate only if it is globally enabled.
 - At `t+5` a still-armed class has a live request outside fence quiescence.
   CSR, recovery, flush, fatal and vector queue holds are clear. A scalar
   device request or atomic admitted before arming has a stored-ready ROB
@@ -2270,6 +2271,9 @@ no latency guarantee for memory or for repeated source changes. Covers
 exercise both sides of the pre-arm boundary and reach the deadline with
 an accepted device read, a precise store, a live coherent atomic, vector
 or assist service, a retired context released by the home, and withdrawal.
+Two covers witness an armed interrupt or debug halt taking at the deadline
+while an M- or S-target class is globally masked, pending and unarmed at
+both the service sample and the deadline.
 
 ### Decode, rename, and dispatch
 
