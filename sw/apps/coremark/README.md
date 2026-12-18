@@ -61,6 +61,11 @@ uses one iteration and a synthetic timer. The sweep compares the cycle
 counts of validated runs. These diagnostics are ineligible for benchmark
 scoring.
 
+The native simulator and demo require the UART log to open with the port's
+blank line and a single startup banner. The banner must agree with the
+reported iteration count and simulation clock. Upstream validation must
+precede the terminal `<<PASS>>` line.
+
 ## Benchmark results
 
 On X3, CoreMark 1.0 ran with GCC 16.2.0 and PGO, with code and stack in BRAM.

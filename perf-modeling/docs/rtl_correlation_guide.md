@@ -89,10 +89,10 @@ aggregate stream, and the IPC gate uses a 10% tolerance. See the
 
 An aggregate-only comparison with `--model-run` checks the event contract
 and records deltas in cycles and retired operations. Pass the event
-header's commit as `--rtl-commit`. CoreMark also requires a manifest with
-`coremark_uart` and `trace_sha256`, fields introduced after the archived
-manifest. The example uses the current synthetic fixture and the shell
-variables and files from the fresh
+header's commit as `--rtl-commit`. For generic comparisons, the header or
+capture manifest supplies the `benchmark` label. CoreMark requires a manifest
+with `coremark_uart` and a matching `trace_sha256`. Use the synthetic model
+fixture with the shell variables and files from the
 [BRAM CoreMark capture](../README.md#step-1-execute-simulation-with-trace-capture).
 
 ```bash
@@ -128,7 +128,7 @@ available binary hashes, memory tier and DDR settings, simulated clock,
 timed window, and wall time. The commit comes from `FROST_GIT_COMMIT` or
 Git when it is unset. The recorder gets the compiler version from the
 program's ELF, tool versions from cocotb and the simulator, and the clock
-from the bench. New CoreMark manifests record the validated UART report in
+from the bench. The recorder writes CoreMark's validated UART report in
 `coremark_uart` and the event trace's SHA-256 digest in `trace_sha256`.
 `run_calibration.py` writes the comparison to the path given by `--out`.
 
