@@ -315,6 +315,11 @@ X3_VM_ARGS = (
     "-DFROST_WIDE_DDR_TEST",
 )
 
+L2_LINE_BENCH_ARGS = (
+    "-GL2_LINE_BYTES=64",
+    "../verif/cocotb_tests/cache/frost_cache_l2_lines.vlt",
+)
+
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
@@ -6722,31 +6727,31 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
     # 64-byte L2 lines under 32-byte L1 lines: shared fills, write-miss fills
     # and merges, whole-line writebacks, DMA writes within their half,
-    # ordering at the L2, fence.i, and reset. Also with out-of-order DDR
-    # responses and with fast maintenance.
+    # ordering at the L2, read overlap in each controlled miss burst, fence.i,
+    # and reset. Also with out-of-order DDR responses and with fast maintenance.
     "frost_cache_l2_lines": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache_l2_lines",
         hdl_toplevel_module="frost_cache_test_harness",
         description="64-byte L2 lines under 32-byte L1 lines",
-        verilator_extra_args=("-GL2_LINE_BYTES=64",),
+        verilator_extra_args=L2_LINE_BENCH_ARGS,
     ),
     "frost_cache_l2_lines_reorder": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache_l2_lines",
         hdl_toplevel_module="frost_cache_test_harness",
         description="64-byte L2 lines with out-of-order DDR responses",
-        verilator_extra_args=("-GL2_LINE_BYTES=64", "-GMEM_REORDER=1"),
+        verilator_extra_args=(*L2_LINE_BENCH_ARGS, "-GMEM_REORDER=1"),
     ),
     "frost_cache_l2_lines_fast": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache_l2_lines",
         hdl_toplevel_module="frost_cache_test_harness",
         description="64-byte L2 lines with fast fence.i maintenance",
-        verilator_extra_args=("-GL2_LINE_BYTES=64", "-GSIM_FAST_MAINT=1"),
+        verilator_extra_args=(*L2_LINE_BENCH_ARGS, "-GSIM_FAST_MAINT=1"),
     ),
     "frost_cache_l2_lines_waiters2": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache_l2_lines",
         hdl_toplevel_module="frost_cache_test_harness",
         description="64-byte L2 lines with two waiter seats per L2 miss slot",
-        verilator_extra_args=("-GL2_LINE_BYTES=64", "-GL2_NUM_WAITERS=2"),
+        verilator_extra_args=(*L2_LINE_BENCH_ARGS, "-GL2_NUM_WAITERS=2"),
     ),
     # The L2-line, concurrency, and DMA suites with 16 L2 miss slots and 4
     # writeback slots, the largest counts the L2's downstream ids hold.
@@ -6755,7 +6760,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost_cache_test_harness",
         description="64-byte L2 lines with 16 L2 miss slots and 4 writeback slots",
         verilator_extra_args=(
-            "-GL2_LINE_BYTES=64",
+            *L2_LINE_BENCH_ARGS,
             "-GL2_NUM_MSHR=16",
             "-GL2_NUM_WB=4",
             "-GMEM_REORDER=1",
@@ -6829,7 +6834,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost_cache_test_harness",
         description="64-byte L2 lines with direct-mapped caches",
         verilator_extra_args=(
-            "-GL2_LINE_BYTES=64",
+            *L2_LINE_BENCH_ARGS,
             "-GL1D_WAYS=1",
             "-GL1I_WAYS=1",
             "-GL2_WAYS=1",
