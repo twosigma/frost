@@ -190,8 +190,13 @@ class Readers:
                 del self.slots[u[0]]
                 del self.live[u[0]]
             if s["resp_valid"]:
-                expected = self.refills.pop(s["resp_id"])
                 actual = (s["resp_id"], s["resp_data"], s["resp_error"])
+                expected = self.refills.pop(actual[0], None)
+                if expected is None:
+                    # A hit responds directly to the accepted request.
+                    assert self.fetches, ("untracked L1I response", actual)
+                    addr, ident = self.fetches.popleft()
+                    expected = (ident, self.memory[addr], 0)
                 assert actual[2] == expected[2]
                 if not actual[2]:
                     assert actual == expected
@@ -271,6 +276,48 @@ class Readers:
         assert s["u_ready"]
         await self.step(u_valid=0)
 
+    async def read_l1i(self, addr: int, ident: int, *, error: int = 0) -> int | None:
+        """Finish one raw L1I read and return its allocated way, or None on a hit."""
+        cache = self.dut.hart.l1i
+        assert not self.live and not int(cache.mshr_valid.value)
+        demand_count = len(self.demands)
+        response_count = len(self.responses)
+        way = None
+
+        await self.request(addr, ident, addr)
+        await self.wait(
+            lambda _: (
+                len(self.demands) > demand_count or len(self.responses) > response_count
+            )
+        )
+        if len(self.demands) > demand_count:
+            opcode, q, demand_addr = self.demands[demand_count][:3]
+            assert opcode == 5 and demand_addr == addr, (
+                f"expected ReadOnceIF for {addr:#010x}, got opcode {opcode} for {demand_addr:#010x}"
+            )
+            active = int(cache.mshr_valid.value)
+            assert active.bit_count() == 1
+            way = int(cache.mshr_way_q[active.bit_length() - 1].value)
+            await self.grant(q, error=error)
+            await self.wait(lambda _: len(self.responses) > response_count)
+            await self.release(q)
+        await self.wait(lambda _: not int(cache.mshr_valid.value))
+
+        assert len(self.demands) == demand_count + int(way is not None)
+        assert len(self.responses) == response_count + 1
+        response_id, _, response_error = self.responses[-1]
+        assert (response_id, response_error) == (ident, error)
+        self.dut._log.info(
+            "L1I addr=0x%08x req_id=%d resp_id=%d error=%d demand=%s way=%s",
+            addr,
+            ident,
+            response_id,
+            response_error,
+            "ReadOnceIF" if way is not None else "none (hit)",
+            way,
+        )
+        return way
+
     async def walk(
         self,
         vpn: int = 7,
@@ -320,6 +367,57 @@ class Readers:
 def line(word: int) -> int:
     """Place distinguishable instruction pairs in all four lanes."""
     return sum((word + (n << 20) + (n << 52)) << (64 * n) for n in range(4))
+
+
+async def l1i_eviction_trial(
+    b: Readers, *, accesses: int, failed_reads: int = 0
+) -> int | None:
+    """Read a cold set, then probe the target after the distinct accesses."""
+    await b.reset()
+    target = 0x80000000
+    b.dut._log.info("L1I trial accesses=%d failed_reads=%d", accesses, failed_reads)
+    target_way = await b.read_l1i(target, 0)
+    assert target_way == 0
+    assert await b.read_l1i(target, 1) is None
+
+    demand_count = len(b.demands)
+    ways = []
+    for index in range(1, accesses + 1):
+        # A 4 KiB stride preserves the set in the harness and default CPU L1I.
+        way = await b.read_l1i(
+            target + index * 4096, index + 1, error=int(index <= failed_reads)
+        )
+        assert way is not None, "a distinct cold line must issue ReadOnceIF"
+        ways.append(way)
+    refills = len(b.demands) - demand_count
+    assert refills == accesses
+    evicted_at = next((i for i, way in enumerate(ways, 1) if way == target_way), None)
+
+    probe_way = await b.read_l1i(target, accesses + 2)
+    assert (probe_way is None) == (evicted_at is None)
+    b.dut._log.info(
+        "L1I accepted=%d ReadOnceIF=%d ways=%s first_eviction=%s probe=%s",
+        accesses,
+        refills,
+        ways,
+        evicted_at,
+        "hit" if probe_way is None else "miss",
+    )
+    return evicted_at
+
+
+@cocotb.test()
+async def l1i_five_distinct_two_read_errors(dut: Any) -> None:
+    """Check that two failed refills delay L1I eviction to the sixth access."""
+    b = Readers(dut)
+    assert await l1i_eviction_trial(b, accesses=5) is not None, "all-success control"
+    assert await l1i_eviction_trial(b, accesses=5, failed_reads=2) is None, (
+        "A must still hit after five accesses with two failed refills"
+    )
+    # Replay from reset so the five-access probe cannot update the tree.
+    assert await l1i_eviction_trial(b, accesses=6, failed_reads=2) == 6, (
+        "the sixth access must evict A after two failed refills"
+    )
 
 
 @cocotb.test()

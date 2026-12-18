@@ -105,11 +105,12 @@ ignored in those runs.
 Use compatibility service with the default phases and no request stalls.
 Pin all three DDR parameters through `FROST_VERILATOR_EXTRA_ARGS` for a
 qualification run (substitute each of 38, 40, 44, 80 and 160 for latency,
-and run each program in BRAM and DDR):
+and run each program in BRAM and DDR). Pass the recorded Verilator seed
+directly to reproduce the qualification power-up draw.
 
 ```bash
 FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 FROST_DDR_STRESS=0 \
-FROST_RANDOM_START_SEED=rva23priv-qualification \
+FROST_RANDOM_START_SEED= FROST_RANDOM_START=1 FROST_RANDOM_START_VERILATOR_SEED=658909111 \
 FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=31 -GDDR_MODEL_REORDER=1" \
 ./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test
 ```
