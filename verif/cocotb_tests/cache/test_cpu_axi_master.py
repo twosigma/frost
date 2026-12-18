@@ -509,19 +509,79 @@ async def drain_cannot_reuse_a_stale_id(dut: Any) -> None:
     await b.step(axi_arready=1)
     await b.step(rst=1)
     assert not (await b.step(rst=0, req_id=6))["req_ready"]
-    assert not (await b.step(req_drain=1, req_id=5))["req_ready"]
+    assert not (await b.step(req_drain=1, req_id=5, axi_arready=0))["req_ready"]
     await b.request(6, 0x80000040, 6, drain=True)
-    s = await b.step()
+
+    # Hold a second marked read on a free ID until the pending AR clears.
+    assert b.stale == {5} and 7 not in b.live
+    s = await b.step(req_valid=1, req_drain=1, req_id=7, req_addr=0x80000080)
     assert s["axi_arvalid"] and s["axi_arid"] == 6
+    assert not s["req_ready"]
+    assert not (await b.step(axi_arready=1))["req_ready"]
+    assert (await b.step())["req_ready"]
+    s = await b.step(req_valid=0, req_id=6)
+    assert s["axi_arvalid"] and s["axi_arid"] == 7
+
     assert not (await b.step())["req_ready"]
     await b.read_response(6, 0xCAFE)
     s = await b.step()
     assert s["resp_valid"] and s["resp_id"] == 6 and s["resp_rdata"] == 0xCAFE
     assert not s["idle"] and not s["req_ready"]
+    await b.read_response(7, 0xFACE)
+    s = await b.step()
+    assert s["resp_valid"] and s["resp_id"] == 7 and s["resp_rdata"] == 0xFACE
     assert not (await b.step(req_drain=0, req_id=5))["req_ready"]
     await b.read_response(5, 0xBAD)
     s = await b.step()
     assert s["idle"] and s["req_ready"] and not s["resp_valid"]
+
+
+@cocotb.test()
+async def marked_drain_writes_wait_for_aw_and_w(dut: Any) -> None:
+    """Check each write issue slot and retire marked writes during reset drain."""
+    for aw_first in (False, True):
+        b = Bench(dut)
+        await b.reset()
+        await b.request(5, 0x80000000, 6)
+        await b.step(axi_arready=1)
+        await b.step(rst=1)
+        await b.step(rst=0)
+        await b.request(6, 0x1000, 3, write=True, drain=True, data=0x1234, strb=0xFF)
+
+        # Either outstanding channel alone must block a marked write on ID 7.
+        assert b.stale == {5} and 7 not in b.live
+        s = await b.step(
+            req_valid=1,
+            req_drain=1,
+            req_id=7,
+            req_addr=0x2000,
+            req_wdata=0x5678,
+            axi_awready=int(aw_first),
+            axi_wready=int(not aw_first),
+        )
+        assert not s["req_ready"] and s["axi_awvalid"] and s["axi_wvalid"]
+        s = await b.step()
+        assert (s["axi_awvalid"], s["axi_wvalid"]) == (not aw_first, aw_first)
+        assert not s["req_ready"]
+        assert not (await b.step(axi_awready=1, axi_wready=1))["req_ready"]
+        assert (await b.step())["req_ready"]
+        s = await b.step(req_valid=0)
+        assert s["axi_awvalid"] and s["axi_awid"] == 7 and s["axi_wvalid"]
+
+        # Each B releases its ID on CPU retirement while the stale R is pending.
+        for ident, status in ((6, 2), (7, 0)):
+            await b.write_response(ident, status)
+            s = await b.step(req_id=ident)
+            assert s["resp_valid"] and s["resp_write"]
+            assert (s["resp_id"], s["resp_status"]) == (ident, status)
+            assert not s["req_ready"] and not s["idle"]
+            s = await b.step()
+            assert s["req_ready"] and not s["idle"] and not s["resp_valid"]
+
+        assert not (await b.step(req_drain=0))["req_ready"]
+        await b.read_response(5, 0xBAD)
+        s = await b.step()
+        assert s["idle"] and s["req_ready"] and not s["resp_valid"]
 
 
 @cocotb.test()

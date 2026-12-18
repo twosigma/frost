@@ -332,8 +332,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_ordered_add", "add64_cover"): 90,
     ("coherence_l1d", "coh_l1d_local_cover"): 1560,
     ("coherence_l1d", "coh_l1d_stream_prove"): 3960,
+    ("coherence_l1d", "coh_l1d_conflict_multi_stream_prove"): 600,
     ("coherence_l1d", "coh_l1d_rd_match_prove"): 300,
     ("coherence_l1d", "coh_l1d_rd_match_multi_prove"): 300,
+    ("coherence_l1d", "coh_l1d_rd_match_multi_stream_prove"): 300,
     ("coherence_l1d", "coh_l1d_rd_match_stream_prove"): 300,
     ("coherence_l1d", "coh_l1d_buffer_lemma_prove"): 600,
     ("coherence_l1d", "coh_l1d_buffer_lemma_withdraw_prove"): 600,
@@ -1970,9 +1972,11 @@ FORMAL_TARGETS = [
             "coh_l1d_perf_prove",
             "coh_l1d_conflict_prove",
             "coh_l1d_conflict_multi_prove",
+            "coh_l1d_conflict_multi_stream_prove",
             "coh_l1d_conflict_stream_prove",
             "coh_l1d_rd_match_prove",
             "coh_l1d_rd_match_multi_prove",
+            "coh_l1d_rd_match_multi_stream_prove",
             "coh_l1d_rd_match_stream_prove",
             "coh_l1d_buffer_lemma_prove",
             "coh_l1d_buffer_lemma_withdraw_prove",
@@ -3220,9 +3224,12 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "ptw_pbmt_alias.sby",
-        "Svpbmt alias decode on enabled maps and NC/IO leaf faults on the small map",
+        "Svpbmt alias decode on enabled maps and whole-leaf NC/IO faults at all "
+        "three Sv39 levels on default and relocated 256 MiB DDR maps",
         tasks=(
             "bmc_small",
+            "bmc_relocated",
+            "cover_relocated",
             "bmc_1g",
             "bmc_4g",
             "bmc_8g",
@@ -5548,6 +5555,10 @@ SBY_TASKS = [
     ("coh_l1d_conflict_prove", "Guarded conflict identity with one endpoint."),
     ("coh_l1d_conflict_multi_prove", "Guarded conflict identity with three endpoints."),
     (
+        "coh_l1d_conflict_multi_stream_prove",
+        "Guarded conflict identity with three endpoints and stream prefetch enabled.",
+    ),
+    (
         "coh_l1d_conflict_stream_prove",
         "Guarded conflict identity with eight endpoints and streaming enabled.",
     ),
@@ -5558,6 +5569,10 @@ SBY_TASKS = [
     (
         "coh_l1d_rd_match_multi_prove",
         "Unbounded induction of registered read-to-store sector matches with three endpoints and four store records.",
+    ),
+    (
+        "coh_l1d_rd_match_multi_stream_prove",
+        "Read-to-store sector match induction with three endpoints, stream prefetch enabled and zero writes tied low.",
     ),
     (
         "coh_l1d_rd_match_stream_prove",
@@ -7331,7 +7346,9 @@ SBY_TASKS = [
     ("bmc16", "Bounded local equivalence at depth 16"),
     ("bmc32", "Bounded local equivalence at depth 32"),
     ("bmc_1g", "Bounded physical-address check at a 1 GiB DDR capacity"),
-    ("bmc_small", "Disabled alias decode and NC/IO leaf faults on the 256 MiB DDR map"),
+    ("bmc_small", "Disabled alias decode and aligned Sv39 leaf faults at 256 MiB"),
+    ("bmc_relocated", "Whole-leaf NC/IO faults on a relocated 256 MiB DDR map"),
+    ("cover_relocated", "NC/IO faults at all Sv39 leaf sizes on the relocated DDR map"),
     ("bmc_2g", "Svpbmt translation and alias refusal at a 2 GiB DDR capacity"),
     ("cover_2g", "Svpbmt no-alias faults and device-page translations at 2 GiB"),
     ("bmc_4g", "Svpbmt alias range equivalence at a 4 GiB DDR capacity"),
@@ -11556,7 +11573,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
                 "opt",
                 "opt -fast",
             ],
-            "coh_l1d_conflict_prove coh_l1d_conflict_multi_prove coh_l1d_conflict_stream_prove": [
+            "coh_l1d_conflict_prove coh_l1d_conflict_multi_prove coh_l1d_conflict_multi_stream_prove coh_l1d_conflict_stream_prove": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -19827,6 +19844,58 @@ def test_l1d_multi_partitions_complete() -> None:
         ceiling = 16620 if grant else 15840
         assert int(opts["timeout"]) <= ceiling
         assert formal_task_timeout_s("coherence_l1d", name) <= ceiling
+
+
+@pytest.mark.parametrize(
+    ("proof", "premise"),
+    [
+        ("conflict", "p_prefetch_conflict_split"),
+        ("rd_match", "p_bounded_rd_store_match"),
+    ],
+)
+def test_l1d_multi_stream_premise_matches_bmc(proof: str, premise: str) -> None:
+    """Use the streaming BMC's model and the corresponding premise proof script."""
+    bmc = l1d_task_config("coh_l1d_multi_prefetch_bmc")
+    sibling = l1d_task_config(f"coh_l1d_{proof}_multi_prove")
+    stream = l1d_task_config(f"coh_l1d_{proof}_multi_stream_prove")
+    bmc_script = bmc["[script]"]
+    sibling_script = sibling["[script]"]
+    hierarchy = "hierarchy -top coherence_l1d"
+    proof_hierarchy = (
+        "hierarchy -check -top coherence_l1d" if proof == "conflict" else hierarchy
+    )
+    expected = (
+        bmc_script[: bmc_script.index(hierarchy)]
+        + sibling_script[sibling_script.index(proof_hierarchy) :]
+    )
+    check = f"select -assert-count 1 c:{premise} t:$check %i r:FLAVOR=assert %i"
+    zero_input = "connect -set i_write_zero 1'b0"
+    if proof == "rd_match":
+        expected.insert(expected.index(check), zero_input)
+
+    assert stream == {**sibling, "[script]": expected}
+    assert stream["[files]"] == bmc["[files]"]
+    assert stream["[engines]"] == ["smtbmc boolector"]
+    options = dict(line.split(maxsplit=1) for line in stream["[options]"])
+    assert (options["mode"], options["depth"]) == ("prove", "2")
+    assert f"chformal -assert2assume c:{premise}" in bmc_script
+    assert check in expected
+    assert [line for line in expected if line.startswith("chformal -assert")] == [
+        f"chformal -assert -remove t:$check r:FLAVOR=assert %i c:{premise} %d"
+    ]
+    assume_removal = "chformal -assume -remove"
+    bindings = [zero_input]
+    if proof == "conflict":
+        bindings += [
+            "connect -set prefetch_busy 1'b0",
+            "connect -set prefetch_busy 1'b1",
+        ]
+    else:
+        assume_removal += " t:$check r:FLAVOR=assume %i c:p_formal_reset %d"
+    assert [line for line in expected if line.startswith("chformal -assume")] == [
+        assume_removal
+    ]
+    assert [line for line in expected if line.startswith("connect -set")] == bindings
 
 
 def test_l1d_multi_prefetch_cover_matches_bmc() -> None:

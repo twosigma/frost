@@ -2,16 +2,15 @@
 
 ## Decision
 
-For the model's workload mix on FROST's single-channel 512-bit AXI memory architecture, the best evaluated configuration is **l2_mshr_12**. Its comparative geomean cycle ratio is **0.993** versus the RTL baseline (lower is better). The recommended model configuration is therefore **L2 MSHR = 12** with FROST's 64-byte/512-bit AXI boundary and single-channel DDR endpoint. Retain L1D MSHR = 8 because the current cached-load and L1D ID ownership are both eight-slot bounded. In implementation, stage 8 MSHRs first if it materially lowers Fmax/area risk, then validate the 12-slot endpoint against RTL traces and synthesis.
+**l2_mshr_12** has the lowest modeled geomean cycle ratio (**0.993**) relative to `rtl_baseline`. It uses **12 L2 fill slots**.
 
-This is an evidence-backed *model recommendation*, not a claim that the RTL already achieves the reported absolute cycle counts. The candidate remains subject to RTL waveform comparison, synthesis/Fmax/area review, and controller-timing calibration.
+## RTL reference and model baseline
 
-## Source-proven baseline
-
-- FROST main pinned at `410aa8f3e866fffb078fc8f7fd3672866d83d131` (22 October 2026): `platform_top.sv` composes `cpu_top.sv` and `soc_top.sv` across a single 6-bit-ID, 512-bit (64B) AXI4 boundary.
-- `cpu_top`: two-wide OOO, 32-entry ROB, 8-entry LQ/SQ, 16 KiB L1I, 128 KiB L1D, 2 MiB L2, 4-way caches, L1D MSHR 8, L2 MSHR 4, L2 writeback slots 2, prefetch enabled.
-- L1 uses 32-byte lines; the sector adapter feeds a 64-byte L2 and a 512-bit, single-beat AXI boundary. Cache lower IDs are `{type, slot}` and pending fills reserve their victim ways.
-- `soc_top`: `soc_axi_slave.sv` decodes physical DDR addresses (`0x8000_0000..`) to a single 5-bit-ID, 512-bit DDR AXI port (connected in simulation to `axi_behavioral_memory.sv` with `LATENCY=80`, `NUM_SLOTS=max(L2MaxSlots, 8)`) and routes low BRAM/MMIO accesses to a single local port.
+- `platform_top.sv` joins `cpu_top.sv` and `soc_top.sv` across a 6-bit-ID, 512-bit AXI4 boundary. L1 uses 32-byte lines and L2 uses 64-byte lines.
+- At `410aa8f3e866fffb078fc8f7fd3672866d83d131` (22 October 2026), `cpu_top.sv` defaulted to four L2 fill slots and `soc_top.sv` set behavioral DDR latency to 30 cycles.
+- Current `cpu_top.sv` uses a two-wide core, a 32-entry ROB, an eight-entry LQ and a 16-entry SQ. Its four-way caches default to 16 KiB L1I, 128 KiB L1D and 2 MiB L2. It defaults to eight L1D request endpoints, eight L2 fill slots and two L2 writeback slots, with L2 prefetch enabled.
+- `soc_axi_slave.sv` routes cached DDR addresses to a single 5-bit-ID, 512-bit DDR AXI port and low BRAM/MMIO addresses to a local port. `soc_top.sv` defaults to 80 cycles of behavioral DDR latency and `NUM_SLOTS=max(L2MaxSlots, 8)`.
+- The sweep's `rtl_baseline` uses **8 L2 fill slots** and **80 cycles** of behavioral DDR latency as recorded in its `ModelConfig`.
 
 ## Sweep result
 
@@ -33,18 +32,19 @@ This is an evidence-backed *model recommendation*, not a claim that the RTL alre
 | memory_stress | 20454 | 19666 | -3.9% |
 | coremark | 7054 | 7035 | -0.3% |
 
-The baseline has 1557 modeled L2-MSHR backpressure events across the workload set. Enlarging L2 concurrency is a more focused next RTL experiment than enlarging L1D MSHRs: the latter cannot exceed eight without changing the existing four-bit L1D `{type, slot}` ownership/ID contract and is not useful beyond the 8-entry load queue in this model.
+The baseline has 1557 modeled L2-MSHR backpressure events across the workload set. The sweep holds L1D capacity fixed at 8 request endpoints.
 
-## Low-hanging-fruit refinements
+In RTL, `coherence_request_endpoint.sv` encodes source, port class, slot and epoch as separate fields. Class-0 L1D uses slots 0–7, with slot 0 serving the head store and atomics. The model's local four-bit `{type, slot}` abstraction checks a capacity of eight slots per type.
 
-1. **Take L2 MSHR from 4 to 12 only after a staged 8-slot RTL build.** The five-bit DDR-facing `{type, slot}` contract can encode up to 16 slots of each type; the model shows lower L2 miss-slot pressure. Check URAM/route/Fmax and response/waiter ordering.
-2. **Keep the L2 writeback-slot count at 2 for the recommendation.** The 2-versus-4 paired candidates did not change this workload mix, so four slots have no demonstrated benefit here; revisit under a verified dirty-eviction trace.
-3. **Keep the existing L1D MSHR count for this pass.** Its eight slots align with the 8-entry cached-load/LQ resource and the four-bit local downstream ID envelope.
-4. **Calibrate before optimizing prefetch policy.** The model keeps the existing stream prefetcher enabled, but its benefit/risk requires traces showing useful-prefetch rate, L2 waiter pressure, and AXI/DDR queue occupancy.
+## Follow-up experiments
+
+1. **Use the current eight-fill RTL default as the reference for L2 capacity experiments.** The five-bit DDR-facing `{type, slot}` ID can encode up to 16 slots of each type. Check response and waiter ordering and synthesis resource use.
+2. **Start with two L2 writeback slots.** Both pairs of two- and four-writeback candidates produced the same cycle counts in this workload mix. Use a dirty-eviction trace to test writeback capacity.
+3. **Calibrate prefetch behavior with traces.** Compare useful-prefetch rate, L2 waiter pressure, and AXI/DDR queue occupancy.
 
 ## What the executable model contains
 
-- Explicit `CpuTopModel` (`cpu_top.sv`) and `SocTopModel` (`soc_top.sv`) separation joined by `SocTopPort` across the 6-bit-ID, 512-bit AXI4 boundary.
+- `FrostPipeline` models the pipeline and uses `CpuTopMemoryHierarchy` for the caches and AXI master. The hierarchy connects through `SocTopPort`, which `SocTopModel` implements by default.
 - Resource-bounded pipeline, ROB/RS/LQ/SQ ownership, CDB pressure, non-speculative stores and branch-recovery penalty.
 - Independent L1I/L1D, L2 sector adaptation, MSHR victim reservation/coalescing, writeback slots, transaction-ID checks and valid/ready-style backpressure.
 - `soc_axi_slave` physical address decode (DDR vs. local BRAM/MMIO) and a swappable single-channel 512-bit AXI DDR controller (`SingleChannelDdrController`) aligned with `axi_behavioral_memory.sv`.

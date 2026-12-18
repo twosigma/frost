@@ -2,10 +2,12 @@
 coh_l1d_perf_prove stream multi perfretime
 coh_l1d_conflict_prove single narrow conflict
 coh_l1d_conflict_multi_prove multi narrow conflict padded
+coh_l1d_conflict_multi_stream_prove turnstream multi narrow conflict padded
 coh_l1d_conflict_stream_prove stream multi conflict padded
-coh_l1d_rd_match_prove single narrow zero rdmatch keepdc
-coh_l1d_rd_match_multi_prove multi narrow zero rdmatch keepdc
-coh_l1d_rd_match_stream_prove stream multi zero rdmatch keepdc
+coh_l1d_rd_match_prove single narrow zero rdmatch rdmatchzero keepdc
+coh_l1d_rd_match_multi_prove multi narrow zero rdmatch rdmatchzero keepdc
+coh_l1d_rd_match_multi_stream_prove turnstream multi narrow rdmatch keepdc
+coh_l1d_rd_match_stream_prove stream multi zero rdmatch rdmatchzero keepdc
 coh_l1d_control_ownership_bmc single narrow control control_single singleparts single_ownership
 coh_l1d_control_grants_bmc single narrow control control_single singleparts single_grants
 coh_l1d_control_probes_bmc single narrow control control_single singleparts single_probes
@@ -556,7 +558,8 @@ fhcover: read -formal -sv -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.s
 fpayload: read -formal -sv -D ZERO_WRITES -D FULL_WRITES -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
 streamscript: read -formal -sv -D STREAM_COVER -D STREAM_PASSIVE_CYCLES=24 coherence_read_payload.sv coherence_l1d.sv
 conflict: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
-rdmatch: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
+coh_l1d_rd_match_multi_stream_prove: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
+rdmatchzero: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
 streamcovers: read -formal -sv -D STREAM_COVER coherence_read_payload.sv coherence_l1d.sv
 widecover: read -formal -sv -D ZERO_WRITES -D WIDE_COVER coherence_read_payload.sv coherence_l1d.sv
 hintcovers: read -formal -sv -D PREFETCH_HINT_COVER coherence_read_payload.sv coherence_l1d.sv
