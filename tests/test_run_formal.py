@@ -788,7 +788,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_amo_same"): 17520,
     ("coherence_store_boundary", "bmc_amo_other"): 16800,
     ("coherence_store_boundary", "bmc_amo_other_home_state"): 1380,
-    ("coherence_store_boundary", "bmc_amo_other_home_id"): 16800,
+    ("coherence_store_boundary", "bmc_amo_other_home_id"): 600,
+    ("coherence_store_boundary", "bmc_amo_other_home_result"): 1800,
     ("coherence_store_boundary", "bmc_amo_other_c2b"): 12000,
     ("coherence_store_boundary", "bmc_amo_same_owner"): 10800,
     ("coherence_store_boundary", "bmc_amo_same_fatal"): 3900,
@@ -1414,6 +1415,7 @@ FORMAL_TARGETS = [
             "bmc_amo_other",
             "bmc_amo_other_home_state",
             "bmc_amo_other_home_id",
+            "bmc_amo_other_home_result",
             "bmc_amo_other_c2b",
             "bmc_amo_other_fatal",
             "prove_amo_other_fatal_sticky",
@@ -6165,7 +6167,11 @@ SBY_TASKS = [
     ),
     (
         "bmc_amo_other_home_id",
-        "Different-sector AMO completion identity matches the home demand.",
+        "Different-sector AMO completion requester, transaction and address match the home demand.",
+    ),
+    (
+        "bmc_amo_other_home_result",
+        "Different-sector AMO completion status and write-done bit match the home demand.",
     ),
     (
         "bmc_amo_other_c2b",
@@ -11542,7 +11548,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_store_boundary": (
         "plain memory_map and opt: its BMC tasks run them before their setundef, its cover and sticky tasks have none",
         {
-            "bmc_four_control bmc_four_value_0_w0 bmc_four_value_0_w1 bmc_four_value_0_w2 bmc_four_value_0_w3 bmc_four_value_1_w0 bmc_four_value_1_w1 bmc_four_value_2_w0 bmc_four_value_2_w1 bmc_four_value_2_w2 bmc_four_value_2_w3 bmc_four_value_3 bmc_four_8rec bmc_intervening_same_flow bmc_intervening_other_flow_w0a bmc_intervening_other_flow_w0b bmc_intervening_other_flow_w0c bmc_intervening_other_flow_w1 bmc_intervening_same_value_w0a bmc_intervening_same_value_w0b bmc_intervening_same_value_w0c bmc_intervening_same_value_w1 bmc_intervening_other_value_w0a1a bmc_intervening_other_value_w0a1b bmc_intervening_other_value_w0a2 bmc_intervening_other_value_w0b bmc_intervening_other_value_w1 bmc_intervening_fatal bmc_load_same bmc_load_other bmc_load_same_probe_launch bmc_probe_kept_other_flow bmc_probe_kept_other_value bmc_probe_kept_same bmc_amo_same bmc_amo_same_owner bmc_amo_same_fatal bmc_amo_same_8rec bmc_amo_other bmc_amo_other_home_state bmc_amo_other_home_id bmc_amo_other_c2b bmc_amo_other_fatal bmc_sc bmc_old bmc_envelope_four bmc_envelope_intervening bmc_envelope_amo bmc_envelope_sc": [
+            "bmc_four_control bmc_four_value_0_w0 bmc_four_value_0_w1 bmc_four_value_0_w2 bmc_four_value_0_w3 bmc_four_value_1_w0 bmc_four_value_1_w1 bmc_four_value_2_w0 bmc_four_value_2_w1 bmc_four_value_2_w2 bmc_four_value_2_w3 bmc_four_value_3 bmc_four_8rec bmc_intervening_same_flow bmc_intervening_other_flow_w0a bmc_intervening_other_flow_w0b bmc_intervening_other_flow_w0c bmc_intervening_other_flow_w1 bmc_intervening_same_value_w0a bmc_intervening_same_value_w0b bmc_intervening_same_value_w0c bmc_intervening_same_value_w1 bmc_intervening_other_value_w0a1a bmc_intervening_other_value_w0a1b bmc_intervening_other_value_w0a2 bmc_intervening_other_value_w0b bmc_intervening_other_value_w1 bmc_intervening_fatal bmc_load_same bmc_load_other bmc_load_same_probe_launch bmc_probe_kept_other_flow bmc_probe_kept_other_value bmc_probe_kept_same bmc_amo_same bmc_amo_same_owner bmc_amo_same_fatal bmc_amo_same_8rec bmc_amo_other bmc_amo_other_home_state bmc_amo_other_home_id bmc_amo_other_home_result bmc_amo_other_c2b bmc_amo_other_fatal bmc_sc bmc_old bmc_envelope_four bmc_envelope_intervening bmc_envelope_amo bmc_envelope_sc": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -19468,7 +19474,7 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
 
 
 def test_store_boundary_amo_other_partitions_complete() -> None:
-    """Require disjoint, exhaustive assertion partitions for bmc_amo_other."""
+    """Check the assertion union and the two halves of the home completion check."""
     root = Path(__file__).resolve().parents[1]
     sby_path = root / FORMAL_DIR / "coherence_store_boundary.sby"
     configs = {
@@ -19476,14 +19482,39 @@ def test_store_boundary_amo_other_partitions_complete() -> None:
         for name, cfg in sby_config.resolved(sby_path).items()
     }
     flow_name = "bmc_amo_other"
+    identity_name = "bmc_amo_other_home_id"
+    result_name = "bmc_amo_other_home_result"
     kept_names = (
         "bmc_amo_other_home_state",
-        "bmc_amo_other_home_id",
+        identity_name,
         "bmc_amo_other_c2b",
     )
-    names = (flow_name, *kept_names)
+    names = (flow_name, *kept_names, result_name)
     total = "select -assert-count 19 t:$check r:FLAVOR=assert %i"
     keep_prefix = "chformal -assert -remove t:$check r:FLAVOR=assert %i "
+
+    endpoint_inputs = (
+        "i_request",
+        "i_request_valid",
+        "i_grant_ready",
+        "i_done_valid",
+        "i_done_status",
+        "i_write_done",
+        "i_error_disposed",
+    )
+    wires = [f"w:l1.gen_request*.request.{port}" for port in endpoint_inputs]
+    specializations = {
+        identity_name: [
+            "chparam -set HOME_COMPLETION_CHECK 1 coherence_store_boundary_formal",
+            "select -assert-none t:$assume",
+            "select -assert-none t:$check r:FLAVOR=assume %i",
+            *(f"select -assert-count 1 {wire}" for wire in wires),
+            f"cutpoint {' '.join(wires)}",
+        ],
+        result_name: [
+            "chparam -set HOME_COMPLETION_CHECK 2 coherence_store_boundary_formal",
+        ],
+    }
 
     def partition_lines(script: list[str]) -> list[str]:
         return [
@@ -19495,7 +19526,27 @@ def test_store_boundary_amo_other_partitions_complete() -> None:
     def checks(line: str) -> list[str]:
         return [word[2:] for word in line.split() if word.startswith("c:")]
 
-    parts = {name: partition_lines(configs[name]["[script]"]) for name in names}
+    parts = {}
+    models = {}
+    for name in names:
+        cfg = configs[name]
+        assert cfg["[files]"] == configs[flow_name]["[files]"]
+        script = cfg["[script]"]
+        specialization = specializations.get(name, [])
+        assert [line for line in script if line in specialization] == specialization
+        normalized = [line for line in script if line not in specialization]
+        parts[name] = partition_lines(normalized)
+        models[name] = [line for line in normalized if line not in parts[name]]
+        assert models[name] == models[flow_name]
+        assert not any(
+            line.startswith(("cutpoint ", "connect ", "chformal -assert2assume"))
+            for line in normalized
+        )
+        assert cfg["[engines]"] == ["abc bmc3 -c"]
+        opts = dict(line.split(maxsplit=1) for line in cfg["[options]"])
+        assert opts["mode"] == "bmc"
+        assert opts["depth"] == "140"
+
     # The flow task removes the fatal assertion (checked by bmc_amo_other_fatal)
     # and every assertion another task keeps; each of those tasks keeps only its own.
     flow = parts[flow_name]
@@ -19517,27 +19568,30 @@ def test_store_boundary_amo_other_partitions_complete() -> None:
     assert len(kept) == len(set(kept)) == 4
     assert flow[2] == "select -assert-count 14 t:$check r:FLAVOR=assert %i"
     assert len(flow) == 3
+    assert checks(parts[identity_name][1]) == ["p_home_completion_id"]
+    assert parts[result_name] == parts[identity_name]
     # 14 + 4 + the fatal assertion = all 19.
     assert sorted(removed) == sorted([*kept, "p_no_fatal"])
     # The fatal assertion's own task keeps exactly p_no_fatal.
     fatal = partition_lines(configs["bmc_amo_other_fatal"]["[script]"])
     assert fatal[0] == total
     assert checks(fatal[1]) == ["p_no_fatal"]
-    # The tasks share one model and prove with no assumptions or cutpoints.
-    models = [
-        [line for line in configs[name]["[script]"] if line not in parts[name]]
-        for name in names
-    ]
-    assert all(model == models[0] for model in models)
-    for name in names:
-        assert not any(
-            line.startswith(("cutpoint ", "connect ", "chformal -assert2assume"))
-            for line in configs[name]["[script]"]
-        )
-        assert configs[name]["[engines]"] == ["abc bmc3 -c"]
-        opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
-        assert opts["mode"] == "bmc"
-        assert opts["depth"] == "140"
+
+    # The two slices meet at the low result bits and cover the whole payload.
+    harness = (sby_path.parent / "coherence_store_boundary_formal.sv").read_text()
+    compact = "".join(harness.split())
+    for fragment in (
+        "parameter int unsigned HOME_COMPLETION_CHECK = 0",
+        "CompletionResultBits = $bits(completion.status) + $bits(completion.write_done)",
+        "CompletionHigh = HOME_COMPLETION_CHECK == 2 ? "
+        "CompletionResultBits - 1 : $bits(completion) - 1",
+        "CompletionLow = HOME_COMPLETION_CHECK == 1 ? CompletionResultBits : 0",
+        "expected_completion = {demand_q.q, 6'd1, demand_q.addr, "
+        "coherence_pkg::Consumed, (demand_q.opcode != coherence_pkg::GetS)}",
+        "assert (completion[CompletionHigh:CompletionLow] == "
+        "expected_completion[CompletionHigh:CompletionLow])",
+    ):
+        assert "".join(fragment.split()) in compact, fragment
 
 
 def test_l1d_multi_partitions_complete() -> None:
@@ -24402,7 +24456,8 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_amo_same", 17520),
         ("coherence_store_boundary", "bmc_amo_other", 16800),
         ("coherence_store_boundary", "bmc_amo_other_home_state", 1380),
-        ("coherence_store_boundary", "bmc_amo_other_home_id", 16800),
+        ("coherence_store_boundary", "bmc_amo_other_home_id", 600),
+        ("coherence_store_boundary", "bmc_amo_other_home_result", 1800),
         ("coherence_store_boundary", "bmc_amo_other_c2b", 12000),
         ("coherence_store_boundary", "bmc_amo_same_owner", 10800),
         ("coherence_store_boundary", "bmc_amo_same_fatal", 3900),
