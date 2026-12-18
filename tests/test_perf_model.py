@@ -121,34 +121,40 @@ def test_sample_traces_meet_the_contract_but_are_not_instructions(trace: Path) -
         model.load_trace_ops(trace)
 
 
-def test_the_model_reproduces_its_stored_results() -> None:
+def test_the_model_reproduces_its_stored_results(tmp_path: Path) -> None:
     """The results directory holds the self-test, the audit, and the CoreMark run.
 
     A change to the model that moves its results must rewrite them with the
     commands in perf-modeling/README.md.
     """
     assert _serialized(model.selftest()) == _stored("frost_perf_selftest.json")
-    assert _serialized(model.rtl_audit()) == _stored("frost_perf_rtl_alignment.json")
+    audit = tmp_path / "frost_perf_rtl_alignment.json"
+    model.dump_json(audit, model.rtl_audit())
+    assert audit.read_bytes() == (RESULTS / audit.name).read_bytes()
     run = model.run_workload(model.ModelConfig(), "coremark", 11)
     assert _without_wall_clock(_serialized(run)) == _without_wall_clock(
         _stored("coremark/model_coremark_output.json")
     )
 
 
-def test_the_model_reproduces_its_stored_exploration_and_sweep() -> None:
-    """The CoreMark exploration, the sweep, and their reports match the model."""
+def test_the_model_reproduces_its_stored_exploration_and_sweep(tmp_path: Path) -> None:
+    """The exploration and both reports match in bytes and the sweep matches in data."""
     exploration = model.explore_design_variants("coremark", seed=11)
-    assert _serialized(exploration) == _stored("coremark_exploration.json")
-    assert model.generate_optimization_report(exploration) == (
-        RESULTS / "coremark_optimization_report.md"
-    ).read_text(encoding="utf-8")
-    sweep = _serialized(model.sweep_configurations())
-    assert _without_wall_clock(sweep) == _without_wall_clock(
-        _stored("frost_perf_sweep.json")
+    exploration_json = tmp_path / "coremark_exploration.json"
+    model.dump_json(exploration_json, exploration)
+    assert (
+        exploration_json.read_bytes() == (RESULTS / exploration_json.name).read_bytes()
     )
-    assert model.report_markdown(sweep) == (
-        RESULTS / "FROST_perf_model_report.md"
-    ).read_text(encoding="utf-8")
+    assert (
+        model.generate_optimization_report(exploration).encode("utf-8")
+        == (RESULTS / "coremark_optimization_report.md").read_bytes()
+    )
+    sweep = _serialized(model.sweep_configurations())
+    stored_sweep = _stored("frost_perf_sweep.json")
+    assert _without_wall_clock(sweep) == _without_wall_clock(stored_sweep)
+    report = (RESULTS / "FROST_perf_model_report.md").read_bytes()
+    assert model.report_markdown(sweep).encode("utf-8") == report
+    assert model.report_markdown(stored_sweep).encode("utf-8") == report
 
 
 def _coremark_manifest(
