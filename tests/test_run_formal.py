@@ -1500,9 +1500,10 @@ FORMAL_TARGETS = [
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
         "retirement qualification. A pending take blocks new atomics and "
         "protects admitted ones. Deferred atomics exclude both scalar shields "
-        "and parked device reads. With bounded service and a settled source, "
-        "a drained armed take reaches trap entry, retirement or withdrawal "
-        "within five cycles. "
+        "and parked device reads. With bounded service and settled eligible "
+        "sources, a drained armed take reaches trap entry, retirement or "
+        "withdrawal within five cycles even with a globally masked pending "
+        "class. "
         "A held WFI after WFI retirement cannot advance "
         "the PC. A WFI behind a store can seed during drain. A waiting WFI "
         "retains its wake across recovery and cannot retire during a redirect "
@@ -5229,7 +5230,10 @@ SBY_TASKS = [
     ("retirement_prove", "Check head WFI retirement against a reference flush window"),
     ("retirement_cover", "Reach a ready head WFI in each recovery or flush window"),
     ("armed_prove", "Prove deferred atomic exclusion and bounded armed-take progress"),
-    ("armed_cover", "Reach armed takes, shielded retirement and withdrawal"),
+    (
+        "armed_cover",
+        "Reach armed takes, shielded retirement, withdrawal and globally masked pending sources",
+    ),
     (
         "cover_backing",
         "Reach a real second-slot backing hit after the full reset sweep",

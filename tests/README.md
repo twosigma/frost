@@ -5213,6 +5213,7 @@ all of them.
 | `wfi_commit_guard` | `c_deferred_store_take`, `c_parked_take` | An armed interrupt takes with an SC held at the pre-arm boundary or a parked device read hidden by the start hold |
 | `wfi_commit_guard` | `c_load_service`, `c_store_service`, `c_atomic_service` | A shielded load, precise store or coherent atomic retires at the five-cycle deadline |
 | `wfi_commit_guard` | `c_vector_service`, `c_assist_release`, `c_home_release`, `c_withdrawal` | An armed request reaches the deadline and takes after service or is withdrawn |
+| `wfi_commit_guard` | `c_m_masked_pending`, `c_s_masked_pending` | An armed interrupt or debug halt takes at the deadline while an M- or S-target class has a globally masked pending source |
 | `frost_cache` | `cover_read_takes_waiter_seat` | A read of a line with a pending miss takes a waiter seat |
 | `frost_cache` | `cover_read_takes_later_waiter_seat` | A second read joins a miss slot that already has a waiter (the L2) |
 | `frost_cache` | `cover_read_waits_for_waiter_seat` | A read waits because every seat of its line's miss slot is taken |
