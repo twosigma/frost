@@ -960,7 +960,10 @@ async def completed_load_grant_supplies_the_read_turn(dut: Any) -> None:
                 grant_completed = True
             if b.get("completed_read_selection") and b.get("operation_q") == 0:
                 hit_completed = True
-            if b.get("phase_q") == 1 and b.get("operation_q") == 1:
+            # The waiting head can launch on the read fill's commit edge.
+            if b.get("next_store_q") or (
+                b.get("phase_q") == 1 and b.get("operation_q") == 1
+            ):
                 if not next_store:
                     assert (
                         grant_completed and not hit_completed and b.get("rd_candidate")

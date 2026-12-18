@@ -5835,7 +5835,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="One speculative endpoint beside occupied demand IDs and merged-load counts with three request endpoints",
+        description="Write overlap and same-set exclusion, speculative ownership and merged-load counts with three request endpoints",
     ),
     "coherence_l1d_stream_4": CocotbRunConfig(
         verilator_extra_args=(
@@ -5846,7 +5846,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Speculative GetS ownership, read data isolation, demand attachment and merged-load counts with 4 endpoints",
+        description="Write overlap and same-set exclusion, speculative GetS ownership, read data isolation, demand attachment and merged-load counts with 4 endpoints",
     ),
     "coherence_l1d_stream_8": CocotbRunConfig(
         verilator_extra_args=(
@@ -5860,7 +5860,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Speculative ownership, attached data, merged-load counts, grant acceptance "
             "beside owned reads, response fairness, store/probe races and four independent "
-            "read misses beside eight store records with 8 endpoints"
+            "read misses beside eight store records, overlapping fills, set locks and reset with 8 endpoints"
         ),
     ),
     "coherence_l1d_zero_two_set": CocotbRunConfig(
@@ -5929,7 +5929,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_store_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Concurrent ordered store acquisitions, combining, word interlocks, probes, endpoint release, load grants, LR errors held by cbo.zero twins, a head store's write-back credit wait, the probes, loads and grants that end it, and the waiting load grant that keeps a head store out of it",
+        description="Store dispatch on fill completion, concurrent ordered store acquisitions, combining, word interlocks, probes, endpoint release, load grants, LR errors held by cbo.zero twins, a head store's write-back credit wait, the probes, loads and grants that end it, and the waiting load grant that keeps a head store out of it",
     ),
     "coherence_l1d": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GCACHE_BYTES=512"),

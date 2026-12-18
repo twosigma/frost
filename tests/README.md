@@ -866,7 +866,10 @@ even when the CPU reuses each read ID immediately after its response.
 `coherence_l1d_stream_3`, `coherence_l1d_stream_4` and `coherence_l1d_stream_8`
 also check miss accounting when loads attach to a fill at acquisition or
 in stage 1. Both benches repeat the bursts with idle gaps and compare the
-drained hit and miss totals with the requests issued.
+drained hit and miss totals with the requests issued. The three multi-load
+configurations also return two grants back to back. They check a different-set
+lookup during write retirement, same-set blocking, reset on the commit edge
+and exactly one response per surviving read while C and U are delayed.
 
 `perf_csr_half` drives dispatch independently of CSR commit to check HPM3
 when it switches from disabled or dispatch to L1I access. With L1I idle,
