@@ -49,8 +49,18 @@ import re
 import struct
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "fpga/common"))
+from vcu118_metadata import (  # noqa: E402
+    fdt_node_enabled,
+    fdt_nodes,
+    verify_dtb_vector_config,
+)
+
+sys.path.pop(0)
 
 DDR_BASE = 0x8000_0000
 FW_OFFSET = 0x0
@@ -156,11 +166,14 @@ DEFAULT_NFSROOT_IP = "dhcp"
 # but 2 and 3.
 NFSROOT_OPTIONS = "vers=3,tcp,hard"
 DEFAULT_MODEL = "FROST RV64 (Sv39, OpenSBI)"
-DEFAULT_CLK_HZ = 322_265_625  # X3
+X3_CLK_HZ = 322_265_625
+VCU118_CLK_HZ = 200_000_000
+VCU118_VECTOR_CLK_HZ = 162_500_000
 DEFAULT_SHIM_MARCH = "rv64i_zicsr"
 DEFAULT_SHIM_MABI = "lp64"
 
 UART_BASE = 0x4000_1000
+UART_BAUD = 115200
 CLINT_BASE = 0x4001_0000
 CLINT_SIZE = 0xC000
 APLIC_M_BASE = 0x4400_0000
@@ -181,7 +194,7 @@ SYSRESET_VALUE = 0x7777
 # The DMA test engine's register window; no Linux driver binds to it, the
 # node only records the device and its APLIC source.
 DMA_ENGINE_BASE = 0x4002_0000
-DMA_ENGINE_SIZE = 0x1000
+DMA_ENGINE_SIZE = 0x100
 DMA_ENGINE_APLIC_SOURCE = 3
 # The memory error unit's register window: DDR ECC and AXI error reports
 # (hw/rtl/cpu_and_mem/memory_error_unit.sv). See frost,memory-error.yaml for
@@ -350,7 +363,7 @@ def gen_dts(
         ", ".join(f'"{e}"' for e in isa_extensions[i : i + 6])
         for i in range(0, len(isa_extensions), 6)
     )
-    chosen = [f'\t\tstdout-path = "/soc@0/serial@{UART_BASE:x}";']
+    chosen = [f'\t\tstdout-path = "/soc@0/serial@{UART_BASE:x}:{UART_BAUD}n8";']
     if bootargs:
         chosen.append(f'\t\tbootargs = "{bootargs}";')
     if initrd_range is not None:
@@ -386,7 +399,7 @@ def gen_dts(
 / {{
 \t#address-cells = <0x02>;
 \t#size-cells = <0x02>;
-\tcompatible = "frost,rv64", "frost";
+\tcompatible = "frost,{board}", "frost,rv64", "frost";
 \tmodel = "{model}";
 
 \tchosen {{
@@ -510,6 +523,7 @@ def gen_dts(
 \t\t\treg-shift = <0x02>;
 \t\t\treg-io-width = <0x04>;
 \t\t\tclock-frequency = <{clk_hz}>;
+\t\t\tcurrent-speed = <{UART_BAUD}>;
 \t\t\tinterrupt-parent = <&aplic_s>;
 \t\t\tinterrupts = <{UART_APLIC_SOURCE} 4>;
 \t\t}};
@@ -600,15 +614,6 @@ def gen_dts(
 """
 
 
-FDT_MAGIC = 0xD00DFEED
-FDT_HEADER_BYTES = 40
-FDT_BEGIN_NODE = 1
-FDT_END_NODE = 2
-FDT_PROP = 3
-FDT_NOP = 4
-FDT_END = 9
-
-
 def _fdt_uint(data: bytes) -> int | None:
     """Decode a big-endian 32-bit or 64-bit FDT integer property."""
     if len(data) == 4:
@@ -618,81 +623,9 @@ def _fdt_uint(data: bytes) -> int | None:
     return None
 
 
-def _walk_fdt_properties(dtb: bytes):
-    """Yield ``(path, prop_name, value)`` across nodes in a validated FDT blob."""
-    if len(dtb) < FDT_HEADER_BYTES:
-        raise ValueError(
-            f"DTB is {len(dtb)} bytes; shorter than the 40-byte FDT header"
-        )
-    (
-        magic,
-        totalsize,
-        off_struct,
-        off_strings,
-        _off_rsv,
-        _ver,
-        _compat,
-        _boot,
-        sz_strings,
-        sz_struct,
-    ) = struct.unpack_from(">10I", dtb, 0)
-    if magic != FDT_MAGIC:
-        raise ValueError(f"invalid DTB magic 0x{magic:08x}; expected 0x{FDT_MAGIC:08x}")
-    if totalsize != len(dtb):
-        raise ValueError(
-            f"DTB header totalsize {totalsize} does not match file size {len(dtb)}"
-        )
-    if off_struct + sz_struct > totalsize or off_strings + sz_strings > totalsize:
-        raise ValueError("DTB structure or strings block exceeds totalsize")
-
-    strings = dtb[off_strings : off_strings + sz_strings]
-    cursor = off_struct
-    end = off_struct + sz_struct
-    path: list[str] = []
-
-    while cursor + 4 <= end:
-        (token,) = struct.unpack_from(">I", dtb, cursor)
-        cursor += 4
-        if token == FDT_BEGIN_NODE:
-            nul = dtb.find(b"\x00", cursor, end)
-            if nul < 0:
-                raise ValueError("unterminated node name in DTB")
-            path.append(dtb[cursor:nul].decode("ascii", errors="replace"))
-            cursor = (nul + 4) & ~3
-        elif token == FDT_END_NODE:
-            if not path:
-                raise ValueError("unbalanced FDT_END_NODE in DTB")
-            path.pop()
-        elif token == FDT_PROP:
-            if cursor + 8 > end:
-                raise ValueError("truncated FDT_PROP header in DTB")
-            prop_len, nameoff = struct.unpack_from(">II", dtb, cursor)
-            cursor += 8
-            if cursor + prop_len > end or nameoff >= len(strings):
-                raise ValueError("truncated FDT_PROP payload or name offset in DTB")
-            nul = strings.find(b"\x00", nameoff)
-            if nul < 0:
-                raise ValueError("unterminated property name in DTB")
-            prop_name = strings[nameoff:nul].decode("ascii", errors="replace")
-            value = dtb[cursor : cursor + prop_len]
-            cursor = (cursor + prop_len + 3) & ~3
-            yield list(path), prop_name, value
-        elif token == FDT_NOP:
-            continue
-        elif token == FDT_END:
-            break
-        else:
-            raise ValueError(f"unknown FDT token 0x{token:08x} in DTB")
-
-
 def dtb_memory_size(dtb: bytes, limit: int) -> int:
     """Validate the single contiguous FROST DDR bank and return its usable size."""
-    nodes: dict[tuple[str, ...], dict[str, bytes]] = {}
-    for path, name, value in _walk_fdt_properties(dtb):
-        props = nodes.setdefault(tuple(path), {})
-        if name in props:
-            raise ValueError(f"duplicate DTB property {name}")
-        props[name] = value
+    nodes = fdt_nodes(dtb)
 
     # The firmware layout reserves the pinned one-hart OpenSBI defaults.
     # An arbitrary heap override can grow past the fixed S-mode entry.
@@ -713,7 +646,7 @@ def dtb_memory_size(dtb: bytes, limit: int) -> int:
     if (
         len(banks) != 1
         or banks[0].get("device_type") != b"memory\0"
-        or banks[0].get("status", b"okay\0") not in (b"ok\0", b"okay\0")
+        or not fdt_node_enabled(banks[0])
     ):
         raise ValueError("DTB must describe one enabled memory bank")
     root = nodes.get(("",), {})
@@ -738,27 +671,182 @@ def dtb_memory_size(dtb: bytes, limit: int) -> int:
     return size
 
 
-def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> None:
-    """Check the preloaded words and initrd against the embedded memory bank."""
+def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> int:
+    """Check the preloaded words and initrd and return the usable DDR size."""
     size = dtb_memory_size(dtb, limit)
-    # The JTAG .txt image is dense. Verilog .mem offsets count
-    # 32-bit words, with gaps between firmware, payload, DTB and optional initrd.
-    offset = 0
     end = 0
-    with path.open(encoding="ascii") as stream:
-        for line in stream:
-            if line.startswith("@"):
-                offset = int(line[1:], 16) * 4
-                if offset < end:
-                    raise ValueError(f"{path}: overlapping preloaded regions")
-            elif words := line.split():
-                offset += 4 * len(words)
-                end = offset
+    for offset, words in _image_lines(path):
+        end = offset + 4 * len(words)
+        if end > size:
+            break
     if end > size:
         raise ValueError(f"{path}: preloaded image exceeds the DTB memory bank")
     initrd = fdt_chosen_initrd_range(dtb)
     if initrd and ((initrd[1] - DDR_BASE + 3) & ~3) != end:
         raise ValueError(f"{path}: preloaded image disagrees with the DTB initrd end")
+    return size
+
+
+def _image_lines(path: Path) -> Iterator[tuple[int, list[str]]]:
+    """Yield byte offsets and words from either packed image format."""
+    offset = 0
+    with path.open(encoding="ascii") as stream:
+        for line in stream:
+            words = line.split()
+            if not words:
+                continue
+            if words[0].startswith("@") and path.suffix == ".mem":
+                base = int(words[0][1:], 16) * 4
+                if base < offset or len(words) != 1:
+                    raise ValueError(f"{path}: invalid or overlapping word address")
+                offset = base
+            else:
+                if path.suffix == ".txt" and len(words) != 1:
+                    raise ValueError(f"{path}: expected one JTAG word per line")
+                yield offset, words
+                offset += 4 * len(words)
+
+
+def _signed(value: int, bits: int) -> int:
+    sign = 1 << (bits - 1)
+    return (value & (sign - 1)) - (value & sign)
+
+
+def _word_bytes(word: str, path: Path) -> bytes:
+    try:
+        return int(word, 16).to_bytes(4, "little")
+    except (ValueError, OverflowError) as error:
+        raise ValueError(f"{path}: invalid 32-bit word {word!r}") from error
+
+
+def _shim_immediate(insns: list[int], index: int, rd: int) -> tuple[int, int]:
+    """Decode the assembler's `li` expansion for one register."""
+    value = None
+    while index < len(insns):
+        insn = insns[index]
+        if (insn >> 7) & 31 != rd:
+            break
+        if insn & 3 != 3:
+            op = insn & 0xE003
+            imm = ((insn >> 2) & 31) | ((insn >> 7) & 32)
+            if op == 0x4001:  # c.li
+                value = _signed(imm, 6)
+            elif op == 0x6001:  # c.lui
+                value = _signed(imm, 6) << 12
+            elif value is not None and op == 0x0002:  # c.slli
+                value <<= imm
+            elif value is not None and op in (0x0001, 0x2001):  # c.addi / c.addiw
+                value += _signed(imm, 6)
+                if op == 0x2001:
+                    value = _signed(value, 32)
+            else:
+                break
+        else:
+            op = insn & 0x707F
+            rs1 = (insn >> 15) & 31
+            if insn & 0x7F == 0x37:  # lui
+                value = _signed(insn & 0xFFFFF000, 32)
+            elif op in (0x13, 0x1B) and (rs1 == 0 or (rs1 == rd and value is not None)):
+                value = ((value or 0) if rs1 == rd else 0) + _signed(insn >> 20, 12)
+                if op == 0x1B:  # addiw
+                    value = _signed(value, 32)
+            elif op == 0x1013 and rs1 == rd and value is not None and insn >> 26 == 0:
+                value <<= (insn >> 20) & 63  # slli
+            else:
+                break
+        index += 1
+    if value is None:
+        raise ValueError("missing immediate in boot shim")
+    return value & ((1 << 64) - 1), index
+
+
+def _shim_dtb_offset(shim_path: Path) -> int:
+    """Read a1 from the packer's RV64 shim, including older shims without a reload guard."""
+    code = bytearray()
+    for offset, words in _image_lines(shim_path):
+        if offset != len(code):
+            break
+        code.extend(b"".join(_word_bytes(word, shim_path) for word in words))
+        if len(code) >= 128:
+            break
+    insns = []
+    pos = 0
+    while pos + 2 <= len(code):
+        width = 4 if code[pos] & 3 == 3 else 2
+        if pos + width > len(code):
+            break
+        insns.append(int.from_bytes(code[pos : pos + width], "little"))
+        pos += width
+
+    # lla t1, fresh_load; lw t2, 0(t1); beqz t2, reload_required;
+    # sw zero, 0(t1); fence rw,rw. The address and branch displacements vary.
+    guard = (
+        (0x00000FFF, 0x00000317),
+        (0x000FFFFF, 0x00030313),
+        (0xFFFFFFFF, 0x00032383),
+        (0x01FFF07F, 0x00038063),
+        (0xFFFFFFFF, 0x00032023),
+        (0xFFFFFFFF, 0x0330000F),
+    )
+    index = 0
+    if len(insns) > len(guard) and all(
+        word & mask == opcode
+        for word, (mask, opcode) in zip(insns, guard, strict=False)
+    ):
+        index = len(guard)
+    try:
+        if insns[index] not in (0x00000513, 0x4501):  # li a0, 0
+            raise ValueError("missing hart ID")
+        address, index = _shim_immediate(insns, index + 1, 11)  # a1
+        entry, index = _shim_immediate(insns, index, 5)  # t0
+        if entry != DDR_BASE + FW_OFFSET or insns[index] not in (0x00028067, 0x8282):
+            raise ValueError("missing jump to OpenSBI")
+    except (IndexError, ValueError) as error:
+        raise ValueError(
+            f"{shim_path}: unrecognized FROST boot shim: {error}"
+        ) from error
+    offset = address - DDR_BASE
+    if offset < DTB_MIN_OFFSET or offset % PMD_BYTES:
+        raise ValueError(f"{shim_path}: invalid DTB address {address:#x}")
+    return offset
+
+
+def read_prebuilt_dtb(path: Path, mem_limit: int) -> bytes:
+    """Read and validate the DTB at the address passed by the matching BRAM shim."""
+    shim_path = path.with_name(f"sw{path.suffix}")
+    if not shim_path.is_file():
+        raise ValueError(f"{path}: missing BRAM shim {shim_path}")
+    start = _shim_dtb_offset(shim_path)
+    if start + DTB_SLOT_BYTES > mem_limit:
+        raise ValueError(f"{path}: shim DTB slot exceeds DDR")
+    data = bytearray()
+    length = None
+    for offset, words in _image_lines(path):
+        if offset + 4 * len(words) <= start:
+            continue
+        if offset > start + len(data):
+            break
+        for word in words[max((start - offset) // 4, 0) :]:
+            data.extend(_word_bytes(word, path))
+            if len(data) == 8:
+                magic, length = struct.unpack(">II", data)
+                if (
+                    magic != 0xD00DFEED
+                    or not 40 <= length <= DTB_SLOT_BYTES - DTB_GROWTH_BYTES
+                ):
+                    raise ValueError(
+                        f"{path}: no valid DTB at shim address {DDR_BASE + start:#x}"
+                    )
+            if length is not None and len(data) >= length:
+                dtb = bytes(data[:length])
+                if start + DTB_SLOT_BYTES > check_prebuilt_memory(path, dtb, mem_limit):
+                    raise ValueError(
+                        f"{path}: shim DTB slot exceeds the DTB memory bank"
+                    )
+                return dtb
+    raise ValueError(
+        f"{path}: missing or truncated DTB at shim address {DDR_BASE + start:#x}"
+    )
 
 
 def fdt_chosen_initrd_range(dtb: bytes) -> tuple[int, int] | None:
@@ -766,86 +854,84 @@ def fdt_chosen_initrd_range(dtb: bytes) -> tuple[int, int] | None:
 
     Validates the FDT header and bounds before walking the structure block.
     """
-    bounds: dict[str, int] = {}
-    for path, prop_name, value in _walk_fdt_properties(dtb):
-        if path == ["", "chosen"]:
-            if prop_name in ("linux,initrd-start", "linux,initrd-end"):
-                bound = _fdt_uint(value)
-                if bound is None or prop_name in bounds:
-                    raise ValueError("invalid DTB linux,initrd range")
-                bounds[prop_name] = bound
+    chosen = fdt_nodes(dtb).get(("", "chosen"), {})
+    bounds = {
+        name: _fdt_uint(chosen[name])
+        for name in ("linux,initrd-start", "linux,initrd-end")
+        if name in chosen
+    }
     if not bounds:
         return None
     if len(bounds) != 2:
         raise ValueError("incomplete DTB linux,initrd range")
-    return bounds["linux,initrd-start"], bounds["linux,initrd-end"]
+    start, end = bounds["linux,initrd-start"], bounds["linux,initrd-end"]
+    if start is None or end is None:
+        raise ValueError("invalid DTB linux,initrd range")
+    return start, end
 
 
-def _split_isa_tokens(isa: str) -> list[str]:
-    """Split a ``riscv,isa`` string into lowercase extension tokens."""
-    text = isa.strip().lower()
-    if not text:
-        return []
-    head, *multi = text.split("_")
-    single: list[str] = []
-    for prefix in ("rv64", "rv32", "rv128"):
-        if head.startswith(prefix):
-            single = list(head[len(prefix) :])
-            break
-    return [*single, *(tok for tok in multi if tok)]
-
-
-def verify_dtb_vlen(dtb: bytes, expected_vlen: int, *, source: str = "DTB") -> None:
-    """Verify that a custom DTB's ``/cpus/cpu*`` ISA matches ``expected_vlen``."""
-    isa_tokens: list[str] | None = None
-    ext_tokens: list[str] | None = None
-    for path, prop_name, value in _walk_fdt_properties(dtb):
-        if len(path) == 3 and path[1] == "cpus" and path[2].startswith("cpu"):
-            if prop_name == "riscv,isa":
-                isa_tokens = _split_isa_tokens(
-                    value.split(b"\x00", 1)[0].decode("ascii", errors="ignore")
-                )
-            elif prop_name == "riscv,isa-extensions":
-                ext_tokens = [
-                    part.decode("ascii", errors="ignore").strip().lower()
-                    for part in value.split(b"\x00")
-                    if part
-                ]
-    if isa_tokens is None and ext_tokens is None:
-        raise ValueError(
-            f"{source}: DTB /cpus/cpu@0 lacks riscv,isa and riscv,isa-extensions"
-        )
-    for label, tokens in (
-        ("riscv,isa", isa_tokens),
-        ("riscv,isa-extensions", ext_tokens),
-    ):
-        if tokens is None:
+def validate_platform_dtb(
+    dtb: bytes,
+    *,
+    board: str,
+    vector: bool,
+    vlen: int,
+    clk_hz: int,
+    mem_limit: int,
+    source: str,
+) -> int:
+    """Check a supplied boot DTB against the selected board and its DDR limit."""
+    isa = verify_dtb_vector_config(
+        dtb, expected_vector=vector, expected_vlen=vlen, source=source
+    )
+    nodes = fdt_nodes(dtb)
+    compatibles = nodes[("",)].get("compatible", b"").split(b"\0")
+    targets = {name for name in (b"frost,x3", b"frost,vcu118") if name in compatibles}
+    vcu118_devices = False
+    clocked = {}
+    for path, props in nodes.items():
+        if not all(
+            fdt_node_enabled(nodes[path[:depth]]) for depth in range(1, len(path) + 1)
+        ):
             continue
-        if "v" not in tokens:
-            raise ValueError(
-                f"{source}: --vlen {expected_vlen} requires 'v' in {label}"
-            )
-        zvl = [
-            int(match.group(1))
-            for tok in tokens
-            if (match := re.fullmatch(r"zvl(\d+)b", tok)) is not None
-        ]
-        max_zvl = max(zvl) if zvl else None
-        if max_zvl != expected_vlen:
-            raise ValueError(
-                f"{source}: DTB {label} advertises VLEN {max_zvl}, "
-                f"expected VLEN {expected_vlen}"
-            )
+        names = props.get("compatible", b"").split(b"\0")
+        if b"frost,boot-spi" in names:
+            vcu118_devices = True
+        if b"frost,net10g" in names and len(path) > 1:
+            parent = nodes[path[:-1]]
+            cells = int.from_bytes(parent.get("#address-cells", b"\0\0\0\2"), "big")
+            if cells in (1, 2):
+                address = props.get("reg", b"")[: 4 * cells]
+                vcu118_devices |= int.from_bytes(address, "big") == NIC_1G_BASE
+        if any(
+            name in names for name in (b"ns16550a", b"frost,net10g", b"frost,boot-spi")
+        ):
+            clocked["/".join(path)] = props.get("clock-frequency")
+
+    # Trees released before the board-specific compatible can identify their
+    # platform through Svpbmt (X3) or the RJ45 NIC and boot SPI (VCU118).
+    has_pbmt = "svpbmt" in isa
+    target = f"frost,{board}".encode()
+    legacy_match = vcu118_devices if board == "vcu118" else has_pbmt
+    matches_board = targets == {target} if targets else legacy_match
+    incompatible_features = has_pbmt if board == "vcu118" else vcu118_devices
+    if not matches_board or incompatible_features:
+        label = "VCU118" if board == "vcu118" else "X3"
+        raise ValueError(f"{source}: DTB platform does not match {label}")
+    timebase = nodes.get(("", "cpus"), {}).get("timebase-frequency", b"")
+    if len(timebase) != 4 or _fdt_uint(timebase) != clk_hz:
+        raise ValueError(f"{source}: /cpus timebase-frequency must be {clk_hz} Hz")
+    for path, clock in clocked.items():
+        if clock is None or len(clock) != 4 or _fdt_uint(clock) != clk_hz:
+            raise ValueError(f"{source}: {path} clock-frequency must be {clk_hz} Hz")
+    return dtb_memory_size(dtb, mem_limit)
 
 
 def load_dtb(
     dtb_path: Path,
-    out_dir: Path,
     initrd_range: tuple[int, int] | None,
-    *,
-    expected_vlen: int | None = None,
 ) -> bytes:
-    """Load and validate a supplied compiled DTB and write ``frost.dtb`` in ``out_dir``."""
+    """Load a supplied DTB and check its chosen initrd range."""
     dtb = dtb_path.read_bytes()
     chosen_initrd = fdt_chosen_initrd_range(dtb)
     if chosen_initrd != initrd_range:
@@ -853,11 +939,6 @@ def load_dtb(
             f"{dtb_path}: /chosen linux,initrd range {chosen_initrd} does not match "
             f"packed initrd range {initrd_range}"
         )
-    if expected_vlen is not None:
-        verify_dtb_vlen(dtb, expected_vlen, source=str(dtb_path))
-    target = out_dir / "frost.dtb"
-    if dtb_path.resolve() != target.resolve():
-        target.write_bytes(dtb)
     return dtb
 
 
@@ -1026,7 +1107,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--cross", default=env("FROST_CROSS_COMPILE", "riscv64-linux-"))
     parser.add_argument("--dtc", default=env("FROST_DTC", "dtc"))
     parser.add_argument(
-        "--clk", type=int, default=int(env("FPGA_CPU_CLK_FREQ", str(DEFAULT_CLK_HZ)))
+        "--clk",
+        type=int,
+        default=env("FPGA_CPU_CLK_FREQ") or None,
+        help="CPU clock in Hz (defaults to FPGA_CPU_CLK_FREQ or the selected board and ISA)",
     )
     root = parser.add_mutually_exclusive_group()
     root.add_argument(
@@ -1093,14 +1177,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         args.bootargs = nfsroot_bootargs(args.nfsroot, args.ip, bool(args.initrd))
     elif args.ip is not None:
         parser.error("--ip applies only with --nfsroot")
+    if args.vector is None:
+        args.vector = args.board == "x3"
     if args.vlen is not None:
-        has_vector = (args.board == "x3") if args.vector is None else args.vector
-        if not has_vector:
+        if not args.vector:
             parser.error("--vlen requires a vector device tree (--vector)")
         if args.board == "x3" and args.vlen != 256:
             parser.error("x3 vector length is fixed at 256 bits")
-    args.explicit_vlen = args.vlen
     args.vlen = 256 if args.vlen is None else args.vlen
+    if args.board == "vcu118":
+        clock = VCU118_VECTOR_CLK_HZ if args.vector else VCU118_CLK_HZ
+        if args.clk is not None and args.clk != clock:
+            profile = "vector" if args.vector else "scalar"
+            parser.error(
+                f"VCU118 {profile} requires a CPU clock of {clock} Hz (got {args.clk})"
+            )
+        args.clk = clock
+    elif args.clk is None:
+        args.clk = X3_CLK_HZ
+    if not 0 < args.clk < (1 << 32):
+        parser.error("--clk must be a positive 32-bit frequency in Hz")
     return args
 
 
@@ -1133,13 +1229,16 @@ def main(argv: list[str] | None = None) -> int:
             DDR_BASE + layout.initrd_offset + len(initrd),
         )
     if args.dtb:
-        dtb = load_dtb(
-            Path(args.dtb),
-            out_dir,
-            initrd_range,
-            expected_vlen=args.explicit_vlen,
+        dtb = load_dtb(Path(args.dtb), initrd_range)
+        mem_size = validate_platform_dtb(
+            dtb,
+            board=args.board,
+            vector=args.vector,
+            vlen=args.vlen,
+            clk_hz=args.clk,
+            mem_limit=args.mem_size,
+            source=args.dtb,
         )
-        mem_size = dtb_memory_size(dtb, args.mem_size)
     else:
         dtb = compile_dtb(
             gen_dts(
@@ -1159,6 +1258,8 @@ def main(argv: list[str] | None = None) -> int:
     check_layout(layout, firmware, dtb, initrd, mem_size)
     shim = build_shim(out_dir, layout, args.cross, args.shim_march, args.shim_mabi)
     dense_words = write_images(out_dir, layout, shim, firmware, payload, dtb, initrd)
+    if args.dtb and Path(args.dtb).resolve() != (out_dir / "frost.dtb").resolve():
+        (out_dir / "frost.dtb").write_bytes(dtb)
 
     kind = "Linux Image" if linux_image_size(payload) is not None else "raw payload"
     print(

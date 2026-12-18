@@ -70,6 +70,8 @@ SBY_VERSION_TIMEOUT_S = 10
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("wfi_commit_guard", "armed_prove"): 120,
+    ("wfi_commit_guard", "armed_cover"): 300,
     ("cdb_live_value_restore", "prove"): 90,
     ("cdb_live_value_restore", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
@@ -1495,14 +1497,23 @@ FORMAL_TARGETS = [
     FormalTarget(
         "wfi_commit_guard.sby",
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
-        "retirement qualification. A pending take blocks new atomics, keeps "
-        "deferred head atomics from acquiring the store-side device shield, "
-        "and protects admitted ones. "
+        "retirement qualification. A pending take blocks new atomics and "
+        "protects admitted ones. Deferred atomics exclude both scalar shields "
+        "and parked device reads. With bounded service and a settled source, "
+        "a drained armed take reaches trap entry, retirement or withdrawal "
+        "within five cycles. "
         "A held WFI after WFI retirement cannot advance "
         "the PC. A WFI behind a store can seed during drain. A waiting WFI "
         "retains its wake across recovery and cannot retire during a redirect "
         "or flush.",
-        tasks=("prove", "cover", "retirement_prove", "retirement_cover"),
+        tasks=(
+            "prove",
+            "cover",
+            "retirement_prove",
+            "retirement_cover",
+            "armed_prove",
+            "armed_cover",
+        ),
     ),
     FormalTarget(
         "cdb_live_value_restore.sby",
@@ -3811,7 +3822,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pc_tage_events.sby",
-        "Decoupled fetch PC priority, entry-policy guard, direction index, load/hold, history events and retarget pulses match reference",
+        "Decoupled fetch PC priority, entry-policy guard, direction index, load/hold, page-end bit, history events and retarget pulses match reference",
         tasks=("pc_tage_events_prove", "pc_tage_events_cover"),
     ),
     FormalTarget(
@@ -5215,6 +5226,8 @@ SBY_TASKS = [
     ("group512_cover", "Reach active execution and completion with independent data"),
     ("retirement_prove", "Check head WFI retirement against a reference flush window"),
     ("retirement_cover", "Reach a ready head WFI in each recovery or flush window"),
+    ("armed_prove", "Prove deferred atomic exclusion and bounded armed-take progress"),
+    ("armed_cover", "Reach armed takes, shielded retirement and withdrawal"),
     (
         "cover_backing",
         "Reach a real second-slot backing hit after the full reset sweep",
@@ -10740,6 +10753,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "bmc_no_prepare_busy_amo",
             "bmc_no_prepare_busy_queue",
         ],
+        "wfi_commit_guard": ["armed_prove", "armed_cover"],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "csr_file": ["vector_bmc", "vector_rmw_prove", "vector_presat_bmc"],
         "rs_int_equiv": ["prove", "cover"],
@@ -12448,7 +12462,7 @@ TWIN_COMPARISONS = {
     ),
     ("immu_twin", "immu_twin"): TwinComparison(
         primitive_points=6,
-        all_points=6465,
+        all_points=6440,
         top="immu",
         gold_inputs=("read -sv -D SYNTHESIS riscv_pkg.sv dtlb.sv immu.sv",),
         gate_inputs=(
@@ -12457,12 +12471,12 @@ TWIN_COMPARISONS = {
         ),
         registers=118,
         clock="i_clk",
-        gold_only_free=1412,
-        gate_only_free=1412,
+        gold_only_free=1408,
+        gate_only_free=1408,
     ),
     ("immu_twin", "immu_twin_hold"): TwinComparison(
         primitive_points=12,
-        all_points=6471,
+        all_points=6446,
         top="immu",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dtlb.sv immu.sv",
@@ -12475,8 +12489,8 @@ TWIN_COMPARISONS = {
         ),
         registers=118,
         clock="i_clk",
-        gold_only_free=1412,
-        gate_only_free=1412,
+        gold_only_free=1408,
+        gate_only_free=1408,
     ),
     ("coherence_home_engine_twin", "home_engine_twin32"): TwinComparison(
         primitive_points=1,
@@ -19626,13 +19640,17 @@ def test_l1d_multi_partitions_complete() -> None:
         "chformal -assert2assume c:p_prefetch_conflict_split",
         "chformal -assert2assume c:p_bounded_rd_store_match",
     ]
+    engine_overrides = {
+        "coh_l1d_multi_grant_bmc": "abc dc2; bmc3 -c",
+        "coh_l1d_multi_prefetch_bmc": "abc bmc3 -g",
+    }
     for name in names:
         assert not any(
             line.startswith(("cutpoint ", "connect ", "chformal -assert2assume"))
             for line in parts[name]
         )
         grant = name == "coh_l1d_multi_grant_bmc"
-        engine = "abc dc2; bmc3 -c" if grant else "abc bmc3 -c"
+        engine = engine_overrides.get(name, "abc bmc3 -c")
         assert configs[name]["[engines]"] == [engine]
         opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
         assert opts["mode"] == "bmc"
@@ -19857,8 +19875,15 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
                         result[words[index + 1]] = words[index + 2]
         return result
 
+    records_define = " -D GRANT_LINE_RECORDS_PROOF"
+    remove_outputs = "delete -output w:*"
+
     def model(lines: list[str]) -> list[str]:
-        return [line for line in lines if not assertion_command(line)]
+        return [
+            line.replace(records_define, "")
+            for line in lines
+            if not assertion_command(line) and line != remove_outputs
+        ]
 
     reference = model(configs["prove" + suffix]["[script]"])
     for task, config in configs.items():
@@ -19877,12 +19902,16 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         assert not any(line.startswith("cutpoint ") for line in script), task
         l1d_read = next(line for line in script if line.endswith("coherence_l1d.sv"))
         assert "-D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF" in l1d_read
+        assert (records_define in l1d_read) == (task == "records_prove")
         assert all("COVER" not in line for line in script if line.startswith("read"))
         if task in proofs:
-            # One model: identical sources, defines, parameters and passes,
-            # with every input free.
+            # One model with every input free. The records define adds only
+            # the read-acquisition assertions. Unused outputs can be pruned.
             assert model(script) == reference, task
-            assert not any(line.startswith(("connect ", "delete ")) for line in script)
+            edits = [
+                line for line in script if line.startswith(("connect ", "delete "))
+            ]
+            assert edits == ([remove_outputs] if task == "records_prove" else [])
         else:
             # A cover narrows only its witness search: it removes the
             # assertions and ties public inputs to constants.
@@ -19915,7 +19944,7 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
     }
     if not suffix:
         stages["array_prove"] = ("5", 14, ["owned", "match"])
-        stages["records_prove"] = ("3", 43, ["owned", "match", "array"])
+        stages["records_prove"] = ("3", 45, ["owned", "match", "array"])
     array_facts = {
         "c:p_snap_active_sticky",
         "c:p_snap_ep_meta_3",
@@ -20006,7 +20035,10 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
             }
             expected = owned_kept | {"c:p_snap_line_read_match"} | array_facts
             if task == "records_prove":
-                expected |= records_facts
+                expected |= records_facts | {
+                    "c:p_gl_amo_latched_kind",
+                    "c:p_gl_read_acquire_atomic_kind",
+                }
             assert kept == expected
         if "snapshot" in assumed_stages:
             assert assumed[1].split()[2:] == [

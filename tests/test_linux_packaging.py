@@ -118,6 +118,36 @@ def _rtl_localparam(text: str, name: str) -> int:
     return int(match.group(1).replace("_", ""), 16)
 
 
+def _fdt_cells(dtb: Path, node: str, prop: str) -> list[int]:
+    output = subprocess.check_output(["fdtget", "-t", "u", dtb, node, prop], text=True)
+    return [int(cell) for cell in output.split()]
+
+
+@pytest.mark.parametrize("flavor", ["generated", "scalar", "vector"])
+@pytest.mark.parametrize("device", ["dma", "uart"])
+def test_boot_dtb_describes_mmio_contract(
+    tmp_path: Path, flavor: str, device: str
+) -> None:
+    """Check the compiled DMA resource and the console rate in each boot tree."""
+    packer = _load_module(SBI_PACKER)
+    if flavor == "generated":
+        source = packer.gen_dts(
+            clk_hz=200_000_000, bootargs="", initrd_range=None, model="test"
+        )
+    else:
+        suffix = "_vector" if flavor == "vector" else ""
+        source = (REPO_ROOT / f"boards/vcu118/dts/frost_vcu118{suffix}.dts").read_text()
+    packer.compile_dtb(source, tmp_path, "dtc")
+    dtb = tmp_path / "frost.dtb"
+    if device == "dma":
+        assert _fdt_cells(dtb, "/soc@0/dma-test-engine@40020000", "reg") == [
+            0x40020000,
+            0x100,
+        ]
+    else:
+        assert _fdt_cells(dtb, "/soc@0/serial@40001000", "current-speed") == [115200]
+
+
 def _linux_image(packer: ModuleType, image_size: int, length: int = 0x40) -> bytes:
     """Return a synthetic Linux Image: header image_size and magic, zeros elsewhere."""
     image = bytearray(length)
@@ -759,6 +789,235 @@ def test_packer_validates_vlen_with_custom_dtb(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.parametrize("problem", ["board", "timebase", "nic-clock"])
+def test_supplied_dtb_must_match_the_selected_platform(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    problem: str,
+) -> None:
+    """Reject foreign platform, timer or NIC data at both packaging entry points."""
+    packer = _load_module(SBI_PACKER)
+    tree = packer.gen_dts(
+        clk_hz=162_500_000,
+        initrd_range=None,
+        bootargs="",
+        model="foreign",
+        board="x3" if problem == "board" else "vcu118",
+        vector=True,
+    )
+    if problem == "timebase":
+        tree = tree.replace(
+            "timebase-frequency = <162500000>", "timebase-frequency = <200000000>"
+        )
+    elif problem == "nic-clock":
+        node, separator, tail = tree.partition("ethernet@40030000")
+        assert separator
+        tree = (
+            node
+            + separator
+            + tail.replace(
+                "clock-frequency = <162500000>", "clock-frequency = <200000000>", 1
+            )
+        )
+    dtb = tmp_path / "frost.dtb"
+    packer.compile_dtb(tree, tmp_path, "dtc")
+    payload = tmp_path / "payload"
+    payload.write_bytes(b"test")
+    monkeypatch.delenv("FPGA_CPU_CLK_FREQ", raising=False)
+    diagnostic = {
+        "board": "VCU118",
+        "timebase": "timebase-frequency",
+        "nic-clock": "clock-frequency",
+    }[problem]
+    with pytest.raises(ValueError, match=diagnostic):
+        packer.main(
+            [
+                "--firmware",
+                str(payload),
+                "--payload",
+                str(payload),
+                "--out",
+                str(tmp_path / "packed"),
+                "--board",
+                "vcu118",
+                "--vector",
+                "--dtb",
+                str(dtb),
+            ]
+        )
+
+    loader = _load_script("platform_check_loader", LOADER)
+    monkeypatch.setattr(loader, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(loader, "board_ddr_bytes", lambda _: 2 << 30)
+    (tmp_path / "sw/apps/linux_boot").mkdir(parents=True)
+    monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
+    monkeypatch.setattr(
+        loader,
+        "compile_app_for_board",
+        lambda *a, **kw: pytest.fail("unexpected build"),
+    )
+    monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
+    monkeypatch.delenv("FROST_LINUX_PREBUILT", raising=False)
+    monkeypatch.setenv("FROST_LINUX_DTB", str(dtb))
+    monkeypatch.setattr(
+        sys, "argv", [str(LOADER), "vcu118", "linux_boot", "--vector", "--build-only"]
+    )
+    with pytest.raises(SystemExit) as error:
+        loader.main()
+    assert error.value.code == 2 and diagnostic in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "problem", ["disabled-hart", "implicit-scalar", "embedded-vector"]
+)
+def test_dtb_verifies_only_enabled_hart_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """Preserve hart 0's ISA and enforce scalar and vector selections."""
+    packer = _load_module(SBI_PACKER)
+    verifier = _load_module(
+        REPO_ROOT / "fpga/common/vcu118_metadata.py"
+    ).verify_dtb_vector_config
+    vector = problem == "disabled-hart"
+    tree = packer.gen_dts(
+        clk_hz=162_500_000 if vector else 200_000_000,
+        initrd_range=None,
+        bootargs="",
+        model="hart-test",
+        board="vcu118",
+        vector=problem != "embedded-vector",
+    )
+    opts = ["--vector", "--vlen", "128"] if vector else ["--no-vector"]
+    diagnostic = r"advertises VLEN 256" if vector else r"scalar target"
+    if problem == "disabled-hart":
+        disabled = """
+        cpu@1 {
+            device_type = "cpu";
+            reg = <1>;
+            status = "disabled";
+            riscv,isa = "rv64imafdcv_zvl128b";
+            riscv,isa-extensions = "v", "zvl128b";
+        };
+"""
+        tree = tree.replace("\n\t};\n\n\tmemory@", disabled + "\t};\n\n\tmemory@", 1)
+    elif problem == "embedded-vector":
+        tree = tree.replace("rv64imafdc_", "rv64imafdc_zve32x_").replace(
+            '"zfa"', '"zve32x", "zfa"', 1
+        )
+    dtb = packer.compile_dtb(tree, tmp_path, "dtc")
+    payload = tmp_path / "payload"
+    payload.write_bytes(b"test")
+    monkeypatch.delenv("FPGA_CPU_CLK_FREQ", raising=False)
+    with pytest.raises(ValueError, match=diagnostic):
+        packer.main(
+            [
+                "--firmware",
+                str(payload),
+                "--payload",
+                str(payload),
+                "--out",
+                str(tmp_path / "packed"),
+                "--board",
+                "vcu118",
+                *opts,
+                "--dtb",
+                str(tmp_path / "frost.dtb"),
+            ]
+        )
+    with pytest.raises(ValueError, match=diagnostic):
+        verifier(
+            dtb,
+            expected_vector=vector,
+            expected_vlen=128 if vector else 0,
+            source="hart-test",
+        )
+
+
+@pytest.mark.parametrize("image", ["txt", "mem"])
+def test_prebuilt_uses_dtb_at_shim_address(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    image: str,
+) -> None:
+    """Verify the handoff DTB even when an earlier compatible blob is staged."""
+    packer = _load_module(SBI_PACKER)
+    staged = tmp_path / "sw/apps/linux_boot"
+    staged.mkdir(parents=True)
+    layout = packer.plan_layout(0x1000)
+    shim = packer.build_shim(staged, layout, "riscv64-linux-", "rv64ic_zicsr", "lp64")
+    trees = {
+        vlen: packer.compile_dtb(
+            packer.gen_dts(
+                clk_hz=162_500_000,
+                bootargs="",
+                initrd_range=None,
+                model="test",
+                board="vcu118",
+                vector=True,
+                vlen=vlen,
+            ),
+            staged,
+            "dtc",
+        )
+        for vlen in (128, 256)
+    }
+    packer.write_images(staged, layout, shim, b"firmware", trees[256], trees[256], None)
+    alternate = staged / "alternate"
+    alternate.mkdir()
+    packer.write_images(
+        alternate, layout, shim, b"firmware", trees[256], trees[128], None
+    )
+    (alternate / f"sw_ddr.{image}").replace(staged / f"sw_ddr.{image}")
+
+    loader = _load_script("prebuilt_check_loader", LOADER)
+    monkeypatch.setattr(loader, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(loader, "board_ddr_bytes", lambda _: 2 << 30)
+    monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
+    monkeypatch.setattr(loader, "compile_app_for_board", lambda *a, **kw: True)
+    monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
+    monkeypatch.setenv("FROST_LINUX_PREBUILT", "1")
+    monkeypatch.setattr(
+        sys, "argv", [str(LOADER), "vcu118", "linux_boot", "--vector", "--build-only"]
+    )
+    with pytest.raises(SystemExit) as error:
+        loader.main()
+    assert error.value.code == 2
+    assert f"sw_ddr.{image}" in capsys.readouterr().err
+    packer.write_images(staged, layout, shim, b"firmware", trees[128], trees[256], None)
+    loader.main()
+
+    # A larger payload moves the DTB while an older staged shim still points
+    # to the original slot. Even a compatible DTB at the new slot is unusable.
+    moved = packer.plan_layout(16 << 20)
+    packer.write_images(staged, moved, shim, b"firmware", b"kernel", trees[256], None)
+    with pytest.raises(SystemExit) as error:
+        loader.main()
+    assert error.value.code == 2 and "DTB at shim address" in capsys.readouterr().err
+
+
+def test_loader_rejects_vector_clock_when_vector_flag_is_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Treat the omitted vector flag as a scalar selection for clock checks."""
+    loader = _load_script("clock_check_loader", LOADER)
+    monkeypatch.setattr(loader, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
+    monkeypatch.setattr(
+        loader,
+        "compile_app_for_board",
+        lambda *a, **kw: pytest.fail("unexpected build"),
+    )
+    monkeypatch.setenv("FROST_CPU_CLK_HZ", "162500000")
+    monkeypatch.setattr(
+        sys, "argv", [str(LOADER), "vcu118", "linux_boot", "--build-only"]
+    )
+    with pytest.raises(SystemExit) as error:
+        loader.main()
+    assert error.value.code == 2 and "fixed CPU clock" in capsys.readouterr().err
+
+
 def test_gen_dts_rejects_invalid_vlen_combinations() -> None:
     """gen_dts enforces board/vector applicability for VLEN."""
     packer = _load_module(SBI_PACKER)
@@ -864,7 +1123,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
         packer.parse_args(
             ["--firmware", "fw", "--payload", "img", "--board", "vcu118"]
         ).vector
-        is None
+        is False
     )
     assert (
         packer.parse_args(
@@ -1338,19 +1597,27 @@ def test_advertised_isa_lists_agree() -> None:
     "property_name",
     ("event-to-mhpmcounters", "event-to-mhpmevent", "raw-event-to-mhpmcounters"),
 )
-def test_sbi_pmu_maps_match_flash_tree(property_name: str) -> None:
+@pytest.mark.parametrize("vector", [False, True], ids=["scalar", "vector"])
+def test_sbi_pmu_maps_match_flash_tree(
+    tmp_path: Path, property_name: str, vector: bool
+) -> None:
     """Keep firmware and Linux event selectors and counter maps consistent."""
     packer = _load_module(SBI_PACKER)
     generated = packer.gen_dts(
-        clk_hz=300_000_000, initrd_range=None, bootargs="", model="t"
+        clk_hz=200_000_000,
+        initrd_range=None,
+        bootargs="",
+        model="t",
+        board="vcu118",
+        vector=vector,
     )
-    flash = (REPO_ROOT / "boards/vcu118/dts/frost_vcu118.dts").read_text()
+    suffix = "_vector" if vector else ""
+    flash = (REPO_ROOT / f"boards/vcu118/dts/frost_vcu118{suffix}.dts").read_text()
     tables = []
     for source in (generated, flash):
-        match = re.search(rf"riscv,{property_name}\s*=\s*(.*?);", source, re.S)
-        assert match is not None
+        packer.compile_dtb(source, tmp_path, "dtc")
         tables.append(
-            tuple(int(cell, 16) for cell in re.findall(r"0x[\da-f]+", match[1]))
+            _fdt_cells(tmp_path / "frost.dtb", "/pmu", f"riscv,{property_name}")
         )
     assert tables[0] == tables[1]
 
@@ -2362,6 +2629,68 @@ def test_linux_boot_make_reuses_packed_images_when_firmware_matches(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert (app / "sw_ddr.mem").stat().st_mtime_ns == before
+
+
+@pytest.mark.parametrize(
+    ("board", "vector", "clock"),
+    [
+        ("x3", "1", 322_265_625),
+        ("vcu118", "0", 200_000_000),
+        ("vcu118", "1", 162_500_000),
+    ],
+)
+def test_linux_boot_clock_defaults(
+    tmp_path: Path, board: str, vector: str, clock: int
+) -> None:
+    """Standalone make and direct packing select the same board clock."""
+    app = _linux_boot_tree(tmp_path)
+    result = _make_linux_boot(app, FROST_LINUX_BOARD=board, FROST_LINUX_VECTOR=vector)
+    assert result.returncode == 0, result.stderr
+    packer = _load_module(SBI_PACKER)
+    out = tmp_path / "direct"
+    env = _linux_boot_env(app)
+    result = subprocess.run(
+        [
+            sys.executable,
+            SBI_PACKER,
+            "--board",
+            board,
+            "--vector" if vector == "1" else "--no-vector",
+            "--firmware",
+            tmp_path / "linux/build-mmu/images/fw_jump.bin",
+            "--payload",
+            _load_module(DEBIAN_KERNEL).kernel_image(tmp_path / "debian-kernel"),
+            "--out",
+            out,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    for tree in (app / "frost.dtb", out / "frost.dtb"):
+        for node, prop in (
+            ("/cpus", "timebase-frequency"),
+            (f"/soc@0/serial@{packer.UART_BASE:x}", "clock-frequency"),
+            (f"/soc@0/ethernet@{packer.NIC_BASE:x}", "clock-frequency"),
+        ):
+            assert _fdt_cells(tree, node, prop) == [clock]
+
+
+@pytest.mark.parametrize("vector", ["0", "1"])
+def test_linux_boot_make_rejects_foreign_clock(tmp_path: Path, vector: str) -> None:
+    """An exported clock for another board cannot configure VCU118."""
+    app = _linux_boot_tree(tmp_path)
+    result = _make_linux_boot(
+        app,
+        FROST_LINUX_BOARD="vcu118",
+        FROST_LINUX_VECTOR=vector,
+        FPGA_CPU_CLK_FREQ="322265625",
+    )
+    assert result.returncode != 0
+    assert "VCU118" in result.stderr and "clock" in result.stderr
+    assert not (app / "sw_ddr.txt").exists()
 
 
 # --- Debian's kernel ------------------------------------------------------------
@@ -3385,7 +3714,7 @@ def test_sbi_packer_accepts_supplied_dtb_and_checks_initrd_range(
             ]
         )
     with pytest.raises(ValueError, match="linux,initrd range"):
-        packer.load_dtb(supplied, tmp_path, None)
+        packer.load_dtb(supplied, None)
     with pytest.raises(ValueError, match="firmware footprint"):
         packer.main(
             [*common, "--firmware-footprint", "0x200001", "--out", str(repacked)]
@@ -3397,11 +3726,11 @@ def test_sbi_packer_accepts_supplied_dtb_and_checks_initrd_range(
     bad_dtb = tmp_path / "bad.dtb"
     bad_dtb.write_bytes(b"\x00" * 64)
     with pytest.raises(ValueError, match="invalid DTB magic"):
-        packer.load_dtb(bad_dtb, tmp_path, None)
+        packer.load_dtb(bad_dtb, None)
     short_dtb = tmp_path / "short.dtb"
     short_dtb.write_bytes(supplied.read_bytes()[:-4])
     with pytest.raises(ValueError, match="totalsize"):
-        packer.load_dtb(short_dtb, tmp_path, None)
+        packer.load_dtb(short_dtb, None)
 
 
 def test_crypto_selftest_keys_driver_sets_to_kernel_release() -> None:

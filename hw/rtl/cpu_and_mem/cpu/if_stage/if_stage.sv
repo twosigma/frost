@@ -293,6 +293,7 @@ module if_stage #(
   // Forward Declarations (declared before first use)
   // ===========================================================================
   logic [XLEN-1:0] pc;
+  logic pc_page_cross;
   logic [riscv_pkg::TageLookupHiBit:2] pc_tage_lookup;
   logic [BtbIndexBits-2:0] pc_even_btb_idx;
   logic [riscv_pkg::BpDirIdxBits-3:0] pc_even_dir_idx;
@@ -343,6 +344,7 @@ module if_stage #(
   logic f1_resteer;
   logic f1_btb_ok;
   logic [XLEN-1:0] f1_resteer_target;
+  logic f1_resteer_page_cross;
   logic f1_span_tail_fault;
 
   logic ras_nonempty;
@@ -475,11 +477,14 @@ module if_stage #(
   assign eff_ras_cnt = ras_restore_q ? ras_sh_cnt_next : ras_valid_count;
   assign ras_even_dir_idx =
       eff_ras_top[riscv_pkg::BpDirIdxBits:3] + (riscv_pkg::BpDirIdxBits - 2)'(eff_ras_top[2]);
+  logic ras_page_cross;
+  assign ras_page_cross = &eff_ras_top[11:2];
 
   logic btb_taken_raw;
   logic btb_steer_raw;
   logic [1:0] btb_taken_pos;
   logic [XLEN-1:0] f0_btb_eff_target;
+  logic f0_btb_page_cross;
   logic [riscv_pkg::BpDirIdxBits-3:0] f0_btb_even_dir_idx;
   logic btb_compressed;
   logic btb_is_call;
@@ -517,11 +522,13 @@ module if_stage #(
       .i_ras_nonempty(eff_ras_nonempty),
       .i_ras_top_is_cached(eff_ras_top_cached),
       .i_ras_top(eff_ras_top),
+      .i_ras_page_cross(ras_page_cross),
       .i_ras_even_dir_idx(ras_even_dir_idx),
       .o_taken(btb_taken_raw),
       .o_taken_steer(btb_steer_raw),
       .o_taken_pos(btb_taken_pos),
       .o_target(f0_btb_eff_target),
+      .o_target_page_cross(f0_btb_page_cross),
       .o_target_even_dir_idx(f0_btb_even_dir_idx),
       .o_compressed(btb_compressed),
       .o_is_call(btb_is_call),
@@ -856,6 +863,7 @@ module if_stage #(
       .i_f1_resteer(f1_resteer_raw),
       .i_f1_resteer_target(f1_resteer_target),
       .i_f1_resteer_even_dir_idx(f1_resteer_even_dir_idx),
+      .i_f1_resteer_page_cross(f1_resteer_page_cross),
       .i_early_entry_protect(early_entry_protect),
       .i_f0_entry_protect(f0_entry_protect),
       .i_ex_redirect_protect(ex_redirect_protect),
@@ -874,8 +882,10 @@ module if_stage #(
       .i_btb_en(f0_pred_en_pc),
       .i_btb_taken(btb_steer_raw),
       .i_btb_target(f0_btb_eff_target),
+      .i_btb_page_cross(f0_btb_page_cross),
       .i_btb_even_dir_idx(f0_btb_even_dir_idx),
       .o_pc(pc),
+      .o_pc_page_cross(pc_page_cross),
       .o_realign_allowed(pc_realign_allowed),
       .o_pc_tage_lookup(pc_tage_lookup),
       .o_pc_even_btb_idx(pc_even_btb_idx),
@@ -914,6 +924,7 @@ module if_stage #(
       .i_asid(i_fetch_asid),
       .i_full_flush(i_flush_all),
       .i_pc(pc),
+      .i_pc_page_cross(pc_page_cross),
       .o_pa0(fetch_pa0_live),
       .o_pa1(fetch_pa1_live),
       .o_pa_valid(fetch_pa_valid),
@@ -1623,6 +1634,12 @@ module if_stage #(
       f1_req_q.even_dir_idx + (riscv_pkg::BpDirIdxBits - 2)'(!f1_short_win);
   assign f1_resteer_even_dir_idx = f1_tag_resteer_raw ?
       f1_req_q.even_dir_idx : f1_resteer_even_dir_p1;
+  // The page-end test of f1_resteer_target, without its adder. A tag miss
+  // refetches f1_req_q.pc; any other resteer steps past it. Short windows
+  // have pc[3] set (fetch_pc_decoupled requires FETCH_LINE_BYTES >= 16) and
+  // land on word 0 of the next line.
+  assign f1_resteer_page_cross = (&f1_req_q.pc[11:4]) && f1_req_q.pc[2] &&
+      (f1_req_q.pc[3] == f1_tag_resteer_raw);
 
   // F0 launches a new fetch when memory is valid, translation is ready, the
   // parcel queue has headroom, and no redirect, resteer, or collapsed accept
@@ -2857,6 +2874,15 @@ module if_stage #(
                 (f1_resteer_even_dir_idx ==
                  (f1_resteer_target[riscv_pkg::BpDirIdxBits:3] +
                   (riscv_pkg::BpDirIdxBits - 2)'(f1_resteer_target[2]))));
+      end
+      // f1_resteer_page_cross reads pc[3] in place of the short-window bit.
+      if (f1_req_valid_q && !$isunknown(
+              {f1_req_q.pc, f1_req_q.short_win, f1_resteer_target, f1_resteer_page_cross}
+          )) begin
+        p_if_f1_short_win_at_line_end :
+        assert (!f1_req_q.short_win || (&f1_req_q.pc[$clog2(FETCH_LINE_BYTES)-1:2]));
+        p_if_f1_resteer_page_cross_exact :
+        assert (f1_resteer_page_cross == (&f1_resteer_target[11:2]));
       end
       if (f1_pred_fresh_q && !$isunknown(
               {f1_req_q.pc, sim_prev_pc_q, sim_prev_pred_capture_q}

@@ -27,55 +27,106 @@ LEGACY_EARLY = """\
   // collapsed-lead target, and sequential next window) in parallel with both
   // late targets (PD redirect and live F0 BTB) so only one 3:1 LUT5 sits
   // behind i_pd_redirect_target and i_btb_target.
+  // The sequential window as one rule, collapsed accept included.
+  logic legacy_short_window;
+  logic [XLEN-1:0] legacy_seq_next_pc;
+  assign legacy_short_window = (&pc_q[LineOffsetBits-1:2]) &&
+      (o_realign_allowed || (i_f0_split_tier && !i_f1_collapsed_accept));
+  assign legacy_seq_next_pc =
+      {pc_q[XLEN-1:3] + (XLEN - 3)'(1), pc_q[2] & !legacy_short_window, 2'b00};
   logic [XLEN-1:0] early_next_pc_comb;
   logic [EvenDirBits-1:0] early_even_dir_comb;
   logic early_next_realign_comb;
+  logic early_next_cross_comb;
   always_comb begin
     if (trap_or_mret) begin
       early_next_pc_comb      = i_trap_target;
       early_even_dir_comb     = arm1_dir;
       early_next_realign_comb = 1'b1;
+      early_next_cross_comb   = page_last_word(i_trap_target);
     end else if (i_fence_i_flush) begin
       early_next_pc_comb      = i_fence_i_target;
       early_even_dir_comb     = arm2_dir;
       early_next_realign_comb = 1'b1;
+      early_next_cross_comb   = page_last_word(i_fence_i_target);
     end else if (i_branch_taken) begin
       early_next_pc_comb      = i_branch_target;
       early_even_dir_comb     = arm3_dir;
       early_next_realign_comb = !i_ex_redirect_protect;
+      early_next_cross_comb   = page_last_word(i_branch_target);
     end else if (i_f1_resteer) begin
       early_next_pc_comb      = i_f1_resteer_target;
       early_even_dir_comb     = arm5_dir;
       early_next_realign_comb = 1'b0;
+      early_next_cross_comb   = resteer_cross;
     end else if (i_f1_collapsed_accept ? i_collapsed_span_btb_fire : i_f0_span_btb_fire) begin
       early_next_pc_comb      = i_span_btb_target;
       early_even_dir_comb     = i_span_btb_even_dir_idx;
       early_next_realign_comb = !i_early_entry_protect;
+      early_next_cross_comb   = page_last_word(i_span_btb_target);
     end else if (i_f1_collapsed_accept && i_collapsed_btb_taken) begin
       early_next_pc_comb      = i_collapsed_btb_target;
       early_even_dir_comb     = i_collapsed_btb_even_dir_idx;
       early_next_realign_comb = !i_early_entry_protect;
+      early_next_cross_comb   = page_last_word(i_collapsed_btb_target);
     end else begin
-      early_next_pc_comb = seq_next_pc;
-      early_even_dir_comb = arm13_dir;
+      early_next_pc_comb = legacy_seq_next_pc;
+      early_even_dir_comb = legacy_short_window ?
+          pc_even_dir_idx_q : pc_even_dir_idx_q + EvenDirBits'(1);
       early_next_realign_comb =
           (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2)) ?
           1'b1 : o_realign_allowed;
+      early_next_cross_comb = page_last_word(legacy_seq_next_pc);
     end
   end
 
 """
 
 
+# Each mutation replaces every occurrence of a fragment of the grouped select.
+MUTATIONS = {
+    "span": ("i_f0_span_btb_fire ?", "!i_f0_span_btb_fire ?", 4),
+    "seq_page_end": ("(pc_q[11:2] == 10'h3FD)", "(pc_q[11:2] == 10'h3FF)", 1),
+    "collapsed_window": (
+        "assign collapsed_short_window = pc_line_last_word && o_realign_allowed;",
+        "assign collapsed_short_window = pc_line_last_word && "
+        "(o_realign_allowed || i_f0_split_tier);",
+        1,
+    ),
+}
+
+
 @pytest.mark.parametrize(
     "precomputed,btb_bits,bim_bits,corrupt",
-    [(0, 8, 10, False), (1, 8, 10, False), (1, 12, 6, False), (1, 8, 10, True)],
-    ids=["direct", "precomputed", "wide_btb", "reject_span_change"],
+    [
+        (0, 8, 10, None),
+        (1, 8, 10, None),
+        (1, 12, 6, None),
+        (1, 8, 10, "span"),
+        (0, 8, 10, "seq_page_end"),
+        (1, 8, 10, "collapsed_window"),
+    ],
+    ids=[
+        "direct",
+        "precomputed",
+        "wide_btb",
+        "reject_span_change",
+        "reject_seq_page_end_change",
+        "reject_collapsed_window_change",
+    ],
 )
 def test_pc_selection_equivalence(
-    tmp_path: Path, precomputed: int, btb_bits: int, bim_bits: int, corrupt: bool
+    tmp_path: Path, precomputed: int, btb_bits: int, bim_bits: int, corrupt: str | None
 ) -> None:
-    """Compare every output and state bit, and reject changing the span arm."""
+    """Compare every output and state bit, and reject each planted select change.
+
+    The reference takes the page-end bit of each arm's target, including the
+    sequential +8 target, so the grouped select's offset compare is checked
+    against it. It also forms the sequential window with the collapsed accept
+    inside one rule, so the select's two windows are checked against it. The
+    planted changes are a span arm, the sequential page-end bit and the
+    collapsed-accept window.
+    """
     yosys = shutil.which("yosys")
     if yosys is None:
         pytest.skip("Yosys is required for the sequential equivalence proof")
@@ -86,9 +137,9 @@ def test_pc_selection_equivalence(
     end = source.index('  (* keep = "true" *) logic [XLEN-1:0] early_next_pc;', start)
     gold = source[:start] + LEGACY_EARLY + source[end:]
     if corrupt:
-        needle = "!early_recovery && span_btb_fire"
-        assert source.count(needle) == 2
-        source = source.replace(needle, "!early_recovery && !span_btb_fire")
+        needle, replacement, count = MUTATIONS[corrupt]
+        assert source.count(needle) == count
+        source = source.replace(needle, replacement)
     for top, text in [("gold", gold), ("gate", source)]:
         (tmp_path / f"{top}.sv").write_text(
             text.replace("module fetch_pc_decoupled #(", f"module {top} #(").replace(
@@ -124,7 +175,7 @@ def test_pc_selection_equivalence(
     )
     (tmp_path / "equiv.log").write_text(result.stdout + result.stderr)
     if corrupt:
-        assert result.returncode != 0, "The wrong spanning selection passed equivalence"
+        assert result.returncode != 0, f"The {corrupt} mutation passed equivalence"
         assert "unproven $equiv cells" in result.stderr, result.stdout + result.stderr
     else:
         assert result.returncode == 0, result.stdout + result.stderr

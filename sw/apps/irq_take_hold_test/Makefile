@@ -12,6 +12,10 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Directed test: interrupt takes around device store loops and LR/SC.
-SRC_C := main.c
+# Directed timer interrupt checks for device stores and on-chip LR/SC.
+SRC_C := ../../lib/src/uart.c main.c
+EXTRA_ASM_SRC := probes.S
+EXTRA_LDFLAGS += -Wl,-T,scratch.ld
 include ../../common/common.mk
+
+sw.elf: scratch.ld

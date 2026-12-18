@@ -15,10 +15,10 @@
  */
 
 /*
- * IMMU bench with a clocked fetch-PC register like fetch_pc_decoupled's.
- * i_pc_update_en permits PC changes only at clock edges, preserving retag
- * bubbles and simultaneous PC/walk transitions. IMMU detects changes by
- * comparing the PC with its result tag.
+ * IMMU bench with a clocked fetch-PC register like fetch_pc_decoupled's,
+ * including its registered page-end bit. i_pc_update_en permits PC changes
+ * only at clock edges, preserving retag bubbles and simultaneous PC/walk
+ * transitions. IMMU detects changes by comparing the PC with its result tag.
  *
  * Expose validity copies for comparison across translation and fault changes.
  * Separate walker-response fields let cocotb drive them portably.
@@ -78,11 +78,17 @@ module immu_test_harness #(
 );
 
   logic [XLEN-1:0] pc_q;
+  logic pc_page_cross_q;
   riscv_pkg::ptw_resp_t walk_resp;
 
   always_ff @(posedge i_clk) begin
-    if (i_rst) pc_q <= '0;
-    else if (i_pc_update_en) pc_q <= i_pc_d;
+    if (i_rst) begin
+      pc_q <= '0;
+      pc_page_cross_q <= 1'b0;
+    end else if (i_pc_update_en) begin
+      pc_q <= i_pc_d;
+      pc_page_cross_q <= &i_pc_d[11:2];
+    end
   end
 
   assign o_pc = pc_q;
@@ -125,6 +131,7 @@ module immu_test_harness #(
       .i_asid(i_asid),
       .i_full_flush(i_full_flush),
       .i_pc(pc_q),
+      .i_pc_page_cross(pc_page_cross_q),
       .o_pa0(o_pa0),
       .o_pa1(o_pa1),
       .o_split_hint(),

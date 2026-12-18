@@ -1503,6 +1503,84 @@ class FefuzzActivity:
         )
 
 
+if os.environ.get("FROST_SELECTIVE_VISIBILITY") == "0":
+
+    async def _watch_deferred_sc(dut: Any, watch: "DeferredScCoverage") -> None:
+        cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        while True:
+            await RisingEdge(cpu_clock(dut))
+            await ReadOnly()
+            if not int(dut.i_rst_n.value):
+                continue
+            if watch.deferred and int(cpu.trap_taken.value):
+                assert int(cpu.trap_cause_internal.value) == MCAUSE_INTERRUPT_BIT | 7
+                assert int(cpu.rob_trap_pc.value) == watch.sc_pc
+                watch.takes += 1
+                watch.deferred = False
+            if (
+                int(cpu.atomic_drain_wait_q.value)
+                and not int(cpu.int_take_armed.value)
+                and int(cpu.uncached_store_pending.value)
+                and int(cpu.defer_atomic_start.value)
+                and not int(cpu.device_start_hold.value)
+                and not int(cpu.device_read_shield_q.value)
+                and int(cpu.rob_trap_pc.value) == watch.sc_pc
+                and int(cpu.u_tomasulo.lq_reservation_valid.value)
+            ):
+                watch.deferred = True
+
+
+class DeferredScCoverage:
+    """Check every uncached BRAM write and observe the deferred SC in coverage jobs."""
+
+    def __init__(self, dut: Any) -> None:
+        """Find the probe instruction and its counter in the running ELF."""
+        self.dut = dut
+        self.sc_pc = _load_symbol_address("irq_probe_sc", "irq_take_hold_test")
+        self.counter = _load_symbol_address("irq_uncached_words", "irq_take_hold_test")
+        assert self.sc_pc is not None and self.counter is not None
+        self.full_visibility = os.environ.get("FROST_SELECTIVE_VISIBILITY") == "0"
+        self.writes: list[int] = []
+        self.clear()
+
+    def clear(self) -> None:
+        """Reset the observations before each boot."""
+        self.deferred = False
+        self.takes = 0
+        self.writes.clear()
+
+    async def run(self) -> None:
+        """Record writes on the SoC clock and deferred SCs on the CPU clock."""
+        if self.full_visibility:
+            cocotb.start_soon(_watch_deferred_sc(self.dut, self))
+        soc = self.dut.cpu_and_memory_subsystem.soc
+        while True:
+            await RisingEdge(self.dut.i_clk)
+            await ReadOnly()
+            if (
+                int(self.dut.i_rst_n.value)
+                and int(soc.data_memory_address_registered.value) == self.counter
+                and (strobe := int(soc.data_memory_byte_write_enable_registered.value))
+            ):
+                assert strobe == 0xFF
+                self.writes.append(int(soc.data_memory_write_data_registered.value))
+
+    def verify(self, run_number: int) -> None:
+        """Require the expected writes and, when visible, a take at a deferred SC."""
+        if self.full_visibility:
+            assert self.takes and not self.deferred, (
+                f"run {run_number}: no completed timer take from a deferred uncached SC"
+            )
+            cocotb.log.info("Checked %d deferred SC timer takes", self.takes)
+        start = 0x12345678FFFFFFF0
+        assert len(self.writes) == 385, (
+            f"BRAM writes including initialization: {len(self.writes)}"
+        )
+        for index, value in enumerate(self.writes):
+            assert value == start + index, f"BRAM write {index}: {value:#x}"
+        cocotb.log.info("Checked %d BRAM writes", len(self.writes))
+
+
 class AmoInterruptCoverage:
     """Check AMO returns and timer overlap without adding work to the burst."""
 
@@ -6657,6 +6735,8 @@ async def test_real_program(dut: Any) -> None:
         if app_name == "cbo_mgmt_test"
         else AmoInterruptCoverage(dut, uart_monitor)
         if app_name == "amo_irq_torture"
+        else DeferredScCoverage(dut)
+        if app_name == "irq_take_hold_test"
         else PointerMaskingInterruptCoverage(dut)
         if app_name == "pm_test"
         else WfiRecoveryWatch(dut)

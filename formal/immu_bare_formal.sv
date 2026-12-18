@@ -51,6 +51,7 @@ module immu_bare_formal #(
       .i_tlb_flush('0),
       .i_asid('0),
       .i_pc(pc),
+      .i_pc_page_cross(&pc[11:2]),
       .o_pa0(pa0),
       .o_pa1(pa1),
       .o_split_hint(),

@@ -4096,15 +4096,20 @@ module cpu_ooo #(
       (rob_commit.csr_addr == riscv_pkg::CsrMie || rob_commit.csr_addr == riscv_pkg::CsrSie);
   assign csr_irq_possible = (csr_priv != riscv_pkg::PrivM || csr_mstatus_mie_direct) &&
       ((|csr_mie) || csr_irq_enable_write);
+  // Precompute the set and extend terms so late trap_drain_wait enters at the
+  // final gate into csr_irq_dispatch_hold_q.
+  (* keep = "true" *) logic csr_irq_hold_set;
+  (* keep = "true" *) logic csr_irq_hold_extend;
+  // IMSIC file writes and claims need one more priority sample.
+  assign csr_irq_hold_set = csr_commit_fire ? (interrupt_pending || csr_irq_possible) :
+      (imsic_irq_update_q && (csr_irq_dispatch_hold_q || interrupt_pending));
+  // Only the trap unit can extend the hold through arming and store drain.
+  assign csr_irq_hold_extend = !csr_commit_fire && !imsic_irq_update_q &&
+      (csr_irq_update_q || csr_irq_dispatch_hold_q);
+
   always_ff @(posedge i_clk) begin
     if (rst_self || flush_all) csr_irq_dispatch_hold_q <= 1'b0;
-    else if (csr_commit_fire) csr_irq_dispatch_hold_q <= interrupt_pending || csr_irq_possible;
-    // IMSIC file writes and claims need one more priority sample.
-    else if (imsic_irq_update_q)
-      csr_irq_dispatch_hold_q <= csr_irq_dispatch_hold_q || interrupt_pending;
-    // Only the trap unit can extend the hold through arming and store drain.
-    else
-      csr_irq_dispatch_hold_q <= (csr_irq_update_q || csr_irq_dispatch_hold_q) && trap_drain_wait;
+    else csr_irq_dispatch_hold_q <= csr_irq_hold_set || (csr_irq_hold_extend && trap_drain_wait);
   end
 
   always_ff @(posedge i_clk) begin
