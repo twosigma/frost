@@ -320,6 +320,10 @@ L2_LINE_BENCH_ARGS = (
     "../verif/cocotb_tests/cache/frost_cache_l2_lines.vlt",
 )
 
+_FULL_LINE_PRESSURE_DIRECT_LINK_SUFFIX = (
+    " and a queued upper-sector DMA reader on direct links"
+)
+
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
@@ -6209,8 +6213,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_full_line",
         hdl_toplevel_module="coherence_cluster_test_harness",
-        description="Full-line stores in a direct-mapped L1D with dirty replacements "
-        "and a queued upper-sector DMA reader on direct links",
+        description="Full-line stores in a direct-mapped L1D with dirty replacements"
+        + _FULL_LINE_PRESSURE_DIRECT_LINK_SUFFIX,
     ),
     **{
         f"coherence_stale_line{suffix}": CocotbRunConfig(
@@ -6244,7 +6248,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "_pressure",
                 ("-GL1D_MISSES=3", "-GL1D_CACHE_BYTES=128", "-GL1D_WAYS=1"),
                 (("STALE_L1D", "128"),),
-                " in a two-set L1D",
+                " in a four-set L1D",
             ),
             ("_misses8", ("-GL1D_MISSES=8",), (), " and eight L1D endpoints"),
             ("_stages", ("-GL1D_MISSES=3", "-GLINK_STAGES=1"), (), " and link stages"),
@@ -9394,9 +9398,12 @@ for _name in (
     "coherence_full_line_pressure",
 ):
     _base_config = TEST_REGISTRY[_name]
+    _description = _base_config.description.removesuffix(
+        _FULL_LINE_PRESSURE_DIRECT_LINK_SUFFIX
+    )
     TEST_REGISTRY[f"{_name}_link1"] = replace(
         _base_config,
-        description=f"{_base_config.description}, with one register stage between the L1D "
+        description=f"{_description}, with one register stage between the L1D "
         "and the home",
         verilator_extra_args=(*_base_config.verilator_extra_args, "-GLINK_STAGES=1"),
     )
