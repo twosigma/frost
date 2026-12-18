@@ -6992,8 +6992,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_conformance",
         hdl_toplevel_module="platform_top",
         description=(
-            "RISC-V Debug 0.13.2 JTAG transport, module status, halt, reset PC, "
-            "abstract command and program buffer checks"
+            "RISC-V Debug 0.13.2 JTAG transport, module status, halt before the first "
+            "boot store after reset, abstract command and program buffer checks"
         ),
         verilator_extra_args=(
             "--assert",
@@ -8905,6 +8905,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         include_in_pytest=False,
     ),
 }
+
+TEST_REGISTRY["debug_conformance_async"] = replace(
+    TEST_REGISTRY["debug_conformance"],
+    description="JTAG debug conformance with independent CPU and SoC clocks",
+    verilator_extra_args=(
+        *TEST_REGISTRY["debug_conformance"].verilator_extra_args,
+        "-GASYNC_CPU_CLOCK=1",
+    ),
+    extra_env=(("FROST_CPU_PERIOD_PS", "7000"),),
+    include_in_pytest=False,
+)
 
 TEST_REGISTRY["cpu_top_memory_errors"] = replace(
     TEST_REGISTRY["cpu_top_writethrough"],
