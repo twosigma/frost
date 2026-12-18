@@ -1571,13 +1571,14 @@ sample count and `max_overlap`). CI requires a `formal-memory-<memory_index>`
 upload when the job records a new pass. Each matrix row keeps its original
 index when reordered. Coherence L1D 5a runs two workers. The five solo
 measurements of main run 48847619461 give a combined upper bound of 2.64 GB
-for the largest pair after the import margin. The scheduler tracks `max_overlap` at
-slot claims and releases, so it records the highest number of tasks running at
-once during each task, including itself. Failed, timed-out and skipped tasks
-count while their slots are held. A single-worker job keeps pytest's collection
-order while recording. The job's container cannot create a cgroup of its own,
-so memory is sampled every 0.2 seconds. For a task that runs alone, the worker
-uses the container's `memory.current`, the quantity the container `memory.peak`
+for the largest pair after the import margin. The scheduler tracks `max_overlap`
+at slot claims and releases. It counts the largest number of simultaneously
+occupied slots during each task, including its own. Failed, timed-out and skipped
+tasks count toward concurrent tasks' `max_overlap` while they hold a slot.
+Only passed tasks emit memory records. A single-worker job keeps pytest's
+collection order while recording. The job's container cannot create a cgroup of
+its own, so memory is sampled every 0.2 seconds. For a task that runs alone, the
+worker uses the container's `memory.current`, the quantity the container `memory.peak`
 records in the fixtures measure (`cgroup-sampler`). For overlapping tasks,
 each worker uses the summed resident memory of itself and everything it started
 (`rss-tree-sampler`). Against the container `memory.peak`
@@ -1603,9 +1604,13 @@ plain RSS samples 20%. An adjusted plain sample can raise a task's value
 without `--accept-sampled`. The flag admits tasks that have only plain
 samples. Each records file represents one job container. `memory.peak` is a
 lifetime figure, so the bound for a later solo task can inherit the combined
-peak of earlier overlapping tasks. The importer excludes a whole file when
-any of its records has `max_overlap` above 1. `--accept-overlapped` makes every
-record in the file eligible, including later solo tasks and exact records.
+peak of earlier overlapping tasks. The importer requires a positive integer for
+`max_overlap` when present and assumes 1 for legacy records that omit the
+field. It excludes a whole file when any of its records has `max_overlap` above 1,
+including when a pass overlapped a failed or timed-out task. If only unsuccessful
+tasks overlapped, a later solo pass can still contribute a lifetime bound.
+`--accept-overlapped` makes every record in the file eligible, including later
+solo tasks and exact records.
 Older artifacts counted overlap at the 0.2 s memory samples and can undercount
 brief overlaps. The importer requires `--allow-lower` to lower an existing
 value (integer or float), skips tasks with no measurement file, and prints how

@@ -4748,7 +4748,8 @@ whether the job must upload a `formal-memory-<memory_index>` artifact.
 The matrix assigns each shard a stable index so reordering preserves upload
 names. A job that reuses every proof needs no upload. The scheduler tracks
 each task's maximum concurrency (`max_overlap`) at slot claims and releases,
-counting every occupied slot, including those held by failed and timed-out tasks.
+counting failed and timed-out tasks toward other tasks' overlap while they hold
+their slots. Only passed tasks emit memory records.
 `tests/import_formal_memory.py --run <run id>` writes `memory_peak_bytes`
 into `fixtures/ci_formal_budgets/measurements/`. By default, it takes the
 largest adjusted peak for each task with an exact peak or bound. A larger
