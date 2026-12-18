@@ -625,8 +625,10 @@ assumes only facts that an earlier one proves:
   all 80 original snapshot facts, then proves the scalar proof's
   27 assertions, including `p_grant_keeps_modified`, the per-sector ownership
   lemmas and the head-store sector exclusion throughout Acquire. The 64-byte
-  normal run passes in 362 seconds with a 0.75 GiB peak, within its
-  1,200-second allowance.
+  Boolector proof passed in 1,214 seconds on hosted CI (1,214.904 seconds
+  including the test runner). [Hosted proof log](https://github.com/twosigma/frost/actions/runs/49905458299/job/153948256092)
+  A local run in the pinned image passed in 1,497.852 seconds. The SBY and
+  runner limits are both 3,600 seconds based on the slower sample.
 
 Eight snapshot checks name the twin-line paths explicitly:
 `p_snap_store_buf_0` (eight-record credit for a claimed full-line write),
@@ -674,7 +676,7 @@ no pending two-sector grant or TwinOp: each sector acquires its own home line.
 | `array_prove` | 62 |
 | `records_prove` | 1,521 |
 | `snapshot_prove` | 4,068 |
-| `prove` | 471 |
+| `prove` | 1,498 |
 | `cover` | 349 |
 | `zero_cover` | 270 |
 | `hit_cover` | 764 |
@@ -691,13 +693,15 @@ no pending two-sector grant or TwinOp: each sector acquires its own home line.
 The allowances use the largest retained measurements in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/).
 The 64-byte snapshot proof has a 9,000-second limit. Its 32-byte counterpart
-has a 4,114-second limit. The two single-worker jobs below include 600 seconds
-for setup. Both must pass and neither reads artifacts from the other.
+has a 4,114-second limit. The three single-worker jobs each reserve 600 seconds
+for setup and pass independently. Running the 64-byte theorem in its own job
+keeps the multi-task shards within the 330-minute limit.
 
-| Job | Tasks | Planned seconds | Timeout in minutes |
+| Job | Tasks | Planned seconds (rounded up) | Timeout in minutes |
 | --- | --- | ---: | ---: |
 | Coherence L1D grant line A | `snapshot_prove`, `zero_cover` | 4,938 | 182 |
-| Coherence L1D grant line B | The other sixteen tasks | 8,916 | 330 |
+| Coherence L1D grant line B | The remaining fifteen tasks | 8,445 | 330 |
+| Coherence L1D 64-byte grant proof | `prove` | 2,098 | 85 |
 
 The earlier `HOME_LINE_BYTES=32` snapshot induction failure at
 `p_snap_op_wb_2` was a reset-reachable coherence bug: `coherence_l1d` did not
