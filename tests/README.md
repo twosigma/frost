@@ -1354,8 +1354,10 @@ flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
 those helpers return `False` or `None`, and `tests/test_frost_signal_visibility.py`
 statically resolves every `frost` bench path against the RTL hierarchy and the
 visibility file, requiring `public_flat_rw` for writes and rejecting unresolvable
-f-string paths. For shared modules it follows direct `COCOTB_TOPLEVEL`
-comparisons when resolving module-level imports and test definitions.
+f-string paths. The file uses one directive per exact module and variable pair.
+`public_flat_rw` covers both reads and writes. For shared modules the test follows
+direct `COCOTB_TOPLEVEL` comparisons when resolving module-level imports and test
+definitions.
 A bench whose every registry configuration forces full VPI still
 requires valid RTL paths, but does not require selective visibility rules.
 Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs keep
