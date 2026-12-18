@@ -4869,9 +4869,11 @@ For an idle channel with READY high, the earliest response transfer is
 later in compatibility mode. See [the DDR service rules](../hw/rtl/lib/cache/README.md)
 for queueing and pairing. The `axi_behavioral_memory_*` timing cases check
 request, first offer and transfer edges against fixed schedules with distinct
-read and write IDs. The Python AXI and line peers draw 1 through
-`max_eligibility_delay` cycles to eligibility.
-Their `timings` records separate this from the first offer and accepted beats.
+read and write IDs. The reorder case also checks that an overtaking B response
+stays stable under backpressure. The dense, DII and wide storage cases match
+split-write responses by BID and check data readback. The Python AXI and line
+peers draw 1 through `max_eligibility_delay` cycles to eligibility. Their
+`timings` records separate this from the first offer and accepted beats.
 Burst serialization, arbitration and backpressure can postpone transfers.
 
 ### Build products

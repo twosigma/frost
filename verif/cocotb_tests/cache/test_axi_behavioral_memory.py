@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check DDR addressing, split writes, image loading and resets through AXI.
+"""Check DDR addressing, split writes, response IDs, image loading and resets.
 
 Dense and wide sparse storage load the image and preserve writes
 across reset. TestRIG starts empty, ignores the image, and clears on reset.
@@ -143,24 +143,42 @@ async def _w(dut: Any, data: int, strobes: int) -> None:
     dut.i_axi_wvalid.value = 0
 
 
-async def _b(dut: Any, wid: int, *, exact_timing: bool = False) -> None:
+async def _b(
+    dut: Any,
+    pending_ids: set[int],
+    *,
+    exact_timing: bool = False,
+    stall_cycles: int = 0,
+) -> int:
     await _wait_high(dut, dut.o_axi_bvalid, response=True, exact_timing=exact_timing)
-    assert int(dut.o_axi_bid.value) == wid
-    assert int(dut.o_axi_bresp.value) == 0
+    bid = int(dut.o_axi_bid.value)
+    assert bid in pending_ids, (
+        f"Unexpected BID {bid}, pending IDs {sorted(pending_ids)}"
+    )
+
+    def check_offer() -> None:
+        assert int(dut.o_axi_bvalid.value), "BVALID dropped before handshake"
+        assert int(dut.o_axi_bid.value) == bid, "BID changed before handshake"
+        assert int(dut.o_axi_bresp.value) == 0, f"BID {bid} did not return OKAY"
+
+    check_offer()
+    for _ in range(stall_cycles):
+        await RisingEdge(dut.i_clk)
+        check_offer()
     await FallingEdge(dut.i_clk)
     dut.i_axi_bready.value = 1
     await RisingEdge(dut.i_clk)
-    assert int(dut.o_axi_bvalid.value)
-    assert int(dut.o_axi_bid.value) == wid
-    assert int(dut.o_axi_bresp.value) == 0
+    check_offer()
+    pending_ids.remove(bid)
     await FallingEdge(dut.i_clk)
     dut.i_axi_bready.value = 0
+    return bid
 
 
 async def _write(dut: Any, address: int, data: int, strobes: int) -> None:
     await _aw(dut, 0, address)
     await _w(dut, data, strobes)
-    await _b(dut, 0, exact_timing=True)
+    await _b(dut, {0}, exact_timing=True)
 
 
 async def _start(dut: Any) -> None:
@@ -204,11 +222,11 @@ async def image_and_writes_follow_reset_contract(dut: Any) -> None:
     expected = {0: updated, LINE_BYTES: int.from_bytes(b"\x57" * LINE_BYTES, "little")}
     await _write(dut, LINE_BYTES, expected[LINE_BYTES], FULL_STRB)
     # MEM_BYTES-1 would discard bit 22 and alias 4 MiB to the boot line.
-    # Queue distinct IDs before either W, then reuse them after their Bs
-    # with both W beats ahead of AW. Reorder is off in this configuration.
+    # Queue distinct IDs before either W, then reuse them after their Bs with
+    # both W beats ahead of AW. Match B responses by ID in either order.
     rng = random.Random(os.environ.get("FROST_DDR_MODEL_SEED", "").strip() or 0)
     addresses = [0x400000, MEM_BYTES - LINE_BYTES]
-    for data_first in (False, True):
+    for data_first, b_stall in ((False, 0), (True, 3)):
         rng.shuffle(addresses)
         for addr in addresses:
             expected[addr] = rng.getrandbits(8 * LINE_BYTES)
@@ -222,10 +240,12 @@ async def image_and_writes_follow_reset_contract(dut: Any) -> None:
                 # An unrelated ID can read while one write channel is queued.
                 await _check_read(dut, 0, updated)
                 assert not int(dut.o_axi_bvalid.value), "B before both write halves"
-        for wid in (1, 2):
-            await _b(dut, wid)
+        pending_ids = {1, 2}
+        while pending_ids:
+            await _b(dut, pending_ids, stall_cycles=b_stall)
         for address, data in expected.items():
             await _check_read(dut, address, data)
+        assert not int(dut.o_axi_bvalid.value), "Unexpected B after both writes retired"
 
     if mode == "dense":
         # More than the diagnostic limit, including a high address with the

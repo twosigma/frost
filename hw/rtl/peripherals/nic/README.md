@@ -445,7 +445,8 @@ DONE|ERR|ABORT. After the last transfer into the merge stage, losing domain
 readiness can discard a stalled final MAC beat while the pending status
 still reports a clean DONE. Both directions resume at a frame boundary when
 the reset ends. The RESET drain (`i_stop`) abandons the frame without a
-completion and reaches idle once every response is in.
+completion. The reset controller waits for DMA responses, then core reset
+cancels any remaining stalled TX offer.
 
 ## Buffer chaining and integrity offload
 
@@ -475,7 +476,9 @@ offset / 2, `[29:26]` the transport header length / 4, `[30]` set for IPv6 and `
 VLAN tag precedes the IP header (in the extended layout these are word 2 and word 0 is the
 low half of the address field). The parameter descriptor completes like any descriptor, with DONE and no
 error. The next FIRST consumes the parameters even if the engine rejects that
-descriptor. A later frame needs its own PARAM to request segmentation.
+descriptor. If TX loses READY between PARAM and FIRST, HEAD already points
+past PARAM, so the engine retains the parameters for that FIRST when software
+re-enables TX. A later frame needs its own PARAM to request segmentation.
 
 `nic_tx_segment` cuts that frame, which arrives as one stream of headers then payload, into
 segments of at most MSS payload bytes. Each gets a copy of the headers with Linux's
@@ -755,12 +758,19 @@ change the extended base.
   always 32-byte aligned; extended `RX_BASE64` and `TX_BASE64` ignore the
   entire write if any bit in `[4:0]` or at or above `ADDR_WIDTH` is set. A refused enable
   sets the direction's CONFIG_ERR and raises DESC_ERR.
-- Clearing an enable stops new frames and descriptor fetches; a frame already
-  admitted finishes, and one not yet admitted waits for the next enable. The
-  direction's IDLE bit shows when nothing is in flight.
+- Clearing an enable stops descriptor fetches and admissions. RX finishes
+  the admitted frame. TX finishes the admitted descriptor and retains any
+  incomplete chain for the next enable at the same HEAD.
+- IDLE waits for the direction's DMA operations to finish. TX_IDLE also
+  waits for complete frames to drain through the merge and segmentation
+  stages and for the MAC interface to accept any offered beat. An unused
+  PARAM or a chain awaiting another descriptor can be idle without a LAST.
 - BASE and SIZE are writable only while the direction is disabled and idle.
-  Writing either starts a new ring generation: TAIL and HEAD return to 0 and
-  the descriptor cache is dropped.
+  Writing either starts a new ring generation. TAIL and HEAD return to 0 and
+  the descriptor cache is dropped. A TX ring restart discards any unused
+  PARAM and buffered bytes of an incomplete chain. TX closes any unfinished
+  FIFO frame with an abort beat before admitting another descriptor. This
+  can make TX busy again, so check TX_IDLE before each TX BASE or SIZE write.
 - A CTRL write with RESET set requests the reset, and nothing else in that
   write takes effect.
 - RESET is the unconditional abort-and-drain described under
@@ -821,7 +831,7 @@ final scan.
 | `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals and tagged traffic after reset |
 | `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. Checks that either continuously eligible engine fires within 57G cycles after gaining priority when the port accepts whatever is offered at least once every G cycles (1 ≤ G ≤ 64) |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
-| `nic_rx_engine`, `nic_tx_engine` | Filtering, RX buffer and status masks, ring order through wrap, preservation of posted fields and RX checksum retries in both layouts, payload and completion checks for RX and TX rates, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
+| `nic_rx_engine`, `nic_tx_engine` | Filtering, RX buffer and status masks, ring order through wrap, preservation of posted fields and RX checksum retries in both layouts, payload and completion checks for RX and TX rates, malformed descriptors, aborts, disables, PARAM across ring restart and READY loss, TX_IDLE under backpressure and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, IPv4 version and IHL checks, header and checksum updates, short or excess input, and stalled frame boundaries |
 | `nic_pause_rx_wire` | Both XGMII starts, all termination lanes, enable gaps, CRC, length, header validation and partial-frame reset |
 | `nic_pause_gmii`, `nic_pause_10g` | RX lock and TX link, PAUSE reception through blocked RX and MAC overflow, TX restart replay, station snapshots, threshold updates, timer duration, wire start deadlines, refresh coverage with a staged jumbo, release, and TX READY through a partial-frame restart |
@@ -829,7 +839,7 @@ final scan.
 | `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery from mid-frame signal loss at all GMII rates |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
-| `nic_engine` | Core-clock AXI4-Stream MAC model, every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, PARAM lifetime, IPv4 header consistency, TX descriptor error accounting, external-MAC carrier, TX abort and READY loss at the last merge transfer, descriptor retries, status retries across ring wrap, separate error counts and a stalled TX prefix on read failure |
+| `nic_engine` | Core-clock AXI4-Stream MAC model, every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, TX ring restart and resume with an open chain, PARAM lifetime, IPv4 header consistency, TX descriptor error accounting, external-MAC carrier, TX abort and READY loss at the last merge transfer, descriptor retries, status retries across ring wrap, separate error counts and a stalled TX prefix on read failure |
 | `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, PAUSE counting and DMA across station updates, reordering AXI4 responses, DMA errors and wire checks that a failed TX read drops the frame |
 | `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0`, plus LINK and its interrupt across clock loss, resets and recovery from either acknowledgement generation |
 | `nic_cmo_loopback` | Eight loopback frames while CPU cleans overlap packet DMA reads |

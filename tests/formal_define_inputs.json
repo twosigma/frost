@@ -557,6 +557,7 @@
   "coherence_l1d:coh_l1d_multi_path_bmc": [],
   "coherence_l1d:coh_l1d_multi_path_prove": ["design 0 read 6: read -formal -sv -DLOCAL_ATOMIC_PROOF -DREAD_OWNER_PROOF -DPATH_SLOTS_PROOF coherence_read_payload.sv coherence_l1d.sv"],
   "coherence_l1d:coh_l1d_multi_prefetch_bmc": [],
+  "coherence_l1d:coh_l1d_multi_prefetch_cover": ["design 0 read 6: read -formal -sv -DSTREAM_COVER -DSTREAM_PASSIVE_CYCLES=0 coherence_read_payload.sv coherence_l1d.sv"],
   "coherence_l1d:coh_l1d_multi_read_bmc": [],
   "coherence_l1d:coh_l1d_multi_shadow_bmc": [],
   "coherence_l1d:coh_l1d_multi_store_acq_bmc": [],
