@@ -398,7 +398,10 @@ static void test_irq(void)
         ok = 0;
     }
     set_trap_handler(&nic_irq_entry);
-    aplic_enable_machine_source(NIC_APLIC_SOURCE);
+    if (!aplic_enable_machine_source(NIC_APLIC_SOURCE)) {
+        check("irq: APLIC source setup", 0);
+        return;
+    }
     nic_write(NIC_IRQ_STATUS, NIC_IRQ_ALL);
     nic_write(NIC_IRQ_MASK, NIC_IRQ_RX | NIC_IRQ_TX);
     enable_external_interrupt();
@@ -508,8 +511,11 @@ static void test_reset(void)
     /* The LINK interrupt: RESET cleared the mask; enable LINK before the
      * link comes back so the carrier transition raises it. */
     g_irq_seen = 0;
+    if (!aplic_enable_machine_source(NIC_APLIC_SOURCE)) {
+        check("reset: APLIC source setup", 0);
+        return;
+    }
     nic_write(NIC_IRQ_MASK, NIC_IRQ_LINK);
-    aplic_enable_machine_source(NIC_APLIC_SOURCE);
     enable_interrupts();
     if (!bringup(0)) {
         ok = 0;

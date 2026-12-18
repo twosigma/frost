@@ -179,9 +179,12 @@ static int bringup(void)
     nic_write(NIC_RX_ITR, NIC_ITR(40, 4));
     nic_write(NIC_TX_ITR, NIC_ITR(40, 8));
     nic_write(NIC_IRQ_STATUS, NIC_IRQ_ALL);
-    nic_write(NIC_IRQ_MASK, NIC_IRQ_RX | NIC_IRQ_TX | NIC_IRQ_DESC_ERR);
     set_trap_handler(&nic_irq_entry);
-    aplic_enable_machine_source(NIC_APLIC_SOURCE);
+    if (!aplic_enable_machine_source(NIC_APLIC_SOURCE)) {
+        uart_printf("NIC APLIC source setup refused\n");
+        return 0;
+    }
+    nic_write(NIC_IRQ_MASK, NIC_IRQ_RX | NIC_IRQ_TX | NIC_IRQ_DESC_ERR);
     enable_external_interrupt();
     enable_interrupts();
     nic_write(NIC_CTRL, NIC_CTRL_RX_EN | NIC_CTRL_TX_EN);

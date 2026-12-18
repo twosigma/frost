@@ -252,8 +252,8 @@ $(INITRD_IMG): $(BR2_INITRD) $(DEBIAN_KERNEL) $(DRIVER_DIR)/frost_net10g.c \
 rootfs.uimg: $(INITRD_IMG)
 	"$(MKIMAGE)" -A riscv -O linux -T ramdisk -C none -d "$<" "$@"
 
-# Board, clock, DTB, memory and command-line settings may change without
-# touching any input files. Include the selected paths as well as their mtimes.
+# Record the selected packing settings and paths. The pack rule tracks input
+# file timestamps through its prerequisites.
 .pack-config.stamp: FORCE_PACK_CONFIG
 	$(file >$@.tmp,$(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX))
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi

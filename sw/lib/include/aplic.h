@@ -63,10 +63,12 @@ static inline void aplic_select_machine_direct(void)
     imsic_write(0, IMSIC_EIDELIVERY, IMSIC_APLIC_DELIVERY);
 }
 
-/* Configure a hart 0 level source. Return zero without modifying the domain
- * if it or the hart uses MSI delivery. Call aplic_select_machine_direct()
- * first to switch modes deliberately. Clear level conditions at the device. */
-static inline int aplic_enable_machine_source(uint32_t source)
+/* Configure a hart 0 level source. Return one on success or zero without
+ * modifying the domain when direct delivery is unavailable. Check the result
+ * before enabling interrupt delivery or waiting for the source.
+ * Call aplic_select_machine_direct() to switch modes deliberately.
+ * Clear level conditions at the device. */
+static inline __attribute__((warn_unused_result)) int aplic_enable_machine_source(uint32_t source)
 {
     if ((APLIC_DOMAINCFG(APLIC_M_BASE) & APLIC_DOMAINCFG_DM) ||
         imsic_read(0, IMSIC_EIDELIVERY) != IMSIC_APLIC_DELIVERY)

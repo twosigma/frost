@@ -3135,6 +3135,7 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
     fake_root = tmp_path / "repo"
     (fake_root / "fpga/build/vcu118/work").mkdir(parents=True)
     (fake_root / "sw/apps/linux_boot").mkdir(parents=True)
+    (fake_root / "sw/apps/opensbi_smoke").mkdir(parents=True)
     (fake_root / "sw/apps/vec_fp_test").mkdir(parents=True)
     (fake_root / "boards/vcu118").mkdir(parents=True)
     (fake_root / "boards/vcu118/vcu118_frost.sv").write_text(
@@ -3231,22 +3232,34 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
     monkeypatch.delenv("FROST_LINUX_VLEN", raising=False)
     monkeypatch.delenv("FROST_LINUX_PREBUILT", raising=False)
 
-    # 1. With VLEN-128 metadata recorded, `linux_boot --vector` without --vlen inherits 128.
-    seen_linux_vlen: list[int | None] = []
+    # Firmware builds inherit the VLEN recorded for the target.
+    firmware_settings: list[tuple[str, str | None, str | None]] = []
 
-    def capture_compile(*args: Any, **kwargs: Any) -> bool:
-        seen_linux_vlen.append(kwargs.get("vlen"))
-        return True
+    def capture_make(
+        command: list[str], *, cwd: Path, env: dict[str, str], **_: Any
+    ) -> subprocess.CompletedProcess[str]:
+        if command != ["make", "clean"]:
+            firmware_settings.append(
+                (cwd.name, env.get("FROST_LINUX_VECTOR"), env.get("FROST_LINUX_VLEN"))
+            )
+        return subprocess.CompletedProcess(command, 0)
 
     with monkeypatch.context() as mp:
-        mp.setattr(loader, "compile_app_for_board", capture_compile)
-        mp.setattr(
-            sys,
-            "argv",
-            ["load_software.py", "vcu118", "linux_boot", "--vector", "--build-only"],
-        )
-        loader.main()
-    assert seen_linux_vlen == [128]
+        mp.setattr(loader.subprocess, "run", capture_make)
+        for app in ("linux_boot", "opensbi_smoke"):
+            app_dir = fake_root / "sw/apps" / app
+            (app_dir / "sw.mem").touch()
+            (app_dir / "sw.txt").touch()
+            mp.setattr(
+                sys,
+                "argv",
+                ["load_software.py", "vcu118", app, "--vector", "--build-only"],
+            )
+            loader.main()
+    assert firmware_settings == [
+        ("linux_boot", "1", "128"),
+        ("opensbi_smoke", "1", "128"),
+    ]
 
     # 2. vec_fp_test --vector without --vlen also inherits VEC_VLEN=128.
     seen_app_cflags: list[str] = []
@@ -3499,7 +3512,7 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
     )
     with monkeypatch.context() as mp:
         mp.setenv("FROST_LINUX_PREBUILT", "1")
-        mp.setattr(loader, "compile_app_for_board", capture_compile)
+        mp.setattr(loader.subprocess, "run", capture_make)
         mp.setattr(
             sys,
             "argv",

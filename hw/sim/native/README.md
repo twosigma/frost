@@ -147,12 +147,15 @@ FROST_VERILATOR_EXTRA_ARGS='-GVECTOR=1 -GVLEN=128 -GVECTOR_ADVERTISE=1' \
 `hw/sim/native/sim_build/apps/<app>_<mem_config>/`. All build directories stay
 under `hw/sim/native/sim_build`, separate from `tests/sim_build`.
 
-For `hello_world`, the runner measures through 10,000 drain cycles after
-`Hello, world!` and requires exactly the first timestamped greeting line.
+The Makefile runs `hello_world` through 10,000 drain cycles after
+`Hello, world!`. The runner requires exactly the first timestamped greeting
+line.
 For other applications the default stop is a single final `<<PASS>>` line.
 The Makefile and raw demo pass `--expect hello_world` or `--expect coremark`
-for those applications so a different guest printing PASS cannot substitute
-for the expected report.
+to require the corresponding greeting or report. `--expect hello_world`
+requires `--stop 'Hello, world!'` and `--expect coremark` requires
+`--stop '<<PASS>>'`, which is the raw runner's default. A conflicting stop
+value exits with status 2 before simulation starts.
 
 A PASS starts a bounded check for immediate trailing output. The window is
 32 cycles for the generic marker and 512 for CoreMark. An explicit drain
@@ -166,10 +169,13 @@ checkpoint and ends after restore.
 Guests must complete their checks before printing a verdict since the
 runner cannot observe writes after the window.
 
-A UART failure, HDL error, early HDL `$finish` or timeout before a required
-stop and its checks exits nonzero. The default limit is 5,000,000 cycles
-including any restored prefix and observation cycles. Use `0` for unlimited.
-Use `--stop ""` for a limit-only run. A limit-only run or a successful
+The runner exits nonzero on a UART failure, HDL error, early HDL `$finish`
+or a timeout before the verdict completes. When an HDL finish coincides with
+the final byte of a failure marker, the runner reports the UART failure.
+The default limit is 5,000,000 cycles including any restored prefix and
+observation cycles. Use `0` for unlimited. For a limit-only run, stage the
+application and invoke `frost-native` directly with `--stop ""`. Omit
+`--expect` for these captures. A limit-only run or a successful
 checkpoint save with `--save-at` equal to `--max-cycles` can exit zero with
 `"passed": false` in the JSON summary.
 
@@ -194,7 +200,7 @@ transmitter to become idle and compares the entire decoded sequence.
 | `MEM_CONFIG` / `--mem-config` | `bram` | Memory tier (`bram` or `ddr`) |
 | `THREADS` / `--threads` | `1` (or compiled partition count when invoking `frost-native` directly) | Verilator partition and worker thread count |
 | `MAX_CYCLES` / `--max-cycles` | `5000000` | Cycle limit (`0` runs without a cycle limit) |
-| `STOP_MARKER` | `<<PASS>>` (`Hello, world!` for `hello_world`) | UART stop text. An empty string captures through `MAX_CYCLES` |
+| `STOP_MARKER` | `<<PASS>>` (`Hello, world!` for `hello_world`) | UART stop text. Use the default for `hello_world` and `coremark`. For other apps, an empty string captures through `MAX_CYCLES`. |
 | `DRAIN_CYCLES` | `0` (`10000` for `hello_world`) | Extra cycles simulated after `STOP_MARKER` appears |
 | `ASSERTIONS` | `1` | Compile SystemVerilog assertions (`1` or `0`) |
 | `SAVABLE` | `0` | Compile Verilator `--savable` checkpoint support (`1` or `0`) |
@@ -436,11 +442,12 @@ the restore command in a separate container.
 [`tests/test_native_sim.py`](../../../tests/test_native_sim.py) checks that
 `hw/sim/native/Makefile` matches `tests/Makefile`'s `frost` top-level
 parameters and differs from `tests/Makefile`'s Verilator flags only by the
-documented native runner options. A scripted test exercises assertion arming,
-HDL `$finish`, split markers, partial and doubled CR tails, changed stops and
-UART ordering through a delayed container log relay. Both comparison modes
-run the test, including checks for incompatible checkpoints, a `<<FAIL>>`
-marker spanning save and restore, and failed stops that discard staged saves.
+documented native runner options. A scripted test exercises assertion
+arming, HDL `$finish`, conflicting verdict options, split markers, partial
+and doubled CR tails, changed stops and UART ordering through a delayed
+container log relay. Both comparison modes run the test. The checkpoint
+checks cover incompatible saves, a `<<FAIL>>` marker spanning save and
+restore, and failed stops that discard staged saves.
 
 Each live run writes binary `cpu.uart` and a single `summary.json` into a fresh
 `FROST_NATIVE_CAPTURE` directory. No console text is filtered or decoded to

@@ -328,12 +328,14 @@ int main(void)
                 COPY_PAIR_DMA_LEN_SHIFT);
     if (ENABLE(7))
         uart_printf("DMA_PERIODIC period=%u bytes=%u\n", PERIODIC_CYCLES, PERIODIC_BYTES);
+    /* Initialize copy sources and poison copy and write destinations before
+     * eviction. Each destination differs from the expected result. */
     if (ENABLE(0)) {
         capture_pattern(ADDR(0x91000000u), SIZE(512u << 10));
         capture_pattern(ADDR(0x92000000u), SIZE(512u << 10));
+        capture_pattern(ADDR(0x93000000u), SIZE(512u << 10));
+        capture_pattern(ADDR(0x94000000u), SIZE(512u << 10));
     }
-    /* Poison write targets before eviction. The XOR pattern differs from
-     * every group address, even after a previous run or across halves. */
     if (ENABLE(1)) {
         capture_pattern(ADDR(0x99000000u), SIZE(512u << 10));
         capture_pattern(ADDR(0x9a000000u), SIZE(512u << 10));
@@ -343,11 +345,17 @@ int main(void)
     if (ENABLE(3)) {
         capture_pattern(ADDR(0x95000000u), SIZE(8u << 20));
         capture_pattern(ADDR(0x96000000u), SIZE(8u << 20));
+        capture_pattern(ADDR(0x97000000u), SIZE(8u << 20));
+        capture_pattern(ADDR(0x98090000u) + 64, SIZE(8u << 20));
     }
-    if (ENABLE(6))
+    if (ENABLE(6)) {
         capture_pattern(ADDR(0xa9000000u), SIZE(8u << 20));
-    if (ENABLE(7))
+        capture_pattern(ADDR(0xab000000u), SIZE(8u << 20));
+    }
+    if (ENABLE(7)) {
         capture_pattern(ADDR(0xb0000000u), SIZE(8u << 20));
+        capture_pattern(ADDR(0xb2000000u), SIZE(8u << 20));
+    }
     capture_sink = capture_read((volatile uint64_t *) ADDR(0x90800000u), SIZE(4u << 20) / 8);
     if (ENABLE(0)) {
         run("copy_clean", 0, Copy, ADDR(0x91000000u), ADDR(0x93000000u), SIZE(512u << 10), 0, 0);

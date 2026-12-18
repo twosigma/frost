@@ -38,10 +38,11 @@
  * before the timer. The 35 cache counters (106-140) are read after the region
  * instead, into caller-bound arrays. Hardware keeps the preceding cache
  * snapshot, so both ends of the region are available then. A bound snapshot
- * keeps a full RV64 pointer after the legacy counters. CoreMark doesn't
- * bind arrays and uses the original 872-byte layout in all translation units
- * to preserve benchmark placement. A build without the counters
- * (PERF_COUNTERS=0) reads mperfcount as 0: snapshots then hold no counters and
+ * keeps a full RV64 pointer after the legacy counters. TOMASULO_PROFILE_UNBOUND
+ * selects CoreMark's 872-byte layout to preserve benchmark placement.
+ * Define TOMASULO_PROFILE_UNBOUND for every translation unit in a program
+ * using that layout. Snapshots must use the same layout across calls.
+ * With PERF_COUNTERS=0, mperfcount reads as 0, snapshots hold no counters and
  * every delta is 0.
  */
 
@@ -219,8 +220,15 @@ typedef struct tomasulo_profile_snapshot {
 _Static_assert(offsetof(tomasulo_profile_snapshot_t, counters) == 24U,
                "legacy profile counter offset must remain unchanged");
 #ifdef TOMASULO_PROFILE_UNBOUND
+_Static_assert(offsetof(tomasulo_profile_snapshot_t, cache_counters_addr) == 20U,
+               "unbound profile snapshot uses the word before the counters");
 _Static_assert(sizeof(tomasulo_profile_snapshot_t) == 872U,
-               "legacy profile snapshot size must remain unchanged");
+               "unbound profile snapshot must be 872 bytes");
+#else
+_Static_assert(offsetof(tomasulo_profile_snapshot_t, cache_counters_addr) == 872U,
+               "bound profile snapshot stores the pointer after the counters");
+_Static_assert(sizeof(tomasulo_profile_snapshot_t) == 880U,
+               "bound profile snapshot must be 880 bytes");
 #endif
 
 /*

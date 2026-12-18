@@ -2098,16 +2098,19 @@ def test_load_software_takes_each_board_ddr_from_its_block_design(
         loader.board_ddr_bytes("none")
 
 
+@pytest.mark.parametrize("app", ["linux_boot", "opensbi_smoke"])
 @pytest.mark.parametrize("board,capacity", [("x3", 1 << 30), ("vcu118", 1 << 31)])
-def test_load_software_packs_linux_boot_for_the_board_ddr(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, board: str, capacity: int
+def test_load_software_packs_firmware_for_the_board_ddr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    app: str,
+    board: str,
+    capacity: int,
 ) -> None:
-    """load_software hands linux_boot the board's DDR size as FROST_LINUX_MEM_SIZE."""
+    """Firmware builds receive the target's memory capacity."""
     loader = _load_script("linux_packaging_loader", LOADER)
     compile_app_for_board = loader.compile_app_for_board
-    monkeypatch.setattr(
-        sys, "argv", ["load_software.py", board, "linux_boot", "--build-only"]
-    )
+    monkeypatch.setattr(sys, "argv", ["load_software.py", board, app, "--build-only"])
     monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
     monkeypatch.setattr(
         loader, "select_target", lambda *a, **k: pytest.fail("cable touched")
@@ -2132,9 +2135,7 @@ def test_load_software_packs_linux_boot_for_the_board_ddr(
     monkeypatch.setattr(loader.subprocess, "run", run)
     (tmp_path / "sw.mem").write_text("")
     (tmp_path / "sw.txt").write_text("")
-    assert compile_app_for_board(
-        "linux_boot", tmp_path, 1, 1, ddr_bytes=capacity, board=board
-    )
+    assert compile_app_for_board(app, tmp_path, 1, 1, ddr_bytes=capacity, board=board)
     assert compile_app_for_board("hello_world", tmp_path, 1, 1)
     assert [env.get("FROST_LINUX_MEM_SIZE") for env in environments] == [
         str(capacity),
