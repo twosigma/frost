@@ -440,6 +440,12 @@ that enabling delivery, lowering the threshold, enabling an identity or
 setting its pending bit gives the external interrupt priority. With delivery
 off, clearing or claiming the identity must leave the timer eligible.
 
+The same bench aligns an HPM counter overflow with a `stimecmp` commit in
+M and S mode. It checks when the registered comparison raises STIP, then
+checks the saved cause, return PC and vectored target. STIP wins with STIE
+set and LCOFI wins with STIE clear. A `stimecmp` read, an STCE change and
+an `mscratch` write each keep the single-cycle interrupt refresh.
+
 The [raytrace test](raytrace_uart.py) checks CPU UART writes on every run.
 It expects the selected dimensions (24x12 by default or 76x44 for the full
 picture), then the numbered preview and final rows in order. Each group of
