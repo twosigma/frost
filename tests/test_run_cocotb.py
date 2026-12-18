@@ -7106,7 +7106,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "uart_mmio_repro": CocotbRunConfig(
         python_test_module="cocotb_tests.test_uart_mmio_repro",
         hdl_toplevel_module="frost",
-        description="UART empty reads, 16550 FIFO clears, break status and interrupt priority",
+        description=(
+            "UART empty reads, 16550 FIFO clears, break interrupt priority and "
+            "acknowledgement reset"
+        ),
         include_in_pytest=False,
         extra_env=(("FROST_FULL_VISIBILITY", "1"),),
         verilator_extra_args=(
@@ -7256,8 +7259,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_engine",
         description=(
             "Standalone NIC engine with core-clock AXI4-Stream and MAC sidebands, "
-            "TX segmentation parameters, descriptor error accounting, descriptor and "
-            "status retries and TX readiness loss"
+            "TX segmentation parameters, open-chain TX ring restart, TX readiness loss, "
+            "descriptor error accounting and descriptor and status retries"
         ),
     ),
     "nic_top": CocotbRunConfig(
@@ -7646,7 +7649,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherence_readers": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_readers",
         hdl_toplevel_module="coherence_readers_test_harness",
-        description="Overlapping IF refills, fence drain, killed fetches and early PTW errors",
+        description=(
+            "Overlapping IF refills, fence drain, killed fetches, early PTW errors "
+            "and L1I eviction with refill errors"
+        ),
         verilator_extra_args=("--assert",),
     ),
     "ptw_leaf_change": CocotbRunConfig(
@@ -7676,24 +7682,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.mmu.test_pa56",
             hdl_toplevel_module=top,
             description=f"Sv39 {unit.upper()} at the last page of a 56-bit physical map",
-            include_in_pytest=False,
+            unit_shard=shard,
             extra_env=(("COCOTB_TEST_FILTER", f"{unit}_last_page$"),),
             verilator_extra_args=(
                 '"-DFROST_PMA_CACHED_BASE=64\'h00ffffffc0000000"',
                 "--assert",
             ),
         )
-        for unit, top in (
-            ("ptw", "ptw"),
-            ("dmmu", "dmmu"),
-            ("immu", "immu_test_harness"),
+        for unit, top, shard in (
+            ("ptw", "ptw", "b"),
+            ("dmmu", "dmmu", "e"),
+            ("immu", "immu_test_harness", "b"),
         )
     },
     "ptw_relocated_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.mmu.test_ptw_relocated_ddr",
         hdl_toplevel_module="ptw",
         description="Svpbmt NC and IO walks across the relocated DDR base without an alias",
-        include_in_pytest=False,
+        unit_shard="b",
         verilator_extra_args=('"-DFROST_PMA_CACHED_BASE=64\'h80001000"',),
     ),
     "ma_engine": CocotbRunConfig(
@@ -9422,11 +9428,10 @@ UNIT_TESTS = [
     if config.app_name is None and config.include_in_pytest
 ]
 # CI runs the unit benches in jobs A through E.
-# The benches below carry cocotb_unit_b, cocotb_unit_c, cocotb_unit_d or cocotb_unit_e;
-# every other bench carries cocotb_unit_a. The fast shard check charges each bench against
-# fixtures/ci_unit_budgets.json and requires every job to stay below 288
-# minutes, including setup and uploads. New benches join A; add their budget
-# and move benches to another shard when needed.
+# A registry entry can select a job with unit_shard. The sets below assign
+# B through E for other benches, and the remaining benches run in A. The fast
+# shard check uses fixtures/ci_unit_budgets.json to keep each plan below 288
+# minutes, including setup and uploads.
 UNIT_TESTS_IN_JOB_B = frozenset(
     {
         "aplic_default",
@@ -9536,7 +9541,6 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "load_queue_sq_forward",
         "lq_l0_cache_256",
         "lq_l0_cache_512",
-        "mops",
         "nic_byte_unpack",
         "nic_dma_front",
         "nic_irq",
@@ -9645,6 +9649,7 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "imsic_predecode_alignment",
         "interrupt_boundaries",
         "l1d_lookup_cpu",
+        "mops",
         "platform_ext_ddr_reset",
         "platform_ext_ddr_reset_link",
         "reorder_buffer_sfence",

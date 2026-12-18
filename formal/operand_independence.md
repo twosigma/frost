@@ -260,6 +260,14 @@ requires this difference, including VCLMUL/H, VAESKF1/2 and VGHSH.
 The empty-length cover first completes a nonempty operation with differing
 captured operands, then completes the empty operation without a write.
 
+At VLEN 128, 256 and 512, a streaming witness issues a legal SEW32 producer
+first after reset and accepts a legal SEW32 consumer on stream-ready. Both
+start at zero with the same LMUL, and the consumer's vector VS2 names the
+producer's destination. The witness follows the consumer's first response
+through the registered VRF read pipeline. The VS2 bypass selects the
+producer's live write on the extraction edge, and the consumer launches
+that active group.
+
 Crypto covers distinguish all AES round subencodings in both .VV and .VS,
 VAESZ.VS, VGMUL.VV, and each SHA-2 opcode at both SEW32 and SEW64. The VLEN128
 SHA-512 covers require an actual write through `split_group`. Off-head covers

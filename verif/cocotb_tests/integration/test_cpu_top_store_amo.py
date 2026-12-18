@@ -37,6 +37,16 @@ class Timing(NamedTuple):
     launch: int
 
 
+def _read_address_this_cycle(s: System) -> int | None:
+    """Find the cycle's single accepted AR in the AXI transaction log."""
+    for cycle, kind, addr, *_ in reversed(s.transactions):
+        if cycle != s.cycle:
+            break
+        if kind == "read":
+            return addr
+    return None
+
+
 async def _run_handoff(
     dut: Any, cached_store: bool, release: int | None, *, adjacent: bool = False
 ) -> Timing:
@@ -152,8 +162,8 @@ async def _run_handoff(
     for _ in range(3000):
         await s.step()
         # Retarget only queued responses, before VALID is presented.
-        if s.transactions and s.transactions[-1][:2] == (s.cycle, "read"):
-            addr = s.transactions[-1][2]
+        addr = _read_address_this_cycle(s)
+        if addr is not None:
             due, ident, value, status = s.reads[-1]
             if addr == fetch and not adjacent:
                 due += 160
