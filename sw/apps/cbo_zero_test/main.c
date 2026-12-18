@@ -98,8 +98,8 @@ static volatile uint64_t g_bram_buf[3 * BLOCK / 8] __attribute__((aligned(64)));
 static volatile uint64_t g_ddr_buf[3 * BLOCK / 8]
     __attribute__((aligned(64), section(".ddr_data")));
 
-/* M-mode bounce handler: record mcause, mtval and mepc once per case, set MPP=M and
- * return to the mscratch continuation. */
+/* The M-mode bounce handler uses t0-t3 to record mcause, mtval and mepc once
+ * per case and resume in M-mode at mscratch. */
 __attribute__((naked, aligned(4))) static void cbo_trap_handler(void)
 {
     __asm__ volatile("csrr t0, mcause\n"
@@ -193,7 +193,8 @@ static void run_m(unsigned long rs1)
                      : "t0", "t1", "t2", "t3", "memory");
 }
 
-/* Run cbo.zero (rs1) in M with MPRV and MPP=S: translated with S rights. */
+/* This probe runs cbo.zero (rs1) in M with MPRV and MPP=S. It clears MPRV
+ * before ecall and at the trap continuation. */
 static void run_mprv_s(unsigned long rs1)
 {
     g_cause = ~0ul;
@@ -209,11 +210,11 @@ static void run_mprv_s(unsigned long rs1)
                      "mv   t1, %0\n" CBO_ZERO_ASM("t1") "li   t0, 0x20000\n"
                                                         "csrc mstatus, t0\n"
                                                         "ecall\n"
-                                                        "1:\n"
+                                                        "1: li t0, 0x20000\n"
+                                                        "csrc mstatus, t0\n"
                      :
                      : "r"(rs1)
                      : "t0", "t1", "t2", "t3", "memory");
-    __asm__ volatile("li t0, 0x20000\n csrc mstatus, t0" ::: "t0");
 }
 
 /* Lower-privilege body: a0 holds rs1. */
@@ -444,7 +445,7 @@ static unsigned long call_code(unsigned long addr)
                      "mv   %0, a0\n"
                      : "=r"(result)
                      : "r"(addr)
-                     : "t0", "a0", "ra", "memory");
+                     : "t0", "t1", "t2", "t3", "a0", "ra", "memory");
     return result;
 }
 
@@ -744,7 +745,10 @@ int main(void)
         fill(frame0, 3 * BLOCK / 8);
         fill(frame1, 3 * BLOCK / 8);
         fill(frame3, 3 * BLOCK / 8);
-        __asm__ volatile("csrw satp, %0\n sfence.vma" : : "r"(SATP_SV39 | (PT_ROOT >> 12)));
+        __asm__ volatile("csrw satp, %0\n sfence.vma"
+                         :
+                         : "r"(SATP_SV39 | (PT_ROOT >> 12))
+                         : "memory");
 
         run_mprv_s(VA_4K(0) + BLOCK + 0x21);
         ok &= expect("G va-writable", CAUSE_ECALL_M, 0, 0);
@@ -768,7 +772,7 @@ int main(void)
         run_mprv_s(va);
         ok &= expect("G va-device", CAUSE_STORE_ACCESS, va, 1);
 
-        __asm__ volatile("csrw satp, zero\n sfence.vma");
+        __asm__ volatile("csrw satp, zero\n sfence.vma" ::: "memory");
     }
 
     ok &= line_scope_cases();

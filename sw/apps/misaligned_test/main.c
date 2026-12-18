@@ -130,23 +130,20 @@ static void check_loads(unsigned long offset)
         check(u == v, "fld", offset, u, v);
     }
     {
-        /* Compressed forms with x8..x15 operands. */
-        register uint64_t base __asm__("a1") = (uint64_t) p;
-        register uint64_t out __asm__("a0");
-        __asm__ volatile(".option push\n .option rvc\n c.lw a0, 0(a1)\n .option pop"
-                         : "=r"(out)
-                         : "r"(base)
+        /* The compressed loads encode operands x8 through x15. */
+        uint64_t out;
+        __asm__ volatile(".option push\n .option rvc\n c.lw %0, 0(%1)\n .option pop"
+                         : "=cr"(out)
+                         : "cr"(p)
                          : "memory");
-        check(out == (uint64_t) sext(ref_bytes(offset, 4), 32),
-              "c.lw",
-              offset,
-              out,
-              (uint64_t) sext(ref_bytes(offset, 4), 32));
-        __asm__ volatile(".option push\n .option rvc\n c.ld a0, 0(a1)\n .option pop"
-                         : "=r"(out)
-                         : "r"(base)
+        uint64_t want = (uint64_t) sext(ref_bytes(offset, 4), 32);
+        check(out == want, "c.lw", offset, out, want);
+        __asm__ volatile(".option push\n .option rvc\n c.ld %0, 0(%1)\n .option pop"
+                         : "=cr"(out)
+                         : "cr"(p)
                          : "memory");
-        check(out == ref_bytes(offset, 8), "c.ld", offset, out, ref_bytes(offset, 8));
+        want = ref_bytes(offset, 8);
+        check(out == want, "c.ld", offset, out, want);
     }
 }
 
@@ -192,7 +189,7 @@ static void check_store(unsigned long offset, unsigned int count, int fp, uint64
  * a line and a page boundary. */
 static const unsigned long g_bases[] = {0x10, 0x18, 0x40, 0x7c0, 0x1000, 0x1fe0};
 
-/* M-mode bounce handler: record the trap and resume in M-mode at mscratch. */
+/* The M-mode bounce handler uses t0 and t1 to record the trap and resume at mscratch. */
 __attribute__((naked, aligned(4))) static void bounce_handler(void)
 {
     __asm__ volatile("csrr t0, mcause\n"
@@ -213,8 +210,6 @@ __attribute__((naked, aligned(4))) static void bounce_handler(void)
                      "csrs mstatus, t0\n"
                      "mret\n");
 }
-
-extern char trig_bram_load[], trig_bram_store[];
 
 /* Sv39 through an MPRV window: M-mode code, data accesses translated at S.
  * VA 0x40_0000 + n * 4 KiB maps frame n of FRAMES with these leaves: */
@@ -997,8 +992,8 @@ static void check_sv39_modes(void)
 
 static volatile uint32_t g_irq;
 
-/* Timer handler: count, re-arm 300 to 555 cycles ahead (longer than the
- * trap round trip, about as long as an engine access), and MRET. */
+/* The timer handler preserves t0-t2, counts interrupts, and rearms the timer
+ * 300 to 555 cycles ahead. */
 __attribute__((naked, aligned(4))) static void timer_handler(void)
 {
     __asm__ volatile("addi sp, sp, -32\n"
@@ -1123,28 +1118,29 @@ int main(void)
         /* On the stack, which is in low BRAM in every memory layout. */
         volatile uint64_t bram_word[2] __attribute__((aligned(16)));
         volatile uint8_t *p = (volatile uint8_t *) bram_word + 3;
+        unsigned long pc;
         bram_word[0] = 0x1111111111111111ull;
         bram_word[1] = 0x2222222222222222ull;
         g_cause = ~0ul;
-        __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n"
-                         ".globl trig_bram_load\n trig_bram_load:\n lw t1, 0(%0)\n 1:\n"
-                         :
-                         : "r"(p)
+        /* Each probe writes the expected PC before using the access address. */
+        __asm__ volatile("la %[pc], 1f\n la t0, 2f\n csrw mscratch, t0\n"
+                         "1: lw t1, 0(%[addr])\n 2:\n"
+                         : [pc] "=&r"(pc)
+                         : [addr] "r"(p)
                          : "t0", "t1", "memory");
-        check(g_cause == 4u && g_epc == (unsigned long) trig_bram_load &&
-                  g_tval == (unsigned long) p,
+        check(g_cause == 4u && g_epc == pc && g_tval == (unsigned long) p,
               "bram load trap",
               g_tval,
               g_cause,
               4u);
         g_cause = ~0ul;
-        __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n"
-                         ".globl trig_bram_store\n trig_bram_store:\n sw zero, 0(%0)\n 1:\n"
-                         :
-                         : "r"(p)
-                         : "t0", "memory");
-        check(g_cause == 6u && g_epc == (unsigned long) trig_bram_store &&
-                  g_tval == (unsigned long) p && bram_word[0] == 0x1111111111111111ull,
+        __asm__ volatile("la %[pc], 1f\n la t0, 2f\n csrw mscratch, t0\n"
+                         "1: sw zero, 0(%[addr])\n 2:\n"
+                         : [pc] "=&r"(pc)
+                         : [addr] "r"(p)
+                         : "t0", "t1", "memory");
+        check(g_cause == 6u && g_epc == pc && g_tval == (unsigned long) p &&
+                  bram_word[0] == 0x1111111111111111ull,
               "bram store trap",
               g_tval,
               g_cause,

@@ -68,7 +68,8 @@ static volatile uint32_t g_s_trap_seen;  /* set by the S handler */
  * Naked M-mode trap handler. Records mcause and the trapping privilege once
  * per case, sets mtimecmp's high word to all ones so a timer interrupt cannot
  * refire, clears the injected supervisor pending bits (SSIP, STIP, SEIP), and
- * returns to M-mode at the continuation stashed in mscratch.
+ * returns to M-mode at the continuation stashed in mscratch. The handler
+ * clobbers t0-t3.
  */
 __attribute__((naked, aligned(4))) static void m_trap_handler(void)
 {
@@ -133,10 +134,11 @@ __attribute__((naked, aligned(4))) static void s_trap_handler(void)
 /* ---- Case V state: the S "kernel" side of a signal delivery + restart. ---- */
 static volatile unsigned long
     g_v_state; /* 0: syscall, 1: sigreturn, 2: restarted syscall, 3: done */
-static volatile unsigned long g_v_frame[8]; /* saved a0-a7 */
-static volatile unsigned long g_v_frame_pc; /* saved sepc of the interrupted syscall */
-static volatile unsigned long
-    g_v_frame_ra; /* saved ra: the C caller's, since U and M share registers here */
+/* The signal handler saves a0-a7, the interrupted syscall's sepc, and the
+ * caller's ra in assembly. */
+static volatile unsigned long g_v_frame[8] __attribute__((used));
+static volatile unsigned long g_v_frame_pc __attribute__((used));
+static volatile unsigned long g_v_frame_ra __attribute__((used));
 static volatile unsigned long
     g_v_arm_delta; /* V2: stimecmp = time + delta at the sigreturn SRET (0 = off) */
 static volatile unsigned long g_v_irq_epc;   /* V2: sepc of the last S timer interrupt entry */
@@ -299,6 +301,7 @@ static unsigned long run_at_priv(void (*fn)(void), unsigned long mpp)
 {
     g_cause = ~0ul;
     g_from_priv = 0xFFFFFFFFu;
+    /* A trap in the U-mode signal handler can reach M with ra set to the trampoline. */
     __asm__ volatile("la   t0, 1f\n"
                      "csrw mscratch, t0\n"
                      "li   t0, 0x1800\n"
@@ -325,6 +328,7 @@ static unsigned long run_at_priv(void (*fn)(void), unsigned long mpp)
                        "a5",
                        "a6",
                        "a7",
+                       "ra",
                        "memory");
     return g_cause;
 }
@@ -946,7 +950,7 @@ int main(void)
                      "nop\n nop\n nop\n nop\n nop\n nop\n nop\n nop\n"
                      "1:\n"
                      "csrci mstatus, 0x8\n" ::
-                         : "t0", "memory");
+                         : "t0", "t1", "t2", "t3", "memory");
     all_ok &= report("M undelegated-ssi-to-M", g_cause, MCAUSE_INT_BIT | 1ul);
     csr_clear(mie, 1u << 1);
 

@@ -59,8 +59,7 @@ static volatile uint32_t g_from_priv; /* mstatus.MPP at trap entry = prev priv *
 
 /*
  * Record the first trap, postpone the timer and return to run_in_umode's
- * mscratch continuation with MPP=M. Temporary registers may be clobbered
- * because the handler resumes at that fixed continuation.
+ * mscratch continuation with MPP=M. The handler clobbers t0-t3.
  */
 __attribute__((naked, aligned(4))) static void umode_trap_handler(void)
 {
@@ -94,9 +93,8 @@ static unsigned long run_in_umode(void (*ufn)(void))
 {
     g_cause = ~0ul; /* all-ones sentinel (handler compares -1) */
     g_from_priv = 0xFFFFFFFFu;
-    /* Clobbers cover every temporary the U-mode bodies and the trap handler
-     * may leave dirty at the continuation. The handler writes t0-t3 and never
-     * restores them; u_read_counters uses t0-t5. */
+    /* Clobbers cover the handler's t0-t3 and the U-mode bodies, including
+     * the t4 destination in u_read_counters. */
     __asm__ volatile("la   t0, 1f\n"
                      "csrw mscratch, t0\n" /* where the handler returns */
                      "li   t0, 0x1800\n"
@@ -279,7 +277,7 @@ int main(void)
                      "csrr t0, time\n"
                      "csrr t0, instret\n"
                      "1:\n" ::
-                         : "t0", "memory");
+                         : "t0", "t1", "t2", "t3", "memory");
     int m_ok = (g_cause == ~0ul);
     uart_puts(m_ok ? "[PASS] " : "[FAIL] ");
     uart_puts("M M-reads-ungated mcause=");
