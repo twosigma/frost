@@ -37,6 +37,12 @@ stall output. The parent ROB checks the actual commit and start signals.
 The [operand-independence proofs](operand_independence.md) enumerate the
 implemented Zkt/Zvkt instructions, their execution paths, the shared public
 controls and the limits of the two-copy completion and handshake properties.
+
+The registered-VRF crypto covers in `zvkt_exec` reach a legal SEW32 stream
+replacement at VLEN 128, 256 and 512. The consumer takes over while the
+producer is still busy and launches its first active group with VS2 forwarded
+from the producer's write on the extraction edge.
+
 The off-head VMV.X.S target uses the `vec_unit.sv` region preserved in
 `zvkt_vtox_body.svh`; `tests/test_zvkt_vtox_projection.py` checks that its
 executable tokens match the production source. The formal runner enforces

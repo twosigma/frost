@@ -5209,11 +5209,20 @@ SBY_TASKS = [
     ("int512_prove", "Prove equal execution handshakes for independent data"),
     ("int512_cover", "Reach active execution and completion with independent data"),
     ("crypto128_prove", "Prove equal execution handshakes for independent data"),
-    ("crypto128_cover", "Reach active execution and completion with independent data"),
+    (
+        "crypto128_cover",
+        "Reach independent-data completion and a streaming replacement with bypassed VS2",
+    ),
     ("crypto256_prove", "Prove equal execution handshakes for independent data"),
-    ("crypto256_cover", "Reach active execution and completion with independent data"),
+    (
+        "crypto256_cover",
+        "Reach independent-data completion and a streaming replacement with bypassed VS2",
+    ),
     ("crypto512_prove", "Prove equal execution handshakes for independent data"),
-    ("crypto512_cover", "Reach active execution and completion with independent data"),
+    (
+        "crypto512_cover",
+        "Reach independent-data completion and a streaming replacement with bypassed VS2",
+    ),
     ("slide128_prove", "Prove equal execution handshakes for independent data"),
     ("slide128_cover", "Reach active execution and completion with independent data"),
     ("slide256_prove", "Prove equal execution handshakes for independent data"),
