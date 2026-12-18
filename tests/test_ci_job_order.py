@@ -25,8 +25,9 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from ci_matrix import workflow_jobs
 import ci_startup_plan
+from ci_matrix import workflow_jobs
+from ci_sim_plan import registry_tests
 from ci_verilator import HOSTED_SECONDS_FILE, job_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -156,6 +157,25 @@ def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
         assert artifacts[f"coverage-job-test-verilator-{index}"] == (
             f"test-verilator / Real Programs (Fetch and branch prediction, {group}) / bram"
         )
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_physical_map_units_use_the_budgeted_bram_jobs(toggle: bool) -> None:
+    """Exercise the matrix selectors used for both modes of hosted coverage."""
+    expected = {
+        "dmmu_pa56": [("bram", "Unit Tests E")],
+        "immu_pa56": [("bram", "Unit Tests B")],
+        "ptw_pa56": [("bram", "Unit Tests B")],
+        "ptw_relocated_ddr": [("bram", "Unit Tests B")],
+    }
+    owners: dict[str, list[tuple[str, str]]] = {case: [] for case in expected}
+    for row in job_matrix(coverage_only=toggle)["include"]:
+        shard = row["shard"]
+        if shard["name"].startswith("Unit Tests"):
+            for case in expected.keys() & set(registry_tests(row)):
+                assert row["mem_config"] in shard["coverage"]
+                owners[case].append((row["mem_config"], shard["name"]))
+    assert owners == expected
 
 
 def test_l1d_5a_can_run_any_pair_under_the_memory_budget() -> None:

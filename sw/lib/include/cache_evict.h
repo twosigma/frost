@@ -17,11 +17,12 @@
 /*
  * Cache geometry and line eviction for test programs.
  *
- * The L1I and L2 are 4-way with tree pseudo-LRU replacement; every fill and
- * hit marks the accessed way most recently used, so plain accesses evict
- * older lines there. The L1D is 4-way with 1-bit per-way NRU replacement and
- * bimodal insertion: each way has a used bit (1 = recently used, 0 = victim
- * candidate). Victim selection picks the lowest eligible invalid way, else
+ * The L1I and L2 are 4-way with tree pseudo-LRU replacement. Successful
+ * fills and hits mark the accessed way most recently used. A failed refill
+ * leaves its reserved way invalid and eligible for reuse after release.
+ * The L1D is 4-way with 1-bit per-way NRU replacement and bimodal insertion.
+ * Each way has a used bit (1 = recently used, 0 = victim candidate).
+ * Victim selection picks the lowest eligible invalid way, else
  * the lowest eligible way with NRU bit 0, falling back to way 0 when all ways
  * are 1. A miss fill into a full set whose NRU bits are all 1 clears the
  * other ways to 0. A grant_touch_q promotion also clears the other ways
