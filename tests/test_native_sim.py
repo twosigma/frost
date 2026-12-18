@@ -24,6 +24,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -1408,6 +1409,8 @@ module frost (
       end else if (post_rst_step < uart_text.len()) begin
         uart_write_enable_from_cpu <= 1'b1;
         uart_write_data_from_cpu <= uart_text[post_rst_step];
+      end else if ($test$plusargs("FINISH_AFTER_UART")) begin
+        $finish;
       end else if (post_rst_step < report.len()) begin
         uart_write_enable_from_cpu <= 1'b1;
         uart_write_data_from_cpu <= report[post_rst_step];
@@ -1468,6 +1471,24 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
     work_dir.mkdir(parents=True, exist_ok=True)
     harness_sv = work_dir / "frost_fault_harness.sv"
     harness_sv.write_text(_SYNTHETIC_FROST_HARNESS_SV, encoding="utf-8")
+    interrupt_shim = work_dir / "interrupt_checkpoint.cpp"
+    interrupt_shim.write_text(
+        """\
+#include <csignal>
+#include <cstdlib>
+
+extern "C" int __real_mkstemp(char *);
+
+extern "C" int __wrap_mkstemp(char *path)
+{
+    int fd = __real_mkstemp(path);
+    if (fd >= 0 && std::getenv("FROST_TEST_INTERRUPT_CHECKPOINT") != nullptr)
+        std::raise(SIGTERM);
+    return fd;
+}
+""",
+        encoding="ascii",
+    )
 
     mdir = work_dir / "obj_dir"
     bin_path = mdir / "frost-native-fault-test"
@@ -1494,16 +1515,21 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             "+define+FROST_SIM_ASSERTIONS",
             "--savable",
             "-LDFLAGS",
-            "-lcrypto",
+            "-lcrypto -Wl,--wrap=mkstemp",
             "-CFLAGS",
             "-std=c++17 -Wall -Wextra -DFROST_COMPILED_THREADS=1 "
             "-DFROST_NATIVE_ASSERTIONS -DFROST_NATIVE_SAVABLE",
             str(NATIVE_MAIN_CPP),
             str(SIM_ASSERTIONS_CPP),
+            str(interrupt_shim),
         ],
         cwd=work_dir,
     )
-    source = hashlib.sha256(harness_sv.read_bytes() + NATIVE_MAIN_CPP.read_bytes())
+    source = hashlib.sha256(
+        harness_sv.read_bytes()
+        + NATIVE_MAIN_CPP.read_bytes()
+        + interrupt_shim.read_bytes()
+    )
     model = hashlib.sha256((mdir / "Vtop.mk").read_bytes())
     (mdir / "checkpoint_build.h").write_text(
         f'#define FROST_SOURCE_SHA256 "{source.hexdigest()}"\n'
@@ -1794,7 +1820,8 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
     finish_summary = read_summary(finish_json)
     require(
         finish_proc.returncode == 1
-        and "$finish" in finish_proc.stderr
+        and "Error: simulation terminated early via HDL $finish at cycle "
+        in finish_proc.stderr
         and finish_uart.read_bytes() == b"BYE"
         and finish_summary["stop_reason"] == "hdl_finish"
         and finish_summary["passed"] is False
@@ -1933,7 +1960,13 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
     saves.mkdir()
     destination = saves / "verdict.ckpt"
 
-    def run(reason: str, status: int, uart: str, *args: str) -> dict[str, Any]:
+    def run(
+        reason: str,
+        status: int,
+        uart: str,
+        *args: str,
+        interrupt_checkpoint: bool = False,
+    ) -> dict[str, Any]:
         path.unlink(missing_ok=True)
         capture.unlink(missing_ok=True)
         proc = subprocess.run(
@@ -1951,6 +1984,9 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
                 *args,
             ],
             cwd=work_dir,
+            env=dict(os.environ, FROST_TEST_INTERRUPT_CHECKPOINT="1")
+            if interrupt_checkpoint
+            else None,
             capture_output=True,
             timeout=30,
             check=False,
@@ -2031,6 +2067,47 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
     for drain in (0, 8, 50):
         run("uart_failure", 1, "<<PASS>><<FAIL>>", "--drain", str(drain))
         require(capture.read_bytes() == b"<<PASS>><<FAIL>>", "lost trailing failure")
+    coincident = reject_save("uart_failure", "<<PASS>><<FAIL>>", "+FINISH_AFTER_UART")
+    require(
+        coincident["verdict_check_cycles"] == len("<<FAIL>>") - 1
+        and capture.read_bytes() == b"<<PASS>><<FAIL>>",
+        f"expected HDL finish on the final failure byte: {coincident}",
+    )
+
+    # Draining for the full observation window leaves staging until after the
+    # verdict. Signal from mkstemp before the staged checkpoint can be published.
+    for prior in (None, b"prior checkpoint"):
+        if prior is not None:
+            destination.write_bytes(prior)
+        interrupted = run(
+            "interrupted",
+            128 + signal.SIGTERM,
+            report,
+            "--expect",
+            "coremark",
+            "--drain",
+            str(COREMARK_CHECK_CYCLES),
+            "--save",
+            str(destination),
+            interrupt_checkpoint=True,
+        )
+        require(
+            interrupted["verdict_check_cycles"] == 0
+            and interrupted["cycles"]
+            == interrupted["marker_cycle"] + COREMARK_CHECK_CYCLES
+            and capture.read_bytes() == report.encode("ascii"),
+            f"expected an interrupt after verdict observation: {interrupted}",
+        )
+        require(
+            list(saves.iterdir()) == ([] if prior is None else [destination]),
+            f"interrupted save left unexpected files in {saves}",
+        )
+        if prior is not None:
+            require(
+                destination.read_bytes() == prior,
+                "interrupted save replaced checkpoint",
+            )
+            destination.unlink()
 
     # Save in the middle of FAIL during the drain and resume the same stream.
     stream = "<<PASS>><<FAIL>>"

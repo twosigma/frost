@@ -306,8 +306,9 @@ Library limits:
   consuming heap.
 - `aplic_enable_machine_source()` requires direct delivery at both the
   machine APLIC and hart. It returns zero without reconfiguring sources in
-  MSI mode. Use `aplic_select_machine_direct()` for an intentional domain
-  switch, then configure the direct targets before enabling interrupts.
+  MSI mode. Check its result before enabling interrupts or waiting for
+  delivery. Use `aplic_select_machine_direct()` for an intentional domain
+  switch, then configure the direct targets.
 - CSR and interrupt helpers order ordinary memory accesses at compile time.
   Use `rdcycle64_after(value)` to include a register-only result in a timed
   interval. Device ordering still requires the appropriate hardware fences.

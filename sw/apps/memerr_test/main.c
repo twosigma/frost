@@ -181,7 +181,10 @@ int main(void)
     check("unmapped-reads-zero", memory_error_read32(0x40u), 0);
 
     set_trap_handler(memerr_irq_entry);
-    aplic_enable_machine_source(MEMORY_ERROR_APLIC_SOURCE);
+    if (!aplic_enable_machine_source(MEMORY_ERROR_APLIC_SOURCE)) {
+        uart_puts("Memory error APLIC source setup refused\r\n<<FAIL>>\r\n");
+        return 1;
+    }
     memory_error_write32(MEMORY_ERROR_IRQ_EN, MEMORY_ERROR_AXI_RD | MEMORY_ERROR_AXI_WR);
     enable_external_interrupt();
     /* Keep MIE clear until the expected access fault has been handled. The
@@ -223,7 +226,10 @@ int main(void)
 #ifdef FROST_TEST_FATAL_STOP_IRQ
     /* Service a bench interrupt before the writeback error and leave the
      * machine interrupt classes enabled for the stopped-hart check. */
-    aplic_enable_machine_source(EXTERNAL_IRQ_SOURCE);
+    if (!aplic_enable_machine_source(EXTERNAL_IRQ_SOURCE)) {
+        uart_puts("External APLIC source setup refused\r\n<<FAIL>>\r\n");
+        return 1;
+    }
     APLIC_SOURCECFG(APLIC_M_BASE, EXTERNAL_IRQ_SOURCE) = APLIC_SOURCE_EDGE_RISE;
     enable_timer_interrupt();
     enable_software_interrupt();

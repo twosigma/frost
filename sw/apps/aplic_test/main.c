@@ -193,7 +193,10 @@ int main(void)
     ok &= report("enable five-sources", APLIC_SETIE(APLIC_M_BASE), 0x3E);
     reset_aplic();
 
-    aplic_enable_machine_source(1);
+    if (!aplic_enable_machine_source(1)) {
+        uart_puts("APLIC source 1 setup refused\r\n<<FAIL>>\r\n");
+        return 1;
+    }
     NS16550_IER = 2;
     wait_tx_idle();
     ok &= report("level meip", poll_mip(MIP_MEIP, MIP_MEIP), MIP_MEIP);
@@ -242,7 +245,10 @@ int main(void)
     reset_aplic();
 
     set_trap_handler(&m_ext_handler);
-    aplic_enable_machine_source(1);
+    if (!aplic_enable_machine_source(1)) {
+        uart_puts("APLIC source 1 setup refused\r\n<<FAIL>>\r\n");
+        return 1;
+    }
     NS16550_IER = 2;
     wait_tx_idle();
     (void) poll_mip(MIP_MEIP, MIP_MEIP);
