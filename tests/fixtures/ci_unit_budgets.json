@@ -207,6 +207,7 @@
     "divider": 20,
     "dma_errors": 15,
     "dmmu": 26,
+    "dmmu_pa56": 34,
     "dtm_core": 15,
     "early_misprediction_recovery": 15,
     "ex_comb_synthesizer": 15,
@@ -268,6 +269,7 @@
     "imem_predecode_fast_replica": 25,
     "imem_predecode_line": 26,
     "immu": 21,
+    "immu_pa56": 30,
     "imsic": 25,
     "imsic_default": 18,
     "imsic_limits": 95,
@@ -359,6 +361,8 @@
     "pmu_accounting": 840,
     "ptw_errors": 16,
     "ptw_leaf_change": 625,
+    "ptw_pa56": 23,
+    "ptw_relocated_ddr": 23,
     "ptw_walk_cache": 17,
     "register_alias_table": 17,
     "reorder_buffer": 37,
@@ -718,6 +722,24 @@
         "tomasulo_wrapper_no_perf": 60.42
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "11ef156b518e5075d4a3fc1d9613d6daaf05c1bc",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds with four build jobs, one simulation thread, and line, branch, cover-point and toggle coverage. Times include the Docker wrapper and make clean. Memory is the container cgroup peak for each run.",
+      "measured_seconds": {
+        "dmmu_pa56": 15.04,
+        "immu_pa56": 13.31,
+        "ptw_pa56": 10.19,
+        "ptw_relocated_ddr": 10.28
+      },
+      "container_memory_peak_bytes": {
+        "dmmu_pa56": 1111486464,
+        "immu_pa56": 1108250624,
+        "ptw_pa56": 1102331904,
+        "ptw_relocated_ddr": 1109950464
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "vec_fp_exec_refresh": {
@@ -795,8 +817,8 @@
   },
   "shard_planned_seconds": {
     "Unit Tests A": 9799,
-    "Unit Tests B": 9795,
-    "Unit Tests C": 9656,
+    "Unit Tests B": 9781,
+    "Unit Tests C": 9752,
     "Unit Tests D": 9648,
     "Unit Tests E": 9796
   },
