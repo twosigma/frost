@@ -2269,6 +2269,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 285
             pytest_filter: "test_formal[coherence_l1d_coh_l1d_multi_prefetch_bmc] or test_formal[coherence_l1d_coh_l1d_multi_prefetch_cover] or test_formal[coherence_l1d_coh_l1d_stream_free_ep_bmc] or test_formal[coherence_l1d_coh_l1d_wide_cover] or test_formal[coherence_l1d_coh_l1d_withdraw_full_grants_bmc] or test_formal[coherence_l1d_coh_l1d_withdraw_full_stores_bmc] or test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_store_bmc]"
+          - shard: Coherence L1D home theorem
+            memory_index: 121
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 165
+            pytest_filter: "test_formal[coherence_l1d_home_prove]"
           - shard: Store boundary 3a
             memory_index: 28
             workers: 1
@@ -2491,6 +2497,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 220
             pytest_filter: "(vec_unit_prepare_write_port)"
+          - shard: Coherence L1D home premises
+            memory_index: 92
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 65
+            pytest_filter: "coherence_l1d_home and not test_formal[coherence_l1d_home_prove]"
           - shard: Vector 2a
             memory_index: 86
             workers: 1
@@ -2539,12 +2551,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 90
             pytest_filter: "test_formal[tomasulo_wrapper_bmc_wakeup_depth6]"
-          - shard: Coherence L1D home premises
-            memory_index: 92
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 170
-            pytest_filter: "coherence_l1d_home"
           - shard: Store boundary 1c
             memory_index: 18
             workers: 1

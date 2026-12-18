@@ -4,7 +4,10 @@ metadata_prove metadata theorem
 owned_prove owned theorem
 request_prove request theorem
 path_prove path theorem
-prove proof theorem
+routing_prove routing joint
+match_prove match joint
+probe_prove probe joint
+prove proof theorem joint
 atomic_cover covers profile0
 ordinary_cover covers profile1
 absorbed_cover covers profile2
@@ -18,6 +21,9 @@ metadata: depth 4
 owned: depth 8
 request: depth 4
 path: depth 3
+routing: depth 3
+match: depth 3
+probe: depth 3
 proof: depth 3
 covers: mode cover
 covers: vcd_sim on
@@ -36,6 +42,9 @@ metadata: timeout 450
 owned: timeout 2400
 request: timeout 480
 path: timeout 600
+routing: timeout 420
+match: timeout 240
+probe: timeout 240
 proof: timeout 8820
 covers: timeout 360
 endpoints_cover: timeout 420
@@ -50,7 +59,7 @@ metadata: smtbmc --nopresat boolector -- --noincr
 owned: smtbmc --nopresat boolector -- --noincr
 request: smtbmc --nopresat boolector -- --noincr
 path: smtbmc --nopresat boolector -- --noincr
-proof: smtbmc --nopresat boolector -- --noincr
+joint: smtbmc --nopresat boolector -- --noincr
 covers: btor btormc
 
 [script]
@@ -64,7 +73,7 @@ profile7: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis
 covers: hierarchy -top coherence_l1d_home_cover
 script free_undefined.ys
 # Keep equivalent arbiter checks distinct until their proof stages are selected.
-proof: setattr -set keep 1 c:*p_valid_select
+joint: setattr -set keep 1 c:*p_valid_select
 ~covers: prep -flatten -top coherence_l1d_home_formal
 covers: prep -flatten -top coherence_l1d_home_cover
 # Only the original CPU contracts remain; the L1D home contracts are absent.
@@ -96,19 +105,41 @@ path: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_rou
 path: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_path_* c:gen_slot_owner* c:p_slot_* c:hart.p_bounded_path_slots c:hart.p_bounded_path_answer_once c:hart.p_atomic_read_onehot c:hart.p_local_read c:p_route_path_request c:gen_route_read_kind* %u %u %u %u %u %u %u %u %d
 path: select -assert-count 32 t:$check r:FLAVOR=assert %i
 path: select -assert-count 1 c:p_route_path_request t:$check %i r:FLAVOR=assert %i
-# Finally check snapshot ownership and the interface premises together,
-# using the independent metadata and read-ownership stages.
-# The snapshot facts cannot be assumed here: their standalone proof assumed
-# the SC/write-back exclusion that this joint proof must discharge.
-proof: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
-proof: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
-proof: chformal -assert2assume c:p_path_* c:gen_slot_owner* c:p_slot_* c:hart.p_bounded_path_slots c:hart.p_bounded_path_answer_once c:hart.p_atomic_read_onehot c:hart.p_local_read
-proof: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable c:hart.p_snapshot_absorbed_clean c:hart.p_snapshot_put_owner c:hart.p_snap_* c:hart.p_store_head_address c:hart.p_block_zero_exact %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u c:*p_route_* c:*p_sc_* c:hart.p_atomic_no_load_endpoint c:hart.p_bounded_pending_atomic c:hart.p_atomic_store_exclusive c:hart.p_acquire_read_role %u %u %u %u %u %u a:src=coherence_d_arbiter.sv:* %u %d
+# Select the original joint theorem before partitioning its obligations.
+# The final induction checks the snapshot facts that depend on the
+# SC/write-back exclusion alongside the exclusion itself.
+joint: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
+joint: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
+joint: chformal -assert2assume c:p_path_* c:gen_slot_owner* c:p_slot_* c:hart.p_bounded_path_slots c:hart.p_bounded_path_answer_once c:hart.p_atomic_read_onehot c:hart.p_local_read
+joint: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable c:hart.p_snapshot_absorbed_clean c:hart.p_snapshot_put_owner c:hart.p_snap_* c:hart.p_store_head_address c:hart.p_block_zero_exact %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u c:*p_route_* c:*p_sc_* c:hart.p_atomic_no_load_endpoint c:hart.p_bounded_pending_atomic c:hart.p_atomic_store_exclusive c:hart.p_acquire_read_role %u %u %u %u %u %u a:src=coherence_d_arbiter.sv:* %u %d
 # Retain the original probe-format target as an assertion in the joint proof.
-proof: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:p_sc_released_not_live c:p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header
-proof: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
-proof: select -assert-count 327 t:$check r:FLAVOR=assert %i
-proof: select -assert-count 1 c:c_arbiter.p_valid_select t:$check %i r:FLAVOR=assert %i
+joint: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:p_sc_released_not_live c:p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header
+joint: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
+joint: select -assert-count 327 t:$check r:FLAVOR=assert %i
+# Prove D/C arbitration, DMA packet routing and home completion ownership
+# through the returns to each endpoint. The read/store match has its own proof.
+# Both stages use the original joint premises.
+joint: select -set routing_checks c:p_route_dma_* c:p_route_darb_* c:p_route_carb_* c:gen_sc_home_owner* c:gen_sc_endpoint*.p_route_grant_class c:gen_route_return* c:c_arbiter.* c:d_arbiter.* %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assert %i
+joint: select -assert-count 106 @routing_checks
+joint: select -set match_check c:hart.p_snap_line_read_match t:$check %i r:FLAVOR=assert %i
+joint: select -assert-count 1 @match_check
+joint: select -set probe_checks c:p_route_run_active c:p_route_reply_format c:p_route_captured_probe_format c:p_route_probe_owner c:p_route_captured_probe_owner c:p_route_reply_identity c:p_route_reply_opcode c:p_route_probe_operation c:p_route_probe_response c:p_route_probe_phase c:p_sc_check_reply c:gen_route_engine_packet* c:p_route_check_probe c:p_route_check_observed c:p_route_freeze_operation %u %u %u %u %u %u %u %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assert %i
+joint: select -assert-count 16 @probe_checks
+joint: select -assert-none @routing_checks @match_check %i
+joint: select -assert-none @routing_checks @match_check %u @probe_checks %i
+routing: chformal -assert -remove t:$check r:FLAVOR=assert %i @routing_checks %d
+routing: select -assert-count 106 t:$check r:FLAVOR=assert %i
+routing: select -assert-count 1 c:c_arbiter.p_valid_select t:$check %i r:FLAVOR=assert %i
+match: chformal -assert -remove t:$check r:FLAVOR=assert %i @match_check %d
+match: select -assert-count 1 t:$check r:FLAVOR=assert %i
+probe: chformal -assert2assume @routing_checks
+probe: chformal -assert -remove t:$check r:FLAVOR=assert %i @probe_checks %d
+probe: select -assert-count 16 t:$check r:FLAVOR=assert %i
+proof: chformal -assert2assume @routing_checks
+proof: chformal -assert2assume @match_check
+proof: chformal -assert2assume @probe_checks
+proof: select -assert-count 204 t:$check r:FLAVOR=assert %i
+proof: select -assert-count 1 c:p_route_path_request t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 2 c:*p_sc_grant_wb t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 1 c:p_sc_atomic_probe t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 1 c:p_sc_checked_identity t:$check %i r:FLAVOR=assert %i

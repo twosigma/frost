@@ -443,6 +443,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_home", "owned_prove"): 2400,
     ("coherence_l1d_home", "request_prove"): 480,
     ("coherence_l1d_home", "path_prove"): 600,
+    ("coherence_l1d_home", "routing_prove"): 420,
+    ("coherence_l1d_home", "match_prove"): 240,
+    ("coherence_l1d_home", "probe_prove"): 240,
     ("coherence_l1d_home", "prove"): 8820,
     ("coherence_l1d_home", "atomic_cover"): 360,
     ("coherence_l1d_home", "ordinary_cover"): 360,
@@ -1864,6 +1867,9 @@ FORMAL_TARGETS = [
             "owned_prove",
             "request_prove",
             "path_prove",
+            "routing_prove",
+            "match_prove",
+            "probe_prove",
             "prove",
             "atomic_cover",
             "ordinary_cover",
@@ -7083,6 +7089,8 @@ SBY_TASKS = [
     ),
     ("request_prove", "Unbounded coherent endpoint safety"),
     ("path_prove", "Prove hit-path request read slots before the joint home proof."),
+    ("routing_prove", "Prove direct L1D routing and home completion ownership."),
+    ("probe_prove", "Prove direct L1D probe and reply routing."),
     ("request_cover", "Coherent endpoint completion reachability"),
     ("request_equiv32", "Request endpoint phase and payload equivalence at 32 bits"),
     ("request_equiv56", "Request endpoint phase and payload equivalence at 56 bits"),
@@ -11091,6 +11099,15 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         grant_line - grant_line_a - {grant_line_proof}
     )
     assert selected_by_shard["Coherence L1D 64-byte grant proof"] == [grant_line_proof]
+    home_prefix = (
+        "tests/test_run_formal.py::TestFormalVerification::"
+        "test_formal[coherence_l1d_home_"
+    )
+    home_proof = f"{home_prefix}prove]"
+    assert selected_by_shard["Coherence L1D home theorem"] == [home_proof]
+    assert set(selected_by_shard["Coherence L1D home premises"]) == {
+        node for node in nodes if node.startswith(home_prefix) and node != home_proof
+    }
     for pair in (
         "nic_tx_hold",
         "cdb_live_value_restore",
@@ -11485,7 +11502,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         },
     ),
     "coherence_l1d_home": (
-        "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; all five prove tasks stay in DONT_CARE_SAFE",
+        "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; the prove tasks stay in DONT_CARE_SAFE",
         {
             "atomic_cover ordinary_cover absorbed_cover other_cover endpoints_cover": [
                 'abc -exe "stdbuf -o0 yosys-abc"',
@@ -20732,6 +20749,9 @@ def test_l1d_home_composition_contract() -> None:
             "owned_prove",
             "request_prove",
             "path_prove",
+            "routing_prove",
+            "match_prove",
+            "probe_prove",
             "prove",
         )
     }
@@ -20762,7 +20782,17 @@ def test_l1d_home_composition_contract() -> None:
     assert len(conversions["owned_prove"]) == 1
     assert conversions["prove"][0:1] == conversions["owned_prove"]
     assert conversions["metadata_prove"] == conversions["owned_prove"]
-    assert len(conversions["prove"]) == 5
+    assert len(conversions["routing_prove"]) == 5
+    assert conversions["match_prove"] == conversions["routing_prove"]
+    assert conversions["probe_prove"] == [
+        *conversions["routing_prove"],
+        "chformal -assert2assume @routing_checks",
+    ]
+    assert conversions["prove"] == [
+        *conversions["probe_prove"],
+        "chformal -assert2assume @match_check",
+        "chformal -assert2assume @probe_checks",
+    ]
     assert conversions["request_prove"] == conversions["prove"][:2]
     # The hit-path request stage proves its read-slot facts from the joint
     # stage's own premises; the joint stage assumes them before its targets.
@@ -20819,8 +20849,12 @@ def test_l1d_home_composition_contract() -> None:
             "p_route_l1d_",
         ):
             assert target not in conversion
+    assert (
+        "select -assert-count 1 c:c_arbiter.p_valid_select t:$check %i r:FLAVOR=assert %i"
+        in scripts["routing_prove"]
+    )
     for name, count in {
-        "c_arbiter.p_valid_select": 1,
+        "p_route_path_request": 1,
         "*p_sc_grant_wb": 2,
         "p_sc_atomic_probe": 1,
         "p_sc_checked_identity": 1,
@@ -20837,10 +20871,33 @@ def test_l1d_home_composition_contract() -> None:
         ("owned_prove", 50),
         ("request_prove", 31),
         ("path_prove", 32),
-        ("prove", 327),
+        ("routing_prove", 106),
+        ("match_prove", 1),
+        ("probe_prove", 16),
+        ("prove", 204),
     ):
         assert (
             f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in scripts[task]
+        )
+    for task in ("routing_prove", "match_prove", "probe_prove", "prove"):
+        assert "depth 3" in configs[task]["[options]"]
+        assert "select -assert-count 327 t:$check r:FLAVOR=assert %i" in scripts[task]
+        assert "select -assert-count 106 @routing_checks" in scripts[task]
+        assert "select -assert-count 1 @match_check" in scripts[task]
+        assert "select -assert-count 16 @probe_checks" in scripts[task]
+        assert "select -assert-none @routing_checks @match_check %i" in scripts[task]
+        assert (
+            "select -assert-none @routing_checks @match_check %u @probe_checks %i"
+            in scripts[task]
+        )
+    for task, selection in (
+        ("routing_prove", "routing_checks"),
+        ("match_prove", "match_check"),
+        ("probe_prove", "probe_checks"),
+    ):
+        assert (
+            f"chformal -assert -remove t:$check r:FLAVOR=assert %i @{selection} %d"
+            in scripts[task]
         )
     for task, count in {
         "atomic_cover": 3,
