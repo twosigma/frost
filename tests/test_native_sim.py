@@ -68,6 +68,7 @@ NATIVE_README = NATIVE_DIR / "README.md"
 NATIVE_MAIN_CPP = NATIVE_DIR / "main.cpp"
 NATIVE_MAKEFILE = NATIVE_DIR / "Makefile"
 NATIVE_VLT = NATIVE_DIR / "frost_native.vlt"
+NATIVE_CHECKPOINT_SERIALIZERS = NATIVE_DIR / "checkpoint_serializers.h"
 SIM_ASSERTIONS_CPP = REPO_ROOT / "hw" / "sim" / "sim_assertions.cpp"
 REMOVED_BASELINE_PATH = NATIVE_DIR / "exactness_baseline.json"
 TESTS_MAKEFILE = TESTS_DIR / "Makefile"
@@ -127,6 +128,7 @@ EXPECTED_NATIVE_ONLY_VERILATOR_FLAGS = {
     "--threads $(THREADS)",
     "-Wno-UNOPTTHREADS",
     "--savable",
+    '-FI "$(CHECKPOINT_SERIALIZERS)"',
     '-LDFLAGS "$(EFFECTIVE_LDFLAGS)"',
     '-CFLAGS "$(NATIVE_CFLAGS)"',
 }
@@ -154,6 +156,7 @@ EXPECTED_DOCUMENTED_DIFF_TOKENS = (
     "sim_assertions.cpp",
     "frost_sim_assertions_enable",
     "--savable",
+    "-FI",
     "-GCLK_FREQ_HZ=3686400",
     "OPT_FAST=-O3",
     "OPT_SLOW=-O0",
@@ -315,6 +318,7 @@ _TWO_TOKEN_VERILATOR_OPTS = {
     "--threads",
     "-j",
     "-CFLAGS",
+    "-FI",
     "-LDFLAGS",
 }
 
@@ -1023,226 +1027,244 @@ def _compare_native_runs(
                 f"NUMBER_OF_CPU_CORES={cores}",
                 "ASSERTIONS=1",
                 "SAVABLE=1",
+                "ENABLE_CACHED_TIER=1",
             ]
         )
-        hello_case = NATIVE_CASES["hello_world_bram"]
-        live_hello = live_cocotb["hello_world_bram"]
-        _run_checked(
-            [
-                "make",
-                "-C",
-                str(NATIVE_DIR),
-                "stage-app",
-                f"APP={hello_case.app}",
-                f"MEM_CONFIG={hello_case.mem_config}",
-            ]
-        )
-        empty_run_dir = work_dir / "restore_only_cwd"
-        empty_run_dir.mkdir(parents=True, exist_ok=True)
-
-        # 1. Mid-execution checkpoint before stop marker is printed (--stop ""),
-        # restored with --retire-trace and checked against the live cocotb run.
-        mid_exec_cycle = max(100, (live_hello.cycles - hello_case.drain_cycles) // 2)
-        ckpt_exec = work_dir / "hello_exec.ckpt"
-        prefix_exec_json = work_dir / "hello_exec.json"
-        prefix_exec_uart = work_dir / "hello_exec.uart"
-        restored_exec_uart = work_dir / "hello_exec_restored.uart"
-        restored_exec_json = work_dir / "hello_exec_restored.json"
-        restored_exec_retire = work_dir / "hello_exec_restored.retire.log"
-        _run_checked(
-            [
-                str(savable_bin),
-                "--mem-dir",
-                str(hello_stage_dir),
-                "--threads",
-                str(threads),
-                "--max-cycles",
-                str(mid_exec_cycle),
-                "--stop",
-                "",
-                "--save",
-                str(ckpt_exec),
-                "--save-at",
-                str(mid_exec_cycle),
-                "--summary-json",
-                str(prefix_exec_json),
-                "--uart-out",
-                str(prefix_exec_uart),
-                "--quiet-summary",
-            ],
-            cwd=work_dir,
-        )
-        require(ckpt_exec.is_file(), "mid-execution checkpoint file was not created")
-        prefix = json.loads(prefix_exec_json.read_bytes())
-        assert prefix["cycles"] == mid_exec_cycle and prefix["marker_cycle"] is None
-        assert prefix["passed"] is False and prefix["failed"] is False
-
-        _run_checked(
-            [
-                str(savable_bin),
-                "--restore",
-                str(ckpt_exec),
-                "--threads",
-                str(threads),
-                "--stop",
-                hello_case.stop_marker,
-                "--drain",
-                str(hello_case.drain_cycles),
-                "--uart-out",
-                str(restored_exec_uart),
-                "--summary-json",
-                str(restored_exec_json),
-                "--retire-trace",
-                str(restored_exec_retire),
-                "--quiet-summary",
-            ],
-            cwd=empty_run_dir,
-        )
-        require(
-            not (empty_run_dir / "retire_trace.log").exists(),
-            "implicit trace on restore",
-        )
-        require(
-            restored_exec_retire.is_file() and restored_exec_retire.stat().st_size > 0,
-            "missing or empty retirement trace after restore",
-        )
-        restored_exec_summary = read_summary(restored_exec_json)
-        restored_exec_bytes = restored_exec_uart.read_bytes()
-        assert restored_exec_bytes.startswith(prefix_exec_uart.read_bytes())
-        assert restored_exec_summary["marker_cycle"] > mid_exec_cycle
-        assert restored_exec_summary["uart_bytes"] > prefix["uart_bytes"]
-        assert_program_and_summary_invariants(
-            hello_case,
-            restored_exec_summary,
-            restored_exec_bytes,
-            expected_threads=threads,
-            expected_advanced_cycles=live_hello.cycles - mid_exec_cycle,
-        )
-        assert_native_matches_cocotb(
-            "hello_world_bram (restored mid-exec)",
-            restored_exec_summary,
-            restored_exec_bytes,
-            live_hello,
-        )
-
-        # 2. Mid-drain checkpoint after stop marker has already matched.
-        mid_drain_cycle = live_hello.cycles - (hello_case.drain_cycles // 2)
-        ckpt_drain = work_dir / "hello_drain.ckpt"
-        prefix_drain_json = work_dir / "hello_drain.json"
-        restored_drain_uart = work_dir / "hello_drain_restored.uart"
-        restored_drain_json = work_dir / "hello_drain_restored.json"
-        _run_checked(
-            [
-                str(savable_bin),
-                "--mem-dir",
-                str(hello_stage_dir),
-                "--threads",
-                str(threads),
-                "--max-cycles",
-                str(mid_drain_cycle),
-                "--stop",
-                hello_case.stop_marker,
-                "--drain",
-                str(hello_case.drain_cycles),
-                "--save",
-                str(ckpt_drain),
-                "--save-at",
-                str(mid_drain_cycle),
-                "--summary-json",
-                str(prefix_drain_json),
-                "--quiet-summary",
-            ],
-            cwd=work_dir,
-        )
-        require(ckpt_drain.is_file(), "mid-drain checkpoint file was not created")
-        prefix = json.loads(prefix_drain_json.read_bytes())
-        assert prefix["cycles"] == mid_drain_cycle
-        assert prefix["marker_cycle"] == live_hello.cycles - hello_case.drain_cycles
-        assert prefix["passed"] is False and prefix["failed"] is False
-
-        _run_checked(
-            [
-                str(savable_bin),
-                "--restore",
-                str(ckpt_drain),
-                "--threads",
-                str(threads),
-                "--stop",
-                hello_case.stop_marker,
-                "--drain",
-                str(hello_case.drain_cycles),
-                "--uart-out",
-                str(restored_drain_uart),
-                "--summary-json",
-                str(restored_drain_json),
-                "--quiet-summary",
-            ],
-            cwd=empty_run_dir,
-        )
-        require(
-            not (empty_run_dir / "retire_trace.log").exists(),
-            "implicit trace on restore",
-        )
-        restored_drain_summary = read_summary(restored_drain_json)
-        restored_drain_bytes = restored_drain_uart.read_bytes()
-        assert restored_drain_summary["marker_cycle"] == prefix["marker_cycle"]
-        assert_program_and_summary_invariants(
-            hello_case,
-            restored_drain_summary,
-            restored_drain_bytes,
-            expected_threads=threads,
-            expected_advanced_cycles=live_hello.cycles - mid_drain_cycle,
-        )
-        assert_native_matches_cocotb(
-            "hello_world_bram (restored mid-drain)",
-            restored_drain_summary,
-            restored_drain_bytes,
-            live_hello,
-        )
-
-        # 3. --save-at beyond the stop cycle fails nonzero rather than succeeding
-        # without writing a checkpoint.
-        unreached_ckpt = work_dir / "unreached.ckpt"
-        unreached_json = work_dir / "unreached.json"
-        unreached = subprocess.run(
-            [
-                str(savable_bin),
-                "--mem-dir",
-                str(hello_stage_dir),
-                "--threads",
-                str(threads),
-                "--stop",
-                hello_case.stop_marker,
-                "--drain",
-                str(hello_case.drain_cycles),
-                "--save",
-                str(unreached_ckpt),
-                "--save-at",
-                str(live_hello.cycles + 10000),
-                "--summary-json",
-                str(unreached_json),
-                "--quiet-summary",
-            ],
-            cwd=work_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        require(
-            unreached.returncode == 1
-            and "--save-at" in unreached.stderr
-            and not unreached_ckpt.exists(),
-            "missed checkpoint must fail",
-        )
-        unreached_summary = read_summary(unreached_json)
-        require(
-            unreached_summary["passed"] is False
-            and unreached_summary["failed"] is True
-            and unreached_summary["stop_reason"] == "missed_save",
-            "missed checkpoint reported an inconsistent result",
-        )
+        for mem_config in ("bram", "ddr"):
+            hello_case = NATIVE_CASES[f"hello_world_{mem_config}"]
+            _verify_live_hello_checkpoint_replay(
+                savable_bin,
+                sim_build / "apps" / hello_case.name,
+                hello_case,
+                live_cocotb[hello_case.name],
+                threads=threads,
+                work_dir=work_dir / f"checkpoint_{mem_config}",
+            )
 
     verify_runner_assertion_finish_and_split_fail(work_dir / "runner_fault_paths")
+
+
+def _verify_live_hello_checkpoint_replay(
+    savable_bin: Path,
+    hello_stage_dir: Path,
+    hello_case: NativeCase,
+    live_hello: ParsedRunResult,
+    *,
+    threads: int,
+    work_dir: Path,
+) -> None:
+    """Compare both checkpoint cuts to the same live reference as the cold run."""
+    empty_run_dir = work_dir / "restore_only_cwd"
+    empty_run_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Mid-execution checkpoint before stop marker is printed (--stop ""),
+    # restored with --retire-trace and checked against the live cocotb run.
+    mid_exec_cycle = max(100, (live_hello.cycles - hello_case.drain_cycles) // 2)
+    ckpt_exec = work_dir / "hello_exec.ckpt"
+    prefix_exec_json = work_dir / "hello_exec.json"
+    prefix_exec_uart = work_dir / "hello_exec.uart"
+    restored_exec_uart = work_dir / "hello_exec_restored.uart"
+    restored_exec_json = work_dir / "hello_exec_restored.json"
+    restored_exec_retire = work_dir / "hello_exec_restored.retire.log"
+    _run_checked(
+        [
+            str(savable_bin),
+            "--mem-dir",
+            str(hello_stage_dir),
+            "--threads",
+            str(threads),
+            "--max-cycles",
+            str(mid_exec_cycle),
+            "--stop",
+            "",
+            "--save",
+            str(ckpt_exec),
+            "--save-at",
+            str(mid_exec_cycle),
+            "--summary-json",
+            str(prefix_exec_json),
+            "--uart-out",
+            str(prefix_exec_uart),
+            "--quiet-summary",
+        ],
+        cwd=work_dir,
+    )
+    require(ckpt_exec.is_file(), "mid-execution checkpoint file was not created")
+    prefix = json.loads(prefix_exec_json.read_bytes())
+    assert prefix["cycles"] == mid_exec_cycle and prefix["marker_cycle"] is None
+    assert prefix["passed"] is False and prefix["failed"] is False
+
+    _run_checked(
+        [
+            str(savable_bin),
+            "--restore",
+            str(ckpt_exec),
+            "--threads",
+            str(threads),
+            "--stop",
+            hello_case.stop_marker,
+            "--drain",
+            str(hello_case.drain_cycles),
+            "--uart-out",
+            str(restored_exec_uart),
+            "--summary-json",
+            str(restored_exec_json),
+            "--retire-trace",
+            str(restored_exec_retire),
+            "--quiet-summary",
+        ],
+        cwd=empty_run_dir,
+    )
+    require(
+        not (empty_run_dir / "retire_trace.log").exists(),
+        "implicit trace on restore",
+    )
+    require(
+        restored_exec_retire.is_file() and restored_exec_retire.stat().st_size > 0,
+        "missing or empty retirement trace after restore",
+    )
+    restored_exec_summary = read_summary(restored_exec_json)
+    restored_exec_bytes = restored_exec_uart.read_bytes()
+    assert restored_exec_bytes.startswith(prefix_exec_uart.read_bytes())
+    assert restored_exec_summary["marker_cycle"] > mid_exec_cycle
+    assert restored_exec_summary["uart_bytes"] > prefix["uart_bytes"]
+    assert_program_and_summary_invariants(
+        hello_case,
+        restored_exec_summary,
+        restored_exec_bytes,
+        expected_threads=threads,
+        expected_advanced_cycles=live_hello.cycles - mid_exec_cycle,
+    )
+    assert_native_matches_cocotb(
+        f"{hello_case.name} (restored mid-exec)",
+        restored_exec_summary,
+        restored_exec_bytes,
+        live_hello,
+    )
+
+    # 2. Mid-drain checkpoint after stop marker has already matched.
+    mid_drain_cycle = live_hello.cycles - (hello_case.drain_cycles // 2)
+    ckpt_drain = work_dir / "hello_drain.ckpt"
+    prefix_drain_json = work_dir / "hello_drain.json"
+    restored_drain_uart = work_dir / "hello_drain_restored.uart"
+    restored_drain_json = work_dir / "hello_drain_restored.json"
+    _run_checked(
+        [
+            str(savable_bin),
+            "--mem-dir",
+            str(hello_stage_dir),
+            "--threads",
+            str(threads),
+            "--max-cycles",
+            str(mid_drain_cycle),
+            "--stop",
+            hello_case.stop_marker,
+            "--drain",
+            str(hello_case.drain_cycles),
+            "--save",
+            str(ckpt_drain),
+            "--save-at",
+            str(mid_drain_cycle),
+            "--summary-json",
+            str(prefix_drain_json),
+            "--quiet-summary",
+        ],
+        cwd=work_dir,
+    )
+    require(ckpt_drain.is_file(), "mid-drain checkpoint file was not created")
+    prefix = json.loads(prefix_drain_json.read_bytes())
+    assert prefix["cycles"] == mid_drain_cycle
+    assert prefix["marker_cycle"] == live_hello.cycles - hello_case.drain_cycles
+    assert prefix["passed"] is False and prefix["failed"] is False
+
+    _run_checked(
+        [
+            str(savable_bin),
+            "--restore",
+            str(ckpt_drain),
+            "--threads",
+            str(threads),
+            "--stop",
+            hello_case.stop_marker,
+            "--drain",
+            str(hello_case.drain_cycles),
+            "--uart-out",
+            str(restored_drain_uart),
+            "--summary-json",
+            str(restored_drain_json),
+            "--quiet-summary",
+        ],
+        cwd=empty_run_dir,
+    )
+    require(
+        not (empty_run_dir / "retire_trace.log").exists(),
+        "implicit trace on restore",
+    )
+    restored_drain_summary = read_summary(restored_drain_json)
+    restored_drain_bytes = restored_drain_uart.read_bytes()
+    assert restored_drain_summary["marker_cycle"] == prefix["marker_cycle"]
+    assert_program_and_summary_invariants(
+        hello_case,
+        restored_drain_summary,
+        restored_drain_bytes,
+        expected_threads=threads,
+        expected_advanced_cycles=live_hello.cycles - mid_drain_cycle,
+    )
+    assert_native_matches_cocotb(
+        f"{hello_case.name} (restored mid-drain)",
+        restored_drain_summary,
+        restored_drain_bytes,
+        live_hello,
+    )
+
+    # 3. --save-at beyond the stop cycle fails nonzero rather than succeeding
+    # without writing a checkpoint.
+    unreached_ckpt = work_dir / "unreached.ckpt"
+    unreached_json = work_dir / "unreached.json"
+    unreached = subprocess.run(
+        [
+            str(savable_bin),
+            "--mem-dir",
+            str(hello_stage_dir),
+            "--threads",
+            str(threads),
+            "--stop",
+            hello_case.stop_marker,
+            "--drain",
+            str(hello_case.drain_cycles),
+            "--save",
+            str(unreached_ckpt),
+            "--save-at",
+            str(live_hello.cycles + 10000),
+            "--summary-json",
+            str(unreached_json),
+            "--quiet-summary",
+        ],
+        cwd=work_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    require(
+        unreached.returncode == 1
+        and "--save-at" in unreached.stderr
+        and not unreached_ckpt.exists(),
+        "missed checkpoint must fail",
+    )
+    unreached_summary = read_summary(unreached_json)
+    require(
+        unreached_summary["passed"] is False
+        and unreached_summary["failed"] is True
+        and unreached_summary["stop_reason"] == "missed_save",
+        "missed checkpoint reported an inconsistent result",
+    )
+
+    print(
+        f"[native] {hello_case.name} restored at cycles {mid_exec_cycle} and "
+        f"{mid_drain_cycle}, each ending at cycle {live_hello.cycles} with "
+        f"{len(live_hello.uart)} matching UART bytes",
+        flush=True,
+    )
 
 
 _SYNTHETIC_FROST_HARNESS_SV = """\
@@ -1336,6 +1358,31 @@ module frost (
   string pass_text = "Hello, world!\\n<<PASS>>TAIL\\n";
   string report;
   initial void'($value$plusargs("REPORT=%s", report));
+
+  // The split PASS test saves with both containers populated and checks
+  // their contents after the cut, as the AXI monitors do with live traffic.
+  localparam logic [95:0] First = 96'h12345678_90abcdef_13579bdf;
+  localparam int Line = 32'h8000_0040;
+  logic [95:0] pending[$];
+  logic [95:0] shadow[int];
+  always @(posedge i_clk) begin
+    if (i_rst_n && $test$plusargs("SPLIT_PASS_MARKER")) begin
+      case (post_rst_step)
+        0: begin
+          pending.push_back(First);
+          pending.push_back(~First);
+          shadow[Line] = ~First;
+        end
+        38: begin
+          assert (pending.size() == 2 && pending[0] == First && pending[1] == ~First)
+          else $error("checkpoint lost queue entries");
+          assert (shadow.exists(Line) != 0 && shadow[Line] == ~First)
+          else $error("checkpoint lost associative array entry");
+        end
+        default: ;
+      endcase
+    end
+  end
 
   always_ff @(posedge i_clk) begin
     clk_edge_count <= clk_edge_count + 1;
@@ -1515,6 +1562,8 @@ extern "C" int __wrap_mkstemp(char *path)
             "--assert",
             "+define+FROST_SIM_ASSERTIONS",
             "--savable",
+            "-FI",
+            str(NATIVE_CHECKPOINT_SERIALIZERS),
             "-LDFLAGS",
             "-lcrypto -Wl,--wrap=mkstemp",
             "-CFLAGS",
@@ -1529,6 +1578,7 @@ extern "C" int __wrap_mkstemp(char *path)
     source = hashlib.sha256(
         harness_sv.read_bytes()
         + NATIVE_MAIN_CPP.read_bytes()
+        + NATIVE_CHECKPOINT_SERIALIZERS.read_bytes()
         + interrupt_shim.read_bytes()
     )
     model = hashlib.sha256((mdir / "Vtop.mk").read_bytes())
@@ -2316,6 +2366,7 @@ def _verify_checkpoint_replay(binary: Path, mem_dir: Path, work_dir: Path) -> No
     save(57, custom, 50)
     continued = run(*restore, "--stop", custom, "--drain", "50")
     assert continued["marker_cycle"] == 34 and continued["cycles"] == 84
+    assert continued["assertions_armed"] is True
     assert (
         continued["advanced_cycles"] == 27
         and continued["stop_reason"] == "custom_marker"
@@ -3382,7 +3433,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "compare all four BRAM/DDR hello_world and coremark runs against live "
-            "unseeded cocotb runs plus SAVABLE=1 checkpoint save and restore"
+            "unseeded cocotb runs plus SAVABLE=1 BRAM/DDR hello_world checkpoint replay"
         ),
     )
     args = parser.parse_args(argv)
