@@ -7646,7 +7646,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherence_readers": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_readers",
         hdl_toplevel_module="coherence_readers_test_harness",
-        description="Overlapping IF refills, fence drain, killed fetches and early PTW errors",
+        description=(
+            "Overlapping IF refills, fence drain, killed fetches, early PTW errors "
+            "and L1I eviction with refill errors"
+        ),
         verilator_extra_args=("--assert",),
     ),
     "ptw_leaf_change": CocotbRunConfig(
