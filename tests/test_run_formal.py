@@ -12775,8 +12775,8 @@ TWIN_COMPARISONS = {
         ),
         registers=466,
         clock="i_clk",
-        gold_only_free=220,
-        gate_only_free=220,
+        gold_only_free=190,
+        gate_only_free=190,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("fp_engine_twin", "fp_engine_twin"): TwinComparison(
@@ -15212,8 +15212,8 @@ DONT_CARE_MUTATIONS: list[tuple[str, str, tuple[tuple[str, str], ...]]] = [
         "dmmu_twin",
         (
             (
-                "select -assert-count 220 t:$anyseq\nrename -top gold\n",
-                "select -assert-count 220 t:$anyseq\nsetundef -one\nrename -top gold\n",
+                "select -assert-count 190 t:$anyseq\nrename -top gold\n",
+                "select -assert-count 190 t:$anyseq\nsetundef -one\nrename -top gold\n",
             ),
         ),
     ),
