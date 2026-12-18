@@ -76,8 +76,8 @@ the CPU starts when the board's image-reset timer expires (see the
 [board guide](../boards/README.md#jtag-based-software-loading)).
 
 On X3, the single-context CoreMark-PRO score across all nine workloads was
-**116.67** with GCC 16.2.0 and Binutils 2.46.1.
-[PR #879](https://github.com/twosigma/frost/pull/879)
+**120.01** with GCC 16.2.0 and Binutils 2.46.1.
+[PR #1000](https://github.com/twosigma/frost/pull/1000)
 
 | Option | Behavior |
 |--------|----------|
