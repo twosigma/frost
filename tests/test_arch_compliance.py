@@ -62,7 +62,8 @@ The independent VM signature tests below check the profile selection and
 the low RAM oracle for separate DDR programs. They add no ACT references.
 
 Fast tests also check the vector companions' profiles and signature, and
-compare the crypto interrupt firmware's known answers with the vector oracle.
+compare the crypto interrupt firmware's operand seeding and known answers
+with the vector oracle.
 Select `vec_arch_test_v256` or `vec_arch_test_v128` in the cocotb runner.
 """
 
@@ -2341,6 +2342,73 @@ def vector_oracle(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
     return importlib.import_module("cocotb_tests.vector.arch_signature")
+
+
+def _compact_c_source(path: Path) -> str:
+    """Read the firmware source for whitespace-insensitive checks."""
+    source = re.sub(
+        r"/\*.*?\*/|//[^\n]*", " ", path.read_text(encoding="utf-8"), flags=re.S
+    )
+    return "".join(source.split())
+
+
+def test_vector_crypto_firmware_seeding(vector_oracle: Any) -> None:
+    """Reconstruct the operands from the shared firmware initialization."""
+    apps = REPO_ROOT / "sw/apps"
+    firmware = apps / "vec_crypto_irq_test"
+    main = _compact_c_source(firmware / "main.c")
+    profile = _compact_c_source(firmware / "arch.h")
+    common = _compact_c_source(apps / "vec_common/vec_test.h")
+    assert '#include"../vec_common/vec_test.h"' in main
+    assert '#include"arch.h"' in main
+
+    hex_literal = r"(0[xX][0-9a-fA-F]+)"
+    seed_loop = re.search(
+        r"\bintmain\(void\)\{vt_enable_vector\(\);g_words=[^;{}#]+;"
+        rf"uint64_tseed={hex_literal}[uU][lL]{{2}};"
+        r"for\(unsignedw=0;w<3\*16;w\+\+\)"
+        r"IMG\(IMAGES_BASE\)\[w\]=vt_rand\(&seed\);"
+        r"#ifdefARCH_VLENarch_cases\(\);#endif",
+        main,
+    )
+    assert seed_loop is not None, (
+        "main must seed all 48 words before the ARCH_VLEN guard"
+    )
+    assert "run_case(c);" in main[seed_loop.end() :], (
+        "seeding must precede the IRQ sweep"
+    )
+    assert main.count("vt_rand(") == 1 and "vt_rand(" not in profile, (
+        "the profile and IRQ sweep must share one seed loop"
+    )
+
+    assert "#defineIMG(addr)((volatileuint64_t*)(addr))" in main
+    for index, image in enumerate(("IMG_STATE", "IMG_KEY", "IMG_V24", "IMG_RESULT")):
+        offset = re.search(
+            rf"#define{image}\(IMAGES_BASE\+{hex_literal}[uU][lL]\)", main
+        )
+        assert offset is not None and int(offset[1], 16) == index * 16 * 8, image
+
+    generator = re.search(
+        r"staticinlineuint64_tvt_rand\(uint64_t\*state\)\{uint64_tx=\*state;"
+        r"x\^=x<<(\d+);x\^=x>>(\d+);x\^=x<<(\d+);"
+        rf"\*state=x;returnx\*{hex_literal}[uU][lL]{{2}};\}}",
+        common,
+    )
+    assert generator is not None, (
+        "vt_rand must update the xorshift state before multiplying"
+    )
+    first, right, last = map(int, generator.groups()[:3])
+    assert max(first, right, last) < 64, "vt_rand shift is outside the uint64_t width"
+    multiplier = int(generator[4], 16)
+    state = int(seed_loop[1], 16)
+    mask = (1 << 64) - 1
+    words = []
+    for _ in range(3 * 16):
+        state ^= (state << first) & mask
+        state ^= state >> right
+        state ^= (state << last) & mask
+        words.append((state * multiplier) & mask)
+    assert (words[:8], words[16:24], words[32:40]) == vector_oracle.operands()
 
 
 def test_vector_crypto_firmware_answers(vector_oracle: Any) -> None:
