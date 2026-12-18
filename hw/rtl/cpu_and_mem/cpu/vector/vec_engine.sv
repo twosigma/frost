@@ -555,34 +555,20 @@ module vec_engine #(
   assign int_raddr[2] = seq_vd_q;
   assign int_raddr[3] = 5'd0;
 
-  // RAW hazard checks combine the registered tail write mask (E0..MWR) with
-  // a direct 5-bit tag compare against stage R1.
-  function automatic logic stage_raw_hit(input logic v, input logic [4:0] vd, input logic need_vs2,
-                                         input logic [4:0] vs2, input logic need_vs1,
-                                         input logic [4:0] vs1, input logic need_v0,
-                                         input logic need_vd, input logic [4:0] cur_vd);
-    stage_raw_hit = v &&
-        ((need_vs2 && (vd == vs2)) || (need_vs1 && (vd == vs1)) ||
-         (need_v0 && (vd == 5'd0)) || (need_vd && (vd == cur_vd)));
-  endfunction
-
-  logic raw_hazard;
-  assign raw_hazard = (seq_need_vs2_q && pipe_tail_wr_mask_q[r_vs2_addr_q]) ||
+  // Check the registered tail mask and the R1 tag in parallel. Only a
+  // compare also reads the old destination to merge its result bits.
+  logic r1_writes, source_raw_hazard, raw_hazard;
+  assign r1_writes = r1_valid_q && !r1_mask_dest_q;
+  assign source_raw_hazard = (seq_need_vs2_q && pipe_tail_wr_mask_q[r_vs2_addr_q]) ||
       (seq_need_vs1_q && pipe_tail_wr_mask_q[r_vs1_addr_q]) ||
       (seq_need_v0_q && pipe_tail_wr_mask_q[0]) ||
-      (seq_mask_dest_q && pipe_tail_wr_mask_q[seq_vd_q]) || stage_raw_hit(
-      r1_valid_q && !r1_mask_dest_q,
-      r1_vd_reg_q,
-      seq_need_vs2_q,
-      r_vs2_addr_q,
-      seq_need_vs1_q,
-      r_vs1_addr_q,
-      seq_need_v0_q,
-      seq_mask_dest_q,
-      seq_vd_q
-  );
+      (r1_writes && ((seq_need_vs2_q && r1_vd_reg_q == r_vs2_addr_q) ||
+                     (seq_need_vs1_q && r1_vd_reg_q == r_vs1_addr_q) ||
+                     (seq_need_v0_q && r1_vd_reg_q == 5'd0)));
+  assign raw_hazard = source_raw_hazard || (seq_mask_dest_q &&
+      (pipe_tail_wr_mask_q[seq_vd_q] || (r1_writes && r1_vd_reg_q == seq_vd_q)));
 
-  logic grp_pipe_busy, cmp_in_flight, seq_issue_fire, seq_finishing, seq_accept;
+  logic grp_pipe_busy, cmp_in_flight, seq_has_body, seq_issue_fire, seq_accept;
   assign grp_pipe_busy = r1_valid_q || e0_valid_q || e1_valid_q || e2_valid_q ||
       w_valid_q || mwr_pending_q;
   // Allow the next setup during the final mask accumulation and MWR.
@@ -592,15 +578,15 @@ module vec_engine #(
   assign cmp_in_flight = (seq_valid_q && seq_mask_dest_q) || (r1_valid_q && r1_mask_dest_q) ||
       (e0_valid_q && e0_mask_dest_q) || (e1_valid_q && e1_mask_dest_q) ||
       (e2_valid_q && e2_mask_dest_q) || (w_valid_q && w_mask_dest_q && !w_last_q);
-  logic seq_last_fire;
-  assign seq_issue_fire = seq_valid_q && seq_ok_q && !seq_no_body_q && !raw_hazard;
-  assign seq_last_fire = seq_issue_fire && !seq_mask_dest_q && seq_on_last_q;
-  assign seq_finishing = seq_valid_q && (!seq_ok_q || seq_no_body_q || seq_last_fire);
+  assign seq_has_body = seq_valid_q && seq_ok_q && !seq_no_body_q;
+  assign seq_issue_fire = seq_has_body && !raw_hazard;
 
   assign o_fp_ready = !seq_valid_q && !grp_pipe_busy && aux_idle && crypto_idle && fp_ready;
   assign o_idle = !seq_valid_q && !grp_pipe_busy && aux_idle && fp_idle && crypto_idle;
+  // A valid compare already blocks replacement via cmp_in_flight. Check
+  // just the last group's sources here, independently of the R1 data enable.
   assign o_grp_ready = aux_idle && fp_idle && crypto_idle && !cmp_in_flight &&
-      (!seq_valid_q || seq_finishing);
+      (!seq_has_body || (seq_on_last_q && !source_raw_hazard));
   assign seq_accept = SPLIT_ISSUE ? i_valid :
       (i_valid && o_grp_ready && !d_extra && !d_fp && !d_crypto);
 
