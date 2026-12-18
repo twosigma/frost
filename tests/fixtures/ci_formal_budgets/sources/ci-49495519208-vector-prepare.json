@@ -1,0 +1,7 @@
+{
+  "ci-49495519208-vector-prepare": {
+    "measurement": "Pytest call duration at the solver deadline.",
+    "url": "https://github.com/twosigma/frost/actions/runs/49495519208/job/152495683879",
+    "description": "The uncached store-walk BMC reached its 1020-second deadline in Vector 1a at fe5b8d31a. The pytest duration of 1021.23 seconds is a lower bound."
+  }
+}

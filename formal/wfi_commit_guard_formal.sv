@@ -469,6 +469,9 @@ module wfi_armed_formal (
     input logic i_exception,
     input logic i_pick_live,
     input logic i_sources_settled,
+    input logic i_m_masked_pending,
+    input logic i_s_masked_pending,
+    input logic i_debug_mode,
     input logic i_control_clear,
     input logic i_retire_window,
     input logic i_head_ready
@@ -591,6 +594,12 @@ module wfi_armed_formal (
       ) && $past(
           i_home_live, 2
       ));
+      // The masked class has a pending source and is unarmed at both the
+      // service sample and the deadline, when an interrupt or halt takes.
+      if (deadline && i_armed && i_taken && !i_exception && !i_debug_mode) begin
+        c_m_masked_pending : cover (i_m_masked_pending && $past(i_m_masked_pending));
+        c_s_masked_pending : cover (i_s_masked_pending && $past(i_s_masked_pending));
+      end
       c_withdrawal : cover (deadline && !i_armed && !i_taken && !i_retire);
     end
   end
@@ -634,10 +643,15 @@ bind cpu_ooo wfi_armed_formal armed_guard (
     .i_pick_live(trap_unit_inst.interrupt_request && !fence_class_quiesce),
     .i_sources_settled(!csr_irq_update_q &&
         (!trap_unit_inst.d_source_live || trap_unit_inst.d_take_armed_q) &&
-        (!(|trap_unit_inst.m_sources) || (trap_unit_inst.m_take_armed_q &&
-                                         trap_unit_inst.m_latched_source_enabled)) &&
-        (!(|trap_unit_inst.s_sources) || (trap_unit_inst.s_take_armed_q &&
-                                         trap_unit_inst.s_latched_source_enabled))),
+        (!(|trap_unit_inst.m_sources) || !trap_unit_inst.m_int_globally_enabled ||
+         (trap_unit_inst.m_take_armed_q && trap_unit_inst.m_latched_source_enabled)) &&
+        (!(|trap_unit_inst.s_sources) || !trap_unit_inst.s_int_globally_enabled ||
+         (trap_unit_inst.s_take_armed_q && trap_unit_inst.s_latched_source_enabled))),
+    .i_m_masked_pending((|trap_unit_inst.m_sources) && !trap_unit_inst.m_int_globally_enabled &&
+                        !trap_unit_inst.m_take_armed_q),
+    .i_s_masked_pending((|trap_unit_inst.s_sources) && !trap_unit_inst.s_int_globally_enabled &&
+                        !trap_unit_inst.s_take_armed_q),
+    .i_debug_mode(csr_debug_mode),
     .i_control_clear(!gen_misaligned.ma_fault && !trap_pending && !mret_start &&
                      !step_done_q && !step_done_set),
     .i_retire_window(!(csr_commit_fire || mispredict_recovery_pending || i_fatal_stop ||

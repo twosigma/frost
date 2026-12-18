@@ -1,0 +1,7 @@
+{
+  "ci-49905458299-vector-prepare": {
+    "measurement": "Pytest call duration in seconds and sampled cgroup peak in bytes.",
+    "url": "https://github.com/twosigma/frost/actions/runs/49905458299",
+    "description": "At d5e17582e, the uncached store-walk BMC passed in Vector 1a and its duration and peak come from formal-memory-38. The admission shape call in Vector 1c reached its 360-second deadline and its duration is a lower bound."
+  }
+}

@@ -1,10 +1,42 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_uncached_bmc]": {
-    "seconds": 425.1,
-    "source": "local-store-walk-triggers-merge",
+    "seconds": 638.051,
+    "source": "ci-49905458299-vector-prepare",
     "memory_peak_bytes": 2027150541,
     "memory_source": "local-store-walk-triggers",
+    "observations": [
+      {
+        "seconds": 601.291,
+        "peak_bytes": 929800192,
+        "source": "local-vector-prepare-ci-budgets"
+      },
+      {
+        "seconds": 553.033,
+        "peak_bytes": 923729920,
+        "source": "ci-49978176607-vector-prepare"
+      },
+      {
+        "seconds": 638.051,
+        "peak_bytes": 908779520,
+        "source": "ci-49905458299-vector-prepare"
+      },
+      {
+        "seconds": 1021.23,
+        "source": "ci-49495519208-vector-prepare",
+        "kind": "timeout_lower_bound"
+      }
+    ],
     "previous_measurements": [
+      {
+        "seconds": 698.691,
+        "peak_bytes": 1057570816,
+        "source": "local-vector-prepare-ci-budgets",
+        "engine": "abc dc2; bmc3 -c"
+      },
+      {
+        "seconds": 425.1,
+        "source": "local-store-walk-triggers-merge"
+      },
       {
         "seconds": 212.289,
         "source": "local-store-walk-triggers",

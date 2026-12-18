@@ -21,7 +21,8 @@ time and the method that produced the number. The importer
 ``tests/fixtures/ci_formal_budgets/``.
 
 The scheduler tracks ``max_overlap`` from claim to release of each task's slot.
-Every occupied slot counts, including those held by unsuccessful tasks.
+Failed, timed-out and skipped tasks count toward concurrent tasks' overlap
+while holding a slot. Only passed tasks emit memory records.
 
 The job's container cannot create or reset a cgroup (``/sys/fs/cgroup`` is
 read-only), so the peak is sampled every ``SAMPLE_INTERVAL_S``:
@@ -67,7 +68,7 @@ def choose_peak(
     """Pick the task's peak, method and whether it is exact; None if unmeasured.
 
     The container-wide numbers are the task's own only while it runs alone
-    (``max_overlap`` counts tasks running at once, itself included).
+    (``max_overlap`` counts simultaneously occupied slots, including its own).
     """
     if max_overlap == 1 and cgroup_sampled is not None:
         peak = cgroup_sampled
@@ -128,7 +129,7 @@ def _positive(value: Any) -> bool:
 
 
 def load_records(path: Path) -> list[dict[str, Any]]:
-    """Read a records file, rejecting lines that lack a task or a positive peak."""
+    """Read memory records, allowing legacy records to omit ``max_overlap``."""
     records: list[dict[str, Any]] = []
     for lineno, line in enumerate(path.read_text().splitlines(), 1):
         if not line.strip():
@@ -144,5 +145,8 @@ def load_records(path: Path) -> list[dict[str, Any]]:
             or not isinstance(record.get("method"), str)
         ):
             raise ValueError(f"{path}:{lineno}: not a memory record")
+        max_overlap = record.get("max_overlap", 1)
+        if type(max_overlap) is not int or max_overlap < 1:
+            raise ValueError(f"{path}:{lineno}: max_overlap must be a positive integer")
         records.append(record)
     return records

@@ -412,6 +412,7 @@ runner compiles first. A failing RTL assertion fails the simulation.
 | Peripheral test | What it checks |
 | --- | --- |
 | `uart_echo` | Interactive echo, then fresh boots for a valid 8N1 byte and a 10.25-bit low. The bench checks the synchronized start and stop samples, one FIFO transfer, LSR, IIR, RBR and one APLIC source 1 interrupt per trial. The valid frame delivers `0xa5` with no errors. The break delivers one zero with FE and BI and no extra byte on release. |
+| `uart_mmio_repro` | Directed BRAM SoC checks for empty RX reads, 16550 FIFO clears and break interrupt priority. Under a held break, both a native `UART_RX_DATA` pop and a 16550 FCR RX clear reset the break acknowledgement. The queue stays empty while RX remains low, and a fresh break reports line status after mark. |
 | `dma_errors` | Read, data-write and status-write errors, interrupt lifetime on accepted and rejected restarts with an ACK control, and two-line copies with disjoint and overlapping buffers. The responder makes writes visible on completion. |
 | `dma_torture` | Cached DDR copies, CPU coherence, atomics, completion interrupts, abort and reuse. The bench samples raw APLIC source 3 across two starts without ACK and checks write completion before the second source read in both overlap directions and a disjoint copy. |
 
@@ -1179,11 +1180,14 @@ for the limits that retirement and recovery impose on a running program.
 The portable and Xilinx `data_mem_response_mux` benches check that a parked
 load keeps its address and slot ID through serialized SQ and AMO writes
 and while the cached adapter finishes an outstanding write. Randomized
-traffic holds a cached AMO's request through its completion edge.
+traffic holds a cached AMO's request through its completion edge and
+requires both `0x0F` and `0xF0` AMO.W strobes on BRAM and cached writes.
 
 The `cpu_axi_master` bench checks admission while old responses drain after
 CPU reset. A request needs a drain mark, a free ID, and an available issue
-slot during the drain. A stale ID stays blocked until its response arrives.
+slot during the drain. Directed cases stall marked requests behind AR, AW,
+and W independently and retire B while a stale read remains outstanding.
+A stale ID stays blocked until its response arrives.
 
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
@@ -4747,7 +4751,8 @@ whether the job must upload a `formal-memory-<memory_index>` artifact.
 The matrix assigns each shard a stable index so reordering preserves upload
 names. A job that reuses every proof needs no upload. The scheduler tracks
 each task's maximum concurrency (`max_overlap`) at slot claims and releases,
-counting every occupied slot, including those held by failed and timed-out tasks.
+counting failed and timed-out tasks toward other tasks' overlap while they hold
+their slots. Only passed tasks emit memory records.
 `tests/import_formal_memory.py --run <run id>` writes `memory_peak_bytes`
 into `fixtures/ci_formal_budgets/measurements/`. By default, it takes the
 largest adjusted peak for each task with an exact peak or bound. A larger
@@ -5213,6 +5218,7 @@ all of them.
 | `wfi_commit_guard` | `c_deferred_store_take`, `c_parked_take` | An armed interrupt takes with an SC held at the pre-arm boundary or a parked device read hidden by the start hold |
 | `wfi_commit_guard` | `c_load_service`, `c_store_service`, `c_atomic_service` | A shielded load, precise store or coherent atomic retires at the five-cycle deadline |
 | `wfi_commit_guard` | `c_vector_service`, `c_assist_release`, `c_home_release`, `c_withdrawal` | An armed request reaches the deadline and takes after service or is withdrawn |
+| `wfi_commit_guard` | `c_m_masked_pending`, `c_s_masked_pending` | An armed interrupt or debug halt takes at the deadline while an M- or S-target class has a globally masked pending source |
 | `frost_cache` | `cover_read_takes_waiter_seat` | A read of a line with a pending miss takes a waiter seat |
 | `frost_cache` | `cover_read_takes_later_waiter_seat` | A second read joins a miss slot that already has a waiter (the L2) |
 | `frost_cache` | `cover_read_waits_for_waiter_seat` | A read waits because every seat of its line's miss slot is taken |
