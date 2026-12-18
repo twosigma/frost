@@ -37,16 +37,12 @@ from test_run_cocotb import TEST_REGISTRY
 # Configurations that stay local unless assigned to a dedicated manual job.
 # Enumerate bases and widths so new variants need an explicit owner.
 LOCAL = {
-    "Directed physical address limits, relocated DDR and cross-tier fetch": [
+    "Directed CPU physical address limits and cross-tier fetch": [
         "cpu_top_fetch_dirty_span",
         "cpu_top_pmap_32",
         "cpu_top_pmap_55",
         "cpu_top_pmap_56",
-        "dmmu_pa56",
-        "immu_pa56",
         "platform_fetch_tier_span",
-        "ptw_pa56",
-        "ptw_relocated_ddr",
     ],
     "Misaligned exception priority with and without hardware assistance": [
         "cpu_top_misaligned_assist",
