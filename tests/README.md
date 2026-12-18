@@ -2141,7 +2141,10 @@ latency before computing bytes per cycle.
 The other registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
 domain restarts, wire-side PAUSE validation during congestion, and cancellation under backpressure.
 `nic_engine` checks PARAM lifetime, IPv4 segmentation metadata and TX completion
-counters against the descriptor status, interrupts and outgoing stream. It also checks external-MAC carrier.
+counters against the descriptor status, interrupts and outgoing stream. It restarts
+open TX chains through TX_BASE and checks that a new frame transmits after a stalled
+segmented-chain abort transfers or TX-domain READY loss cancels it. It also checks
+external-MAC carrier.
 `nic_dma_front` checks tagged requests in both directions during 4,096-cycle
 streams. The port accepts requests every 3, 5, 7 or 11 cycles, or repeats a
 31-cycle schedule of eight ready pulses three cycles apart followed by a
