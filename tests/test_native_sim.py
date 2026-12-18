@@ -1947,9 +1947,57 @@ extern "C" int __wrap_mkstemp(char *path)
                 in pass_proc.stderr
             )
 
+    _verify_expected_stop_options(bin_path, mem_dir, work_dir)
     _verify_stop_reasons(bin_path, mem_dir, work_dir)
     _verify_checkpoint_replay(bin_path, mem_dir, work_dir)
     _verify_demo_uart_summary_order(bin_path, mem_dir, work_dir)
+
+
+def _verify_expected_stop_options(binary: Path, mem_dir: Path, work_dir: Path) -> None:
+    """Reject a conflicting workload and stop before producing run output."""
+    capture = work_dir / "incompatible_stop.uart"
+    summary = work_dir / "incompatible_stop.json"
+    checkpoint = work_dir / "incompatible_stop.ckpt"
+    for app, marker, conflicting_stops in (
+        ("hello_world", "Hello, world!", ("DIAGNOSTIC", "", "<<PASS>>", None)),
+        ("coremark", "<<PASS>>", ("DIAGNOSTIC", "", "Hello, world!")),
+    ):
+        for stop in conflicting_stops:
+            stop_args = ["--stop", stop] if stop is not None else []
+            proc = subprocess.run(
+                [
+                    str(binary),
+                    "--mem-dir",
+                    str(mem_dir),
+                    "--max-cycles",
+                    "100",
+                    "--uart-out",
+                    str(capture),
+                    "--summary-json",
+                    str(summary),
+                    "--save",
+                    str(checkpoint),
+                    *stop_args,
+                    "--expect",
+                    app,
+                    "+UART_STREAM=DIAGNOSTIC",
+                ],
+                cwd=work_dir,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            require(
+                proc.returncode == 2
+                and f"--expect {app} requires --stop '{marker}'" in proc.stderr
+                and not proc.stdout,
+                f"expected a CLI error for --expect {app} with stop {stop!r}: {proc}",
+            )
+            require(
+                not any(path.exists() for path in (capture, summary, checkpoint)),
+                f"incompatible --expect {app} and stop {stop!r} produced run output",
+            )
 
 
 def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
@@ -2000,6 +2048,11 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
             summary["passed"] is (reason == "marker")
             and summary["failed"] is (status != 0),
             f"inconsistent result: {summary}",
+        )
+        require(
+            reason == "hdl_finish"
+            or b"terminated early via HDL $finish" not in proc.stderr,
+            f"unexpected HDL finish diagnostic for {reason}: {proc.stderr!r}",
         )
         require(summary["coremark_ticks"] is None, f"unexpected score: {summary}")
         return summary
@@ -2053,6 +2106,20 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
     run("invalid_verdict", 1, "", "+SPLIT_PASS_MARKER")
     for tail in ("\r\r\nX", "\r \n", "\r\n\n", "\r\r\r\n"):
         reject_save("invalid_verdict", "<<PASS>>" + tail)
+    hello = run(
+        "marker",
+        0,
+        HELLO_LINE.decode(),
+        "--expect",
+        "hello_world",
+        "--stop",
+        "Hello, world!",
+        "--drain",
+        "2",
+    )
+    uart = capture.read_bytes()
+    require(uart == HELLO_LINE, f"invalid greeting: {uart!r}")
+    check_completion("hello_world", hello, uart, drain=2, check=0)
     # This stop has a drain but no separate observation window.
     reject_save(
         "invalid_verdict",
@@ -2213,7 +2280,16 @@ def _verify_checkpoint_replay(binary: Path, mem_dir: Path, work_dir: Path) -> No
 
     # A PASS marker alone cannot authorize a save if CoreMark's CRC is wrong.
     report = _sample_coremark_uart(123).decode("ascii")
-    report_args = ("--mem-dir", str(mem_dir), "--save", str(snapshot))
+    report_args = (
+        "--mem-dir",
+        str(mem_dir),
+        "--save",
+        str(snapshot),
+        "--expect",
+        "coremark",
+        "--stop",
+        "<<PASS>>",
+    )
     good = run(*report_args, stimulus=f"+REPORT={report}")
     assert good["coremark_ticks"] == 123 and snapshot.is_file()
     original = snapshot.read_bytes()
