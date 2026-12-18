@@ -3835,7 +3835,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "if_prediction_walk_past.sby",
-        "Decoupled fetch stage enforces response width, false-BTB resteer, slot-2 ordering, drain-availability exactness and emitted PC continuity; "
+        "Decoupled fetch stage enforces response width, F1 short-window geometry and resteer "
+        "page-cross exactness, false-BTB resteer, slot-2 ordering, drain-availability exactness and emitted PC continuity; "
         "covers interior-halfword false-BTB resteer, real slot-2 packets, an indirect hit after a reserved compressed parcel, and a hit across the target-address region",
         tasks=(
             "bmc",
@@ -6327,7 +6328,10 @@ SBY_TASKS = [
         "coh_dma_ingress_soc_cover",
         "Eight DMA credits, queue wrap, drain, and ID reuse.",
     ),
-    ("width_prove", "Complete fetch response width, fault veto and recovery ownership"),
+    (
+        "width_prove",
+        "Complete fetch response width, fault veto, recovery ownership, F1 short-window geometry and resteer page-cross exactness",
+    ),
     ("width_cover", "Complete prediction, partial reply, fault and stall reachability"),
     (
         "protect_cover",
