@@ -1,0 +1,5 @@
+{
+  "local-l1d-prefetch-reachability": {
+    "description": "Successful pinned-container runs of the depth-34 three-endpoint L1D prefetch BMC and assertion-enable cover on 2026-12-17. Each wall-clock figure includes model preparation and any witness replay. Proof reuse was disabled."
+  }
+}

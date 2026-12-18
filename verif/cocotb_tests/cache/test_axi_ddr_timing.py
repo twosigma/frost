@@ -28,8 +28,11 @@ from cocotb_tests.cache.test_axi_behavioral_memory import (
     FULL_STRB,
     IMAGE,
     LINE_BYTES,
+    _aw,
+    _b,
     _check_read,
     _start,
+    _w,
 )
 
 # Fixed vectors, independent of the runner's PRNG and its argument parser.
@@ -303,3 +306,23 @@ async def runtime_schedule(dut: Any) -> None:
     dut.i_axi_bready.value = 0
     for index in range(len(plan.writes.retired)):
         await _check_read(dut, (16 + index) * LINE_BYTES, _pattern(index))
+
+
+@cocotb.test(skip=os.environ.get("FROST_DDR_CASE") != "reorder")
+async def write_responses_match_pending_ids(dut: Any) -> None:
+    """Drain an overtaking write response while holding its offer stable."""
+    await _start(dut)
+    writes = ((16 * LINE_BYTES, _pattern(0)), (17 * LINE_BYTES, _pattern(1)))
+    for wid, (address, _) in enumerate(writes, start=1):
+        await _aw(dut, wid, address)
+    for _, data in writes:
+        await _w(dut, data, FULL_STRB)
+
+    # With this fixed vector, ID 2 becomes eligible eight edges ahead of ID 1.
+    # Hold its offer until after ID 1 is eligible too.
+    pending_ids = {1, 2}
+    assert await _b(dut, pending_ids, stall_cycles=12) == 2
+    assert await _b(dut, pending_ids) == 1
+    for address, data in writes:
+        await _check_read(dut, address, data)
+    assert not int(dut.o_axi_bvalid.value), "Unexpected B after both writes retired"

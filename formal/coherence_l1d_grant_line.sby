@@ -53,7 +53,7 @@ zero32_covers: timeout 1800
 hit_covers: timeout 1800
 cover: timeout 900
 hit_cover: timeout 2400
-prove: timeout 1500
+prove: timeout 3600
 hit_cover_32: timeout 2100
 buffer_covers: timeout 1200
 

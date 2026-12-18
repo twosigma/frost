@@ -24,7 +24,8 @@ coh_l1d_multi_grant_ep1_store_bmc multi narrow control_multi multiparts multigra
 coh_l1d_multi_grant_ep2_bmc multi narrow control_multi multiparts multigrant grantmodified grant2 padded
 coh_l1d_multi_grant_ep3_bmc multi narrow control_multi multiparts multigrant grantmodified grant3 padded
 coh_l1d_multi_acquire_bmc multi narrow control control_multi multiparts multiacquire padded
-coh_l1d_multi_prefetch_bmc multi narrow control multiparts multipath_prefetch padded
+coh_l1d_multi_prefetch_bmc turnstream multi narrow control multiparts multipath_prefetch padded
+coh_l1d_multi_prefetch_cover turnstream multi narrow multipath_prefetch padded covermode prefetchcovers wordcover
 coh_l1d_multi_path_bmc multi narrow control control_multi multiparts multipath_hit padded
 coh_l1d_multi_path_prove multi narrow pathslots padded epphase
 coh_l1d_multi_shadow_bmc multi narrow control control_multi multiparts multipath_shadow padded
@@ -338,6 +339,10 @@ coh_l1d_multi_grant_ep2_bmc: timeout 8760
 # The padded case measured 80.41 s including the runner; retain 2.2x margin.
 coh_l1d_multi_grant_ep3_bmc: timeout 240
 coh_l1d_multi_acquire_bmc: timeout 14640
+multipath_prefetch: depth 34
+prefetchcovers: skip 4
+prefetchcovers: vcd_sim on
+prefetchcovers: timeout 900
 coh_l1d_multi_prefetch_bmc: timeout 1800
 coh_l1d_multi_path_bmc: timeout 15120
 coh_l1d_multi_path_prove: timeout 300
@@ -461,7 +466,8 @@ pdr: abc pdr
 control_multi: abc bmc3 -c
 --
 multigrant: abc dc2; bmc3 -c
-multipath_prefetch: abc bmc3 -g
+coh_l1d_multi_prefetch_bmc: abc bmc3 -g
+prefetchcovers: smtbmc boolector
 control_stream: abc bmc3
 data: abc bmc3 -c
 cadical: abc bmc3 -c
@@ -516,6 +522,7 @@ epphase: read -formal -sv coherence_request_endpoint.sv
 read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
 perfretime: read -formal -sv -D PERF_EVENT_PROOF coherence_read_payload.sv coherence_l1d.sv
 control: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
+prefetchcovers: read -formal -sv -D STREAM_COVER -D STREAM_PASSIVE_CYCLES=0 coherence_read_payload.sv coherence_l1d.sv
 grant0: read -formal -sv -D GRANT_CHECK_EP=0 coherence_read_payload.sv coherence_l1d.sv
 grant1_nopend: read -formal -sv -D GRANT_CHECK_EP=1 -D GRANT_CHECK_PENDING=0 coherence_read_payload.sv coherence_l1d.sv
 grant1_pend: read -formal -sv -D GRANT_CHECK_EP=1 -D GRANT_CHECK_PENDING=1 coherence_read_payload.sv coherence_l1d.sv
@@ -659,9 +666,14 @@ grantmodified: select -assert-count 1 t:$check r:FLAVOR=assert %i
 multiacquire: select -assert-count 8 t:$check r:FLAVOR=assert %i c:p_acquire_index c:p_acquire_read_payload c:p_acquire_read_role c:p_acquire_ready_exact c:p_acquire_request_valid c:p_request_admission c:p_request_payload c:p_request_ready_payload %u %u %u %u %u %u %u %i
 multiacquire: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_acquire_index c:p_acquire_read_payload c:p_acquire_read_role c:p_acquire_ready_exact c:p_acquire_request_valid c:p_request_admission c:p_request_payload c:p_request_ready_payload %u %u %u %u %u %u %u %i %d
 multiacquire: select -assert-count 8 t:$check r:FLAVOR=assert %i
+prefetchcovers: select -assert-count 214 t:$check r:FLAVOR=assert %i
 multipath_prefetch: select -assert-count 11 t:$check r:FLAVOR=assert %i c:p_prefetch_acquire_guard c:p_prefetch_acquire_pool c:p_prefetch_fill_isolation c:p_prefetch_hint_conflict c:p_prefetch_lookup_isolation c:p_prefetch_not_record c:p_prefetch_owner_conflict c:p_bounded_lookup_in_window_q_exact c:p_bounded_prefetch_acquire_window c:p_bounded_prefetch_live c:p_stream_replace_report %u %u %u %u %u %u %u %u %u %u %i
 multipath_prefetch: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_prefetch_acquire_guard c:p_prefetch_acquire_pool c:p_prefetch_fill_isolation c:p_prefetch_hint_conflict c:p_prefetch_lookup_isolation c:p_prefetch_not_record c:p_prefetch_owner_conflict c:p_bounded_lookup_in_window_q_exact c:p_bounded_prefetch_acquire_window c:p_bounded_prefetch_live c:p_stream_replace_report %u %u %u %u %u %u %u %u %u %u %i %d
 multipath_prefetch: select -assert-count 11 t:$check r:FLAVOR=assert %i
+prefetchcovers: chformal -cover -remove
+prefetchcovers: chformal -assert -coverenable t:$check r:FLAVOR=assert %i
+prefetchcovers: chformal -assert -remove
+prefetchcovers: select -assert-count 11 t:$check r:FLAVOR=cover %i
 multipath_hit: select -assert-count 3 t:$check r:FLAVOR=assert %i c:p_path_shadowed c:p_skipped_array_data_unused c:p_shadow_tags_only %u %u %i
 multipath_hit: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_path_shadowed c:p_skipped_array_data_unused c:p_shadow_tags_only %u %u %i %d
 multipath_hit: select -assert-count 3 t:$check r:FLAVOR=assert %i
