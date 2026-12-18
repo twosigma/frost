@@ -5,32 +5,37 @@
     decoded queue into two-wide dispatch and INT/FP register renaming with
     twelve branch checkpoints and a speculative vtype tracker. Dispatch
     allocates entries in the 32-entry reorder buffer, four reservation stations
-    (INT 16, MUL 4, FP 6, MEM 8), the eight-entry load and store queues and the
-    four-entry vector memory table (VMT) in parallel. The four stations issue
-    independently: INT issues up to two operations per cycle to two ALUs (with
-    branches and JALR on pipe 0 and pipe 1 scanning the low eight entries); MUL
-    feeds integer and carry-less multiply, a radix-4 divider and vector
-    configuration (vset* on CDB slot 5); FP feeds a seven-stage FMA pipeline
+    (INT 16, MUL 4, FP 6, MEM 8), the eight-entry load queue, the sixteen-entry
+    store queue and the four-entry vector memory table (VMT) in parallel. Each
+    station issues independently. INT issues up to two operations per cycle to
+    two ALUs (with branches and JALR on pipe 0 and pipe 1 scanning the low eight
+    entries). MUL feeds integer and carry-less multiply, a radix-4 divider and
+    vector configuration (vset* on CDB slot 5). FP feeds a seven-stage FMA pipeline
     (add, subtract, multiply and FMA with a 16-entry result FIFO and one-cycle
     early forward wakeup to FP RS), a radix-16 divider and an FP engine for
     square root, conversions and misc operations; MEM feeds address generation
     and the Sv39 DMMU (16-entry DTLB, resident-hit and Bare bypass, backed by the
     shared 2,048-entry four-way L2 TLB with a 32-entry superpage side array and
     pointer-walk-cache PTW). The load queue holds a 512-entry, eight-byte L0
-    cache, checks store-queue forwarding and VMT range holds, and issues early
-    load wakeups to INT and MEM stations before CDB broadcast. The store queue
-    handles buffered cached and Normal stores, cbo.zero, Zicbom CMOs and
-    head-ordered precise uncached stores. Ordinary buffered stores complete the
-    ROB directly; store faults, SC results and LQ completions share the MEM CDB
-    slot (slot 3). Seven arithmetic/config slots and MEM form eight fixed-priority
+    cache and checks store-queue forwarding and VMT range holds. An idle wakeup
+    lane can carry early load results to INT, MEM and FP stations before CDB
+    broadcast. The store queue handles buffered cached and Normal stores,
+    cbo.zero, Zicbom CMOs and head-ordered precise uncached stores. Ordinary
+    buffered stores complete the ROB directly. MEM CDB slot 3 gives priority
+    to store faults, then SC results, precise uncached-store completions and LQ
+    completions. Seven arithmetic/config slots and MEM form eight fixed-priority
     CDB slots (MUL, MEM, ALU, ALU2, DIV, FP_DIV, FP_MUL, FP_ADD) broadcasting on
-    two lanes; slot 6 carries the FP pipeline FIFO and yields to vector ROB-head
-    VTOX, VTOF and VMEM completions. Up to two instructions retire in order,
-    updating INT/FP register files, releasing committed stores and enqueuing
-    committed vector arithmetic into the eight-entry post-commit VIQ. Serializing
-    instructions and precise uncached stores hold the ROB head; a hardware
-    misaligned-access engine assists misaligned cached DDR ops at commit;
-    conditional branch, JAL and JALR mispredictions recover early. Matching A
+    two lanes. On slot 6, vector completions take priority over the FP pipeline
+    FIFO. VTOX and VTOF can complete off-head. OP-VE and VMEM use head service.
+    Up to two instructions retire in order, updating INT/FP register files and
+    releasing committed stores. Commit enqueues vector arithmetic for the
+    eight-entry post-commit VIQ. Vector memory allocates a VMT entry at dispatch
+    and commit marks the entry retired. Serializing instructions and precise
+    uncached stores hold the ROB head. A hardware misaligned-access engine
+    assists misaligned cached DDR ops at commit. Conditional branches, JALs and
+    JALRs can recover early. A staged JAL can launch while behind the ROB head,
+    after older branches and JALRs resolve and the recovery payload is free.
+    Mispredictions still pending at retirement recover at commit. Matching A
     and S badges mark allocation and store-release paths. Arrows do not imply
     pipeline latency.
   </desc>
@@ -58,11 +63,12 @@
       hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/{load_queue,lq_l0_cache}.sv:
         8-entry LQ, 512x8 B L0 cache, SQ forwarding, VMT holds and DMA cuts.
       hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv:
-        8-entry SQ, forwarding, cbo.zero, Zicbom CMO and precise uncached stores.
+        16-entry SQ, forwarding, cbo.zero, Zicbom CMO and precise uncached stores.
       hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/{reorder_buffer,rob_serializer}.sv:
         CDB completion, two-wide retirement and serializing controls.
       hw/rtl/cpu_and_mem/cpu/vector/{vec_unit,vec_vmt,vec_vtype_tracker,vec_dispatch_legality}.sv:
-        vtype tracking, VIQ (8), VMT (4), ROB-head VTOX/F/VMEM on CDB slot 6.
+        vtype tracking, VIQ (8), VMT (4), CDB slot 6 for off-head VTOX/F and
+        head OP-VE/VMEM completions.
       hw/rtl/cpu_and_mem/cpu/misaligned/ma_engine.sv:
         commit-time misaligned cached DDR load/store engine.
       hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv + memory_if/data_mem_request_router.sv:
@@ -240,7 +246,7 @@
   <rect x="56" y="692" width="668" height="96" rx="13" class="result"/>
   <text x="390" y="724" class="heading center">Arithmetic &amp; config completion adapters</text>
   <text x="390" y="751" class="small center">7 non-MEM FU slots (0, 1, 2, 4, 5, 6, 7) · ungranted results wait</text>
-  <text x="390" y="775" class="xs center">FP pipe buffers 16 results in FIFO; slot 6 yields to vector ROB-head completions</text>
+  <text x="390" y="775" class="xs center">16-entry FP result FIFO · vector completions take priority on slot 6</text>
 
   <!-- Adapters output rail down to CDB -->
   <path d="M 96 788 V 1124" class="broadcast" marker-end="url(#result-arrow)"/>
@@ -253,8 +259,8 @@
     <text x="288" y="889" class="sublabel">Vector control &amp; VIQ (8)</text>
     <text x="288" y="914" class="xs">vtype tracker · dispatch legality</text>
     <text x="288" y="936" class="xs">Post-commit VIQ (8) → vec_engine</text>
-    <text x="288" y="958" class="xs">ROB-head VTOX / VTOF / VMEM</text>
-    <text x="288" y="986" class="xs accent-violet">Completes via CDB slot 6</text>
+    <text x="288" y="958" class="xs">Off-head VTOX/F</text>
+    <text x="288" y="986" class="xs accent-violet">Head OP-VE/VMEM</text>
 
     <rect x="442" y="862" width="264" height="148" rx="10" class="memory"/>
     <text x="574" y="889" class="sublabel">VMT · 4 entries</text>
@@ -265,9 +271,9 @@
     <circle cx="692" cy="862" r="13" class="allocation"/>
     <text x="692" y="867" class="badge-text">A</text>
   </g>
-  <!-- Vector ROB-head CDB slot 6 return down to CDB -->
+  <!-- Vector completion return to CDB slot 6 -->
   <path d="M 288 1010 V 1124" class="broadcast" marker-end="url(#result-arrow)"/>
-  <text x="300" y="1076" class="xs accent-violet">CDB slot 6 (vec ROB-head)</text>
+  <text x="300" y="1076" class="xs accent-violet">CDB slot 6 (vector)</text>
 
   <!-- Memory queues: LQ & SQ -->
   <path d="M 944 624 V 638 H 850 M 944 638 H 1038" class="memlink"/>
@@ -286,7 +292,7 @@
     <text x="920" y="681" class="badge-text">A</text>
 
     <rect x="952" y="676" width="172" height="174" rx="11" class="memory"/>
-    <text x="1038" y="707" class="label">SQ · 8</text>
+    <text x="1038" y="707" class="label">SQ · 16</text>
     <text x="1038" y="734" class="small">Stores · cbo.zero</text>
     <text x="1038" y="760" class="xs">Zicbom CMO</text>
     <text x="1038" y="786" class="xs">Precise uncached</text>
@@ -323,7 +329,7 @@
   <!-- MEM completion mux -->
   <rect x="764" y="1044" width="360" height="56" rx="10" class="result"/>
   <text x="944" y="1069" class="sublabel center">MEM completion mux · CDB slot 3</text>
-  <text x="944" y="1091" class="xs center">Store faults &gt; SC result &gt; LQ loads / AMOs / LRs</text>
+  <text x="944" y="1091" class="xs center">Store fault &gt; SC &gt; uncached store &gt; LQ</text>
   <path d="M 944 1100 V 1124" class="broadcast" marker-end="url(#result-arrow)"/>
 
   <!-- Direct ROB completion for ordinary buffered stores -->
@@ -334,7 +340,7 @@
   <rect x="56" y="1124" width="1088" height="96" rx="14" class="result"/>
   <text x="600" y="1156" class="heading center">Common data bus · up to 2 results per cycle</text>
   <text x="600" y="1184" class="small center">8 FU slots · fixed priority: MUL &gt; MEM &gt; ALU &gt; ALU2 &gt; DIV &gt; FP_DIV &gt; FP_MUL &gt; FP_ADD</text>
-  <text x="600" y="1208" class="xs center">Both CDB lanes wake all 4 RS &amp; complete ROB · early load wake (INT / MEM RS) · FP pipe fwd wake (FP RS)</text>
+  <text x="600" y="1208" class="xs center">Both CDB lanes wake all 4 RS &amp; complete ROB · early load wake (INT / MEM / FP RS) · FP pipe fwd wake (FP RS)</text>
 
   <!-- CDB wakeup bus looping back to all 4 reservation stations -->
   <path d="M 56 1172 H 32 V 368 H 1080" class="broadcast" stroke-dasharray="6 5"/>
@@ -361,7 +367,7 @@
   <rect x="596" y="1306" width="548" height="114" rx="14" class="retire"/>
   <text x="620" y="1342" class="heading">Commit · up to 2 in order</text>
   <text x="620" y="1371" class="body">INT / FP regfiles (2W each) · RAT clear</text>
-  <text x="620" y="1399" class="body">Release stores (S) · enqueue vec VIQ (8) &amp; VMT</text>
+  <text x="620" y="1399" class="body">Release stores · enqueue VIQ · mark VMT retired</text>
   <circle cx="1118" cy="1394" r="14" class="release"/>
   <text x="1118" y="1400" class="badge-text">S</text>
 
@@ -369,7 +375,7 @@
   <rect x="596" y="1450" width="548" height="116" rx="12" class="retire"/>
   <text x="870" y="1482" class="label center">CSR / fence / trap / xRET / MA coordination</text>
   <text x="870" y="1510" class="small center">Serializing ops &amp; precise uncached stores hold ROB head</text>
-  <text x="870" y="1538" class="xs center">MA engine assists misaligned DDR ops · early branch / JAL / JALR recovery</text>
+  <text x="870" y="1538" class="xs center">Misaligned DDR assist · early or commit recovery for branch/JAL/JALR</text>
 
   <!-- Badge legend -->
   <circle cx="72" cy="1474" r="13" class="allocation"/>

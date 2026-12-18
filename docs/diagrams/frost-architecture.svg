@@ -18,16 +18,17 @@
     reservation stations and ROB; staged loads and the FP pipeline also wake
     dependents early. The ROB commits up to two instructions in order to INT/FP
     register files, releases stores, and enqueues committed vector arithmetic
-    into the vector unit's eight-entry issue window (VIQ). CSR accesses execute
-    at commit; traps support M/S/U delegation and vector CSRs. Conditional
-    branch and JALR mispredictions redirect fetch and restore the RAT the cycle
-    after resolution, then flush younger backend work the following cycle;
-    mispredicted JALs launch the same recovery from allocation once older
-    branches and JALRs resolve. Traps and fallback mispredictions recover at
-    commit. A hardware misaligned-access
+    into the vector unit's eight-entry issue window (VIQ). CSR instructions
+    execute at commit and can access vector CSRs. The hart runs in M, S and U
+    modes. M can delegate eligible traps to S. Early recovery for conditional
+    branches and JALRs redirects fetch and restores the RAT before flushing
+    younger backend work. A mispredicted JAL stages at allocation and can
+    launch early recovery while behind the ROB head, once older branches and
+    JALRs resolve and the recovery payload is free. Traps and mispredictions
+    still pending at retirement recover at commit. A hardware misaligned-access
     engine assists plain misaligned cached DDR loads and stores at commit.
     The VLEN 256 vector unit contains vector control (vtype tracking, dispatch
-    legality, per-ROB-tag state and ROB-head VTOX/VTOF completion on CDB slot
+    legality, per-ROB-tag state and off-head VTOX/VTOF completion on CDB slot
     6), an eight-entry post-commit issue window (VIQ), the vector engine
     (32 x 256-bit 5R/2W vector register file, four 64-bit integer lanes, an
     integer execution unit, a floating-point unit for FP16/32/64 and Zvfh, and
@@ -36,15 +37,17 @@
     checked by the load and store queues, and the vector memory unit (VMU) with
     six 32-byte sector slots supporting unit-stride, whole-register, mask,
     strided, indexed and segment operations over an eight-ID coherent hart line
-    client shared with the misaligned-access engine. Sv39 uses a 16-entry ITLB
-    in IF, a 16-entry DTLB ahead of the eight-entry load and store queues, a
-    shared 2,048-entry four-way L2 TLB with a 32-entry superpage side array, and
-    one shared page-table walker with a pointer walk cache. The load queue
-    contains a direct-mapped 512-entry, eight-byte-granule L0 cache and
-    receives store forwarding. Matching I, D and V badges connect the CPU to
-    the system view below. Cached instruction fetch uses a 64-line
-    direct-mapped fetch store and 16 KiB L1I with two miss slots; cached data
-    uses a 128 KiB MSI L1D with eight read slots, eight request endpoints
+    client shared with the misaligned-access engine. The vector engine pipelines
+    integer element groups across eligible instructions and has two FP contexts
+    for compatible operations. Sv39 uses a 16-entry ITLB in IF, a 16-entry DTLB
+    ahead of the eight-entry load queue and sixteen-entry store queue, a shared
+    2,048-entry four-way L2 TLB with a 32-entry superpage side array, and one
+    shared page-table walker with a pointer walk cache. The load queue contains
+    a direct-mapped 512-entry L0 cache with eight-byte granules and receives
+    store forwarding. Matching I, D and V badges connect the CPU to the system
+    view below. Cached instruction fetch uses a 64-line direct-mapped fetch
+    store and a 16 KiB BRAM L1I with two miss slots. Cached data uses a 128 KiB
+    MSI L1D with eight read slots, eight request endpoints
     (seven available for ordinary load misses, four supporting stream prefetch),
     eight ordered store records and a Zicbom CMO requester. A read-hit pipeline
     serves eligible loads beside miss, store, grant and probe service. The
@@ -86,8 +89,8 @@
       hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv: L0 geometry.
       hw/rtl/cpu_and_mem/cpu/misaligned/ma_engine.sv: misaligned-access engine.
       hw/rtl/cpu_and_mem/cpu/vector/{vec_unit,vec_engine,vec_vrf,vec_int_lane,
-        vec_int_exec,vec_fp_exec,vec_crypto_exec,vec_vmt,vec_head_mmu,vec_vmu,
-        vec_vtype_tracker,vec_dispatch_legality,vec_cfg_unit}.sv: vector unit.
+        vec_int_exec,vec_fp_exec,vec_fp_contexts,vec_crypto_exec,vec_vmt,vec_head_mmu,
+        vec_vmu,vec_vtype_tracker,vec_dispatch_legality,vec_cfg_unit}.sv: vector unit.
       hw/rtl/platform_top.sv + cpu_top/{cpu_top,frost_hart,frost_cluster_memory}.sv
         + soc_top/soc_top.sv: fetch buffer, hart line client, memory, MMIO, debug.
       hw/rtl/lib/cache/coherent_hart_cache.sv: private caches, IF/PTW/CMO bridges.
@@ -255,7 +258,7 @@
     <text x="790" y="619" class="label">LQ · 8</text>
     <text x="790" y="646" class="small">+ L0 cache</text>
     <text x="790" y="671" class="small">512 × 8 B</text>
-    <text x="790" y="712" class="label">SQ · 8</text>
+    <text x="790" y="712" class="label">SQ 16</text>
     <path d="M 828 704 H 846 V 617 H 830" class="memlink" marker-end="url(#memory-arrow)"/>
   </g>
 
@@ -294,7 +297,7 @@
     <rect x="926" y="776" width="210" height="92" rx="12" class="retire"/>
     <text x="1031" y="805" class="label">CSRs / IMSIC / traps</text>
     <text x="1031" y="832" class="small">CSR/vec at commit</text>
-    <text x="1031" y="855" class="small">M/S/U · delegation</text>
+    <text x="1031" y="855" class="small">M/S/U · traps to M/S</text>
   </g>
 
   <!-- Vector unit attachments: dispatch (blue), commit (gold), CDB slot 6 (purple), LQ/SQ & D (green). -->
@@ -332,7 +335,7 @@
       <rect x="88" y="948" width="316" height="78" rx="10" class="front"/>
       <text x="246" y="974" class="label">Vector control</text>
       <text x="246" y="997" class="xs">vtype tracker · dispatch legality</text>
-      <text x="246" y="1016" class="xs">ROB-head VTOX/F · CDB slot 6</text>
+      <text x="246" y="1016" class="xs">Off-head VTOX/F · CDB slot 6</text>
 
       <path d="M 404 987 H 428" class="flow" marker-end="url(#flow-arrow)"/>
 
@@ -353,7 +356,7 @@
     <!-- Bottom left: Vector engine (VRF + 4 lanes + INT + FP + Crypto). -->
     <rect x="88" y="1052" width="652" height="242" rx="12" class="subpanel"/>
     <text x="104" y="1075" class="sublabel">Vector engine</text>
-    <text x="724" y="1075" class="xs" text-anchor="end">vec_engine · VLEN 256 · 1 op at a time</text>
+    <text x="724" y="1075" class="xs" text-anchor="end">vec_engine · VLEN 256 · pipelined groups · 2 FP contexts</text>
 
     <rect x="104" y="1086" width="620" height="42" rx="8" class="retire"/>
     <text x="414" y="1113" class="sublabel center">Vector register file · 32 × 256 b (v0–v31 · 5R / 2W)</text>
@@ -404,8 +407,8 @@
     <text x="1136" y="1249" class="port-text">V</text>
   </g>
 
-  <text x="80" y="1334" font-size="18.5" fill="#edc37d">Branch, JAL &amp; JALR misprediction: early redirect + RAT restore, then backend flush</text>
-  <text x="80" y="1359" class="small">Traps recover at commit. Queue &amp; VMT allocation occur at dispatch; MA engine assists misaligned DDR ops.</text>
+  <text x="80" y="1334" font-size="18.5" fill="#edc37d">Branch, JAL &amp; JALR can recover early · redirect + RAT restore, then backend flush</text>
+  <text x="80" y="1359" class="small">Traps and pending mispredictions recover at commit. Dispatch allocates queue &amp; VMT entries · misaligned DDR assist</text>
 
   <!-- I/D/V badges connect the core ports above to the selected system paths. -->
   <rect x="28" y="1398" width="1144" height="626" rx="20" class="panel"/>
@@ -426,11 +429,11 @@
   <g id="l1-and-walker" class="center">
     <rect x="64" y="1498" width="244" height="100" rx="12" class="memory"/>
     <text x="186" y="1530" class="heading">Fetch buf. → L1I</text>
-    <text x="186" y="1557" class="small">2+6 buf · 16 KiB L1I</text>
-    <text x="186" y="1582" class="xs">4-way · BRAM · 2 miss slots</text>
+    <text x="186" y="1557" class="small">64 direct-mapped lines</text>
+    <text x="186" y="1582" class="xs">16 KiB · 4-way · 2 miss slots</text>
     <rect x="340" y="1498" width="244" height="100" rx="12" class="memory"/>
     <text x="462" y="1530" class="heading">L2 TLB → Sv39 PTW</text>
-    <text x="462" y="1557" class="xs">512 (4-way) + 32 superpage</text>
+    <text x="462" y="1557" class="xs">2,048 entries (4-way) + 32 SP</text>
     <text x="462" y="1582" class="xs">Walk cache · ReadOncePTW</text>
     <rect x="616" y="1498" width="244" height="100" rx="12" class="memory"/>
     <text x="738" y="1530" class="heading">L1D · 128 KiB</text>

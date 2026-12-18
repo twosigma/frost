@@ -1554,9 +1554,12 @@ SC acquires its own sector before the read miss retries.
 `coherent_stream_order` composes speculative fills with the LQ and ROB to
 check clean invalidation, stale observations and same-address load replay.
 `coherence_cluster_stream` enables look-ahead in the shared cluster cases.
-`coherence_readers`
-controls grants and releases around the real L1I, fetch provider and PTW. It checks overlapping fills, invalidation, discarded fetches
+`coherence_readers` controls grants and releases around the real L1I, fetch
+provider and PTW. It checks overlapping fills, invalidation, discarded fetches
 and walks, errors, reset, fatal stop and reuse of reader IDs before U.
+Its L1I eviction test checks that five successful reads of distinct same-set
+lines evict the target. When the first two refills fail, the target still
+hits after five reads and is evicted on the sixth.
 The whole-SoC program configurations use this hierarchy.
 `coherence_l1d_store_stream` checks ordered store installation, combining,
 independent grants, duplicate-sector exclusion and read turns. It buffers a
@@ -2010,9 +2013,12 @@ miss replaces the lowest eligible invalid way, else the lowest eligible way
 with NRU bit 0 (falling back to the lowest eligible way when all eligible ways
 have bit 1). When every way of a set is owned, a miss in that set waits. In a
 4-way tree pseudo-LRU set (`frost_cache` without `BIMODAL_INSERT` or the coherent
-L2), the next five accesses to the set evict an installed line if they reach
-the cache, are to five different other lines that no miss is already fetching,
-and nothing invalidates a line of the set meanwhile. With `BIMODAL_INSERT` in
+L2), the next five accesses to the set after an installed line's last access
+evict it if they reach the cache, target five different other lines that no
+miss is already fetching, and all fill successfully. The bound assumes no
+intervening invalidation in the set. A failed fill leaves its reserved way
+invalid. Once the reservation is released, the next miss in a serialized
+same-set sequence reuses that way, which can delay eviction. With `BIMODAL_INSERT` in
 `frost_cache`, repeated misses can keep replacing the same way. Each evicting
 line must also be hit after installation so its way is touched before the
 next access in the sequence.

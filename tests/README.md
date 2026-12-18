@@ -2141,7 +2141,10 @@ latency before computing bytes per cycle.
 The other registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
 domain restarts, wire-side PAUSE validation during congestion, and cancellation under backpressure.
 `nic_engine` checks PARAM lifetime, IPv4 segmentation metadata and TX completion
-counters against the descriptor status, interrupts and outgoing stream. It also checks external-MAC carrier.
+counters against the descriptor status, interrupts and outgoing stream. It restarts
+open TX chains through TX_BASE and checks that a new frame transmits after a stalled
+segmented-chain abort transfers or TX-domain READY loss cancels it. It also checks
+external-MAC carrier.
 `nic_dma_front` checks tagged requests in both directions during 4,096-cycle
 streams. The port accepts requests every 3, 5, 7 or 11 cycles, or repeats a
 31-cycle schedule of eight ready pulses three cycles apart followed by a
@@ -5716,7 +5719,8 @@ cover-point and toggle coverage in regular CI and manual toggle runs.
 Regular CI gives each unit job 360 minutes. Manual toggle runs calculate a
 timeout for each unit job with `toggle_job_minutes` and cap it at 360
 minutes. Keep each planned job below 288 minutes, including setup and
-coverage uploads. Tests are assigned in
+coverage uploads. `unit_shard` on a registry entry selects its job. The
+remaining assignments use
 `UNIT_TESTS_IN_JOB_B`, `UNIT_TESTS_IN_JOB_C`, `UNIT_TESTS_IN_JOB_D` and
 `UNIT_TESTS_IN_JOB_E` in [test_run_cocotb.py](test_run_cocotb.py);
 every other collected unit bench joins A. Budget new benches before adding them
@@ -5753,12 +5757,12 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 498 benches, with 248 in A, 196 in B, 23 in C,
-18 in D and 13 in E. A includes `debug_conformance`, `axil_checker`,
+The five jobs run 504 benches, with 248 in A, 197 in B, 25 in C,
+19 in D and 15 in E. A includes `debug_conformance`, `axil_checker`,
 `cpu_top_custom_map` and `platform_asic_bram`. B runs `nic_mac_cdc` and
 both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
-`l1d_lookup_cpu`, `directed_traps` and the external DDR reset link.
+`l1d_lookup_cpu`, `directed_traps`, `mops` and the external DDR reset link.
 D and E split the VLEN 256 and 512 FP executor sweeps. D also runs
 `cpu_top_boundary`, `cpu_top_writethrough`, `cpu_top_vec_ff_irq`,
 `ptw_leaf_change`, both `coherence_l1d_zero_two_set` variants,
@@ -5766,6 +5770,17 @@ D and E split the VLEN 256 and 512 FP executor sweeps. D also runs
 E runs `platform_no_cached_tier`, `pmu_accounting`,
 `perf_vector_and_store_accounting` and `fp_shim_pipe`. The shard checks
 require each unit bench to appear once.
+
+Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
+Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
+last physical page, including walk and TLB reuse. The relocated-DDR bench
+checks Svpbmt NC and IO at the new DDR base across page sizes. The registry
+sets the DDR base for these benches on the BRAM CI axis. Clean coverage runs took
+10.19 to 15.04 seconds and peaked below 1.12 GB per container. Each new
+case has a 23- to 34-second allowance and uses its existing 1.5 GB
+toplevel estimate. Moving `mops` from B to C keeps the planned jobs at
+9,781 seconds for B, 9,752 for C and 9,796 for E, including setup and
+coverage uploads.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to

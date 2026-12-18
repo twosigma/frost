@@ -1046,6 +1046,31 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         assert toggle_budgets[job["name"]]["observed_seconds"] == planned
 
 
+def test_physical_map_unit_allowances_cover_measured_time_and_memory() -> None:
+    """Budget the PA56 and relocated-DDR benches from cold coverage runs."""
+    cases = {"dmmu_pa56", "immu_pa56", "ptw_pa56", "ptw_relocated_ddr"}
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    measurement = next(
+        record
+        for record in reversed(budgets["local_measurements"])
+        if cases <= record["measured_seconds"].keys()
+    )
+    multiplier = Decimal(str(measurement["allowance_multiplier"]))
+    assert multiplier >= Decimal("2.2")
+    nodes = {
+        case: f"tests/test_run_cocotb.py::TestUnitTests::test_unit[{case}]"
+        for case in cases
+    }
+    peaks = _cocotb_memory_peaks(list(nodes.values()))
+    for case, node in nodes.items():
+        seconds = Decimal(str(measurement["measured_seconds"][case]))
+        assert seconds > 0, case
+        assert budgets["case_seconds"][case] >= ceil(multiplier * seconds), case
+        peak = peaks[node]
+        observed_peak = measurement["container_memory_peak_bytes"][case]
+        assert peak is not None and 0 < observed_peak <= peak, case
+
+
 def test_store_buffer_unit_configurations() -> None:
     """Keep the standalone, wrapper and device-read checks in the unit shards."""
     for name in ("store_wbuf", "tomasulo_wrapper_wbuf", "cpu_top_writethrough"):
