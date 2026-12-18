@@ -21204,14 +21204,54 @@ def test_l1d_link_composition_contract() -> None:
                 f"select -assert-count {count} t:$check r:FLAVOR=assert %i"
                 in scripts[stage]
             )
+        if depth == 1:
+            one_stage_guards = {
+                "routing": (
+                    348,
+                    8,
+                    "c:gen_route_links.gen_endpoint*.p_route_link_owner",
+                ),
+                "mirror": (
+                    4,
+                    4,
+                    "c:gen_mirror_registers.gen_stage*.p_mirror_pipe_sequence "
+                    "c:gen_mirror_registers.p_mirror_stopped_no_return "
+                    "c:gen_route_writeback.gen_pipe*.p_route_w_return_sequence "
+                    "c:gen_route_writeback.p_route_w_sequence %%",
+                ),
+                "writeback": (
+                    57,
+                    3,
+                    "c:gen_route_writeback.gen_pipe*.p_route_w_pipe_owner "
+                    "c:gen_route_writeback.gen_pipe*.p_route_w_return_payload "
+                    "c:link_w.gen_mirror.p_link_mirror_same %%",
+                ),
+            }
+            for stage, (total, named, selection) in one_stage_guards.items():
+                script = scripts[stage]
+                final_cleanup = max(
+                    index
+                    for index, line in enumerate(script)
+                    if line == "opt_clean -purge"
+                )
+                late_script = script[final_cleanup + 1 :]
+                assert (
+                    "select -set transport_assertions t:$check r:FLAVOR=assert %i "
+                    "w:* %co:+$check[A] %i" in late_script
+                )
+                assert [
+                    line
+                    for line in late_script
+                    if line.startswith("select -assert-count ")
+                ] == [
+                    f"select -assert-count {total} @transport_assertions",
+                    f"select -assert-count {named} {selection} @transport_assertions %i",
+                ]
         transport_counts = {
-            (1, "routing"): 350,
             (2, "routing"): 354,
             (3, "routing"): 406,
             (2, "channel"): 78,
             (3, "channel"): 86,
-            (1, "mirror"): 5,
-            (1, "writeback"): 58,
             (2, "writeback"): 82,
             (3, "wcontrol"): 96,
         }

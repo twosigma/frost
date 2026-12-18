@@ -1144,6 +1144,12 @@ checks. Other link checks are established by the earlier transport stages. The
 joint proof consumes only the earlier home and matched private-stage results and
 the independently proved queue facts.
 
+The one-stage routing, mirror and writeback guards count 348, 4 and 57
+assertions with a signal on the predicate port after optimization. They also
+verify named ownership and sequence properties in that selection. Yosys can
+retain different names for equivalent constant-true checks, which can change
+the number of cells in a partition.
+
 Transport lemmas track each endpoint through requests in the shared credit
 links, home completions, grants in flight, private completion and releases in
 flight. The home can issue a successor's probe after releasing an atomic
