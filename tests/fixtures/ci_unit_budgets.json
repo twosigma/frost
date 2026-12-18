@@ -171,8 +171,8 @@
     "coherent_cut_fabric": 174,
     "coherent_stream_order": 19,
     "coherent_stream_order_probe_launch": 19,
-    "coherent_zero_c0": 700,
-    "coherent_zero_c0_link1": 700,
+    "coherent_zero_c0": 1662,
+    "coherent_zero_c0_link1": 1714,
     "commit_actions": 15,
     "cpu_axi_master": 15,
     "cpu_cdb_progress": 379,
@@ -806,6 +806,36 @@
         "uart_rx_backpressure": 644214784
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "53c9d0a81d1b844231618b49feff12eb47df9c0e",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds with two compiler jobs, one simulation thread, seed 1337 and the compiler cache disabled, including the full C-transfer order assertions. Both modes include make clean, compilation and the full bench. The coverage measurements use line, branch, cover-point and toggle coverage. Sampled anonymous cgroup peaks and cgroup memory.peak stay below the measured cpu_top estimate.",
+      "measured_seconds": {
+        "coherent_zero_c0": 755.13,
+        "coherent_zero_c0_link1": 778.8
+      },
+      "standard_measured_seconds": {
+        "coherent_zero_c0": 245.26,
+        "coherent_zero_c0_link1": 256.46
+      },
+      "coverage_peak_anon_bytes": {
+        "coherent_zero_c0": 6924619776,
+        "coherent_zero_c0_link1": 7012261888
+      },
+      "standard_peak_anon_bytes": {
+        "coherent_zero_c0": 3432095744,
+        "coherent_zero_c0_link1": 3291770880
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "coherent_zero_c0": 7810662400,
+        "coherent_zero_c0_link1": 7890276352
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "coherent_zero_c0": 3950292992,
+        "coherent_zero_c0_link1": 3822333952
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "vec_fp_exec_refresh": {
@@ -887,8 +917,8 @@
     "Unit Tests C": 9752,
     "Unit Tests D": 9648,
     "Unit Tests E": 9796,
-    "Unit Tests F": 8157,
-    "Unit Tests G": 8338
+    "Unit Tests F": 8897,
+    "Unit Tests G": 9574
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",

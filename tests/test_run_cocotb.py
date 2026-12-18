@@ -7867,7 +7867,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="CPU fabric response ownership and word-lane selection for full fetch lines",
     ),
     "coherence_home_progress_cpu": CocotbRunConfig(
-        unit_shard="f",
+        unit_shard="g",
         python_test_module="cocotb_tests.cache.test_streaming_way_zero",
         hdl_toplevel_module="cpu_top",
         verilator_extra_args=(

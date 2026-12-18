@@ -223,6 +223,7 @@ async def replay(dut: Any, delays: tuple[int, int, int] | None) -> ZeroCompletio
     ]
     assert len(trace.edges["endpoint C0"]) == 1
     assert len(trace.edges["home C0"]) == 1
+    assert len(trace.edges["DMA C"]) == len(DMA_LINES)
     assert len(trace.edges["zero U"]) == 1
     assert len(trace.edges["upper W"]) == 1
     assert len(trace.edges["upper WA"]) == 1
@@ -250,7 +251,11 @@ async def dma_completion_stalls_getmzero(dut: Any) -> None:
     )
     control = await replay(dut, None)
     assert len(control.edges["home C0 stalls"]) == 1
-    assert control.home_c_order[0][1:] == (0, BLOCK)
+    assert [entry[1:] for entry in control.home_c_order] == [
+        (0, BLOCK),
+        (DMA_QS[0], DMA_LINES[0]),
+        (DMA_QS[1], DMA_LINES[1]),
+    ]
     assert control.edges["home C0"][0] < control.edges["DMA C"][0]
 
     link_stages = val(dut.MEMORY_LINK_STAGES)
@@ -267,8 +272,11 @@ async def dma_completion_stalls_getmzero(dut: Any) -> None:
         f"No DMA C / GetMZero C0 contention: link_stages={link_stages} "
         f"delays={delays} edges={dict(trace.edges)}"
     )
-    assert trace.home_c_order[0][1:] == (DMA_QS[0], DMA_LINES[0])
-    assert trace.home_c_order[1][1:] == (0, BLOCK)
+    assert [entry[1:] for entry in trace.home_c_order] == [
+        (DMA_QS[0], DMA_LINES[0]),
+        (0, BLOCK),
+        (DMA_QS[1], DMA_LINES[1]),
+    ]
     assert overlap == [trace.home_c_order[0][0]]
     assert trace.edges["home C0 stalls"] == [
         trace.home_c_order[0][0],

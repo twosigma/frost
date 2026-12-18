@@ -829,14 +829,14 @@ GetMZero. The replaced line must write back so the upper sector can install.
 One completion and release must follow both installations, and the reader
 must see all four new upper doublewords.
 
-`coherent_zero_c0` and `coherent_zero_c0_link1` run `cbo.zero` with the
-128 KiB, four-way L1D and eight endpoints on `cpu_top`. Delayed AXI read
-responses for two independent DMA reads and one side load place a DMA
-completion on the same edge that the home arbiter stalls GetMZero C0, behind
-a control run that completes GetMZero C0 first with a single arbiter selection
-cycle. Both runs check the exact C transfer order, zero release, dirty
-upper-sector writeback and reload, DMA read payloads, and zero data returned
-to the hart.
+Unit Tests F runs `coherent_zero_c0` and `coherent_zero_c0_link1` with
+`cbo.zero` on `cpu_top` using the 128 KiB, four-way L1D and eight endpoints.
+Delayed AXI read responses for two independent DMA reads and one side load
+place a DMA completion on the same edge that the home arbiter stalls GetMZero
+C0, next to a control run that completes GetMZero C0 first with a single
+arbiter selection cycle. Both runs check the exact C transfer order, zero
+release, dirty upper-sector writeback and reload, DMA read payloads, and zero
+data returned to the hart.
 
 `fence_pair_drain` and `fence_i_pair_drain` replay both schedules on
 `cpu_top`. They check the fence PC at the ROB head while the upper sector
@@ -5786,8 +5786,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The seven jobs run 514 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E and five each in F and G. A includes `debug_conformance`,
+The seven jobs run 516 benches, with 248 in A, 197 in B, 25 in C,
+19 in D, 15 in E and six each in F and G. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -5800,12 +5800,19 @@ E runs `platform_no_cached_tier`, `pmu_accounting`,
 `perf_vector_and_store_accounting` and `fp_shim_pipe`. The shard checks
 require each unit bench to appear once.
 
-Unit Tests F runs `coherence_home_progress_cpu`, `cpu_top_memory_errors`,
-`rs_reserve_one`, `tomasulo_issue_default` and `tomasulo_issue_split`.
-Unit Tests G runs `cluster_alias_redirect`, `cluster_alias_two_fetch_progress`,
-`memory_cdc_late_alias_core_reset`, `uart_mmio_repro` and `uart_rx_backpressure`.
-Each allowance rounds up 2.2 times the slower of the clean standard and full
-coverage runs in the pinned image.
+Unit Tests F runs `coherent_zero_c0`, `coherent_zero_c0_link1`,
+`cpu_top_memory_errors`, `rs_reserve_one`, `tomasulo_issue_default` and
+`tomasulo_issue_split`. Unit Tests G runs `cluster_alias_redirect`,
+`cluster_alias_two_fetch_progress`, `coherence_home_progress_cpu`,
+`memory_cdc_late_alias_core_reset`, `uart_mmio_repro` and
+`uart_rx_backpressure`. Each allowance rounds up 2.2 times the slower of the
+clean standard and full coverage runs in the pinned image. Clean coverage runs
+of `coherent_zero_c0` and `coherent_zero_c0_link1` took 755.13 and 778.80
+seconds (standard runs 245.26 and 256.46 seconds), stayed below 7.90 GB cgroup
+peak memory, and set allowances of 1,662 and 1,714 seconds. Moving
+`coherence_home_progress_cpu` from F to G keeps both shards under the
+9,818-second cap (8,897 seconds for F and 9,574 for G, including setup and
+coverage uploads).
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
