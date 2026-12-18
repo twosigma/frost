@@ -2769,6 +2769,17 @@ def run_x3_default_place(
     )
 
 
+def require_x3_default_place_input(work: Path) -> bool:
+    """Check the optimized checkpoint and its timing report for default placement."""
+    opt_wns = extract_timing_from_report(work / "post_opt_timing.rpt").get("wns_ns")
+    if (work / "post_opt.dcp").is_file() and opt_wns is not None and opt_wns >= 0:
+        return True
+    print(
+        "Error: default X3 placement requires the current post-opt checkpoint with WNS >= 0 ns."
+    )
+    return False
+
+
 def run_x3_guided_place_candidate(
     script_dir: Path,
     vivado_path: str,
@@ -2801,11 +2812,7 @@ def run_x3_guided_place_candidate(
     ):
         (work / name).unlink(missing_ok=True)
     post_opt = work / "post_opt.dcp"
-    opt_wns = extract_timing_from_report(work / "post_opt_timing.rpt").get("wns_ns")
-    if not post_opt.is_file() or opt_wns is None or not opt_wns >= 0:
-        print(
-            "Error: default X3 placement requires the current post-opt checkpoint with WNS >= 0 ns."
-        )
+    if not require_x3_default_place_input(work):
         return False, None, ""
 
     # Explicit sweep controls are handled by the caller. The default recipe's
@@ -4155,15 +4162,23 @@ Examples:
             args.normal_fetch_lines,
         ):
             sys.exit(1)
-        ancestor = (
-            "post_place.dcp"
-            if board_name == "x3" and start_idx > STEPS.index("place")
-            else required_checkpoint
-        )
+        x3_downstream_resume = board_name == "x3" and start_idx > STEPS.index("place")
+        ancestor = "post_place.dcp" if x3_downstream_resume else required_checkpoint
         try:
             verify_stage(main_work, board_name, ancestor)
         except (OSError, ValueError) as error:
             parser.error(f"Cannot verify checkpoint ancestry: {error}")
+        if (
+            x3_downstream_resume
+            and capture_x3_input_lineage(main_work, required_checkpoint) is None
+        ):
+            sys.exit(1)
+        if (
+            args.start_at == "place"
+            and use_default_x3_place
+            and not require_x3_default_place_input(main_work)
+        ):
+            sys.exit(1)
         print(f"Starting from checkpoint: {checkpoint_path}")
 
     # Starting a build takes the current image out of service even if the

@@ -559,9 +559,12 @@ skew coverage checks produce warnings. The internal coverage warning lists
 missing results and every check with a nonzero count. These checks will become
 mandatory when the VCU118 constraints define that clock and cover all endpoints.
 
-A resume checks for the required input checkpoint before moving the current
-image. On X3 it also checks the clock, DDR map and fetch capacity against the
-saved netlist configuration.
+A resume checks the required input checkpoint and its ancestry before moving
+the current image. On X3 it checks the clock, DDR map and fetch capacity against
+the saved netlist configuration. For steps after placement, X3 verifies the
+placement evidence and checkpoint lineage. Resuming default X3 placement
+requires a nonnegative worst setup margin in the optimization timing report.
+
 After preflight, starting a build, including a partial run, moves the previous
 image and its companion files to `work/previous-*`. A failed run leaves the
 previous image archived. These directories can include a full checkpoint and

@@ -351,27 +351,7 @@ def test_build_main_refreshes_actual_completed_report_stage(
 ) -> None:
     """The real CLI passes its returned report prefix, not a stale-file guess."""
     script_dir = tmp_path / "fpga/build"
-    work_dir = script_dir / "x3/work"
-    work_dir.mkdir(parents=True)
-    (work_dir / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(
-        json.dumps(
-            {
-                "schema": "x3_netlist_config_v5",
-                "cpu_base_clock_hz": 322265625,
-                "cpu_clock_div": 1,
-                "ddr_capacity_log2_bytes": 30,
-            }
-        )
-    )
-    (work_dir / fpga_build.STEP_REQUIRES_CHECKPOINT[step]).write_text(
-        "checkpoint fixture\n"
-    )
-    if step == "route":
-        (work_dir / "post_place.dcp").write_text("qualified placement\n")
-        _write_place_gate(work_dir, bind=True)
-    _qualify_chain(
-        work_dir, "x3", fpga_build.STEPS[min(2, fpga_build.STEPS.index(step) - 1)]
-    )
+    work_dir = _sweep_input(script_dir, step)
     _write_stage_utilization(work_dir, "post_route", 900)
     _write_stage_utilization(work_dir, "final", 999)
     monkeypatch.setattr(fpga_build, "__file__", str(script_dir / "build.py"))
@@ -3722,7 +3702,7 @@ class _VivadoFleet:
 
 
 def _sweep_input(script_dir: Path, step: str) -> Path:
-    """Create the required checkpoint and qualified placement for later stages."""
+    """Create a checkpoint and the evidence required to resume the given step."""
     work_dir = script_dir / "x3/work"
     work_dir.mkdir(parents=True)
     (work_dir / fpga_build.STEP_REQUIRES_CHECKPOINT[step]).write_text("input\n")
@@ -3746,6 +3726,9 @@ def _sweep_input(script_dir: Path, step: str) -> Path:
     _qualify_chain(
         work_dir, "x3", fpga_build.STEPS[min(2, fpga_build.STEPS.index(step) - 1)]
     )
+    if step == "place":
+        prefix = fpga_build.STEP_REPORT_PREFIX["opt"]
+        (work_dir / f"{prefix}_timing.rpt").write_text(_timing_text("0.000 0.000 0"))
     return work_dir
 
 
@@ -4692,6 +4675,8 @@ def test_cli_selects_default_place_without_explicit_sweep_controls(
     monkeypatch.setenv("FROST_CPU_CLK_DIV", "1")
     monkeypatch.setenv("FROST_PERF_COUNTERS", "0")
     work = _sweep_input(tmp_path, "place")
+    if expected == "sweep":
+        (work / f"{fpga_build.STEP_REPORT_PREFIX['opt']}_timing.rpt").unlink()
     if "--cpu-clock-div" in options:
         path = work / fpga_build.X3_NETLIST_CONFIG_NAME
         config = json.loads(path.read_text())
@@ -5094,9 +5079,14 @@ def test_build_usage_error_preserves_programmer_image(
 
 
 @pytest.fixture
-def x3_final_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def x3_final_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Path:
     """Set up the final-stage CLI with a qualified X3 checkpoint."""
     monkeypatch.setenv("FROST_CPU_CLK_DIV", "1")
+    probe_count = getattr(request, "param", None)
+    if probe_count is not None:
+        monkeypatch.setenv("FROST_PLACE_QUICK_ROUTE_COUNT", str(probe_count))
     stage = "post_second_route_physopt"
     work = _sweep_input(tmp_path, stage)
     _write_qualified_descendant(work, stage, final=True)
@@ -5127,6 +5117,31 @@ def published_x3_image(
         name: (x3_final_resume / name).read_bytes()
         for name in (*products, *fpga_build.FINAL_REPORTS)
     }
+
+
+def _assert_resume_rejection_preserves_files(
+    work: Path,
+    expected_files: dict[str, bytes],
+    diagnostic: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Require a CLI error before launching Vivado or retiring an image."""
+    monkeypatch.setattr(
+        fpga_build.subprocess,
+        "Popen",
+        lambda *_a, **_k: pytest.fail("rejected resume launched Vivado"),
+    )
+
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 1
+    captured = capsys.readouterr()
+    assert diagnostic in captured.out + captured.err
+    assert not list(work.glob("previous-*"))
+    assert {
+        name: (work / name).read_bytes() for name in expected_files
+    } == expected_files
 
 
 @pytest.mark.parametrize(
@@ -5165,20 +5180,125 @@ def test_x3_resume_rejection_preserves_published_image(
         argv.extend(["--normal-fetch-lines", "512"])
         diagnostic = "checkpoint configuration differs from the X3 build"
     monkeypatch.setattr(sys, "argv", argv)
-    monkeypatch.setattr(
-        fpga_build.subprocess,
-        "Popen",
-        lambda *_a, **_k: pytest.fail("rejected resume launched Vivado"),
+    _assert_resume_rejection_preserves_files(
+        work, published_x3_image, diagnostic, monkeypatch, capsys
     )
 
-    with pytest.raises(SystemExit) as stopped:
-        fpga_build.main()
-    assert stopped.value.code == 1
-    captured = capsys.readouterr()
-    assert diagnostic in captured.out + captured.err
-    assert not list(work.glob("previous-*"))
-    assert {name: (work / name).read_bytes() for name in published_x3_image} == (
-        published_x3_image
+
+@pytest.mark.parametrize("x3_final_resume", [0], indirect=True)
+@pytest.mark.parametrize(
+    "step",
+    [
+        *fpga_build.STEPS[fpga_build.STEPS.index("place") + 1 :],
+        pytest.param(None, id="final-image"),
+    ],
+)
+@pytest.mark.parametrize(
+    "fault", ("missing-binding", "stale-binding", "omitted-probe-override")
+)
+def test_x3_resume_rejects_invalid_placement_evidence_before_retirement(
+    x3_final_resume: Path,
+    published_x3_image: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    step: str | None,
+    fault: str,
+) -> None:
+    """Require the placement binding and any probe waiver on downstream resumes."""
+    work = x3_final_resume
+    if step is not None:
+        monkeypatch.setattr(sys, "argv", [*sys.argv[:-1], step])
+    binding = work / "post_place_gate_binding.json"
+    if fault == "missing-binding":
+        binding.unlink()
+        diagnostic = "post_place_gate_binding.json is missing"
+    elif fault == "stale-binding":
+        record = json.loads(binding.read_text())
+        record["gate_sha256"] = "0" * 64
+        binding.write_text(json.dumps(record))
+        diagnostic = "binding changed"
+    else:
+        monkeypatch.delenv("FROST_PLACE_QUICK_ROUTE_COUNT")
+        diagnostic = "placement skipped route probes"
+
+    _assert_resume_rejection_preserves_files(
+        work, published_x3_image, diagnostic, monkeypatch, capsys
+    )
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        *fpga_build.STEPS[fpga_build.STEPS.index("route") :],
+        pytest.param(None, id="final-image"),
+    ],
+)
+@pytest.mark.parametrize(
+    "missing", (True, False), ids=("missing-record", "stale-ancestor")
+)
+def test_x3_resume_rejects_invalid_lineage_before_retirement(
+    x3_final_resume: Path,
+    published_x3_image: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    step: str | None,
+    missing: bool,
+) -> None:
+    """Validate the resume checkpoint and its downstream ancestors before retirement."""
+    work = x3_final_resume
+    if step is not None:
+        monkeypatch.setattr(sys, "argv", [*sys.argv[:-1], step])
+    if missing:
+        name = (
+            "final.dcp" if step is None else fpga_build.STEP_REQUIRES_CHECKPOINT[step]
+        )
+        assert name is not None
+        lineage = (work / name).with_suffix(".lineage.json")
+        lineage.unlink()
+        diagnostic = f"has no {lineage.name}"
+    else:
+        lineage = work / "post_place_physopt.lineage.json"
+        record = json.loads(lineage.read_text())
+        record["checkpoint_sha256"] = "0" * 64
+        lineage.write_text(json.dumps(record))
+        diagnostic = "checkpoint, parent, or placement lineage changed"
+
+    _assert_resume_rejection_preserves_files(
+        work, published_x3_image, diagnostic, monkeypatch, capsys
+    )
+
+
+@pytest.mark.parametrize(
+    "missing", (True, False), ids=("missing-report", "negative-margin")
+)
+def test_x3_default_place_resume_preserves_image_on_timing_rejection(
+    x3_final_resume: Path,
+    published_x3_image: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    missing: bool,
+) -> None:
+    """Reject unqualified timing before replacing an image or its placement evidence."""
+    work = x3_final_resume
+    monkeypatch.setattr(sys, "argv", [*sys.argv[:-1], "place"])
+    monkeypatch.delenv("FROST_PLACE_CELL_BLOAT", raising=False)
+    monkeypatch.delenv("FROST_PLACE_CELL_BLOAT_CELLS", raising=False)
+    report = work / f"{fpga_build.STEP_REPORT_PREFIX['opt']}_timing.rpt"
+    if missing:
+        report.unlink(missing_ok=True)
+    else:
+        report.write_text(_timing_text())
+    evidence = {
+        name: (work / name).read_bytes()
+        for name in ("post_place_gate.txt", "post_place_gate_binding.json")
+    }
+
+    _assert_resume_rejection_preserves_files(
+        work,
+        published_x3_image | evidence,
+        "default X3 placement requires the current",
+        monkeypatch,
+        capsys,
     )
 
 
