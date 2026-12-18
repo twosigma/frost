@@ -1180,11 +1180,14 @@ for the limits that retirement and recovery impose on a running program.
 The portable and Xilinx `data_mem_response_mux` benches check that a parked
 load keeps its address and slot ID through serialized SQ and AMO writes
 and while the cached adapter finishes an outstanding write. Randomized
-traffic holds a cached AMO's request through its completion edge.
+traffic holds a cached AMO's request through its completion edge and
+requires both `0x0F` and `0xF0` AMO.W strobes on BRAM and cached writes.
 
 The `cpu_axi_master` bench checks admission while old responses drain after
 CPU reset. A request needs a drain mark, a free ID, and an available issue
-slot during the drain. A stale ID stays blocked until its response arrives.
+slot during the drain. Directed cases stall marked requests behind AR, AW,
+and W independently and retire B while a stale read remains outstanding.
+A stale ID stays blocked until its response arrives.
 
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
