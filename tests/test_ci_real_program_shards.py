@@ -1163,6 +1163,37 @@ def test_directed_unit_regressions_keep_coverage_and_measured_allowances() -> No
             assert peak is not None and 0 < observed_peak <= peak, (mode, case)
 
 
+@pytest.mark.parametrize("case", ["coherent_zero_c0", "coherent_zero_c0_link1"])
+def test_c0_unit_allowance_matches_latest_measurements(case: str) -> None:
+    """Budget each four-way C0 bench from its latest run in both build modes."""
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    scaled_seconds = []
+    for mode, field in (
+        ("standard", "standard_measured_seconds"),
+        ("coverage", "measured_seconds"),
+    ):
+        measurement = next(
+            (
+                record
+                for record in reversed(budgets["local_measurements"])
+                if case in record.get(field, {})
+            ),
+            None,
+        )
+        assert measurement is not None, f"{case} is missing a {mode} measurement"
+        seconds = Decimal(str(measurement[field][case]))
+        multiplier = Decimal(str(measurement["allowance_multiplier"]))
+        assert seconds > 0, (case, mode, seconds)
+        assert multiplier >= Decimal("2.2"), (case, mode, multiplier)
+        scaled_seconds.append(multiplier * seconds)
+
+    expected = ceil(max(scaled_seconds))
+    allowance = budgets["case_seconds"][case]
+    assert allowance == expected, (
+        f"{case} has a {allowance}s allowance, expected {expected}s"
+    )
+
+
 def test_store_buffer_unit_configurations() -> None:
     """Keep the standalone, wrapper and device-read checks in the unit shards."""
     for name in ("store_wbuf", "tomasulo_wrapper_wbuf", "cpu_top_writethrough"):

@@ -437,7 +437,7 @@ path and read assertions split among `coh_l1d_multi_path_bmc`,
 `coh_l1d_multi_read_bmc`. The remaining task, `coh_l1d_multi_prefetch_bmc`,
 enables streaming with three endpoints, one stream and four store records.
 It checks the 11 prefetch and stream replacement assertions through 34 frames
-using ABC BMC3 with Glucose. It assumes two identities proved on the same
+using ABC BMC3 with CaDiCaL. It assumes two identities proved on the same
 streaming configuration with zero and full-line stores disabled and
 `i_write_zero` tied low. `coh_l1d_conflict_multi_stream_prove` checks
 `p_prefetch_conflict_split` for both `prefetch_busy` values with arbitrary
@@ -2345,6 +2345,17 @@ memory keeps the debug take waiting and the step masks the live atomic shield.
 Once vector memory drains, the trap unit takes the single-step halt with that
 AMO still at the head. The load queue and vector memory table are blackboxed,
 so the witness describes their control interfaces.
+
+The `step_issue_prove` task elaborates the load queue and vector memory
+table with the same CPU parameters. It cuts register and memory state,
+leaves blackbox outputs free and uses depth-one induction without
+assumptions. While `step_done_q` is set, the backend recovery hold makes
+the load queue see a busy bus. The proof checks that busy signal and
+independently excludes both a read request and an AMO launch. This covers
+every cycle of a vector drain, even with the scalar SQ empty and the atomic
+start hold clear. It says nothing about completion of an earlier request.
+The `cpu_top_vec_ff_irq` bench reaches the waiting AMO from reset and checks
+its execution after debug return.
 
 ### Decode, rename, and dispatch
 

@@ -1,0 +1,5 @@
+{
+  "local-l1d-prefetch-cadical": {
+    "description": "Successful pinned-container run of the depth-34 three-endpoint L1D prefetch BMC with CaDiCaL on 2026-12-19, started through the CI formal queue with two workers on a loaded build host. The wall-clock figure includes model preparation and artifact verification. Proof reuse was disabled."
+  }
+}
