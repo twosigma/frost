@@ -4384,7 +4384,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.reservation_station.test_reservation_station",
         hdl_toplevel_module="reservation_station",
         description=(
-            "Eight-entry INT reservation station dispatch, wakeup and issue packets "
+            "Eight-entry INT reservation station dispatch, rejection at capacity, "
+            "refill, wakeup and issue packets "
             "across full and partial flushes and sustained low-entry reuse"
         ),
         verilator_extra_args=(
@@ -4488,7 +4489,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
         description=(
-            "Load-queue request ownership, completion, fault progress during cached replies, "
+            "Load-queue rejection at capacity and refill, request ownership, "
+            "completion, fault progress during cached replies, "
             "atomic ordering, flush on all capture copies, late replies after slot release "
             "and reuse, store-word overlap, stale-fill exclusion "
             "and older-vector NC/IO alias holds, plus every integer load lane through misses, hits and stalls"
@@ -4595,7 +4597,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_queue": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
-        description="Store-queue allocation, concurrent address updates, forwarding, "
+        description="Store-queue allocation, rejection at capacity and refill with "
+        "byte checks, concurrent address updates, forwarding, "
         "tag reuse, pipelined committed writes, drain, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),

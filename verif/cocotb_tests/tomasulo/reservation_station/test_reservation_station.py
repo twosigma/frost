@@ -29,6 +29,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import Timer
 from config import MASK_XLEN
 
+from ..capacity import Offer, capacity_offers, check_capacity
 from .rs_interface import RSInterface, MASK_TAG, unpack_rs_issue
 from .rs_model import RSModel
 
@@ -413,6 +414,69 @@ async def test_dispatch_blocked_when_full(dut: Any) -> None:
     assert dut_if.full, "Should still be full"
 
     cocotb.log.info("=== Test Passed ===")
+
+
+@cocotb.test()
+async def test_capacity_rejection_and_recovery(dut: Any) -> None:
+    """Reject excess dispatch and deliver each admitted packet exactly once."""
+    rs, model = await setup_test(dut)
+    pending: set[int] = set()
+    staged: list[dict | None] = [None, None]
+
+    async def tick(width: int, offer: Offer | None = None) -> None:
+        rs.set_fu_ready(width >= 1)
+        dut.i_fu_ready_2.value = width == 2
+        await Timer(1, unit="ns")
+        if offer is not None:
+            offer.check_inputs(
+                dut.i_dispatch, dut.i_dispatch_2, dut.dispatch_fire, dut.dispatch_fire_2
+            )
+        # The issue registers hold their packets across blocked cycles. A
+        # newly selected row leaves occupancy one edge before delivery.
+        for lane, issue in enumerate(
+            (rs.read_issue(), unpack_rs_issue(int(dut.o_issue_2.value)))
+        ):
+            ready = lane < width
+            check_issue(issue, staged[lane] if ready else None, f"issue lane {lane}")
+            if issue["valid"]:
+                tag = int(issue["rob_tag"])
+                assert tag in pending, f"duplicate or refused issue {tag}"
+                pending.remove(tag)
+            if ready:
+                # All packets are ready integer operations, eligible on both lanes.
+                staged[lane] = model.try_issue()
+        await rs.step()
+        check_capacity(rs, model.entries, dut.rs_valid, dut.rs_rob_tag)
+
+    for offer in capacity_offers(RS_DEPTH):
+        if offer.release:
+            await tick(offer.release)
+        for slot, tag in enumerate((offer.first, offer.second)):
+            if tag is None:
+                continue
+            packet: dict[str, Any] = dict(
+                rob_tag=tag,
+                op=OP_ADD if tag % 2 else OP_SUB,
+                src1_ready=True,
+                src2_ready=True,
+                src3_ready=True,
+                src1_value=0x1234_5678_90AB_C000 + tag,
+                src2_value=0xFEDC_BA98_7654_3210 - tag,
+            )
+            if slot == 0:
+                rs.drive_dispatch(**packet)
+            else:
+                rs.drive_dispatch_2(intent_1=offer.first is not None, **packet)
+            assert (model.dispatch(**packet) is not None) == (tag in offer.admitted)
+        pending.update(offer.admitted)
+        await tick(0, offer)
+        rs.clear_dispatch()
+        rs.clear_dispatch_2()
+
+    # Keep both lanes ready past the last delivery to catch duplicate issues.
+    for _ in range(RS_DEPTH // 2 + 3):
+        await tick(2)
+    assert rs.empty and not pending and not any(staged)
 
 
 @cocotb.test()

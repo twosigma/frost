@@ -1316,6 +1316,33 @@ This flips the low bit of the observed result before comparison and must fail.
 | `async_fifo`, `dc_fifo` | `async_fifo_boundaries`, `dc_fifo_boundaries` | Reset with a full queue, stalled reads and repeated payloads straddling pointer wrap |
 | `sram_macros_*` | `sram_boundaries` | Last, first and last addresses across each tile with walking, inverted and repeated words, disabled writes and single lanes where supported |
 
+The standalone `load_queue`, `reservation_station` and `store_queue` suites
+include `test_capacity_rejection_and_recovery`. It offers a pair with one
+vacancy, then each slot alone and both together at full capacity. These
+offers deliberately trigger nonfatal warnings. Only slot 1 of the first
+pair may enter. After releasing one or two rows, the test refills them
+without reset and drains all accepted work. It checks resident ROB tags,
+load requests and completions, both issue lanes and the bytes written by
+each committed store. The test uses the standalone capacity gates. Trusted
+dispatch configurations rely on the caller to withhold excess work.
+
+Run the case alone to check the warning counts as well. The transcript
+check ignores unrelated warnings. Other cases in a full suite can trigger
+the same diagnostics.
+
+```bash
+set -eo pipefail
+for unit in load_queue reservation_station store_queue; do
+    ./scripts/frost.py cocotb "$unit" --testcase test_capacity_rejection_and_recovery 2>&1 |
+        tee /dev/stderr | python3 tests/check_capacity_warnings.py "$unit"
+done
+./scripts/frost.py run pytest tests/test_verification_helpers.py -k capacity
+```
+
+The Python controls drop an admitted row, overwrite a live row with a
+refused tag while the count stays full, and remove or change a warning.
+Each corrupted observation must fail its check.
+
 The arbitration tests hold a request through sustained competition and
 check delivery during contention or after release. Reproduce a case with
 `./scripts/frost.py cocotb <target>`. In `frost_cache_errors`, the cold fill
