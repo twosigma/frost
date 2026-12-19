@@ -45,8 +45,11 @@ from the producer's write on the extraction edge.
 
 The off-head VMV.X.S target uses the `vec_unit.sv` region preserved in
 `zvkt_vtox_body.svh`; `tests/test_zvkt_vtox_projection.py` checks that its
-executable tokens match the production source. The formal runner enforces
-the same check, and each off-head task's CI reuse key includes both the
+executable tokens match the production source. Layout and ordinary comments
+are ignored, strings and synthesis directives in comments are compared,
+operators compare as lexical tokens (`&&` differs from `& &`), and a mismatch
+names the first differing token in each file. The formal runner enforces the
+same check, and each off-head task's CI reuse key includes both the
 production source and the projection checker. The projection includes the
 production port-4 arbiter and compares its request and retained grant between
 copies, alongside the off-head control and active read address.
