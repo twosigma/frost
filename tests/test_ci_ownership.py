@@ -241,6 +241,34 @@ def test_home_store_progress_has_one_covered_unit_owner(toggle: bool) -> None:
     )
 
 
+@pytest.mark.parametrize("toggle", [False, True])
+def test_cache_sequence_owners(toggle: bool) -> None:
+    """Require one covered BRAM owner per sequencer suite in both modes."""
+    hierarchy = (
+        "test_cluster_prefetch_reorder",
+        "test_maintenance_last_fill",
+        "test_hart_dirty_eviction",
+        "test_dma_line_hold",
+    )
+    suites = {
+        "frost_cache_sequences_32": hierarchy,
+        "frost_cache_sequences_64": hierarchy,
+        "cache_dma_peer": (
+            "test_dma_admit_inval_release_same_line",
+            "test_dma_atomic_windows",
+            "test_dma_late_reply",
+        ),
+    }
+    for name, cases in suites.items():
+        owners = [
+            (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+            for row in job_matrix(coverage_only=toggle)["include"]
+            if name in registry_tests(row)
+        ]
+        assert owners == [("bram", "Unit Tests H", ["bram"])], name
+        assert TEST_REGISTRY[name].required_cases == cases
+
+
 def test_aperture_sweep_owners() -> None:
     """Require each intermediate CPU, fetch, DMA and NIC case exactly once."""
     job = workflow_jobs()["test-pa-width"]

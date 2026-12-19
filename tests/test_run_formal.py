@@ -96,6 +96,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("cdb_live_value_restore", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
     ("issue_lane_tag_bit", "cover"): 90,
+    ("cache_walk_order", "prove"): 90,
+    ("cache_walk_order", "cover"): 90,
+    ("cache_dma_locks", "prove"): 180,
+    ("cache_dma_locks", "cover"): 180,
     ("rob_serializer", "prove"): 90,
     ("rob_serializer", "cover"): 90,
     ("vec_sector", "prove_lemmas_ff"): 300,
@@ -1571,6 +1575,16 @@ FORMAL_TARGETS = [
     FormalTarget(
         "issue_lane_tag_bit.sby",
         "Generic logic and Xilinx LUTs implement the same two-lane load tag truth table",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "cache_walk_order.sby",
+        "Walker CLEAN before the aligned read, release and tagged response through stalls",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "cache_dma_locks.sby",
+        "DMA line exclusion, probe and invalidation order, release and response ownership",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -10907,6 +10921,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "cdb_live_value_restore": ["prove", "cover"],
         "issue_lane_tag_bit": ["prove", "cover"],
+        "cache_walk_order": ["prove", "cover"],
+        "cache_dma_locks": ["prove", "cover"],
         "rob_serializer": ["prove", "cover"],
         "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
@@ -11209,6 +11225,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "nic_tx_hold",
         "cdb_live_value_restore",
         "issue_lane_tag_bit",
+        "cache_walk_order",
+        "cache_dma_locks",
         "rob_serializer",
     ):
         for task in ("prove", "cover"):
