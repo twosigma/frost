@@ -3032,7 +3032,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rvc_predecode.sby",
         "RV64C/Zcb/Zcmop expansion and sources match every parcel, MOPs permit pairing, "
-        "and compressed direct jumps in both halves expand to legal JAL x0",
+        "compressed direct jumps expand to legal JAL x0, and both halves match the "
+        "control, branch and slot-2 start predicates",
         tasks=("bmc",),
     ),
     FormalTarget(
@@ -4090,7 +4091,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "if_slot2_precompute.sby",
         "IF precomputed slot-2 TAGE coverage, lookup select, branch flag, target "
-        "candidates, PC step, and bubble/fault pairing match direct references "
+        "candidates, PC step, pairing validity and drain count match direct references "
         "across empty bypass, partial bypass, and queued packets",
         tasks=("if_slot2_precompute_bmc", "if_slot2_precompute_cover"),
     ),
@@ -7258,7 +7259,7 @@ SBY_TASKS = [
     ),
     (
         "if_slot2_precompute_bmc",
-        "Bounded IF slot-2 TAGE coverage, decode, and target-candidate check",
+        "Bounded IF slot-2 TAGE coverage, decode, target, pairing and drain check",
     ),
     (
         "if_slot2_precompute_cover",

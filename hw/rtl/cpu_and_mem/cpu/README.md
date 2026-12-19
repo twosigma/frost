@@ -567,8 +567,10 @@ IF pairs two instructions only when all of these hold:
   deferred and emitted alone as slot 1 on the next cycle so the fault attaches
   to the right PC).
 
-With `riscv_pkg::PairBranchFallthrough` enabled (the default), IF adds
-conditional branches to the static pairing rules when assembling parcels.
+With `riscv_pkg::PairBranchFallthrough` enabled (the default), IF checks
+the stored conditional-branch bit when assembling parcels. The queue
+distinguishes control flow from eligible non-control starts. Only the
+latter may follow a branch, including on an empty or partial bypass.
 A fast taken prediction at the branch position keeps the branch alone, even
 if PD later redirects to the fall-through. Otherwise IF can deliver the
 sequential instruction with the branch. The branch keeps its own window's
@@ -717,10 +719,10 @@ work can clear the hold before the trap reaches the ROB head. Recovery
 flushes all younger wrong-path work, preserving the trap save, architectural
 register state, and retirement order.
 
-Every 32-bit word carries 80 bits of predecode metadata: 12 fetch-control
-bits (instruction size, pairing, and slot-2 eligibility) and, for each
-halfword, the full RV64C expansion with its illegal flag and whether an
-indirect jump (JALR, C.JR, C.JALR) starts there. The expansion's
+Every 32-bit word carries 86 bits of predecode metadata. Eighteen bits
+describe instruction size, pairing, control flow, conditional branches
+and slot-2 eligibility. Each halfword also has its full RV64C expansion,
+illegal flag and indirect-jump flag (JALR, C.JR, C.JALR). The expansion's
 source-register fields are stored separately, and PD takes a compressed
 instruction's register fields from them. CPU fetch fills compute the metadata
 with `riscv_pkg::imem_make_sideband`. The generator

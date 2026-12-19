@@ -544,6 +544,7 @@ module if_prediction_walk_past_formal (
           !raw[riscv_pkg::PhysAddrBits+2];
       parcel_sideband_ok =
           (raw[FParcelBits-20] == control) &&
+          (raw[FParcelBits-18] == (sb[riscv_pkg::ImemSbSlot2StartValidLo] && !control)) &&
           ((raw[FParcelBits-17] == sb[riscv_pkg::ImemSbAllowsSlot2AfterLo]) || sequential_branch) &&
           (raw[FParcelBits-21-:2] == sb[riscv_pkg::ImemSbRvcSourceHotLoLsb+:2]) &&
           (raw[FParcelBits-23-:5] == sb[riscv_pkg::ImemSbRvcBits24To20LoLsb+:5]) &&

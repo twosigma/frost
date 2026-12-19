@@ -68,7 +68,7 @@ module fetch_parcel_queue #(
     output logic [3:0] o_count_ge,
     output logic [3:0][PARCEL_WIDTH-1:0] o_view_parcels,
     output logic [3:0] o_view_last,
-    // {control flow, compressed from raw bits, fault, allows slot 2, slot-2 start}.
+    // {control flow, compressed from raw bits, fault, allows slot 2, non-control slot-2 start}.
     output logic [3:0][4:0] o_view_ctl,
     output logic [3:0][4:0] o_head_ctl,
     output logic [1:0] o_ring_last,

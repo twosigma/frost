@@ -50,7 +50,7 @@ def _predecode_model() -> Any:
 
 
 CLOCK_PERIOD_NS = 10
-SIDEBAND_WIDTH = 80
+SIDEBAND_WIDTH = _predecode_model().SIDEBAND_WIDTH
 SIDEBAND_MASK = (1 << SIDEBAND_WIDTH) - 1
 WORD_MASK = (1 << (XLEN - 2)) - 1
 
@@ -88,7 +88,7 @@ def _word(*, lo: int, hi: int) -> int:
 
 
 def _fetch_sideband(word0: int, word1: int) -> int:
-    """Build the 160-bit predecode sideband for a 64-bit window {word1, word0}."""
+    """Build the predecode sideband for a 64-bit window {word1, word0}."""
     model = _predecode_model()
     sb0 = model.make_sideband(word0 & 0xFFFF_FFFF) & SIDEBAND_MASK
     sb1 = model.make_sideband(word1 & 0xFFFF_FFFF) & SIDEBAND_MASK
@@ -260,6 +260,7 @@ async def _reset_dut(
     boot_addr: int = BASE_PC,
     enable_bp: bool = False,
 ) -> None:
+    assert len(dut.i_instr_sideband) == 2 * SIDEBAND_WIDTH
     Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     _clear_inputs(dut, boot_addr=boot_addr)
     dut.i_disable_branch_prediction.value = int(not enable_bp)

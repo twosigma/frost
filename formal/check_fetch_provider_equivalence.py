@@ -53,10 +53,21 @@ def prove(mutation=False):
     modules = []
     for kind in ("gold", "gate"):
         source = git_source(HART) if kind == "gold" else (ROOT / HART).read_text()
+        if kind == "gold":
+            # Use one two-word selector for payload, validation and drain.
+            # The two words may have different owners at a page crossing.
+            for net in ("provider_btb_q", "provider_ctl_q"):
+                source = "".join(
+                    line
+                    for line in source.splitlines(keepends=True)
+                    if f"logic [1:0] {net};" not in line and f"{net} <=" not in line
+                )
+                source = source.replace(net + "[", "provider_q[")
+                assert net not in source
         if mutation and kind == "gate":
-            needle = "provider_btb_q <= fetch_pa0_is_cached;"
+            needle = "provider_ctl_q <= provider_sel;"
             assert source.count(needle) == 1
-            source = source.replace(needle, "provider_btb_q <= !fetch_pa0_is_cached;")
+            source = source.replace(needle, "provider_ctl_q <= ~provider_sel;")
         path = work / f"{kind}.sv"
         path.write_text(source)
         sources = [str(path) if Path(s) == ROOT / HART else s for s in unit.sources]
@@ -106,7 +117,7 @@ def prove(mutation=False):
         sorted(set(states[1]) - set(paired.values())),
     ]
     assert not free[0], free[0]
-    assert len(free[1]) == 2, free[1]
+    assert len(free[1]) == 4, free[1]
     for nxt, suffix in ((False, "q"), (True, "d")):
         probe(gold, states[0], "provider_q", f"selector_{suffix}", nxt)
         for net in ("provider_ctl_q", "provider_btb_q"):

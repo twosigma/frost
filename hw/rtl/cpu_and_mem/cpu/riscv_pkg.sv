@@ -64,7 +64,7 @@ package riscv_pkg;
   // Instruction-memory predecode sideband bits, stored per 32-bit word.
   // The fetch interface returns two words, so its sideband bus is twice this
   // width: {next_word_sideband, current_word_sideband}.
-  localparam int unsigned ImemSidebandWidth = 80;
+  localparam int unsigned ImemSidebandWidth = 86;
   // {illegal, expanded[31:25], expanded[14:0]}; source fields are stored below.
   localparam int unsigned ImemSbRvcExtraLoLsb = 32;
   localparam int unsigned ImemSbRvcExtraHiLsb = 55;
@@ -97,6 +97,13 @@ package riscv_pkg;
   // the frontend validity tracker instead of decoding the fetched parcel.
   localparam int unsigned ImemSbIsIndirectLo = 78;
   localparam int unsigned ImemSbIsIndirectHi = 79;
+  // Per-parcel classes used by fast prediction validation and queue drain.
+  localparam int unsigned ImemSbIsControlLo = 80;
+  localparam int unsigned ImemSbIsControlHi = 81;
+  localparam int unsigned ImemSbCondBranchLo = 82;
+  localparam int unsigned ImemSbCondBranchHi = 83;
+  localparam int unsigned ImemSbSlot2StartNonctrlLo = 84;
+  localparam int unsigned ImemSbSlot2StartNonctrlHi = 85;
 
   // Predecode is word-local: each halfword's fields depend only on that
   // halfword; native classes use its opcode and funct3.
@@ -838,19 +845,17 @@ package riscv_pkg;
           is_vector_mem(word[6:0], word[14:12]);
       native_fp_compute_hi = imem_native_fp_compute(word[22:16]) ||
           is_vector_mem(word[22:16], word[30:28]);
+      sb[ImemSbIsControlLo] = compressed_control_lo || imem_native_control(word[6:0]);
+      sb[ImemSbIsControlHi] = compressed_control_hi || imem_native_control(word[22:16]);
+      sb[ImemSbCondBranchLo] = imem_cond_branch(word[15:0]);
+      sb[ImemSbCondBranchHi] = imem_cond_branch(word[31:16]);
       // Static pairing excludes all control flow. IF adds conditional branches
       // only on the sequential path. Serializing instructions cannot pair.
       // CSR results are read at commit, while the CDB carries only the
       // write operand, so a slot-2 partner could bypass the CSR dispatch hold.
       // Native slot 1 pairs via NEXT_LO/NEXT_HI; FP compute can use slot 1.
-      allows_slot2_after_lo =
-          (sb[ImemSbIsCompressedLo] && !compressed_control_lo) ||
-          (!sb[ImemSbIsCompressedLo] && !imem_native_control(word[6:0]) &&
-          !sb[ImemSbNativeSerializeLo]);
-      allows_slot2_after_hi =
-          (sb[ImemSbIsCompressedHi] && !compressed_control_hi) ||
-          (!sb[ImemSbIsCompressedHi] && !imem_native_control(word[22:16]) &&
-          !sb[ImemSbNativeSerializeHi]);
+      allows_slot2_after_lo = !sb[ImemSbIsControlLo] && !sb[ImemSbNativeSerializeLo];
+      allows_slot2_after_hi = !sb[ImemSbIsControlHi] && !sb[ImemSbNativeSerializeHi];
       slot2_start_valid_lo =
           sb[ImemSbIsCompressedLo] ||
           !(sb[ImemSbNativeSerializeLo] || native_fp_compute_lo);
@@ -862,6 +867,8 @@ package riscv_pkg;
       sb[ImemSbAllowsSlot2AfterHi] = allows_slot2_after_hi;
       sb[ImemSbSlot2StartValidLo] = slot2_start_valid_lo;
       sb[ImemSbSlot2StartValidHi] = slot2_start_valid_hi;
+      sb[ImemSbSlot2StartNonctrlLo] = slot2_start_valid_lo && !sb[ImemSbIsControlLo];
+      sb[ImemSbSlot2StartNonctrlHi] = slot2_start_valid_hi && !sb[ImemSbIsControlHi];
 
       // Only a low-halfword RVC has slot 2 in the same word, allowing full
       // eligibility predecode. Other shapes still need the next word's size

@@ -36,12 +36,12 @@ TASK = ROOT / "sim_build/fetch_queue_refinement"
 REFERENCE = "2c162d85ef7d04c591f8a1238ab6e58685209bc7"
 QUEUE = "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv"
 IF = "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv"
-# Keep fetch suppression in both sides while comparing queue encodings.
-FETCH_SUPPRESSION_REFERENCE = "6304d913bd2a41b7ed9268432f7e81ec2f125de2"
-SHORT_WINDOW_REFERENCE = "0ada53f595328d074d83c487d42dd1b1cb53c904"
+# Combine the scalar queue consumer with the split-provider IF interface.
+FRONTEND_REFERENCE = "b37a2c4231c082beda1fcba1c59ea32effd6c35b"
+SCALAR_DRAIN_REFERENCE = "0ada53f595328d074d83c487d42dd1b1cb53c904"
 REFERENCE_BY_PATH = {
-    IF: SHORT_WINDOW_REFERENCE,
-    "hw/rtl/cpu_top/frost_hart.sv": FETCH_SUPPRESSION_REFERENCE,
+    IF: FRONTEND_REFERENCE,
+    "hw/rtl/cpu_top/frost_hart.sv": FRONTEND_REFERENCE,
 }
 sys.path.insert(0, str(ROOT / "tests"))
 from test_yosys_equivalence import (  # noqa: E402
@@ -61,18 +61,51 @@ def git_source(path):
         ["git", "show", f"{reference}:{path}"], cwd=ROOT
     ).decode()
     if path == IF:
-        # Apply the same fall-through policy to the scalar drain reference
-        # and compare it against the prepared, projected queue controls.
+        scalar = subprocess.check_output(
+            ["git", "show", f"{SCALAR_DRAIN_REFERENCE}:{IF}"], cwd=ROOT
+        ).decode()
+        # Keep the reference scalar queue instance and full-parcel drain.
+        # The registered window certificate governs availability on both sides.
+        for begin, end in (
+            ("  logic [2:0] q_pop_count;", "  // Derive drain availability"),
+            ("  parcel_t view0,", "  wire _unused_if ="),
+        ):
+            source = (
+                source[: source.index(begin)]
+                + scalar[scalar.index(begin) : scalar.index(end)]
+                + source[source.index(end) :]
+            )
+        # Both consumers take arbitrary memory predecode bits. rvc_predecode
+        # checks the encoding separately against the raw parcel decode.
+        a = source.index("  // Reuse predecoded hw_is_indirect")
+        b = source.index("  // Walk instruction boundaries", a)
+        source = (
+            source[:a]
+            + """  logic [3:0] cond_branch;
+  for (genvar h = 0; h < 4; h++) begin : gen_classes
+    localparam int Base = (h / 2) * riscv_pkg::ImemSidebandWidth + h % 2;
+    assign hw_is_control[h] = i_instr_sideband[Base+riscv_pkg::ImemSbIsControlLo];
+    assign cond_branch[h] = i_instr_sideband[Base+riscv_pkg::ImemSbCondBranchLo];
+  end
+"""
+            + source[b:]
+        )
+        source = source.replace("ImemSbSlot2StartValid", "ImemSbSlot2StartNonctrl")
+        source = re.sub(r"\bslot2_start_valid\b", "slot2_start_nonctrl", source)
         edits = [
+            (
+                "(f1_src_btb_comp ? btb_ctrl_comp : btb_ctrl_nat)",
+                "hw_is_control[f1_btb_pos]",
+            ),
             (
                 "res.allows_slot2_after = p_allows_s2;",
                 "res.allows_slot2_after = p_allows_s2 || "
-                "(riscv_pkg::PairBranchFallthrough && riscv_pkg::imem_cond_branch(p_raw) && "
+                "(riscv_pkg::PairBranchFallthrough && cond_branch[p_hw_idx] && "
                 "!(f1_req_q.btb_taken && f1_req_q.btb_pos == p_hw_idx));",
             ),
             (
-                "s2_have_bytes && !s2_fault && s2_p.slot2_start_valid;",
-                "s2_have_bytes && !s2_fault && s2_p.slot2_start_valid && "
+                "s2_have_bytes && !s2_fault && s2_p.slot2_start_nonctrl;",
+                "s2_have_bytes && !s2_fault && (s2_p.slot2_start_nonctrl || s2_p.is_control) && "
                 "!(s1_p.is_control && s2_p.is_control);",
             ),
             (
@@ -91,15 +124,9 @@ def git_source(path):
                 "kill_transient = s1_fault || (s1_p.allows_slot2_after",
                 "kill_transient = s1_fault || (!s1_p.is_control && s1_p.allows_slot2_after",
             ),
-            ("  immu #(\n", "  logic immu_line_after_ok;\n  immu #(\n"),
             (
-                ".o_line_after_ok(o_fetch_line_after_ok)",
-                ".o_line_after_ok(immu_line_after_ok)",
-            ),
-            (
-                "  assign o_fetch_pa_hold = 1'b0;",
-                "  assign o_fetch_line_after_ok = immu_line_after_ok && !i_fetch_trap_hold;\n"
-                "  assign o_fetch_pa_hold = 1'b0;",
+                "!s2_p.slot2_start_nonctrl;",
+                "!(s2_p.slot2_start_nonctrl || s2_p.is_control);",
             ),
         ]
         for before, after in edits:
@@ -743,9 +770,7 @@ endmodule
             path: REFERENCE_BY_PATH.get(path, REFERENCE)
             for path in ([QUEUE, IF] if actual or integrated else [QUEUE])
         },
-        reference_if_suppression=FETCH_SUPPRESSION_REFERENCE
-        if actual or integrated
-        else None,
+        reference_scalar_drain=SCALAR_DRAIN_REFERENCE if actual or integrated else None,
         paired_state_bits=len(paired),
         related_gold_bits=len(free[0]),
         related_gate_bits=len(free[1]),
