@@ -21,13 +21,22 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
+from ..fp_boundaries import (
+    FUSED_SIGNS,
+    Case,
+    Coverage,
+    Format,
+    arithmetic_cases,
+    boundary_rng,
+    conversion_cases,
+    residual_cases,
+)
 from .test_vec_fcvt import fp_value
 from .test_vec_fp_exec import allowed, element, geometry
 
 
-@cocotb.test()
-async def mixed_returns(dut: Any) -> None:
-    """Keep several formats and units live while checking every returned bit."""
+async def reset_lane(dut: Any) -> None:
+    """Start the lane clock and clear all requests."""
     Clock(dut.i_clk, 10, unit="ns").start()
     for name in (
         "i_valid",
@@ -49,6 +58,12 @@ async def mixed_returns(dut: Any) -> None:
     for _ in range(3):
         await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
+
+
+@cocotb.test()
+async def mixed_returns(dut: Any) -> None:
+    """Keep several formats and units live while checking every returned bit."""
+    await reset_lane(dut)
     rng = random.Random(983217)
     names = [
         "add",
@@ -293,3 +308,108 @@ async def mixed_returns(dut: Any) -> None:
         guard_waits,
         len(iterative_forms),
     )
+
+
+def lane_request(case: Case) -> tuple[dict[str, int], int, tuple[int, int]]:
+    """Encode a lane operation and predict its return slot and SoftFloat result."""
+    sw, dw = case.width, case.dest or case.width
+    sew = min(sw, dw)
+    name = case.op
+    b, c = case.b, case.c
+    if case.dest:
+        kind = {"f2i": 3, "i2f": 4, "f2f": 5}[name]
+        op = 0
+        base = 8 if sw < dw else 16 if sw > dw else 0
+        sub = {"f2i": 0, "i2f": 2, "f2f": 4}[name] + int(case.signed or case.rm == 5)
+        name = f"cvt{base + sub}"
+        assert allowed(name, sew) and geometry(name, sew)[:2] == (sw, dw)
+        delay = {3: 7, 4: 9, 5: 10}[kind]
+    elif name in ("div", "sqrt"):
+        kind, op = 2, int(name == "sqrt")
+        delay = Format(sw).frac + 13
+    elif name in ("class", "min", "max"):
+        kind, op = 1, {"class": 8, "min": 3, "max": 4}[name]
+        delay = 3
+    else:
+        kind, op = 0, 0 if name in FUSED_SIGNS else {"mul": 1, "add": 2}[name]
+        delay = 16 if dw == 16 else 8
+        if name == "add":
+            # The lane routes the second operand to C in the FMA unit.
+            b, c = c, b
+    np, na = FUSED_SIGNS.get(name, (0, 0))
+    pins = dict(
+        i_kind=kind,
+        i_op=op,
+        i_neg_prod=np,
+        i_neg_add=na,
+        i_aw=sw.bit_length() - 4,
+        i_bw=sew.bit_length() - 4,
+        i_dw=dw.bit_length() - 4,
+        i_signed=int(case.signed),
+        i_rm=case.rm,
+        i_a=case.a,
+        i_b=b,
+        i_c=c,
+    )
+    expected = element(name, sew, case.a, b, c, case.rm)
+    if sw == 32 and name == "sqrt" and case.a == 1:
+        assert expected == (0x1A3504F4 if case.rm == 3 else 0x1A3504F3, 1)
+    if case.group == "quarter" and case.rm == 0:
+        assert expected == (Format(dw).n | ((case.a >> (sw - 1)) << (dw - 1)), 1)
+    return pins, delay, expected
+
+
+@cocotb.test()
+async def test_fp_boundaries(dut: Any) -> None:
+    """Check every boundary on a real launch and its independently timed return."""
+    await reset_lane(dut)
+    cases = conversion_cases(vector=True)
+    for width in (16, 32, 64):
+        cases.extend(arithmetic_cases(width))
+        cases.extend(residual_cases(width))
+        fmt = Format(width)
+        for nan in fmt.nans():
+            cases.append(Case("class", "class", width, 0, nan))
+            for op in ("min", "max"):
+                cases.append(Case("select", op, width, 0, nan, fmt.one))
+                cases.append(Case("select", op, width, 0, fmt.one, nan))
+    coverage = Coverage(dut, cases)
+    boundary_rng(dut).shuffle(cases)
+
+    pending: dict[int, tuple[Case, tuple[int, int]]] = {}
+    cycle = 0
+
+    async def step(issue: Case | None = None) -> None:
+        nonlocal cycle
+        dut.i_valid.value = issue is not None
+        await RisingEdge(dut.i_clk)
+        if issue is not None:
+            assert int(dut.o_ready.value), (cycle, issue)
+            coverage.accept(issue)
+        await ReadOnly()
+        assert int(dut.o_valid.value) == int(cycle in pending), (cycle, pending)
+        if cycle in pending:
+            returned, expected = pending.pop(cycle)
+            actual = int(dut.o_result.value), int(dut.o_flags.value)
+            coverage.compare(returned, actual, expected)
+        await FallingEdge(dut.i_clk)
+        cycle += 1
+
+    for case in cases:
+        pins, delay, expected = lane_request(case)
+        iterative = case.op in ("div", "sqrt")
+        # Keep returns strictly ordered. An iterative operation owns the
+        # lane exclusively, including its launch and return cycles.
+        while pending and (iterative or cycle + delay <= max(pending)):
+            await step()
+        for pin, value in pins.items():
+            getattr(dut, pin).value = value
+        pending[cycle + delay] = case, expected
+        await step(case)
+        if iterative:
+            while pending:
+                await step()
+    while pending:
+        await step()
+    await step()
+    coverage.finish()

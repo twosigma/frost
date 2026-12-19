@@ -1,0 +1,27 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 10
+cover: mode cover
+cover: depth 14
+timeout 90
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top cache_walk_order_formal --single-unit -DSYNTHESIS walker_coherence_sequencer.sv cache_walk_order_formal.sv
+hierarchy -top cache_walk_order_formal
+script free_undefined.ys
+prep -top cache_walk_order_formal -flatten
+select -assert-count 14 t:$check r:FLAVOR=assert %i
+select -assert-count 2 t:$check r:FLAVOR=cover %i
+select -assert-count 3 t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/lib/cache/walker_coherence_sequencer.sv
+cache_walk_order_formal.sv
+free_undefined.ys
