@@ -3254,10 +3254,13 @@ programs, choose `complete` and leave `slice` empty. The image build,
 one simulator build per width, the complete vector shards and the
 campaign report run. To compare directed integer corners with Spike, enable
 `integer_corners` with `campaign` at `rotation` and `slice` empty. At each
-of VLEN 128, 256 and 512, one DDR shard runs eight `vasub` and `vasubu`
-programs and another runs six signed `vnclip.wi`, `vnclip.wv` and
-`vnclip.wx` programs. Each shard uses a fresh Verilator build and a
-flipped-expectation control.
+of VLEN 128, 256 and 512, three DDR shards run eight `vasub` and `vasubu`
+programs, six signed `vnclip.wi`, `vnclip.wv` and `vnclip.wx` programs, and
+ten unsigned `vsaddu.vi`, `vsaddu.vv`, `vsaddu.vx`, `vssubu.vv` and
+`vssubu.vx` programs. Each shard uses a fresh Verilator build and a
+flipped-expectation control. Run `pytest tests/test_riscv_vector_tests.py
+-k integer_corner_unsigned_saturation` in the image to check all 96 Spike
+results per unsigned program at both e64,m1 and e8,mf8.
 
 Each manual vector dispatch gets its own concurrency group and skips
 regular CI jobs, including lint, fast Python tests,

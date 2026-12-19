@@ -960,6 +960,12 @@ SIGNED_CLIPS = {
     for geometry in ("wide", "fractional")
 }
 
+UNSIGNED_SATURATION = {
+    f"{form}_{geometry}"
+    for form in ("vsaddu_vi", "vsaddu_vv", "vsaddu_vx", "vssubu_vv", "vssubu_vx")
+    for geometry in ("wide", "fractional")
+}
+
 
 def test_integer_corner_dispatch(tmp_path: Path) -> None:
     """Exercise the dispatch selector and audit every (VLEN, stem) exactly once."""
@@ -1000,10 +1006,13 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
     assert key == "matrix"
     rows = json.loads(data)["include"]
     assert all(r["mode"] == "corners" and r["tests"] for r in rows)
+    expected_shards = {
+        "averaging-subtract": AVERAGING_SUBTRACTIONS,
+        "signed-clip": SIGNED_CLIPS,
+        "unsigned-saturation": UNSIGNED_SATURATION,
+    }
     assert Counter((r["vlen"], r["part"]) for r in rows) == Counter(
-        (width, part)
-        for width in SUPPORTED_VLENS
-        for part in ("averaging-subtract", "signed-clip")
+        (width, part) for width in SUPPORTED_VLENS for part in expected_shards
     )
     job = jobs["test-rvv"]
     steps = job["steps"]
@@ -1012,10 +1021,7 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
     for row in rows:
         assert 0 < row["step_minutes"]
         assert row["job_minutes"] == setup + row["step_minutes"] + 5 <= 360
-        expected = (
-            SIGNED_CLIPS if row["part"] == "signed-clip" else AVERAGING_SUBTRACTIONS
-        )
-        assert set(row["tests"].split()) == expected
+        assert set(row["tests"].split()) == expected_shards[row["part"]]
 
     from ci_sim_plan import plan
 
@@ -1027,19 +1033,19 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
         }
     }
     selected = [(r["vlen"], name) for r in rows for name in r["tests"].split()]
+    all_names = {name for names in expected_shards.values() for name in names}
+    expected = Counter((width, name) for width in SUPPORTED_VLENS for name in all_names)
 
     def check_union(actual: list[tuple[int, str]]) -> None:
-        expected = Counter(
-            (width, name)
-            for width in SUPPORTED_VLENS
-            for name in AVERAGING_SUBTRACTIONS | SIGNED_CLIPS
-        )
         assert Counter(actual) == expected, "missing or repeated integer corner"
 
     check_union(selected)
-    for broken in (selected[1:], selected + selected[:1]):
-        with pytest.raises(AssertionError, match="missing or repeated integer corner"):
-            check_union(broken)
+    for i, identity in enumerate(selected):
+        for broken in (selected[:i] + selected[i + 1 :], selected + [identity]):
+            with pytest.raises(
+                AssertionError, match="missing or repeated integer corner"
+            ):
+                check_union(broken)
     assert job["env"]["CORNER_TESTS"] == "${{ matrix.tests }}"
     checkout = "sw/apps/riscv_tests/riscv-tests"
     assert any(
@@ -1079,6 +1085,11 @@ def test_integer_corner_filter() -> None:
         corners.programs(["vasub_vv"])
     with pytest.raises(ValueError, match="duplicate"):
         corners.programs(["vasub_vv_wide"] * 2)
+    assert set(corners.programs(sorted(UNSIGNED_SATURATION))) == UNSIGNED_SATURATION
+    with pytest.raises(ValueError, match="unknown"):
+        corners.programs(["vsaddu_vi"])
+    with pytest.raises(ValueError, match="duplicate"):
+        corners.programs(["vssubu_vx_fractional"] * 2)
 
 
 @needs_suite
@@ -1114,6 +1125,77 @@ def test_integer_corner_references(tmp_path: Path, vlen: int) -> None:
                     b"".join(int(w, 16).to_bytes(8, "little") for w in words)
                     == expected
                 )
+
+
+@needs_suite
+@pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
+@pytest.mark.parametrize("name", sorted(UNSIGNED_SATURATION))
+def test_integer_corner_unsigned_saturation(
+    tmp_path: Path, vlen: int, name: str
+) -> None:
+    """Check all 96 Spike results against unsigned arithmetic with clamping."""
+    import test_vector_integer_corners as corners
+
+    assert corners.prepare(tmp_path, vlen, [name]) == [name]
+    (path,) = (tmp_path / "stage2").glob("*.S")
+    assert path.stem == name
+    (row,) = json.loads((tmp_path / "manifest.json").read_text())
+    form = name.rsplit("_", 1)[0].replace("_", ".")
+    fractional = name.endswith("_fractional")
+    sew = 8 if fractional else 64
+    assert (row["name"], row["form"], row["vlen"]) == (name, form, vlen)
+    assert (row["sew"], row["lmul"]) == (sew, "mf8" if fractional else "m1")
+    assert f"_zvl{vlen}b_" in row["spike_isa"]
+    text = path.read_text()
+    cases = text.split("vs1r.v v24, (a0)\n")[1:]
+    assert len(cases) == row["cases"] == 96
+
+    # Use the boundary inputs at SEW independently of the generator's
+    # encoded operands. The last pair wraps to (1, 1) before arithmetic.
+    high = 1 << (sew - 1)
+    limit = (1 << sew) - 1
+    pairs = [
+        (high, high),
+        (high, limit),
+        (limit, 0),
+        (limit, sew - 1),
+        (3, 1),
+        (1, 1),
+        (0, 1),
+        (high - 1, 1),
+        (0, limit),
+        (high, 1),
+        (limit, 1),
+        (1, 1),
+    ]
+    size = sew // 8
+    for index, case in enumerate(cases):
+        a, b = pairs[index % 12]
+        if form == "vsaddu.vi":
+            # Sign-extend the five-bit immediate, then interpret it as unsigned.
+            b = ((b & 15) - (b & 16)) & limit
+        raw = a - b if form.startswith("vssubu.") else a + b
+        value = min(limit, max(0, raw))
+        sat = int(value != raw)
+        # Both geometries have VLEN/64 lanes. Mask 0x55 leaves odd lanes
+        # unchanged, and the fractional tail retains the same preload.
+        even = value.to_bytes(size, "little")
+        odd = b"\xa5" * size if index // 12 % 2 else even
+        expected = ((even + odd) * (vlen // 128)).ljust(vlen // 8, b"\xa5")
+        words = re.findall(r"t0, (0x[0-9a-f]+), ld t0,", case)
+        actual = b"".join(int(w, 16).to_bytes(8, "little") for w in words)
+        assert actual == expected, f"v24 case {index}"
+        assert f"t0, {sat:#x}, csrr t0, vxsat)" in case, f"vxsat case {index}"
+    result = run_on_spike(tmp_path, name, vlen)
+    assert result.passed, result.message
+    for check, replacement in (
+        ("ld t0, 0(a0)", "nop"),
+        ("csrr t0, vxsat", "nop"),
+        (", v0.t", ""),
+    ):
+        path.write_text(text.replace(check, replacement, 1))
+        with pytest.raises(ValueError, match="incomplete Spike checks"):
+            corners.check_add_sub(path, form, fractional, vlen)
 
 
 @needs_suite
