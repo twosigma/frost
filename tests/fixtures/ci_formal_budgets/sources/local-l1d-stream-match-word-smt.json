@@ -1,0 +1,6 @@
+{
+  "local-l1d-stream-match-word-smt": {
+    "measurement": "Pytest call duration in seconds and sampled cgroup peak in bytes.",
+    "description": "Fresh passing eight-endpoint L1D read-match induction on the pinned image on 2026-12-18. Boolector used word-level comparisons at depth 2. The budget retains the larger 70-second observation."
+  }
+}

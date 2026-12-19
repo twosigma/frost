@@ -1477,10 +1477,13 @@ combining five bounded loop assertions into named universal reductions). The
 scripted and no-store stream control BMCs retain 242 assertions, and the
 payload tasks retain the complementary five. The free-input, stores-enabled
 depth-32 check uses the independently proved prefetch-conflict and
-read-to-store match identities. It partitions the 242 assertions into six
-disjoint tasks in parallel jobs. `coh_l1d_stream_free_ep_bmc` checks pairwise
-live-endpoint distinctness (1). `coh_l1d_stream_free_store_bmc` checks store
-head, probe exclusion and yield (10). `coh_l1d_stream_free_store_acq_bmc`
+read-to-store match identities. The eight-endpoint
+`coh_l1d_rd_match_stream_prove` keeps word-level comparisons for Boolector
+and proves the registered match identity by two-step induction with the
+initial reset assumption. The depth-32 check partitions the 242 assertions
+into six disjoint tasks in parallel jobs. `coh_l1d_stream_free_ep_bmc` checks
+pairwise live-endpoint distinctness (1). `coh_l1d_stream_free_store_bmc`
+checks store head, probe exclusion and yield (10). `coh_l1d_stream_free_store_acq_bmc`
 checks store endpoint, acquisition and launch (10).
 `coh_l1d_stream_free_grant_bmc` checks grants, snapshots and probes (13).
 `coh_l1d_stream_free_data_bmc` checks read, hit-path, shadow and insert-lookup
@@ -2790,7 +2793,7 @@ checks the queue with deferred L0 store writes. `Load queue` and
 | `lq_capture_pins` | Capture-class, in-flight-mask, bypass-source, entry-release, staged-match, ring-gather and candidate-source choices equal independent Boolean references for every pin-input combination; portable and primitive implementations |
 | `lq_result_valid` | Every entry's result-valid next-state wire and register D equal the completion and allocation reference equations for arbitrary current state and inputs at depths 4, 8, and 16. Eight-entry tasks also cover disabling either or both of forwarding and L0 completion, and the primitive LUT implementations. Acceptance implies not-drop through the DUT producer equations. RAM outputs and register state are unconstrained; the DUT supplies all combinational control relationships |
 | `lq_result_pins` | Local-completion, response-acceptance and allocation LUT INITs and portable equations equal independent references for every pin-input combination |
-| `lq_state_pins` | Compares the portable and Xilinx production load queues at shared, unconstrained inputs to four logic cones with a 512-entry Normal-memory L0 and probe launch enabled. Checks all 64 CDB mux bits continuously, SQ control and cached-slot invalidation/LR flags after reset, and the unreset SQ index and metadata after the first enabled capture (induction depth 3). Covers a held index while a probe invalidates one slot and launch clears another (depth 6). The `load_queue_probe_inval` cocotb test checks admission through the connected queue. |
+| `lq_state_pins` | Compares the portable and Xilinx production load queues at shared, unconstrained inputs to four logic cones with a 512-entry Normal-memory L0 and probe launch enabled. Checks all 64 CDB mux bits continuously, SQ control and cached-slot invalidation/LR flags after reset, and the unreset SQ index and metadata after the first enabled capture (induction depth 3). A launch's fill conflict (a same-sector buffered or pushed store, or a same-edge L0 invalidation), which seeds its slot's invalidation bit, is one more shared input. Covers a held index while a probe invalidates one slot and a launch without a conflict clears another, and a launch with a conflict setting its slot's bit (depth 6). The `load_queue_probe_inval` cocotb test checks admission through the connected queue. |
 | `lq_sector_copy` | The staged load's registered sector and holder matches equal its entry's registered matches at `sq_check_idx` after every edge, from any state, for arbitrary takes, raw address matches and stored sectors; candidate source/index and entry/staged match producers remain connected; portable and FDRE index cells; unbounded |
 | `lq_replace_select` | The staging register's replacement decision equals the reference ROB-head and ring-position comparison at depths 4, 8, and 16 with arbitrary payload RAM and L0 cache outputs |
 | `lq_response_bypass` | The load-response bypass pulse equals the reference pulse qualified by full acceptance; the separate partial-flush guard makes the reference's age comparison redundant. The address write selects the last matching entry on a valid update. The early issue tag advances exactly when the completion stage takes a result. Both response trackers detect the same store overlap before and after selecting the drain address |

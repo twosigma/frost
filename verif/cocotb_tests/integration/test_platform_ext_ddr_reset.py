@@ -33,6 +33,7 @@ async def _boot(
     initial: dict[int, int],
     *,
     cpu_clock: Clock | None = None,
+    ddr_line_bytes: int = 64,
 ) -> AxiSlaveMemory:
     for port, pins in (
         (
@@ -52,7 +53,12 @@ async def _boot(
             getattr(dut, f"i_ext_{port}_{pin}").value = Immediate(0)
     image = [(4 * pc, word) for pc, word in enumerate(words)]
     ram = await _start_dma(
-        dut, dut.i_cpu_clk, cpu_clock=cpu_clock, image=image, reset_ddr=True
+        dut,
+        dut.i_cpu_clk,
+        cpu_clock=cpu_clock,
+        image=image,
+        reset_ddr=True,
+        ddr_line_bytes=ddr_line_bytes,
     )
     ram.mem.clear()
     ram.mem.update(initial)

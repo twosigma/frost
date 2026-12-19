@@ -202,19 +202,19 @@ async def _delay_release(trace: _Trace) -> None:
     assert all(line.replied is not None for line in trace.lines[:-1]), (
         f"cover: earlier line replies did not precede the withheld Release: {trace.lines}"
     )
-    # Stall the U handshake at both endpoints. The real home has completed
-    # the data operation and accepted C, and keeps its selected U live.
-    home.i_u_ready.value = Force(0)
-    ingress.i_u_valid.value = Force(0)
+    # Drive backpressure at the ingress READY output so the home and the
+    # completion reserve see the same U handshake while the offer is held.
+    ingress.o_u_ready.value = Force(0)
     try:
         for _ in range(STALL_CYCLES):
             await RisingEdge(clk)
             assert int(home.o_u_valid.value) and int(home.o_u.value) == packet, (
                 "home changed its held Release"
             )
-            assert not int(home.i_u_ready.value) and not int(ingress.i_u_valid.value), (
-                "cover: the selected Release was not held at the home"
+            assert int(ingress.i_u_valid.value) and int(ingress.i_u.value) == packet, (
+                "ingress lost the held Release"
             )
+            assert not int(ingress.o_u_ready.value) and not int(home.i_u_ready.value)
             assert trace.lines[-1].replied is None
         trace.dut._log.info(
             "DMA_RELEASE_HOLD addr=%#x id=%d WLAST=%d hold=%d cycles earlier_replies=%s",
@@ -226,8 +226,7 @@ async def _delay_release(trace: _Trace) -> None:
         )
     finally:
         await FallingEdge(clk)
-        home.i_u_ready.value = Release()
-        ingress.i_u_valid.value = Release()
+        ingress.o_u_ready.value = Release()
 
 
 async def _accept_b(trace: _Trace, resp: int) -> None:
@@ -324,7 +323,9 @@ async def b_visibility_after_delayed_release(dut: Any, error: bool) -> None:
     addr = DDR_BASE + offset
     assert addr % 128 == 0 and int(dut.L2_LINE_BYTES.value) == LINE_BYTES
     seed = bytes(range(LINES * LINE_BYTES))
-    ram = await _boot(dut, [enc_j(0, 0)], dict(enumerate(seed, offset)))
+    ram = await _boot(
+        dut, [enc_j(0, 0)], dict(enumerate(seed, offset)), ddr_line_bytes=LINE_BYTES
+    )
     dma = PackedExtDmaDriver(dut)
     # Warm the first three lines. The partial last beat needs a real DDR
     # fill, which also provides the end-to-end error injection point.
