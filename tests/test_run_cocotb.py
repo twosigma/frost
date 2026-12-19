@@ -7063,6 +7063,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         required_cases=("test_l2_slot_parallelism",),
     ),
     # Debug transport and debug module.
+    "jtag_tap": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_jtag_tap",
+        hdl_toplevel_module="jtag_tap",
+        description="TAP transitions, five-high reset, IR and DR scans, bypass and falling-edge TDO",
+        required_cases=("tap_scans",),
+        unit_shard="h",
+    ),
     "dtm_core": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_dtm_core",
         hdl_toplevel_module="dtm_core",
@@ -7079,7 +7086,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "debug_slice_writer": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_slice_writer",
         hdl_toplevel_module="debug_slice_writer",
-        description="Mirror capture, loader collisions, queued writes and reset during drain",
+        description="Mirror capture, loader collisions, FIFO wrap, completion crossing and reset during drain",
         verilator_extra_args=("--assert",),
     ),
     "debug_module": CocotbRunConfig(
@@ -7202,10 +7209,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("-GDEPTH=128", "-GALMOST_FULL_MARGIN=64"),
     ),
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.test_uart_tx",
+            hdl_toplevel_module="uart_tx",
+            description=f"UART TX pin timing, adjacent bytes and reset at {hz // 115200} clocks per bit",
+            verilator_extra_args=(f"-GCLK_FREQ_HZ={hz}",),
+            required_cases=("transmit_frames",),
+            unit_shard="h",
+        )
+        for name, hz in (("uart_tx_min", 115200), ("uart_tx", 322265625 // 4))
+    },
     "uart_rx_backpressure": CocotbRunConfig(
         python_test_module="cocotb_tests.test_uart_rx_backpressure",
         hdl_toplevel_module="uart_rx",
-        description="UART RX backpressure, break duration, clear and recovery",
+        description="UART RX phase and baud offsets, framing, backpressure, break duration, clear and recovery",
         unit_shard="g",
         verilator_extra_args=("-GCLK_FREQ_HZ=1843200",),
     ),
@@ -7386,6 +7404,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GADDR_WIDTH=37",
             '"-GAPERTURE_BYTES=64\'h1000000000"',
         ),
+    ),
+    "dma_test_engine_axi": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_dma_test_engine_axi",
+        hdl_toplevel_module="dma_test_engine_axi",
+        description="DMA AXI line and burst byte lanes, independent channel stalls and R/B errors",
+        required_cases=("dma_axi_transfers",),
+        verilator_extra_args=("--assert", "+define+FROST_SIM_ASSERTIONS"),
+        unit_shard="h",
     ),
     "dma_test_engine_wide": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_dma_test_engine_wide",
@@ -8367,6 +8393,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for harts in range(1, 5)
     },
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.imsic.test_decode",
+            hdl_toplevel_module="imsic_decode",
+            description=f"Registered MSI delivery, byte orders and rejections at {harts} harts and {ids} IDs",
+            verilator_extra_args=(f"-GNUM_HARTS={harts}", f"-GNUM_IDS={ids}"),
+            required_cases=("registered_stores",),
+            unit_shard="h",
+        )
+        for name, harts, ids in (
+            ("imsic_decode", 3, 191),
+            ("imsic_decode_limits", 4, 2047),
+        )
+    },
     "imsic_predecode_alignment": CocotbRunConfig(
         python_test_module="cocotb_tests.imsic.test_predecode",
         hdl_toplevel_module="imsic_predecode_harness",
@@ -8375,7 +8415,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "interrupt_boundaries": CocotbRunConfig(
         python_test_module="cocotb_tests.test_interrupt_boundaries",
         hdl_toplevel_module="frost",
-        description="RV64 IMSIC pages, claims, indirect selectors, predecode and machine timer edges",
+        description="RV64 IMSIC pages, subword and misaligned stores, claims, indirect selectors, predecode and machine timer edges",
     ),
     "timer_compare_steps_3": CocotbRunConfig(
         python_test_module="cocotb_tests.test_interrupt_boundaries",
