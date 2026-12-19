@@ -163,6 +163,9 @@ def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
     assert artifacts["coverage-job-test-verilator-154"] == (
         "test-verilator / Unit Tests G / bram"
     )
+    assert artifacts["coverage-job-test-verilator-155"] == (
+        "test-verilator / Unit Tests H / bram"
+    )
 
 
 @pytest.mark.parametrize("toggle", [False, True])

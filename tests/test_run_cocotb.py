@@ -7479,6 +7479,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GMEM_RESPONSE_ERRORS=1",
         ),
     ),
+    "cpu_top_vector_store_routes": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_vector_store_routes",
+        hdl_toplevel_module="cpu_top",
+        unit_shard="h",
+        description=(
+            "Vector store admission and scalar readback across direct and buffered "
+            "cached store drains"
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GVECTOR=1",
+            "-GVLEN=128",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
     "cpu_top_vec_ff_irq": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_cpu_top_vec_ff_irq",
         unit_shard="d",
@@ -9471,7 +9491,7 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in jobs A through G.
+# CI runs the unit benches in jobs A through H.
 # A registry entry can select a job with unit_shard. The sets below assign
 # B through E for other benches, and the remaining benches run in A. The fast
 # shard check uses fixtures/ci_unit_budgets.json to keep each plan below 288

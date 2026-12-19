@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[wfi_commit_guard_cover]": {
     "seconds": 40.0,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 362164224,
+    "memory_source": "local-wfi-atomic-covers",
     "previous_measurements": [
       {
         "seconds": 11.02,
@@ -38,6 +40,10 @@
       {
         "seconds": 40.0,
         "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 32.308,
+        "source": "local-wfi-atomic-covers"
       }
     ],
     "peak_bytes": 298192896

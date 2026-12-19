@@ -1120,6 +1120,17 @@ on alternate cycles with no overlap, every sample blocks S but no M
 source survives to its take edge. That pattern can hold an armed S
 interrupt until one M level persists or a sample has no M request.
 
+The simulation watchdog checks for a take, raw head retirement, or withdrawal
+of the armed request. It reports a stall on the 4,096th consecutive sample with
+a live pick, the trap drain empty, and any admitted scalar, coherent,
+misaligned or vector work serviced. A deferred atomic owes no result. After a
+single step completes, the watchdog excludes the next scalar head, including
+an atomic, while debug entry is pending. It samples service independently of
+the shield outputs, so a shield left asserted after service can still time out.
+With `FROST_SIM_ASSERTIONS`, the diagnostic follows the simulator's runtime
+assertion setting. The device shield also has its own
+[drain and service watchdog](tomasulo/load_queue/README.md#device-read-interrupt-shield).
+
 The cycle after a CSR write refreshes that sample before any M or S
 interrupt can enter. A write to `mireg` or `sireg` or a claim through
 `mtopei` or `stopei` extends the refresh by one cycle. The IMSIC registers

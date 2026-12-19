@@ -1,0 +1,8 @@
+{
+  "local-l1d-zero-schedule": {
+    "description": "Passing scheduled L1D zero tasks in the pinned container with one task per container and no proof reuse. Cover seconds are the largest of standalone wall, SBY elapsed clock and SBY process time. The BMC records the CI runner's pytest task duration. peak_bytes is the container memory.peak.",
+    "sby_sha256": {
+      "coherence_l1d": "0fa99c452a2800b90c17dbecfddf2ef11a15471ef1a202c24587c7942360b296"
+    }
+  }
+}
