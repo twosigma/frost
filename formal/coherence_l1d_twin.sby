@@ -53,6 +53,10 @@ multi: select -assert-count 623 t:$anyseq
 stream: select -assert-count 679 t:$anyseq
 line32: select -assert-count 679 t:$anyseq
 autoname t:$anyseq
+# Name the combinational read-flag terms after pairing the free cells.
+select -assert-min 1 w:$*coherence_read_flags.sv*
+select -assert-none n:$*coherence_read_flags.sv* t:$anyseq %i
+autoname n:$*coherence_read_flags.sv*
 rename -top gold
 design -stash gold
 design -reset
@@ -95,6 +99,10 @@ multi: select -assert-count 725 t:$anyseq
 stream: select -assert-count 781 t:$anyseq
 line32: select -assert-count 781 t:$anyseq
 autoname t:$anyseq
+# Name the combinational read-flag terms after pairing the free cells.
+select -assert-min 1 w:$*coherence_read_flags.sv*
+select -assert-none n:$*coherence_read_flags.sv* t:$anyseq %i
+autoname n:$*coherence_read_flags.sv*
 rename -top gate
 design -stash gate
 design -reset

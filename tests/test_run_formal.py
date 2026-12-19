@@ -11643,11 +11643,14 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         },
     ),
     "coherence_l1d_twin": (
-        "the two autoname passes pair free cells before equiv_simple, which reads undefined bits as zero",
+        "pair free cells and name the read-flag terms in both forms "
+        "before equiv_simple reads undefined bits as zero",
         {
             "l1d_twin_single l1d_twin_multi l1d_twin_stream l1d_twin_line32": [
                 "autoname t:$anyseq",
+                "autoname n:$*coherence_read_flags.sv*",
                 "autoname t:$anyseq",
+                "autoname n:$*coherence_read_flags.sv*",
                 "equiv_simple",
             ],
         },
@@ -12356,6 +12359,11 @@ DBQ_TWIN_PARAMETERS = (
     "chparam -set WIDTH 8 -set SHADOW_WIDTH 3 -set SPLIT_SHADOW_STALL 1 "
     "-set STALL_LATE_COPIES 4 decoded_bundle_queue"
 )
+L1D_READ_FLAG_POINTS = (
+    "select -assert-min 1 w:$*coherence_read_flags.sv*",
+    "select -assert-none n:$*coherence_read_flags.sv* t:$anyseq %i",
+    "autoname n:$*coherence_read_flags.sv*",
+)
 HIDE_FUNC_AND_LOOP_TEMPS = ("w:*$func$*", "w:*$fordecl_block$*")
 HOME_ENGINE_TWIN_GOLD = (
     "read -sv -D SYNTHESIS coherence_pkg.sv coherence_home_engine.sv",
@@ -12911,6 +12919,7 @@ TWIN_COMPARISONS = {
         gate_only_free=158,
         equiv_free=60,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
@@ -12934,6 +12943,7 @@ TWIN_COMPARISONS = {
         gate_only_free=157,
         equiv_free=48,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
@@ -12957,6 +12967,7 @@ TWIN_COMPARISONS = {
         gate_only_free=160,
         equiv_free=7,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
@@ -12980,6 +12991,7 @@ TWIN_COMPARISONS = {
         gate_only_free=160,
         equiv_free=7,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
@@ -15506,6 +15518,27 @@ DONT_CARE_MUTATIONS: list[tuple[str, str, tuple[tuple[str, str], ...]]] = [
         "flag",
         "decoded_bundle_queue_twin",
         (("autoname t:$anyseq\nrename -top gold", "autoname\nrename -top gold"),),
+    ),
+    # Reject a wider read-flag selection or a second pass on the same form.
+    (
+        "flag",
+        "coherence_l1d_twin",
+        (
+            (
+                "autoname n:$*coherence_read_flags.sv*\nrename -top gold",
+                "autoname n:$*\nrename -top gold",
+            ),
+        ),
+    ),
+    (
+        "flag",
+        "coherence_l1d_twin",
+        (
+            (
+                "rename -top gate\n",
+                "autoname n:$*coherence_read_flags.sv*\nrename -top gate\n",
+            ),
+        ),
     ),
     # A further command in pinned tasks of a file with an open entry.
     (

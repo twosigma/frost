@@ -1980,6 +1980,14 @@ matching compiled initial values where present), all point floors and
 unrestricted `equiv_simple` and `equiv_status -assert`.
 `UNDEFINED_OPENING_TWINS` is empty.
 
+The L1D twin names the internal combinational terms of
+`coherence_read_flags.sv` in both forms after naming the free cells.
+This compares the retained ready bits before completion and response
+masking, even when those terms have no RTL signal names. Each form
+requires a nonempty wire selection and excludes free cells from this
+second naming pass. The register, free-cell and comparison point checks
+still apply to the complete L1D.
+
 For `coherence_l1d_twin`, keep `!ep_borrowed_done_next[ep]` as the outer `if`
 when computing `borrowed_younger_eligible` in `coherence_l1d.sv`. Combining
 it with the inner head and twin exclusions changes the Yosys `$anyseq`
@@ -3545,7 +3553,8 @@ witness starts with both requests still available.
    `opt -keepdc -mux_bool -fine`,
    plain `memory_map`, `setundef -zero`, `abc`, `peepopt`,
    `sim -clock ... -n 1 -w`, `chtype`, `techmap -max_iter 1 -map %<name>`,
-   `sat`, `autoname t:$anyseq`, `equiv_simple` and `equiv_struct -icells` are in
+   `sat`, `autoname t:$anyseq`, `autoname n:$*coherence_read_flags.sv*`,
+   `equiv_simple` and `equiv_struct -icells` are in
    `DONT_CARE_REJECTED` and run only where pinned in `DONT_CARE_OPEN`.
    The pin check compares each task's rejected commands in execution order.
    Adding, removing or editing safe commands leaves the pins intact when
