@@ -13,9 +13,10 @@
 #    limitations under the License.
 
 
-"""Check mirror progress under sparse programming-port contention."""
+"""Score queued writes, mirror progress and completion across the programming port."""
 
 from itertools import product
+from random import Random
 from typing import Any
 
 import cocotb
@@ -301,3 +302,106 @@ async def reset_slice_drain(dut: Any) -> None:
         monitor.cancel()
         assert writes == expected and dut.o_all_done.value
         cocotb.log.info("reset=%s phase=%d issued=8 visible=8", stage, phase)
+
+
+@cocotb.test(timeout_time=200, timeout_unit="us")
+async def mixed_write_wrap(dut: Any) -> None:
+    """Fill, wrap and drain under randomly spaced programming-port grants.
+
+    Free-running clocks stress digital edge ordering only. Binary dc_fifo
+    pointers require related clocks that meet timing in hardware.
+    """
+    rng = Random(0x51CE)
+    words = {i: rng.getrandbits(32) for i in range(0x100, 0x140)}
+    requests = [
+        (bool(rng.getrandbits(1)), rng.choice(list(words)), rng.getrandbits(32))
+        for _ in range(327)
+    ]
+    dut.i_rst.value = dut.i_rst_div4.value = 1
+    dut.i_req_valid.value = dut.i_req_mirror.value = dut.i_port_busy.value = 0
+    dut.i_req_word_addr.value = dut.i_req_data.value = dut.i_dmem_rd_data.value = 0
+    dut.i_loader_word_addr.value = 0
+    dut.i_loader_we.value = dut.i_loader_data.value = 0
+    Clock(dut.i_clk, 4000, unit="ps").start()
+    await Timer(75, unit="ps")  # No coincident edges in either direction.
+    Clock(dut.i_clk_div4, 10600, unit="ps").start()
+    await ClockCycles(dut.i_clk_div4, 6)
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = dut.i_rst_div4.value = 0
+
+    accepted = written = visible = 0
+    kinds = set()
+
+    async def port() -> None:
+        nonlocal written, visible
+        delayed = 0
+        for _ in range(10000):
+            await RisingEdge(dut.i_clk_div4)
+            busy = bool(dut.i_port_busy.value)
+            addr = int(dut.o_port_a_byte_addr.value)
+            row = (addr >> 2) & ~1
+            # Register the selected RAM row. A busy loader selects a
+            # different row and leaves a poison value on the read bus.
+            data = (
+                0xDEADBEEF_BADC0FFE
+                if busy
+                else (words.get(row, 0) | words.get(row + 1, 0) << 32)
+            )
+            visible, delayed = delayed, written
+            imem, dmem = bool(dut.o_imem_we.value), bool(dut.o_dmem_we.value)
+            if imem or dmem:
+                assert not busy and written < accepted
+                mirror, word, payload = requests[written]
+                assert (imem, dmem, addr) == (True, not mirror, word * 4), written
+                assert int(dut.o_port_a_data.value) == (
+                    words[word] if mirror else payload
+                ), written
+                if not mirror:
+                    words[word] = payload
+                kinds.add((mirror, word % 2))
+                written += 1
+            await FallingEdge(dut.i_clk_div4)
+            dut.i_dmem_rd_data.value = data
+            dut.i_port_busy.value = int(rng.random() < 0.44)
+
+    monitor = cocotb.start_soon(port())
+    sync1 = stalls = late = 0
+    # Drain immediately before and after the 8-bit completion count wraps.
+    for limit in (96, 255, 256, len(requests)):
+        quiet = 0
+        for _ in range(12000):
+            dut.i_req_valid.value = int(accepted < limit)
+            if accepted < limit:
+                mirror, word, payload = requests[accepted]
+                dut.i_req_mirror.value = int(mirror)
+                dut.i_req_word_addr.value = word
+                dut.i_req_data.value = payload
+            await RisingEdge(dut.i_clk)
+            if dut.i_req_valid.value:
+                if dut.o_req_ready.value:
+                    accepted += 1
+                else:
+                    stalls += 1
+            # The physical count advances to visibility after two port
+            # edges, then takes two sampling edges to return to the core.
+            returned, sync1 = sync1, visible
+            await ReadOnly()
+            assert bool(dut.o_all_done.value) == (returned == accepted), (
+                accepted,
+                written,
+                visible,
+                returned,
+            )
+            if written == limit and returned != limit:
+                late += 1
+            await FallingEdge(dut.i_clk)
+            if returned == limit:
+                quiet += 1
+                if quiet == 12:
+                    break
+        else:
+            raise AssertionError((limit, accepted, written, visible, returned))
+    monitor.cancel()
+    assert accepted == written == len(requests)
+    assert kinds == set(product((True, False), range(2)))
+    assert stalls and late

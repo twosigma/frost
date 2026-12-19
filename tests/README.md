@@ -145,6 +145,31 @@ case, including its parameter suffix or a matching regular expression.
 | `delegated_interrupt_during_fetch_stall` | Delegated SEIP and STIP each save the first S-mode PC while AXI holds its fetch address. SRET restores S-mode execution at that PC. |
 | `timer_at_full_l1d_store_buffer` | MTIP arrives at a fence with all eight L1D store records occupied. The test checks the retirement hold through drain, ten distinct store installs and readback after MRET. |
 
+## Direct peripheral checks
+
+Run `./scripts/frost.py cocotb <key>` from the repository root. These keys
+compile the production blocks directly and run without an application.
+To select the added cases in the existing fixtures, use
+`debug_slice_writer --testcase mixed_write_wrap` or
+`uart_rx_backpressure --testcase frame_timing`.
+
+| Key | Boundary and required observations |
+| --- | --- |
+| `debug_slice_writer` | Mixed writes and mirrors across FIFO and counter wrap with random loader occupancy. Compare every physical write and check `o_all_done` on every core edge after two programming edges and two return samples. The independent 4 ns and 10.6 ns clocks exercise digital edge order only. Hardware still requires phase-related clocks for the binary `dc_fifo` pointers. |
+| `dma_test_engine_axi` | Program copies over AXI4-Lite. Score every strobe and selected byte on full-line transfers and four-beat bursts with AW or W leading. Poison unused read lanes and rotate through all WRAP starts. Check CTRL, IRQ, completed lines, ACK and absence of later requests on errors at each R position, a data B or the status B. |
+| `uart_rx_backpressure` | At 16 clocks per bit, vary start phase and bit duration by ±1.75%. Check valid at the synchronized stop midpoint, false starts, bad stops and retention through a second frame. |
+| `uart_tx_min`, `uart_tx` | Decode 8N1 on the pin at one and 699 clocks per bit. Check every cycle from acceptance through the extra mark clock at the end of stop, continuous offers, ready and a reset in a low data bit. |
+| `jtag_tap` | Traverse both TMS choices in all 16 states. Check five-high reset, instruction capture and installation, all 32 opcodes, bypass latency, falling-edge TDO, pause and exactly one DR update per data scan. |
+| `imsic_decode`, `imsic_decode_limits` | Compare the registered hart, level and identity before and after each edge. Sweep both byte orders and every 64-ID boundary on three harts with 191 IDs and four harts with 2047 IDs. Reject unimplemented pages, registers and out-of-range identities. |
+
+The IMSIC decoder accepts qualified word writes. Its low two address bits
+are unused. Check access width and alignment through the SoC with
+`./scripts/frost.py cocotb interrupt_boundaries --testcase imsic_store_lanes`.
+For the complementary arbitrary-mask proof and covers run
+`./scripts/frost.py formal --target imsic_priority`.
+
+## Interrupt and timer boundaries
+
 The `interrupt_boundaries` bench loads short RV64 programs through the BRAM
 programming port of `frost`. Run them with
 `./scripts/frost.py cocotb interrupt_boundaries`, or select a case with
@@ -154,6 +179,7 @@ programming port of `frost`. Run them with
 | Case | Checks |
 | --- | --- |
 | `imsic_page_access_filter` | Store widths, misalignment, AMO faults and both word byte orders at the M and S pages |
+| `imsic_store_lanes` | Every byte and halfword lane, all six unaligned word offsets and adjacent valid stores to both byte orders on each privilege page |
 | `imsic_page_read_zero` | Zero reads from active and unused pages with both pending words preserved |
 | `imsic_topei_write_intent` | Register and immediate CSR forms, discarded results and U-mode traps |
 | `imsic_topei_next_access` | Retirement adjacency, file access spacing and the next winner after a claim, clear, disable or threshold write |
@@ -1916,7 +1942,8 @@ cycles. It checks that each half of a BRAM row reaches the instruction copy
 once and leaves the data copy alone. It resets the writer with a request
 staged, queued, in either cycle of the completion delay or crossing back in
 Gray code. Each case checks both copies of eight new program-buffer words
-and the final counts for all four release phases.
+and the final counts for all four release phases. The mixed traffic case
+also drains the queue at 255 and 256 writes to catch completion count aliasing.
 `dtm_core` checks sticky status and hard reset with outstanding requests,
 including a coincident reply and a replacement queued while the core is held.
 `debug_module` checks DMI replies, cancellation of a pending write, byte
@@ -6016,8 +6043,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 531 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E, six each in F and G and 15 in H. A includes `debug_conformance`,
+The eight jobs run 537 benches, with 248 in A, 197 in B, 25 in C,
+19 in D, 15 in E, six each in F and G and 21 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6047,13 +6074,17 @@ coverage uploads).
 For each four-way C0 bench, the fast tests check the rounded allowance
 using the latest standard and coverage measurements for that bench.
 
-Unit Tests H runs 15 benches with three workers. The 11.5 GB memory
-budget schedules the vector store bench alone. Each clock case,
-`fetch_dir_4b` and `instruction_type_decoder` reserve 1.6 GB to keep
-that separation. The plan totals 4,322 seconds including setup and
-coverage uploads. The table gives clean BRAM measurements and allowances.
-The allowances for those clock and front-end cases round up 2.2 times
-the longer run.
+Clean standard and full coverage runs of `uart_rx_backpressure` took
+11.62 and 15.72 seconds. The same runs of `debug_slice_writer` took 13.15
+and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
+The plan for A totals 9,806 seconds.
+
+Unit Tests H runs 21 benches with three workers. The 11.5 GB memory
+budget schedules the vector store bench alone. Each clock, front-end and
+direct peripheral case reserves 1.6 GB to keep that separation. Their
+allowances round up 2.2 times the longer run. The plan totals 4,464 seconds
+including setup and coverage uploads. The table gives clean BRAM measurements
+and allowances.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -6062,6 +6093,12 @@ the longer run.
 | `cache_dma_peer` | 36.07 | 58.69 | 1.16 | 130 | 1.6 |
 | `frost_cache_sequences_32` | 43.65 | 85.06 | 1.52 | 188 | 1.6 |
 | `frost_cache_sequences_64` | 50.49 | 232.46 | 1.62 | 512 | 1.8 |
+| `dma_test_engine_axi` | 12.66 | 17.81 | 0.64 | 40 | 1.6 |
+| `imsic_decode` | 12.03 | 16.47 | 0.65 | 37 | 1.6 |
+| `imsic_decode_limits` | 11.50 | 16.79 | 0.64 | 37 | 1.6 |
+| `jtag_tap` | 11.50 | 16.28 | 0.64 | 36 | 1.6 |
+| `uart_tx` | 12.32 | 16.78 | 0.64 | 37 | 1.6 |
+| `uart_tx_min` | 12.51 | 16.20 | 0.64 | 36 | 1.6 |
 | `vcu118_clock_100000000` | 22.57 | 27.33 | 0.73 | 61 | 1.6 |
 | `vcu118_clock_162500000` | 25.32 | 28.81 | 0.73 | 64 | 1.6 |
 | `vcu118_clock_200000000` | 20.62 | 29.37 | 0.73 | 65 | 1.6 |
