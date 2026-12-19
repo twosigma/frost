@@ -1548,6 +1548,22 @@ tracker and dispatch. With a tagged bundle held in ID, they flush a buffered
 indirect jump or a consumed bypass, check both ROB allocation requests through
 holdoff, and require the next two-slot bundle to dispatch exactly once.
 
+Run `./scripts/frost.py cocotb <key>` to select one of these app-free
+front-end benches. Unit Tests H runs the two standalone modules. Unit
+Tests B runs the three stage benches.
+
+| Key | Checks |
+| --- | --- |
+| `fetch_dir_4b` | Compares the four predictions before and after commit training with a banked saturating-counter model. One-hot predictions distinguish the two word orders, including the last row wrapping to row zero. A fixed-seed stream mixes collisions with unrelated writes. |
+| `instruction_type_decoder` | Checks all 32,768 opcode, funct3 and funct5 combinations against a raw class table. Additional cases vary atomic ordering and rs2, CSR address and immediate, privileged encodings and return-stack hints. |
+| `id_stage` | Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
+| `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. |
+| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. |
+
+The [formal guide](../formal/README.md#fetch-and-branch-prediction)
+describes the immediate and target proofs and the separate checks on the
+former redirect and capture helpers.
+
 The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
 flags and registered backpressure against a FIFO model. It checks every legal
 push/pop count pair, empty and partial bypass, shifted arrivals, pointer wrap,
@@ -5770,9 +5786,9 @@ directory fails the report. Annotated sources that share a file name (the
 generated `riscv_pkg.sv` and the original) are written to
 `annotated/duplicate-<n>/` instead of overwriting each other.
 
-The manual `toggle_coverage` input runs the shared image build, the seven
+The manual `toggle_coverage` input runs the shared image build, the eight
 unit-bench jobs, the whole-SoC Verilator shards selected for toggle coverage,
-and Coverage Report. It requires 45 coverage inputs and takes precedence
+and Coverage Report. It requires 46 coverage inputs and takes precedence
 over the vector and proof inputs.
 Each full OpenSBI smoke boot must fit its own toggle-mode job budget as a
 single workload. The smoke configurations with and without misaligned hardware
@@ -5997,8 +6013,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 529 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E, six each in F and G and 13 in H. A includes `debug_conformance`,
+The eight jobs run 531 benches, with 248 in A, 197 in B, 25 in C,
+19 in D, 15 in E, six each in F and G and 15 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6028,11 +6044,13 @@ coverage uploads).
 For each four-way C0 bench, the fast tests check the rounded allowance
 using the latest standard and coverage measurements for that bench.
 
-Unit Tests H runs 13 benches with three workers. The 11.5 GB memory
-budget schedules the vector store bench alone. Each clock case reserves
-1.6 GB to keep that separation. The plan totals 4,229 seconds including
-setup and coverage uploads. The table gives clean BRAM measurements and
-allowances. Each clock allowance rounds up 2.2 times the longer run.
+Unit Tests H runs 15 benches with three workers. The 11.5 GB memory
+budget schedules the vector store bench alone. Each clock case,
+`fetch_dir_4b` and `instruction_type_decoder` reserve 1.6 GB to keep
+that separation. The plan totals 4,322 seconds including setup and
+coverage uploads. The table gives clean BRAM measurements and allowances.
+The allowances for those clock and front-end cases round up 2.2 times
+the longer run.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -6049,6 +6067,8 @@ allowances. Each clock allowance rounds up 2.2 times the longer run.
 | `vcu118_clock_280000000` | 20.90 | 31.13 | 0.69 | 69 | 1.6 |
 | `x3_cpu_clock_gty_div1` | 19.50 | 40.74 | 0.70 | 90 | 1.6 |
 | `x3_cpu_clock_gty_div2` | 22.56 | 37.35 | 0.73 | 83 | 1.6 |
+| `fetch_dir_4b` | 17.52 | 23.71 | 0.64 | 53 | 1.6 |
+| `instruction_type_decoder` | 22.84 | 28.11 | 0.64 | 62 | 1.6 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

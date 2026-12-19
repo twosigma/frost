@@ -3144,6 +3144,83 @@ async def test_bimodal_dir_predictor_updates_and_exposes_bp_dir_taken(
 
 
 @cocotb.test()
+async def test_queued_direction_across_stall_release_and_flush(dut: Any) -> None:
+    """A stalled parcel keeps its launch prediction until consumed or flushed."""
+    await _reset_dut(dut, enable_bp=True)
+    pc = 0x17F6  # Upper parcel of an odd word, with the branch spanning words.
+    alias = pc + 0x800
+    index = (pc >> 1) & 0x3FF
+
+    def present_branch(site: int) -> None:
+        _drive_window(
+            dut,
+            word0=_word(lo=COMPRESSED_NOP, hi=BRANCH_INSTR),
+            word1=_word(lo=BRANCH_INSTR >> 16, hi=COMPRESSED_ADDIW),
+            served_pc=site,
+        )
+
+    def check_head(site: int, prediction: bool, *, stalled: bool) -> None:
+        _check_fetch_slots(dut, (site, BRANCH_INSTR))
+        packet = _read_packet(dut)
+        assert packet["bp_dir_idx"] == index
+        assert packet["bp_dir_taken"] is prediction
+        assert int(dut.q_pop_count.value) == (0 if stalled else 2)
+
+    for taken in (True, False):
+        for discard in (False, True):
+            _drive_window(dut, word0=NOP_INSTR, valid=0)
+            dut.i_dir_update_idx.value = index
+            dut.i_dir_update_valid.value = 1
+            dut.i_dir_update_taken.value = taken
+            for _ in range(3):
+                await _step(dut)
+            # Start one update from the threshold. The second opposing
+            # update coincides with F0, so only the next lookup sees it.
+            dut.i_dir_update_taken.value = not taken
+            await _step(dut)
+            dut.i_dir_update_valid.value = 0
+            await _redirect_fence(dut, pc)
+            dut.i_dir_update_valid.value = 1
+            await _launch_empty_fetch(dut, pc)
+            dut.i_dir_update_valid.value = 0
+            _drive_pipeline_ctrl(dut, {"stall": 1})
+            present_branch(pc)
+            await _settle()
+            assert dut.f1_accept.value and dut.f1_push_valid.value
+            check_head(pc, taken, stalled=True)
+            await _step(dut)
+
+            _drive_window(dut, word0=ADD_INSTR_A, valid=0)
+            await _settle()
+            assert not dut.f1_push_valid.value
+            check_head(pc, taken, stalled=True)
+            await _step(dut)
+            if not discard:
+                _drive_pipeline_ctrl(dut, {})
+                await _settle()
+                check_head(pc, taken, stalled=False)
+                await _step(dut)
+                _check_fetch_slots(dut, (pc + 4, COMPRESSED_ADDIW))
+
+            # Flush either the held branch or just its younger parcel.
+            _drive_pipeline_ctrl(dut, {"stall": discard, "flush": True})
+            dut.i_fence_i_flush.value = 1
+            dut.i_fence_i_target.value = alias
+            await _settle()
+            _check_fetch_slots(dut)
+            await _step(dut)
+            assert not dut.q_count_ge.value
+            _drive_pipeline_ctrl(dut, {})
+            dut.i_fence_i_flush.value = 0
+            await _launch_empty_fetch(dut, alias)
+            present_branch(alias)
+            await _settle()
+            assert dut.f1_accept.value
+            check_head(alias, not taken, stalled=False)
+            await _step(dut)
+
+
+@cocotb.test()
 async def test_backing_btb_refresh_preserves_trained_jump_entry(dut: Any) -> None:
     """i_pd_backing_refresh updates replacement without clobbering a trained jump entry."""
     mem = _SimpleFetchMem({BASE_PC: ADD_INSTR_A, BASE_PC + 4: CALL_RA_INSTR})

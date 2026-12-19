@@ -8705,6 +8705,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Backing BTB with four ways",
         verilator_extra_args=("-GWAYS=4",),
     ),
+    "fetch_dir_4b": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.branch_prediction.test_fetch_dir_4b",
+        hdl_toplevel_module="fetch_dir_4b",
+        description="Bimodal counter training, read/write aliases and four-lane window order",
+        verilator_extra_args=("--assert",),
+        required_cases=("test_banked_predictions",),
+        unit_shard="h",
+    ),
     "tage_predictor": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_tage_predictor",
         hdl_toplevel_module="tage_predictor",
@@ -8765,7 +8773,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="if_stage",
         description=(
             "Instruction-fetch integration with protected entries and certified predicted windows, "
-            "short sequential windows, boundary faults and RAS recovery"
+            "short sequential windows, queued direction bits, boundary faults and RAS recovery"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -8791,13 +8799,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
         hdl_toplevel_module="pd_stage",
-        description="Instruction predecode, illegal flags, redirects and ITTAGE call "
-        "links in both slots for native and compressed code",
+        description="Instruction predecode, illegal flags, spanning redirects, "
+        "backing and ITTAGE call links in both slots for native and compressed code",
+    ),
+    "instruction_type_decoder": CocotbRunConfig(
+        python_test_module="cocotb_tests.id_stage.test_instruction_type_decoder",
+        hdl_toplevel_module="instruction_type_decoder",
+        description="Raw load, CSR, atomic, privileged, jump and RAS flags across all opcode/funct3/funct5 combinations",
+        verilator_extra_args=("--assert",),
+        required_cases=("test_decode_table",),
+        unit_shard="h",
     ),
     "id_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.id_stage.test_id_stage",
         hdl_toplevel_module="id_stage",
-        description="Instruction decoding and metadata propagation",
+        description="Instruction decoding, integer load widths, legality and metadata propagation",
     ),
     **{
         name: CocotbRunConfig(
