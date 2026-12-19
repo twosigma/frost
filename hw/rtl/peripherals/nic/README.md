@@ -841,6 +841,8 @@ final scan.
 | `nic_rx_fifo_limit`, `nic_top_rx_fifo` | Runtime FIFO limits and the 8192-word configuration, including GMII receive diagnostic counters, a live MAC_LO write and coalesced PAUSE register writes |
 | `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery from mid-frame signal loss at all GMII rates |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |
+| `vcu118_eth1g` | PHY pad bootstrap, PCS reset order, lock and clock-enable combinations, GMII symbols and link interruption at all three rates |
+| `x3_nic_gty`, `vcu118_nic_gty` | Raw register and bit order, bit slip, loopback control, reset pulses, clock permission and first block on recovery |
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
 | `nic_engine` | Core-clock AXI4-Stream MAC model, every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, TX ring restart and resume with an open chain, PARAM lifetime, IPv4 header consistency, TX descriptor error accounting, external-MAC carrier, TX abort and READY loss at the last merge transfer, descriptor retries, status retries across ring wrap, separate error counts and a stalled TX prefix on read failure |
 | `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, PAUSE counting and DMA across station updates, reordering AXI4 responses, DMA errors and wire checks that a failed TX read drops the frame |
@@ -855,6 +857,8 @@ counts; displayed Gb/s values use the fixed reference frequency printed in the o
 
 Run with `./scripts/frost.py cocotb <target>`. The
 [NIC benches](../../../../verif/cocotb_tests/nic/) contain the detailed cases.
+The `x3_nic_gty_supervisor` and `vcu118_nic_gty_supervisor` formal
+targets check [retry, reset and recovery](../../../../formal/README.md#gty-supervisors).
 The `async_fifo` formal target checks bounded ordering and occupancy under
 unrelated clocks; `nic_dma_front` and `nic_irq` check the DMA front end and
 interrupt moderation and mask non-interference; `nic_reset_split_equiv` proves

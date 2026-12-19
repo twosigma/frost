@@ -7390,6 +7390,33 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_tx_segment",
         description="NIC frame segmentation offload cuts frames at the MSS with exact headers",
     ),
+    "vcu118_eth1g": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_vcu118_eth1g",
+        hdl_toplevel_module="vcu118_frost",
+        description="VCU118 PHY bootstrap, PCS reset, independent locks, GMII enables and link loss",
+        verilator_extra_args=(
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+            "-DFROST_BOARD_ETH1G",
+            "--assert",
+        ),
+        required_cases=("bootstrap_and_traffic",),
+        unit_shard="h",
+    ),
+    **{
+        f"{board}_nic_gty": CocotbRunConfig(
+            python_test_module="cocotb_tests.nic.test_nic_gty",
+            hdl_toplevel_module=f"{board}_frost",
+            description=f"{board.upper()} GTY raw loopback, bit slip, PMA mode, clock stretch and recovery",
+            verilator_extra_args=(
+                f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+                f"-DFROST_{board.upper()}_NIC_GTY",
+                "--assert",
+            ),
+            required_cases=("raw_loopback_and_relock",),
+            unit_shard="h",
+        )
+        for board, bits in (("x3", 30), ("vcu118", 31))
+    },
     "vcu118_sgmii_link": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_vcu118_sgmii_link",
         hdl_toplevel_module="vcu118_sgmii_link",
@@ -11212,6 +11239,71 @@ def test_board_clock_guard(
             REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_reset_sync.sv",
             fixtures / "x3_cpu_clock_gty_wiz.sv",
         ]
+    _run_board_guard(tmp_path, module, parameters, sources, error)
+
+
+@pytest.mark.parametrize(
+    ("ms", "timeout", "retries", "guard_only", "error"),
+    [
+        (4, 2, 1, False, ""),
+        (3, 2, 1, False, "MS_CYCLES too small"),
+        (4, 1, 1, False, "RESET_TIMEOUT_MS too small"),
+        (4, 2, 1, True, ""),
+        (4, 2, 0, True, "LOCK_RETRIES_PER_RX_RESET too small"),
+    ],
+)
+def test_x3_nic_gty_supervisor_guard(
+    tmp_path: Path, ms: int, timeout: int, retries: int, guard_only: bool, error: str
+) -> None:
+    """Check the minimum legal configuration and each adjacent illegal value."""
+    rtl = REPOSITORY_ROOT / "boards/x3/x3_nic_gty.sv"
+    sources = [
+        REPOSITORY_ROOT / "hw/rtl/peripherals/nic/nic_pkg.sv",
+        REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_sync.sv",
+        rtl,
+    ]
+    module = "x3_nic_gty_supervisor"
+    parameters = (
+        f".MS_CYCLES({ms}), .PULSE_CYCLES(2), .RESET_TIMEOUT_MS({timeout}), "
+        f".LOCK_RETRIES_PER_RX_RESET({retries})"
+    )
+    if retries == 0:
+        # RetryBits becomes zero. The size cast fails before time zero.
+        result = subprocess.run(
+            [
+                "verilator",
+                "--lint-only",
+                "--assert",
+                "--top-module",
+                module,
+                "-GLOCK_RETRIES_PER_RX_RESET=0",
+                *sources,
+            ],
+            cwd=tmp_path,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        assert result.returncode != 0
+        diagnostic = result.stdout + result.stderr
+        assert "Size-changing cast to zero or negative size: 0" in diagnostic, (
+            diagnostic
+        )
+        assert "RetryBits'(LOCK_RETRIES_PER_RX_RESET - 1)" in diagnostic, diagnostic
+    if guard_only:
+        # Run the verbatim declaration and initial block in isolation for
+        # both zero and its positive control, without the illegal cast.
+        text = rtl.read_text()
+        end = text.index("\n  end\n", text.index("  initial begin")) + len("\n  end\n")
+        probe = tmp_path / rtl.name
+        probe.write_text(text[:end] + "endmodule\n")
+        sources = [probe]
+    _run_board_guard(tmp_path, module, parameters, sources, error)
+
+
+def _run_board_guard(
+    tmp_path: Path, module: str, parameters: str, sources: list[Path], error: str
+) -> None:
     # Leave the clock inputs idle. A legal instance must reach time one.
     (tmp_path / "probe.sv").write_text(
         f"module probe; {module} #({parameters}) dut ();\n"
@@ -11252,7 +11344,8 @@ def test_board_clock_guard(
             ),
             "",
         )
-        assert f"{module}.sv:" in first and f"{module}: {error}" in first, output
+        source = module.removesuffix("_supervisor")
+        assert f"{source}.sv:" in first and f"{module}: {error}" in first, output
         print(first)
     else:
         assert result.returncode == 0 and "configuration accepted" in output, output

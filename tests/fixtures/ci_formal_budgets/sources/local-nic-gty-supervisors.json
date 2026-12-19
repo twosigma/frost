@@ -1,0 +1,95 @@
+{
+  "local-nic-gty-supervisors": {
+    "description": "Four runs per target in the pinned image with ABC PDR and BTORMC. Each container runs cover and prove sequentially. Use the largest observed SBY elapsed clock seconds or task wall time, and the highest container peak. For the last two runs, poll the runner's per-task temporary directory every 5 ms from outside the container, from the last poll before creation through the first poll after deletion. Round these upper bounds up to 0.01 s. Target wall times also include container and Python startup. Earlier SMTBMC cover timings precede the change to BTORMC with witness replay at the same depth.",
+    "sby_elapsed_seconds": {
+      "vcu118_nic_gty_supervisor_cover": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "vcu118_nic_gty_supervisor_prove": [
+        2,
+        2,
+        1,
+        1
+      ],
+      "x3_nic_gty_supervisor_cover": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "x3_nic_gty_supervisor_prove": [
+        1,
+        2,
+        1,
+        1
+      ]
+    },
+    "task_wall_seconds": {
+      "vcu118_nic_gty_supervisor_cover": [
+        4.38,
+        4.86
+      ],
+      "vcu118_nic_gty_supervisor_prove": [
+        1.93,
+        1.78
+      ],
+      "x3_nic_gty_supervisor_cover": [
+        4.96,
+        4.24
+      ],
+      "x3_nic_gty_supervisor_prove": [
+        1.83,
+        1.78
+      ]
+    },
+    "target_wall_seconds": {
+      "vcu118_nic_gty_supervisor": [
+        8.305,
+        8.299,
+        7.737,
+        7.989
+      ],
+      "x3_nic_gty_supervisor": [
+        8.047,
+        8.577,
+        7.996,
+        7.227
+      ]
+    },
+    "target_cgroup_memory_peak_bytes": {
+      "vcu118_nic_gty_supervisor": [
+        278994944,
+        278507520,
+        278749184,
+        278106112
+      ],
+      "x3_nic_gty_supervisor": [
+        278286336,
+        278753280,
+        278630400,
+        278577152
+      ]
+    },
+    "previous_sby_elapsed_seconds": {
+      "vcu118_nic_gty_supervisor_cover": [
+        10,
+        8
+      ],
+      "vcu118_nic_gty_supervisor_prove": [
+        1,
+        1
+      ],
+      "x3_nic_gty_supervisor_cover": [
+        10,
+        8
+      ],
+      "x3_nic_gty_supervisor_prove": [
+        1,
+        2
+      ]
+    }
+  }
+}
