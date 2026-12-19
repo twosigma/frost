@@ -767,11 +767,15 @@ A hit takes the live page offset without a bubble. A window crossing a
 offset. A miss takes one capture cycle and can need another for the next-page
 sample. An ITLB miss stalls IF until the walk returns.
 
-The primary tracks the walk. On a miss to a third page, the most recently
-used window stays resident alongside the new primary. Recapturing a
-crossing replaces the key for its own page. The saved window holds the
-joined physical pages and both fault verdicts. Refused walks stay on the
-primary and fault memo paths. `FETCH_PAGE_KEYS=1` keeps just the primary.
+The primary tracks the walk. The three low virtual page bits select the
+address payload in parallel with the full tag checks. Two pages whose
+numbers differ by a multiple of eight share a bank. Capturing either one
+replaces the other, even if the displaced page was used last. Otherwise
+the most recently used window survives a miss to a third page.
+Recapturing a crossing replaces the key for its own page. The saved
+window holds the joined physical pages and both fault verdicts. Refused
+walks stay on the primary and fault memo paths. `FETCH_PAGE_KEYS=1` keeps
+just the primary.
 
 A privilege change, deactivation, full flush or translation invalidation
 discards both old results. This includes every satp access and all

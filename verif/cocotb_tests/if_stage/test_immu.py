@@ -1704,6 +1704,41 @@ async def test_alternating_crossing_windows(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_fetch_bank_collision(dut: Any) -> None:
+    """A partial VPN match cannot replay another page's address or fault."""
+    await _setup(dut)
+    dut.i_active.value = 1
+    a = Leaf(vpn=0x80, ppn=0x80012)
+    b = Leaf(vpn=0x81, ppn=0x80025)
+    denied = Leaf(vpn=0x88, ppn=0x80031, perm_x=0)
+    pa, pb, pc = ((leaf.vpn << 12) | 0x42 for leaf in (a, b, denied))
+    for addr, leaf in ((pa, a), (pb, b)):
+        assert not await _fetch_page(dut, addr, leaf)
+    assert await _fetch_page(dut, pa, a)
+
+    # Replace the most recently used page with an alias of its bank.
+    await _move_pc(dut, pc)
+    _assert_invisible(dut)
+    await _cycle(dut)
+    await _accept_request(dut, denied.vpn)
+    await _return_leaf(dut, denied)
+    _assert_window(dut, _translated_window(pc, denied))
+    await _move_pc(dut, pb)
+    if FETCH_PAGE_KEYS == 1:
+        _assert_invisible(dut)
+        await _cycle(dut)
+    _assert_window(dut, _translated_window(pb, b))
+
+    # Both aliases remain in the ITLB. Neither may reuse the other's key.
+    for addr, leaf in ((pa, a), (pc, denied), (pa, a)):
+        await _move_pc(dut, addr)
+        _assert_invisible(dut)
+        await _cycle(dut)
+        assert not int(dut.o_walk_req_valid.value)
+        _assert_window(dut, _translated_window(addr, leaf))
+
+
+@cocotb.test()
 async def test_two_key_replacement_and_invalidation(dut: Any) -> None:
     """Check recency, privilege changes and both full and filtered invalidations."""
     await _setup(dut)

@@ -170,9 +170,13 @@ module immu #(
 
   logic [riscv_pkg::AsidBits-1:0] asid_q;
   logic invalidate_ctx;
-  always_ff @(posedge i_clk) begin
-    if (i_rst) asid_q <= '0;
-    else asid_q <= i_asid;
+  if (TwoKeys) begin : gen_asid
+    always_ff @(posedge i_clk) begin
+      if (i_rst) asid_q <= '0;
+      else asid_q <= i_asid;
+    end
+  end else begin : gen_single_asid
+    assign asid_q = '0;
   end
   assign invalidate_ctx = i_tlb_invalidate || (TwoKeys && (i_tlb_flush.en || asid_q != i_asid));
 
@@ -682,13 +686,17 @@ module immu #(
   // A resolved crossing uses the successor of the first leaf or a known
   // neighbour. Unresolved captures cannot issue a fetch.
   logic split_tier_d, split_tier_q;
-  logic cached0_d, cached1_d;
+  logic cached0_d;
   assign cached0_d = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({res0.ppn, 12'b0}));
-  assign cached1_d = super_next_ok ?
-      riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({super_next_ppn, 12'b0})) :
-      riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({res1.ppn, 12'b0}));
-  assign split_tier_d = pc_page_cross && !res0.fault &&
-      !(super_next_ok ? super_next_pma_bad : res1.fault) && (cached0_d != cached1_d);
+  // Compare both possible neighbors in parallel. The final choice takes
+  // the successor and fault verdicts together with the two port changes.
+  (* keep = "true" *) logic split_super, split_neighbor;
+  assign split_super = pc_page_cross &&
+      (cached0_d != riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({super_next_ppn, 12'b0})));
+  assign split_neighbor = pc_page_cross &&
+      (cached0_d != riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({res1.ppn, 12'b0})));
+  assign split_tier_d = !res0.fault && (super_next_ok ?
+      (split_super && !super_next_pma_bad) : (split_neighbor && !res1.fault));
 
   logic [riscv_pkg::PhysAddrBits-1:0] pa0_q;
   logic [PpnBits-1:0] pa1_own_q;
@@ -965,8 +973,8 @@ module immu #(
   // ITLB search nor a superpage join lies between the live PC and a hit.
   // A miss always uses the original capture path. If the saved key was
   // used last it stays put, otherwise the old primary moves into its slot.
-  // Recapturing a different window of a resident page replaces that page
-  // regardless of recency. The two valid keys therefore never alias.
+  // A capture in a resident bank replaces that bank regardless of recency.
+  // This includes changing the starting parcel of a crossing.
   // ---------------------------------------------------------------------------
   typedef struct packed {
     logic [NpBits-1:0] vpn;
@@ -990,29 +998,24 @@ module immu #(
   // single-owner interval to reload even if both pairs use the same ports.
   assign different_bank = key_va_q[12] != saved_q.vpn[0];
   assign steer_saved = TwoKeys && saved_valid_q && (key_va_q[12] != i_pc[12]);
-  // Compare six bits per group on both keys, then reduce the group
-  // matches in parallel. Include every upper bit, even for a faulting VA.
-  localparam int unsigned GroupBits = 6;
-  localparam int unsigned Groups = (NpBits + GroupBits - 1) / GroupBits;
-  (* keep = "true" *) logic [Groups-1:0] page_equal, saved_equal;
-  for (genvar i = 0; i < Groups; i++) begin : gen_page_compare
-    localparam int unsigned Lo = GroupBits * i;
-    localparam int unsigned Hi = (Lo + GroupBits < NpBits ? Lo + GroupBits : NpBits) - 1;
-    assign page_equal[i] = key_va_q[12+Hi:12+Lo] == i_pc[12+Hi:12+Lo];
-    assign saved_equal[i] = TwoKeys && (saved_q.vpn[Hi:Lo] == i_pc[12+Hi:12+Lo]);
-  end
-  assign same_page = &page_equal;
-  assign saved_same_page = &saved_equal;
+  // The low three page bits select a payload in parallel with the two
+  // full comparisons. Retain two windows only in distinct banks. A bank
+  // match alone never authorizes a fetch, even for noncanonical addresses.
+  (* keep = "true" *) logic primary_bank_match;
+  logic saved_bank_match;
+  assign primary_bank_match = key_va_q[14:12] == i_pc[14:12];
+  assign saved_bank_match = saved_q.vpn[2:0] == i_pc[14:12];
+  assign same_page = key_va_q[XLEN-1:12] == i_pc[XLEN-1:12];
+  assign saved_same_page = TwoKeys && (saved_q.vpn == i_pc[XLEN-1:12]);
   assign saved_cross_ok = saved_q.cross_page && (saved_q.low == i_pc[1:0]) &&
       !split_tier_q && (different_bank || !saved_q.split);
   assign saved_ready = TwoKeys && saved_valid_q && !invalidate_ctx &&
       (key_priv_u_q == i_priv_u) && (different_bank || (f0_q == saved_q.f0)) &&
       (!pc_page_cross || saved_cross_ok);
   assign saved_visible = i_active && saved_ready && saved_same_page;
-  // The keys are disjoint. A primary page mismatch can select the saved
-  // payload without waiting for either key's context or crossing checks.
-  // Only the full match authorizes its use.
-  assign saved_select = TwoKeys && !same_page && saved_valid_q;
+  // The separate validity check allows either address on a miss. Reset
+  // both payloads so the port decoders always see known addresses.
+  assign saved_select = TwoKeys && !primary_bank_match;
 
   if (TwoKeys) begin : gen_saved_window
     logic reusable_q;
@@ -1027,12 +1030,13 @@ module immu #(
               (pc_page_cross && memo_vpn_q == tlb_vpn[1])));
     end
     assign save_primary = capture_en && resolved_q && reusable_q && !capture_clear &&
-        !same_page && (!saved_valid_q || !saved_mru_q || saved_same_page);
+        !primary_bank_match && (!saved_valid_q || !saved_mru_q || saved_bank_match);
 
     always_ff @(posedge i_clk) begin
       if (i_rst || !i_active || invalidate_ctx || i_full_flush || key_priv_u_q != i_priv_u) begin
         saved_valid_q <= 1'b0;
         saved_mru_q <= 1'b0;
+        if (i_rst) saved_q <= '0;
       end else begin
         saved_mru_q <= saved_visible;
         if (save_primary) begin
@@ -1047,7 +1051,7 @@ module immu #(
           saved_q.f1 <= f1_q;
           saved_q.f1p <= f1p_q;
           saved_q.split <= split_tier_q;
-        end else if ((capture_en && saved_same_page) ||
+        end else if ((capture_en && saved_bank_match) ||
                      (fault_cache_expire && (saved_q.f0 || saved_q.f1))) begin
           saved_valid_q <= 1'b0;
         end
@@ -1103,23 +1107,20 @@ module immu #(
   // both modes can use the live PC's offset.
   logic [PpnBits-1:0] selected_ppn0, selected_ppn1;
   assign selected_ppn0 = saved_select ? saved_q.ppn0 : pa0_q[riscv_pkg::PhysAddrBits-1:12];
+  // Reference for the word-1 selection below.
   assign selected_ppn1 = saved_select ? saved_q.ppn1 : pa1_ppn;
   assign o_pa0 = {
     i_active ? selected_ppn0 : bare_pc[riscv_pkg::PhysAddrBits-1:12], i_pc[11:0]
   };
-  // Both payloads already include the crossing or same-page selection.
-  // An intra-page PC always takes word 0's page, even on a crossing key.
+  // Pick the second word's page independently in each window. An
+  // interior address takes word 0's page even for a captured crossing.
+  // The final selection uses the same low page bits as word 0.
+  (* keep = "true" *) logic [PpnBits-1:0] primary_word1, saved_word1, bare_word1;
   logic [PpnBits-1:0] pa1_page;
-  always_comb begin
-    case ({
-      i_active, pc_page_cross
-    })
-      2'b11:   pa1_page = selected_ppn1;
-      2'b10:   pa1_page = selected_ppn0;
-      2'b01:   pa1_page = bare_np_ppn;
-      default: pa1_page = bare_pc[riscv_pkg::PhysAddrBits-1:12];
-    endcase
-  end
+  assign primary_word1 = pc_page_cross ? pa1_ppn : pa0_q[riscv_pkg::PhysAddrBits-1:12];
+  assign saved_word1 = pc_page_cross ? saved_q.ppn1 : saved_q.ppn0;
+  assign bare_word1 = pc_page_cross ? bare_np_ppn : bare_pc[riscv_pkg::PhysAddrBits-1:12];
+  assign pa1_page = !i_active ? bare_word1 : (saved_select ? saved_word1 : primary_word1);
   assign o_pa1 = {pa1_page, pc_plus4_lo, 2'b00};
   // Bare can change ports only between adjacent executable regions.
   // These comparisons fold away on the standard map. Compare the current
@@ -1425,6 +1426,7 @@ module immu #(
           {f0_q, f0p_q, f1_q, f1p_q}));
       p_saved_history :
       assert (!saved_valid_q || (key_valid_q && saved_q.vpn != key_va_q[XLEN-1:12] &&
+          saved_q.vpn[2:0] != key_va_q[14:12] &&
           f_saved_q.pc[XLEN-1:12] == saved_q.vpn && f_saved_q.pc[1:0] == saved_q.low &&
           (&f_saved_q.pc[11:2]) == saved_q.cross_page &&
           f_saved_q.priv_u == key_priv_u_q && f_saved_q.asid == asid_q &&
@@ -1437,6 +1439,11 @@ module immu #(
       assert (saved_mru_q == $past(!i_rst && !i_full_flush && saved_visible));
       p_primary_hit : assert (primary_visible == f_primary_match);
       p_saved_hit : assert (!saved_visible || (f_saved_match && !f_primary_match));
+      p_bank_select_exact : assert (!translated_visible || saved_select == saved_visible);
+      p_bank_alias_miss :
+      assert (!(i_active && saved_valid_q && (primary_bank_match || saved_bank_match) &&
+          f_primary_q.pc[XLEN-1:12] != i_pc[XLEN-1:12] &&
+          f_saved_q.pc[XLEN-1:12] != i_pc[XLEN-1:12]) || !o_pa_valid);
       p_saved_eligibility :
       assert (saved_visible == (f_saved_match && (!(&i_pc[11:2]) || !split_tier_q) &&
           (key_va_q[12] != i_pc[12] || (f0_q == f_saved_q.fault0 &&
@@ -1472,6 +1479,9 @@ module immu #(
           i_pc[XLEN-1:2] == $past(i_pc[XLEN-1:2]));
       c_alternating_crossing :
       cover (f_alternate_q[2] && f_clean_hit && saved_visible && i_pc[11:0] == 12'hffe);
+      c_bank_alias :
+      cover (saved_valid_q && resolved_q && saved_bank_match && !saved_same_page &&
+          capture_en && saved_mru_q && save_primary && !o_pa_valid);
       c_filtered_fence : cover (saved_valid_q && resolved_q && i_tlb_invalidate &&
           i_tlb_flush.en && i_tlb_flush.use_va && i_tlb_flush.use_asid);
       c_global_fence : cover (saved_valid_q && resolved_q && i_tlb_invalidate &&
