@@ -576,16 +576,23 @@ FF_CASE(64)
 /* First element faults: a normal exception, vl unchanged. */
 static void ff_first_element(void)
 {
-    unsigned long vl, vlnew;
+    unsigned long vl, vlnew, pc;
     vt_trap_clear();
     uint8_t *p = (uint8_t *) VT_FF_END;
-    __asm__ volatile("vsetvli %0, %2, e8, m1, ta, ma\n\t"
-                     "vle8ff.v v8, (%3)\n\t"
+    clear_dst();
+    __asm__ volatile("vsetvli %0, %3, e8, m1, tu, mu\n\t"
+                     "vl1re8.v v8, (%5)\n\t"
+                     "lla %2, 1f\n\t"
+                     "1: vle8ff.v v8, (%4)\n\t"
+                     "vs1r.v v8, (%6)\n\t"
                      "csrr %1, vl\n\t"
-                     : "=&r"(vl), "=&r"(vlnew)
-                     : "r"(1000ul), "r"(p)
+                     : "=&r"(vl), "=&r"(vlnew), "=&r"(pc)
+                     : "r"(1000ul), "r"(p), "r"(src), "r"(dst)
                      : VCLOB);
     VT_EQ(vt_trap_count, 1, "ff first element traps");
+    VT_EQ(vt_trap_epc, pc, "ff first element: pc");
+    memcpy(exp_, src, vt_vlenb());
+    CHECK_MEM("ff first element preserves v8");
     VT_EQ(vt_trap_cause, 5, "ff first element: load access fault");
     VT_EQ(vt_trap_tval, (unsigned long) p, "ff first element: mtval");
     VT_EQ(vt_trap_vstart, 0, "ff first element: vstart 0");
@@ -623,16 +630,28 @@ static void precise_faults(void)
     uint8_t *page_end = (uint8_t *) VT_FF_END;
     const unsigned k = 3;
     uint8_t *p = page_end - k * 4;
-    unsigned long vl;
-    /* Load fault. */
+    unsigned long vl, pc;
+    /* Seed the complete register before selecting AVL 8. The shared
+     * handler saves and clears vstart, so the first instruction after
+     * the fault can extract even the prestart and tail bytes. */
+    const uint32_t words[] = {0x11335577, 0x89abcdef, 0x2468ace0};
     vt_trap_clear();
-    __asm__ volatile("vsetvli %0, %1, e32, m1, ta, ma\n\t"
-                     "vmv.v.i v8, 0\n\t"
-                     "vle32.v v8, (%2)\n\t"
-                     : "=&r"(vl)
-                     : "r"(8ul), "r"(p)
+    clear_dst();
+    memcpy(p, words, sizeof words);
+    memcpy(exp_, src, vt_vlenb());
+    memcpy(exp_, words, sizeof words);
+    __asm__ volatile("vl1re8.v v8, (%4)\n\t"
+                     "vsetvli %0, %2, e32, m1, tu, mu\n\t"
+                     "lla %1, 1f\n\t"
+                     "1: vle32.v v8, (%3)\n\t"
+                     "vs1r.v v8, (%5)\n\t"
+                     : "=&r"(vl), "=&r"(pc)
+                     : "r"(8ul), "r"(p), "r"(src), "r"(dst)
                      : VCLOB);
+    VT_EQ(vl, vt_vlenb() / 4 < 8 ? vt_vlenb() / 4 : 8, "crossing load vl");
     VT_EQ(vt_trap_count, 1, "crossing load traps");
+    VT_EQ(vt_trap_epc, pc, "crossing load pc");
+    CHECK_MEM("crossing load prefix and undisturbed v8");
     VT_EQ(vt_trap_cause, 5, "crossing load: load access fault");
     VT_EQ(vt_trap_vstart, k, "crossing load: vstart is the faulting element");
     VT_EQ(vt_trap_tval, (unsigned long) page_end, "crossing load: mtval is the element address");
@@ -640,25 +659,44 @@ static void precise_faults(void)
     for (unsigned i = 0; i < 12; i++)
         p[i] = 0;
     vt_trap_clear();
-    __asm__ volatile("vsetvli %0, %1, e32, m1, ta, ma\n\t"
-                     "vle32.v v8, (%3)\n\t"
-                     "vse32.v v8, (%2)\n\t"
-                     : "=&r"(vl)
-                     : "r"(8ul), "r"(p), "r"(src)
+    clear_dst();
+    memcpy(exp_, src, vt_vlenb());
+    __asm__ volatile("vl1re8.v v8, (%4)\n\t"
+                     "vsetvli %0, %2, e32, m1, tu, mu\n\t"
+                     "vle32.v v8, (%4)\n\t"
+                     "lla %1, 1f\n\t"
+                     "1: vse32.v v8, (%3)\n\t"
+                     "vs1r.v v8, (%5)\n\t"
+                     : "=&r"(vl), "=&r"(pc)
+                     : "r"(8ul), "r"(p), "r"(src), "r"(dst)
                      : VCLOB);
     VT_EQ(vt_trap_count, 1, "crossing store traps");
+    CHECK_MEM("crossing store preserves v8");
+    VT_EQ(vt_trap_epc, pc, "crossing store pc");
     VT_EQ(vt_trap_cause, 7, "crossing store: store access fault");
     VT_EQ(vt_trap_vstart, k, "crossing store: vstart");
     VT_EQ(vt_trap_tval, (unsigned long) page_end, "crossing store: mtval");
     VT_EQ(memcmp(p, src, 12), 0, "elements below vstart were stored");
-    /* Strided and indexed forms report the faulting element. */
+    /* Strided load: two nonadjacent bytes complete before the fault. */
     vt_trap_clear();
-    __asm__ volatile("vsetvli %0, %1, e8, m1, ta, ma\n\t"
-                     "vlse8.v v8, (%2), %3\n\t"
-                     : "=&r"(vl)
-                     : "r"(8ul), "r"(page_end - 2 * 16), "r"(16ul)
+    clear_dst();
+    page_end[-32] = 0x47;
+    page_end[-16] = 0xba;
+    memcpy(exp_, src, vt_vlenb());
+    exp_[0] = 0x47;
+    exp_[1] = 0xba;
+    __asm__ volatile("vl1re8.v v8, (%5)\n\t"
+                     "vsetvli %0, %2, e8, m1, tu, mu\n\t"
+                     "lla %1, 1f\n\t"
+                     "1: vlse8.v v8, (%3), %4\n\t"
+                     "vs1r.v v8, (%6)\n\t"
+                     : "=&r"(vl), "=&r"(pc)
+                     : "r"(8ul), "r"(page_end - 2 * 16), "r"(16ul), "r"(src), "r"(dst)
                      : VCLOB);
     VT_EQ(vt_trap_count, 1, "strided crossing load traps");
+    VT_EQ(vt_trap_epc, pc, "strided crossing load pc");
+    VT_EQ(vt_trap_cause, 5, "strided crossing load: load access fault");
+    CHECK_MEM("strided fault prefix and undisturbed v8");
     VT_EQ(vt_trap_vstart, 2, "strided crossing load: vstart");
     VT_EQ(vt_trap_tval, (unsigned long) page_end, "strided crossing load: mtval");
     /* A masked-off faulting element does not trap. */
@@ -690,6 +728,7 @@ static void precise_faults(void)
     /* Elements below vstart were not written: register held 0, so the store
      * wrote zeros there and memory shows zero where exp_ holds the guard. */
     memset(exp_, 0, 8);
+    VT_EQ(vt_trap_count, 0, "vle32 with vstart does not trap");
     CHECK_MEM("vle32 with vstart = 2");
 }
 
