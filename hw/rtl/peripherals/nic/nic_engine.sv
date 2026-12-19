@@ -30,10 +30,10 @@
  * (such as nic_mac_10g, nic_mac_1g, or an external board MAC) plugs directly
  * into nic_engine without changing the engine.
  *
- * i_rst carries the next-cycle value of the caller's registered subsystem
- * reset (the D input of soc_top's rst_core). nic_engine registers it as rst_q
- * (exported on o_mac_rst) and computes nic_rst_q one cycle ahead as the OR of
- * rst_q and the RESET sequence's core reset pulse.
+ * rst_q copies the subsystem reset register and drives o_mac_rst.
+ * i_rst requests reset and i_rst_hold extends it until the peer observes
+ * it. i_rst_preset sets the copies before the first clock edge and releases
+ * synchronously. nic_rst_q also includes the RESET sequence's core pulse.
  */
 module nic_engine #(
     parameter int unsigned ADDR_WIDTH = 32,
@@ -55,6 +55,8 @@ module nic_engine #(
 ) (
     input logic i_clk,
     input logic i_rst,
+    input logic i_rst_hold,
+    input logic i_rst_preset,
 
     // AXI4-Lite register window, 64-bit data.
     input  logic        i_reg_axil_awvalid,
@@ -212,9 +214,14 @@ module nic_engine #(
       .i_rd_pair(reg_rd_pair)
   );
 
-  always_ff @(posedge i_clk) begin
-    rst_q     <= i_rst;
-    nic_rst_q <= i_rst || core_rst_next;
+  always_ff @(posedge i_clk or posedge i_rst_preset) begin
+    if (i_rst_preset) begin
+      rst_q     <= 1'b1;
+      nic_rst_q <= 1'b1;
+    end else begin
+      rst_q     <= i_rst || i_rst_hold;
+      nic_rst_q <= i_rst || i_rst_hold || core_rst_next;
+    end
   end
 `ifndef SYNTHESIS
   bit reset_seen_q = 1'b0;

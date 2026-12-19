@@ -1111,20 +1111,28 @@ def test_physical_map_unit_allowances_cover_measured_time_and_memory() -> None:
         assert peak is not None and 0 < observed_peak <= peak, case
 
 
-def test_directed_unit_regressions_keep_coverage_and_measured_allowances() -> None:
+@pytest.mark.parametrize(
+    "cases",
+    [
+        {
+            "cluster_alias_redirect",
+            "cluster_alias_two_fetch_progress",
+            "coherence_home_progress_cpu",
+            "cpu_top_memory_errors",
+            "memory_cdc_late_alias_core_reset",
+            "rs_reserve_one",
+            "tomasulo_issue_default",
+            "tomasulo_issue_split",
+            "uart_mmio_repro",
+            "uart_rx_backpressure",
+        },
+        {"dma_cdc_reset", "dma_cdc_reset_seeded"},
+    ],
+)
+def test_directed_unit_regressions_keep_coverage_and_measured_allowances(
+    cases: set[str],
+) -> None:
     """Keep the promoted benches in covered unit jobs and budget both build modes."""
-    cases = {
-        "cluster_alias_redirect",
-        "cluster_alias_two_fetch_progress",
-        "coherence_home_progress_cpu",
-        "cpu_top_memory_errors",
-        "memory_cdc_late_alias_core_reset",
-        "rs_reserve_one",
-        "tomasulo_issue_default",
-        "tomasulo_issue_split",
-        "uart_mmio_repro",
-        "uart_rx_backpressure",
-    }
     for toggle in (False, True):
         selected = Counter(
             case

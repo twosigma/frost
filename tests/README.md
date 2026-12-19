@@ -5010,6 +5010,18 @@ clock, CPU state through the fabric and core releases, and power-on reset
 with a stopped SoC clock. Both targets check that
 cold reset waits for a delayed CPU clock while programming clocks continue.
 
+`dma_cdc_reset` starts with a pending alias read and checks the first SoC
+edge, all five FIFO reset pairs and both sides of each channel. It also
+stops the SoC clock during `ndmreset` with a partial write and a stalled
+read. The CPU stops after two or three release edges. Both clocks must
+sample both pins high before either releases. Reusing the IDs must return
+only fresh data and responses. `dma_cdc_reset_seeded` runs the first-edge
+case with random startup state and no deposits. The bench parks the
+clocks during initialization and asserts power-on reset before driving
+the first clock edge. To repeat with another draw, set
+`FROST_RANDOM_START_SEED` and run `dma_cdc_reset` with
+`--testcase dma_cdc_first_soc_edge`.
+
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
 and lock loss and sweeps calibration bounces around the release threshold
@@ -5815,8 +5827,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 517 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E, six each in F and G and one in H. A includes `debug_conformance`,
+The eight jobs run 520 benches, with 248 in A, 197 in B, 25 in C,
+19 in D, 15 in E, six each in F and G and four in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -5843,15 +5855,21 @@ peak memory, and set allowances of 1,662 and 1,714 seconds. Moving
 9,818-second cap (8,897 seconds for F and 9,574 for G, including setup and
 coverage uploads).
 
-Unit Tests H runs `cpu_top_vector_store_routes` and
-`coherence_home_store_progress`. The vector store bench's clean coverage run
-took 1,046.36 seconds (standard run 279.12 seconds) and peaked at 8.37 GB of
-cgroup memory, with a 2,302-second allowance and a 10 GB memory estimate.
-The home progress bench took 223.59 seconds with full coverage and 88.71
-seconds in a standard run. It peaked at 2.87 GB, with a 492-second
-allowance and a 3.5 GB memory estimate. The shard memory budget schedules
-the two benches serially. The plan totals 3,394 seconds including setup
-and coverage uploads.
+Unit Tests H runs `cpu_top_vector_store_routes`, `coherence_home_store_progress`,
+`dma_cdc_reset` and `dma_cdc_reset_seeded`. The vector store bench's clean
+coverage run took 1,046.36 seconds (standard run 279.12 seconds) and peaked
+at 8.37 GB of cgroup memory, with a 2,302-second allowance and a 10 GB
+memory estimate. The home progress bench took 223.59 seconds with full
+coverage and 88.71 seconds in a standard run. It peaked at 2.87 GB, with
+a 492-second allowance and a 3.5 GB memory estimate.
+
+The two DMA benches took 40.55 and 39.75 seconds in clean standard builds
+and 73.97 and 68.24 seconds with full coverage. Rounding up 2.2 times the
+slower run for each gives allowances of 163 and 151 seconds. Each memory
+estimate is 1.8 GB, including 10% above the larger cgroup peak rounded up
+to the next 0.1 GB. Under the 11.5 GB cap, the vector store bench runs
+alone, then the other three benches run together. The plan totals 3,925
+seconds including setup and coverage uploads.
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

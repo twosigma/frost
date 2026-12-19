@@ -177,6 +177,20 @@ The CPU peer chain's second stage drives the asynchronous set pins of the
 CPU reset leaves. Its third stage drives `o_cpu_rst` and the DMA bridge.
 The leaves and the bridge therefore release on the same CPU edge.
 
+The DMA mux, slices and SoC side of `dma_cdc` use `rst_core`, a registered
+copy of the core pair's SoC reset. The NIC takes the same request, preset
+and release hold. With independent clocks, `i_power_on_rst` presets these
+copies before the first SoC edge when power-on reset is enabled. Runtime
+requests still assert them on the next SoC edge.
+
+If the SoC clock stops during `ndmreset`, the CPU can clear its local
+three-stage chain and stop before `rst_core` rises. The pair alone could
+then release its SoC output while the CPU clock remains stopped.
+`cdc_reset_hold` samples `rst_core` on the CPU clock and synchronizes the
+missing acknowledgement back to the SoC. This extends the registered
+reset until each clock has sampled both DMA reset pins high in the same
+window. It leaves the fabric reset and the CPU release chain unchanged.
+
 An alias already waiting on the coherent bridge when the CPU resets can
 complete with an aborted reply. A read in the AR FIFO or a write in the
 AW and W FIFOs can reach the slave after the abort clears and start a
