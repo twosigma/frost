@@ -22,23 +22,64 @@ overlap tasks of ``vec_head_admission`` are deliberately narrow: one head runnin
 ``vle32.v`` or ``vse32.v`` with one ``vl``, vtype and base value per translation
 mode, one walk reply and no late flush. Their constants are assumptions in the
 head's proof blocks, so a change to any environment must come with a change to the
-description in ``formal/README.md``. This test reads the assumptions that each
-task's defines leave in the production sources, compares the complete list with
-the one recorded here, and fails when an environment gains, loses or changes one.
+description in ``formal/README.md``.
+
+This test reads the assumptions that each task's defines leave in the production
+sources and compares the complete list with the one recorded here. Each assumption
+is recorded with the process it sits in and every ``if`` condition around it, so
+moving an assumption under a new condition, or out of the condition it has, changes
+the list. A reader that does not model the construct around an assumption (``else``,
+``case``, a loop, a function) fails instead of guessing, and so does an active
+include or macro definition that could hide an assumption. The values that
+``formal/README.md`` quotes for the overlap head are taken from the recorded list
+and must appear in its row.
 """
 
+from collections import Counter
 from pathlib import Path
 import re
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 VECTOR = ROOT / "hw/rtl/cpu_and_mem/cpu/vector"
 FORMAL = ROOT / "formal"
 
 CONDITIONAL = re.compile(r"^\s*`(ifdef|ifndef|elsif|else|endif)\b\s*(\w+)?")
-COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
+# Strings come first so that comment markers inside them stay text.
+STRING_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*', re.DOTALL)
+TOKEN = re.compile(
+    r'"(?:\\.|[^"\\\n])*"'  # a string stays whole
+    r"|[A-Za-z_][A-Za-z0-9_$]*"  # a name or keyword
+    r"|[0-9][0-9A-Za-z_']*"  # a number, or the width of a sized literal
+    r"|\S"
+)
 
-DECODE_ASSUMES = ["assume (i_rst == !f_decode_past);"]
-ISSUE_ASSUMES = ["assume (i_rst == !f_issue_past);"]
+# A process is part of what an assume means: a clocked sample and a continuous
+# constraint are different environments.
+PROCESSES = {"always", "always_comb", "always_ff", "always_latch", "initial", "final"}
+CLOCKED = {"always", "always_ff"}
+# Constructs this reader does not follow. An assume under one of them has a
+# condition it cannot record, so the read fails.
+UNTRACKED = {"else", "do", "forever"}
+UNTRACKED_WITH_CONDITION = {"for", "foreach", "while", "repeat", "wait"}
+# Statements that constrain the environment. Yosys reads ``restrict`` as an assume.
+CONSTRAINTS = {"assume", "restrict"}
+# Opening keyword -> the keywords that may close it.
+OPENERS = {
+    "begin": {"end"},
+    "case": {"endcase"},
+    "casez": {"endcase"},
+    "casex": {"endcase"},
+    "randcase": {"endcase"},
+    "fork": {"join", "join_any", "join_none"},
+    "function": {"endfunction"},
+    "task": {"endtask"},
+}
+CLOSERS = {closer for closers in OPENERS.values() for closer in closers}
+
+DECODE_ASSUMES = ["always_ff @(posedge i_clk) assume (i_rst == !f_decode_past);"]
+ISSUE_ASSUMES = ["always_ff @(posedge i_clk) assume (i_rst == !f_issue_past);"]
 # The overlap environment, statement by statement. The head is at tag 3 and runs
 # one of two instruction words with vl 4, e32/m1, vstart 0 and one base register
 # value per translation mode. Older-store and backend completion, the timing of
@@ -47,81 +88,234 @@ ISSUE_ASSUMES = ["assume (i_rst == !f_issue_past);"]
 # permission set, the memory unit and the uncached port never respond, and the
 # VRF read grant and prepare enable are always on.
 OVERLAP_ASSUMES = [
-    "assume (i_vrf_read_grant);",
-    "assume (i_prepare_enable && i_vrf_read_grant);",
-    "assume (i_head_tag == 3 && !i_rob_empty && i_head_safe);",
-    "assume (i_head_is_vmem == f_head_live && i_head_insn == (f_decode_store ? "
-    "32'h02056427 : 32'h02056407));",
-    "assume (i_head_vmt_idx == 1 && i_vl == 4 && i_vtype == 9'h10 && i_vstart == 0);",
-    "assume (i_rf_read_data == (f_translated ? 64'h400100 : 64'h80000100));",
-    "assume (i_translate == f_translated && !i_eff_priv_u && !i_sum && !i_mxr && "
-    "i_pm_mode == riscv_pkg::EnvcfgPmmOff);",
-    "assume (i_vec_idle == f_older_done_q);",
-    "assume (i_older_vec_store_busy == (f_older_store && !f_older_done_q));",
-    "assume (i_sq_committed_empty == f_scalar_done_q);",
-    "assume (!i_vmu_done && !i_vmu_fatal && !i_fatal_stop);",
-    "assume (!i_unc_port_ready && !i_unc_resp_valid && !i_unc_resp_error);",
-    "assume (i_walk_resp_valid == (f_pending_q && f_reply && !i_tlb_invalidate));",
-    "assume (i_walk_resp.vpn == f_vpn_q && i_walk_resp.ppn == 44'h80000 && "
-    "i_walk_resp.level == 0 && i_walk_resp.perm_r && i_walk_resp.perm_w && "
+    "always_comb assume (i_vrf_read_grant);",
+    "always_comb assume (i_prepare_enable && i_vrf_read_grant);",
+    "always_comb assume (i_head_tag == 3 && !i_rob_empty && i_head_safe);",
+    "always_comb assume (i_head_is_vmem == f_head_live && i_head_insn == "
+    "(f_decode_store ? 32'h02056427 : 32'h02056407));",
+    "always_comb assume (i_head_vmt_idx == 1 && i_vl == 4 && i_vtype == 9'h10 && "
+    "i_vstart == 0);",
+    "always_comb assume (i_rf_read_data == (f_translated ? 64'h400100 : "
+    "64'h80000100));",
+    "always_comb assume (i_translate == f_translated && !i_eff_priv_u && !i_sum && "
+    "!i_mxr && i_pm_mode == riscv_pkg::EnvcfgPmmOff);",
+    "always_comb assume (i_vec_idle == f_older_done_q);",
+    "always_comb assume (i_older_vec_store_busy == (f_older_store && "
+    "!f_older_done_q));",
+    "always_comb assume (i_sq_committed_empty == f_scalar_done_q);",
+    "always_comb assume (!i_vmu_done && !i_vmu_fatal && !i_fatal_stop);",
+    "always_comb assume (!i_unc_port_ready && !i_unc_resp_valid && !i_unc_resp_error);",
+    "always_comb assume (i_walk_resp_valid == (f_pending_q && f_reply && "
+    "!i_tlb_invalidate));",
+    "always_comb assume (i_walk_resp.vpn == f_vpn_q && i_walk_resp.ppn == 44'h80000 "
+    "&& i_walk_resp.level == 0 && i_walk_resp.perm_r && i_walk_resp.perm_w && "
     "i_walk_resp.perm_d && !i_walk_resp.perm_u && i_walk_resp.pbmt == "
     "(f_uncached ? riscv_pkg::PbmtNc : riscv_pkg::PbmtPma) && "
     "i_walk_resp.fault_kind == (f_fault ? riscv_pkg::DFAULT_PAGE : "
     "riscv_pkg::DFAULT_NONE));",
-    "assume (i_commit_valid == (f_cdb_d1_q && !f_retired_q && !f_fault && "
-    "!f_uncached));",
-    "assume (i_commit_tag == 3 && !i_commit_exception);",
-    "if (f_cdb_q) assume (!i_flush_all);",
-    "assume (i_rst == !f_past_valid);",
+    "always_comb assume (i_commit_valid == (f_cdb_d1_q && !f_retired_q && !f_fault "
+    "&& !f_uncached));",
+    "always_comb assume (i_commit_tag == 3 && !i_commit_exception);",
+    "always_comb if (f_cdb_q) assume (!i_flush_all);",
+    "always_ff @(posedge i_clk) assume (i_rst == !f_past_valid);",
 ]
 
+# What formal/README.md says about the overlap head beyond the quoted values.
+README_HEAD_CLAIMS = (
+    "The decode tasks assume only reset",
+    "read, write and dirty non-user permissions",
+    "a full flush is free only until the CDB completion",
+    "The VRF read grant and prepare enable are always on",
+    "never reports completion or a fatal error",
+    "never ready and never responds",
+    "test_vec_admission_environment",
+)
+ABI_NAMES = (
+    "zero ra sp gp tp t0 t1 t2 s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 "
+    "s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 t3 t4 t5 t6"
+).split()
 
-def effective_assumptions(path: Path, defines: set[str]) -> list[str]:
-    """Return the assume statements that remain when only ``defines`` are set."""
+
+def blank(text: str) -> str:
+    """Replace every character except newlines with a space."""
+    return re.sub(r"[^\n]", " ", text)
+
+
+def active_source(path: Path, defines: set[str]) -> str:
+    """Return ``path`` with comments and every line the defines exclude blanked.
+
+    Blanked text keeps its length and its newlines, so a position in the result is
+    the position in the file.
+    """
+    text = STRING_OR_COMMENT.sub(
+        lambda found: (
+            found.group() if found.group()[0] == '"' else blank(found.group())
+        ),
+        path.read_text(),
+    )
     lines = []
     stack: list[tuple[bool, bool]] = []  # (parent active, a branch was taken)
     active = True
-    for line in COMMENT.sub("", path.read_text()).splitlines():
+    for line in text.split("\n"):
         match = CONDITIONAL.match(line)
         if match is None:
-            if active:
-                lines.append(line)
+            lines.append(line if active else blank(line))
             continue
         kind, name = match.groups()
         if kind in ("ifdef", "ifndef"):
             taken = (name in defines) == (kind == "ifdef")
             stack.append((active, taken))
             active = active and taken
-        elif kind == "elsif":
-            parent, taken = stack[-1]
-            take = not taken and name in defines
-            stack[-1] = (parent, taken or take)
-            active = parent and take
-        elif kind == "else":
-            parent, taken = stack[-1]
-            stack[-1] = (parent, True)
-            active = parent and not taken
         else:
-            active, _ = stack.pop()
+            assert stack, f"{path}: `{kind} without an open conditional"
+            if kind == "elsif":
+                parent, taken = stack[-1]
+                take = not taken and name in defines
+                stack[-1] = (parent, taken or take)
+                active = parent and take
+            elif kind == "else":
+                parent, taken = stack[-1]
+                stack[-1] = (parent, True)
+                active = parent and not taken
+            else:
+                active, _ = stack.pop()
+        lines.append(blank(line))
     assert not stack, f"{path}: unbalanced conditionals"
-    text = "\n".join(lines)
-    found = []
-    for match in re.finditer(r"\bassume\b[^;]*;", text):
-        start = match.start()
-        before = text[:start].rstrip()
-        if before.endswith(")"):
-            # Keep an `if (...)` guard: a condition on an assume is part of it.
-            depth, index = 0, len(before) - 1
-            while index >= 0:
-                depth += {")": 1, "(": -1}.get(before[index], 0)
-                if depth == 0:
-                    break
-                index -= 1
-            guard = re.search(r"\bif\s*$", before[:index])
-            if guard:
-                start = guard.start()
-        found.append(" ".join(text[start : match.end()].split()))
+    return "\n".join(lines)
+
+
+def scan_assumptions(text: str, origin: str) -> list[str]:
+    """Return each assume of ``text`` after the process and conditions it sits under.
+
+    ``text`` has its comments blanked and its inactive lines removed. The scan
+    follows ``begin``/``end`` blocks and single statements, so every enclosing
+    ``if (...)`` is kept in order. Parenthesized groups are skipped whole, since no
+    statement lives inside one.
+    """
+    tokens = [
+        (found.group(), found.start(), found.end()) for found in TOKEN.finditer(text)
+    ]
+    count = len(tokens)
+
+    def where(index: int) -> str:
+        line = text.count("\n", 0, tokens[index][1]) + 1
+        return f"{origin}:{line}"
+
+    def group_end(index: int) -> int:
+        """Return the index after the parenthesized group that opens at ``index``."""
+        depth = 0
+        for end in range(index, count):
+            depth += {"(": 1, ")": -1}.get(tokens[end][0], 0)
+            if tokens[end][0] in CONSTRAINTS:
+                raise AssertionError(
+                    f"{where(end)}: `{tokens[end][0]}` inside parentheses, such as a "
+                    "macro argument, is not read; write it as a statement"
+                )
+            if depth == 0:
+                return end + 1
+        raise AssertionError(f"{where(index)}: unbalanced parentheses")
+
+    def span(first: int, after: int) -> str:
+        """Return the source of tokens ``first`` to ``after - 1``, spacing collapsed."""
+        return " ".join(text[tokens[first][1] : tokens[after - 1][2]].split())
+
+    found: list[str] = []
+    frames: list[tuple[set[str], tuple[tuple[str, bool], ...]]] = []
+    pending: list[tuple[str, bool]] = []  # prefixes of the statement being read
+    index = 0
+    while index < count:
+        word = tokens[index][0]
+        follows = tokens[index + 1][0] if index + 1 < count else ""
+        previous = tokens[index - 1][0] if index else ""
+        if word == "(":
+            index = group_end(index)
+        elif word == ";":
+            pending.clear()
+            index += 1
+        elif word == "if" and follows == "(":
+            after = group_end(index + 1)
+            pending.append((span(index, after), True))
+            index = after
+        elif word in PROCESSES:
+            after = index + 1
+            if word in CLOCKED and follows == "@":
+                after = (
+                    group_end(index + 2) if tokens[index + 2][0] == "(" else index + 3
+                )
+            pending.append((span(index, after), True))
+            index = after
+        elif word in UNTRACKED:
+            pending.append((word, False))
+            index += 1
+        elif word in UNTRACKED_WITH_CONDITION and follows == "(":
+            pending.append((word, False))
+            index = group_end(index + 1)
+        elif word in OPENERS and not (
+            word == "fork" and previous in ("wait", "disable")
+        ):
+            if word == "begin":
+                frames.append((OPENERS[word], tuple(pending)))
+                index += 3 if follows == ":" else 1  # a block name follows the colon
+            else:
+                frames.append((OPENERS[word], (*pending, (word, False))))
+                index = group_end(index + 1) if word.startswith("case") else index + 1
+            pending.clear()
+        elif word in CLOSERS:
+            assert frames, f"{where(index)}: `{word}` closes nothing"
+            closers, _ = frames.pop()
+            assert word in closers, (
+                f"{where(index)}: `{word}` does not close this block"
+            )
+            index += 3 if follows == ":" else 1
+        elif word == "`" and follows == "include":
+            raise AssertionError(
+                f"{where(index)}: an active `include can hold assumptions this read "
+                "does not see; make it read the included file"
+            )
+        elif word == "`" and follows == "define":
+            end = text.find("\n", tokens[index][1])
+            while end > 0 and text[end - 1] == "\\":
+                end = text.find("\n", end + 1)
+            end = len(text) if end < 0 else end
+            assert not re.search(
+                r"\b(assume|restrict)\b", text[tokens[index][1] : end]
+            ), (
+                f"{where(index)}: an active macro definition holds an assume; its "
+                "uses are not read, so make the read expand macros"
+            )
+            while index < count and tokens[index][1] < end:
+                index += 1
+        elif word in CONSTRAINTS:
+            last = index
+            depth = 0
+            while last < count and not (tokens[last][0] == ";" and depth == 0):
+                depth += {"(": 1, ")": -1}.get(tokens[last][0], 0)
+                last += 1
+            assert last < count, f"{where(index)}: {word} without a terminating ';'"
+            guards = [guard for frame in frames for guard in frame[1]] + pending
+            untracked = [guard for guard, tracked in guards if not tracked]
+            assert not untracked, (
+                f"{where(index)}: {word} sits under `{untracked[-1]}`, which this read "
+                "does not follow; extend scan_assumptions before moving an assumption "
+                "there"
+            )
+            found.append(
+                " ".join([guard for guard, _ in guards] + [span(index, last + 1)])
+            )
+            pending.clear()
+            index = last + 1
+        else:
+            index += 1
+    assert not frames, f"{origin}: {len(frames)} blocks are never closed"
     return found
+
+
+def effective_assumptions(path: Path, defines: set[str]) -> list[str]:
+    """Return the assume statements that remain when only ``defines`` are set.
+
+    Each is prefixed with the process and the ``if (...)`` conditions around it.
+    """
+    return scan_assumptions(active_source(path, defines), path.name)
 
 
 def task_defines(sby: str, task: str | None, read: str) -> set[str]:
@@ -131,45 +325,519 @@ def task_defines(sby: str, task: str | None, read: str) -> set[str]:
     return set(re.findall(r"-D\s*(\w+)", line))
 
 
-def test_decode_tasks_assume_only_reset() -> None:
-    """The decode proofs run with free inputs: reset is the only assumption."""
-    defines = task_defines("vec_head_admission.sby", "decode", "read -formal -D")
-    assert defines == {"VEC_HEAD_MMU_DECODE_CACHE_PROOF"}
-    head = VECTOR / "vec_head_mmu.sv"
-    assert effective_assumptions(head, defines | {"FORMAL"}) == DECODE_ASSUMES
-
-
-def test_issue_admission_assumes_only_reset() -> None:
-    """The issue proof feeds the queue freely; blackboxed units drive free outputs."""
-    defines = task_defines("vec_issue_admission.sby", None, "read_slang")
-    assert "VEC_UNIT_ISSUE_ADMISSION_PROOF" in defines
-    unit = VECTOR / "vec_unit.sv"
-    for extra in (set(), {"FORMAL"}):
-        assert effective_assumptions(unit, defines | extra) == ISSUE_ASSUMES
-
-
-def test_overlap_tasks_stay_pinned_to_the_documented_head() -> None:
-    """The overlap proofs keep the narrow environment formal/README.md describes."""
-    defines = task_defines("vec_head_admission.sby", "overlap", "read -formal -D")
-    assert defines == {"VEC_HEAD_MMU_PREPARE_PROOF", "VEC_HEAD_MMU_ADMISSION_PROOF"}
-    head = VECTOR / "vec_head_mmu.sv"
-    assumed = effective_assumptions(head, defines | {"FORMAL"})
-    assert sorted(assumed) == sorted(OVERLAP_ASSUMES), (
-        "the overlap environment changed: update OVERLAP_ASSUMES and the "
-        "vec_head_admission row of formal/README.md together"
+def assert_environment(found: list[str], recorded: list[str], name: str) -> None:
+    """Fail with the assumptions that ``name`` gained and lost."""
+    gained = Counter(found) - Counter(recorded)
+    lost = Counter(recorded) - Counter(found)
+    assert not gained and not lost, (
+        f"the {name} environment changed: gained {sorted(gained.elements())}, lost "
+        f"{sorted(lost.elements())}; update the recorded list and the matching row "
+        "of formal/README.md together"
     )
 
 
-def test_readme_describes_both_environments() -> None:
-    """Keep the narrow overlap head named next to the proofs it limits."""
+def check_decode(vector: Path) -> None:
+    """Check the decode tasks of ``vec_head_admission`` against reset only."""
+    defines = task_defines("vec_head_admission.sby", "decode", "read -formal -D")
+    assert defines == {"VEC_HEAD_MMU_DECODE_CACHE_PROOF"}
+    head = vector / "vec_head_mmu.sv"
+    assert_environment(
+        effective_assumptions(head, defines | {"FORMAL"}), DECODE_ASSUMES, "decode"
+    )
+
+
+def check_issue(vector: Path) -> None:
+    """Check ``vec_issue_admission`` against reset only, with and without FORMAL."""
+    defines = task_defines("vec_issue_admission.sby", None, "read_slang")
+    assert "VEC_UNIT_ISSUE_ADMISSION_PROOF" in defines
+    unit = vector / "vec_unit.sv"
+    for extra in (set(), {"FORMAL"}):
+        assert_environment(
+            effective_assumptions(unit, defines | extra), ISSUE_ASSUMES, "issue"
+        )
+
+
+def check_overlap(vector: Path) -> None:
+    """Check the overlap tasks of ``vec_head_admission`` against the recorded list."""
+    defines = task_defines("vec_head_admission.sby", "overlap", "read -formal -D")
+    assert defines == {"VEC_HEAD_MMU_PREPARE_PROOF", "VEC_HEAD_MMU_ADMISSION_PROOF"}
+    head = vector / "vec_head_mmu.sv"
+    assert_environment(
+        effective_assumptions(head, defines | {"FORMAL"}), OVERLAP_ASSUMES, "overlap"
+    )
+
+
+def unit_stride_name(word: str) -> str:
+    """Name an unmasked unit-stride vector load or store word as the README does."""
+    bits = int(word, 16)
+    assert bits >> 20 == 0x020, f"{word} is not an unmasked unit-stride access"
+    assert bits & 0x7F in (0x07, 0x27), f"{word} is not a vector load or store"
+    eew = {0: 8, 5: 16, 6: 32, 7: 64}[(bits >> 12) & 7]
+    kind = "vle" if bits & 0x7F == 0x07 else "vse"
+    return f"{kind}{eew}.v v{(bits >> 7) & 31},({ABI_NAMES[(bits >> 15) & 31]})"
+
+
+def overlap_claims(recorded: list[str]) -> list[str]:
+    """Return the phrases the README row must use for the values ``recorded`` pins."""
+    text = " ".join(recorded)
+
+    def pick(pattern: str) -> tuple[str, ...]:
+        found = re.findall(pattern, text)
+        assert len(found) == 1, f"{pattern!r} matches {len(found)} times in {text!r}"
+        return found[0] if isinstance(found[0], tuple) else (found[0],)
+
+    (tag,) = pick(r"\bi_head_tag == (\d+)")
+    (vl,) = pick(r"\bi_vl == (\d+)")
+    (vstart,) = pick(r"\bi_vstart == (\d+)")
+    (vtype_hex,) = pick(r"\bi_vtype == 9'h([0-9a-fA-F]+)")
+    translated, bare = pick(r"f_translated \? 64'h([0-9a-f]+) : 64'h([0-9a-f]+)")
+    (ppn,) = pick(r"\bi_walk_resp\.ppn == 44'h([0-9a-f]+)")
+    (level,) = pick(r"\bi_walk_resp\.level == (\d+)")
+    store, load = pick(r"f_decode_store \? 32'h([0-9a-f]+) : 32'h([0-9a-f]+)")
+    vtype = int(vtype_hex, 16)
+    assert vtype & 7 < 4, f"vtype {vtype_hex} has a fractional LMUL; name it in the row"
+    return [
+        f"one head at tag {tag}",
+        f"`{unit_stride_name(load)}` or `{unit_stride_name(store)}`",
+        f"`vl` {vl}, e{8 << ((vtype >> 3) & 7)}/m{1 << (vtype & 7)}, `vstart` {vstart}",
+        f"(`0x{bare}` Bare, `0x{translated}` translated)",
+        f"one PPN (`0x{ppn}`), level {level}",
+    ]
+
+
+def check_readme(readme: str, recorded: list[str] | None = None) -> None:
+    """Check the admission rows of ``readme`` against the recorded environments."""
     rows = {
         line.split("|")[1].strip(): line
-        for line in (FORMAL / "README.md").read_text().splitlines()
+        for line in readme.splitlines()
         if line.startswith("| `vec_head_admission`")
         or line.startswith("| `vec_issue_admission`")
     }
     head = rows["`vec_head_admission`"]
-    assert "vle32.v" in head and "vse32.v" in head
-    assert "full flush" in head and "PPN" in head
-    assert "test_vec_admission_environment" in head
-    assert "assume only reset" in rows["`vec_issue_admission`"]
+    claims = [*README_HEAD_CLAIMS, *overlap_claims(recorded or OVERLAP_ASSUMES)]
+    for claim in claims:
+        assert claim in head, (
+            f"the vec_head_admission row of formal/README.md lacks {claim!r}"
+        )
+    assert "assume only reset" in rows["`vec_issue_admission`"], (
+        "the vec_issue_admission row of formal/README.md must say the task assumes "
+        "only reset"
+    )
+
+
+def test_decode_tasks_assume_only_reset() -> None:
+    """The decode proofs run with free inputs: reset is the only assumption."""
+    check_decode(VECTOR)
+
+
+def test_issue_admission_assumes_only_reset() -> None:
+    """The issue proof feeds the queue freely; blackboxed units drive free outputs."""
+    check_issue(VECTOR)
+
+
+def test_overlap_tasks_stay_pinned_to_the_documented_head() -> None:
+    """The overlap proofs keep the narrow environment formal/README.md describes."""
+    check_overlap(VECTOR)
+
+
+def test_readme_describes_both_environments() -> None:
+    """Keep the narrow overlap head, with its values, named next to the proofs it limits."""
+    check_readme((FORMAL / "README.md").read_text())
+
+
+def staged_head(tmp_path: Path, old: str, new: str) -> Path:
+    """Write ``vec_head_mmu.sv`` with one fragment replaced and return its directory."""
+    text = (VECTOR / "vec_head_mmu.sv").read_text()
+    assert text.count(old) == 1, f"{old!r} must occur once in vec_head_mmu.sv"
+    (tmp_path / "vec_head_mmu.sv").write_text(text.replace(old, new, 1))
+    return tmp_path
+
+
+FLUSH = "    if (f_cdb_q) assume (!i_flush_all);\n"
+COMMIT = "    assume (i_commit_tag == 3 && !i_commit_exception);\n"
+# The same assumption sits in other proof blocks; the comment after it is unique.
+COMMIT_ANCHOR = (
+    COMMIT
+    + "    // Ordinary flush may discard only work that has not completed on CDB.\n"
+)
+CHANGED = "the overlap environment changed"
+# Edits to the overlap proof block, each of which changes what the proof may see,
+# with the failure each must produce.
+OVERLAP_EDITS = {
+    "vl": (
+        "i_head_vmt_idx == 1 && i_vl == 4",
+        "i_head_vmt_idx == 1 && i_vl == 8",
+        CHANGED,
+    ),
+    "dropped_flush_guard": (FLUSH, "    assume (!i_flush_all);\n", CHANGED),
+    "combined_guard": (
+        FLUSH,
+        "    if (f_translated && f_cdb_q) assume (!i_flush_all);\n",
+        CHANGED,
+    ),
+    "outer_guard": (
+        FLUSH,
+        "    if (f_translated) begin\n      if (f_cdb_q) assume (!i_flush_all);\n    end\n",
+        CHANGED,
+    ),
+    "guarded_commit_tag": (
+        COMMIT_ANCHOR,
+        "    if (f_cdb_q) begin\n"
+        "      assume (i_commit_tag == 3 && !i_commit_exception);\n"
+        "    end\n" + COMMIT_ANCHOR[len(COMMIT) :],
+        CHANGED,
+    ),
+    "guarded_by_single_statement": (
+        COMMIT_ANCHOR,
+        "    if (f_cdb_q) if (f_fault) assume (i_commit_tag == 3 && !i_commit_exception);\n"
+        + COMMIT_ANCHOR[len(COMMIT) :],
+        CHANGED,
+    ),
+    "else_branch": (
+        FLUSH,
+        "    if (!f_cdb_q) begin\n    end else begin\n      assume (!i_flush_all);\n    end\n",
+        "sits under `else`",
+    ),
+    "case_item": (
+        FLUSH,
+        "    case (f_cdb_q)\n      1'b1: assume (!i_flush_all);\n      default: ;\n    endcase\n",
+        "sits under `case`",
+    ),
+    "loop": (
+        FLUSH,
+        "    for (int i = 0; i < 1; i++) if (f_cdb_q) assume (!i_flush_all);\n",
+        "sits under `for`",
+    ),
+    "process": (
+        "  always_comb begin\n    assume (i_prepare_enable && i_vrf_read_grant);",
+        "  always @* begin\n    assume (i_prepare_enable && i_vrf_read_grant);",
+        CHANGED,
+    ),
+    "added_assumption": (
+        COMMIT_ANCHOR,
+        COMMIT + "    assume (!i_unc_resp_valid);\n" + COMMIT_ANCHOR[len(COMMIT) :],
+        CHANGED,
+    ),
+}
+
+
+@pytest.mark.parametrize("edit", sorted(OVERLAP_EDITS))
+def test_overlap_pin_rejects_a_changed_environment(tmp_path: Path, edit: str) -> None:
+    """Fail on each edit that changes an assumption or what it sits under."""
+    old, new, failure = OVERLAP_EDITS[edit]
+    vector = staged_head(tmp_path, old, new)
+    with pytest.raises(AssertionError, match=failure):
+        check_overlap(vector)
+
+
+def test_overlap_pin_reports_the_nested_guard(tmp_path: Path) -> None:
+    """Name both the assumption that appeared and the one that disappeared."""
+    old, new, _ = OVERLAP_EDITS["outer_guard"]
+    vector = staged_head(tmp_path, old, new)
+    with pytest.raises(AssertionError) as caught:
+        check_overlap(vector)
+    message = str(caught.value)
+    assert "if (f_translated) if (f_cdb_q) assume (!i_flush_all);" in message
+    assert "always_comb if (f_cdb_q) assume (!i_flush_all);" in message
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        "    if (f_cdb_q)\n      assume (!i_flush_all);  // free until the CDB completes\n",
+        "    if (f_cdb_q) begin\n      assume (!i_flush_all);\n    end\n",
+        "    begin\n      if (f_cdb_q) assume (!i_flush_all);\n    end\n",
+    ],
+)
+def test_overlap_pin_accepts_layout_and_block_edits(tmp_path: Path, new: str) -> None:
+    """Keep passing when only comments, wrapping or begin/end around a guard change."""
+    check_overlap(staged_head(tmp_path, FLUSH, new))
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (
+            "    assume (i_rst == !f_decode_past);\n",
+            "    assume (i_rst == !f_decode_past);\n    assume (i_vl == 4);\n",
+        ),
+        (
+            "    assume (i_rst == !f_decode_past);\n",
+            "    if (state_q == HM_IDLE) assume (i_rst == !f_decode_past);\n",
+        ),
+        (
+            "    assume (i_rst == !f_decode_past);\n",
+            "    if (f_decode_past) begin\n"
+            "      assume (i_rst == !f_decode_past);\n"
+            "    end\n",
+        ),
+    ],
+)
+def test_decode_pin_rejects_a_narrowed_environment(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    """Fail when a decode task gains an assumption or a condition on its reset."""
+    vector = staged_head(tmp_path, old, new)
+    with pytest.raises(AssertionError, match="the decode environment changed"):
+        check_decode(vector)
+
+
+def test_issue_pin_rejects_a_conditional_reset(tmp_path: Path) -> None:
+    """Fail when the issue proof's reset assumption gains a condition."""
+    old = "    assume (i_rst == !f_issue_past);\n"
+    text = (VECTOR / "vec_unit.sv").read_text()
+    assert text.count(old) == 1
+    changed = text.replace(
+        old, "    if (f_issue_past) assume (i_rst == !f_issue_past);\n"
+    )
+    (tmp_path / "vec_unit.sv").write_text(changed)
+    with pytest.raises(AssertionError, match="the issue environment changed"):
+        check_issue(tmp_path)
+
+
+def read(tmp_path: Path, body: str, defines: set[str] | None = None) -> list[str]:
+    """Return the assumptions of a small module written to ``tmp_path``."""
+    path = tmp_path / "unit.sv"
+    path.write_text(f"module unit;\n{body}\nendmodule\n")
+    return effective_assumptions(path, defines or set())
+
+
+def test_every_enclosing_condition_is_kept_in_order(tmp_path: Path) -> None:
+    """Record the process and each `if` around an assume, through begin/end blocks."""
+    body = """
+      always_comb begin
+        assume (a);
+        if (b) begin
+          if (c) assume (d);
+          assume (e);
+        end
+        if (f) if (g) assume (h);
+        assume (i);
+      end
+      always_ff @(posedge clk) begin : named
+        if (!rst) begin : inner
+          assume (j);
+        end : inner
+      end : named
+      always @(*) assume (k);
+      assume property (@(posedge clk) l);
+    """
+    assert read(tmp_path, body) == [
+        "always_comb assume (a);",
+        "always_comb if (b) if (c) assume (d);",
+        "always_comb if (b) assume (e);",
+        "always_comb if (f) if (g) assume (h);",
+        "always_comb assume (i);",
+        "always_ff @(posedge clk) if (!rst) assume (j);",
+        "always @(*) assume (k);",
+        "assume property (@(posedge clk) l);",
+    ]
+
+
+def test_statements_after_a_guarded_one_are_not_guarded(tmp_path: Path) -> None:
+    """End the condition of a single statement at its semicolon."""
+    body = """
+      always_comb begin
+        if (a) x = 1;
+        assume (b);
+        if (c) begin
+          y = 2;
+        end
+        assume (d);
+      end
+    """
+    assert read(tmp_path, body) == [
+        "always_comb assume (b);",
+        "always_comb assume (d);",
+    ]
+
+
+def test_text_that_looks_like_structure_is_ignored(tmp_path: Path) -> None:
+    """Skip comments, strings and parenthesized groups when following blocks."""
+    body = """
+      always_comb begin
+        // if (a) begin
+        /* else begin */
+        $display("end; else begin");
+        if (f(begin_q, end_q)) y = z;
+        assume (b);
+      end
+    """
+    assert read(tmp_path, body) == ["always_comb assume (b);"]
+
+
+def test_only_the_active_preprocessor_branch_is_read(tmp_path: Path) -> None:
+    """Follow the defines through nested conditionals."""
+    body = """
+      always_comb begin
+    `ifdef ONE
+        assume (one);
+    `elsif TWO
+        assume (two);
+    `else
+        assume (other);
+    `endif
+    `ifndef ONE
+        assume (not_one);
+    `endif
+      end
+    """
+    assert read(tmp_path, body, {"ONE"}) == ["always_comb assume (one);"]
+    assert read(tmp_path, body, {"TWO"}) == [
+        "always_comb assume (two);",
+        "always_comb assume (not_one);",
+    ]
+    assert read(tmp_path, body) == [
+        "always_comb assume (other);",
+        "always_comb assume (not_one);",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body, construct",
+    [
+        ("always_comb if (a) x = 1; else assume (b);", "else"),
+        (
+            "always_comb begin if (a) begin end else if (c) begin assume (b); end end",
+            "else",
+        ),
+        ("always_comb case (s) 1'b1: assume (b); default: ; endcase", "case"),
+        ("always_comb unique case (s) 1'b1: begin assume (b); end endcase", "case"),
+        ("always_comb for (int i = 0; i < 2; i++) assume (b[i]);", "for"),
+        ("always_comb foreach (b[i]) begin assume (b[i]); end", "foreach"),
+        ("always_comb while (a) assume (b);", "while"),
+        ("always_comb repeat (2) assume (b);", "repeat"),
+        ("initial forever assume (b);", "forever"),
+        ("function automatic void f(); assume (b); endfunction", "function"),
+        ("task automatic t(); assume (b); endtask", "task"),
+        ("initial fork assume (b); join", "fork"),
+    ],
+)
+def test_an_assume_under_an_unfollowed_construct_fails_closed(
+    tmp_path: Path, body: str, construct: str
+) -> None:
+    """Refuse to record an assume whose condition the read cannot express."""
+    with pytest.raises(AssertionError, match=f"sits under `{construct}`"):
+        read(tmp_path, body)
+
+
+def test_restrict_is_read_as_an_assume(tmp_path: Path) -> None:
+    """Record ``restrict`` so a constraint written that way changes the list."""
+    body = "always_comb if (a) restrict property (@(posedge clk) b);"
+    assert read(tmp_path, body) == [
+        "always_comb if (a) restrict property (@(posedge clk) b);"
+    ]
+
+
+def test_unfollowed_constructs_without_an_assume_are_harmless(tmp_path: Path) -> None:
+    """Read past loops, cases and else branches that hold no assume."""
+    body = """
+      function automatic logic f(input logic a);
+        case (a) 1'b0: f = 1'b1; default: f = 1'b0; endcase
+      endfunction
+      always_comb begin
+        for (int i = 0; i < 4; i++) y[i] = i;
+        if (a) x = 1; else x = 0;
+        wait fork;
+        assume (b);
+      end
+    """
+    assert read(tmp_path, body) == ["always_comb assume (b);"]
+
+
+@pytest.mark.parametrize(
+    "body, message",
+    [
+        ('`include "more_assumptions.svh"', "include"),
+        ("`define LEMMA(p) assume (p);", "macro definition"),
+        ("`define LEMMA(p) \\\n    assume (p);", "macro definition"),
+        ("always_comb begin assume (a);", "never closed"),
+        ("always_comb assume (a); end", "closes nothing"),
+        ("always_comb begin assume (a); endcase", "does not close"),
+        ("always_comb assume (a", "terminating ';'"),
+        ("always_comb `WRAP(assume (a))", "inside parentheses"),
+        ("always_comb `WRAP(restrict property (a))", "inside parentheses"),
+        ("always_comb if (a begin x = 1; end", "unbalanced parentheses"),
+    ],
+)
+def test_unreadable_text_fails_closed(tmp_path: Path, body: str, message: str) -> None:
+    """Fail on text that could hide an assume or leaves the block structure unclear."""
+    with pytest.raises(AssertionError, match=message):
+        read(tmp_path, body)
+
+
+def test_inactive_includes_and_macros_are_ignored(tmp_path: Path) -> None:
+    """Only the active text can hide an assume."""
+    body = """
+    `ifdef OTHER
+    `include "more_assumptions.svh"
+    `define LEMMA(p) assume (p);
+    `endif
+    `define QUIET(p) begin p
+      always_comb assume (a);
+    """
+    assert read(tmp_path, body) == ["always_comb assume (a);"]
+
+
+def test_instruction_words_are_named_like_the_readme() -> None:
+    """Decode the recorded load and store words into the names the README uses."""
+    assert unit_stride_name("02056407") == "vle32.v v8,(a0)"
+    assert unit_stride_name("02056427") == "vse32.v v8,(a0)"
+    with pytest.raises(AssertionError, match="not an unmasked unit-stride access"):
+        unit_stride_name("00056407")
+
+
+def readme_with(old: str, new: str) -> str:
+    """Return the README with one fragment of the head row replaced."""
+    text = (FORMAL / "README.md").read_text()
+    assert text.count(old) == 1, f"{old!r} must occur once in formal/README.md"
+    return text.replace(old, new, 1)
+
+
+README_EDITS: dict[str, tuple[str, str]] = {
+    "vl": ("with `vl` 4, e32/m1, `vstart`", "with `vl` 8, e32/m1, `vstart`"),
+    "element_width": ("`vl` 4, e32/m1, `vstart`", "`vl` 4, e64/m1, `vstart`"),
+    "vstart": ("e32/m1, `vstart` 0", "e32/m1, `vstart` 1"),
+    "tag": ("one head at tag 3", "one head at tag 4"),
+    "load_word": ("`vle32.v v8,(a0)` or", "`vle64.v v8,(a0)` or"),
+    "bare_base": ("`0x80000100` Bare", "`0x80000200` Bare"),
+    "translated_base": ("`0x400100` translated", "`0x400200` translated"),
+    "ppn": ("one PPN (`0x80000`)", "one PPN (`0x80001`)"),
+    "level": ("PPN (`0x80000`), level 0", "PPN (`0x80000`), level 1"),
+    "flush": (
+        "a full flush is free only until the CDB completion",
+        "a full flush is always free",
+    ),
+    "grant": (
+        "The VRF read grant and prepare enable are always on",
+        "The VRF read grant is always on",
+    ),
+}
+
+
+@pytest.mark.parametrize("edit", sorted(README_EDITS))
+def test_readme_rejects_a_changed_overlap_value(edit: str) -> None:
+    """Fail when the head row quotes a value or claim the environment does not have."""
+    with pytest.raises(AssertionError, match="vec_head_admission row"):
+        check_readme(readme_with(*README_EDITS[edit]))
+
+
+def test_readme_follows_the_recorded_environment() -> None:
+    """Fail when the recorded list moves to a new value and the README does not."""
+    moved = [assumed.replace("i_vl == 4", "i_vl == 8") for assumed in OVERLAP_ASSUMES]
+    assert moved != OVERLAP_ASSUMES
+    with pytest.raises(AssertionError, match="`vl` 8"):
+        check_readme((FORMAL / "README.md").read_text(), moved)
+
+
+def test_readme_names_the_issue_proof_environment() -> None:
+    """Fail when the issue row stops saying the task assumes only reset."""
+    text = (FORMAL / "README.md").read_text()
+    row = next(
+        line for line in text.splitlines() if line.startswith("| `vec_issue_admission`")
+    )
+    assert row.count("assume only reset") == 1
+    broken = text.replace(row, row.replace("assume only reset", "assume reset"))
+    assert broken != text
+    with pytest.raises(AssertionError, match="vec_issue_admission row"):
+        check_readme(broken)
