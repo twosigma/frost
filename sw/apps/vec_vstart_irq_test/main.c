@@ -546,6 +546,15 @@ static void handle_common_trap(int is_smode,
         /* Re-arm for multi-interrupt tests if more mid-run interrupts are wanted. */
         if (!is_smode && c->multi_irq_target > 1 && (int) c->irq_count < c->multi_irq_target &&
             epc == (unsigned long) (uintptr_t) &g_code[1] && saved_vstart < c->vl) {
+            /* The multi-store uses one cold line per element. Inspection
+             * fetched the untouched suffix into cache. Restore the same
+             * cold condition as the calibration before starting the next
+             * timer interval, leaving the completed lines poisoned. */
+            if (c->is_store) {
+                for (unsigned i = (unsigned) saved_vstart; i < c->vl; i++)
+                    cbo_flush_line(elem_phys_addr(c, i, 0));
+                __asm__ volatile("fence rw, rw" ::: "memory");
+            }
             uint64_t next_t = rdtime64() + c->multi_irq_step;
             c->arm_time = next_t;
             set_timer_cmp(next_t);

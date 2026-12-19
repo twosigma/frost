@@ -32,13 +32,19 @@ static volatile struct {
     unsigned count;
 } timer_event;
 
-__attribute__((interrupt("machine"), aligned(4))) static void timer_handler(void)
+static inline __attribute__((always_inline)) void record_timer_event(unsigned long failure_pc)
 {
     unsigned long cause = csr_read(mcause);
     unsigned long epc = csr_read(mepc);
     unsigned long start = csr_read(vstart);
     MTIMECMP_HI = 0xffffffffu;
     if (cause != (MCAUSE_INTERRUPT_BIT | INT_MTI) || timer_event.count) {
+        /* A timed handler can return directly to a fatal reporter. Keeping
+         * that handler a leaf avoids saving the entire caller-saved set. */
+        if (failure_pc) {
+            csr_write(mepc, failure_pc);
+            return;
+        }
         uart_printf("Unexpected timer entry cause=%lx epc=%lx vstart=%lx count=%u\n<<FAIL>>\n",
                     cause,
                     epc,
@@ -56,6 +62,11 @@ __attribute__((interrupt("machine"), aligned(4))) static void timer_handler(void
     csr_write(vstart, 0);
     __asm__ volatile(".insn r 0x27, 0, 0x71, x8, %0, x8" : : "r"(timer_event.snapshot) : "memory");
     csr_write(vstart, start);
+}
+
+__attribute__((interrupt("machine"), aligned(4))) static void timer_handler(void)
+{
+    record_timer_event(0);
 }
 
 static inline void prepare_timer(volatile uint8_t *snapshot, unsigned long vlenb)

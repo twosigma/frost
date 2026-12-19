@@ -1036,7 +1036,24 @@ static void test_interrupts(void)
  * simulation, so a deadline compares with the mcycle stamps around the
  * gather. */
 static volatile unsigned long g_gather_start, g_gather_end;
+static volatile unsigned long g_handler_start, g_handler_end;
 extern char gather_overlap_insn[];
+
+static void gather_timer_failure(void)
+{
+    uart_printf("Unexpected gather interrupt cause=%lx count=%u\n<<FAIL>>\n",
+                csr_read(mcause),
+                timer_event.count);
+    for (;;) {
+    }
+}
+
+__attribute__((interrupt("machine"), aligned(4))) static void gather_timer_handler(void)
+{
+    g_handler_start = csr_read(mcycle);
+    record_timer_event((uintptr_t) gather_timer_failure);
+    g_handler_end = csr_read(mcycle);
+}
 
 __attribute__((noinline)) static void gather_overlap(unsigned long base)
 {
@@ -1060,7 +1077,7 @@ static void test_overlapping_gather_interrupts(void)
         buf[x] = (uint8_t) (x * 7u + 3u);
     static const uint32_t delays[] = {40, 150, 400, 900, 1600, 2500, 4000, 6000, 9000, 14000};
     unsigned inside = 0;
-    set_trap_handler(&timer_handler);
+    set_trap_handler(&gather_timer_handler);
     for (unsigned it = 0; it < sizeof delays / sizeof delays[0]; it++) {
         unsigned long vl = setvl(~0ul, 0x03ul); /* e8 m8 */
         for (unsigned long i = 0; i < 8u * g_vlenb; i++)
@@ -1101,8 +1118,13 @@ static void test_overlapping_gather_interrupts(void)
                 }
             }
         }
-        /* A deadline well inside the gather's window is taken at an element boundary. */
+        /* The MTI can land between the completed gather and the second
+         * mcycle read. Exclude the time spent recording the register image
+         * from this window regardless of the reported PC or vstart. */
         long rs = (long) (g_gather_start - c_set), re = (long) (g_gather_end - c_set);
+        if (timer_event.count && g_handler_start >= g_gather_start && g_handler_end <= g_gather_end)
+            re -= (long) (g_handler_end - g_handler_start);
+        /* A deadline well inside the gather's window is taken at an element boundary. */
         if ((long) delays[it] > rs + 300 && (long) delays[it] + 300 < re) {
             inside++;
             unsigned long at = timer_event.epc - (unsigned long) (uintptr_t) gather_overlap_insn;
