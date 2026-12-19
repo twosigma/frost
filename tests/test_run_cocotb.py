@@ -6577,14 +6577,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_prefetch_test_harness",
         description=(
             "Prefetch identities held at C and U, errors, demand joins, PutM, "
-            "instruction streams and DMA responses before C/U"
+            "vector read training, instruction streams and DMA responses before C/U"
         ),
         verilator_extra_args=("--assert",),
     ),
     "coherence_prefetch_equal": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_prefetch",
         hdl_toplevel_module="coherence_prefetch_test_harness",
-        description="Prefetch and home integration with 32-byte lines",
+        description="Scalar, vector and instruction prefetch at the home with 32-byte lines",
         verilator_extra_args=("--assert", "-GLINE_BYTES=32"),
     ),
     "coherence_home_service_counters": CocotbRunConfig(
