@@ -8242,6 +8242,51 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("DDR_INIT_MAX_OUTSTANDING", "4"),
         ),
     ),
+    # Keep the DDR benches' direct clock control. These builds move the
+    # stimulus back to the board references and the generated wizard.
+    **{
+        f"vcu118_clock_{hz}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_vcu118_clock",
+            hdl_toplevel_module="vcu118_frost",
+            description=f"VCU118 {hz} Hz CPU, CPU/4 and free-running clocks, lock loss and restart",
+            verilator_extra_args=(
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+                "-DFROST_BOARD_CLOCKS",
+                "--assert",
+                "--timing",
+                f"-GCPU_CLK_HZ={hz}",
+            ),
+            extra_env=(("VCU118_EXPECTED_HZ", str(hz)),),
+            required_cases=("reference_loss_and_reset",),
+            unit_shard="h",
+        )
+        for hz in (
+            100_000_000,
+            162_500_000,
+            200_000_000,
+            240_000_000,
+            250_000_000,
+            280_000_000,
+        )
+    },
+    **{
+        f"x3_cpu_clock_gty_div{div}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_x3_cpu_clock_gty",
+            hdl_toplevel_module="x3_frost",
+            description=f"X3 GTY divider {div} calibration timeout, reset retries and synchronized lock",
+            verilator_extra_args=(
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+                "-DFROST_BOARD_CLOCKS",
+                "--assert",
+                "--timing",
+                f"-GCPU_CLK_DIV={div}",
+            ),
+            extra_env=(("X3_EXPECTED_DIV", str(div)),),
+            required_cases=("timeout_and_run_loss",),
+            unit_shard="h",
+        )
+        for div in (1, 2)
+    },
     **{
         ("x3_frost_reset" if div == 1 else f"x3_frost_reset_div{div}"): CocotbRunConfig(
             python_test_module="cocotb_tests.test_x3_frost_reset",
@@ -10960,6 +11005,84 @@ def test_mret_programs_reject_false_pass(
                 dut, uart, bench.PASS_MARKER, None, True, 1, 1, app_name=config.app_name
             )
         )
+
+
+@pytest.mark.parametrize(
+    ("module", "parameters", "error"),
+    [
+        ("vcu118_clock", ".CPU_CLK_HZ(200000000)", ""),
+        ("vcu118_clock", ".CPU_CLK_HZ(199999999)", "unsupported CPU_CLK_HZ"),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(1), .PULSE_CYCLES(1)", ""),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(4), .PULSE_CYCLES(24)", ""),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(0)", "CPU_CLK_DIV must be 1..4"),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(5)", "CPU_CLK_DIV must be 1..4"),
+        ("x3_cpu_clock_gty", ".PULSE_CYCLES(0)", "PULSE_CYCLES out of range"),
+        ("x3_cpu_clock_gty", ".PULSE_CYCLES(25)", "PULSE_CYCLES out of range"),
+    ],
+)
+def test_board_clock_guard(
+    tmp_path: Path, module: str, parameters: str, error: str
+) -> None:
+    """Run each time-zero parameter check separately from functional cocotb."""
+    fixtures = REPOSITORY_ROOT / "verif/cocotb_tests"
+    if module == "vcu118_clock":
+        sources = [
+            REPOSITORY_ROOT / "boards/vcu118/vcu118_clock.sv",
+            REPOSITORY_ROOT / "tests/fixtures/x3/BUFGCE_DIV.sv",
+            fixtures / "MMCME4_ADV.sv",
+        ]
+    else:
+        parameters += ", .MS_CYCLES(8), .START_TIMEOUT_MS(3)"
+        sources = [
+            REPOSITORY_ROOT / "boards/x3/x3_cpu_clock_gty.sv",
+            REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_sync.sv",
+            REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_reset_sync.sv",
+            fixtures / "x3_cpu_clock_gty_wiz.sv",
+        ]
+    # Leave the clock inputs idle. A legal instance must reach time one.
+    (tmp_path / "probe.sv").write_text(
+        f"module probe; {module} #({parameters}) dut ();\n"
+        'initial begin #1; $display("configuration accepted"); $finish; end\n'
+        "endmodule\n"
+    )
+    subprocess.run(
+        [
+            "verilator",
+            "--binary",
+            "--assert",
+            "--timing",
+            "--timescale",
+            "1ns/1ps",
+            "--top-module",
+            "probe",
+            "-Wno-PINMISSING",
+            "-j",
+            "2",
+            "probe.sv",
+            *sources,
+        ],
+        cwd=tmp_path,
+        check=True,
+        timeout=180,
+    )
+    result = subprocess.run(
+        ["obj_dir/Vprobe"], cwd=tmp_path, text=True, capture_output=True, timeout=10
+    )
+    output = result.stdout + result.stderr
+    if error:
+        assert result.returncode != 0 and "configuration accepted" not in output, output
+        first = next(
+            (
+                line
+                for line in output.splitlines()
+                if "%Fatal:" in line or "%Error:" in line
+            ),
+            "",
+        )
+        assert f"{module}.sv:" in first and f"{module}: {error}" in first, output
+        print(first)
+    else:
+        assert result.returncode == 0 and "configuration accepted" in output, output
 
 
 @pytest.mark.cocotb
