@@ -28,6 +28,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.byte_coverage import Cases
 from cocotb_tests.axi.streams import Streams
 from cocotb_tests.axi.axi_models import (
     DECERR,
@@ -611,3 +612,150 @@ async def held_reads_own_every_line_id(dut: Any) -> None:
     b.check_read(full)
     b.check_read(waiting)
     await b.check_clean()
+
+
+@cocotb.test()
+async def test_byte_page_tail(dut: Any) -> None:
+    """Hold B and RLAST while admitting the next burst with the same ID."""
+    cases = Cases(
+        dut,
+        "AXI page tail",
+        (
+            (size, first)
+            for size in range((len(dut.i_axi_wdata) // 8).bit_length())
+            for first in ("aw", "w", "both")
+        ),
+    )
+    b = await _start(dut, cases.seed)
+    m = b.master
+    m.gap_bias = 0.0
+    boundary = REGION_BASE + PAGE_BYTES
+    b.initialize(boundary - 5 * b.bus, 10 * b.bus)
+    await RisingEdge(dut.i_clk)
+
+    def write(addr: int, size: int, ident: int) -> AxiWrite:
+        width = 1 << size
+        beats = []
+        for beat in range(4):
+            data = bytearray(cases.rng.randbytes(b.bus))
+            mask = 0
+            # Preserve inactive neighbors in the first and last beat.
+            for offset in range(width):
+                if (beat == 0 and offset) or (beat == 3 and offset != width - 1):
+                    continue
+                a = addr + beat * width + offset
+                lane = a % b.bus
+                b.ref[a] ^= cases.rng.randrange(1, 256)
+                data[lane] = b.ref[a]
+                mask |= 1 << lane
+            beats.append((int.from_bytes(data, "little"), mask))
+        return m.write(ident, addr, 3, size, INCR, beats)
+
+    for key in cases.order:
+        size, first = key
+        ident = cases.rng.randrange(b.ids)
+        addr = boundary - (4 << size)
+        m.ready_bias = 0.0
+        tail = write(addr, size, ident)
+        if first == "aw":
+            assert m._w_queue.pop() is tail
+        if first == "w":
+            assert m._aw_queue.pop() is tail
+        await RisingEdge(dut.i_clk)
+        assert bool(dut.i_axi_awvalid.value) == (first != "w"), key
+        assert bool(dut.i_axi_wvalid.value) == (first != "aw"), key
+        if first != "w":
+            assert dut.o_axi_awready.value
+        if first != "both":
+            # WREADY requires an earlier AW here. Check the early W offer
+            # through the wait instead of counting it as a data transfer.
+            for _ in range(3):
+                await RisingEdge(dut.i_clk)
+                if first == "w":
+                    assert dut.i_axi_wvalid.value and not dut.o_axi_wready.value
+            (m._w_queue if first == "aw" else m._aw_queue).append(tail)
+        for _ in range(500):
+            await RisingEdge(dut.i_clk)
+            if dut.o_axi_bvalid.value:
+                break
+        else:
+            raise AssertionError(("no B at page end", key))
+        assert tail.w_accepted == 4 and not dut.i_axi_bready.value
+        following = write(boundary, size, ident)
+        for cycle in range(5):
+            await RisingEdge(dut.i_clk)
+            assert dut.o_axi_bvalid.value and not dut.i_axi_bready.value
+            if not cycle:
+                assert dut.i_axi_awvalid.value and dut.o_axi_awready.value
+        m.ready_bias = 1.0
+        await _wait(dut, [tail, following])
+        assert tail.resp == following.resp == OKAY and tail.order < following.order
+        b.check_memory()
+
+        read = b.read(addr, 3, size, INCR, ident)
+        for _ in range(500):
+            await RisingEdge(dut.i_clk)
+            if len(read.beats) == 3:
+                break
+        else:
+            raise AssertionError(("missing tail beats", key))
+        m.ready_bias = 0.0
+        for _ in range(500):
+            await RisingEdge(dut.i_clk)
+            if dut.o_axi_rvalid.value:
+                break
+        else:
+            raise AssertionError(("missing RLAST", key))
+        next_page = b.read(boundary, 3, size, INCR, ident)
+        repeated = b.read(addr, 3, size, INCR, ident)
+        for _ in range(6):
+            await RisingEdge(dut.i_clk)
+            assert dut.o_axi_rvalid.value and dut.o_axi_rlast.value
+            assert not dut.i_axi_rready.value and int(dut.o_axi_rid.value) == ident
+        assert 0 <= read.order < next_page.order < repeated.order, key
+        cases.accept(key)
+        m.ready_bias = 1.0
+        await _wait(dut, [read, next_page, repeated])
+        for txn in (read, next_page, repeated):
+            b.check_read(txn)
+        rewrite = write(addr, size, ident)
+        await _wait(dut, [rewrite])
+        assert rewrite.resp == OKAY
+        result = b.read(addr, 3, size, INCR, ident)
+        await _wait(dut, [result])
+        b.check_read(result)
+        b.check_memory()
+        cases.check(key)
+    await b.check_clean()
+    cases.finish(3 * b.bus.bit_length())
+
+
+@cocotb.test()
+async def test_byte_reject_crossing(dut: Any) -> None:
+    """Reject one extra beat on both channels, then reuse the address and ID."""
+    cases = Cases(dut, "AXI crossing", range((len(dut.i_axi_wdata) // 8).bit_length()))
+    b = await _start(dut, cases.seed)
+    boundary = REGION_BASE + PAGE_BYTES
+    b.initialize(boundary - 4 * b.bus, 5 * b.bus)
+    for size in cases.order:
+        addr = boundary - (4 << size)
+        ident = cases.rng.randrange(b.ids)
+        issued = len(b.ingress.log)
+        bad = b.write(addr, 4, size, INCR, 1.0, ident)
+        rejected = b.read(addr, 4, size, INCR, ident)
+        await _wait(dut, [bad, rejected])
+        assert bad.w_accepted == 5 and rejected.order >= 0
+        cases.accept(size)
+        assert len(b.ingress.log) == issued
+        assert bad.resp == SLVERR and rejected.beats == [(0, SLVERR)] * 5
+        b.check_memory()
+        retry = b.write(addr, 3, size, INCR, 1.0, ident)
+        await _wait(dut, [retry])
+        assert retry.resp == OKAY
+        result = b.read(addr, 3, size, INCR, ident)
+        await _wait(dut, [result])
+        b.check_read(result)
+        b.check_memory()
+        cases.check(size)
+    await b.check_clean()
+    cases.finish(b.bus.bit_length())

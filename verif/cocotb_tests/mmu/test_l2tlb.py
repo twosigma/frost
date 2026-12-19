@@ -34,6 +34,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
+from cocotb_tests.byte_coverage import Cases
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS, TLB_FLUSH_FIELDS
 from utils.packed_structs import assert_port_width, pack_struct, unpack_struct
 
@@ -859,3 +860,86 @@ async def materialized_range_selective_fences(dut: Any) -> None:
         dut._log.info(
             "L2TLB survivors vpn=%#x asid=%s: base=%d/16 super=%d/2", vpn, asid, *counts
         )
+
+
+@cocotb.test()
+async def test_byte_translation_edges(dut: Any) -> None:
+    """Discard a walk at each Sv39 endpoint, retry, then change just PPN[43]."""
+    b = Bench(dut)
+    await b.reset()
+    cases = Cases(
+        dut,
+        "translation",
+        (
+            (level, asid, end)
+            for level in range(3)
+            for asid in (0, ASID_MASK)
+            for end in (False, True)
+        ),
+    )
+    for key in cases.order:
+        level, asid, end = key
+        span = 1 << (9 * level)
+        start = (1 << 27) - span if end else 0
+        edge = start + span - 1 if end else start
+        other = start if end else start + span - 1
+        adjacent = start - 1 if end else start + span
+        # A different level can cover the same VPN in the next trial.
+        await b.flush(flush_cmd())
+        b.table.clear()
+        b.supers.clear()
+        b.set_asid(asid)
+        b.latency = cases.rng.randint(2, 7)
+        low = cases.rng.getrandbits(43) & -span
+        initial = Entry(low, level=level)
+        changed = Entry(low | (1 << 43), level=level)
+        neighbor = Entry(low ^ span, level=level)
+
+        def install(vpn: int, entry: Entry) -> None:
+            if level:
+                b.supers[b.asid, level, vpn // span] = entry
+            else:
+                b.table[b.asid, vpn] = entry
+
+        async def lookup(vpn: int, expected: Entry, walk: bool) -> None:
+            before = len(b.walks)
+            entry, _, walked = await b.request(vpn)
+            assert (entry, walked) == (expected, walk), (key, vpn, entry, walked)
+            assert b.walks[before:] == ([(b.asid, vpn)] if walk else []), key
+
+        install(edge, changed)
+        install(adjacent, neighbor)
+        before = len(b.walks)
+        b.discard_on_resp = True
+        dut.i_req_valid.value = 1
+        dut.i_req_vpn.value = edge
+        assert dut.o_req_ready.value
+        await b.tick()
+        dut.i_req_valid.value = 0
+        canceled = False
+        for _ in range(b.latency + 8):
+            await b.tick()
+            canceled |= bool(dut.i_ptw_resp_valid.value and dut.i_discard.value)
+            assert not dut.o_resp_valid.value, key
+        assert canceled and b.walks[before:] == [(asid, edge)], key
+        cases.accept(key)
+        b.discard_on_resp = False
+        install(edge, initial)
+        await lookup(edge, initial, True)
+        await lookup(other, initial, False)
+        await lookup(adjacent, neighbor, True)
+        # Retain the opposite ASID at the same endpoint through the fence.
+        peer = asid ^ ASID_MASK
+        peer_mapping = Entry(low ^ (1 << 42), level=level)
+        b.set_asid(peer)
+        install(edge, peer_mapping)
+        await lookup(edge, peer_mapping, True)
+        await b.flush(flush_cmd(vpn=other, asid=asid))
+        await lookup(other, peer_mapping, False)
+        b.set_asid(asid)
+        install(edge, changed)
+        await lookup(adjacent, neighbor, False)
+        await lookup(edge, changed, True)
+        await lookup(other, changed, False)
+        cases.check(key)
+    cases.finish(12)
