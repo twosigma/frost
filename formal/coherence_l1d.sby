@@ -468,7 +468,11 @@ pdr: abc pdr
 control_multi: abc bmc3 -c
 --
 multigrant: abc dc2; bmc3 -c
-coh_l1d_multi_prefetch_bmc: abc bmc3 -g
+# On this AIG, Glucose (-g) completes frames 0 to 26 in under a minute and then
+# makes no further progress before the 1,800 s task timeout; CaDiCaL passes all
+# 34 frames. Only the SAT backend differs, not the model, assumptions,
+# assertions or depth.
+coh_l1d_multi_prefetch_bmc: abc bmc3 -c
 prefetchcovers: smtbmc boolector
 control_stream: abc bmc3
 data: abc bmc3 -c
