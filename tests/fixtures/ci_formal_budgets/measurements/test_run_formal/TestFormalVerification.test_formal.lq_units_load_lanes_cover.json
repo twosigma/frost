@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_units_load_lanes_cover]": {
+    "seconds": 13,
+    "source": "local-lq-units"
+  }
+}

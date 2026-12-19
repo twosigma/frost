@@ -36,6 +36,7 @@ from typing import Any, NamedTuple
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
+from cocotb_tests.byte_coverage import Cases
 
 BASE = 0x8000_0000
 
@@ -744,3 +745,115 @@ async def test_four_dword_drain_under_load_pressure(dut: Any) -> None:
     assert dut.o_empty.value
     assert writes == [18, 35, 52, 69], writes
     dut._log.info("Four dword writes on clocks %s from allocation", writes)
+
+
+@cocotb.test()
+async def test_byte_hot_drains(dut: Any) -> None:
+    """Probe three overlapping histories before, on and after each registered drain."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    await reset(dut)
+    cases = Cases(
+        dut,
+        "hot drains",
+        (
+            (lane, relation)
+            for lane in range(8)
+            for relation in ("nested", "same", "adjacent")
+        ),
+    )
+    beats = [BASE + 8 * i for i in range(3)]
+    dut.i_sq_write_is_cached.value = 1
+    dut.i_sq_write_buffered.value = 1
+    dut.i_check_capture_valid.value = 1
+    dut.i_check_size.value = 3
+
+    absorbed = False
+
+    async def cycle(
+        addr: int,
+        expected: bytes | None,
+        *,
+        ready: bool = False,
+        done: bool = False,
+        drain: bool = False,
+        store: tuple[int, bytes] | None = None,
+    ) -> None:
+        nonlocal absorbed
+        dut.i_check_addr.value = addr
+        dut.i_write_done.value = int(done)
+        dut.i_l1d_store_ready.value = int(ready)
+        dut.i_sq_write_en.value = int(store is not None)
+        if store is not None:
+            offset, payload = store
+            width = len(payload)
+            dut.i_sq_write_addr.value = addr + offset
+            dut.i_sq_write_size.value = width.bit_length() - 1
+            dut.i_sq_write_byte_en.value = ((1 << width) - 1) << offset
+            dut.i_sq_write_data.value = int.from_bytes(payload * (8 // width), "little")
+        await Timer(1, unit="ns")
+        assert bool(dut.o_sq_write_done.value) == absorbed
+        absorbed = store is not None
+        assert bool(dut.o_write_en.value) == bool(dut.o_drain_write.value) == drain
+        if drain:
+            assert (int(dut.o_write_addr.value), int(dut.o_write_byte_en.value)) == (
+                addr,
+                255,
+            )
+            assert int(dut.o_write_data.value).to_bytes(8, "little") == expected
+        if store is not None:
+            assert dut.o_sq_store_ready.value
+        await FallingEdge(dut.i_clk)
+        result = int(dut.o_forward.value)
+        if store is not None:
+            assert result >> 64 == 2, "capture must wait for overlapping store"
+        elif expected is None:
+            assert result >> 64 == 0, "stale forwarding after final acknowledgement"
+        else:
+            assert result >> 64 == 3, (hex(addr), hex(result))
+            assert (result & ((1 << 64) - 1)).to_bytes(8, "little") == expected
+
+    for key in cases.order:
+        lane, relation = key
+        images = {addr: bytearray(cases.rng.randbytes(8)) for addr in beats}
+        for addr in beats:
+            await cycle(addr, None, store=(0, bytes(images[addr])))
+        # Repeat the exact byte or one of two adjacent bytes as controls for
+        # the overwrite of a single byte within a wider halfword.
+        for addr in beats:
+            offset = lane & ~1 if relation == "nested" else lane
+            width = 2 if relation == "nested" else 1
+            image = images[addr]
+            for i in range(offset, offset + width):
+                image[i] ^= 0x55
+            await cycle(
+                addr, None, store=(offset, bytes(image[offset : offset + width]))
+            )
+        for addr in beats:
+            offset = lane ^ int(relation == "adjacent")
+            images[addr][offset] ^= 0xAA
+            await cycle(addr, None, store=(offset, bytes([images[addr][offset]])))
+        cases.accept(key)
+        for _ in range(cases.rng.randint(6, 9)):
+            await cycle(BASE, bytes(images[BASE]))
+        for addr in beats:
+            expected = bytes(images[addr])
+            await cycle(addr, expected, ready=True)
+            await cycle(addr, expected, drain=True)
+            await cycle(addr, expected)
+            if addr == beats[-1]:
+                # Refill the same beat while the sealed owner still awaits
+                # its final ack. The younger entry must survive that ack.
+                expected = bytes(b ^ 255 for b in expected)
+                await cycle(addr, None, store=(0, expected))
+            await cycle(addr, expected, done=True)
+        await cycle(BASE, None)
+        for _ in range(5):
+            await cycle(beats[-1], expected)
+        await cycle(beats[-1], expected, ready=True)
+        await cycle(beats[-1], expected, drain=True)
+        await cycle(beats[-1], expected, done=True)
+        assert dut.o_empty.value
+        for addr in beats:
+            await cycle(addr, None)
+        cases.check(key)
+    cases.finish(24)

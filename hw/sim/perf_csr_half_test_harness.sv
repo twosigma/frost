@@ -20,6 +20,8 @@
 // aggregator and take their accesses from a real commit_bus_pipeline, including
 // its same-cycle flush mask. The full-width instance gets the inverted half, so
 // the equality checks also show that it ignores i_perf_counter_csr_half.
+// A third instance enables vector completion for flags concurrent with frm
+// and unrelated CSR commits. Both original scalar configurations stay intact.
 module perf_csr_half_test_harness #(
     parameter int unsigned PERF_COUNTERS = 1
 ) (
@@ -31,10 +33,14 @@ module perf_csr_half_test_harness #(
     input logic i_raw_exception,
     input logic [11:0] i_raw_address,
     input logic [2:0] i_raw_op,
+    input logic [4:0] i_raw_rd,
     input logic [63:0] i_raw_value,
     input logic [63:0] i_wrapper_data,
     input logic i_dispatch_event,
     input logic i_cache_access,
+    input logic [cache_perf_pkg::MissOutstandingBits-1:0] i_l1d_misses,
+    input logic [4:0] i_vec_fp_flags,
+    input logic i_vec_fp_flags_valid,
     input logic [4:0] i_fp_flags,
     input logic i_fp_flags_valid,
     input logic [63:0] i_mtime,
@@ -56,6 +62,10 @@ module perf_csr_half_test_harness #(
     output logic [63:0] o_mie,
     output logic [63:0] o_reference,
     output logic [63:0] o_candidate,
+    output logic [63:0] o_vector,
+    output logic o_rd_we,
+    output logic [4:0] o_rd,
+    output logic [63:0] o_rd_value,
     output logic [63:0] o_reference_comb,
     output logic [63:0] o_candidate_comb,
     output logic [63:0] o_perf_data,
@@ -75,15 +85,15 @@ module perf_csr_half_test_harness #(
   riscv_pkg::reorder_buffer_alloc_req_t allocation;
   cache_perf_pkg::cache_perf_events_t cache_events;
   logic commit_valid;
-  logic [63:0] read_data[2], read_comb[2];
-  logic [7:0] selectors[2];
-  logic captures[2], previous[2];
+  logic [63:0] read_data[3], read_comb[3];
+  logic [7:0] selectors[3];
+  logic captures[3], previous[3];
   logic [31:0] counter_count;
-  logic [riscv_pkg::CounterMaskBits-1:0] counter_blocked[2];
+  logic [riscv_pkg::CounterMaskBits-1:0] counter_blocked[3];
   assign o_counter_blocked = counter_blocked[0];
-  logic [1:0] priv[2];
-  logic lcof_pending[2], mideleg_lcof[2];
-  logic [63:0] mie[2];
+  logic [1:0] priv[3];
+  logic lcof_pending[3], mideleg_lcof[3];
+  logic [63:0] mie[3];
   assign o_priv = priv[0];
   assign o_lcof_pending = lcof_pending[0];
   assign o_mideleg_lcof = mideleg_lcof[0];
@@ -97,15 +107,19 @@ module perf_csr_half_test_harness #(
     raw_commit.csr_addr = i_raw_address;
     raw_commit.csr_op = i_raw_op;
     raw_commit.value = i_raw_value;
+    raw_commit.dest_reg = i_raw_rd;
+    raw_commit.dest_valid = |i_raw_rd;
     allocation = '0;
     allocation.alloc_valid = i_dispatch_event;
     cache_events = '0;
     cache_events.hierarchy.l1i.access = i_cache_access;
+    cache_events.hierarchy.l1d.miss_outstanding = i_l1d_misses;
   end
   assign o_read_enable = commit_valid && commit_q.is_csr && !commit_q.exception;
   assign o_commit_address = commit_q.csr_addr;
   assign o_reference = read_data[0];
   assign o_candidate = read_data[1];
+  assign o_vector = read_data[2];
   assign o_reference_comb = read_comb[0];
   assign o_candidate_comb = read_comb[1];
   assign o_selector = selectors[0];
@@ -136,12 +150,45 @@ module perf_csr_half_test_harness #(
       .o_commit_q_2_tag(),
       .o_commit_q_2_is_store_like()
   );
+  // Match the wrapper's registered commit qualification. A nonzero CSR
+  // destination exercises the real one-cycle writeback from the vector file.
+  riscv_pkg::reorder_buffer_commit_t qualified;
+  always_comb begin
+    qualified = commit_q;
+    qualified.valid = commit_valid;
+  end
+  commit_actions u_actions (
+      .i_clk,
+      .i_rst,
+      .i_rob_commit(qualified),
+      .i_rob_commit_2('0),
+      .i_rob_commit_valid(commit_valid),
+      .i_csr_read_data(o_vector),
+      .i_retired_without_commit(1'b0),
+      .o_port0_int_we(o_rd_we),
+      .o_port0_int_addr(o_rd),
+      .o_port0_int_data(o_rd_value),
+      .o_port0_fp_we(),
+      .o_port0_fp_addr(),
+      .o_port0_fp_data(),
+      .o_port1_int_we(),
+      .o_port1_int_addr(),
+      .o_port1_int_data(),
+      .o_port1_fp_we(),
+      .o_port1_fp_addr(),
+      .o_port1_fp_data(),
+      .o_csr_commit_fire(),
+      .o_csr_wb_pending(),
+      .o_vld(),
+      .o_pc_vld(),
+      .o_instruction_retired_count()
+  );
   // Profiling events on the HPM counters: instance 0's per-counter index
-  // drives the aggregator's HPM routing, and both instances count its pulses.
-  logic [riscv_pkg::HpmCounterLast-3:0][7:0] hpm_perf_select[2];
+  // drives the aggregator's HPM routing, and all instances count its pulses.
+  logic [riscv_pkg::HpmCounterLast-3:0][7:0] hpm_perf_select[3];
   logic [riscv_pkg::HpmCounterLast-3:0] hpm_perf_event;
   logic unused_hpm_perf_select;
-  assign unused_hpm_perf_select = ^hpm_perf_select[1];
+  assign unused_hpm_perf_select = ^{hpm_perf_select[1], hpm_perf_select[2]};
   perf_counter_aggregator #(
       .PreselectCsrHalf(1'b1)
   ) u_perf (
@@ -179,10 +226,11 @@ module perf_csr_half_test_harness #(
       .i_hpm_perf_event_select(hpm_perf_select[0]),
       .o_hpm_perf_event_q(hpm_perf_event)
   );
-  for (genvar k = 0; k < 2; k++) begin : gen_csr
+  for (genvar k = 0; k < 3; k++) begin : gen_csr
     csr_file #(
         .UsePerfCsrHalf(k == 1),
-        .PERF_COUNTERS (PERF_COUNTERS)
+        .VECTOR(k == 2),
+        .PERF_COUNTERS(PERF_COUNTERS)
     ) u_csr (
         .i_clk(i_clk),
         .i_rst(i_rst),
@@ -248,8 +296,8 @@ module perf_csr_half_test_harness #(
         .o_vec_vxrm(),
         .i_vtox_commit(1'b0),
         .i_vec_vxsat_set(1'b0),
-        .i_vec_fp_flags_valid(1'b0),
-        .i_vec_fp_flags(5'b0),
+        .i_vec_fp_flags_valid(i_vec_fp_flags_valid),
+        .i_vec_fp_flags(i_vec_fp_flags),
         .i_dbg_data('0),
         .o_dbg_data_we(),
         .o_dbg_data_wdata(),
@@ -316,7 +364,7 @@ module perf_csr_half_test_harness #(
   end
 
 `ifndef SYNTHESIS
-  // After reset, both CSR files must agree on the combinational
+  // After reset, the scalar CSR files must agree on the combinational
   // and registered read data and on the counter select, capture, and bank-select
   // outputs. On a committing read of mperfdata or mperfdatah, the preselected
   // half must equal that half of the aggregator's 64-bit value. o_read_enable

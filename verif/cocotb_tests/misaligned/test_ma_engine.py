@@ -29,6 +29,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+from cocotb_tests.byte_coverage import Cases
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from utils.packed_structs import assert_port_width, pack_struct
 
@@ -1186,3 +1187,81 @@ async def test_request_control_cycles(dut: Any) -> None:
             assert int(dut.o_done.value) == 1
             await tick(i_lc_resp_valid=0)
             assert int(dut.o_busy.value) == 0
+
+
+@cocotb.test()
+async def test_byte_split_edges(dut: Any) -> None:
+    """Exercise every split distance with distinguishable sign and fault bytes."""
+    cases = Cases(
+        dut,
+        "split",
+        (
+            (size, distance, boundary, store, fp, mode, value)
+            for size in (2, 4, 8)
+            for distance in range(1, size)
+            for boundary in (32, 64, 4096)
+            for store in (False, True)
+            for fp in (False, True)
+            for mode in ("clean", "sector", "page")
+            if mode != "page" or boundary == 4096
+            for value in ((0x7F, 0x80, 0xFF) if mode == "clean" else (1, 2, 3))
+        ),
+    )
+    env = await setup(dut, seed=cases.seed)
+    for key in cases.order:
+        size, distance, boundary, store, fp, mode, value = key
+        edge = 0x100000 + boundary
+        a = Access(edge - distance, size, store, fp=fp, translate=True)
+        frames = (DDR_BASE + 0x3000, DDR_BASE + 0x1000)
+        a.leaves = {0x100 + i: Leaf(ppn=pa >> 12) for i, pa in enumerate(frames)}
+        # A mask selects lower, upper or both. Page faults preclude any
+        # issue. A failed line write is terminal and its sibling may land.
+        failed = tuple(i for i in range(2) if value & (1 << i))
+        if mode == "page":
+            for part in failed:
+                a.leaves[0x100 + part].fault = DFAULT_PAGE
+        elif mode == "sector":
+            a.error_ids = failed
+        high = value if mode == "clean" else 0x80
+        data = cases.rng.randbytes(size - 1) + bytes([high])
+        env.regs[int(fp), a.rs2] = int.from_bytes(data.ljust(8, b"\xa5"), "little")
+        for offset, byte in enumerate(data):
+            page, lane = divmod(boundary - distance + offset, 4096)
+            env.mem[frames[page] + lane] = byte ^ (255 if store else 0)
+        # Force the upper error to arrive first even for two failing reads.
+        env.delays = (8, 2) if value & 1 else (4, 8)
+        trace = await run_access(env, a)
+        assert env.walks and env.walks[0] == 0x100, key
+        if mode != "page":
+            assert len(trace.issued) == 2, (key, trace)
+        cases.accept(key)
+        if mode == "page":
+            assert not trace.issued and not trace.writes, key
+            assert trace.faults[0][1:] == (
+                STORE_PAGE if store else LOAD_PAGE,
+                a.va if value & 1 else edge,
+            ), key
+        elif mode == "sector":
+            assert [rid for _, rid, _ in trace.replies] == (
+                [1, 0] if value & 1 else [0, 1]
+            ), key
+            if store:
+                # The fatal diagnostic identifies the first failed physical
+                # sector in response order. There is no architectural tval.
+                assert trace.fatal and not trace.writes, key
+                dut.i_rst.value = 1
+                await FallingEdge(dut.i_clk)
+                await FallingEdge(dut.i_clk)
+                dut.i_rst.value = 0
+            else:
+                assert trace.faults[0][1:] == (
+                    LOAD_ACCESS,
+                    a.va if value & 1 else edge,
+                ), key
+        elif not store:
+            pad = b"\xff" if fp or high >= 128 else b"\0"
+            assert trace.writes[0][-1] == int.from_bytes(
+                data.ljust(8, pad), "little"
+            ), key
+        cases.check(key)
+    cases.finish(924)
