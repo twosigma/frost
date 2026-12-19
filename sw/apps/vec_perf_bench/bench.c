@@ -31,7 +31,6 @@ struct comparison {
     size_t bytes;
     float tolerance;
     int correct;
-    uint8_t poison[4096];
 };
 
 static inline uint64_t cycles(void)
@@ -51,15 +50,16 @@ static inline void drain(void)
     __asm__ volatile("fence rw,rw" ::: "memory");
 }
 
-/* Freeze the first scalar warm-up as the reference. Scalar repetitions must
- * reproduce it exactly, and every timed vector call independently checks it.
- * A missing byte cannot match its complement. For tolerant comparisons a
+/* A missing byte cannot match its complement. For tolerant comparisons a
  * missing float must fail even when the expected value is close to zero. */
-static void save_reference(struct comparison *row)
+static void poison(const struct comparison *row)
 {
-    memcpy(reference.bytes, row->output, row->bytes);
-    for (size_t i = 0; i < row->bytes; i++)
-        row->poison[i] = row->tolerance ? 0xff : (uint8_t) ~reference.bytes[i];
+    uint8_t *dest = row->output;
+    if (row->tolerance)
+        memset(dest, 0xff, row->bytes);
+    else
+        for (size_t i = 0; i < row->bytes; i++)
+            dest[i] = (uint8_t) ~reference.bytes[i];
 }
 
 static int matches(const struct comparison *row, unsigned vector)
@@ -87,8 +87,10 @@ static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id, stru
     unsigned total = 3U;
 
     for (unsigned i = 0; i < total; i++) {
-        /* Use the same preparation and indirect call site for both sides. */
-        memcpy(row->output, row->poison, row->bytes);
+        /* Keep the warm-up calls back to back. Only the timed calls need
+         * a fresh destination, prepared identically on both sides. */
+        if (i >= warmups)
+            poison(row);
         uint32_t cold = (uint32_t) (i - warmups) >> 31;
         unsigned active = (cold - 1U) & id;
         drain();
@@ -100,8 +102,9 @@ static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id, stru
         marker(0);
         uint64_t elapsed = end - begin;
         if (i == 0) {
+            /* Freeze the first scalar warm-up for all timed comparisons. */
             if (!(id & 1))
-                save_reference(row);
+                memcpy(reference.bytes, row->output, row->bytes);
             warmups = elapsed < 128U    ? 24U
                       : elapsed < 256U  ? 12U
                       : elapsed < 512U  ? 6U
@@ -139,8 +142,9 @@ static void compare(const char *kind,
     row.bytes = bytes;
     row.tolerance = tolerance;
     row.correct = 1;
-    memset(row.poison, 0xa5, bytes);
+    memset(output, 0xa5, bytes);
     uint64_t sc = measure(scalar, 2 * id, &row);
+    poison(&row);
     uint64_t vc = measure(vector, 2 * id + 1, &row);
     failures += !row.correct;
     vt_puts(kind);
