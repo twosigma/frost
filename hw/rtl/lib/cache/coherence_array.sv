@@ -29,6 +29,8 @@ module coherence_array #(
     parameter int unsigned SIM_FAST_MAINT = 0,
     // A second, pipelined lookup for read hits (the i_hp_* port).
     parameter bit HIT_PORT = 1'b0,
+    // Permit a different set to start lookup during a masked BRAM write.
+    parameter bit WRITE_OVERLAP = 1'b0,
     localparam int unsigned OffsetBits = $clog2(LINE_BYTES),
     localparam int unsigned Sets = CACHE_BYTES / (LINE_BYTES * WAYS),
     localparam int unsigned SetBits = $clog2(Sets),
@@ -42,6 +44,10 @@ module coherence_array #(
     input logic i_req_valid,
     output logic o_req_ready,
     input logic [ADDR_WIDTH-1:0] i_req_addr,
+    // An Idle launch can supply an unregistered address, but never
+    // participates in a retiring write's set comparison.
+    input logic i_req_launch = 1'b0,
+    input logic [ADDR_WIDTH-1:0] i_launch_addr = '0,
     input logic [WAYS-1:0] i_req_exclude,
     // A maintenance visit reads this way regardless of the address tag.
     input logic i_req_visit,
@@ -112,10 +118,11 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     // Only a data-valid response carries a row belonging to the selected tag.
     output logic o_resp_data_valid,
     output logic [8*LINE_BYTES-1:0] o_resp_data,
-    // An update names a complete tag and row. Writes finish before another
-    // lookup can read either port, including the RAM's input registers.
+    // Accept a complete tag and masked row together. Completion is a pulse,
+    // independent of request readiness. A tag-only write needs no data wait.
     input logic i_update_valid,
     output logic o_update_ready,
+    output logic o_update_done,
     input logic [ADDR_WIDTH-1:0] i_update_addr,
     input logic [WayBits-1:0] i_update_way,
     input logic [1:0] i_update_state,
@@ -272,10 +279,33 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     nru_victim = found_zero ? chosen : fallback;
   endfunction
 
+  // There is one retiring write. Its tag (both copies), replacement decision
+  // and bytes are consumed together on the handshake. The RAM captures the
+  // byte image and enables on that edge. Only the set lock and completion
+  // need to survive the next lookup. Init and other RAM geometries serialize.
+  localparam bit Overlap = WRITE_OVERLAP && HIT_PORT && !ULTRA &&
+      TAG_READ_LATENCY == 1 && DATA_WRITE_LATENCY == 1 && DATA_READ_LATENCY == 2;
+  logic [DATA_WRITE_LATENCY:0] write_pipe_q;
+  logic [SetBits-1:0] write_set_q;
+  logic hp_inflight;
+  wire write_busy = Overlap && |write_pipe_q;
+  wire [SetBits-1:0] update_set = i_update_addr[OffsetBits+:SetBits];
+  wire write_offer = i_update_valid && phase_q == Idle;
   assign o_init_done = phase_q != Init;
-  assign o_update_ready = phase_q == Idle;
+  assign o_update_ready = phase_q == Idle && !write_busy &&
+      !(Overlap && i_update_valid && hp_inflight);
   assign update_fire = i_update_valid && o_update_ready;
-  assign o_req_ready = phase_q == Idle && !i_update_valid;
+  wire [ADDR_WIDTH-1:0] request_addr = Overlap && i_req_launch ? i_launch_addr : i_req_addr;
+  wire locked_set = i_req_addr[OffsetBits+:SetBits] == write_set_q;
+  assign o_req_ready = phase_q == Idle && !i_update_valid &&
+      !(write_busy && (i_req_visit || i_req_launch || locked_set));
+  assign o_update_done = write_pipe_q[0];
+  always_ff @(posedge i_clk) begin
+    if (i_rst) write_pipe_q <= '0;
+    else if (update_fire) write_pipe_q <= |i_update_mask ? {1'b1, {DATA_WRITE_LATENCY{1'b0}}} : 1;
+    else write_pipe_q <= write_pipe_q >> 1;
+    if (update_fire) write_set_q <= update_set;
+  end
   assign request_fire = i_req_valid && o_req_ready;
   assign early_reply = (hit_data_q && !o_resp_hit) ||
       (victim_data_q && (o_resp_hit || o_resp_state != 2'b11 || o_resp_home_current));
@@ -284,7 +314,7 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
           tag_rdata[selected][TagBits+2]));
   assign o_resp_valid = resp_valid_q;
   assign o_resp_data_valid = data_valid_q && !early_reply;
-  assign tag_raddr = i_req_addr[OffsetBits+:SetBits];
+  assign tag_raddr = request_addr[OffsetBits+:SetBits];
   assign tag_waddr = phase_q == Init ? init_set_q : i_update_addr[OffsetBits+:SetBits];
   assign tag_wdata = phase_q == Init ? '0 :
       {i_update_home_current, i_update_state, i_update_addr[ADDR_WIDTH-1:OffsetBits+SetBits]};
@@ -466,10 +496,16 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   wire [SetBits-1:0] hp_set = i_hp_addr[OffsetBits+:SetBits];
   // A hit-port read never shares an edge with a write to its set (a macro
   // would read that row as undefined data), with the claim, or with Init.
+  // Close the set on the offer, even if an older port read (including a
+  // no-touch hint) must drain first. New requests cannot starve the writer.
   assign o_hp_ready = HIT_PORT && init_done_q && !claim &&
-      !(update_fire && i_update_addr[OffsetBits+:SetBits] == hp_set);
+      !((Overlap ? write_offer : update_fire) && update_set == hp_set) &&
+      !(write_busy && write_set_q == hp_set);
   assign hp_take = i_hp_valid && o_hp_ready;
-  assign bank_raddr = HIT_PORT && !claim ? hp_set : set_q;
+  // BRAM samples even a refused or absent hit-port read. In that case
+  // steer its unused read to a different row, without waiting for ready.
+  wire park_read = Overlap && write_offer && hp_set == update_set;
+  assign bank_raddr = HIT_PORT && !claim ? hp_set ^ SetBits'(park_read) : set_q;
   localparam int unsigned DwordBits = $clog2(LINE_BYTES / 8);
   logic [TagEntryBits-1:0] copy_rdata[WAYS];
   logic hp2_valid_q, hp3_hit_q, hp2_no_touch_q, hp3_no_touch_q;
@@ -478,6 +514,10 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   logic [DwordBits-1:0] hp2_dword_q, hp3_dword_q;
   logic [WAYS-1:0] hp_ways, hp3_ways_q;
   logic [63:0] hp_dword;
+  logic hp3_valid_q;
+  always_ff @(posedge i_clk) hp3_valid_q <= !i_rst && hp2_valid_q;
+  assign hp_inflight = (hp2_valid_q && hp2_set_q == update_set) ||
+      (hp3_valid_q && hp3_set_q == update_set);
 `ifdef GRANT_OWNER_PROOF
   assign o_f_hp2_valid = hp2_valid_q;
   assign o_f_init_done = init_done_q;
@@ -586,8 +626,8 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   // way's row then reaches o_resp_data through a multiplexer. The banks read
   // every cycle, the hit port's set when no lookup claims them. A bank's read
   // enable qualifies only its collision check: the selected bank's read never
-  // meets a write, which the array accepts only in Idle, and a hit-port read
-  // never meets a write to its set.
+  // meets a write. A qualified read samples bank_raddr on this edge, before
+  // the output pipeline. Both ports exclude the entire retiring set.
   for (genvar way = 0; way < WAYS; way++) begin : gen_data_bank
     sdp_ram_byte_en #(
         .DATA_WIDTH(8 * LINE_BYTES),
@@ -728,13 +768,13 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
           // Tag and PLRU updates are visible to every later lookup, since no
           // request shares an update's cycle; only a data write waits.
           if (update_fire) begin
-            if (|i_update_mask) begin
+            if (!Overlap && |i_update_mask) begin
               count_q <= CountBits'(DATA_WRITE_LATENCY);
               phase_q <= WriteWait;
             end
           end else if (request_fire) begin
-            set_q <= i_req_addr[OffsetBits+:SetBits];
-            tag_q <= i_req_addr[ADDR_WIDTH-1:OffsetBits+SetBits];
+            set_q <= request_addr[OffsetBits+:SetBits];
+            tag_q <= request_addr[ADDR_WIDTH-1:OffsetBits+SetBits];
             visit_q <= i_req_visit;
             skip_data_q <= i_req_skip_data_on_hit;
             modified_data_q <= i_req_data_if_modified;
@@ -1182,5 +1222,57 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
       ));
     end
   end
+`ifdef WRITE_OVERLAP_PROOF
+  // Independent acceptance history for the R2/W1 hit-port configuration.
+  // Do not qualify the BRAM address check with i_re. Even an idle port
+  // physically samples a row, and the input register is disabled here.
+  logic f_first_q, f_commit_q;
+  logic [SetBits-1:0] f_locked_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_first_q  <= 1'b0;
+      f_commit_q <= 1'b0;
+    end else begin
+      f_first_q  <= update_fire && |i_update_mask;
+      f_commit_q <= f_first_q || (update_fire && !(|i_update_mask));
+    end
+    if (update_fire) f_locked_q <= update_set;
+    if (f_past_valid) begin
+      p_write_completion : assert (o_update_done == f_commit_q);
+      p_write_busy : assert (write_busy == (f_first_q || f_commit_q));
+      if ($past(i_rst))
+        p_write_reset : assert (!write_busy && !hp2_valid_q && !hp3_valid_q && !o_init_done);
+      if (update_fire) begin
+        p_write_physical : assert (!(|i_update_mask) || bank_raddr != update_set);
+        p_write_no_port : assert (!(hp_take && hp_set == update_set));
+        p_write_drained :
+        assert (!(hp2_valid_q && hp2_set_q == update_set) &&
+            !(hp3_valid_q && hp3_set_q == update_set));
+      end
+      if (f_first_q || f_commit_q) begin
+        p_write_single : assert (!o_update_ready);
+        p_write_set : assert (!request_fire || (!i_req_visit && tag_raddr != f_locked_q));
+        p_write_port : assert (!hp_take || hp_set != f_locked_q);
+        p_write_read : assert (!select_valid || !select_bank_data || bank_raddr != f_locked_q);
+      end
+      if (!i_rst) begin
+        c_write_dispatch : cover (f_first_q && request_fire && hp_take);
+        c_write_block :
+        cover (f_first_q && i_req_valid && !i_req_visit && !i_req_launch &&
+            !i_update_valid &&
+            tag_raddr == f_locked_q && !o_req_ready);
+        c_write_port_block :
+        cover (f_commit_q && i_hp_valid && !i_hp_no_touch && hp_set == f_locked_q && !o_hp_ready);
+        c_write_hint_block :
+        cover (f_first_q && i_hp_valid && i_hp_no_touch && hp_set == f_locked_q && !o_hp_ready);
+        c_write_drain :
+        cover (write_offer && hp2_valid_q && hp2_no_touch_q &&
+            hp2_set_q == update_set && !o_update_ready);
+        c_write_tag : cover (f_commit_q && $past(update_fire && !(|i_update_mask)));
+      end
+      c_write_reset : cover (i_rst && f_first_q);
+    end
+  end
+`endif
 `endif
 endmodule

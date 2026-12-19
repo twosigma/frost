@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_read_capture_coh_idle_phase_stream_serial_prove]": {
+    "seconds": 56.345396,
+    "peak_bytes": 695701504,
+    "source": "local-l1d-write-overlap"
+  }
+}

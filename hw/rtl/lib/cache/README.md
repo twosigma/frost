@@ -292,11 +292,12 @@ probed sector meets the probe through absorption, as without stages.
 `coherent_hart_cache` contains the L1D, read-only L1I, instruction and walker
 bridges, and maintenance arbitration. `coherence_home` contains the shared
 L2 controller and `coherence_home_array`, whose tag, data-read and masked-update
-ports have independent service. The L1D's `coherence_array` serializes its
-lookup, read and update operations in block RAM. Its data array has a bank
-per way, rows by set. The final tag-read cycle selects the private way, and
-a lookup that owns the banks reads the set's row in each way; the banks' output registers are
-the second cycle of the read latency, and a way multiplexer passes the
+ports have independent service. The L1D's `coherence_array` admits one
+controller lookup and can retire one masked update alongside it. Its data
+array has a block RAM bank per way, with rows indexed by set. The final
+tag-read cycle selects the private way. A lookup that owns the banks reads
+the set's row in each way. The banks' output registers supply the second
+cycle of the read latency, and a way multiplexer passes the
 selected way's row to the response. With `HIT_PORT`, the array also has a
 hit port: a copy of the tags, written with them, and the banks' read address
 when no controller lookup owns the address. A request
@@ -304,8 +305,32 @@ taken with `o_hp_ready` reads the copy and every bank's row of its set on one
 edge; `o_hp_hit` and the hit way's dword on `o_hp_dword` show two cycles later,
 and `o_hp_data` registers `o_hp_dword` a cycle after that, all as of that edge.
 The port waits while the controller owns the address, during a write to its
-set and until the reset sweep ends. Victim selection uses the tag request's
-matching replacement response. With `BIMODAL_INSERT && WAYS > 1` (the L1D),
+set and until the reset sweep ends.
+
+`WRITE_OVERLAP` defaults on in the L1D with multiple request endpoints and
+`GRANT_LAUNCH`. The standalone array defaults to serial operation. Only the
+hit-port configuration with one tag cycle, two data read cycles and one
+write cycle supports overlap. The reset sweep always drains first.
+
+* On edge t, `i_update_valid && o_update_ready` writes both tag copies,
+  replacement metadata and enabled data bytes together. An update offer
+  blocks new hit-port reads of its set, including residency hints, and
+  waits for older reads of that set in either pipeline stage. A refused
+  port request samples a different, unused data row on a write. An update
+  discards the hint check for its set. Other sets keep their hit-port
+  opportunities and per-way touch priority.
+* At t+1, `o_req_ready` allows a controller lookup of another set. The
+  entire written set, including the victim, stays locked on both ports
+  through the commit edge. A second update waits for the token to retire.
+* `o_update_done` marks t+2 for a masked block RAM write and t+1 for a
+  tag-only update. The L1D retains the update image, permission, way and
+  grant identity while the successor uses the lookup address. The saved
+  reader, head, twin and writeback actions belong to the retiring operation.
+  Only commit can pop that head or mark a successful grant installed.
+  A waiting completion channel cannot delay the write or reserve a lookup.
+
+Victim selection uses the tag request's matching replacement response.
+With `BIMODAL_INSERT && WAYS > 1` (the L1D),
 the array keeps one NRU reference bit per way in independent single-bit RAMs:
 hits set the accessed way's bit to 1; victim selection picks the lowest
 eligible invalid way, else the lowest eligible way with NRU bit 0 (falling
@@ -614,7 +639,7 @@ grant installs first. A store error stops the hart without read completion or
 error disposal.
 
 A successful ordinary-load grant on a nonzero endpoint can answer on its
-acceptance edge when every valid read slot already has an endpoint owner,
+Idle acceptance edge when every valid read slot already has an endpoint owner,
 no other ordinary demand grant is queued, and the response register is free.
 Queued demand grants use the captured answer path to preserve their service
 order; a queued store or prefetch grant does not prevent the early answer.
@@ -627,7 +652,7 @@ line installs. That read becomes selectable when installation completes. For a
 nonzero endpoint, the same lookup cycle answers every attached ordinary load
 from its own dword of the grant, including on a speculative grant. On endpoint
 0 the update handshake records whether a read is due. The selected slot
-captures its data when the array becomes ready after installation. A load
+captures its data on write completion. A load
 endpoint's Done, and the waits of LR and other loads on it, follow installation.
 
 With `GRANT_LAUNCH` (the default), a grant that Idle accepts while the array is
@@ -640,6 +665,25 @@ register is free, and its slot ends there; attached loads answer through their
 ready flags. An acceptance-edge answer does not change the installation or
 endpoint release protocol. Backpressure retains the ordinary captured-grant
 answer path.
+
+During the first wait cycle of an eligible store or load fill, the L1D
+can accept one independent nonzero load grant and start its tag read.
+The L1D samples the selected grant on the write edge if no new G arrives
+and checks writeback credit again at t+1. The endpoint holds the grant
+through the preceding commit. The new grant answers from the captured
+packet in LookupWait.
+
+An ordinary load or a ready store head can instead take the turn at t+1
+and use its registered address at t+2. A concurrent store push or deferred
+twin allocation cancels the sampled load. Reads already attached, retrying
+or served by the hit port stay on their normal paths. The next result
+always follows commit. A queued probe, atomic work, maintenance, an owed
+twin, a read credit or a conflicting set can prevent early dispatch. When
+the next record has acquired permission, a popping head leaves grant
+arbitration to Idle so the new head keeps its turn. Store continuation
+and the existing writeback credit rules still apply. Turning off
+`WRITE_OVERLAP` restores the serial schedule, including the Idle grant
+launch when enabled.
 
 With stream look-ahead enabled, a successful demand installation
 with a reader waiting on that endpoint gives an eligible ordinary read one
@@ -1649,13 +1693,17 @@ only the held selection. Neither port's readiness depends on the hart's live
 packet: the fast port's ready reads home registers only, and the main port's
 ready reads the cluster's registered payload with them.
 
-The `coherence_array_equiv` target checks that `coherence_array` matches,
+The `coherence_array_equiv` target checks that the serial array matches,
 output for output on every cycle, a reference array with one data RAM of
 `{way, set}` rows and a replacement RAM written whole, also with hit-port
 reads beside the lookups. The `coherence_array` target checks the hit port's
 tags and bytes against the values written before its read edge, and that the
 port never reads the banks beside a data-reading lookup or a write to its
-set. The `coherence_array_progress` target compares the controllers of two
+set. The local `coherence_l1d_overlap` target checks write completion,
+physical row exclusion, hit-port draining and symbolic byte preservation.
+Its two real load endpoints return consecutive grants with responses held,
+covering a second tag read during retirement and a same-set conflict.
+The `coherence_array_progress` target compares the controllers of two
 arrays with independent load inputs. The `coherence_store_bank` target
 tracks scratch rows through the L1D to masked writes, frozen victims, probe
 replies and load answers.
