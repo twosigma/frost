@@ -14,7 +14,9 @@
  *    limitations under the License.
  */
 
-module tomasulo_commit_bus_formal (
+module tomasulo_commit_bus_formal #(
+    parameter bit GuideSatpCover = 1'b0
+) (
     input logic i_clk,
     input logic i_rst_n,
     input riscv_pkg::reorder_buffer_alloc_req_t i_alloc_req,
@@ -56,6 +58,21 @@ module tomasulo_commit_bus_formal (
     assume (legal_dest(i_alloc_req_2));
     // Dispatch inhibits both rename lanes during a full flush.
     assume (!flush_all || !(rename || rename_2));
+  end
+
+  // The only CSR witness required is a satp write and its delayed flush.
+  // Guide the cover search without constraining either lane in BMC.
+  if (GuideSatpCover) begin : g_cover_csr
+    always_comb begin
+      if (i_alloc_req.is_csr) begin
+        assume (i_alloc_req.csr_addr == riscv_pkg::CsrSatp);
+        assume (i_alloc_req.csr_write_intent && i_alloc_req.csr_op == riscv_pkg::CSR_RW);
+      end
+      if (i_alloc_req_2.is_csr) begin
+        assume (i_alloc_req_2.csr_addr == riscv_pkg::CsrSatp);
+        assume (i_alloc_req_2.csr_write_intent && i_alloc_req_2.csr_op == riscv_pkg::CSR_RW);
+      end
+    end
   end
 
   // The scalar CSR execution acknowledgement follows start by one cycle.

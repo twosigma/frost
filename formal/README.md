@@ -2948,7 +2948,9 @@ acknowledgement. Full flush is driven by the fence flush pulse or an external
 flush request. The model keeps partial recovery, checkpoints, direct store
 completion, memory replay, and the ALU held-result path idle.
 
-The `cover` task reaches all seven RAT assertion enables. The INT and FP
+The `cover` task limits CSR requests to CSRRW writes to `satp` to guide the
+delayed flush search. BMC retains the full CSR address and operation space.
+The covers reach all seven RAT assertion enables. The INT and FP
 slot-2 clear covers observe two commits to the same register, with slot 2
 matching and clearing the mapping. The FP mismatch cover observes two
 commits to the same register that leave a younger mapping and its tag

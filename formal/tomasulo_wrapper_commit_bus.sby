@@ -27,6 +27,7 @@ read -sv register_alias_table.sv commit_bus_pipeline.sv
 read -sv cdb_arbiter.sv
 read -formal -D SYNTHESIS -sv tomasulo_wrapper.sv tomasulo_commit_bus_formal.sv
 chparam -set ROB_SHARED_LINK_BANK 1 tomasulo_wrapper
+cover: chparam -set GuideSatpCover 1 tomasulo_commit_bus_formal
 hierarchy -top tomasulo_commit_bus_formal
 script free_undefined.ys
 
