@@ -1795,6 +1795,40 @@ async def test_sector_candidates_stay_exact_on_uncached(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_line_stride_read_routing(dut: Any) -> None:
+    """Only cached reads of consecutive L2 lines can reach the VMU to train it."""
+    # vlse32.v with four elements, one per line, including a stalled device port.
+    insn = (2 << 26) | (1 << 25) | (11 << 20) | (10 << 15) | (6 << 12) | (8 << 7) | 7
+    for base, pbmt, pa in (
+        (0x80010000, 0, 0x80010000),
+        (0x18000, 0, 0x18000),
+        (0x40000008, 0, 0x40000008),
+        (0x400000, 1, 0xC0010000),
+        (0x400000, 2, 0xC0010000),
+    ):
+        res = await _uncached_case(
+            dut,
+            insn=insn,
+            base=base,
+            stride=64,
+            vl=4,
+            eew_log2=2,
+            store=0,
+            translate=int(bool(pbmt)),
+            page_map={0x400: {"ppn": 0xC0010, "pbmt": pbmt}},
+            port_ready_mod=3,
+        )
+        assert res["exc"] is None and res["freed"]
+        if pa == 0x80010000:
+            assert len(res["cached_descs"]) == 4 and not res["unc_beats"]
+        else:
+            assert not res["cached_descs"]
+            assert [(b["addr"], b["size"]) for b in res["unc_beats"]] == [
+                (pa + 64 * i, 2) for i in range(4)
+            ]
+
+
+@cocotb.test()
 async def test_checked_stride_to_svpbmt_io(dut: Any) -> None:
     """Finish a masked stride-eight sector before exact accesses to the IO page."""
     mask = 0b1010_1011  # Cached 0, 1, 3 then IO 5, 7.

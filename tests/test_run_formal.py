@@ -1026,6 +1026,7 @@ LOCAL_FORMAL_TARGETS.extend(
             tasks=(
                 "bmc",
                 "cover_wbuf",
+                "cover_wbuf_fence",
                 "cover_recovery",
                 "cover_l0",
             ),
@@ -4708,7 +4709,8 @@ SBY_TASKS = [
         "cover_sc_pressure",
         "SC acceptance and ordinary store pressure under the CPU contract",
     ),
-    ("cover_wbuf", "Younger SQ overlap, buffer forwarding, delayed zero and fence"),
+    ("cover_wbuf", "Younger SQ overlap, buffer forwarding and delayed zero"),
+    ("cover_wbuf_fence", "Fence retirement after the buffer drains an absorbed store"),
     ("cover_recovery", "Owned replies on recovery and translated reissue"),
     ("cover_l0", "Cut, fill, drain, AMO and colliding tags on registered indices"),
     (
@@ -8996,6 +8998,8 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_sc_wa_overlap", "cover"): 70,
     # Preserve every transition from reset and query the final cover frame.
     ("tomasulo_wrapper", "cover_b2b_reopen"): 23,
+    # No earlier frame holds the fence trace; keep every transition from reset.
+    ("tomasulo_memory_boundary", "cover_wbuf_fence"): 10,
     ("coherence_l1d_link", "s1_line_cover"): 320,
     ("coherence_l1d_link", "s1_error_cover"): 400,
     ("coherence_l1d_link", "s2_line_cover"): 320,

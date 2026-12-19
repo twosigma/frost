@@ -3,9 +3,9 @@
 /*
  * coherence_prefetch_agent reads ahead of the hart's ascending streams into
  * the coherence home's L2. Two l2_stream_prefetcher tables choose the lines,
- * trained on the home's registered copy of its D acceptance: hart-0 data
- * GetS and GetM requests, L2 hits included, train the data table, and hart-0
- * ReadOnce.IF refills train the instruction table (IF_STREAMS entries, none
+ * trained on the home's registered copy of its D acceptance. Hart 0's GetS,
+ * GetM and sampled vector DMARead requests train the data table, hits included.
+ * Its ReadOnce.IF refills train the instruction table (IF_STREAMS entries, none
  * when zero). Both tables load new requests only while i_room reports room
  * for a prefetch fill. Each predicted line uses source 3, class 3 and one
  * coherence_request_endpoint: the data table owns identities 0 to
@@ -41,6 +41,8 @@ module coherence_prefetch_agent #(
     input logic i_pause,
     // The home's registered prefetch room indication.
     input logic i_room,
+    // Registered memory read events from the home, demand or prefetch.
+    input logic i_refill,
 
     // The home's registered copy of its D acceptance.
     input logic i_train_valid,
@@ -78,8 +80,22 @@ module coherence_prefetch_agent #(
   coherence_pkg::q_t train_q;
   assign train_q = i_train_q;
   wire train_hart = i_train_valid && !i_fatal_stop && train_q.src == 2'd0;
-  wire train_demand = train_hart && train_q.port_class == 2'd0 &&
+  wire scalar_access = train_q.port_class == 2'd0 &&
       (i_train_opcode == coherence_pkg::GetS || i_train_opcode == coherence_pkg::GetM);
+  // The cached line client uses IDs 0..1 for misaligned accesses and 2..7
+  // for the VMU. External DMA has its own source. The table ignores sector bits.
+  wire vector_read = train_q.port_class == 2'd3 && i_train_opcode == coherence_pkg::DMARead &&
+      train_q.id >= 4'd2 && int'(train_q.id) < coherence_pkg::HartLineIds;
+  // Limit redundant lookups on hot data. Sample eight VMU reads (all six
+  // slots plus another 64-byte line) after reset or a memory read. Prefetch
+  // refills also restart sampling so a useful stream can advance on hits.
+  logic [3:0] vector_age_q;
+  wire train_vector = train_hart && vector_read && !vector_age_q[3];
+  always_ff @(posedge i_clk) begin
+    if (i_rst || i_refill) vector_age_q <= '0;
+    else if (train_vector) vector_age_q <= vector_age_q + 1'b1;
+  end
+  wire train_demand = (train_hart && scalar_access) || train_vector;
   wire train_if = train_hart && train_q.port_class == 2'd1 &&
       i_train_opcode == coherence_pkg::ReadOnceIF;
 
