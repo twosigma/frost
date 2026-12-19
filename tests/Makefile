@@ -167,6 +167,25 @@ COMPILE_ARGS := \
         -CFLAGS -I/usr/local/include \
         -LDFLAGS '-L/usr/local/lib -Wl,-rpath,/usr/local/lib -lsoftfloat'
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),vec_cfg_unit)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),vec_div_lane)
+VERILOG_SOURCES := $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+else ifeq ($(TOPLEVEL),vec_fixed_lane)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),vec_ordered_sum)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),vec_ordered_add_equiv_harness)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv \

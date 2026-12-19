@@ -94,6 +94,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("wfi_commit_guard", "step_issue_prove"): 120,
     ("cdb_live_value_restore", "prove"): 90,
     ("cdb_live_value_restore", "cover"): 90,
+    ("fp_pipe_lzc", "prove"): 90,
+    ("fp_pipe_lzc", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
     ("issue_lane_tag_bit", "cover"): 90,
     ("decode_targets", "prove"): 90,
@@ -1582,6 +1584,11 @@ FORMAL_TARGETS = [
     FormalTarget(
         "cdb_live_value_restore.sby",
         "Both CDB lanes restore live ALU results or preserve tree data at five widths",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "fp_pipe_lzc.sby",
+        "Leading-zero count against a linear search at widths 27, 56 and 217",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -10969,6 +10976,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "cdb_live_value_restore": ["prove", "cover"],
+        "fp_pipe_lzc": ["prove", "cover"],
         "issue_lane_tag_bit": ["prove", "cover"],
         "decode_targets": ["prove", "cover"],
         "if_direction_payload": ["bmc", "prove", "cover"],
@@ -11279,6 +11287,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for pair in (
         "nic_tx_hold",
         "cdb_live_value_restore",
+        "fp_pipe_lzc",
         "issue_lane_tag_bit",
         "decode_targets",
         "if_direction_payload",

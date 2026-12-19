@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_pipe_lzc_prove]": {
+    "seconds": 3,
+    "source": "local-fp-pipe-lzc"
+  }
+}
