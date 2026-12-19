@@ -30,10 +30,10 @@ to -GVECTOR=1 -GVLEN=<width> for the requested --vlen. Use a separate
 reruns the first program with one flipped expected bit.
 
 The integer_corners workflow dispatch uses --ci-matrix to select separate
-averaging-subtract, signed-clip and unsigned-saturation shards for test-rvv.
-Each shard builds its own model and runs its selected programs followed by
-the control. Fast Python checks the control here and the matrix and
-references in test_riscv_vector_tests.py. Select both
+averaging-subtract, signed-clip, unsigned-saturation and multiply-shift
+shards for test-rvv. Each shard builds its own model and runs its selected
+programs followed by the control. Fast Python checks the control here and
+the matrix and references in test_riscv_vector_tests.py. Select both
 with pytest tests/test_{riscv_vector_tests,vector_integer_corners}.py -k integer_corner.
 """
 
@@ -85,6 +85,18 @@ CI_SHARDS = {
         "vssubu_vv_fractional",
         "vssubu_vx_wide",
         "vssubu_vx_fractional",
+    ],
+    "multiply-shift": [
+        "vsmul_vv_wide",
+        "vsmul_vv_fractional",
+        "vsmul_vx_wide",
+        "vsmul_vx_fractional",
+        "vssra_vi_wide",
+        "vssra_vi_fractional",
+        "vssra_vv_wide",
+        "vssra_vv_fractional",
+        "vssra_vx_wide",
+        "vssra_vx_fractional",
     ],
 }
 
@@ -322,10 +334,11 @@ def check_rounding_results(
         )
 
 
-def check_add_sub(path: Path, form: str, fractional: bool, vlen: int) -> None:
-    """Check averaging subtraction and unsigned saturating addition/subtraction."""
+def check_single_width(path: Path, form: str, fractional: bool, vlen: int) -> None:
+    """Require full Spike comparisons for single-width fixed-point operations."""
     geometry = "e8,mf8" if fractional else "e64,m1"
-    operand = {"i": r"-?\d+", "v": "v16", "x": "a3"}[form[-1]]
+    immediate = r"\d+" if form == "vssra.vi" else r"-?\d+"
+    operand = {"i": immediate, "v": "v16", "x": "a3"}[form[-1]]
     check_rounding_results(path, form, vlen, geometry, operand)
 
 
@@ -370,8 +383,10 @@ def prepare(work: Path, vlen: int, tests: list[str] | None = None) -> list[str]:
     suite.merge_stage2(work)
     for name, (form, fractional) in selected.items():
         path = work / "stage2" / f"{name}.S"
-        if form.startswith(("vasub.", "vasubu.", "vsaddu.", "vssubu.")):
-            check_add_sub(path, form, fractional, vlen)
+        if form.startswith(
+            ("vasub.", "vasubu.", "vsaddu.", "vssubu.", "vsmul.", "vssra.")
+        ):
+            check_single_width(path, form, fractional, vlen)
         elif form.startswith("vnclip."):
             check_signed_clips(path, form, fractional, vlen)
     (work / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
