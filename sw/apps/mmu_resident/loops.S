@@ -37,11 +37,12 @@
 .endm
 
 /* Load once from each of \count superpages starting at \base. */
-.macro SWEEP base, count
+.macro SWEEP base, count, load_pc
     mv t3, \base
     mv t4, \count
     li t5, 0x200000
     beqz t4, 2f
+\load_pc:
 1:  ld t1, 0(t3)
     add t3, t3, t5
     addi t4, t4, -1
@@ -50,13 +51,15 @@
 .endm
 
 /* The DCPerf pointer-chase loop: index = base[index], with the index stored
- * back to the state block every hop. a0 = state, \hops > 0. */
-.macro CHASE hops
+ * back to the state block every hop. The observer checks every index at
+ * the load PC without adding instructions. a0 = state, \hops > 0. */
+.macro CHASE hops, load_pc
     ld t2, 0(a0)
     ld t3, 24(a0)
     mv t4, \hops
 1:  slli t3, t3, 3
     add t3, t3, t2
+\load_pc:
     ld t3, 0(t3)
     addi t4, t4, -1
     sd t3, 24(a0)
@@ -69,11 +72,11 @@
  * Returns the timed cycles. */
 resident_chase:
     TRANSLATE_DATA
-    CHASE a1
-    SWEEP a4, a3
+    CHASE a1, warm_chase_load
+    SWEEP a4, a3, chase_sweep_load
     csrw sscratch, a5
     rdcycle a6
-    CHASE a2
+    CHASE a2, timed_chase_load
     rdcycle a7
     csrw sscratch, zero
     UNTRANSLATE_DATA
@@ -95,7 +98,7 @@ resident_scan:
     ld t1, 0(a5)
     ld t1, 0(a6)
     sd a1, 16(a2)
-    SWEEP a4, a3
+    SWEEP a4, a3, scan_sweep_load
     csrw sscratch, t6
     rdcycle t5
     mv a4, a1
@@ -121,6 +124,7 @@ copy_dword:
     ld t1, 0(a5)
     addi t1, t1, 1
     sd t1, 0(a5)
+timed_scan_load:
     ld t2, 0(a0)
     sd t2, 8(a2)
     ld t1, 0(a5)

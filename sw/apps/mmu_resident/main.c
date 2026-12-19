@@ -114,8 +114,8 @@ int main(void)
     for (unsigned s = 0; s < 2; s++) {
         unsigned long cycles =
             resident_chase(STATE_VA, ENTRIES, ENTRIES, sweeps[s], SWEEP_VA, 0x100 + sweeps[s]);
-        if (state[3] != 0) {
-            uart_puts("<<FAIL>> chase index\n");
+        if (cycles < ENTRIES || state[3] != 0) {
+            uart_puts("<<FAIL>> chase cycles or index\n");
             return 1;
         }
         uart_printf("MMURESIDENT chase sweep=%u hops=%u cycles=%lu\n", sweeps[s], ENTRIES, cycles);
@@ -135,8 +135,9 @@ int main(void)
                                              TASK_VA,
                                              TASK_VA + 64,
                                              0x200 + sweeps[s]);
-        if (task[0] != 0 || cursor[0] != first + SCAN_LINES * 64ul || cursor[1] != SCAN_LINES) {
-            uart_puts("<<FAIL>> scan counters\n");
+        if (cycles < SCAN_LINES || task[0] != 0 || cursor[0] != first + SCAN_LINES * 64ul ||
+            cursor[1] != SCAN_LINES) {
+            uart_puts("<<FAIL>> scan cycles or counters\n");
             return 1;
         }
         uart_printf(
