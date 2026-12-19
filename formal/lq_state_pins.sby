@@ -34,8 +34,16 @@ select -assert-count 1 t:lq_portable
 select -assert-count 1 t:lq_pin_side
 select -assert-count 64 c:gen_cdb_value*.u_select
 select -assert-count 1 c:sq_check_pending_ff
+select -assert-count 1 c:sq_check_no_older_store_ff
+select -assert-count 1 c:sq_check_phase2_ff
+select -assert-count 8 c:gen_sq_check_in_flight_mask_ff*.sq_check_in_flight_mask_ff
 select -assert-count 3 c:gen_sq_check_idx_ff*.sq_check_idx_ff
+select -assert-count 5 c:gen_sq_check_tag_ff*.sq_check_tag_ff
+select -assert-count 2 c:gen_sq_check_size_ff*.sq_check_size_ff
+select -assert-count 2 c:gen_sq_check_fault_kind_ff*.sq_check_fault_kind_ff
+select -assert-count 6 c:sq_check_is_*_ff c:sq_check_sign_ext_ff c:sq_check_pbmt_io_ff
 select -assert-count 8 c:gen_cached_inval*.cs_inval_ff
+select -assert-count 8 c:gen_cached_inval*.cs_lr_suppress_ff
 setattr -mod -unset keep_hierarchy
 setattr -unset keep_hierarchy
 flatten
@@ -51,6 +59,7 @@ cutpoint w:*.dut.cdb_value_other w:*.dut.fwd_bypass_value w:*.dut.resp_bypass_va
 cutpoint w:*.dut.sq_check_in_flight_mask_next w:*.dut.sq_check_phase2_next w:*.dut.sq_check_no_older_store_next w:*.dut.sq_check_pending_next
 cutpoint w:*.dut.sq_check_payload_en w:*.dut.sq_check_fault_kind_next w:*.dut.sq_check_is_amo_next w:*.dut.sq_check_is_lr_next w:*.dut.sq_check_is_mmio_next
 cutpoint w:*.dut.sq_check_sign_ext_next w:*.dut.sq_check_is_fp_next w:*.dut.sq_check_size_next w:*.dut.sq_check_rob_tag_next w:*.dut.sq_check_idx_next
+cutpoint w:*.dut.issue_mem_pbmt_io w:*.dut.sq_check_addr_next w:*.dut.sq_check_payload_en_b w:*.dut.sq_check_payload_en_c w:*.dut.sq_check_payload_en_d
 # A launch seeds its slot's invalid bit from the fill conflict, which compares
 # the staged address with stores and invalidations and so reaches the rest of
 # the queue. Share that conflict as an input too.
@@ -63,6 +72,12 @@ connect -nounset -set p.dut.cdb_value_select_forward select_forward
 connect -nounset -set p.dut.cdb_value_select_response select_response
 connect -nounset -set p.dut.sq_check_in_flight_mask_next,p.dut.sq_check_phase2_next,p.dut.sq_check_no_older_store_next,p.dut.sq_check_pending_next control
 connect -nounset -set p.dut.sq_check_payload_en take
+connect -nounset -set p.dut.issue_mem_pbmt_io pbmt_io
+connect -nounset -set p.dut.sq_check_addr_next address
+connect -nounset -set p.dut.sq_check_payload_en_d,p.dut.sq_check_payload_en_c,p.dut.sq_check_payload_en_b copy_take
+connect -nounset -set p_pbmt_io p.dut.sq_check_pbmt_io_q
+connect -nounset -set p_address p.dut.sq_check_addr_q
+connect -nounset -set p_copies p.dut.sq_check_addr_q_d,p.dut.sq_check_addr_q_c,p.dut.sq_check_addr_q_b
 connect -nounset -set p.dut.sq_check_fault_kind_next,p.dut.sq_check_is_amo_next,p.dut.sq_check_is_lr_next,p.dut.sq_check_is_mmio_next,p.dut.sq_check_sign_ext_next,p.dut.sq_check_is_fp_next,p.dut.sq_check_size_next,p.dut.sq_check_rob_tag_next,p.dut.sq_check_idx_next payload
 connect -nounset -set p.dut.cs_capture launch
 connect -nounset -set p.dut.cs_inval_now invalidate
@@ -80,6 +95,12 @@ connect -nounset -set x.dut.cdb_value_select_forward select_forward
 connect -nounset -set x.dut.cdb_value_select_response select_response
 connect -nounset -set x.dut.sq_check_in_flight_mask_next,x.dut.sq_check_phase2_next,x.dut.sq_check_no_older_store_next,x.dut.sq_check_pending_next control
 connect -nounset -set x.dut.sq_check_payload_en take
+connect -nounset -set x.dut.issue_mem_pbmt_io pbmt_io
+connect -nounset -set x.dut.sq_check_addr_next address
+connect -nounset -set x.dut.sq_check_payload_en_d,x.dut.sq_check_payload_en_c,x.dut.sq_check_payload_en_b copy_take
+connect -nounset -set x_pbmt_io x.dut.sq_check_pbmt_io_q
+connect -nounset -set x_address x.dut.sq_check_addr_q
+connect -nounset -set x_copies x.dut.sq_check_addr_q_d,x.dut.sq_check_addr_q_c,x.dut.sq_check_addr_q_b
 connect -nounset -set x.dut.sq_check_fault_kind_next,x.dut.sq_check_is_amo_next,x.dut.sq_check_is_lr_next,x.dut.sq_check_is_mmio_next,x.dut.sq_check_sign_ext_next,x.dut.sq_check_is_fp_next,x.dut.sq_check_size_next,x.dut.sq_check_rob_tag_next,x.dut.sq_check_idx_next payload
 connect -nounset -set x.dut.cs_capture launch
 connect -nounset -set x.dut.cs_inval_now invalidate
@@ -98,8 +119,8 @@ check -assert
 prep -top lq_state_pins
 select -assert-none t:$assume t:$*latch* t:$mem* t:$anyseq
 select -assert-none t:$check r:FLAVOR=assume %i
-select -assert-count 4 t:$check r:FLAVOR=assert %i
-select -assert-count 2 t:$check r:FLAVOR=cover %i
+select -assert-count 12 t:$check r:FLAVOR=assert %i
+select -assert-count 18 t:$check r:FLAVOR=cover %i
 prove: chformal -cover -remove
 
 [files]

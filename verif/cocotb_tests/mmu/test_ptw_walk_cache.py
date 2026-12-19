@@ -41,6 +41,7 @@ from collections.abc import Callable
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
+from cocotb_tests.byte_coverage import Cases
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from utils.packed_structs import assert_port_width, unpack_struct
 
@@ -810,3 +811,69 @@ async def napot_full_walk_matches_ordinary_latency(dut: Any) -> None:
             cycles.append(b.last_walk_cycles)
         assert cycles[0] == cycles[1], cycles
         dut._log.info("PTW full-walk pbmt=%d ordinary=%d napot=%d", pbmt, *cycles)
+
+
+@cocotb.test()
+async def test_byte_pte_endpoints(dut: Any) -> None:
+    """Read first, last and neighboring PTEs, including the final Svnapot group."""
+    cases = Cases(
+        dut,
+        "PTE",
+        (
+            (level, index)
+            for level in range(3)
+            for index in (0, 1, 255, 256, 510, 511, 512)
+            if level != 2 or index != 512
+        ),
+    )
+    b = Bench(dut, cases.seed)
+    await b.reset()
+    for key in cases.order:
+        level, index = key
+        # Index 512 carries into the next table. The root has no parent.
+        vpn = ((0 if level == 2 else 3 * 512) + index) << (9 * level)
+        vpn |= cases.rng.getrandbits(9 * level)
+        address = ROOT
+        for depth in range(2, level, -1):
+            slot = (vpn >> (9 * depth)) & 511
+            child = table(depth * 2 + (index == 512))
+            b.mem.write(address + 8 * slot, pte(child >> 12, V))
+            address = child
+        leaf = address + 8 * (index % 512)
+        low = cases.rng.getrandbits(43) & -(1 << (9 * level))
+        for ppn in (low, low | (1 << 43)):
+            b.mem.write(leaf, pte(ppn, V | R | A))
+            await b.discard()
+            before = b.reads
+            got = await b.walk(vpn)
+            assert b.reads - before == 3 - level, key
+            if ppn == low:
+                cases.accept(key)
+            b.check(got, vpn)
+            assert (got["fault"], got["level"], got["ppn"]) == (0, level, ppn)
+        cases.check(key)
+    cases.finish(20)
+
+    # Walk across the carry with the old leaf table cached. Slots 496..511
+    # name one 64 KiB range, followed by an unrelated ordinary 4 KiB page.
+    napot = Cases(dut, "NAPOT", range(496, 512))
+    b.mem.write(ROOT + 8 * 4, pte(table(6) >> 12, V))
+    b.mem.write(table(6), pte(table(7) >> 12, V))
+    b.mem.write(table(6) + 8, pte(table(8) >> 12, V))
+    b.mem.write(table(8), pte(0x90001, V | R | A))
+    for slot in napot.order:
+        b.mem.write(table(7) + 8 * slot, (1 << 63) | pte(0x80008, V | R | A))
+    await b.discard()
+    for slot in range(496, 512):
+        vpn = (4 << 18) + slot
+        got = await b.walk(vpn)
+        napot.accept(slot)
+        b.check(got, vpn)
+        assert got["ppn"] == 0x80000 + slot - 496
+        napot.check(slot)
+    neighbor = (4 << 18) + 512
+    before = b.reads
+    got = await b.walk(neighbor)
+    b.check(got, neighbor)
+    assert b.reads == before + 2 and got["ppn"] == 0x90001
+    napot.finish(16)

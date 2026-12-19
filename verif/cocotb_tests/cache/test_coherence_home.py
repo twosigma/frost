@@ -23,6 +23,7 @@ import cocotb
 import pytest
 from cocotb.triggers import Timer
 
+from cocotb_tests.byte_coverage import Cases
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.coherence_oracle import (
     Demand,
@@ -3384,3 +3385,75 @@ async def sc_checks_exact_reservation_and_consumes_it(dut: Any) -> None:
     grant = await b.start(8, address, 0x71, 1)
     await b.finish(grant, written=True)
     await attempt(8, 3, False)
+
+
+@cocotb.test()
+async def test_byte_shared_generations(dut: Any) -> None:
+    """Queue hart line-client and DMA identities at one sector before taking G."""
+    b = Home(dut)
+    await b.reset()
+    cases = Cases(
+        dut,
+        "visibility",
+        (
+            (ops, sources, lane, overlap)
+            for ops in ("WRW", "RWR")
+            for sources in ((0, 2, 0), (2, 0, 2), (0, 2, 2), (2, 0, 0))
+            for lane in (0, 7, 16, 31)
+            for overlap in (False, True)
+        ),
+    )
+    for index, key in enumerate(cases.order):
+        ops, sources, lane, overlap = key
+        base = 0x80000000 + index * b.line
+        offset = (index % (b.line // 32)) * 32
+        address = base + offset
+        image = bytearray(cases.rng.randbytes(b.line))
+        b.memory[base] = int.from_bytes(image, "little")
+        b.read_delay = cases.rng.randrange(16, 32)
+        queue = []
+        for slot, kind in enumerate(ops):
+            source = sources[slot]
+            opcode = 8 if kind == "W" else 7
+            pos = lane if overlap or slot == 0 else lane ^ 1
+            payload = bytearray(cases.rng.randbytes(32))
+            payload[pos] = image[offset + pos] ^ (0x5A if slot == 0 else 0xA5)
+            mask = (1 << pos) if kind == "W" else 0
+            data = int.from_bytes(payload, "little") if mask else 0
+            # Verify the accepted identity independently of the D encoder.
+            identity = slot if source == 0 else 9 + slot
+            q = (source << 7) | (3 << 5) | (identity << 1)
+            before = len(b.history)
+            await b.submit(opcode, address, data, mask, slot=slot, source=source)
+            assert len(b.history) == before + 1
+            op = b.history[-1]
+            assert (op.q, op.address, op.opcode, op.mask, op.data) == (
+                q,
+                address,
+                opcode,
+                mask,
+                data,
+            ), key
+            # The existing monitor snapshots committed bytes at D. A reader
+            # queued behind a pending write must also see that older mask.
+            snapshot = bytes(image[offset : offset + 32])
+            if mask:
+                image[offset + pos] = payload[pos]
+            else:
+                op.image = int.from_bytes(snapshot, "little")
+            queue.append((b.cycle, op, snapshot))
+        assert len(b.requests) == len({op.q for _, op, _ in queue}) == 3
+        cases.accept(key)
+        for accepted, op, snapshot in queue:
+            grant = await b.take_grant()
+            assert b.cycle > accepted and grant[1] == op.q, (key, queue, grant)
+            if op.opcode == 7:
+                assert grant[4].to_bytes(32, "little") == snapshot, (key, grant)
+            await b.complete(grant, written=op.opcode == 8)
+            assert op.released
+        for sector in range(0, b.line, 32):
+            for reader in (5, 7):
+                got = await b.read(base + sector, reader)
+                assert got.to_bytes(32, "little") == image[sector : sector + 32], key
+        cases.check(key)
+    cases.finish(64)
