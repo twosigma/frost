@@ -4453,7 +4453,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="load_queue",
         description=(
             "Load-queue request ownership, completion, fault progress during cached replies, "
-            "atomic ordering, flush and slot reuse, store-word overlap, stale-fill exclusion "
+            "atomic ordering, flush on all capture copies, late replies after slot release "
+            "and reuse, store-word overlap, stale-fill exclusion "
             "and older-vector NC/IO alias holds"
         ),
     ),
@@ -5203,7 +5204,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="int_muldiv_shim",
         description=(
             "Integer and carry-less multiplication, tiled reduction timing, "
-            "division, scheduling, and recovery"
+            "exceptional division, simultaneous results, backpressure and recovery"
         ),
     ),
     "int_muldiv_shim_direct": CocotbRunConfig(
@@ -5222,7 +5223,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "int_muldiv_shim_full_width": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.fu_shims.test_int_muldiv_shim",
         hdl_toplevel_module="int_muldiv_shim",
-        description="Integer MUL/DIV and tiled reduction timing with full-width MULW",
+        description="Integer MUL/DIV completion races and tiled reduction timing with full-width MULW",
         verilator_extra_args=("-GSHORT_WORD_OPS=0",),
         extra_env=(("FROST_TEST_SHORT_WORD_OPS", "0"),),
     ),
@@ -8006,6 +8007,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Production frost_cluster_memory fast D path, late write data across "
             "hart/DMA/line-client transitions, alias drain, DMA at fatal stop, G/U routing, "
+            "four-source C arbitration and payloads, "
             "prefetcher training, split Device writes with delayed responses, and streaming DMA progress under rotating way-zero hits"
         ),
     ),
@@ -8402,18 +8404,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         for name, description, shape in (
             (
                 "imsic",
-                "IMSIC registers, MSIs in both byte orders, claims under fixed priority, races and "
+                "IMSIC registers, MSIs in both byte orders, claims under fixed priority, winner contention and "
                 "delivery with two harts and 191 identities",
                 (("NUM_HARTS", 2), ("NUM_IDS", 191), ("APLIC_DELIVERY", 1)),
             ),
             (
                 "imsic_default",
-                "IMSIC behavior with the module defaults: one hart, 63 identities",
+                "IMSIC registers and winner contention with one hart and 63 identities",
                 (("NUM_HARTS", 1), ("NUM_IDS", 63), ("APLIC_DELIVERY", 1)),
             ),
             (
                 "imsic_limits",
-                "IMSIC behavior with three harts, 2047 identities and no APLIC "
+                "IMSIC registers and winner contention with three harts, 2047 identities and no APLIC "
                 "delivery",
                 (
                     ("NUM_HARTS", 3),
@@ -8632,7 +8634,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="perf_csr_half_test_harness",
         description=(
             "Performance CSR half reads and misa.X, HPM cache selector changes and "
-            "inhibition, Sscofpmf overflow/filtering, SRET attribution and privilege masks"
+            "inhibition, Sscofpmf overflow/filtering, SRET attribution, privilege masks, "
+            "snapshot carries and CSR writeback around retiring FP flags"
         ),
     ),
     "perf_held_jalr_link": CocotbRunConfig(
@@ -8924,7 +8927,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Back-to-back issue of ALU operations, loads, stores and multiplies "
             "on INT_RS's two ALU stage-2 lanes, with held producers, partial flushes, "
             "CDB fallback and live wakeup as FP and memory contention returns, "
-            "and index-order memory issue under SQ pressure"
+            "tag reuse across recovery and index-order memory issue under SQ pressure"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
@@ -9004,7 +9007,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_tb",
         description=(
             "Directed and random compressed instructions with ordered pair "
-            "retirement in cpu_tb"
+            "retirement, unchanged and restoring writes, hints and CSR consumers in cpu_tb"
         ),
         include_in_pytest=False,
     ),

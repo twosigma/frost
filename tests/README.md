@@ -3100,7 +3100,16 @@ cached run, recording completion before the return from S-mode.
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
 and completion after `dret`, and single-steps over multi-element strided loads
-and stores to verify the whole instruction completes before halting.
+and stores to verify the whole instruction completes before halting. At each
+halt the test samples the prestart elements at index 0 and at `vstart` - 1: one
+element when `vstart` is 1 (both indices are 0) and two otherwise. It poisons
+each sampled element with the complement of the value it carries: the source
+bytes for a load, the destination bytes for a store. A resumed run that moves
+a sampled element again cannot reproduce the expected byte at any halt point.
+The fault-only-first cases initialize only the elements below their fault and
+compare a sentinel in the page above the mapped frame after each
+initialization. The `DEBUG_HALT` log line reports each case's uninterrupted
+run, halt latency and their margin.
 
 The `vec_uncached_test_v128`, `vec_uncached_test_v256`, and
 `vec_uncached_test_v512` programs exercise every vector load and store form
@@ -3364,10 +3373,13 @@ programs, choose `complete` and leave `slice` empty. The image build,
 one simulator build per width, the complete vector shards and the
 campaign report run. To compare directed integer corners with Spike, enable
 `integer_corners` with `campaign` at `rotation` and `slice` empty. At each
-of VLEN 128, 256 and 512, one DDR shard runs eight `vasub` and `vasubu`
-programs and another runs six signed `vnclip.wi`, `vnclip.wv` and
-`vnclip.wx` programs. Each shard uses a fresh Verilator build and a
-flipped-expectation control.
+of VLEN 128, 256 and 512, three DDR shards run eight `vasub` and `vasubu`
+programs, six signed `vnclip.wi`, `vnclip.wv` and `vnclip.wx` programs, and
+ten unsigned `vsaddu.vi`, `vsaddu.vv`, `vsaddu.vx`, `vssubu.vv` and
+`vssubu.vx` programs. Each shard uses a fresh Verilator build and a
+flipped-expectation control. Run `pytest tests/test_riscv_vector_tests.py
+-k integer_corner_unsigned_saturation` in the image to check all 96 Spike
+results per unsigned program at both e64,m1 and e8,mf8.
 
 Each manual vector dispatch gets its own concurrency group and skips
 regular CI jobs, including lint, fast Python tests,

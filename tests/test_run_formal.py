@@ -114,6 +114,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_sector", "cover_stride"): 720,
     ("coherent_local_atomic", "sc_bmc"): 3480,
     ("lq_capture", "coh_lq_capture16_prove"): 240,
+    ("lq_units", "prove"): 180,
+    ("lq_units", "cover"): 180,
+    ("lq_units", "load_lanes_cover"): 180,
     ("lq_result_valid", "result16_prove"): 210,
     ("rs_b2b_admission", "prove"): 300,
     ("rs_b2b_admission", "cover"): 300,
@@ -2605,6 +2608,11 @@ FORMAL_TARGETS = [
         tasks=("bmc", "bmc_export", "bmc_ready_vector"),
     ),
     FormalTarget(
+        "lq_units.sby",
+        "Load grants by age and row, RV64 lane extension, capture classes and result validity",
+        tasks=("prove", "cover", "load_lanes_cover"),
+    ),
+    FormalTarget(
         "lq_ram_payload.sby",
         "Load-result RAM writes, CDB selection and aligned integer load extension",
         tasks=("bmc", "bmc_forward", "bmc_forward_only", "bmc_core", "cover"),
@@ -4594,11 +4602,11 @@ SBY_TASKS = [
     ),
     (
         "coh_c_payload_cover",
-        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+        "Idle and each isolated 50-bit completion source with contrasting payloads",
     ),
     (
         "coh_c_payload_wide_cover",
-        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+        "Idle and each isolated 74-bit completion source with contrasting payloads",
     ),
     (
         "coh_arbiter_result_cover",
@@ -6519,10 +6527,13 @@ SBY_TASKS = [
     ("coh_rs_capacity4_prove", "Coherent capacity equality at four entries."),
     ("coh_rs_capacity8_prove", "Coherent capacity equality at eight entries."),
     ("coh_rs_capacity16_prove", "Coherent capacity equality at sixteen entries."),
-    ("coh_c_payload_prove", "Completion payload equality outside reset at fifty bits."),
+    (
+        "coh_c_payload_prove",
+        "50-bit completion OR, idle zero and one-hot packet equality outside reset.",
+    ),
     (
         "coh_c_payload_wide_prove",
-        "Completion payload equality outside reset at seventy-four bits.",
+        "74-bit completion OR, idle zero and one-hot packet equality outside reset.",
     ),
     ("debug_dirty_next_prove", "Debug dirty-word clear and set priority."),
     ("coh_sc_class_small_prove", "Coherent SC class for an aligned four-KiB region."),
@@ -7953,6 +7964,10 @@ SBY_TASKS = [
     ),
     ("bmc_32x32", "Line alignment with 32-byte lines and 32 data bytes."),
     ("cover", "Search for reachable cover scenarios"),
+    (
+        "load_lanes_cover",
+        "Reach alternating data and both sign boundaries at each aligned lane",
+    ),
     (
         "mem_bmc",
         "Check assertions up to the configured depth in the MEM station configuration",
@@ -10893,6 +10908,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "lq_units": ["prove", "cover", "load_lanes_cover"],
         "load_queue": [
             "bmc_core_config_amo",
             "bmc_core_config_queue",
@@ -11234,6 +11250,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 node.endswith(f"[{pair}_{task}]")
                 for node in selected_by_shard["Other tasks"]
             ), (pair, task)
+    for task in required["lq_units"]:
+        assert any(
+            node.endswith(f"[lq_units_{task}]")
+            for node in selected_by_shard["Load queue"]
+        ), task
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
