@@ -687,7 +687,11 @@ accepted beside live prefetches of its line, marked DMA fills, progress
 with every hart and DMA completion slot, every engine's result buffer and both
 PutM controls full, and instruction and data
 streams on one line, where no line is requested twice while an identity
-holds it.
+holds it. Each vector line ID trains on consecutive L2 lines. The tests
+check repeated sectors, the eight-read sampling limit, restart on refill,
+page bounds, dirty data, interleaved scalar streams and a paused prefetch
+of a line modified by DMA. Misaligned reads, vector
+writes and external DMA reads cannot train the table.
 The transport driver admits DMA at D and models the ingress's response
 pulses after read G or write U. Production admits a DMA request at the
 ingress, a stage before D, and its pause starts there; the pause proof
@@ -2529,6 +2533,9 @@ checked sector, individual cached element or segment field), index reads,
 precise faults with the faulting element's `vstart` and failing-part address, pointer
 masking and the VS-dirty report.
 
+`test_line_stride_read_routing` checks a load from four consecutive 64-byte
+lines. Only cached DDR produces VMU descriptors that can train the L2.
+BRAM, device and Svpbmt NC/IO reads issue exact-width uncached beats.
 `test_uncached_all_forms_and_widths` and `test_uncached_faults_svpbmt_and_irq`
 cover unit-stride, whole-register, mask, strided, indexed and mixed
 cached/uncached segment beats across widths. They require `i_unc_port_ready`

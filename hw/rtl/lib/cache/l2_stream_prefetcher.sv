@@ -17,8 +17,9 @@
 /*
  * l2_stream_prefetcher reads ahead of ascending line streams into the L2.
  * The cache hierarchy trains it on accepted L1D read misses. The coherent
- * wrapper trains it on accepted hart data GetS and GetM requests, including
- * home hits. Observations enter the stream table one cycle later.
+ * agent selects GetS, GetM and vector DMARead observations for its data
+ * table and ReadOnceIF for its instruction table. Observations enter the
+ * stream table one cycle later.
  *
  * A table of STREAMS entries holds the last training line of each stream.
  * An observation on the line after an entry's confirms and advances it;
