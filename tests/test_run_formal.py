@@ -2709,7 +2709,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_sq_exclusion.sby",
-        "Live SQ dependencies and aligned load beat exclusion across slot reuse",
+        "Live SQ dependencies and byte disjointness across Sv39 aliases and slot reuse",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -8461,7 +8461,7 @@ SBY_TASKS = [
     (
         "bmc_core_config_queue",
         "Queue assertions in the 8-entry core load queue, "
-        "including SQ exclusion at capture.",
+        "including SQ exclusion of a watched byte at capture.",
     ),
     (
         "bmc_free_pressure",

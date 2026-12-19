@@ -1761,7 +1761,6 @@ module tomasulo_wrapper #(
   logic sq_store_ready, sq_store_pending;
   logic sq_waits_drain;
   // Both ways to skip the SQ probe require an empty write buffer.
-  // Per-load exclusion additionally requires untranslated addresses.
   logic lq_sq_empty;
   logic lq_wbuf_empty;
   logic [riscv_pkg::SqDepth-1:0] sq_exclude_live, sq_exclude_single;
@@ -4787,7 +4786,7 @@ module tomasulo_wrapper #(
 
       // SQ empty / committed-empty (for issue gating)
       .i_sq_empty(lq_sq_empty),
-      .i_sq_exclude_enable(lq_wbuf_empty && !i_translation_active),
+      .i_sq_exclude_enable(lq_wbuf_empty),
       .i_sq_exclude_live(sq_exclude_live),
       .i_sq_exclude_single(sq_exclude_single),
       .i_sq_exclude_key(sq_exclude_key),

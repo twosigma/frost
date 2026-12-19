@@ -1695,7 +1695,7 @@ assertion partitions that share a prepared model.
 | `bmc_probe_kept_other` | `bmc_probe_kept_other_flow` | 22 | 80 |
 | `bmc_probe_kept_other` | `bmc_probe_kept_other_value` (`p_load_value`) | 1 | 80 |
 | `load_queue:bmc_core_config` | `bmc_core_config_amo` (`p_amo_*`) | 75 | 12 |
-| `load_queue:bmc_core_config` | `bmc_core_config_queue` | 182 | 12 |
+| `load_queue:bmc_core_config` | `bmc_core_config_queue` | 183 | 12 |
 
 Each group proves its own assertions and assumes none of another group's.
 The L1D groups retain all 34 original assumptions, including the independently
@@ -1714,7 +1714,7 @@ and the load-queue `bmc_core_config_queue` group is the complement of
 with the original models recorded in
 `tests/fixtures/formal_control_partitions.json`. It elaborates each original
 model, applies the groups' actual Yosys selections, and requires their disjoint
-union to equal all 198, 23 or 257 assertions. It pins the property cell
+union to equal all 198, 23 or 258 assertions. It pins the property cell
 identities and checks identical assumption and cover sets. Negative checks
 reject missing or overlapping assertions, added assumptions, changed commands
 and reduced depths.
@@ -2752,10 +2752,14 @@ words, killed-offer reuse and the free-input three-entry held offer.
 
 The two load-queue core-configuration BMCs use the same transition relation
 and check frames 0–11. `bmc_core_config_amo` checks the 75 `p_amo_*` assertions,
-and `bmc_core_config_queue` checks the other 182 assertions, including that
-the SQ exclusion applies to the selected load at capture. Four check the
-SC clear delay, port 2 address and index, independent AMO/vector reservation
-compare and a miss for the cleared dword on the next lookup cycle.
+and `bmc_core_config_queue` checks the other 183 assertions, including
+the selected load at capture. An independent monitor follows a possible
+writer of any page-offset byte from the first live load cycle. A slot
+remains a possible writer until it leaves or names a different single
+beat. An excluded load cannot contain that byte, even after waiting.
+Four assertions check the SC clear delay, port 2 address and index,
+independent AMO/vector reservation compare and a miss for the cleared
+dword on the next lookup cycle.
 `tests/test_formal_control_partitions.py` elaborates the unpartitioned model
 and checks the exact assertion union, with identical assumptions and covers.
 Both groups leave the SC fault address and valid bit free to drive L0
@@ -2782,7 +2786,7 @@ checks the queue with deferred L0 store writes. `Load queue` and
 | `lq_alloc_mask` | The parallel first and second allocation masks equal the reference search and capacity checks at depths 4, 8, and 16 |
 | `lq_cached_flags` | Cached-slot invalidation and LR-suppression next state equals the reference priority equations |
 | `lq_cached_hold` | Cached-slot hold next state equals the reference reduction over the full slot mask |
-| `lq_sq_exclusion` | Unbounded induction for an arbitrary LQ/SQ pair. The dependency lasts through continuous slot validity. A registered miss on a one-hot lookup requires a plain integer load and excludes every tracked unknown or equal beat. The core queue checks the actual candidate's size, sign control, natural alignment and containment in one beat. Covers exercise disjointness and slot reuse. The wrapper independently checks live stores by commit and ROB age in simulation |
+| `lq_sq_exclusion` | Unbounded induction for an arbitrary LQ/SQ pair. The dependency lasts through continuous slot validity. A registered miss on a one-hot lookup requires a plain integer load and excludes every tracked unknown or equal beat. Independent virtual addresses and physical page numbers check disjoint byte ranges for single-beat accesses, including Sv39 aliases. The core queue checks the selected load's size, sign control, alignment, memory class and byte exclusion at capture. Covers exercise an alias conflict, a disjoint cached beat on the same physical page and slot reuse. The wrapper independently checks live stores by commit and ROB age in simulation |
 | `lq_capacity` | The full and full-for-two flags equal comparisons of the entry count |
 | `lq_l0_cache` | The L0 cache at 128 and 256 entries: MMIO never hits, a hit needs a valid matching tag, an admitted fill then hits with its data, byte-enabled store updates replace exactly the selected bytes and preserve the others, and flush/DMA invalidation clears entries. Store updates take priority over fills; AMO/DMA invalidation overrides them. The balanced store/AMO tag comparisons and preselected update-invalidation predicates equal their direct reference expressions. `bmc`/`bmc_256` check 8 cycles from reset, `prove`/`prove_256` prove all 22 assertions unboundedly by k-induction, and `cover`/`cover_256` run to depth 12 covering fill-hit, partial-store hit, post-reset non-empty flush, DMA lookup suppression, and store and AMO invalidation reachability. With the deferred store write (`*_defer` tasks) each registered verdict matches the entry the launch edge left: nothing means the dword is absent, a partial update means it is present, and a clear leaves it absent; a pending store's dword never hits. |
 | `lq_l0_lookup` | Valid-bit selection and permission equal direct indexed lookup for arbitrary valid bits, index and invalidation inputs at 8, 16, 32, 128, 256 and 512 entries. Portable and primitive (LUT6 with MUXF7, MUXF8 and MUXF9) implementations are proved without state or assumptions |

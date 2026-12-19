@@ -7496,9 +7496,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.tomasulo.load_queue.test_load_queue_writethrough"
         ),
         hdl_toplevel_module="load_queue",
-        description="Normal read-cache byte updates, aligned integer SQ exclusion, rejected SC "
-        "invalidation, SQ and drain fill filtering and simultaneous cache-hit/read completions",
+        description="Normal read-cache updates, cached and private SQ exclusion, forwarding, "
+        "rejected SC invalidation, SQ and drain fill filtering and concurrent hit/read completions",
         verilator_extra_args=(
+            "-GENABLE_SQ_FORWARD_FAST_PATH=1",
             "-GCACHE_NORMAL_MEMORY=1",
             "-GCACHE_UNCACHED_DATA=0",
             "-GMEM_RESPONSE_ERRORS=1",
@@ -7557,7 +7558,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
         "buffered stores, fences, reset, precise atomic and debug-slice errors, "
-        "Svpbmt BRAM reads and late store errors, deterministic timer arrivals across ROB heads and store "
+        "Sv39 alias forwarding, Svpbmt BRAM reads and late store errors, "
+        "deterministic timer arrivals across ROB heads and store "
         "buffer occupancies, interrupt entry around WFI and atomics, split fetch faults, "
         "compressed trap holds, write-buffer ordering, L0 invalidation and forwarding",
         verilator_extra_args=(
