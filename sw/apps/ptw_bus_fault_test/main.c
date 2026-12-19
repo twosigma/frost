@@ -102,7 +102,7 @@ int main(void)
      * its own address and the younger response drains without faulting
      * another instruction.
      */
-    PROBE_AT("ld t3, 0(%0)\n ld t3, 32(%0)\n", ERROR_TABLE);
+    PROBE_AT("bus_fault_load: ld t3, 0(%0)\n ld t3, 32(%0)\n", ERROR_TABLE);
     ok &= cause == 5 && tval == ERROR_TABLE && epc == expected_pc && faults == 1;
     csr_write(satp, (8ul << 60) | (ROOT >> 12));
 
