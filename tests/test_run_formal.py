@@ -2930,10 +2930,11 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_lmul_legality_equiv.sby",
-        "Vector arithmetic legality, including FP and cryptographic element groups at each vector length, equals the reference "
-        "for every vtype and instruction; dispatch applies it with the VTOX and "
-        "nonzero-vstart rules. The registered legality and restart classes match "
-        "the current queue head whenever it is ready",
+        "Vector arithmetic legality, including FP, cryptographic element groups and "
+        "packed dot bounds at each vector length, matches the reference for every "
+        "vtype and instruction. Dispatch applies the VTOX and restart rules. "
+        "Registered legality and restart classes match the ready queue head "
+        "using the sampled restart index for packed dots",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(

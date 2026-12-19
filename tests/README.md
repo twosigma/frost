@@ -3419,6 +3419,20 @@ instructions each. The engine must be idle before each offer and return
 to idle within 500 clocks. The bench then compares all 32 vector registers
 with the reference model.
 
+The CLI-only `vec_dot4_v256` test keeps the whole register images in
+cached DDR for the full policy sweep. It checks all seven draft packed byte dot
+encodings, both source orders for mixed-sign vv, all e32 groups,
+mask and tail policies, wraparound, `vstart` and precise illegal traps.
+`vec_dot4_disabled_v256` uses BRAM with `FROST_VECTOR_DOT4=0` and checks that
+all seven encodings trap. Both reject the reserved unsigned/signed vv
+word. With VS enabled and `VECTOR=0`, `id_stage` rejects these words
+in both slots with either mask setting. `vec_mul_lane` checks fixed
+latency and all 65,536 byte pairs for
+each sign combination. `vec_operand_widths` covers every vtype and lengths
+outside the range that vector configuration can produce. The
+`vec_unit_memorder_v*` tests include dependent dot accumulations and a
+flush while committed work drains.
+
 The `vec_integer_test_v128`, `vec_integer_test_v256` and
 `vec_integer_test_v512` entries exercise 149 integer, fixed-point, mask and
 permutation instruction forms without vector memory, reading register images
@@ -3439,7 +3453,7 @@ The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
 tails, inactive elements and saturation against an element model across SEW,
-LMUL and rounding modes. For all 39 multiply, MAC and reduction forms,
+LMUL and rounding modes. For all 46 multiply, MAC, packed dot and reduction forms,
 they check consecutive lane launches, tagged write addresses and byte
 enables, including fractional groups, restart boundaries and legal overlap.
 The `vec_engine_split_v*` tests overlap the next instruction's setup with

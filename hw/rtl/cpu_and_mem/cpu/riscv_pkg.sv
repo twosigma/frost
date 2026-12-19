@@ -2527,6 +2527,41 @@ package riscv_pkg;
     logic is_vmem;
   } id_dispatch_ctrl_t;
 
+  // Packed byte dots, draft 0.7, riscv-isa-manual PR 2576 (df736009d09c).
+  // OP-V (0x57), vm either, SEW=32. Keep the proposal out of the base table.
+  // funct6   OPMVV (010)    OPMVX (110)    byte signs (vs2, vs1/rs1)
+  // 101000   vdot4au.vv     vdot4au.vx     u,u
+  // 101010   vdot4asu.vv    vdot4asu.vx    s,u
+  // 101100   vdot4a.vv      vdot4a.vx      s,s
+  // 101110   reserved       vdot4aus.vx    u,s (swap vdot4asu.vv sources for vv)
+`ifdef FROST_VECTOR_DOT4
+  localparam bit VectorDot4 = `FROST_VECTOR_DOT4;
+`else
+  localparam bit VectorDot4 = 1'b1;
+`endif
+
+  function automatic logic vector_dot4(input logic [31:0] insn);
+    vector_dot4 = (insn[6:0] == 7'h57) && (insn[13:12] == 2'b10) &&
+        (insn[31:29] == 3'b101) && !insn[26] && (insn[14] || insn[28:27] != 2'b11);
+  endfunction
+
+  // The accumulator and both vector inputs use the same e32 group. A
+  // restart in the tail is a no-op. Indices outside VLMAX are reserved.
+  function automatic logic vector_dot4_bounds(input logic [2:0] lmul, input int unsigned vlen,
+                                              input logic [15:0] vl, input logic [15:0] start);
+    logic [15:0] limit;
+    // One-hot VLMAX. Compare vstart by testing the high bits of
+    // the index. Configuration already clamps the read-only vl.
+    case (lmul)
+      3'd0: limit = 16'(vlen / 32);
+      3'd1: limit = 16'(vlen / 16);
+      3'd2: limit = 16'(vlen / 8);
+      3'd3: limit = 16'(vlen / 4);
+      default: limit = 16'(vlen / 64);
+    endcase
+    vector_dot4_bounds = (vl > limit) || (start >= limit);
+  endfunction
+
   // Instruction-only vector exception classes used by the equivalence checks.
   // Dispatch samples vill, LMUL legality and vstart from the current state.
   // Bits 0/1/2 request vill/arithmetic/nonzero-vstart checks respectively.
@@ -2541,12 +2576,11 @@ package riscv_pkg;
     extract_fp = vector_enabled && (d.instruction_operation == riscv_pkg::VTOF);
     restart_forbidden =
         (arithmetic && !(vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_C) ||
-          ((d.insn_bits[31:27] == 5'b00110) && (d.insn_bits[13:12] == 2'b10)))) &&
-         !((d.insn_bits[14:12] == 3'b011 && d.insn_bits[31:26] == 6'h27) ||
-           ((d.insn_bits[14:12] == 3'b110 ||
-             (vector_enabled && d.insn_bits[14:12] == 3'b101)) &&
-            d.insn_bits[31:26] == 6'h10))) ||
-        (extract_int && d.insn_bits[19:15] != 0);
+          vector_dot4(d.insn_bits) ||
+        ((d.insn_bits[31:27] == 5'b00110) && (d.insn_bits[13:12] == 2'b10)))) &&
+        !((d.insn_bits[14:12] == 3'b011 && d.insn_bits[31:26] == 6'h27) ||
+          ((d.insn_bits[14:12] == 3'b110 || (vector_enabled && d.insn_bits[14:12] == 3'b101)) &&
+           d.insn_bits[31:26] == 6'h10))) || (extract_int && d.insn_bits[19:15] != 0);
     vector_exception_checks = {
       restart_forbidden, arithmetic || extract_fp, arithmetic || extract_int || extract_fp
     } & {3{!d.is_fetch_fault && !d.is_illegal_instruction}};
@@ -3546,11 +3580,11 @@ package riscv_pkg;
          (((f3 == 0) || (f3 == 3) || (f3 == 4)) && ((f6[5:1] == 5'b10110) || (f6 == 6'h35))));
   endfunction
 
-  // Only execution dispatch distinguishes the group forms in the table
-  // above from operations that need the auxiliary integer executor.
+  // Execution dispatch distinguishes the group forms in the table
+  // above from operations that need the auxiliary integer executor, including packed dots.
   function automatic logic vector_int_exec_ok(input logic [31:0] insn);
-    vector_int_exec_ok = vector_int_extra_ok(insn) && !vector_whole_move_ok(insn) &&
-        !vector_mixed_alu_ok(insn);
+    vector_int_exec_ok = (vector_int_extra_ok(insn) && !vector_whole_move_ok(insn) &&
+                          !vector_mixed_alu_ok(insn)) || (VectorDot4 && vector_dot4(insn));
   endfunction
 
   // Register counts for a signed log2(EMUL). A fractional group occupies
@@ -3589,7 +3623,7 @@ package riscv_pkg;
     logic [2:0] form_code;
     f = insn[31:26];
     form_code = insn[14:12];
-    vector_restart_ok[0] = ((f[5:1] == 5'b00110) && (form_code[1:0] == 2)) ||
+    vector_restart_ok[0] = vector_dot4(insn) || ((f[5:1] == 5'b00110) && (form_code[1:0] == 2)) ||
         ((f == 6'h27) && (form_code == 3)) ||
         ((f == 6'h10) && ((form_code == 6) || (form_code == 5)));
     vector_restart_ok[1] = insn[19:15] == 0;
@@ -3824,6 +3858,8 @@ package riscv_pkg;
         ((da & (nd - 1)) != 0) ||
         (uses_a && (sa & (na - 1)) != 0) || (uses_b && (sb & (nb - 1)) != 0) ||
         (!vm && da == 0 && !mask_dest && !red);
+    if (vector_dot4(insn))
+      illegal |= !VectorDot4 || sew != 2 || vector_dot4_bounds(vt[2:0], vlen, vl, vstart);
     // Explicit sources and the implicit EEW=1 mask must agree on EEW
     // wherever their register groups overlap, including reduction seeds.
     illegal |= !vm && ((uses_a && sa == 0 && ae != -3) || (uses_b && sb == 0 && be != -3));

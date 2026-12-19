@@ -146,7 +146,7 @@ def check_operands(
         reads.append((vs1, bw, lm * bw / sew))
     if name.startswith("wmacc"):
         reads.append((vd, 2 * sew, 2 * lm))
-    elif name in {"macc", "madd", "nmsub", "nmsac"}:
+    elif name.startswith("dot") or name in {"macc", "madd", "nmsub", "nmsac"}:
         reads.append((vd, sew, lm))
     check_reads(vm, *reads)
 
@@ -252,6 +252,13 @@ def execute(
         elif name in {"aaddu", "aadd", "asubu", "asub"}:
             x, y = (a, b) if name.endswith("u") else (sa, sb)
             result = rounded(x - y if name.startswith("asub") else x + y, 1, rm)
+        elif name.startswith("dot"):
+            result = c
+            for j in range(0, 32, 8):
+                x, y = a >> j & 255, b >> j & 255
+                result += (signed(x, 8) if name[-2] == "s" else x) * (
+                    signed(y, 8) if name[-1] == "s" else y
+                )
         elif name == "smul":
             result = rounded(sa * sb, sew - 1, rm)
             clipped = min((1 << (sew - 1)) - 1, max(-(1 << (sew - 1)), result))
@@ -495,18 +502,27 @@ async def continuous_integer_beats(dut: Any) -> None:
         if spec[0].startswith(("mul", "wmul", "wmacc", "red", "wred"))
         or spec[0] in {"macc", "madd", "nmsac", "nmsub"}
     ]
-    assert len(forms) == 39
+    # Unsigned-by-signed vv uses signed-by-unsigned with reversed inputs.
+    for f3 in (2, 6):
+        forms.extend(
+            (name, code, f3, None)
+            for name, code in (("dotuu", 0x28), ("dotsu", 0x2A), ("dotss", 0x2C))
+        )
+    forms.append(("dotus", 0x2E, 6, None))
+    assert len(forms) == 46
     checked = 0
     for name, f6, f3, _ in forms:
         red = name.startswith(("red", "wred"))
         wide = name.startswith("w")
         for sew in (8, 16, 32, 64):
+            if name.startswith("dot") and sew != 32:
+                continue
             if wide and sew == 64:
                 continue
             per_reg = vlen // sew
             per_beat = 64 // sew
             size = sew // 8 * (2 if wide else 1)
-            for code in (5, 6, 7, 0, 2, 3):
+            for code in (5, 6, 7, 0, 1, 2, 3):
                 lm = 2 ** (code if code < 4 else code - 8)
                 if sew > 64 * lm or (wide and not red and lm > 4):
                     continue
@@ -530,6 +546,8 @@ async def continuous_integer_beats(dut: Any) -> None:
                             vs2 = vd + int(lm)
                     if mode == 3 and red:
                         vd = vs2
+                    if name.startswith("dot") and mode == 3 and f3 == 2:
+                        vs1 = vd
                     check_operands(name, f3, f6, None, vm, vd, vs1, vs2, sew, lm)
                     model.regs = [rng.getrandbits(vlen) for _ in range(32)]
                     if mode == 1:
