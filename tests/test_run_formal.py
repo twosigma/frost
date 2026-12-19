@@ -19828,10 +19828,9 @@ def test_l1d_multi_partitions_complete() -> None:
     stream_enable = "chparam -set STREAM_PREFETCH 1 coherence_l1d"
     assert prefetch_model.count(stream_enable) == 1
     assert [line for line in prefetch_model if line != stream_enable] == base_model
-    engine_overrides = {
-        "coh_l1d_multi_grant_bmc": "abc dc2; bmc3 -c",
-        prefetch_name: "abc bmc3 -g",
-    }
+    # Glucose does not finish frame 27 of the streaming prefetch BMC, so that
+    # task uses the same CaDiCaL engine as the other three-endpoint partitions.
+    engine_overrides = {"coh_l1d_multi_grant_bmc": "abc dc2; bmc3 -c"}
     for name in names:
         assert not any(
             line.startswith(("cutpoint ", "connect ", "chformal -assert2assume"))
