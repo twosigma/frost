@@ -6863,6 +6863,78 @@ module cpu_ooo #(
   );
 
 `ifndef SYNTHESIS
+`ifndef FORMAL
+  // A live, armed interrupt or debug request must take or let the head
+  // retire once the drain and any admitted work have been serviced. Watch
+  // the pre-shield request and the service state independently of the
+  // shield outputs so a shield stuck after service still counts.
+  localparam int unsigned ArmedInterruptWatchdogCycles = 4096;
+  int unsigned armed_interrupt_wait_cycles;
+  logic armed_scalar_work_q, armed_scalar_served;
+  logic armed_assist_served, armed_vector_served;
+
+  // Track scalar admission from the requests and pre-arm drain history.
+  // A deferred atomic owes no result. An unprotected younger instruction
+  // also has no bearing on whether the take should follow.
+  always_ff @(posedge i_clk) begin
+    if (!reset_seen_q || rst_self || lq_router_flush_all || rob_commit_valid_raw)
+      armed_scalar_work_q <= 1'b0;
+    else if (!int_take_armed && !step_done_q && head_valid &&
+             (rob_head_is_amo ? !atomic_drain_wait_q :
+              (lq_device_request_pending || uncached_store_pending)))
+      armed_scalar_work_q <= 1'b1;
+  end
+
+  assign armed_scalar_served = !armed_scalar_work_q || trap_unit_inst.exception_pending ||
+      (u_tomasulo.u_rob.head_stored_ready && !u_tomasulo.u_rob.commit_stall_for_retire);
+  if (MISALIGNED_HW) begin : gen_armed_watchdog_assist
+    assign armed_assist_served = (gen_misaligned.engine.state_q == gen_misaligned.engine.S_IDLE) ||
+        (gen_misaligned.engine.state_q == gen_misaligned.engine.S_FINISH);
+  end else begin : gen_armed_watchdog_no_assist
+    assign armed_assist_served = 1'b1;
+  end
+  if (VECTOR) begin : gen_armed_watchdog_vector
+    assign armed_vector_served = !gen_vector_unit.u_vec_unit.u_head_mmu.fatal_q &&
+        (gen_vector_unit.u_vec_unit.u_head_mmu.state_q ==
+         gen_vector_unit.u_vec_unit.u_head_mmu.HM_IDLE);
+  end else begin : gen_armed_watchdog_no_vector
+    assign armed_vector_served = 1'b1;
+  end
+
+  // The simulation budget covers consecutive samples with a live pick and
+  // service available. Give external responses, source changes and pipeline
+  // recovery time to settle before starting a new window.
+  always_ff @(posedge i_clk) begin
+    if (!reset_seen_q || rst_self || i_fatal_stop || !int_take_armed ||
+        !trap_unit_inst.interrupt_request || !sq_committed_empty_for_trap ||
+        trap_taken || rob_commit_valid_raw || fence_class_quiesce ||
+        flush_en || lq_router_flush_all || coherent_retire_hold ||
+        !armed_scalar_served || !armed_assist_served || !armed_vector_served) begin
+      armed_interrupt_wait_cycles <= 0;
+    end else if (armed_interrupt_wait_cycles < ArmedInterruptWatchdogCycles) begin
+      armed_interrupt_wait_cycles <= armed_interrupt_wait_cycles + 1;
+`ifdef FROST_SIM_ASSERTIONS
+      assert (armed_interrupt_wait_cycles != ArmedInterruptWatchdogCycles - 1)
+      else
+        $error(
+            "cpu_ooo: armed interrupt stalled for %0d serviced cycles head=%h D/M/S=%b%b%b dev=%b",
+            ArmedInterruptWatchdogCycles, head_tag, trap_unit_inst.d_take_armed_q,
+            trap_unit_inst.m_take_armed_q, trap_unit_inst.s_take_armed_q, device_read_shield_q
+        );
+`else
+      if (armed_interrupt_wait_cycles == ArmedInterruptWatchdogCycles - 1)
+        $error(
+            "cpu_ooo: armed interrupt stalled for %0d serviced cycles head=%h D/M/S=%b%b%b dev=%b",
+            ArmedInterruptWatchdogCycles, head_tag, trap_unit_inst.d_take_armed_q,
+            trap_unit_inst.m_take_armed_q, trap_unit_inst.s_take_armed_q, device_read_shield_q
+        );
+`endif
+    end
+  end
+`endif
+`endif
+
+`ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !rst_self && !$isunknown(
             {translation_csr_commit_shadow, fence_class_quiesce, csr_commit_fire,
