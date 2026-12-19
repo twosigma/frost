@@ -5204,7 +5204,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="int_muldiv_shim",
         description=(
             "Integer and carry-less multiplication, tiled reduction timing, "
-            "division, scheduling, and recovery"
+            "exceptional division, simultaneous results, backpressure and recovery"
         ),
     ),
     "int_muldiv_shim_direct": CocotbRunConfig(
@@ -5223,7 +5223,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "int_muldiv_shim_full_width": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.fu_shims.test_int_muldiv_shim",
         hdl_toplevel_module="int_muldiv_shim",
-        description="Integer MUL/DIV and tiled reduction timing with full-width MULW",
+        description="Integer MUL/DIV completion races and tiled reduction timing with full-width MULW",
         verilator_extra_args=("-GSHORT_WORD_OPS=0",),
         extra_env=(("FROST_TEST_SHORT_WORD_OPS", "0"),),
     ),
@@ -8244,6 +8244,51 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("DDR_INIT_MAX_OUTSTANDING", "4"),
         ),
     ),
+    # Keep the DDR benches' direct clock control. These builds move the
+    # stimulus back to the board references and the generated wizard.
+    **{
+        f"vcu118_clock_{hz}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_vcu118_clock",
+            hdl_toplevel_module="vcu118_frost",
+            description=f"VCU118 {hz} Hz CPU, CPU/4 and free-running clocks, lock loss and restart",
+            verilator_extra_args=(
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+                "-DFROST_BOARD_CLOCKS",
+                "--assert",
+                "--timing",
+                f"-GCPU_CLK_HZ={hz}",
+            ),
+            extra_env=(("VCU118_EXPECTED_HZ", str(hz)),),
+            required_cases=("reference_loss_and_reset",),
+            unit_shard="h",
+        )
+        for hz in (
+            100_000_000,
+            162_500_000,
+            200_000_000,
+            240_000_000,
+            250_000_000,
+            280_000_000,
+        )
+    },
+    **{
+        f"x3_cpu_clock_gty_div{div}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_x3_cpu_clock_gty",
+            hdl_toplevel_module="x3_frost",
+            description=f"X3 GTY divider {div} calibration timeout, reset retries and synchronized lock",
+            verilator_extra_args=(
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+                "-DFROST_BOARD_CLOCKS",
+                "--assert",
+                "--timing",
+                f"-GCPU_CLK_DIV={div}",
+            ),
+            extra_env=(("X3_EXPECTED_DIV", str(div)),),
+            required_cases=("timeout_and_run_loss",),
+            unit_shard="h",
+        )
+        for div in (1, 2)
+    },
     **{
         ("x3_frost_reset" if div == 1 else f"x3_frost_reset_div{div}"): CocotbRunConfig(
             python_test_module="cocotb_tests.test_x3_frost_reset",
@@ -8359,18 +8404,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         for name, description, shape in (
             (
                 "imsic",
-                "IMSIC registers, MSIs in both byte orders, claims under fixed priority, races and "
+                "IMSIC registers, MSIs in both byte orders, claims under fixed priority, winner contention and "
                 "delivery with two harts and 191 identities",
                 (("NUM_HARTS", 2), ("NUM_IDS", 191), ("APLIC_DELIVERY", 1)),
             ),
             (
                 "imsic_default",
-                "IMSIC behavior with the module defaults: one hart, 63 identities",
+                "IMSIC registers and winner contention with one hart and 63 identities",
                 (("NUM_HARTS", 1), ("NUM_IDS", 63), ("APLIC_DELIVERY", 1)),
             ),
             (
                 "imsic_limits",
-                "IMSIC behavior with three harts, 2047 identities and no APLIC "
+                "IMSIC registers and winner contention with three harts, 2047 identities and no APLIC "
                 "delivery",
                 (
                     ("NUM_HARTS", 3),
@@ -8589,7 +8634,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="perf_csr_half_test_harness",
         description=(
             "Performance CSR half reads and misa.X, HPM cache selector changes and "
-            "inhibition, Sscofpmf overflow/filtering, SRET attribution and privilege masks"
+            "inhibition, Sscofpmf overflow/filtering, SRET attribution, privilege masks, "
+            "snapshot carries and CSR writeback around retiring FP flags"
         ),
     ),
     "perf_held_jalr_link": CocotbRunConfig(
@@ -8881,7 +8927,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Back-to-back issue of ALU operations, loads, stores and multiplies "
             "on INT_RS's two ALU stage-2 lanes, with held producers, partial flushes, "
             "CDB fallback and live wakeup as FP and memory contention returns, "
-            "and index-order memory issue under SQ pressure"
+            "tag reuse across recovery and index-order memory issue under SQ pressure"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
@@ -8961,7 +9007,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_tb",
         description=(
             "Directed and random compressed instructions with ordered pair "
-            "retirement in cpu_tb"
+            "retirement, unchanged and restoring writes, hints and CSR consumers in cpu_tb"
         ),
         include_in_pytest=False,
     ),
@@ -10962,6 +11008,84 @@ def test_mret_programs_reject_false_pass(
                 dut, uart, bench.PASS_MARKER, None, True, 1, 1, app_name=config.app_name
             )
         )
+
+
+@pytest.mark.parametrize(
+    ("module", "parameters", "error"),
+    [
+        ("vcu118_clock", ".CPU_CLK_HZ(200000000)", ""),
+        ("vcu118_clock", ".CPU_CLK_HZ(199999999)", "unsupported CPU_CLK_HZ"),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(1), .PULSE_CYCLES(1)", ""),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(4), .PULSE_CYCLES(24)", ""),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(0)", "CPU_CLK_DIV must be 1..4"),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(5)", "CPU_CLK_DIV must be 1..4"),
+        ("x3_cpu_clock_gty", ".PULSE_CYCLES(0)", "PULSE_CYCLES out of range"),
+        ("x3_cpu_clock_gty", ".PULSE_CYCLES(25)", "PULSE_CYCLES out of range"),
+    ],
+)
+def test_board_clock_guard(
+    tmp_path: Path, module: str, parameters: str, error: str
+) -> None:
+    """Run each time-zero parameter check separately from functional cocotb."""
+    fixtures = REPOSITORY_ROOT / "verif/cocotb_tests"
+    if module == "vcu118_clock":
+        sources = [
+            REPOSITORY_ROOT / "boards/vcu118/vcu118_clock.sv",
+            REPOSITORY_ROOT / "tests/fixtures/x3/BUFGCE_DIV.sv",
+            fixtures / "MMCME4_ADV.sv",
+        ]
+    else:
+        parameters += ", .MS_CYCLES(8), .START_TIMEOUT_MS(3)"
+        sources = [
+            REPOSITORY_ROOT / "boards/x3/x3_cpu_clock_gty.sv",
+            REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_sync.sv",
+            REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_reset_sync.sv",
+            fixtures / "x3_cpu_clock_gty_wiz.sv",
+        ]
+    # Leave the clock inputs idle. A legal instance must reach time one.
+    (tmp_path / "probe.sv").write_text(
+        f"module probe; {module} #({parameters}) dut ();\n"
+        'initial begin #1; $display("configuration accepted"); $finish; end\n'
+        "endmodule\n"
+    )
+    subprocess.run(
+        [
+            "verilator",
+            "--binary",
+            "--assert",
+            "--timing",
+            "--timescale",
+            "1ns/1ps",
+            "--top-module",
+            "probe",
+            "-Wno-PINMISSING",
+            "-j",
+            "2",
+            "probe.sv",
+            *sources,
+        ],
+        cwd=tmp_path,
+        check=True,
+        timeout=180,
+    )
+    result = subprocess.run(
+        ["obj_dir/Vprobe"], cwd=tmp_path, text=True, capture_output=True, timeout=10
+    )
+    output = result.stdout + result.stderr
+    if error:
+        assert result.returncode != 0 and "configuration accepted" not in output, output
+        first = next(
+            (
+                line
+                for line in output.splitlines()
+                if "%Fatal:" in line or "%Error:" in line
+            ),
+            "",
+        )
+        assert f"{module}.sv:" in first and f"{module}: {error}" in first, output
+        print(first)
+    else:
+        assert result.returncode == 0 and "configuration accepted" in output, output
 
 
 @pytest.mark.cocotb
