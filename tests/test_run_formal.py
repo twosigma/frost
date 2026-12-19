@@ -1540,8 +1540,9 @@ FORMAL_TARGETS = [
         "wfi_commit_guard.sby",
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
         "retirement qualification. A pending take blocks new atomics and "
-        "protects admitted ones. Deferred atomics exclude both scalar shields "
-        "and parked device reads. With bounded service and settled eligible "
+        "protects admitted ones. Covers reach shield retention and deferral "
+        "of a back-to-back atomic successor. Deferred atomics exclude both "
+        "scalar shields and parked device reads. With bounded service and settled eligible "
         "sources, a drained armed take reaches trap entry, retirement or "
         "withdrawal within five cycles even with a globally masked pending "
         "class. "
@@ -5303,7 +5304,8 @@ SBY_TASKS = [
     ("armed_prove", "Prove deferred atomic exclusion and bounded armed-take progress"),
     (
         "armed_cover",
-        "Reach armed takes, shielded retirement, withdrawal and globally masked pending sources",
+        "Reach armed takes, shielded retirement, release after timer withdrawal, "
+        "single-step entry after vector drain and globally masked pending sources",
     ),
     (
         "cover_backing",

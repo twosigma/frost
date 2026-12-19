@@ -1477,10 +1477,13 @@ combining five bounded loop assertions into named universal reductions). The
 scripted and no-store stream control BMCs retain 242 assertions, and the
 payload tasks retain the complementary five. The free-input, stores-enabled
 depth-32 check uses the independently proved prefetch-conflict and
-read-to-store match identities. It partitions the 242 assertions into six
-disjoint tasks in parallel jobs. `coh_l1d_stream_free_ep_bmc` checks pairwise
-live-endpoint distinctness (1). `coh_l1d_stream_free_store_bmc` checks store
-head, probe exclusion and yield (10). `coh_l1d_stream_free_store_acq_bmc`
+read-to-store match identities. The eight-endpoint
+`coh_l1d_rd_match_stream_prove` keeps word-level comparisons for Boolector
+and proves the registered match identity by two-step induction with the
+initial reset assumption. The depth-32 check partitions the 242 assertions
+into six disjoint tasks in parallel jobs. `coh_l1d_stream_free_ep_bmc` checks
+pairwise live-endpoint distinctness (1). `coh_l1d_stream_free_store_bmc`
+checks store head, probe exclusion and yield (10). `coh_l1d_stream_free_store_acq_bmc`
 checks store endpoint, acquisition and launch (10).
 `coh_l1d_stream_free_grant_bmc` checks grants, snapshots and probes (13).
 `coh_l1d_stream_free_data_bmc` checks read, hit-path, shadow and insert-lookup
@@ -2269,6 +2272,14 @@ would allow a waiting WFI to do so. A cover reaches a raw WFI seed with
 both the atomic and drain holds active, no higher-priority resume source
 and the WFI arm suppressed. The saved PC must still point to the WFI.
 
+The resume covers also exercise the two atomic admission branches directly.
+`c_wfi_admitted_atomic_retained` keeps an admitted head's shield set and its
+start hold clear while a take is armed. In `c_wfi_back_to_back_atomic_deferred`,
+the first atomic retires during drain wait. Its successor reaches the gate
+with the registered prior commit and the old shield both set before the take
+arms. The next cycle holds the successor and clears the shield. The resume
+model abstracts trap decisions and the registered commit pipeline.
+
 #### Armed interrupts and deferred atomics
 
 The `armed_prove` task uses induction at depth 7 with a 120 s timeout.
@@ -2322,6 +2333,18 @@ or assist service, a retired context released by the home, and withdrawal.
 Two covers witness an armed interrupt or debug halt taking at the deadline
 while an M- or S-target class is globally masked, pending and unarmed at
 both the service sample and the deadline.
+
+`c_timer_withdrawal_releases_atomic` follows a held atomic as MTIP drops and
+drain wait clears. The arm clears on the next cycle and the same ROB head gains
+its shield when the start hold releases. Trap entry, flush and retirement stay
+idle through the release.
+
+`c_step_takes_after_vector_drain` follows a stepped retirement that exposes an
+AMO. The scalar SQ gate at the load queue input is open while retired vector
+memory keeps the debug take waiting and the step masks the live atomic shield.
+Once vector memory drains, the trap unit takes the single-step halt with that
+AMO still at the head. The load queue and vector memory table are blackboxed,
+so the witness describes their control interfaces.
 
 ### Decode, rename, and dispatch
 
@@ -2770,7 +2793,7 @@ checks the queue with deferred L0 store writes. `Load queue` and
 | `lq_capture_pins` | Capture-class, in-flight-mask, bypass-source, entry-release, staged-match, ring-gather and candidate-source choices equal independent Boolean references for every pin-input combination; portable and primitive implementations |
 | `lq_result_valid` | Every entry's result-valid next-state wire and register D equal the completion and allocation reference equations for arbitrary current state and inputs at depths 4, 8, and 16. Eight-entry tasks also cover disabling either or both of forwarding and L0 completion, and the primitive LUT implementations. Acceptance implies not-drop through the DUT producer equations. RAM outputs and register state are unconstrained; the DUT supplies all combinational control relationships |
 | `lq_result_pins` | Local-completion, response-acceptance and allocation LUT INITs and portable equations equal independent references for every pin-input combination |
-| `lq_state_pins` | Compares the portable and Xilinx production load queues at shared, unconstrained inputs to four logic cones with a 512-entry Normal-memory L0 and probe launch enabled. Checks all 64 CDB mux bits continuously, SQ control and cached-slot invalidation/LR flags after reset, and the unreset SQ index and metadata after the first enabled capture (induction depth 3). Covers a held index while a probe invalidates one slot and launch clears another (depth 6). The `load_queue_probe_inval` cocotb test checks admission through the connected queue. |
+| `lq_state_pins` | Compares the portable and Xilinx production load queues at shared, unconstrained inputs to four logic cones with a 512-entry Normal-memory L0 and probe launch enabled. Checks all 64 CDB mux bits continuously, SQ control and cached-slot invalidation/LR flags after reset, and the unreset SQ index and metadata after the first enabled capture (induction depth 3). A launch's fill conflict (a same-sector buffered or pushed store, or a same-edge L0 invalidation), which seeds its slot's invalidation bit, is one more shared input. Covers a held index while a probe invalidates one slot and a launch without a conflict clears another, and a launch with a conflict setting its slot's bit (depth 6). The `load_queue_probe_inval` cocotb test checks admission through the connected queue. |
 | `lq_sector_copy` | The staged load's registered sector and holder matches equal its entry's registered matches at `sq_check_idx` after every edge, from any state, for arbitrary takes, raw address matches and stored sectors; candidate source/index and entry/staged match producers remain connected; portable and FDRE index cells; unbounded |
 | `lq_replace_select` | The staging register's replacement decision equals the reference ROB-head and ring-position comparison at depths 4, 8, and 16 with arbitrary payload RAM and L0 cache outputs |
 | `lq_response_bypass` | The load-response bypass pulse equals the reference pulse qualified by full acceptance; the separate partial-flush guard makes the reference's age comparison redundant. The address write selects the last matching entry on a valid update. The early issue tag advances exactly when the completion stage takes a result. Both response trackers detect the same store overlap before and after selecting the drain address |

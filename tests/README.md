@@ -409,6 +409,13 @@ overlaps of those forms.
 blocks, directed CPU tests, and applications from `sw/apps/`, which the
 runner compiles first. A failing RTL assertion fails the simulation.
 
+`./scripts/frost.py cocotb cpu_top_vector_store_routes` checks CPU-level
+vector stores at VLEN 128 across direct, buffered, and direct scalar store
+drains in succession. It observes the older scalar store's route and the
+vector descriptor's admission, then checks that dependent scalar loads
+see the vector data, the untouched tail word, and a younger scalar
+overwrite. Loads after the fence check the drained contents again.
+
 | Peripheral test | What it checks |
 | --- | --- |
 | `uart_echo` | Interactive echo, then fresh boots for a valid 8N1 byte and a 10.25-bit low. The bench checks the synchronized start and stop samples, one FIFO transfer, LSR, IIR, RBR and one APLIC source 1 interrupt per trial. The valid frame delivers `0xa5` with no errors. The break delivers one zero with FE and BI and no extra byte on release. |
@@ -785,6 +792,8 @@ FROST_CLUSTER_STRESS_SEEDS=1,2 ./scripts/frost.py cocotb coherence_cluster_stres
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_8
 ./scripts/frost.py cocotb coherence_cluster_completion_reserve
 ./scripts/frost.py cocotb coherence_full_line_pressure --testcase fence_pair_upper_put_behind_reader
+./scripts/frost.py cocotb coherent_zero_c0
+./scripts/frost.py cocotb coherent_zero_c0_link1
 ./scripts/frost.py cocotb fence_pair_drain
 ./scripts/frost.py cocotb fence_i_pair_drain
 ./scripts/frost.py cocotb coherence_home_progress
@@ -826,6 +835,15 @@ GrantMZero. The reader case waits for the home to admit a DMA read behind
 GetMZero. The replaced line must write back so the upper sector can install.
 One completion and release must follow both installations, and the reader
 must see all four new upper doublewords.
+
+Unit Tests F runs `coherent_zero_c0` and `coherent_zero_c0_link1` with
+`cbo.zero` on `cpu_top` using the 128 KiB, four-way L1D and eight endpoints.
+Delayed AXI read responses for two independent DMA reads and one side load
+place a DMA completion on the same edge that the home arbiter stalls GetMZero
+C0, next to a control run that completes GetMZero C0 first with a single
+arbiter selection cycle. Both runs check the exact C transfer order, zero
+release, dirty upper-sector writeback and reload, DMA read payloads, and zero
+data returned to the hart.
 
 `fence_pair_drain` and `fence_i_pair_drain` replay both schedules on
 `cpu_top`. They check the fence PC at the ROB head while the upper sector
@@ -5225,11 +5243,15 @@ all of them.
 | `trap_unit` | `cover_interrupt_waits_for_device_read` | An armed interrupt waits while a device read is at the ROB head |
 | `trap_unit` | `cover_interrupt_waits_for_amo` | An armed interrupt waits while the atomic shield is active |
 | `wfi_commit_guard` | `c_wfi_armed_before_atomic` | A waiting interrupt arms after WFI retires and holds the next atomic before issue |
+| `wfi_commit_guard` | `c_wfi_admitted_atomic_retained` | An admitted atomic keeps its shield and stays unheld while a take is armed |
+| `wfi_commit_guard` | `c_wfi_back_to_back_atomic_deferred` | Drain wait holds the next atomic when the prior commit and inherited shield are both set |
 | `wfi_commit_guard` | `c_wfi_precise_gap` | A deferred head atomic with a pending uncached store stays unshielded across the drain-wait-to-armed gap |
 | `wfi_commit_guard` | `c_wfi_admitted_store_shield_under_irq` | An already-admitted head atomic acquires the store-side device shield (with no parked device read) while an interrupt drains or arms |
 | `wfi_commit_guard` | `c_deferred_store_take`, `c_parked_take` | An armed interrupt takes with an SC held at the pre-arm boundary or a parked device read hidden by the start hold |
 | `wfi_commit_guard` | `c_load_service`, `c_store_service`, `c_atomic_service` | A shielded load, precise store or coherent atomic retires at the five-cycle deadline |
 | `wfi_commit_guard` | `c_vector_service`, `c_assist_release`, `c_home_release`, `c_withdrawal` | An armed request reaches the deadline and takes after service or is withdrawn |
+| `wfi_commit_guard` | `c_timer_withdrawal_releases_atomic` | MTIP withdrawal drops the arm and releases the same held atomic before any trap, flush or retirement |
+| `wfi_commit_guard` | `c_step_takes_after_vector_drain` | A single-step halt waits behind vector memory and then takes at the following AMO head |
 | `wfi_commit_guard` | `c_m_masked_pending`, `c_s_masked_pending` | An armed interrupt or debug halt takes at the deadline while an M- or S-target class has a globally masked pending source |
 | `frost_cache` | `cover_read_takes_waiter_seat` | A read of a line with a pending miss takes a waiter seat |
 | `frost_cache` | `cover_read_takes_later_waiter_seat` | A second read joins a miss slot that already has a waiter (the L2) |
@@ -5396,7 +5418,7 @@ initramfs validation logic with fixtures.
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
-| Cocotb unit benches (seven jobs with up to 3 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_g` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
+| Cocotb unit benches (eight jobs with up to 3 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_h` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR both include CMO's Zicboz `cbo.zero`. Zifencei, b15, Sv39 and FLI.H run in DDR. F and D share three BRAM shards. Manual `arch_ddr` adds [three DDR shards](#test_arch_compliancepy) for all 26 long or BRAM-overflowing F/D files. Only I B C in BRAM collects coverage. |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
@@ -5507,7 +5529,7 @@ SRAM macros in BRAM and C library and RTOS, DMA NIC and coherence, Interrupts,
 Memory link stage (other programs) and Privilege and MMU in DDR; four Physical address aperture jobs
 (1 GiB / Bare access, 1 GiB / Unit boundaries, 128 GiB / DMA, 128 GiB / NIC);
 riscv-tests (all suites / bram / p); riscv-torture (ddr / paged); TestRIG
-shards 1, 2 and 4; and all seven unit-bench jobs. Debug and UART collects
+shards 1, 2 and 4; and all eight unit-bench jobs. Debug and UART collects
 `irq_take_hold_test` in BRAM. Interrupts collects it in DDR. Coverage can
 substantially increase build and simulation time, so the other jobs build
 without it. The `coverage` field of a matrix entry sets `FROST_COVERAGE` and
@@ -5671,7 +5693,7 @@ The separate CSR-ordering toggle job retains its 2,400-second estimate and
 1,346 seconds for its build and setup; ordinary runs do not measure toggle
 execution.
 
-Formal jobs have a 360-minute cap. In regular CI the five cocotb unit jobs
+Formal jobs have a 360-minute cap. In regular CI the eight cocotb unit jobs
 select 360 minutes explicitly. Jobs without a configured timeout, including
 the physical-address, riscv-tests, torture, Lint and Fast Python jobs,
 inherit the 360-minute default.
@@ -5699,7 +5721,7 @@ The pytest markers:
 | --- | --- |
 | `cocotb` | Simulation targets |
 | `cocotb_unit` | Unit benches |
-| `cocotb_unit_a` .. `cocotb_unit_g` | The unit benches of CI's seven unit-test jobs (A through G) |
+| `cocotb_unit_a` .. `cocotb_unit_h` | The unit benches of CI's eight unit-test jobs (A through H) |
 | `cocotb_real_program` | Application tests |
 | `coremark_pro` | CoreMark-PRO workloads |
 | `synthesis` | Yosys checks |
@@ -5732,7 +5754,7 @@ The job uploads the XML, cycle-count logs and slot reports. Compare the
 
 ### Unit-bench shard budgets
 
-Unit Tests A through G each run once on the BRAM axis with line, branch,
+Unit Tests A through H each run once on the BRAM axis with line, branch,
 cover-point and toggle coverage in regular CI and manual toggle runs.
 Regular CI gives each unit job 360 minutes. Manual toggle runs calculate a
 timeout for each unit job with `toggle_job_minutes` and cap it at 360
@@ -5775,8 +5797,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The seven jobs run 514 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E and five each in F and G. A includes `debug_conformance`,
+The eight jobs run 517 benches, with 248 in A, 197 in B, 25 in C,
+19 in D, 15 in E, six each in F and G and one in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -5789,12 +5811,27 @@ E runs `platform_no_cached_tier`, `pmu_accounting`,
 `perf_vector_and_store_accounting` and `fp_shim_pipe`. The shard checks
 require each unit bench to appear once.
 
-Unit Tests F runs `coherence_home_progress_cpu`, `cpu_top_memory_errors`,
-`rs_reserve_one`, `tomasulo_issue_default` and `tomasulo_issue_split`.
-Unit Tests G runs `cluster_alias_redirect`, `cluster_alias_two_fetch_progress`,
-`memory_cdc_late_alias_core_reset`, `uart_mmio_repro` and `uart_rx_backpressure`.
-Each allowance rounds up 2.2 times the slower of the clean standard and full
-coverage runs in the pinned image.
+Unit Tests F runs `coherent_zero_c0`, `coherent_zero_c0_link1`,
+`cpu_top_memory_errors`, `rs_reserve_one`, `tomasulo_issue_default` and
+`tomasulo_issue_split`. Unit Tests G runs `cluster_alias_redirect`,
+`cluster_alias_two_fetch_progress`, `coherence_home_progress_cpu`,
+`memory_cdc_late_alias_core_reset`, `uart_mmio_repro` and
+`uart_rx_backpressure`. Each allowance rounds up 2.2 times the slower of the
+clean standard and full coverage runs in the pinned image. Clean coverage runs
+of `coherent_zero_c0` and `coherent_zero_c0_link1` took 755.13 and 778.80
+seconds (standard runs 245.26 and 256.46 seconds), stayed below 7.90 GB cgroup
+peak memory, and set allowances of 1,662 and 1,714 seconds. Moving
+`coherence_home_progress_cpu` from F to G keeps both shards under the
+9,818-second cap (8,897 seconds for F and 9,574 for G, including setup and
+coverage uploads).
+
+Unit Tests H runs `cpu_top_vector_store_routes` alone. Its clean coverage run
+took 1,046.36 seconds (standard run 279.12 seconds) and peaked at 8.37 GB of
+cgroup memory, which sets an allowance of 2,302 seconds and a plan of 2,902
+seconds including setup and coverage uploads. The bench keeps a 10 GB estimate,
+so it cannot overlap any other bench in F or G. Added to either job it would
+plan 11,199 seconds for F and 11,876 for G, over the 9,818-second cap, and A
+through E have at most 170 seconds of headroom.
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
@@ -6059,7 +6096,7 @@ first by measured or estimated hosted duration.
 `tests/fixtures/ci_hosted_job_seconds.json` records median successful Cocotb
 durations and formal times from a run with substantial fresh proof work.
 The `estimated` entries explain adjustments for changed formal jobs.
-The three BRAM fetch jobs and Unit Tests F and G use projected durations until
+The three BRAM fetch jobs and Unit Tests F, G and H use projected durations until
 measured separately.
 Refresh both the file and the formal matrix order when durations change.
 The formal shard's `memory_index` stays with it. The ordinary Cocotb
