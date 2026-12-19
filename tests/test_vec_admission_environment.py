@@ -29,10 +29,12 @@ sources and compares the complete list with the one recorded here. Each assumpti
 is recorded with the process it sits in and every ``if`` condition around it, so
 moving an assumption under a new condition, or out of the condition it has, changes
 the list. A reader that does not model the construct around an assumption (``else``,
-``case``, a loop, a function) fails instead of guessing, and so does an active
-include or macro definition that could hide an assumption. The values that
-``formal/README.md`` quotes for the overlap head are taken from the recorded list
-and must appear in its row.
+``case``, a loop, a function) fails instead of guessing. It also does not expand the
+preprocessor, so it fails on any text that could change what the tools compile behind
+its back: a conditional directive that shares its line with other text or does not
+take exactly its one name, and any ``define``, ``undef``, ``include`` or macro use in
+the text a task compiles. The values that ``formal/README.md`` quotes for the overlap
+head are taken from the recorded list and must appear in its row.
 """
 
 from collections import Counter
@@ -45,7 +47,15 @@ ROOT = Path(__file__).resolve().parent.parent
 VECTOR = ROOT / "hw/rtl/cpu_and_mem/cpu/vector"
 FORMAL = ROOT / "formal"
 
-CONDITIONAL = re.compile(r"^\s*`(ifdef|ifndef|elsif|else|endif)\b\s*(\w+)?")
+# A conditional directive alone on its line, once strings and comments are blanked:
+# ifdef, ifndef and elsif take exactly one name, else and endif take none.
+DIRECTIVE_LINE = re.compile(
+    r"[ \t]*`(?:(?P<kind>ifdef|ifndef|elsif)[ \t]+(?P<name>[A-Za-z_][A-Za-z0-9_$]*)"
+    r"|(?P<bare>else|endif))[ \t]*"
+)
+# A conditional directive anywhere on a line, even one written with a gap.
+CONDITIONAL_WORD = re.compile(r"`[ \t]*(?:ifdef|ifndef|elsif|else|endif)\b")
+STRING = re.compile(r'"(?:\\.|[^"\\\n])*"')
 # Strings come first so that comment markers inside them stay text.
 STRING_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*', re.DOTALL)
 TOKEN = re.compile(
@@ -129,6 +139,9 @@ README_HEAD_CLAIMS = (
     "never reports completion or a fatal error",
     "never ready and never responds",
     "test_vec_admission_environment",
+    "It does not expand the preprocessor",
+    "lacks its one name",
+    "any `define`, `undef`, `include` or macro use in the text a task compiles",
 )
 ABI_NAMES = (
     "zero ra sp gp tp t0 t1 t2 s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 "
@@ -145,7 +158,10 @@ def active_source(path: Path, defines: set[str]) -> str:
     """Return ``path`` with comments and every line the defines exclude blanked.
 
     Blanked text keeps its length and its newlines, so a position in the result is
-    the position in the file.
+    the position in the file. Only conditional directives are evaluated, and only
+    when each stands alone on its line: a line holding one together with other text
+    raises, whether the lines around it are active or not, because the lines are
+    blanked whole and the text beside a directive would be dropped or kept with it.
     """
     text = STRING_OR_COMMENT.sub(
         lambda found: (
@@ -156,12 +172,19 @@ def active_source(path: Path, defines: set[str]) -> str:
     lines = []
     stack: list[tuple[bool, bool]] = []  # (parent active, a branch was taken)
     active = True
-    for line in text.split("\n"):
-        match = CONDITIONAL.match(line)
+    for number, line in enumerate(text.split("\n"), 1):
+        code = STRING.sub(lambda found: blank(found.group()), line)
+        match = DIRECTIVE_LINE.fullmatch(code)
         if match is None:
+            assert CONDITIONAL_WORD.search(code) is None, (
+                f"{path.name}:{number}: a conditional directive shares its line with "
+                "other text or does not take exactly its one name; put each of "
+                "`ifdef, `ifndef, `elsif, `else and `endif alone on its line, so this "
+                "read never has to guess which text it governs"
+            )
             lines.append(line if active else blank(line))
             continue
-        kind, name = match.groups()
+        kind, name = match["kind"] or match["bare"], match["name"]
         if kind in ("ifdef", "ifndef"):
             taken = (name in defines) == (kind == "ifdef")
             stack.append((active, taken))
@@ -200,6 +223,15 @@ def scan_assumptions(text: str, origin: str) -> list[str]:
     def where(index: int) -> str:
         line = text.count("\n", 0, tokens[index][1]) + 1
         return f"{origin}:{line}"
+
+    for index, (word, _, _) in enumerate(tokens):
+        if word == "`":
+            used = tokens[index + 1][0] if index + 1 < count else ""
+            raise AssertionError(
+                f"{where(index)}: the active text uses `{used}`, which this read does "
+                "not expand; no `define, `undef, `include or macro use may be active "
+                "in a file whose assumptions it reads"
+            )
 
     def group_end(index: int) -> int:
         """Return the index after the parenthesized group that opens at ``index``."""
@@ -267,24 +299,6 @@ def scan_assumptions(text: str, origin: str) -> list[str]:
                 f"{where(index)}: `{word}` does not close this block"
             )
             index += 3 if follows == ":" else 1
-        elif word == "`" and follows == "include":
-            raise AssertionError(
-                f"{where(index)}: an active `include can hold assumptions this read "
-                "does not see; make it read the included file"
-            )
-        elif word == "`" and follows == "define":
-            end = text.find("\n", tokens[index][1])
-            while end > 0 and text[end - 1] == "\\":
-                end = text.find("\n", end + 1)
-            end = len(text) if end < 0 else end
-            assert not re.search(
-                r"\b(assume|restrict)\b", text[tokens[index][1] : end]
-            ), (
-                f"{where(index)}: an active macro definition holds an assume; its "
-                "uses are not read, so make the read expand macros"
-            )
-            while index < count and tokens[index][1] < end:
-                index += 1
         elif word in CONSTRAINTS:
             last = index
             depth = 0
@@ -518,6 +532,41 @@ OVERLAP_EDITS = {
         COMMIT + "    assume (!i_unc_resp_valid);\n" + COMMIT_ANCHOR[len(COMMIT) :],
         CHANGED,
     ),
+    # The preprocessor forms that a line-by-line read of directives used to lose.
+    "guard_on_a_directive_line": (
+        FLUSH,
+        "`ifdef FORMAL if (f_translated) begin\n" + FLUSH + "`endif end\n",
+        "shares its line",
+    ),
+    "end_on_a_directive_line": (
+        FLUSH,
+        "    if (f_translated) begin\n" + FLUSH + "`ifdef FORMAL end\n`endif\n",
+        "shares its line",
+    ),
+    "guard_from_a_local_macro": (
+        FLUSH,
+        "`define FROST_REVIEW_TRANSLATED_ONLY if (f_translated)\n"
+        "    `FROST_REVIEW_TRANSLATED_ONLY begin\n  " + FLUSH + "    end\n"
+        "`undef FROST_REVIEW_TRANSLATED_ONLY\n",
+        "uses `define`",
+    ),
+    "assumption_enabled_by_a_local_define": (
+        FLUSH,
+        FLUSH + "`define FROST_REVIEW_EXTRA_CONSTRAINT\n"
+        "`ifdef FROST_REVIEW_EXTRA_CONSTRAINT\n    assume (f_translated);\n"
+        "`endif\n`undef FROST_REVIEW_EXTRA_CONSTRAINT\n",
+        "uses `define`",
+    ),
+    "condition_from_a_macro": (
+        FLUSH,
+        "    if (`FROST_REVIEW_FLUSH_CONDITION) assume (!i_flush_all);\n",
+        "uses `FROST_REVIEW_FLUSH_CONDITION`",
+    ),
+    "assumption_from_a_macro": (
+        FLUSH,
+        FLUSH + "    `FROST_REVIEW_EXTRA_ASSUMPTION;\n",
+        "uses `FROST_REVIEW_EXTRA_ASSUMPTION`",
+    ),
 }
 
 
@@ -748,15 +797,26 @@ def test_unfollowed_constructs_without_an_assume_are_harmless(tmp_path: Path) ->
 @pytest.mark.parametrize(
     "body, message",
     [
-        ('`include "more_assumptions.svh"', "include"),
-        ("`define LEMMA(p) assume (p);", "macro definition"),
-        ("`define LEMMA(p) \\\n    assume (p);", "macro definition"),
+        ('`include "more_assumptions.svh"', "uses `include`"),
+        ("`define LEMMA(p) assume (p);", "uses `define`"),
+        ("`define LEMMA(p) \\\n    assume (p);", "uses `define`"),
+        ("`define QUIET(p) begin p", "uses `define`"),
+        ("`undef LEMMA", "uses `undef`"),
+        ("`timescale 1ns/1ps", "uses `timescale`"),
+        ("always_comb `WRAP(assume (a))", "uses `WRAP`"),
+        ("always_comb `WRAP(restrict property (a))", "uses `WRAP`"),
+        ("always_comb if (`GUARD) assume (a);", "uses `GUARD`"),
+        ("always_comb assume (`CONDITION);", "uses `CONDITION`"),
+        (
+            "always_comb begin `ifdef_not_a_directive end",
+            "uses `ifdef_not_a_directive`",
+        ),
         ("always_comb begin assume (a);", "never closed"),
         ("always_comb assume (a); end", "closes nothing"),
         ("always_comb begin assume (a); endcase", "does not close"),
         ("always_comb assume (a", "terminating ';'"),
-        ("always_comb `WRAP(assume (a))", "inside parentheses"),
-        ("always_comb `WRAP(restrict property (a))", "inside parentheses"),
+        ("always_comb if (assume (a)) x = 1;", "inside parentheses"),
+        ("always_comb x = f(restrict property (a));", "inside parentheses"),
         ("always_comb if (a begin x = 1; end", "unbalanced parentheses"),
     ],
 )
@@ -772,11 +832,122 @@ def test_inactive_includes_and_macros_are_ignored(tmp_path: Path) -> None:
     `ifdef OTHER
     `include "more_assumptions.svh"
     `define LEMMA(p) assume (p);
+    `LEMMA(x)
+    `undef LEMMA
     `endif
-    `define QUIET(p) begin p
       always_comb assume (a);
     """
     assert read(tmp_path, body) == ["always_comb assume (a);"]
+
+
+def test_scan_assumptions_refuses_a_backtick_itself() -> None:
+    """Fail on a backtick in the text it is given, whoever prepared that text."""
+    with pytest.raises(AssertionError, match="uses `FOO`"):
+        scan_assumptions("always_comb `FOO assume (a);", "unit.sv")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "`ifdef A always_comb assume (a);\n`endif",
+        "`ifdef A\n`endif always_comb assume (a);",
+        "`ifdef A\n`else always_comb assume (a);\n`endif",
+        "`ifdef A\n`elsif B always_comb assume (a);\n`endif",
+        "always_comb begin `ifdef A\n`endif end",
+        "`ifdef\n`endif",
+        "`ifndef\n`endif",
+        "`ifdef A\n`elsif\n`endif",
+        "`ifdef A B\n`endif",
+        "`ifdef (A || B)\n`endif",
+        "` ifdef A\n`endif",
+        "`ifdef A\n`else B\n`endif",
+        "`ifdef A\n`endif B",
+        "`ifdef A `endif",
+        "`ifdef A\n`endif `ifdef B\n`endif",
+    ],
+)
+@pytest.mark.parametrize("defines", [set(), {"A"}])
+def test_a_conditional_directive_must_stand_alone_on_its_line(
+    tmp_path: Path, body: str, defines: set[str]
+) -> None:
+    """Refuse text beside a directive: the lines are blanked whole, so it would be lost."""
+    with pytest.raises(AssertionError, match="shares its line"):
+        read(tmp_path, body, defines)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "always_comb assume (hidden); `endif",
+        "always_comb assume (hidden); `else",
+        "x = 1; `ifdef B",
+        "`define CLOSE `endif",
+        "`define OPEN `ifdef B",
+        "`define BRANCH(p) `elsif p",
+    ],
+)
+def test_a_stray_directive_in_an_inactive_region_is_refused(
+    tmp_path: Path, body: str
+) -> None:
+    """Refuse a directive that real preprocessors honor but the line read would skip.
+
+    A preprocessor ends the skipped block at a mid-line ``endif``, so the assumption
+    after it is live there; a read that looks only at directive lines would still be
+    skipping.
+    """
+    wrapped = f"`ifdef NEVER\n{body}\nalways_comb assume (a);\n`endif"
+    with pytest.raises(AssertionError, match="shares its line"):
+        read(tmp_path, wrapped)
+
+
+def test_directive_words_in_strings_and_comments_are_text(tmp_path: Path) -> None:
+    """Skip the directives that strings and comments only mention."""
+    body = """
+      always_comb begin
+        $display("`ifdef A `define B `endif");
+        // `ifdef A
+        /* `endif
+           `else */
+        assume (a);
+      end
+    """
+    assert read(tmp_path, body) == ["always_comb assume (a);"]
+
+
+@pytest.mark.parametrize("defines", [set(), {"A"}])
+def test_standalone_directives_with_trailing_comments_are_accepted(
+    tmp_path: Path, defines: set[str]
+) -> None:
+    """Accept a directive that is followed only by a comment, as RTL writes them."""
+    body = """
+    `ifdef A  // taken
+      always_comb assume (one);
+    `else     /* not taken */
+      always_comb assume (other);
+    `endif    // A
+    """
+    expected = "one" if defines else "other"
+    assert read(tmp_path, body, defines) == [f"always_comb assume ({expected});"]
+
+
+def test_decode_pin_rejects_a_local_macro(tmp_path: Path) -> None:
+    """Fail when a decode task defines a macro beside its reset assumption."""
+    old = "    assume (i_rst == !f_decode_past);\n"
+    new = "`define FROST_REVIEW_NARROW assume (i_vl == 4)\n" + old
+    with pytest.raises(AssertionError, match="uses `define`"):
+        check_decode(staged_head(tmp_path, old, new))
+
+
+def test_issue_pin_rejects_a_local_macro(tmp_path: Path) -> None:
+    """Fail when the issue task gains a macro use beside its reset assumption."""
+    old = "    assume (i_rst == !f_issue_past);\n"
+    text = (VECTOR / "vec_unit.sv").read_text()
+    assert text.count(old) == 1
+    (tmp_path / "vec_unit.sv").write_text(
+        text.replace(old, "    `FROST_REVIEW_NARROW;\n" + old)
+    )
+    with pytest.raises(AssertionError, match="uses `FROST_REVIEW_NARROW`"):
+        check_issue(tmp_path)
 
 
 def test_instruction_words_are_named_like_the_readme() -> None:
@@ -811,6 +982,15 @@ README_EDITS: dict[str, tuple[str, str]] = {
     "grant": (
         "The VRF read grant and prepare enable are always on",
         "The VRF read grant is always on",
+    ),
+    "preprocessor": (
+        "It does not expand the preprocessor",
+        "It expands the preprocessor",
+    ),
+    "directive_shape": ("or lacks its one name", "or lacks a name"),
+    "macros": (
+        "any `define`, `undef`, `include` or macro use in the text a task compiles",
+        "any `define` or `include` in the text a task compiles",
     ),
 }
 
