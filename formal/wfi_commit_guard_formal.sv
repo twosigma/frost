@@ -14,6 +14,7 @@
  *    limitations under the License.
  */
 
+`ifndef WFI_ARMED
 module wfi_commit_guard_formal (
     input logic i_clk,
     input logic i_rst,
@@ -191,6 +192,29 @@ module wfi_commit_guard_formal (
       ) && $past(
           i_atomic_head && hold_from_drain_q && !i_int_take_armed
       ) && i_int_take_armed && i_atomic_start_hold && !i_trap_amo_shield);
+`ifndef FVTRI_049
+      // The resume model can exercise both branches with a pending take.
+      c_wfi_admitted_atomic_retained :
+      cover (!i_rst && i_atomic_head && i_int_take_armed && !i_atomic_start_hold &&
+             i_amo_at_head_shield_q && $past(
+          i_atomic_head && !i_prior_commit && !i_slot1_retires && !i_router_flush_all &&
+          i_amo_at_head_shield_q && i_int_take_armed
+      ));
+      // The first atomic retires with drain wait asserted. The commit of that
+      // atomic marks its successor as new while the old shield is still set.
+      c_wfi_back_to_back_atomic_deferred :
+      cover (!i_rst && i_atomic_head && !i_router_flush_all && i_atomic_start_hold &&
+             !i_amo_at_head_shield_q && $past(
+          i_atomic_head && i_prior_commit && i_amo_at_head_shield_q && !i_int_take_armed &&
+          !i_router_flush_all && !i_slot1_retires
+      ) && $past(
+          reset_seen && !i_rst && i_atomic_head && i_slot1_retires && i_trap_drain_wait &&
+          !i_router_flush_all,
+          2
+      ));
+`endif
+      // This task leaves the router free. p_armed_exclusion below also
+      // checks parked reads and inherited shields with the router connected.
       // A deferred atomic holds SC/LR/AMO issue via atomic_start_hold_q. It
       // must not acquire or retain the store-side device interrupt shield
       // across a clear or commit-releasing shield boundary, or interrupt entry
@@ -418,3 +442,290 @@ bind cpu_ooo wfi_commit_guard_formal wfi_guard (
     .i_early_recovery_hold(u_tomasulo.u_rob.i_early_recovery_en),
     .i_early_flush_request(early_backend_recovery_pending_next)
 );
+`else
+// The armed tasks retain the actual interrupt decision and both retirement
+// stages. Keep their queue contracts out of the unconstrained resume checks.
+// Compare each controller's local enum in its own scope. A stuck busy
+// or shield output must not be able to falsify the service premise.
+module wfi_service_phase (
+    input logic i_served
+);
+endmodule
+bind vec_head_mmu wfi_service_phase phase (.i_served(state_q == HM_IDLE && !fatal_q));
+bind ma_engine wfi_service_phase phase (.i_served(state_q == S_IDLE || state_q == S_FINISH));
+
+module wfi_armed_formal (
+    input logic i_clk,
+    input logic i_rst,
+    input logic i_head_valid,
+    input logic i_atomic_head,
+    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_head_tag,
+    input logic i_retire,
+    input logic i_commit,
+    input logic i_router_flush,
+    input logic i_device_launch,
+    input logic i_device_accept,
+    input logic i_parked,
+    input logic i_device_pending,
+    input logic i_store_pending,
+    input logic i_atomic_hold,
+    input logic i_amo_admitted,
+    input logic i_atomic_live,
+    input logic i_device_shield,
+    input logic i_step_done,
+    input logic i_step_done_set,
+    input logic i_step_taken,
+    input logic i_amo_head,
+    input logic i_trap_amo_shield,
+    input logic i_sq_committed_empty_lq,
+    input logic i_scalar_sq_empty,
+    input logic i_coherent_arm,
+    input logic i_coherent_match,
+    input logic i_retire_hold,
+    input logic i_coherent_active,
+    input logic i_coherent_retired,
+    input logic i_home_live,
+    input logic i_vector_busy,
+    input logic i_vector_served,
+    input logic i_assist_served,
+    input logic i_assist_busy,
+    input logic i_trap_drain_wait,
+    input logic i_armed,
+    input logic i_drained,
+    input logic i_taken,
+    input logic i_timer_armed,
+    input logic i_timer_pending,
+    input logic i_exception,
+    input logic i_pick_live,
+    input logic i_sources_settled,
+    input logic i_m_masked_pending,
+    input logic i_s_masked_pending,
+    input logic i_debug_mode,
+    input logic i_control_clear,
+    input logic i_retire_window,
+    input logic i_head_ready
+);
+  logic reset_seen = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) reset_seen <= 1'b1;
+    if (reset_seen && !i_rst) begin
+      // A partial recovery preserves its older head. Dispatch and queue
+      // completions are free here, unlike the tag and class of a pinned head.
+      if ($past(!i_rst && i_head_valid && !i_retire && !i_router_flush))
+        a_pinned_head : assume (i_head_valid && $stable(i_head_tag) && $stable(i_atomic_head));
+
+      // The LQ checks the ROB tag before a Device handoff. LR/AMO fault
+      // locally on Device or PBMT IO and SC uses the SQ. No result exists
+      // at handoff or while parked, even on the router's accept edge.
+      if (i_device_launch) a_device_handoff : assume (i_head_valid && !i_atomic_head && !i_retire);
+      if (i_parked) a_device_response_owed : assume (!i_retire);
+      // SQ pending_without_class requires a valid, uncommitted head tag.
+      if (i_store_pending) a_precise_store_head : assume (i_head_valid);
+      // The LQ and SC table register the matching head before requesting
+      // ownership. Both gate their request on the registered start hold.
+      if (i_coherent_arm)
+        a_coherent_request :
+        assume (i_atomic_head && !i_atomic_hold && !i_retire && $past(
+            i_atomic_head && !i_retire && !i_rst
+        ));
+      // Mirror cpu_ooo.gen_coherent_atomic. Only the owner's fault can
+      // flush it before retirement, and only once the home is idle.
+      if (i_coherent_active && !i_coherent_retired)
+        a_coherent_completion : assume ((!i_router_flush || i_taken) && (!i_taken || !i_home_live));
+
+      // Check the held address/kind even when device_start_hold hides pending.
+      if (i_parked) p_parked_owner : assert (i_head_valid && !i_atomic_head);
+      // Set wins over registered commit. An SC that owns the shield was
+      // admitted. A masked registered commit on full flush needs no owner.
+      if (i_device_shield && !i_commit && !i_router_flush)
+        p_device_owner : assert (i_head_valid && (!i_atomic_head || i_amo_admitted));
+      if (i_atomic_hold)
+        p_armed_exclusion :
+        assert (!(i_device_shield || i_amo_admitted || i_atomic_live ||
+                  i_device_pending || i_parked));
+    end
+  end
+
+  // Sample admission independently of the shields. A pre-arm drain can
+  // defer the next atomic even before the interrupt is armed.
+  // Neither a held SC nor a stuck shield creates a service obligation.
+  logic drain_q, work_q;
+  wire admit = !i_armed && (i_atomic_head ? !drain_q :
+      (!i_step_done && (i_device_pending || i_store_pending)));
+  always_ff @(posedge i_clk) begin
+    drain_q <= !i_rst && i_trap_drain_wait;
+    if (i_rst || i_router_flush || i_retire) work_q <= 1'b0;
+    else if (admit) work_q <= 1'b1;
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (reset_seen && !i_rst) begin
+      if (!i_router_flush && !i_commit && (i_device_shield || (i_amo_admitted && i_atomic_head)))
+        p_service_owner : assert (work_q);
+      if (i_coherent_active && !i_coherent_retired)
+        p_home_owner : assert (work_q && i_atomic_head && i_coherent_match);
+      if (work_q) p_service_unheld : assert (!i_retire_hold);
+    end
+  end
+
+  localparam int unsigned ServiceCycles = 4;
+  localparam int unsigned Bound = ServiceCycles + 1;
+  logic [Bound-1:0] waiting_q;
+  wire progress = i_taken || i_retire || !i_armed;
+  wire waiting = i_drained && !progress;
+  // Service premises are local to the implication. No fairness restrictions
+  // on the safety checks, no assumption of commit, take or shield release.
+  // At t+4 the home has released a retired context, the assist is
+  // idle or finishing, and the vector controller has returned to idle.
+  // An unretired coherent SC can still need the home on its commit edge.
+  wire home_served = !(i_coherent_active && i_coherent_retired && i_home_live);
+  wire service = i_sources_settled && i_control_clear && home_served && !i_router_flush &&
+      i_assist_served && i_vector_served;
+  logic service_q;
+  // At t+5 require a surviving pick if still armed, a clear pipeline
+  // and a stored result with serializer permission (or a pending fault)
+  // for admitted work. Check the actual commit/take after all interlocks.
+  wire deadline = (&waiting_q) && i_drained && service_q &&
+      i_retire_window && (!i_armed || i_pick_live) &&
+      (!work_q || i_head_ready || i_exception);
+  wire atomic_head_waiting = i_atomic_head && !i_rst && !i_router_flush && !i_taken && !i_retire;
+  wire step_waiting_for_vector = atomic_head_waiting && i_step_done && i_scalar_sq_empty &&
+      !i_drained && i_trap_drain_wait;
+  always_ff @(posedge i_clk) begin
+    service_q <= service;
+    if (i_rst) waiting_q <= '0;
+    else waiting_q <= {waiting_q[Bound-2:0], waiting};
+
+    if (reset_seen && !i_rst) begin
+      if (deadline) p_armed_progress : assert (progress);
+      c_deferred_store_take :
+      cover (i_atomic_hold && i_armed && i_drained && i_taken && !i_exception && $past(
+          !i_rst && drain_q && !i_armed && i_store_pending && i_commit
+      ));
+      c_parked_take :
+      cover (i_parked && !i_device_pending && i_armed && i_drained && i_taken && !i_exception);
+      c_load_service :
+      cover (deadline && i_armed && i_device_shield && work_q && i_retire && $past(
+          i_parked && i_device_pending && i_device_accept, 3
+      ));
+      c_store_service :
+      cover (deadline && i_armed && i_device_shield && work_q &&
+             !i_atomic_head && i_retire && $past(
+          i_store_pending && !i_parked, Bound
+      ));
+      c_atomic_service :
+      cover (deadline && i_armed && i_atomic_live && work_q && i_retire &&
+             i_coherent_active && !i_coherent_retired && i_home_live);
+      c_vector_service :
+      cover (deadline && i_armed && $past(i_vector_busy, 2) && i_taken && !i_exception);
+      c_assist_release :
+      cover (deadline && i_armed && i_taken && !i_exception && $past(i_assist_busy));
+      c_home_release :
+      cover (deadline && i_armed && i_taken && !i_exception && $past(
+          i_coherent_active && i_coherent_retired
+      ) && $past(
+          i_home_live, 2
+      ));
+      // The masked class has a pending source and is unarmed at both the
+      // service sample and the deadline, when an interrupt or halt takes.
+      if (deadline && i_armed && i_taken && !i_exception && !i_debug_mode) begin
+        c_m_masked_pending : cover (i_m_masked_pending && $past(i_m_masked_pending));
+        c_s_masked_pending : cover (i_s_masked_pending && $past(i_s_masked_pending));
+      end
+      c_withdrawal : cover (deadline && !i_armed && !i_taken && !i_retire);
+      // The timer drops before entry. Follow the pinned head through the
+      // registered arm clearing and the next edge that admits the atomic.
+      c_timer_withdrawal_releases_atomic :
+      cover (atomic_head_waiting && !i_armed && !i_trap_drain_wait && !i_atomic_hold &&
+             i_amo_admitted && $past(
+          atomic_head_waiting && i_atomic_hold && !i_armed && !i_trap_drain_wait
+      ) && $past(
+          atomic_head_waiting && i_atomic_hold && i_timer_armed && !i_timer_pending &&
+          !i_trap_drain_wait,
+          2
+      ) && $past(
+          atomic_head_waiting && i_atomic_hold && i_timer_armed && i_timer_pending &&
+          i_pick_live && !i_drained,
+          3
+      ));
+      // Single step holds retirement while retired vector memory drains.
+      // The load queue can see an empty SQ as the trap unit still waits.
+      c_step_takes_after_vector_drain :
+      cover (i_atomic_head && i_step_taken && i_drained && !i_retire && $past(
+          step_waiting_for_vector && i_amo_head && i_sq_committed_empty_lq && !i_atomic_hold &&
+          i_amo_admitted && i_atomic_live && !i_trap_amo_shield
+      ) && $past(
+          step_waiting_for_vector && i_commit && !drain_q && !i_armed, 2
+      ) && $past(
+          !i_rst && i_step_done_set && i_retire && !i_atomic_head && !i_router_flush &&
+          !i_trap_drain_wait && !i_armed,
+          3
+      ));
+    end
+  end
+endmodule
+
+bind cpu_ooo wfi_armed_formal armed_guard (
+    .i_clk(i_clk),
+    .i_rst(rst_self),
+    .i_head_valid(head_valid),
+    .i_atomic_head(head_valid && rob_head_is_amo),
+    .i_head_tag(head_tag),
+    .i_retire(rob_commit_valid_raw),
+    .i_commit(rob_commit_valid),
+    .i_router_flush(lq_router_flush_all),
+    .i_device_accept(data_mem_request_router_inst.lq_pending_read_accepted),
+    .i_device_launch(lq_mem_read_en && data_mem_request_router_inst.lq_live_request_requires_park),
+    .i_parked(lq_mem_request_valid &&
+              data_mem_request_router_inst.lq_pending_request_requires_drain),
+    .i_device_pending(lq_device_request_pending),
+    .i_store_pending(uncached_store_pending),
+    .i_atomic_hold(u_tomasulo.i_atomic_start_hold),
+    .i_amo_admitted(amo_at_head_shield_q),
+    .i_atomic_live(atomic_live_shield_q),
+    .i_device_shield(device_read_shield_q),
+    .i_step_done(step_done_q),
+    .i_step_done_set(step_done_set),
+    .i_step_taken(trap_to_d && trap_dbg_cause == riscv_pkg::DcsrCauseStep),
+    .i_amo_head(u_tomasulo.u_rob.head_is_amo),
+    .i_trap_amo_shield(trap_amo_shield),
+    .i_sq_committed_empty_lq(u_tomasulo.sq_committed_empty_lq),
+    .i_scalar_sq_empty(sq_committed_empty_trap),
+    .i_coherent_arm(coherent_arm_valid),
+    .i_coherent_match(coherent_atomic_tag == head_tag),
+    .i_retire_hold(atomic_retire_hold_q),
+    .i_coherent_active(coherent_atomic_active),
+    .i_coherent_retired(coherent_atomic_retired),
+    .i_home_live(i_coherent_atomic_live),
+    .i_vector_busy(vec_head_shield),
+    .i_vector_served(gen_vector_unit.u_vec_unit.u_head_mmu.phase.i_served),
+    .i_assist_served(!i_fatal_stop && gen_misaligned.engine.phase.i_served),
+    .i_assist_busy(ma_busy),
+    .i_trap_drain_wait(trap_drain_wait),
+    .i_armed(int_take_armed),
+    .i_drained(sq_committed_empty_for_trap),
+    .i_taken(trap_taken),
+    .i_timer_armed(trap_unit_inst.m_take_armed_q &&
+                   trap_unit_inst.m_int_cause == riscv_pkg::IntMachineTimer),
+    .i_timer_pending(trap_unit_inst.i_interrupts.mtip),
+    .i_exception(trap_unit_inst.exception_pending),
+    .i_pick_live(trap_unit_inst.interrupt_request && !fence_class_quiesce),
+    .i_sources_settled(!csr_irq_update_q &&
+        (!trap_unit_inst.d_source_live || trap_unit_inst.d_take_armed_q) &&
+        (!(|trap_unit_inst.m_sources) || !trap_unit_inst.m_int_globally_enabled ||
+         (trap_unit_inst.m_take_armed_q && trap_unit_inst.m_latched_source_enabled)) &&
+        (!(|trap_unit_inst.s_sources) || !trap_unit_inst.s_int_globally_enabled ||
+         (trap_unit_inst.s_take_armed_q && trap_unit_inst.s_latched_source_enabled))),
+    .i_m_masked_pending((|trap_unit_inst.m_sources) && !trap_unit_inst.m_int_globally_enabled &&
+                        !trap_unit_inst.m_take_armed_q),
+    .i_s_masked_pending((|trap_unit_inst.s_sources) && !trap_unit_inst.s_int_globally_enabled &&
+                        !trap_unit_inst.s_take_armed_q),
+    .i_debug_mode(csr_debug_mode),
+    .i_control_clear(!gen_misaligned.ma_fault && !trap_pending && !mret_start &&
+                     !step_done_q && !step_done_set),
+    .i_retire_window(!(csr_commit_fire || mispredict_recovery_pending || i_fatal_stop ||
+                       vec_commit_hold || u_tomasulo.u_rob.i_early_recovery_en ||
+                       flush_en || lq_router_flush_all)),
+    .i_head_ready(u_tomasulo.u_rob.head_stored_ready && !u_tomasulo.u_rob.commit_stall_for_retire)
+);
+`endif

@@ -208,7 +208,7 @@ these instruction-copy writes before completing.
 | MSIP | `0x40000020` | Machine software interrupt pending |
 | UART_RX_STATUS | `0x40000024` | Bit 0: receive data available |
 | UART_TX_STATUS | `0x40000028` | Bit 0: TX ready, at least 64 more bytes fit in the transmit FIFO |
-| NS16550 | `0x40001000` | [16550-compatible UART registers](../hw/rtl/README.md#memory-map), `0x40001000` to `0x4000101C` |
+| NS16550 | `0x40001000` | [16550-compatible UART registers](../hw/rtl/README.md#memory-map), `0x40001000` to `0x4000101C`. DLL and DLM retain writes for readback. The serial engines use a fixed 115200 baud |
 | CLINT | `0x40010000` | SiFive CLINT-compatible alias of MSIP, `mtimecmp`, and `mtime`, for Linux |
 | DMA test engine | `0x40020000` | Coherent DMA copy and fill engine ([transfer behavior](../hw/rtl/README.md#dma-test-engine)) |
 | Memory error unit | `0x40021000` | DDR ECC counts and last reported addresses, AXI read and write error counts, and the direction, response and ID of the last AXI error |
@@ -306,8 +306,9 @@ Library limits:
   consuming heap.
 - `aplic_enable_machine_source()` requires direct delivery at both the
   machine APLIC and hart. It returns zero without reconfiguring sources in
-  MSI mode. Use `aplic_select_machine_direct()` for an intentional domain
-  switch, then configure the direct targets before enabling interrupts.
+  MSI mode. Check its result before enabling interrupts or waiting for
+  delivery. Use `aplic_select_machine_direct()` for an intentional domain
+  switch, then configure the direct targets.
 - CSR and interrupt helpers order ordinary memory accesses at compile time.
   Use `rdcycle64_after(value)` to include a register-only result in a timed
   interval. Device ordering still requires the appropriate hardware fences.
@@ -442,7 +443,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `fpu_assembly_test/` | Checks exact FADD.D and FSGNJ.D bits and the surviving load across four load-use and wrong-path cases. Cocotb drives fall-through predictions and requires a decoded FLD squash for both the branch and JAL on every boot. |
 | `exec_latency_probe/` | Straight-line dependent and independent MUL, MULW, FADD.D, FMUL.D and FMADD.D sequences with arithmetic checks and named ranges for cycle tracing; the explicit `exec_latency_probe` target runs finite normal inputs, and `exec_latency_short` selects zero, infinity, NaN and cancellation chains |
 | `fpu_test/` | Subnormals, fused multiply-add, rounding, XLEN conversion results and isolated and accrued exception flags |
-| `fsbl/` | Stage-2 VCU118 flash bootloader: polls DDR4 calibration and ECC scrub, checks DRAM, and loads OpenSBI, U-Boot, and device-tree payloads from SPI NOR flash into DRAM |
+| `fsbl/` | Stage-2 VCU118 flash bootloader. Polls DDR4 calibration and ECC scrub, flushes the DDR address probes before verifying them, and loads OpenSBI, U-Boot and device-tree payloads from SPI NOR flash into DRAM |
 | `freertos_demo/` | FreeRTOS V11.3.2 integer-only LP64 tasks passing data through a queue and sharing the UART under a mutex, while worker tasks increment one counter with `amoadd.w` and the 1 ms tick time-slices them; a tick inside a critical section must defer its task switch |
 | `vec_state_test/` | Vector reset state, VLEN and vector configuration reset values, `vstart` width, `vxrm`/`vxsat`/`vcsr` aliasing, VS and SD updates, read-only CSR write traps, and vector memory legality and faults, including vill, low-BRAM alignment, single and paired whole-register data and guard words, and unmapped accesses. The program clears VS through `mstatus` and `sstatus`, checks precise traps for vector CSR forms and vector instructions from M, S and U, and checks state after re-enabling VS. `VEC_VLEN=0` checks a core without the vector unit. |
 | `vec_cfg_recovery_test/` | A surviving `vsetvli` and a squashed `vsetvl` across ROB wrap under CDB contention. The bench checks placement and a fall-through prediction. The program checks the result, consumer, preserved destination and vector CSRs. |
@@ -488,7 +489,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `ifread_test/` | Cached-DDR instruction refills and translation-invalidating recovery under Sv39 |
 | `instret_test/` | `minstret` counts NOPs, `mret`, `fence.i`, `sfence.vma`, a timer-ended `wfi`, and timer takes across a device load; 96 WFI deadlines and 48 device-load deadlines at four padding phases cover AXI latency, with each take's count equal to the instructions before `mepc` |
 | `irq_mie_window/` | A single `csrsi`/`csrci` pulse with MTIP pending must take exactly one timer trap with MPIE set and `mepc` at the clear |
-| `irq_take_hold_test/` | Machine timer interrupts taken within 500 cycles in loops of back-to-back device stores, and during an LR/SC increment loop on uncached BRAM (bram) or cached DDR (ddr) with every increment landing once |
+| `irq_take_hold_test/` | Machine timer interrupts taken within 500 ticks in device store loops and across LR/SC on uncached BRAM. Requires a take at the SC, its failure after return, and one increment on retry. Also checks LR/SC and AMO in read-cached BRAM. |
 | `irq_take_latency/` | Delegated STI, LCOFI and SEI take latency in S-mode across device, atomic, fence, SIE-toggle, DDR-miss and WFI loops. Ordinary patterns allow 200 cycles in BRAM or `200 + max(0, R - 80)` in DDR, where `R = latency + jitter + (reorder ? 7 : 0)` covers one pending instruction fill. Chase and mixed each have 100-cycle caps. The store stream allows `ceil(1.4 * M)` for a monotone upper envelope `M`: maxima across startup seeds and lower latency, jitter and reorder settings, followed by an upper hull in latency to bridge phase dips. It retains L2 prefetch overlap (eight lines ahead, three requests in flight). The measured fill-slowdown detection floor is 175 extra cycles per DDR read or more at all three DDR control corners (80/0/1, 154/0/1, 160/31/1), at least 2% above the cap for all three control seeds; see [test limits](../tests/README.md) |
 | `isa_test/` | Self-checks for RV64IMAFDCB, Zicsr, Zicntr, Zifencei, Zicond, Zbc, Zbkb, Zbkc, and Zihintpause, plus M-mode CSR readbacks, masked `mip.MSIP` transitions and traps |
 | `itlb_test/` | Sv39 instruction translation in S- and U-mode: superpages, page-crossing instructions, fetch faults, `sfence.vma` and `satp` changes |
@@ -526,7 +527,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `ns16550_irq_console_test/` | Console output written one byte per machine external interrupt, with exact APLIC claims, IER readback, and a complete serial transcript checked in simulation |
 | `ns16550_test/` | Linux 8250 initialization, register readback, LSR.THRE and LSR.TEMT timing, and the banner and verdict decoded at the serial pin |
 | `odd_halfword_pred_test/` | Pinned-alignment odd-halfword 32-bit loop branches and `jal ra` calls predicted by slot 1, even jumps to 32-bit odd targets, cache-line- and Sv39-page-spanning calls (with the second page unmapped for an `xtval = P + 2` fault and RAS check, then mapped and retried), and overlapping 32-bit instructions across odd BTB entries |
-| `opensbi_smoke/` | OpenSBI boots a bare S-mode payload that tests SBI calls, SRST presence with shutdown unsupported, APLIC delegation and supervisor interrupt delivery, exact DBCN console output, and guarded misaligned stores in S and U mode. Uses the scalar VCU118 device tree and a fixed layout that ignores `MEM_CONFIG` |
+| `opensbi_smoke/` | OpenSBI boots a bare S-mode payload that checks SBI services, raw PMU event queries, APLIC delegation, exact DBCN console output and misaligned accesses, including half-precision loads and stores. Uses a fixed layout that ignores `MEM_CONFIG` |
 | `pa_dma_test/` | Full-top 64-bit MMIO and coherent DMA to high DDR using `FROST_WIDE_DDR_TEST`. Checks rejection of the exclusive end and an out-of-width alias, and checks all words in the final cache line at 2 through 32 GiB. |
 | `pa_nic_mmio_test/` | Full-top wide NIC ring-base MMIO readback. At 2 through 32 GiB, checks rejection of out-of-width writes and updates the RX base with the TX base held fixed. |
 | `pa_nic_packet_test/` | Full-top high-DDR NIC descriptors, coherent NIC DMA, and MAC loopback using `FROST_WIDE_DDR_TEST` |
@@ -567,7 +568,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `rv64_smoke/` | The smallest RV64I program: W-form operations, 6-bit shift amounts, and 64-bit loads and stores |
 | `satp_drain_test/` | A store committed just before a `satp` or `mstatus` write must drain before that write retires and flushes the pipeline |
 | `sum_toggle_test/` | S-mode SUM and MXR toggles against resident TLB entries: the live bits decide every access, no toggle walks a page table, and the toggle cost is reported |
-| `asid_test/` | S-mode `satp.ASID`, global pages, the SFENCE.VMA forms against resident TLB entries, and immediate `Svvptc` invalid-to-valid leaf PTE stores followed in the next instruction by a data load or instruction fetch under a retry-only handler: two address spaces keep separate entries for one VA, a context switch walks nothing when both are resident, the global page serves every ASID, each SFENCE.VMA form flushes what the privileged spec names, and ASIDLEN is reported the way Linux probes it. A switch also replaces a trained non-return JALR with an ADDI at the same virtual PC. The code-page walk counts include the address-space switch or page invalidation, so an early predicted fetch is counted. |
+| `asid_test/` | S-mode `satp.ASID`, global pages, the SFENCE.VMA forms against resident TLB entries, and immediate `Svvptc` invalid-to-valid leaf PTE stores followed in the next instruction by a data load or instruction fetch under a retry-only handler: two address spaces keep separate entries for one VA, a context switch walks nothing when both are resident, the global page serves every ASID, each SFENCE.VMA form flushes what the privileged spec names, and ASIDLEN is reported the way Linux probes it. A switch also replaces a trained non-return JALR with an ADDI at the same virtual PC. The code-page walk counts include the address-space switch or page invalidation, and each window enters and leaves the code page with SRET, so no indirect jump runs inside it and the indirect-target predictor's power-up contents cannot add a walk. |
 | `svinval_test/` | Selective `sinval.vma` forms and batched PTE updates with `sfence.w.inval`/`sfence.inval.ir` on resident DTLB and ITLB entries, ITLB walk counts across fetch restarts and zero-walk checks for resident code pages, `mstatus.TVM` trapping `sinval.vma` while leaving the two fence forms legal, U-mode traps, and reserved register fields |
 | `served_window_resteer/` | A BTB-predicted loop branch to an upper-half target; `served_window_resteer_fetch_fuzz` uses uncached Normal fetches and requires AXI fuzz delays and predicted-target waits on each reset run, with count/sum checks across 2,000 iterations. The IF-stage unit bench explicitly checks stale-window rejection and retry |
 | `slot2_fault_test/` | A fetch fault on the second instruction of a fetch pair, one whose bytes encode a NOP included, must trap at that instruction with exact `mepc` and `mtval` |

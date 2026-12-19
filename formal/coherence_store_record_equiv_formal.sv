@@ -58,6 +58,7 @@ module coherence_store_buffer_equiv_formal #(
   logic [1:0] head4, next4, twin_idx4;
   logic [3:0] valid4, sealed4, acq4, zero4, twin4, full4, upper4;
   logic [3:0][ADDR_WIDTH-1:0] addr4;
+  logic [3:0][7:0] words4;
   logic [3:0][5:0] contrib4;
   logic [3:0][EP_BITS-1:0] ep4;
   logic [255:0] head_data4;
@@ -70,6 +71,7 @@ module coherence_store_buffer_equiv_formal #(
   logic [2:0] head8, next8, twin_idx8;
   logic [7:0] valid8, sealed8, acq8, zero8, twin8, full8, upper8;
   logic [7:0][ADDR_WIDTH-1:0] addr8;
+  logic [7:0][7:0] words8;
   logic [7:0][5:0] contrib8;
   logic [7:0][EP_BITS-1:0] ep8;
   logic [255:0] head_data8;
@@ -112,6 +114,7 @@ module coherence_store_buffer_equiv_formal #(
       .o_sealed(sealed4),
       .o_acquired(acq4),
       .o_addr(addr4),
+      .o_block_word_mask(words4),
       .o_head_data(head_data4),
       .o_head_mask(head_mask4),
       .o_read_mask(read_mask4),
@@ -163,6 +166,7 @@ module coherence_store_buffer_equiv_formal #(
       .o_sealed(sealed8),
       .o_acquired(acq8),
       .o_addr(addr8),
+      .o_block_word_mask(words8),
       .o_head_data(head_data8),
       .o_head_mask(head_mask8),
       .o_read_mask(read_mask8),
@@ -250,7 +254,8 @@ module coherence_store_buffer_equiv_formal #(
       );
       for (int s = 0; s < 4; s++) begin
         if (valid4[s]) begin
-          assert (addr4[s] == addr8[s] && contrib4[s] == contrib8[s] && ep4[s] == ep8[s]);
+          assert (addr4[s] == addr8[s] && contrib4[s] == contrib8[s] &&
+                  ep4[s] == ep8[s] && words4[s] == words8[s]);
         end
       end
       // Output equivalence
@@ -342,6 +347,7 @@ module coherence_l1d_record_equiv_formal #(
   logic [ADDR_WIDTH-1:0] twin_push_addr4, cut_address4, fatal_addr4;
   logic [3:0] block_valid4;
   logic [3:0][ADDR_WIDTH-1:0] block_addr4;
+  logic [3:0][7:0] block_words4;
   logic [TAG_BITS-1:0] sc_write_tag4;
   logic [MISSES-1:0] d_valid4, c_valid4;
   logic [MISSES-1:0][ADDR_WIDTH+311:0] d4;
@@ -373,6 +379,7 @@ module coherence_l1d_record_equiv_formal #(
   logic [ADDR_WIDTH-1:0] twin_push_addr8, cut_address8, fatal_addr8;
   logic [7:0] block_valid8;
   logic [7:0][ADDR_WIDTH-1:0] block_addr8;
+  logic [7:0][7:0] block_words8;
   logic [TAG_BITS-1:0] sc_write_tag8;
   logic [MISSES-1:0] d_valid8, c_valid8;
   logic [MISSES-1:0][ADDR_WIDTH+311:0] d8;
@@ -450,6 +457,7 @@ module coherence_l1d_record_equiv_formal #(
       .o_atomic_live(atomic_live4),
       .o_block_valid(block_valid4),
       .o_block_addr(block_addr4),
+      .o_block_word_mask(block_words4),
       .i_atomic_protected(i_atomic_protected),
       .i_sc_valid(i_sc_valid),
       .o_sc_ready(sc_ready4),
@@ -547,6 +555,7 @@ module coherence_l1d_record_equiv_formal #(
       .o_atomic_live(atomic_live8),
       .o_block_valid(block_valid8),
       .o_block_addr(block_addr8),
+      .o_block_word_mask(block_words8),
       .i_atomic_protected(i_atomic_protected),
       .i_sc_valid(i_sc_valid),
       .o_sc_ready(sc_ready8),
@@ -609,7 +618,8 @@ module coherence_l1d_record_equiv_formal #(
       p_l1d_block_high_zero : assert (block_valid8[7:4] == 4'b0);
       p_l1d_block_valid_eq : assert (block_valid4 == block_valid8[3:0]);
       for (int s = 0; s < 4; s++) begin
-        if (block_valid4[s]) assert (block_addr4[s] == block_addr8[s]);
+        if (block_valid4[s])
+          assert (block_addr4[s] == block_addr8[s] && block_words4[s] == block_words8[s]);
       end
       p_l1d_ctrl_out_eq :
       assert (

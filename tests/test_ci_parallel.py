@@ -21,6 +21,7 @@ import json
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -678,6 +679,43 @@ def test_worker_tracks_each_tasks_max_overlap_at_queue_transitions(
     assert second._claim_next() == ("e", None, False)
     assert release(tmp_path, "1") == 1
     assert first._claim_next() is None
+
+
+def test_worker_tracks_overlap_under_concurrent_claims_and_releases(
+    tmp_path: Path,
+) -> None:
+    """Preserve each task's full overlap across repeated concurrent queue updates."""
+    workers = 4
+    rounds = 20
+    nodes = [f"task-{n}" for n in range(workers * rounds)]
+    queue = tmp_path / "queue.json"
+    queue.write_text(json.dumps(nodes))
+    phase = threading.Barrier(workers, timeout=30)
+
+    def run_worker(index: int) -> list[tuple[str | None, int | None]]:
+        worker_id = str(index)
+        plugin = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, worker_id)
+        completed = []
+        for _ in range(rounds):
+            phase.wait()
+            claim = plugin._claim_next()
+            # All four slots must be occupied before any worker can release.
+            phase.wait()
+            overlap = ci_parallel_worker.release_worker_slot(tmp_path, worker_id)
+            completed.append((claim[0] if claim is not None else None, overlap))
+        return completed
+
+    completed = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for batch in pool.map(run_worker, range(workers)):
+            completed.extend(batch)
+
+    assert {nodeid for nodeid, _ in completed} == set(nodes)
+    assert {overlap for _, overlap in completed} == {workers}
+    state = json.loads(queue.read_text())
+    assert state["pending"] == []
+    assert state["running"] == {}
+    assert state["max_concurrent_workers"] == workers
 
 
 def _peak_overlapping_memory(

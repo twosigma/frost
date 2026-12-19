@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Run directed 16550 MMIO accesses and real UART frames on the BRAM SoC."""
+"""Exercise native and 16550 UART MMIO with serial input on the BRAM SoC."""
 
 from typing import Any
 
@@ -35,6 +35,7 @@ UART_PERIOD_PS = 4 * SOC_PERIOD_PS
 UART_BASE = 0x40001000
 NATIVE_UART_BASE = 0x40000000
 NATIVE_RX = 4
+NATIVE_RX_STATUS = 0x24
 RBR = 0
 IER = 4
 IIR_FCR = 8
@@ -306,3 +307,71 @@ async def break_status_at_fifo_head(dut: Any, ier: int) -> None:
         )
         if offset == IIR_FCR:
             assert int(_soc(dut).aplic_inst.i_src.value) & 1 == int(expected != 0xC1)
+
+
+@cocotb.test(timeout_time=2, timeout_unit="ms")
+@cocotb.parametrize(clear_with_fcr=[False, True])
+async def held_break_ack_resets_on_rx_removal(dut: Any, clear_with_fcr: bool) -> None:
+    """Remove an acknowledged break while RX is low, then report a fresh break."""
+    # Poll native status so the first LSR read sees the break flags.
+    wait_for_rx = [enc_i_load(NATIVE_RX_STATUS, 8, 2, 7), enc_b(0, 7, 0, -4)]
+    if clear_with_fcr:
+        # Clear only RX while keeping FIFO mode enabled.
+        remove_break = [enc_i(0x03, 0, 0, 6), enc_s(6, 5, 2, IIR_FCR)]
+    else:
+        remove_break = [enc_i_load(NATIVE_RX, 8, 2, 7)]
+
+    await _boot(
+        dut,
+        [
+            enc_lui(5, UART_BASE >> 12),
+            enc_lui(8, NATIVE_UART_BASE >> 12),
+            enc_i(1, 0, 0, 6),
+            enc_s(6, 5, 2, IIR_FCR),
+            enc_i(5, 0, 0, 6),  # Enable line status and RX data interrupts.
+            enc_s(6, 5, 2, IER),
+            enc_i_load(IIR_FCR, 5, 2, 7),
+            *wait_for_rx,
+            enc_i_load(IIR_FCR, 5, 2, 7),
+            enc_i_load(LSR, 5, 2, 7),
+            enc_i_load(IIR_FCR, 5, 2, 7),
+            enc_i_load(LSR, 5, 2, 7),
+            *remove_break,
+            enc_i_load(LSR, 5, 2, 7),
+            enc_i_load(IIR_FCR, 5, 2, 7),
+            *wait_for_rx,
+            enc_i_load(IIR_FCR, 5, 2, 7),
+            enc_i_load(LSR, 5, 2, 7),
+            enc_j(0, 0),
+        ],
+    )
+    rx = UartRxDriver(dut)
+    valid = dut.uart_rx_data_valid_to_cpu
+    assert await _read_capture(dut, IIR_FCR) == 0xC1
+    await FallingEdge(dut.i_clk_div4)
+    dut.i_uart_rx.value = 0
+
+    assert await _read_capture(dut, IIR_FCR) == 0xC6
+    assert await _read_capture(dut, LSR) == 0x79
+    assert await _read_capture(dut, IIR_FCR) == 0xC4
+    assert await _read_capture(dut, LSR) == 0x61
+
+    if not clear_with_fcr:
+        assert await _read_capture(dut, NATIVE_RX, base=NATIVE_UART_BASE) == 0
+    await FallingEdge(valid)
+    await ReadOnly()
+    assert not int(_soc(dut).ns_break_ack.value), "RX removal must reset break ack"
+    assert await _read_capture(dut, LSR) == 0x60
+    assert await _read_capture(dut, IIR_FCR) == 0xC1
+
+    # Keep RX low for two more character times after the removal.
+    await ClockCycles(dut.i_clk_div4, 20 * rx.bit_cycles)
+    await FallingEdge(dut.i_clk_div4)
+    assert not int(valid.value), "Held break queued another byte"
+    dut.i_uart_rx.value = 1
+    await ClockCycles(dut.i_clk_div4, rx.bit_cycles)
+
+    sending = cocotb.start_soon(rx.send_break(11, 1))
+    assert await _read_capture(dut, IIR_FCR) == 0xC6
+    assert await _read_capture(dut, LSR) == 0x79
+    await sending

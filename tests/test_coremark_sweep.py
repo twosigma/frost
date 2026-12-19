@@ -49,6 +49,30 @@ def report(
     )
 
 
+def invalid_native_reports(log: str) -> dict[str, str]:
+    """Mutate the startup and verdict lines in a native or demo UART fixture."""
+    startup = next(
+        line
+        for line in log.splitlines(keepends=True)
+        if line.startswith("Baremetal Coremark ")
+    )
+    newline = "\r\n" if startup.endswith("\r\n") else "\n"
+    validation = VALIDATION_LINE + newline
+    mismatched = startup.replace(" iterations", "0 iterations")
+    return {
+        "validation_after_pass": log.replace(validation, "", 1) + validation,
+        "missing_startup": log.replace(startup, "", 1),
+        "mismatched_startup_iterations": log.replace(startup, mismatched, 1),
+        "wrong_startup_clock": log.replace(
+            startup, startup.replace("10000 Hz", "20000 Hz"), 1
+        ),
+        "duplicate_startup": log.replace(startup, startup * 2, 1),
+        "mismatched_second_startup": log.replace(startup, startup + mismatched, 1),
+        "fake_leading_startup": startup
+        + log.replace(startup, startup.replace("Baremetal ", "Baremetal  "), 1),
+    }
+
+
 @pytest.mark.parametrize("seed_set", CRCS)
 def test_reports_preserve_run_order_and_disclaim_official_length(seed_set: str) -> None:
     """Each report gets its own record, in log order, and none is official length."""

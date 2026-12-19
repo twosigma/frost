@@ -78,6 +78,8 @@ constexpr uint64_t kArmCycle = 18;
 constexpr uint64_t kPeriod = 3000;
 constexpr uint64_t kFallingEdge = 1501;
 constexpr const char *kImages[] = {"sw.mem", "sw64.mem", "sw_ddr.mem"};
+constexpr char kPassMarker[] = "<<PASS>>";
+constexpr char kHelloMarker[] = "Hello, world!";
 static_assert(kCompiledThreads >= 1 && kCompiledThreads <= kMaxThreads,
               "FROST_COMPILED_THREADS must be between 1 and 256");
 
@@ -132,10 +134,12 @@ void print_usage(const char *prog)
         << "  --mem-dir <dir>       Directory holding sw.mem, sw64.mem, sw_ddr.mem (default: .)\n"
         << "  --threads <N>         Simulation thread count (default: " << kCompiledThreads << ")\n"
         << "  --max-cycles <N>      Maximum simulated cycles, 0 for unlimited (default: 5000000)\n"
-        << "  --stop <text>         Stop after UART emits <text> (default: <<PASS>>, empty "
-           "disables)\n"
+        << "  --stop <text>         Stop after UART emits <text> (default: " << kPassMarker
+        << ", empty disables)\n"
         << "  --drain <N>           Extra cycles to run after --stop matches (default: 0)\n"
         << "  --expect <app>        Require hello_world or coremark output at completion\n"
+        << "                        Use --stop '" << kHelloMarker << "' for hello_world and '"
+        << kPassMarker << "' for coremark\n"
         << "  --uart-out <path>     Write cumulative CPU UART writes (before the TX FIFO)\n"
         << "  --summary-json <path> Write structured run summary JSON to <path>\n"
         << "  --retire-trace <path> Keep retirement trace and write it to <path>\n"
@@ -239,7 +243,7 @@ bool setup_image_staging(const fs::path &mem_dir,
 }
 
 struct Stop {
-    std::string marker = "<<PASS>>";
+    std::string marker = kPassMarker;
     uint64_t drain = 0;
     uint64_t edge = 0; // One-based end edge, or zero while waiting for a match.
     uint64_t end_byte = 0;
@@ -814,6 +818,15 @@ try {
         }
     }
 
+    if (!expected_app.empty()) {
+        const char *required_stop = expected_app == "hello_world" ? kHelloMarker : kPassMarker;
+        if (stop.marker != required_stop) {
+            std::cerr << "Error: --expect " << expected_app << " requires --stop '" << required_stop
+                      << "'\n";
+            return 2;
+        }
+    }
+
 #ifndef FROST_NATIVE_SAVABLE
     if (!save_path.empty() || save_at_cycle != 0 || !restore_path.empty()) {
         std::cerr << "Error: checkpoint save/restore requires a build with SAVABLE=1\n";
@@ -1007,7 +1020,8 @@ try {
         root->frost__DOT__cpu_and_memory_subsystem__DOT__cpu__DOT__hart__DOT__cpu_inst__DOT__u_tomasulo__DOT__u_rob__DOT__count;
 
     const uint64_t start_cycle = cycles;
-    const bool pass_marker = stop.marker == "<<PASS>>";
+    const bool pass_marker = stop.marker == kPassMarker;
+    const bool hello_marker = stop.marker == kHelloMarker;
     uint64_t check_target = 0;
     uint64_t verdict_check_cycles = 0;
     bool uart_failed = uart_output.find("<<FAIL>>") != std::string::npos ||
@@ -1214,8 +1228,10 @@ try {
 
     if (!failed && !g_interrupted && ctx->gotFinish()) {
         failed = true;
-        std::cerr << "Error: simulation terminated early via HDL $finish at cycle "
-                  << format_with_commas(cycles) << "\n";
+        if (!uart_failed) {
+            std::cerr << "Error: simulation terminated early via HDL $finish at cycle "
+                      << format_with_commas(cycles) << "\n";
+        }
     }
 
     const bool missed_save_target =
@@ -1255,13 +1271,12 @@ try {
                                       : "not reached within ")
                       << format_with_commas(cycles + verdict_check_cycles) << " cycles\n";
         }
-    } else if (!pass_marker && stop.marker != "Hello, world!") {
+    } else if (!pass_marker && !hello_marker) {
         stop_reason = "custom_marker";
     } else {
         stop_reason = "marker";
-        if (expected_app == "hello_world" || stop.marker == "Hello, world!") {
-            passed = expected_app != "coremark" && stop.marker == "Hello, world!" &&
-                     uart_output == "[     0 s] Frost: Hello, world!\r\n";
+        if (hello_marker) {
+            passed = uart_output == "[     0 s] Frost: Hello, world!\r\n";
         } else if (expected_app == "coremark" || frost_coremark::has_report(uart_output)) {
             constexpr std::string_view banner =
                 "\r\nBaremetal Coremark 1 iterations, assuming 10000 Hz FPGA clock.\r\n";

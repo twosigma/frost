@@ -224,6 +224,14 @@ including certified complete predicted windows. The sequential direction
 index uses that same increment; predicted history and RAS events retain their
 existing transfer and recovery owners.
 
+Beside `o_pc` the controller registers `o_pc_page_cross`, set when the PC is
+the last word of its 4 KiB page, so word 1 lies on the next page. Each arm
+supplies the bit with its target: the fast BTB tests its stored target bits
+or the RAS top, F1 resteer tests the request PC without the adder, and the
+sequential arm reaches a page's last word only from the word at offset
+`0xff4`. Reset loads the boot address's bit. The IMMU reads it in place of a test of the
+PC's offset bits for word 1's page, its faults and the split hint.
+
 The IMMU supplies the registered first-word fault and port-change bits to
 F0 in parallel with the translation tag comparison. Bare mode uses the
 live PMA check. F0 computes the sequential PC, both even predictor indices
@@ -247,7 +255,7 @@ and fetch cycles while computing the lower-priority PC arms independently.
 | Return address stack (`return_address_stack`) | 8 entries | Target of a fast-BTB hit typed as a return (`jalr x0, 0(ra)`, `c.jr ra`) or coroutine swap (`jalr t0, 0(ra)`), and of a backing BTB redirect for one | Speculative F0 calls/returns (registered one cycle); restored uniformly from EX recovery, unstalled PD redirects, or F1 resteers/span-tail faults |
 | Bimodal direction predictor (`fetch_dir_4b`) | 1024 2-bit counters in four halfword banks | Direction of slot-1 conditional branches without a taken BTB prediction or a tagged match (looked up for all four halfwords in F0 and carried with each parcel) | Each conditional branch at commit |
 | Tagged direction predictor (`tage_predictor`) | Four tables of 1024 entries, hashed with 12, 24, 64 and 128 bits of direction history; 10-bit tags, 3-bit counters, 2-bit usefulness | Direction of conditional branches in either slot whose lookup matches a tag, either way (captured per window in F1 and carried in parcel-queue metadata) | Each conditional branch whose saved lookup covered its word, at commit using the saved indices |
-| Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a JALR that is not a return, in either slot, through a PD redirect when it differs from the BTB's | Each non-return JALR whose saved lookup covered its word, at commit using the saved indices |
+| Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a non-return JALR in either slot, with a PD redirect on a hit unless a taken fast-BTB prediction matches target bits `[PhysAddrBits-1:1]` | Each non-return JALR whose saved lookup covered its word, at commit using the saved indices |
 
 A return is predicted like any BTB hit, from the lookup at its fetch window, but
 its entry is typed, so its target is the top of the return address stack
@@ -424,20 +432,24 @@ The indirect target predictor (`ittage_predictor`) follows ITTAGE. Three
 tables hash a JALR's word address with the newest 8, 24 and 64 bits of the
 64-bit path history; each table is two 128-entry banks split by
 PC[2] and is looked up, registered and checked together with the tagged
-predictor, so the same coverage check applies. An entry holds a tag, the
-target's low bits. The upper bits come from the JALR's own PC, including
-when the second slot starts in the next virtual address region. The entry also holds a
-2-bit confidence and a usefulness bit, and the longest-history match
-provides the target. PD redirects a non-return JALR on a hit unless the
-fast BTB already predicted the same target. The redirect costs two bubbles
-and ID gives the JALR the new target to check. IF restores the pre-window
-return stack, discarding any speculative push by the fast BTB. It then
-pushes the link once for a call and leaves the checkpoint unchanged for
-a plain indirect jump. PD compares the two targets after registering them
-with the packet. An eligible hit supplies the jump's history bit directly
-because equal targets share that bit. At commit a correct target raises
-the provider's confidence. A wrong prediction lowers the confidence or
-replaces the target if confidence is zero. A mispredicted JALR allocates in the
+predictor, so the same coverage check applies. An entry holds a tag and
+target bits `[PhysAddrBits-1:1]`. For a redirect, PD clears bit 0 and takes
+the upper bits from the JALR's own PC, including when the second slot starts
+in the next virtual address region. The entry also holds a 2-bit confidence
+and a usefulness bit, and the longest-history match provides the target.
+PD redirects a non-return JALR on an ITTAGE hit unless a taken fast-BTB
+prediction has matching target bits `[PhysAddrBits-1:1]`. PD compares those
+bits in chunks and reduces the registered equality results. At execution,
+`branch_resolution.sv` compares the full resolved and predicted targets
+for a JALR predicted taken.
+
+The redirect costs two bubbles and ID gives the JALR the new target to check.
+IF restores the pre-window return stack, discarding any speculative push by
+the fast BTB. It then pushes the link once for a call and leaves the checkpoint
+unchanged for a plain indirect jump. An eligible hit supplies the jump's
+history bit directly because the comparison includes bit 2. At commit a correct
+target raises the provider's confidence. A wrong prediction lowers confidence
+or replaces the target if confidence is zero. A mispredicted JALR allocates in the
 shortest table above its provider whose entry is not useful. If the training
 row belongs to another tag, both copies receive that row. Because the BTB
 keeps only the last target, the indirect target predictor avoids repeated
@@ -603,8 +615,9 @@ the RVFI fixtures and component tests.
 At a translated page boundary, the two words may use different providers.
 Each fills its own physical line. A jump within the first page can reuse
 a resolved crossing translation even when the new window no longer crosses.
-The IMMU combines the saved page pair and fault bits with the live page
-offset to indicate a split before the virtual page comparison finishes.
+The IMMU qualifies the split it captured with the page pair and fault bits
+by the PC's registered page-end bit, so it indicates a split before the
+virtual page comparison finishes.
 The hart holds fetch on a change of word-0 owner or split state. On the
 following cycle a registered change involving a split suppresses any held
 reply and reloads both providers at the same PC. Only the full translation
@@ -1106,6 +1119,17 @@ Progress assumes level-sensitive sources. If different M sources pulse
 on alternate cycles with no overlap, every sample blocks S but no M
 source survives to its take edge. That pattern can hold an armed S
 interrupt until one M level persists or a sample has no M request.
+
+The simulation watchdog checks for a take, raw head retirement, or withdrawal
+of the armed request. It reports a stall on the 4,096th consecutive sample with
+a live pick, the trap drain empty, and any admitted scalar, coherent,
+misaligned or vector work serviced. A deferred atomic owes no result. After a
+single step completes, the watchdog excludes the next scalar head, including
+an atomic, while debug entry is pending. It samples service independently of
+the shield outputs, so a shield left asserted after service can still time out.
+With `FROST_SIM_ASSERTIONS`, the diagnostic follows the simulator's runtime
+assertion setting. The device shield also has its own
+[drain and service watchdog](tomasulo/load_queue/README.md#device-read-interrupt-shield).
 
 The cycle after a CSR write refreshes that sample before any M or S
 interrupt can enter. A write to `mireg` or `sireg` or a claim through

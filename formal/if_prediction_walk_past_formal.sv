@@ -32,6 +32,7 @@ module if_prediction_walk_past_formal (
 );
 
   localparam int unsigned XLEN = riscv_pkg::XLEN;
+  localparam int unsigned FetchLineBytes = 32;
 
   // anyconst-free-input-ok: the boot address is read only at reset
   (* anyconst *) logic [XLEN-2:0] boot_addr_hw;
@@ -262,7 +263,8 @@ module if_prediction_walk_past_formal (
 `endif
 
   if_stage #(
-      .XLEN(XLEN)
+      .XLEN(XLEN),
+      .FETCH_LINE_BYTES(FetchLineBytes)
   ) u_if_stage (
       .i_clk,
       .i_boot_addr({boot_addr_hw, 1'b0}),
@@ -464,9 +466,12 @@ module if_prediction_walk_past_formal (
                 (u_if_stage.span_btb_pending_q.target[riscv_pkg::BpDirIdxBits:3] +
                  (riscv_pkg::BpDirIdxBits - 2)'(u_if_stage.span_btb_pending_q.target[2])))));
       if (u_if_stage.f1_req_valid_q || u_if_stage.collapsed_armed_q) begin
+        p_if_f1_short_win_at_line_end :
+        assert (!u_if_stage.f1_req_q.short_win || (&u_if_stage.f1_req_q.pc[$clog2(
+            FetchLineBytes
+        )-1:2]));
         p_width_short_veto_inv :
         assert ((u_if_stage.f1_start_off_q == u_if_stage.f1_req_q.pc[1]) &&
-                (!u_if_stage.f1_req_q.short_win || (&u_if_stage.f1_req_q.pc[4:2])) &&
                 (!u_if_stage.f1_req_q.span_veto || u_if_stage.f1_req_q.btb_veto) &&
                 (!u_if_stage.f1_req_q.btb_taken || (u_if_stage.f1_req_q.btb_pos != 2'd3) ||
                  u_if_stage.f1_req_q.btb_comp || u_if_stage.f1_req_q.btb_is_span) &&
@@ -476,6 +481,8 @@ module if_prediction_walk_past_formal (
                  u_if_stage.f1_req_q.btb_veto));
       end
       if (u_if_stage.f1_req_valid_q) begin
+        p_if_f1_resteer_page_cross_exact :
+        assert (u_if_stage.f1_resteer_page_cross == (&u_if_stage.f1_resteer_target[11:2]));
         p_width_inflight_prov_sync :
         assert (!fetch_cached_retarget &&
                 (f_prov_accepted_prev_q || (if_pc == f_prov_pc_prev_q)) &&
@@ -745,11 +752,13 @@ module fetch_btb_2w #(
     input  logic                      i_ras_nonempty,
     input  logic                      i_ras_top_is_cached,
     input  logic [          XLEN-1:0] i_ras_top,
+    input  logic                      i_ras_page_cross,
     input  logic [      BIM_BITS-3:0] i_ras_even_dir_idx,
     output logic                      o_taken,
     output logic                      o_taken_steer,
     output logic [               1:0] o_taken_pos,
     output logic [          XLEN-1:0] o_target,
+    output logic                      o_target_page_cross,
     output logic [      BIM_BITS-3:0] o_target_even_dir_idx,
     output logic                      o_compressed,
     output logic                      o_is_call,
@@ -811,6 +820,7 @@ module fetch_btb_2w #(
   assign o_taken_steer         = o_taken && !o_is_span;
   assign o_taken_pos           = f_pos;
   assign o_target              = eff_target;
+  assign o_target_page_cross   = &eff_target[11:2];
   assign o_target_even_dir_idx = eff_target[BIM_BITS:3] + (BIM_BITS - 2)'(eff_target[2]);
   assign o_compressed          = f_comp;
   assign o_is_call_raw         = f_call;
@@ -1024,6 +1034,7 @@ module immu #(
     input  logic                  [    riscv_pkg::AsidBits-1:0] i_asid,
     input  logic                                                i_full_flush = 1'b0,
     input  logic                  [                   XLEN-1:0] i_pc,
+    input  logic                                                i_pc_page_cross,
     output logic                  [riscv_pkg::PhysAddrBits-1:0] o_pa0,
     output logic                  [riscv_pkg::PhysAddrBits-1:0] o_pa1,
     output logic                                                o_split_hint,

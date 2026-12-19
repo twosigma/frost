@@ -57,6 +57,7 @@ EXTENDED_COCOTB_SHARDS = {
     "full-line-off": ("coherence_full_line_perf_off",),
     "fence": ("fence_speed_slow", "fence_speed_fast"),
     "l2-slots": ("l2_slots_8x2", "l2_slots_16x4"),
+    "alias-core-reset": ("memory_late_alias_core_reset",),
 }
 
 
@@ -857,7 +858,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "[cache_counters_openocd] or [hw_debug_check_openocd]",
             },
         },
-        # Five unit jobs fit their measured allowances under the six-hour limit.
+        # Unit jobs fit their measured allowances under the six-hour limit.
         # tests/test_run_cocotb.py assigns the benches; the fast shard check
         # budgets them from fixtures/ci_unit_budgets.json, including uploads.
         {
@@ -912,6 +913,39 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_e",
+                "pytest_filter": "test_unit",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests F",
+                "workers": UNIT_WORKERS,
+                "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_f",
+                "pytest_filter": "test_unit",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests G",
+                "workers": UNIT_WORKERS,
+                "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_g",
+                "pytest_filter": "test_unit",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests H",
+                "workers": 2,
+                "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_h",
                 "pytest_filter": "test_unit",
             },
         },

@@ -117,7 +117,10 @@ int main(void)
     g_bad_cause = 0;
     g_bad_claim = 0;
 
-    aplic_enable_machine_source(1);
+    if (!aplic_enable_machine_source(1)) {
+        uart_puts("APLIC source 1 setup refused\r\n<<FAIL>>\r\n");
+        return 1;
+    }
     NS16550_IER = 0x2; /* THRE interrupt: raised while the TX FIFO has room */
     enable_external_interrupt();
     enable_interrupts();

@@ -170,10 +170,18 @@ module store_wbuf #(
   assign absorb = i_sq_write_en && i_sq_write_is_cached && !i_sq_write_sc && !i_sq_write_is_mmio;
   assign pass = i_sq_write_en && !absorb;
   assign dptr_is_yng = count_q != '0 && dptr_q == yng;
+
+  // Compare sectors in parallel so the youngest index selects one match
+  // bit without feeding the wide address comparison.
+  logic [DEPTH-1:0] sector_match;
+  for (genvar i = 0; i < DEPTH; i++) begin : gen_sector_match
+    assign sector_match[i] = sec_q[i] == i_sq_write_addr[XLEN-1:5];
+  end
+
   // A forced drain may seal the youngest entry this cycle, so a store then
   // allocates instead of merging; every term is registered.
   assign merge = absorb && !i_sq_write_zero && count_q != '0 && !zero_q[yng] && !sealed_q[yng] &&
-      !(dptr_is_yng && drain_now) && sec_q[yng] == i_sq_write_addr[XLEN-1:5];
+      !(dptr_is_yng && drain_now) && sector_match[yng];
   assign alloc = absorb && !merge;
 
   wire [1:0] sq_dw = i_sq_write_addr[4:3];

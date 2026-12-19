@@ -100,7 +100,7 @@ perf-modeling/
 └── results/                     # Calibration evidence packages, reports, and sweep outputs
     ├── multi_benchmark_correlation_report.md # Correlation and wall-time findings across 3 benchmarks
     ├── FROST_perf_model_report.md            # Architectural configuration study and sweep report
-    ├── coremark_optimization_report.md       # Design space exploration and bottleneck analysis
+    ├── coremark_optimization_report.md       # Modeled cycle savings and bottlenecks
     ├── coremark_exploration.json             # CoreMark design-variant exploration behind the optimization report
     ├── frost_perf_selftest.json              # Model self-test verification artifact (14/14 checks pass)
     ├── frost_perf_rtl_alignment.json         # Static RTL alignment audit artifact
@@ -223,7 +223,11 @@ retains the validated UART report and the event trace's SHA-256 digest.
 
 Use the commit recorded in the event header if checking a different capture.
 For an aggregate-only comparison, `--model-run` records cycle and retirement
-deltas. The baseline and counter inputs enable the checks described under
+deltas. Generic comparisons require a `benchmark` label in the event header
+or the capture's manifest. CoreMark requires a manifest with validated UART
+output and a matching trace digest. Event validation accepts unlabeled traces
+without a model run, baseline or manifest.
+The baseline and counter inputs enable the checks described under
 [Calibration Check in CI](#calibration-check-in-ci).
 
 ---
@@ -285,7 +289,8 @@ python3 perf-modeling/frost_perf_model.py replay \
 ```
 
 ### 3. Rapid Design Space Exploration
-Evaluate 20+ microarchitectural design variants against a workload or replayed trace to pinpoint bottlenecks and rank optimizations:
+Compare modeled cycles and stalls across 20+ parameter variants using a workload or replayed trace.
+
 ```bash
 python3 perf-modeling/frost_perf_model.py explore \
     --workload coremark \
@@ -637,7 +642,9 @@ The Fast Python Tests job collects `tests/test_perf*.py`, including the look-ahe
 
 A model change that alters the stored results regenerates the corresponding JSON files with `run`, `explore`, `sweep`, `selftest`, and `audit`. The CoreMark fixture uses seed 11 and the default configuration. The exploration and sweep fixtures use their command defaults. Wall-clock fields are excluded from regression comparisons.
 
-The report renderers reproduce `results/FROST_perf_model_report.md` and `results/coremark_optimization_report.md` from the corresponding sweep and exploration results. The model tests compare both documents with that output.
+The model tests compare `results/FROST_perf_model_report.md`,
+`results/coremark_optimization_report.md`, the exploration JSON and the RTL
+alignment audit byte for byte against the generator output.
 
 The sweep varies L2 fill capacity starting at eight, with L1D held at eight
 endpoints. In the coherent RTL, slot 0 handles the head store and atomics.
@@ -646,11 +653,12 @@ younger store. The RTL encodes the slot separately from source and port
 class. The model's four-bit `{type, slot}` capacity check applies to its
 local ID abstraction.
 
-In the CoreMark exploration report, `Speedup` is the percentage of reference
-cycles saved in the synthetic workload. The DDR variants change the assumed
-service latency. The 48-entry ROB variant changes a software occupancy limit.
-The RTL uses power-of-two pointers and would need depth-specific wrap and
-full detection for that size.
+In the CoreMark exploration report, `Modeled cycles saved (%)` divides cycles
+saved by the synthetic baseline cycle count and expresses the result as a
+percentage. The exploration JSON stores that value under `speedup_pct`.
+The DDR variants change the assumed service latency. The 48-entry ROB variant
+changes the model's occupancy limit. A 48-entry RTL ROB would need
+depth-specific wrap and full detection for its pointers.
 
 CI's BRAM comparison requires both streams and the manifest from the same
 simulation, including the full UART report retained in the manifest. The

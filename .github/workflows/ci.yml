@@ -484,8 +484,8 @@ jobs:
     # Real-program jobs allow four hours, including setup and coverage uploads,
     # unless the shard sets timeout_minutes. Allow 1.8 times the planned
     # wall time, rounded up within the applicable ceiling.
-    # Unit jobs use the six-hour hosted ceiling; the fast shard check keeps
-    # their measured plans below 80% of it, including setup and uploads.
+    # Unit jobs use the six-hour hosted ceiling. The fast shard check requires
+    # a timeout of at least 2.2 times the plan, including setup and uploads.
     timeout-minutes: ${{ matrix.shard.timeout_minutes || (startsWith(matrix.shard.name, 'Unit Tests') && 360 || 240) }}
     strategy:
       fail-fast: false
@@ -1867,12 +1867,6 @@ jobs:
       max-parallel: 20
       matrix:
         include:
-          - shard: Store boundary 1c
-            memory_index: 18
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 295
-            pytest_filter: "(coherence_store_boundary and bmc_amo_other_home_id)"
           - shard: Coherence harts 1
             memory_index: 33
             workers: 1
@@ -1999,12 +1993,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 330
             pytest_filter: "test_formal[coherence_l1d_coh_l1d_data2_bmc] or test_formal[coherence_l1d_coh_l1d_multi_atomic_phase_bmc] or test_formal[coherence_l1d_coh_l1d_multi_insert_bmc]"
-          - shard: Coherence L1D grant line B
-            memory_index: 85
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: "coherence_l1d_grant_line and not (test_formal[coherence_l1d_grant_line_snapshot_prove] or test_formal[coherence_l1d_grant_line_zero_cover])"
           - shard: Coherence L1D 7b
             memory_index: 61
             workers: 1
@@ -2029,6 +2017,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 315
             pytest_filter: "test_formal[coherence_store_boundary_bmc_amo_same]"
+          - shard: Coherence L1D grant line B
+            memory_index: 85
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: "coherence_l1d_grant_line and not (test_formal[coherence_l1d_grant_line_snapshot_prove] or test_formal[coherence_l1d_grant_line_zero_cover] or test_formal[coherence_l1d_grant_line_prove])"
           - shard: Store boundary 2d
             memory_index: 7
             workers: 2
@@ -2041,6 +2035,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 320
             pytest_filter: "((coh_l1d_multi_acquire_bmc) or (coh_l1d_store_ and not coh_l1d_store_payload_bmc)) and not (test_formal[coherence_l1d_coh_l1d_multi_acquire_bmc])"
+          - shard: Vector 1a
+            memory_index: 38
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 150
+            pytest_filter: "(vec_unit_prepare_store_walk) or test_vec_store_walk_mutations or vec_head_admission or vec_issue_admission"
           - shard: Store boundary 3b overflow
             memory_index: 43
             workers: 1
@@ -2059,12 +2059,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 340
             pytest_filter: "(((coherence_store_boundary_bmc_four_value_0_w3) or (coherence_store_boundary and amo and fatal) or (coherence_store_boundary_bmc_four_control or coherence_store_boundary_bmc_four_value_3)) and not (test_formal[coherence_store_boundary_bmc_amo_other_fatal] or test_formal[coherence_store_boundary_bmc_amo_same_fatal] or test_formal[coherence_store_boundary_bmc_four_value_3])) and not (test_formal[coherence_store_boundary_bmc_four_control])"
-          - shard: Vector 1a
-            memory_index: 38
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 140
-            pytest_filter: "(vec_unit_prepare_store_walk) or test_vec_store_walk_mutations or vec_head_admission or vec_issue_admission"
           - shard: Coherence L1D 5b
             memory_index: 4
             workers: 1
@@ -2274,7 +2268,16 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 285
-            pytest_filter: "test_formal[coherence_l1d_coh_l1d_multi_prefetch_bmc] or test_formal[coherence_l1d_coh_l1d_stream_free_ep_bmc] or test_formal[coherence_l1d_coh_l1d_wide_cover] or test_formal[coherence_l1d_coh_l1d_withdraw_full_grants_bmc] or test_formal[coherence_l1d_coh_l1d_withdraw_full_stores_bmc] or test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_store_bmc]"
+            pytest_filter: >-
+              test_formal[coherence_l1d_coh_l1d_conflict_multi_stream_prove]
+              or test_formal[coherence_l1d_coh_l1d_rd_match_multi_stream_prove]
+              or test_formal[coherence_l1d_coh_l1d_multi_prefetch_bmc]
+              or test_formal[coherence_l1d_coh_l1d_multi_prefetch_cover]
+              or test_formal[coherence_l1d_coh_l1d_stream_free_ep_bmc]
+              or test_formal[coherence_l1d_coh_l1d_wide_cover]
+              or test_formal[coherence_l1d_coh_l1d_withdraw_full_grants_bmc]
+              or test_formal[coherence_l1d_coh_l1d_withdraw_full_stores_bmc]
+              or test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_store_bmc]
           - shard: Store boundary 3a
             memory_index: 28
             workers: 1
@@ -2485,12 +2488,24 @@ jobs:
             budget_convention: measured
             timeout_minutes: 255
             pytest_filter: "(vec_unit_prepare and not (store_walk or write_port or test_vec_unit_prepare_mutations))"
+          - shard: Coherence L1D 64-byte grant proof
+            memory_index: 120
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 85
+            pytest_filter: "test_formal[coherence_l1d_grant_line_prove]"
           - shard: Vector write ownership
             memory_index: 24
             workers: 1
             budget_convention: measured
             timeout_minutes: 220
             pytest_filter: "(vec_unit_prepare_write_port)"
+          - shard: Coherence L1D home premises
+            memory_index: 92
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 85
+            pytest_filter: "coherence_l1d_home and (env_prove or metadata_prove or owned_prove or request_prove or path_prove or routing_prove or match_prove or probe_prove or _cover)"
           - shard: Vector 2a
             memory_index: 86
             workers: 1
@@ -2503,6 +2518,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 130
             pytest_filter: "coherence_grant_history"
+          - shard: Coherence L1D home theorem
+            memory_index: 121
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 85
+            pytest_filter: "coherence_l1d_home and not (env_prove or metadata_prove or owned_prove or request_prove or path_prove or routing_prove or match_prove or probe_prove or _cover)"
           - shard: Coherence store and links 3
             memory_index: 63
             workers: 1
@@ -2539,12 +2560,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 90
             pytest_filter: "test_formal[tomasulo_wrapper_bmc_wakeup_depth6]"
-          - shard: Coherence L1D home premises
-            memory_index: 92
-            workers: 2
+          - shard: Store boundary 1c
+            memory_index: 18
+            workers: 1
             budget_convention: measured
-            timeout_minutes: 170
-            pytest_filter: "coherence_l1d_home"
+            timeout_minutes: 50
+            pytest_filter: "(coherence_store_boundary and (bmc_amo_other_home_id or bmc_amo_other_home_result))"
           - shard: Frontend and fetch 2
             memory_index: 91
             workers: 1
@@ -3113,7 +3134,7 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [build-docker, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && !inputs.toggle_coverage }}
-    timeout-minutes: ${{ matrix.job_minutes || 140 }}
+    timeout-minutes: ${{ matrix.job_minutes || 150 }}
     strategy:
       fail-fast: false
       max-parallel: ${{ github.event_name == 'push' && 7 || 256 }}
@@ -3137,7 +3158,7 @@ jobs:
           name: frost-docker-image
           path: /tmp
       - name: Load Docker image
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: |
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load

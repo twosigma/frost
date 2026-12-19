@@ -25,15 +25,17 @@ scaling (destination 0x83012040 at shift 3).
 | 7 | Periodic DMA beside the same kernels |
 | 8 | 16/32-byte strides over 4 MiB without DMA |
 
-The source of each enabled copy is initialized with its physical word address
-XOR 0x5a5a5a5a5a5a5a5a. Every destination word is checked against that pattern;
-write destinations start with the same XOR pattern at their own addresses
-before eviction. Each write group stores its first word's address four times,
-so both steady halves have distinct expected values. Clean priming reads 4 MiB at 0x90000000;
-dirty priming writes 4 MiB at 0x90400000. A separate clean read at 0x90800000
-evicts initialized sources. Every chase uses seed 0x13579bd and an opaque
-AND-to-zero after each load, retaining load dependence without depending on
-initial DDR contents. The L2 chase always starts with clean priming and repeats its 1 MiB sequence before capture, including when groups are combined.
+Each enabled copy source and each copy or write destination is initialized
+with its physical word address XOR 0x5a5a5a5a5a5a5a5a. Each copied word must
+match the source pattern, which differs from the destination pattern on every
+run. Each write group stores its first word's address four times, so both
+steady halves have distinct expected values. Clean priming reads 4 MiB at
+0x90000000. Dirty priming writes 4 MiB at 0x90400000. A separate clean read at
+0x90800000 evicts initialized regions. Every chase uses seed 0x13579bd and an
+opaque AND-to-zero after each load, retaining load dependence without
+depending on initial DDR contents. The L2 chase always starts with clean
+priming and repeats its 1 MiB sequence before capture, including when groups
+are combined.
 
 DMA fills begin at 0x88000000 and move 16 MiB, doubled by each increment of
 `COPY_PAIR_DMA_LEN_SHIFT` (0..3). A periodic transfer copies 2,048 bytes from

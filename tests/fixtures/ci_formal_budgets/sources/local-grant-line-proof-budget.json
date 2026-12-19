@@ -1,0 +1,6 @@
+{
+  "local-grant-line-proof-budget": {
+    "measurement": "SBY wall-clock duration in seconds recorded by the shell time command.",
+    "description": "Passing 64-byte coherence_l1d_grant_line:prove in the pinned frost image on a shared host on 2026-12-17 at 2c41188dd. SBY reported 1497 seconds against the original 1500-second deadline. The shell measured 1497.852 seconds."
+  }
+}

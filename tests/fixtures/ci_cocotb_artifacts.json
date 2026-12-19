@@ -149,5 +149,10 @@
   "bram/Real Programs (Fetch and branch prediction, probes)",
   "bram/Real Programs (Fetch and branch prediction, fuzz)",
   "bram/Real Programs (FP load squash)",
-  "ddr/Real Programs (FP load squash)"
+  "ddr/Real Programs (FP load squash)",
+  "bram/Real Programs (Vector profile checks)",
+  "bram/Real Programs (DDR walk)",
+  "bram/Unit Tests F",
+  "bram/Unit Tests G",
+  "bram/Unit Tests H"
 ]

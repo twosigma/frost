@@ -32,17 +32,41 @@ module ptw_pbmt_alias_ref #(
       p_alias_range_exact : assert (riscv_pkg::PbmtAliasEnabled && alias_hit == expected);
     end
   end else begin : gen_no_alias
-    localparam int unsigned PageTop = riscv_pkg::PtePpnBits + 11;
-    localparam int unsigned DdrBit = 28;  // 256 MiB of aligned DDR.
-    wire [riscv_pkg::PtePpnBits-1:0] ppn = i_addr[PageTop:12];
-    wire in_ddr = i_addr[PageTop:DdrBit] == riscv_pkg::DdrBase[PageTop:DdrBit];
+    localparam int unsigned PpnLsb = riscv_pkg::Sv39PageOffsetBits;
+    localparam int unsigned PpnMsb = PpnLsb + riscv_pkg::PtePpnBits - 1;
+    localparam int unsigned VpnFieldBits = riscv_pkg::Sv39VpnFieldBits;
     wire [1:0] pbmt = i_io ? riscv_pkg::PbmtIo : riscv_pkg::PbmtNc;
-    wire same_ppn = riscv_pkg::pbmt_leaf_ppn(ppn, pbmt) == ppn;
-    wire access_fault = riscv_pkg::pbmt_leaf_access_fault(ppn, pbmt, 2'd0);
+    wire [2:0] leaf_matches;
+    wire [2:0] fault_witness;
+
+    for (genvar level = 0; level < 3; level++) begin : gen_leaf
+      localparam int unsigned OffsetBits = PpnLsb + VpnFieldBits * level;
+      localparam logic [riscv_pkg::XLEN-1:0] LeafBytes = riscv_pkg::XLEN'(1) << OffsetBits;
+      // Zero the page offset and the low PPN fields required by Sv39 alignment.
+      wire [riscv_pkg::XLEN-1:0] leaf_base = riscv_pkg::XLEN'({
+        i_addr[PpnMsb:OffsetBits], {OffsetBits{1'b0}}
+      });
+      wire [riscv_pkg::PtePpnBits-1:0] ppn = leaf_base[PpnMsb:PpnLsb];
+      wire same_ppn = riscv_pkg::pbmt_leaf_ppn(ppn, pbmt) == ppn;
+      wire access_fault = riscv_pkg::pbmt_leaf_access_fault(ppn, pbmt, 2'(level));
+      // Compare half-open byte ranges at XLEN so the leaf end can be 2**56.
+      wire [riscv_pkg::XLEN-1:0] leaf_end = leaf_base + LeafBytes;
+      wire overlaps_ddr = (leaf_base < riscv_pkg::DdrLimit) && (leaf_end > riscv_pkg::DdrBase);
+      assign leaf_matches[level] = same_ppn && (access_fault == overlaps_ddr);
+      // Each superpage witness would miss DDR with the next smaller leaf size.
+      wire smaller_misses_ddr = (leaf_base + (LeafBytes >> VpnFieldBits)) <= riscv_pkg::DdrBase;
+      assign fault_witness[level] = access_fault && (level == 0 || smaller_misses_ddr);
+    end
+
     always_comb begin
       p_no_alias :
-      assert (riscv_pkg::DdrCapacityLog2Bytes == DdrBit && !riscv_pkg::PbmtAliasEnabled &&
-          !alias_hit && same_ppn && access_fault == in_ddr);
+      assert (riscv_pkg::DdrCapacityLog2Bytes == 28 && !riscv_pkg::PbmtAliasEnabled && !alias_hit);
+      p_leaf_4k : assert (leaf_matches[0]);
+      p_leaf_2m : assert (leaf_matches[1]);
+      p_leaf_1g : assert (leaf_matches[2]);
+      c_fault_4k : cover (fault_witness[0]);
+      c_fault_2m : cover (fault_witness[1]);
+      c_fault_1g : cover (fault_witness[2]);
     end
   end
 endmodule

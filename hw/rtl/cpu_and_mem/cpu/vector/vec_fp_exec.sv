@@ -133,6 +133,7 @@ module vec_fp_exec #(
   logic [1:0] forward_sew_q[2];
   logic [15:0] forward_vl_q[2];
   logic [31:0] forward_mask;
+  logic forward_hit;
   logic [2:0] forward_sources_q;
   logic forward_owner_q, forward_ready, operands_ready;
   logic [LANES-1:0][63:0] forward_data;
@@ -311,7 +312,7 @@ module vec_fp_exec #(
   // Its last write must cross the VRF registers unless the current producer
   // replaces that source through qualified forwarding.
   assign prefetch_write_hazard = o_we && prefetch_rw_hit &&
-      !(prepare_match_ok && forward_allowed[context_q] && forward_mask[o_waddr] && o_waddr == vd);
+      !(prepare_match_ok && forward_allowed[context_q] && forward_hit && o_waddr == vd);
   assign prefetch_ready = prefetch_candidate && prepare_forward_q && prepare_match_ok &&
       !prefetch_write_hazard &&
       prefetch_age_q >= (VRF_REG_DATA ? 2'd3 : 2'd2);
@@ -397,7 +398,9 @@ module vec_fp_exec #(
       .i_query_rw_mask(prefetch_rw_q),
       .i_query_wr_mask(prepare_wr_q),
       .i_forward(forward_allowed),
+      .i_forward_addr(o_waddr),
       .o_forward_mask(forward_mask),
+      .o_forward_hit(forward_hit),
       .i_next_a(i_next_a),
       .i_next_a_rw_mask(i_next_a_rw_mask),
       .i_next_a_wr_mask(i_next_a_wr_mask),

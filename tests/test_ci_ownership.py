@@ -37,13 +37,12 @@ from test_run_cocotb import TEST_REGISTRY
 # Configurations that stay local unless assigned to a dedicated manual job.
 # Enumerate bases and widths so new variants need an explicit owner.
 LOCAL = {
-    "Directed physical address limits, relocated DDR and cross-tier fetch": [
+    "Directed CPU physical address limits and cross-tier fetch": [
         "cpu_top_fetch_dirty_span",
-        "dmmu_pa56",
-        "immu_pa56",
+        "cpu_top_pmap_32",
+        "cpu_top_pmap_55",
+        "cpu_top_pmap_56",
         "platform_fetch_tier_span",
-        "ptw_pa56",
-        "ptw_relocated_ddr",
     ],
     "Misaligned exception priority with and without hardware assistance": [
         "cpu_top_misaligned_assist",
@@ -84,7 +83,8 @@ LOCAL = {
         mem_divergence_probe tomasulo_wrapper_sc_checker window_skip_repro_fetch_fuzz
     """.split(),
     "Additional asynchronous debug, reset and clock-ratio experiments": """
-        debug_fence_async frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
+        debug_conformance_async debug_fence_async frost_async_reset soc_async_reset
+        soc_axil_async_1300 soc_axil_async_3000
     """.split(),
     "Reset with the full cache initialization walk and external DMA visibility": [
         "frost_reset_release_hw_init",
@@ -95,22 +95,6 @@ LOCAL = {
     "Legacy directed benches, covered by ISA and real programs": [
         "compressed",
         "directed_atomics",
-    ],
-    "Alias ordering, memory errors and reset with directed bus traffic": [
-        "cluster_alias_redirect",
-        "cluster_alias_two_fetch_progress",
-        "coherence_home_progress_cpu",
-        "cpu_top_memory_errors",
-        "memory_cdc_late_alias_core_reset",
-    ],
-    "Alternate issue configurations and the one-row dispatch reserve": [
-        "rs_reserve_one",
-        "tomasulo_issue_default",
-        "tomasulo_issue_split",
-    ],
-    "UART backpressure and MMIO reproducers": [
-        "uart_mmio_repro",
-        "uart_rx_backpressure",
     ],
     "Periodic greeting with a shortened timer interval": ["hello_world_period"],
     "Intermediate PA capacities between CI boundary points": [
@@ -239,6 +223,21 @@ def test_debug_program_buffer_uses_one_job_local_model(toggle: bool) -> None:
         assert len(selection["local"]) == 1 and not selection["shared"], selection
     assert config_for(TEST_REGISTRY["debug_test"], {}) == config_for(
         TEST_REGISTRY["debug_fence_test"], {}
+    )
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_home_store_progress_has_one_covered_unit_owner(toggle: bool) -> None:
+    """Keep the full-resource pressure case in Unit Tests H in both modes."""
+    name = "coherence_home_store_progress"
+    owners = [
+        (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        if name in registry_tests(row)
+    ]
+    assert owners == [("bram", "Unit Tests H", ["bram"])]
+    assert TEST_REGISTRY[name].required_cases == (
+        "stores_and_disjoint_word_rmw_under_home_pressure",
     )
 
 
@@ -393,6 +392,8 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_linux_stress.py::test_stress_counters_exec",
         "tests/test_linux_stress.py::test_unavailable_counters",
         "tests/test_linux_stress.py::test_stress_vector_first_use_restore",
+        # Opt-in cpu_top Sv39 physical address map matrix (32-, 55- and 56-bit).
+        "tests/test_pmap.py::test_cpu_top_pmap",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
 

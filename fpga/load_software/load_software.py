@@ -38,15 +38,19 @@ sys.path.insert(0, str(PROJECT_ROOT / "sw" / "apps"))
 sys.path.insert(0, str(PROJECT_ROOT / "linux"))
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / "linux/buildroot-external/board/frost"))
-from frost_boot_image import check_prebuilt_memory  # noqa: E402
+from frost_boot_image import (  # noqa: E402
+    VCU118_CLK_HZ,
+    VCU118_VECTOR_CLK_HZ,
+    X3_CLK_HZ,
+    read_prebuilt_dtb,
+    validate_platform_dtb,
+)
 from debian_kernel import kernel_image  # noqa: E402
 from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
-    extract_dtb_from_sw_ddr_mem,
-    extract_dtb_from_sw_ddr_txt,
+    VCU118_DEFAULT_VECTOR_VLEN,
     read_vcu118_bitstream_metadata,
-    verify_dtb_vector_config,
 )
 from riscv_toolchain import default_riscv_prefix  # noqa: E402
 from software_registry import (  # noqa: E402
@@ -94,6 +98,7 @@ VALID_APPS = [
     "fpu_test",
     "full_line_test",
     "hello_world",
+    "irq_take_hold_test",
     "isa_test",
     "itlb_test",
     "l1i_set_test",
@@ -223,14 +228,14 @@ BOARD_CONFIG = {
     # ``has_ddr``: the bitstream provides the JTAG DDR-load master and the
     # cached DDR region. A BRAM-only board sets it False and loads no DDR image.
     "x3": {
-        "clock_freq": 322265625,
+        "clock_freq": X3_CLK_HZ,
         "coremark_iterations": 20000,
         "has_ddr": True,
         "l1i_cache_bytes": 16 * 1024,
         "l2_cache_bytes": 2 * 1024 * 1024,
     },
     "vcu118": {
-        "clock_freq": 200000000,
+        "clock_freq": VCU118_CLK_HZ,
         "coremark_iterations": 14000,
         "has_ddr": True,
         "l1i_cache_bytes": 32 * 1024,
@@ -239,7 +244,7 @@ BOARD_CONFIG = {
 }
 
 # Opt-in VCU118 vector build (build.py vcu118 --vector).
-VCU118_VECTOR_CLOCK_FREQ = 162500000
+VCU118_VECTOR_CLOCK_FREQ = VCU118_VECTOR_CLK_HZ
 
 # A divided-clock bitstream (build.py --cpu-clock-div) runs the CPU below the
 # board's rated clock. FROST_CPU_CLK_HZ gives that clock so the application
@@ -282,7 +287,7 @@ def board_clock_freq(
     board: str,
     environment: Mapping[str, str] = os.environ,
     *,
-    vector: bool | None = None,
+    vector: bool = False,
 ) -> tuple[int, bool]:
     """Return the board's CPU clock in Hz and whether FROST_CPU_CLK_HZ set it."""
     vcu118_vector = board == "vcu118" and bool(vector)
@@ -302,21 +307,11 @@ def board_clock_freq(
         ) from exc
     if override <= 0:
         raise ValueError(f"{CPU_CLK_ENV} must be positive, got {override}")
-    if board == "vcu118":
-        if vector is True and override != VCU118_VECTOR_CLOCK_FREQ:
-            raise ValueError(
-                f"VCU118 vector builds use a fixed CPU clock of "
-                f"{VCU118_VECTOR_CLOCK_FREQ} Hz; unset {CPU_CLK_ENV}"
-            )
-        if vector is False and override != int(BOARD_CONFIG["vcu118"]["clock_freq"]):
-            raise ValueError(f"VCU118 uses a fixed CPU clock; unset {CPU_CLK_ENV}")
-        if vector is None and override not in (
-            int(BOARD_CONFIG["vcu118"]["clock_freq"]),
-            VCU118_VECTOR_CLOCK_FREQ,
-        ):
-            raise ValueError(
-                f"VCU118 uses a fixed CPU clock; unset {CPU_CLK_ENV} or pass --vector"
-            )
+    if board == "vcu118" and override != rated:
+        profile = "vector" if vector else "scalar"
+        raise ValueError(
+            f"VCU118 {profile} builds use a fixed CPU clock of {rated} Hz; unset {CPU_CLK_ENV}"
+        )
     return override, True
 
 
@@ -380,6 +375,23 @@ def board_ddr_bytes(board: str) -> int:
     if match is None:
         raise ValueError(f"{design} assigns the CPU port (S00_AXI) no DDR range")
     return int(match.group(1), 16)
+
+
+def linux_ddr_limit(ddr_bytes: int, override: str | None) -> int:
+    """Apply the optional smaller Linux DDR aperture."""
+    if override is None:
+        return ddr_bytes
+    try:
+        size = int(override, 0)
+    except ValueError as error:
+        raise ValueError(
+            "FROST_LINUX_MEM_SIZE must be an integer byte count"
+        ) from error
+    if not 0 < size <= ddr_bytes or size % (2 << 20):
+        raise ValueError(
+            "FROST_LINUX_MEM_SIZE must be a positive multiple of 2 MiB within the board DDR map"
+        )
+    return size
 
 
 _SV_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
@@ -805,12 +817,12 @@ def compile_app_for_board(
     """Compile an app with board settings and optional Make overrides.
 
     ddr_bytes sets the application's physical aperture from board_ddr_bytes.
-    linux_boot advertises that size or a smaller FROST_LINUX_MEM_SIZE override.
+    linux_boot and opensbi_smoke advertise that size or a smaller
+    FROST_LINUX_MEM_SIZE override.
     Cache-geometry programs use the board's L1I and L2 capacities unless
     explicitly overridden by L1I_TEST_BYTES or FROST_L2_CACHE_BYTES for a
-    custom cache configuration. vlen, for linux_boot on a VCU118 vector build,
-    is the build's vector length (build.py --vlen), which the device tree's
-    Zvl*b names follow.
+    custom cache configuration. For linux_boot and opensbi_smoke on a VCU118
+    vector build, vlen selects the Zvl*b names in the generated device tree.
     """
     env = os.environ.copy()
     if "RISCV_PREFIX" not in env:
@@ -852,18 +864,12 @@ def compile_app_for_board(
         env["FROST_DDR_CAPACITY_LOG2_BYTES"] = capacity_log2
         if app_name in {"linux_boot", "opensbi_smoke"}:
             memory_text = (make_vars or {}).get(
-                "FROST_LINUX_MEM_SIZE", env.get("FROST_LINUX_MEM_SIZE", str(ddr_bytes))
+                "FROST_LINUX_MEM_SIZE", env.get("FROST_LINUX_MEM_SIZE")
             )
             try:
-                memory_bytes = int(memory_text, 0)
-            except ValueError:
-                print("Error: FROST_LINUX_MEM_SIZE must be an integer byte count")
-                return False
-            if not 0 < memory_bytes <= ddr_bytes or memory_bytes % (2 << 20):
-                print(
-                    "Error: FROST_LINUX_MEM_SIZE must be a positive multiple of "
-                    "2 MiB within the board DDR map"
-                )
+                memory_bytes = linux_ddr_limit(ddr_bytes, memory_text)
+            except ValueError as error:
+                print(f"Error: {error}")
                 return False
             env["FROST_LINUX_MEM_SIZE"] = str(memory_bytes)
     if app_name == "coremark":
@@ -1472,12 +1478,13 @@ def main() -> None:
 
     if not args.software_app:
         parser.error("software_app is required unless using --list-targets")
-    if args.software_app in {"ddr_walk", "x3_ecc_capture_order"} and (
-        args.ddr or os.environ.get("MEM_CONFIG", "bram") != "bram"
-    ):
-        parser.error(
-            f"{args.software_app} must run from BRAM to preserve initialized DDR"
-        )
+    if args.ddr or os.environ.get("MEM_CONFIG", "bram") != "bram":
+        if args.software_app == "irq_take_hold_test":
+            parser.error("irq_take_hold_test requires BRAM execution")
+        if args.software_app in {"ddr_walk", "x3_ecc_capture_order"}:
+            parser.error(
+                f"{args.software_app} must run from BRAM to preserve initialized DDR"
+            )
     if (args.debug or args.skip_build) and args.software_app not in DEBUG_APPS:
         parser.error(f"'{args.software_app}': {DEBUG_UNSUPPORTED[args.software_app]}")
 
@@ -1563,7 +1570,7 @@ def main() -> None:
         else None
     )
 
-    # linux_boot takes --vlen only to name the vector build's Zvl*b in its device tree.
+    # The firmware payloads use the recorded vector length in their device tree.
     linux_vlen: int | None = None
     if args.software_app == "linux_boot":
         if args.vlen is not None:
@@ -1610,24 +1617,10 @@ def main() -> None:
 
         expected_linux_vector = True if args.board == "x3" else vcu118_vector
         expected_linux_vlen = (
-            0
-            if not expected_linux_vector
-            else (linux_vlen if linux_vlen is not None else 256)
+            0 if not expected_linux_vector else linux_vlen or VCU118_DEFAULT_VECTOR_VLEN
         )
-        custom_dtb = os.environ.get("FROST_LINUX_DTB", "").strip()
-        if custom_dtb and os.environ.get("FROST_LINUX_PREBUILT") != "1":
-            dtb_path = Path(custom_dtb)
-            if not dtb_path.is_file():
-                parser.error(f"FROST_LINUX_DTB does not exist: {dtb_path}")
-            try:
-                verify_dtb_vector_config(
-                    dtb_path.read_bytes(),
-                    expected_vector=expected_linux_vector,
-                    expected_vlen=expected_linux_vlen,
-                    source=f"FROST_LINUX_DTB ({dtb_path})",
-                )
-            except (OSError, ValueError) as error:
-                parser.error(str(error))
+    elif args.software_app == "opensbi_smoke":
+        linux_vlen = meta_vlen
 
     if args.software_app in VEC_VLEN_APPS and meta_vlen is not None and vcu118_vector:
         if args.vlen is not None and args.vlen != meta_vlen:
@@ -1662,13 +1655,11 @@ def main() -> None:
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
-    # Run Linux preflight before target prompting or the potentially long build.
-    if args.software_app == "linux_boot":
-        _linux_boot_preflight()
-
     board_config = BOARD_CONFIG[args.board]
     try:
-        clock_freq, clock_overridden = board_clock_freq(args.board, vector=args.vector)
+        clock_freq, clock_overridden = board_clock_freq(
+            args.board, vector=vcu118_vector
+        )
     except ValueError as error:
         parser.error(str(error))
     if clock_overridden:
@@ -1701,32 +1692,43 @@ def main() -> None:
         print(f"Error: Application directory not found: {app_dir}", file=sys.stderr)
         sys.exit(1)
 
-    if (
-        args.software_app == "linux_boot"
-        and os.environ.get("FROST_LINUX_PREBUILT") == "1"
-    ):
-        prebuilt_txt = app_dir / "sw_ddr.txt"
-        if not prebuilt_txt.is_file():
-            parser.error(
-                f"FROST_LINUX_PREBUILT=1 requires {prebuilt_txt} "
-                "(hardware Tcl loads sw_ddr.txt, not sw_ddr.mem)"
+    if args.software_app == "linux_boot":
+        try:
+            mem_limit = linux_ddr_limit(
+                board_memory["ddr_bytes"], os.environ.get("FROST_LINUX_MEM_SIZE")
             )
-        for prebuilt_path, extractor in (
-            (prebuilt_txt, extract_dtb_from_sw_ddr_txt),
-            (app_dir / "sw_ddr.mem", extract_dtb_from_sw_ddr_mem),
-        ):
-            if prebuilt_path is prebuilt_txt or prebuilt_path.is_file():
-                try:
-                    dtb = extractor(prebuilt_path)
-                    check_prebuilt_memory(prebuilt_path, dtb, board_memory["ddr_bytes"])
-                    verify_dtb_vector_config(
-                        dtb,
-                        expected_vector=expected_linux_vector,
-                        expected_vlen=expected_linux_vlen,
-                        source=f"prebuilt {prebuilt_path}",
+            dtb_options = {
+                "board": args.board,
+                "vector": expected_linux_vector,
+                "vlen": expected_linux_vlen,
+                "clk_hz": clock_freq,
+                "mem_limit": mem_limit,
+            }
+            if args.skip_build or os.environ.get("FROST_LINUX_PREBUILT") == "1":
+                prebuilt_txt = app_dir / "sw_ddr.txt"
+                if not prebuilt_txt.is_file():
+                    parser.error(
+                        f"Prebuilt Linux boot requires {prebuilt_txt} (the JTAG DDR image)"
                     )
-                except (OSError, ValueError) as error:
-                    parser.error(str(error))
+                for prebuilt_path in (prebuilt_txt, app_dir / "sw_ddr.mem"):
+                    if prebuilt_path.is_file():
+                        dtb = read_prebuilt_dtb(prebuilt_path, mem_limit)
+                        validate_platform_dtb(
+                            dtb, **dtb_options, source=f"prebuilt {prebuilt_path}"
+                        )
+            elif custom_dtb := os.environ.get("FROST_LINUX_DTB", "").strip():
+                dtb_path = Path(custom_dtb)
+                if not dtb_path.is_file():
+                    parser.error(f"FROST_LINUX_DTB does not exist: {dtb_path}")
+                validate_platform_dtb(
+                    dtb_path.read_bytes(),
+                    **dtb_options,
+                    source=f"FROST_LINUX_DTB ({dtb_path})",
+                )
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        if not args.skip_build:
+            _linux_boot_preflight()
 
     # Compile before loading so both images match the selected board.
     if not args.skip_build:

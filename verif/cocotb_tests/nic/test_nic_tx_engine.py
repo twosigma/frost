@@ -581,6 +581,26 @@ async def test_empty_ring_reads_nothing(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_idle_waits_for_fifo_acceptance(dut: Any) -> None:
+    """DONE releases the buffer, but a stalled final beat still holds TX busy."""
+    env = await _setup(dut, 301)
+    env.sink.stop()
+    frame = env.place(0, BUF, 8)
+    await env.doorbell(1)
+    await env.wait_completions(1)
+    assert desc_status(env.mem, RING, 0) == DONE
+    dut.i_enable.value = 0
+    for _ in range(8):
+        await FallingEdge(dut.i_clk)
+        assert _fifo_offer(dut) == (1, int.from_bytes(frame, "little"), 15, 0, 0)
+        assert not int(dut.o_idle.value)
+    dut.i_fifo_ready.value = 1
+    await FallingEdge(dut.i_clk)
+    assert int(dut.o_idle.value) and not int(dut.o_fifo_valid.value)
+    env.stop()
+
+
+@cocotb.test()
 async def test_disable_in_the_admit_cycle_sends_nothing(dut: Any) -> None:
     """A disable in the cycle the engine moves to S_ADMIT cancels the admission.
 
@@ -670,6 +690,55 @@ def _param_words(pkt: Any) -> tuple[int, int]:
         | (cfg["vlan"] << 31)
     )
     return word0, word1
+
+
+@cocotb.test()
+@cocotb.parametrize(event=["restart", "ready_loss", "disable"])
+async def test_pending_parameter_lifetime(dut: Any, event: str) -> None:
+    """Only a new ring discards PARAM before the next FIRST takes it."""
+    from cocotb_tests.nic.test_nic_tx_segment import Packet
+
+    env = await _setup(dut, 302, latency=(1, 4), sink_gap=0)
+    pkt = Packet(env.rng, payload_len=2000, mss=1000)
+    post_desc(env.mem, RING, 0, *_param_words(pkt))
+    env.mem.write_bytes(BUF, pkt.frame)
+    flags = FIRST | LAST | len(pkt.frame)
+    post_desc(env.mem, RING, 1, BUF, flags)
+    await env.doorbell(2)
+    # Stop at HEAD=1, with FIRST already posted but PARAM still awaiting DONE.
+    for _ in range(100):
+        await FallingEdge(dut.i_clk)
+        if int(dut.o_head.value) == 1:
+            break
+    else:
+        raise AssertionError("PARAM was never taken")
+    dut.i_enable.value = 0
+    dut.i_abort.value = int(event == "ready_loss")
+    await env.wait_completions(1)
+    await env.wait_idle()
+    assert desc_status(env.mem, RING, 0) == DONE
+    assert int(dut.o_head.value) == 1 and not env.lines_read()
+    dut.i_abort.value = 0
+    if event == "restart":
+        dut.i_restart.value = 1
+        dut.i_tail.value = 0
+        await FallingEdge(dut.i_clk)
+        dut.i_restart.value = 0
+        assert int(dut.o_head.value) == 0
+        post_desc(env.mem, RING, 0, BUF, flags)
+    slot = int(dut.o_head.value)
+    plain = env.place(slot + 1, BUF + 0x1000, 64)
+    await env.doorbell(slot + 2)
+    dut.i_enable.value = 1
+    await env.wait_completions(3)
+    await env.wait_idle()
+    expected = [pkt.frame] if event == "restart" else pkt.segments()
+    assert env.sink.frames == expected + [plain], [len(f) for f in env.sink.frames]
+    csums = [0] if event == "restart" else [pkt.csum_request()] * len(expected)
+    assert env.sink.first_csum == csums + [0]
+    assert env.completions == [(0, 0), (0, len(pkt.frame)), (0, len(plain))]
+    assert not env.model.violations, env.model.violations
+    env.stop()
 
 
 @cocotb.test()

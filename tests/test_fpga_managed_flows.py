@@ -1162,6 +1162,12 @@ source $script
     [
         ("x3", "ddr_walk", ["--ddr"], "ddr_walk must run from BRAM"),
         (
+            "vcu118",
+            "irq_take_hold_test",
+            ["--ddr"],
+            "irq_take_hold_test requires BRAM execution",
+        ),
+        (
             "x3",
             "x3_ecc_capture_order",
             ["--ddr"],
@@ -2948,10 +2954,8 @@ def test_vcu118_vector_loader_options_and_clocks(
     assert loader.board_clock_freq(
         "vcu118", {"FROST_CPU_CLK_HZ": "162500000"}, vector=True
     ) == (162_500_000, True)
-    assert loader.board_clock_freq("vcu118", {"FROST_CPU_CLK_HZ": "162500000"}) == (
-        162_500_000,
-        True,
-    )
+    with pytest.raises(ValueError, match="fixed CPU clock"):
+        loader.board_clock_freq("vcu118", {"FROST_CPU_CLK_HZ": "162500000"})
     assert loader.board_vector_config("vcu118", vector=True) == (256, True)
     assert loader.VECTOR_UNIT_APPS <= set(
         loader.valid_apps_for_board("vcu118", vector=True)
@@ -3131,6 +3135,7 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
     fake_root = tmp_path / "repo"
     (fake_root / "fpga/build/vcu118/work").mkdir(parents=True)
     (fake_root / "sw/apps/linux_boot").mkdir(parents=True)
+    (fake_root / "sw/apps/opensbi_smoke").mkdir(parents=True)
     (fake_root / "sw/apps/vec_fp_test").mkdir(parents=True)
     (fake_root / "boards/vcu118").mkdir(parents=True)
     (fake_root / "boards/vcu118/vcu118_frost.sv").write_text(
@@ -3227,22 +3232,34 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
     monkeypatch.delenv("FROST_LINUX_VLEN", raising=False)
     monkeypatch.delenv("FROST_LINUX_PREBUILT", raising=False)
 
-    # 1. With VLEN-128 metadata recorded, `linux_boot --vector` without --vlen inherits 128.
-    seen_linux_vlen: list[int | None] = []
+    # Firmware builds inherit the VLEN recorded for the target.
+    firmware_settings: list[tuple[str, str | None, str | None]] = []
 
-    def capture_compile(*args: Any, **kwargs: Any) -> bool:
-        seen_linux_vlen.append(kwargs.get("vlen"))
-        return True
+    def capture_make(
+        command: list[str], *, cwd: Path, env: dict[str, str], **_: Any
+    ) -> subprocess.CompletedProcess[str]:
+        if command != ["make", "clean"]:
+            firmware_settings.append(
+                (cwd.name, env.get("FROST_LINUX_VECTOR"), env.get("FROST_LINUX_VLEN"))
+            )
+        return subprocess.CompletedProcess(command, 0)
 
     with monkeypatch.context() as mp:
-        mp.setattr(loader, "compile_app_for_board", capture_compile)
-        mp.setattr(
-            sys,
-            "argv",
-            ["load_software.py", "vcu118", "linux_boot", "--vector", "--build-only"],
-        )
-        loader.main()
-    assert seen_linux_vlen == [128]
+        mp.setattr(loader.subprocess, "run", capture_make)
+        for app in ("linux_boot", "opensbi_smoke"):
+            app_dir = fake_root / "sw/apps" / app
+            (app_dir / "sw.mem").touch()
+            (app_dir / "sw.txt").touch()
+            mp.setattr(
+                sys,
+                "argv",
+                ["load_software.py", "vcu118", app, "--vector", "--build-only"],
+            )
+            loader.main()
+    assert firmware_settings == [
+        ("linux_boot", "1", "128"),
+        ("opensbi_smoke", "1", "128"),
+    ]
 
     # 2. vec_fp_test --vector without --vlen also inherits VEC_VLEN=128.
     seen_app_cflags: list[str] = []
@@ -3418,13 +3435,13 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
         )
         loader.main()
     vcu118_meta.verify_dtb_vector_config(
-        vcu118_meta.extract_dtb_from_sw_ddr_txt(linux_make_dir / "sw_ddr.txt"),
+        packer_mod.read_prebuilt_dtb(linux_make_dir / "sw_ddr.txt", 2 << 30),
         expected_vector=True,
         expected_vlen=128,
         source="real packaged sw_ddr.txt",
     )
     vcu118_meta.verify_dtb_vector_config(
-        vcu118_meta.extract_dtb_from_sw_ddr_mem(linux_make_dir / "sw_ddr.mem"),
+        packer_mod.read_prebuilt_dtb(linux_make_dir / "sw_ddr.mem", 2 << 30),
         expected_vector=True,
         expected_vlen=128,
         source="real packaged sw_ddr.mem",
@@ -3435,10 +3452,13 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
     # must be refused.
     prebuilt_dir = fake_root / "sw/apps/linux_boot"
     layout = packer_mod.plan_layout(0x1000)
+    shim = packer_mod.build_shim(
+        prebuilt_dir, layout, "riscv64-linux-", "rv64i_zicsr", "lp64"
+    )
     packer_mod.write_images(
         prebuilt_dir,
         layout,
-        b"\x13\x00\x00\x00" * 4,
+        shim,
         b"\x00" * 64,
         b"\x00" * 64,
         dtb_256.read_bytes(),
@@ -3448,7 +3468,7 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
     packer_mod.write_images(
         prebuilt_dir,
         layout,
-        b"\x13\x00\x00\x00" * 4,
+        shim,
         b"\x00" * 64,
         b"\x00" * 64,
         dtb_128.read_bytes(),
@@ -3479,12 +3499,12 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
         with pytest.raises(SystemExit) as stopped:
             loader.main()
         assert stopped.value.code == 2
-        assert "FROST_LINUX_PREBUILT=1 requires" in capsys.readouterr().err
+        assert "Prebuilt Linux boot requires" in capsys.readouterr().err
 
     packer_mod.write_images(
         prebuilt_dir,
         layout,
-        b"\x13\x00\x00\x00" * 4,
+        shim,
         b"\x00" * 64,
         b"\x00" * 64,
         dtb_128.read_bytes(),
@@ -3492,7 +3512,7 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
     )
     with monkeypatch.context() as mp:
         mp.setenv("FROST_LINUX_PREBUILT", "1")
-        mp.setattr(loader, "compile_app_for_board", capture_compile)
+        mp.setattr(loader.subprocess, "run", capture_make)
         mp.setattr(
             sys,
             "argv",

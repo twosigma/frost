@@ -40,7 +40,7 @@ from ci_sim_models import (
     DOWNLOAD_TIMEOUT_SECONDS,
     DOWNLOAD_WORKERS,
 )
-from ci_sim_plan import plan
+from ci_sim_plan import plan, registry_tests
 from ci_verilator import (
     FETCH_BRAM,
     HOSTED_SECONDS_FILE,
@@ -234,6 +234,40 @@ def real_program_shards(program_nodes: dict[str, str]) -> list[ProgramShard]:
         (tier, f"{SHARD_TITLE_PREFIX}{COMPLEMENT})") for tier in ("bram", "ddr")
     ], complements
     return _program_shards(rows, program_nodes)
+
+
+def test_vector_crypto_seed_runtime_ci_coverage(
+    real_program_shards: list[ProgramShard],
+) -> None:
+    """Keep the profile signatures and ordinary IRQ sweeps in regular CI."""
+    job = workflow_jobs()["test-verilator"]
+    assert job["strategy"]["matrix"] == (
+        "${{ fromJSON(needs.build-docker.outputs.verilator_matrix) }}"
+    )
+    (run_step,) = (
+        step for step in job["steps"] if "PYTEST_MARK" in step.get("env", {})
+    )
+    assert "if" not in run_step
+    assert (
+        'pytest tests/test_run_cocotb.py -m "$PYTEST_MARK" -k "$PYTEST_FILTER"'
+        in " ".join(run_step["run"].split())
+    )
+
+    profiles = {"vec_arch_test_v128", "vec_arch_test_v256"}
+    irq_slices = {
+        f"vec_crypto_irq_test_v{width}_{part}"
+        for width in (128, 256)
+        for part in ("sha512", "aes_sha256")
+    }
+    assert {
+        (shard.tier, shard.name): shard.cases
+        for shard in real_program_shards
+        if shard.name in ("Vector profile checks", "Vector crypto interrupts")
+    } == {
+        ("bram", "Vector profile checks"): profiles,
+        ("bram", "Vector crypto interrupts"): irq_slices,
+        ("ddr", "Vector crypto interrupts"): irq_slices,
+    }
 
 
 @pytest.mark.parametrize("program", ("vec_perf_bench", "vec_perf_bench_shapes"))
@@ -892,6 +926,9 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests C",
         "Unit Tests D",
         "Unit Tests E",
+        "Unit Tests F",
+        "Unit Tests G",
+        "Unit Tests H",
     ]
     assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
     assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
@@ -994,6 +1031,9 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests C",
         "Unit Tests D",
         "Unit Tests E",
+        "Unit Tests F",
+        "Unit Tests G",
+        "Unit Tests H",
     }
     for job in jobs:
         cases = [name for name, matches in selected.items() if matches == [job["name"]]]
@@ -1044,6 +1084,83 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         assert 5 * timeout >= 11 * planned, (job["name"], planned, timeout)
         # Unit coverage is identical in regular and manual toggle runs.
         assert toggle_budgets[job["name"]]["observed_seconds"] == planned
+
+
+def test_physical_map_unit_allowances_cover_measured_time_and_memory() -> None:
+    """Budget the PA56 and relocated-DDR benches from cold coverage runs."""
+    cases = {"dmmu_pa56", "immu_pa56", "ptw_pa56", "ptw_relocated_ddr"}
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    measurement = next(
+        record
+        for record in reversed(budgets["local_measurements"])
+        if cases <= record["measured_seconds"].keys()
+    )
+    multiplier = Decimal(str(measurement["allowance_multiplier"]))
+    assert multiplier >= Decimal("2.2")
+    nodes = {
+        case: f"tests/test_run_cocotb.py::TestUnitTests::test_unit[{case}]"
+        for case in cases
+    }
+    peaks = _cocotb_memory_peaks(list(nodes.values()))
+    for case, node in nodes.items():
+        seconds = Decimal(str(measurement["measured_seconds"][case]))
+        assert seconds > 0, case
+        assert budgets["case_seconds"][case] >= ceil(multiplier * seconds), case
+        peak = peaks[node]
+        observed_peak = measurement["container_memory_peak_bytes"][case]
+        assert peak is not None and 0 < observed_peak <= peak, case
+
+
+def test_directed_unit_regressions_keep_coverage_and_measured_allowances() -> None:
+    """Keep the promoted benches in covered unit jobs and budget both build modes."""
+    cases = {
+        "cluster_alias_redirect",
+        "cluster_alias_two_fetch_progress",
+        "coherence_home_progress_cpu",
+        "cpu_top_memory_errors",
+        "memory_cdc_late_alias_core_reset",
+        "rs_reserve_one",
+        "tomasulo_issue_default",
+        "tomasulo_issue_split",
+        "uart_mmio_repro",
+        "uart_rx_backpressure",
+    }
+    for toggle in (False, True):
+        selected = Counter(
+            case
+            for row in job_matrix(coverage_only=toggle)["include"]
+            if row["mem_config"] == "bram"
+            and "bram" in row["shard"]["coverage"]
+            and row["shard"]["name"].startswith("Unit Tests")
+            for case in registry_tests(row)
+            if case in cases
+        )
+        assert selected == Counter(cases), (toggle, selected)
+
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    measurement = next(
+        record
+        for record in reversed(budgets["local_measurements"])
+        if cases <= record.get("standard_measured_seconds", {}).keys()
+    )
+    multiplier = Decimal(str(measurement["allowance_multiplier"]))
+    assert multiplier >= Decimal("2.2")
+    nodes = {
+        case: f"tests/test_run_cocotb.py::TestUnitTests::test_unit[{case}]"
+        for case in cases
+    }
+    peaks = _cocotb_memory_peaks(list(nodes.values()))
+    for case in cases:
+        covered = Decimal(str(measurement["measured_seconds"][case]))
+        standard = Decimal(str(measurement["standard_measured_seconds"][case]))
+        assert min(covered, standard) > 0, case
+        assert budgets["case_seconds"][case] >= ceil(
+            multiplier * max(covered, standard)
+        ), case
+        peak = peaks[nodes[case]]
+        for mode in ("coverage", "standard"):
+            observed_peak = measurement[f"{mode}_peak_anon_bytes"][case]
+            assert peak is not None and 0 < observed_peak <= peak, (mode, case)
 
 
 def test_store_buffer_unit_configurations() -> None:
@@ -1120,8 +1237,6 @@ def test_shard_time_limits_stay_within_github_and_policy(
 
 def test_home_service_counters_have_an_enabled_ci_owner() -> None:
     """The bench switch, RTL parameter and required XML cases must travel together."""
-    from ci_sim_plan import registry_tests
-
     owners = [
         config
         for row in job_matrix(coverage_only=False)["include"]

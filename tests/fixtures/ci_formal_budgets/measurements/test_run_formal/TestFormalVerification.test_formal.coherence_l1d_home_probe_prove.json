@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_probe_prove]": {
+    "seconds": 73.148,
+    "peak_bytes": 2424492032,
+    "source": "local-l1d-home-proof-split"
+  }
+}

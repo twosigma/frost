@@ -2,7 +2,7 @@
   "assumptions_not_claimed_as_rtl_calibration": [
     "Cache stage timing, insertion-LFSR phase, and pipeline stage latencies are abstractions that require cycle-by-cycle calibration.",
     "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; victim ways are reserved and invalidated at acquisition before Freeze records their addresses, so intervening victim accesses can miss instead of hitting the still-valid RTL victim; the SQ launch interval and C-to-U interval (coherence_release_cycles) are abstractions. Optional L2 lookup occupancy and room sampled on the prefetch agent's home clock constrain admission; home engine scheduling, same-set claim hazards, transport queues, the instruction prefetch table and DMA pause remain outside the model.",
-    "The default DDR endpoint models FROST's single-channel axi_behavioral_memory.sv (LATENCY=80, NUM_SLOTS=max(L2MaxSlots,8)); board DDR4 MIG refresh and bank/row timing require hardware or VIP trace calibration.",
+    "The ModelConfig sweep baseline uses eight L2 fill slots and an 80-cycle behavioral DDR delay. The default endpoint uses NUM_SLOTS=max(L2MaxSlots, 8). DDR4 refresh and bank/row timing require hardware or VIP trace calibration.",
     "Sweep micro-ops are representative pressure patterns, not captured Redis, HTTP, Linux or FaaS execution traces. BRAM CoreMark uses a captured instruction stream but omits wrong-path execution/cache pollution and starts the timed window with empty pipeline/data caches.",
     "The model does not execute the RISC-V ISA, model Sv39 page walks/DMA coherence traffic as workload events, or prove functional RTL equivalence.",
     "The candidate sweep may rank sensitivities, but synthesis/Fmax/area and RTL waveform comparison are required before an RTL change is accepted."
@@ -10,12 +10,12 @@
   "implemented_features": [
     "Binary-bound BRAM CoreMark instruction replay with architectural dependencies, resolved addresses, recorded prediction tiers, decoupled F0/F1 fetch, parcel/metadata capacity, bypass/alignment, PD/ID and decoded queues, and redirect/refill service. Synthetic workloads retain their separate idealized feed.",
     "Binary replay reserves integer issue port 0 for branches and delays consumers of completed live ROB producers through registered allocation-indexed operand repair, including dispatch-cycle CDB delivery; resident CDB matches bypass and retired producers read the architectural register file (reservation_station/README.md; tomasulo_wrapper.sv).",
-    "Explicit CpuTopModel + SocTopModel separation across the 6-bit-ID, 512-bit AXI4 boundary so downstream projects can replace SocTopModel or DdrController independently.",
+    "FrostPipeline uses CpuTopMemoryHierarchy, which connects through SocTopPort across the 6-bit-ID, 512-bit AXI4 boundary. SocTopModel implements that port by default and accepts an independent DdrController.",
     "Two-wide dispatch/retire, bounded ROB/RS/LQ/SQ with MEM_RS release at issue and LQ release at the result, out-of-order load/ALU completion, two-lane CDB contention, and committed stores draining from the SQ into the L1D's store records.",
     "Configurable direct-mapped L0 with fills from memory responses: synthetic defaults use 256 dword entries and one-cycle dependent hits; BRAM calibration uses 512 entries and measured three-cycle dependent hits.",
     "Coherent L1D model with an independent four-cycle hit path, tags-only controller shadows, two-entry hit stream training, request endpoints held through U, attached loads that look up again after installation, stream look-ahead on the highest endpoints, four modeled ordered store records with one lent endpoint (RTL uses eight records and up to three lent endpoints), and victim writebacks frozen during grant installation after the acquisition response, with acquisition credit reserved only for endpoint zero and nonzero grants gated on a free writeback slot.",
     "Separate L1I and L1D caches; 32-byte to 64-byte sector adapter; L2 with reversible tag-folded set-index hashing, L1D store-ordering L2-set checks, and the home's stream prefetch agent; fill ownership; coalescing; writeback slots; write intent; cache-line dirty state.",
-    "Explicit cache lower transaction IDs ({type, slot}), 64-byte single-beat AXI transfers, soc_axi_slave physical address decode (DDR vs. local BRAM/MMIO), and a single-channel 512-bit AXI DDR model matching axi_behavioral_memory.sv.",
+    "Local four-bit L1D {type, slot} ID checks, modeled five-bit L2 transaction IDs, 64-byte single-beat DDR transfers, soc_axi_slave physical address decode, and a single-channel 512-bit AXI DDR model matching axi_behavioral_memory.sv.",
     "Deterministic workload generators, sweep driver, self-tests, and machine-readable bottleneck counters."
   ],
   "model_version": "1.0",
@@ -23,23 +23,27 @@
   "source_proven_facts": [
     {
       "fact": "Platform composition splits cpu_top and soc_top across a single 6-bit-ID, 512-bit (64B) AXI4 master/slave boundary.",
-      "source": "hw/rtl/platform_top.sv:18-21, 316-451; hw/rtl/cpu_top/cpu_memory_fabric.sv:17-26; hw/rtl/soc_top/soc_axi_slave.sv:17-29"
+      "source": "hw/rtl/platform_top.sv:18-21, 430-469; hw/rtl/cpu_top/cpu_memory_fabric.sv:20-26; hw/rtl/soc_top/soc_axi_slave.sv:22-29"
     },
     {
-      "fact": "Two-wide dispatch and commit; 32-entry ROB; 8-entry load and store queues; explicit RS capacities (16 INT RS, 8 MEM RS); 4-bundle decoded queue.",
-      "source": "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv:2241-2263; hw/rtl/cpu_and_mem/cpu/tomasulo/README.md"
+      "fact": "Two-wide dispatch and commit, 32-entry ROB, 8-entry load queue, 16-entry store queue, 16 INT RS entries, 8 MEM RS entries, and a 4-bundle decoded queue.",
+      "source": "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv:2801-2831; hw/rtl/cpu_and_mem/cpu/tomasulo/README.md"
     },
     {
-      "fact": "Production cache parameters in cpu_top are L1I 16 KiB, L1D 128 KiB, L2 2 MiB, four ways, L1D MSHR 8, L2 MSHR 4, L2 WB 2, L2 waiters 2, prefetch enabled.",
-      "source": "hw/rtl/cpu_top/cpu_top.sv:32-45"
+      "fact": "At 410aa8f3e, cpu_top defaulted to four L2 fill slots and soc_top defaulted to 30 cycles of behavioral DDR latency.",
+      "source": "hw/rtl/cpu_top/cpu_top.sv:39; hw/rtl/soc_top/soc_top.sv:35 (410aa8f3e)"
     },
     {
-      "fact": "L1 lines are 32 bytes; L2 and DDR-facing AXI lines are 64 bytes/512 bits; AXI transactions are single beat.",
-      "source": "hw/rtl/cpu_top/cpu_top.sv:45, 709-768; hw/rtl/lib/cache/line_port_axi_bridge.sv:18-24"
+      "fact": "Current cpu_top defaults are L1I 16 KiB, L1D 128 KiB, L2 2 MiB, four ways, eight L1D request endpoints, eight L2 fill slots, two L2 writeback slots and two L2 waiters. L2 prefetch is enabled with distance eight and three in flight.",
+      "source": "hw/rtl/cpu_top/cpu_top.sv:47-60"
     },
     {
-      "fact": "Cache MSHRs reserve their victim way until fill and downstream IDs encode {type,slot}; L1D uses four-bit IDs and L2 uses five-bit IDs (DdrAxiIdBits=5).",
-      "source": "hw/rtl/lib/cache/frost_cache.sv:124-132, 974-982; hw/rtl/lib/cache/frost_cache_hierarchy.sv:45-56; hw/rtl/soc_top/soc_top.sv:395-397"
+      "fact": "L1 lines are 32 bytes and L2 lines are 64 bytes. The DDR-facing AXI port transfers one L2 line in a single beat.",
+      "source": "hw/rtl/cpu_top/cpu_top.sv:60; hw/rtl/soc_top/soc_top.sv:622-625; hw/rtl/soc_top/soc_axi_slave.sv:189-198"
+    },
+    {
+      "fact": "Coherent L1D request identities encode source, port class, slot and epoch separately. Class 0 allows slots 0 through 7. Slot 0 serves the head store and atomics. The coherent L2's five-bit DDR IDs encode fill versus writeback in the high bit and the slot in the low bits.",
+      "source": "hw/rtl/lib/cache/coherence_request_endpoint.sv:88-101, 234-238; hw/rtl/lib/cache/coherence_l1d.sv:20-24, 1822-1827; hw/rtl/lib/cache/coherence_home.sv:3241-3250"
     },
     {
       "fact": "A line-size adapter maps 32-byte L1 sectors into 64-byte L2 lines; L2 supports bounded MSHR waiters and stream prefetching.",
@@ -50,16 +54,12 @@
       "source": "hw/rtl/lib/cache/coherence_l2_index.svh:20-34; hw/rtl/lib/cache/coherence_home_array.sv:131-138; hw/rtl/lib/cache/coherence_l1d.sv:272, 2480-2572; hw/rtl/lib/cache/README.md:897-910"
     },
     {
-      "fact": "soc_axi_slave routes physical DDR addresses [0x8000_0000, +DdrCapacityBytes) to a single 5-bit-ID, 512-bit DDR AXI port (backed in simulation by axi_behavioral_memory with latency=80, NUM_SLOTS=max(L2MaxSlots,8), optional LFSR jitter and reorder) and routes low BRAM/MMIO to a single local port.",
-      "source": "hw/rtl/soc_top/soc_axi_slave.sv:130-238; hw/rtl/soc_top/soc_top.sv:35-39, 396-399, 1396-1430; hw/rtl/lib/cache/axi_behavioral_memory.sv:18-67"
+      "fact": "soc_axi_slave routes physical DDR addresses [0x8000_0000, +DdrCapacityBytes) to a single 5-bit-ID, 512-bit DDR AXI port and routes low BRAM/MMIO to a single local port. Current soc_top defaults to 80 cycles for axi_behavioral_memory, with NUM_SLOTS=max(L2MaxSlots, 8) and optional latency jitter and reordering.",
+      "source": "hw/rtl/soc_top/soc_axi_slave.sv:187-225, 265-273; hw/rtl/soc_top/soc_top.sv:32-39, 622-625, 3401-3414"
     },
     {
       "fact": "The direct-mapped L0 array has a combinational lookup and NormalLqL0Depth=512 dword entries. The registered RS/LQ/result path gives a measured three-cycle resident dependent load; early wakeup can use an idle registered CDB lane.",
       "source": "hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv:18-47; hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv:1926-1928; hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv:43, 2806-2817"
-    },
-    {
-      "fact": "At ade0de67, cpu_top passes L1D_NUM_MSHR=8 request endpoints, L2_NUM_MSHR=8 home fills, L2_PREFETCH=1, L2_PREFETCH_DISTANCE=8 and L2_PREFETCH_INFLIGHT=3; the model's default keeps four L2 miss slots, and a board configuration states eight.",
-      "source": "hw/rtl/cpu_top/cpu_top.sv:41-47 (ade0de67)"
     },
     {
       "fact": "MEM_RS frees an entry when it issues, and the LQ frees an entry when cdb_stage captures its result; an ordinary store marks its ROB entry done at issue, commits, and keeps its SQ entry until the L1D acknowledges its launch.",

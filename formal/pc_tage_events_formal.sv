@@ -15,8 +15,10 @@
  */
 
 // Proves fetch_pc_decoupled's next-PC priority arms (1..13), PC load/hold
-// update, registered TAGE history push/restore events, and registered
-// provider retarget pulses by unbounded induction with zero assumptions.
+// update, registered page-end bit, registered TAGE history push/restore
+// events, and registered provider retarget pulses by unbounded induction with
+// zero assumptions. The harness forms the BTB target's page-end input from the
+// target itself, as fetch_btb_2w does.
 module pc_tage_events_formal #(
     localparam int unsigned XLEN = riscv_pkg::XLEN,
     localparam int unsigned BtbIndexBits = 8,
@@ -59,6 +61,7 @@ module pc_tage_events_formal #(
     input logic [BimBits-3:0] i_btb_even_dir_idx
 );
   logic [XLEN-1:0] o_pc;
+  logic o_pc_page_cross;
   logic o_realign_allowed;
   logic [BimBits-3:0] o_even_dir_idx;
   logic [BtbIndexBits-2:0] o_even_btb_idx;
@@ -116,8 +119,10 @@ module pc_tage_events_formal #(
       .i_btb_en,
       .i_btb_taken,
       .i_btb_target,
+      .i_btb_page_cross(&i_btb_target[11:2]),
       .i_btb_even_dir_idx,
       .o_pc,
+      .o_pc_page_cross,
       .o_realign_allowed,
       .o_pc_tage_lookup(),
       .o_pc_even_btb_idx(o_even_btb_idx),
@@ -190,6 +195,7 @@ module pc_tage_events_formal #(
 
   logic prev_valid_q = 1'b0;
   logic prev_reset_q = 1'b0;
+  logic seen_reset_q = 1'b0;
   logic prev_trap_taken_q = 1'b0;
   logic prev_mret_taken_q = 1'b0;
   logic [XLEN-1:0] prev_boot_q = '0;
@@ -208,6 +214,7 @@ module pc_tage_events_formal #(
   always_ff @(posedge i_clk) begin
     prev_valid_q <= 1'b1;
     prev_reset_q <= i_reset;
+    seen_reset_q <= seen_reset_q || i_reset;
     prev_trap_taken_q <= i_trap_taken;
     prev_mret_taken_q <= i_mret_taken;
     prev_boot_q <= i_boot_addr;
@@ -231,6 +238,9 @@ module pc_tage_events_formal #(
     p_npc_sel_matches_ref : assert (o_npc_sel == ref_sel);
     p_update_en_matches_ref : assert (o_pc_update_en == ref_update_en);
     p_next_pc_matches_ref : assert (o_next_pc == ref_next_pc);
+    // From the first reset on, the registered page-end bit equals the test of
+    // the registered PC.
+    if (seen_reset_q) p_page_cross_tracks_pc : assert (o_pc_page_cross == (&o_pc[11:2]));
 
     if (prev_valid_q) begin
       p_pc_register_matches_ref : assert (o_pc == (prev_reset_q ? prev_boot_q : prev_next_pc_q));
@@ -290,6 +300,8 @@ module pc_tage_events_formal #(
       cover (!prev_reset_q && prev_sel_q[8] && o_tage_hist_push && !o_fetch_redirect);
       c_seq_arm13 :
       cover (!prev_reset_q && prev_sel_q[13] && !o_tage_hist_push && !o_fetch_redirect);
+      c_page_cross_seq_arm13 : cover (!prev_reset_q && prev_sel_q[13] && o_pc_page_cross);
+      c_page_cross_btb_arm8 : cover (!prev_reset_q && prev_sel_q[8] && o_pc_page_cross);
       c_collapsed_boundary_retarget_arm7 :
       cover (!prev_reset_q && prev_sel_q[7] && o_fetch_cached_retarget && !o_fetch_redirect);
       c_collapsed_boundary_retarget_arm8 :

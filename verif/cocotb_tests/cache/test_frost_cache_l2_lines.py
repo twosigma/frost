@@ -30,6 +30,7 @@ from collections.abc import Iterable
 from typing import Any
 
 import cocotb
+from cocotb.handle import Force, Release
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 from cocotb_tests.cache.line_scoreboard import drained, ports
@@ -82,9 +83,9 @@ WRITE_FILL_BASE = BASE_ADDR + 0xE40000
 WRITE_WAIT_BASE = BASE_ADDR + 0xE80000
 VICTIM_BASE = BASE_ADDR + 0xEC0000
 
-# Most bursts of misses test_outstanding_misses_across_both_halves fires
-# before it fails.
+# Burst counts for the DDR timing retries and the controlled overlap check.
 MAX_MISS_BURSTS = 16
+OVERLAP_MISS_BURSTS = 3
 
 
 async def _setup(dut: Any) -> None:
@@ -903,21 +904,48 @@ async def test_l2_orders_both_halves_in_acceptance_order(dut: Any) -> None:
     lq.stop()
 
 
+async def _require_burst_overlap(
+    dut: Any, mon: AxiMonitor, burst: int, want_outstanding: int
+) -> None:
+    """Require the burst's reads to overlap before the first DDR response."""
+    assert not mon.outstanding_reads, f"undrained AXI reads before burst {burst}"
+    completed = len(mon.read_done)
+    pick = dut.main_memory.rd_pick_valid
+    max_stall = int(dut.main_memory.max_stall.value)
+    await FallingEdge(dut.i_clk)
+    # Delay response selection while the DDR accepts addresses normally.
+    pick.value = Force(0)
+    dut.i_down_hold.value = 0
+    try:
+        # Each AR can be stalled for up to max_stall cycles.
+        for _ in range(60 + want_outstanding * max_stall):
+            await RisingEdge(dut.i_clk)
+            if len(mon.outstanding_reads) >= want_outstanding:
+                break
+        assert len(mon.read_done) == completed, "DDR replied in the overlap window"
+        outstanding = len(mon.outstanding_reads)
+        assert outstanding >= want_outstanding, (
+            f"miss burst {burst}: {outstanding} reads outstanding before any DDR "
+            f"response, expected at least {want_outstanding}"
+        )
+    finally:
+        await FallingEdge(dut.i_clk)
+        pick.value = Release()
+
+
 @cocotb.test()
 @drained
 async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
-    """Many misses on both halves of many lines are in flight at the AXI port.
+    """Check read overlap, completion order, IDs and data across both halves.
 
-    Every port issues misses while the bridge is held, then the bridge is
-    released. The AXI side must see several reads outstanding at once and,
-    when the memory model reorders (MEM_REORDER=1), responses out of request
-    order. Every response carries its own id and its own half.
+    Every port issues misses while the bridge is held. With normal DDR timing,
+    the bench tries up to MAX_MISS_BURSTS bursts on fresh lines. The AXI port
+    must reach the occupancy floor and, with MEM_REORDER=1, see an out-of-order
+    completion. ARREADY stalls and response delays can change which bursts
+    exhibit either condition.
 
-    One burst need not show both, depending on the model's pseudo-random
-    timing: ARREADY stalls can hold back the fourth read until the first has
-    returned, and reads issued a few cycles apart can complete in order. The
-    burst repeats on new lines, up to MAX_MISS_BURSTS times, until both have
-    been seen.
+    Each controlled burst must reach the occupancy floor before DDR can
+    select a response. Every response carries its own ID and its own half.
     """
     await _setup(dut)
     lq = LoadQueueStub(dut)
@@ -934,7 +962,8 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
     assert int(dut.MEM_REORDER.value) == reorder
     want_outstanding = min(num_mshr, 4)
     cols = {port: _Collector(dut, port) for port in ("up", "iup", "wup", "dma")}
-    for burst in range(MAX_MISS_BURSTS):
+
+    async def run_burst(burst: int, *, require_overlap: bool = False) -> None:
         lines = [OOO_BASE + (3 + 20 * burst + 2 * i) * L2_LINE_BYTES for i in range(10)]
         for i, line in enumerate(lines):
             _ddr_put_line(dut, model, line, _burst_line(burst, i))
@@ -954,10 +983,16 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
         for port, req_id, addr in plan:
             await _fire(dut, port, write=False, addr=addr, req_id=req_id)
         await _settle(dut, 60)
-        await _hold(dut, 0)
+        if require_overlap:
+            await _require_burst_overlap(dut, mon, burst, want_outstanding)
+        else:
+            await _hold(dut, 0)
         for port, req_id, addr in plan:
             got = (await cols[port].wait_for(req_id))[1]
             assert got == model.read_line(addr), f"{port} id {req_id} @0x{addr:08x}"
+
+    for burst in range(MAX_MISS_BURSTS):
+        await run_burst(burst)
         if mon.max_outstanding_reads >= want_outstanding and (
             mon.out_of_order_reads or not reorder
         ):
@@ -967,6 +1002,8 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
     )
     if reorder:
         assert mon.out_of_order_reads > 0, "no read completed out of order"
+    for burst in range(MAX_MISS_BURSTS, MAX_MISS_BURSTS + OVERLAP_MISS_BURSTS):
+        await run_burst(burst, require_overlap=True)
     for col in cols.values():
         col.stop()
     await mon.assert_clean()

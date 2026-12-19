@@ -120,6 +120,7 @@ module coherence_l1d #(
     output logic o_atomic_live,
     output logic [STORE_RECORDS-1:0] o_block_valid,
     output logic [STORE_RECORDS-1:0][ADDR_WIDTH-1:0] o_block_addr,
+    output logic [STORE_RECORDS-1:0][7:0] o_block_word_mask,
     // Protection covers request presentation as well as acceptance.
     input logic i_atomic_protected,
     input logic i_sc_valid,
@@ -295,6 +296,7 @@ module coherence_l1d #(
   logic [STORE_RECORDS-1:0] store_valid, store_sealed, store_acquired, store_checked_q;
   logic [STORE_RECORDS-1:0][ADDR_WIDTH-1:0] store_addr;
   logic [255:0] store_head_data;
+  logic [STORE_RECORDS-1:0][7:0] store_word_mask;
   logic [31:0] store_head_mask, store_read_mask;
   logic [TAG_BITS-1:0] store_head_tag;
   logic [STORE_RECORDS-1:0][5:0] store_contributors;
@@ -1433,6 +1435,7 @@ module coherence_l1d #(
       .i_acquire_ep(acq_ep_q),
       .i_acquire_pair(pair_acquire_q),
       .i_merge_claim(merge_claim),
+      .i_head_miss(pending_q && pending_miss_q),
       .i_read_index(store_selected_q),
       .o_ready(store_credit),
       .o_done(store_ack),
@@ -1443,6 +1446,7 @@ module coherence_l1d #(
       .o_sealed(store_sealed),
       .o_acquired(store_acquired),
       .o_addr(store_addr),
+      .o_block_word_mask(store_word_mask),
       .o_head_data(store_head_data),
       .o_head_mask(store_head_mask),
       .o_read_mask(store_read_mask),
@@ -1507,6 +1511,8 @@ module coherence_l1d #(
   assign o_twin_push_addr = store_twin_addr;
   assign o_write_inflight = store_ack || atomic_write_q;
   assign o_write_done = store_ack || atomic_done_q;
+  assign o_block_word_mask = {store_word_mask[STORE_RECORDS-1:1],
+                              atomic_q ? 8'hff : store_word_mask[0]};
   assign o_block_valid = atomic_q ? {{(STORE_RECORDS - 1) {1'b0}}, 1'b1} : store_valid;
   // Holder zero tracks store_addr[0] whenever no atomic owns it. Updating on
   // any push while record 0 is next and free matches coherence_store_buffer's
@@ -3646,8 +3652,35 @@ module coherence_l1d #(
       path_addr_q <= i_address;
     end
   end
-  // Stage 1 uses read_select's registered store matches for the offered
-  // slot. Compare the other sectors in parallel with their validity checks.
+  // Only an initial hit-port lookup may pass a disjoint partial store.
+  // Sample the masks with the request. A simultaneous store or zero twin
+  // may change them on that edge, so retain sector exclusion in that case
+  // and on any retry. Controller reads, attachments and merges keep their
+  // sector interlocks, including after a hit-port miss.
+  function automatic logic blocks_load(input logic [7:0] mask, input logic [4:0] addr,
+                                       input logic [2:0] size);
+    case (size)
+      3'd0: blocks_load = mask[addr[4:2]];
+      3'd1: blocks_load = addr[0] || mask[addr[4:2]];
+      3'd2: blocks_load = |addr[1:0] || mask[addr[4:2]];
+      3'd3: blocks_load = |addr[2:0] || |mask[{addr[4:3], 1'b0}+:2];
+      default: blocks_load = 1'b1;
+    endcase
+  endfunction
+  logic [STORE_RECORDS-1:0] path_conflict;
+  logic path_clear_q;
+  for (genvar s = 0; s < STORE_RECORDS; s++) begin : gen_path_conflict
+    assign path_conflict[s] = store_valid[s] &&
+        i_address[5+:RdBlockBits] == store_addr[s][5+:RdBlockBits] &&
+        blocks_load(store_word_mask[s], i_address[4:0], i_read_size);
+  end
+  // Isolate the early store-conflict check so i_read_valid enters only the
+  // final LUT feeding path_clear_q.
+  (* keep = "true" *) wire path_conflict_free;
+  assign path_conflict_free = !store_push && !store_twin_alloc && !(|path_conflict);
+  always_ff @(posedge i_clk) path_clear_q <= i_read_valid && path_conflict_free;
+
+  // These sector holds apply to both initial and retained offers.
   // A retained offer can outlive the lower zero write. Its upper sector
   // stays blocked even before the store buffer allocates the twin.
   (* keep = "true" *) logic [3:0] path_sector_match;
@@ -3656,7 +3689,7 @@ module coherence_l1d #(
     for (int slot = 0; slot < 2; slot++)
       path_sector_match[1+slot] = path_addr_q[5+:18] == wb_addr[slot][5+:18];
     path_sector_match[3] = path_addr_q[5+:18] == store_twin_addr[5+:18];
-    path_blocked = rd_store_blocked[path_id_q] ||
+    path_blocked = (rd_store_blocked[path_id_q] && !path_clear_q) ||
         |(path_sector_match & {store_twin_pending, wb_live, atomic_q});
   end
   // Stage-1 early same-line attachment: while the controller is busy
@@ -3687,7 +3720,7 @@ module coherence_l1d #(
     end
   end
   assign path_attach = Multi && path_req_q && active && phase_q != Idle &&
-      !probe_valid_q && !rd_owned[path_id_q] && !path_blocked &&
+      !probe_valid_q && !rd_owned[path_id_q] && !path_blocked && !rd_store_blocked[path_id_q] &&
       !(operation_q == ReadOp && path_id_q == selected_read_q) &&
       ((|path_attach_match) || path_acquire_match);
   assign path_attach_slots = path_attach ? 8'd1 << path_id_q : 8'd0;
@@ -5737,8 +5770,8 @@ module coherence_l1d #(
 `endif
 `ifdef L1D_ZERO_SCHEDULE
   // A scalar store makes the first zero's lower sector a Modified hit. Hold
-  // its twin's grant until the buffer is full with that twin, conflicting
-  // scalar stores and a lower zero awaiting its twin.
+  // its twin's grant while scalar stores to successive lines in the same page
+  // retain deep credit and fill the buffer up to a lower zero awaiting its twin.
   // Only public inputs are constrained; the controller and arrays run from reset.
   (* anyconst *) logic f_wrap_same;
   logic [StoreCountBits-1:0] f_wrap_writes_q;
@@ -5806,11 +5839,11 @@ module coherence_l1d #(
     assign f_wrap_c_addr[ep] = c.addr;
     assign f_wrap_c_tid[ep] = c.tid;
   end
-  assign f_wrap_target = ADDR_WIDTH'(f_wrap_same ? 32'h80000000 : 32'h800000c0);
+  assign f_wrap_target = ADDR_WIDTH'(f_wrap_same ? 32'h80000000 : 32'h800001c0);
   always_comb begin
     f_wrap_address = f_wrap_writes_q <= StoreCountBits'(1) ? ADDR_WIDTH'(32'h80000000) :
         f_wrap_writes_q < StoreCountBits'(STORE_RECORDS) ?
-        ADDR_WIDTH'(32'h80000000) + (ADDR_WIDTH'(f_wrap_writes_q - StoreCountBits'(1)) << 19) :
+        ADDR_WIDTH'(32'h80000000) + (ADDR_WIDTH'(f_wrap_writes_q - StoreCountBits'(1)) << 6) :
         f_wrap_target;
     f_wrap_write = active && store_launch_ready_q &&
         f_wrap_writes_q < StoreCountBits'(STORE_RECORDS + 1) &&
@@ -5997,9 +6030,13 @@ module coherence_l1d #(
     for (int slot = 0; slot < 8; slot++) begin
       for (int holder = 0; holder < STORE_RECORDS; holder++) begin
         f_answer_hold_at_alloc[slot] |= o_block_valid[holder] &&
-            i_address[5+:MergeBlockBits] == o_block_addr[holder][5+:MergeBlockBits];
+            i_address[5+:MergeBlockBits] == o_block_addr[holder][5+:MergeBlockBits] &&
+            (i_read_kind != ReadLoad ||
+             blocks_load(o_block_word_mask[holder], i_address[4:0], i_read_size));
         f_answer_hold_now[slot] |= o_block_valid[holder] &&
-            rd_addr_q[slot][5+:MergeBlockBits] == o_block_addr[holder][5+:MergeBlockBits];
+            rd_addr_q[slot][5+:MergeBlockBits] == o_block_addr[holder][5+:MergeBlockBits] &&
+            (rd_kind_q[slot] != ReadLoad ||
+             blocks_load(o_block_word_mask[holder], rd_addr_q[slot][4:0], rd_size_q[slot]));
       end
       for (int wb_slot = 0; wb_slot < 2; wb_slot++) begin
         f_answer_hold_at_alloc[slot] |= wb_live[wb_slot] &&
@@ -6069,7 +6106,8 @@ module coherence_l1d #(
       // answer; every other completion falls outside probe service.
       p_answer_probe_order : assert ((f_answer_completion & ~f_answer_src[3]) == '0 ||
           (!probe_valid_q && cut_phase_q == CutIdle));
-      p_answer_store_order : assert ((f_answer_completion & f_answer_held_q) == '0);
+      p_answer_store_order : assert ((f_answer_completion & f_answer_held_q) == '0 &&
+          !(path_take && f_answer_hold_now[path_id_q]));
       p_answer_merge_sector : assert (f_answer_bad_merge == '0);
       p_answer_merge_row : assert (merge_hit_slots == '0 ||
           (array_hit && array_data_valid && !shadow_q &&
@@ -7065,10 +7103,11 @@ module coherence_l1d #(
 `ifndef STREAM_UNBOUNDED_PROOF
   logic f_store_block_addr_ok;
   always_comb begin
-    f_store_block_addr_ok = 1'b1;
+    f_store_block_addr_ok = !atomic_q || &o_block_word_mask[0];
     for (int holder = 0; holder < STORE_RECORDS; holder++)
       if (store_valid[holder])
-        f_store_block_addr_ok &= (o_block_addr[holder] == store_addr[holder]);
+        f_store_block_addr_ok &= o_block_addr[holder] == store_addr[holder] &&
+            o_block_word_mask[holder] == store_word_mask[holder];
   end
 `endif
   always_ff @(posedge i_clk) begin
@@ -8202,7 +8241,9 @@ module coherence_l1d #(
         p_ps_req_valid : assert (rd_valid_q[path_id_q] && !rd_ready_q[path_id_q] &&
             rd_kind_q[path_id_q] == ReadLoad && !rd_wait_q[path_id_q]);
         p_ps_req_distinct : assert (!f_ps_stages[path_id_q]);
-        p_ps_req_merge : assert (!merge_sector_q[path_id_q]);
+        // A non-read lookup can retain a refused offer and sample its sector.
+        // Only reads use the match, and Lookup refreshes it before LookupWait.
+        if (operation_q == ReadOp) p_ps_req_merge : assert (!merge_sector_q[path_id_q]);
       end
       p_ps_not_owned : assert ((f_ps_stages & rd_owned_q) == '0);
       p_ps_not_wait : assert ((f_ps_stages & rd_wait_q) == '0);

@@ -17,7 +17,8 @@
 Check every TKEEP termination lane, TX checksum and segmentation metadata,
 abort signalling, MAC sideband controls and counters, and RESET restart pulses.
 Trace ring progress, completions and interrupts after descriptor and status
-errors, and check TX readiness loss around the final merge transfer.
+errors. Check open-chain TX ring restart and TX readiness loss around stalled
+MAC offers and the final merge transfer.
 """
 
 from collections import deque
@@ -197,21 +198,26 @@ class _AxisMacModel:
             elif self._limit_busy > 0:
                 self._limit_busy -= 1
 
-            if tx_ready and int(dut.o_mac_tx_tvalid.value):
+            if not (int(dut.i_mac_ready.value) & 1):
+                # A TX-domain reset discards the unfinished frame in the MAC FIFO.
+                tx_buf.clear()
+                tx_csum_first = None
+            elif tx_ready and int(dut.o_mac_tx_tvalid.value):
                 keep = int(dut.o_mac_tx_tkeep.value)
                 assert keep in {0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F, 0x7F, 0xFF}, (
                     f"non-contiguous TX tkeep: {hex(keep)}"
                 )
                 nbytes = keep.bit_count()
+                abort = bool(int(dut.o_mac_tx_tuser.value))
                 csum = int(dut.o_mac_tx_csum.value)
+                # A closing abort beat needs no checksum metadata.
                 if tx_csum_first is None:
                     tx_csum_first = csum
-                else:
+                elif not abort:
                     assert csum == tx_csum_first, "TX csum changed mid-frame"
                 word = int(dut.o_mac_tx_tdata.value).to_bytes(8, "little")
                 tx_buf.extend(word[:nbytes])
                 last = bool(int(dut.o_mac_tx_tlast.value))
-                abort = bool(int(dut.o_mac_tx_tuser.value))
                 if last or abort:
                     frame_bytes = bytes(tx_buf)
                     self.tx_frames.append((frame_bytes, tx_csum_first, abort))
@@ -1134,6 +1140,156 @@ async def test_tx_read_error_closes_stalled_prefix(dut: Any) -> None:
     ]
     assert await bench.reports() == (IRQ_TX | IRQ_DESC_ERR, 1, 3)
     assert await bench.tx_counters() == (3, len(prefix) + LINE + 60, 1, 0)
+    bench.stop()
+
+
+@cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
+@cocotb.parametrize(prefix_len=[5, 13], restart=[False, True])
+async def test_tx_disable_with_open_frame(
+    dut: Any, prefix_len: int, restart: bool
+) -> None:
+    """Rebasing discards a partial beat and closes only a prefix seen by the MAC."""
+    bench = _RingBench(dut, tx=True)
+    await bench.start()
+    prefix = bytes(range(prefix_len))
+    await bench.send_tx(prefix, FIRST)
+    assert await bench.wait_desc(TX_RING, 0) == DONE
+    await bench.wr(CTRL, 0)
+    # An incomplete chain must allow a BASE write even if LAST is never posted.
+    await bench.wait_status(ST_TX_IDLE, ST_TX_IDLE)
+    assert await bench.rd(TX_HEAD) == 1
+    if restart:
+        ring = TX_RING + 0x8000
+        bench.dma.allocating_ranges.append((ring, ring + 64))
+        bench.mac.hold_tx = True
+        await bench.wr(TX_BASE, ring)
+        assert await bench.rd(TX_HEAD) == await bench.rd(TX_TAIL) == 0
+        if prefix_len >= 8:
+            assert int(dut.o_mac_tx_tvalid.value) and int(dut.o_mac_tx_tuser.value)
+            assert not (await bench.rd(STATUS) & ST_TX_IDLE)
+        bench.mac.hold_tx = False
+        bench.mem.write_bytes(TX_BUF, _PLAIN)
+        post_desc(bench.mem, ring, 0, TX_BUF, FIRST | LAST | len(_PLAIN))
+        await bench.wr(TX_TAIL, 1)
+        await bench.wr(CTRL, CTRL_TX_EN)
+        assert await bench.wait_desc(ring, 0) == DONE
+        expected = [(prefix[:8] + b"\0", 0, True)] if prefix_len >= 8 else []
+        expected.append((_PLAIN, 0, False))
+    else:
+        await bench.wr(CTRL, CTRL_TX_EN)
+        await bench.send_tx(_PLAIN, LAST)
+        assert await bench.wait_desc(TX_RING, 1) == DONE
+        expected = [(prefix + _PLAIN, 0, False)]
+    await bench.wait_status(ST_TX_IDLE, ST_TX_IDLE)
+    assert bench.mac.tx_frames == expected
+    assert await bench.tx_counters() == (2, prefix_len + len(_PLAIN), 0, 0)
+    bench.stop()
+
+
+def _mac_tx_offer(dut: Any) -> tuple[int, int, int, int, int, int]:
+    return (
+        int(dut.o_mac_tx_tvalid.value),
+        int(dut.o_mac_tx_tdata.value),
+        int(dut.o_mac_tx_tkeep.value),
+        int(dut.o_mac_tx_tlast.value),
+        int(dut.o_mac_tx_tuser.value),
+        int(dut.o_mac_tx_csum.value),
+    )
+
+
+@cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
+@cocotb.parametrize(lose_ready=[False, True])
+async def test_tx_restart_with_open_segmented_frame(dut: Any, lose_ready: bool) -> None:
+    """Rebase a partial TCP segmentation chain and accept or cancel its held abort."""
+    bench = _RingBench(dut, tx=True)
+    await bench.start()
+    pkt = Packet(random.Random(17), payload_len=66, mss=32)
+    segment = pkt.segments()[0]
+    # FIRST supplies the header and a few payload bytes, with no LAST posted.
+    prefix = pkt.frame[: pkt.hdr_len + 3]
+    bench.mac.hold_tx = True
+    post_desc(
+        bench.mem,
+        TX_RING,
+        0,
+        (len(pkt.payload) << 16) | pkt.mss,
+        PARAM | ((pkt.l4 // 2) << 19) | ((pkt.tcp_hl // 4) << 26),
+    )
+    bench.mem.write_bytes(TX_BUF, prefix)
+    post_desc(bench.mem, TX_RING, 1, TX_BUF, FIRST | len(prefix))
+    await bench.wr(TX_TAIL, 2)
+    assert await bench.wait_desc(TX_RING, 0) == DONE
+    assert await bench.wait_desc(TX_RING, 1) == DONE
+    await bench.wr(CTRL, 0)
+
+    if not int(dut.o_mac_tx_tvalid.value):
+        await with_timeout(RisingEdge(dut.o_mac_tx_tvalid), 128 * CORE_PS, "ps")
+    await RisingEdge(dut.i_clk)
+    first_offer = (
+        1,
+        int.from_bytes(segment[:8], "little"),
+        0xFF,
+        0,
+        0,
+        pkt.csum_request(),
+    )
+    assert _mac_tx_offer(dut) == first_offer
+    assert not int(dut.i_mac_tx_tready.value)
+    assert not (await bench.rd(STATUS) & ST_TX_IDLE)
+    ring = TX_RING + 0x8000
+    await bench.wr(TX_BASE, ring)
+    assert await bench.rd(TX_BASE) == TX_RING
+    assert await bench.rd(TX_HEAD) == await bench.rd(TX_TAIL) == 2
+    assert _mac_tx_offer(dut) == first_offer
+
+    # With the header beats accepted, the open chain can be idle between descriptors.
+    bench.mac.hold_tx = False
+    await bench.wait_status(ST_TX_IDLE, ST_TX_IDLE)
+    assert not bench.mac.tx_frames
+    bench.mac.hold_tx = True
+    bench.dma.allocating_ranges.append((ring, ring + 2 * LINE))
+    await bench.wr(TX_BASE, ring)
+    assert await bench.rd(TX_BASE) == ring
+    assert await bench.rd(TX_HEAD) == await bench.rd(TX_TAIL) == 0
+    abort_offer = (1, 0, 1, 1, 1, 0)
+    assert _mac_tx_offer(dut) == abort_offer
+    assert not (await bench.rd(STATUS) & ST_TX_IDLE)
+
+    new_buf = TX_BUF + 0x1000
+    bench.mem.write_bytes(new_buf, _PLAIN)
+    post_desc(bench.mem, ring, 0, new_buf, FIRST | LAST | len(_PLAIN))
+    await bench.wr(CTRL, CTRL_TX_EN)
+    await bench.doorbell(1, ring)
+    for _ in range(8):
+        await RisingEdge(dut.i_clk)
+        assert _mac_tx_offer(dut) == abort_offer
+        assert not int(dut.i_mac_tx_tready.value)
+    assert await bench.rd(TX_HEAD) == 0
+
+    expected = []
+    if lose_ready:
+        # Lose domain READY with AXI4-Stream TREADY still deasserted.
+        bench.mac.ready_bits &= ~1
+        await bench.wait_status(ST_TX_READY | ST_TX_IDLE, ST_TX_IDLE)
+        assert not int(dut.o_mac_tx_tvalid.value)
+        assert not bench.mac.tx_frames and await bench.rd(CTRL) == 0
+        assert await bench.rd(TX_HEAD) == 0 and await bench.rd(TX_TAIL) == 1
+        bench.mac.ready_bits |= 1
+        await bench.wait_status(ST_TX_READY, ST_TX_READY)
+        assert not int(dut.o_mac_tx_tvalid.value), "cancelled abort was offered again"
+        await bench.wr(CTRL, CTRL_TX_EN)
+    else:
+        # The accepted beats include the rewritten header and two payload bytes.
+        sent = segment[: len(prefix) // 8 * 8]
+        expected.append((sent + b"\0", pkt.csum_request(), True))
+    bench.mac.hold_tx = False
+    assert await bench.wait_desc(ring, 0) == DONE
+    await bench.wait_status(ST_TX_IDLE, ST_TX_IDLE)
+    assert await bench.rd(TX_HEAD) == await bench.rd(TX_TAIL) == 1
+    assert bench.mac.tx_frames == expected + [(_PLAIN, 0, False)]
+    assert [desc_status(bench.mem, TX_RING, slot) for slot in (0, 1)] == [DONE, DONE]
+    assert await bench.tx_counters() == (3, len(prefix) + len(_PLAIN), 0, 0)
+    assert not (await bench.rd(IRQ_STATUS) & IRQ_DESC_ERR)
     bench.stop()
 
 

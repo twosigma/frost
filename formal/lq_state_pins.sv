@@ -61,7 +61,8 @@ module lq_state_pins (
     input logic [7:0] launch,
     input logic [7:0] invalidate,
     input logic [7:0] probe,
-    input logic [7:0] is_lr
+    input logic [7:0] is_lr,
+    input logic launch_conflict
 );
   lq_portable p (.*);
   lq_pin_side x (.*);
@@ -91,12 +92,22 @@ module lq_state_pins (
   end
 
   // Hold a nonzero SQ index while a probe sets slot 0's invalid bit
-  // and a cached launch clears slot 1's sticky bit on the same edge.
+  // and a cached launch without a fill conflict clears slot 1's sticky bit
+  // on the same edge.
   logic collision = 0;
   always @(posedge i_clk) begin
     collision <= reset_seen && i_rst_n && !i_flush_all && payload_seen && !take &&
         p_control[0] && p_payload[2:0] != 0 && p_flags[1:0] == 2'b10 &&
-        launch == 8'h02 && probe == 8'h01 && invalidate == 0;
+        launch == 8'h02 && probe == 8'h01 && invalidate == 0 && !launch_conflict;
     cover (collision && p_flags[1:0] == 2'b01);
+  end
+
+  // A cached launch with a fill conflict sets its slot's invalid bit
+  // instead of clearing it, with no probe or invalidation on the same edge.
+  logic seeded = 0;
+  always @(posedge i_clk) begin
+    seeded <= reset_seen && i_rst_n && !i_flush_all && p_flags[1:0] == 2'b00 &&
+        launch == 8'h02 && probe == 0 && invalidate == 0 && launch_conflict;
+    cover (seeded && p_flags[1:0] == 2'b10);
   end
 endmodule

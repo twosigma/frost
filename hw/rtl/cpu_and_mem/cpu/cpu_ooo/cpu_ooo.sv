@@ -95,6 +95,7 @@ module cpu_ooo #(
     input logic i_coherent_sc_pending = 1'b0,
     input logic i_coherent_atomic_live = 1'b0,
     input logic [7:0] i_coherent_block_valid = '0,
+    input logic [7:0][7:0] i_coherent_block_word_mask = '1,
     input logic [7:0][riscv_pkg::XLEN-1:0] i_coherent_block_addr = '0,
     input logic i_coherent_cut_hold = 1'b0,
     output logic o_coherent_sc_valid,
@@ -2949,6 +2950,7 @@ module cpu_ooo #(
       .i_coherent_sc_pending(i_coherent_sc_pending),
       .i_coherent_atomic_live(i_coherent_atomic_live),
       .i_coherent_block_valid(i_coherent_block_valid),
+      .i_coherent_block_word_mask(i_coherent_block_word_mask),
       .i_coherent_block_addr(i_coherent_block_addr),
       .i_coherent_store_push(coherent_store_push),
       .i_coherent_store_push_addr(i_coherent_twin_push ? i_coherent_twin_push_addr :
@@ -4096,15 +4098,20 @@ module cpu_ooo #(
       (rob_commit.csr_addr == riscv_pkg::CsrMie || rob_commit.csr_addr == riscv_pkg::CsrSie);
   assign csr_irq_possible = (csr_priv != riscv_pkg::PrivM || csr_mstatus_mie_direct) &&
       ((|csr_mie) || csr_irq_enable_write);
+  // Precompute the set and extend terms so late trap_drain_wait enters at the
+  // final gate into csr_irq_dispatch_hold_q.
+  (* keep = "true" *) logic csr_irq_hold_set;
+  (* keep = "true" *) logic csr_irq_hold_extend;
+  // IMSIC file writes and claims need one more priority sample.
+  assign csr_irq_hold_set = csr_commit_fire ? (interrupt_pending || csr_irq_possible) :
+      (imsic_irq_update_q && (csr_irq_dispatch_hold_q || interrupt_pending));
+  // Only the trap unit can extend the hold through arming and store drain.
+  assign csr_irq_hold_extend = !csr_commit_fire && !imsic_irq_update_q &&
+      (csr_irq_update_q || csr_irq_dispatch_hold_q);
+
   always_ff @(posedge i_clk) begin
     if (rst_self || flush_all) csr_irq_dispatch_hold_q <= 1'b0;
-    else if (csr_commit_fire) csr_irq_dispatch_hold_q <= interrupt_pending || csr_irq_possible;
-    // IMSIC file writes and claims need one more priority sample.
-    else if (imsic_irq_update_q)
-      csr_irq_dispatch_hold_q <= csr_irq_dispatch_hold_q || interrupt_pending;
-    // Only the trap unit can extend the hold through arming and store drain.
-    else
-      csr_irq_dispatch_hold_q <= (csr_irq_update_q || csr_irq_dispatch_hold_q) && trap_drain_wait;
+    else csr_irq_dispatch_hold_q <= csr_irq_hold_set || (csr_irq_hold_extend && trap_drain_wait);
   end
 
   always_ff @(posedge i_clk) begin
@@ -6854,6 +6861,78 @@ module cpu_ooo #(
       .o_dbg_park_exception(dbg_park_exception),
       .o_stall_for_wfi()  // WFI stall handled at ROB head
   );
+
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  // A live, armed interrupt or debug request must take or let the head
+  // retire once the drain and any admitted work have been serviced. Watch
+  // the pre-shield request and the service state independently of the
+  // shield outputs so a shield stuck after service still counts.
+  localparam int unsigned ArmedInterruptWatchdogCycles = 4096;
+  int unsigned armed_interrupt_wait_cycles;
+  logic armed_scalar_work_q, armed_scalar_served;
+  logic armed_assist_served, armed_vector_served;
+
+  // Track scalar admission from the requests and pre-arm drain history.
+  // A deferred atomic owes no result. An unprotected younger instruction
+  // also has no bearing on whether the take should follow.
+  always_ff @(posedge i_clk) begin
+    if (!reset_seen_q || rst_self || lq_router_flush_all || rob_commit_valid_raw)
+      armed_scalar_work_q <= 1'b0;
+    else if (!int_take_armed && !step_done_q && head_valid &&
+             (rob_head_is_amo ? !atomic_drain_wait_q :
+              (lq_device_request_pending || uncached_store_pending)))
+      armed_scalar_work_q <= 1'b1;
+  end
+
+  assign armed_scalar_served = !armed_scalar_work_q || trap_unit_inst.exception_pending ||
+      (u_tomasulo.u_rob.head_stored_ready && !u_tomasulo.u_rob.commit_stall_for_retire);
+  if (MISALIGNED_HW) begin : gen_armed_watchdog_assist
+    assign armed_assist_served = (gen_misaligned.engine.state_q == gen_misaligned.engine.S_IDLE) ||
+        (gen_misaligned.engine.state_q == gen_misaligned.engine.S_FINISH);
+  end else begin : gen_armed_watchdog_no_assist
+    assign armed_assist_served = 1'b1;
+  end
+  if (VECTOR) begin : gen_armed_watchdog_vector
+    assign armed_vector_served = !gen_vector_unit.u_vec_unit.u_head_mmu.fatal_q &&
+        (gen_vector_unit.u_vec_unit.u_head_mmu.state_q ==
+         gen_vector_unit.u_vec_unit.u_head_mmu.HM_IDLE);
+  end else begin : gen_armed_watchdog_no_vector
+    assign armed_vector_served = 1'b1;
+  end
+
+  // The simulation budget covers consecutive samples with a live pick and
+  // service available. Give external responses, source changes and pipeline
+  // recovery time to settle before starting a new window.
+  always_ff @(posedge i_clk) begin
+    if (!reset_seen_q || rst_self || i_fatal_stop || !int_take_armed ||
+        !trap_unit_inst.interrupt_request || !sq_committed_empty_for_trap ||
+        trap_taken || rob_commit_valid_raw || fence_class_quiesce ||
+        flush_en || lq_router_flush_all || coherent_retire_hold ||
+        !armed_scalar_served || !armed_assist_served || !armed_vector_served) begin
+      armed_interrupt_wait_cycles <= 0;
+    end else if (armed_interrupt_wait_cycles < ArmedInterruptWatchdogCycles) begin
+      armed_interrupt_wait_cycles <= armed_interrupt_wait_cycles + 1;
+`ifdef FROST_SIM_ASSERTIONS
+      assert (armed_interrupt_wait_cycles != ArmedInterruptWatchdogCycles - 1)
+      else
+        $error(
+            "cpu_ooo: armed interrupt stalled for %0d serviced cycles head=%h D/M/S=%b%b%b dev=%b",
+            ArmedInterruptWatchdogCycles, head_tag, trap_unit_inst.d_take_armed_q,
+            trap_unit_inst.m_take_armed_q, trap_unit_inst.s_take_armed_q, device_read_shield_q
+        );
+`else
+      if (armed_interrupt_wait_cycles == ArmedInterruptWatchdogCycles - 1)
+        $error(
+            "cpu_ooo: armed interrupt stalled for %0d serviced cycles head=%h D/M/S=%b%b%b dev=%b",
+            ArmedInterruptWatchdogCycles, head_tag, trap_unit_inst.d_take_armed_q,
+            trap_unit_inst.m_take_armed_q, trap_unit_inst.s_take_armed_q, device_read_shield_q
+        );
+`endif
+    end
+  end
+`endif
+`endif
 
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin

@@ -559,6 +559,15 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         log_kind="pass",
     ),
     CommandForm(
+        "simplemap_history_flops",
+        "simplemap",
+        pos_arity="1",
+        pos_pattern=re.compile(r"@history_flops"),
+        safe_reason="lowers the selected assertion sample registers to equivalent bit cells",
+        transition="act",
+        log_kind="pass",
+    ),
+    CommandForm(
         "async2sync",
         "async2sync",
         safe_reason=(
@@ -617,6 +626,26 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         pos_pattern=SELECTION,
         safe_reason="relabels selected assertions as assumptions",
         transition="passive",
+        log_kind="none",
+    ),
+    CommandForm(
+        "chformal_prior_assumes",
+        "chformal",
+        required_flags=frozenset({"-assume"}),
+        opt_args=(("-delay", (ONE,)),),
+        required_opts=frozenset({"-delay"}),
+        pos_arity="1",
+        pos_pattern=re.compile(r"@prior_checks"),
+        safe_reason="samples the selected assumptions one cycle later with inactive initial enables",
+        transition="act",
+        log_kind="none",
+    ),
+    CommandForm(
+        "chformal_early_lemmas",
+        "chformal",
+        required_flags=frozenset({"-assert", "-early"}),
+        safe_reason="checks the lemmas at the same source sample as the consuming assumptions",
+        transition="act",
         log_kind="none",
     ),
     CommandForm(

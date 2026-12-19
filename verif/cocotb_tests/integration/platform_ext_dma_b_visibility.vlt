@@ -14,6 +14,5 @@
 
 
 `verilator_config
-// Stall the selected Release handshake at both ends of the DMA link.
-forceable -module "coherence_dma_ingress" -var "i_u_valid"
-forceable -module "coherence_home" -var "i_u_ready"
+// Stall the selected Release through the link's shared READY handshake.
+forceable -module "coherence_dma_ingress" -var "o_u_ready"

@@ -26,7 +26,10 @@ int main(void)
     unsigned int fell_through = 0;
 
     disable_interrupts();
-    aplic_enable_machine_source(2);
+    if (!aplic_enable_machine_source(2)) {
+        uart_puts("APLIC source 2 setup refused\n<<FAIL>>\n");
+        return 1;
+    }
     enable_external_interrupt();
     enable_timer_interrupt();
     set_timer_cmp(rdmtime() + 1000000);

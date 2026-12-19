@@ -1,0 +1,5 @@
+{
+  "local-ptw-pbmt-alias-relocated": {
+    "description": "Completed pytest call durations for the relocated DDR proof and cover on 2026-12-18, measured serially in frost-dev with SBY v0.70 and Yosys 0.70."
+  }
+}
