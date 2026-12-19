@@ -865,6 +865,19 @@
       "allowance_multiplier": 2.2
     }
   ],
+  "hosted_measurements": [
+    {
+      "run": 50189368385,
+      "commit": "11ef156b518e5075d4a3fc1d9613d6daaf05c1bc",
+      "jobs": {
+        "Unit Tests D": 154864944293
+      },
+      "description": "Full coverage with one simulation thread. The worker duration includes case setup, simulator compilation, simulation and teardown.",
+      "measured_seconds": {
+        "cpu_top_writethrough": 1503.57
+      }
+    }
+  ],
   "vec_fp_exec_refresh": {
     "base_revision": "25a02d6ceb38a61e24084b4ac5e420c78c347604",
     "date_utc": "2026-12-03",
