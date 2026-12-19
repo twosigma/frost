@@ -1976,8 +1976,18 @@ module load_queue #(
   // blocks its SQ probe and memory issue until it reaches head.
   assign update_scan_issueable = update_scan_found;
   if (1'b1) begin : gen_coherent_scan_order
-    assign update_scan_older_than_stored_scan =
-        |(merged_scan_onehot & update_scan_onehot & ~stored_scan_onehot);
+    // The merged scan picks the oldest entry in the union. If its winner
+    // isn't the stored winner, it must be the update winner. If the same
+    // entry wins both scans, use its stored address. At depth eight, three
+    // groups of pairs fit in one LUT with both head flags and update valid.
+    localparam int unsigned Groups = (DEPTH + 2) / 3;
+    (* keep = "true" *) wire [Groups-1:0] update_groups;
+    for (genvar g = 0; g < Groups; g++) begin : gen_group
+      localparam int unsigned Base = 3 * g;
+      localparam int unsigned Bits = DEPTH - Base < 3 ? DEPTH - Base : 3;
+      assign update_groups[g] = |(merged_scan_onehot[Base+:Bits] & ~stored_scan_onehot[Base+:Bits]);
+    end
+    assign update_scan_older_than_stored_scan = |update_groups;
   end
 `ifndef SYNTHESIS
   if (1'b1) begin : gen_coherent_scan_checks
@@ -2562,10 +2572,12 @@ module load_queue #(
   (* max_fanout = 32 *) logic sq_check_payload_en_d;
   if (1'b1) begin : gen_coherent_staged_class
     logic pma_ok_q, cached_q, misaligned_q, normal_q, pbmt_alias_q;
-    wire stored_atomic = lq_is_amo[issue_mem_stored_idx] || lq_is_lr[issue_mem_stored_idx];
+    // Classify each row before the two payload indices arrive.
+    (* keep = "true" *) wire [DEPTH-1:0] atomic_by_entry;
+    assign atomic_by_entry = lq_is_amo | lq_is_lr;
+    wire stored_atomic = atomic_by_entry[issue_mem_stored_idx];
     (* keep = "true" *) wire update_atomic;
-    assign update_atomic =
-        lq_is_amo[update_issue_payload_idx] || lq_is_lr[update_issue_payload_idx];
+    assign update_atomic = atomic_by_entry[update_issue_payload_idx];
     (* keep = "true" *) wire stored_permission;
     assign stored_permission =
         stored_atomic ? coherent_stored_class[2] : coherent_stored_class[1];
@@ -2589,9 +2601,14 @@ module load_queue #(
     (* keep = "true" *) wire stored_misaligned;
     assign stored_misaligned = is_load_misaligned(
         riscv_pkg::mem_size_e'(lq_size[issue_mem_stored_idx]), lq_address_issue_mem_rd);
-    (* keep = "true" *) wire update_misaligned;
-    assign update_misaligned = is_load_misaligned(
-        riscv_pkg::mem_size_e'(lq_size[update_issue_payload_idx]), i_addr_update.address);
+    // The arriving address is common to every row. Check each size in
+    // parallel with the scan so its late index selects just one bit.
+    (* keep = "true" *) wire [DEPTH-1:0] update_misaligned_by_entry;
+    for (genvar e = 0; e < DEPTH; e++) begin : gen_update_alignment
+      assign update_misaligned_by_entry[e] = is_load_misaligned(
+          riscv_pkg::mem_size_e'(lq_size[e]), i_addr_update.address);
+    end
+    wire update_misaligned = update_misaligned_by_entry[update_issue_payload_idx];
     wire selected_misaligned = issue_mem_uses_addr_update ?
         update_misaligned : stored_misaligned;
     always_ff @(posedge i_clk) begin
