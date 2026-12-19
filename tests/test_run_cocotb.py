@@ -1307,7 +1307,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="ptw_coherence_test",
         nic_mac_clocks=False,
-        description="Sv39 walks see dirty L1D page tables, with 32-byte L2 lines",
+        description="Check PMD and dirty child reads on each final Sv39 walk with 32-byte L2 lines",
         verilator_extra_args=("-GL2_LINE_BYTES=32",),
         extra_env=(("COCOTB_MAX_CYCLES", "1000000"),),
     ),
@@ -1410,14 +1410,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="pma_fault_test",
         description=(
-            "Physical-memory access faults with precise trap state and fault priority"
+            "Physical-memory faults with exact instruction PCs, trap values and fault priority"
         ),
     ),
     "pma_fault_test_128g": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
         app_name="pma_fault_test",
-        description="Out-of-range traps beyond the 128 GiB DDR aperture",
+        description="Check fault PCs and addresses beyond the 128 GiB DDR aperture",
         include_in_pytest=False,
         extra_env=(("EXTRA_CFLAGS", "-DFROST_DDR_CAPACITY_LOG2_BYTES=37"),),
         verilator_extra_args=(
@@ -1430,7 +1430,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",
             app_name="pma_fault_test",
-            description=f"Out-of-range traps beyond the {1 << (bits - 30)} GiB DDR aperture",
+            description=f"Check fault PCs and addresses beyond the {1 << (bits - 30)} GiB DDR aperture",
             include_in_pytest=False,
             extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
             verilator_extra_args=(
@@ -1449,7 +1449,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Misaligned loads and stores of every size and form across a doubleword, "
             "sector, line and page in cached DDR, under Sv39 through MPRV and in S and "
             "U modes (with non-adjacent physical frames in S/U and lower/upper/both-page "
-            "faults), under timer interrupts, and the exception low BRAM keeps"
+            "faults), with verified timer samples in the loop and precise low BRAM traps"
         ),
     ),
     "fs_off_test": CocotbRunConfig(
@@ -3016,7 +3016,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="satp_drain_test",
         nic_mac_clocks=False,
         description=(
-            "Committed DDR stores drain before satp and mstatus writes retire"
+            "Check DDR installation before CSR retirement, SUM flushes and Bare-to-Bare satp flushes"
         ),
     ),
     "sum_toggle_test": CocotbRunConfig(
@@ -3114,8 +3114,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ptw_recovery_test",
         nic_mac_clocks=False,
         description=(
-            "Wrong-path translation faults drain through branch and SFENCE recovery; "
-            "replacement loads preserve their data"
+            "Observe wrong-path walk replies after branch kills and discarded reads at SFENCE. "
+            "Check independent and branch-dependent replacement loads"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "12000000"),),
     ),
@@ -3125,8 +3125,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ptw_bus_fault_test",
         nic_mac_clocks=False,
         description=(
-            "Shared-fill read errors and interior PTE faults preserve cause, VA and PC; "
-            "repaired walks succeed"
+            "Trace both failed sectors through release and check precise interior PTE faults. "
+            "Require successful repaired walks"
         ),
         extra_env=(
             (
@@ -3186,7 +3186,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="memerr_test",
         nic_mac_clocks=False,
         description=(
-            "Precise DDR read fault, ECC/APLIC reporting, and fatal cached writeback error"
+            "Repeated precise DDR read faults, ECC/APLIC reporting, and fatal cached writeback error"
         ),
         extra_env=(
             (
@@ -3302,8 +3302,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ad_fault_test",
         nic_mac_clocks=False,
         description=(
-            "Sv39 faults after PTE accessed/dirty bits are cleared, and demand-page "
-            "copying"
+            "Sv39 accessed/dirty faults preserve frame and PTE before repair, retry and copy"
         ),
     ),
     "smode_test": CocotbRunConfig(
@@ -3835,7 +3834,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         include_in_pytest=False,
-        description="Sv39 TLB capacity, walk depth, and address space switch timing",
+        description="Check every Sv39 timing row, TLB pressure and address space switch costs",
         extra_env=(("COCOTB_MAX_CYCLES", "4000000"),),
     ),
     "mmu_resident": CocotbRunConfig(
@@ -3846,8 +3845,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         include_in_pytest=False,
         description=(
-            "Sv39 timing of a 32 KiB chase and a patrol-style superpage scan after "
-            "superpage traffic pushes their 4 KiB pages out of the DTLB"
+            "Check timed chase indices and scan work with and without 16 superpage walks"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
     ),
@@ -3898,7 +3896,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ptw_coherence_test",
         nic_mac_clocks=False,
         description=(
-            "Sv39 walks see dirty L1D page tables without an intervening sfence.vma"
+            "Check final Sv39 misses, PMD reads and dirty child data without a publication fence"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "1000000"),),
     ),
