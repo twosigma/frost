@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check vector store ordering across changes to the scalar store drain route."""
+"""Check vector store ordering and the older store's drain across store routes."""
 
 from collections import Counter
 from typing import Any
@@ -91,7 +91,7 @@ def _program(system: System) -> dict[int, int]:
 
 @cocotb.test()
 async def vector_store_routes(dut: Any) -> None:
-    """Observe both drain routes at vector admission and check all readbacks."""
+    """Observe both drain routes and the older store's drain at vector admission."""
     system = System(dut)
     checks = _program(system)
     await system.reset()
@@ -100,10 +100,35 @@ async def vector_store_routes(dut: Any) -> None:
     route = wrapper.gen_store_wbuf
     wbuf = route.u_wbuf
     head = cpu.gen_vector_unit.u_vec_unit.u_head_mmu
+    l1d = dut.hart.gen_coherent_tier.hart_cache.l1d
     scalar_routes: list[str] = []
     vector_routes: list[str] = []
+    # One record per phase, with the cycle of each step of the older SD's drain:
+    # it leaves the SQ ("sq"), its write reaches the L1D, at that pulse or, when
+    # the buffer holds it, at the buffer's drain pulse ("write"), the L1D's store
+    # counter shows it in flight ("busy"), the L1D and the buffer are empty again
+    # ("idle"), the vector unit commits to the store ("shield") and admits its
+    # descriptor ("desc").
+    drains: list[dict[str, int]] = []
+
+    def l1d_stores() -> int:
+        # The number of stores in the L1D's own store buffer. Its pending-store
+        # output is derived from this count.
+        return int(l1d.store_count.value)
+
+    def draining() -> bool:
+        # The L1D's pending-store flag and the buffer's empty flag are the two
+        # sources behind the SQ's committed-empty output. Read them directly, and
+        # read the L1D's store count too, so neither a gate nor a flag that stops
+        # waiting for the older store can vouch for itself.
+        return (
+            bool(wrapper.i_coherent_store_pending.value)
+            or l1d_stores() != 0
+            or not route.wbuf_empty.value
+        )
 
     def sample() -> None:
+        cycle = system.cycle
         direct = bool(route.direct_q.value)
         selected = "direct" if direct else "buffered"
         if wrapper.sq_wr_en.value and int(wrapper.sq_wr_addr.value) == DATA + 8:
@@ -112,10 +137,34 @@ async def vector_store_routes(dut: Any) -> None:
             else:
                 assert wbuf.absorb.value
             scalar_routes.append(selected)
+            drains.append({"sq": cycle})
+
+        if drains:
+            step = drains[-1]
+            if "write" not in step:
+                if (
+                    wrapper.o_sq_mem_write_en.value
+                    and int(wrapper.o_sq_mem_write_addr.value) == DATA + 8
+                ):
+                    step["write"] = cycle
+            elif "busy" not in step:
+                if l1d_stores():
+                    step["busy"] = cycle
+            elif "idle" not in step and not draining():
+                step["idle"] = cycle
+            if "shield" not in step and head.o_vmem_head_shield.value:
+                step["shield"] = cycle
+            if "shield" in step and "desc" not in step:
+                # Nothing older may still drain from the cycle the vector unit
+                # commits to the store until its descriptor is admitted.
+                assert not draining(), (
+                    f"c{cycle}: vector store admitted mid-drain {step}"
+                )
 
         if head.o_desc_valid.value and head.o_desc_is_store.value:
             assert head.o_retire_vstore.value and head.i_sq_committed_empty.value
             assert len(scalar_routes) == len(vector_routes) + 1, scalar_routes
+            drains[-1]["desc"] = cycle
             vector_routes.append(selected)
 
         for commit in ("dbg_commit", "dbg_commit_2"):
@@ -140,3 +189,16 @@ async def vector_store_routes(dut: Any) -> None:
     assert hits["direct"] > 0 and hits["buffered"] > 0, f"missing store route: {hits}"
     assert tuple(vector_routes) == ROUTES, vector_routes
     assert scalar_routes == vector_routes, scalar_routes
+    assert len(drains) == len(ROUTES), drains
+    for name, drain in zip(ROUTES, drains, strict=True):
+        dut._log.info("Older store drain, %s route: %s", name, drain)
+        assert drain.keys() == {"sq", "write", "busy", "idle", "shield", "desc"}, (
+            name,
+            drain,
+        )
+        # Direct reaches the L1D at the SQ pulse; buffered, at a later drain pulse.
+        assert (drain["write"] == drain["sq"]) == (name == "direct"), (name, drain)
+        # The L1D counted the store in flight after its write, and the drain ended
+        # before the vector unit committed to the store, let alone admitted it.
+        steps = [drain[key] for key in ("write", "busy", "idle", "shield", "desc")]
+        assert steps == sorted(set(steps)), (name, drain)

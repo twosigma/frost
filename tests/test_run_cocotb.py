@@ -7509,8 +7509,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         unit_shard="h",
         description=(
-            "Vector store admission and scalar readback across direct and buffered "
-            "cached store drains"
+            "Vector store admission, the older scalar store's drain before it, and "
+            "scalar readback across direct and buffered cached store drains"
         ),
         verilator_extra_args=(
             "--assert",

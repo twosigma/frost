@@ -414,7 +414,14 @@ vector stores at VLEN 128 across direct, buffered, and direct scalar store
 drains in succession. It observes the older scalar store's route and the
 vector descriptor's admission, then checks that dependent scalar loads
 see the vector data, the untouched tail word, and a younger scalar
-overwrite. Loads after the fence check the drained contents again.
+overwrite. Loads after the fence check the drained contents again. It also
+follows the older store's own drain: its write reaching the L1D, the L1D's
+store count showing it in flight, then the count and the L1D's pending-store
+flag clearing and the write buffer reporting empty. The store queue folds the
+flag and the buffer state into its committed-empty output, so the bench reads
+them directly, along with the count the flag is derived from. None of them may
+show a drain in progress from the cycle the vector unit commits to the store
+until its descriptor is admitted, and the drain must finish before that commit.
 
 | Peripheral test | What it checks |
 | --- | --- |
