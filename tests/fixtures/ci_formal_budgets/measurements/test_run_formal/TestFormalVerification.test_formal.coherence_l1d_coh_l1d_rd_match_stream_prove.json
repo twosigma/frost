@@ -2,6 +2,13 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_rd_match_stream_prove]": {
     "seconds": 70.0,
     "peak_bytes": 449200128,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "observations": [
+      {
+        "seconds": 59.165,
+        "peak_bytes": 446595072,
+        "source": "local-l1d-stream-match-word-smt"
+      }
+    ]
   }
 }

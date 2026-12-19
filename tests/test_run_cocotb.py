@@ -5695,6 +5695,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
     ),
+    **{
+        f"coherent_zero_c0{suffix}": CocotbRunConfig(
+            python_test_module="cocotb_tests.integration.test_coherent_zero_c0",
+            hdl_toplevel_module="cpu_top",
+            verilator_extra_args=("--assert", "-GENABLE_COHERENCE=1", *args),
+            description=f"DMA completion stalls GetMZero C0 on the four-way hart{link}",
+            required_cases=("dma_completion_stalls_getmzero",),
+            unit_shard="f",
+        )
+        for suffix, args, link in (
+            ("", (), " with direct links"),
+            ("_link1", ("-GMEMORY_LINK_STAGES=1",), " with one link stage"),
+        )
+    },
     "coherent_cpu_local_contention": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_local_atomic_contention",
         hdl_toplevel_module="cpu_top",
@@ -7465,6 +7479,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GMEM_RESPONSE_ERRORS=1",
         ),
     ),
+    "cpu_top_vector_store_routes": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_vector_store_routes",
+        hdl_toplevel_module="cpu_top",
+        unit_shard="h",
+        description=(
+            "Vector store admission and scalar readback across direct and buffered "
+            "cached store drains"
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GVECTOR=1",
+            "-GVLEN=128",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
     "cpu_top_vec_ff_irq": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_cpu_top_vec_ff_irq",
         unit_shard="d",
@@ -7853,7 +7887,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="CPU fabric response ownership and word-lane selection for full fetch lines",
     ),
     "coherence_home_progress_cpu": CocotbRunConfig(
-        unit_shard="f",
+        unit_shard="g",
         python_test_module="cocotb_tests.cache.test_streaming_way_zero",
         hdl_toplevel_module="cpu_top",
         verilator_extra_args=(
@@ -9457,7 +9491,7 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in jobs A through G.
+# CI runs the unit benches in jobs A through H.
 # A registry entry can select a job with unit_shard. The sets below assign
 # B through E for other benches, and the remaining benches run in A. The fast
 # shard check uses fixtures/ci_unit_budgets.json to keep each plan below 288
