@@ -2981,7 +2981,13 @@ cached run, recording completion before the return from S-mode.
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
 and completion after `dret`, and single-steps over multi-element strided loads
-and stores to verify the whole instruction completes before halting.
+and stores to verify the whole instruction completes before halting. Each
+prestart source byte is poisoned with the complement of the value its element
+carries, so a resumed run that moves a prestart element again cannot reproduce
+the expected byte at any halt point. The fault-only-first cases initialize only
+the elements below their fault and compare a sentinel in the page above the
+mapped frame after each initialization. The `DEBUG_HALT` log line reports each
+case's uninterrupted run, halt latency and their margin.
 
 The `vec_uncached_test_v128`, `vec_uncached_test_v256`, and
 `vec_uncached_test_v512` programs exercise every vector load and store form
