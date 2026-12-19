@@ -2272,6 +2272,14 @@ would allow a waiting WFI to do so. A cover reaches a raw WFI seed with
 both the atomic and drain holds active, no higher-priority resume source
 and the WFI arm suppressed. The saved PC must still point to the WFI.
 
+The resume covers also exercise the two atomic admission branches directly.
+`c_wfi_admitted_atomic_retained` keeps an admitted head's shield set and its
+start hold clear while a take is armed. In `c_wfi_back_to_back_atomic_deferred`,
+the first atomic retires during drain wait. Its successor reaches the gate
+with the registered prior commit and the old shield both set before the take
+arms. The next cycle holds the successor and clears the shield. The resume
+model abstracts trap decisions and the registered commit pipeline.
+
 #### Armed interrupts and deferred atomics
 
 The `armed_prove` task uses induction at depth 7 with a 120 s timeout.
@@ -2325,6 +2333,18 @@ or assist service, a retired context released by the home, and withdrawal.
 Two covers witness an armed interrupt or debug halt taking at the deadline
 while an M- or S-target class is globally masked, pending and unarmed at
 both the service sample and the deadline.
+
+`c_timer_withdrawal_releases_atomic` follows a held atomic as MTIP drops and
+drain wait clears. The arm clears on the next cycle and the same ROB head gains
+its shield when the start hold releases. Trap entry, flush and retirement stay
+idle through the release.
+
+`c_step_takes_after_vector_drain` follows a stepped retirement that exposes an
+AMO. The scalar SQ gate at the load queue input is open while retired vector
+memory keeps the debug take waiting and the step masks the live atomic shield.
+Once vector memory drains, the trap unit takes the single-step halt with that
+AMO still at the head. The load queue and vector memory table are blackboxed,
+so the witness describes their control interfaces.
 
 ### Decode, rename, and dispatch
 

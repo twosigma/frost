@@ -5243,11 +5243,15 @@ all of them.
 | `trap_unit` | `cover_interrupt_waits_for_device_read` | An armed interrupt waits while a device read is at the ROB head |
 | `trap_unit` | `cover_interrupt_waits_for_amo` | An armed interrupt waits while the atomic shield is active |
 | `wfi_commit_guard` | `c_wfi_armed_before_atomic` | A waiting interrupt arms after WFI retires and holds the next atomic before issue |
+| `wfi_commit_guard` | `c_wfi_admitted_atomic_retained` | An admitted atomic keeps its shield and stays unheld while a take is armed |
+| `wfi_commit_guard` | `c_wfi_back_to_back_atomic_deferred` | Drain wait holds the next atomic when the prior commit and inherited shield are both set |
 | `wfi_commit_guard` | `c_wfi_precise_gap` | A deferred head atomic with a pending uncached store stays unshielded across the drain-wait-to-armed gap |
 | `wfi_commit_guard` | `c_wfi_admitted_store_shield_under_irq` | An already-admitted head atomic acquires the store-side device shield (with no parked device read) while an interrupt drains or arms |
 | `wfi_commit_guard` | `c_deferred_store_take`, `c_parked_take` | An armed interrupt takes with an SC held at the pre-arm boundary or a parked device read hidden by the start hold |
 | `wfi_commit_guard` | `c_load_service`, `c_store_service`, `c_atomic_service` | A shielded load, precise store or coherent atomic retires at the five-cycle deadline |
 | `wfi_commit_guard` | `c_vector_service`, `c_assist_release`, `c_home_release`, `c_withdrawal` | An armed request reaches the deadline and takes after service or is withdrawn |
+| `wfi_commit_guard` | `c_timer_withdrawal_releases_atomic` | MTIP withdrawal drops the arm and releases the same held atomic before any trap, flush or retirement |
+| `wfi_commit_guard` | `c_step_takes_after_vector_drain` | A single-step halt waits behind vector memory and then takes at the following AMO head |
 | `wfi_commit_guard` | `c_m_masked_pending`, `c_s_masked_pending` | An armed interrupt or debug halt takes at the deadline while an M- or S-target class has a globally masked pending source |
 | `frost_cache` | `cover_read_takes_waiter_seat` | A read of a line with a pending miss takes a waiter seat |
 | `frost_cache` | `cover_read_takes_later_waiter_seat` | A second read joins a miss slot that already has a waiter (the L2) |
