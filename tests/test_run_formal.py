@@ -3856,7 +3856,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "immu_page_offset.sby",
-        "Instruction translation preserves page offsets and visible outputs",
+        "Both fetch keys preserve page offsets, context, fault verdicts and crossing windows",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
@@ -12603,7 +12603,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv immu.sv",
         ),
-        registers=118,
+        registers=123,
         clock="i_clk",
         gold_only_free=1408,
         gate_only_free=1408,
@@ -12621,7 +12621,7 @@ TWIN_COMPARISONS = {
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv immu.sv",
             "chparam -set PA_VALID_COPIES 4 -set PA_COPY_HOLD 1 immu",
         ),
-        registers=118,
+        registers=123,
         clock="i_clk",
         gold_only_free=1408,
         gate_only_free=1408,

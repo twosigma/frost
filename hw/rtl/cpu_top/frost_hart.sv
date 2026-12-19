@@ -641,9 +641,9 @@ module frost_hart #(
   (* max_fanout = 16, keep = "true" *) logic [1:0] provider_ctl_q;
   (* max_fanout = 16, keep = "true" *) logic [1:0] provider_btb_q;
   // Register the exact owner change for the reload. Distinct split words
-  // with the same owners are on different pages. The IMMU drops PA validity
-  // on such a page change, collapsing provider_sel to a single owner before
-  // the next split. Bare has at most one boundary per direction.
+  // with the same owners are on different pages. The two IMMU keys cannot
+  // both serve split windows at once, so changing between them still passes
+  // through a single owner. Bare has at most one boundary per direction.
   logic split_retarget_q;
   always_ff @(posedge i_clk) begin
     if (rst_self) begin

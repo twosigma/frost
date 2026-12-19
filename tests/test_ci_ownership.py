@@ -37,6 +37,7 @@ from test_run_cocotb import TEST_REGISTRY
 # Configurations that stay local unless assigned to a dedicated manual job.
 # Enumerate bases and widths so new variants need an explicit owner.
 LOCAL = {
+    "Single-key control for the alternating instruction fetch test": ["immu_one_key"],
     "Directed CPU physical address limits and cross-tier fetch": [
         "cpu_top_fetch_dirty_span",
         "cpu_top_pmap_32",

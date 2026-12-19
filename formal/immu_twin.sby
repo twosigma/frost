@@ -27,7 +27,7 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-select -assert-count 118 t:$dff
+select -assert-count 123 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut immu/w:*
 select -assert-none immu/t:$dff %co:+[Q] immu/w:* %i %co1 immu/t:* %i
@@ -52,7 +52,7 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-select -assert-count 118 t:$dff
+select -assert-count 123 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut immu/w:*
 select -assert-none immu/t:$dff %co:+[Q] immu/w:* %i %co1 immu/t:* %i

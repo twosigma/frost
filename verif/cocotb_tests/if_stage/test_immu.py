@@ -33,6 +33,7 @@ from cocotb.utils import get_sim_time
 
 
 CLOCK_PERIOD_NS = 10
+FETCH_PAGE_KEYS = int(os.environ.get("FROST_IMMU_KEYS", "2"))
 XLEN_MASK = (1 << 64) - 1
 VPN_MASK = (1 << 27) - 1
 PPN_MASK = (1 << 44) - 1
@@ -459,8 +460,8 @@ async def test_sv39_configured_ddr_top_and_out_of_range_leaf(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_warm_translation_retags_once_per_pc_movement(dut: Any) -> None:
-    """Warm intra-page moves are visible; page changes take one capture cycle."""
+async def test_warm_translation_three_pages(dut: Any) -> None:
+    """A three-page rotation needs one capture on each warm ITLB hit."""
     await _setup(dut)
     leaves = (
         Leaf(vpn=0x4, ppn=0x0C),
@@ -555,16 +556,18 @@ async def test_crossing_then_intra_page_retarget(dut: Any) -> None:
         await _move_pc(dut, pc)
         _assert_window(dut, _translated_window(pc, first, leaf1=second))
 
-        # Retag onto the second page, then recapture the crossing window.
+        # Fetch the second page, then revisit the original crossing.
         second_pc = (second.vpn << 12) | 0x40
         await _move_pc(dut, second_pc)
         _assert_invisible(dut)
         await _cycle(dut)
         _assert_window(dut, _translated_window(second_pc, second))
         await _move_pc(dut, pc)
-        _assert_invisible(dut)
-        await _cycle(dut)
-        await _cycle(dut)
+        if FETCH_PAGE_KEYS == 1:
+            _assert_invisible(dut)
+            await _cycle(dut)
+            _assert_invisible(dut)
+            await _cycle(dut)
         _assert_window(dut, _translated_window(pc, first, leaf1=second))
         assert int(dut.o_walk_req_valid.value) == 0
 
@@ -622,8 +625,9 @@ async def test_superpage_successor_pma_fault_and_retarget(dut: Any) -> None:
     await _cycle(dut)
     _assert_window(dut, _translated_window(0x0041_E040, leaf))
     await _move_pc(dut, pc)
-    _assert_invisible(dut)
-    await _cycle(dut)
+    if FETCH_PAGE_KEYS == 1:
+        _assert_invisible(dut)
+        await _cycle(dut)
     _assert_window(dut, expected)
     assert int(dut.o_walk_req_valid.value) == 0
 
@@ -1067,9 +1071,9 @@ async def test_directed_page_ping_pong_jump_tag_aliasing(dut: Any) -> None:
 
     # Jump back to Page A at new offset: must not alias Page B
     await _move_pc(dut, pc_a3)
-    _assert_invisible(dut)
-    # Page A is warm in ITLB: resolves without walking
-    await _cycle(dut)
+    if FETCH_PAGE_KEYS == 1:
+        _assert_invisible(dut)
+        await _cycle(dut)
     _assert_window(dut, _translated_window(pc_a3, leaf_a))
     assert int(dut.o_pa0.value) == 0x8002_0060
 
@@ -1423,6 +1427,9 @@ async def test_expiring_refusal_retries_a_coincident_clean_retarget(dut: Any) ->
     await _cycle(dut)
     await _accept_request(dut, clean.vpn)
     await _return_leaf(dut, clean)
+    # Displace the clean key so the return below always tests capture.
+    await _move_pc(dut, 1 << 39)
+    await _cycle(dut)
     refused_pc = 0x000C_0040
     await _move_pc(dut, refused_pc)
     await _cycle(dut)
@@ -1646,3 +1653,185 @@ async def test_materialized_range_selective_fences(dut: Any) -> None:
         dut._log.info(
             "ITLB survivors vpn=%#x asid=%s: %d/%d", vpn, asid, hits, len(entries)
         )
+
+
+@cocotb.test()
+async def test_alternating_crossing_windows(dut: Any) -> None:
+    """Alternate a halfword-aligned crossing with its noncontiguous successor."""
+    await _setup(dut)
+    first = Leaf(vpn=0x80, ppn=0x80051)
+    second = Leaf(vpn=0x81, ppn=0x80037)
+    crossing = (first.vpn << 12) | 0xFFE
+    target = (second.vpn << 12) | 0x42
+    await _move_pc(dut, crossing)
+    dut.i_active.value = 1
+    await _cycle(dut)
+    for leaf in (first, second):
+        await _accept_request(dut, leaf.vpn)
+        await _return_leaf(dut, leaf)
+    pair = _translated_window(crossing, first, leaf1=second)
+    _assert_window(dut, pair)
+    assert await _fetch_page(dut, target, second)
+
+    start = int(get_sim_time(unit="ns"))
+    for _ in range(8):
+        for pc, expected, delay in (
+            (crossing, pair, 2),
+            (target, _translated_window(target, second), 1),
+        ):
+            await _move_pc(dut, pc)
+            if FETCH_PAGE_KEYS == 1:
+                for _ in range(delay):
+                    _assert_invisible(dut)
+                    assert not int(dut.o_walk_req_valid.value)
+                    await _cycle(dut)
+            _assert_window(dut, expected)
+            assert not int(dut.o_walk_req_valid.value)
+    clocks = (int(get_sim_time(unit="ns")) - start) // CLOCK_PERIOD_NS
+    dut._log.info("16 alternating windows in %d clocks", clocks)
+    assert clocks == (40 if FETCH_PAGE_KEYS == 1 else 16)
+
+    # Same two pages, different starting parcel. Even a warm pair must
+    # recapture the exact window. It can then serve an intra-page offset.
+    await _move_pc(dut, crossing - 2)
+    _assert_invisible(dut)
+    await _cycle(dut)
+    _assert_invisible(dut)
+    await _cycle(dut)
+    _assert_window(dut, _translated_window(crossing - 2, first, leaf1=second))
+    await _move_pc(dut, crossing - 4)
+    _assert_window(dut, _translated_window(crossing - 4, first))
+
+
+@cocotb.test()
+async def test_two_key_replacement_and_invalidation(dut: Any) -> None:
+    """Check recency, privilege changes and both full and filtered invalidations."""
+    await _setup(dut)
+    dut.i_active.value = 1
+    await _asid_switch(dut, 7)
+    a, b, c = (Leaf(vpn=vpn, ppn=0x80000 + vpn) for vpn in (0x40, 0x42, 0x44))
+    pa, pb, pc = (leaf.vpn << 12 for leaf in (a, b, c))
+    assert not await _fetch_page(dut, pa, a)
+    assert not await _fetch_page(dut, pb, b)
+    assert await _fetch_page(dut, pa, a)
+    assert not await _fetch_page(dut, pc, c)
+    await _move_pc(dut, pa)
+    if FETCH_PAGE_KEYS == 1:
+        _assert_invisible(dut)
+        await _cycle(dut)
+    _assert_window(dut, _translated_window(pa, a))
+    await _move_pc(dut, pb)
+    _assert_invisible(dut)
+    await _cycle(dut)
+    _assert_window(dut, _translated_window(pb, b))
+
+    # A privilege transition must also discard the other key. Re-enter S
+    # at A and require a fresh ITLB verdict on both pages.
+    dut.i_priv_u.value = 1
+    await _settle()
+    _assert_invisible(dut)
+    await _cycle(dut)
+    _assert_window(dut, _translated_window(pb, b, priv_u=1))
+    await _move_pc(dut, pa)
+    dut.i_priv_u.value = 0
+    await _settle()
+    for addr, leaf in ((pa, a), (pb, b)):
+        if addr == pb:
+            await _move_pc(dut, addr)
+        _assert_invisible(dut)
+        await _cycle(dut)
+        _assert_window(dut, _translated_window(addr, leaf))
+
+    # SFENCE.VMA and SINVAL.VMA share the same VA and ASID filter.
+    # Invalidate saved A, retain B only in the ITLB, and remap A.
+    dut.i_flush_use_va.value = 1
+    dut.i_flush_vpn.value = a.vpn
+    await _asid_switch(dut, 7, flush_asid=7)
+    dut.i_flush_use_va.value = 0
+    _assert_invisible(dut)
+    await _cycle(dut)
+    _assert_window(dut, _translated_window(pb, b))
+    replacement = Leaf(vpn=a.vpn, ppn=0x80095)
+    assert not await _fetch_page(dut, pa, replacement)
+
+    dut.i_full_flush.value = 1
+    await _cycle(dut)
+    dut.i_full_flush.value = 0
+    _assert_invisible(dut)
+    await _move_pc(dut, pb)
+    _assert_invisible(dut)
+    await _cycle(dut)
+    _assert_window(dut, _translated_window(pb, b))
+    dut.i_tlb_invalidate.value = 1
+    await _settle()
+    _assert_invisible(dut)
+    await _cycle(dut)
+    dut.i_tlb_invalidate.value = 0
+    assert not await _fetch_page(dut, pa, a)
+    assert not await _fetch_page(dut, pb, b)
+
+
+@cocotb.test()
+async def test_saved_fault_expiry_and_retarget(dut: Any) -> None:
+    """Replay a leaf fault, expire it in the other slot and keep the clean key."""
+    await _setup(dut)
+    dut.i_active.value = 1
+    denied = Leaf(vpn=0x120, ppn=0x80080, perm_x=0)
+    clean = Leaf(vpn=0x121, ppn=0x80081)
+    a = (denied.vpn << 12) | 0x42
+    b = (clean.vpn << 12) | 0x60
+    assert not await _fetch_page(dut, a, denied)
+    assert not await _fetch_page(dut, b, clean)
+    await _move_pc(dut, a)
+    if FETCH_PAGE_KEYS == 1:
+        _assert_invisible(dut)
+        await _cycle(dut)
+    _assert_window(dut, _translated_window(a, denied))
+    await _move_pc(dut, b)
+    if FETCH_PAGE_KEYS == 1:
+        _assert_invisible(dut)
+        await _cycle(dut)
+    for _ in range(65):
+        _assert_window(dut, _translated_window(b, clean))
+        await _cycle(dut)
+    await _move_pc(dut, a)
+    _assert_invisible(dut)
+    await _cycle(dut)
+    _assert_window(dut, _translated_window(a, denied))
+    assert not int(dut.o_walk_req_valid.value)
+
+    # A new ASID must see neither the saved clean window nor the denial.
+    await _asid_switch(dut, 3)
+    _assert_invisible(dut)
+    assert not await _fetch_page(dut, b, Leaf(vpn=clean.vpn, ppn=0x80091))
+    assert not await _fetch_page(dut, a, Leaf(vpn=denied.vpn, ppn=0x80090))
+
+
+@cocotb.test()
+async def test_distinct_split_windows_require_reload(dut: Any) -> None:
+    """Changing between two split pairs must break continuous PA validity."""
+    await _setup(dut)
+    for vpn, ppn in ((0x130, 0x10), (0x133, 0x12)):
+        await _move_pc(dut, (vpn << 12) | 0xFFC)
+        dut.i_active.value = 1
+        await _cycle(dut)
+        first = Leaf(vpn=vpn, ppn=ppn)
+        second = Leaf(vpn=vpn + 1, ppn=0x80000 + vpn)
+        for leaf in (first, second):
+            await _accept_request(dut, leaf.vpn)
+            await _return_leaf(dut, leaf)
+        _assert_window(
+            dut, _translated_window((vpn << 12) | 0xFFC, first, leaf1=second)
+        )
+    await _move_pc(dut, 0x130FFC)
+    _assert_invisible(dut)
+    await _cycle(dut)
+    _assert_invisible(dut)
+    await _cycle(dut)
+    _assert_window(
+        dut,
+        _translated_window(
+            0x130FFC, Leaf(vpn=0x130, ppn=0x10), leaf1=Leaf(vpn=0x131, ppn=0x80130)
+        ),
+    )
+    assert not int(dut.o_walk_req_valid.value)

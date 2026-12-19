@@ -232,9 +232,11 @@ sequential arm reaches a page's last word only from the word at offset
 `0xff4`. Reset loads the boot address's bit. The IMMU reads it in place of a test of the
 PC's offset bits for word 1's page, its faults and the split hint.
 
-The IMMU supplies the registered first-word fault and port-change bits to
-F0 in parallel with the translation tag comparison. Bare mode uses the
-live PMA check. F0 computes the sequential PC, both even predictor indices
+The IMMU uses PC bit 12 to select the registered first-word fault and
+port-change bits for F0 while it compares the full page tags. If both
+pages share that bit, a saved hit requires the primary verdicts to agree
+for the live window. Bare mode uses the live PMA check. F0 computes the
+sequential PC, both even predictor indices
 and the required window width before the tag match. A matching translation
 enables launch and request capture. A provider cannot publish an unresolved
 pair. A stalled entry uses the tag-qualified port change to release protection,
@@ -621,9 +623,10 @@ virtual page comparison finishes.
 The hart holds fetch on a change of word-0 owner or split state. On the
 following cycle a registered change involving a split suppresses any held
 reply and reloads both providers at the same PC. Only the full translation
-can authorize reads. A different Sv39 page drops translation validity,
-so even consecutive splits with the same owners pass through a single-owner
-selection. Bare fetch can split only at adjacent executable regions.
+can authorize reads. The IMMU prevents a direct change between split
+windows on different pages. Even two splits with the same owners pass
+through a single-owner selection. Bare fetch can split only at adjacent
+executable regions.
 For a split, the hart waits for both responses and
 selects the bytes, predecode sideband and access fault of each word from its
 owner. Word 0 supplies the virtual window tags. A translation fault needs
@@ -751,18 +754,35 @@ addresses of the window's two words, with a fault flag for each word. In Bare
 mode and in M-mode, word 0 takes the low `PhysAddrBits` bits of the PC. Word 1
 uses the next aligned word address, wrapping at that same width. Both addresses
 are available combinationally, and the Bare PMA checks use the full XLEN
-address. Under Sv39 the virtual page and privilege tag permit intra-page
-fetches to use the live offset without a bubble. A window crossing a 4 KiB
-boundary also requires an exact PC tag. A page or privilege change costs one
-capture cycle; a crossing can need another cycle for its next-page sample.
-An ITLB miss stalls IF until the walk returns. Each ITLB entry checks fetch
-permissions, PMA and the superpage successor before winner selection. The
+address.
+
+Under Sv39, `FETCH_PAGE_KEYS=2` keeps a primary window and a saved
+window. Both compare the full virtual page and share a privilege and ASID.
+A hit takes the live page offset without a bubble. A window crossing a
+4 KiB boundary also requires the exact starting PC, including the parcel
+offset. A miss takes one capture cycle and can need another for the next-page
+sample. An ITLB miss stalls IF until the walk returns.
+
+The primary tracks the walk. On a miss to a third page, the most recently
+used window stays resident alongside the new primary. Recapturing a
+crossing replaces the key for its own page. The saved window holds the
+joined physical pages and both fault verdicts. Refused walks stay on the
+primary and fault memo paths. `FETCH_PAGE_KEYS=1` keeps just the primary.
+
+A privilege change, deactivation, full flush or translation invalidation
+discards both old results. This includes every satp access and all
+SFENCE.VMA and SINVAL.VMA filters. The ITLB still applies the requested
+ASID, global and address filters. SUM and MXR affect data accesses only.
+Fetch requires execute permission and a matching U bit.
+
+Each ITLB entry checks fetch permissions, PMA and the superpage successor
+before winner selection. The
 instruction-side instance disables unused data permission and PMA verdicts.
 Walk responses supply a separate successor candidate. A window within one page
 uses word 0's physical page and faults for both words.
 The word-1 address uses the sampled next-page VA on a fault from the separate
-page lookup. A captured selector chooses that address. A crossing window's
-word-1 page is captured as the hit's stored PPN bits and its superpage size,
+page lookup. A captured selector chooses that address. The primary
+window's word-1 page is captured as the hit's stored PPN bits and its superpage size,
 and the sampled next-page VA supplies a superpage's low page bits when the
 address is read. The first-word fault is the last verdict the ITLB settles, so
 the registers that take it on a capture (word 1's fault and its cause, the
