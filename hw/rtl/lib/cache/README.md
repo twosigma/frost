@@ -1489,16 +1489,28 @@ post-fence visibility after ordinary PutM acknowledgement and probe absorption.
 
 `coherence_prefetch_agent` is the home's source 3, one of four inputs to the
 cluster's D and C arbiters alongside the hart cache, the DMA ingress and the
-hart's line client. Two
-`l2_stream_prefetcher` tables choose the lines. Both read a registered copy
-of the home's D acceptance, which adds no load to D readiness. The data
-table, four streams, watches hart 0's GetS and GetM requests, L2 hits
-included, so store streams train it as well as load misses; the instruction
-table, two streams, watches its ReadOnce.IF refills. A table confirms a
-stream on two consecutive L2 lines and requests up to
-`L2_PREFETCH_DISTANCE` (8) lines after its last line, never past that line's
-4 KiB page, each line once while the entry holds the stream. The tables load
-new requests only while the home reports room for a prefetch fill.
+hart's line client. Two `l2_stream_prefetcher` tables read a registered copy
+of the home's D acceptance, which adds no load to D readiness. The four data
+streams train on hart 0's class 0 GetS and GetM requests and selected class 3
+DMARead requests, including L2 hits. The two instruction streams train on
+hart 0's ReadOnce.IF refills.
+
+Only the VMU's cached read IDs 2 through 7 can train from class 3. The
+misaligned-access engine uses IDs 0 and 1, and external DMA uses source 2.
+Vector writes do not train the table. Device and uncached transfers bypass
+the line client. To limit redundant lookups on hot streams, the agent samples
+eight accepted VMU reads after reset or a registered memory read event
+(`fill` or `fill_prefetch`). A new event restarts sampling, so prefetch
+refills keep a cold stream advancing even when demands hit. A read accepted
+during a restart uses the previous count. Sampling never gates scalar or
+instruction training, or cancels a prediction.
+
+Each sampled sector counts toward the limit, but a second observation of the
+same L2 line does not advance a stream. Two consecutive L2 lines confirm a
+stream. The table requests up to `L2_PREFETCH_DISTANCE` (8) lines after its
+last line, never past that line's 4 KiB page, each line once while the entry
+holds the stream. The tables load new requests only while the home reports
+room for a prefetch fill.
 
 The instruction table enables `IGNORE_BACKWARD`. A refill up to
 `2 * L2_PREFETCH_DISTANCE - 1` lines behind an entry's last line in the
@@ -2651,7 +2663,7 @@ to answer.
 
 | Target family | Coverage |
 | --- | --- |
-| `coherence_prefetch*` | The prefetch agent against the home at 32- and 64-byte lines: data identities held at C and U, GrantAck at each lookup before the fill's memory response, fills that install on their own, a failed fill, reset and fatal stop, demands joining prefetch fills, dirty replacement, PutM beside live prefetches of its line, marked DMA fills, DMA responses before C and U, progress with every hart and DMA completion slot, every engine's result buffer and both PutM controls full, and instruction and data streams on one line |
+| `coherence_prefetch*` | The prefetch agent against the home at 32- and 64-byte lines: VMU read selection and sampling, page bounds, scalar streams alongside vector reads and DMA, data identities held at C and U, GrantAck at each lookup before the fill's memory response, fills that install on their own, a failed fill, reset and fatal stop, demands joining prefetch fills, dirty replacement, PutM beside live prefetches of its line, marked DMA fills, DMA responses before C and U, progress with every hart and DMA completion slot, every engine's result buffer and both PutM controls full, and instruction and data streams on one line |
 | `coherence_prefetch_contention*` | Demand latency and bandwidth with competing streams, dirty victims and DMA, with and without prefetch |
 | `coherence_cluster_stress*` | Seeded CPU loads and stores with DMA and delayed channels, whole-prefix store visibility, hart load values bounded by DMA write acceptance and grant, hart reads to a DMA-written sector between grant and release, contributor counts, final sector data, and minimum counts for DMA read overlap and store acquisition scenarios |
 | `coherence_cluster_fill_cycle*` | Head store progress with two or four home fills while younger store grants and seated DMA readers hold borrowed fills |

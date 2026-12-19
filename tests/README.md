@@ -414,7 +414,14 @@ vector stores at VLEN 128 across direct, buffered, and direct scalar store
 drains in succession. It observes the older scalar store's route and the
 vector descriptor's admission, then checks that dependent scalar loads
 see the vector data, the untouched tail word, and a younger scalar
-overwrite. Loads after the fence check the drained contents again.
+overwrite. Loads after the fence check the drained contents again. It also
+follows the older store's own drain: its write reaching the L1D, the L1D's
+store count showing it in flight, then the count and the L1D's pending-store
+flag clearing and the write buffer reporting empty. The store queue folds the
+flag and the buffer state into its committed-empty output, so the bench reads
+them directly, along with the count the flag is derived from. None of them may
+show a drain in progress from the cycle the vector unit commits to the store
+until its descriptor is admitted, and the drain must finish before that commit.
 
 | Peripheral test | What it checks |
 | --- | --- |
@@ -546,8 +553,9 @@ Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Memory-region check |
 | --- | --- |
-| `cpu_top_writethrough` | An Sv39 NC or IO store to low BRAM retires before SLVERR. The fatal address must identify the store and the following fence must block later writes. |
+| `cpu_top_writethrough` | Sv39 NC and IO stores to write-through BRAM retire before the error response. SW checks SLVERR. S-mode SD checks both SLVERR and DECERR. The hart must latch the store's physical address and stop without retrying the store, retiring the fence or issuing the following load. |
 | `cpu_top_writethrough` | IO loads at PAs `0x18003` and `0x18006` each issue one Device read with the original byte or halfword size and `ARCACHE=0000`. |
+| `ddr_dma_reset` | Two fenced S-mode loads through an Sv39 NC or IO alias must reach the coherent home separately. The first fills a cold line in L2 way 0. The second hits that line without another DDR read. |
 | `platform_asic_bram` | With the ASIC SRAM macros and the default platform RAM size, loads at `0x1fff8` and `0x20000` must both return OKAY before the terminating ECALL. |
 | `platform_no_cached_tier` | At `0x80000000`, LD (including after an SD to that address) and LR.W fault locally with cause 5. AMOADD.W faults locally with cause 7. VLE64 faults on DECERR with cause 5. Each trap must report the faulting PC and the DDR address in `mtval`. |
 | `rvfi_no_cached_tier` | The standalone RVFI platform must return the programmed doublewords at `0x20000` and `0x3fff8` with its default RAM size. VLE64 and VSE64 at `0x80000000` must receive DECERR without returning low BRAM data or enabling a BRAM write. Their fault causes are 5 and 7 respectively. |
@@ -687,7 +695,11 @@ accepted beside live prefetches of its line, marked DMA fills, progress
 with every hart and DMA completion slot, every engine's result buffer and both
 PutM controls full, and instruction and data
 streams on one line, where no line is requested twice while an identity
-holds it.
+holds it. Each vector line ID trains on consecutive L2 lines. The tests
+check repeated sectors, the eight-read sampling limit, restart on refill,
+page bounds, dirty data, interleaved scalar streams and a paused prefetch
+of a line modified by DMA. Misaligned reads, vector
+writes and external DMA reads cannot train the table.
 The transport driver admits DMA at D and models the ingress's response
 pulses after read G or write U. Production admits a DMA request at the
 ingress, a stage before D, and its pause starts there; the pause proof
@@ -1394,7 +1406,8 @@ selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`),
 every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
 non-waveform selective-visibility `frost` builds (default 1), capped at
-`NUMBER_OF_CPU_CORES` and the container's CPU affinity; thread counts above 1
+`NUMBER_OF_CPU_CORES` and Python's available CPU count. That count honors
+`PYTHON_CPU_COUNT` when Python supports the override. Thread counts above 1
 are experimental. Because Verilator 5.054 emits 0-based `Verilated::mtaskId(0)`
 in `*_mtask0` while its threaded message queue reserves `0` for calls outside
 any mtask, `tests/Makefile` runs `hw/sim/fix_verilator_mtask_ids.py` after
@@ -2539,6 +2552,9 @@ checked sector, individual cached element or segment field), index reads,
 precise faults with the faulting element's `vstart` and failing-part address, pointer
 masking and the VS-dirty report.
 
+`test_line_stride_read_routing` checks a load from four consecutive 64-byte
+lines. Only cached DDR produces VMU descriptors that can train the L2.
+BRAM, device and Svpbmt NC/IO reads issue exact-width uncached beats.
 `test_uncached_all_forms_and_widths` and `test_uncached_faults_svpbmt_and_irq`
 cover unit-stride, whole-register, mask, strided, indexed and mixed
 cached/uncached segment beats across widths. They require `i_unc_port_ready`
@@ -4872,7 +4888,7 @@ duplicate record keys across files. No shared index or merge driver is needed.
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
 | `NUMBER_OF_CPU_CORES` | Parallel Verilator build jobs (default: every core; a seed sweep divides them among its workers) |
 | `FROST_FULL_VISIBILITY=1` | Build `frost` with `--public-flat-rw` instead of `hw/sim/frost_cocotb_visibility.vlt` |
-| `FROST_VERILATOR_THREADS` | Verilator `--threads` count for non-waveform selective-visibility `frost` builds (default 1; capped at `NUMBER_OF_CPU_CORES` and CPU affinity; ignored for `WAVES=1`, full visibility, or unit tops) |
+| `FROST_VERILATOR_THREADS` | Verilator `--threads` count for non-waveform selective-visibility `frost` builds (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, full visibility, and unit tops use one thread. |
 | `FROST_RETIRE_TRACE=1` | Enable `tests/retire_trace.log` from the reorder buffer in `frost` runs (default 0). Unit tops that include the reorder buffer enable its writer by default. |
 | `COCOTB_MAX_CYCLES` | Cycle budget per application run (default 500,000); some targets set their own |
 | `COCOTB_COREMARK_MAX_CYCLES` | CoreMark and CoreMark-PRO cycle budget (default 15,000,000; the registry sets 20,000,000 for `coremark_pro_loops`) |

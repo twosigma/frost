@@ -354,6 +354,7 @@ module frost_cluster_memory #(
           .i_fatal_stop(i_fatal_error),
           .i_pause(pf_pause),
           .i_room(home_prefetch_room),
+          .i_refill(o_l2_perf_events.fill || o_l2_perf_events.fill_prefetch),
           .i_train_valid(home_accepted),
           .i_train_opcode(home_accepted_opcode),
           .i_train_q(home_accepted_q),

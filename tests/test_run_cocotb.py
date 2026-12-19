@@ -469,7 +469,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
     **{
         name: CocotbRunConfig(
-            python_test_module="cocotb_tests.integration.test_ddr_dma_reset",
+            python_test_module=(
+                "cocotb_tests.integration.test_ddr_dma_reset,"
+                "cocotb_tests.integration.test_pbmt_ddr"
+                if name == "ddr_dma_reset"
+                else "cocotb_tests.integration.test_ddr_dma_reset"
+            ),
             hdl_toplevel_module=top,
             description=description,
             verilator_extra_args=(
@@ -483,7 +488,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "ddr_dma_reset",
                 "platform_top",
                 0,
-                "DDR reset at DMA request and completion edges",
+                "DDR reset at DMA request and completion edges, and Svpbmt NC/IO alias reads through L2",
             ),
             (
                 "ddr_dma_reset_link",
@@ -6577,14 +6582,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_prefetch_test_harness",
         description=(
             "Prefetch identities held at C and U, errors, demand joins, PutM, "
-            "instruction streams and DMA responses before C/U"
+            "vector read training, instruction streams and DMA responses before C/U"
         ),
         verilator_extra_args=("--assert",),
     ),
     "coherence_prefetch_equal": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_prefetch",
         hdl_toplevel_module="coherence_prefetch_test_harness",
-        description="Prefetch and home integration with 32-byte lines",
+        description="Scalar, vector and instruction prefetch at the home with 32-byte lines",
         verilator_extra_args=("--assert", "-GLINE_BYTES=32"),
     ),
     "coherence_home_service_counters": CocotbRunConfig(
@@ -7504,8 +7509,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         unit_shard="h",
         description=(
-            "Vector store admission and scalar readback across direct and buffered "
-            "cached store drains"
+            "Vector store admission, the older scalar store's drain before it, and "
+            "scalar readback across direct and buffered cached store drains"
         ),
         verilator_extra_args=(
             "--assert",
@@ -7552,7 +7557,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
         "buffered stores, fences, reset, precise atomic and debug-slice errors, "
-        "Svpbmt BRAM accesses, deterministic timer arrivals across ROB heads and store "
+        "Svpbmt BRAM reads and late store errors, deterministic timer arrivals across ROB heads and store "
         "buffer occupancies, interrupt entry around WFI and atomics, split fetch faults, "
         "compressed trap holds, write-buffer ordering, L0 invalidation and forwarding",
         verilator_extra_args=(
