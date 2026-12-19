@@ -19,6 +19,13 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 from ..fma_cases import RANDOM_SUBNORMAL_FMAS, subnormal_fmas
+from ..fp_boundaries import (
+    Case,
+    Coverage,
+    boundary_rng,
+    scalar_arithmetic,
+    scalar_request,
+)
 from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum
 
 CLOCK_PERIOD_NS = 10
@@ -399,6 +406,43 @@ async def test_subnormal_addends(dut: Any) -> None:
         )
     await stream(dut, vectors)
     check(dut, len(vectors))
+
+
+@cocotb.test()
+async def test_fp_boundaries(dut: Any) -> None:
+    """Alternate S/D at exact rounding, alignment, cancellation and boxing cuts."""
+    await setup(dut)
+    rng = boundary_rng(dut)
+    single, double = scalar_arithmetic(32), scalar_arithmetic(64)
+    rng.shuffle(single)
+    rng.shuffle(double)
+    cases = [c for pair in zip(single, double) for c in pair] + single[len(double) :]
+    coverage = Coverage(dut, single + double)
+    pending: dict[int, Case] = {}
+    depth = 7
+    for cycle in range(len(cases) + depth + 1):
+        dut.i_ext_valid.value = cycle < len(cases)
+        if cycle < len(cases):
+            op, rm, a, b, c = scalar_request(cases[cycle])
+            dut.i_ext_op.value = op_value(op)
+            dut.i_ext_rm.value = rm
+            dut.i_ext_a.value = a
+            dut.i_ext_b.value = b
+            dut.i_ext_c.value = c
+        await RisingEdge(dut.i_clk)
+        if cycle < len(cases):
+            assert int(dut.launch.value)
+            coverage.accept(cases[cycle])
+            pending[cycle + depth] = cases[cycle]
+        # The harness compares the preceding R7 output on this edge.
+        await ReadOnly()
+        if cycle in pending:
+            check(dut, len(coverage.checked) + 1)
+            coverage.check(pending.pop(cycle))
+        await FallingEdge(dut.i_clk)
+    assert not pending
+    check(dut, len(cases))
+    coverage.finish()
 
 
 @cocotb.test()
