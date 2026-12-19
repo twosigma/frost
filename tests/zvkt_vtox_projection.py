@@ -35,6 +35,9 @@ therefore read as a token stream, and it is refused unless that can be shown:
 * each branch of a conditional directive opens and closes its own blocks, generate
   regions, functions and modules, so the nesting of every declaration is the same under
   any defines, and a branch cannot close a scope that began outside it;
+* a conditional directive in the module comes between whole module items, never inside
+  one, so no branch can finish an item that the text before it left open (the
+  ``if (cond)`` of a generate whose body is the next item, for example);
 * the file holds exactly one module, ``vec_unit``, and nothing outside it, and each
   declaration sits directly in that module;
 * neither file holds a control character other than tab and newline, or a backslash
@@ -417,6 +420,29 @@ def _leave_branch(
         branches[-1] = (height, index)  # the next branch starts here
 
 
+def _check_boundary(
+    source: str, tokens: list[_Token], index: int, item: int, kind: str
+) -> None:
+    """Raise if the conditional directive at ``index`` comes inside a module item.
+
+    ``item`` is the first token of the module item being read; when that is the
+    directive itself, no part of an item has been read and nothing is cut. Otherwise
+    the directive follows part of an item, such as the ``if (cond)`` of a generate whose
+    body is the next item. Each branch could then finish that item in its own way, so
+    the declaration after the conditional could be the body of the statement before it,
+    and the text cannot tell which branch is compiled.
+    """
+    if item == index:
+        return
+    shown = " ".join(token.text for token in tokens[item:index][:6])
+    raise ValueError(
+        f"vec_unit.sv line {_line(source, tokens[index].start)}: `{kind} comes after "
+        f"`{shown}` in the middle of a module item; every conditional directive must "
+        "sit between whole module items, because the text cannot tell which branch "
+        "finishes that item"
+    )
+
+
 def _module_name(tokens: list[_Token], keyword: int) -> str:
     """Return the name of the module whose ``module`` token is at ``keyword``."""
     for token in tokens[keyword + 1 :]:
@@ -471,8 +497,10 @@ def _walk(source: str, tokens: list[_Token], watch: set[int]) -> dict[int, _Cont
     hold one module and nothing outside it. Every branch of a conditional directive must
     open and close its own constructs: one that closes a construct opened outside it, or
     leaves one open, would nest the text after it differently under other defines. A
-    closing word that does not close the innermost construct means the reader has lost
-    the structure. Each of these raises.
+    conditional directive directly in the module must also come between whole items, so
+    no branch starts or finishes an item that another branch leaves open. A closing word
+    that does not close the innermost construct means the reader has lost the
+    structure. Each of these raises.
     """
     contexts: dict[int, _Context] = {}
     stack: list[tuple[str, int]] = []
@@ -497,6 +525,8 @@ def _walk(source: str, tokens: list[_Token], watch: set[int]) -> dict[int, _Cont
                 branches.append((len(stack), index))
             elif kind != "include":
                 _leave_branch(source, tokens, stack, branches, index, kind)
+            if kind != "include" and len(stack) == 1:
+                _check_boundary(source, tokens, index, item, kind)
             if item == index:
                 item = index + width  # a directive before an item is not part of it
             index += width

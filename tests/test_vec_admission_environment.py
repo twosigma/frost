@@ -462,29 +462,39 @@ def scan_assumptions(text: str, origin: str, top: str) -> list[str]:
     return found
 
 
+def skip_group(words: list[str], at: int, opener: str, closer: str) -> int:
+    """Return the index after the group that ``opener`` opens at ``at``, or the end."""
+    depth = 0
+    for end in range(at, len(words)):
+        depth += {opener: 1, closer: -1}.get(words[end], 0)
+        if depth == 0:
+            return end + 1
+    return len(words)
+
+
 def instantiates(words: list[str], name: str) -> bool:
     """Return whether ``words`` hold an instance of module ``name``.
 
     An instance is the module's name, then an optional parameter list, then the instance
-    name and an opening parenthesis or bracket. The module's own header and the label
-    after its ``endmodule`` do not count.
+    name, any array dimensions, and the opening parenthesis of the port list. A typed
+    declaration, such as ``name data [0:1];``, has the same words up to the end of its
+    dimensions, so the ``(`` after them is what makes it an instance. The module's own
+    header and the label after its ``endmodule`` do not count.
     """
     for at, word in enumerate(words):
         if word != name or (at and words[at - 1] in (*MODULES, ":", ".")):
             continue
         after = at + 1
         if words[after : after + 2] == ["#", "("]:
-            depth = 0
-            for after in range(after + 1, len(words)):
-                depth += {"(": 1, ")": -1}.get(words[after], 0)
-                if depth == 0:
-                    break
-            after += 1
-        if (
-            after + 1 < len(words)
-            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", words[after])
-            and words[after + 1] in ("(", "[")
+            after = skip_group(words, after + 1, "(", ")")
+        if after >= len(words) or not re.fullmatch(
+            r"[A-Za-z_][A-Za-z0-9_$]*", words[after]
         ):
+            continue
+        after += 1  # the instance name
+        while words[after : after + 1] == ["["]:
+            after = skip_group(words, after, "[", "]")
+        if words[after : after + 1] == ["("]:
             return True
     return False
 
@@ -1760,6 +1770,52 @@ def test_overlap_pin_rejects_an_assumption_moved_into_another_module(
         check_overlap(vector)
 
 
+# A module whose name is also the type of an unpacked-array data declaration in the head.
+# The declaration has the shape of an array of instances up to its ';'.
+TYPED_ARRAY = (
+    "  typedef logic review_type_only;\n  review_type_only review_data [0:1];\n"
+)
+UNUSED_MODULE = "module review_type_only;\nendmodule\n"
+
+
+def test_overlap_pin_rejects_a_module_that_only_a_typed_array_declaration_names(
+    tmp_path: Path,
+) -> None:
+    """Refuse a module that the head never instantiates, though a declaration names it.
+
+    ``review_type_only review_data [0:1];`` declares data of that type: it has no port
+    list, so it does not make the module reachable from the head.
+    """
+    vector = staged_head_edit(
+        tmp_path,
+        lambda text: (
+            text.replace(END_OF_HEAD, TYPED_ARRAY + END_OF_HEAD, 1)
+            + "\n"
+            + UNUSED_MODULE
+        ),
+    )
+    with pytest.raises(
+        AssertionError,
+        match="defines module review_type_only, which vec_head_mmu never instantiates",
+    ):
+        check_overlap(vector)
+
+
+def test_overlap_pin_accepts_an_array_of_instances_with_a_port_list(
+    tmp_path: Path,
+) -> None:
+    """Accept a module that the head instantiates as an array: the port list makes it one."""
+    instance = "  review_leaf u_review [0:1] (.a(f_cdb_q));\n"
+    vector = staged_head_edit(
+        tmp_path,
+        lambda text: (
+            text.replace(END_OF_HEAD, instance + END_OF_HEAD, 1)
+            + "\nmodule review_leaf(input logic a);\nendmodule\n"
+        ),
+    )
+    check_overlap(vector)
+
+
 def test_overlap_pin_accepts_a_helper_module_that_the_head_instantiates(
     tmp_path: Path,
 ) -> None:
@@ -1874,6 +1930,15 @@ def test_instantiated_modules_are_accepted_directly_or_through_another(
         ("leaf #(4) u (.a(b));", True),
         ("leaf #(.W(4), .V(f(2))) u (.a(b));", True),
         ("leaf u [0:1] (.a(b));", True),
+        ("leaf u [0:1][N-1:0] (.a(b));", True),
+        ("leaf #(4) u [0:1] (.a(b));", True),
+        ("leaf u;", False),
+        ("leaf u = 1;", False),
+        ("leaf u [0:1];", False),
+        ("leaf u [0:1][0:3];", False),
+        ("leaf u [0:1] = '{default: 0};", False),
+        ("leaf #(4) u [0:1];", False),
+        ("leaf u [0:1", False),
         ("module leaf (input logic a);", False),
         ("module leaf #(parameter int W = 1) (input logic a);", False),
         ("endmodule : leaf", False),
@@ -1883,10 +1948,10 @@ def test_instantiated_modules_are_accepted_directly_or_through_another(
         ("leaf_two u (.a(b));", False),
     ],
 )
-def test_an_instance_is_the_module_name_an_instance_name_and_an_opening(
+def test_an_instance_is_the_module_name_an_instance_name_and_a_port_list(
     source: str, instance: bool
 ) -> None:
-    """Take only a name followed by an instance name and ( or [ for an instance."""
+    """Take only a name, an instance name, any array dimensions and a ( for an instance."""
     words = [found.group() for found in TOKEN.finditer(source)]
     assert instantiates(words, "leaf") is instance
 

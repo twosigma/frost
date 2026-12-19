@@ -62,8 +62,11 @@ except the store-walk proof inputs under `ifdef VEC_UNIT_STORE_WALK_PROOF`. It
 also refuses a conditional directive that shares its line with other text or
 takes anything but one name; the compared text itself holds no directive at
 all. Each branch of a conditional must open and close its own blocks, generate
-regions, functions, cases, modules and parentheses, so a declaration nests the
-same way under any defines, and the file may hold only the module `vec_unit`.
+regions, functions, cases, modules and parentheses, and a conditional directive
+in the module must sit between whole module items, not inside one (such as after
+the `if (cond)` of a generate whose body is the next item), so a declaration
+nests the same way under any defines, and the file may hold only the module
+`vec_unit`.
 Neither file may hold a control character other than tab and newline, or a
 backslash outside a string or comment, because tools split such text into
 tokens differently (an escaped identifier can hold `//`). It also stops when

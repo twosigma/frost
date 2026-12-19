@@ -858,8 +858,9 @@ BRANCH_LAYOUTS = {
         r"leaves `case` from line \d+ open",
     ),
     "parenthesis_split": (
-        "  localparam int unsigned frost_projection_review_p =\n"
-        "`ifdef FROST_PROJECTION_REVIEW_X\n      (1 +\n`endif\n      3);\n",
+        "`ifdef FROST_PROJECTION_REVIEW_X\n"
+        "  localparam int unsigned frost_projection_review_p = (1 +\n"
+        "`endif\n      3);\n",
         "",
         r"leaves `\(` from line \d+ open",
     ),
@@ -911,6 +912,128 @@ def test_offhead_projection_accepts_branches_that_close_their_own_blocks(
         "`endif\n"
     )
     check_projection(stage(tmp_path, source=replace(live, balanced + live)))
+
+
+# With the macro defined the helper after this conditional is the whole body of the bare
+# generate `if`, which is false. Undefined, the other branch's `;` leaves the helper an
+# item of its own. No block is open at either end of a branch, so only the item that the
+# text had begun tells the branches apart.
+BARE_GENERATE_BRANCH = (
+    "`ifdef FROST_PROJECTION_REVIEW_BARE_GENERATE\n"
+    "  if (1'b0)\n"
+    "`else\n"
+    "  localparam logic frost_projection_review_layout = 1'b0;\n"
+    "`endif\n"
+)
+
+
+def test_offhead_projection_rejects_a_helper_behind_a_conditional_bare_generate_if(
+    tmp_path: Path,
+) -> None:
+    """Refuse a branch that leaves `if (cond)` open while another branch ends an item."""
+    live = DECLARATIONS["is_younger"][0]
+    root = stage(tmp_path, source=replace(live, BARE_GENERATE_BRANCH + live))
+    with pytest.raises(
+        ValueError,
+        match=r"`else comes after `if \(.*\)` in the middle of a module item",
+    ):
+        check_projection(root)
+
+
+# Conditional directives that come inside a module item, as the text before the helper
+# and what the check reports: a branch that leaves an item open at its end, and an item
+# that every branch finishes but that began before the conditional.
+HALF_ITEMS = {
+    "bare_generate_if_in_the_last_branch": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n"
+        "  localparam logic frost_projection_review_layout = 1'b0;\n"
+        "`else\n  if (1'b0)\n`endif\n",
+        r"`endif comes after `if ",
+    ),
+    "bare_generate_if_before_an_elsif": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  if (1'b0)\n"
+        "`elsif FROST_PROJECTION_REVIEW_Y\n"
+        "  localparam logic frost_projection_review_layout = 1'b0;\n`endif\n",
+        r"`elsif comes after `if ",
+    ),
+    "bare_generate_if_with_no_other_branch": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  if (1'b0)\n`endif\n",
+        r"`endif comes after `if ",
+    ),
+    "bare_generate_for": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  for (genvar g = 0; g < 1; g++)\n"
+        "`else\n  localparam logic frost_projection_review_layout = 1'b0;\n`endif\n",
+        r"`else comes after `for ",
+    ),
+    "item_begun_before_an_ifdef": (
+        "  localparam int unsigned frost_projection_review_p =\n"
+        "`ifdef FROST_PROJECTION_REVIEW_X\n      1;\n`else\n      2;\n`endif\n",
+        r"`ifdef comes after `localparam int unsigned frost_projection_review_p =",
+    ),
+    "item_begun_before_an_ifndef": (
+        "  localparam int unsigned frost_projection_review_p =\n"
+        "`ifndef FROST_PROJECTION_REVIEW_X\n      1;\n`else\n      2;\n`endif\n",
+        r"`ifndef comes after `localparam ",
+    ),
+    "item_finished_after_the_conditional": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n"
+        "  localparam int unsigned frost_projection_review_p =\n"
+        "`else\n"
+        "  localparam int unsigned frost_projection_review_p = 2 +\n"
+        "`endif\n      1;\n",
+        r"`else comes after `localparam ",
+    ),
+}
+
+
+@pytest.mark.parametrize("layout", sorted(HALF_ITEMS))
+def test_offhead_projection_rejects_a_conditional_directive_inside_a_module_item(
+    tmp_path: Path, layout: str
+) -> None:
+    """Refuse a conditional directive that comes after part of a module item.
+
+    One branch may leave the item open for the text after the conditional to finish, so
+    under some defines the helper is part of the item before it.
+    """
+    before, failure = HALF_ITEMS[layout]
+    live = DECLARATIONS["is_younger"][0]
+    root = stage(tmp_path, source=replace(live, before + live))
+    with pytest.raises(
+        ValueError, match=failure + r".*` in the middle of a module item"
+    ):
+        check_projection(root)
+
+
+def test_offhead_projection_accepts_conditionals_between_whole_items(
+    tmp_path: Path,
+) -> None:
+    """Accept a bare generate `if`, a labelled block and a block's own statements.
+
+    Each branch holds whole items, and a directive inside a block is the block's own
+    business: only the module's items have to be whole around a conditional.
+    """
+    live = DECLARATIONS["is_younger"][0]
+    whole = (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n"
+        "  if (1'b0) logic frost_projection_review_q;\n"
+        "`else\n"
+        "  logic frost_projection_review_q;\n"
+        "`endif\n"
+        "  if (1'b1) begin : frost_projection_review_a\n"
+        "    logic frost_projection_review_r;\n"
+        "  end : frost_projection_review_a\n"
+        "`ifndef FROST_PROJECTION_REVIEW_Y\n"
+        "  always_comb begin\n"
+        "    frost_projection_review_s =\n"
+        "`ifdef FROST_PROJECTION_REVIEW_X\n"
+        "        1'b0;\n"
+        "`else\n"
+        "        1'b1;\n"
+        "`endif\n"
+        "  end\n"
+        "`endif\n"
+    )
+    check_projection(stage(tmp_path, source=replace(live, whole + live)))
 
 
 def test_offhead_projection_refuses_a_conditional_that_is_never_closed(
