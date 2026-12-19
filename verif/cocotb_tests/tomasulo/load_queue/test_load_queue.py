@@ -25,11 +25,14 @@ data in the neighboring lane.
 
 import os
 import random
+from dataclasses import replace
 from typing import Any
 
 import cocotb
+import pytest
 from cocotb.clock import Clock
 from cocotb.triggers import Timer
+from cocotb_tests.byte_coverage import Cases
 from config import MASK32, MASK64, MASK_XLEN
 
 from .lq_interface import CACHED_BASE, LQInterface
@@ -6403,3 +6406,139 @@ async def test_delayed_head_fault_under_cached_returns(dut: Any) -> None:
     await port.step()
     assert port.empty and not port.read_fu_complete().valid
     dut._log.info("Fault captured after %d consecutive return bypasses", len(slots))
+
+
+def check_lane_result(result: FuComplete, tag: int, data: bytes, signed: bool) -> None:
+    """Decode just the addressed bytes independently of the queue model."""
+    expected = int.from_bytes(data, "little", signed=signed) & MASK64
+    assert result == FuComplete(valid=True, tag=tag, value=expected), (
+        tag,
+        data.hex(),
+        signed,
+        hex(expected),
+        result,
+    )
+
+
+@cocotb.test()
+async def test_byte_load_lanes(dut: Any) -> None:
+    """Cross all integer widths, lanes and extensions with hits, misses, SQ and kills."""
+    port, model = await setup(dut)
+    sq = "forward" if SQ_FORWARD_FAST_PATH else "blocked"
+    cases = Cases(
+        dut,
+        "load " + sq,
+        (
+            (size, offset, signed, high, path, held)
+            for size in range(4)
+            for offset in range(0, 8, 1 << size)
+            for signed in ((False, True) if size < 3 else (False,))
+            for high in (0x7F, 0x80, 0xFF)
+            for path in ("fast", "cached", "hit", sq, "kill")
+            for held in (0, 3)
+        ),
+    )
+    corrupted = False
+    for index, key in enumerate(cases.order):
+        size, offset, signed, high, path, held = key
+        # Distinct poison in every inactive byte, including the other word.
+        image = bytearray(cases.rng.sample(range(256), 9))
+        if high in image:
+            image[image.index(high)] = image[-1]
+        image.pop()
+        stop = offset + (1 << size)
+        image[stop - 1] = high
+        data = bytes(image[offset:stop])
+        beat = int.from_bytes(image, "little")
+        base = CACHED_BASE if path in ("cached", "kill") else 0
+        addr = base + 0x2000 + 8 * index + offset
+        if path == "hit":
+            warm = model.next_generation % 32
+            await alloc_and_addr(port, model, warm, addr & ~7, size=MEM_SIZE_DOUBLE)
+            fill = await complete_load_no_forward(port, model, {addr & ~7: beat}, warm)
+            check_lane_result(fill, warm, bytes(image), False)
+        tag = model.next_generation % 32
+        port.drive_rob_head_tag(tag)
+        model.rob_head_tag = tag
+        await alloc_and_addr(port, model, tag, addr, size=size, sign_ext=signed)
+        assert port.count == 1
+        port.drive_sq_all_older_known(True)
+        if path == sq:
+            forwarded = beat if SQ_FORWARD_FAST_PATH else beat ^ MASK64
+            port.drive_sq_forward(True, True, forwarded)
+            assert (
+                model.apply_forward(
+                    SQForwardResult(True, True, forwarded),
+                    all_older_known=True,
+                    rob_head_tag=tag,
+                )
+                == SQ_FORWARD_FAST_PATH
+            )
+            probe = await wait_for_sq_check(port)
+            assert probe == {"valid": True, "addr": addr, "rob_tag": tag, "size": size}
+            if not SQ_FORWARD_FAST_PATH:
+                for _ in range(3):
+                    assert (
+                        not port.read_mem_request()["en"]
+                        and not port.read_fu_complete().valid
+                    )
+                    await port.step()
+                port.clear_sq_forward()
+        if path == "hit":
+            assert model.cache_hit_complete(True, SQForwardResult(), rob_head_tag=tag)
+        elif path != "forward":
+            request = await wait_for_mem_request(port, quiet_cdb=True)
+            slot = check_read(port, model, request, tag)
+            await port.step()
+            await step_past_probe_verdict(port, addr)
+            if path == "kill":
+                port.drive_flush_all()
+                model.flush_all()
+                await port.step()
+                port.clear_flush_all()
+                assert model.reads[slot].drop and port.empty
+            for _ in range(held + cases.rng.randrange(3)):
+                assert (
+                    not port.read_fu_complete().valid
+                    and not port.read_mem_request()["en"]
+                )
+                await port.step()
+            drive_reply(port, model, slot, beat)
+            await Timer(1, unit="ns")
+            assert bool(dut.o_l0_fill.value) == (path != "kill"), key
+            await port.step()
+            port.clear_mem_response()
+        cases.accept(key)
+        if path == "kill":
+            for _ in range(4):
+                assert not port.read_fu_complete().valid and not port.mem_outstanding
+                assert not port.read_mem_request()["en"] and not dut.o_l0_fill.value
+                await port.step()
+        else:
+            for _ in range(6):
+                await Timer(1, unit="ns")
+                assert not port.read_mem_request()["en"], key
+                if port.read_fu_complete().valid:
+                    break
+                await port.step()
+            else:
+                raise AssertionError(("missing completion", key, tag))
+            for _ in range(held):
+                check_lane_result(port.read_fu_complete(), tag, data, signed)
+                assert not port.read_mem_request()["en"]
+                await port.step()
+            result = await checked_completion(port, model)
+            check_lane_result(result, tag, data, signed)
+            if not corrupted and signed and offset == 7 and high == 0x80:
+                with pytest.raises(AssertionError):
+                    check_lane_result(replace(result, value=0x80), tag, data, signed)
+                dut._log.info(
+                    "corruption rejected: zero-extended negative LB at lane 7"
+                )
+                corrupted = True
+        port.clear_sq_forward()
+        port.drive_sq_all_older_known(False)
+        assert port.empty and not model.reads
+        cases.check(key)
+    assert corrupted
+    cases.finish(870)

@@ -415,6 +415,8 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_riscv_vector_tests.py::test_rtl_sample",
         # Home lookup calibration requires FROST_LOOKUP_CALIBRATION_REV.
         "tests/test_capture_home_lookup.py::test_home_lookup_calibration",
+        # CI proves the production pairs. Local runs inject one LUT or CE fault.
+        "tests/test_prim_twins.py::test_primitive_pin_fault",
         # One-hart QEMU guests boot from a locally built Buildroot image.
         "tests/test_linux_stress.py::test_stress_counter_window",
         "tests/test_linux_stress.py::test_stress_counters_exec",

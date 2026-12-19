@@ -19,6 +19,7 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+from cocotb_tests.byte_coverage import Cases
 
 
 class StreamModel:
@@ -344,3 +345,74 @@ async def four_concurrent_streams_confirm_and_emit_round_robin(dut: Any) -> None
     assert [a for _, a in emitted[:4]] == [b + 96 for b in bases]
     assert [s for s, _ in emitted[4:8]] == [0, 1, 2, 3]
     assert [a for _, a in emitted[4:8]] == [b + 128 for b in bases]
+
+
+@cocotb.test()
+async def test_byte_stream_edges(dut: Any) -> None:
+    """Consume or hold the final legal hint beside replacement and cancellation."""
+    cases = Cases(
+        dut,
+        "stream",
+        (
+            (high, cancel, consume, last)
+            for last in (False, True)
+            for high in (0, 1)
+            for cancel in (False, True)
+            for consume in (False, True)
+        ),
+    )
+    dut.i_clk.value = 0
+    dut.i_hit_valid.value = 0
+    dut.i_hit_addr.value = 0
+
+    async def edge(
+        addr: int,
+        *,
+        cancel: bool = False,
+        consume: bool = False,
+        reset: bool = False,
+        replace: bool = False,
+    ) -> None:
+        dut.i_rst.value = int(reset)
+        dut.i_demand_valid.value = int(not reset)
+        dut.i_demand_miss.value = 1
+        dut.i_demand_addr.value = addr
+        dut.i_consume.value = int(consume)
+        dut.i_cancel.value = int(cancel)
+        await Timer(1, unit="ns")
+        if not reset:
+            assert bool(dut.o_replace.value) == replace, hex(addr)
+        dut.i_clk.value = 1
+        await Timer(1, unit="ns")
+        dut.i_clk.value = 0
+        await Timer(1, unit="ns")
+
+    for key in cases.order:
+        high, cancel, consume, last = key
+        page = (high << 55) | (cases.rng.getrandbits(42) << 12)
+        boundary = page + 4096
+        await edge(0, reset=True)
+        for back in (128, 96, 64):
+            await edge(boundary - back, replace=back == 128)
+        assert dut.o_valid.value and int(dut.o_addr.value) == boundary - 32
+        if last:
+            await edge(boundary - 32, consume=consume)
+            assert not dut.o_valid.value and dut.o_confirmed.value, key
+        await edge(boundary, cancel=cancel, consume=consume, replace=True)
+        cases.accept(key)
+        # A canceled replacement cannot seed a pair. A held old hint can
+        # still issue, but consuming it must never step into the new page.
+        assert bool(dut.o_confirmed.value) == (not cancel), key
+        assert bool(dut.o_valid.value) == (not cancel and not consume and not last), key
+        if dut.o_valid.value:
+            assert int(dut.o_addr.value) == boundary - 32
+        await edge(boundary + 32, consume=True, replace=cancel)
+        assert not dut.o_valid.value, key
+        await edge(boundary + 64)
+        assert bool(dut.o_valid.value) == (not cancel), key
+        if cancel:
+            await edge(boundary + 96)
+        assert dut.o_valid.value
+        assert int(dut.o_addr.value) == boundary + (128 if cancel else 96), key
+        cases.check(key)
+    cases.finish(16)

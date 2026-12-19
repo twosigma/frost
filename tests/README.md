@@ -250,10 +250,12 @@ on a reset term outside an `always_ff` block that
 `combinational_reset_allowlist.txt` does not list, and on an entry whose term is
 gone.
 
-`test_prim_twins.py` lists every `FROST_XILINX_PRIMS` block in `hw/rtl` and fails
-on one that no formal task compares against its portable form. A block with no
-check yet goes in its `NOT_COVERED` table with a reason; the table shrinks as
-checks land and an entry for a block that gained one fails as stale.
+`test_prim_twins.py` checks the [primitive comparison registry](../formal/README.md#primitive-twins)
+for every `FROST_XILINX_PRIMS` block in `hw/rtl`. All logic blocks have checks.
+`NOT_COVERED` is empty and `NON_LOGIC` records guards for attributes and
+memory selection. Fast Python checks registration and rejects stale entries.
+Run `./scripts/frost.py run pytest tests/test_prim_twins.py -m slow` to
+exercise the LUT and clock-enable mutations in private copies of the RTL.
 
 `test_asic_macro_placement.py` elaborates `platform_top` with the ASIC flow's
 sources, defines, canonicalization script and Make-expanded parameters
@@ -3100,7 +3102,16 @@ cached run, recording completion before the return from S-mode.
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
 and completion after `dret`, and single-steps over multi-element strided loads
-and stores to verify the whole instruction completes before halting.
+and stores to verify the whole instruction completes before halting. At each
+halt the test samples the prestart elements at index 0 and at `vstart` - 1: one
+element when `vstart` is 1 (both indices are 0) and two otherwise. It poisons
+each sampled element with the complement of the value it carries: the source
+bytes for a load, the destination bytes for a store. A resumed run that moves
+a sampled element again cannot reproduce the expected byte at any halt point.
+The fault-only-first cases initialize only the elements below their fault and
+compare a sentinel in the page above the mapped frame after each
+initialization. The `DEBUG_HALT` log line reports each case's uninterrupted
+run, halt latency and their margin.
 
 The `vec_uncached_test_v128`, `vec_uncached_test_v256`, and
 `vec_uncached_test_v512` programs exercise every vector load and store form
@@ -5169,6 +5180,35 @@ work without signaling reset and verifies that the CPU stays held. The
 models exercise these inputs independently of the generated IP. Missing
 setup, early releases and timeouts fail the run.
 
+The clock cases in Unit Tests H use the same board fixtures. Their registry
+entries set `-DFROST_BOARD_CLOCKS`, `--timing` and `--assert` to compile
+the production clock modules in place of the directly driven clock ports.
+Run one configuration with `./scripts/frost.py cocotb <key>`.
+
+* `vcu118_clock_<hz>` accepts `100000000`, `162500000`, `200000000`,
+  `240000000`, `250000000` and `280000000` for `<hz>`. A digital MMCM
+  derives both output clocks from the configured multipliers and divisors.
+  It starts them during acquisition and requires four feedback edges for
+  lock. The test counts CPU, CPU/4 and free-running 150 MHz edges over 480
+  reference periods at startup, after reference loss and after pressing
+  SW5 with the reference running or stopped. It checks DDR reset and
+  rejects a deliberate swap of the two CPU clock counts.
+* `x3_cpu_clock_gty_div1` and `x3_cpu_clock_gty_div2` drive the wizard
+  through both calibration orders, two timeouts, stale completion and loss
+  of completion with TXOUTCLK stopped and running. The fixture scales the
+  timeout to 24 supervisor cycles and reset-all to five. It offsets the
+  two TX pulses per supervisor cycle from the sampling edges. The test
+  checks both user-clock enables, the clock ratios, lock on the second
+  qualified CPU edge and the exact reset intervals. Its negative control
+  shortens a recorded reset pulse by one cycle.
+
+These fixtures check digital wiring and sequencing. The acquisition times,
+clock phases and generated IP responses are simulation choices. Run
+`./scripts/frost.py pytest -k test_board_clock_guard` for the separate
+Fast Python checks. Each legal configuration must advance past time zero.
+An unsupported rate, divider outside 1–4 or pulse width outside 1–24 must
+stop with the corresponding clock module's diagnostic.
+
 `frost_reset_release` checks the reset pipelines in FROST. Its explicit
 external-DDR variants `frost_reset_release_x3` and
 `frost_reset_release_vcu118` exercise the 30- and 31-bit apertures with
@@ -5527,8 +5567,10 @@ requires a nonempty Node suite with zero failures, skips, cancellations or TODOs
 key, including local performance experiments, intermediate apertures outside the manual sweep,
 additional widths and debug configurations. It audits slow and Cocotb
 pytest discovery against these jobs and standalone runners. Some developer
-checks stay local. `test_rtl_sample` exercises a small subset of the generated
-vector campaign. `test_home_lookup_calibration` checks lookup latency and
+checks stay local. `test_primitive_pin_fault` injects LUT or clock-enable
+faults into private copies of the [primitive comparisons](../formal/README.md#primitive-twins).
+CI runs the unmodified proofs and covers. `test_rtl_sample` exercises a small
+subset of the generated vector campaign. `test_home_lookup_calibration` checks lookup latency and
 initiation interval at two RTL revisions and uses `FROST_LOOKUP_CALIBRATION_REV`
 to select the current revision. `test_native_exactness_and_checkpoints`
 requires a separate savable build and an extra live CoreMark run. The native
@@ -5955,8 +5997,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 521 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E, six each in F and G and five in H. A includes `debug_conformance`,
+The eight jobs run 529 benches, with 248 in A, 197 in B, 25 in C,
+19 in D, 15 in E, six each in F and G and 13 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -5986,10 +6028,11 @@ coverage uploads).
 For each four-way C0 bench, the fast tests check the rounded allowance
 using the latest standard and coverage measurements for that bench.
 
-Unit Tests H runs five benches with three workers. The 11.5 GB memory
-budget schedules the vector store bench alone. The other four can share
-workers within the cap. The plan totals 3,966 seconds including setup
-and coverage uploads. Clean BRAM measurements and allowances are below.
+Unit Tests H runs 13 benches with three workers. The 11.5 GB memory
+budget schedules the vector store bench alone. Each clock case reserves
+1.6 GB to keep that separation. The plan totals 4,229 seconds including
+setup and coverage uploads. The table gives clean BRAM measurements and
+allowances. Each clock allowance rounds up 2.2 times the longer run.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -5998,6 +6041,14 @@ and coverage uploads. Clean BRAM measurements and allowances are below.
 | `cache_dma_peer` | 36.07 | 58.69 | 1.16 | 130 | 1.6 |
 | `frost_cache_sequences_32` | 43.65 | 85.06 | 1.52 | 188 | 1.6 |
 | `frost_cache_sequences_64` | 50.49 | 232.46 | 1.62 | 512 | 1.8 |
+| `vcu118_clock_100000000` | 22.57 | 27.33 | 0.73 | 61 | 1.6 |
+| `vcu118_clock_162500000` | 25.32 | 28.81 | 0.73 | 64 | 1.6 |
+| `vcu118_clock_200000000` | 20.62 | 29.37 | 0.73 | 65 | 1.6 |
+| `vcu118_clock_240000000` | 22.83 | 30.67 | 0.67 | 68 | 1.6 |
+| `vcu118_clock_250000000` | 22.34 | 27.30 | 0.72 | 61 | 1.6 |
+| `vcu118_clock_280000000` | 20.90 | 31.13 | 0.69 | 69 | 1.6 |
+| `x3_cpu_clock_gty_div1` | 19.50 | 40.74 | 0.70 | 90 | 1.6 |
+| `x3_cpu_clock_gty_div2` | 22.56 | 37.35 | 0.73 | 83 | 1.6 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
@@ -6117,7 +6168,7 @@ exactly one selection and a budget for every unit bench, and enforces both the
 measurements when workloads or compilation costs change. The unit entries in
 [ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json) record the same
 parallel planned totals in `observed_seconds`, with their own source runs; the
-remaining toggle entries retain the file's original source run. All seven
+remaining toggle entries retain the file's original source run. All eight
 manual unit jobs use `toggle_job_minutes` within the 360-minute limit. The
 216-minute split policy above applies to toggle program jobs; unit benches
 follow the 288-minute policy here.
