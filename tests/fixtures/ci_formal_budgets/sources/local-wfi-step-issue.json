@@ -1,0 +1,5 @@
+{
+  "local-wfi-step-issue": {
+    "description": "Individual WFI proof and cover runs in fresh pinned Linux containers. Durations include startup. The single-step issue proof uses the longer of two runs rounded up to a second and the larger cgroup memory peak."
+  }
+}

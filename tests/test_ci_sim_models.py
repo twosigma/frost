@@ -377,6 +377,16 @@ def test_runtime_inputs_and_build_modes(monkeypatch: pytest.MonkeyPatch) -> None
     )
 
 
+@pytest.mark.parametrize(("available_cpus", "expected_threads"), [(1, 1), (2, 2)])
+def test_verilator_threads_cap_at_available_cpu_count(
+    monkeypatch: pytest.MonkeyPatch, available_cpus: int, expected_threads: int
+) -> None:
+    """Clamp the Verilator thread request to the available CPU count."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: available_cpus, raising=False)
+    env = {"NUMBER_OF_CPU_CORES": "4", "FROST_VERILATOR_THREADS": "4"}
+    assert models.effective_verilator_threads("frost", env) == expected_threads
+
+
 def test_named_parameter_order_matches_at_planning_and_restore() -> None:
     """Share equivalent cache probes while preserving override precedence."""
     options = [
@@ -1233,28 +1243,38 @@ def _assert_knob_tracked_by_settings(
     ), f"{name} changes the Verilator build but not ci_sim_models.settings()"
 
 
+def _available_cpu_count() -> int:
+    """Read Python's available CPU count, including PYTHON_CPU_COUNT overrides."""
+    process_cpus = getattr(os, "process_cpu_count", None)
+    return (
+        process_cpus() if process_cpus is not None else len(os.sched_getaffinity(0))
+    ) or 1
+
+
 def test_makefile_build_variables_cover_every_verilator_build_knob(
     tmp_path: Path,
 ) -> None:
-    """Every tests/Makefile Verilator build knob is in MAKEFILE_BUILD_VARIABLES and changes the key."""
+    """Verify command and model key consistency for every Makefile build knob."""
     _assert_makefile_frost_vars_covered()
     assert {name for name, _, _ in _MAKEFILE_BUILD_KNOB_PROBES} == set(
         models.MAKEFILE_BUILD_VARIABLES
     )
     if shutil.which("cocotb-config") is None:
         pytest.skip("cocotb-config is not on PATH")
-    process_cpus = getattr(os, "process_cpu_count", None)
-    available_cpus = (
-        process_cpus() if process_cpus is not None else len(os.sched_getaffinity(0))
-    ) or 1
+    available_cpus = _available_cpu_count()
     for name, base_env, toggled_env in _MAKEFILE_BUILD_KNOB_PROBES:
-        if name == "FROST_VERILATOR_THREADS" and available_cpus < 2:
-            continue
         base_cmd = _makefile_compile_command(tmp_path, base_env)
         toggled_cmd = _makefile_compile_command(tmp_path, toggled_env)
-        _assert_knob_tracked_by_settings(
-            name, base_env, toggled_env, base_cmd, toggled_cmd
-        )
+        if name == "FROST_VERILATOR_THREADS" and available_cpus == 1:
+            assert "--threads" not in toggled_cmd["verilator"]
+            assert toggled_cmd == base_cmd
+            assert models.group(models.settings("frost", toggled_env)) == models.group(
+                models.settings("frost", base_env)
+            )
+        else:
+            _assert_knob_tracked_by_settings(
+                name, base_env, toggled_env, base_cmd, toggled_cmd
+            )
 
 
 @pytest.mark.parametrize(
@@ -1273,19 +1293,17 @@ def test_missing_build_variable_fails_makefile_consistency_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, omitted: str
 ) -> None:
     """Dropping any build variable from MAKEFILE_BUILD_VARIABLES fails the consistency check."""
-    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     _, base_env, toggled_env = next(
         probe for probe in _MAKEFILE_BUILD_KNOB_PROBES if probe[0] == omitted
     )
-    if shutil.which("cocotb-config") is not None:
-        # Note: make runs in a subprocess using real host affinity, not monkeypatched os.
-        real_cpus = len(os.sched_getaffinity(0)) or 1
-        if omitted == "FROST_VERILATOR_THREADS" and real_cpus < 2:
-            base_cmd = {"verilator": ["verilator", "-cc"]}
-            toggled_cmd = {"verilator": ["verilator", "-cc", "--threads", "2"]}
-        else:
-            base_cmd = _makefile_compile_command(tmp_path, base_env)
-            toggled_cmd = _makefile_compile_command(tmp_path, toggled_env)
+    if omitted == "FROST_VERILATOR_THREADS" and _available_cpu_count() == 1:
+        # A two-thread command fixture exercises omission under a one-CPU cap.
+        monkeypatch.setattr(os, "process_cpu_count", lambda: 2, raising=False)
+        base_cmd = {"verilator": ["verilator", "-cc"]}
+        toggled_cmd = {"verilator": ["verilator", "-cc", "--threads", "2"]}
+    elif shutil.which("cocotb-config") is not None:
+        base_cmd = _makefile_compile_command(tmp_path, base_env)
+        toggled_cmd = _makefile_compile_command(tmp_path, toggled_env)
     else:
         base_cmd = {"verilator": ["verilator", "-cc"]}
         toggled_cmd = {"verilator": ["verilator", "-cc", f"--probe-{omitted}"]}

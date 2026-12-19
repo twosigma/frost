@@ -235,6 +235,33 @@ models reservation and writeback itself. Other suites cover supervisor
 instructions. `TestConfig` in
 `cocotb_tests/test_common.py` supplies the reset, clock, and coverage options.
 
+## Directed timing and operand coverage
+
+The following tests run with their existing suites. For example, run
+`./scripts/frost.py cocotb perf_csr_half --testcase test_fp_csr_flag_edges --random-seed=1729`
+to select one. Omit `--testcase` and its argument to include the other tests
+in the suite. Use the seed from cocotb's “Seeding Python random module”
+message for replay. Each test logs its derived seed and requires the
+accepted and checked counts to match every planned case, including masked
+and killed operations.
+
+| Suite key | Test | Observations |
+|-----------|------|--------------|
+| `perf_csr_half` | `test_fp_csr_flag_edges` | Old value, delayed rd write and FP aliases before, on and after a flag pulse |
+| `perf_csr_half` | `test_counter_edge_carries` | HPM3 overflow, inhibit, selector and flush edges, both half orders across snapshot generations |
+| `compressed` | `test_csr_compressed_consumers` | Zicsr write intent, dependent compressed instructions and architectural readback |
+| `compressed` | `test_unchanged_and_restoring_pairs` | Both retire slots and integer write ports for unchanged results, restoring pairs, hints and shift endpoints |
+| `tomasulo_b2b_wakeup` | `test_wrap_recovery_wakeup` | Both CDB lanes, checkpoint restore, same-register rename at tag wrap and dependent issue |
+| `int_muldiv_shim`, `int_muldiv_shim_full_width` | `test_exceptional_completion_races` | Exceptional and long divides aligned with multiply results, stalls and cancellation |
+| `imsic_default`, `imsic`, `imsic_limits` | `test_winner_contention` | Winning bit across claims, pending writes, timed MSIs and threshold equality in each file |
+
+The CSR harness can inject a vector completion alongside a write to
+`frm` or `mscratch`. For `fflags` and `fcsr` the same-edge test probes
+the scalar bypass at the CSR input. The CPU serializes those operations.
+The counter test preloads the read-only profiling counter's live register
+through the simulator before counting. All captures and half reads use the
+CSR interface.
+
 ## Application bench
 
 Most applications and the architecture-test, riscv-tests and torture

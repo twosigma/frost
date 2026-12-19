@@ -117,6 +117,13 @@ else ifeq ($(TOPLEVEL),fu_cdb_adapter)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.f
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),cache_dma_peer)
+COMPILE_ARGS := \
+        -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.f \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/atomics/sc_pending_unit.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/coherence/lq_coherence_port.sv \
+        $(ROOT)/hw/rtl/lib/cache/dma_coherence_sequencer.sv
+VERILOG_SOURCES := $(ROOT)/verif/cocotb_tests/cache/cache_dma_peer.sv
 else ifeq ($(TOPLEVEL),load_queue)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.f
@@ -263,11 +270,12 @@ COMPILE_ARGS := \
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),perf_csr_half_test_harness)
 # Preselected perf-counter CSR half against the full-width read (aggregator,
-# commit bus pipeline, and csr_file)
+# commit bus pipeline, commit actions and csr_file)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/cache/cache_perf_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/commit/commit_actions.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/commit_bus/commit_bus_pipeline.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv \
         $(ROOT)/hw/sim/perf_csr_half_test_harness.sv

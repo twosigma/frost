@@ -91,10 +91,15 @@ L1D_HOME_ZERO_LEMMAS = (
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("wfi_commit_guard", "armed_prove"): 120,
     ("wfi_commit_guard", "armed_cover"): 300,
+    ("wfi_commit_guard", "step_issue_prove"): 120,
     ("cdb_live_value_restore", "prove"): 90,
     ("cdb_live_value_restore", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
     ("issue_lane_tag_bit", "cover"): 90,
+    ("cache_walk_order", "prove"): 90,
+    ("cache_walk_order", "cover"): 90,
+    ("cache_dma_locks", "prove"): 180,
+    ("cache_dma_locks", "cover"): 180,
     ("rob_serializer", "prove"): 90,
     ("rob_serializer", "cover"): 90,
     ("vec_sector", "prove_lemmas_ff"): 300,
@@ -109,6 +114,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_sector", "cover_stride"): 720,
     ("coherent_local_atomic", "sc_bmc"): 3480,
     ("lq_capture", "coh_lq_capture16_prove"): 240,
+    ("lq_units", "prove"): 180,
+    ("lq_units", "cover"): 180,
+    ("lq_units", "load_lanes_cover"): 180,
     ("lq_result_valid", "result16_prove"): 210,
     ("rs_b2b_admission", "prove"): 300,
     ("rs_b2b_admission", "cover"): 300,
@@ -1025,7 +1033,9 @@ LOCAL_FORMAL_TARGETS.extend(
             "Coherent write buffer, external L0 indices and flush-cycle response owners",
             tasks=(
                 "bmc",
+                "bmc_integrated",
                 "cover_wbuf",
+                "cover_wbuf_fence",
                 "cover_recovery",
                 "cover_l0",
             ),
@@ -1545,7 +1555,7 @@ FORMAL_TARGETS = [
         "scalar shields and parked device reads. With bounded service and settled eligible "
         "sources, a drained armed take reaches trap entry, retirement or "
         "withdrawal within five cycles even with a globally masked pending "
-        "class. "
+        "class. A completed step blocks load queue reads and AMO launches. "
         "A held WFI after WFI retirement cannot advance "
         "the PC. A WFI behind a store can seed during drain. A waiting WFI "
         "retains its wake across recovery and cannot retire during a redirect "
@@ -1557,6 +1567,7 @@ FORMAL_TARGETS = [
             "retirement_cover",
             "armed_prove",
             "armed_cover",
+            "step_issue_prove",
         ),
     ),
     FormalTarget(
@@ -1567,6 +1578,16 @@ FORMAL_TARGETS = [
     FormalTarget(
         "issue_lane_tag_bit.sby",
         "Generic logic and Xilinx LUTs implement the same two-lane load tag truth table",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "cache_walk_order.sby",
+        "Walker CLEAN before the aligned read, release and tagged response through stalls",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "cache_dma_locks.sby",
+        "DMA line exclusion, probe and invalidation order, release and response ownership",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -2585,6 +2606,11 @@ FORMAL_TARGETS = [
         "Raw wakeup tags and ready vectors match merged-lane reservation-station "
         "selection",
         tasks=("bmc", "bmc_export", "bmc_ready_vector"),
+    ),
+    FormalTarget(
+        "lq_units.sby",
+        "Load grants by age and row, RV64 lane extension, capture classes and result validity",
+        tasks=("prove", "cover", "load_lanes_cover"),
     ),
     FormalTarget(
         "lq_ram_payload.sby",
@@ -4576,11 +4602,11 @@ SBY_TASKS = [
     ),
     (
         "coh_c_payload_cover",
-        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+        "Idle and each isolated 50-bit completion source with contrasting payloads",
     ),
     (
         "coh_c_payload_wide_cover",
-        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+        "Idle and each isolated 74-bit completion source with contrasting payloads",
     ),
     (
         "coh_arbiter_result_cover",
@@ -4708,7 +4734,12 @@ SBY_TASKS = [
         "cover_sc_pressure",
         "SC acceptance and ordinary store pressure under the CPU contract",
     ),
-    ("cover_wbuf", "Younger SQ overlap, buffer forwarding, delayed zero and fence"),
+    (
+        "bmc_integrated",
+        "Write buffer, cache boundary and index checks over frames 0-8",
+    ),
+    ("cover_wbuf", "Younger SQ overlap, buffer forwarding and delayed zero"),
+    ("cover_wbuf_fence", "Fence retirement after the buffer drains an absorbed store"),
     ("cover_recovery", "Owned replies on recovery and translated reissue"),
     ("cover_l0", "Cut, fill, drain, AMO and colliding tags on registered indices"),
     (
@@ -5301,6 +5332,7 @@ SBY_TASKS = [
     ("group512_cover", "Reach active execution and completion with independent data"),
     ("retirement_prove", "Check head WFI retirement against a reference flush window"),
     ("retirement_cover", "Reach a ready head WFI in each recovery or flush window"),
+    ("step_issue_prove", "Prove a completed single step prevents AMO issue"),
     ("armed_prove", "Prove deferred atomic exclusion and bounded armed-take progress"),
     (
         "armed_cover",
@@ -6495,10 +6527,13 @@ SBY_TASKS = [
     ("coh_rs_capacity4_prove", "Coherent capacity equality at four entries."),
     ("coh_rs_capacity8_prove", "Coherent capacity equality at eight entries."),
     ("coh_rs_capacity16_prove", "Coherent capacity equality at sixteen entries."),
-    ("coh_c_payload_prove", "Completion payload equality outside reset at fifty bits."),
+    (
+        "coh_c_payload_prove",
+        "50-bit completion OR, idle zero and one-hot packet equality outside reset.",
+    ),
     (
         "coh_c_payload_wide_prove",
-        "Completion payload equality outside reset at seventy-four bits.",
+        "74-bit completion OR, idle zero and one-hot packet equality outside reset.",
     ),
     ("debug_dirty_next_prove", "Debug dirty-word clear and set priority."),
     ("coh_sc_class_small_prove", "Coherent SC class for an aligned four-KiB region."),
@@ -7930,6 +7965,10 @@ SBY_TASKS = [
     ("bmc_32x32", "Line alignment with 32-byte lines and 32 data bytes."),
     ("cover", "Search for reachable cover scenarios"),
     (
+        "load_lanes_cover",
+        "Reach alternating data and both sign boundaries at each aligned lane",
+    ),
+    (
         "mem_bmc",
         "Check assertions up to the configured depth in the MEM station configuration",
     ),
@@ -8996,6 +9035,8 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_sc_wa_overlap", "cover"): 70,
     # Preserve every transition from reset and query the final cover frame.
     ("tomasulo_wrapper", "cover_b2b_reopen"): 23,
+    # No earlier frame holds the fence trace; keep every transition from reset.
+    ("tomasulo_memory_boundary", "cover_wbuf_fence"): 10,
     ("coherence_l1d_link", "s1_line_cover"): 320,
     ("coherence_l1d_link", "s1_error_cover"): 400,
     ("coherence_l1d_link", "s2_line_cover"): 320,
@@ -10867,13 +10908,14 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "lq_units": ["prove", "cover", "load_lanes_cover"],
         "load_queue": [
             "bmc_core_config_amo",
             "bmc_core_config_queue",
             "bmc_no_prepare_busy_amo",
             "bmc_no_prepare_busy_queue",
         ],
-        "wfi_commit_guard": ["armed_prove", "armed_cover"],
+        "wfi_commit_guard": ["armed_prove", "armed_cover", "step_issue_prove"],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "csr_file": ["vector_bmc", "vector_rmw_prove", "vector_presat_bmc"],
         "rs_int_equiv": ["prove", "cover"],
@@ -10895,6 +10937,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "cdb_live_value_restore": ["prove", "cover"],
         "issue_lane_tag_bit": ["prove", "cover"],
+        "cache_walk_order": ["prove", "cover"],
+        "cache_dma_locks": ["prove", "cover"],
         "rob_serializer": ["prove", "cover"],
         "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
@@ -11197,6 +11241,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "nic_tx_hold",
         "cdb_live_value_restore",
         "issue_lane_tag_bit",
+        "cache_walk_order",
+        "cache_dma_locks",
         "rob_serializer",
     ):
         for task in ("prove", "cover"):
@@ -11204,6 +11250,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 node.endswith(f"[{pair}_{task}]")
                 for node in selected_by_shard["Other tasks"]
             ), (pair, task)
+    for task in required["lq_units"]:
+        assert any(
+            node.endswith(f"[lq_units_{task}]")
+            for node in selected_by_shard["Load queue"]
+        ), task
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
@@ -12857,7 +12908,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=606,
+        registers=674,
         clock="i_clk",
         paired_free=550,
         gold_only_free=57,
@@ -12880,11 +12931,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=646,
+        registers=714,
         clock="i_clk",
-        paired_free=568,
-        gold_only_free=52,
-        gate_only_free=150,
+        paired_free=567,
+        gold_only_free=53,
+        gate_only_free=151,
         equiv_free=48,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -12903,7 +12954,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=773,
+        registers=841,
         clock="i_clk",
         paired_free=620,
         gold_only_free=56,
@@ -12926,7 +12977,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=763,
+        registers=831,
         clock="i_clk",
         paired_free=620,
         gold_only_free=56,
@@ -19828,10 +19879,9 @@ def test_l1d_multi_partitions_complete() -> None:
     stream_enable = "chparam -set STREAM_PREFETCH 1 coherence_l1d"
     assert prefetch_model.count(stream_enable) == 1
     assert [line for line in prefetch_model if line != stream_enable] == base_model
-    engine_overrides = {
-        "coh_l1d_multi_grant_bmc": "abc dc2; bmc3 -c",
-        prefetch_name: "abc bmc3 -g",
-    }
+    # Glucose does not finish frame 27 of the streaming prefetch BMC, so that
+    # task uses the same CaDiCaL engine as the other three-endpoint partitions.
+    engine_overrides = {"coh_l1d_multi_grant_bmc": "abc dc2; bmc3 -c"}
     for name in names:
         assert not any(
             line.startswith(("cutpoint ", "connect ", "chformal -assert2assume"))
