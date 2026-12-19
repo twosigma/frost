@@ -2880,7 +2880,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_vmu.sby",
-        "Vector sector order, identity conservation and stalled preparation registers",
+        "Vector sector order, free ID selection, identity conservation and stalled preparation registers",
         tasks=("bmc", "misaligned_bmc", "cover", "cover_bmc"),
     ),
     FormalTarget(

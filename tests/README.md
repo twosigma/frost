@@ -2500,7 +2500,10 @@ and non-PMA PBMT faults alongside successful U/S, SUM, MXR, and D controls.
 the first two elements of a fault-only-first load complete. The interrupted
 load leaves `vl=4` and reports `vstart=2` without a synchronous fault.
 Restarting at element 2 retires with `vl=2`.
-The `vec_vmu_v*` bench also runs random programs of loads and stores on shared
+The `vec_vmu_v*` bench holds the first response until nine later sectors
+have issued across two contexts. It checks ID reuse and every register
+byte as the remaining slots cycle through writeback.
+It also runs random programs of loads and stores on shared
 registers and sectors through both contexts, holding each command for random
 cycles and answering requests after random delays in random order. Every
 accepted sector must match its command's next address, direction, byte enables

@@ -110,9 +110,12 @@ existing read/capture protocol. Unaligned sectors may need more words.
 Preserve first-request latency and the single-sector bypass. Backpressure
 freezes each occupied stage's context, ID, address, mask and payload.
 
-Retain the prerequisite's six IDs and two-entry request queue initially.
-Replace the circular allocator with a registered free-ID queue only if
-measurements show that it strands free slots under reordered responses.
+The VMU retains the six IDs and two-entry request queue. Its registered
+selector prefers the next ID in rotation and picks any other free ID when
+that one is occupied. The current choice stays fixed during a store gather.
+The queue still issues sectors in order, and each response uses the saved
+context, byte mask and register destination for its ID. `ANY_FREE=0`
+selects the original circular policy.
 An ID's return to the VMU allocator does not imply that ingress has seen U;
 a new offer must still honor line-client ready. Neither a pipeline credit nor
 a response may overwrite a held request. Command completion waits for every

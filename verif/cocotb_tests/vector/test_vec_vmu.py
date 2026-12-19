@@ -1440,8 +1440,11 @@ async def test_split_run_responses(dut: Any, offset: int) -> None:
 
 
 @cocotb.test()
-async def test_last_slot_writeback_under_lower_id_reuse(dut: Any) -> None:
-    """Fill six slots, return ID 7 during writeback, and recycle the lower IDs."""
+@cocotb.parametrize(hold_first=[False, True])
+async def test_last_slot_writeback_under_lower_id_reuse(
+    dut: Any, hold_first: bool
+) -> None:
+    """Recycle lower IDs during writeback, including with the first ID held."""
     vlen = len(dut.i_active_mask)
     regbytes = vlen // 8
     # Two disjoint five-sector loads. At VLEN 128 each inner sector
@@ -1498,9 +1501,12 @@ async def test_last_slot_writeback_under_lower_id_reuse(dut: Any) -> None:
                 seg0=cmd["seg0"],
                 seg1=cmd["seg1"],
             )
-        if pending and issued >= 6:
-            rid = min(pending)
-            if 7 in pending and dut.wb_state_q.value:
+        # In the second run keep the oldest identity until every later
+        # sector has issued. Waiting for it in ring order would deadlock.
+        eligible = pending.keys() - ({2} if hold_first and issued < 10 else set())
+        if eligible and issued >= 6:
+            rid = min(eligible)
+            if 7 in eligible and dut.wb_state_q.value:
                 rid = 7
                 ready = cycle + 1
             pa = pending.pop(rid)
@@ -1517,7 +1523,11 @@ async def test_last_slot_writeback_under_lower_id_reuse(dut: Any) -> None:
             accepted += 1
         if dut.o_lc_req_valid.value:
             rid = int(dut.o_lc_req_id.value)
-            assert rid == 2 + issued % 6 and rid not in pending
+            assert 2 <= rid <= 7 and rid not in pending
+            if issued < 6:
+                assert rid == 2 + issued
+            elif hold_first:
+                assert 2 in pending and rid != 2
             assert int(dut.o_lc_req_addr.value) == sectors[issued]
             pending[rid] = sectors[issued]
             if issued >= 6 and picked < 0:

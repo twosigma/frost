@@ -5043,7 +5043,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, per-command masks and data, stalled slots, writeback "
+            "VMU sector ordering, per-command masks and data, busy ID bypass, writeback "
             "under slot reuse, two-context programs and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 128"
@@ -5054,7 +5054,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, per-command masks and data, stalled slots, writeback "
+            "VMU sector ordering, per-command masks and data, busy ID bypass, writeback "
             "under slot reuse, two-context programs and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 256"
@@ -5065,7 +5065,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, per-command masks and data, stalled slots, writeback "
+            "VMU sector ordering, per-command masks and data, busy ID bypass, writeback "
             "under slot reuse, two-context programs and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 512"
