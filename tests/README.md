@@ -546,8 +546,9 @@ Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Memory-region check |
 | --- | --- |
-| `cpu_top_writethrough` | An Sv39 NC or IO store to low BRAM retires before SLVERR. The fatal address must identify the store and the following fence must block later writes. |
+| `cpu_top_writethrough` | Sv39 NC and IO stores to write-through BRAM retire before the error response. SW checks SLVERR. S-mode SD checks both SLVERR and DECERR. The hart must latch the store's physical address and stop without retrying the store, retiring the fence or issuing the following load. |
 | `cpu_top_writethrough` | IO loads at PAs `0x18003` and `0x18006` each issue one Device read with the original byte or halfword size and `ARCACHE=0000`. |
+| `ddr_dma_reset` | Two fenced S-mode loads through an Sv39 NC or IO alias must reach the coherent home separately. The first fills a cold line in L2 way 0. The second hits that line without another DDR read. |
 | `platform_asic_bram` | With the ASIC SRAM macros and the default platform RAM size, loads at `0x1fff8` and `0x20000` must both return OKAY before the terminating ECALL. |
 | `platform_no_cached_tier` | At `0x80000000`, LD (including after an SD to that address) and LR.W fault locally with cause 5. AMOADD.W faults locally with cause 7. VLE64 faults on DECERR with cause 5. Each trap must report the faulting PC and the DDR address in `mtval`. |
 | `rvfi_no_cached_tier` | The standalone RVFI platform must return the programmed doublewords at `0x20000` and `0x3fff8` with its default RAM size. VLE64 and VSE64 at `0x80000000` must receive DECERR without returning low BRAM data or enabling a BRAM write. Their fault causes are 5 and 7 respectively. |
@@ -687,7 +688,11 @@ accepted beside live prefetches of its line, marked DMA fills, progress
 with every hart and DMA completion slot, every engine's result buffer and both
 PutM controls full, and instruction and data
 streams on one line, where no line is requested twice while an identity
-holds it.
+holds it. Each vector line ID trains on consecutive L2 lines. The tests
+check repeated sectors, the eight-read sampling limit, restart on refill,
+page bounds, dirty data, interleaved scalar streams and a paused prefetch
+of a line modified by DMA. Misaligned reads, vector
+writes and external DMA reads cannot train the table.
 The transport driver admits DMA at D and models the ingress's response
 pulses after read G or write U. Production admits a DMA request at the
 ingress, a stage before D, and its pause starts there; the pause proof
@@ -742,9 +747,9 @@ configuration also checks all four copies for the hit port.
 It checks the change from two packed banks to four when the tag entry
 grows from 36 to 37 bits.
 
-Both coherence home progress configurations and the three stale-line reuse
-cases run in Cocotb Unit Tests C. The cluster stress and fill cycle cases
-and the three `ddr_dma_reset*` benches run in B.
+`coherence_home_progress`, `coherence_home_progress_full` and the three
+stale-line reuse cases run in Unit Tests C. The cluster stress and
+fill cycle cases and the three `ddr_dma_reset*` benches run in B.
 See the [unit-bench shard budgets](#unit-bench-shard-budgets).
 The stress cases vary memory response order and delay, grant and release
 backpressure, and masked CPU and DMA writes. They check that every DMA read
@@ -777,6 +782,16 @@ A separate phase races an AMO with a DMA write to the same bytes. The
 invalidation orders the two writes. The AMO read and final DMA read must
 agree with that order. Memory requests and CPU read responses stall
 independently, and cut admission waits zero to three stalled edges.
+
+`coherence_home_store_progress` uses one hart's L1D and DMA with the four-way
+128 KiB L1D and four-way 2 MiB home. It requires all eight home fills and
+eight store records to be occupied alongside three borrowed store endpoints
+and two dirty evictions. Three DMA reads seat behind borrowed stores while
+other DMA misses compete for fills. A resident word load must pass the
+buffered write to the other word of its doubleword. Its dependent masked
+write combines while the store buffer is full, and a load of both words
+waits for the writes. The bench bounds the drain after memory resumes and
+checks every byte through DMA and in backing memory after flush.
 
 | Registry entry | Seed | Scalar writes | Configuration |
 | --- | ---: | ---: | --- |
@@ -1109,12 +1124,13 @@ produce a same-set grant during local SC ownership. The grant and a DMA probe re
 through installation while an interrupt or debug request waits. The CPU
 retires SC and supplies its tagged write without waiting for either contender.
 A second case holds a DMA write's invalidating probe behind a local SC in
-`LocalWaitWrite` while younger misaligned load completions or registered store
-faults deny SC's initial memory result slots, with and without a machine software
-interrupt (MSIP) drain; it checks that the held probe overlaps the expected slot
-denial, that the drain overlaps the held-probe denial and protected SC commit
-before taking MSIP, and that the tagged write completes and the probe captures
-and returns `R` within bounded cycles.
+`LocalWaitWrite`. It releases a held read when the L1D accepts the SC so younger
+aligned load access faults or registered misaligned store faults deny the first
+SC result slot. With and without a machine software interrupt (MSIP) drain, the
+case checks that the held probe overlaps the slot denial and that the tagged
+write completes before the cache captures the probe and returns `R` within
+bounded cycles. With MSIP pending, it also checks that the drain overlaps the
+held-probe denial and protected SC commit before trap entry.
 The fault bench checks exact address and W/D size matching for both cached and
 uncached SC, including the stored value after each operation.
 It checks architectural trap cause, EPC and virtual fault address with and without
@@ -2528,6 +2544,9 @@ checked sector, individual cached element or segment field), index reads,
 precise faults with the faulting element's `vstart` and failing-part address, pointer
 masking and the VS-dirty report.
 
+`test_line_stride_read_routing` checks a load from four consecutive 64-byte
+lines. Only cached DDR produces VMU descriptors that can train the L2.
+BRAM, device and Svpbmt NC/IO reads issue exact-width uncached beats.
 `test_uncached_all_forms_and_widths` and `test_uncached_faults_svpbmt_and_irq`
 cover unit-stride, whole-register, mask, strided, indexed and mixed
 cached/uncached segment beats across widths. They require `i_unc_port_ready`
@@ -5825,13 +5844,15 @@ peak memory, and set allowances of 1,662 and 1,714 seconds. Moving
 9,818-second cap (8,897 seconds for F and 9,574 for G, including setup and
 coverage uploads).
 
-Unit Tests H runs `cpu_top_vector_store_routes` alone. Its clean coverage run
+Unit Tests H runs `cpu_top_vector_store_routes` and
+`coherence_home_store_progress`. The vector store bench's clean coverage run
 took 1,046.36 seconds (standard run 279.12 seconds) and peaked at 8.37 GB of
-cgroup memory, which sets an allowance of 2,302 seconds and a plan of 2,902
-seconds including setup and coverage uploads. The bench keeps a 10 GB estimate,
-so it cannot overlap any other bench in F or G. Added to either job it would
-plan 11,199 seconds for F and 11,876 for G, over the 9,818-second cap, and A
-through E have at most 170 seconds of headroom.
+cgroup memory, with a 2,302-second allowance and a 10 GB memory estimate.
+The home progress bench took 223.59 seconds with full coverage and 88.71
+seconds in a standard run. It peaked at 2.87 GB, with a 492-second
+allowance and a 3.5 GB memory estimate. The shard memory budget schedules
+the two benches serially. The plan totals 3,394 seconds including setup
+and coverage uploads.
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
@@ -5845,18 +5866,20 @@ toplevel estimate. Moving `mops` from B to C keeps the planned jobs at
 coverage uploads.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
-and each test's largest elapsed time across the three runs, rounded up to
-seconds. The GMII PAUSE bench uses a local full-suite measurement of 1,235
-seconds after adding refresh and held-frame cases. The expanded crypto
-transfer benches also record local clean-build measurements, with a
-2.2-times allowance in their planned seconds. The same
+and the original per-test allowances from the largest elapsed times across
+the three runs, rounded up to seconds. The GMII PAUSE bench uses a local
+full-suite measurement of 1,235 seconds after adding refresh and held-frame
+cases. The expanded crypto transfer benches also record local clean-build
+measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases and clean coverage
 runs of `store_wbuf`, `tomasulo_wrapper_wbuf`, `cpu_top_writethrough` and the
 six back-end benches in Unit Tests C and E.
-The expanded `cpu_top_writethrough`, `coherence_store_pressure` and
-`coherence_store_pressure_link1` take allowances of 960, 185 and 168 seconds
-from their clean coverage measurements. Unit Tests A runs both store-pressure
-variants.
+The expanded `coherence_store_pressure` and `coherence_store_pressure_link1`
+take allowances of 185 and 168 seconds from their clean coverage measurements.
+Unit Tests A runs both store-pressure variants. `cpu_top_writethrough` uses a
+960-second serial planning allowance. Its hosted worker duration includes
+the simulator build and fits the allowance after the parallel multiplier for
+Unit Tests D. The fixture records that duration under `hosted_measurements`.
 Each job also receives ten minutes for setup and coverage uploads, more
 than the observed overhead of the hosted unit jobs listed above. The initial
 allowances for `coherence_cluster_lr_credit` and `coherence_l1d_grant_pressure`
@@ -6093,8 +6116,9 @@ reduce image setup time.
 
 The Cocotb and formal matrices each admit up to 20 jobs, ordered longest
 first by measured or estimated hosted duration.
-`tests/fixtures/ci_hosted_job_seconds.json` records median successful Cocotb
-durations and formal times from a run with substantial fresh proof work.
+`tests/fixtures/ci_hosted_job_seconds.json` records successful hosted Cocotb
+durations, using the rounded-up median when several runs are sampled, and
+formal times from a run with substantial fresh proof work.
 The `estimated` entries explain adjustments for changed formal jobs.
 The three BRAM fetch jobs and Unit Tests F, G and H use projected durations until
 measured separately.

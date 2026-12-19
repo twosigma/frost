@@ -361,7 +361,7 @@ module coherence_home #(
   logic [8*LINE_BYTES-1:0] array_data;
   logic decision_engine, decision_put;
   (* keep = "true" *) logic decision_blocked, victim_blocked;
-  logic decision_hit, decision_join, decision_retry;
+  logic hit_pre, decision_hit, decision_join, decision_retry;
   (* keep = "true" *) logic decision_fill;
   logic [FillBits-1:0] fill_free_index;
   logic [FILLS-1:0] join_fill;
@@ -1431,11 +1431,19 @@ module coherence_home #(
         fill_free_index = FillBits'(fill);
       end
     end
-    decision_hit = array_hit && array_available && !decision_blocked && !lookup_cmo_q;
+    hit_pre = array_hit && array_available && !lookup_cmo_q;
+    decision_hit = hit_pre && !decision_blocked;
     decision_fill = fill_pre && !decision_blocked && !victim_blocked;
     decision_join = |join_fill;
     decision_retry = decision_engine && !decision_hit && !lookup_prefetch_q;
-    array_claim = run && array_response && (decision_hit || decision_fill);
+    // With direct launch the array also selects between two tag sources.
+    // Factor out the common block check so the late victim check reaches
+    // the claim without passing through the high-fanout fill decision.
+    // The arbiter-only path maps better sharing both decisions directly.
+    if (FAST_TAG_LAUNCH)
+      array_claim = run && array_response && !decision_blocked &&
+          (hit_pre || (fill_pre && !victim_blocked));
+    else array_claim = run && array_response && (decision_hit || decision_fill);
     retry_valid = run && array_response && decision_retry;
     retry_park = decision_fill || decision_join;
     pin_valid = run && array_response && decision_engine && decision_hit && !lookup_prefetch_q;

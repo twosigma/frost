@@ -226,6 +226,21 @@ def test_debug_program_buffer_uses_one_job_local_model(toggle: bool) -> None:
     )
 
 
+@pytest.mark.parametrize("toggle", [False, True])
+def test_home_store_progress_has_one_covered_unit_owner(toggle: bool) -> None:
+    """Keep the full-resource pressure case in Unit Tests H in both modes."""
+    name = "coherence_home_store_progress"
+    owners = [
+        (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        if name in registry_tests(row)
+    ]
+    assert owners == [("bram", "Unit Tests H", ["bram"])]
+    assert TEST_REGISTRY[name].required_cases == (
+        "stores_and_disjoint_word_rmw_under_home_pressure",
+    )
+
+
 def test_aperture_sweep_owners() -> None:
     """Require each intermediate CPU, fetch, DMA and NIC case exactly once."""
     job = workflow_jobs()["test-pa-width"]
