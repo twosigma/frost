@@ -6991,6 +6991,16 @@ async def test_real_program(dut: Any) -> None:
             cocotb.log.info("Checked all 37 MMUREACH timing rows")
         elif app_name == "mispen_probe":
             _check_mispen(uart_monitor.get_output())
+        elif app_name == "vec_stream_bench":
+            from cocotb_tests.vector.program_results import check_stream
+
+            check_stream(uart_monitor.get_output(), int(os.environ["VLEN"]))
+        elif app_name == "vec_string_sweep":
+            from cocotb_tests.vector.program_results import check_string_shard
+
+            check_string_shard(
+                uart_monitor.get_output(), os.environ["FROST_STRING_SHARD"]
+            )
         elif app_name == "vec_perf_bench":
             from vector_perf import check_output
 

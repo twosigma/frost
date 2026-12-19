@@ -104,7 +104,11 @@ registry and CI budget fixture.
 The instruction probes report four-element `vadd` at m1/m4/m8, independent
 and dependent adds, engine/memory overlap, integer multiply/MAC, reductions,
 and vector-to-scalar results. They have no scalar kernel counterpart. The
-original i32 dots and m1 copy retain their `BENCH` output.
+original i32 dots and m1 copy retain their `BENCH` output. Each probe saves
+all active results after the final counter read. The overlap probe includes
+both sums and the loaded words. The 64 signed products sum to 8031192467,
+with the wrapping implementation compared modulo 2^32. Each timed copy
+starts with the bitwise complement of its source and checks all 256 bytes.
 The legacy memory intervals have no completion fence before the final counter
 read, so posted stores may still await acknowledgement when the interval ends.
 Use the fenced `PAIR` rows below to compare complete-call costs.
@@ -132,7 +136,14 @@ Each side runs untimed warmup calls at a shared indirect call site to prime
 cache lines, indirect targets and branch history. The first call determines
 the warmup and sample counts. For a first call shorter than 1,024 cycles the
 benchmark keeps the smaller of two timed samples. Longer calls use one
-timed sample.
+timed sample. Both `PAIR` and `VARIANT` keep the first scalar warm-up
+result as a reference. Every timed scalar call must reproduce it exactly.
+Each timed vector call checks every byte or every FP lane against that
+reference using the workload's tolerance. Preparation writes the complement
+of the reference for exact results and NaNs for tolerant results. Only a
+checked result can supply the minimum. Any failed sample fails the row,
+even when a later sample is correct.
+
 Both sides call the same non-inlined measurement function, so their counter reads,
 call sequence and register saves are instruction-identical. A
 `fence rw,rw` before the final counter read charges both sides for completion,
@@ -142,9 +153,8 @@ cycles divided by scalar cycles, rounded to three decimals; the gate compares
 integer counts. Setup and call costs are included, and equality fails a strict
 comparison.
 
-The DDR linker retains the admitted program's code and data layout, including
-the measurement function, scalar callbacks, string buffers and
-`.text.vstr_early`. Additional kernels, callbacks and constants occupy
+The DDR linker keeps the string fast paths in `.text.vstr_early`.
+Additional kernels, callbacks and constants occupy
 `.text.vperf_extra` and `.text.vdot_acc2`. The added workload driver runs
 after the admitted rows. Existing i16 and half-FMA entries can call appended
 bodies before it. Their changed instruction traces can affect later cache
@@ -216,7 +226,8 @@ zero-length inaccessible memory operations, and `memmove` at lengths 63,
 64 and 65 across 21 displacements, including both overlap directions, equal
 pointers and disjoint buffers. It checks destination guards and all seven
 memset values. The reference check verifies that each case belongs to exactly
-one partition.
+one partition. The FROST observer checks the selected partition's case count,
+signature and check count on each run.
 
 For service analysis, `FROST_VEC_PERF_TRACE` enables CSV recording from the
 vector unit, engine, executors, VMU, ROB and scalar queues. `sscratch` holds
@@ -270,3 +281,16 @@ same fixed memory/start settings and coverage disabled, downloading their shared
 4-thread models from `build-sim-models`. The simulator limit
 includes the numerical checks. Method descriptions, numerical checks,
 and CI allowances are recorded in [SHAPES.md](SHAPES.md).
+
+
+## Executable result checks
+
+Use `./scripts/frost.py run env PYTHONPATH=tests:verif python3 -m cocotb_tests.vector.program_controls`
+to run the Spike controls. They use disposable copies of the programs to
+inject traps, incorrect results, missed writes and invalid returns. The
+timer fixture exercises the shared measurement code with a bad first
+sample followed by a correct one, including a missing tolerant result.
+Add `--shards` to select all quick string partitions and their UART
+record controls instead. The normal cocotb entries always run their
+checks. In particular, `vec_stream_bench_v128`, `_v256` and `_v512` check
+both warm and timed outputs, all 14 timing rows and the configured width.
