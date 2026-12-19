@@ -35,8 +35,9 @@ on:
   # A manual run can collect toggles, replay a vector slice, run the complete
   # vector campaign or run regular CI with optional fresh proofs and MSI faults.
   workflow_dispatch:
-    # Compare averaging subtraction, signed clips and unsigned saturation
-    # with Spike. Each integer corner shard builds a fresh Verilator model.
+    # Compare averaging subtraction, signed clips, unsigned saturation,
+    # fractional multiply and arithmetic right shifts with Spike.
+    # Each integer corner shard builds a fresh Verilator model.
     inputs:
       reprove:
         description: Reprove formal and synthesis targets in regular CI

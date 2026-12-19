@@ -1,0 +1,101 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+depth 2
+timeout 90
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv -D SYNTHESIS riscv_pkg.sv cdb_arbiter.sv mem_wakeup_merge.sv tomasulo_wrapper.sv
+read -formal -sv issue_valid_pins.sv
+hierarchy -top issue_valid_side
+script free_undefined.ys
+select -assert-none c:u_mem_live_valid c:u_int_issue_valid_0 c:u_int_issue_valid_1
+select -assert-count 2 c:u_int_issue_wakeup_merge t:*mem_wakeup_merge* %i
+delete t:commit_bus_pipeline t:dispatch_rs_router t:coherent_atomic_select t:lq_coherence_port t:sc_pending_unit
+delete t:reorder_buffer t:register_alias_table t:reservation_station t:int_alu_shim t:fu_cdb_adapter t:int_muldiv_shim
+delete t:load_queue t:store_queue t:sq_early_addr_pipeline t:dmmu t:sdp_dist_ram t:fp_shim t:tomasulo_perf_counters
+setattr -mod -unset keep_hierarchy
+flatten
+design -stash portable
+design -reset
+
+read_verilog -formal +/xilinx/cells_sim.v
+read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv cdb_arbiter.sv mem_wakeup_merge.sv tomasulo_wrapper.sv
+read -formal -sv issue_valid_pins.sv
+design -copy-from portable -as issue_valid_portable issue_valid_side
+hierarchy -top issue_valid_pins
+script free_undefined.ys
+select -assert-count 1 t:issue_valid_portable
+select -assert-count 1 t:issue_valid_side
+select -assert-count 2 c:u_int_issue_wakeup_merge t:*mem_wakeup_merge* %i
+select -assert-count 2 c:u_mem_live_valid t:*LUT4* %i
+select -assert-count 2 c:u_int_issue_valid_0 t:*LUT3* %i
+select -assert-count 2 c:u_int_issue_valid_1 t:*LUT4* %i
+delete t:commit_bus_pipeline t:dispatch_rs_router t:coherent_atomic_select t:lq_coherence_port t:sc_pending_unit
+delete t:reorder_buffer t:register_alias_table t:reservation_station t:int_alu_shim t:fu_cdb_adapter t:int_muldiv_shim
+delete t:load_queue t:store_queue t:sq_early_addr_pipeline t:dmmu t:sdp_dist_ram t:fp_shim t:tomasulo_perf_counters
+setattr -mod -unset keep_hierarchy
+flatten
+
+# Share arbitrary packets, registered occupancy and all eligibility inputs.
+# The live reduction has its own unconstrained input at the four LUT pins.
+cd issue_valid_pins
+select -set original_free t:$anyseq
+cutpoint w:*.*.mem_source_live w:*.*.int_rs_issue_cdb_valid w:*.*.int_rs_issue_cdb_2_valid
+cutpoint w:*.*.int_rs_issue_cdb_tag w:*.*.int_rs_issue_cdb_2_tag
+cutpoint w:*.*.lq_fu_complete_staged w:*.*.lq_fu_complete w:*.*.uncached_store_complete
+cutpoint w:*.*.store_misalign_fu_complete_reg w:*.*.sc_valid_wakeup_q w:*.*.mem_adapter_result_pending
+delete t:$anyseq @original_free %d
+connect -nounset -set p.early.mem_source_live,p.late.mem_source_live live,live
+connect -nounset -set x.early.mem_source_live,x.late.mem_source_live live,live
+connect -nounset -set p_live p.early.mem_live_valid,p.late.mem_live_valid
+connect -nounset -set x_live x.early.mem_live_valid,x.late.mem_live_valid
+connect -nounset -set p.early.int_rs_issue_cdb_2_valid,p.early.int_rs_issue_cdb_valid occupied
+connect -nounset -set p.late.int_rs_issue_cdb_2_valid,p.late.int_rs_issue_cdb_valid occupied
+connect -nounset -set p.early.int_rs_issue_cdb_tag,p.late.int_rs_issue_cdb_tag tag0,tag0
+connect -nounset -set p.early.int_rs_issue_cdb_2_tag,p.late.int_rs_issue_cdb_2_tag tag1,tag1
+connect -nounset -set p.early.lq_fu_complete_staged,p.late.lq_fu_complete_staged staged,staged
+connect -nounset -set p.early.lq_fu_complete,p.late.lq_fu_complete load,load
+connect -nounset -set p.early.uncached_store_complete,p.late.uncached_store_complete store,store
+connect -nounset -set p.early.store_misalign_fu_complete_reg,p.late.store_misalign_fu_complete_reg misaligned,misaligned
+connect -nounset -set p.early.sc_valid_wakeup_q,p.late.sc_valid_wakeup_q sc_valid,sc_valid
+connect -nounset -set p.early.mem_adapter_result_pending,p.late.mem_adapter_result_pending adapter_pending,adapter_pending
+connect -nounset -set p0,p1 p.early.int_issue_wakeup_0,p.early.int_issue_wakeup_1
+connect -nounset -set p_late0,p_late1 p.late.int_issue_wakeup_0,p.late.int_issue_wakeup_1
+connect -nounset -set x.early.int_rs_issue_cdb_2_valid,x.early.int_rs_issue_cdb_valid occupied
+connect -nounset -set x.late.int_rs_issue_cdb_2_valid,x.late.int_rs_issue_cdb_valid occupied
+connect -nounset -set x.early.int_rs_issue_cdb_tag,x.late.int_rs_issue_cdb_tag tag0,tag0
+connect -nounset -set x.early.int_rs_issue_cdb_2_tag,x.late.int_rs_issue_cdb_2_tag tag1,tag1
+connect -nounset -set x.early.lq_fu_complete_staged,x.late.lq_fu_complete_staged staged,staged
+connect -nounset -set x.early.lq_fu_complete,x.late.lq_fu_complete load,load
+connect -nounset -set x.early.uncached_store_complete,x.late.uncached_store_complete store,store
+connect -nounset -set x.early.store_misalign_fu_complete_reg,x.late.store_misalign_fu_complete_reg misaligned,misaligned
+connect -nounset -set x.early.sc_valid_wakeup_q,x.late.sc_valid_wakeup_q sc_valid,sc_valid
+connect -nounset -set x.early.mem_adapter_result_pending,x.late.mem_adapter_result_pending adapter_pending,adapter_pending
+connect -nounset -set x0,x1 x.early.int_issue_wakeup_0,x.early.int_issue_wakeup_1
+connect -nounset -set x_late0,x_late1 x.late.int_issue_wakeup_0,x.late.int_issue_wakeup_1
+cd ..
+setattr -unset keep
+setattr -unset dont_touch
+opt_clean
+check -assert
+prep -top issue_valid_pins
+select -assert-none t:$assume t:$*ff* t:$*latch* t:$mem* t:$anyseq a:init
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-count 10 t:$check r:FLAVOR=assert %i
+select -assert-count 37 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/wakeup/mem_wakeup_merge.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
+issue_valid_pins.sv
+free_undefined.ys

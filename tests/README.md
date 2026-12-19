@@ -250,10 +250,12 @@ on a reset term outside an `always_ff` block that
 `combinational_reset_allowlist.txt` does not list, and on an entry whose term is
 gone.
 
-`test_prim_twins.py` lists every `FROST_XILINX_PRIMS` block in `hw/rtl` and fails
-on one that no formal task compares against its portable form. A block with no
-check yet goes in its `NOT_COVERED` table with a reason; the table shrinks as
-checks land and an entry for a block that gained one fails as stale.
+`test_prim_twins.py` checks the [primitive comparison registry](../formal/README.md#primitive-twins)
+for every `FROST_XILINX_PRIMS` block in `hw/rtl`. All logic blocks have checks.
+`NOT_COVERED` is empty and `NON_LOGIC` records guards for attributes and
+memory selection. Fast Python checks registration and rejects stale entries.
+Run `./scripts/frost.py run pytest tests/test_prim_twins.py -m slow` to
+exercise the LUT and clock-enable mutations in private copies of the RTL.
 
 `test_asic_macro_placement.py` elaborates `platform_top` with the ASIC flow's
 sources, defines, canonicalization script and Make-expanded parameters
@@ -3388,14 +3390,23 @@ Only the image build and three vector shards run. To run all 9,051
 programs, choose `complete` and leave `slice` empty. The image build,
 one simulator build per width, the complete vector shards and the
 campaign report run. To compare directed integer corners with Spike, enable
-`integer_corners` with `campaign` at `rotation` and `slice` empty. At each
-of VLEN 128, 256 and 512, three DDR shards run eight `vasub` and `vasubu`
-programs, six signed `vnclip.wi`, `vnclip.wv` and `vnclip.wx` programs, and
-ten unsigned `vsaddu.vi`, `vsaddu.vv`, `vsaddu.vx`, `vssubu.vv` and
-`vssubu.vx` programs. Each shard uses a fresh Verilator build and a
-flipped-expectation control. Run `pytest tests/test_riscv_vector_tests.py
--k integer_corner_unsigned_saturation` in the image to check all 96 Spike
-results per unsigned program at both e64,m1 and e8,mf8.
+`integer_corners` with `campaign` at `rotation` and `slice` empty. Each of
+VLEN 128, 256 and 512 runs four DDR shards with fresh Verilator builds.
+Each shard runs both wide and fractional programs for its instructions,
+then flips one expected value and requires the guest to fail that check.
+
+* Averaging subtraction runs eight `vasub` and `vasubu` programs.
+* Signed clipping runs six `vnclip.wi`, `vnclip.wv` and `vnclip.wx` programs.
+* Unsigned saturation runs ten `vsaddu.vi`, `vsaddu.vv`, `vsaddu.vx`,
+  `vssubu.vv` and `vssubu.vx` programs.
+* Fractional multiply and arithmetic right shift run ten `vsmul.vv`,
+  `vsmul.vx`, `vssra.vi`, `vssra.vv` and `vssra.vx` programs.
+
+In the image, run `pytest tests/test_riscv_vector_tests.py -k integer_corner_multiply_shift`
+to check all 96 Spike results per multiply and shift program against exact
+signed arithmetic. This covers minimum times minimum, extreme shifts and all
+four rounding modes at e64,m1 and e8,mf8. Use `-k integer_corner_unsigned_saturation`
+for the corresponding unsigned checks.
 
 Each manual vector dispatch gets its own concurrency group and skips
 regular CI jobs, including lint, fast Python tests,
@@ -5572,8 +5583,10 @@ requires a nonempty Node suite with zero failures, skips, cancellations or TODOs
 key, including local performance experiments, intermediate apertures outside the manual sweep,
 additional widths and debug configurations. It audits slow and Cocotb
 pytest discovery against these jobs and standalone runners. Some developer
-checks stay local. `test_rtl_sample` exercises a small subset of the generated
-vector campaign. `test_home_lookup_calibration` checks lookup latency and
+checks stay local. `test_primitive_pin_fault` injects LUT or clock-enable
+faults into private copies of the [primitive comparisons](../formal/README.md#primitive-twins).
+CI runs the unmodified proofs and covers. `test_rtl_sample` exercises a small
+subset of the generated vector campaign. `test_home_lookup_calibration` checks lookup latency and
 initiation interval at two RTL revisions and uses `FROST_LOOKUP_CALIBRATION_REV`
 to select the current revision. `test_native_exactness_and_checkpoints`
 requires a separate savable build and an extra live CoreMark run. The native

@@ -966,6 +966,12 @@ UNSIGNED_SATURATION = {
     for geometry in ("wide", "fractional")
 }
 
+MULTIPLY_SHIFT = {
+    f"{form}_{geometry}"
+    for form in ("vsmul_vv", "vsmul_vx", "vssra_vi", "vssra_vv", "vssra_vx")
+    for geometry in ("wide", "fractional")
+}
+
 
 def test_integer_corner_dispatch(tmp_path: Path) -> None:
     """Exercise the dispatch selector and audit every (VLEN, stem) exactly once."""
@@ -1010,6 +1016,7 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
         "averaging-subtract": AVERAGING_SUBTRACTIONS,
         "signed-clip": SIGNED_CLIPS,
         "unsigned-saturation": UNSIGNED_SATURATION,
+        "multiply-shift": MULTIPLY_SHIFT,
     }
     assert Counter((r["vlen"], r["part"]) for r in rows) == Counter(
         (width, part) for width in SUPPORTED_VLENS for part in expected_shards
@@ -1090,6 +1097,11 @@ def test_integer_corner_filter() -> None:
         corners.programs(["vsaddu_vi"])
     with pytest.raises(ValueError, match="duplicate"):
         corners.programs(["vssubu_vx_fractional"] * 2)
+    assert set(corners.programs(sorted(MULTIPLY_SHIFT))) == MULTIPLY_SHIFT
+    with pytest.raises(ValueError, match="unknown"):
+        corners.programs(["vssra_vi"])
+    with pytest.raises(ValueError, match="duplicate"):
+        corners.programs(["vsmul_vx_fractional"] * 2)
 
 
 @needs_suite
@@ -1134,6 +1146,50 @@ def test_integer_corner_unsigned_saturation(
     tmp_path: Path, vlen: int, name: str
 ) -> None:
     """Check all 96 Spike results against unsigned arithmetic with clamping."""
+    _check_single_width_program(tmp_path, vlen, name)
+
+
+@needs_suite
+@pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
+@pytest.mark.parametrize("name", sorted(MULTIPLY_SHIFT))
+def test_integer_corner_multiply_shift(tmp_path: Path, vlen: int, name: str) -> None:
+    """Compare all 96 vsmul or vssra results with exact signed arithmetic."""
+    _check_single_width_program(tmp_path, vlen, name)
+
+
+def _multiply_shift_result(
+    form: str, sew: int, a: int, b: int, mode: int
+) -> tuple[int, int]:
+    """Return the rounded lane bits and vxsat from an exact rational result."""
+    from fractions import Fraction
+    from math import floor
+
+    high = 1 << (sew - 1)
+    if a >= high:
+        a -= 2 * high
+    if form.startswith("vsmul."):
+        if b >= high:
+            b -= 2 * high
+        exact = Fraction(a * b, high)
+    else:
+        # At e64 the five-bit immediate reaches 31, while vv and vx reach 63.
+        shift = (b & 31 if form == "vssra.vi" else b) % sew
+        exact = Fraction(a, 1 << shift)
+    lower = floor(exact)
+    rounded = (
+        floor(exact + Fraction(1, 2)),  # RNU
+        round(exact),  # RNE
+        lower,  # RDN
+        lower | int(exact != lower),  # ROD
+    )[mode]
+    # Only minimum times minimum saturates. Lane zero is always active.
+    if rounded == high:
+        return high - 1, 1
+    return rounded % (2 * high), 0
+
+
+def _check_single_width_program(tmp_path: Path, vlen: int, name: str) -> None:
+    """Check both mask states and every rounding mode, then run the merged file."""
     import test_vector_integer_corners as corners
 
     assert corners.prepare(tmp_path, vlen, [name]) == [name]
@@ -1171,12 +1227,15 @@ def test_integer_corner_unsigned_saturation(
     size = sew // 8
     for index, case in enumerate(cases):
         a, b = pairs[index % 12]
-        if form == "vsaddu.vi":
-            # Sign-extend the five-bit immediate, then interpret it as unsigned.
-            b = ((b & 15) - (b & 16)) & limit
-        raw = a - b if form.startswith("vssubu.") else a + b
-        value = min(limit, max(0, raw))
-        sat = int(value != raw)
+        if form.startswith(("vsmul.", "vssra.")):
+            value, sat = _multiply_shift_result(form, sew, a, b, index // 24)
+        else:
+            if form == "vsaddu.vi":
+                # Sign-extend the five-bit immediate, then interpret it as unsigned.
+                b = ((b & 15) - (b & 16)) & limit
+            raw = a - b if form.startswith("vssubu.") else a + b
+            value = min(limit, max(0, raw))
+            sat = int(value != raw)
         # Both geometries have VLEN/64 lanes. Mask 0x55 leaves odd lanes
         # unchanged, and the fractional tail retains the same preload.
         even = value.to_bytes(size, "little")
@@ -1195,7 +1254,7 @@ def test_integer_corner_unsigned_saturation(
     ):
         path.write_text(text.replace(check, replacement, 1))
         with pytest.raises(ValueError, match="incomplete Spike checks"):
-            corners.check_add_sub(path, form, fractional, vlen)
+            corners.check_single_width(path, form, fractional, vlen)
 
 
 @needs_suite
