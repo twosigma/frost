@@ -2982,12 +2982,13 @@ mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
 and completion after `dret`, and single-steps over multi-element strided loads
 and stores to verify the whole instruction completes before halting. At each
-halt the test samples two prestart elements, element 0 and the one before
-`vstart`, and poisons each with the complement of the value it carries: the
-source bytes for a load, the destination bytes for a store. A resumed run that
-moves a sampled element again cannot reproduce the expected byte at any halt
-point. The fault-only-first cases initialize only the elements below their
-fault and compare a sentinel in the page above the mapped frame after each
+halt the test samples the prestart elements at index 0 and at `vstart` - 1: one
+element when `vstart` is 1 (both indices are 0) and two otherwise. It poisons
+each sampled element with the complement of the value it carries: the source
+bytes for a load, the destination bytes for a store. A resumed run that moves
+a sampled element again cannot reproduce the expected byte at any halt point.
+The fault-only-first cases initialize only the elements below their fault and
+compare a sentinel in the page above the mapped frame after each
 initialization. The `DEBUG_HALT` log line reports each case's uninterrupted
 run, halt latency and their margin.
 
