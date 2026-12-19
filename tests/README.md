@@ -1306,6 +1306,18 @@ Zicbom, CBO.ZERO and MMIO stores. The wrapper checks the store port's address,
 width, byte lanes and tag, and checks the full AMOADD.W write payload before
 acknowledging it.
 
+`l1d_lookup_cpu` also races plain cached stores that update or allocate L0
+dwords with coherent DMA writes to their 32-byte sector, started at a range
+of cycle offsets from the store's retirement, some behind two cold-line
+stores. Loads while the hart waits for the DMA see each byte change at most
+once, from the old or stored value to the DMA's; loads after it must match
+a coherent DMA readback. Its controls check that the stored dwords lose to a later DMA
+write, also after `cbo.clean` or `cbo.flush`, and to `cbo.zero`, that an AMO
+reads the stored value, and that an SC passes no L0 strobes. The CLI-only
+`l0_cached_store_race` runs every offset with and without the DMA strobe
+covering the store's bytes, and `l0_cached_store_vector` orders the same
+stores with vector stores and loads to the sector at VLEN 256.
+
 `cpu_uncached_adapter` replaces a store in a full queue on the oldest
 store's response edge. It checks the next request under backpressure and
 distinguishes precise errors from a retired store's fatal error.

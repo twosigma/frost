@@ -288,7 +288,7 @@
     "int_muldiv_shim_full_width": 22,
     "interrupt_boundaries": 720,
     "ittage_predictor": 18,
-    "l1d_lookup_cpu": 850,
+    "l1d_lookup_cpu": 892,
     "l2_slots_4x2": 61,
     "l2_stream_prefetcher": 17,
     "l2_stream_prefetcher_8": 17,
@@ -941,7 +941,7 @@
   "shard_planned_seconds": {
     "Unit Tests A": 9799,
     "Unit Tests B": 9781,
-    "Unit Tests C": 9752,
+    "Unit Tests C": 9794,
     "Unit Tests D": 9648,
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,

@@ -68,7 +68,7 @@ module load_queue #(
     // the store pushed the cycle before; holder zero changes only when an
     // atomic starts or ends), register each entry's same-sector match.
     parameter bit REGISTERED_SECTOR_MATCH = 1'b0,
-    // The producer qualifies i_cache_store_strb with the store address's PMA.
+    // The producer gates i_cache_store_strb by PMA and store class (tomasulo_wrapper).
     parameter bit STORE_STRB_PMA_CHECKED = 1'b0,
     // An ordinary cached load that misses the L0 reads memory in the cycle
     // it probes the SQ, before the verdict (load queue README, "Launch

@@ -1707,6 +1707,11 @@ package riscv_pkg;
   // With cacheable normal memory a store writes the L0 one cycle after its
   // launch, from its registered tag verdict (lq_l0_cache STORE_DEFER).
   localparam bit NormalLqL0StoreDefer = 1'b1;
+  // A plain cached store (not SC, cbo.zero, NC or IO) writes its bytes into
+  // a matching L0 dword, or allocates one with a full dword, when it reaches
+  // the router port, as a write-through store does; 0 clears the dword
+  // instead (tomasulo_wrapper ENABLE_L0_CACHED_STORE_UPDATE).
+  localparam bit NormalL0CachedStoreUpdate = 1'b1;
   // With CMO_HOME and CACHE_NORMAL_MEMORY enabled, the post-commit write
   // buffer (store_wbuf) coalesces committed plain cached stores in four
   // ordered entries and drains them into the L1D. An entry holds a 32-byte
@@ -1777,6 +1782,17 @@ package riscv_pkg;
         ((addr - PmaUncachedBase) < PmaUncachedBytes) &&
         ((addr >> 12) != (XLEN'(DebugSliceBase) >> 12)) &&
         ((addr >> 12) != (DebugSliceLast >> 12));
+  endfunction
+
+  // The L0 store-update permission of a write on the router port outside
+  // the write-through PMA: a plain cached store (not SC, cbo.zero, NC or IO
+  // class), and no coherent cut hold, so that no store updates or allocates
+  // an L0 dword between a cut's L0 line query and its invalidation. The
+  // write's class bits are registered with its beat.
+  function automatic logic l0_cached_store_update_ok(input logic is_cached, input logic is_mmio,
+                                                     input logic is_sc, input logic is_zero,
+                                                     input logic cut_hold);
+    l0_cached_store_update_ok = is_cached && !is_mmio && !is_sc && !is_zero && !cut_hold;
   endfunction
 
   // Cached DDR, the same for fetch and data.

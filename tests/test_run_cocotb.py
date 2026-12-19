@@ -5774,14 +5774,58 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "l1d_lookup_cpu": CocotbRunConfig(
-        python_test_module="cocotb_tests.integration.test_l1d_lookup_cpu",
+        python_test_module=(
+            "cocotb_tests.integration.test_l1d_lookup_cpu,"
+            "cocotb_tests.integration.test_l0_cached_store_race"
+        ),
         hdl_toplevel_module="cpu_top",
-        description="Flushed speculative L1D read slot drains under continuous L0-conflicting L1D hit/store traffic.",
+        description=(
+            "Flushed speculative L1D read slot drains under continuous L0-conflicting "
+            "L1D hit/store traffic; plain cached stores that update or allocate L0 "
+            "dwords race same-sector DMA writes and meet CMOs, an AMO and an SC"
+        ),
         verilator_extra_args=(
             "--assert",
             "-GENABLE_COHERENCE=1",
             "-GENABLE_CACHED_TIER=1",
             "-GCACHE_NORMAL_MEMORY=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
+    "l0_cached_store_race": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_l0_cached_store_race",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "l1d_lookup_cpu's plain cached store and DMA race at every DMA delay, "
+            "with and without the DMA strobe covering the store's bytes (CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL2_PREFETCH=0",
+        ),
+        extra_env=(("FROST_L0_STORE_RACE_FULL", "1"),),
+    ),
+    "l0_cached_store_vector": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_l0_cached_store_vector",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "Plain cached stores that update or allocate L0 dwords before and after "
+            "same-sector vector stores and loads, VLEN 256 (CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GVECTOR=1",
+            "-GVLEN=256",
             "-GSIM_FAST_MAINT=1",
             "-GL2_PREFETCH=0",
         ),
@@ -7561,7 +7605,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         "buffered stores, fences, reset, precise atomic and debug-slice errors, "
         "Svpbmt BRAM accesses, deterministic timer arrivals across ROB heads and store "
         "buffer occupancies, interrupt entry around WFI and atomics, split fetch faults, "
-        "compressed trap holds, write-buffer ordering, L0 invalidation and forwarding",
+        "compressed trap holds, write-buffer ordering, L0 store updates and forwarding",
         verilator_extra_args=(
             "--assert",
             "../verif/cocotb_tests/integration/cpu_top_wbuf.vlt",

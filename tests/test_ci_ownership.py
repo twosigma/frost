@@ -60,6 +60,10 @@ LOCAL = {
     "Directed X3 cached-memory profile checks with coherent DMA": [
         "rva23_cached_memory"
     ],
+    "Every DMA delay and vector order for L0-updating cached stores": [
+        "l0_cached_store_race",
+        "l0_cached_store_vector",
+    ],
     "Directed X3 DDR translation, retry and pointer masking": [
         "rv64ssvnapot_ddr",
         "vm_retry_test",

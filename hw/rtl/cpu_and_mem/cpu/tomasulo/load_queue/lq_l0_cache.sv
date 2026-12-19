@@ -200,7 +200,7 @@ module lq_l0_cache #(
   wire [TagWidth-1:0] lookup_tag = i_lookup_addr[(3+IndexWidth)+:TagWidth];
   // Decode the full zero-extended MMIO quadrant. Upper DDR addresses can
   // share bits [31:30] and must remain cacheable.
-  // BRAM and DDR are cacheable; stores invalidate their lines.
+  // BRAM and DDR are cacheable; a store updates or clears its dword.
   wire lookup_mmio = riscv_pkg::pma_device_quadrant(i_lookup_addr);
 
   wire [IndexWidth-1:0] fill_index = port_index(i_fill_addr, i_fill_index_lo);

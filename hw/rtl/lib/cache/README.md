@@ -1409,6 +1409,10 @@ The fatal stop qualifies probe service. The L1D checks probe validity, opcode,
 probe and reply occupancy, the local turn and the registered stop condition
 in parallel with the Idle decode. An eligible invalidation in Idle asserts the
 cut hold on the capture cycle. A resident cut holds it until CutDone.
+While the hold is up, the CPU gives no cached store L0 update permission
+([load queue](../../cpu_and_mem/cpu/tomasulo/load_queue/README.md#cached-stores)),
+so no store makes an L0 entry of the line valid between the cut's L0
+query and its invalidation.
 
 The CPU cut stops local load launches at invalidation-probe capture.
 It does not retire an outstanding GetS. After release a load may attach
