@@ -17,7 +17,7 @@ read_slang --top cache_dma_locks_formal --single-unit -DSYNTHESIS dma_coherence_
 hierarchy -top cache_dma_locks_formal
 script free_undefined.ys
 prep -top cache_dma_locks_formal -flatten
-memory_map
+memory_map -keepdc
 opt_clean
 select -assert-count 71 t:$check r:FLAVOR=assert %i
 select -assert-count 9 t:$check r:FLAVOR=cover %i
