@@ -2346,6 +2346,17 @@ Once vector memory drains, the trap unit takes the single-step halt with that
 AMO still at the head. The load queue and vector memory table are blackboxed,
 so the witness describes their control interfaces.
 
+The `step_issue_prove` task elaborates the load queue and vector memory
+table with the same CPU parameters. It cuts register and memory state,
+leaves blackbox outputs free and uses depth-one induction without
+assumptions. While `step_done_q` is set, the backend recovery hold makes
+the load queue see a busy bus. The proof checks that busy signal and
+independently excludes both a read request and an AMO launch. This covers
+every cycle of a vector drain, even with the scalar SQ empty and the atomic
+start hold clear. It says nothing about completion of an earlier request.
+The `cpu_top_vec_ff_irq` bench reaches the waiting AMO from reset and checks
+its execution after debug return.
+
 ### Decode, rename, and dispatch
 
 | Target | Checks |
@@ -2775,6 +2786,51 @@ checks the queue with deferred L0 store writes. `Load queue` and
 `Load queue overflow` also run one task at a time. The two
 `store_queue_twin` tasks each have a 240-second limit.
 
+#### Load selection and completion
+
+Run `./scripts/frost.py formal --target lq_units` for all three tasks in the
+**Load queue** shard. Each uses depth 2 and a 180-second limit. The script
+rejects state and assumptions. Each helper has independent inputs.
+Use `--task prove` for all 117 assertions, `--task cover` for the 61 control
+witnesses or `--task load_lanes_cover` for the 84 data patterns. The lane
+task omits the control logic from each waveform.
+
+* `lq_issue_selector` is the queue's simulation and formal reference.
+  A linear scan minimizes the unsigned pair of registered age and physical
+  index over the eight rows. It checks CDB, stored, arriving and merged
+  grants. The two head paths check their masks directly and their winning
+  tags and indices for a unique head. Witnesses include wrapped tags, ties,
+  a stale AMO block in an invalid row, competing address sources and an LR
+  before and after committed stores drain. The `coherent_cpu` selector
+  tasks separately compare the live selector with this reference.
+* The `load_unit` reference shifts a symbolic beat and subtracts the
+  lane modulus for negative signed results. For each naturally aligned
+  byte, halfword and word offset, both extensions reach alternating bytes,
+  the largest positive signed value and the first value with the sign bit
+  set. Doubleword loads use the full beat outside this unit.
+* `lq_capture_prepare` checks all four L0 and SQ forwarding configurations.
+  Each copy and clear can be disabled, hit-only, enabled when unheld or
+  unconditional. The checks include the final selectors for launch hold,
+  fault priority and replacement. A partial flush closes the capture gate.
+  A full flush can write a dead payload while clearing the pending state.
+* `lq_result_valid_prepare` checks both response choices with and without
+  a hit, then follows acceptance and dual allocation through the final
+  selectors. Its valid inputs describe buffered data. The parent qualifies
+  response ownership. Run `./scripts/frost.py cocotb load_queue` for
+  `test_flush_cycle_sq_check_payload_capture_contract`,
+  `test_flush_reuses_slot_and_tag_before_response` and
+  `test_late_reply_after_replacement_release`. The last case contrasts a
+  dropped beat with a surviving one behind a stalled completion.
+
+For the standalone C payload helper, run `--target coherence_control` and
+`--target coherence_control_cover`. The `coh_c_payload` tasks check 50
+bits and their `wide` variants check 74. The production hart and cluster
+use `coherence_d_arbiter` for C. Run `./scripts/frost.py cocotb frost_cluster_memory`
+to check the cluster's four sources at the home interface. Its
+`competing_c_packets` case presents distinct hart and line replies together.
+
+#### Queue targets
+
 | Target | Checks |
 | --- | --- |
 | `load_queue` | Allocation and back-pressure, dependency cleanup, memory issue, router cancellation, staged AMOs, and CDB broadcast, with busy-port load preparation on and off. Uses the module defaults (`lq_prematch_cofactors` and `lq_ram_payload` check the CPU's pre-issue compares and store forwarding) and assumes each address update follows its look-ahead, live entries hold distinct ROB tags, preissue selected-tag identity and non-coincident stage-1/stage-2 same-tag delivery (matching the producer contracts of `reservation_station`, `tomasulo_wrapper`, and `dmmu`, not separately proved here), and no allocation arrives while the registered full flags it exports are set, which `dispatch_admission` proves of dispatch. The queue checks that those flags never show room it does not have, so no allocation reaches a full queue. `bmc`, `bmc_no_prepare_busy_amo`, `bmc_no_prepare_busy_queue`, `bmc_probe_launch`, the two core-configuration BMCs (8-entry load queue with forwarding, L0 cache, response errors, Normal caching, SQ exclusion at capture, registered sector match, vector holds, probe launch and preissue candidates, with `PREISSUE_READY_PICK=0`), and `bmc_age_order` (with `F_LQ_AGE_ORDER_PROOF`) run to depth 12, reaching tag-matched normal-AMO CDB completion (`cover_normal_amo_cdb_complete`) and younger-load unblock (`cover_normal_amo_younger_unblock`) inside frames 0–11. Companion depth-14 covers (`cover_depth14`, `cover_no_prepare_busy_depth14`, `cover_probe_launch_depth14`, and `cover_core_config`) witness every guarded path alongside depth-20 covers (`cover`, `cover_no_prepare_busy`, `cover_probe_launch`). `prove_cached_slots` (unbounded depth-2 induction) proves cached-slot occupancy, exhaustion hold and response invariants; per-task limits live in `formal/load_queue.sby` and `tests/test_run_formal.py`. `bmc_age_order` checks registered ROB-head-relative age order (`p_age_mature_matches_dep_head`, `p_age_mature_pair_order_dep`, `p_age_mature_pair_order_live`), first-cycle ineligibility (`p_age_no_first_cycle_eligible`), and oldest-eligible Phase A/B selection (`p_age_issue_mem_oldest_eligible`, `p_age_issue_cdb_oldest_eligible`). `cover`, `cover_no_prepare_busy`, and `cover_probe_launch` also reach non-head older-load staging eviction (`cover_nonhead_load_evicts_staged_load`), non-head oldest memory selection at a higher physical slot (`cover_oldest_higher_slot_selected`), and oldest CDB selection at a higher physical slot (`cover_cdb_oldest_higher_slot_selected`). `bmc_probe_launch` and `cover_probe_launch` enable forwarding and `PROBE_LAUNCH=1`, checking dropped-response isolation, verdict transitions, and the direct `cbo.zero` pending-twin/block-invalidation hold via `p_probe_block_inval_no_launch`, `p_probe_zero_twin_no_launch`, and sole-blocker covers. `prove_pre_match` proves the split pre-issue match registers equal a direct registered compare. `prove_port1_amo` proves by unbounded 1-step induction at `DEPTH=4`, `L0_CACHE_DEPTH=8`, `PROBE_LAUNCH=1`, and `ENABLE_SQ_FORWARD_FAST_PATH=1` under the ROB's in-order allocation, in-order retirement, and early-recovery flush contract that port-1 AMO write completion (`amo_data_wr_fire`) never coincides with an L0 cache hit (`cache_hit_fast_path`) or a store-queue forward (`sq_do_forward`), via `p_amo_port1_exclusive`. `cover_port1_amo` reaches a port-1 L0 cache hit, a port-1 AMO write while a younger address-valid load waits on `older_amo_block_q`, and a port-1 store-queue forward after that AMO write without a full flush |
@@ -2789,6 +2845,7 @@ checks the queue with deferred L0 store writes. `Load queue` and
 | `lq_prematch_cofactors` | Every candidate match and its registered selection equal a direct tag CAM, for candidate-tag inputs, ready-vector picks, translation, and idle entries; bounded and unbounded |
 | `lq_ram_payload` | The load-result RAM's two write ports and the CDB value mux equal the reference priority, in the default, store-forwarding (`bmc_forward`), forwarding-without-L0 (`bmc_forward_only`), and CPU-settings (`bmc_core`) builds. The CPU settings enable response errors, Normal-memory caching and pre-issue ready selection. An independent shift-and-extend reference checks the L0 and memory payloads for all aligned integer widths, including the bypass values. Also shows that a cache hit never coincides with a staged AMO at the ROB head |
 | `lq_capture` | Monotonicity holds for the capture and clear producer choices. Staged state uses SQ emptiness or a per-load exclusion only on a new capture or replacement. Coherent capture enables, clear decisions, completion validity, bypass eligibility, entry release, and staged control next state equal the reference for arbitrary current state at depths 4, 8, and 16. Forwarding and L0 variants and the primitive implementation are included; result validity, allocation, sector matching and memory launch equal their reference equations |
+| `lq_units` | Linear age selection, aligned RV64 lane extraction, capture release classes and buffered result validity for arbitrary helper inputs. See [Load selection and completion](#load-selection-and-completion). |
 | `lq_age_groups` | Entry eligibility and grouped age selection equal their direct equations for every pin-input combination, including tails padded with zeros, in portable and primitive implementations |
 | `lq_capture_pins` | Capture-class, in-flight-mask, bypass-source, entry-release, staged-match, ring-gather and candidate-source choices equal independent Boolean references for every pin-input combination; portable and primitive implementations |
 | `lq_result_valid` | Every entry's result-valid next-state wire and register D equal the completion and allocation reference equations for arbitrary current state and inputs at depths 4, 8, and 16. Eight-entry tasks also cover disabling either or both of forwarding and L0 completion, and the primitive LUT implementations. Acceptance implies not-drop through the DUT producer equations. RAM outputs and register state are unconstrained; the DUT supplies all combinational control relationships |
@@ -3231,7 +3288,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherence_sc_wa` | Composed unbounded proof (`sc_wa_s0_prove` through `sc_wa_s3_prove`, depth-2 k-induction with zero assumptions) discharging the standalone `coherence_l1d` environment assumption that a StoreConditional receiving `GrantM` (`!error`) has no live same-sector `wb_live` slot, across `LINK_STAGES = 0, 1, 2, 3` (covering `gen_wires`, `gen_one_stage`, `gen_stages`, and `gen_middle` in `coherence_link`, with `WITHDRAW_ABSORBED_W = (LINK_STAGES != 0)`). Instantiates production `coherence_l1d` (`L1D_MISSES = 1`), production `coherence_home` (with its real `coherence_home_array`, `coherence_home_engine`, `coherence_home_completions`, `coherence_seat_select`, PutM/PutAck FSM, FillRecall/FillInstall FSM, writeback slot, forward path, and arbiters), a legal DMA requester, a free-latency memory responder, and all eight real `coherence_link` channels. In production `coherence_home`, `put_live[put] = put_busy_q[put] && !array_token_onehot[RESULTS+FILLS+put]` excludes self-blocking only on a put's own `PutDecision` lookup; on every engine decision `array_token_onehot[RESULTS+FILLS+put]` is zero (proven by `p_engine_put_token_excl`), so same-sector engine decisions remain blocked by `put_blocks` until `PutAck` hands `WA` to `o_wa`, and `p_inv_sc_no_put_busy` proves no same-sector put is busy while a StoreConditional `GrantM` is produced or in flight. This proof applies to the one-endpoint configuration. The eight-endpoint combined-feature exclusion is proved separately by `coherence_l1d_home` for direct links and `coherence_l1d_link` for one through three register stages, using production shared D/C links. Also asserts no fatal errors and that every always-taken link receiver (`WA`, `G`, `U`, `R`) takes every valid packet. Matching cover tasks (`sc_wa_s0_cover` through `sc_wa_s3_cover`, depth 200, `vcd_sim on`, primary-input-only `COVER_MODE = 1` with zero assumptions) reach all 14 witnesses: StoreConditional `GrantM` and `GrantFail`, ordinary and absorbed `PutM` writeback acknowledgements, same-sector ordinary and absorbed `WA` before StoreConditional `GrantM`, other-sector `wb_live` beside StoreConditional `GrantM`, dirty `ProbeSnapshot` replies before StoreConditional `GrantM`, a same-sector put holding `array_token` (`!put_live`) while SC is live at home, an SC engine decision blocked by `put_blocks`, a StoreConditional `GrantM` on the cycle a different-sector put holds `array_token`, a dirty-victim `FillRecall` before StoreConditional `GrantM`, and two additional store-conditional writeback-exclusion witnesses. `sc_wa_general_bmc` (depth 56) and `sc_wa_general_cover` (depth 56, `skip 45`) provide bounded depth-56 two-endpoint, four-way, two-fill evidence checking the same exclusion property under unconstrained general read, LR/AMO, store, maintenance, memory, and DMA traffic without `COVER_MODE` scheduling (per-task limits live in `formal/coherence_sc_wa.sby`), with 8 covers witnessing SC `GrantM` alongside LR/AMO, maintenance, multi-endpoint full-line hints, and backpressure. This bounded two-endpoint check supplements the single-endpoint unbounded induction (`sc_wa_s0_prove`–`sc_wa_s3_prove`) and does not unboundedly discharge the standalone `coherence_l1d` contract for larger `L1D_MISSES=3/8` geometries beyond depth 56 |
 | `coherence_prefetch_pause` | An independent bitmap of eight DMA identities and a seven-cycle activity history check the admission pause. Assumes responses name live identities and admissions use free identities or simultaneous release. Covers reach eight outstanding lines, simultaneous identity reuse and return to idle |
 | `coherence_endpoints` | Unbounded held-payload, identity lifetime, completion ordering, keyed cancellation, and fatal-data retention properties for the request, home, PutM, and queue endpoints. Assumes initial reset, held service results under backpressure, and masked ordinary W selection after absorption. Cover tasks reach ordinary completion and absorbed cancellation. `layout32` and `layout56` check channel layout and active slot-1 put release to depth 10 alongside `layout32_cover` and `layout56_cover` (`c_put1_active_release`), and `put_slot1_prove`/`put_slot1_cover` prove and witness slot 1 directly. The wide home task uses 56-bit addresses and 16 fill identities. `home_late_prove` and `home_late_cover` repeat the home endpoint proof and cover with `D_DATA_LATE=1`, checking the late write-data capture enables and late-data assertion alongside the endpoint's existing safety properties. The pending-mask tasks prove equality with an admission-clear reference and an empty mask in Idle and SendU at both address widths, assuming only an initial reset. Their cover reaches release after an absorption. The request phase tasks compare encoded and local phase updates against an independent encoded reference under arbitrary binary inputs after initial reset. Equality includes all outputs during invalid and reset cycles, payload registers and phase occupancy. They prove one-hot occupancy for data slots 0 and 7 and PTW slot 0 at 32/56 bits, excluding internal state corruption, and cover a complete request lifecycle. These are endpoint safety proofs, not a proof of a cache coherence sequencer or arbitration progress |
-| `coherence_control` (`coh_c_payload_prove`, `coh_c_payload_wide_prove`) | Completion payload equality outside reset at 50 and 74 bits with arbitrary phase selections and payloads. No one-hot or peer assumption is imposed. Endpoint tasks separately check phase-selection and channel-valid qualification |
+| `coherence_control` (`coh_c_payload_prove`, `coh_c_payload_wide_prove`) | At 50 and 74 bits, arbitrary masks give the OR of the selected packets outside reset. Independent checks compare each one-hot result with its complete input and require zero for idle. The matching `coherence_control_cover` tasks reach idle with all input bits set and isolate each source against zero neighbors. |
 | `coherence_control` (`coh_atomic_select_prove`, `coh_atomic_select_wide_prove`, `coh_atomic_pair_prove`, `coh_atomic_pair_wide_prove`) | Arbitrary-input atomic source qualification and unbounded equality of guard active state, retired state and active tags at five and nine tag bits. The paired guards assume first-edge reset. Invalid candidate tags are unqualified |
 | `coherence_control` (`coh_grant_select*_prove`) | Grant validity, selected index, one-hot selection, read failure and packet attributes equal a credit-qualified priority scan for two, four and eight candidates, for arbitrary binary inputs; unbounded. Idle packet attributes come from endpoint zero. X/Z equivalence is outside this check |
 | `coherence_control` (`coh_read_owners*_prove`) | The read ownership mask equals an indexed endpoint scan for one, three, four and eight endpoints, including duplicate slot indices. Endpoint zero excludes stores and SC; nonzero endpoints exclude stores and installed requests. Arbitrary binary inputs; unbounded |
@@ -3252,6 +3309,8 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherent_l0` | Unrestricted next valid-state equality for `coherent_l0_flags` across fills, store updates, and word, line, and block invalidations at 128 (`coh_l0_flags_prove`) and 256 (`coh_l0_flags256_prove`) entries, proved at depth 1 with no assumptions |
 | `cache_way_choice` | In any register state of a 256-byte, 4-way `frost_cache` with 8-byte lines: an allocation that completes takes a way outside the tag stage's ownership mask (built from its registered set matches; simulation checks allocations against the miss slots themselves), the completion that one-cycle tags factor by the compare's outcome equals its reference form, a lone hit names its way, the way an access touches is never the next pseudo-LRU victim, and the victim walk restricted to the unowned ways picks one of them, the pseudo-LRU way whenever that one is unowned. Also runs direct-mapped and with delayed UltraRAM tags. The checks are combinational, so the depth is one cycle |
 | `cache_flash_valid` | A 256-byte flash-valid cache with 8-byte lines, two miss slots and two writeback slots, free inputs and arbitrary functional initial state. A free watched set/tag has an independent installation/invalidation history: after an accepted invalidate-all it cannot hit until installed again. Separate assignment checks restate valid-flop reset/clear, registered read and last-set sweep entry; fast-mode RAM-valid agreement checks the duplicate representation. BMC runs 16 cycles; 24-cycle covers witness installation/hit, invalidation/miss and reinstallation/hit in four-way fast, direct-mapped fast and four-way hardware modes |
+| `cache_dma_locks` | Three DMA locks, one owner per active line, ordered probe and invalidation, release and response ID, error and data through both reply stages |
+| `cache_walk_order` | An accepted walk probes its aligned line and receives its acknowledgement before the tagged read. The response retains the walk ID, error and data |
 | `coherence_observation` | The load queue's coherence port tracks one arbitrary ROB tag's observations through retirement, flush, and tag reuse, and replays it when DMA invalidates its line. See below |
 | `coherence_replay_compare` | DMA-invalidation replay masks built from chunked compares equal full-width line equality at XLEN 32, 64, and 66. Assumes one initial reset. The depth-12 cover also targets the last row, including a match, one unequal chunk, replay in the next phase and reset during comparison. |
 | `fvtri_cpu` | Connected cached CPU at X3 settings, VLEN 256 and depth 96. Each monitor has a BMC and a cover task. The only shared assumptions require initial reset, outstanding cached read IDs and held refused responses. External instruction and agent inputs remain symbolic. See the connected checks below. |
@@ -3289,6 +3348,29 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `dmmu_twin` | The lookup-stage and result-stage VA selects (LUT3 per bit) equal their portable forms. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 810-second limit (see Primitive twins) |
 | `immu_twin` | The physical-address-valid select (LUT5) and the next-state LUTs of word 1's fault, its cause, its VA-placeholder select and the neighbor-miss flag equal their portable form. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 180-second limit (see Primitive twins) |
 | `immu_twin` (`immu_twin_hold`) | The same at the fetch stage's four hold-polarity copies (`PA_VALID_COPIES=4`, `PA_COPY_HOLD=1`), where each copy LUT forms the fetch hold, within a 180-second limit (see Primitive twins) |
+
+Run both induction and reachability for either component sequencer with
+
+```sh
+./scripts/frost.py formal --target cache_dma_locks
+./scripts/frost.py formal --target cache_walk_order
+```
+
+Both harnesses use 32-bit addresses and 32-byte lines. They require initial
+reset and constrain peer replies to outstanding handshakes. Ready signals
+can stall indefinitely. The proofs establish safety without assuming
+eventual progress. CI runs both pairs in Other tasks.
+
+* `cache_dma_locks` uses fresh three-bit IDs on acceptance and nonempty
+  write masks. The independent slot history distinguishes L2 acceptance
+  and release from lock reuse on response. Induction uses depth 6. Nine
+  depth-24 covers include all locks occupied, a same-line collision on
+  release with a spare slot, independent probe, invalidation and issue
+  stalls, and out-of-order replies. Each task has a 180-second limit.
+* `cache_walk_order` checks the two-bit walk ID and probe ID 11. L2 must
+  echo the fired read ID. Induction uses depth 10. Two depth-14 covers
+  reach a successful read and an error after stalls at both interfaces.
+  Each task has a 90-second limit.
 
 `coherence_observation` follows an arbitrary ROB tag, so it covers all 32 at
 XLEN 64: the pending observation, its table entry and line, cleanup on
@@ -3471,7 +3553,7 @@ the search. A positive cover alone does not prove a safety property.
 | --- | --- |
 | `coherence_l1d_arbitration` | Free channels on the original burst. Count arbitration opportunities while another offer is held. Check readiness independently. Cover two distinct pending replies, the first at the age limit, on each of G, U and WA through cycles 156 and 158. |
 | `store_wbuf_responses` | Preserve the scalar next-cycle acknowledgement. Permit an unbounded wait for zero allocation or a serial pass reply, including a pass error. Launch a pass only after idle and empty. Allow two symbolic 128-byte windows. Check response routing and zero retention alongside the original byte properties. |
-| `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. Allocation keeps the ROB's one-serializing-class contract, as the dedicated commit-bus target does through the ROB's own assumptions. The BMC keeps all wrapper, buffer and cache assertions, omits the per-frame assumption query and checks frames 0-4. The four cover tasks separate forwarding and delayed zero, fence drain, L0, and recovery. They drop the assertions and keep only the cone of the goals. The buffer covers also tie off translation, recovery, interrupts and external FU completions, and the fence cover skips frames 0-9, which hold no witness. |
+| `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. Allocation keeps the ROB's one-serializing-class contract, as the dedicated commit-bus target does through the ROB's own assumptions. Commit-time recovery arrives the cycle after a mispredicted branch retires, with the partial flush, as the controller raises it. The BMC keeps all wrapper, buffer and cache assertions, omits the per-frame assumption query and checks frames 0-4. The integrated BMC keeps the buffer, cache-boundary and index assertions, unrolls the flattened model as a SAT instance and checks frames 0-8. The four cover tasks separate forwarding and delayed zero, fence drain, L0, and recovery. They drop the assertions and keep only the cone of the goals. The buffer covers also tie off translation, recovery, interrupts and external FU completions, and the fence cover skips frames 0-9, which hold no witness. |
 | `coherence_l1d_boundary` | Single-endpoint CPU-side triggers, with the original protocol assumptions. The accepted SC plus simultaneous ordinary store is a negative control, also isolated in `cover_sc_pressure`. LocalCheck, ID reuse, delayed local SC write and checked probe are separate goals. This checks the consumer's scope only. |
 | `coherence_l1d_cut_wait` | A single invalidating probe and a competing read, with both cut latencies free. Check owner and payload retention and keep the original bounded probe-age assertion. Cover release after exceeding both partner deadlines. |
 | `coherent_hart_cache_publication` | Production caches with both DMA requesters. Check and witness all four symbolic RSW values on the finite schedule, including a PTW access-fault exit. Require IF, line and walk completion by frame 199 on that schedule. Trace four records, accepted DMA and the fence separately, and search through frame 239 for late responses. `bmc_free_channels` uses the free driver and retains the original four-record assertion even if early service may drain a record. |

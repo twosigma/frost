@@ -67,6 +67,7 @@
     "backing_btb_four_way": 20,
     "branch_jump_unit": 15,
     "branch_resolution": 15,
+    "cache_dma_peer": 130,
     "cached_tier_adapter": 19,
     "cached_tier_adapter_split": 19,
     "cdb_arbiter": 18,
@@ -257,6 +258,8 @@
     "frost_cache_l2_lines_waiters2": 73,
     "frost_cache_l2_lines_ways1": 61,
     "frost_cache_reorder": 22,
+    "frost_cache_sequences_32": 188,
+    "frost_cache_sequences_64": 512,
     "frost_cache_ways1": 18,
     "frost_cache_wide_addr": 59,
     "frost_cluster_memory": 55,
@@ -885,6 +888,37 @@
         "coherence_home_store_progress": 1935331328
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "99bb23d314e1c4929ea63e1dc2beebf83818491c",
+      "description": "Clean BRAM runs of the component cache and DMA peer benches in the pinned image with two compiler jobs, one simulation thread, seed 3731 and the compiler cache disabled. Both wall times include container startup, make clean, compilation and the full suite. Coverage includes line, branch, cover-point and toggle instrumentation. Peaks come from the container's cgroup memory.peak.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/cache/cache_dma_peer.sv": "e533801ca07b9191b1e0af0f948ca558efa9913f5fc44e1918b947cf880c769a",
+        "verif/cocotb_tests/cache/test_cache_dma_peer.py": "726730daf86418325b4dabdf16465d2bb08ccc5f5caceb106cc23d0eb5f760f8",
+        "verif/cocotb_tests/cache/test_frost_cache_dma.py": "27e12941178ed681cc36e84a3c302de683976230902d97a2bce61de81caf5002",
+        "verif/cocotb_tests/cache/test_frost_cache_sequences.py": "a2cfdab623e686cde055194289c92ea7d3350cfad3187a36c1ea278d6decbcf8"
+      },
+      "measured_seconds": {
+        "cache_dma_peer": 58.685,
+        "frost_cache_sequences_32": 85.059,
+        "frost_cache_sequences_64": 232.464
+      },
+      "standard_measured_seconds": {
+        "cache_dma_peer": 36.069,
+        "frost_cache_sequences_32": 43.653,
+        "frost_cache_sequences_64": 50.494
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "cache_dma_peer": 1155543040,
+        "frost_cache_sequences_32": 1516597248,
+        "frost_cache_sequences_64": 1622544384
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "cache_dma_peer": 681758720,
+        "frost_cache_sequences_32": 965730304,
+        "frost_cache_sequences_64": 1106018304
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -981,7 +1015,7 @@
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 3394
+    "Unit Tests H": 3966
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1018,6 +1052,7 @@
     "cpu_top_memory_errors": 9000000000,
     "cpu_top_vec_ff_irq": 9000000000,
     "cpu_top_vector_store_routes": 10000000000,
+    "frost_cache_sequences_64": 1800000000,
     "memory_cdc_late_alias_core_reset": 8600000000,
     "perf_vector_and_store_accounting": 10500000000,
     "rs_reserve_one": 1700000000,
@@ -1025,7 +1060,7 @@
     "tomasulo_issue_split": 3800000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1286,6 +1321,10 @@
     },
     "branch_resolution": {
       "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "cache_dma_peer": {
+      "bytes": 1600000000,
       "source": "assumed"
     },
     "cached_tier_adapter": {
