@@ -43,8 +43,9 @@ that it does not follow.
 An assumption counts only in the top module that the task's script elaborates: the file
 may define modules and nothing else, defines the top exactly once, and instantiates every
 other module from it, so a constraint cannot move into a module that never reaches the
-proof. Each branch of a conditional directive must open and close its own blocks, so no
-directive can move a block or module boundary under other defines.
+proof. The instance scan skips function return types that share a module name. Each
+branch of a conditional directive must open and close its own blocks, so no directive
+can move a block or module boundary under other defines.
 
 The values that ``formal/README.md`` quotes for the overlap head are taken from the
 recorded list and must appear in its row.
@@ -56,6 +57,8 @@ from pathlib import Path
 import re
 
 import pytest
+
+from zvkt_vtox_projection import instantiates
 
 ROOT = Path(__file__).resolve().parent.parent
 VECTOR = ROOT / "hw/rtl/cpu_and_mem/cpu/vector"
@@ -460,43 +463,6 @@ def scan_assumptions(text: str, origin: str, top: str) -> list[str]:
             index += 1
     assert not frames, f"{origin}: {len(frames)} blocks are never closed"
     return found
-
-
-def skip_group(words: list[str], at: int, opener: str, closer: str) -> int:
-    """Return the index after the group that ``opener`` opens at ``at``, or the end."""
-    depth = 0
-    for end in range(at, len(words)):
-        depth += {opener: 1, closer: -1}.get(words[end], 0)
-        if depth == 0:
-            return end + 1
-    return len(words)
-
-
-def instantiates(words: list[str], name: str) -> bool:
-    """Return whether ``words`` hold an instance of module ``name``.
-
-    An instance is the module's name, then an optional parameter list, then the instance
-    name, any array dimensions, and the opening parenthesis of the port list. A typed
-    declaration, such as ``name data [0:1];``, has the same words up to the end of its
-    dimensions, so the ``(`` after them is what makes it an instance. The module's own
-    header and the label after its ``endmodule`` do not count.
-    """
-    for at, word in enumerate(words):
-        if word != name or (at and words[at - 1] in (*MODULES, ":", ".")):
-            continue
-        after = at + 1
-        if words[after : after + 2] == ["#", "("]:
-            after = skip_group(words, after + 1, "(", ")")
-        if after >= len(words) or not re.fullmatch(
-            r"[A-Za-z_][A-Za-z0-9_$]*", words[after]
-        ):
-            continue
-        after += 1  # the instance name
-        while words[after : after + 1] == ["["]:
-            after = skip_group(words, after, "[", "]")
-        if words[after : after + 1] == ["("]:
-            return True
-    return False
 
 
 def check_structure(raw: str, active: str, origin: str, top: str) -> None:
@@ -1846,6 +1812,12 @@ FILE_LAYOUTS = {
         "module unit;\nendmodule\nmodule other;\nendmodule\n",
         "defines module other, which unit never instantiates",
     ),
+    "module_name_used_as_function_return_type": (
+        "module unit;\n  typedef logic other;\n"
+        "  function automatic other fn(input logic a);\n    return a;\n"
+        "  endfunction\nendmodule\nmodule other;\nendmodule\n",
+        "defines module other, which unit never instantiates",
+    ),
     "modules_only_each_other_instantiate": (
         "module unit;\nendmodule\nmodule a;\n  b u_b ();\nendmodule\n"
         "module b;\n  a u_a ();\nendmodule\n",
@@ -1951,7 +1923,7 @@ def test_instantiated_modules_are_accepted_directly_or_through_another(
 def test_an_instance_is_the_module_name_an_instance_name_and_a_port_list(
     source: str, instance: bool
 ) -> None:
-    """Take only a name, an instance name, any array dimensions and a ( for an instance."""
+    """Recognize the port-list shape of an instance in the admission token stream."""
     words = [found.group() for found in TOKEN.finditer(source)]
     assert instantiates(words, "leaf") is instance
 
