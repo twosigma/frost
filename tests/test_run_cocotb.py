@@ -324,6 +324,9 @@ _FULL_LINE_PRESSURE_DIRECT_LINK_SUFFIX = (
     " and a queued upper-sector DMA reader on direct links"
 )
 
+# Read-only vector memory and uncached adapter signals for the program observers.
+VECTOR_ACCESS_VLT = str(REPOSITORY_ROOT / "verif/cocotb_tests/vector/access.vlt")
+
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
@@ -2025,12 +2028,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Translated strided, indexed and segment runs reusing page translations at "
                 f"VLEN {vlen}: page patterns, a 2 MiB leaf, an invalid-to-valid PTE retry, a "
-                "lost write permission, NC fallback and the canonical boundary, then timing"
+                "lost write permission, NC fallback, the canonical boundary, per-page walk counts and 16 timing rows"
                 + (" and Sv39 S-mode address edges" if vlen == 256 else "; CLI-only")
             ),
-            verilator_extra_args=("--assert", "-GVECTOR=1", f"-GVLEN={vlen}"),
+            verilator_extra_args=(
+                "--assert",
+                "-GVECTOR=1",
+                f"-GVLEN={vlen}",
+                VECTOR_ACCESS_VLT,
+            ),
             rerun_after_reset=False,
-            extra_env=(("COCOTB_MAX_CYCLES", "4000000"),),
+            extra_env=(
+                ("FROST_ACCESS_VLEN", str(vlen)),
+                ("COCOTB_MAX_CYCLES", "4000000"),
+            ),
             include_in_pytest=(vlen == 256),
         )
         for vlen in (128, 256, 512)
@@ -2060,7 +2071,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Unit-stride, whole-register and mask vector loads and stores at VLEN 256: "
-            "geometry, masking, ordering, Zicbom/Zicboz, Sv39, timer interrupts and Bare address edges"
+            "geometry, masking, ordering, Zicbom/Zicboz, Sv39, bracketed MTIME, MTI in vector traffic and Bare address edges"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
     ),
@@ -2089,7 +2100,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Indexed vector loads and stores at VLEN 256: geometry, masks, register overlap, "
-            "precise faults and resumption, scalar ordering, pointer masking and timer interrupts"
+            "precise faults and resumption, scalar ordering, pointer masking and mid-gather timer interrupts"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
@@ -2153,7 +2164,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Segment vector loads and stores at VLEN 256: unit-stride, strided and indexed "
-            "addressing, field layout, masks, precise faults and resumption, legality"
+            "addressing, field layout, masks, precise faults and resumption, overlapping store bytes and guards"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
@@ -2188,7 +2199,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Strided vector loads and stores at VLEN 256: geometry, masks, precise faults and "
-            "resumption, scalar ordering, pointer masking and timer interrupts"
+            "resumption, scalar ordering, pointer masking and mid-load timer interrupts"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
@@ -2230,7 +2241,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_vstart_reload_test",
         nic_mac_clocks=False,
-        description="Memory clears vstart before arithmetic across configuration/CSR reload; VLEN 128",
+        description="Memory clears vstart before all 16 arithmetic lanes across configuration/CSR reload; VLEN 128",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=128"),),
         include_in_pytest=False,
@@ -2240,7 +2251,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_vstart_reload_test",
         nic_mac_clocks=False,
-        description="Memory clears vstart before arithmetic across configuration/CSR reload; VLEN 256",
+        description="Memory clears vstart before all 16 arithmetic lanes across configuration/CSR reload; VLEN 256",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=256"),),
         include_in_pytest=True,
@@ -2250,7 +2261,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_vstart_reload_test",
         nic_mac_clocks=False,
-        description="Memory clears vstart before arithmetic across configuration/CSR reload; VLEN 512",
+        description="Memory clears vstart before all 16 arithmetic lanes across configuration/CSR reload; VLEN 512",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
         include_in_pytest=False,
@@ -2263,7 +2274,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "M-mode and S-mode interrupts mid-run on strided, indexed, segment and "
             "fault-only-first vector loads and stores: vstart, prestart preservation, "
-            "bounded latency, resumption and fault agreement; VLEN 256"
+            "bounded latency on every delivery, three-interrupt restart and fault agreement; VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
@@ -2334,12 +2345,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Buffered scalar low-BRAM stores immediately before uncached vector "
-            "loads and stores across forms and widths, exercising the registered "
+            "loads and stores across forms and widths, checking drain and one transfer per beat after the registered "
             "uncached-port grant; VLEN 256"
         ),
-        verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
+        verilator_extra_args=(
+            "--assert",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            VECTOR_ACCESS_VLT,
+        ),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
+        extra_env=(
+            ("FROST_ACCESS_VLEN", "256"),
+            ("COCOTB_MAX_CYCLES", "2000000"),
+        ),
     ),
     "vec_uncached_grant_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -2347,9 +2366,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_uncached_grant_test",
         nic_mac_clocks=False,
         description="Buffered scalar store before uncached vector accesses at VLEN 128; CLI-only",
-        verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=128"),
+        verilator_extra_args=(
+            "--assert",
+            "-GVECTOR=1",
+            "-GVLEN=128",
+            VECTOR_ACCESS_VLT,
+        ),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
+        extra_env=(
+            ("FROST_ACCESS_VLEN", "128"),
+            ("COCOTB_MAX_CYCLES", "2000000"),
+        ),
         include_in_pytest=False,
     ),
     "vec_uncached_grant_test_v512": CocotbRunConfig(
@@ -2358,9 +2385,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_uncached_grant_test",
         nic_mac_clocks=False,
         description="Buffered scalar store before uncached vector accesses at VLEN 512; CLI-only",
-        verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=512"),
+        verilator_extra_args=(
+            "--assert",
+            "-GVECTOR=1",
+            "-GVLEN=512",
+            VECTOR_ACCESS_VLT,
+        ),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
+        extra_env=(
+            ("FROST_ACCESS_VLEN", "512"),
+            ("COCOTB_MAX_CYCLES", "2000000"),
+        ),
         include_in_pytest=False,
     ),
     **{
@@ -2485,10 +2520,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_mem_source_eew_test",
         nic_mac_clocks=False,
         description=(
-            "Vector loads and stores reading one register at two widths trap as illegal; "
+            "Mixed-width vector memory source traps, DDR lanes and accepted MTIME reads; "
             "VLEN 128"
         ),
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=128", VECTOR_ACCESS_VLT),
+        extra_env=(("FROST_ACCESS_VLEN", "128"),),
         include_in_pytest=False,
     ),
     "vec_mem_source_eew_test_v256": CocotbRunConfig(
@@ -2497,10 +2533,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_mem_source_eew_test",
         nic_mac_clocks=False,
         description=(
-            "Vector loads and stores reading one register at two widths trap as illegal; "
+            "Mixed-width vector memory source traps, DDR lanes and accepted MTIME reads; "
             "VLEN 256"
         ),
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256", VECTOR_ACCESS_VLT),
+        extra_env=(("FROST_ACCESS_VLEN", "256"),),
         include_in_pytest=True,
     ),
     "vec_mem_source_eew_test_v512": CocotbRunConfig(
@@ -2509,10 +2546,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_mem_source_eew_test",
         nic_mac_clocks=False,
         description=(
-            "Vector loads and stores reading one register at two widths trap as illegal; "
+            "Mixed-width vector memory source traps, DDR lanes and accepted MTIME reads; "
             "VLEN 512"
         ),
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=512", VECTOR_ACCESS_VLT),
+        extra_env=(("FROST_ACCESS_VLEN", "512"),),
         include_in_pytest=False,
     ),
     "cbo_zero_test": CocotbRunConfig(
@@ -9278,7 +9316,7 @@ VECTOR_BRING_UP_PROGRAMS = {
         "-DVEC_VLEN={vlen}",
     ),
     "vec_ldst": (
-        "vector loads and stores, segments, fault-only-first, faults",
+        "vector loads and stores, segments, fault-only-first, precise fault PCs and full register images",
         50_000_000,
         "",
     ),

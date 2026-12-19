@@ -6825,6 +6825,22 @@ async def test_real_program(dut: Any) -> None:
             await _mid_traffic_reset(dut, uart_monitor, line_monitor)
         cocotb.log.info(f"=== Starting run {run_number} of {num_runs} ===")
 
+        access_watch = None
+        if app_name in (
+            "vec_page_reuse_test",
+            "vec_mem_source_eew_test",
+            "vec_uncached_grant_test",
+        ):
+            from cocotb_tests.vector.access_watch import AccessWatch
+
+            access_watch = AccessWatch(
+                dut,
+                app_name,
+                int(os.environ["FROST_ACCESS_VLEN"]),
+                lambda name: _load_symbol_address(name, app_name),
+            )
+            access_task = cocotb.start_soon(access_watch.run())
+
         if app_name == "uart_echo":
             assert uart_driver is not None
             await run_uart_echo_interaction(
@@ -6939,6 +6955,9 @@ async def test_real_program(dut: Any) -> None:
             store_watch.verify()
         if full_line_watch is not None:
             full_line_watch.verify(cocotb.log)
+        if access_watch is not None:
+            access_task.cancel()
+            access_watch.probe.verify(uart_monitor.get_output())
         if vector_watch is not None:
             vector_watch.verify()
         if result_watch is not None:

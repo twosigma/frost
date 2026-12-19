@@ -23,6 +23,8 @@
  *      segment, fault-only-first, and whole-register uncached vector loads
  *      and stores targeting the same low-BRAM addresses, distinct low-BRAM
  *      addresses, and side-effecting MMIO devices (FIFO0/FIFO1).
+ *      The real-program observer follows each labelled instruction from
+ *      the waiting ROB head through scalar drain, grant and bus handshakes.
  *   2. Sub-word and doubleword element widths (EEW 8/32/64) across all three
  *      supported vector lengths (VLEN 128, 256, 512).
  *   3. Vector memory retirement immediately followed by a scalar misaligned
@@ -162,7 +164,8 @@ static void test_scalar_store_before_vec_load(void)
 {
     setvl(4, VT_VTYPE(VT_E32, VT_M1));
 
-    for (unsigned iter = 0; iter < 8u; iter++) {
+    _Pragma("GCC unroll 1") for (unsigned iter = 0; iter < 8u; iter++)
+    {
         uint32_t v0 = 0x10000000u + (iter << 8) + 0u;
         uint32_t v1 = 0x10000000u + (iter << 8) + 1u;
         uint32_t v2 = 0x10000000u + (iter << 8) + 2u;
@@ -178,7 +181,7 @@ static void test_scalar_store_before_vec_load(void)
         bram_a32[3] = 0xDEAD0003u;
         __asm__ volatile("sd %0, 0(%2)\n"
                          "sd %1, 8(%2)\n"
-                         ".insn r 0x07, 6, 0x01, x8, %2, x0\n"
+                         "grant_load_same: .insn r 0x07, 6, 0x01, x8, %2, x0\n"
                          :
                          : "r"(d01), "r"(d23), "r"(bram_a32)
                          : "memory");
@@ -191,17 +194,19 @@ static void test_scalar_store_before_vec_load(void)
               v0);
 
         /* 1b. Single buffered scalar sw immediately followed by vle32.v to a
-         *     DIFFERENT low-BRAM buffer (keeps write_count_q=1 during read). */
+         *     DIFFERENT low-BRAM buffer. The read waits for the older write. */
         for (unsigned i = 0; i < 4u; i++)
             bram_b32[i] = 0x20000000u + (iter << 8) + i;
         uint32_t tag = 0x33000000u + iter;
         __asm__ volatile("sw %0, 0(%1)\n"
-                         ".insn r 0x07, 6, 0x01, x8, %2, x0\n"
+                         "grant_load_other: .insn r 0x07, 6, 0x01, x8, %2, x0\n"
                          :
                          : "r"(tag), "r"(bram_a32), "r"(bram_b32)
                          : "memory");
         store_v8_e32(bram_dump32);
         check(bram_a32[0] == tag && bram_dump32[0] == (0x20000000u + (iter << 8)) &&
+                  bram_dump32[1] == (0x20000001u + (iter << 8)) &&
+                  bram_dump32[2] == (0x20000002u + (iter << 8)) &&
                   bram_dump32[3] == (0x20000003u + (iter << 8)),
               "sw -> vle32 other BRAM",
               iter,
@@ -216,7 +221,7 @@ static void test_scalar_store_before_vec_load(void)
         uint64_t zero_stride = 0ul;
         __asm__ volatile("sd %0, 0(%3)\n"
                          "sd %1, 8(%3)\n"
-                         ".insn r 0x07, 6, 0x05, x8, %2, %4\n"
+                         "grant_load_fifo: .insn r 0x07, 6, 0x05, x8, %2, %4\n"
                          :
                          : "r"(d01 ^ 0x5555555555555555ull),
                            "r"(d23 ^ 0x5555555555555555ull),
@@ -227,6 +232,8 @@ static void test_scalar_store_before_vec_load(void)
         store_v8_e32(bram_dump32);
         uint32_t sent = FIFO0;
         check(bram_dump32[0] == (0x40000000u + (iter << 8)) &&
+                  bram_dump32[1] == (0x40000001u + (iter << 8)) &&
+                  bram_dump32[2] == (0x40000002u + (iter << 8)) &&
                   bram_dump32[3] == (0x40000003u + (iter << 8)) &&
                   sent == (0x40000004u + (iter << 8)) && FIFO0 == 0u,
               "sd+sd -> vlse32 FIFO0",
@@ -240,7 +247,8 @@ static void test_scalar_store_before_vec_store(void)
 {
     setvl(4, VT_VTYPE(VT_E32, VT_M1));
 
-    for (unsigned iter = 0; iter < 8u; iter++) {
+    _Pragma("GCC unroll 1") for (unsigned iter = 0; iter < 8u; iter++)
+    {
         uint32_t vec_vals[4];
         for (unsigned i = 0; i < 4u; i++)
             vec_vals[i] = 0x50000000u + (iter << 8) + i;
@@ -256,7 +264,7 @@ static void test_scalar_store_before_vec_store(void)
          *     store must wait for both buffered writes and overwrite them. */
         __asm__ volatile("sd %0, 0(%2)\n"
                          "sd %1, 8(%2)\n"
-                         ".insn r 0x27, 6, 0x01, x8, %2, x0\n"
+                         "grant_store_same: .insn r 0x27, 6, 0x01, x8, %2, x0\n"
                          :
                          : "r"(s01), "r"(s23), "r"(bram_a32)
                          : "memory");
@@ -274,7 +282,7 @@ static void test_scalar_store_before_vec_store(void)
             bram_b32[i] = 0u;
         __asm__ volatile("sd %0, 0(%2)\n"
                          "sd %1, 8(%2)\n"
-                         ".insn r 0x27, 6, 0x01, x8, %3, x0\n"
+                         "grant_store_other: .insn r 0x27, 6, 0x01, x8, %3, x0\n"
                          :
                          : "r"(s01), "r"(s23), "r"(bram_a32), "r"(bram_b32)
                          : "memory");
@@ -298,7 +306,7 @@ static void test_scalar_store_before_vec_store(void)
         __asm__ volatile(
             "sd %0, 0(%2)\n"
             "sd %1, 8(%2)\n"
-            ".insn r 0x27, 6, 0x05, x8, %3, %4\n"
+            "grant_store_fifo: .insn r 0x27, 6, 0x05, x8, %3, %4\n"
             :
             : "r"(s01 ^ 1ull), "r"(s23 ^ 1ull), "r"(bram_a32), "r"(FIFO0_PA), "r"(zero_stride)
             : "memory");
@@ -328,7 +336,7 @@ static void test_scalar_store_before_other_forms_and_widths(void)
     uint64_t d23 = 0x6100000361000002ull;
     __asm__ volatile("sd %0, 0(%2)\n"
                      "sd %1, 8(%2)\n"
-                     ".insn r 0x07, 6, 0x07, x8, %2, x16\n"
+                     "grant_indexed_load: .insn r 0x07, 6, 0x07, x8, %2, x16\n"
                      :
                      : "r"(d01), "r"(d23), "r"(bram_a32)
                      : "memory");
@@ -342,7 +350,7 @@ static void test_scalar_store_before_other_forms_and_widths(void)
 
     __asm__ volatile("sd %0, 0(%2)\n"
                      "sd %1, 8(%2)\n"
-                     ".insn r 0x27, 6, 0x07, x8, %3, x16\n"
+                     "grant_indexed_store: .insn r 0x27, 6, 0x07, x8, %3, x16\n"
                      :
                      : "r"(d01 ^ 0x1010101010101010ull),
                        "r"(d23 ^ 0x1010101010101010ull),
@@ -368,14 +376,14 @@ static void test_scalar_store_before_other_forms_and_widths(void)
     uint64_t zero_stride = 0ul;
     __asm__ volatile("sd %0, 0(%2)\n"
                      "sd %1, 8(%2)\n"
-                     ".insn r 0x27, 6, 0x15, x8, %3, %4\n"
+                     "grant_segment_store: .insn r 0x27, 6, 0x15, x8, %3, %4\n"
                      :
                      : "r"(d01), "r"(d23), "r"(bram_a32), "r"(FIFO0_PA), "r"(zero_stride)
                      : "memory");
     __asm__ volatile(
         "sd %0, 0(%2)\n"
         "sd %1, 8(%2)\n"
-        ".insn r 0x07, 6, 0x15, x8, %3, %4\n"
+        "grant_segment_load: .insn r 0x07, 6, 0x15, x8, %3, %4\n"
         :
         : "r"(d01 ^ 2ull), "r"(d23 ^ 2ull), "r"(bram_a32), "r"(FIFO0_PA), "r"(zero_stride)
         : "memory");
@@ -398,12 +406,13 @@ static void test_scalar_store_before_other_forms_and_widths(void)
     /* 3c. Fault-only-first vle32ff.v and whole-register vl1re32/vs1r after sd+sd. */
     __asm__ volatile("sd %0, 0(%2)\n"
                      "sd %1, 8(%2)\n"
-                     ".insn r 0x07, 6, 0x01, x8, %2, x16\n"
+                     "grant_ff_load: .insn r 0x07, 6, 0x01, x8, %2, x16\n"
                      :
                      : "r"(d01), "r"(d23), "r"(bram_a32)
                      : "memory");
     store_v8_e32(bram_dump32);
-    check(bram_dump32[0] == 0x61000000u && bram_dump32[3] == 0x61000003u,
+    check(bram_dump32[0] == 0x61000000u && bram_dump32[1] == 0x61000001u &&
+              bram_dump32[2] == 0x61000002u && bram_dump32[3] == 0x61000003u,
           "sd+sd -> vle32ff BRAM",
           0,
           bram_dump32[0],
@@ -415,14 +424,14 @@ static void test_scalar_store_before_other_forms_and_widths(void)
     }
     __asm__ volatile("sd %0, 0(%2)\n"
                      "sd %1, 8(%2)\n"
-                     ".insn r 0x07, 6, 0x01, x8, %2, x8\n"
+                     "grant_whole_load: .insn r 0x07, 6, 0x01, x8, %2, x8\n"
                      :
                      : "r"(0x8000000180000000ull), "r"(0x8000000380000002ull), "r"(bram_a32)
                      : "memory");
     __asm__ volatile(
         "sd %0, 0(%2)\n"
         "sd %1, 8(%2)\n"
-        ".insn r 0x27, 0, 0x01, x8, %3, x8\n"
+        "grant_whole_store: .insn r 0x27, 0, 0x01, x8, %3, x8\n"
         :
         : "r"(0x8100000181000000ull), "r"(0x8100000381000002ull), "r"(bram_a32), "r"(bram_b32)
         : "memory");
@@ -437,12 +446,12 @@ static void test_scalar_store_before_other_forms_and_widths(void)
     setvl(8, VT_VTYPE(VT_E8, VT_M1));
     uint64_t bpat = 0x0807060504030201ull;
     __asm__ volatile("sd %0, 0(%1)\n"
-                     ".insn r 0x07, 0, 0x01, x8, %1, x0\n"
+                     "grant_byte_load: .insn r 0x07, 0, 0x01, x8, %1, x0\n"
                      :
                      : "r"(bpat), "r"(bram_a32)
                      : "memory");
     __asm__ volatile("sd %0, 0(%1)\n"
-                     ".insn r 0x27, 0, 0x01, x8, %2, x0\n"
+                     "grant_byte_store: .insn r 0x27, 0, 0x01, x8, %2, x0\n"
                      :
                      : "r"(~bpat), "r"(bram_a32), "r"(bram_b32)
                      : "memory");
@@ -457,13 +466,13 @@ static void test_scalar_store_before_other_forms_and_widths(void)
     uint64_t q1 = 0x99AABBCCDDEEFF00ull;
     __asm__ volatile("sd %0, 0(%2)\n"
                      "sd %1, 8(%2)\n"
-                     ".insn r 0x07, 7, 0x01, x8, %2, x0\n"
+                     "grant_double_load: .insn r 0x07, 7, 0x01, x8, %2, x0\n"
                      :
                      : "r"(q0), "r"(q1), "r"(bram_a32)
                      : "memory");
     __asm__ volatile("sd %0, 0(%2)\n"
                      "sd %1, 8(%2)\n"
-                     ".insn r 0x27, 7, 0x01, x8, %3, x0\n"
+                     "grant_double_store: .insn r 0x27, 7, 0x01, x8, %3, x0\n"
                      :
                      : "r"(~q0), "r"(~q1), "r"(bram_a32), "r"(bram_b32)
                      : "memory");
