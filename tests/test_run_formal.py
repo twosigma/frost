@@ -1026,6 +1026,7 @@ LOCAL_FORMAL_TARGETS.extend(
             "Coherent write buffer, external L0 indices and flush-cycle response owners",
             tasks=(
                 "bmc",
+                "bmc_integrated",
                 "cover_wbuf",
                 "cover_wbuf_fence",
                 "cover_recovery",
@@ -4710,6 +4711,10 @@ SBY_TASKS = [
     (
         "cover_sc_pressure",
         "SC acceptance and ordinary store pressure under the CPU contract",
+    ),
+    (
+        "bmc_integrated",
+        "Write buffer, cache boundary and index checks over frames 0-8",
     ),
     ("cover_wbuf", "Younger SQ overlap, buffer forwarding and delayed zero"),
     ("cover_wbuf_fence", "Fence retirement after the buffer drains an absorbed store"),
