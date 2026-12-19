@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[wfi_commit_guard_step_issue_prove]": {
+    "seconds": 14,
+    "source": "local-wfi-step-issue",
+    "memory_peak_bytes": 439603200
+  }
+}
