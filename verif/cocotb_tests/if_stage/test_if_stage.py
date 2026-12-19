@@ -3181,27 +3181,36 @@ async def test_bimodal_dir_predictor_updates_and_exposes_bp_dir_taken(
 
 
 @cocotb.test()
-async def test_queued_direction_across_stall_release_and_flush(dut: Any) -> None:
-    """A stalled parcel keeps its launch prediction until consumed or flushed."""
+@cocotb.parametrize(paired=(False, True))
+async def test_queued_direction_across_stall_release_and_flush(
+    dut: Any, paired: bool
+) -> None:
+    """A stalled branch keeps its launch prediction with either drain length."""
     await _reset_dut(dut, enable_bp=True)
     pc = 0x17F6  # Upper parcel of an odd word, with the branch spanning words.
     alias = pc + 0x800
     index = (pc >> 1) & 0x3FF
+    # Only direction is trained. IF offers the sequential ADDIW for either
+    # prediction, but a second control instruction must wait for slot 1.
+    successor = COMPRESSED_ADDIW if paired else COMPRESSED_J
 
     def present_branch(site: int) -> None:
         _drive_window(
             dut,
             word0=_word(lo=COMPRESSED_NOP, hi=BRANCH_INSTR),
-            word1=_word(lo=BRANCH_INSTR >> 16, hi=COMPRESSED_ADDIW),
+            word1=_word(lo=BRANCH_INSTR >> 16, hi=successor),
             served_pc=site,
         )
 
     def check_head(site: int, prediction: bool, *, stalled: bool) -> None:
-        _check_fetch_slots(dut, (site, BRANCH_INSTR))
+        if paired:
+            _check_fetch_slots(dut, (site, BRANCH_INSTR), (site + 4, successor))
+        else:
+            _check_fetch_slots(dut, (site, BRANCH_INSTR))
         packet = _read_packet(dut)
         assert packet["bp_dir_idx"] == index
         assert packet["bp_dir_taken"] is prediction
-        assert int(dut.q_pop_count.value) == (0 if stalled else 2)
+        assert int(dut.q_pop_count.value) == (0 if stalled else 2 + int(paired))
 
     for taken in (True, False):
         for discard in (False, True):
@@ -3237,9 +3246,12 @@ async def test_queued_direction_across_stall_release_and_flush(dut: Any) -> None
                 await _settle()
                 check_head(pc, taken, stalled=False)
                 await _step(dut)
-                _check_fetch_slots(dut, (pc + 4, COMPRESSED_ADDIW))
+                if paired:
+                    _check_fetch_slots(dut)
+                else:
+                    _check_fetch_slots(dut, (pc + 4, successor))
 
-            # Flush either the held branch or just its younger parcel.
+            # Flush the held bundle or any remaining younger parcel.
             _drive_pipeline_ctrl(dut, {"stall": discard, "flush": True})
             dut.i_fence_i_flush.value = 1
             dut.i_fence_i_target.value = alias
