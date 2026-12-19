@@ -1131,12 +1131,21 @@ With `FROST_SIM_ASSERTIONS`, the diagnostic follows the simulator's runtime
 assertion setting. The device shield also has its own
 [drain and service watchdog](tomasulo/load_queue/README.md#device-read-interrupt-shield).
 
-The cycle after a CSR write refreshes that sample before any M or S
-interrupt can enter. A write to `mireg` or `sireg` or a claim through
-`mtopei` or `stopei` extends the refresh by one cycle. The IMSIC registers
-its new line in that cycle, letting a newly enabled external interrupt
-outrank a timer already armed at the same privilege. At CSR commit the core registers a dispatch hold
-for the refresh if any source is pending. A level can first rise during
+The cycle after a CSR commit refreshes that sample before any M or S
+interrupt can enter. Two kinds of updates need one extra cycle because
+their interrupt lines are registered.
+
+- After a write to `mireg` or `sireg` or a claim through `mtopei` or
+  `stopei`, the IMSIC registers its new line. A newly enabled external
+  interrupt can outrank a timer already armed at the same privilege.
+- After a write to `stimecmp`, the timer registers the result of
+  `mtime >= stimecmp`. The extra sample lets an enabled STIP outrank
+  a simultaneous LCOFIP. The comparator runs continuously, so changing
+  `menvcfg.STCE` only selects between this result and the software STIP
+  bit and needs no extra cycle.
+
+At CSR commit the core registers a dispatch hold for the entire refresh
+if any source is pending. A level can first rise during
 the refresh, even after an unrelated CSR. To cover that case the core
 also reserves the cycle when a local enable is set or the CSR writes
 `mie` or `sie`, provided the hart is below M or `mstatus.MIE` is set.
@@ -1146,7 +1155,8 @@ operation from acquiring its interrupt shield ahead of the interrupt.
 The trap unit checks the updated state during the refresh, including new
 arrivals. Only its drain request extends the hold through arming and store
 drain. Without that request the reservation costs at most one dispatch
-cycle, overlapping register writeback when the CSR has a destination.
+cycle for ordinary CSRs and two for the updates above. The first cycle
+overlaps register writeback when the CSR has a destination.
 The refresh leaves the CSR's own retirement and the exception, debug and
 xRET take paths unchanged.
 
