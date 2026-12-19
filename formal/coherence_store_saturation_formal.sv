@@ -65,6 +65,7 @@ module coherence_store_saturation_formal (
       .o_sealed(sealed),
       .o_acquired(),
       .o_addr(addresses),
+      .o_block_word_mask(),
       .o_head_data(head_data),
       .o_head_mask(head_mask),
       .o_read_mask(read_mask),

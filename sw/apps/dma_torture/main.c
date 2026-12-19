@@ -456,7 +456,10 @@ static void test_irq(void)
     g_mp[LINE_WORDS] = 0;
     g_irq_count = 0;
     set_trap_handler(&dma_irq_entry);
-    aplic_enable_machine_source(DMA_ENGINE_APLIC_SOURCE);
+    if (!aplic_enable_machine_source(DMA_ENGINE_APLIC_SOURCE)) {
+        check("irq: APLIC source setup", 0);
+        return;
+    }
     enable_external_interrupt();
     enable_interrupts();
     start_engine(0,
@@ -564,7 +567,10 @@ static void test_abort_read(void)
      * interrupt enabled the abort still raises it, with ERROR set. */
     g_irq_count = 0;
     set_trap_handler(&dma_irq_entry);
-    aplic_enable_machine_source(DMA_ENGINE_APLIC_SOURCE);
+    if (!aplic_enable_machine_source(DMA_ENGINE_APLIC_SOURCE)) {
+        check("abort_read: APLIC source setup", 0);
+        return;
+    }
     enable_external_interrupt();
     enable_interrupts();
     dma_engine_setup(pa(g_src),

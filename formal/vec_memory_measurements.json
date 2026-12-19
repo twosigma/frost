@@ -152,7 +152,7 @@
       "task": "cover",
       "seconds": 40.0,
       "reference_seconds": 40.0,
-      "rerun_seconds": 31.56
+      "rerun_seconds": 32.308
     },
     {
       "target": "wfi_commit_guard",
@@ -178,7 +178,8 @@
       "target": "wfi_commit_guard",
       "task": "armed_cover",
       "seconds": 133,
-      "source": "local-wfi-armed"
+      "source": "local-wfi-armed",
+      "rerun_seconds": 93.365
     },
     {
       "target": "vec_unit_csr_memory",
@@ -260,10 +261,11 @@
     {
       "target": "vec_unit_prepare",
       "task": "store_walk_uncached_bmc",
-      "seconds": 425.1,
-      "reference_seconds": 212.289,
-      "rerun_seconds": 425.1,
-      "source": "local-store-walk-triggers-merge"
+      "seconds": 1021.23,
+      "reference_seconds": 638.051,
+      "rerun_seconds": 601.291,
+      "timeout_lower_bound_seconds": 1021.23,
+      "source": "ci-49495519208-vector-prepare"
     },
     {
       "target": "vec_unit_prepare",
@@ -329,9 +331,11 @@
     {
       "target": "vec_unit_prepare",
       "task": "admit_shape_prove",
-      "seconds": 116.83,
+      "seconds": 568.438,
       "reference_seconds": 116.83,
-      "rerun_seconds": 62.58
+      "rerun_seconds": 167.922,
+      "timeout_lower_bound_seconds": 361.53,
+      "source": "local-vector-prepare-ci-budgets"
     },
     {
       "target": "vec_unit_prepare",

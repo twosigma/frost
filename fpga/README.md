@@ -75,10 +75,6 @@ The loader holds the CPU in reset while it loads DDR, then loads low BRAM;
 the CPU starts when the board's image-reset timer expires (see the
 [board guide](../boards/README.md#jtag-based-software-loading)).
 
-On X3, the single-context CoreMark-PRO score across all nine workloads was
-**116.67** with GCC 16.2.0 and Binutils 2.46.1.
-[PR #879](https://github.com/twosigma/frost/pull/879)
-
 | Option | Behavior |
 |--------|----------|
 | `--ddr` | Build an eligible application to run from cached DDR. `bootrom` runs from BRAM to keep the reset entry fixed. `ddr_test`, `ddr_walk` and `x3_ecc_capture_order` run from BRAM to preserve their DDR test regions. The loader runs `irq_take_hold_test` from BRAM. |
@@ -555,14 +551,21 @@ datapath has no false-path or multicycle exceptions.
 
 The VCU118 constraints do not yet define the JTAG debug clock or constrain
 every endpoint. On VCU118, failures of the clock, internal coverage and
-skew coverage checks produce warnings. These checks will become mandatory
-when the VCU118 constraints define that clock and cover all endpoints.
+skew coverage checks produce warnings. The internal coverage warning lists
+missing results and every check with a nonzero count. These checks will become
+mandatory when the VCU118 constraints define that clock and cover all endpoints.
 
-After argument validation, starting a build, including a partial run, moves
-the previous image and its companion files to `work/previous-*`. These
-directories can include a full checkpoint and remain until you remove them.
-The programmer's default path is populated
-only after fresh reports, any required debug probes, board metadata and a
+A resume checks the required input checkpoint and its ancestry before moving
+the current image. On X3 it checks the clock, DDR map and fetch capacity against
+the saved netlist configuration. For steps after placement, X3 verifies the
+placement evidence and checkpoint lineage. Resuming default X3 placement
+requires a nonnegative worst setup margin in the optimization timing report.
+
+After preflight, starting a build, including a partial run, moves the previous
+image and its companion files to `work/previous-*`. A failed run leaves the
+previous image archived. These directories can include a full checkpoint and
+remain until you remove them. The programmer's default path is populated only
+after fresh reports, any required debug probes, board metadata and a
 `.complete.json` file with the product hashes are ready.
 
 ### Near-critical path report
@@ -694,6 +697,8 @@ routing closes timing, the fork writes `final.dcp` and a bitstream even with
 `--debug-ila` adds a Vivado ILA on fetch, translation, commit, and trap
 signals, and writes a probes file beside the bitstream. Combine it with
 `--cpu-clock-div 2` for a faster build.
+With this option, image generation requires the fetch debug core in the
+final checkpoint.
 
 ```bash
 ./fpga/build/build.py x3 --cpu-clock-div 2 --debug-ila

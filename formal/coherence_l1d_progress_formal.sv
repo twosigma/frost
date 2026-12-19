@@ -281,6 +281,7 @@ module coherence_l1d_progress_formal #(
       .o_atomic_live(),
       .o_block_valid(),
       .o_block_addr(),
+      .o_block_word_mask(),
       .i_atomic_protected(1'b0),
       .i_sc_valid(1'b0),
       .o_sc_ready(),

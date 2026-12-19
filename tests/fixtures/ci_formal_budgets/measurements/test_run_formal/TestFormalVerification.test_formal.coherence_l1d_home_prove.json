@@ -1,9 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_prove]": {
-    "seconds": 3632.0,
-    "peak_bytes": 1624600576,
-    "source": "local-r3-merge-refresh",
+    "seconds": 75.469,
+    "peak_bytes": 1858727936,
+    "source": "local-l1d-home-proof-split",
     "observations": [
+      {
+        "seconds": 3632.0,
+        "peak_bytes": 1624600576,
+        "source": "local-r3-merge-refresh",
+        "run": "original-joint-theorem"
+      },
       {
         "seconds": 3234,
         "source": "local-l2-set-hash"

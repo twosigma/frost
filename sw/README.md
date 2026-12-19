@@ -306,8 +306,9 @@ Library limits:
   consuming heap.
 - `aplic_enable_machine_source()` requires direct delivery at both the
   machine APLIC and hart. It returns zero without reconfiguring sources in
-  MSI mode. Use `aplic_select_machine_direct()` for an intentional domain
-  switch, then configure the direct targets before enabling interrupts.
+  MSI mode. Check its result before enabling interrupts or waiting for
+  delivery. Use `aplic_select_machine_direct()` for an intentional domain
+  switch, then configure the direct targets.
 - CSR and interrupt helpers order ordinary memory accesses at compile time.
   Use `rdcycle64_after(value)` to include a register-only result in a timed
   interval. Device ordering still requires the appropriate hardware fences.
@@ -567,7 +568,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `rv64_smoke/` | The smallest RV64I program: W-form operations, 6-bit shift amounts, and 64-bit loads and stores |
 | `satp_drain_test/` | A store committed just before a `satp` or `mstatus` write must drain before that write retires and flushes the pipeline |
 | `sum_toggle_test/` | S-mode SUM and MXR toggles against resident TLB entries: the live bits decide every access, no toggle walks a page table, and the toggle cost is reported |
-| `asid_test/` | S-mode `satp.ASID`, global pages, the SFENCE.VMA forms against resident TLB entries, and immediate `Svvptc` invalid-to-valid leaf PTE stores followed in the next instruction by a data load or instruction fetch under a retry-only handler: two address spaces keep separate entries for one VA, a context switch walks nothing when both are resident, the global page serves every ASID, each SFENCE.VMA form flushes what the privileged spec names, and ASIDLEN is reported the way Linux probes it. A switch also replaces a trained non-return JALR with an ADDI at the same virtual PC. The code-page walk counts include the address-space switch or page invalidation, so an early predicted fetch is counted. |
+| `asid_test/` | S-mode `satp.ASID`, global pages, the SFENCE.VMA forms against resident TLB entries, and immediate `Svvptc` invalid-to-valid leaf PTE stores followed in the next instruction by a data load or instruction fetch under a retry-only handler: two address spaces keep separate entries for one VA, a context switch walks nothing when both are resident, the global page serves every ASID, each SFENCE.VMA form flushes what the privileged spec names, and ASIDLEN is reported the way Linux probes it. A switch also replaces a trained non-return JALR with an ADDI at the same virtual PC. The code-page walk counts include the address-space switch or page invalidation, and each window enters and leaves the code page with SRET, so no indirect jump runs inside it and the indirect-target predictor's power-up contents cannot add a walk. |
 | `svinval_test/` | Selective `sinval.vma` forms and batched PTE updates with `sfence.w.inval`/`sfence.inval.ir` on resident DTLB and ITLB entries, ITLB walk counts across fetch restarts and zero-walk checks for resident code pages, `mstatus.TVM` trapping `sinval.vma` while leaving the two fence forms legal, U-mode traps, and reserved register fields |
 | `served_window_resteer/` | A BTB-predicted loop branch to an upper-half target; `served_window_resteer_fetch_fuzz` uses uncached Normal fetches and requires AXI fuzz delays and predicted-target waits on each reset run, with count/sum checks across 2,000 iterations. The IF-stage unit bench explicitly checks stale-window rejection and retry |
 | `slot2_fault_test/` | A fetch fault on the second instruction of a fetch pair, one whose bytes encode a NOP included, must trap at that instruction with exact `mepc` and `mtval` |

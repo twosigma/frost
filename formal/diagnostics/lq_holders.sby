@@ -21,7 +21,7 @@ chparam -set PROBE_LAUNCH 1 -set REGISTERED_SECTOR_MATCH 1 load_queue
 hierarchy -top load_queue
 script free_undefined.ys
 prep -flatten -top load_queue
-select -assert-count 107 t:$check r:FLAVOR=assert %i
+select -assert-count 109 t:$check r:FLAVOR=assert %i
 chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_witness_* %d c:*c_lq_coherent_cut_slot_match %d
 select -assert-count 5 t:$check r:FLAVOR=cover %i
 

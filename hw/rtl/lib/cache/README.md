@@ -397,6 +397,22 @@ lower record to the 64-byte block.
 Launch credit reserves an arriving scalar without comparing its address or
 borrowing a simultaneous installation. The buffer computes space with and
 without an arriving write in parallel with the full-buffer merge check.
+
+When the head store misses, an overlapping load can wait behind that miss
+and every older store. Keeping scattered writes upstream lets the store
+queue and write buffer forward their bytes. From the first sampled head
+miss until 1,024 consecutive cycles without one, the buffer normally limits
+new launch credit to four records. Reset restores unrestricted credit.
+
+Streams can still use all eight records. A combining claim or a run of
+stores permits deeper credit. With no arriving write, a fully masked
+youngest record also qualifies. Each new store allocation records whether
+it followed the previous record in the same 64-byte line or the next one
+within a 4 KiB page. The six-bit line step wraps within a page, so a jump
+from the last line to the first of that page also qualifies. Crossing into
+another page ends the run. These decisions use registered history, so
+already granted writes and pending `cbo.zero` twins still arrive in order.
+
 The lookahead scheduler samples physical record conflicts before selecting
 by age. Queue changes invalidate that sample except for a write that combines
 into the youngest record with full-line stores enabled. Physical slot
@@ -447,8 +463,12 @@ yield to waiting reads. Probes and atomic operations have priority. A selected
 array operation completes before probe capture; queued bytes and held grants
 are excluded from probe replies.
 
-Eight sector holds block local loads until their records install. Atomic
-ownership uses the first hold while the ordinary store records are empty.
+Each of the eight records exports its sector and eight word bits. A bit
+is set if any of its four bytes is enabled. The buffer updates the bits
+from the next byte mask on allocation and combining, so the extra state
+costs 64 bits and needs no extra RAM read ports. An aligned local load
+waits for every record that covers a word it reads. An atomic owner
+uses all eight bits of the first hold while the store records are empty.
 The first hold captures store and atomic addresses on their ownership edges
 and restores the stored sector address when atomic ownership releases.
 Sector data, byte masks and tags sit in distributed RAM read at the head and at
@@ -864,7 +884,8 @@ without an allocation. It qualifies forwarding and writes to the slot storage.
 The forwarding mux makes each allocation visible on the allocation edge. Each
 slot keeps its allocated payload until reset or another allocation to that
 slot.
-Allocation marks an empty slot valid. Read eligibility compares each physical slot with pending, atomic and frozen
+Allocation marks an empty slot valid. Controller read eligibility compares
+each physical slot with pending, atomic and frozen
 writeback sectors on 18 sector index bits. An alias waits for its holder like
 a match, and holders do not wait for reads. The comparisons use the stored slot addresses and the
 buffered allocation's address, and the slot mask selects between their
@@ -886,9 +907,13 @@ that endpoint, and a returning twin lookup leaves it unchanged. Twin address
 selection stays ahead of grant selection.
 Loads also have a hit path beside the controller. In the cycle after a load
 arrives, the L1D offers it to the array's hit port from registers, unless a
-probe is in service, an owner holds its slot, or a holder blocks its sector
-by the rule above. The sector hold lasts through the older store's masked
-write, including when another sector reads beside its ownership lookup.
+probe is in service, an owner holds its slot, or a holder blocks the read.
+On the first offer, an aligned ordinary load can pass buffered stores
+to disjoint words in its sector. The L1D samples the word conflicts on
+arrival and keeps the sector hold if a store push or zero-twin allocation
+could change them on the same edge. Atomic owners, frozen writebacks
+and pending zero twins still block the sector. Attachments, misses, merges
+and controller retries keep their sector checks through the masked write.
 A bank refusal during a non-read controller lookup keeps the offer for another
 attempt if no new load arrives. A refusal during a read lookup falls back to
 the controller, so delayed hit-path retries do not add shadow lookups to
@@ -1547,7 +1572,9 @@ by prefetches. `coherence_prefetch` and `coherence_prefetch_equal` run the
 agent against the home at both line sizes. `coherence_cluster_misses` repeats the cluster cases with three
 L1D request endpoints, including several loads in flight.
 `coherence_l1d_stream_*` checks look-ahead capacity, occupied response IDs,
-resident hints, error disposal, cancellation and atomic drain. It also sweeps
+resident hints, error disposal, cancellation and atomic drain. With eight
+endpoints it fills all eight store records, starts four store acquisitions
+and services four independent read misses before the head grant. It also sweeps
 PutM acknowledgements across a load or LR lookup and checks that a waiting
 SC acquires its own sector before the read miss retries.
 `coherence_stream_dirty` checks frozen dirty ownership and writeback errors.
@@ -1561,12 +1588,16 @@ Its L1I eviction test checks that five successful reads of distinct same-set
 lines evict the target. When the first two refills fail, the target still
 hits after five reads and is evicted on the sixth.
 The whole-SoC program configurations use this hierarchy.
-`coherence_l1d_store_stream` checks ordered store installation, combining,
-independent grants, duplicate-sector exclusion and read turns. It buffers a
-successful load grant and an endpoint-zero LR error while a `cbo.zero` lower
-sector installs, and checks that neither completes until the owed twin has
-installed. A completed load grant supplies read service between resident stores
-while another read waits. A head store that misses while both write-back slots
+`coherence_store_buffer` checks the four-record limit, its expiry and reset,
+combining credit, and eight-record full, partial and zero streams during a
+head miss. `coherence_l1d_store_stream` checks ordered store installation,
+combining, independent grants, duplicate-sector exclusion and read turns.
+It checks both overlapping and disjoint loads while a miss holds four
+scattered records. It buffers a successful load grant and an endpoint-zero
+LR error while a `cbo.zero` lower sector installs, and checks that neither
+completes until the owed twin has installed. A completed load grant supplies
+read service between resident stores while another read waits. A head store
+that misses while both write-back slots
 are live acquires on endpoint 0 as soon as one acknowledgement arrives, ahead of
 a younger store that lookahead could otherwise have acquired first. A probe, a
 read demand or a load grant that becomes selectable ends that wait, and a head
@@ -2632,8 +2663,8 @@ to answer.
 | `coherence_stale_line_prefetch_l2` | `cbo.zero` twin beside an L1D stream or flushed load retry on the cluster with eight L1D request endpoints, stream prefetching and a 64 KiB home: no stream prefetch acquires a sector held by a pending store record or waiting twin (including a `cbo.zero` pushed during the prefetch lookup); while an eighth-slot `cbo.zero`'s twin still waits behind an older head twin, look-ahead requests neither sector of its block, so a dropped wrong-path load retry cannot overwrite the zeroed twin sector, and the block acquires with `GetMZero` once its own twin allocates; no request for the upper sector is accepted while an endpoint holds `GetMZero` through Done |
 | `coherence_line_client*` | The hart's line client on the hart-and-home cluster at zero and one link stage: a sector read returns the L1D's dirty bytes, a masked sector write replaces only its bytes and later L1D reads see them, all eight identities in flight, stalled ID reuse, line replies before and after a concurrent DMA grant, and random line reads and writes mixed with L1D loads and stores against a byte-level reference |
 | `coherence_cbo_mgmt*` | Zicbom write-back on the hart-and-home cluster with one and three L1D endpoints, direct tag launch in the home, 32- and 64-byte home lines and link stages: clean and flush of L1D-Modified, half-dirty and L2-only dirty blocks write the latest bytes to memory before done, inval leaves memory and the next load at memory's bytes, clean, resident and absent blocks write nothing, no eviction rewrites a cleaned block after a non-coherent write, DMA reads and writes at unit-cycle offsets around a flush, a block whose dirty sector is leaving as a PutM, and stores, loads and CMOs in program order |
-| `coherence_full_line*` | Full-line stores on the hart-and-home cluster with one and three L1D endpoints, 64- and 32-byte home lines and a two-set L1D: stores at the SQ cadence and back to back fill blocks without memory reads. A burst into the upper sector starts the lower lookup early and a delayed partial burst preserves the unwritten dword. The same stores without the SQ hint, partial, reversed and byte-written blocks fill; independent partial blocks overlap before a sibling sector acquires, including a final store hint whose following stores are flushed; loads between the stores, DMA writes at unit-cycle offsets with and without an intervening DMA read, stale Shared and dirty copies, and streams through evictions keep every byte; streams with irregular gaps keep the store queue's claim standing between writes and combine claimed writes at eight records; a hint whose stores the store queue flushes holds a record only for its window; a reset with a gathering head, a pair hold or a held look-ahead leaves the cluster clean |
-| `coherence_stale_line*` | Slab-like 256-byte node reuse on the hart-and-home cluster (default, two-set L1D, eight endpoints, link stages, L1D stream prefetch): seeded programs of memset, memcpy, cbo.zero, rewrites, partial stores and loads that run ahead of older stores, under the store queue's ordering and hints, random memory latency, grant, put-ack and release holds, and background DMA reads, DMA writes and L2 prefetches in the same sets; every load checks its program-order value and every byte is checked at the end |
+| `coherence_full_line*` | Full-line store checks on the hart-and-home cluster cover one or three L1D endpoints and 64- or 32-byte home lines. The pressure case uses a 128-byte direct-mapped L1D with four 32-byte sets. Stores at the SQ cadence and back to back fill blocks without memory reads. A burst into the upper sector starts the lower lookup early and a delayed partial burst preserves the unwritten dword. The same stores without the SQ hint, partial, reversed and byte-written blocks fill; independent partial blocks overlap before a sibling sector acquires, including a final store hint whose following stores are flushed; loads between the stores, DMA writes at unit-cycle offsets with and without an intervening DMA read, stale Shared and dirty copies, and streams through evictions keep every byte; streams with irregular gaps keep the store queue's claim standing between writes and combine claimed writes at eight records; a hint whose stores the store queue flushes holds a record only for its window; a reset with a gathering head, a pair hold or a held look-ahead leaves the cluster clean |
+| `coherence_stale_line*` | Slab-like 256-byte node reuse on the hart-and-home cluster runs in the default configuration and in variants covering eight endpoints, link stages and L1D stream prefetch. The pressure case uses a 128-byte direct-mapped L1D with four 32-byte sets. Seeded programs mix memset, memcpy, cbo.zero, rewrites, partial stores and loads that run ahead of older stores. The tests exercise the store queue's ordering and hints, random memory latency, grant, put-ack and release holds, and background DMA reads, DMA writes and L2 prefetches in the same sets. The tests check each load against its program-order value and verify every byte at the end |
 | `coherence_array_nru_hit_port` | Streaming insertions choose identical victims and retain identical data with and without idle gaps; controller no-op NRU writes preserve concurrent load touches, including upgrades and explicit-touch insertions. Promotion counts same-set touches during victim service |
 | `full_line_test` (program) | Full-line stores from the production store queue into the L1D on the whole system: gapped, unaligned and partial memset and copy streams, stores squashed by a mispredicted branch or a faulting load inside a gathered line, ordering after two overlapped cached stores (forwarding, fence, fence.i, cbo.clean/flush/inval/zero, LR/SC), and DMA copies and fills of lines the CPU writes whole; `FullLineWatch` requires the write-gathering hints, claims at seven and eight records, overlap, gather and pair holds, head and look-ahead pairs, data twins, flushes in a window, a probe within 64 cycles of the probed block's data twin installation, and a specific DMA follower admitted during a GetMZero hold. The watch follows that request through its post-Release probe, data and response. After twelve mixed rounds, an eight-line sweep starts the CPU at each line in both DMA modes |
 | `frost_cache*` | Tagged data, instruction, and walker traffic, maintenance (also on the fast simulation path), out-of-order memory completion, dirty-L1D walker coherence, and one refill event per allocation that reads a line |

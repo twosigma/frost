@@ -68,6 +68,7 @@ DMCONTROL_DMACTIVE = 1 << 0
 
 DMSTATUS_IMPEBREAK = 1 << 22
 DMSTATUS_ALLHAVERESET = 1 << 19
+DMSTATUS_ANYHAVERESET = 1 << 18
 DMSTATUS_ALLRESUMEACK = 1 << 17
 DMSTATUS_ALLNONEXISTENT = 1 << 15
 DMSTATUS_ALLUNAVAIL = 1 << 13
@@ -163,7 +164,7 @@ def addi(rd: int, rs1: int, imm: int) -> int:
 class JtagDriver:
     """Drive frost's JTAG TAP.
 
-    ``half_period`` counts core cycles per TCK half period. Requests and
+    ``half_period`` counts ``i_clk`` cycles per TCK half period. Requests and
     responses cross two-flop synchronizers, so faster TCK can encounter
     sticky busy while a previous request is still in flight.
     """

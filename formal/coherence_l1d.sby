@@ -2,10 +2,12 @@
 coh_l1d_perf_prove stream multi perfretime
 coh_l1d_conflict_prove single narrow conflict
 coh_l1d_conflict_multi_prove multi narrow conflict padded
+coh_l1d_conflict_multi_stream_prove turnstream multi narrow conflict padded
 coh_l1d_conflict_stream_prove stream multi conflict padded
-coh_l1d_rd_match_prove single narrow zero rdmatch keepdc
-coh_l1d_rd_match_multi_prove multi narrow zero rdmatch keepdc
-coh_l1d_rd_match_stream_prove stream multi zero rdmatch keepdc
+coh_l1d_rd_match_prove single narrow zero rdmatch rdmatchzero keepdc
+coh_l1d_rd_match_multi_prove multi narrow zero rdmatch rdmatchzero keepdc
+coh_l1d_rd_match_multi_stream_prove turnstream multi narrow rdmatch keepdc
+coh_l1d_rd_match_stream_prove stream multi zero rdmatch rdmatchzero keepdc word_smt
 coh_l1d_control_ownership_bmc single narrow control control_single singleparts single_ownership
 coh_l1d_control_grants_bmc single narrow control control_single singleparts single_grants
 coh_l1d_control_probes_bmc single narrow control control_single singleparts single_probes
@@ -25,7 +27,7 @@ coh_l1d_multi_grant_ep2_bmc multi narrow control_multi multiparts multigrant gra
 coh_l1d_multi_grant_ep3_bmc multi narrow control_multi multiparts multigrant grantmodified grant3 padded
 coh_l1d_multi_acquire_bmc multi narrow control control_multi multiparts multiacquire padded
 coh_l1d_multi_prefetch_bmc turnstream multi narrow control multiparts multipath_prefetch padded
-coh_l1d_multi_prefetch_cover turnstream multi narrow multipath_prefetch padded covermode prefetchcovers wordcover
+coh_l1d_multi_prefetch_cover turnstream multi narrow multipath_prefetch padded covermode prefetchcovers word_smt
 coh_l1d_multi_path_bmc multi narrow control control_multi multiparts multipath_hit padded
 coh_l1d_multi_path_prove multi narrow pathslots padded epphase
 coh_l1d_multi_shadow_bmc multi narrow control control_multi multiparts multipath_shadow padded
@@ -53,8 +55,8 @@ coh_l1d_stream_prove stream multi padded pdr unbounded streamread streamrtl epph
 coh_l1d_stream_store_prove stream multi padded pdr unbounded streamread streamrtl epphase bufdefines streamprove_store
 coh_l1d_stream_data_prove stream multi padded pdr unbounded streamread streamrtl epphase bufdefines streamprove_data
 coh_l1d_stream_cover stream multi streamcovers covermode padded
-coh_l1d_wide_cover stream multi zero widecover keepdc covermode padded wordcover
-coh_l1d_snapshot_cover single narrow snapcover covermode wordcover
+coh_l1d_wide_cover stream multi zero widecover keepdc covermode padded word_smt
+coh_l1d_snapshot_cover single narrow snapcover covermode word_smt
 coh_l1d_turn_cover turnstream multi narrow turncovers covermode padded
 coh_l1d_cover single narrow covers covermode
 coh_l1d_path_cover single narrow pathcovers covermode
@@ -75,13 +77,13 @@ coh_l1d_multi_data3_bmc multi narrow cadical arraydata word3 multidata
 coh_l1d_ways_data_bmc ways narrow data arraydata word0 multidata
 coh_l1d_answer_bmc multi narrow answer padded
 coh_l1d_stream_owned_cover stream multi padded streamread streamrtl epphase ownedcovers bufdefines covermode
-coh_l1d_stream_prefetch_cover stream multi padded streamread epphase ownedprefetch bufdefines covermode wordcover
-coh_l1d_hint_cover multi narrow hintcovers covermode padded wordcover
+coh_l1d_stream_prefetch_cover stream multi padded streamread epphase ownedprefetch bufdefines covermode word_smt
+coh_l1d_hint_cover multi narrow hintcovers covermode padded word_smt
 coh_l1d_stream_store_limit_prove stream multi padded streamread epphase streamstorelimit bufdefines
-coh_l1d_stream_borrow_cover stream multi control borrowcovers covermode padded wordcover
+coh_l1d_stream_borrow_cover stream multi control borrowcovers covermode padded word_smt
 coh_l1d_conf1_cover single narrow conf1 conf1covers covermode
 coh_l1d_stream_answer_bmc stream multi answer padded streamanswer
-coh_l1d_stream_answer_cover stream multi answercover covermode padded wordcover
+coh_l1d_stream_answer_cover stream multi answercover covermode padded word_smt
 
 coh_l1d_local_prove single narrow local owner
 coh_l1d_local_multi_prove multi narrow local owner padded
@@ -138,9 +140,9 @@ coh_l1d_zero_stream_upper_ep1_lookahead_bmc turnstream multi narrow padded zero 
 coh_l1d_zero_stream_upper_ep1_prefetch_bmc turnstream multi narrow cadical padded zero zstreamupper upperep1prefetch
 coh_l1d_zero_stream_upper_ep1_rest_bmc turnstream multi narrow padded zero zstreamupper upperglucose upperep1rest
 coh_l1d_zero_stream_upper_ep2_bmc turnstream multi narrow cadical padded zero zstreamupper upperep2
-coh_l1d_zero_progress_cover multi stream1 zprogress covermode zero padded wordcover
+coh_l1d_zero_progress_cover multi stream1 zprogress covermode zero padded word_smt
 coh_l1d_zero_stream_bmc turnstream multi stream1 zrequest zero padded
-coh_l1d_zero_request_cover turnstream multi stream1 zrequest zrequestcover covermode zero padded wordcover
+coh_l1d_zero_request_cover turnstream multi stream1 zrequest zrequestcover covermode zero padded word_smt
 
 # Full-line stores: the zero-line and full-pair checks with every write a
 # scalar store, so the depth goes to filling and pairing records.
@@ -480,9 +482,10 @@ zsingle: smtbmc boolector
 zlook: smtbmc boolector
 zstreamline: abc bmc3 -g
 upperglucose: abc bmc3 -g
-zprogress: smtbmc boolector
+# Unroll the scheduled covers directly in BTOR2, keeping every frame from reset.
+zprogress: btor btormc
 coh_l1d_zero_stream_bmc: abc bmc3 -c
-zrequestcover: smtbmc boolector
+zrequestcover: btor btormc
 fsingle: smtbmc boolector
 flook: smtbmc boolector
 fwcover: smtbmc boolector
@@ -556,7 +559,8 @@ fhcover: read -formal -sv -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.s
 fpayload: read -formal -sv -D ZERO_WRITES -D FULL_WRITES -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
 streamscript: read -formal -sv -D STREAM_COVER -D STREAM_PASSIVE_CYCLES=24 coherence_read_payload.sv coherence_l1d.sv
 conflict: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
-rdmatch: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
+coh_l1d_rd_match_multi_stream_prove: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
+rdmatchzero: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
 streamcovers: read -formal -sv -D STREAM_COVER coherence_read_payload.sv coherence_l1d.sv
 widecover: read -formal -sv -D ZERO_WRITES -D WIDE_COVER coherence_read_payload.sv coherence_l1d.sv
 hintcovers: read -formal -sv -D PREFETCH_HINT_COVER coherence_read_payload.sv coherence_l1d.sv
@@ -733,10 +737,12 @@ outlier: select -assert-count 247 t:$check r:FLAVOR=assert %i
 streambounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 streambounded: select -assert-count 242 t:$check r:FLAVOR=assert %i
 # Partition the 242 non-outlier free-stream assertions into six disjoint
-# assumption-free tasks at depth 32: pairwise endpoint distinctness (1),
+# depth-32 tasks without cross-partition assumptions. Each task assumes the
+# independently proved p_prefetch_conflict_split and p_bounded_rd_store_match
+# lemmas via control. The partitions cover pairwise endpoint distinctness (1),
 # store head/exclusion (10), store acquisition/bounded (10), grant/probe/
-# snapshot (13), read/hit-path/shadow/insert (16), and every remaining
-# assertion in coh_l1d_stream_free_bmc (192).
+# snapshot (13), read/hit-path/shadow/insert (16), and every remaining assertion
+# in coh_l1d_stream_free_bmc (192).
 streamfree_ep: select -assert-count 1 c:p_bounded_ep_distinct
 streamfree_ep: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_bounded_ep_distinct %d
 streamfree_ep: select -assert-count 1 t:$check r:FLAVOR=assert %i
@@ -823,10 +829,12 @@ outlier: select -assert-count 5 t:$check r:FLAVOR=assert %i
 unbounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 unbounded: chformal -assert -remove c:*p_bounded_* c:p_acquire_read_payload c:p_acquire_read_role c:p_atomic_no_load_endpoint c:p_atomic_single_owner c:p_atomic_store_exclusive c:p_block_zero_exact c:p_borrowed_store_limit c:p_grant_live c:p_grant_prefetch_flag c:p_prefetch_hint_conflict c:p_prefetch_owner_conflict c:p_grant_keeps_modified c:p_prefetch_not_record c:p_read_owned_exact c:p_request_payload c:p_store_acquire_once c:p_store_endpoint_limit c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_read_service_bound c:p_store_yields_read
 unbounded: select -assert-count 161 t:$check r:FLAVOR=assert %i
-# Partition the 161 unbounded stream assertions into three disjoint,
-# assumption-free PDR tasks sharing the exact same model and proved lemmas:
-# store probe exclusion and yield (2), grant/read/probe/snapshot/atomic
-# checks (21), and every remaining assertion in coh_l1d_stream_prove (138).
+# Partition the 161 unbounded stream assertions into three disjoint PDR tasks
+# without cross-partition assumptions. All three use the same model and assume
+# p_prefetch_conflict_split and the ownership, local and snapshot lemmas
+# selected above by unbounded. The partitions cover store probe exclusion and
+# yield (2), grant/read/probe/snapshot/atomic behavior (21), and every remaining
+# assertion in coh_l1d_stream_prove (138).
 streamprove_store: select -assert-count 2 c:p_store_probe_exclusion c:p_store_yield_stops_continuation
 streamprove_store: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_probe_exclusion c:p_store_yield_stops_continuation %u %d
 streamprove_store: select -assert-count 2 t:$check r:FLAVOR=assert %i
@@ -1180,8 +1188,9 @@ windowq: delete -output w:*
 answercover: delete -output w:*
 ~keepdc: opt
 keepdc: opt -keepdc
-# Keep word operations for selected cover tasks.
-~wordcover: techmap
+# Keep word operations for the selected SMT tasks. Boolector proves the
+# eight-endpoint read-match induction faster with word-level comparisons.
+~word_smt: techmap
 ~keepdc: opt -fast
 keepdc: opt -fast -keepdc
 setundef -anyseq

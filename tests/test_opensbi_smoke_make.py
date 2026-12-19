@@ -19,20 +19,32 @@ import os
 import shutil
 import subprocess
 
+import pytest
 
-def test_parallel_image_targets_share_one_packer(tmp_path: Path) -> None:
+
+@pytest.mark.parametrize("board,vlen", [("x3", None), ("vcu118", 128)])
+def test_parallel_image_targets_share_one_packer(
+    tmp_path: Path, board: str, vlen: int | None
+) -> None:
     """Build and regenerate sibling images with exactly one packer invocation."""
     root = Path(__file__).resolve().parents[1]
     shutil.copy2(root / "sw/apps/opensbi_smoke/Makefile", tmp_path / "Makefile")
     for name in ("payload.bin", "firmware.bin"):
         (tmp_path / name).touch()
     outputs = ("sw.mem", "sw.txt", "sw_ddr.mem", "sw_ddr.txt")
+    vector_check = (
+        "assert '--no-vector' in sys.argv and '--vlen' not in sys.argv\n"
+        if vlen is None
+        else "assert '--vector' in sys.argv\n"
+        f"assert sys.argv[sys.argv.index('--vlen') + 1] == {str(vlen)!r}\n"
+    )
     packer = tmp_path / "frost_boot_image.py"
     packer.write_text(
         "from pathlib import Path\n"
         "import sys\n"
-        "assert sys.argv[sys.argv.index('--board') + 1] == 'x3'\n"
-        "with Path('invocations').open('a') as log:\n"
+        f"assert sys.argv[sys.argv.index('--board') + 1] == {board!r}\n"
+        + vector_check
+        + "with Path('invocations').open('a') as log:\n"
         "    log.write('pack\\n')\n"
         f"for name in {outputs!r}:\n"
         "    Path(name).write_text('packed image\\n')\n"
@@ -40,12 +52,15 @@ def test_parallel_image_targets_share_one_packer(tmp_path: Path) -> None:
     command = [
         "make",
         "--no-print-directory",
-        "-j8",
+        "-j2",
         "-o",
         "payload.bin",
         "-o",
         str(tmp_path / "firmware.bin"),
         f"FROST_ROOT={root}",
+        f"FROST_LINUX_BOARD={board}",
+        f"FROST_LINUX_VECTOR={int(vlen is not None)}",
+        f"FROST_LINUX_VLEN={vlen or ''}",
         f"FW_BIN={tmp_path / 'firmware.bin'}",
         f"BOARD_DIR={tmp_path}",
         *outputs,

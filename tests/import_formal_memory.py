@@ -30,9 +30,11 @@ measurement file:
   overlapping tasks from one that does not, so when any record in a file has
   ``max_overlap`` above 1, no record of that file is imported unless
   ``--accept-overlapped`` is given. That flag makes the whole file eligible,
-  including later solo tasks and exact records. The scheduler tracks
-  ``max_overlap`` when workers claim and release tasks, including failed and
-  timed-out tasks. Older artifacts sampled overlap and may undercount it.
+  including later solo tasks and exact records. Failed and timed-out tasks
+  count toward concurrent tasks' overlap while holding slots. Only passes
+  emit records. ``max_overlap`` must be a positive integer when present and
+  defaults to 1 for legacy records that omit it. Older artifacts sampled
+  overlap and may undercount it.
   A record that is only a 0.2 s sample can miss a short spike, so it is not
   imported unless ``--accept-sampled`` is given (then 1.10 for cgroup and 1.20
   for RSS records). The container-measured records already in the fixtures are

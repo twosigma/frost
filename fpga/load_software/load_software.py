@@ -817,12 +817,12 @@ def compile_app_for_board(
     """Compile an app with board settings and optional Make overrides.
 
     ddr_bytes sets the application's physical aperture from board_ddr_bytes.
-    linux_boot advertises that size or a smaller FROST_LINUX_MEM_SIZE override.
+    linux_boot and opensbi_smoke advertise that size or a smaller
+    FROST_LINUX_MEM_SIZE override.
     Cache-geometry programs use the board's L1I and L2 capacities unless
     explicitly overridden by L1I_TEST_BYTES or FROST_L2_CACHE_BYTES for a
-    custom cache configuration. vlen, for linux_boot on a VCU118 vector build,
-    is the build's vector length (build.py --vlen), which the device tree's
-    Zvl*b names follow.
+    custom cache configuration. For linux_boot and opensbi_smoke on a VCU118
+    vector build, vlen selects the Zvl*b names in the generated device tree.
     """
     env = os.environ.copy()
     if "RISCV_PREFIX" not in env:

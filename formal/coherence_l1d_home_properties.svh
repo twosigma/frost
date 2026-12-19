@@ -708,3 +708,29 @@ for (genvar engine = 0; engine < 2; engine++) begin : gen_route_sc_probe_kind
       assert(foundation.home.gen_engine[engine].service.probe_q.opcode == coherence_pkg::CheckSC ||
           foundation.home.gen_engine[engine].service.probe_q.opcode == coherence_pkg::ProbeRead);
 end
+
+`ifdef L1D_HOME_ZERO_AUX
+// Split the GetMZero acquire assertion into its record shape and one
+// upper-sector conflict check for each possible selected slot. The
+// lookup task uses these facts at the same sample as the original check.
+
+wire lookup_zero_acquire = !rst && hart.active && hart.phase_q == L1dAcquire &&
+    (hart.operation_q == L1dStoreOp || hart.operation_q == L1dLookaheadOp) &&
+    hart.zero_acquire_q && hart.HOME_LINE_BYTES == 64;
+wire [L1dStoreIdxBits-1:0] lookup_following_record = hart.store_selected_q + 1'b1;
+
+always_ff @(posedge i_clk)
+  if (lookup_zero_acquire)
+    p_lookup_zero_shape :
+    assert (hart.store_valid[hart.store_selected_q] &&
+        !hart.store_twin[hart.store_selected_q] && !hart.store_addr[hart.store_selected_q][5] &&
+        hart.store_valid[lookup_following_record] && hart.store_upper[lookup_following_record] &&
+        ((hart.store_zero[hart.store_selected_q] && hart.store_twin[lookup_following_record]) ||
+         hart.pair_acquire_q));
+
+for (genvar slot = 0; slot < L1dStoreRecords; slot++) begin : gen_lookup_zero_conflict
+  always_ff @(posedge i_clk)
+    if (lookup_zero_acquire && hart.store_selected_q == L1dStoreIdxBits'(slot))
+      p_lookup_zero_conflict : assert (!hart.zero_sibling_conflict_q[slot]);
+end
+`endif

@@ -91,7 +91,7 @@ int main(void)
     check("direct line has no file identity", imsic_top(0), 0);
     NS_IER = 0;
     check("UART cleared", pending(0), 0);
-    aplic_enable_machine_source(3);
+    check("DMA direct source enabled", aplic_enable_machine_source(3), 1);
     dma_start();
     check("DMA direct MEIP", pending(1ul << 11), 1ul << 11);
     check("DMA direct claim", aplic_claim_machine(), 3);

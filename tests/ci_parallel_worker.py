@@ -21,7 +21,8 @@ When a memory budget is configured, tasks are only launched while the sum of
 concurrently running recorded memory peaks stays within the budget, and any
 task without a recorded peak (or with a peak above the budget) runs alone.
 Each task's maximum overlap is tracked from the claim through the release
-of its slot, regardless of the test outcome.
+of its slot. Failed and timed-out tasks count toward concurrent tasks'
+overlap for as long as they hold their slots. Only passes emit memory records.
 """
 
 from __future__ import annotations
