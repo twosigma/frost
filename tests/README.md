@@ -1406,7 +1406,8 @@ selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`),
 every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
 non-waveform selective-visibility `frost` builds (default 1), capped at
-`NUMBER_OF_CPU_CORES` and the container's CPU affinity; thread counts above 1
+`NUMBER_OF_CPU_CORES` and Python's available CPU count. That count honors
+`PYTHON_CPU_COUNT` when Python supports the override. Thread counts above 1
 are experimental. Because Verilator 5.054 emits 0-based `Verilated::mtaskId(0)`
 in `*_mtask0` while its threaded message queue reserves `0` for calls outside
 any mtask, `tests/Makefile` runs `hw/sim/fix_verilator_mtask_ids.py` after
@@ -4887,7 +4888,7 @@ duplicate record keys across files. No shared index or merge driver is needed.
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
 | `NUMBER_OF_CPU_CORES` | Parallel Verilator build jobs (default: every core; a seed sweep divides them among its workers) |
 | `FROST_FULL_VISIBILITY=1` | Build `frost` with `--public-flat-rw` instead of `hw/sim/frost_cocotb_visibility.vlt` |
-| `FROST_VERILATOR_THREADS` | Verilator `--threads` count for non-waveform selective-visibility `frost` builds (default 1; capped at `NUMBER_OF_CPU_CORES` and CPU affinity; ignored for `WAVES=1`, full visibility, or unit tops) |
+| `FROST_VERILATOR_THREADS` | Verilator `--threads` count for non-waveform selective-visibility `frost` builds (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, full visibility, and unit tops use one thread. |
 | `FROST_RETIRE_TRACE=1` | Enable `tests/retire_trace.log` from the reorder buffer in `frost` runs (default 0). Unit tops that include the reorder buffer enable its writer by default. |
 | `COCOTB_MAX_CYCLES` | Cycle budget per application run (default 500,000); some targets set their own |
 | `COCOTB_COREMARK_MAX_CYCLES` | CoreMark and CoreMark-PRO cycle budget (default 15,000,000; the registry sets 20,000,000 for `coremark_pro_loops`) |
