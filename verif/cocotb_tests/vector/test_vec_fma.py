@@ -22,7 +22,8 @@ Operands mix random values with zeros, infinities, quiet and signaling NaNs,
 subnormals, the largest finite values and addends close to minus the product,
 so cancellation, subnormal results, overflow and every rounding mode are
 reached. Extra FMAs pair subnormal addends with products near the smallest
-normal. Runs at the format the build sets (EXP and FRAC).
+normal. A separate test crosses exact ties and both flanks at the range
+limits, dominant addend clamps and NaN precedence at the build format.
 """
 
 import ctypes
@@ -35,6 +36,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 from ..fma_cases import RANDOM_SUBNORMAL_FMAS, subnormal_fmas
+from ..fp_boundaries import FUSED_SIGNS, Case, Coverage, arithmetic_cases, boundary_rng
 from .pipeline import issue_slots
 
 LATENCY = 14
@@ -209,6 +211,49 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
         len(boundary) - RANDOM_SUBNORMAL_FMAS,
         RANDOM_SUBNORMAL_FMAS,
     )
+
+
+@cocotb.test()
+async def test_fp_boundaries(dut: Any) -> None:
+    """Check fused ties, clamp edges and NaN precedence across bubbles."""
+    width = len(dut.i_a)
+    cases = arithmetic_cases(width)
+    coverage = Coverage(dut, cases)
+    boundary_rng(dut).shuffle(cases)
+    fns = functions(width)
+    await reset_fma(dut)
+    pending: dict[int, tuple[Case, tuple[int, int]]] = {}
+    for cycle, index in enumerate(issue_slots(len(cases), LATENCY)):
+        dut.i_valid.value = index is not None
+        if index is not None:
+            case = cases[index]
+            op = {"mul": 1, "add": 2}.get(case.op, 0)
+            np, na = FUSED_SIGNS.get(case.op, (0, 0))
+            dut.i_op.value = op
+            dut.i_neg_prod.value = np
+            dut.i_neg_add.value = na
+            dut.i_rm.value = case.rm
+            dut.i_a.value = case.a
+            dut.i_b.value = case.b
+            dut.i_c.value = case.c
+            pending[cycle + LATENCY] = (
+                case,
+                reference(fns, width, op, np, na, case.rm, case.a, case.b, case.c),
+            )
+        await RisingEdge(dut.i_clk)
+        await ReadOnly()
+        if index is not None:
+            # No ready input on this pipeline. Every valid edge accepts.
+            assert int(dut.i_valid.value)
+            coverage.accept(cases[index])
+        assert int(dut.o_valid.value) == int(cycle in pending), cycle
+        if cycle in pending:
+            returned, expected = pending.pop(cycle)
+            actual = int(dut.o_result.value), int(dut.o_flags.value)
+            coverage.compare(returned, actual, expected)
+        await FallingEdge(dut.i_clk)
+    assert not pending
+    coverage.finish()
 
 
 if "-GEXP=5" in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split():

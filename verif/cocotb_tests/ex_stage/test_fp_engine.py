@@ -30,6 +30,14 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, with_timeout
 
+from ..fp_boundaries import (
+    Coverage,
+    arithmetic_cases,
+    boundary_rng,
+    conversion_cases,
+    residual_cases,
+    scalar_request,
+)
 from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum
 
 CLOCK_PERIOD_NS = 10
@@ -700,6 +708,27 @@ async def test_conversion_limits(dut: Any) -> None:
 
     _check_counters(dut, inj.count)
     dut._log.info("conversion vectors: %d", inj.count)
+
+
+@cocotb.test()
+async def test_fp_boundaries(dut: Any) -> None:
+    """Inject rounding cuts and residual neighbors with one measured completion each."""
+    await setup(dut)
+    inj = Injector(dut)
+    cases = conversion_cases(vector=False)
+    for width in (32, 64):
+        cases.extend(arithmetic_cases(width))
+        cases.extend(residual_cases(width))
+    coverage = Coverage(dut, cases)
+    boundary_rng(dut).shuffle(cases)
+    for case in cases:
+        await inj.run(*scalar_request(case))
+        assert int(dut.o_starts.value) == inj.count, case
+        coverage.accept(case)
+        assert int(dut.o_completions.value) == inj.count, case
+        _check_counters(dut, inj.count)
+        coverage.check(case)
+    coverage.finish()
 
 
 # ============================================================================

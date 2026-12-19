@@ -4644,7 +4644,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"Independent and rounded dependent FP chains, prepared operands, register "
-                f"hazards, mixed returns, exclusive sums, flags and reset at VLEN {vlen}"
+                f"hazards, mixed returns, exclusive sums, first/last beat flags, masks and reset at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
@@ -4656,7 +4656,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"Registered-hazard (REGISTERED_HAZARD=1, PREDECODED_OVERLAP=1) FP "
-                f"forwarding, fast admissions, multi-producer hazards and reset at VLEN {vlen}"
+                f"forwarding, fast admissions, multi-producer hazards, first/last beat flags, masks and reset at VLEN {vlen}"
             ),
             verilator_extra_args=(
                 "--assert",
@@ -4818,7 +4818,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_fp_lane",
         hdl_toplevel_module="vec_fp_lane",
         verilator_extra_args=("--assert",),
-        description="Mixed FP lane units, formats, return latencies, widening reentry and reset",
+        description=(
+            "Mixed FP lane units, formats, return latencies, widening reentry, reset, "
+            "fused ties, conversion cuts, divide/sqrt residuals and NaN payloads"
+        ),
     ),
     "vec_fd_fma": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fd_fma",
@@ -4835,7 +4838,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         hdl_toplevel_module="vec_fma",
         description=(
-            "Vector FP16 FMA including subnormal addends against SoftFloat, plus vfmacc results "
+            "Vector FP16 FMA ties, clamps and NaN precedence against SoftFloat, plus vfmacc results "
             "and flags in every rounding mode against an exact rational reference"
         ),
         verilator_extra_args=("-GEXP=5", "-GFRAC=10"),
@@ -4843,13 +4846,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_fma32": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fma",
         hdl_toplevel_module="vec_fma",
-        description="Standalone FP32 FMA including subnormal addends against Berkeley SoftFloat",
+        description="Standalone FP32 FMA ties, subnormal addends, clamps and NaN precedence against SoftFloat",
         verilator_extra_args=("-GEXP=8", "-GFRAC=23"),
     ),
     "vec_fma64": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fma",
         hdl_toplevel_module="vec_fma",
-        description="Standalone FP64 FMA including subnormal addends against Berkeley SoftFloat",
+        description="Standalone FP64 FMA ties, subnormal addends, clamps and NaN precedence against SoftFloat",
         verilator_extra_args=("-GEXP=11", "-GFRAC=52"),
     ),
     "vec_fp_misc16": CocotbRunConfig(
@@ -5242,7 +5245,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fp_engine_equiv_harness",
         description=(
             "F/D, Zfhmin and Zfa results and flags against their references, "
-            "including cancellation, multiply/divide boundaries, latency limits "
+            "including cancellation, fused ties, conversion cuts, divide/sqrt residuals, latency limits "
             "and request tracking across kill, reset and replay"
         ),
     ),
@@ -5251,7 +5254,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fp_engine_equiv_harness",
         description=(
             "fp_engine with FDIV on the radix-16 divider matches Berkeley SoftFloat, "
-            "including kill, reset and replay"
+            "including exact boundary cases, kill, reset and replay"
         ),
         verilator_extra_args=("-GDIV_UNIT=1",),
     ),
@@ -5260,7 +5263,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fp_fma_pipe_equiv_harness",
         description=(
             "Pipelined FP add, multiply and FMA match Berkeley SoftFloat bit for "
-            "bit at one operation per cycle, including subnormal FMA addends"
+            "bit at one operation per cycle, including subnormal addends, alignment limits and NaN boxing"
         ),
     ),
     "dispatch": CocotbRunConfig(
@@ -6734,9 +6737,54 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Overlapping cache requests with out-of-order DDR responses",
         verilator_extra_args=("-GMEM_REORDER=1",),
     ),
-    # DMA coherence: the fourth (DMA) upstream port through the coherence
-    # sequencer, with the bench playing the load queue's admit/inval/release
-    # handshake. In-order and out-of-order DDR completion.
+    # Both L2 widths share the component fixture. Two prefetch IDs compete
+    # with DMA while L1D, L1I and walker requests are outstanding.
+    **{
+        f"frost_cache_sequences_{width}": CocotbRunConfig(
+            python_test_module="cocotb_tests.cache.test_frost_cache_sequences",
+            hdl_toplevel_module="frost_cache_test_harness",
+            description=(
+                f"Probe arbitration, line holds, prefetch and reordered fills with {width}-byte L2 lines"
+            ),
+            unit_shard="h",
+            verilator_extra_args=(
+                "--assert",
+                f"-GL2_LINE_BYTES={width}",
+                "-GL1D_WAYS=1",
+                "-GUP_ID_BITS=4",
+                "-GL2_NUM_MSHR=8",
+                "-GL2_NUM_WAITERS=2",
+                "-GL2_PREFETCH=1",
+                "-GL2_PREFETCH_DISTANCE=2",
+                "-GL2_PREFETCH_INFLIGHT=2",
+                "-GMEM_LATENCY=32",
+                "-GMEM_LATENCY_JITTER=47",
+                "-GMEM_REORDER=1",
+            ),
+            extra_env=(("FROST_DDR_MODEL_SEED", "3731"),),
+            required_cases=(
+                "test_cluster_prefetch_reorder",
+                "test_maintenance_last_fill",
+                "test_hart_dirty_eviction",
+                "test_dma_line_hold",
+            ),
+        )
+        for width in (32, 64)
+    },
+    "cache_dma_peer": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_cache_dma_peer",
+        hdl_toplevel_module="cache_dma_peer",
+        description="DMA admission, replay and reservation cancellation with the LQ and SC unit",
+        unit_shard="h",
+        verilator_extra_args=("--assert",),
+        required_cases=(
+            "test_dma_admit_inval_release_same_line",
+            "test_dma_atomic_windows",
+            "test_dma_late_reply",
+        ),
+    ),
+    # The component DMA suites model per-line LQ admission, invalidation
+    # and release at the boundary of the real cache hierarchy.
     "frost_cache_dma": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache_dma",
         hdl_toplevel_module="frost_cache_test_harness",
@@ -7527,12 +7575,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "cpu_top_vec_ff_irq": CocotbRunConfig(
-        python_test_module="cocotb_tests.integration.test_cpu_top_vec_ff_irq",
+        python_test_module=(
+            "cocotb_tests.integration.test_cpu_top_vec_ff_irq,"
+            "cocotb_tests.integration.test_cpu_top_irq_boundaries"
+        ),
         unit_shard="d",
         hdl_toplevel_module="cpu_top",
         description=(
-            "Masked fault-only-first load trims on a checked DDR sector error "
-            "before taking a pending timer interrupt at VLEN 256"
+            "VLEN 256 masked fault-only-first trim on a DDR sector error with MTIP "
+            "pending, single-step vector store drain before uncached AMO issue, "
+            "halt and timer priority, delegated interrupts during fetch stalls, "
+            "full L1D store buffer drain and WFI wake before AMO"
         ),
         verilator_extra_args=(
             "--assert",

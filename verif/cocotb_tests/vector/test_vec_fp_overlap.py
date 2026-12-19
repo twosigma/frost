@@ -16,15 +16,17 @@
 
 import random
 import struct
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import product
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
+from ..fp_boundaries import Format, boundary_rng
 from .test_vec_engine import Model
 from .test_vec_fcvt import fp_value
 from .test_vec_fp_exec import SPECS, execute, geometry
@@ -396,6 +398,14 @@ class OverlapBench:
             self.observations.append(
                 dict(
                     accepted=int(accepted),
+                    launch_owner=int(dut.context_q.value),
+                    lanes=int(dut.lane_launch.value),
+                    index=int(dut.idx_q.value),
+                    operand=int(dut.stream_a_q.value),
+                    returned=int(dut.return_valid_q.value),
+                    return_owner=int(dut.return_context_q.value),
+                    return_byte=int(dut.return_byte_q.value),
+                    return_flags=int(dut.return_flags_q.value),
                     fast=int(bool(int(dut.fast_accept.value))),
                     age=int(dut.prefetch_age_q.value),
                     hazard=int(dut.prefetch_write_hazard.value),
@@ -1016,4 +1026,216 @@ async def registered_hazard_admissions(dut: Any) -> None:
         b.forwarded_admissions,
         b.next_a_edges,
         b.next_b_edges,
+    )
+
+
+@dataclass(frozen=True)
+class FlagCase:
+    """A single exceptional element in a pair of otherwise exact instructions."""
+
+    width: int
+    role: str
+    flags: int
+    last: bool
+    rm: int
+    action: str
+
+    def prepare(self, b: OverlapBench) -> tuple[Instruction, Instruction]:
+        """Build fresh sources at each EEW, with one exceptional first or last lane."""
+        wide = Format(self.width)
+        narrow = Format(self.width // 2)
+        vl = b.vlen // self.width
+        target = vl - 1 if self.last else 0
+        masked = self.action == "masked"
+        b.model = Model(b.vlen)
+        b.model.regs[0] = ((1 << vl) - 1) ^ (1 << target)
+
+        def fill(reg: int, fmt: Format, value: int, special: int) -> None:
+            for i in range(vl):
+                raw = special if i == target else value
+                assert 0 <= raw < 1 << fmt.width
+                b.model.set_elem(reg, i, fmt.width, raw)
+
+        one = wide.one
+        # The exact FMAs give 0*inf+1, 1.5 least subnormals (a tie
+        # discriminating fused from separately rounded RNE), or 2*max.
+        a, factor, addend = {
+            0x10: (0, wide.inf, one),
+            0x03: (1, one - wide.n, 1),
+            0x05: (wide.maximum, one + wide.n, 0),
+        }[self.flags]
+        fill(12, wide, one, one)
+        fill(20, wide, 0, 0)
+        if self.role in ("producer", "consumer"):
+            older = self.role == "producer"
+            fill(8, wide, one, a)
+            fill(24, wide, one, factor if older else one)
+            fill(16, wide, one, addend if older else wide.sign | one)
+            if not older:
+                fill(12, wide, one, factor)
+                fill(20, wide, one, addend)
+            first = Instruction(
+                "macc" if older else "mul",
+                sew=self.width,
+                vl=vl,
+                rm=self.rm,
+                vm=int(not (masked and older)),
+            )
+            second = Instruction(
+                "mul" if older else "macc",
+                sew=self.width,
+                vl=vl,
+                rm=self.rm,
+                vd=20,
+                vs2=16,
+                vs1=12,
+                vm=int(not (masked and not older)),
+            )
+        else:
+            # Narrowing reads a wide vs2. Widening FMA reads two narrow
+            # inputs and a wide accumulator. Neither may use forwarding.
+            snan = wide.inf | (wide.n // 4)
+            if self.role == "narrow":
+                raw = {
+                    0x10: snan,
+                    0x03: wide.encode(narrow.value(1) / 2),
+                    0x05: wide.encode(narrow.value(narrow.inf)),
+                }[self.flags]
+                fill(8, wide, one, raw)
+                fill(16, narrow, narrow.one, narrow.one)
+                name = "cvt20"
+            else:
+                fill(8, narrow, narrow.one, narrow.one)
+                fill(24, narrow, narrow.one, narrow.one)
+                fill(16, wide, one, snan)
+                name = "wmacc"
+            first = Instruction(
+                name, sew=narrow.width, vl=vl, vm=int(not masked), rm=self.rm
+            )
+            fill(28, wide, one, one)
+            second = Instruction("mul", sew=self.width, vl=vl, vd=20, vs2=28, vs1=12)
+        b.memory = b.model.regs.copy()
+        return first, second
+
+
+async def check_flag_pair(b: OverlapBench, case: FlagCase) -> None:
+    """Observe the actual forwarded launch, beat flags and both owner completions."""
+    first, second = case.prepare(b)
+    index = first.vl - 1 if case.last else 0
+    beat = index & ~1
+    masked = case.action == "masked"
+    dependent = case.role in ("producer", "consumer")
+    forward = dependent and not masked
+    owner = b.allocate
+    exceptional = owner ^ int(case.role == "consumer")
+    before = b.completed
+    b.observations.clear()
+    await b.send(first, next_head=second)
+    forwarded = b.model.elem(16, index, case.width)
+    await b.send(second)
+    assert len(b.expected) == (1 if dependent and masked else 2), case
+    assert int(b.dut.forward_sources_q.value) == int(forward), case
+    # Check the planned exception independently of the aggregate reference.
+    for producer, (flags, _) in zip(b.producers, b.expected, strict=True):
+        assert flags == (
+            case.flags if not masked and producer.owner == exceptional else 0
+        ), case
+
+    if case.action == "flush":
+        # Cancel just after the consumer uses the selected rounded beat.
+        for _ in range(64):
+            await b.tick()
+            row = b.observations[-1]
+            if row["lanes"] and row["launch_owner"] != owner and row["index"] == beat:
+                break
+        else:
+            raise AssertionError(f"no forwarded launch for {case}")
+        assert b.completed == before and len(b.expected) == 2, case
+        await b.tick(reset=True)
+        assert not int(b.dut.o_flags_valid.value) and not int(b.dut.context_done.value)
+        # Longer than the longest lane latency plus the two return registers.
+        for _ in range(24):
+            await b.tick()
+            assert int(b.dut.o_idle.value), case
+        assert b.completed == before
+    else:
+        await b.drain()
+        assert b.completed == before + 2, case
+        expected = []
+        for slot, insn in enumerate((first, second)):
+            dw = geometry(insn.name, insn.sew)[1]
+            for start in range(0, insn.vl, 2):
+                flags = (
+                    case.flags
+                    if not masked and owner ^ slot == exceptional and start == beat
+                    else 0
+                )
+                expected.append((owner ^ slot, start * dw // 8, flags))
+        actual = [
+            (r["return_owner"], r["return_byte"], r["return_flags"])
+            for r in b.observations
+            if r["returned"]
+        ]
+        assert actual == expected, (case, actual, expected)
+
+    for slot in (0, 1):
+        launches = [
+            r
+            for r in b.observations
+            if r["lanes"] and r["launch_owner"] == owner ^ slot and r["index"] == beat
+        ]
+        assert len(launches) == 1, (case, slot)
+        row = launches[0]
+        inactive = masked and owner ^ slot == exceptional
+        assert row["lanes"] == (3 ^ (1 << (index % 2)) if inactive else 3), case
+        if slot == 1 and forward:
+            assert row["sources"] == 1 and row["forward_owner"] == owner, case
+            actual_a = (row["operand"] >> (64 * (index % 2))) & ((1 << case.width) - 1)
+            assert actual_a == forwarded, (case, actual_a, forwarded)
+
+
+@cocotb.test()
+async def test_fp_boundaries(dut: Any) -> None:
+    """Isolate NV, UF+NX and OF+NX on first/last beats and test suppression."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    dut.i_rdata.value = 0
+    b = OverlapBench(dut)
+    await b.tick(reset=True)
+    await b.tick(reset=True)
+    await b.tick()
+    b.observe = True
+    cases = [
+        FlagCase(width, role, flags, last, rm, action)
+        for width, role, flags, last, rm, action in product(
+            (32, 64),
+            ("producer", "consumer", "narrow", "accumulator"),
+            (0x10, 0x03, 0x05),
+            (False, True),
+            range(5),
+            ("live", "masked", "flush"),
+        )
+        if (role != "accumulator" or flags == 0x10)
+        and (action != "flush" or role in ("producer", "consumer"))
+    ]
+    assert len(set(cases)) == 360 + 160
+    boundary_rng(dut).shuffle(cases)
+    checked: set[FlagCase] = set()
+    for case in cases:
+        starts = len(b.accepted_cycles)
+        await check_flag_pair(b, case)
+        assert len(b.accepted_cycles) == starts + 2, case
+        checked.add(case)
+    assert checked == set(cases)
+    bins = Counter((c.role, c.action) for c in checked)
+    flushed = len(b.accepted_cycles) - b.completed
+    assert flushed == 2 * sum(c.action == "flush" for c in checked)
+    assert b.forwarded_admissions == 240
+    dut._log.info(
+        "FP boundaries accepted=%d checked=%d flushed=%d forwarded=%d pairs=%d %s",
+        len(b.accepted_cycles),
+        b.completed,
+        flushed,
+        b.forwarded_admissions,
+        len(checked),
+        sorted(bins.items()),
     )
