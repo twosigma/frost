@@ -91,6 +91,7 @@ L1D_HOME_ZERO_LEMMAS = (
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("wfi_commit_guard", "armed_prove"): 120,
     ("wfi_commit_guard", "armed_cover"): 300,
+    ("wfi_commit_guard", "step_issue_prove"): 120,
     ("cdb_live_value_restore", "prove"): 90,
     ("cdb_live_value_restore", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
@@ -1546,7 +1547,7 @@ FORMAL_TARGETS = [
         "scalar shields and parked device reads. With bounded service and settled eligible "
         "sources, a drained armed take reaches trap entry, retirement or "
         "withdrawal within five cycles even with a globally masked pending "
-        "class. "
+        "class. A completed step blocks load queue reads and AMO launches. "
         "A held WFI after WFI retirement cannot advance "
         "the PC. A WFI behind a store can seed during drain. A waiting WFI "
         "retains its wake across recovery and cannot retire during a redirect "
@@ -1558,6 +1559,7 @@ FORMAL_TARGETS = [
             "retirement_cover",
             "armed_prove",
             "armed_cover",
+            "step_issue_prove",
         ),
     ),
     FormalTarget(
@@ -5303,6 +5305,7 @@ SBY_TASKS = [
     ("group512_cover", "Reach active execution and completion with independent data"),
     ("retirement_prove", "Check head WFI retirement against a reference flush window"),
     ("retirement_cover", "Reach a ready head WFI in each recovery or flush window"),
+    ("step_issue_prove", "Prove a completed single step prevents AMO issue"),
     ("armed_prove", "Prove deferred atomic exclusion and bounded armed-take progress"),
     (
         "armed_cover",
@@ -10877,7 +10880,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "bmc_no_prepare_busy_amo",
             "bmc_no_prepare_busy_queue",
         ],
-        "wfi_commit_guard": ["armed_prove", "armed_cover"],
+        "wfi_commit_guard": ["armed_prove", "armed_cover", "step_issue_prove"],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "csr_file": ["vector_bmc", "vector_rmw_prove", "vector_presat_bmc"],
         "rs_int_equiv": ["prove", "cover"],

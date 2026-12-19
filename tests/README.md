@@ -133,6 +133,18 @@ creates the backlog while all AXI responses remain live. Each run
 checks the retirement-derived `mepc`, timer `mcause`, bounded trap or
 withdrawal progress, and exactly-once memory and CSR effects.
 
+`./scripts/frost.py cocotb cpu_top_vec_ff_irq` also exercises these
+interrupt and debug boundaries at VLEN 256. Use `--testcase` to select a
+case, including its parameter suffix or a matching regular expression.
+
+| Case | Checks |
+| --- | --- |
+| `single_step_vector_store_before_uncached_amo` | A stepped vector store drains with a disjoint uncached AMO at the ROB head. Both the vector interlock and the backend hold block issue. Debug saves the AMO PC and the AMO executes once after DRET. |
+| `timer_during_uncached_amo` | MTIP arrives during the AMO read, write or retirement, alone or with haltreq. The AMO retires once. A simultaneous halt wins and the pending timer takes after DRET. |
+| `timer_wake_uncached_amo` | MTIP wakes WFI and defers the following AMO. A sustained request saves the AMO PC. Withdrawal releases the same ROB entry without a flush. |
+| `delegated_interrupt_during_fetch_stall` | Delegated SEIP and STIP each save the first S-mode PC while AXI holds its fetch address. SRET restores S-mode execution at that PC. |
+| `timer_at_full_l1d_store_buffer` | MTIP arrives at a fence with all eight L1D store records occupied. The test checks the retirement hold through drain, ten distinct store installs and readback after MRET. |
+
 The `interrupt_boundaries` bench loads short RV64 programs through the BRAM
 programming port of `frost`. Run them with
 `./scripts/frost.py cocotb interrupt_boundaries`, or select a case with
@@ -2662,13 +2674,14 @@ release at retirement. The VMU and head benches cover sector mapping, masks,
 restart, odd-word gathers, permission boundaries and uncached fallbacks at
 every VLEN.
 
-`cpu_top_vec_ff_irq` runs a masked `vle32ff.v` at VLEN 256. The second
+`cpu_top_vec_ff_irq` runs the interrupt and debug cases above and a
+masked `vle32ff.v` at VLEN 256. The second
 cached DDR sector receives an AXI read error with a machine timer interrupt
 pending under the shield. The test checks that the trim retires first, the
 handler reads the successor PC, `vl=10` and `vstart=0`, and all 16 destination
 words retain the expected values, including the entire failed sector.
 Job D runs this bench with a 1,440-second allowance and a 9.0 GB reservation.
-A clean local toggle coverage run with four compile jobs took 646.75 seconds
+A clean local toggle coverage run of the masked load with four compile jobs took 646.75 seconds
 and peaked at 8.34 GB. Job C runs `nic_pause_gmii`, D also runs
 `coherence_home_progress_full` and E runs `vec_integer_exec_v256`.
 
