@@ -929,6 +929,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "cover_port1_amo"): 540,
     ("load_queue", "bmc_cut"): 2700,
     ("load_queue", "bmc_l0_defer"): 2700,
+    ("imsic_priority", "prove"): 600,
+    ("imsic_priority", "cover"): 600,
     ("imsic", "bmc_ids2047"): 2400,
     ("imsic", "prove_ids2047_prio_oh"): 600,
     ("imsic", "prove_ids2047_prio_top"): 1200,
@@ -3997,6 +3999,11 @@ FORMAL_TARGETS = [
     FormalTarget(
         "fp_launch_squash_rs.sby",
         "The FP station leaves an issue bubble after a flushed issue",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "imsic_priority.sby",
+        "IMSIC lowest legal candidate and exact one-hot result at 63, 191, 511 and 2047 IDs",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -11049,6 +11056,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for stages in (0, 1, 2, 3)
         ]
         + ["sc_wa_general_bmc", "sc_wa_general_cover"],
+        "imsic_priority": ["prove", "cover"],
         "imsic": [
             "bmc_ids2047",
             "prove_ids2047_prio_oh",
@@ -11285,6 +11293,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 node.endswith(f"[{pair}_{task}]")
                 for node in selected_by_shard["Other tasks"]
             ), (pair, task)
+    for task in required["imsic_priority"]:
+        assert any(
+            node.endswith(f"[imsic_priority_{task}]")
+            for node in selected_by_shard["Memory management and interrupts"]
+        ), task
     for task in required["lq_units"]:
         assert any(
             node.endswith(f"[lq_units_{task}]")
