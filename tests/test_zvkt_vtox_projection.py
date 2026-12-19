@@ -22,7 +22,7 @@ import re
 
 import pytest
 
-from zvkt_vtox_projection import check_projection
+from zvkt_vtox_projection import _lex, _localparam_declarations, check_projection
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv"
@@ -422,6 +422,58 @@ def test_offhead_projection_counts_a_localparam_in_a_declarator_list(
     other = "  localparam int unsigned Other = 1, Blocks = VLEN / 32;\n"
     with pytest.raises(ValueError, match="declares localparam Blocks .* 2 times"):
         check_projection(stage(tmp_path, source=replace(live, live + other)))
+
+
+UNSPLIT = {
+    # A control character ends a `//` comment in some tools and not in others.
+    "carriage_return": ("// note\rfunction automatic logic is_younger();\n", "control"),
+    "form_feed": ("\f", "control"),
+    "vertical_tab": ("\v", "control"),
+    # An escaped identifier may hold `//` or `/*`, so the text after it is code.
+    "escaped_identifier": ("wire \\hidden// ;\n", "backslash outside a string"),
+    "escaped_block_comment": ("wire \\hidden/* ;\n", "backslash outside a string"),
+    "continued_line": ("wire a = b \\\n  | c;\n", "backslash outside a string"),
+}
+
+
+@pytest.mark.parametrize("where", ["source", "projection"])
+@pytest.mark.parametrize("kind", sorted(UNSPLIT))
+def test_offhead_projection_refuses_text_that_tools_may_split_differently(
+    tmp_path: Path, where: str, kind: str
+) -> None:
+    """Refuse a control character or an escaped identifier in either file."""
+    payload, failure = UNSPLIT[kind]
+    edits: dict[str, Callable[[str], str]] = {
+        "source": replace("module vec_unit #(", payload + "module vec_unit #("),
+        "projection": lambda text: payload + text,
+    }
+    with pytest.raises(ValueError, match=failure):
+        check_projection(stage(tmp_path, **{where: edits[where]}))
+
+
+def test_offhead_projection_accepts_a_backslash_in_a_string_or_comment(
+    tmp_path: Path,
+) -> None:
+    """Read a backslash that sits where it cannot start an escaped identifier."""
+    payload = '// a\\b and "c\\d" in a comment\n/* e\\f */\n'
+    check_projection(
+        stage(
+            tmp_path,
+            source=replace("module vec_unit #(", payload + "module vec_unit #("),
+        )
+    )
+
+
+def test_offhead_projection_stops_a_header_localparam_at_the_end_of_the_list() -> None:
+    """Do not count a `localparam` in the parameter port list as a later `Blocks`."""
+    source = (
+        "module m #(localparam int unsigned Other = 1) (input logic a);\n"
+        "  localparam int unsigned Blocks = 2;\n"
+        "endmodule\n"
+    )
+    tokens = _lex(source)
+    found = _localparam_declarations(tokens, "Blocks")
+    assert [tokens[index].start for index in found] == [source.index("localparam", 40)]
 
 
 def test_offhead_projection_counts_a_declaration_below_the_region(

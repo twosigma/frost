@@ -29,11 +29,16 @@ sources and compares the complete list with the one recorded here. Each assumpti
 is recorded with the process it sits in and every ``if`` condition around it, so
 moving an assumption under a new condition, or out of the condition it has, changes
 the list. A reader that does not model the construct around an assumption (``else``,
-``case``, a loop, a function) fails instead of guessing. It also does not expand the
-preprocessor, so it fails on any text that could change what the tools compile behind
-its back: a conditional directive that shares its line with other text or does not
-take exactly its one name, and any ``define``, ``undef``, ``include`` or macro use in
-the text a task compiles. The values that ``formal/README.md`` quotes for the overlap
+``case``, a loop, a function) fails instead of guessing. Conditional directives are
+evaluated against the task's ``-D`` defines and the macros that ``read -formal``
+defines itself. The read does not expand the preprocessor and does not tokenize like
+the tools, so it fails on any text that could change what they compile behind its
+back: a conditional directive that shares its line with other text or does not take
+exactly its one name; any ``define``, ``undef``, ``include`` or macro use in the active
+text of the file it reads; a macro that the file tests and a file read before it
+defines or undefines; an escaped identifier, a control character other than tab or
+newline, or a comment that opens with a tool name; and a read command or script line
+that it does not follow. The values that ``formal/README.md`` quotes for the overlap
 head are taken from the recorded list and must appear in its row.
 """
 
@@ -46,6 +51,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 VECTOR = ROOT / "hw/rtl/cpu_and_mem/cpu/vector"
 FORMAL = ROOT / "formal"
+# The macros that the built-in frontend defines itself when a task reads `read -formal`.
+# `read_slang` defines SYNTHESIS, which the issue task also passes with -D.
+FRONTEND_DEFINES = {"FORMAL", "YOSYS"}
 
 # A conditional directive alone on its line, once strings and comments are blanked:
 # ifdef, ifndef and elsif take exactly one name, else and endif take none.
@@ -56,6 +64,11 @@ DIRECTIVE_LINE = re.compile(
 # A conditional directive anywhere on a line, even one written with a gap.
 CONDITIONAL_WORD = re.compile(r"`[ \t]*(?:ifdef|ifndef|elsif|else|endif)\b")
 STRING = re.compile(r'"(?:\\.|[^"\\\n])*"')
+# Tools do not agree on a control character: some end a `//` comment at one.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# Yosys and slang skip the text between `translate_off` and `translate_on` when a
+# comment holds them, as in `// synopsys translate_off`.
+TRANSLATE_COMMENT = re.compile(r"translate_(?:off|on)", re.I)
 # Strings come first so that comment markers inside them stay text.
 STRING_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*', re.DOTALL)
 TOKEN = re.compile(
@@ -139,9 +152,16 @@ README_HEAD_CLAIMS = (
     "never reports completion or a fatal error",
     "never ready and never responds",
     "test_vec_admission_environment",
-    "It does not expand the preprocessor",
+    "It does not expand the preprocessor or tokenize like the tools",
     "lacks its one name",
-    "any `define`, `undef`, `include` or macro use in the text a task compiles",
+    "the `FORMAL` and `YOSYS` macros that `read -formal` defines",
+    "any `define`, `undef`, `include` or macro use in the active text of the file it reads",
+    "a macro that the file tests and a file read before it defines or undefines",
+    "an escaped identifier, a control character other than tab or newline, or a comment "
+    "with `translate_off` or `translate_on`",
+    "A script line that sets defines outside a read, or a read command with an option "
+    "other than `-formal`, `-sv`, `-D`, `-G`, `--top`, `--single-unit` or "
+    "`--blackboxed-module`, fails too",
 )
 ABI_NAMES = (
     "zero ra sp gp tp t0 t1 t2 s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 "
@@ -154,6 +174,52 @@ def blank(text: str) -> str:
     return re.sub(r"[^\n]", " ", text)
 
 
+def read_exact(path: Path) -> str:
+    """Return the text of ``path`` with its line ends as stored, so no CR is lost."""
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def lexical_text(path: Path) -> str:
+    """Return ``path`` with comments blanked and strings kept, if the tools read it alike.
+
+    Text that the tools may split into tokens differently from this read raises,
+    active or not: a control character (some tools end a ``//`` comment at one), an
+    escaped identifier (which can hold ``//`` or ``/*``, so the code after it would
+    look like a comment) and a comment that skips text, as ``translate_off`` does.
+    """
+    raw = read_exact(path)
+
+    def line_of(position: int) -> int:
+        return raw.count("\n", 0, position) + 1
+
+    control = CONTROL.search(raw)
+    if control:
+        raise AssertionError(
+            f"{path.name}:{line_of(control.start())}: a control character other than "
+            "tab or newline, which tools do not agree on as a line end"
+        )
+
+    def keep_strings(found: re.Match[str]) -> str:
+        if found.group()[0] == '"':
+            return found.group()
+        assert TRANSLATE_COMMENT.search(found.group()) is None, (
+            f"{path.name}:{line_of(found.start())}: a comment with translate_off or "
+            "translate_on, which the tools read as an instruction to skip text"
+        )
+        return blank(found.group())
+
+    text = STRING_OR_COMMENT.sub(keep_strings, raw)
+    for number, line in enumerate(text.split("\n"), 1):
+        code = STRING.sub(lambda found: blank(found.group()), line)
+        assert "\\" not in code, (
+            f"{path.name}:{number}: a backslash outside a string or comment; an "
+            "escaped identifier can hold `//` or `/*`, which this read would take "
+            "for a comment"
+        )
+    return text
+
+
 def active_source(path: Path, defines: set[str]) -> str:
     """Return ``path`` with comments and every line the defines exclude blanked.
 
@@ -163,12 +229,7 @@ def active_source(path: Path, defines: set[str]) -> str:
     raises, whether the lines around it are active or not, because the lines are
     blanked whole and the text beside a directive would be dropped or kept with it.
     """
-    text = STRING_OR_COMMENT.sub(
-        lambda found: (
-            found.group() if found.group()[0] == '"' else blank(found.group())
-        ),
-        path.read_text(),
-    )
+    text = lexical_text(path)
     lines = []
     stack: list[tuple[bool, bool]] = []  # (parent active, a branch was taken)
     active = True
@@ -332,11 +393,135 @@ def effective_assumptions(path: Path, defines: set[str]) -> list[str]:
     return scan_assumptions(active_source(path, defines), path.name)
 
 
-def task_defines(sby: str, task: str | None, read: str) -> set[str]:
-    """Return the -D defines of the ``read`` line a task's script runs."""
-    prefix = rf"{task}:\s*" if task else ""
-    (line,) = re.findall(rf"^{prefix}{read}\b[^\n]*", (FORMAL / sby).read_text(), re.M)
-    return set(re.findall(r"-D\s*(\w+)", line))
+# What a read command may carry. Each option is one this read understands; another
+# could change the text, the defines or the checks without the read noticing.
+READ_FLAGS = {"-formal", "-sv", "--single-unit"}
+READ_VALUED = {"-D", "--top", "--blackboxed-module"}
+MACRO_TESTED = re.compile(
+    r"`[ \t]*(?:ifdef|ifndef|elsif)[ \t]+([A-Za-z_][A-Za-z0-9_$]*)"
+)
+MACRO_SET = re.compile(r"`[ \t]*(?:define|undef)[ \t]+([A-Za-z_][A-Za-z0-9_$]*)")
+
+
+def section(sby_text: str, name: str) -> str:
+    """Return the body of the ``[name]`` section of a ``.sby`` file."""
+    found = re.search(rf"^\[{name}\]\n(.*?)(?=^\[|\Z)", sby_text, re.M | re.S)
+    assert found, f"the .sby file has no [{name}] section"
+    return found[1]
+
+
+def script_reads(sby_text: str, task: str | None) -> list[str]:
+    """Return the read commands that ``task`` runs from a ``.sby`` script, in order.
+
+    A tag before a colon selects the tasks that run a line. A script line that sets
+    defines outside a read command would be invisible to this read, so it fails.
+    """
+    reads = []
+    for line in section(sby_text, "script").splitlines():
+        found = re.fullmatch(r"\s*(?:([~\w]+(?: +[~\w]+)*):\s+)?(\S.*?)\s*", line)
+        if found is None or found[2].startswith("#"):
+            continue
+        tags, command = found[1], found[2]
+        assert not tags or "~" not in tags, f"{line!r}: negated task tags are not read"
+        assert "verilog_defines" not in command, (
+            f"{line!r}: sets defines outside a read"
+        )
+        if command.split()[0].startswith("read") and (
+            tags is None or task in tags.split()
+        ):
+            reads.append(command)
+    return reads
+
+
+def read_options(command: str) -> tuple[set[str], list[str]]:
+    """Return the -D names and the files of a read command, failing on any other option."""
+    words = iter(command.split())
+    assert next(words) in ("read", "read_slang"), f"{command!r}: not a read command"
+    defines: set[str] = set()
+    files: list[str] = []
+    for word in words:
+        if word in READ_FLAGS or re.fullmatch(r"-G\w+=\S+", word):
+            continue
+        if word in READ_VALUED:
+            value = next(words, "")
+            assert value, f"{command!r}: {word} has no value"
+            if word == "-D":
+                defines.add(value.split("=")[0])
+        elif word.startswith("-D") and len(word) > 2:
+            defines.add(word[2:].split("=")[0])
+        elif word.startswith("-"):
+            raise AssertionError(
+                f"{command!r}: the option {word} is not one this read follows"
+            )
+        else:
+            assert word.endswith((".sv", ".svh")), (
+                f"{command!r}: {word} is no source file"
+            )
+            files.append(word)
+    return defines, files
+
+
+def listed_files(sby_text: str) -> dict[str, Path]:
+    """Return the path of each file a ``.sby`` file lists under ``[files]``, by name."""
+    paths = {}
+    for entry in section(sby_text, "files").splitlines():
+        words = entry.split()
+        if words:  # either `path` or `name path`
+            name = words[0] if len(words) > 1 else Path(words[0]).name
+            paths[name] = FORMAL / words[-1]
+    return paths
+
+
+def read_session(
+    sby_text: str, task: str | None, last: str
+) -> tuple[set[str], list[Path]]:
+    """Return the -D defines of the read that holds ``last`` and the files read before it.
+
+    The built-in frontend carries a ``define`` from each file to the files read after
+    it, and ``read_slang --single-unit`` does so within one command, so the files in
+    front of ``last`` can change what it sees. A ``-D`` flag reaches only its own read.
+    """
+    reads = [read_options(command) for command in script_reads(sby_text, task)]
+    holders = [index for index, (_, files) in enumerate(reads) if last in files]
+    assert len(holders) == 1, f"{last} must be read by one command, not {len(holders)}"
+    defines, files = reads[holders[0]]
+    names = [name for _, before in reads[: holders[0]] for name in before]
+    names += files[: files.index(last)]
+    paths = listed_files(sby_text)
+    missing = [name for name in [*names, last] if name not in paths]
+    assert not missing, f"the script reads {missing} but lists no such file"
+    return defines, [paths[name] for name in names]
+
+
+def session(sby: str, task: str | None, last: str) -> tuple[set[str], list[Path]]:
+    """Return ``read_session`` for ``sby`` under ``formal/``."""
+    return read_session((FORMAL / sby).read_text(), task, last)
+
+
+def check_shared_macros(unit: Path, earlier: list[Path]) -> None:
+    """Fail when ``unit`` tests a macro that a file read before it defines or undefines.
+
+    The frontends carry a ``define`` from one file to the next, so a guard in ``unit``
+    could depend on a macro this read never sees. Every ``define`` and ``undef``
+    counts, whether or not the lines around it are active.
+    """
+
+    def code(path: Path) -> str:
+        return STRING_OR_COMMENT.sub(
+            lambda found: blank(found.group()), lexical_text(path)
+        )
+
+    touched: dict[str, str] = {}
+    for path in earlier:
+        for name in MACRO_SET.findall(code(path)):
+            touched.setdefault(name, path.name)
+    shared = sorted(set(MACRO_TESTED.findall(code(unit))) & touched.keys())
+    assert not shared, (
+        f"{unit.name} tests "
+        + ", ".join(f"`{name}` ({touched[name]} sets it)" for name in shared)
+        + ", and a file read ahead of it can define a macro this read never sees; "
+        "test only macros that the task's -D flags set"
+    )
 
 
 def assert_environment(found: list[str], recorded: list[str], name: str) -> None:
@@ -352,19 +537,23 @@ def assert_environment(found: list[str], recorded: list[str], name: str) -> None
 
 def check_decode(vector: Path) -> None:
     """Check the decode tasks of ``vec_head_admission`` against reset only."""
-    defines = task_defines("vec_head_admission.sby", "decode", "read -formal -D")
+    defines, earlier = session("vec_head_admission.sby", "decode", "vec_head_mmu.sv")
     assert defines == {"VEC_HEAD_MMU_DECODE_CACHE_PROOF"}
     head = vector / "vec_head_mmu.sv"
+    check_shared_macros(head, earlier)
     assert_environment(
-        effective_assumptions(head, defines | {"FORMAL"}), DECODE_ASSUMES, "decode"
+        effective_assumptions(head, defines | FRONTEND_DEFINES),
+        DECODE_ASSUMES,
+        "decode",
     )
 
 
 def check_issue(vector: Path) -> None:
     """Check ``vec_issue_admission`` against reset only, with and without FORMAL."""
-    defines = task_defines("vec_issue_admission.sby", None, "read_slang")
+    defines, earlier = session("vec_issue_admission.sby", None, "vec_unit.sv")
     assert "VEC_UNIT_ISSUE_ADMISSION_PROOF" in defines
     unit = vector / "vec_unit.sv"
+    check_shared_macros(unit, earlier)
     for extra in (set(), {"FORMAL"}):
         assert_environment(
             effective_assumptions(unit, defines | extra), ISSUE_ASSUMES, "issue"
@@ -373,11 +562,14 @@ def check_issue(vector: Path) -> None:
 
 def check_overlap(vector: Path) -> None:
     """Check the overlap tasks of ``vec_head_admission`` against the recorded list."""
-    defines = task_defines("vec_head_admission.sby", "overlap", "read -formal -D")
+    defines, earlier = session("vec_head_admission.sby", "overlap", "vec_head_mmu.sv")
     assert defines == {"VEC_HEAD_MMU_PREPARE_PROOF", "VEC_HEAD_MMU_ADMISSION_PROOF"}
     head = vector / "vec_head_mmu.sv"
+    check_shared_macros(head, earlier)
     assert_environment(
-        effective_assumptions(head, defines | {"FORMAL"}), OVERLAP_ASSUMES, "overlap"
+        effective_assumptions(head, defines | FRONTEND_DEFINES),
+        OVERLAP_ASSUMES,
+        "overlap",
     )
 
 
@@ -567,6 +759,29 @@ OVERLAP_EDITS = {
         FLUSH + "    `FROST_REVIEW_EXTRA_ASSUMPTION;\n",
         "uses `FROST_REVIEW_EXTRA_ASSUMPTION`",
     ),
+    # `read -formal` defines YOSYS itself, so a guard on it is taken and a
+    # statement under `ifndef` is not.
+    "guard_on_a_frontend_macro": (
+        FLUSH,
+        "`ifdef YOSYS\n    if (f_translated) begin\n`endif\n"
+        + FLUSH
+        + "`ifdef YOSYS\n    end\n`endif\n",
+        CHANGED,
+    ),
+    "assumption_dropped_by_a_frontend_macro": (
+        FLUSH,
+        "`ifndef YOSYS\n" + FLUSH + "`endif\n",
+        CHANGED,
+    ),
+    # The built-in frontend carries a `define from riscv_pkg.sv, which it reads
+    # first, into vec_head_mmu.sv.
+    "guard_on_a_macro_from_an_earlier_file": (
+        FLUSH,
+        "`ifdef FROST_PMA_CACHED_BASE\n    if (f_translated) begin\n`endif\n"
+        + FLUSH
+        + "`ifdef FROST_PMA_CACHED_BASE\n    end\n`endif\n",
+        r"tests `FROST_PMA_CACHED_BASE` \(riscv_pkg.sv sets it\)",
+    ),
 }
 
 
@@ -619,6 +834,11 @@ def test_overlap_pin_accepts_layout_and_block_edits(tmp_path: Path, new: str) ->
             "    if (f_decode_past) begin\n"
             "      assume (i_rst == !f_decode_past);\n"
             "    end\n",
+        ),
+        (
+            "    assume (i_rst == !f_decode_past);\n",
+            "`ifdef YOSYS\n    if (f_decode_past)\n`endif\n"
+            "    assume (i_rst == !f_decode_past);\n",
         ),
     ],
 )
@@ -799,7 +1019,10 @@ def test_unfollowed_constructs_without_an_assume_are_harmless(tmp_path: Path) ->
     [
         ('`include "more_assumptions.svh"', "uses `include`"),
         ("`define LEMMA(p) assume (p);", "uses `define`"),
-        ("`define LEMMA(p) \\\n    assume (p);", "uses `define`"),
+        (
+            "`define LEMMA(p) \\\n    assume (p);",
+            "backslash outside a string or comment",
+        ),
         ("`define QUIET(p) begin p", "uses `define`"),
         ("`undef LEMMA", "uses `undef`"),
         ("`timescale 1ns/1ps", "uses `timescale`"),
@@ -824,6 +1047,88 @@ def test_unreadable_text_fails_closed(tmp_path: Path, body: str, message: str) -
     """Fail on text that could hide an assume or leaves the block structure unclear."""
     with pytest.raises(AssertionError, match=message):
         read(tmp_path, body)
+
+
+UNSPLIT = {
+    # A control character ends a `//` comment in some tools and not in others.
+    "carriage_return": ("wire a; // note\rassume (a);\n", "control character"),
+    "form_feed": ("wire a;\fassume (a);\n", "control character"),
+    "vertical_tab": ("wire a;\vassume (a);\n", "control character"),
+    "nul": ("wire a;\x00assume (a);\n", "control character"),
+    # An escaped identifier may hold `//` or `/*`, so the text after it is code.
+    "escaped_identifier": ("wire \\hidden// ; wire b;\n", "backslash outside a string"),
+    "escaped_block_comment": (
+        "wire \\hidden/* ; wire b;\n",
+        "backslash outside a string",
+    ),
+    "escaped_string_start": ('wire \\q" ; wire b; "\n', "backslash outside a string"),
+    "continued_line": ("wire a = b \\\n  | c;\n", "backslash outside a string"),
+    # Comments that tell Yosys and slang to skip the text between two of them.
+    "synopsys_line": ("// synopsys translate_off\n", "translate_off or translate_on"),
+    "synthesis_line": ("// synthesis translate_on\n", "translate_off or translate_on"),
+    "synopsys_block": (
+        "/* synopsys translate_off */\n",
+        "translate_off or translate_on",
+    ),
+    "pragma_line": ("// pragma translate_off\n", "translate_off or translate_on"),
+    "upper_case": ("// SYNOPSYS TRANSLATE_OFF\n", "translate_off or translate_on"),
+    "after_prose": (
+        "// guard below, translate_off by hand\n",
+        "translate_off or translate_on",
+    ),
+}
+
+
+@pytest.mark.parametrize("region", ["active", "inactive"])
+@pytest.mark.parametrize("kind", sorted(UNSPLIT))
+def test_text_the_tools_may_split_differently_fails(
+    tmp_path: Path, kind: str, region: str
+) -> None:
+    """Refuse a control character, an escaped identifier or a skip comment anywhere."""
+    body, failure = UNSPLIT[kind]
+    if region == "inactive":
+        body = f"`ifdef NEVER\n{body}`endif\n"
+    with pytest.raises(AssertionError, match=failure):
+        read(tmp_path, body)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "// the synopsys manual describes translating it",
+        "// SYNTHESIS defined; simulation checks it once a reset has been seen.",
+        "// Yosys does not support this inside always_comb.",
+        "/* a synthesis-friendly form */",
+        "// synopsyscheck",
+        "// translate the address, then check it",
+        '// "a\\b" in a comment and a \\ too',
+        "/* e\\f */",
+    ],
+)
+def test_a_comment_that_only_mentions_a_tool_is_read(tmp_path: Path, text: str) -> None:
+    """Keep reading past prose comments, including backslashes inside them."""
+    assert read(tmp_path, f"{text}\nalways_comb assume (a);") == [
+        "always_comb assume (a);"
+    ]
+
+
+def test_a_string_holding_a_skip_comment_or_a_backslash_is_read(tmp_path: Path) -> None:
+    """Strings are text: nothing inside one starts a comment or an escaped identifier."""
+    body = (
+        'string s = "// synopsys translate_off\\n";\n'
+        'string t = "a\\"b";\nalways_comb assume (a);'
+    )
+    assert read(tmp_path, body) == ["always_comb assume (a);"]
+
+
+def test_the_earlier_files_are_read_with_the_same_care(tmp_path: Path) -> None:
+    """Fail when a file read first hides a `define behind an escaped identifier."""
+    early = tmp_path / "early.sv"
+    early.write_text("module early;\nwire \\hidden// `define GATE\nendmodule\n")
+    unit = tmp_path / "unit.sv"
+    unit.write_text("module unit;\n`ifdef GATE\n`endif\nendmodule\n")
+    with pytest.raises(AssertionError, match="backslash outside a string"):
+        check_shared_macros(unit, [early])
 
 
 def test_inactive_includes_and_macros_are_ignored(tmp_path: Path) -> None:
@@ -950,6 +1255,172 @@ def test_issue_pin_rejects_a_local_macro(tmp_path: Path) -> None:
         check_issue(tmp_path)
 
 
+def test_real_scripts_name_the_files_each_read_follows() -> None:
+    """Resolve the files that each task reads ahead of the file it is scanned for."""
+    defines, earlier = session("vec_issue_admission.sby", None, "vec_unit.sv")
+    names = [path.name for path in earlier]
+    assert {"SYNTHESIS", "VEC_UNIT_ISSUE_ADMISSION_PROOF"} <= defines
+    assert names[:2] == ["riscv_pkg.sv", "ma_pkg.sv"]
+    assert "vec_head_mmu.sv" in names
+    assert "vec_unit.sv" not in names
+    assert all(path.is_file() for path in earlier)
+    for task in ("decode", "overlap"):
+        _, earlier = session("vec_head_admission.sby", task, "vec_head_mmu.sv")
+        assert [path.name for path in earlier] == ["riscv_pkg.sv", "ma_pkg.sv"]
+    with pytest.raises(AssertionError, match="must be read by one command, not 0"):
+        session("vec_issue_admission.sby", None, "missing.sv")
+
+
+SCRIPT = """[tasks]
+a
+b
+
+[script]
+read -formal -sv one.sv two.sv
+a: read -formal -D GATE -DLEVEL=2 -D MODE=3 -sv three.sv
+b: read -formal -DOTHER -sv four.sv
+hierarchy -top three
+
+[files]
+../x/one.sv
+../x/two.sv
+../x/three.sv
+../x/four.sv
+free.ys
+"""
+
+
+def listed(*names: str) -> list[Path]:
+    """Return the paths SCRIPT lists for ``names``."""
+    return [FORMAL / "../x" / name for name in names]
+
+
+@pytest.mark.parametrize(
+    "task, last, defines, earlier",
+    [
+        ("a", "three.sv", {"GATE", "LEVEL", "MODE"}, ["one.sv", "two.sv"]),
+        ("b", "four.sv", {"OTHER"}, ["one.sv", "two.sv"]),
+        ("a", "two.sv", set(), ["one.sv"]),
+    ],
+)
+def test_a_read_session_names_its_defines_and_earlier_files(
+    task: str, last: str, defines: set[str], earlier: list[str]
+) -> None:
+    """Take -D flags from the read that holds the file, and the files read first."""
+    assert read_session(SCRIPT, task, last) == (defines, listed(*earlier))
+
+
+@pytest.mark.parametrize(
+    "line, failure",
+    [
+        ("read -formal -assume-asserts -sv one.sv", "option -assume-asserts"),
+        ("read -formal -noassume -sv one.sv", "option -noassume"),
+        ("read_slang --define-macro GATE one.sv", "option --define-macro"),
+        ("read_slang -U GATE one.sv", "option -U"),
+        ("read -formal -I inc -sv one.sv", "option -I"),
+        ("read_slang -y lib one.sv", "option -y"),
+        ("read -formal -sv one.sv two.txt", "two.txt is no source file"),
+        ("read_verilog -sv one.sv", "not a read command"),
+        ("read -formal -D", "-D has no value"),
+        ("verilog_defines -DGATE", "sets defines outside a read"),
+        ("a: verilog_defines -DGATE", "sets defines outside a read"),
+        ("~b: read -formal -sv one.sv", "negated task tags"),
+    ],
+)
+def test_a_script_line_the_read_does_not_follow_fails(line: str, failure: str) -> None:
+    """Fail on an option, command or tag that could change what the tools read."""
+    text = SCRIPT.replace("hierarchy -top three", line)
+    with pytest.raises(AssertionError, match=failure):
+        read_session(text, "a", "three.sv")
+
+
+def test_a_file_the_script_does_not_list_fails() -> None:
+    """Fail when a read names a file that [files] does not list."""
+    text = SCRIPT.replace("one.sv two.sv\n", "one.sv two.sv nine.sv\n", 1)
+    with pytest.raises(AssertionError, match=r"\['nine.sv'\] but lists no such file"):
+        read_session(text, "a", "three.sv")
+
+
+def test_a_file_read_by_two_commands_fails() -> None:
+    """Fail when the scanned file is read twice: its first text may differ from its last."""
+    text = SCRIPT.replace("hierarchy -top three", "read -formal -sv three.sv")
+    with pytest.raises(AssertionError, match="not 2"):
+        read_session(text, "a", "three.sv")
+
+
+def test_issue_pin_rejects_a_macro_that_an_earlier_file_defines(tmp_path: Path) -> None:
+    """Fail when vec_unit.sv branches on a macro that riscv_pkg.sv defines for the unit."""
+    old = "    assume (i_rst == !f_issue_past);\n"
+    text = (VECTOR / "vec_unit.sv").read_text()
+    assert text.count(old) == 1
+    guarded = (
+        "`ifdef FROST_PMA_CACHED_BASE\n    if (f_issue_past)\n"
+        + old
+        + "`else\n"
+        + old
+        + "`endif\n"
+    )
+    unit = tmp_path / "vec_unit.sv"
+    unit.write_text(text.replace(old, guarded))
+    # Read alone, the macro is undefined, so the unguarded branch is the one seen.
+    defines, _ = session("vec_issue_admission.sby", None, "vec_unit.sv")
+    assert effective_assumptions(unit, defines) == ISSUE_ASSUMES
+    with pytest.raises(
+        AssertionError, match=r"tests `FROST_PMA_CACHED_BASE` \(riscv_pkg"
+    ):
+        check_issue(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "setter",
+    ["`define GATE", "`define GATE 1", "`define GATE(a) a", "`undef GATE"],
+)
+@pytest.mark.parametrize(
+    "test",
+    [
+        "`ifdef GATE\n`endif\n",
+        "`ifndef GATE\n`endif\n",
+        "`ifdef OTHER\n`elsif GATE\n`endif\n",
+        "`ifdef\tGATE\n`endif\n",
+    ],
+)
+def test_a_macro_set_by_an_earlier_file_fails_when_the_unit_tests_it(
+    tmp_path: Path, setter: str, test: str
+) -> None:
+    """Fail on every way a file read first can set a macro that the unit tests."""
+    early = tmp_path / "early.sv"
+    early.write_text(f"{setter}\nmodule early;\nendmodule\n")
+    unit = tmp_path / "unit.sv"
+    unit.write_text(f"module unit;\n{test}endmodule\n")
+    with pytest.raises(AssertionError, match=r"tests `GATE` \(early.sv sets it\)"):
+        check_shared_macros(unit, [early])
+
+
+@pytest.mark.parametrize(
+    "early_text, unit_text",
+    [
+        ("// `define GATE\nmodule early;\nendmodule\n", "`ifdef GATE\n`endif\n"),
+        (
+            'module early;\n  string s = "`define GATE";\nendmodule\n',
+            "`ifdef GATE\n`endif\n",
+        ),
+        ("/* `undef GATE */\nmodule early;\nendmodule\n", "`ifndef GATE\n`endif\n"),
+        ("`define OTHER\nmodule early;\nendmodule\n", "`ifdef GATE\n`endif\n"),
+        ("`define GATE\nmodule early;\nendmodule\n", "// `ifdef GATE\nwire a;\n"),
+        ("`define GATE\nmodule early;\nendmodule\n", "wire a;\n"),
+    ],
+)
+def test_a_macro_the_unit_does_not_test_is_not_shared(
+    tmp_path: Path, early_text: str, unit_text: str
+) -> None:
+    """Pass when the earlier files only mention a macro in text or set another one."""
+    early = tmp_path / "early.sv"
+    early.write_text(early_text)
+    unit = tmp_path / "unit.sv"
+    unit.write_text(f"module unit;\n{unit_text}endmodule\n")
+    check_shared_macros(unit, [early])
+
+
 def test_instruction_words_are_named_like_the_readme() -> None:
     """Decode the recorded load and store words into the names the README uses."""
     assert unit_stride_name("02056407") == "vle32.v v8,(a0)"
@@ -984,13 +1455,31 @@ README_EDITS: dict[str, tuple[str, str]] = {
         "The VRF read grant is always on",
     ),
     "preprocessor": (
-        "It does not expand the preprocessor",
-        "It expands the preprocessor",
+        "It does not expand the preprocessor or tokenize like the tools",
+        "It expands the preprocessor or tokenizes like the tools",
     ),
     "directive_shape": ("or lacks its one name", "or lacks a name"),
     "macros": (
-        "any `define`, `undef`, `include` or macro use in the text a task compiles",
-        "any `define` or `include` in the text a task compiles",
+        "any `define`, `undef`, `include` or macro use in the active text of the file it reads",
+        "any `define` or `include` in the active text of the file it reads",
+    ),
+    "frontend_macros": (
+        "the `FORMAL` and `YOSYS` macros that `read -formal` defines",
+        "the `FORMAL` macro that `read -formal` defines",
+    ),
+    "shared_macros": (
+        "a macro that the file tests and a file read before it defines or undefines",
+        "a macro that the file tests and a file read before it defines",
+    ),
+    "lexing": (
+        "an escaped identifier, a control character other than tab or newline, or a "
+        "comment with `translate_off` or `translate_on`",
+        "an escaped identifier or a control character other than tab or newline",
+    ),
+    "script_lines": (
+        "or a read command with an option other than `-formal`, `-sv`, `-D`, `-G`, "
+        "`--top`, `--single-unit` or `--blackboxed-module`, fails too",
+        "fails too",
     ),
 }
 

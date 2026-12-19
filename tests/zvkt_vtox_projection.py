@@ -29,7 +29,10 @@ therefore read as a token stream, and it is refused unless that can be shown:
 * an attribute written before the declaration is part of the compared text;
 * from the start of the file to the end of the region the text uses no ``define``,
   ``undef``, ``include`` or macro, and the only directives are conditional ones that
-  stand alone on their line; the compared text itself holds no directive at all.
+  stand alone on their line; the compared text itself holds no directive at all;
+* neither file holds a control character other than tab and newline, or a backslash
+  outside a string or comment, because tools would split such text into tokens
+  differently from this reader.
 
 Anything the reader cannot place raises ValueError rather than being compared.
 """
@@ -68,6 +71,8 @@ _REGION_END = (
 _DIRECTIVE = re.compile(
     r"(?://|/\*)\s*(?:synopsys|synthesis|pragma|cadence|ambit|slang|yosys)\b", re.I
 )
+# Tools do not agree on a control character: some end a `//` comment at one.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # Tokens of context shown on each side of the first difference.
 _BEFORE, _AFTER = 4, 8
 # The one kind of directive the source may carry above the end of the region, with
@@ -133,6 +138,35 @@ def _lex(source: str) -> list[_Token]:
         for match in _LEX.finditer(source)
         if match.lastgroup != "comment"
     ]
+
+
+def _read(path: Path) -> str:
+    """Return the text of ``path`` with its line ends as stored, so no CR is lost."""
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def _check_lexing(name: str, text: str) -> None:
+    """Refuse text that a tool may split into tokens differently from ``_lex``.
+
+    A control character ends a ``//`` comment in some tools and not in others. An
+    escaped identifier (a backslash and the characters up to the next space) may hold
+    ``//`` or ``/*``, which would hide the code after it here but not from a compiler.
+    """
+    control = _CONTROL.search(text)
+    if control:
+        raise ValueError(
+            f"{name} line {_line(text, control.start())} holds a control character "
+            "other than a tab or newline, which tools do not agree on as a line end; "
+            "remove it"
+        )
+    for token in _lex(text):
+        if token.text == "\\":
+            raise ValueError(
+                f"{name} line {_line(text, token.start)} uses a backslash outside a "
+                "string or comment; an escaped identifier can hold `//` or `/*`, "
+                "which this reader would take for a comment, so rename it"
+            )
 
 
 def _mask(text: str) -> str:
@@ -209,7 +243,8 @@ def _localparam_declarations(tokens: list[_Token], name: str) -> list[int]:
 
     ``name`` is declared where it is followed by ``=``, so a use of it in the value of
     another parameter does not count, and neither the type nor a list of declarators
-    in front of it hides it.
+    in front of it hides it. A ``localparam`` in a ``#(...)`` parameter port list ends
+    at the ``)`` that closes the list.
     """
     found = []
     for index, token in enumerate(tokens):
@@ -219,7 +254,7 @@ def _localparam_declarations(tokens: list[_Token], name: str) -> list[int]:
         for end in range(index + 1, len(tokens)):
             text = tokens[end].text
             depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(text, 0)
-            if depth == 0 and text == ";":
+            if depth < 0 or (depth == 0 and text == ";"):
                 break
             if text == name and end + 1 < len(tokens) and tokens[end + 1].text == "=":
                 found.append(index)
@@ -518,9 +553,12 @@ def check_projection(root: Path) -> None:
     string contents are not. Any other difference, in either file, raises
     ValueError naming the first differing token.
     """
-    source = (root / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv").read_text()
+    source = _read(root / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv")
+    projection = _read(root / "formal/zvkt_vtox_body.svh")
+    _check_lexing("vec_unit.sv", source)
+    _check_lexing("formal/zvkt_vtox_body.svh", projection)
     want = _tokens(_production_region(source))
-    have = _tokens((root / "formal/zvkt_vtox_body.svh").read_text())
+    have = _tokens(projection)
     if have == want:
         return
     index = next(
