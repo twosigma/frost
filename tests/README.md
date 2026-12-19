@@ -400,6 +400,30 @@ the first idle cycle, checks its distinct result and flags, watches 400
 quiet cycles, then replays the original request. A separate generated pass
 chooses kill delays from 0 through 31 cycles.
 
+The following targets also run `test_fp_boundaries` alongside their existing
+sweeps. To select just the directed cases on one target, run
+`./scripts/frost.py cocotb vec_fp_lane --testcase test_fp_boundaries`.
+Replace `vec_fp_lane` with any target in the table. Set
+`FROST_FP_BOUNDARY_SEED=1729` before the command to replay a different
+order. The default is `0x5eed`. Every seed must accept and check every
+[directed case](../verif/cocotb_tests/fp_boundaries.py). The log records
+the seed and counts for accepted requests and checked returns.
+
+| Target | Additional checks |
+| --- | --- |
+| `fp_engine_equiv`, `fp_div_equiv` | Signed fused ties and their neighbors, conversion midpoints and adjacent source encodings, integer clipping, division residuals and squared midpoint brackets for square root. |
+| `fp_fma_pipe_equiv` | Alternating S/D requests across alignment gaps, clamp edges, cancellation limits, NaN payloads and malformed boxes. |
+| `vec_fma16`, `vec_fma32`, `vec_fma64` | Both retained parities and signs at zero, minimum normal and overflow, all four fused sign combinations near minimum normal, tininess after rounding, dominant addends and active versus ignored NaNs. |
+| `vec_fp_lane` | H/S/D arithmetic and NaN classification, exact and adjacent quotients and square roots, signed and unsigned conversions and FP narrowing including round to odd. |
+| `vec_fp_overlap_v{128,256,512}`, `vec_fp_overlap_reg_v{128,256,512}` | First and last beat exceptions, masked lanes, reset after a forwarded launch and mixed-width operands. |
+
+The lane and standalone FMA checks also reject copies of a return with
+a corrupted result bit or inexact flag. The overlap checks track NV,
+UF+NX and OF+NX for each instruction separately. Only complete unmasked
+FP32/64 operations can forward. The masked dependency must wait for
+writeback. A reset cancels both pending owners and the bench checks 24
+quiet clocks. At VLEN 128 the two FP64 lanes share a single beat.
+
 `vec_operand_widths` checks EEW=1 mask-source aliases, vector versus scalar
 source fields and the old destination read by widening multiply-accumulate,
 on `vec_arith_legality`, the legality module that dispatch's registered check
