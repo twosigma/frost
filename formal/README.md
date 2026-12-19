@@ -1903,9 +1903,33 @@ state register or assumption is excluded.
 The FPGA build defines `FROST_XILINX_PRIMS`, which selects Xilinx LUT, MUXF,
 FDRE and CARRY8 instances. Most simulations, most formal tasks and the ASIC
 flow compile the portable branch. Some benches, including
-`data_mem_response_mux_xilinx`, exercise the Xilinx primitives. A
-primitive-twin target (`*_twin.sby`, plus the `xilinx` tasks in the older
-pins proofs) compares the two implementations directly. Its script reads
+`data_mem_response_mux_xilinx`, exercise the Xilinx primitives.
+
+For the load queue, Tomasulo wrapper and SoC, run each comparison's
+`prove` and `cover` tasks with the following commands.
+
+```bash
+./scripts/frost.py formal --target lq_state_pins
+./scripts/frost.py formal --target issue_valid_pins
+./scripts/frost.py formal --target issue_lane_tag_bit
+./scripts/frost.py formal --target mmio_read_pins
+```
+
+Each harness compares the production portable and primitive implementations
+with an independent expected result. The pin checks give both implementations
+the same arbitrary inputs at the boundary of the selected logic. The
+individual inputs can vary independently on every cycle. The checks leave
+upstream producers and unrelated outputs outside the proof. The tag check
+instantiates the production helper directly. CI runs the load queue pair in
+**Load queue** and the other three pairs in **Other tasks**.
+
+Run `./scripts/frost.py run pytest tests/test_prim_twins.py -m slow` for the
+opt-in negative controls. Each stages a private copy of a registered proof,
+changes one LUT bit or one enable in the primitive branch and requires the
+original `prove` task to report an assertion failure in the harness. Use
+`-k u_int_issue_valid_1`, for example, to select just the second lane.
+
+For whole-module comparisons the Yosys script reads
 the module twice, once as shipped and once with the macro defined and Yosys's `xilinx/cells_sim.v`
 primitive models, flattens both (memories become registers, enable and reset
 flops are unmapped), and pairs registers and nets by name with `equiv_make`.
@@ -2000,7 +2024,8 @@ above.
 
 `tests/test_prim_twins.py` requires each `FROST_XILINX_PRIMS` block in
 `hw/rtl` to have a registered comparison or a reason in `NOT_COVERED` or
-`NON_LOGIC`. It rejects stale exceptions. For a covered block it checks that
+`NON_LOGIC`. All primitive blocks have comparisons and `NOT_COVERED` is
+empty. The test rejects stale exceptions. For a covered block it checks that
 the source's `read`, `read_verilog` or `read_slang` command passes
 `-D FROST_XILINX_PRIMS`, loads `+/xilinx/cells_sim.v` with
 `read_verilog -formal`, and retains a module from that source in the elaborated
@@ -2804,7 +2829,7 @@ checks the queue with deferred L0 store writes. `Load queue` and
 | `lq_capture_pins` | Capture-class, in-flight-mask, bypass-source, entry-release, staged-match, ring-gather and candidate-source choices equal independent Boolean references for every pin-input combination; portable and primitive implementations |
 | `lq_result_valid` | Every entry's result-valid next-state wire and register D equal the completion and allocation reference equations for arbitrary current state and inputs at depths 4, 8, and 16. Eight-entry tasks also cover disabling either or both of forwarding and L0 completion, and the primitive LUT implementations. Acceptance implies not-drop through the DUT producer equations. RAM outputs and register state are unconstrained; the DUT supplies all combinational control relationships |
 | `lq_result_pins` | Local-completion, response-acceptance and allocation LUT INITs and portable equations equal independent references for every pin-input combination |
-| `lq_state_pins` | Compares the portable and Xilinx production load queues at shared, unconstrained inputs to four logic cones with a 512-entry Normal-memory L0 and probe launch enabled. Checks all 64 CDB mux bits continuously, SQ control and cached-slot invalidation/LR flags after reset, and the unreset SQ index and metadata after the first enabled capture (induction depth 3). A launch's fill conflict (a same-sector buffered or pushed store, or a same-edge L0 invalidation), which seeds its slot's invalidation bit, is one more shared input. Covers a held index while a probe invalidates one slot and a launch without a conflict clears another, and a launch with a conflict setting its slot's bit (depth 6). The `load_queue_probe_inval` cocotb test checks admission through the connected queue. |
+| `lq_state_pins` | With a 512-entry Normal-memory L0 and probe launch enabled, depth-3 induction checks all 64 CDB mux bits, SQ control on every edge including reset and full flush, and cached-slot invalidation and LR suppression after reset. The SQ index, tag, size, operation flags, PBMT IO bit and full address become defined on capture. Each of the three address copies has an independent enable and first write. Depth-6 covers exercise all four mux selector combinations, capture, hold, reset, full flush, LR suppression and relaunch, a probe invalidating one slot as a launch clears another, and a launch seeding invalidation from a shared fill conflict. The `load_queue_probe_inval` cocotb test checks admission through the connected queue. |
 | `lq_sector_copy` | The staged load's registered sector and holder matches equal its entry's registered matches at `sq_check_idx` after every edge, from any state, for arbitrary takes, raw address matches and stored sectors; candidate source/index and entry/staged match producers remain connected; portable and FDRE index cells; unbounded |
 | `lq_replace_select` | The staging register's replacement decision equals the reference ROB-head and ring-position comparison at depths 4, 8, and 16 with arbitrary payload RAM and L0 cache outputs |
 | `lq_response_bypass` | The load-response bypass pulse equals the reference pulse qualified by full acceptance; the separate partial-flush guard makes the reference's age comparison redundant. The address write selects the last matching entry on a valid update. The early issue tag advances exactly when the completion stage takes a result. Both response trackers detect the same store overlap before and after selecting the drain address |
@@ -3126,6 +3151,7 @@ with model preparation and artifact validation. A repeat witness check took
 | `pm_mode_select` | Ssnpm: for every 64-bit base and immediate, every mode including the never-produced 01, and every other input, `coherent_store_pm_select`'s store PMA verdict and untranslated store completion, which apply the mode to terms of the issued operands, equal the physical map on the transformed base page adjusted by the offset sign and carry, and the completion regions on the transformed sum, with error responses and write-through memory on and off and three cached ranges; the trap value latched before the transform, with its mode, gives the value with the transform first, and `riscv_pkg::exception_tval` equals a selection by cause written out in the harness. Checks DDR apertures of 1, 2, 64 and 128 GiB |
 | `coherent_store_pma_twin` | The store page decoder's primitive form (the LUT6s that test seven groups of upper base bits for all zeros and all ones, and the final LUT5) equals its portable form at the 1 GiB and 2 GiB DDR sizes, where its bounded-map form holds those primitives. Both forms open undefined values, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
 | `issue_lane_tag_bit` | Compare a generic pair of issue tags with the Xilinx LUT5 and LUT6 pair and a truth table for the first free CDB lane. Every data bit is free. All eight combinations of valid bits and load take have witnesses. |
+| `issue_valid_pins` | Compares the wrapper's live-source OR and both INT issue valids, retaining the portable `mem_wakeup_merge` and the wrapper's eligibility logic. Checks tags and packet equality on valid lanes with early wakeup enabled and disabled. An eligible load takes the first free lane only when wakeup is enabled and no store completes. Depth-2 proof and cover check all 16 live masks, all combinations of occupancy, load eligibility and store completion, and each blocker alone. Each task has a 90-second limit. |
 | `cdb_live_value_restore` | Check independent grants and tree words on both lanes at widths 1, 7, 32, FLEN and 65. Witness both tree fallbacks and both orders of distinct live ALU values. The arbiter's grant legality is checked separately. |
 | `cdb_arbiter` | The two-lane grant tree equals a reference priority scan. Grants are one-hot per lane, disjoint, at most two, and only to valid requesters, and a kill clears both CDB valid bits and the visible grants. Assumes the ALU value-source rule: a live value belongs to a valid completion and equals its value, and otherwise the fallback value does |
 | `divider` | Results equal RISC-V division and remainder at 8 bits, including signed, unsigned, divide by zero, overflow and W forms (`bmc_width8`). At 64 bits, `prove_width64` proves setup and recurrence control, held completion and cancellation, unbounded. Arithmetic values and a global latency bound at 64 bits are outside that proof. See below |
@@ -3185,6 +3211,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 
 | Target | Checks |
 | --- | --- |
+| `mmio_read_pins` | Depth-3 induction checks the 64 data FDREs against the portable word register and the last captured word. Before the first capture the data is unspecified. The separate valid bit becomes known on reset, capture or withdrawal of load valid. Depth-6 covers exercise capture, stall with changing data, replacement, withdrawal and both capture-enable values during reset. The SoC uses the common clock with cached tier and behavioral DDR disabled. The response mux, peripheral logic and reset generator are outside the comparison. Each task has a 90-second limit. |
 | `cpu_axi_payload` | After either reset is sampled, an occupied R buffer equals a reference payload captured only on owned R acceptance. Unbounded at 64-byte data width and six-bit IDs, with arbitrary initial hardware state and no input assumptions. Covers read stalls, replacement, B arbitration, unowned responses and reset with a buffered read; ownership and drain correctness are outside this payload proof |
 | `axi_coherent_bridge` | Safety properties of the AXI4 slave against a reference built from the AXI4 burst rules: B, R and the line request low after a reset edge with arbitrary AXI requests and ingress replies, B and R held until accepted, at most one accepted B per AW, each presented B in AW order with its id and its code (the classification, or SLVERR after an ingress error on one of its lines), and only after its last W beat and every line write it sealed has been answered; R in AR order with its id and RLAST on beat ARLEN + 1, error bursts answering their code with zero data. Each line write carries exactly the bytes of its segment, each from the last beat that strobed it. For an arbitrary byte whose line every read response returns with one value and error bit, every R beat covering it returns that value or SLVERR. Line requests are aligned, inside the region, held until accepted, and use only ids not in flight. Unbounded: invariants tie the reference to the bridge's tables, W engine, assembly register, issue walker, segment queue, read buffer and ids, with induction depth 3. In formal builds the read buffer is a register array with `sdp_dist_ram`'s behavior, so the invariants can name its entries. `prove` and `cover` use 8-byte lines on a 16-bit bus with two bursts and two ids per direction, `prove_full_width` a 64-bit bus with one beat per line, and the `prove_soc`/`prove_soc_held` pair `soc_top`'s 256-bit bus and 32-byte lines with four bursts and ids per direction; all with 16-bit addresses. `prove_soc8_0` through `prove_soc8_8` check all assertions with `soc_top`'s eight bursts and eight line IDs per direction. `axi_coherent_bridge_groups.ys` records each lowered assertion in one partition and rejects missing, duplicate or unassigned cells. B-channel stability has its own partition in both configurations. Both four-burst proofs and all nine eight-burst proofs are required: each assumes only the preceding cycle's assertion results, so a first failure remains admissible in its owning partition. `bmc_soc` checks that capacity to depth 8. `cover_soc` reaches full read and write occupancy, pointer wrap, draining and reuse of every line ID. Its read traces hold RREADY low through full occupancy and a valid R response, return the last allocated line before the first, and reuse an ID while earlier requests remain live. The cover driver uses single-beat traffic; its restrictions apply only to covers. Assumes initial reset, an AXI master that holds its requests until accepted, and an ingress that outside reset answers only ids in flight, a cycle or more later. The reset covers present an outstanding read or write reply as reset asserts. Eventual completion and starvation freedom are not proved; the `axi_coherent_bridge`, `axi_coherent_bridge_64` and `axi_coherent_bridge_32` cocotb benches check completion with timeouts, including reads under sustained writes |
 | `axil_reg_bridge` | Unbounded AXI4-Lite channel stability, independent AW/W capture, ARREADY two cycles after a B handshake with AR pending, response conservation, reset cancellation with nothing presented and no register write after a reset edge, aligned read pairs, and equivalence of write offsets, lane data, forwarded byte strobes (`o_wr_strb`) and wide-write enables to the buffered AXI request. `prove` uses the NIC bank, `prove_engine` the DMA bank, and `cover` exercises a pending read winning against another write after B, channel skew, partial wide writes, response stalls and reset. Assumes a master that holds each request until accepted |

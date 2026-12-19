@@ -250,10 +250,12 @@ on a reset term outside an `always_ff` block that
 `combinational_reset_allowlist.txt` does not list, and on an entry whose term is
 gone.
 
-`test_prim_twins.py` lists every `FROST_XILINX_PRIMS` block in `hw/rtl` and fails
-on one that no formal task compares against its portable form. A block with no
-check yet goes in its `NOT_COVERED` table with a reason; the table shrinks as
-checks land and an entry for a block that gained one fails as stale.
+`test_prim_twins.py` checks the [primitive comparison registry](../formal/README.md#primitive-twins)
+for every `FROST_XILINX_PRIMS` block in `hw/rtl`. All logic blocks have checks.
+`NOT_COVERED` is empty and `NON_LOGIC` records guards for attributes and
+memory selection. Fast Python checks registration and rejects stale entries.
+Run `./scripts/frost.py run pytest tests/test_prim_twins.py -m slow` to
+exercise the LUT and clock-enable mutations in private copies of the RTL.
 
 `test_asic_macro_placement.py` elaborates `platform_top` with the ASIC flow's
 sources, defines, canonicalization script and Make-expanded parameters
@@ -5515,8 +5517,10 @@ requires a nonempty Node suite with zero failures, skips, cancellations or TODOs
 key, including local performance experiments, intermediate apertures outside the manual sweep,
 additional widths and debug configurations. It audits slow and Cocotb
 pytest discovery against these jobs and standalone runners. Some developer
-checks stay local. `test_rtl_sample` exercises a small subset of the generated
-vector campaign. `test_home_lookup_calibration` checks lookup latency and
+checks stay local. `test_primitive_pin_fault` injects LUT or clock-enable
+faults into private copies of the [primitive comparisons](../formal/README.md#primitive-twins).
+CI runs the unmodified proofs and covers. `test_rtl_sample` exercises a small
+subset of the generated vector campaign. `test_home_lookup_calibration` checks lookup latency and
 initiation interval at two RTL revisions and uses `FROST_LOOKUP_CALIBRATION_REV`
 to select the current revision. `test_native_exactness_and_checkpoints`
 requires a separate savable build and an extra live CoreMark run. The native
