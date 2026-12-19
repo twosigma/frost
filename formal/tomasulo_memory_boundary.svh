@@ -16,6 +16,29 @@
 
 // verilog_syntax: parse-as-module-body
 
+// ID supplies at most one serializing class per instruction, and a branch or
+// jump has none. SFENCE.VMA is a FENCE.I subtype and SRET/DRET are MRET
+// subtypes, so their qualifier bits sit outside this rule. The ROB takes the
+// same contract at its interface. Without it a WFI that also carries the
+// FENCE.I bit retires through the WFI path, and the commit bus shows FENCE.I
+// without the flush that a FENCE.I retirement raises.
+always_comb begin
+  assume (!i_alloc_req.alloc_valid || $onehot0(
+      {i_alloc_req.is_wfi, i_alloc_req.is_csr, i_alloc_req.is_fence,
+                    i_alloc_req.is_fence_i, i_alloc_req.is_mret}
+  ));
+  assume (!i_alloc_req_2.alloc_valid || $onehot0(
+      {i_alloc_req_2.is_wfi, i_alloc_req_2.is_csr, i_alloc_req_2.is_fence,
+                    i_alloc_req_2.is_fence_i, i_alloc_req_2.is_mret}
+  ));
+  assume (!(i_alloc_req.alloc_valid && i_alloc_req.is_branch &&
+            (i_alloc_req.is_wfi || i_alloc_req.is_csr || i_alloc_req.is_fence ||
+             i_alloc_req.is_fence_i || i_alloc_req.is_mret)));
+  assume (!(i_alloc_req_2.alloc_valid && i_alloc_req_2.is_branch &&
+            (i_alloc_req_2.is_wfi || i_alloc_req_2.is_csr || i_alloc_req_2.is_fence ||
+             i_alloc_req_2.is_fence_i || i_alloc_req_2.is_mret)));
+end
+
 // Model responses from registered router launches, never from SQ absorb
 // pulses. A cached scalar returns on the following cycle. The source may
 // delay a zero until the L1D has a slot for its twin, including across flush.
