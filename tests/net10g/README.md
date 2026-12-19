@@ -30,6 +30,12 @@ building and puts results and build products in `sim_build/<target>/`.
 Different targets can run at the same time, but not two runs of the same
 target. Random seeds are fixed.
 
+The [network block tests](../README.md#network-block-tests) also use the
+table encoder, serial scrambler and receive transition model here to check
+each PCS directly. Run `./scripts/frost.py cocotb eth10g_pcs_tx` for
+elastic transfers and `./scripts/frost.py cocotb eth10g_pcs_rx` for
+candidate slips, BER and XGMII recovery. These run in the unit jobs.
+
 `mac_rx_60` and `mac_rx_124` rerun the receive tests with `MAX_FRAME_BYTES`
 set to 60 and 124, which brings the MAC's storage limits within a few frames.
 Cases that cannot occur at those limits are skipped. The runner counts only

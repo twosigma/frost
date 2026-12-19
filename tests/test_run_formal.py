@@ -4252,7 +4252,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "nic_reset_split_equiv.sby",
-        "NIC reset split equivalence: core and MAC reset controllers match the monolithic FSM.",
+        "NIC reset split equivalence, DMA drain and reset duration, MAC generations and clock qualification.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -4268,6 +4268,11 @@ FORMAL_TARGETS = [
     FormalTarget(
         "nic_diag.sby",
         "NIC diagnostic CDC pin and register mapping, disabled slots, and PHY sample equivalence.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "nic_tx_beat_merge.sby",
+        "NIC TX segment byte order, FIFO framing, stalled tails and flush recovery.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -11285,6 +11290,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith(home_prefix) and node not in home_proofs
     }
     for pair in (
+        "nic_tx_beat_merge",
+        "nic_reset_split_equiv",
         "nic_tx_hold",
         "cdb_live_value_restore",
         "fp_pipe_lzc",

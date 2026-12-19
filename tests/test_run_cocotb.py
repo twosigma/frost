@@ -7324,6 +7324,28 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Event counts survive clock crossings, counter wrap, and reset with rebase"
         ),
     ),
+    "eth10g_pcs_rx": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_eth10g_pcs_rx",
+        hdl_toplevel_module="eth10g_pcs_rx",
+        description="PCS slips, lock and BER thresholds, XGMII errors and recovery",
+        required_cases=("lock_and_ber_recovery",),
+        unit_shard="h",
+    ),
+    "eth10g_pcs_tx": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_eth10g_pcs_tx",
+        hdl_toplevel_module="eth10g_pcs_tx",
+        description="PCS elastic transfers against the Clause 49 table and serial scrambler",
+        required_cases=("elastic_blocks",),
+        unit_shard="h",
+    ),
+    "nic_desc_fetch": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_nic_desc_fetch",
+        hdl_toplevel_module="nic_desc_fetch",
+        description="Descriptor prefetch across wrap, late posting, retry and invalidation in both layouts",
+        verilator_extra_args=("-GADDR_WIDTH=36",),
+        required_cases=("ring_generations",),
+        unit_shard="h",
+    ),
     "nic_irq": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_irq",
         hdl_toplevel_module="nic_irq",
@@ -7420,7 +7442,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_pause_tx": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause_tx",
         hdl_toplevel_module="nic_pause_tx",
-        description="First data beat under renewed receive pauses and alternating control frames",
+        description="10G data admission, received PAUSE countdown, stalled requests, refresh and release",
+        extra_env=(("FROST_PAUSE_TICKS", "8"),),
+        unit_shard="h",
+    ),
+    "nic_pause_tx_gmii": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_nic_pause_tx",
+        hdl_toplevel_module="nic_pause_tx",
+        description="GMII data admission, received PAUSE countdown, stalled requests, refresh and release",
+        verilator_extra_args=("-GGMII_MODE=1",),
+        extra_env=(("FROST_PAUSE_TICKS", "64"),),
+        unit_shard="h",
+    ),
+    "nic_pause_rx": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_nic_pause_rx",
+        hdl_toplevel_module="nic_pause_rx",
+        description="Committed PAUSE destinations, interval events and FIFO forwarding under backpressure",
+        required_cases=("committed_frames",),
+        unit_shard="h",
     ),
     "nic_pause_rx_wire": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause_rx_wire",

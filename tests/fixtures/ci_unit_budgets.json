@@ -219,6 +219,8 @@
     "dmmu_pa56": 34,
     "dtm_core": 15,
     "early_misprediction_recovery": 15,
+    "eth10g_pcs_rx": 31,
+    "eth10g_pcs_tx": 23,
     "ex_comb_synthesizer": 15,
     "fence_i_pair_drain": 20,
     "fence_pair_drain": 500,
@@ -336,6 +338,7 @@
     "mops": 96,
     "nic_byte_pack": 15,
     "nic_byte_unpack": 15,
+    "nic_desc_fetch": 30,
     "nic_dma_front": 15,
     "nic_engine": 24,
     "nic_irq": 14,
@@ -343,8 +346,10 @@
     "nic_mac_gmii": 39,
     "nic_pause_10g": 48,
     "nic_pause_gmii": 1235,
+    "nic_pause_rx": 27,
     "nic_pause_rx_wire": 16,
-    "nic_pause_tx": 25,
+    "nic_pause_tx": 27,
+    "nic_pause_tx_gmii": 26,
     "nic_reset": 17,
     "nic_rx_engine": 17,
     "nic_rx_fifo_limit": 198,
@@ -1101,6 +1106,43 @@
         "vec_ordered_sum": 610492416
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "8d5542dd49bc02dbbd76c62d1048ea5f3e13d40d",
+      "description": "Clean BRAM PCS and NIC runs in the pinned image with four compiler jobs, one simulation thread, seed 4901 and the compiler cache disabled. Wall times include container startup, make clean, compilation and simulation. Coverage includes line, branch, cover-point and full toggle instrumentation. Peaks sample cgroup memory.peak at 250 ms intervals. Each case reserves 1.6 GB to keep the 10 GB vector store bench alone.",
+      "measured_seconds": {
+        "eth10g_pcs_rx": 14.02,
+        "eth10g_pcs_tx": 10.28,
+        "nic_desc_fetch": 13.26,
+        "nic_pause_rx": 11.99,
+        "nic_pause_tx": 12.15,
+        "nic_pause_tx_gmii": 11.74
+      },
+      "standard_measured_seconds": {
+        "eth10g_pcs_rx": 11.6,
+        "eth10g_pcs_tx": 9.55,
+        "nic_desc_fetch": 10.06,
+        "nic_pause_rx": 9.18,
+        "nic_pause_tx": 10.2,
+        "nic_pause_tx_gmii": 9.75
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "eth10g_pcs_rx": 1109544960,
+        "eth10g_pcs_tx": 1130852352,
+        "nic_desc_fetch": 1124552704,
+        "nic_pause_rx": 1049210880,
+        "nic_pause_tx": 1131970560,
+        "nic_pause_tx_gmii": 1091125248
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "eth10g_pcs_rx": 977821696,
+        "eth10g_pcs_tx": 966164480,
+        "nic_desc_fetch": 955334656,
+        "nic_pause_rx": 938717184,
+        "nic_pause_tx": 941907968,
+        "nic_pause_tx_gmii": 939810816
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1190,14 +1232,14 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9806,
+    "Unit Tests A": 9785,
     "Unit Tests B": 9781,
     "Unit Tests C": 9752,
     "Unit Tests D": 9648,
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 4464
+    "Unit Tests H": 4574
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1250,7 +1292,7 @@
     "x3_cpu_clock_gty_div2": 1600000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, dma_test_engine_axi, fetch_dir_4b, imsic_decode, instruction_type_decoder, jtag_tap and uart_tx, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, dma_test_engine_axi, fetch_dir_4b, imsic_decode, instruction_type_decoder, jtag_tap, uart_tx, eth10g_pcs_rx, eth10g_pcs_tx, nic_desc_fetch, nic_pause_rx and nic_pause_tx, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1677,6 +1719,14 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "eth10g_pcs_rx": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
+    "eth10g_pcs_tx": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "ex_comb_synthesizer": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1845,6 +1895,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "nic_desc_fetch": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "nic_dma_front": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1869,12 +1923,16 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "nic_pause_rx": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "nic_pause_rx_wire": {
       "bytes": 1500000000,
       "source": "assumed"
     },
     "nic_pause_tx": {
-      "bytes": 1500000000,
+      "bytes": 1600000000,
       "source": "assumed"
     },
     "nic_reset_test_harness": {
