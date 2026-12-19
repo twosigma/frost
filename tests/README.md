@@ -1102,12 +1102,13 @@ produce a same-set grant during local SC ownership. The grant and a DMA probe re
 through installation while an interrupt or debug request waits. The CPU
 retires SC and supplies its tagged write without waiting for either contender.
 A second case holds a DMA write's invalidating probe behind a local SC in
-`LocalWaitWrite` while younger misaligned load completions or registered store
-faults deny SC's initial memory result slots, with and without a machine software
-interrupt (MSIP) drain; it checks that the held probe overlaps the expected slot
-denial, that the drain overlaps the held-probe denial and protected SC commit
-before taking MSIP, and that the tagged write completes and the probe captures
-and returns `R` within bounded cycles.
+`LocalWaitWrite`. It releases a held read when the L1D accepts the SC so younger
+aligned load access faults or registered misaligned store faults deny the first
+SC result slot. With and without a machine software interrupt (MSIP) drain, the
+case checks that the held probe overlaps the slot denial and that the tagged
+write completes before the cache captures the probe and returns `R` within
+bounded cycles. With MSIP pending, it also checks that the drain overlaps the
+held-probe denial and protected SC commit before trap entry.
 The fault bench checks exact address and W/D size matching for both cached and
 uncached SC, including the stored value after each operation.
 It checks architectural trap cause, EPC and virtual fault address with and without

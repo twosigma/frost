@@ -813,31 +813,32 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
             lr_d = (2 << 27) | (4 << 15) | (3 << 12) | (6 << 7) | 0x2F
             divu = (1 << 25) | (10 << 20) | (9 << 15) | (5 << 12) | (9 << 7) | 0x33
             sc_d = (3 << 27) | (7 << 20) | (4 << 15) | (3 << 12) | (6 << 7) | 0x2F
-            add_x12 = (0 << 25) | (11 << 20) | (5 << 15) | (0 << 12) | (12 << 7) | 0x33
 
             body = literal(4, address) + literal(5, gate_addr)
             body += [addi(7, 0, 11), store(7, 4, 0, 3)]
             if drain:
                 body += [addi(2, 0, 8), csr(0, 2, 0x304), csr(0, 2, 0x300)]
             body += [addi(9, 0, -1), addi(10, 0, 3), lr_d] + [divu] * 16
-            marker_offset = len(body)
-            body += [addi(19, 0, 1)] * 2
-            body += [addi(7, 0, 99), sc_d]
-            body += [load(11, 5, 0, 3), add_x12]
+            body += [addi(7, 0, 99), sc_d, load(11, 5, 0, 3)]
             if mode == "load_completion":
-                body += [load(13 + idx, 12, 1, 3) for idx in range(6)]
+                # The older misaligned load supplies the synchronous trap.
+                # Aligned loads outside the memory map supply completions
+                # while the SC owns a cache sector.
+                put(s, gate_addr, 0x200000)
+                body += [load(12, 5, 1, 3)]
+                body += [load(13 + idx, 11, 0, 3) for idx in range(7)]
             else:
-                body += [store(7, 12, 1, 3) for _ in range(7)]
+                add_x12 = (11 << 20) | (5 << 15) | (12 << 7) | 0x33
+                body += [add_x12] + [store(7, 12, 1, 3) for _ in range(7)]
 
-            entry_pc = trap_program(s, body)
-            marker_pc = entry_pc + 4 * marker_offset
+            trap_program(s, body)
             await s.reset()
 
             gate_ids: set[int] = set()
             held_reads: list[tuple[int, int, int, int]] = []
-            release_gate = False
             gate_held_at_release: bool | None = None
             arm_cycle: int | None = None
+            sc_request_cycle: int | None = None
             dma_offered = False
             control_offered = False
             local_seen = False
@@ -859,7 +860,7 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
             trace: list[str] = []
 
             def observe() -> None:
-                nonlocal release_gate, gate_held_at_release, arm_cycle, local_seen
+                nonlocal sc_request_cycle, gate_held_at_release, arm_cycle, local_seen
                 nonlocal writes, result_offered_cycle, slot_accepted_cycle
                 nonlocal sc_committed_cycle, sc_write_done_cycle
                 nonlocal probe_offered_cycle, probe_held_behind_local
@@ -871,15 +872,15 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                     if int(dut.o_axi_araddr.value) == gate_addr:
                         gate_ids.add(int(dut.o_axi_arid.value))
 
-                commit_v = int(dut.o_debug_commit_valid.value)
+                # Return the held read as the L1D starts the SC lookup. The
+                # dependent accesses then reach MEM alongside the SC result.
                 if (
-                    (commit_v & 1) and int(dut.o_debug_commit_pc.value) == marker_pc
-                ) or (
-                    (commit_v & 2) and int(dut.o_debug_commit_2_pc.value) == marker_pc
+                    sc_request_cycle is None
+                    and int(l1d.i_sc_valid.value)
+                    and int(l1d.o_sc_ready.value)
                 ):
-                    release_gate = True
-                    if gate_held_at_release is None:
-                        gate_held_at_release = bool(held_reads)
+                    sc_request_cycle = s.cycle
+                    gate_held_at_release = bool(held_reads)
 
                 if arm_cycle is None and int(cpu.coherent_arm_valid.value):
                     arm_cycle = s.cycle
@@ -967,7 +968,7 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 if int(dut.o_coherent_resp_valid.value) and dma_response_cycle is None:
                     dma_response_cycle = s.cycle
 
-                if release_gate and len(trace) < 60:
+                if sc_request_cycle is not None and len(trace) < 60:
                     trace.append(
                         f"c={s.cycle} ph={phase} loc={int(local)} "
                         f"sc_v={int(sc_res_valid)} sc_r={int(sc_res_ready)} "
@@ -987,7 +988,7 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
 
             s.before_edge = observe
             for _ in range(20000):
-                if not release_gate:
+                if sc_request_cycle is None:
                     held_reads.extend(r for r in s.reads if r[1] in gate_ids)
                     s.reads = [r for r in s.reads if r[1] not in gate_ids]
                 elif held_reads:
@@ -1065,7 +1066,7 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 )
                 raise AssertionError(
                     f"SC slot contention did not finish for {mode=} {drain=}: "
-                    f"{arm_cycle=} {gate_ids=} {release_gate=} "
+                    f"{arm_cycle=} {gate_ids=} {sc_request_cycle=} "
                     f"{gate_held_at_release=} {local_seen=} {writes=} "
                     f"{result_offered_cycle=} {slot_denied_cycles=} "
                     f"{probe_offered_cycle=} {probe_captured_cycle=} {reply_cycle=} "
@@ -1168,15 +1169,18 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
             assert s.coherent_responses == [(3, 0, 0)]
             assert not int(l1d.o_atomic_live.value)
             dut._log.info(
-                "SC slot contention invalidating probe %s drain=%s denied=%d "
-                "ovl=%s drain_ovl=%s arm=%d res=%d acc=%d cmt=%d wd=%d "
-                "p_off=%d p_cap=%d r=%d dma=%d",
+                "SC slot contention invalidating probe %s drain=%s denied=%s "
+                "probe_held=%s ovl=%s drain_ovl=%s commit_drain=%s "
+                "arm=%d req=%d res=%d acc=%d cmt=%d wd=%d p_off=%d p_cap=%d r=%d dma=%d",
                 mode,
                 drain,
-                len(slot_denied_cycles),
+                slot_denied_cycles,
+                probe_held_behind_local,
                 probe_overlap_denial_cycles,
                 probe_denial_drain_overlap_cycles,
+                sc_commit_drain_overlap,
                 arm_cycle,
+                sc_request_cycle,
                 result_offered_cycle,
                 slot_accepted_cycle,
                 sc_committed_cycle,
