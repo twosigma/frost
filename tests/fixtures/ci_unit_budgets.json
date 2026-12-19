@@ -221,6 +221,7 @@
     "ex_comb_synthesizer": 15,
     "fence_i_pair_drain": 20,
     "fence_pair_drain": 500,
+    "fetch_dir_4b": 53,
     "fetch_parcel_queue": 60,
     "fetch_provider": 24,
     "fetch_provider_direct": 25,
@@ -284,6 +285,7 @@
     "imsic_default": 18,
     "imsic_limits": 95,
     "imsic_predecode_alignment": 45,
+    "instruction_type_decoder": 62,
     "int_alu_shim": 30,
     "int_alu_shim_shift_hint": 28,
     "int_muldiv_shim": 22,
@@ -979,6 +981,31 @@
         "x3_cpu_clock_gty_div2": 732065792
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "23d48b18b74203fc764230a953d2a86bb013e614",
+      "description": "Clean BRAM builds in the pinned image with two compiler jobs, one simulator thread, seed 512911 and the compiler cache disabled. Wall times include container startup, make clean, compilation and the full bench. Coverage enables line, branch, cover-point and toggle instrumentation. Peaks use the container cgroup memory.peak.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/if_stage/branch_prediction/test_fetch_dir_4b.py": "1a4a01e44aa66d877e834f895cdb8dd23c63de5f8569feeb64dd4439515a93fa",
+        "verif/cocotb_tests/id_stage/test_instruction_type_decoder.py": "42de2684b298cd5e2497b3f6cbee7c0291d6e26e1339a572fbc59fd6aca5828b"
+      },
+      "measured_seconds": {
+        "fetch_dir_4b": 23.712,
+        "instruction_type_decoder": 28.105
+      },
+      "standard_measured_seconds": {
+        "fetch_dir_4b": 17.519,
+        "instruction_type_decoder": 22.835
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "fetch_dir_4b": 610201600,
+        "instruction_type_decoder": 642031616
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "fetch_dir_4b": 640122880,
+        "instruction_type_decoder": 631808000
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1075,7 +1102,7 @@
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 4229
+    "Unit Tests H": 4322
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1128,7 +1155,7 @@
     "x3_cpu_clock_gty_div2": 1600000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, fetch_dir_4b and instruction_type_decoder, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1555,6 +1582,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "fetch_dir_4b": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "fetch_parcel_queue": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1641,6 +1672,10 @@
     },
     "imsic_predecode_harness": {
       "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "instruction_type_decoder": {
+      "bytes": 1600000000,
       "source": "assumed"
     },
     "int_alu_shim": {

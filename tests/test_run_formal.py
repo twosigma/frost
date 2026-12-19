@@ -96,6 +96,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("cdb_live_value_restore", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
     ("issue_lane_tag_bit", "cover"): 90,
+    ("decode_targets", "prove"): 90,
+    ("decode_targets", "cover"): 90,
+    ("if_direction_payload", "cover"): 90,
     ("cache_walk_order", "prove"): 90,
     ("cache_walk_order", "cover"): 90,
     ("cache_dma_locks", "prove"): 180,
@@ -2743,10 +2746,16 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "decode_targets.sby",
+        "RV64 immediate fields, branch and JAL targets, prediction match, AUIPC, "
+        "fetch-fault addresses and PD high-PC adjustments",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "if_direction_payload.sby",
-        "Branch-direction payload selection preserves live and replayed non-NOP "
-        "packets",
-        tasks=("bmc", "prove"),
+        "Standalone stall captures preserve live and replayed non-NOP direction "
+        "selection through consecutive holds, release and flush",
+        tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
         "if_fault_ras_veto.sby",
@@ -3856,7 +3865,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pd_redirect_next_equiv.sby",
-        "PD's redirect target fields equal the direct expressions for any packet, "
+        "The standalone redirect helper equals the former PD expressions for any packet, "
         "candidates, backing BTB result and stack state. The slot-1 backing owner "
         "selects between independent address candidates after capture",
         tasks=("bmc",),
@@ -10937,6 +10946,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "cdb_live_value_restore": ["prove", "cover"],
         "issue_lane_tag_bit": ["prove", "cover"],
+        "decode_targets": ["prove", "cover"],
+        "if_direction_payload": ["bmc", "prove", "cover"],
         "cache_walk_order": ["prove", "cover"],
         "cache_dma_locks": ["prove", "cover"],
         "rob_serializer": ["prove", "cover"],
@@ -11241,6 +11252,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "nic_tx_hold",
         "cdb_live_value_restore",
         "issue_lane_tag_bit",
+        "decode_targets",
+        "if_direction_payload",
         "cache_walk_order",
         "cache_dma_locks",
         "rob_serializer",

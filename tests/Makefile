@@ -306,6 +306,12 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/ram/sdp_block_ram.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/backing_btb.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),fetch_dir_4b)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/fetch_dir_4b.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),tage_predictor)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
@@ -373,6 +379,11 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/pd_stage/pd_target_high_precompute.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/pd_stage/pd_redirect_next.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/pd_stage/pd_stage.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),instruction_type_decoder)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/id_stage/instruction_type_decoder.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),id_stage)
 COMPILE_ARGS := \
