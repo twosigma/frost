@@ -1,0 +1,14 @@
+// Copyright 2026 Two Sigma Open Source, LLC
+// SPDX-License-Identifier: Apache-2.0
+// One hole in the overlay and sparse words beyond both the overlay and IMEM.
+@00
+00010001 00730073
+00130013 00130001
+00730073
+@06
+0013a001 00130013
+00130013 00010001
+@0e
+00010001 00730073
+@1f
+00130013
