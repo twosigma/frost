@@ -5737,8 +5737,8 @@ async def run_until_complete(
             and _read_bool(coremark_if_check_alloc_sig)
         ):
             # ROB allocation pops a bundle; slot 2 dispatches if is_real is
-            # set. It follows slot 1 sequentially because a slot-1 branch
-            # ends the bundle, so read slot 2 only near the traced function.
+            # set. Slot 2 is always the sequential successor, even after
+            # a branch. Read it only near the traced function.
             # Compare compressed parcels after rvc_expand. This assumes
             # CoreMark takes no fetch faults and dispatches the word at its PC.
             slot1_pc = _read_int(id_pc_sig)

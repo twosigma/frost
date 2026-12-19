@@ -64,8 +64,8 @@ module tomasulo_wrapper #(
     // PROBE_LAUNCH).
     parameter bit LQ_PROBE_LAUNCH = 1'b0,
     parameter int unsigned INT_RS_DEPTH = riscv_pkg::IntRsDepth,
-    // Share the ROB value RAM's link bank only when slot 2 never allocates
-    // behind a slot-1 branch, as cpu_ooo dispatch guarantees. The default
+    // Share the ROB link bank when a slot-2 branch allocation requires
+    // slot 1's branch flag clear, as cpu_ooo guarantees. The default
     // allows any pair.
     parameter bit ROB_SHARED_LINK_BANK = 1'b0,
     // Disable back-end profiling counters and return zero when 0. cpu_ooo

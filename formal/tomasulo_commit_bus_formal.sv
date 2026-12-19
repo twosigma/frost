@@ -48,10 +48,10 @@ module tomasulo_commit_bus_formal (
   assign rename   = i_alloc_req.alloc_valid && i_alloc_req.dest_valid;
   assign rename_2 = i_alloc_req_2.alloc_valid && i_alloc_req_2.dest_valid;
 
-  // SharedLinkBank is enabled in cpu_ooo. Dispatch blocks slot 2 behind a
-  // slot-1 branch, so that allocation never needs both link-bank writes.
+  // SharedLinkBank is enabled in cpu_ooo. A non-branch partner needs
+  // no link write, so either slot can own the single branch in a pair.
   always_comb begin
-    assume (!i_alloc_req_2.alloc_valid || !i_alloc_req.is_branch);
+    assume (!i_alloc_req_2.alloc_valid || !i_alloc_req.is_branch || !i_alloc_req_2.is_branch);
     assume (legal_dest(i_alloc_req));
     assume (legal_dest(i_alloc_req_2));
     // Dispatch inhibits both rename lanes during a full flush.

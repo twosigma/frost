@@ -2828,9 +2828,9 @@ async def test_slot1_control_classification_and_indirect_taps(dut: Any) -> None:
         assert s1["sel_nop"] is False and s1["program_counter"] == pc
         assert bool(int(dut.o_slot1_has_control_flow.value)) is want_ctrl, hex(word0)
         assert bool(int(dut.o_slot1_is_indirect.value)) is want_ind, hex(word0)
-        # Control-flow slot 1 must never pair a slot 2.
         if want_ctrl:
-            assert _read_packet(dut, slot2=True)["sel_nop"] is True, hex(word0)
+            branch = word0 == BRANCH_INSTR or (word0 & 0xFFFF) == COMPRESSED_BEQZ
+            assert _read_packet(dut, slot2=True)["sel_nop"] is not branch, hex(word0)
 
 
 @cocotb.test()
@@ -3055,6 +3055,42 @@ async def test_tage_and_ittage_cross_window_slot2_metadata(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_branch_pair_cross_window_history(dut: Any) -> None:
+    """A branch at +6 owns history even if its partner uses the next window."""
+    await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
+    for branch in (COMPRESSED_BEQZ, BRANCH_INSTR):
+        await _redirect_fence(dut, BASE_PC)
+        native = branch == BRANCH_INSTR
+        second = (branch >> 16) | (ADD_INSTR_B << 16) if native else ADD_INSTR_B
+        mem = _SimpleFetchMem(
+            {
+                BASE_PC: _word(lo=COMPRESSED_NOP, hi=ADD_INSTR_A & 0xFFFF),
+                BASE_PC + 4: _word(lo=ADD_INSTR_A >> 16, hi=branch & 0xFFFF),
+                BASE_PC + 8: second & 0xFFFF_FFFF,
+                BASE_PC + 12: second >> 32,
+            }
+        )
+        dut.i_itt_hist.value = 0x1234
+        _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+        await _settle()
+        mem.capture_request(dut)
+        await _step(dut)
+        dut.i_itt_hist.value = 0x5678
+        mem.present(dut, valid=1)
+        await _settle()
+        _check_fetch_slots(dut, (BASE_PC, COMPRESSED_NOP), (BASE_PC + 2, ADD_INSTR_A))
+        mem.capture_request(dut)
+        await _step(dut)
+        mem.present(dut, valid=1)
+        await _settle()
+        _check_fetch_slots(
+            dut, (BASE_PC + 6, branch), (BASE_PC + (10 if native else 8), ADD_INSTR_B)
+        )
+        assert int(dut.s2_uses_meta1.value)
+        assert int(dut.o_tage_lookup_hist.value) == 0x1234
+
+
+@cocotb.test()
 async def test_pd_split_target_candidates_slot1_and_slot2(dut: Any) -> None:
     """Native and compressed PD split-target sums match exact PC + imm in both slots."""
     # beq x0, x0, +24 (imm=24 -> 0x00000C63); c.beqz x8, -8 (imm=-8 -> 0xDC65)
@@ -3264,6 +3300,49 @@ async def test_backing_btb_refresh_preserves_trained_jump_entry(dut: Any) -> Non
 
 
 @cocotb.test()
+async def test_branch_fallthrough_candidates(dut: Any) -> None:
+    """IF offers complete sequential pairs and leaves a second control in the queue."""
+    await _reset_dut(dut, boot_addr=BASE_PC)
+    for branch in (BRANCH_INSTR, COMPRESSED_BEQZ, 0xE001):
+        size = 4 if branch == BRANCH_INSTR else 2
+        for second in (
+            COMPRESSED_ADDIW,
+            ADD_INSTR_B,
+            0x0000_3503,
+            0x00A0_3023,
+            BRANCH_INSTR,
+            COMPRESSED_BEQZ,
+            COMPRESSED_J,
+            COMPRESSED_JALR_RA,
+            0x0080_006F,
+            0x0000_8067,
+            0x3000_2573,
+            0x0000_000F,
+            0x0000_302F,
+            0x0000_0057,
+            0x0000_0007,
+        ):
+            await _redirect_fence(dut, BASE_PC)
+            bits = branch | (second << (8 * size))
+            mem = _SimpleFetchMem(
+                {BASE_PC: bits & 0xFFFF_FFFF, BASE_PC + 4: bits >> 32}
+            )
+            await _launch_and_present(dut, mem)
+            first = (BASE_PC, branch)
+            successor = (BASE_PC + size, second)
+            if second in (COMPRESSED_ADDIW, ADD_INSTR_B, 0x0000_3503, 0x00A0_3023):
+                _check_fetch_slots(dut, first, successor)
+            else:
+                _check_fetch_slots(dut, first)
+                await _step(dut)
+                packet = _read_packet(dut)
+                assert (
+                    not packet["sel_nop"] and packet["program_counter"] == successor[0]
+                )
+                assert packet["raw_parcel"] == second & 0xFFFF
+
+
+@cocotb.test()
 async def test_width_funnel_events_report_deliver_and_kills(dut: Any) -> None:
     """Registered o_width_events accurately counts 2-wide delivery and slot-2 kill causes."""
     await _reset_dut(dut, boot_addr=BASE_PC)
@@ -3282,9 +3361,9 @@ async def test_width_funnel_events_report_deliver_and_kills(dut: Any) -> None:
     assert (ev1 >> 8) & 1 == 1  # deliver1
     assert (ev1 >> 7) & 1 == 1  # deliver2
 
-    # 2. Native control in slot 1 -> deliver1=1, deliver2=0, kill_s1_native_ctrl=1.
+    # 2. Two branches cannot share a bundle.
     await _redirect_fence(dut, BASE_PC)
-    mem2 = _SimpleFetchMem({BASE_PC: BRANCH_INSTR, BASE_PC + 4: ADD_INSTR_B})
+    mem2 = _SimpleFetchMem({BASE_PC: BRANCH_INSTR, BASE_PC + 4: BRANCH_INSTR})
     await _launch_and_present(dut, mem2)
     await _step(dut)
     ev2 = int(dut.o_width_events.value)

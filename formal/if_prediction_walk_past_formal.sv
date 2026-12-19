@@ -532,11 +532,19 @@ module if_prediction_walk_past_formal (
   function automatic logic parcel_sideband_ok(input logic [FParcelBits-1:0] raw);
     logic [15:0] hw;
     logic [riscv_pkg::ImemSidebandWidth-1:0] sb;
+    logic control, sequential_branch;
     begin
       hw = raw[FParcelBits-1-:16];
       sb = riscv_pkg::imem_make_sideband({16'h0, hw});
+      control = hw[1:0] != 2'b11 ? riscv_pkg::imem_compressed_control(hw) :
+          riscv_pkg::imem_native_control(hw[6:0]);
+      // A stale fast prediction can veto a candidate even when the saved
+      // validated BTB bit is clear. Only a sequential branch may gain it.
+      sequential_branch = riscv_pkg::PairBranchFallthrough && riscv_pkg::imem_cond_branch(hw) &&
+          !raw[riscv_pkg::PhysAddrBits+2];
       parcel_sideband_ok =
-          (raw[FParcelBits-17] == sb[riscv_pkg::ImemSbAllowsSlot2AfterLo]) &&
+          (raw[FParcelBits-20] == control) &&
+          ((raw[FParcelBits-17] == sb[riscv_pkg::ImemSbAllowsSlot2AfterLo]) || sequential_branch) &&
           (raw[FParcelBits-21-:2] == sb[riscv_pkg::ImemSbRvcSourceHotLoLsb+:2]) &&
           (raw[FParcelBits-23-:5] == sb[riscv_pkg::ImemSbRvcBits24To20LoLsb+:5]) &&
           (raw[FParcelBits-28-:3] == sb[riscv_pkg::ImemSbRvcRs1RestLoLsb+:3]) &&
@@ -588,10 +596,11 @@ module if_prediction_walk_past_formal (
     for (int k = 0; k < 4; k++) begin
       logic [3:0] idx;
       logic [FParcelBits:0] entry;
-      logic [4:0] control;
+      logic [5:0] control;
       idx = q_head + 4'(k);
       entry = u_if_stage.u_parcel_queue.ring_q[idx[1:0]][idx[3:2]];
       control = {
+        entry[FParcelBits-20],
         entry[FParcelBits-16+:2] != 2'b11,
         entry[riscv_pkg::PhysAddrBits+5],
         entry[FParcelBits-17],

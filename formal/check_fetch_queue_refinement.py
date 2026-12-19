@@ -61,9 +61,36 @@ def git_source(path):
         ["git", "show", f"{reference}:{path}"], cwd=ROOT
     ).decode()
     if path == IF:
-        # The pre-redesign IF already includes short fetch windows. Compose
-        # only the later trap-held next-line output gate; no state changes.
+        # Apply the same fall-through policy to the scalar drain reference
+        # and compare it against the prepared, projected queue controls.
         edits = [
+            (
+                "res.allows_slot2_after = p_allows_s2;",
+                "res.allows_slot2_after = p_allows_s2 || "
+                "(riscv_pkg::PairBranchFallthrough && riscv_pkg::imem_cond_branch(p_raw) && "
+                "!(f1_req_q.btb_taken && f1_req_q.btb_pos == p_hw_idx));",
+            ),
+            (
+                "s2_have_bytes && !s2_fault && s2_p.slot2_start_valid;",
+                "s2_have_bytes && !s2_fault && s2_p.slot2_start_valid && "
+                "!(s1_p.is_control && s2_p.is_control);",
+            ),
+            (
+                "o_tage_lookup_hist = s2_valid_raw ?",
+                "o_tage_lookup_hist = s2_valid_raw && !s1_p.is_control ?",
+            ),
+            (
+                "kill_class               = !s1_fault && s1_p.allows_slot2_after",
+                "kill_class = !s1_fault && !s1_p.is_control && s1_p.allows_slot2_after",
+            ),
+            (
+                "kill_window_limit = !s1_fault && s1_p.allows_slot2_after",
+                "kill_window_limit = !s1_fault && !s1_p.is_control && s1_p.allows_slot2_after",
+            ),
+            (
+                "kill_transient = s1_fault || (s1_p.allows_slot2_after",
+                "kill_transient = s1_fault || (!s1_p.is_control && s1_p.allows_slot2_after",
+            ),
             ("  immu #(\n", "  logic immu_line_after_ok;\n  immu #(\n"),
             (
                 ".o_line_after_ok(o_fetch_line_after_ok)",
@@ -139,7 +166,7 @@ def elaborate(
             ),
             "head_refill": (
                 "old_ctl[Index] | appended",
-                "old_ctl[Index] ^ 5'b00010 | appended",
+                "old_ctl[Index] ^ 6'b000010 | appended",
             ),
             "metadata": ("(STOP_META_THRESH - Arrives)", "STOP_META_THRESH"),
             "bank_cancel": (
@@ -309,7 +336,9 @@ def probe(module, state, net, alias, next_state=False):
     return alias
 
 
-def relation(gold, gate, states, prefix, parcel_width, fault, allows, start, rawlow):
+def relation(
+    gold, gate, states, prefix, parcel_width, fault, allows, start, rawlow, control
+):
     """Return SV for complete current/next queue representation relations."""
     rel = {"q": [], "d": []}
     for when in rel:
@@ -387,8 +416,8 @@ def relation(gold, gate, states, prefix, parcel_width, fault, allows, start, raw
         r += [f"{mc} >= (" + " + ".join(marker_terms) + ")"]
         for k in range(4):
             value = f"{arr}[4'({head} + 4'd{k})]"
-            projection = f"{{({value}[{rawlow}+:2] != 2'b11), {value}[{fault}], {value}[{allows}], {value}[{start}], {value}[{parcel_width}]}}"
-            r += [f"({cnt} <= {k}) || ({ctl}[{k * 5}+:5] == {projection})"]
+            projection = f"{{{value}[{control}], ({value}[{rawlow}+:2] != 2'b11), {value}[{fault}], {value}[{allows}], {value}[{start}], {value}[{parcel_width}]}}"
+            r += [f"({cnt} <= {k}) || ({ctl}[{k * 6}+:6] == {projection})"]
         rel[when] = (declarations, "(" + ") &&\n(".join(r) + ")")
     return rel
 
@@ -520,7 +549,18 @@ def prove(
         sorted(set(states[0]) - set(paired)),
         sorted(set(states[1]) - set(paired.values())),
     ]
-    rel = relation(gold, gate, states, prefix, width, fault, allows, start, rawlow)
+    rel = relation(
+        gold,
+        gate,
+        states,
+        prefix,
+        width,
+        fault,
+        allows,
+        start,
+        rawlow,
+        73 if actual or integrated else 3,
+    )
     if integrated:
         for when in ("q", "d"):
             nxt = when == "d"

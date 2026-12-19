@@ -2336,7 +2336,8 @@ prepared-drain interface, independently varies the unused arrival and drain
 cases, and checks raw control projections and masking of empty head entries.
 The registered formal target also checks the default scalar-drain interface
 with `bmc_raw` and `cover_raw`. The `if_stage` bench covers the same queue
-integrated with fetch validation and instruction pairing. It checks delayed
+integrated with fetch validation and instruction pairing. It checks conditional
+branch pairs in both instruction widths, history selection across windows, delayed
 spanning predictions, recovery after short and certified false hits, and
 redirects while a split instruction awaits its upper half.
 
@@ -2739,7 +2740,10 @@ outstanding in each privilege mode. The bench extends DDR latency for a cold
 refill and delays a FIFO reply by clearing and restoring its registered valid
 bit while checking the data stays stable. Its older-load-fault case checks
 both the return stack and the architectural state of a younger indirect call
-discarded by the trap. `debug_openocd_test` runs
+discarded by the trap. The branch fall-through test watches both ROB allocation
+and retirement ports for paired arithmetic, load, store and illegal instructions.
+It checks both outcomes and steps a branch with a younger store.
+`debug_openocd_test` runs
 OpenOCD and GDB sessions through `remote_bitbang`, `cache_counters_openocd`
 reads the cache profiling counters that way with `fpga/debug/cache_counters.py`,
 and `hw_debug_check_openocd` runs the debug-port check and confirmation

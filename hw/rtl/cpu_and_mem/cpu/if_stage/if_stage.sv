@@ -1716,25 +1716,30 @@ module if_stage #(
       input logic p_btb_taken, input logic p_bk_hit, input logic p_bk_comp, input logic p_bk_ret,
       input logic [BackingTargetBits-1:0] p_bk_tgt);
     parcel_t res;
-    res.parcel             = p_raw;
-    res.allows_slot2_after = p_allows_s2;
-    res.slot2_start_valid  = p_s2_start;
-    res.is_indirect        = p_indirect;
-    res.is_control         = p_ctrl;
-    res.rvc_source_hot     = p_src_hot;
-    res.rvc_bits24_20      = p_b24_20;
-    res.rvc_rs1_rest       = p_rs1_rest;
-    res.rvc_extra          = p_extra;
-    res.hw_in_win          = p_hw_idx;
-    res.fault              = p_fault;
-    res.fault_page         = p_fault_page;
-    res.bp_dir_taken       = p_dir;
-    res.btb_taken          = p_btb_taken;
-    res.backing_hit        = p_bk_hit;
+    res.parcel = p_raw;
+    // A fast prediction can truncate the push at this branch. Veto its
+    // position from the registered request, without waiting for validation.
+    // A stale prediction can cost a pair but cannot consume the target.
+    res.allows_slot2_after = p_allows_s2 ||
+        (riscv_pkg::PairBranchFallthrough && riscv_pkg::imem_cond_branch(p_raw) &&
+        !(f1_req_q.btb_taken && (f1_req_q.btb_pos == p_hw_idx)));
+    res.slot2_start_valid = p_s2_start;
+    res.is_indirect = p_indirect;
+    res.is_control = p_ctrl;
+    res.rvc_source_hot = p_src_hot;
+    res.rvc_bits24_20 = p_b24_20;
+    res.rvc_rs1_rest = p_rs1_rest;
+    res.rvc_extra = p_extra;
+    res.hw_in_win = p_hw_idx;
+    res.fault = p_fault;
+    res.fault_page = p_fault_page;
+    res.bp_dir_taken = p_dir;
+    res.btb_taken = p_btb_taken;
+    res.backing_hit = p_bk_hit;
     res.backing_compressed = p_bk_comp;
-    res.backing_return     = p_bk_ret;
-    res.backing_target     = p_bk_tgt;
-    make_parcel            = res;
+    res.backing_return = p_bk_ret;
+    res.backing_target = p_bk_tgt;
+    make_parcel = res;
   endfunction
 
   parcel_t f1_raw_p0, f1_raw_p1, f1_raw_p2, f1_raw_p3;
@@ -2064,7 +2069,7 @@ module if_stage #(
   logic [3:0] q_avail_ge_drain;
   logic [3:0][ParcelBits-1:0] q_view_raw;
   logic [3:0] q_view_last;
-  logic [3:0][3:0] q_view_ctl, q_head_ctl;
+  logic [3:0][4:0] q_view_ctl, q_head_ctl;
   logic [4:0] q_drain_hot_np, q_drain_hot_p;
   typedef struct packed {
     logic [4:0] drain_hot;
@@ -2089,7 +2094,8 @@ module if_stage #(
       .CTL_RAW_LOW(ParcelBits - 16),
       .CTL_FAULT(BackingTargetBits + 6),
       .CTL_ALLOWS_SLOT2(ParcelBits - 17),
-      .CTL_SLOT2_START(ParcelBits - 18)
+      .CTL_SLOT2_START(ParcelBits - 18),
+      .CTL_CONTROL(ParcelBits - 20)
   ) u_parcel_queue (
       .i_clk,
       .i_rst(i_pipeline_ctrl.reset),
@@ -2302,7 +2308,7 @@ module if_stage #(
   end
 
   // s2_have_bytes already implies s1_have_bytes, and s1_p.allows_slot2_after
-  // already excludes control-flow instructions (hence any BTB-taken slot 1).
+  // excludes jumps and any BTB-taken slot 1.
   // Keep pqueue_flush off the raw slot-2 qualifier so queue pop counts stay
   // decoupled from redirects.
   assign s2_valid_raw = f1_push_valid ? q_delivery_p.s2_valid : q_delivery_np.s2_valid;
@@ -2431,24 +2437,28 @@ module if_stage #(
   assign q_have_p[0]   = 1'b1;
   assign q_have_p[3:1] = q_count_ge[3:1] | f1_drain_more;
 
-  function automatic delivery_t prepare_delivery(input logic [3:0][3:0] ctl, input logic [3:0] have,
+  function automatic delivery_t prepare_delivery(input logic [3:0][4:0] ctl, input logic [3:0] have,
                                                  input logic stall, input logic trap_hold);
     delivery_t result;
     logic need_two, first_have, enable;
     logic pair_cc, pair_cn, pair_nc, pair_nn;
+    logic second_p2, second_p4;
+    // At most one control instruction per bundle, including on push bypass.
+    second_p2 = ctl[1][0] && !(ctl[0][4] && ctl[1][4]);
+    second_p4 = ctl[2][0] && !(ctl[0][4] && ctl[2][4]);
     need_two = !ctl[0][2] && !ctl[0][3];
     first_have = need_two ? have[1] : have[0];
     enable = !stall && !trap_hold;
     // Check every required parcel explicitly. This also makes pair validity
     // imply slot-1 validity for arbitrary occupancy encodings in induction.
     pair_cc = ctl[0][3] && !ctl[0][2] && ctl[0][1] &&
-        ctl[1][0] && !ctl[1][2] && ctl[1][3] && have[0] && have[1];
+        second_p2 && !ctl[1][2] && ctl[1][3] && have[0] && have[1];
     pair_cn = ctl[0][3] && !ctl[0][2] && ctl[0][1] &&
-        ctl[1][0] && !ctl[1][2] && !ctl[1][3] && !ctl[2][2] && have[0] && have[1] && have[2];
+        second_p2 && !ctl[1][2] && !ctl[1][3] && !ctl[2][2] && have[0] && have[1] && have[2];
     pair_nc = !ctl[0][3] && !ctl[0][2] && !ctl[1][2] && ctl[0][1] &&
-        ctl[2][0] && !ctl[2][2] && ctl[2][3] && have[0] && have[1] && have[2];
+        second_p4 && !ctl[2][2] && ctl[2][3] && have[0] && have[1] && have[2];
     pair_nn = !ctl[0][3] && !ctl[0][2] && !ctl[1][2] && ctl[0][1] &&
-        ctl[2][0] && !ctl[2][2] && !ctl[2][3] && !ctl[3][2] &&
+        second_p4 && !ctl[2][2] && !ctl[2][3] && !ctl[3][2] &&
         have[0] && have[1] && have[2] && have[3];
     result.s1_valid = !trap_hold && first_have;
     result.s2_valid = !trap_hold && (pair_cc || pair_cn || pair_nc || pair_nn);
@@ -2582,10 +2592,9 @@ module if_stage #(
   assign o_tage_slot_valid[1] = s2_tage_cov;
   assign o_tage_slot_lookup = s1_tage_lookup;
   assign o_tage_slot_lookup_2 = s2_tage_lookup;
-  // When slot 2 is valid, slot 1 is non-control-flow, so any branch/jump in
-  // the bundle belongs to slot 2's window. Use s2_valid_raw so pqueue_flush
-  // does not drive the 64-bit lookup history bus (bubbles are ignored by PD).
-  assign o_tage_lookup_hist = s2_valid_raw ? s2_m.itt_hist : s1_m.itt_hist;
+  // The control instruction owns the lookup history across window boundaries.
+  // Bubbles are ignored by PD, keeping pqueue_flush off the history bus.
+  assign o_tage_lookup_hist = (s2_valid_raw && !q_view_ctl[0][4]) ? s2_m.itt_hist : s1_m.itt_hist;
   assign o_itt_slot_lookup = s1_itt_lookup;
   assign o_itt_slot_lookup_2 = s2_itt_lookup;
   assign o_itt_hit[0] = s1_itt_hit;
@@ -2618,10 +2627,11 @@ module if_stage #(
   assign kill_s1_native_serialize = !s1_fault && !s1_comp && !s1_p.is_control &&
       !s1_p.allows_slot2_after;
   assign kill_s1_comp_ctrl = !s1_fault && s1_comp && s1_p.is_control;
-  assign kill_class               = !s1_fault && q_view_ctl[0][1] &&
+  assign kill_class = !s1_fault && !s1_p.is_control && q_view_ctl[0][1] &&
       s2_have_bytes && !s2_fault && !(s1_comp ? q_view_ctl[1][0] : q_view_ctl[2][0]);
-  assign kill_window_limit = !s1_fault && q_view_ctl[0][1] && !s2_have_bytes;
-  assign kill_transient = s1_fault || (q_view_ctl[0][1] && s2_have_bytes && s2_fault);
+  assign kill_window_limit = !s1_fault && !s1_p.is_control && q_view_ctl[0][1] && !s2_have_bytes;
+  assign kill_transient = s1_fault ||
+      (!s1_p.is_control && q_view_ctl[0][1] && s2_have_bytes && s2_fault);
 
   riscv_pkg::if_width_events_t width_events_q;
   always_ff @(posedge i_clk) begin
@@ -2788,7 +2798,7 @@ module if_stage #(
 
   initial begin
     parcel_t control_probe;
-    logic [4:0] projected;
+    logic [5:0] projected;
     if ($bits(check_parcel) != ParcelBits)
       $fatal(
           1, "if_stage: ParcelBits (%0d) != $bits(parcel_t) (%0d)", ParcelBits, $bits(check_parcel)
@@ -2801,7 +2811,7 @@ module if_stage #(
       control_probe = parcel_t'(~(ParcelBits'(1) << bit_idx));
       projected = u_parcel_queue.project_ctl({1'b0, control_probe});
       p_control_projection_layout :
-      assert (projected[4:1] == {control_probe.parcel[1:0] != 2'b11,
+      assert (projected[5:1] == {control_probe.is_control, control_probe.parcel[1:0] != 2'b11,
           control_probe.fault, control_probe.allows_slot2_after, control_probe.slot2_start_valid})
       else $fatal(1, "if_stage: queue control offsets disagree with parcel_t");
     end
@@ -2865,12 +2875,10 @@ module if_stage #(
           )) begin
         p_if_slot1_size_matches_raw_parcel :
         assert (o_from_if_to_pd.sel_compressed == (o_from_if_to_pd.raw_parcel[1:0] != 2'b11));
-        p_if_slot2_follows_non_control_slot1 :
-        assert ((o_from_if_to_pd.raw_parcel[1:0] != 2'b11) ? !riscv_pkg::imem_compressed_control(
-            o_from_if_to_pd.raw_parcel
-        ) : !riscv_pkg::imem_native_control(
-            o_from_if_to_pd.effective_instr[6:0]
-        ));
+        p_if_single_control :
+        assert (!s1_p.is_control || (riscv_pkg::imem_cond_branch(
+            s1_p.parcel
+        ) && !s1_btb_taken && !s2_p.is_control && (o_tage_lookup_hist == s1_m.itt_hist)));
       end
       if (!o_from_if_to_pd_2.sel_nop && !$isunknown(
               {o_from_if_to_pd_2.sel_compressed, o_from_if_to_pd_2.raw_parcel[1:0]}
@@ -3131,6 +3139,11 @@ module if_stage #(
       f_if_slot2_itt_payload_exact :
       assert ({o_itt_target[1], o_itt_slot_lookup_2} == (s2_p.hw_in_win[1] ?
           {s2_m.itt_target[1], s2_m.itt_w1} : {s2_m.itt_target[0], s2_m.itt_w0}));
+      if (!o_from_if_to_pd_2.sel_nop) begin
+        f_if_single_control : assert (!(s1_p.is_control && s2_p.is_control));
+        f_if_history_owner :
+        assert (o_tage_lookup_hist == (s1_p.is_control ? s1_m.itt_hist : s2_m.itt_hist));
+      end
       f_if_slot2_tage_cov_exact :
       assert (o_tage_slot_valid[1] == (s2_p.hw_in_win[1] ? s2_m.tage_cov[1] : s2_m.tage_cov[0]));
       f_if_slot2_tage_lookup_exact :
@@ -3200,6 +3213,10 @@ module if_stage #(
              !o_from_if_to_pd_2.sel_compressed && o_from_if_to_pd_2.is_cond_branch &&
              o_from_if_to_pd_2.tage_valid);
       cover (!o_from_if_to_pd_2.sel_nop && s2_uses_meta1);
+      cover (!o_from_if_to_pd_2.sel_nop && s2_uses_meta1 && s1_p.is_control &&
+             riscv_pkg::imem_cond_branch(
+          s1_p.parcel
+      ) && s1_m.itt_hist != s2_m.itt_hist);
       cover (!o_from_if_to_pd_2.sel_nop && i_pipeline_ctrl.stall);
     end
   end

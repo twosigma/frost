@@ -545,17 +545,18 @@ for as long as that entry stays.
 
 IF pairs two instructions only when all of these hold:
 
-- Slot 1 is not control flow (a branch, JAL, JALR, or a compressed form of
-  one) and not a native SYSTEM, MISC-MEM, or AMO instruction (CSR accesses,
+- Slot 1 can be a conditional branch when the fetch path is sequential
+  and slot 2 is not control flow. Jumps always end a bundle.
+- Slot 1 is not a native SYSTEM, MISC-MEM, or AMO instruction (CSR accesses,
   ECALL, EBREAK, xRET, WFI, SFENCE.VMA, FENCE, FENCE.I, and atomics including
   LR/SC). The Zimop may-be-operations (SYSTEM with funct3 100) are the
   exception: they write zero to rd and touch no other state, so they pair
   like an integer instruction, in either slot.
 - Slot 2 is not a native SYSTEM (other than a may-be-operation), MISC-MEM,
   AMO, FP-compute (OP-FP or fused multiply-add) or vector instruction (OP-V, OP-VE,
-  or LOAD-FP and STORE-FP with a vector width). It may be a branch or jump:
-  the fast BTB (for any halfword in the window), the tagged direction predictor
-  (through a PD redirect), or the backing BTB can predict it, while the bimodal
+  or LOAD-FP and STORE-FP with a vector width). After a non-control
+  instruction it may be a branch or jump. The fast BTB, tagged direction
+  predictor and backing BTB can predict control flow in slot 2. The bimodal
   fallback covers slot 1 only.
 - Enough parcels are available in `fetch_parcel_queue` (including zero-cycle
   empty and partial bypass from the arriving F1 window) to cover both
@@ -565,6 +566,14 @@ IF pairs two instructions only when all of these hold:
 - Neither slot 1 nor slot 2 carries a fetch fault (a faulting slot 2 is
   deferred and emitted alone as slot 1 on the next cycle so the fault attaches
   to the right PC).
+
+With `riscv_pkg::PairBranchFallthrough` enabled (the default), IF adds
+conditional branches to the static pairing rules when assembling parcels.
+A fast taken prediction at the branch position keeps the branch alone, even
+if PD later redirects to the fall-through. Otherwise IF can deliver the
+sequential instruction with the branch. The branch keeps its own window's
+lookup history. If PD predicts taken, it turns slot 2 into a bubble before
+ID and redirects fetch. Only a not-taken prediction keeps both instructions.
 
 A CSR instruction reads and writes its CSR at commit, and its CDB broadcast
 carries only its write operand, so dispatch holds everything younger until the
@@ -582,8 +591,10 @@ instructions so that at most one reaches the ROB per cycle; the next bundle
 takes them as slot 1.
 
 Dispatch treats a bundle as a unit: slot 2 fires only with slot 1, and if slot
-2 lacks a resource the whole bundle waits. Because slot-1 control flow ends a
-bundle, a cycle allocates at most one branch checkpoint. The
+2 lacks a resource the whole bundle waits. A pair can contain at most one
+control instruction, which owns the checkpoint. A slot-1 branch saves the
+map before slot 2's rename so a taken misprediction discards the partner's
+result. The
 [dispatch README](tomasulo/dispatch/README.md) has the resource checks, and
 the [ROB README](tomasulo/reorder_buffer/README.md) covers two-wide commit.
 

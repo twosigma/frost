@@ -143,6 +143,17 @@ package riscv_pkg;
     end
   endfunction
 
+  // IF may offer a sequential successor to PD behind a conditional branch.
+  // Keep the stored sideband independent of prediction and of this switch.
+  localparam bit PairBranchFallthrough = 1'b1;
+
+  function automatic logic imem_cond_branch(input logic [15:0] parcel);
+    begin
+      imem_cond_branch = ((parcel[6:0] == 7'b1100011) && (parcel[14:13] != 2'b01)) ||
+          ((parcel[1:0] == 2'b01) && (parcel[15:14] == 2'b11));
+    end
+  endfunction
+
   // Native serializing class, which never pairs in a fetch bundle: SYSTEM
   // except funct3=100 (Zimop), MISC-MEM, and AMO. The first parcel contains
   // both the opcode and funct3, including instructions spanning words.
@@ -155,8 +166,7 @@ package riscv_pkg;
     end
   endfunction
 
-  // Native control flow: BRANCH, JAL, JALR.  A control-flow slot-1
-  // terminates its bundle (mirrors the compressed-control exclusion).
+  // Native control flow: BRANCH, JAL, JALR.
   function automatic logic imem_native_control(input logic [6:0] opcode);
     begin
       imem_native_control = (opcode == 7'b1100011) ||  // OPC_BRANCH
@@ -828,8 +838,9 @@ package riscv_pkg;
           is_vector_mem(word[6:0], word[14:12]);
       native_fp_compute_hi = imem_native_fp_compute(word[22:16]) ||
           is_vector_mem(word[22:16], word[30:28]);
-      // Control flow terminates the bundle; serializing instructions cannot
-      // pair. CSR results are read at commit, while the CDB carries only the
+      // Static pairing excludes all control flow. IF adds conditional branches
+      // only on the sequential path. Serializing instructions cannot pair.
+      // CSR results are read at commit, while the CDB carries only the
       // write operand, so a slot-2 partner could bypass the CSR dispatch hold.
       // Native slot 1 pairs via NEXT_LO/NEXT_HI; FP compute can use slot 1.
       allows_slot2_after_lo =
@@ -3487,7 +3498,7 @@ package riscv_pkg;
     // slot 2 holds the whole bundle. Multiple capacity checks may fail together.
     logic slot2_present;          // Real slot-2 instruction at the dispatch input
     logic slot2_fp_serialized;    // Slot-2 targets FP_RS (FP compute never dispatches as slot-2)
-    logic slot2_block_s1_branch;  // Slot-2 refused: slot-1 is a branch/jump (bundle terminates)
+    logic slot2_block_s1_branch;  // Slot-2 refused by the control-flow pairing rule
     logic slot2_block_rob_full2;  // Slot-2 refused: no ROB room for 2
     logic slot2_block_rs_full2;   // Slot-2 refused: slot-2's RS room check failed
     logic slot2_block_lsq_full2;  // Slot-2 refused: LQ/SQ room check for slot-2 failed
