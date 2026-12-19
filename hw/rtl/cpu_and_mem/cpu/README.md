@@ -944,16 +944,28 @@ NC memory reads can issue immediately and replay on return from a trap or
 debug halt. Both scalar queues hold NC/IO accesses behind every older live vector memory
 owner, including a cached backing range with a different PPN. Younger vector
 entries do not hold an older scalar access.
-Alias stores retire after their bus response; NC/IO low-BRAM stores
-are buffered and can retire before their response. Device registers retain
-the full device mechanism regardless of PBMT. soc_top sends an
-alias access as one single-beat transfer of the real DDR address through the
-coherent DMA port, so the home probes the L1D and merges dirty data first:
-the transfer observes the cacheable copy of the same frame. Switching
+
+Store completion depends on the physical region. DDR alias stores wait for
+the bus response. With `CACHE_NORMAL_MEMORY` enabled, plain scalar NC and IO
+stores to write-through BRAM can retire before the response. A late SLVERR
+or DECERR stops the hart with a sticky fatal error at the physical address.
+The adapter retains the write and a following fence cannot retire. Stores to
+the debug pages and physical devices remain precise regardless of PBMT.
+
+Each DDR alias access bypasses the hart's private data caches. The SoC sends
+a single AXI beat at the real DDR address and original access size through
+the coherent DMA port. The home probes L1D and merges dirty data.
+The bridge translates `AxCACHE=0000` into the `non_alloc` placement hint.
+A streaming miss installs the line in L2 way 0
+unless a new hit pins that way in the same set and a retry uses normal
+replacement. A hit can use any resident way. Two loads separated by
+`fence iorw, iorw` each reach the home, but only the first needs an external
+DDR read if it fills a cold line that stays resident. Switching
 between cacheable and uncached views requires the Svpbmt sequence
 `fence iorw, iorw; cbo.flush; fence iorw, iorw`, with the flush naming that
-location. The
-walk response carries the field (`ptw_resp_t.pbmt`); the second-level TLB
+location.
+
+The walk response carries the field (`ptw_resp_t.pbmt`). The second-level TLB
 (4 KiB array and superpage array), the DTLB and the ITLB store it and return
 it on a hit. Over low BRAM, which has no alias, the DTLB's per-entry checks
 and the walk-response checks apply the field: the page is MMIO and refuses
