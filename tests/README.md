@@ -1194,6 +1194,29 @@ and each `--seed-sweep` worker also seed DDR unless the job explicitly supplies
 the list of sweep seeds repeatable. Replay with the printed seed and the same
 job environment. IRQ sweeps build the program with each worker's own budget.
 
+The following unit targets include directed operand cases alongside their
+random traffic. Run a target normally for both, or select the new functions
+with `COCOTB_TEST_FILTER=boundaries`. For example,
+`COCOTB_TEST_FILTER=boundaries ./scripts/frost.py cocotb vec_vmu_v256 --random-seed 173`
+replays the split accesses. The directed generator uses seed `20261219` by
+default. The seed changes data, order or service timing while retaining all
+required cases. Each log reports the seed, required bins, accepted inputs
+and checked outputs. Missing, duplicate or mismatched transfers fail the run.
+For a negative control, run
+`FROST_BOUNDARY_NEGATIVE=mask ./scripts/frost.py cocotb vec_mask_unit --testcase mask_word_boundaries`.
+This flips the low bit of the observed result before comparison and must fail.
+
+| Registry targets | Directed entry points | Checks |
+|---|---|---|
+| `vec_vmu_v{128,256,512}` | `split_context_boundaries` | Overlapping loads of changing bytes, store exclusion and reload across sector, line and page boundaries |
+| `vec_integer_exec_v{128,256,512}` | `fixed_point_boundaries`, `mask_alias_boundaries` | Rounding and saturation on a single enabled or disabled lane, and masked writes across beats and registers with separate and aliased destinations |
+| `vec_mask_unit` | `mask_word_boundaries` | Counts through 512 and first-set indices through 511, including empty words and both sides of word boundaries |
+| `vec_vrf`, `vec_vrf_3w` | `row_mask_boundaries` | Consecutive same-row reads and writes with complementary and overlapping byte enables |
+| `vec_crypto_exec_v{128,256,512}`, `vec_crypto_exec_reg_v{128,256,512}` | `group_boundaries` | Zero, ones, repeated lanes, equal, complementary and opposite inputs, walking bits and SHA-2 carries |
+| `nic_rx_engine`, `nic_tx_engine` | `rx_page_boundaries`, `tx_page_boundaries` | Both descriptor layouts, immediate reuse at DONE and byte guards at page edges |
+| `async_fifo`, `dc_fifo` | `async_fifo_boundaries`, `dc_fifo_boundaries` | Reset with a full queue, stalled reads and repeated payloads straddling pointer wrap |
+| `sram_macros_*` | `sram_boundaries` | Last, first and last addresses across each tile with walking, inverted and repeated words, disabled writes and single lanes where supported |
+
 The arbitration tests hold a request through sustained competition and
 check delivery during contention or after release. Reproduce a case with
 `./scripts/frost.py cocotb <target>`. In `frost_cache_errors`, the cold fill
@@ -2189,6 +2212,13 @@ byte lanes and preserved descriptor fields in both checksum layouts, including
 the status address and mask on failed attempts and their retries. The RX and TX
 rate checks verify six 1514-byte payloads and their completions at each memory
 latency before computing bytes per cycle.
+The short-buffer cases start 1, 7 or 31 bytes before a page end. Capacities
+and lengths end one byte short, exactly there or one byte beyond. Zero is
+a bad descriptor and must generate no data request. The bench stalls each
+final data request and status for four cycles and rewrites each reusable slot
+on visible DONE, before the successful status reply. It compares both lines
+around the page boundary, the complete ring, completion flags and lengths
+and the TX stream.
 The other registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
 domain restarts, wire-side PAUSE validation during congestion, and cancellation under backpressure.
 `nic_engine` checks PARAM lifetime, IPv4 segmentation metadata and TX completion
@@ -2589,6 +2619,14 @@ load sector of the register's other bytes is still outstanding, and still
 match in-order execution. Copies through `v0` at page offsets that are not
 multiples of 32 start their first sector windows below `v0`'s first byte, so
 the window test compares negative bases; they must forward and match too.
+The directed VMU programs model the head's clipped prefix or disabled suffix
+and resume at element one. At EEW 8 the span can cross a boundary between
+elements. At EEW 16, 32 and 64 each interior byte split is exercised.
+The two loads use distinct destinations and the same active bytes. A peer
+changes those bytes after sampling each older read, delaying the older
+reply by at least 80 cycles. A store to those sectors and a subsequent
+reload must wait for conflicting traffic. The VMU receives translated
+descriptors here. Fault detection itself is checked in the head benches.
 The head-control bench additionally cancels unpublished preparation across
 span, walk and holding phases on head/configuration/privilege/interrupt/flush
 changes. It delays obsolete replies across cancellation, checks store drain
@@ -3448,7 +3486,15 @@ The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
 tails, inactive elements and saturation against an element model across SEW,
-LMUL and rounding modes. For all 39 multiply, MAC and reduction forms,
+LMUL and rounding modes. For scaling shifts and narrowing clips, the directed
+cases use source width `w`, counts 0, 1, 2, w−1, w, w+1 and 2w−1 in register
+forms and the subset that fits five bits in immediate forms. They check
+both retained parities, ties and adjacent representable remainders, signed
+and unsigned clip limits and the saturation contribution to `vxsat` for every
+`vxrm`. A one-bit shift admits only remainders zero and one. Saturating
+addition and subtraction cover both sides of the limit through SEW 64,
+including the width that cannot be a narrowing destination.
+For all 39 multiply, MAC and reduction forms,
 they check consecutive lane launches, tagged write addresses and byte
 enables, including fractional groups, restart boundaries and legal overlap.
 The `vec_engine_split_v*` tests overlap the next instruction's setup with
@@ -4873,6 +4919,7 @@ duplicate record keys across files. No shared index or merge driver is needed.
 |----------|---------|
 | `COCOTB_TEST_FILTER` | Test-function regex. The runner appends `$` to the value passed through `--testcase`. |
 | `COCOTB_RANDOM_SEED` | Random seed (set by `--random-seed`) |
+| `FROST_BOUNDARY_NEGATIVE` | Set to the directed case name in the boundary log (for example `mask`) to inject a result mismatch. |
 | `FROST_COCOTB_MEM_CONFIG` | Application memory tier (`bram` default, or `ddr`) |
 | `EXTRA_CFLAGS` | Additional firmware compiler flags. `scripts/frost.py` forwards them to the container. |
 | `FROST_RANDOM_START_SEED` | Seed string enabling random register and memory power-up state; each run prints the string and Verilator seed |

@@ -28,6 +28,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.nic.page_edges import page_bins, page_edges
 from cocotb_tests.nic.dma_model import (
     ABORT,
     DONE,
@@ -1059,3 +1060,12 @@ async def test_long_continuation_segments(dut: Any) -> None:
     assert desc_status(env.mem, RING, 3) == DONE | ERR
     assert not env.model.violations, env.model.violations
     env.stop()
+
+
+@cocotb.test()
+@cocotb.parametrize(wide=[False, True])
+async def tx_page_boundaries(dut: Any, wide: bool) -> None:
+    """Check short buffers at the end of a page and repost slots on DONE."""
+    bins = page_bins("tx", wide)
+    env = await _setup(dut, bins.seed, latency=(3, 9), status_latency=(24, 24))
+    await page_edges(dut, env, RING, BUF + 4096, False, wide, bins)

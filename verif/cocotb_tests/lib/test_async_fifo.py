@@ -26,6 +26,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
+from cocotb_tests.lib.fifo_boundaries import check_wrap
 
 DATA_MASK = (1 << 68) - 1
 TIMEOUT_CYCLES = 20_000
@@ -238,3 +239,11 @@ async def test_reset_both_sides_mid_stream(dut: Any) -> None:
         await FallingEdge(dut.o_clk)
         assert int(dut.o_valid.value) == 0, "a word from before the reset reappeared"
     await _stream(dut, 100, 0.2, 0.2, rng.getrandbits(16))
+
+
+@cocotb.test()
+async def async_fifo_boundaries(dut: Any) -> None:
+    """Exercise the high control bits on both sides of a full queue and reset."""
+    _start_clocks(dut, 3334, 6206, 1500)
+    await _reset_both(dut)
+    await check_wrap(dut, int(dut.DEPTH.value))

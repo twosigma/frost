@@ -23,7 +23,9 @@ every macro, and some others, are checked against a model of the wrapper's
 contract. A macro's read of a word written in the same cycle is undefined,
 so the traffic does that only in the memories that write whole words on one
 clock, where frost_sram_1w1r holds each write for a cycle so that such a read
-returns the old word, which the benches check.
+returns the old word, which the benches check. The separate directed run
+moves last to first to last across each tile and parks unused read ports
+away from any writes.
 
 A macro's read data settles in the second half of the cycle after the read,
 in time for the registers that the next rising edge clocks, so the benches
@@ -39,6 +41,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import RisingEdge, Timer
+from cocotb_tests.boundary import Bins, payloads
 
 CLOCK_PERIOD_NS = 10
 CYCLES = 3000
@@ -635,3 +638,126 @@ async def test_sram_macro_wrapper(dut: Any) -> None:
         f"{dut._name} holds {_macro_grid(dut)} macros, not {(rows, columns)}"
     )
     await BENCHES[dut._name](dut)
+
+
+@cocotb.test()
+async def sram_boundaries(dut: Any) -> None:
+    """Exercise tile ends with opaque words, single-lane writes and disabled writes."""
+    rows, _ = _macro_grid(dut)
+    tdp = dut._name == "tdp_bram_dc_byte_en"
+    packed = dut._name == "sdp_packed_tag_uram"
+    byte_en = dut._name == "sdp_ram_byte_en"
+    latency = int(dut.READ_LATENCY.value) if byte_en or packed else 1
+    landing = int(dut.WRITE_LATENCY.value) if byte_en else 1
+    re = None
+    we = None
+    mask = None
+    stride = 1
+    if tdp:
+        wclk, rclk = dut.i_port_a_clk, dut.i_port_b_clk
+        wa, ra = dut.i_port_a_byte_address, dut.i_port_b_byte_address
+        data, output = dut.i_port_a_write_data, dut.o_port_b_read_data
+        mask = dut.i_port_a_byte_write_enable
+        dut.i_port_b_byte_write_enable.value = Immediate(0)
+        stride = len(mask)
+        depth = 1 << int(dut.ADDR_WIDTH.value)
+    elif byte_en:
+        wclk = rclk = dut.i_clk
+        wa, ra = dut.i_waddr, dut.i_raddr
+        data, output = dut.i_wdata, dut.o_rdata
+        mask, re = dut.i_wbyte_en, dut.i_re
+        dut.i_check_enable.value = Immediate(1)
+        depth = 1 << len(wa)
+    else:
+        if hasattr(dut, "i_clk"):
+            wclk = rclk = dut.i_clk
+            dut.i_bulk_clear.value = Immediate(0)
+        else:
+            wclk, rclk = dut.i_write_clock, dut.i_read_clock
+        wa, ra = dut.i_write_address, dut.i_read_address
+        data, output = dut.i_write_data, dut.o_read_data
+        we = dut.i_write_enable
+        re = getattr(dut, "i_read_enable", None)
+        if packed:
+            mask = dut.i_write_word_mask
+            stride = len(mask)
+        depth = (1 << len(wa)) // (stride if packed else 1)
+    for control in (re, we, mask):
+        if control is not None:
+            control.value = Immediate(0)
+    # Park continuously reading ports on an unused address before each
+    # write. In particular neither port reads a word being written by the
+    # opposite clock, including the macro's falling-edge write interval.
+    ra.value = Immediate(stride)
+    lanes = len(mask) if mask is not None else 1
+    all_lanes = (1 << lanes) - 1
+    width = len(data)
+    tile = depth // rows
+    addresses = [
+        a
+        for base in range(0, depth, tile)
+        for a in (base + tile - 1, (base + tile) % depth, base + tile - 1)
+    ]
+    assert 1 not in addresses
+    # Every payload visits both sides, with a separate pass over lane masks.
+    count = 5 + 2 * width
+    schedule = [(i, all_lanes) for i in range(count)]
+    schedule += [(1, 0)]
+    if lanes > 1:
+        # Start from known ones so each zeroed lane must change.
+        schedule += [(1, all_lanes)]
+        schedule += [(0, 1 << i) for i in range(lanes)]
+    keys = [
+        (step, pos) for step in range(len(schedule)) for pos in range(len(addresses))
+    ]
+    bins = Bins(dut._name, keys)
+    words = payloads(width, bins.rng)
+    assert len(words) == count
+    memory: dict[int, int] = {}
+    read_period = 6.4 if dut._name == "sdp_block_ram_dc" else CLOCK_PERIOD_NS
+    Clock(rclk, read_period, unit="ns").start()
+    if wclk is not rclk:
+        period = CLOCK_PERIOD_NS if read_period == 6.4 else 4 * CLOCK_PERIOD_NS
+        Clock(wclk, period, unit="ns").start()
+    await _start_cycle(wclk)
+    for step, pos in keys:
+        address = addresses[pos]
+        index, enable = schedule[step]
+        word = words[index]
+        # Invert the first word across the tile boundary. Return to the
+        # last word with writes disabled, so an address alias is observable.
+        if pos % 3:
+            word ^= (1 << width) - 1
+        if pos % 3 == 2:
+            enable = 0
+        wa.value = address * stride
+        data.value = word
+        if we is not None:
+            we.value = int(bool(enable))
+        if mask is not None:
+            mask.value = enable
+        await _start_cycle(wclk)
+        if we is not None:
+            we.value = 0
+        if mask is not None:
+            mask.value = 0
+        for _ in range(landing):
+            await _start_cycle(wclk)
+        value = sum(word << (i * width) for i in range(lanes)) if packed else word
+        merged = _merge(memory.get(address), value, enable, lanes, len(output) // lanes)
+        assert merged is not None
+        memory[address] = merged
+        ra.value = address * stride
+        if re is not None:
+            re.value = 1
+        await _start_cycle(rclk)
+        bins.accept((step, pos))
+        if re is not None:
+            re.value = 0
+        ra.value = stride
+        for _ in range(latency - 1):
+            await _start_cycle(rclk)
+        await _sample_point(read_period)
+        bins.check((step, pos), int(output.value), merged)
+        await _start_cycle(wclk)
+    bins.report()
