@@ -35,7 +35,8 @@
  *      has the same 27-bit page number; a noncanonical first page with that
  *      number page-faults too.
  * It then times warm same-page forms at e32, m1 and VLMAX, translated and bare,
- * five back-to-back instructions per measurement, and prints BENCH lines.
+ * five back-to-back instructions per measurement. The real-program observer
+ * checks the page walks and the complete set of 16 BENCH lines.
  * At VLEN 256 it also runs masked fault-only-first, strided, indexed, whole-
  * register and mask loads at the canonical boundary in S mode, with traps in M.
  */
@@ -194,6 +195,20 @@ static void setup_sv39(void)
 /* Register operands: %0 base, %1 stride or unused, v16.. indices, v8.. data. */
 #define RUN_S(insn_asm, base, arg)                                                                 \
     __asm__ volatile(MPRV_S_ON insn_asm "\n" MPRV_OFF : : "r"(base), "r"(arg) : "t1", "memory")
+
+/* Record the PC outside MPRV without changing the base/stride operands. */
+#define FAULT_S(insn_asm, base, arg)                                                               \
+    do {                                                                                           \
+        unsigned long pc_;                                                                         \
+        VT_EQ(vt_trap_count, 0, "setup before expected page fault");                               \
+        vt_trap_clear();                                                                           \
+        __asm__ volatile("lla t1, 1f\n sd t1, 0(%2)\n" MPRV_S_ON "1: " insn_asm "\n" MPRV_OFF      \
+                         :                                                                         \
+                         : "r"(base), "r"(arg), "r"(&pc_)                                          \
+                         : "t1", "memory");                                                        \
+        VT_EQ(vt_trap_count, 1, "one page fault");                                                 \
+        VT_EQ(vt_trap_epc, pc_, "page fault pc");                                                  \
+    } while (0)
 
 #define VLSE32 ".insn r 0x07, 6, 0x05, x8, %0, %1"
 #define VSSE32 ".insn r 0x27, 6, 0x05, x8, %0, %1"
@@ -452,12 +467,13 @@ static void test_pte_changes(void)
     load_indices(idx, 4, 8);
     load_v8(0x77);
     vset_e32(4);
-    vt_trap_clear();
-    RUN_S(VLUXEI(7), VA_BASE, 0);
+    FAULT_S(VLUXEI(7), VA_BASE, 0);
     VT_EQ(vt_trap_count, 1, "invalid PTE faults once");
     VT_EQ(vt_trap_cause, CAUSE_LOAD_PAGE, "invalid PTE load page fault");
     VT_EQ(vt_trap_vstart, 3, "invalid PTE faults at element 3");
     VT_EQ(vt_trap_tval, va[3], "invalid PTE xtval");
+    check_load("before invalid PTE retry", va, 3, 1, 0x77);
+    VT_EQ(vt_trap_count, 1, "fault register readback");
     /* Make the leaf valid with a store and no fence, then retry from vstart. */
     l0[6] = PTE_PPN(FRAMES + 6u * 4096u) | PTE_RW;
     vt_trap_clear();
@@ -478,10 +494,10 @@ static void test_pte_changes(void)
     check_store("store before permission change", va, n, 1, 0x13);
     l0[3] = PTE_PPN(FRAMES + 3u * 4096u) | PTE_V | PTE_R | PTE_A;
     sfence();
-    vt_trap_clear();
     load_v8(0x24);
     vset_e32(n);
-    RUN_S(VSSE32, va[0], 8);
+    FAULT_S(VSSE32, va[0], 8);
+    VT_EQ(vt_trap_tval, va[0], "lost write permission xtval");
     VT_EQ(vt_trap_cause, CAUSE_STORE_PAGE, "store after write removed page-faults");
     VT_EQ(vt_trap_vstart, 0, "store after write removed faults at element 0");
     int untouched = 1;
@@ -492,8 +508,19 @@ static void test_pte_changes(void)
                 untouched = 0;
         }
     VT_TRUE(untouched, "store after write removed writes nothing");
+    dump_v8(g_dump);
+    for (unsigned long i = 0; i < vt_vlenb(); i++)
+        VT_EQ(g_dump[i], (uint8_t) (0x24u + 3u * i), "permission fault preserves store source");
     l0[3] = PTE_PPN(FRAMES + 3u * 4096u) | PTE_RW;
     sfence();
+    VT_EQ(vt_trap_count, 1, "permission fault readback");
+    vt_trap_clear();
+}
+
+static void check_preserved(unsigned start, unsigned end, uint8_t seed)
+{
+    for (unsigned i = start; i < end; i++)
+        VT_EQ(g_dump[i], (uint8_t) (seed + 3u * i), "undisturbed fault bytes");
 }
 
 /* 5-6. Svpbmt NC fallback, and the canonical boundary. */
@@ -509,20 +536,32 @@ static void test_nc_and_canonical(void)
      * 0x3f_ffff_fffc straddles into 0x40_0000_0000. */
     uint64_t can[2] = {VA_HIGH + 0x10u, VA_TOP + 0xFFCu};
     load_indices(can, 2, 8);
+    load_v8(0xd3);
     vset(2, VT_VTYPE(VT_E64, VT_M1, 0));
-    vt_trap_clear();
-    RUN_S(".insn r 0x07, 7, 0x03, x8, %0, x16", 0ul, 0);
+    FAULT_S(".insn r 0x07, 7, 0x03, x8, %0, x16", 0ul, 0);
     VT_EQ(vt_trap_cause, CAUSE_LOAD_PAGE, "noncanonical second page faults");
     VT_EQ(vt_trap_vstart, 1, "noncanonical second page faults at element 1");
     VT_EQ(vt_trap_tval, 0x4000000000ul, "noncanonical second page xtval is its base");
+    dump_v8(g_dump);
+    for (unsigned b = 0; b < 8; b++)
+        VT_EQ(g_dump[b], pat(pa_of(VA_HIGH + 0x10u + b)), "canonical prefix");
+    check_preserved(8, vt_vlenb(), 0xd3);
+    VT_EQ(vt_trap_count, 1, "canonical fault readback");
+    vt_trap_clear();
     uint64_t can0[2] = {VA_HIGH + 0x10u, 0x4000000010ul};
     load_indices(can0, 2, 8);
+    load_v8(0xd3);
     vset(2, VT_VTYPE(VT_E64, VT_M1, 0));
-    vt_trap_clear();
-    RUN_S(".insn r 0x07, 7, 0x03, x8, %0, x16", 0ul, 0);
+    FAULT_S(".insn r 0x07, 7, 0x03, x8, %0, x16", 0ul, 0);
     VT_EQ(vt_trap_cause, CAUSE_LOAD_PAGE, "noncanonical first page faults");
     VT_EQ(vt_trap_vstart, 1, "noncanonical first page faults at element 1");
     VT_EQ(vt_trap_tval, 0x4000000010ul, "noncanonical first page xtval is the address");
+    dump_v8(g_dump);
+    for (unsigned b = 0; b < 8; b++)
+        VT_EQ(g_dump[b], pat(pa_of(VA_HIGH + 0x10u + b)), "canonical prefix");
+    check_preserved(8, vt_vlenb(), 0xd3);
+    VT_EQ(vt_trap_count, 1, "canonical fault readback");
+    vt_trap_clear();
 }
 
 /* Five back-to-back instructions, translated (mprv = 1) or bare. The
@@ -541,6 +580,8 @@ static void test_nc_and_canonical(void)
 
 static void report(const char *name, uint64_t cyc)
 {
+    VT_EQ(vt_trap_count, 0, "benchmark trap count");
+    VT_TRUE(cyc >= 5 && cyc < 4000000, "five-operation duration");
     vt_puts("BENCH ");
     vt_puts(name);
     vt_puts(": ");
@@ -566,6 +607,7 @@ static void bench(void)
         unsigned long two = mprv ? VA_BASE + 4096u - 4u * n : FRAMES + 4096u - 4u * n;
         /* Warm the walker, the caches and the line clients. */
         (void) TIME5(".insn r 0x07, 6, 0x05, x8, %2, %4", base, 8l, mprv);
+        VT_EQ(vt_trap_count, 0, "warmup trap count");
         uint64_t c;
         c = TIME5(".insn r 0x07, 6, 0x05, x8, %2, %4", base, 8l, mprv);
         report(mprv ? "sv39 vlse32 stride 8 one page" : "bare vlse32 stride 8 one page", c);
@@ -593,7 +635,8 @@ static volatile unsigned long g_edge_return __attribute__((used));
 /* A fault and the success ECALL both return directly to the M-mode caller. */
 __attribute__((naked, aligned(4))) static void edge_trap(void)
 {
-    __asm__ volatile("csrr t0, mcause\n la t1, vt_trap_cause\n sd t0, 0(t1)\n"
+    __asm__ volatile("la t1, vt_trap_count\n ld t0, 0(t1)\n addi t0, t0, 1\n sd t0, 0(t1)\n"
+                     "csrr t0, mcause\n la t1, vt_trap_cause\n sd t0, 0(t1)\n"
                      "csrr t0, mepc\n la t1, vt_trap_epc\n sd t0, 0(t1)\n"
                      "csrr t0, mtval\n la t1, vt_trap_tval\n sd t0, 0(t1)\n"
                      "csrrw t0, vstart, zero\n la t1, vt_trap_vstart\n sd t0, 0(t1)\n"
@@ -604,6 +647,8 @@ __attribute__((naked, aligned(4))) static void edge_trap(void)
 static unsigned long run_s_edge_load(const char *probe, unsigned long base, unsigned long stride)
 {
     unsigned long epc = VA_EDGE_CODE + ((unsigned long) probe & 0xfffu);
+    VT_EQ(vt_trap_count, 0, "S-mode probe setup");
+    vt_trap_clear();
     VT_CSR_WRITE(mtvec, (unsigned long) &edge_trap);
     __asm__ volatile("la t0, 1f\n la t1, g_edge_return\n sd t0, 0(t1)\n"
                      "li t0, 0x1800\n csrc mstatus, t0\n"
@@ -623,10 +668,12 @@ static void check_edge_trap(const char *what,
                             unsigned long tval,
                             unsigned long vstart)
 {
+    VT_EQ(vt_trap_count, 1, what);
     VT_EQ(vt_trap_cause, cause, what);
     VT_EQ(vt_trap_epc, epc, what);
     VT_EQ(vt_trap_tval, tval, what);
     VT_EQ(vt_trap_vstart, vstart, what);
+    vt_trap_clear();
 }
 
 static void
@@ -656,9 +703,14 @@ static void test_s_address_edges(void)
     for (unsigned i = 0; i < 8; i++)
         VT_EQ(g_dump[i], 0xb7u + 3u * i, "Sv39 masked vle64ff leaves element 0 undisturbed");
 
+    check_preserved(8, 32, 0xb7);
+    load_v8(0xc5);
     vset_e32(4);
     epc = run_s_edge_load(edge_zero_stride, VA_NONCANONICAL, 0);
     check_edge_trap("Sv39 vlse32 x0", epc, CAUSE_LOAD_PAGE, VA_NONCANONICAL, 0);
+
+    dump_v8(g_dump);
+    check_preserved(0, 32, 0xc5);
 
     static const uint64_t indices[8] = {VA_BASE + 0x10u,
                                         VA_BASE + 0x38u,
@@ -677,12 +729,16 @@ static void test_s_address_edges(void)
     for (unsigned i = 0; i < 5; i++)
         check_edge_bytes("Sv39 vluxei64 elements before the fault", g_dump + i * 8u, indices[i], 8);
 
+    check_preserved(40, 64, 0x25);
     __asm__ volatile("vsetvli t0, zero, e8, m8, tu, mu\n vmv.v.i v8, 0" : : : "t0", "memory");
     vset_e32(1); /* Whole-register loads count by their encoded EEW. */
     epc = run_s_edge_load(edge_whole, VA_NONCANONICAL - 128u, 0);
     check_edge_trap("Sv39 vl8re64", epc, CAUSE_LOAD_PAGE, VA_NONCANONICAL, 16);
     __asm__ volatile("vs8r.v v8, (%0)" : : "r"(g_dump) : "memory");
     check_edge_bytes("Sv39 vl8re64 v8 through v11", g_dump, VA_NONCANONICAL - 128u, 128);
+
+    for (unsigned i = 128; i < 256; i++)
+        VT_EQ(g_dump[i], 0, "vl8re64 preserved bytes");
 
     load_v8(0x6a);
     vset(64, VT_VTYPE(VT_E8, VT_M2, 0));
@@ -691,12 +747,14 @@ static void test_s_address_edges(void)
     dump_v8(g_dump);
     check_edge_bytes("Sv39 vlm bytes before the fault", g_dump, VA_NONCANONICAL - 4u, 4);
 
+    check_preserved(4, 32, 0x6a);
     load_v8(0x87);
     vset_e32(2);
     epc = run_s_edge_load(edge_straddle, VA_TOP - 2u, 4096u);
     check_edge_trap("Sv39 vlse32 straddling element", epc, CAUSE_LOAD_PAGE, VA_NONCANONICAL, 1);
     dump_v8(g_dump);
     check_edge_bytes("Sv39 vlse32 first straddling element", g_dump, VA_TOP - 2u, 4);
+    check_preserved(4, 32, 0x87);
     vt_puts("Sv39 S-mode address edges checked\r\n");
 }
 
@@ -711,8 +769,10 @@ int main(void)
     test_pte_changes();
     test_nc_and_canonical();
     bench();
+    VT_EQ(vt_trap_count, 0, "benchmark completed without traps");
     if (vt_vlenb() == 32u)
         test_s_address_edges();
     __asm__ volatile("csrw satp, zero\n sfence.vma" ::: "memory");
+    VT_EQ(vt_trap_count, 0, "unexpected trap after benchmark");
     return vt_finish("vec_page_reuse_test");
 }

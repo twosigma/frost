@@ -306,6 +306,12 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/ram/sdp_block_ram.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/backing_btb.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),fetch_dir_4b)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/fetch_dir_4b.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),tage_predictor)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
@@ -374,6 +380,11 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/pd_stage/pd_redirect_next.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/pd_stage/pd_stage.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),instruction_type_decoder)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/id_stage/instruction_type_decoder.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),id_stage)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
@@ -410,6 +421,10 @@ else ifeq ($(TOPLEVEL),frost_cache_test_harness)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
         -f $(ROOT)/hw/rtl/lib/cache/cache.f
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),jtag_tap)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/debug/jtag_tap.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),dtm_core)
 # Debug transport module unit bench (dtmcs/dmi registers, request handshake)
@@ -461,6 +476,10 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/ram/sdp_block_ram_dc.sv \
         $(ROOT)/hw/rtl/lib/fifo/dc_fifo.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),uart_tx)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/peripherals/uart_tx.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),uart_rx)
 COMPILE_ARGS := $(ROOT)/hw/rtl/peripherals/uart_rx.sv
 VERILOG_SOURCES :=
@@ -484,6 +503,14 @@ else ifeq ($(TOPLEVEL),nic_dma_front)
 # NIC DMA front-end unit bench (entries, arbitration, refusal, drain)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/peripherals/nic/nic_dma_front.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),dma_test_engine_axi)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/axi/axil_checker.sv \
+        $(ROOT)/hw/rtl/lib/axi/axil_reg_bridge.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_source_checker.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/dma_test_engine.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/dma_test_engine_axi.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),dma_test_engine)
 COMPILE_ARGS := \
@@ -716,6 +743,10 @@ else ifeq ($(TOPLEVEL),imsic_predecode_harness)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/peripherals/imsic/imsic.f \
         $(ROOT)/hw/sim/imsic_predecode_harness.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),imsic_decode)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/peripherals/imsic/imsic_decode.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),imsic)
 # IMSIC unit bench (machine and supervisor interrupt files per hart)

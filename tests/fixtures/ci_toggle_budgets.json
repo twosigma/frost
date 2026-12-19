@@ -401,14 +401,17 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 9799,
+      "observed_seconds": 9806,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
         46152220109,
         46209746620
       ],
-      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
+      "coverage_measurements": [
+        "ci_unit_budgets.json#/coverage_measurements",
+        "ci_unit_budgets.json#/local_measurements/18"
+      ]
     },
     "Unit Tests B": {
       "observed_seconds": 9781,
@@ -465,15 +468,20 @@
     },
     "Unit Tests G": {
       "observed_seconds": 9574,
-      "coverage_measurements": "ci_unit_budgets.json#/local_measurements/11"
+      "coverage_measurements": [
+        "ci_unit_budgets.json#/local_measurements/11",
+        "ci_unit_budgets.json#/local_measurements/18"
+      ]
     },
     "Unit Tests H": {
-      "observed_seconds": 4229,
+      "observed_seconds": 4464,
       "coverage_measurements": [
         "ci_unit_budgets.json#/local_measurements/13",
         "ci_unit_budgets.json#/local_measurements/14",
         "ci_unit_budgets.json#/local_measurements/15",
-        "ci_unit_budgets.json#/local_measurements/16"
+        "ci_unit_budgets.json#/local_measurements/16",
+        "ci_unit_budgets.json#/local_measurements/17",
+        "ci_unit_budgets.json#/local_measurements/18"
       ]
     },
     "Real Programs (Vector programs, CSR ordering)": {

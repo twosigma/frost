@@ -265,9 +265,9 @@ minutes (the default engine did not finish the full-line task's last frame in
 180 minutes). The three zero-line tasks and the six grant BMCs optimize the
 combinational AIG with `dc2` before BMC3, and the grant BMCs use CaDiCaL. This
 preserves the transition relation, inputs, assumptions, assertions and depth.
-The full-line withdrawal check retained 242 assertions and took 6,298.649 seconds
-through the pinned-image runner. Its single-worker shard plans that time plus
-600 seconds of setup within a 255-minute allowance.
+The `Coherence L1D heavy 3a` job runs the full-line withdrawal check
+(`coh_l1d_withdraw_full_bmc`) alongside `coh_l1d_data2_bmc` and
+`coh_l1d_multi_data2_bmc` with two workers. The job limit is 285 minutes.
 The three grant families (`coh_l1d_control_grants_*`) and the zero-line tasks
 run across the parallel `test-formal` matrix in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), where every job's
@@ -398,10 +398,12 @@ The cover reaches its predicate at frame 4,936. Only the observer is
 conditional on `FORMAL` and `COHERENCE_ARRAY_RESET_PROMOTE`; the
 insertion-driven sampler is the production behavior.
 
-The home's 38 tasks run in three CI jobs in
+The 39 `coherence_home` tasks run in three CI jobs in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
-`Coherence home` runs 16 tasks and `Coherence home overflow` runs 17, both
-with one worker. `Coherence home fast D` runs the other five
+`Coherence home` runs 17 home tasks alongside five checks from the link,
+snapshot, store bank and local atomic targets. `Coherence home overflow`
+runs 17 home tasks, including `coh_home_cmo_cover`. Both jobs use one worker.
+`Coherence home fast D` runs the other five home tasks
 (`coh_home_control_ultra_fast_d_bmc`, `coh_home_control64_fast_d_bmc`,
 `coh_home_control_partition_fast_d_bmc`, `coh_home_control64_fast_d_cover`, and
 `coh_home_control_partition_fast_d_cover`) with two workers under the 12.0 GB
@@ -470,6 +472,8 @@ controller state. `coh_l1d_rd_match_multi_stream_prove` proves
 `p_bounded_rd_store_match` by 2-step induction with only initial reset and
 the same producer cutpoints as `coh_l1d_rd_match_multi_prove`.
 Both run alongside the BMC and cover in the `Coherence L1D streaming 8` CI shard.
+This shard also runs `coh_l1d_multi_hold_bmc` and
+`coh_l1d_zero_stream_upper_ep1_prefetch_bmc`.
 `coh_l1d_multi_prefetch_cover` uses the existing three-load training schedule
 and allows channel replies from reset. It keeps the BMC's streaming parameters
 and witnesses the exact clocked enable of each assertion within the same bound,
@@ -1594,30 +1598,32 @@ StoreConditional then keeps W blocked when DMA releases its slot, so its
 `ProbeRead` absorbs the same-sector writeback before `GrantM`.
 
 Opening undefined values with `free_undefined.ys` adds per-RAM free inputs
-that lengthen the boundary tasks. The regression tasks are grouped into
-subsystem-balanced CI jobs in the `test-formal` matrix of
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) so every task
-executes in exactly one shard with `workers` in `1..4`. The exact shard
-filters, worker counts, and job limits live in `.github/workflows/ci.yml`,
-and every per-task measurement and parallel-calibrated limit lives in
-[`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/),
-`formal/*.sby`, and `tests/test_run_formal.py`.
+that lengthen the boundary tasks. The `test-formal` matrix in
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) assigns each case
+to exactly one job. Shard names stay stable for reuse and memory uploads.
+The filters can group independent tasks from several subsystems.
+`Coherence L1D heavy 1b` runs the store-boundary task
+`bmc_load_same_probe_launch` alongside two L1D checks.
+`Coherence L1D heavy 2a` runs two store-boundary tasks,
+`bmc_four_control` and `bmc_intervening_other_flow_w1`.
 
-Every formal matrix entry declares `workers` (`1..4`, default `1`) and
-`budget_convention: allowances` or `budget_convention: measured` in
-`.github/workflows/ci.yml`, ordered longest-first by hosted duration or by an
-estimate for a new or rebalanced shard (`tests/fixtures/ci_hosted_job_seconds.json`).
-Formal jobs run independent pytest tasks via `tests/ci_parallel.py formal`,
-ordered longest-first and capped at a 12.0 GB concurrent recorded-peak memory
-budget (leaving 4 GB headroom on a 16 GB hosted runner; tasks without a
-recorded `memory_peak_bytes` or above 12.0 GB run alone). A shard declares
-`workers > 1` only when every task in it has a recorded `memory_peak_bytes`;
-all other formal shards run at `workers: 1` with 2.2x planned wall time under
-the 360-minute job cap. Coherence L1D jobs with more than one task keep
-`timeout_minutes` at or below 330, so a slower measurement can raise one without
-another split; a single-task job follows its task's allowance. Larger groups
-split while preserving every task and its recorded margin. The write buffer's
-depth-20 task runs alone. The fast shard check collects the workflow's actual test
+Each entry declares its filter, job limit, `workers` (`1..4`) and
+`budget_convention` (`allowances` or `measured`). The matrix lists jobs by
+decreasing estimated duration from `tests/fixtures/ci_hosted_job_seconds.json`.
+The cold task plan includes setup and rounds up to whole seconds for ordering.
+Jobs with the same selection and worker count as the reference matrix use the
+larger of that estimate and the reference duration. Ties follow reference
+matrix order. Task limits come from `formal/*.sby` and `tests/test_run_formal.py`.
+
+`tests/ci_parallel.py formal` keeps pytest collection order with one worker.
+With several workers it picks the longest waiting task that fits the 12.0 GB
+concurrent memory budget, leaving 4 GB on a 16 GB hosted runner. A task with
+no recorded peak or a peak above 12.0 GB runs alone. Parallel jobs require a
+peak for every task. Each job allows at least 2.2 times its planned wall time
+within 360 minutes. Coherence L1D jobs with several tasks have a 330-minute
+cap. The write buffer's depth-20 task runs alone.
+
+The fast shard check collects the workflow's actual test
 command and checks every selected proof, mutation and installed-tool check. The
 [measurement fixture](../tests/fixtures/ci_formal_budgets/) contains the
 machine-readable per-case records, with sources. Every collected case needs a
@@ -1628,7 +1634,7 @@ by the empirically calibrated 4-CPU contention factors in `tests/ci_formal.py`
 (`1.00x`, `1.10x`, `1.28x`, `1.45x` for 1 to 4 workers). Missing declarations,
 missing measurements, stale cases, limits below 2.2 times the parallel-load
 measurement, job timeouts below 2.2 times the measured wall
-time, `workers > 1` shards missing `memory_peak_bytes` on any task, unusable
+time, `workers > 1` shards missing a recorded peak on any task, unusable
 task allowances, and equality at the 80% boundary all fail the
 fast suite. Summed plans charge the runner allowance, including its fallback,
 even when an inner SBY timeout is shorter. The margin check uses the smaller of
@@ -1686,10 +1692,10 @@ Older artifacts counted overlap at the 0.2 s memory samples and can undercount
 brief overlaps. The importer requires `--allow-lower` to lower an existing
 value (integer or float), skips tasks with no measurement file, and prints how
 many tasks gained, raised or kept a record and how many of the fixtures now
-have one. A shard can declare
-`workers > 1` once every task in it has a record; the shards that already do
-(for example `Coherence L1D home premises` and `Coherence grant history`) are
-unchanged.
+have one. The scheduler uses the largest `memory_peak_bytes` or `peak_bytes`
+from the task record and its retained observations. A shard can declare
+`workers > 1` only if every task has a recorded peak and the plan respects
+the concurrent memory cap and the task and job margins.
 
 The recorded plans combine fresh CI call durations with successful local
 container receipts for new and updated proofs. The merged-source receipts
@@ -1800,8 +1806,9 @@ with no issue. Channel stalls and store data remain independent of that
 choice. The four-record tasks each have a limit of at most 15,840 seconds.
 CI runs the four store 2 windows on two workers in `Store boundary 2d`.
 The plan uses the measured store 2 times above with the two-worker
-contention factor and 600 seconds for setup. `Store boundary 2b` runs
-`bmc_amo_other` alone at its original depth of 140.
+contention factor and 600 seconds for setup. `Store boundary 2b` uses two
+workers for `bmc_amo_other` at depth 140 and the two store 0 windows
+`bmc_four_value_0_w2` and `bmc_four_value_0_w0`.
 
 `Store boundary 1c` checks the AMO home completion in two depth-140 tasks.
 `bmc_amo_other_home_id` checks the requester, transaction ID and address
@@ -2168,6 +2175,20 @@ bounds in place when promoting a companion into its registered target.
 
 ### Fetch and branch prediction
 
+Use `./scripts/frost.py formal --target decode_targets` for the RV64
+arithmetic checks and `./scripts/frost.py formal --target if_direction_payload`
+for the stall capture checks. Both run in **Other tasks**. The two
+`decode_targets` tasks and the `if_direction_payload` cover search have
+90-second limits. The [measurements](../tests/fixtures/ci_formal_budgets/sources/local-decode-targets.json)
+include both the solver times and the wall time of each target.
+
+Two helpers remain in source lists without a production instance.
+`pd_redirect_next_equiv` checks the standalone `pd_redirect_next` and the
+frozen PD reference uses its own copy. Live `pd_stage` registers candidates
+before selecting the redirect. Live `if_stage` carries the F0 prediction
+through F1 and the parcel queue. The `pd_stage` and `if_stage`
+[cocotb benches](../tests/README.md) check these paths independently.
+
 The composed PD/ID payload transition check runs with
 `./scripts/frost.py run python3 formal/check_pd_payload_equivalence.py`.
 It permits changed PD payload and ID payload to differ only while their own
@@ -2284,6 +2305,7 @@ state accounting, source snapshots, and negative-control counterexamples under
 | --- | --- |
 | `btb_invalidate_hold` | Unbounded induction over decoupled `if_stage` and `fetch_btb_2w` (at `BTB_INDEX_BITS=2` with arbitrary over-approximating RAM reads) with arbitrary updates and lookups: `i_btb_invalidate` holds `btb_invalidate_active` high for four cycles, clears both even and odd valid-bit banks, and forces all lookups to miss even when updates arrive before or during every cycle of the hold; covers witness dropped updates on all four hold cycles and a post-hold update installing |
 | `backing_btb` | At 8 entries in two and four ways, with arbitrary lookups, packets, updates, refreshes and resets after an initial reset: each slot's hit, size, return type and target equal a lookup of a mirror of the sets at the slot's own PC, so both lookup images and the update array match every write, image 1 one set ahead; a slot 2 in the word after the last set and every read during reset or the sweep miss; a request in stage B holds its set's current value and one in stage C its current entries; a refresh changes only replacement state; and every cleared set holds each valid tag once. The `prove` and `prove_four_way` tasks prove all 23 assertions (including lookup and update RAM equivalence against the shadow mirror) for all reachable states on the real RAMs with `abc pdr`, alongside `cover` and `cover_four_way` (including `c_prove_stage_b_mirror_hit`). The `size_select` tasks (one step, two and four ways, no reset qualifier) check that slot 2's hit, size, return type and target, formed for each size of slot 1 and selected by the packet's size, equal the single reduction over the ways at slot 2's halfword that they replace, and that each size's return type and target equal that reduction at that size, for every value of the tag, payload and request registers and every packet. A fetch redirect drops both the outstanding read and the held read. |
+| `decode_targets` | Depth-2 proof and cover search with no assumptions. Eleven assertions compare `immediate_decoder` with signed field extraction from a free instruction, `branch_target_precompute` with full-width B, J, U and fault-address sums and prediction selection, and `pd_target_high_precompute` with the high bits of PC plus or minus 8 KiB. The adders also accept independent free operands. Nine witnesses exercise negative fields, both directions of address wrap for branches and jumps, high-PC carry and borrow, and matching and mismatching predictions on each faulting halfword. |
 | `branch_prediction_resolution` | A one-step combinational comparison checks that two arbitrary predictions of the same issued conditional branch or JALR produce the same ROB update identity, outcome and target. Each wrong direction or taken target requests recovery. Direct predictions use ID’s comparison against the PC-relative target. Covers reach both direction changes, a wrong indirect target, distinct unused targets on a correctly predicted fall-through, and both surviving and discarded issues under partial recovery. A trap, return or fence flush suppresses every issue. A checkpointed issue names a checkpoint below `NumCheckpoints`. |
 | `backing_btb_twin` | `prove` compares both hits, sizes, return flags, targets, both by-size fields and all five RAM interfaces with the original backing BTB. It checks predictions on hits and misses every cycle. The two copies start with corresponding arbitrary registers. Held data may differ while its valid bit is clear. `bmc` checks five cycles. `cover` reaches aligned and shifted held hits and a redirect that clears a valid held read. |
 | `backing_btb_precompare_twin` | `prove` compares `backing_btb` with `PRECOMPARE_WIN_PC=1` against `PRECOMPARE_WIN_PC=0` on all legacy outputs, all five RAM interfaces, shared registers, and all four-halfword window outputs (`o_win_hit`, `o_win_compressed`, `o_win_return`, `o_win_target`) every cycle after the first edge under the IF lookup-alignment contract (`i_lookup_index == i_lookup_pc[IndexBits+1:2]` and `i_win_pc == $past(i_lookup_pc)`). `bmc` checks five cycles. `cover` reaches image-0 and image-1 window hits, last-set image-1 suppression, and redirect clearing of `o_win_hit`. |
@@ -2297,7 +2319,7 @@ state accounting, source snapshots, and negative-control counterexamples under
 | `tage_copy_convergence` | `tage_predictor` with arbitrary inputs and arbitrary table contents, for one freely chosen bank and index in all four tables. `prove` (unbounded, 2-induction) starts the entry's lookup and training copies equal and proves that they stay equal, that every write of the reference enable (an owned provider, an allocation or a usefulness decrement) is made, that every training writes its provider's entry (which the reference enable does not guarantee), and that from the second cycle each copy's next value, and the training read that the next training registers take, equal their values under the reference enable: where only the provider write-back writes the entry, it writes the value both copies hold. The proof keeps sixteen full-size SMT memory arrays with independent arbitrary initial contents. A predictor whose copies are equal therefore behaves as it would without the write-back. `bmc_unequal` (three steps) starts the copies unequal and checks that the first write to the entry, which can come in the second step from any table contents and training registers, leaves them equal; `prove`'s invariant keeps them equal after that. `cover` reaches a write-back with equal copies, and `cover_unequal` one at an entry whose copies differ |
 | `imem_predecode_twin` | Compares the actual metadata-disabled fetch data and registered bank select against the frozen original live cone. Both forms use the production RAM wrapper with four rows per parity and no preload. Both modeled port clocks share a rising edge, and every register's inputs and outputs are checked with arbitrary paired state, addresses, writes, resets and enables. The gate form also assembles the word pair with primitive muxes using the parity-ordered words. The script checks both forms for initial values before and after flattening, opens undefined values separately and proves every comparison point. The task has a 60-second budget. Physical clock offsets, preload and same-address hardware collisions are outside the model |
 | `pd_backing_redirect` | `pd_stage` with arbitrary packets, tagged-predictor hits, backing BTB results and pipeline control after an initial reset. A conditional-branch direction redirect or backing jump redirect fires only for its slot's registered branch, JAL or JALR (of the entry's size for a backing hit), with bubble and fetch fault clear and any fast-taken restriction satisfied; a slot-2 redirect has a valid slot 2; a push or pop comes only with the redirect of a call or return, and a refresh names the redirecting slot's PC. The qualified redirect, its direction, its slot-2 flag and its full-width target (selected into the shared target registers) equal PD's reference models, and a backing redirect whose entry type matches its instruction takes the decoded-rule target. PD's simulation checks wait for known operands only in simulation; proofs check them unguarded, and the formal block restates them. Assumes that IF's RV64C expansions and both slots' predecoded target candidates match the packet's instructions, that a slot-2 backing hit lies in slot 1's target-address region (4 GiB at the default width), as `backing_btb` checks, that slot 2's backing return type and target for the packet's `sel_compressed` are IF's slot-2 backing outputs, as `if_slot2_precompute` checks, that slot 2's PC equals slot 1's PC plus its raw-parcel size, and that a valid, non-faulting slot 2 follows a non-control slot 1. `if_slot2_precompute` proves the PC step using IF's `sel_compressed`; simulation assertion `p_if_slot1_size_matches_raw_parcel` checks that size against the raw parcel, and `p_pd_slot2_pc_matches_raw_slot1_step` checks the resulting PC step at PD. Simulation assertion `p_if_slot2_follows_non_control_slot1` checks the non-control pairing contract on IF's final output, including stall replay. The walk-past harness also checks both contracts with each provider's predecode and parity replicas derived from its instruction words. A redirect from a halfword-aligned packet PC is halfword-aligned when the return stack is empty or has an aligned top. Only one slot contributes qualified redirect sources. A backing hit and an indirect hit may coincide for the same JALR. An indirect selection belongs to a taken JALR. A taken direction redirect selects the branch PC plus its decoded B-immediate. Both slots have covers for indirect and direction redirects. Each live indirect redirect selects its own captured target even when the backing entry also hits. A reserved compressed jump preserves its illegal-instruction trap, suppresses the younger slot and contributes no predictor history. The proof covers a paired younger JALR with an indirect-table hit and a live slot-2 indirect redirect across an address-region boundary. Both slots' registered indirect candidates and the shared target select match the compare-before-register equations across reset, flush and stall. Each slot's final history bit matches its branch direction or the selected jump target's bit 2 for all fast predictions. The `prove_indirect` task uses induction over the same packet assumptions to prove nine assertions without a cycle bound. An ITTAGE redirect in either slot must push exactly when the destination is x1 or x5 and must never pop. The other assertions cover both slots’ indirect eligibility and full-width target payloads, the older and younger illegal-slot redirect vetoes, and the older trap’s history veto. |
-| `pd_redirect_next_equiv` | The fields `pd_redirect_next` forms for PD's redirect address, including the selection between the two captured candidates (both formats' low sums and high selects, the format bit, the PC low bits and slot-2 carry, the fall-through select and the PC high bits) equal the expressions they replace, for any decode terms, packet PC, IF candidates, backing BTB result and stack state, all free (one step; the module is combinational). The slot-1 backing owner has no combinational path to either wide address candidate. In the replaced form the slot selects come first, slot 1's size is the addend of slot 2's PC sum, and the backing target reads slot 2's return type and target as IF's slot-2 outputs, which are the per-size entries at the packet's `sel_compressed` (`if_slot2_precompute`) |
+| `pd_redirect_next_equiv` | The standalone helper's redirect fields, including the selection between the two captured candidates (both formats' low sums and high selects, the format bit, the PC low bits and slot-2 carry, the fall-through select and the PC high bits) equal the expressions they replace, for any decode terms, packet PC, IF candidates, backing BTB result and stack state, all free (one step; the module is combinational). The slot-1 backing owner has no combinational path to either wide address candidate. In the replaced form the slot selects come first, slot 1's size is the addend of slot 2's PC sum, and the backing target reads slot 2's return type and target as IF's slot-2 outputs, which are the per-size entries at the packet's `sel_compressed` (`if_slot2_precompute`) |
 | `pd_id_slot2_redirect` | `pd_stage` and `id_stage` composed with arbitrary two-slot packets, tagged-predictor hits, backing BTB hits, indirect-target hits and targets, stalls and flushes after an initial reset. Whenever PD fires a slot-2 redirect (tagged branch taken override, tagged branch not-taken veto, backing BTB jump redirect, or indirect JALR redirect) and the bundle advances into ID, ID's registered slot-2 `btb_predicted_taken` equals PD's redirect direction, a taken redirect's registered `btb_predicted_target` equals PD's redirect target, a not-taken veto preserves slot 2's incoming BTB target, and slot 1's registered prediction metadata is unchanged. A redirect requires a live, fault-free slot. A not-taken redirect targets that slot's fall-through. A slot-2 indirect-only hit targets its captured address. Covers include an indirect redirect, a killed JALR behind a slot-1 veto, and a veto held across a stall. The proof uses PD's assumptions above. The `pd_id_slot2_vector_*` tasks repeat both with the vector floating-point decode (`VECTOR=1`) |
 | `if_slot2_precompute` | `if_stage`'s decoupled drain slot-2 precompute cone (parallel `+2` and `+4` alignment, RV64C expansion, split-target candidates, and TAGE/ITTAGE window-metadata selection) across empty bypass, partial bypass, queued parcels, cross-window slot-2 metadata (`s2_uses_meta1`), stalls, and fetch faults after an initial reset. Precomputed `is_cond_branch`, native and compressed split-target candidates, and `tage_valid`/`tage_taken` equal direct functions of the final post-mux slot-2 packet. Slot 2's per-size backing return type and target selected by `sel_compressed` equal IF's slot-2 backing outputs without a reset qualifier, and both indirect lookup payloads match their parcel's window word. Covers reach live, cross-window, stalled, and ITTAGE-hitting slot-2 packets. |
 | `debug_fetch_barrier` | GO follows a sampled invalidation, preserves the captured target, and cannot replay after acknowledgement. Withdrawal cancels GO, reset clears pending work, and a held request reaches GO. Assumes an initial reset and acknowledgements only for presented GO requests. A cover withdraws a request after invalidation, then acknowledges a different address. This is an interface stress case. |
@@ -2308,7 +2330,7 @@ state accounting, source snapshots, and negative-control counterexamples under
 | `rob_wfi_head_ready` | Either allocation slot completes a WFI in the ROB. A valid nonexceptional WFI head is stored-ready under the ROB's held-result contract and disjoint WFI and control-flow classes. The covers reach a slot-one WFI waiting for an interrupt and a slot-two WFI at the head after a mispredicted JAL with the ROB's commit-recovery flush input active. |
 | `fetch_error_ownership` | Both provider modes keep demanded faults through stalls, unresolved reloads and same-address response redirects. A resolved reload drops errors outside its candidate lines, and invalidation clears both records. Covers for each parity reach a matching translation after a gap with the error still present. The reference checks full physical identities and assumes only reset and the line-port response protocol. Legacy mode has 12 enabled assertions and eight covers. Its retained-cell census also counts five disabled direct-mode checks, for 17 assertion cells. Direct mode has 23 enabled assertions and 17 covers, including an independent full fault-record oracle, xRET hint preservation across intervening non-xRET retargets and spending on xRET retargets, borrowed-engine failures, five `borrow_demand` / xRET-hint covers (borrow activation, owned error responses per borrowed engine, hint spent on an xRET redirect after an intervening retarget, and `borrow_demand` after an intervening retarget), and live faults surviving unrelated responses of the same physical parity. Its census also counts eight disabled legacy checks, for 31 assertion cells. Sampled tags use explicit full-line widths, and checked ownership of the held physical window makes retention inductive. Each proof and cover task has a 600-second allowance and runs in the parallel `test-formal` matrix. |
 | `fetch_shadow_capture` | The pair tasks check that every outstanding line fill belongs to its provider, including speculative requests. The DDR fetch buffer's eviction shadows hold the same pending tags and payloads as a capture on the slot-write enable, and a per-word slot install writes what a whole-slot install would. Default, one-entry, and no victim store. Grouped direct-cache writes match whole-line captures, including invalid entries after their first write and coincident clears or errors; `prove_direct` runs at depth 7, and both shadow and direct capture references track fills outstanding at invalidation independently of `fill_discard_q`. In the four-entry direct configuration, hit comparisons match complete stored tags under the asserted valid-entry index invariant, and bank-0 wrap indexing matches independent line reads under the IMMU same-line word-pair contract (`immu.sv` `p_word1_same_page`) and an inductive held-pair invariant. Pair tasks check cached, direct and strict uncached 8-byte providers with response errors enabled. They leave translation validity, faults, PC movement, retarget and invalidate free; each published window must retain the owed virtual and physical pair, resolved validity and translation faults, with only current-request bus errors and real data entries supplying its fault and byte availability. Invalidation expires the saved translation, and a retargeted held window cannot publish even at the same VA. Covers reach unresolved accepted steering, replacement of a ready physical window at the same VA, an invalidated page fault followed by a clean translation, bus-error retries before and after fault publication, and subsequent clean publication. The required-width bit is captured and selected with the same virtual/physical pair. Short line-end windows may omit word 1 only when that bit is clear. The published word-1 certificate matches resident payload or an owned fault; a complete request cannot publish clean word 0 without that certificate. Covers include complete boundary replies, word-1 faults, partial replies and same-VA width changes. The pair tasks assume the IMMU preserves page offsets even while invalid and gives both words the same page outside a page crossing, as checked by `immu_page_offset`; a held-pair invariant keeps full windows within one fetch line. All tasks assume an initial reset and fill responses that match outstanding requests |
-| `if_direction_payload` | Dropping the NOP term from the branch-direction payload select changes no non-NOP packet, including stall replay through the real `stall_capture_reg`. Assumes a flush on the first cycle |
+| `if_direction_payload` | Depth-8 BMC and unbounded PDR retain the non-NOP direction equivalence check through both `stall_capture_reg` instances. Independent expected data checks the raw captures and replay even when both copies could fail together. A flush is required on the first cycle. Depth-8 covers require release and immediate recapture with different data, a flush during a hold and a flush on stall entry. |
 | `if_fault_ras_veto` | Fetch-faulted packets leaving decoupled `if_stage` in either slot never carry `btb_predicted_taken`, a word-0 fetch fault at F0 vetoes spanning-branch steering and F0 RAS pushes/pops (including their registered `_q` copies on the next edge), and a spanning second-word fault clears pending speculative F0 RAS ops and triggers the registered RAS restore (`ras_restore_q`). `p_fault_packet_clears_slot2_taken` asserts directly on raw `s2_fault` as well as `o_from_if_to_pd_2.fetch_fault`. Covers reach the F0 spanning-fault veto, spanning-tail fault restore, slot-1 `fetch_fault_hi` taken suppression, slot-2 fault deferral, and slot-2 fault veto of a raw BTB taken prediction (`cover_slot2_fault_vetoes_raw_btb`). `prove_slot2_veto_redundant` proves by unbounded induction on intact `if_stage` (abstracting predictor arrays and `immu`) that `o_from_if_to_pd_2.fetch_fault` is always low, a valid slot 2 never carries a slot-1 or slot-2 fault, and a slot-1 fault always suppresses slot 2. |
 | `if_prediction_walk_past` | Bounded (`bmc` depth 12, `continuity` depth 8, `cover` depth 10) on the integrated decoupled `if_stage` (`fetch_parcel_queue` and `fetch_pc_decoupled`) with arbitrary instruction windows, canonical predecode sidebands, unconstrained predictor stubs, and pipeline controls after an initial reset: in `bmc`, an interior-halfword, size-mismatch, non-control, or faulting fast-BTB hit triggers `f1_false_btb`, cancels `btb_predicted_taken`, blocks F0 launch, and selects F1 resteer (`arm 5`) or cancels a pending spanning target; slot 2 never emits behind a bubble, fault, or predicted-taken slot 1, steps by slot 1's exact size, and matches exact queue availability (`p_wp_drain_avail_s1_exact`, `p_wp_drain_avail_s2_exact`), including certified expansion of short predicted windows. The word-1 certificate is unconstrained so both widths are explored. `width_prove` connects `o_fetch_need_word1`, `o_fetch_cached_retarget`, and `o_tage_hist_push` with zero new assumptions and checks the early F0 steering and valid request width against the tag-qualified controls, suppression of live PC arms on a translation miss, cross-tier consumption of word 0 alone with prediction disabled, complete-boundary word-1 certification, uncertified boundary rejection, short-window word-1 exclusion, complete-window fault veto, prediction/RAS recovery ownership, consumed-width recovery address and precomputed `f1_resteer_even_dir_idx`, F1 short-window line-end geometry and resteer page-cross exactness, pending request retention, sampled and held branch-kind/strength metadata for complete and spanning requests, same-cycle `o_fetch_need_word1` for every captured complete boundary request, and a single-provider harness model of `fetch_provider`'s request logic (`ask_load` / `retarget_now`, omitting `provider_handoff`) with unbounded depth-2 k-induction (`smtbmc boolector`). `width_cover` (depth 12) reaches native and compressed word-1 predictions, word-1 fault recovery, a partial reply, expansion during a pipeline stall, uncertified complete-boundary F1 resteer and collapsed rejection, short and complete boundary resteer direction indices, a collapsed-boundary cached retarget reloading the harness's modeled held-width register (`f_prov_need_word1_q`, not `fetch_provider`'s real register), and a held complete boundary request in that model. Both width tasks and `protect_cover` leave PD `ras_push`, `ras_pop`, and `ras_link` unconstrained; `protect_cover` (depth 12) reaches six covers verifying broadened cached interior weak-return entry protection on both live F0 and early spanning/collapsed paths, bare-mode cross-tier uncached-to-cached PD pure-call protection with `o_fetch_need_word1`, and three single-qualifier contrast cases showing bare cached-to-cached, translated uncached-to-cached, and bare uncached-to-uncached PD pure calls realign (`pc_realign_allowed`). `prove_queue_source` independently proves the queue representation for this same arbitrary-input harness, with only the original initial-reset assumption. `bmc` uses that lemma and retains all eight original assertions at depth 12; it does not depend on any packet assertion. In `continuity`, without redirects or faults, emitted slot-1 PCs advance continuously by each bundle's size or predicted taken target. Covers reach an interior-halfword false-BTB resteer, a real slot-2 pair, an indirect hit behind reserved `C.JR x0`, and a slot-2 backing hit blocked across a 4 GiB region boundary. |
 | `pc_tage_events` | Unbounded induction (`pc_tage_events_prove`, depth 3) and `pc_tage_events_cover` (depth 3) over decoupled `fetch_pc_decoupled` with zero assumptions: proves next-PC priority arm decode (`o_npc_sel`), `o_pc_update_en`, next-PC target selection, PC register load/hold, the registered page-end bit `o_pc_page_cross` (equal to `&o_pc[11:2]` from the first reset on, with the BTB's page-end input formed from its target), the entry-policy realignment guard for arbitrary entry/recovery choices and forced short windows on tier changes, and both sequential predictor indices with an arbitrary port-change bit outside F0 launch, registered `o_tage_hist_restore_arm` and `o_tage_hist_push`, and registered `o_fetch_redirect` / `o_fetch_cached_retarget` / `o_fetch_xret_retarget` pulses (including collapsed-lead transfers clearing realignment onto a fetch-line boundary and xRET-only qualification of `o_fetch_xret_retarget`) against a direct reference. Sixteen covers reach redirect arms 1 and 4, xRET and trap-without-xRET arm-1 retargets, F1 resteer arm 5, hold arm 6, spanning/BTB push arms 7 and 8, sequential arm 13, the page-end bit set by sequential arm 13 and by BTB arm 8, sequential line-end steps with realignment allowed, protected and overridden by a tier change, and both arm-7 and arm-8 collapsed-boundary cached-retarget pulses. The fast `test_fetch_pc_selection_equiv.py` checks every state and output against the original priority chain, which takes each arm's page-end bit from its target (the resteer arm's from the precomputed input when indices are precomputed), with direct and precomputed resteer indices and a wider BTB index, and rejects a changed spanning-arm predicate, sequential page-end compare or collapsed-accept window. |
@@ -3185,11 +3207,11 @@ The elaboration checks require the two assertion sets to be disjoint and to
 contain all 190 original cells, including their original enables and predicates.
 `csr_file:vector_presat_bmc` uses Boolector to generate a 20-frame witness
 satisfying the assumptions and all 190 assertions together. The runner
-requires that witness to accept the satisfiability check. All three tasks run
-in Vector 1d. The pinned-image runner measured 20.225 seconds for PDR, 227.989
-seconds for BMC and 43.609 seconds for the witness, totaling 291.823 seconds
-with model preparation and artifact validation. A repeat witness check took
-76.124 seconds, so the shard plans 324.338 seconds of task time plus setup.
+requires that witness to accept the satisfiability check. These three tasks
+account for 324.338 seconds of the `Vector 1d` plan. The job also runs
+`vec_unit_csr_memory_csr_memory_bmc` and `vec_int_exec_mask_bmc`.
+See the [task measurements](../tests/fixtures/ci_formal_budgets/) and
+[job estimate](../tests/fixtures/ci_hosted_job_seconds.json).
 
 | Target | Checks |
 | --- | --- |
@@ -3492,6 +3514,7 @@ keeps the unexpected combination visible and makes no new input assumption.
 
 | Target | Checks |
 | --- | --- |
+| `imsic_priority` | Run `./scripts/frost.py formal --target imsic_priority` for `prove` and `cover`. The combinational proof checks the production selector at 63, 191, 511 and 2047 IDs in one frame. Identity zero is reserved. All other candidate bits are free, with no assumptions. The one-hot result must isolate the least set bit by subtraction, and the numeric ID must decode to that same bit or be zero on an empty mask. Eighteen covers witness empty, all-set and last-only masks at every width and competition across 63/64 in each multiword configuration. Both tasks run in Memory management and interrupts. |
 | `imsic_file` | The interrupt-file properties of `imsic` below, proved for one file in the CPU's configuration: 63 identities, APLIC delivery, and the select and identity decodes the CPU registers beside `*iselect` and its MSI ingress, which must match the binary select and identity. |
 | `imsic` | In each interrupt file, `*topei` is the lowest identity that was pending, enabled and under a nonzero threshold a cycle earlier, or zero when there was none, and after a cycle without a claim or register write it is still such an identity; the interrupt line is set exactly when `eidelivery` was 1 and such an identity existed a cycle earlier, or follows the APLIC's line with `0x40000000`; `*ireg` reads match the spec's register map and only the odd selects from `0x81` are illegal; and each pending and enable bit, `eithreshold` and `eidelivery` take exactly the update the cycle's claim, register write and MSI give, so an MSI sets only its bit and a claim clears only the reported one. Each file receives exactly the valid stores to its own page, with their identity. Reset is held in the first cycle; inputs are arbitrary afterwards. `bmc`, `prove` and `cover` use two harts and 63 identities, `prove_harts3` and `cover_harts3` three harts and 191 identities without APLIC delivery, `prove_ids511` one hart with 511 identities, and the 2047-ID suite checks one hart with 2047 identities: `bmc_ids2047` retains the original depth-3 check of all 16,397 scalar assertions (2,400 s), while a five-stage acyclic compositional induction chain (`prove_ids2047_prio_oh`, `prove_ids2047_prio_top`, `prove_ids2047_ctl`, `prove_ids2047_bits`, `prove_ids2047_cases`, 600–1,200 s each) proves all 51 vectorized word-level equivalents covering all 2047 identities unboundedly without circular assumptions, paired with an un-cut depth-6 `cover_ids2047` (900 s) witnessing all 18 covers including end-to-end delivery and claim of identity 2047 |
 | `async_fifo` | The NIC's clock-crossing FIFO with two unrelated free-running clocks: occupancy bound, conservative credits, ready margin, no underflow, Gray-coded pointers, and in-order, intact delivery of a watched word, at 4 entries of 4 bits. The `limit_bmc` and `limit_cover` tasks add the runtime occupancy limit (`DYNAMIC_LIMIT = 1`) with a constant limit between the margin and the depth: the writer never takes occupancy past the limit less the margin, and the cover shows it stalling at a limit below the RAM's capacity. Formal register pre-zeroing is removed; the reset environment models the NIC's staggered-assertion overlapping-reset contract (`nic_mac_cdc` / `nic_domain_reset`, allowing either reset domain to assert first while requiring an overlapping window until both clocks sample reset and permitting staggered release), with `cover_staggered_assert_wr_first`, `cover_staggered_assert_rd_first`, staggered release, runtime reset recovery, wrap, and full-skid witnesses at the same depth as the BMCs |

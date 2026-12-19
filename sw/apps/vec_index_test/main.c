@@ -40,6 +40,8 @@
 #include "trap.h"
 #include "uart.h"
 
+#include "../vec_mem_test/timer_probe.h"
+
 #define DDR_BUF 0x83000000ul
 #define DDR_REF 0x83004200ul
 #define DDR_VRF 0x83008400ul
@@ -88,7 +90,6 @@ static volatile unsigned long g_traps __attribute__((used));
 static volatile unsigned long g_epc __attribute__((used));
 static volatile unsigned long g_tval __attribute__((used));
 static volatile unsigned long g_vstart_trap __attribute__((used));
-static volatile uint32_t g_irq;
 
 static void
 check(int cond, const char *what, unsigned long ctx, unsigned long got, unsigned long want)
@@ -960,24 +961,6 @@ static void test_legality(void)
     check(vs_field() == VS_CLEAN, "illegal indexed forms keep VS Clean", 0, vs_field(), VS_CLEAN);
 }
 
-__attribute__((naked, aligned(4))) static void timer_handler(void)
-{
-    __asm__ volatile("addi sp, sp, -16\n"
-                     "sd   t0, 0(sp)\n"
-                     "sd   t1, 8(sp)\n"
-                     "la   t0, g_irq\n"
-                     "lw   t1, 0(t0)\n"
-                     "addi t1, t1, 1\n"
-                     "sw   t1, 0(t0)\n"
-                     "li   t0, 0x4000001c\n"
-                     "li   t1, -1\n"
-                     "sw   t1, 0(t0)\n"
-                     "ld   t0, 0(sp)\n"
-                     "ld   t1, 8(sp)\n"
-                     "addi sp, sp, 16\n"
-                     "mret\n");
-}
-
 static void test_interrupts(void)
 {
     volatile uint8_t *dump = vrf_io + 1024;
@@ -986,16 +969,48 @@ static void test_interrupts(void)
     make_offsets(1, 2, 1, vl);
     load_index(2, vl); /* 16-bit index: EMUL 4 */
     set_trap_handler(&timer_handler);
-    g_irq = 0;
+    unsigned deliveries = 0, during = 0;
     MTIMECMP_HI = 0xFFFFFFFFu;
     enable_timer_interrupt();
-    enable_interrupts();
     for (unsigned long iter = 0; iter < 8u; iter++) {
         setvl(~0ul, 0x01ul);
-        MTIMECMP_HI = 0xFFFFFFFFu;
+        seed_v8_group((uint8_t) (0x91u + iter));
+        for (unsigned long i = 0; i < vl; i++)
+            dump[i] = 0xcc;
+        prepare_timer(vrf_io + 2048, g_vlenb);
         MTIMECMP_LO = MTIME_LO + 4u + (uint32_t) (iter * 11u);
         MTIMECMP_HI = 0u;
-        __asm__ volatile(".insn r 0x07, 5, 0x07, x8, %0, x16" : : "r"(DDR_BUF) : "memory");
+        unsigned long pc;
+        __asm__ volatile("1: .insn r 0x07, 5, 0x07, x8, %1, x16\n lla %0, 1b"
+                         : "=r"(pc)
+                         : "r"(DDR_BUF)
+                         : "memory");
+        stop_timer();
+        deliveries += timer_event.count;
+        during += interrupted_run(pc, vl);
+        if (timer_event.count) {
+            unsigned long start = timer_event.vstart;
+            check(!start || interrupted_run(pc, vl),
+                  "MTI restart PC and index",
+                  iter,
+                  timer_event.epc,
+                  pc);
+            if (timer_event.epc == pc) {
+                for (unsigned long i = 0; i < 8u * g_vlenb; i++) {
+                    uint8_t want = i < start && i < vl ? ref[g_offs[i]]
+                                                       : seed_byte((uint8_t) (0x91u + iter), i);
+                    if (timer_event.snapshot[i] != want) {
+                        check(0,
+                              "MTI load prefix and preserved bytes",
+                              (iter << 16) | i,
+                              timer_event.snapshot[i],
+                              want);
+                        break;
+                    }
+                }
+            }
+        }
+        check(rd_vstart() == 0, "completed load clears vstart", iter, rd_vstart(), 0);
         store_v8_group(dump);
         for (unsigned long i = 0; i < vl; i++) {
             if (dump[i] != ref[g_offs[i]]) {
@@ -1008,7 +1023,8 @@ static void test_interrupts(void)
     disable_interrupts();
     disable_timer_interrupt();
     set_trap_handler(&bounce_handler);
-    check(g_irq >= 3u, "timer interrupts taken around gathers", 0, g_irq, 3u);
+    check(during > 0, "MTI stopped a gather mid-run", 0, during, 1);
+    check(deliveries >= 3u, "timer interrupts taken around gathers", 0, deliveries, 3u);
 }
 
 /* A gather whose destination is its own index group (vluxei8.v v8, (a0), v8
@@ -1016,36 +1032,27 @@ static void test_interrupts(void)
  * before it writes v8[i]. An interrupt taken mid-run must stop at an element
  * boundary with mepc at the gather and vstart naming the next element so
  * resumption after mret starts at vstart and never re-reads indices already
- * overwritten. The handler records mepc and vstart. mtime counts cycles in
+ * overwritten. The handler records mcause, mepc and vstart. mtime counts cycles in
  * simulation, so a deadline compares with the mcycle stamps around the
  * gather. */
-static volatile unsigned long g_irq_epc __attribute__((used));
-static volatile unsigned long g_irq_vstart __attribute__((used));
 static volatile unsigned long g_gather_start, g_gather_end;
+static volatile unsigned long g_handler_start, g_handler_end;
 extern char gather_overlap_insn[];
 
-__attribute__((naked, aligned(4))) static void timer_stamp_handler(void)
+static void gather_timer_failure(void)
 {
-    __asm__ volatile("addi sp, sp, -16\n"
-                     "sd   t0, 0(sp)\n"
-                     "sd   t1, 8(sp)\n"
-                     "la   t0, g_irq\n"
-                     "lw   t1, 0(t0)\n"
-                     "addi t1, t1, 1\n"
-                     "sw   t1, 0(t0)\n"
-                     "csrr t1, mepc\n"
-                     "la   t0, g_irq_epc\n"
-                     "sd   t1, 0(t0)\n"
-                     "csrr t1, 0x008\n"
-                     "la   t0, g_irq_vstart\n"
-                     "sd   t1, 0(t0)\n"
-                     "li   t0, 0x4000001c\n"
-                     "li   t1, -1\n"
-                     "sw   t1, 0(t0)\n"
-                     "ld   t0, 0(sp)\n"
-                     "ld   t1, 8(sp)\n"
-                     "addi sp, sp, 16\n"
-                     "mret\n");
+    uart_printf("Unexpected gather interrupt cause=%lx count=%u\n<<FAIL>>\n",
+                csr_read(mcause),
+                timer_event.count);
+    for (;;) {
+    }
+}
+
+__attribute__((interrupt("machine"), aligned(4))) static void gather_timer_handler(void)
+{
+    g_handler_start = csr_read(mcycle);
+    record_timer_event((uintptr_t) gather_timer_failure);
+    g_handler_end = csr_read(mcycle);
 }
 
 __attribute__((noinline)) static void gather_overlap(unsigned long base)
@@ -1070,40 +1077,66 @@ static void test_overlapping_gather_interrupts(void)
         buf[x] = (uint8_t) (x * 7u + 3u);
     static const uint32_t delays[] = {40, 150, 400, 900, 1600, 2500, 4000, 6000, 9000, 14000};
     unsigned inside = 0;
-    set_trap_handler(&timer_stamp_handler);
+    set_trap_handler(&gather_timer_handler);
     for (unsigned it = 0; it < sizeof delays / sizeof delays[0]; it++) {
         unsigned long vl = setvl(~0ul, 0x03ul); /* e8 m8 */
         for (unsigned long i = 0; i < 8u * g_vlenb; i++)
             vrf_io[i] = (uint8_t) (i * 5u + 1u);
         load_v8_group(vrf_io);
+        for (unsigned long i = 0; i < vl; i++)
+            dump[i] = 0xcc;
         setvl(~0ul, 0x03ul);
-        g_irq = 0;
-        g_irq_epc = 0;
-        MTIMECMP_HI = 0xFFFFFFFFu;
         enable_timer_interrupt();
-        enable_interrupts();
+        prepare_timer(vrf_io + 2048, g_vlenb);
         unsigned long c_set;
         __asm__ volatile("csrr %0, mcycle" : "=r"(c_set));
         MTIMECMP_LO = MTIME_LO + delays[it];
         MTIMECMP_HI = 0u;
         gather_overlap(DDR_BUF);
-        disable_interrupts();
-        MTIMECMP_HI = 0xFFFFFFFFu;
+        stop_timer();
         disable_timer_interrupt();
-        /* A deadline well inside the gather's window is taken at an element boundary. */
+        if (timer_event.count) {
+            unsigned long pc = (uintptr_t) gather_overlap_insn;
+            unsigned long start = timer_event.vstart;
+            check(!start || interrupted_run(pc, vl),
+                  "overlap MTI restart PC and index",
+                  it,
+                  timer_event.epc,
+                  pc);
+            if (timer_event.epc == pc) {
+                for (unsigned long i = 0; i < vl; i++) {
+                    uint8_t offset = (uint8_t) (i * 5u + 1u);
+                    uint8_t want = i < start ? (uint8_t) (offset * 7u + 3u) : offset;
+                    if (timer_event.snapshot[i] != want) {
+                        check(0,
+                              "MTI gather prefix and live indices",
+                              (it << 16) | i,
+                              timer_event.snapshot[i],
+                              want);
+                        break;
+                    }
+                }
+            }
+        }
+        /* The MTI can land between the completed gather and the second
+         * mcycle read. Exclude the time spent recording the register image
+         * from this window regardless of the reported PC or vstart. */
         long rs = (long) (g_gather_start - c_set), re = (long) (g_gather_end - c_set);
+        if (timer_event.count && g_handler_start >= g_gather_start && g_handler_end <= g_gather_end)
+            re -= (long) (g_handler_end - g_handler_start);
+        /* A deadline well inside the gather's window is taken at an element boundary. */
         if ((long) delays[it] > rs + 300 && (long) delays[it] + 300 < re) {
             inside++;
-            unsigned long at = g_irq_epc - (unsigned long) (uintptr_t) gather_overlap_insn;
-            check(g_irq == 1u && at == 0u && g_irq_vstart > 0u && g_irq_vstart < vl,
+            unsigned long at = timer_event.epc - (unsigned long) (uintptr_t) gather_overlap_insn;
+            check(interrupted_run((uintptr_t) gather_overlap_insn, vl),
                   "interrupt during a started gather taken at element boundary with vstart",
-                  (it << 16) | g_irq_vstart,
+                  (it << 16) | timer_event.vstart,
                   at,
                   0u);
         }
         store_v8_group(dump);
         for (unsigned long i = 0; i < vl; i++) {
-            uint8_t want = buf[(uint8_t) (i * 5u + 1u)];
+            uint8_t want = (uint8_t) ((uint8_t) (i * 5u + 1u) * 7u + 3u);
             if (dump[i] != want) {
                 check(
                     0, "overlapping gather under a timer interrupt", (it << 16) | i, dump[i], want);

@@ -27,24 +27,28 @@
  * Each iteration uses a 2 MiB VA region R, a new child PTE page T, and a
  * target page tp inside R:
  *
- *   S1  Seed T with stale content and map R -> P1 with a 2 MiB leaf.
+ *   S1  Seed T with stale content and map R with a 2 MiB leaf.
  *   S2  Evict the target seed sector to the home and read it back, then
  *       sfence.vma to clear the DTLB.
- *   S3  Load from R to install its DTLB entry and check the P1 signature.
- *   S4  Evict R's DTLB entry by touching 24 other superpages.
+ *   S3  Load from R to install its DTLB entry and check the initial signature.
+ *   S4  Touch 24 other superpages. Only the remap case then clears
+ *       the old PMD and executes sfence.vma.
  *   S5  Fill T with leaves mapping R -> P1 page by page, fence w,w, and point
  *       PMD[R] at T. T's lines and the PMD line are dirty in the L1D.
  *   S6  Evict only the PMD line to L2 and confirm L2 holds the new pointer.
  *   S7  Load R+tp. The DTLB misses, and the walk reads the new PMD pointer
  *       and then T's entry, whose line is still dirty in the L1D.
  *
- * S5 through S7 contains no sfence.vma or fence.i. The publication check
+ * S5 through S7 contain no sfence.vma or fence.i. The publication check
  * depends on ordered stores and the home probe, without a translation fence.
  *
  * INVALID seeds V=0, so stale PTEs cause a load page fault (13). DECOY seeds
  * legal leaves pointing to a decoy frame, so stale PTEs return wrong data
  * without faulting. Set A and D to avoid Svade faults. Both cases require
- * the exact P1 signature without a fault.
+ * the exact P1 signature without a fault. The original six cases keep the
+ * same mapping because software has not fenced a change of physical target.
+ * A seventh case retires the old superpage with SFENCE before S5, so S3 and
+ * S7 can require different physical frames. S5 through S7 stay unfenced.
  *
  * M-mode fetch stays untranslated; data accesses use short MPRV windows
  * (MPP=S, MPRV=1). Fixed DDR addresses hold page tables and data in either
@@ -72,6 +76,7 @@
  *   block 2  T page 2     0x8300_A000
  *   block 1  ALIAS        0x8302_1xxx  PMD_line + k * 0x20000, k = 1..5
  *                                      (evict scratch, to 0x830A_1xxx)
+ *   OLD      0x8320_0000  companion's initial physical region
  *   P1       0x8340_0000  R's physical 2 MiB region (2 MiB aligned)
  *   P_FILLER 0x8380_0000  filler superpage target (2 MiB aligned)
  * ------------------------------------------------------------------ */
@@ -79,6 +84,7 @@
 #define PT_PMD 0x83001000ul
 #define DECOY_FRAME 0x83003000ul
 #define OUT_SCRATCH 0x83004000ul
+#define OLD_BASE 0x83200000ul /* companion superpage, distinct from P1 */
 #define P1_BASE 0x83400000ul
 #define P_FILLER 0x83800000ul
 #define L1D_ALIAS_STRIDE 0x20000ul /* 128 KiB: same L1D set, different tag */
@@ -121,18 +127,20 @@ struct iter_cfg {
     unsigned tp;     /* target 4 KiB page within R (vpn0); also its P1 block */
     unsigned t_page; /* index into T_PAGES */
     unsigned flavor;
+    unsigned remap; /* fence the old superpage out before publication */
 };
 
 /* Each tp keeps R's target P1 page (L1D block tp&0x7) off T's blocks {2,6}.
  * It may share a set block with the other reserved pages, adding one line to
  * sets that have four ways. */
 static const struct iter_cfg CFGS[] = {
-    {0x20, 12, 0, FLAVOR_INVALID},
-    {0x21, 5, 1, FLAVOR_DECOY},
-    {0x22, 7, 2, FLAVOR_INVALID},
-    {0x23, 8, 0, FLAVOR_DECOY},
-    {0x24, 9, 1, FLAVOR_INVALID},
-    {0x25, 11, 2, FLAVOR_DECOY},
+    {0x20, 12, 0, FLAVOR_INVALID, 0},
+    {0x21, 5, 1, FLAVOR_DECOY, 0},
+    {0x22, 7, 2, FLAVOR_INVALID, 0},
+    {0x23, 8, 0, FLAVOR_DECOY, 0},
+    {0x24, 9, 1, FLAVOR_INVALID, 0},
+    {0x25, 11, 2, FLAVOR_DECOY, 0},
+    {0x26, 13, 0, FLAVOR_DECOY, 1},
 };
 #define NUM_CFGS (sizeof(CFGS) / sizeof(CFGS[0]))
 
@@ -258,6 +266,8 @@ static int do_iter(unsigned iter, const struct iter_cfg *c)
     const unsigned long r_va = R_VA(c->rv1) + (unsigned long) c->tp * 4096ul;
     const unsigned long p1_target = P1_BASE + (unsigned long) c->tp * 4096ul;
     const unsigned long sig1 = sig1_of(iter, c->tp);
+    const unsigned long old_base = c->remap ? OLD_BASE : P1_BASE;
+    const unsigned long old_sig = c->remap ? ~sig1 : sig1;
     const unsigned long sigd = sigd_of(iter, c->tp);
     const unsigned long pmd_entry = PT_PMD + (unsigned long) c->rv1 * 8ul;
     const unsigned long pmd_line = pmd_entry & ~31ul;
@@ -273,7 +283,9 @@ static int do_iter(unsigned iter, const struct iter_cfg *c)
      * 2 MiB leaf; seed R's P1 target word and the decoy word. --- */
     for (int k = 0; k < 512; k++)
         t[k] = seed;
-    pmd[c->rv1] = PTE_PPN(P1_BASE) | PTE_LEAF_RW; /* 2 MiB leaf, PPN 2 MiB aligned */
+    pmd[c->rv1] = PTE_PPN(old_base) | PTE_LEAF_RW;
+    if (c->remap)
+        sd_phys(OLD_BASE + (unsigned long) c->tp * 4096ul, old_sig);
     sd_phys(p1_target, sig1);
     if (c->flavor == FLAVOR_DECOY)
         sd_phys(DECOY_FRAME, sigd);
@@ -295,23 +307,22 @@ static int do_iter(unsigned iter, const struct iter_cfg *c)
     sfence_vma();
     write_satp(SATP_SV39 | (PT_ROOT >> 12));
 
-    /* --- S3: install R's 2 MiB DTLB entry and confirm it reads its P1
+    /* --- S3: install R's 2 MiB DTLB entry and confirm it reads its initial
      * signature (a torn walk later is therefore on a correctly mapped VA). --- */
     unsigned long r0 = translated_load(r_va);
-    if (g_cause != ~0ul || r0 != sig1) {
+    if (g_cause != ~0ul || r0 != old_sig) {
         uart_printf("  [setup] iter %u: baseline R read faulted/wrong: cause=%lx val=%lx "
                     "want=%lx\r\n",
                     iter,
                     g_cause,
                     r0,
-                    sig1);
+                    old_sig);
         return 0;
     }
 
-    /* --- S4: evict R from the DTLB with 24 distinct superpages outside R (no
-     * sfence). Rotating replacement overwrites all 16 entries. The superpages
-     * must be distinct: a 2 MiB entry matches its whole superpage, so touches
-     * inside one superpage reuse one entry. --- */
+    /* --- S4: touch 24 distinct superpages outside R. The MPRV changes
+     * also invalidate translations. The host checks the S7 miss and walk
+     * directly, independently of the TLB replacement policy. --- */
     for (unsigned i = 0; i < NUM_FILLERS; i++) {
         (void) translated_load(FILLER_VA(i));
         if (g_cause != ~0ul) {
@@ -322,6 +333,11 @@ static int do_iter(unsigned iter, const struct iter_cfg *c)
                         g_tval);
             return 0;
         }
+    }
+
+    if (c->remap) {
+        pmd[c->rv1] = 0;
+        sfence_vma();
     }
 
     /* Output stores use L1D block 4, away from T's sets, so they cannot
@@ -389,7 +405,7 @@ static int do_iter(unsigned iter, const struct iter_cfg *c)
         "  li   t0, 0x1800\n csrc mstatus, t0\n"
         "  li   t0, 0x0800\n csrs mstatus, t0\n"
         "  li   t0, 0x20000\n csrs mstatus, t0\n"
-        "  ld   t6, 0(%[rva])\n"
+        "coherence_final_load: ld t6, 0(%[rva])\n"
         "  li   t0, 0x20000\n csrc mstatus, t0\n"
         "  sd   t6, 8(%[scratch])\n"
         "1:\n"

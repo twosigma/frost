@@ -1,0 +1,37 @@
+{
+  "local-decode-targets": {
+    "description": "Two clean runs per target in the pinned image. Each task uses the larger SBY elapsed clock reading in seconds with a one-second floor. The target wall times include container startup and all tasks.",
+    "sby_elapsed_seconds": {
+      "decode_targets_prove": [
+        2,
+        2
+      ],
+      "decode_targets_cover": [
+        3,
+        3
+      ],
+      "if_direction_payload_bmc": [
+        2,
+        3
+      ],
+      "if_direction_payload_prove": [
+        0,
+        0
+      ],
+      "if_direction_payload_cover": [
+        0,
+        0
+      ]
+    },
+    "target_wall_seconds": {
+      "decode_targets": [
+        8.631,
+        8.549
+      ],
+      "if_direction_payload": [
+        6.056,
+        7.666
+      ]
+    }
+  }
+}

@@ -203,7 +203,7 @@
     "debug_conformance": 600,
     "debug_fetch_barrier": 24,
     "debug_module": 16,
-    "debug_slice_writer": 30,
+    "debug_slice_writer": 38,
     "decoded_bundle_queue": 17,
     "decoded_bundle_queue_depth2": 17,
     "decoded_bundle_queue_split_stall": 17,
@@ -214,6 +214,7 @@
     "dispatch_rs_router_split": 30,
     "divider": 20,
     "dma_errors": 15,
+    "dma_test_engine_axi": 40,
     "dmmu": 26,
     "dmmu_pa56": 34,
     "dtm_core": 15,
@@ -221,6 +222,7 @@
     "ex_comb_synthesizer": 15,
     "fence_i_pair_drain": 20,
     "fence_pair_drain": 500,
+    "fetch_dir_4b": 53,
     "fetch_parcel_queue": 60,
     "fetch_provider": 24,
     "fetch_provider_direct": 25,
@@ -281,9 +283,12 @@
     "immu": 21,
     "immu_pa56": 30,
     "imsic": 25,
+    "imsic_decode": 37,
+    "imsic_decode_limits": 37,
     "imsic_default": 18,
     "imsic_limits": 95,
     "imsic_predecode_alignment": 45,
+    "instruction_type_decoder": 62,
     "int_alu_shim": 30,
     "int_alu_shim_shift_hint": 28,
     "int_muldiv_shim": 22,
@@ -292,6 +297,7 @@
     "int_muldiv_shim_full_width": 22,
     "interrupt_boundaries": 720,
     "ittage_predictor": 18,
+    "jtag_tap": 36,
     "l1d_lookup_cpu": 850,
     "l2_slots_4x2": 61,
     "l2_stream_prefetcher": 17,
@@ -433,7 +439,9 @@
     "tomasulo_wrapper_wbuf": 256,
     "trap_unit": 17,
     "uart_mmio_repro": 1548,
-    "uart_rx_backpressure": 29,
+    "uart_rx_backpressure": 35,
+    "uart_tx": 37,
+    "uart_tx_min": 36,
     "vcu118_clock_100000000": 61,
     "vcu118_clock_162500000": 64,
     "vcu118_clock_200000000": 65,
@@ -979,6 +987,76 @@
         "x3_cpu_clock_gty_div2": 732065792
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "23d48b18b74203fc764230a953d2a86bb013e614",
+      "description": "Clean BRAM builds in the pinned image with two compiler jobs, one simulator thread, seed 512911 and the compiler cache disabled. Wall times include container startup, make clean, compilation and the full bench. Coverage enables line, branch, cover-point and toggle instrumentation. Peaks use the container cgroup memory.peak.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/if_stage/branch_prediction/test_fetch_dir_4b.py": "1a4a01e44aa66d877e834f895cdb8dd23c63de5f8569feeb64dd4439515a93fa",
+        "verif/cocotb_tests/id_stage/test_instruction_type_decoder.py": "42de2684b298cd5e2497b3f6cbee7c0291d6e26e1339a572fbc59fd6aca5828b"
+      },
+      "measured_seconds": {
+        "fetch_dir_4b": 23.712,
+        "instruction_type_decoder": 28.105
+      },
+      "standard_measured_seconds": {
+        "fetch_dir_4b": 17.519,
+        "instruction_type_decoder": 22.835
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "fetch_dir_4b": 610201600,
+        "instruction_type_decoder": 642031616
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "fetch_dir_4b": 640122880,
+        "instruction_type_decoder": 631808000
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "f2973832cf04df2660834bb6a4e5d1d8374e7c21",
+      "description": "Clean peripheral builds in the pinned image, including container startup, compilation and simulation. Two compiler jobs, one simulation thread, compiler cache disabled and seed 20261219. Coverage includes line, branch, cover points and full toggle. Peaks use cgroup memory.peak. Keep any larger existing allowance.",
+      "measured_seconds": {
+        "dma_test_engine_axi": 17.809,
+        "imsic_decode": 16.466,
+        "imsic_decode_limits": 16.794,
+        "jtag_tap": 16.28,
+        "uart_tx": 16.777,
+        "uart_tx_min": 16.205,
+        "debug_slice_writer": 17.03,
+        "uart_rx_backpressure": 15.72
+      },
+      "standard_measured_seconds": {
+        "dma_test_engine_axi": 12.664,
+        "imsic_decode": 12.034,
+        "imsic_decode_limits": 11.495,
+        "jtag_tap": 11.504,
+        "uart_tx": 12.32,
+        "uart_tx_min": 12.51,
+        "debug_slice_writer": 13.145,
+        "uart_rx_backpressure": 11.622
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "dma_test_engine_axi": 638881792,
+        "imsic_decode": 642813952,
+        "imsic_decode_limits": 643698688,
+        "jtag_tap": 638173184,
+        "uart_tx": 643059712,
+        "uart_tx_min": 607842304,
+        "debug_slice_writer": 635195392,
+        "uart_rx_backpressure": 567390208
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "dma_test_engine_axi": 643551232,
+        "imsic_decode": 645398528,
+        "imsic_decode_limits": 630632448,
+        "jtag_tap": 631328768,
+        "uart_tx": 636866560,
+        "uart_tx_min": 637140992,
+        "debug_slice_writer": 643424256,
+        "uart_rx_backpressure": 612114432
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1068,14 +1146,14 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9799,
+    "Unit Tests A": 9806,
     "Unit Tests B": 9781,
     "Unit Tests C": 9752,
     "Unit Tests D": 9648,
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 4229
+    "Unit Tests H": 4464
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1128,7 +1206,7 @@
     "x3_cpu_clock_gty_div2": 1600000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, dma_test_engine_axi, fetch_dir_4b, imsic_decode, instruction_type_decoder, jtag_tap and uart_tx, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1539,6 +1617,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "dma_test_engine_axi": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "dmmu": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1553,6 +1635,10 @@
     },
     "ex_comb_synthesizer": {
       "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "fetch_dir_4b": {
+      "bytes": 1600000000,
       "source": "assumed"
     },
     "fetch_parcel_queue": {
@@ -1639,8 +1725,16 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "imsic_decode": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "imsic_predecode_harness": {
       "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "instruction_type_decoder": {
+      "bytes": 1600000000,
       "source": "assumed"
     },
     "int_alu_shim": {
@@ -1653,6 +1747,10 @@
     },
     "ittage_predictor": {
       "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "jtag_tap": {
+      "bytes": 1600000000,
       "source": "assumed"
     },
     "l2_stream_prefetcher": {
@@ -1881,6 +1979,10 @@
     },
     "uart_rx": {
       "bytes": 1700000000,
+      "source": "assumed"
+    },
+    "uart_tx": {
+      "bytes": 1600000000,
       "source": "assumed"
     },
     "vcu118_ddr_init": {

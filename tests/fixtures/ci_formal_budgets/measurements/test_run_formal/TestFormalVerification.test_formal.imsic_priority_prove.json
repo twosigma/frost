@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_priority_prove]": {
+    "seconds": 36,
+    "source": "local-imsic-priority"
+  }
+}

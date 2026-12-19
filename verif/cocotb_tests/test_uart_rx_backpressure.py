@@ -136,3 +136,65 @@ async def stalled_break_and_clear(dut: Any) -> None:
     await clear()
     await Timer(30 * bit_ns, unit="ns")
     assert not int(dut.o_valid.value)
+
+
+@cocotb.test(timeout_time=200, timeout_unit="us")
+async def frame_timing(dut: Any) -> None:
+    """Sweep subcycle start phases and baud error, checking valid every edge."""
+    bit = await _reset(dut)
+    held: int | None = None
+    delivered = []
+    expected = []
+
+    async def send(
+        byte: int,
+        phase_ps: int,
+        skew_ps: int,
+        *,
+        ready: bool = True,
+        stop: int = 1,
+        glitch: bool = False,
+    ) -> None:
+        nonlocal held
+        dut.i_ready.value = int(ready)
+
+        async def wire() -> None:
+            await Timer(phase_ps, unit="ps")
+            if glitch:
+                dut.i_uart.value = 0
+                await Timer(10 * (bit // 3), unit="ns")
+            else:
+                for level in [0, *((byte >> n) & 1 for n in range(8)), stop]:
+                    dut.i_uart.value = level
+                    await Timer(10000 * bit + skew_ps, unit="ps")
+            dut.i_uart.value = 1
+
+        driver = cocotb.start_soon(wire())
+        # Count from the first rising edge sampling space. After two
+        # synchronizer clocks the receiver samples stop at 9.5 local bits.
+        publish = int(phase_ps > 5000) + 2 + 9 * bit + bit // 2
+        for cycle in range(12 * bit):
+            await RisingEdge(dut.i_clk)
+            if dut.o_valid.value and dut.i_ready.value:
+                delivered.append(int(dut.o_data.value))
+            if ready:
+                held = None
+            if cycle == publish and not glitch and stop and held is None:
+                held = byte
+                expected.append(byte)
+            await ReadOnly()
+            assert bool(dut.o_valid.value) == (held is not None), (cycle, publish, byte)
+            if held is not None:
+                assert int(dut.o_data.value) == held and not dut.o_break.value
+            await FallingEdge(dut.i_clk)
+        await driver
+
+    for phase in (700, 4900, 5100, 9300):
+        await send(0, phase, 0, glitch=True)
+        await send(0xD3, phase, 2800, stop=0)
+        for skew, byte in ((-2800, 0x96), (0, 0x55), (2800, 0x69)):
+            await send(byte, phase, skew)
+    await send(0x81, 5100, -2800, ready=False)
+    await send(0x7E, 4900, 2800, ready=False)
+    await send(0x42, 9300, 0)
+    assert delivered == expected == [0x96, 0x55, 0x69] * 4 + [0x81, 0x42]

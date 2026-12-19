@@ -96,6 +96,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("cdb_live_value_restore", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
     ("issue_lane_tag_bit", "cover"): 90,
+    ("decode_targets", "prove"): 90,
+    ("decode_targets", "cover"): 90,
+    ("if_direction_payload", "cover"): 90,
     ("cache_walk_order", "prove"): 90,
     ("cache_walk_order", "cover"): 90,
     ("cache_dma_locks", "prove"): 180,
@@ -926,6 +929,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "cover_port1_amo"): 540,
     ("load_queue", "bmc_cut"): 2700,
     ("load_queue", "bmc_l0_defer"): 2700,
+    ("imsic_priority", "prove"): 600,
+    ("imsic_priority", "cover"): 600,
     ("imsic", "bmc_ids2047"): 2400,
     ("imsic", "prove_ids2047_prio_oh"): 600,
     ("imsic", "prove_ids2047_prio_top"): 1200,
@@ -2760,10 +2765,16 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "decode_targets.sby",
+        "RV64 immediate fields, branch and JAL targets, prediction match, AUIPC, "
+        "fetch-fault addresses and PD high-PC adjustments",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "if_direction_payload.sby",
-        "Branch-direction payload selection preserves live and replayed non-NOP "
-        "packets",
-        tasks=("bmc", "prove"),
+        "Standalone stall captures preserve live and replayed non-NOP direction "
+        "selection through consecutive holds, release and flush",
+        tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
         "if_fault_ras_veto.sby",
@@ -3873,7 +3884,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pd_redirect_next_equiv.sby",
-        "PD's redirect target fields equal the direct expressions for any packet, "
+        "The standalone redirect helper equals the former PD expressions for any packet, "
         "candidates, backing BTB result and stack state. The slot-1 backing owner "
         "selects between independent address candidates after capture",
         tasks=("bmc",),
@@ -3988,6 +3999,11 @@ FORMAL_TARGETS = [
     FormalTarget(
         "fp_launch_squash_rs.sby",
         "The FP station leaves an issue bubble after a flushed issue",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "imsic_priority.sby",
+        "IMSIC lowest legal candidate and exact one-hot result at 63, 191, 511 and 2047 IDs",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -10954,6 +10970,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "cdb_live_value_restore": ["prove", "cover"],
         "issue_lane_tag_bit": ["prove", "cover"],
+        "decode_targets": ["prove", "cover"],
+        "if_direction_payload": ["bmc", "prove", "cover"],
         "cache_walk_order": ["prove", "cover"],
         "cache_dma_locks": ["prove", "cover"],
         "issue_valid_pins": ["prove", "cover"],
@@ -11038,6 +11056,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for stages in (0, 1, 2, 3)
         ]
         + ["sc_wa_general_bmc", "sc_wa_general_cover"],
+        "imsic_priority": ["prove", "cover"],
         "imsic": [
             "bmc_ids2047",
             "prove_ids2047_prio_oh",
@@ -11261,6 +11280,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "nic_tx_hold",
         "cdb_live_value_restore",
         "issue_lane_tag_bit",
+        "decode_targets",
+        "if_direction_payload",
         "cache_walk_order",
         "cache_dma_locks",
         "issue_valid_pins",
@@ -11272,11 +11293,25 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 node.endswith(f"[{pair}_{task}]")
                 for node in selected_by_shard["Other tasks"]
             ), (pair, task)
+    for task in required["imsic_priority"]:
+        assert any(
+            node.endswith(f"[imsic_priority_{task}]")
+            for node in selected_by_shard["Memory management and interrupts"]
+        ), task
     for task in required["lq_units"]:
         assert any(
             node.endswith(f"[lq_units_{task}]")
             for node in selected_by_shard["Load queue"]
         ), task
+    for target_name, owner in (
+        ("lq_state_pins", "Load queue"),
+        ("if_direction_payload", "Other tasks"),
+    ):
+        for name in required[target_name]:
+            assert any(
+                node.endswith(f"[{target_name}_{name}]")
+                for node in selected_by_shard[owner]
+            ), (target_name, name)
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
@@ -17491,7 +17526,7 @@ def test_home_twin_snapshot_budget() -> None:
 
 
 def test_home_shard_budget() -> None:
-    """The complete home task limits and image setup fit their parallel CI job."""
+    """Check the three home selections and their task allowances."""
     from _pytest.mark.expression import Expression
 
     root = Path(__file__).resolve().parents[1]
@@ -17499,13 +17534,28 @@ def test_home_shard_budget() -> None:
     shards = workflow["jobs"]["test-formal"]["strategy"]["matrix"]["include"]
     home = next(target for target in FORMAL_TARGETS if target.name == "coherence_home")
     all_selected: list[tuple[str, str]] = []
-    for shard_name in ("Coherence home", "Coherence home fast D"):
+    companions = {
+        ("coherence_link", "link_credit2_bmc"),
+        ("coherence_snapshot", "coh_snapshot_free_bmc"),
+        ("coherence_snapshot", "coh_snapshot_free_cover"),
+        ("coherence_store_bank", "coh_store_bank_multi_cover"),
+        ("coherent_local_atomic", "sc_cover"),
+    }
+    home_counts = {
+        "Coherence home": 17,
+        "Coherence home overflow": 17,
+        "Coherence home fast D": 5,
+    }
+    for shard_name, home_count in home_counts.items():
         shard = next(row for row in shards if row["shard"] == shard_name)
         expression = Expression.compile(shard["pytest_filter"])
         selected = []
         for target in FORMAL_TARGETS:
             for task in target.tasks:
-                node = f"{target.name}_{task}"
+                node = (
+                    "tests/test_run_formal.py::TestFormalVerification::"
+                    f"test_formal[{target.name}_{task}]"
+                )
 
                 def matches_keyword(
                     keyword: str, /, **kwargs: str | int | bool | None
@@ -17515,7 +17565,10 @@ def test_home_shard_budget() -> None:
 
                 if expression.evaluate(matches_keyword):
                     selected.append((target.name, task))
-        all_selected.extend(selected)
+        extra = {pair for pair in selected if pair[0] != home.name}
+        assert extra == (companions if shard_name == "Coherence home" else set())
+        assert len(selected) == home_count + len(extra)
+        all_selected.extend(pair for pair in selected if pair[0] == home.name)
         for target_name, task in selected:
             options = {
                 key: value

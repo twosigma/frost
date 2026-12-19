@@ -276,6 +276,7 @@ static void exec_vec(uint32_t insn, unsigned long base, long stride, unsigned lo
     g_code[2] = 0x30063073u; /* csrrc x0, mstatus, a2 */
     g_code[3] = 0x00008067u; /* ret */
     __asm__ volatile("fence rw, rw\n fence.i" ::: "memory");
+    g_epc = ~0ul;
     g_cause = ~0ul;
     g_tval = ~0ul;
     g_vstart_trap = ~0ul;
@@ -288,6 +289,12 @@ static void exec_vec(uint32_t insn, unsigned long base, long stride, unsigned lo
                      : "r"((uintptr_t) g_code)
                      : "ra", "t0", "t1", "memory");
     csr_write(mscratch, 0);
+    if (g_cause != ~0ul)
+        check(g_epc == (uintptr_t) &g_code[1],
+              "faulting instruction",
+              insn,
+              g_epc,
+              (uintptr_t) &g_code[1]);
 }
 
 /* Vector memory instruction words with vd/vs3 = v8, rs1 = a0, rs2 = a1 or
@@ -527,7 +534,7 @@ static void test_faults(void)
     wr_vstart(0);
     store_v8_group(dump);
     for (unsigned f = 0; f < 3u; f++)
-        for (unsigned long i = 0; i < 4u; i++)
+        for (unsigned long i = 0; i < g_vlenb / 4u; i++)
             for (unsigned b = 0; b < 4u; b++) {
                 unsigned long r = f * g_vlenb + i * 4u + b;
                 uint8_t want =
@@ -536,7 +543,7 @@ static void test_faults(void)
                     check(
                         0, "faulting segment: only segment 0 written", (f << 8) | i, dump[r], want);
                     f = 3u;
-                    i = 4u;
+                    i = g_vlenb / 4u;
                     break;
                 }
             }
@@ -550,14 +557,15 @@ static void test_faults(void)
     check(g_cause == ~0ul && rd_vstart() == 0, "vlseg3e32 resumes", 0, g_cause, ~0ul);
     store_v8_group(dump);
     for (unsigned f = 0; f < 3u; f++)
-        for (unsigned long i = 0; i < 4u; i++)
+        for (unsigned long i = 0; i < g_vlenb / 4u; i++)
             for (unsigned b = 0; b < 4u; b++) {
                 unsigned long r = f * g_vlenb + i * 4u + b;
-                uint8_t want = frame_pat(2u * 4096u - 18u + i * 12u + f * 4u + b);
+                uint8_t want = i < 4u ? frame_pat(2u * 4096u - 18u + i * 12u + f * 4u + b)
+                                      : seed_byte(0x21u, r);
                 if (dump[r] != want) {
                     check(0, "resumed segments", (f << 8) | i, dump[r], want);
                     f = 3u;
-                    i = 4u;
+                    i = g_vlenb / 4u;
                     break;
                 }
             }
@@ -619,15 +627,23 @@ static void test_legality(void)
     exec_vec(insn, DDR_BUF, 0, 0);
     expect_illegal("vluxseg2ei8 fields overlapping vs2", insn);
     check(vs_field() == VS_CLEAN, "illegal segment forms keep VS Clean", 0, vs_field(), VS_CLEAN);
-    /* The store form reads both groups, which may overlap at equal widths. */
+    /* v16 supplies both the offset and the second field. Leave gaps and
+     * permute the offsets so unit-stride and stale indices cannot pass. */
+    static const uint8_t offsets[] = {37, 8, 51, 20};
     fill_buf();
-    for (unsigned long i = 0; i < 2u * g_vlenb; i++)
-        vrf_io[g_vlenb * 7u + i] = (uint8_t) (i & 0x3Fu);
-    __asm__ volatile(".insn r 0x07, 0, 0x71, x8, %0, x8" : : "r"(vrf_io) : "memory");
-    setvl(4, 0x00ul);
+    seed_v8_group(0xc3);
+    for (unsigned i = 0; i < 4; i++) {
+        g_offs[i] = offsets[i];
+        ref[offsets[i]] = seed_byte(0xc3, 7u * g_vlenb + i);
+        ref[offsets[i] + 1u] = offsets[i];
+    }
+    load_index(1, 4);
+    unsigned long vl = setvl(4, 0x00ul);
+    check(vl == 4, "overlapping store vl", 0, vl, 4);
     insn = (vmem_insn(1, 2, 1, 1, 0) & ~(31u << 7)) | (15u << 7);
     exec_vec(insn, DDR_BUF, 0, 0);
     check(g_cause == ~0ul, "vsuxseg2ei8 with overlapping groups is legal", 0, g_cause, ~0ul);
+    check_window("overlapping segment fields and guards", insn, 0, BUF_BYTES);
     fill_buf();
 }
 

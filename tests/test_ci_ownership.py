@@ -269,6 +269,31 @@ def test_cache_sequence_owners(toggle: bool) -> None:
         assert TEST_REGISTRY[name].required_cases == cases
 
 
+@pytest.mark.parametrize("toggle", [False, True])
+def test_peripheral_unit_owners(toggle: bool) -> None:
+    """Keep each direct peripheral bench in one covered BRAM job."""
+    cases = {
+        "dma_test_engine_axi": "dma_axi_transfers",
+        "imsic_decode": "registered_stores",
+        "imsic_decode_limits": "registered_stores",
+        "jtag_tap": "tap_scans",
+        "uart_tx": "transmit_frames",
+        "uart_tx_min": "transmit_frames",
+    }
+    owners = [
+        (name, row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        for name in registry_tests(row)
+        if name in cases
+    ]
+    assert sorted(owners) == [
+        (name, "bram", "Unit Tests H", ["bram"]) for name in sorted(cases)
+    ]
+    for name, case in cases.items():
+        assert TEST_REGISTRY[name].app_name is None
+        assert TEST_REGISTRY[name].required_cases == (case,)
+
+
 def test_aperture_sweep_owners() -> None:
     """Require each intermediate CPU, fetch, DMA and NIC case exactly once."""
     job = workflow_jobs()["test-pa-width"]

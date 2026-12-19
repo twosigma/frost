@@ -90,29 +90,27 @@ __attribute__((naked, aligned(4))) static void pma_trap_handler(void)
 
 /* Run one trigger: reset the records, point the continuation past the
  * trigger, execute it. The ecall after the trigger is the no-fault fallback
- * (cause 11 from M). The clobbers include every register the handler
- * writes. */
+ * (cause 11 from M). Label 2 is the expected fault site, or the ecall
+ * for a successful data case. Keep its address clear of all inputs and
+ * handler clobbers. */
 #define RUN_CASE(body_asm, ...)                                                                    \
     do {                                                                                           \
         g_cause = ~0ul;                                                                            \
         g_epc = ~0ul;                                                                              \
         g_tval = ~0ul;                                                                             \
         __asm__ volatile("la   t0, 1f\n"                                                           \
-                         "csrw mscratch, t0\n" body_asm "\n"                                       \
-                         "ecall\n"                                                                 \
+                         "csrw mscratch, t0\n la %[pc], 2f\n" body_asm "\n"                        \
+                         "2: ecall\n"                                                              \
                          "1:\n"                                                                    \
-                         :                                                                         \
+                         : [pc] "=&r"(pc)                                                          \
                          : __VA_ARGS__                                                             \
                          : "t0", "t1", "t2", "t3", "memory");                                      \
     } while (0)
 
-static int report3(const char *name,
-                   unsigned long want_cause,
-                   unsigned long want_epc,
-                   unsigned long want_tval,
-                   int check_epc)
+static int
+report3(const char *name, unsigned long want_cause, unsigned long want_epc, unsigned long want_tval)
 {
-    int ok = (g_cause == want_cause) && (g_tval == want_tval) && (!check_epc || g_epc == want_epc);
+    int ok = (g_cause == want_cause) && (g_tval == want_tval) && (g_epc == want_epc);
     uart_puts(ok ? "[PASS] " : "[FAIL] ");
     uart_puts(name);
     uart_puts(" cause=");
@@ -157,58 +155,59 @@ static const unsigned long k_unserved_loads[] = {
 int main(void)
 {
     int all_ok = 1;
+    unsigned long pc;
 
     uart_puts("\r\n=== PMA access-fault test ===\r\n");
     set_trap_handler(&pma_trap_handler);
 
     /* A: load from a wild 64-bit address. */
     unsigned long wild = DDR_LIMIT + 0x3008ul;
-    RUN_CASE("mv   t1, %0\n"
-             "ld   t2, 0(t1)",
+    RUN_CASE("mv   t1, %1\n"
+             "2: ld   t2, 0(t1)",
              "r"(wild));
-    all_ok &= report3("A wild-load", 5u, 0, wild, 0);
+    all_ok &= report3("A wild-load", 5u, pc, wild);
 
     /* B: load from the BRAM hole. */
     unsigned long hole = 0x00100000ul;
-    RUN_CASE("mv   t1, %0\n"
-             "lw   t2, 0(t1)",
+    RUN_CASE("mv   t1, %1\n"
+             "2: lw   t2, 0(t1)",
              "r"(hole));
-    all_ok &= report3("B hole-load", 5u, 0, hole, 0);
+    all_ok &= report3("B hole-load", 5u, pc, hole);
 
     /* C: load from above cached DDR. */
     unsigned long above = DDR_LIMIT;
-    RUN_CASE("mv   t1, %0\n"
-             "lw   t2, 0(t1)",
+    RUN_CASE("mv   t1, %1\n"
+             "2: lw   t2, 0(t1)",
              "r"(above));
-    all_ok &= report3("C above-ddr-load", 5u, 0, above, 0);
+    all_ok &= report3("C above-ddr-load", 5u, pc, above);
 
     /* D: BRAM+0x1000 with a bit above the PA width set must fault with the exact
      * address in mtval, not read the alias. */
     unsigned long alias = (1ul << PHYS_BITS) | 0x1000ul;
-    RUN_CASE("mv   t1, %0\n"
-             "ld   t2, 0(t1)",
+    RUN_CASE("mv   t1, %1\n"
+             "2: ld   t2, 0(t1)",
              "r"(alias));
-    all_ok &= report3("D aliased-bram-load", 5u, 0, alias, 0);
+    all_ok &= report3("D aliased-bram-load", 5u, pc, alias);
 
     /* E: store to a wild address. */
     unsigned long wild_st = DDR_LIMIT + 0x10ul;
-    RUN_CASE("mv   t1, %0\n"
-             "sd   t1, 0(t1)",
+    RUN_CASE("mv   t1, %1\n"
+             "2: sd   t1, 0(t1)",
              "r"(wild_st));
-    all_ok &= report3("E wild-store", 7u, 0, wild_st, 0);
+    all_ok &= report3("E wild-store", 7u, pc, wild_st);
 
     /* F: AMO to the BRAM hole -> store/AMO access fault. */
-    RUN_CASE("mv   t1, %0\n"
+    RUN_CASE("mv   t1, %1\n"
              "li   t2, 1\n"
-             "amoadd.w t2, t2, (t1)",
+             "2: amoadd.w t2, t2, (t1)",
              "r"(hole));
-    all_ok &= report3("F hole-amo", 7u, 0, hole, 0);
+    all_ok &= report3("F hole-amo", 7u, pc, hole);
 
     /* G: LR from a wild address -> load access fault. */
-    RUN_CASE("mv   t1, %0\n"
-             "lr.d t2, (t1)",
+    RUN_CASE("mv   t1, %1\n"
+             "2: lr.d t2, (t1)",
              "r"(wild));
-    all_ok &= report3("G wild-lr", 5u, 0, wild, 0);
+    all_ok &= report3("G wild-lr", 5u, pc, wild);
 
     /* H1: an in-map misaligned load to low BRAM raises cause 4 with the
      * address. The word is on the stack, which is in low BRAM in every
@@ -216,47 +215,47 @@ int main(void)
      * the build has MISALIGNED_HW. */
     volatile uint64_t mis_word = 0;
     unsigned long mis = (unsigned long) &mis_word + 1u;
-    RUN_CASE("mv   t1, %0\n"
-             "lw   t2, 0(t1)",
+    RUN_CASE("mv   t1, %1\n"
+             "2: lw   t2, 0(t1)",
              "r"(mis));
-    all_ok &= report3("H1 in-map-misaligned", 4u, 0, mis, 0);
+    all_ok &= report3("H1 in-map-misaligned", 4u, pc, mis);
 
     /* H2: misaligned and out-of-map -> the access fault wins. */
     unsigned long mis_wild = wild + 1u;
-    RUN_CASE("mv   t1, %0\n"
-             "lw   t2, 0(t1)",
+    RUN_CASE("mv   t1, %1\n"
+             "2: lw   t2, 0(t1)",
              "r"(mis_wild));
-    all_ok &= report3("H2 wild-misaligned", 5u, 0, mis_wild, 0);
+    all_ok &= report3("H2 wild-misaligned", 5u, pc, mis_wild);
 
     /* I: JALR to a wild target: the fetch faults, and mepc and mtval are the
      * exact wild target. */
     unsigned long wild_jump = DDR_LIMIT + 0x200ul;
-    RUN_CASE("mv   t1, %0\n"
+    RUN_CASE("mv   t1, %1\n"
              "jalr x0, t1, 0",
              "r"(wild_jump));
-    all_ok &= report3("I wild-jump", 1u, wild_jump, wild_jump, 1);
+    all_ok &= report3("I wild-jump", 1u, wild_jump, wild_jump);
 
     /* J: JALR into the BRAM hole. */
     unsigned long hole_jump = 0x00200000ul;
-    RUN_CASE("mv   t1, %0\n"
+    RUN_CASE("mv   t1, %1\n"
              "jalr x0, t1, 0",
              "r"(hole_jump));
-    all_ok &= report3("J hole-jump", 1u, hole_jump, hole_jump, 1);
+    all_ok &= report3("J hole-jump", 1u, hole_jump, hole_jump);
 
     /* J2: JALR into low BRAM above the 128 KiB code region: the stack lives
      * there, but fetch does not reach it. */
     unsigned long data_jump = 0x00020000ul;
-    RUN_CASE("mv   t1, %0\n"
+    RUN_CASE("mv   t1, %1\n"
              "jalr x0, t1, 0",
              "r"(data_jump));
-    all_ok &= report3("J2 bram-data-jump", 1u, data_jump, data_jump, 1);
+    all_ok &= report3("J2 bram-data-jump", 1u, data_jump, data_jump);
 
     /* K: JALR into the device quadrant: no fetch from MMIO. */
     unsigned long mmio_jump = 0x40000000ul;
-    RUN_CASE("mv   t1, %0\n"
+    RUN_CASE("mv   t1, %1\n"
              "jalr x0, t1, 0",
              "r"(mmio_jump));
-    all_ok &= report3("K mmio-jump", 1u, mmio_jump, mmio_jump, 1);
+    all_ok &= report3("K mmio-jump", 1u, mmio_jump, mmio_jump);
 
     /* L: device reads and a load/store round trip on g_ddr_word complete
      * without traps; the case ends on the ecall. */
@@ -269,12 +268,12 @@ int main(void)
              "lw   t2, 0(t1)\n"
              "li   t1, 0x443FFFF8\n" /* last dword of the APLIC window */
              "ld   t2, 0(t1)\n"
-             "mv   t1, %0\n"
+             "mv   t1, %1\n"
              "ld   t2, 0(t1)\n"
              "addi t2, t2, 1\n"
              "sd   t2, 0(t1)",
              "r"((unsigned long) &g_ddr_word));
-    int l_ok = (g_cause == 11u) && (g_ddr_word == 0xA5A50FF012345679ull);
+    int l_ok = (g_cause == 11u) && g_epc == pc && (g_ddr_word == 0xA5A50FF012345679ull);
     uart_puts(l_ok ? "[PASS] " : "[FAIL] ");
     uart_puts("L in-map-unchanged cause=");
     uart_hex(g_cause);
@@ -286,12 +285,12 @@ int main(void)
     /* L2: the stack starts at the top of low BRAM, above the code region,
      * where atomics still reach memory. The case ends on the ecall. */
     volatile uint64_t stack_word = 41u;
-    RUN_CASE("mv   t1, %0\n"
+    RUN_CASE("mv   t1, %1\n"
              "li   t2, 1\n"
              "amoadd.d t2, t2, (t1)",
              "r"((unsigned long) &stack_word));
-    int l2_ok =
-        (g_cause == 11u) && (stack_word == 42u) && ((unsigned long) &stack_word >= 0x00020000ul);
+    int l2_ok = (g_cause == 11u) && g_epc == pc && (stack_word == 42u) &&
+                ((unsigned long) &stack_word >= 0x00020000ul);
     uart_puts(l2_ok ? "[PASS] " : "[FAIL] ");
     uart_puts("L2 bram-data-amo cause=");
     uart_hex(g_cause);
@@ -306,36 +305,36 @@ int main(void)
      * faults before the device sees a read or a write. */
     volatile uint32_t *scr = (volatile uint32_t *) NS16550_SCR;
     *scr = 0x5Au;
-    RUN_CASE("mv   t1, %0\n"
+    RUN_CASE("mv   t1, %1\n"
              "li   t2, 0xA5\n"
-             "amoswap.w t2, t2, (t1)",
+             "2: amoswap.w t2, t2, (t1)",
              "r"(NS16550_SCR));
-    all_ok &= report3("M1 device-amo", 7u, 0, NS16550_SCR, 0);
+    all_ok &= report3("M1 device-amo", 7u, pc, NS16550_SCR);
     all_ok &= check_value("M1 scr-unchanged", *scr, 0x5Au);
 
-    RUN_CASE("mv   t1, %0\n"
-             "lr.w t2, (t1)",
+    RUN_CASE("mv   t1, %1\n"
+             "2: lr.w t2, (t1)",
              "r"(NS16550_SCR));
-    all_ok &= report3("M2 device-lr", 5u, 0, NS16550_SCR, 0);
+    all_ok &= report3("M2 device-lr", 5u, pc, NS16550_SCR);
 
     *scr = 0x5Au;
-    RUN_CASE("mv   t1, %0\n"
+    RUN_CASE("mv   t1, %1\n"
              "li   t2, 0x33\n"
-             "sc.w t2, t2, (t1)",
+             "2: sc.w t2, t2, (t1)",
              "r"(NS16550_SCR));
-    all_ok &= report3("M3 device-sc", 7u, 0, NS16550_SCR, 0);
+    all_ok &= report3("M3 device-sc", 7u, pc, NS16550_SCR);
     all_ok &= check_value("M3 scr-unchanged", *scr, 0x5Au);
 
     /* M4: the lr.w on g_ddr_word holds a reservation; the SC still faults. */
     *scr = 0x5Au;
-    RUN_CASE("mv   t0, %1\n"
+    RUN_CASE("mv   t0, %2\n"
              "lr.w t2, (t0)\n"
-             "mv   t1, %0\n"
+             "mv   t1, %1\n"
              "li   t2, 0x33\n"
-             "sc.w t2, t2, (t1)",
+             "2: sc.w t2, t2, (t1)",
              "r"(NS16550_SCR),
              "r"((unsigned long) &g_ddr_word));
-    all_ok &= report3("M4 device-sc-reserved", 7u, 0, NS16550_SCR, 0);
+    all_ok &= report3("M4 device-sc-reserved", 7u, pc, NS16550_SCR);
     all_ok &= check_value("M4 scr-unchanged", *scr, 0x5Au);
 
     /* M5: an AMO to an unserved device address. The low BRAM decodes only
@@ -344,51 +343,51 @@ int main(void)
      * tiers). */
     volatile uint64_t bram_word = 0x0123456789ABCDEFull;
     unsigned long unserved = 0x40100000ul + ((unsigned long) &bram_word & 0x3FFFFul);
-    RUN_CASE("mv   t1, %0\n"
+    RUN_CASE("mv   t1, %1\n"
              "li   t2, 1\n"
-             "amoadd.w t2, t2, (t1)",
+             "2: amoadd.w t2, t2, (t1)",
              "r"(unserved));
-    all_ok &= report3("M5 unserved-amo", 7u, 0, unserved, 0);
+    all_ok &= report3("M5 unserved-amo", 7u, pc, unserved);
     all_ok &= check_value("M5 bram-unchanged", bram_word, 0x0123456789ABCDEFull);
 
     /* N1-N4: plain loads and stores to the same unserved address. */
-    RUN_CASE("mv   t1, %0\n"
-             "lw   t2, 0(t1)",
+    RUN_CASE("mv   t1, %1\n"
+             "2: lw   t2, 0(t1)",
              "r"(unserved));
-    all_ok &= report3("N1 unserved-lw", 5u, 0, unserved, 0);
-    RUN_CASE("mv   t1, %0\n"
-             "ld   t2, 0(t1)",
+    all_ok &= report3("N1 unserved-lw", 5u, pc, unserved);
+    RUN_CASE("mv   t1, %1\n"
+             "2: ld   t2, 0(t1)",
              "r"(unserved));
-    all_ok &= report3("N2 unserved-ld", 5u, 0, unserved, 0);
-    RUN_CASE("mv   t1, %0\n"
+    all_ok &= report3("N2 unserved-ld", 5u, pc, unserved);
+    RUN_CASE("mv   t1, %1\n"
              "li   t2, -1\n"
-             "sw   t2, 0(t1)",
+             "2: sw   t2, 0(t1)",
              "r"(unserved));
-    all_ok &= report3("N3 unserved-sw", 7u, 0, unserved, 0);
-    RUN_CASE("mv   t1, %0\n"
+    all_ok &= report3("N3 unserved-sw", 7u, pc, unserved);
+    RUN_CASE("mv   t1, %1\n"
              "li   t2, -1\n"
-             "sd   t2, 0(t1)",
+             "2: sd   t2, 0(t1)",
              "r"(unserved));
-    all_ok &= report3("N4 unserved-sd", 7u, 0, unserved, 0);
+    all_ok &= report3("N4 unserved-sd", 7u, pc, unserved);
     all_ok &= check_value("N4 bram-unchanged", bram_word, 0x0123456789ABCDEFull);
 
     /* N5: the base is in the MMIO window's last page and the immediate
      * carries the store into the first unserved page. */
-    RUN_CASE("mv   t1, %0\n"
-             "sw   t2, 8(t1)",
+    RUN_CASE("mv   t1, %1\n"
+             "2: sw   t2, 8(t1)",
              "r"(0x40030FF8ul));
-    all_ok &= report3("N5 store-past-mmio", 7u, 0, 0x40031000ul, 0);
+    all_ok &= report3("N5 store-past-mmio", 7u, pc, 0x40031000ul);
 
     /* N6: loads at the edges of the served windows. */
     for (unsigned i = 0; i < sizeof(k_unserved_loads) / sizeof(k_unserved_loads[0]); i++) {
-        RUN_CASE("mv   t1, %0\n"
-                 "lw   t2, 0(t1)",
+        RUN_CASE("mv   t1, %1\n"
+                 "2: lw   t2, 0(t1)",
                  "r"(k_unserved_loads[i]));
-        all_ok &= report3("N6 unserved-edge-lw", 5u, 0, k_unserved_loads[i], 0);
+        all_ok &= report3("N6 unserved-edge-lw", 5u, pc, k_unserved_loads[i]);
     }
 
-    RUN_CASE("sw   zero, 1(%0)", "r"(unserved));
-    all_ok &= report3("N7 misaligned-unserved-sw", 7u, 0, unserved + 1, 0);
+    RUN_CASE("2: sw   zero, 1(%1)", "r"(unserved));
+    all_ok &= report3("N7 misaligned-unserved-sw", 7u, pc, unserved + 1);
 
     uart_puts(all_ok ? "\r\n<<PASS>>\r\n" : "\r\n<<FAIL>>\r\n");
     for (;;) {
