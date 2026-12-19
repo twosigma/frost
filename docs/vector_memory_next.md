@@ -4,11 +4,11 @@ The initial baseline and prerequisite plan describe
 `6d8b088c5ffbc43fd0db256f3288e5bef6649828`. Main includes the two-context VMU,
 head preparation and translation reuse, two retired descriptor entries, and
 checked-sector coalescing. Pipelined sector production and streaming store
-gather are implemented. The remaining proposals cover paired 64-byte
-transfers within one authorized command, full-line store allocation, a
-conservative read-only L1D probe filter, and vector-read prefetch training
-for cold streams. These designs preserve scalar request schedules and the
-vector performance gate at VLEN 128, 256 and 512.
+gather are implemented. Cached vector reads also train the L2 stream
+prefetcher. The remaining proposals cover paired 64-byte transfers within
+one authorized command, full-line store allocation and a conservative
+read-only L1D probe filter. These designs must preserve scalar request
+schedules and the vector performance gate at VLEN 128, 256 and 512.
 
 ## Pinned baseline and integrated prerequisites
 
@@ -299,30 +299,33 @@ For a later write filter, add L0-only and returned-unretired observations.
 Mutations lose a fill update, clear presence before eviction completes,
 use a stale negative on a racing grant, or skip scalar invalidation.
 
-## 5. Train prefetching on vector reads
+## 5. Train prefetching on vector reads (implemented)
 
-`coherence_prefetch_agent` currently trains data streams on hart GetS/GetM
-and instruction streams on ReadOnceIF. Vector DMARead does not train it.
-Observe accepted cached vector reads under the hart's source, class 3,
-IDs 2..7. Deduplicate sectors of one 64-byte line and train a separate small
-vector stream table. Preserve scalar table contents, predictions and
-arbitration when vector work is absent. Retain the 4 KiB prediction boundary,
-demand priority, fill credits and external-DMA pause behavior. Exclude stores,
-uncached accesses, faults, speculative preparation and misaligned accesses.
+`coherence_prefetch_agent` samples the home's registered D acceptances for
+cached VMU reads (source 0, class 3, IDs 2 through 7, DMARead). These share
+the four data streams with GetS and GetM. The table already tracks whole
+L2 lines, so two sectors of one line cannot confirm a stream. Reusing it
+keeps the existing arbitration, 4 KiB limit, demand reserve, instruction
+streams and external DMA pause. Mixed scalar and vector reads can replace
+one another's entries. Scalar-only executions make the same observations
+as before.
 
-Expect no gain on the warm paired suite. For cold sequential lines, the
-possible saving is the avoided exposed source-fill cost; pollution and shared
-fill pressure can make performance worse. Measure useful, late and unused
-fills on working sets larger than L2 before enabling training.
+After eight VMU reads without a memory read, the agent stops sampling
+vector accesses. A demand or prefetch memory read restarts sampling. This
+lets a cold stream advance on prefetch hits while reducing redundant
+lookups on repeated passes over resident data. A cold stream starting
+after a long run of hits may need an extra miss to start training.
 
-**Implementation cost:** a separate stream detector, line deduplication and
-prefetch arbitration. Shared credits and fairness need checking even when the
-table is small.
+With VLEN 256 and an 80-cycle DDR model, a sequential 16 KiB load loop
+went from 16,058 to 7,422 cycles on the first pass and took 3,755 cycles
+on the second pass in both versions. Of the 256 first-pass memory reads,
+188 moved from demand to prefetch. Shorter streams can fetch unused lines,
+increase traffic and slow down a kernel that already overlaps its misses.
 
-**Verification:** extend `coherence_prefetch_agent`,
-`coherence_prefetch_pause` and the stream-prefetcher checks. Mutations train
-the wrong source, train before D acceptance, cross a page, or take the last
-credit needed by demand traffic.
+The `coherence_prefetch` and `coherence_prefetch_equal` tests check both
+line sizes, each VMU ID, the sampling limit, page boundaries, dirty data,
+DMA ordering and interleaved scalar streams. The `vec_head_mmu` tests
+check that device and uncached accesses bypass the cached descriptors.
 
 ## Workloads and implementation order
 
@@ -331,7 +334,7 @@ credit needed by demand traffic.
 | Faster sector issue (implemented) | `memcpy_256`, `memmove_256`, `memcpy_m8_word_256`, `memset_256` and multi-sector dot/elementwise commands; with forwarding, the home's service hides the saving except at VLEN 128 (section 1). Aligned m1/128 and m1/256 commands have one sector. `stride2_i32_n64` uses element descriptors on the pinned baseline. Main coalesces aligned stride-8 word loads within a sector, leaving cross-sector overlap open. |
 | Line transfers | Full m1/512 portions of `memcpy_m1_word_256`, dots, axpy, GEMV, softmax and layer normalization; m8 memory routines follow the larger-LMUL extension. `gemm_f32_8x8x8` uses eight FP32 columns, only 32 bytes even at VLEN 512. Half-precision and widening dots need their actual VL/EEW counts. |
 | No-read allocation | Cold variants of eligible copies, `add_i32_n64`, `saxpy_f32_n64`, `axpy_f64_n64` and output passes of `softmax_poly6_f32_n64` and `layernorm_f32_n64`. A read-before-write destination may already be resident. Read-only dots have no destination-fill saving. |
-| Probe filter / prefetch | Eligible vector reads in those kernels, plus `memcmp_equal_256`, `memcmp_last_256`, `strlen_255`, `strchr_miss_255`, `strchr_last_255` and `strcpy_255`. Fault-only-first loads are element-serial on the pinned baseline. Main groups eligible aligned loads and waits at sector boundaries. |
+| Probe filter / prefetch (prefetch implemented) | Eligible vector reads in those kernels, plus `memcmp_equal_256`, `memcmp_last_256`, `strlen_255`, `strchr_miss_255`, `strchr_last_255` and `strcpy_255`. Fault-only-first loads are element-serial on the pinned baseline. Main groups eligible aligned loads and waits at sector boundaries. |
 
 `memcmp_first_256`, `strlen_empty`, `strcpy_empty`, `memcpy_8` and single-block
 crypto remain startup/early-exit controls. Ordered reductions and arithmetic
@@ -343,9 +346,8 @@ Measure the integrated baseline, including sector production, streaming gather
 and FP changes that affect the same consumers. Introduce the line adapter,
 protocol and its consumers as one usable path with conservative eligibility
 fallback. Follow with no-read allocation so eliminated reads can be measured
-separately. Evaluate read filtering and prefetch training against
-probe-absence and cold-stream evidence. Write filtering requires its own
-scalar-coherence argument.
+separately. Evaluate read filtering against measured probe absence. Write
+filtering requires its own scalar-coherence argument.
 
 Each step must pass the paired gate on its own. Register or payload
 restructuring must preserve cycles or land with a measured benefit and its

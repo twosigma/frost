@@ -207,6 +207,7 @@ module coherence_prefetch_test_harness #(
         .i_fatal_stop,
         .i_pause(pf_pause),
         .i_room(home_room),
+        .i_refill(o_perf_events.fill || o_perf_events.fill_prefetch),
         .i_train_valid(home_accepted && i_train_enable),
         .i_train_opcode(home_accepted_opcode),
         .i_train_q(home_accepted_q),
