@@ -38,11 +38,20 @@ exactly its one name; any ``define``, ``undef``, ``include`` or macro use in the
 text of the file it reads; a macro that the file tests and a file read before it
 defines or undefines; an escaped identifier, a control character other than tab or
 newline, or a comment that opens with a tool name; and a read command or script line
-that it does not follow. The values that ``formal/README.md`` quotes for the overlap
-head are taken from the recorded list and must appear in its row.
+that it does not follow.
+
+An assumption counts only in the top module that the task's script elaborates: the file
+may define modules and nothing else, defines the top exactly once, and instantiates every
+other module from it, so a constraint cannot move into a module that never reaches the
+proof. Each branch of a conditional directive must open and close its own blocks, so no
+directive can move a block or module boundary under other defines.
+
+The values that ``formal/README.md`` quotes for the overlap head are taken from the
+recorded list and must appear in its row.
 """
 
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 import re
 
@@ -98,8 +107,47 @@ OPENERS = {
     "fork": {"join", "join_any", "join_none"},
     "function": {"endfunction"},
     "task": {"endtask"},
+    "module": {"endmodule"},
+    "macromodule": {"endmodule"},
+    # Units that a module may hold and that need not be instantiated: an assume in one
+    # is not the module's environment, so the read refuses it.
+    "interface": {"endinterface"},
+    "program": {"endprogram"},
+    "package": {"endpackage"},
+    "class": {"endclass"},
+    "checker": {"endchecker"},
 }
 CLOSERS = {closer for closers in OPENERS.values() for closer in closers}
+MODULES = {"module", "macromodule"}
+LIFETIMES = {"static", "automatic"}
+# Every construct whose ends a conditional branch must match, for the check that each
+# branch closes what it opens.
+NESTING = {
+    **OPENERS,
+    "generate": {"endgenerate"},
+    "(": {")"},
+    "[": {"]"},
+    "{": {"}"},
+}
+NESTING_CLOSERS = {closer for closers in NESTING.values() for closer in closers}
+# Directives that take the rest of their line as text of their own, not as code.
+LINE_DIRECTIVES = {
+    "define",
+    "undef",
+    "undefineall",
+    "include",
+    "timescale",
+    "pragma",
+    "line",
+    "default_nettype",
+    "begin_keywords",
+    "end_keywords",
+    "resetall",
+    "celldefine",
+    "endcelldefine",
+    "unconnected_drive",
+    "nounconnected_drive",
+}
 
 DECODE_ASSUMES = ["always_ff @(posedge i_clk) assume (i_rst == !f_decode_past);"]
 ISSUE_ASSUMES = ["always_ff @(posedge i_clk) assume (i_rst == !f_issue_past);"]
@@ -162,6 +210,9 @@ README_HEAD_CLAIMS = (
     "A script line that sets defines outside a read, or a read command with an option "
     "other than `-formal`, `-sv`, `-D`, `-G`, `--top`, `--single-unit` or "
     "`--blackboxed-module`, fails too",
+    "An assumption counts only in the top module that the task's script elaborates",
+    "other modules only if the top instantiates them",
+    "Every branch of a conditional must open and close its own blocks",
 )
 ABI_NAMES = (
     "zero ra sp gp tp t0 t1 t2 s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 "
@@ -268,13 +319,23 @@ def active_source(path: Path, defines: set[str]) -> str:
     return "\n".join(lines)
 
 
-def scan_assumptions(text: str, origin: str) -> list[str]:
+def module_name(tokens: list[tuple[str, int, int]], keyword: int) -> str:
+    """Return the name of the module whose ``module`` word is token ``keyword``."""
+    for word, _, _ in tokens[keyword + 1 :]:
+        if word not in LIFETIMES:
+            return word
+    return ""
+
+
+def scan_assumptions(text: str, origin: str, top: str) -> list[str]:
     """Return each assume of ``text`` after the process and conditions it sits under.
 
     ``text`` has its comments blanked and its inactive lines removed. The scan
     follows ``begin``/``end`` blocks and single statements, so every enclosing
     ``if (...)`` is kept in order. Parenthesized groups are skipped whole, since no
-    statement lives inside one.
+    statement lives inside one. An assume must sit in the module ``top``: one in any
+    other module, or outside every module, raises, because only the top is known to
+    reach the proof.
     """
     tokens = [
         (found.group(), found.start(), found.end()) for found in TOKEN.finditer(text)
@@ -314,6 +375,7 @@ def scan_assumptions(text: str, origin: str) -> list[str]:
 
     found: list[str] = []
     frames: list[tuple[set[str], tuple[tuple[str, bool], ...]]] = []
+    modules: list[str] = []  # the modules that are open, innermost last
     pending: list[tuple[str, bool]] = []  # prefixes of the statement being read
     index = 0
     while index < count:
@@ -343,6 +405,11 @@ def scan_assumptions(text: str, origin: str) -> list[str]:
         elif word in UNTRACKED_WITH_CONDITION and follows == "(":
             pending.append((word, False))
             index = group_end(index + 1)
+        elif word in MODULES:
+            modules.append(module_name(tokens, index))
+            frames.append((OPENERS[word], ()))
+            pending.clear()
+            index += 1
         elif word in OPENERS and not (
             word == "fork" and previous in ("wait", "disable")
         ):
@@ -359,8 +426,18 @@ def scan_assumptions(text: str, origin: str) -> list[str]:
             assert word in closers, (
                 f"{where(index)}: `{word}` does not close this block"
             )
+            if word == "endmodule":
+                modules.pop()
             index += 3 if follows == ":" else 1
         elif word in CONSTRAINTS:
+            owner = modules[-1] if modules else None
+            assert owner == top, (
+                f"{where(index)}: {word} sits "
+                + (f"in module {owner}" if owner else "outside every module")
+                + f", not in the top module {top} that the task elaborates; an "
+                "assumption in another module may never reach the proof, so this read "
+                "does not count it"
+            )
             last = index
             depth = 0
             while last < count and not (tokens[last][0] == ";" and depth == 0):
@@ -385,12 +462,174 @@ def scan_assumptions(text: str, origin: str) -> list[str]:
     return found
 
 
-def effective_assumptions(path: Path, defines: set[str]) -> list[str]:
-    """Return the assume statements that remain when only ``defines`` are set.
+def instantiates(words: list[str], name: str) -> bool:
+    """Return whether ``words`` hold an instance of module ``name``.
 
-    Each is prefixed with the process and the ``if (...)`` conditions around it.
+    An instance is the module's name, then an optional parameter list, then the instance
+    name and an opening parenthesis or bracket. The module's own header and the label
+    after its ``endmodule`` do not count.
     """
-    return scan_assumptions(active_source(path, defines), path.name)
+    for at, word in enumerate(words):
+        if word != name or (at and words[at - 1] in (*MODULES, ":", ".")):
+            continue
+        after = at + 1
+        if words[after : after + 2] == ["#", "("]:
+            depth = 0
+            for after in range(after + 1, len(words)):
+                depth += {"(": 1, ")": -1}.get(words[after], 0)
+                if depth == 0:
+                    break
+            after += 1
+        if (
+            after + 1 < len(words)
+            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", words[after])
+            and words[after + 1] in ("(", "[")
+        ):
+            return True
+    return False
+
+
+def check_structure(raw: str, active: str, origin: str, top: str) -> None:
+    """Fail unless the modules and blocks of ``raw`` are the same under every defines.
+
+    ``raw`` is the file with comments blanked and every branch of every conditional
+    present, and ``active`` the same text with the lines that the task's defines
+    exclude blanked. A branch that closes a construct opened outside it, or leaves one
+    open, would move a block or module boundary under other defines, and a read of
+    ``active`` alone would not see it. The file may hold modules and nothing else,
+    defines ``top`` exactly once, and instantiates every other module from ``top``,
+    directly or through another such module: a module that nothing instantiates cannot
+    constrain the proof.
+    """
+    assert len(raw) == len(active), f"{origin}: the active text lost its positions"
+    tokens = [
+        (found.group(), found.start(), found.end()) for found in TOKEN.finditer(raw)
+    ]
+    count = len(tokens)
+
+    def where(index: int) -> str:
+        return f"{origin}:{raw.count(chr(10), 0, tokens[index][1]) + 1}"
+
+    stack: list[tuple[str, int]] = []
+    # For each open conditional branch: the height of the stack where it began, and the
+    # directive that began it.
+    branches: list[tuple[int, int]] = []
+    spans: list[
+        list[int | str]
+    ] = []  # each module: its name and first and last character
+    index = 0
+    while index < count:
+        word, start, end = tokens[index]
+        follows = tokens[index + 1] if index + 1 < count else ("", -1, -1)
+        if word == "`":
+            directive = follows[0] if follows[1] == end else ""
+            if directive in ("ifdef", "ifndef"):
+                branches.append((len(stack), index))
+                index += 3
+            elif directive in ("elsif", "else", "endif"):
+                assert branches, (
+                    f"{where(index)}: `{directive} closes no open conditional"
+                )
+                height, opened = branches[-1]
+                assert len(stack) == height, (
+                    f"{where(index)}: the conditional branch that starts at {where(opened)} "
+                    f"leaves `{stack[-1][0]}` from {where(stack[-1][1])} open; every "
+                    "branch must close the blocks it opens, because the defines may "
+                    "select another branch"
+                )
+                if directive == "endif":
+                    branches.pop()
+                else:
+                    branches[-1] = (height, index)
+                index += 3 if directive == "elsif" else 2
+            else:
+                # The rest of a define, include or similar line is that directive's own
+                # text. A macro use says nothing here about what it expands to.
+                index += 2 if directive else 1
+                if directive in LINE_DIRECTIVES:
+                    eol = raw.find("\n", start)
+                    while index < count and (eol < 0 or tokens[index][1] < eol):
+                        index += 1
+            continue
+        if word in MODULES:
+            name = module_name(tokens, index)
+            assert not stack and not branches, (
+                f"{where(index)}: module {name} sits inside a block or a "
+                "conditional-compilation block; a module must be unconditional, or the "
+                "defines decide which modules exist"
+            )
+            spans.append([name, start, -1])
+        else:
+            assert stack, (
+                f"{where(index)}: `{word}` is outside every module; the file may hold "
+                "modules and nothing else, so no text sits beside them"
+            )
+        previous = tokens[index - 1][0] if index else ""
+        if word in NESTING and not (word == "fork" and previous in ("wait", "disable")):
+            stack.append((word, index))
+        elif word in NESTING_CLOSERS:
+            opener, opened = stack[-1]
+            assert word in NESTING[opener], (
+                f"{where(index)}: `{word}` does not close `{opener}` from {where(opened)}"
+            )
+            assert not branches or len(stack) > branches[-1][0], (
+                f"{where(index)}: `{word}` closes `{opener}` from {where(opened)}, which "
+                "was opened outside the conditional branch that starts at "
+                f"{where(branches[-1][1])}; every branch must close only the blocks it "
+                "opens, because the defines may select another branch"
+            )
+            stack.pop()
+            if not stack:
+                spans[-1][2] = end
+                labelled = (
+                    follows[0] == ":"
+                    and index + 2 < count
+                    and re.fullmatch(r"[A-Za-z_]\w*", tokens[index + 2][0]) is not None
+                )
+                index += 3 if labelled else 1  # `endmodule : name` ends a module
+                continue
+        index += 1
+    assert not stack, f"{where(stack[-1][1])}: `{stack[-1][0]}` is never closed"
+    assert not branches, f"{where(branches[-1][1])}: a conditional is never closed"
+
+    names = [str(span[0]) for span in spans]
+    assert names.count(top) == 1, (
+        f"{origin} defines module {top} {names.count(top)} times; the read follows "
+        "exactly one"
+    )
+    assert len(set(names)) == len(names), f"{origin} defines a module name twice"
+    reachable = {top}
+    todo = [top]
+    while todo:
+        current = todo.pop()
+        _, first, last = next(span for span in spans if span[0] == current)
+        words = [
+            found.group() for found in TOKEN.finditer(active, int(first), int(last))
+        ]
+        for other in names:
+            if other not in reachable and instantiates(words, other):
+                reachable.add(other)
+                todo.append(other)
+    unused = [name for name in names if name not in reachable]
+    assert not unused, (
+        f"{origin} defines "
+        + ", ".join(f"module {name}" for name in unused)
+        + f", which {top} never instantiates; a module that nothing instantiates "
+        "cannot constrain the proof, so it may only hold text that looks like a "
+        "constraint"
+    )
+
+
+def effective_assumptions(path: Path, defines: set[str], top: str) -> list[str]:
+    """Return the assume statements of module ``top`` that remain when only ``defines`` are set.
+
+    Each is prefixed with the process and the ``if (...)`` conditions around it. The file
+    must also pass ``check_structure``.
+    """
+    active = active_source(path, defines)
+    found = scan_assumptions(active, path.name, top)
+    check_structure(lexical_text(path), active, path.name, top)
+    return found
 
 
 # What a read command may carry. Each option is one this read understands; another
@@ -410,13 +649,13 @@ def section(sby_text: str, name: str) -> str:
     return found[1]
 
 
-def script_reads(sby_text: str, task: str | None) -> list[str]:
-    """Return the read commands that ``task`` runs from a ``.sby`` script, in order.
+def script_commands(sby_text: str, task: str | None) -> list[str]:
+    """Return the commands that ``task`` runs from a ``.sby`` script, in order.
 
     A tag before a colon selects the tasks that run a line. A script line that sets
     defines outside a read command would be invisible to this read, so it fails.
     """
-    reads = []
+    commands = []
     for line in section(sby_text, "script").splitlines():
         found = re.fullmatch(r"\s*(?:([~\w]+(?: +[~\w]+)*):\s+)?(\S.*?)\s*", line)
         if found is None or found[2].startswith("#"):
@@ -426,11 +665,33 @@ def script_reads(sby_text: str, task: str | None) -> list[str]:
         assert "verilog_defines" not in command, (
             f"{line!r}: sets defines outside a read"
         )
-        if command.split()[0].startswith("read") and (
-            tags is None or task in tags.split()
-        ):
-            reads.append(command)
-    return reads
+        if tags is None or task in tags.split():
+            commands.append(command)
+    return commands
+
+
+def script_reads(sby_text: str, task: str | None) -> list[str]:
+    """Return the read commands that ``task`` runs from a ``.sby`` script, in order."""
+    return [
+        command
+        for command in script_commands(sby_text, task)
+        if command.split()[0].startswith("read")
+    ]
+
+
+def script_top(sby_text: str, task: str | None) -> str:
+    """Return the one top module that ``task`` of a ``.sby`` script elaborates."""
+    tops: set[str] = set()
+    for command in script_commands(sby_text, task):
+        words = command.split()
+        if words[0] in ("hierarchy", "read_slang"):
+            tops.update(
+                value
+                for flag, value in zip(words, words[1:])
+                if flag in ("-top", "--top")
+            )
+    assert len(tops) == 1, f"the script must name one top module, not {sorted(tops)}"
+    return tops.pop()
 
 
 def read_options(command: str) -> tuple[set[str], list[str]]:
@@ -498,6 +759,11 @@ def session(sby: str, task: str | None, last: str) -> tuple[set[str], list[Path]
     return read_session((FORMAL / sby).read_text(), task, last)
 
 
+def top_module(sby: str, task: str | None) -> str:
+    """Return the top module of ``task`` in ``sby`` under ``formal/``."""
+    return script_top((FORMAL / sby).read_text(), task)
+
+
 def check_shared_macros(unit: Path, earlier: list[Path]) -> None:
     """Fail when ``unit`` tests a macro that a file read before it defines or undefines.
 
@@ -541,8 +807,9 @@ def check_decode(vector: Path) -> None:
     assert defines == {"VEC_HEAD_MMU_DECODE_CACHE_PROOF"}
     head = vector / "vec_head_mmu.sv"
     check_shared_macros(head, earlier)
+    top = top_module("vec_head_admission.sby", "decode")
     assert_environment(
-        effective_assumptions(head, defines | FRONTEND_DEFINES),
+        effective_assumptions(head, defines | FRONTEND_DEFINES, top),
         DECODE_ASSUMES,
         "decode",
     )
@@ -554,9 +821,10 @@ def check_issue(vector: Path) -> None:
     assert "VEC_UNIT_ISSUE_ADMISSION_PROOF" in defines
     unit = vector / "vec_unit.sv"
     check_shared_macros(unit, earlier)
+    top = top_module("vec_issue_admission.sby", None)
     for extra in (set(), {"FORMAL"}):
         assert_environment(
-            effective_assumptions(unit, defines | extra), ISSUE_ASSUMES, "issue"
+            effective_assumptions(unit, defines | extra, top), ISSUE_ASSUMES, "issue"
         )
 
 
@@ -566,8 +834,9 @@ def check_overlap(vector: Path) -> None:
     assert defines == {"VEC_HEAD_MMU_PREPARE_PROOF", "VEC_HEAD_MMU_ADMISSION_PROOF"}
     head = vector / "vec_head_mmu.sv"
     check_shared_macros(head, earlier)
+    top = top_module("vec_head_admission.sby", "overlap")
     assert_environment(
-        effective_assumptions(head, defines | FRONTEND_DEFINES),
+        effective_assumptions(head, defines | FRONTEND_DEFINES, top),
         OVERLAP_ASSUMES,
         "overlap",
     )
@@ -763,10 +1032,17 @@ OVERLAP_EDITS = {
     # statement under `ifndef` is not.
     "guard_on_a_frontend_macro": (
         FLUSH,
+        "`ifdef YOSYS\n    if (f_translated) begin\n" + FLUSH + "    end\n`endif\n",
+        CHANGED,
+    ),
+    # The same guard with its `begin` and `end` in different branches changes the
+    # environment too, and no branch of it closes what it opens.
+    "guard_split_across_frontend_macros": (
+        FLUSH,
         "`ifdef YOSYS\n    if (f_translated) begin\n`endif\n"
         + FLUSH
         + "`ifdef YOSYS\n    end\n`endif\n",
-        CHANGED,
+        "leaves `begin`",
     ),
     "assumption_dropped_by_a_frontend_macro": (
         FLUSH,
@@ -868,7 +1144,7 @@ def read(tmp_path: Path, body: str, defines: set[str] | None = None) -> list[str
     """Return the assumptions of a small module written to ``tmp_path``."""
     path = tmp_path / "unit.sv"
     path.write_text(f"module unit;\n{body}\nendmodule\n")
-    return effective_assumptions(path, defines or set())
+    return effective_assumptions(path, defines or set(), "unit")
 
 
 def test_every_enclosing_condition_is_kept_in_order(tmp_path: Path) -> None:
@@ -979,6 +1255,10 @@ def test_only_the_active_preprocessor_branch_is_read(tmp_path: Path) -> None:
         ("initial forever assume (b);", "forever"),
         ("function automatic void f(); assume (b); endfunction", "function"),
         ("task automatic t(); assume (b); endtask", "task"),
+        ("checker c(); always_comb assume (b); endchecker", "checker"),
+        ("interface i(); always_comb assume (b); endinterface", "interface"),
+        ("program p(); initial assume (b); endprogram", "program"),
+        ("class k; assume (b); endclass", "class"),
         ("initial fork assume (b); join", "fork"),
     ],
 )
@@ -1034,8 +1314,9 @@ def test_unfollowed_constructs_without_an_assume_are_harmless(tmp_path: Path) ->
             "always_comb begin `ifdef_not_a_directive end",
             "uses `ifdef_not_a_directive`",
         ),
-        ("always_comb begin assume (a);", "never closed"),
-        ("always_comb assume (a); end", "closes nothing"),
+        ("always_comb begin assume (a);", "does not close this block"),
+        ("always_comb assume (a); end", "does not close this block"),
+        ("always_comb assume (a); endmodule", "closes nothing"),
         ("always_comb begin assume (a); endcase", "does not close"),
         ("always_comb assume (a", "terminating ';'"),
         ("always_comb if (assume (a)) x = 1;", "inside parentheses"),
@@ -1148,7 +1429,7 @@ def test_inactive_includes_and_macros_are_ignored(tmp_path: Path) -> None:
 def test_scan_assumptions_refuses_a_backtick_itself() -> None:
     """Fail on a backtick in the text it is given, whoever prepared that text."""
     with pytest.raises(AssertionError, match="uses `FOO`"):
-        scan_assumptions("always_comb `FOO assume (a);", "unit.sv")
+        scan_assumptions("always_comb `FOO assume (a);", "unit.sv", "unit")
 
 
 @pytest.mark.parametrize(
@@ -1364,7 +1645,7 @@ def test_issue_pin_rejects_a_macro_that_an_earlier_file_defines(tmp_path: Path) 
     unit.write_text(text.replace(old, guarded))
     # Read alone, the macro is undefined, so the unguarded branch is the one seen.
     defines, _ = session("vec_issue_admission.sby", None, "vec_unit.sv")
-    assert effective_assumptions(unit, defines) == ISSUE_ASSUMES
+    assert effective_assumptions(unit, defines, "vec_unit") == ISSUE_ASSUMES
     with pytest.raises(
         AssertionError, match=r"tests `FROST_PMA_CACHED_BASE` \(riscv_pkg"
     ):
@@ -1419,6 +1700,347 @@ def test_a_macro_the_unit_does_not_test_is_not_shared(
     unit = tmp_path / "unit.sv"
     unit.write_text(f"module unit;\n{unit_text}endmodule\n")
     check_shared_macros(unit, [early])
+
+
+def staged_head_edit(tmp_path: Path, edit: Callable[[str], str]) -> Path:
+    """Write ``vec_head_mmu.sv`` with ``edit`` applied and return its directory."""
+    source = (VECTOR / "vec_head_mmu.sv").read_text()
+    changed = edit(source)
+    assert changed != source
+    (tmp_path / "vec_head_mmu.sv").write_text(changed)
+    return tmp_path
+
+
+END_OF_HEAD = "endmodule : vec_head_mmu"
+# The flush assumption as the only statement of a process in a module of its own.
+MOVED_FLUSH = (
+    "module review_unused_overlap(input logic f_cdb_q, i_flush_all);\n"
+    "  always_comb begin\n" + FLUSH + "  end\n"
+    "endmodule\n"
+)
+INSTANCE = (
+    "  review_unused_overlap u_review (.f_cdb_q(f_cdb_q), .i_flush_all(i_flush_all));\n"
+)
+# Each edit removes the flush assumption from the head and puts it in another module:
+# one that nothing instantiates, with or without a conditional around it, and one that
+# the head instantiates. Whatever such a module holds is not the head's environment.
+MOVED_FLUSH_EDITS: dict[str, Callable[[str], str]] = {
+    "uninstantiated_under_the_proof_macro": lambda text: (
+        text.replace(FLUSH, "", 1)
+        + "\n`ifdef VEC_HEAD_MMU_ADMISSION_PROOF\n"
+        + MOVED_FLUSH
+        + "`endif\n"
+    ),
+    "uninstantiated_without_a_conditional": lambda text: (
+        text.replace(FLUSH, "", 1) + "\n" + MOVED_FLUSH
+    ),
+    "instantiated_by_the_head": lambda text: (
+        text.replace(FLUSH, "", 1).replace(END_OF_HEAD, INSTANCE + END_OF_HEAD, 1)
+        + "\n"
+        + MOVED_FLUSH
+    ),
+}
+
+
+@pytest.mark.parametrize("edit", sorted(MOVED_FLUSH_EDITS))
+def test_overlap_pin_rejects_an_assumption_moved_into_another_module(
+    tmp_path: Path, edit: str
+) -> None:
+    """Refuse a flush assumption that sits in a module other than the proof's top.
+
+    The head loses its constraint, yet the same process, guard and statement still
+    appear in the file, so a read that ignored the module would count it.
+    """
+    vector = staged_head_edit(tmp_path, MOVED_FLUSH_EDITS[edit])
+    with pytest.raises(
+        AssertionError,
+        match="assume sits in module review_unused_overlap, not in the top module "
+        "vec_head_mmu",
+    ):
+        check_overlap(vector)
+
+
+def test_overlap_pin_accepts_a_helper_module_that_the_head_instantiates(
+    tmp_path: Path,
+) -> None:
+    """Accept a second module that holds no assumption and that the head instantiates."""
+    helper = "module review_helper(input logic a);\nendmodule\n"
+    instance = "  review_helper u_review (.a(f_cdb_q));\n"
+    vector = staged_head_edit(
+        tmp_path,
+        lambda text: (
+            text.replace(END_OF_HEAD, instance + END_OF_HEAD, 1) + "\n" + helper
+        ),
+    )
+    check_overlap(vector)
+
+
+def read_file(
+    tmp_path: Path, source: str, defines: set[str] | None = None, top: str = "unit"
+) -> list[str]:
+    """Return the assumptions of module ``top`` in a whole file written to ``tmp_path``."""
+    path = tmp_path / "unit.sv"
+    path.write_text(source)
+    return effective_assumptions(path, defines or set(), top)
+
+
+# Whole files, and the refusal each must produce.
+FILE_LAYOUTS = {
+    "module_nothing_instantiates": (
+        "module unit;\nendmodule\nmodule other;\nendmodule\n",
+        "defines module other, which unit never instantiates",
+    ),
+    "modules_only_each_other_instantiate": (
+        "module unit;\nendmodule\nmodule a;\n  b u_b ();\nendmodule\n"
+        "module b;\n  a u_a ();\nendmodule\n",
+        "defines module a, module b, which unit never instantiates",
+    ),
+    "instance_in_an_inactive_branch": (
+        "module unit;\n`ifdef NEVER\n  other u_other ();\n`endif\nendmodule\n"
+        "module other;\nendmodule\n",
+        "defines module other, which unit never instantiates",
+    ),
+    "top_defined_twice": (
+        "module unit;\nendmodule\nmodule unit;\nendmodule\n",
+        "defines module unit 2 times",
+    ),
+    "top_missing": ("module other;\nendmodule\n", "defines module unit 0 times"),
+    "text_before_the_modules": (
+        "logic a;\nmodule unit;\nendmodule\n",
+        "`logic` is outside every module",
+    ),
+    "text_after_the_modules": (
+        "module unit;\nendmodule\nassign a = 1'b0;\n",
+        "`assign` is outside every module",
+    ),
+    "package_beside_the_module": (
+        "package p;\nendpackage\nmodule unit;\nendmodule\n",
+        "`package` is outside every module",
+    ),
+    "module_in_a_conditional": (
+        "module unit;\nendmodule\n`ifdef A\nmodule other;\nendmodule\n`endif\n",
+        "module other sits inside a block or a conditional-compilation block",
+    ),
+    "top_in_a_conditional": (
+        "`ifdef A\nmodule unit;\nendmodule\n`endif\n",
+        "module unit sits inside a block or a conditional-compilation block",
+    ),
+    "module_inside_the_top": (
+        "module unit;\n  module inner;\n  endmodule\nendmodule\n",
+        "module inner sits inside a block or a conditional-compilation block",
+    ),
+}
+
+
+@pytest.mark.parametrize("layout", sorted(FILE_LAYOUTS))
+def test_a_file_must_hold_the_top_and_instantiated_modules_only(
+    tmp_path: Path, layout: str
+) -> None:
+    """Refuse a file with a module nothing instantiates, text outside a module and the like."""
+    source, failure = FILE_LAYOUTS[layout]
+    with pytest.raises(AssertionError, match=failure):
+        read_file(tmp_path, source)
+
+
+def test_a_module_that_never_ends_fails(tmp_path: Path) -> None:
+    """Refuse a file whose module has no endmodule."""
+    with pytest.raises(AssertionError, match="never closed"):
+        read_file(tmp_path, "module unit;\n  always_comb assume (a);\n")
+
+
+def test_instantiated_modules_are_accepted_directly_or_through_another(
+    tmp_path: Path,
+) -> None:
+    """Follow instances, with parameters, arrays and labels, from the top downward."""
+    source = """
+    module unit;
+      leaf #(.W(4), .V(f(2))) u_leaf [0:1] (.a(a));
+      middle u_middle (.b(b));
+      always_comb assume (a);
+    endmodule : unit
+    module middle(input logic b);
+      leaf u_inner (.a(b));
+    endmodule
+    module leaf #(parameter int W = 1, parameter int V = 1) (input logic a);
+    endmodule : leaf
+    """
+    assert read_file(tmp_path, source) == ["always_comb assume (a);"]
+
+
+@pytest.mark.parametrize(
+    "source, instance",
+    [
+        ("leaf u (.a(b));", True),
+        ("leaf #(4) u (.a(b));", True),
+        ("leaf #(.W(4), .V(f(2))) u (.a(b));", True),
+        ("leaf u [0:1] (.a(b));", True),
+        ("module leaf (input logic a);", False),
+        ("module leaf #(parameter int W = 1) (input logic a);", False),
+        ("endmodule : leaf", False),
+        ("x = leaf;", False),
+        ("assign leaf = 1'b0;", False),
+        ('$display("leaf u (");', False),
+        ("leaf_two u (.a(b));", False),
+    ],
+)
+def test_an_instance_is_the_module_name_an_instance_name_and_an_opening(
+    source: str, instance: bool
+) -> None:
+    """Take only a name followed by an instance name and ( or [ for an instance."""
+    words = [found.group() for found in TOKEN.finditer(source)]
+    assert instantiates(words, "leaf") is instance
+
+
+# A conditional whose branches do not each open and close their own constructs, around
+# an anchor in the head, and what the check reports. None changes the environment under
+# the task's defines except where noted, so only the branch check can refuse it.
+BRANCH_EDITS = {
+    "branch_opens_a_block": (
+        FLUSH,
+        "`ifdef FROST_REVIEW_X\n    if (f_translated) begin\n`endif\n"
+        + FLUSH
+        + "`ifdef FROST_REVIEW_X\n    end\n`endif\n",
+        r"leaves `begin` from \S+:\d+ open",
+    ),
+    "branch_closes_a_block_opened_outside": (
+        FLUSH,
+        "    if (f_translated) begin\n`ifdef FROST_REVIEW_X\n    end\n`endif\n"
+        + FLUSH
+        + "`ifdef FROST_REVIEW_X\n    if (f_translated) begin\n`endif\n    end\n",
+        "`end` closes `begin` from .* opened outside the conditional branch",
+    ),
+    "else_branch_opens_a_block": (
+        FLUSH,
+        "`ifdef FROST_REVIEW_X\n`else\n    if (f_translated) begin\n`endif\n"
+        + FLUSH
+        + "    end\n",
+        r"leaves `begin` from \S+:\d+ open",
+    ),
+    "elsif_branch_closes_a_block_opened_outside": (
+        FLUSH,
+        "    if (f_translated) begin\n"
+        "`ifdef FROST_REVIEW_X\n`elsif FROST_REVIEW_Y\n    end\n`endif\n"
+        + FLUSH
+        + "`ifdef FROST_REVIEW_X\n    if (f_translated) begin\n`endif\n    end\n",
+        "`end` closes `begin` from .* opened outside the conditional branch",
+    ),
+    "inner_branch_opens_a_block": (
+        FLUSH,
+        "`ifdef FROST_REVIEW_X\n`ifdef FROST_REVIEW_Y\n    if (f_translated) begin\n"
+        "`endif\n`endif\n"
+        + FLUSH
+        + "`ifdef FROST_REVIEW_X\n`ifdef FROST_REVIEW_Y\n    end\n`endif\n`endif\n",
+        r"leaves `begin` from \S+:\d+ open",
+    ),
+    "generate_region_split": (
+        FLUSH,
+        "`ifdef FROST_REVIEW_X\n    generate\n`endif\n"
+        + FLUSH
+        + "`ifdef FROST_REVIEW_X\n    endgenerate\n`endif\n",
+        r"leaves `generate` from \S+:\d+ open",
+    ),
+    "function_split": (
+        FLUSH,
+        "`ifdef FROST_REVIEW_X\n    function automatic logic review_f(input logic a);\n"
+        "`endif\n" + FLUSH + "`ifdef FROST_REVIEW_X\n    endfunction\n`endif\n",
+        r"leaves `function` from \S+:\d+ open",
+    ),
+    "case_split": (
+        FLUSH,
+        "`ifdef FROST_REVIEW_X\n    case (1'b1)\n`endif\n"
+        + FLUSH
+        + "`ifdef FROST_REVIEW_X\n    endcase\n`endif\n",
+        r"leaves `case` from \S+:\d+ open",
+    ),
+    "parenthesis_split": (
+        FLUSH,
+        "`ifdef FROST_REVIEW_X\n    if (f_translated &&\n`endif\n"
+        + FLUSH
+        + "`ifdef FROST_REVIEW_X\n    f_cdb_q) ;\n`endif\n",
+        r"leaves `\(` from \S+:\d+ open",
+    ),
+    "module_boundary_inside_a_branch": (
+        END_OF_HEAD,
+        "`ifdef FROST_REVIEW_X\nendmodule\nmodule review_split;\n`endif\n"
+        + END_OF_HEAD,
+        "`endmodule` closes `module` from .* opened outside the conditional branch",
+    ),
+}
+
+
+@pytest.mark.parametrize("edit", sorted(BRANCH_EDITS))
+def test_a_conditional_branch_must_close_the_blocks_it_opens(
+    tmp_path: Path, edit: str
+) -> None:
+    """Refuse a branch that closes what it did not open or leaves something open.
+
+    Under the task's defines the text may read the same as before, so only this check
+    stops a block or module boundary from moving under other defines.
+    """
+    old, new, failure = BRANCH_EDITS[edit]
+    vector = staged_head(tmp_path, old, new)
+    with pytest.raises(AssertionError, match=failure):
+        check_overlap(vector)
+
+
+def test_branches_that_close_their_own_blocks_are_accepted(tmp_path: Path) -> None:
+    """Accept nested conditionals whose every branch opens and closes its own blocks."""
+    balanced = (
+        "`ifdef FROST_REVIEW_X\n"
+        "    if (f_translated) begin\n" + FLUSH + "    end\n"
+        "`elsif FROST_REVIEW_Y\n"
+        "`ifndef FROST_REVIEW_Z\n"
+        "    begin\n      if (f_translated) begin\n  " + FLUSH + "      end\n    end\n"
+        "`endif\n"
+        "`else\n" + FLUSH + "`endif\n"
+    )
+    check_overlap(staged_head(tmp_path, FLUSH, balanced))
+
+
+def test_delimiters_in_the_text_of_an_inactive_define_are_inert(tmp_path: Path) -> None:
+    """Skip the rest of a define line in an inactive branch: it is not code."""
+    body = """
+    `ifdef NEVER
+    `define QUIET(p) begin p
+    `define LOUD(p) p end
+    `endif
+      always_comb assume (a);
+    """
+    assert read(tmp_path, body) == ["always_comb assume (a);"]
+
+
+TOPS = """[script]
+read -formal -sv a.sv
+a: hierarchy -top first
+b: read_slang --top second a.sv
+prep -top ignored -flatten
+"""
+
+
+def test_the_top_module_comes_from_the_hierarchy_or_the_slang_read() -> None:
+    """Take the module that the task elaborates, not one that only `prep` names."""
+    assert script_top(TOPS, "a") == "first"
+    assert script_top(TOPS, "b") == "second"
+
+
+@pytest.mark.parametrize(
+    "script, failure",
+    [
+        ("[script]\nread -formal -sv a.sv\nprep -top t\n", "not \\[\\]"),
+        ("[script]\nhierarchy -top t\nhierarchy -top u\n", "not \\['t', 'u'\\]"),
+    ],
+)
+def test_the_script_must_name_one_top_module(script: str, failure: str) -> None:
+    """Refuse a script that names no top module or two of them."""
+    with pytest.raises(AssertionError, match=failure):
+        script_top(script, None)
+
+
+def test_the_real_tasks_elaborate_the_modules_whose_files_are_read() -> None:
+    """Name the top module of each task: the one the scanned file must define."""
+    assert top_module("vec_head_admission.sby", "decode") == "vec_head_mmu"
+    assert top_module("vec_head_admission.sby", "overlap") == "vec_head_mmu"
+    assert top_module("vec_issue_admission.sby", None) == "vec_unit"
 
 
 def test_instruction_words_are_named_like_the_readme() -> None:
@@ -1480,6 +2102,18 @@ README_EDITS: dict[str, tuple[str, str]] = {
         "or a read command with an option other than `-formal`, `-sv`, `-D`, `-G`, "
         "`--top`, `--single-unit` or `--blackboxed-module`, fails too",
         "fails too",
+    ),
+    "top_module": (
+        "An assumption counts only in the top module that the task's script elaborates",
+        "An assumption counts in any module of the file",
+    ),
+    "other_modules": (
+        "other modules only if the top instantiates them",
+        "other modules too",
+    ),
+    "branch_balance": (
+        "Every branch of a conditional must open and close its own blocks",
+        "A conditional may open or close a block",
     ),
 }
 

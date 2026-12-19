@@ -617,15 +617,61 @@ def test_offhead_projection_refuses_macros_and_other_directives(
         check_projection(root)
 
 
-def test_offhead_projection_does_not_read_below_the_region(tmp_path: Path) -> None:
-    """Leave the text after the banner alone: it cannot change what the region means."""
-    banner = "  // Head MMU & Vector Memory Unit\n"
-    later = (
-        "`define FROST_PROJECTION_REVIEW_LATE 1\n`ifdef FROST_PROJECTION_REVIEW_LATE\n"
+BANNER = "  // Head MMU & Vector Memory Unit\n"
+# The last lines of the module, far below the region.
+TAIL = "`endif\n\nendmodule\n"
+BELOW = {
+    "after_the_banner": (BANNER, lambda inserted: BANNER + inserted),
+    "end_of_the_module": (
+        TAIL,
+        lambda inserted: "`endif\n\n" + inserted + "endmodule\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("where", sorted(BELOW))
+@pytest.mark.parametrize("kind", sorted(PREPROCESSOR))
+def test_offhead_projection_refuses_macros_and_other_directives_below_the_region(
+    tmp_path: Path, kind: str, where: str
+) -> None:
+    """Refuse a define, an undefine, an include or a macro use below the banner as well.
+
+    A macro can build the name of a declaration, so the whole file is read, not only the
+    text above the region's end.
+    """
+    inserted, word = PREPROCESSOR[kind]
+    old, new = BELOW[where]
+    root = stage(tmp_path, source=replace(old, new(inserted)))
+    with pytest.raises(ValueError, match=rf"uses `{word}\b"):
+        check_projection(root)
+
+
+def test_offhead_projection_refuses_a_macro_that_names_a_helper_below_the_region(
+    tmp_path: Path,
+) -> None:
+    """Refuse a live helper whose name a macro supplies, below the banner."""
+    changed = DECLARATIONS["is_younger"][1]
+    named = changed.replace(
+        "function automatic bit is_younger(",
+        "function automatic bit `FROST_PROJECTION_REVIEW_HELPER(",
     )
-    check_projection(
-        stage(tmp_path, source=replace(banner, f"{banner}{later}`endif\n"))
+    assert named != changed
+    below = (
+        "`define FROST_PROJECTION_REVIEW_HELPER is_younger\n"
+        + named
+        + "`undef FROST_PROJECTION_REVIEW_HELPER\n"
     )
+    root = stage(tmp_path, source=replace(BANNER, BANNER + below))
+    with pytest.raises(ValueError, match=r"uses `define\b"):
+        check_projection(root)
+
+
+def test_offhead_projection_accepts_plain_edits_below_the_region(
+    tmp_path: Path,
+) -> None:
+    """Accept ordinary declarations added below the banner: only macros and nesting matter."""
+    later = "  logic frost_projection_review_late;\n  assign frost_projection_review_late = 1'b0;\n"
+    check_projection(stage(tmp_path, source=replace(BANNER, BANNER + later)))
 
 
 # Each conditional directive that shares its line with other text or is malformed.
@@ -692,7 +738,7 @@ def test_offhead_projection_refuses_a_conditional_inside_the_compared_text(
 
 @pytest.mark.parametrize(
     "stray, message",
-    [("  end\n", "does not close"), ("  begin\n", "inside `begin`")],
+    [("  end\n", "does not close"), ("  begin\n", "does not close `begin`")],
 )
 def test_offhead_projection_fails_closed_when_the_block_structure_is_lost(
     tmp_path: Path, stray: str, message: str
@@ -701,3 +747,297 @@ def test_offhead_projection_fails_closed_when_the_block_structure_is_lost(
     live = DECLARATIONS["is_younger"][0]
     with pytest.raises(ValueError, match=message):
         check_projection(stage(tmp_path, source=replace(live, stray + live)))
+
+
+# The helper inside a false generate block, whose `begin` an `end` that only one branch of
+# a conditional supplies closes in the raw text. With the macro undefined, the helper is
+# in the false block; with it defined, at module level. Both layouts balance overall.
+EARLY_CLOSE_BEFORE = (
+    "  if (1'b0) begin : review_decoy\n"
+    "`ifdef FROST_PROJECTION_REVIEW_EARLY_CLOSE\n"
+    "  end\n"
+    "`endif\n"
+)
+EARLY_CLOSE_AFTER = (
+    "`ifdef FROST_PROJECTION_REVIEW_EARLY_CLOSE\n"
+    "  if (1'b0) begin : review_empty\n"
+    "`endif\n"
+    "  end\n"
+)
+
+
+def test_offhead_projection_rejects_a_helper_in_a_false_generate_behind_a_branch_end(
+    tmp_path: Path,
+) -> None:
+    """Refuse a conditional `end` that closes a block opened outside its branch."""
+    live = DECLARATIONS["is_younger"][0]
+    source = replace(live, EARLY_CLOSE_BEFORE + live + EARLY_CLOSE_AFTER)
+    with pytest.raises(
+        ValueError, match="`end` closes `begin`.*opened outside the conditional branch"
+    ):
+        check_projection(stage(tmp_path, source=source))
+
+
+def test_offhead_projection_rejects_the_branch_end_with_a_macro_named_live_helper(
+    tmp_path: Path,
+) -> None:
+    """Refuse the whole probe: the original in a false generate, the edit named by a macro.
+
+    The unchanged helper sits in a false generate block unless the macro is defined,
+    and the edited one, declared under a macro name below the banner, is the live one.
+    Either half alone is refused as well.
+    """
+    live, changed, _ = DECLARATIONS["is_younger"]
+    named = changed.replace(
+        "function automatic bit is_younger(",
+        "function automatic bit `FROST_PROJECTION_REVIEW_HELPER(",
+    )
+    below = (
+        "`define FROST_PROJECTION_REVIEW_HELPER is_younger\n"
+        + named
+        + "`undef FROST_PROJECTION_REVIEW_HELPER\n"
+    )
+
+    def both(text: str) -> str:
+        text = replace(live, EARLY_CLOSE_BEFORE + live + EARLY_CLOSE_AFTER)(text)
+        return replace(BANNER, BANNER + below)(text)
+
+    with pytest.raises(ValueError, match="opened outside the conditional branch"):
+        check_projection(stage(tmp_path, source=both))
+    macro = tmp_path / "macro"
+    macro.mkdir()
+    with pytest.raises(ValueError, match=r"uses `define\b"):
+        check_projection(stage(macro, source=replace(BANNER, BANNER + below)))
+
+
+# A conditional whose branches do not each open and close their own constructs, as the
+# text before and after the live helper, and what the check reports. The first four
+# keep the raw text balanced overall, so a reader that follows only the raw nesting
+# accepts them.
+BRANCH_LAYOUTS = {
+    "branch_opens_a_block": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  if (1'b1) begin : review_open\n`endif\n",
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  end\n`endif\n",
+        r"leaves `begin` from line \d+ open",
+    ),
+    "branch_closes_a_block_opened_outside": (
+        "  if (1'b1) begin : review_open\n"
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  end\n`endif\n",
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  if (1'b1) begin : review_open\n`endif\n"
+        "  end\n",
+        "`end` closes `begin` from line .* opened outside the conditional branch",
+    ),
+    "elsif_branch_closes_a_block_opened_outside": (
+        "  if (1'b1) begin : review_open\n"
+        "`ifdef FROST_PROJECTION_REVIEW_X\n`elsif FROST_PROJECTION_REVIEW_Y\n  end\n"
+        "`endif\n",
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  if (1'b1) begin : review_open\n`endif\n"
+        "  end\n",
+        "`end` closes `begin` from line .* opened outside the conditional branch",
+    ),
+    "else_branch_opens_a_block": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n`else\n  if (1'b1) begin : review_open\n"
+        "`endif\n",
+        "  end\n",
+        r"leaves `begin` from line \d+ open",
+    ),
+    "generate_region_split": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  generate\n`endif\n",
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  endgenerate\n`endif\n",
+        r"leaves `generate` from line \d+ open",
+    ),
+    "function_split": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n"
+        "  function automatic logic frost_projection_review_f(input logic a);\n`endif\n",
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  endfunction\n`endif\n",
+        r"leaves `function` from line \d+ open",
+    ),
+    "case_split": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  case (1'b1)\n`endif\n",
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  endcase\n`endif\n",
+        r"leaves `case` from line \d+ open",
+    ),
+    "parenthesis_split": (
+        "  localparam int unsigned frost_projection_review_p =\n"
+        "`ifdef FROST_PROJECTION_REVIEW_X\n      (1 +\n`endif\n      3);\n",
+        "",
+        r"leaves `\(` from line \d+ open",
+    ),
+    "inner_branch_opens_a_block": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n`ifdef FROST_PROJECTION_REVIEW_Y\n"
+        "  if (1'b1) begin : review_open\n`endif\n`endif\n",
+        "  end\n",
+        r"leaves `begin` from line \d+ open",
+    ),
+    "module_boundary_inside_a_branch": (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  endmodule\n  module review_split;\n`endif\n",
+        "",
+        "`endmodule` closes `module` from line .* opened outside the conditional branch",
+    ),
+}
+
+
+@pytest.mark.parametrize("layout", sorted(BRANCH_LAYOUTS))
+def test_offhead_projection_rejects_a_conditional_branch_that_does_not_close_its_own_blocks(
+    tmp_path: Path, layout: str
+) -> None:
+    """Refuse a branch that closes what it did not open or leaves something open.
+
+    The nesting of a declaration would then depend on which branch the tools compile,
+    which the text cannot tell.
+    """
+    before, after, failure = BRANCH_LAYOUTS[layout]
+    live = DECLARATIONS["is_younger"][0]
+    root = stage(tmp_path, source=replace(live, before + live + after))
+    with pytest.raises(ValueError, match=failure):
+        check_projection(root)
+
+
+def test_offhead_projection_accepts_branches_that_close_their_own_blocks(
+    tmp_path: Path,
+) -> None:
+    """Accept every branch of a conditional, nested or not, that is balanced on its own."""
+    live = DECLARATIONS["is_younger"][0]
+    balanced = (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n"
+        "  if (1'b1) begin : review_a\n    logic review_q;\n  end\n"
+        "`elsif FROST_PROJECTION_REVIEW_Y\n"
+        "`ifndef FROST_PROJECTION_REVIEW_Z\n"
+        "  generate\n    if (1'b1) begin : review_b\n      logic review_q;\n    end\n"
+        "  endgenerate\n"
+        "`endif\n"
+        "`else\n"
+        "  localparam int unsigned review_p = (1 + (2 + 3));\n"
+        "`endif\n"
+    )
+    check_projection(stage(tmp_path, source=replace(live, balanced + live)))
+
+
+def test_offhead_projection_refuses_a_conditional_that_is_never_closed(
+    tmp_path: Path,
+) -> None:
+    """Refuse an `ifdef at the end of the file that no `endif closes."""
+    root = stage(
+        tmp_path, source=lambda text: text + "`ifdef FROST_PROJECTION_REVIEW_X\n"
+    )
+    with pytest.raises(ValueError, match="`ifdef has no `endif"):
+        check_projection(root)
+
+
+# Text that gives the file a second module or puts something outside its one module, and
+# what the check reports.
+MODULE_LAYOUTS = {
+    "second_module_below": (
+        lambda text: text + "\nmodule frost_projection_review_other;\nendmodule\n",
+        "declares module frost_projection_review_other beside another module",
+    ),
+    "second_module_in_a_conditional": (
+        lambda text: (
+            text + "\n`ifdef FROST_PROJECTION_REVIEW_X\n"
+            "module frost_projection_review_other;\nendmodule\n`endif\n"
+        ),
+        "declares module frost_projection_review_other inside a block or a "
+        "conditional-compilation block",
+    ),
+    "module_inside_the_module": (
+        replace(
+            DECLARATIONS["is_younger"][0],
+            "  module frost_projection_review_inner;\n  endmodule\n"
+            + DECLARATIONS["is_younger"][0],
+        ),
+        "declares module frost_projection_review_inner inside a block",
+    ),
+    "module_renamed": (
+        replace("module vec_unit #(", "module frost_projection_review_unit #("),
+        "has no module vec_unit",
+    ),
+    "text_before_the_module": (
+        replace(
+            "module vec_unit #(",
+            "logic frost_projection_review_stray;\nmodule vec_unit #(",
+        ),
+        "`logic` is outside module vec_unit",
+    ),
+    "text_after_the_module": (
+        lambda text: text + "logic frost_projection_review_stray;\n",
+        "`logic` is outside module vec_unit",
+    ),
+    "conditional_text_after_the_module": (
+        lambda text: (
+            text
+            + "`ifdef FROST_PROJECTION_REVIEW_X\nlogic frost_projection_review_stray;\n"
+            "`endif\n"
+        ),
+        "`logic` is outside module vec_unit",
+    ),
+    "package_after_the_module": (
+        lambda text: text + "package frost_projection_review_pkg;\nendpackage\n",
+        "`package` is outside module vec_unit",
+    ),
+}
+
+
+@pytest.mark.parametrize("layout", sorted(MODULE_LAYOUTS))
+def test_offhead_projection_requires_one_module_and_nothing_outside_it(
+    tmp_path: Path, layout: str
+) -> None:
+    """Refuse a second module, a renamed module and text outside the module vec_unit."""
+    edit, failure = MODULE_LAYOUTS[layout]
+    with pytest.raises(ValueError, match=failure):
+        check_projection(stage(tmp_path, source=edit))
+
+
+def test_offhead_projection_accepts_a_labelled_endmodule(tmp_path: Path) -> None:
+    """Read `endmodule : name` as the end of the one module."""
+    check_projection(
+        stage(tmp_path, source=replace(TAIL, "`endif\n\nendmodule : vec_unit\n"))
+    )
+
+
+# The one include sits under `ifdef VEC_UNIT_STORE_WALK_PROOF`; each edit moves or
+# replaces it.
+INCLUDE = '  `include "vec_unit_store_walk_inputs.svh"\n'
+INCLUDE_LAYOUTS = {
+    "another_file": (
+        replace(INCLUDE, '  `include "frost_projection_review.svh"\n'),
+        r'uses `include "frost_projection_review.svh"',
+    ),
+    "unguarded": (
+        replace(TAIL, "`endif\n\n" + INCLUDE + "endmodule\n"),
+        r'uses `include "vec_unit_store_walk_inputs.svh"',
+    ),
+    "under_another_macro": (
+        replace(
+            TAIL,
+            "`endif\n\n`ifdef FROST_PROJECTION_REVIEW_X\n"
+            + INCLUDE
+            + "`endif\nendmodule\n",
+        ),
+        r'uses `include "vec_unit_store_walk_inputs.svh"',
+    ),
+    "in_the_else_branch": (
+        replace(
+            TAIL,
+            "`endif\n\n`ifdef VEC_UNIT_STORE_WALK_PROOF\n`else\n"
+            + INCLUDE
+            + "`endif\nendmodule\n",
+        ),
+        r'uses `include "vec_unit_store_walk_inputs.svh"',
+    ),
+    "sharing_its_line": (
+        replace(
+            INCLUDE, '  `include "vec_unit_store_walk_inputs.svh" logic frost_q;\n'
+        ),
+        r'uses `include "vec_unit_store_walk_inputs.svh"',
+    ),
+}
+
+
+@pytest.mark.parametrize("layout", sorted(INCLUDE_LAYOUTS))
+def test_offhead_projection_accepts_only_the_store_walk_include_under_its_proof_macro(
+    tmp_path: Path, layout: str
+) -> None:
+    """Refuse any include but the proof inputs, alone on its line inside their `ifdef."""
+    edit, failure = INCLUDE_LAYOUTS[layout]
+    with pytest.raises(ValueError, match=failure):
+        check_projection(stage(tmp_path, source=edit))

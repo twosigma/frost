@@ -27,9 +27,16 @@ therefore read as a token stream, and it is refused unless that can be shown:
 * it is a module item of its own, directly in a module: not in a generate or other
   block, not the body of an ``if`` or ``for``, not under conditional compilation;
 * an attribute written before the declaration is part of the compared text;
-* from the start of the file to the end of the region the text uses no ``define``,
-  ``undef``, ``include`` or macro, and the only directives are conditional ones that
-  stand alone on their line; the compared text itself holds no directive at all;
+* the whole of ``vec_unit.sv``, above and below the region, uses no ``define``,
+  ``undef`` or macro, since a macro can build the name of a declaration; its only
+  ``include`` is the store-walk proof inputs, alone on its line inside the ``ifdef`` of
+  the proof macro that reads them; its only other directives are conditional ones that
+  stand alone on their line; and the compared text itself holds no directive at all;
+* each branch of a conditional directive opens and closes its own blocks, generate
+  regions, functions and modules, so the nesting of every declaration is the same under
+  any defines, and a branch cannot close a scope that began outside it;
+* the file holds exactly one module, ``vec_unit``, and nothing outside it, and each
+  declaration sits directly in that module;
 * neither file holds a control character other than tab and newline, or a backslash
   outside a string or comment, because tools would split such text into tokens
   differently from this reader.
@@ -75,10 +82,16 @@ _DIRECTIVE = re.compile(
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # Tokens of context shown on each side of the first difference.
 _BEFORE, _AFTER = 4, 8
-# The one kind of directive the source may carry above the end of the region, with
-# the number of names each takes. Every other use of a backtick is refused.
+# The directives the source may carry, with the number of names each takes. Every
+# other use of a backtick is refused, anywhere in the file.
 _CONDITIONALS = {"ifdef": 1, "ifndef": 1, "elsif": 1, "else": 0, "endif": 0}
+# The one file the source may include, and the proof macro its `ifdef must name: only a
+# proof that defines it reads the header. Any other file is text this check cannot read.
+_INCLUDES = {'"vec_unit_store_walk_inputs.svh"': "VEC_UNIT_STORE_WALK_PROOF"}
 _MODULES = ("module", "macromodule")
+_LIFETIMES = ("static", "automatic")
+# The one module the file holds.
+_TOP = "vec_unit"
 # Constructs that hold items or statements: opening word -> the words that close it.
 _OPENING = {
     "module": {"endmodule"},
@@ -307,42 +320,62 @@ def _only_attributes(tokens: list[_Token], first: int, stop: int) -> bool:
     return True
 
 
-def _conditional(source: str, tokens: list[_Token], index: int) -> str:
-    """Return the keyword of the conditional directive that the backtick at ``index`` opens.
+def _alone(source: str, tokens: list[_Token], first: int, last: int) -> bool:
+    """Return whether tokens ``first`` to ``last`` are all the text on one line."""
+    line = _line(source, tokens[first].start)
+    return (
+        (first == 0 or _line(source, tokens[first - 1].start) < line)
+        and _line(source, tokens[last].start) == line
+        and (last + 1 == len(tokens) or _line(source, tokens[last + 1].start) > line)
+    )
 
-    A conditional directive is accepted only alone on its line, with the one name it
-    takes, so it never governs text that shares its line. Any other use of a backtick
-    (a define, an undefine, an include, a macro or a directive with a gap in it) is
-    refused: this check compares text and cannot say what such a line compiles to.
+
+def _directive(
+    source: str, tokens: list[_Token], index: int, guards: set[str]
+) -> tuple[str, int]:
+    """Return the kind and the token width of the directive that the backtick at ``index`` starts.
+
+    Only two kinds are accepted. A conditional directive stands alone on its line with
+    the one name it takes, so it never governs text that shares its line. The one
+    ``include`` is the proof-input header, alone on its line inside the ``ifdef`` of the
+    proof macro in ``guards`` that reads it. Any other use of a backtick (a define, an
+    undefine, another include, a macro or a directive with a gap in it) is refused: this
+    check compares text and cannot say what such a line compiles to, and a macro can
+    build the name of a declaration.
     """
     tick = tokens[index]
     line = _line(source, tick.start)
     word = tokens[index + 1] if index + 1 < len(tokens) else None
-    if word is None or word.start != tick.end or word.text not in _CONDITIONALS:
-        used = (
-            f"`{word.text}"
-            if word is not None and word.start == tick.end
-            else "a backtick"
-        )
+    attached = word is not None and word.start == tick.end
+    if word is not None and attached and word.text == "include":
+        name = tokens[index + 2] if index + 2 < len(tokens) else None
+        if (
+            name is None
+            or _INCLUDES.get(name.text) not in guards
+            or not _alone(source, tokens, index, index + 2)
+        ):
+            raise ValueError(
+                f"vec_unit.sv line {line} uses `include {name.text if name else ''}; "
+                "the projection compares text and cannot read an included file, so "
+                "the only include it accepts is the store-walk proof inputs, alone on "
+                f"its line inside `ifdef {next(iter(_INCLUDES.values()))}"
+            )
+        return "include", 3
+    if word is None or not attached or word.text not in _CONDITIONALS:
+        used = f"`{word.text}" if word is not None and attached else "a backtick"
         raise ValueError(
-            f"vec_unit.sv line {line} uses {used} above the end of the projected "
-            "region; the projection compares text and does not expand macros, "
-            "includes or other directives, so that text may use only conditional "
-            "directives that stand alone on their line"
+            f"vec_unit.sv line {line} uses {used}; the projection compares text and "
+            "does not expand macros, includes or other directives, so the file may use "
+            "only conditional directives that stand alone on their line"
         )
     names = _CONDITIONALS[word.text]
     arguments = tokens[index + 2 : index + 2 + names]
-    after = tokens[index + 2 + names] if index + 2 + names < len(tokens) else None
     well_formed = (
-        # Nothing before it on its line, exactly its names after it, nothing after those.
-        (index == 0 or _line(source, tokens[index - 1].start) < line)
-        and len(arguments) == names
+        len(arguments) == names
         and all(
-            _IDENTIFIER.fullmatch(argument.text) is not None
-            and _line(source, argument.start) == line
-            for argument in arguments
+            _IDENTIFIER.fullmatch(argument.text) is not None for argument in arguments
         )
-        and (after is None or _line(source, after.start) > line)
+        and _alone(source, tokens, index, index + 1 + names)
     )
     if not well_formed:
         raise ValueError(
@@ -350,78 +383,180 @@ def _conditional(source: str, tokens: list[_Token], index: int) -> str:
             f"{' with exactly one name' if names else ''}; text that shares the line "
             "may be governed by it in ways this check cannot follow"
         )
-    return word.text
+    return word.text, 2 + names
 
 
-def _walk(
-    source: str, tokens: list[_Token], last: int, watch: set[int]
-) -> dict[int, _Context]:
-    """Follow the module structure and conditional compilation up to token ``last``.
+def _leave_branch(
+    source: str,
+    tokens: list[_Token],
+    stack: list[tuple[str, int]],
+    branches: list[tuple[int, int]],
+    index: int,
+    kind: str,
+) -> None:
+    """End the open conditional branch at the ``elsif``, ``else`` or ``endif`` at ``index``.
+
+    A branch must close everything it opened, or the nesting of the text after the
+    conditional would depend on which branch the tools take.
+    """
+    line = _line(source, tokens[index].start)
+    if not branches:
+        raise ValueError(f"vec_unit.sv line {line}: `{kind} closes no open conditional")
+    height, opened = branches[-1]
+    if len(stack) != height:
+        word, at = stack[-1]
+        raise ValueError(
+            f"vec_unit.sv line {line}: the conditional branch that starts at line "
+            f"{_line(source, tokens[opened].start)} leaves `{word}` from line "
+            f"{_line(source, tokens[at].start)} open; every branch must close the "
+            "blocks it opens, because the text cannot tell which branch is compiled"
+        )
+    if kind == "endif":
+        branches.pop()
+    else:
+        branches[-1] = (height, index)  # the next branch starts here
+
+
+def _module_name(tokens: list[_Token], keyword: int) -> str:
+    """Return the name of the module whose ``module`` token is at ``keyword``."""
+    for token in tokens[keyword + 1 :]:
+        if token.text not in _LIFETIMES:
+            return token.text
+    return ""
+
+
+def _check_closing(
+    source: str,
+    tokens: list[_Token],
+    stack: list[tuple[str, int]],
+    branches: list[tuple[int, int]],
+    index: int,
+) -> None:
+    """Raise unless the closing word at ``index`` closes the innermost construct.
+
+    It must also close a construct that the open conditional branch, if any, opened
+    itself: a branch that closes one from outside it changes the nesting of the text
+    after the conditional under other defines.
+    """
+    text = tokens[index].text
+    if not stack or text not in _OPENING[stack[-1][0]]:
+        opened = "anything"
+        if stack:
+            opener = _line(source, tokens[stack[-1][1]].start)
+            opened = f"`{stack[-1][0]}` from line {opener}"
+        raise ValueError(
+            f"vec_unit.sv line {_line(source, tokens[index].start)}: `{text}` does not "
+            f"close {opened}; the check follows modules, blocks and generate "
+            "constructs, so update tests/zvkt_vtox_projection.py if the source uses a "
+            "construct it does not know"
+        )
+    if branches and len(stack) == branches[-1][0]:
+        word, at = stack[-1]
+        began = _line(source, tokens[branches[-1][1]].start)
+        raise ValueError(
+            f"vec_unit.sv line {_line(source, tokens[index].start)}: `{text}` closes "
+            f"`{word}` from line "
+            f"{_line(source, tokens[at].start)}, which was opened outside the "
+            f"conditional branch that starts at line {began}; every branch must close "
+            "only the blocks it opens, because the text cannot tell which branch is "
+            "compiled"
+        )
+
+
+def _walk(source: str, tokens: list[_Token], watch: set[int]) -> dict[int, _Context]:
+    """Follow the module structure and conditional compilation of the whole file.
 
     Return the context just before each token in ``watch``. Parentheses, brackets and
-    braces count as constructs, so a ``;`` inside them never ends an item. A closing
-    word that does not close the innermost construct means the reader has lost the
-    structure, and raises.
+    braces count as constructs, so a ``;`` inside them never ends an item. The file may
+    hold one module and nothing outside it. Every branch of a conditional directive must
+    open and close its own constructs: one that closes a construct opened outside it, or
+    leaves one open, would nest the text after it differently under other defines. A
+    closing word that does not close the innermost construct means the reader has lost
+    the structure. Each of these raises.
     """
     contexts: dict[int, _Context] = {}
     stack: list[tuple[str, int]] = []
-    conditionals = 0
+    # For each open conditional branch: the height of the stack where it began, and the
+    # directive that began it.
+    branches: list[tuple[int, int]] = []
     item = 0  # first token of the module item being read
+    module: int | None = None  # the token of the one `module` word
     index = 0
-    while index <= last:
+    while index < len(tokens):
         text = tokens[index].text
         if index in watch:
-            contexts[index] = _Context(tuple(stack), conditionals, item)
+            contexts[index] = _Context(tuple(stack), len(branches), item)
         if text == "`":
-            kind = _conditional(source, tokens, index)
+            guards = {
+                tokens[at + 2].text
+                for _, at in branches
+                if tokens[at + 1].text == "ifdef"
+            }
+            kind, width = _directive(source, tokens, index, guards)
             if kind in ("ifdef", "ifndef"):
-                conditionals += 1
-            elif not conditionals:
-                line = _line(source, tokens[index].start)
-                raise ValueError(
-                    f"vec_unit.sv line {line}: `{kind} closes no open conditional"
-                )
-            elif kind == "endif":
-                conditionals -= 1
-            width = 2 + _CONDITIONALS[kind]
+                branches.append((len(stack), index))
+            elif kind != "include":
+                _leave_branch(source, tokens, stack, branches, index, kind)
             if item == index:
                 item = index + width  # a directive before an item is not part of it
             index += width
             continue
+        if text in _MODULES:
+            if stack or branches or module is not None:
+                where = "inside a block or a conditional-compilation block"
+                raise ValueError(
+                    f"vec_unit.sv line {_line(source, tokens[index].start)} declares "
+                    f"module {_module_name(tokens, index)} "
+                    f"{where if stack or branches else 'beside another module'}; the "
+                    f"projection follows the one module {_TOP}"
+                )
+            module = index
+        elif not stack:
+            raise ValueError(
+                f"vec_unit.sv line {_line(source, tokens[index].start)}: `{text}` is "
+                f"outside module {_TOP}; the file may hold only that module, so the "
+                "text cannot be read with other text beside it"
+            )
         previous = tokens[index - 1].text if index else ""
         if text in _OPENING and not (
             text == "fork" and previous in ("wait", "disable")
         ):
             stack.append((text, index))
         elif text in _CLOSING:
-            if not stack or text not in _OPENING[stack[-1][0]]:
-                line = _line(source, tokens[index].start)
-                opened = "anything"
-                if stack:
-                    opener = _line(source, tokens[stack[-1][1]].start)
-                    opened = f"`{stack[-1][0]}` from line {opener}"
-                raise ValueError(
-                    f"vec_unit.sv line {line}: `{text}` does not close {opened}; the "
-                    "check follows modules, blocks and generate constructs, so update "
-                    "tests/zvkt_vtox_projection.py if the source uses a construct it "
-                    "does not know"
-                )
+            _check_closing(source, tokens, stack, branches, index)
             stack.pop()
+            label = (
+                index + 2 < len(tokens)
+                and tokens[index + 1].text == ":"
+                and _IDENTIFIER.fullmatch(tokens[index + 2].text) is not None
+            )
+            if not stack:
+                index += 3 if label else 1  # `endmodule : name` ends the file
+                continue
             if (
                 len(stack) == 1
                 and stack[0][0] in _MODULES
                 and text not in (")", "]", "}")
             ):
-                item = index + 1
-                if (
-                    index + 2 < len(tokens)
-                    and tokens[index + 1].text == ":"
-                    and _IDENTIFIER.fullmatch(tokens[index + 2].text)
-                ):
-                    item = index + 3  # the label of `end : name`
+                item = index + 3 if label else index + 1  # after `end : name`
         elif text == ";" and len(stack) == 1 and stack[0][0] in _MODULES:
             item = index + 1
         index += 1
+    if stack:
+        word, at = stack[-1]
+        line = _line(source, tokens[at].start)
+        raise ValueError(f"vec_unit.sv line {line}: `{word}` is never closed")
+    if branches:
+        at = branches[-1][1]
+        line = _line(source, tokens[at].start)
+        raise ValueError(
+            f"vec_unit.sv line {line}: `{tokens[at + 1].text} has no `endif"
+        )
+    if module is None or _module_name(tokens, module) != _TOP:
+        raise ValueError(
+            f"vec_unit.sv has no module {_TOP}; update tests/zvkt_vtox_projection.py "
+            "and formal/zvkt_vtox_body.svh if it was renamed"
+        )
     return contexts
 
 
@@ -506,8 +641,8 @@ def _production_region(source: str) -> str:
     shows up as a token difference rather than a missing anchor. They are found in
     the token stream, so commented-out code cannot stand in for the live definitions,
     and each must be one module item declared exactly once, directly in the module
-    and outside conditional compilation. The text above the end of the region may not
-    use macros, and the compared text holds no directive.
+    and outside conditional compilation. The whole file may not use macros, and the
+    compared text holds no directive.
     """
     tokens = _lex(source)
     names = [f"function {name}" for name in _FUNCTIONS]
@@ -534,7 +669,7 @@ def _production_region(source: str) -> str:
     last_inside = bisect_left([token.start for token in tokens], banner_at) - 1
     stops.append((last_inside, banner_at))
 
-    contexts = _walk(source, tokens, max(keywords), set(keywords))
+    contexts = _walk(source, tokens, set(keywords))
     spans = []
     for name, keyword, (stop, stop_at) in zip(names, keywords, stops):
         context = contexts.get(keyword)
