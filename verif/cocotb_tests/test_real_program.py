@@ -22,6 +22,8 @@ CRCs. Its cycle measurement ends at the marker.
 The periodic greeting check requires two greetings and the intervening cycle
 report. Both ns16550 tests compare fixed serial transcripts.
 The MRET drain and machine timer programs must match a per-boot retirement trace.
+The PTW, CSR drain and resident-set programs also require per-boot hardware
+events. The MMU reach benchmark must report all 37 calibrated timing rows.
 Each application runs twice by default, with reset between runs.
 The cpu_top group drives short programs and checks individual fetch responses
 and trap saves through the standalone hart and memory fabric.
@@ -75,6 +77,7 @@ from native_result import (
 )
 from real_program_limits import real_program_cycle_limit, real_program_runs
 from sw.apps.coremark_report import parse_coremark_simulation_reports
+from cocotb_tests.mmu.program_watch import WATCHES as MMU_WATCHES
 from cocotb_tests.calibration_trace import CalibrationTrace
 from cocotb_tests.capture_service import CaptureServiceMonitor
 from cocotb_tests.cpu_structs import (
@@ -3618,6 +3621,9 @@ async def run_until_complete(
     last_progress_retired = 0
     is_coremark_like = app_name is not None and app_name.startswith("coremark")
     fefuzz_activity = FefuzzActivity(dut) if app_name == "fefuzz" else None
+    walk_watch = (
+        MMU_WATCHES[app_name](dut) if app_name and app_name in MMU_WATCHES else None
+    )
     mret_watch = None
     if app_name is not None and app_name in MRET_PROGRAMS:
         from cocotb_tests.mret_watch import MretWatch
@@ -5296,6 +5302,8 @@ async def run_until_complete(
     clock_edge = RisingEdge(cpu_clock(dut))
     for cycle in range(max_cycles):
         await clock_edge
+        if walk_watch is not None and not int(walk_watch.cpu.rst_self.value):
+            walk_watch.sample()
         if mret_watch is not None:
             mret_watch.sample()
         if fefuzz_activity is not None:
@@ -6250,6 +6258,8 @@ async def run_until_complete(
         if has_defined_endpoint:
             # Test suite: look for pass marker
             if success_marker and uart_monitor.contains(success_marker):
+                if walk_watch is not None:
+                    cocotb.log.info("Run %d: %s", run_number, walk_watch.verify())
                 if mret_watch is not None:
                     cocotb.log.info(
                         "Run %d retirement check: %s",
@@ -6825,6 +6835,22 @@ async def test_real_program(dut: Any) -> None:
             await _mid_traffic_reset(dut, uart_monitor, line_monitor)
         cocotb.log.info(f"=== Starting run {run_number} of {num_runs} ===")
 
+        access_watch = None
+        if app_name in (
+            "vec_page_reuse_test",
+            "vec_mem_source_eew_test",
+            "vec_uncached_grant_test",
+        ):
+            from cocotb_tests.vector.access_watch import AccessWatch
+
+            access_watch = AccessWatch(
+                dut,
+                app_name,
+                int(os.environ["FROST_ACCESS_VLEN"]),
+                lambda name: _load_symbol_address(name, app_name),
+            )
+            access_task = cocotb.start_soon(access_watch.run())
+
         if app_name == "uart_echo":
             assert uart_driver is not None
             await run_uart_echo_interaction(
@@ -6913,7 +6939,12 @@ async def test_real_program(dut: Any) -> None:
                     words, int(os.environ["FROST_ARCH_VECTOR_VLEN"])
                 )
             )
-        if app_name == "mispen_probe":
+        if app_name == "mmu_reach":
+            from cocotb_tests.mmu.reach import check_reach
+
+            check_reach(uart_monitor.get_output())
+            cocotb.log.info("Checked all 37 MMUREACH timing rows")
+        elif app_name == "mispen_probe":
             _check_mispen(uart_monitor.get_output())
         elif app_name == "vec_perf_bench":
             from vector_perf import check_output
@@ -6939,6 +6970,9 @@ async def test_real_program(dut: Any) -> None:
             store_watch.verify()
         if full_line_watch is not None:
             full_line_watch.verify(cocotb.log)
+        if access_watch is not None:
+            access_task.cancel()
+            access_watch.probe.verify(uart_monitor.get_output())
         if vector_watch is not None:
             vector_watch.verify()
         if result_watch is not None:

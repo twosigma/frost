@@ -27,10 +27,12 @@
  * mstatus.VS are unchanged, beside a legal neighbor of the same form. Last, an
  * element of a strided or indexed run on a valid device register succeeds while
  * one on an unmapped device-quadrant address takes the access fault there, with
- * vstart naming it and the elements before it done.
+ * vstart naming it and the elements before it done. The real-program
+ * observer matches both MTIME lanes to the accepted device reads.
  */
 
 #include "../vec_common/vec_test.h"
+#include "mmio.h"
 
 /* A trap handler that leaves vstart and VS alone (vec_test.h's clears vstart,
  * which sets VS Dirty): it records mcause, mtval, vstart, VS and mepc, and
@@ -90,6 +92,19 @@ static volatile uint8_t *const out = (volatile uint8_t *) OUT;
         __asm__ volatile(".word %2" : : "r"(a0_), "r"(t0_), "i"(insn) : "t6", "memory");           \
     } while (0)
 
+/* Bind a fault to the probe, excluding setup and register extraction. */
+#define FAULT_AT(insn, base, stride)                                                               \
+    do {                                                                                           \
+        unsigned long pc_;                                                                         \
+        register unsigned long a0_ __asm__("a0") = (base);                                         \
+        register unsigned long t0_ __asm__("t0") = (stride);                                       \
+        __asm__ volatile("lla %0, 1f\n1: .word %3"                                                 \
+                         : "=&r"(pc_)                                                              \
+                         : "r"(a0_), "r"(t0_), "i"(insn)                                           \
+                         : "t6", "memory");                                                        \
+        VT_EQ(vt_trap_epc, pc_, "faulting instruction pc");                                        \
+    } while (0)
+
 /* v0 all ones (every element active), v8 = 0, 1, 2, ..., v9 = 2, v16 = 7. */
 static void setup(void)
 {
@@ -118,8 +133,12 @@ static void check_buf_untouched(const char *what)
 /* v16's bytes: the first n equal first, the rest equal rest. */
 static void check_v16_bytes(unsigned n, uint8_t first, uint8_t rest, const char *what)
 {
+    unsigned long traps = vt_trap_count;
     EMIT(VSETMAX(E8M1));
+    for (unsigned i = 0; i < vlmax_e8(); i++)
+        out[i] = 0xcc;
     STORE_REGS(16u, 1u, OUT);
+    VT_EQ(vt_trap_count, traps, "v16 readback trap count");
     unsigned bad = 0;
     for (unsigned i = 0; i < vlmax_e8(); i++)
         bad += out[i] != (i < n ? first : rest);
@@ -153,14 +172,16 @@ static void setup_reserved(void)
 /* A reserved encoding: one illegal-instruction trap, mtval the encoding. */
 #define RESERVED(vtype, insn, what, dest_regs)                                                     \
     do {                                                                                           \
+        vt_trap_clear();                                                                           \
         setup_reserved();                                                                          \
         if (dest_regs)                                                                             \
             STORE_REGS(((insn) >> 7) & 31u, dest_regs, OUT);                                       \
         EMIT(VSETMAX(vtype));                                                                      \
         VT_CSR_WRITE(vstart, 1ul);                                                                 \
         VT_CSR_WRITE(mstatus, (VT_CSR_READ(mstatus) & ~(3ul << 9)) | (2ul << 9));                  \
+        VT_EQ(vt_trap_count, 0, what ": setup");                                                   \
         vt_trap_clear();                                                                           \
-        RUN(insn);                                                                                 \
+        FAULT_AT(insn, BUF, 4ul);                                                                  \
         unsigned long vs_ = (VT_CSR_READ(mstatus) >> 9) & 3ul;                                     \
         VT_EQ(vt_trap_count, 1, what ": traps");                                                   \
         VT_EQ(vt_trap_cause, 2, what ": illegal instruction");                                     \
@@ -172,7 +193,10 @@ static void setup_reserved(void)
         VT_CSR_WRITE(vstart, 0ul);                                                                 \
         check_buf_untouched(what ": memory unchanged");                                            \
         if (dest_regs) {                                                                           \
+            for (unsigned b_ = 0; b_ < (dest_regs) * vlmax_e8(); b_++)                             \
+                out[SNAPSHOT_OFFSET + b_] = (uint8_t) ~out[b_];                                    \
             STORE_REGS(((insn) >> 7) & 31u, dest_regs, OUT + SNAPSHOT_OFFSET);                     \
+            VT_EQ(vt_trap_count, 1, what ": readback");                                            \
             check_saved_dest(dest_regs, what ": destination unchanged");                           \
         }                                                                                          \
     } while (0)
@@ -180,9 +204,9 @@ static void setup_reserved(void)
 /* A legal neighbor: no trap. */
 #define LEGAL(vtype, insn, what)                                                                   \
     do {                                                                                           \
+        vt_trap_clear();                                                                           \
         setup();                                                                                   \
         EMIT(VSETMAX(vtype));                                                                      \
-        vt_trap_clear();                                                                           \
         RUN(insn);                                                                                 \
         VT_EQ(vt_trap_count, 0, what ": no trap");                                                 \
     } while (0)
@@ -268,73 +292,115 @@ static void device_elements(void)
     const unsigned long unmapped = 0x40040000ul;
     volatile uint32_t *idx = (volatile uint32_t *) (OUT + 0x400ul);
 
-    /* Strided load crossing DDR -> MTIME succeeds. */
-    setup();
+    /* The byte load retires DDR and MTIME before element 2 faults.
+     * The low byte can wrap during trap entry. The observer additionally
+     * compares it with the exact byte returned on the uncached port. */
     vt_trap_clear();
-    RUN_AT(VMEM(0u, 2u, 1u, 5u, 0u, 16u, LD), BUF, mtime - BUF); /* vlse8 v16,(a0),t0 */
+    setup();
+    for (unsigned i = 0; i < vlmax_e8(); i++)
+        out[i] = 0xcc;
+    uint32_t before = MTIME_LO;
+    FAULT_AT(VMEM(0u, 2u, 1u, 5u, 0u, 16u, LD), BUF, mtime - BUF);
+    uint32_t after = MTIME_LO;
     VT_EQ(vt_trap_count, 1, "vlse8 past MTIME traps at unmapped elem 2");
     VT_EQ(vt_trap_cause, 5, "vlse8 past MTIME: load access fault");
+    VT_EQ(vt_trap_tval, mtime + (mtime - BUF), "vlse8 past MTIME: mtval");
+    VT_EQ(vt_trap_vstart, 2, "vlse8 past MTIME: saved vstart");
     VT_EQ(VT_CSR_READ(vstart), 2, "vlse8 past MTIME: vstart=2 after DDR+MTIME");
     VT_CSR_WRITE(vstart, 0ul);
+    STORE_REGS(16u, 1u, OUT);
+    VT_EQ(vt_trap_count, 1, "vlse8 past MTIME readback");
+    VT_EQ(out[0], 0xa5, "vlse8 DDR element");
+    uint8_t byte = out[1];
+    VT_TRUE((uint8_t) (byte - before) <= after - before, "vlse8 MTIME interval");
+    for (unsigned i = 2; i < vlmax_e8(); i++)
+        VT_EQ(out[i], 7, "vlse8 past MTIME preserved bytes");
 
     /* Unmapped device-quadrant element at element 1 faults with vstart = 1. */
-    setup();
     vt_trap_clear();
-    RUN_AT(VMEM(0u, 2u, 1u, 5u, 0u, 16u, LD), BUF, unmapped - BUF); /* vlse8 v16,(a0),t0 */
+    setup();
+    FAULT_AT(VMEM(0u, 2u, 1u, 5u, 0u, 16u, LD), BUF, unmapped - BUF); /* vlse8 v16,(a0),t0 */
     VT_EQ(vt_trap_count, 1, "vlse8 into unmapped gap: traps");
     VT_EQ(vt_trap_cause, 5, "vlse8 into unmapped gap: load access fault");
     VT_EQ(vt_trap_tval, unmapped, "vlse8 into unmapped gap: mtval");
+    VT_EQ(vt_trap_vstart, 1, "unmapped gap: saved vstart");
     VT_EQ(VT_CSR_READ(vstart), 1, "vlse8 into unmapped gap: vstart");
     VT_CSR_WRITE(vstart, 0ul);
     check_v16_bytes(1u, 0xA5u, 7u, "vlse8 into unmapped gap: element 0 loaded, the rest kept");
 
-    setup();
     vt_trap_clear();
-    RUN_AT(VMEM(0u, 2u, 1u, 5u, 0u, 8u, ST), BUF, unmapped - BUF); /* vsse8 v8,(a0),t0 */
+    setup();
+    FAULT_AT(VMEM(0u, 2u, 1u, 5u, 0u, 8u, ST), BUF, unmapped - BUF); /* vsse8 v8,(a0),t0 */
     VT_EQ(vt_trap_count, 1, "vsse8 into unmapped gap: traps");
     VT_EQ(vt_trap_cause, 7, "vsse8 into unmapped gap: store access fault");
     VT_EQ(vt_trap_tval, unmapped, "vsse8 into unmapped gap: mtval");
+    VT_EQ(vt_trap_vstart, 1, "unmapped gap: saved vstart");
     VT_EQ(VT_CSR_READ(vstart), 1, "vsse8 into unmapped gap: vstart");
     VT_CSR_WRITE(vstart, 0ul);
     VT_EQ(buf[0], 0, "vsse8 into unmapped gap: element 0 stored");
+    STORE_REGS(8u, 1u, OUT);
+    for (unsigned i = 0; i < vlmax_e8(); i++)
+        VT_EQ(out[i], i, "vsse8 preserved source");
+    VT_EQ(vt_trap_count, 1, "vsse8 readback");
 
-    /* Indexed, from base 0: element 0 at BUF, element 1 at MTIME succeeds. */
+    /* Keep the repeated DDR address and the interior MTIME lane. */
+    vt_trap_clear();
     setup();
     for (unsigned i = 0; i < 16; i++)
         idx[i] = (uint32_t) BUF;
     idx[1] = (uint32_t) mtime;
     EMIT(VSETMAX(E32M1));
     RUN_AT(VMEM(0u, 0u, 1u, 0u, 6u, 8u, LD), OUT + 0x400ul, 0ul); /* vle32 v8,(a0) */
-    vt_trap_clear();
+    for (unsigned i = 0; i < vlmax_e8(); i++)
+        out[i] = 0xcc;
+    before = MTIME_LO;
     RUN_AT(VMEM(0u, 1u, 1u, 8u, 6u, 16u, LD), 0ul, 0ul); /* vluxei32 v16,(a0),v8 */
+    after = MTIME_LO;
+    STORE_REGS(16u, 1u, OUT);
     VT_EQ(vt_trap_count, 0, "vluxei32 with MTIME element succeeds");
+    VT_EQ(VT_CSR_READ(vl), vlmax_e8() / 4, "indexed MTIME vl");
+    volatile uint32_t *result = (volatile uint32_t *) OUT;
+    for (unsigned i = 0; i < vlmax_e8() / 4; i++)
+        if (i != 1)
+            VT_EQ(result[i], 0xa5a5a5a5u, "vluxei32 DDR element");
+    uint32_t word = result[1];
+    VT_TRUE(word - before <= after - before, "vluxei32 MTIME interval");
+    vt_puts("MTIME lanes ");
+    vt_dec(byte);
+    vt_puts(" ");
+    vt_dec(word);
+    vt_puts("\r\n");
 
     /* Indexed, from base 0: element 0 at BUF, element 1 on unmapped gap. */
+    vt_trap_clear();
     setup();
     for (unsigned i = 0; i < 16; i++)
         idx[i] = (uint32_t) BUF;
     idx[1] = (uint32_t) unmapped;
     EMIT(VSETMAX(E32M1));
     RUN_AT(VMEM(0u, 0u, 1u, 0u, 6u, 8u, LD), OUT + 0x400ul, 0ul); /* vle32 v8,(a0) */
-    vt_trap_clear();
-    RUN_AT(VMEM(0u, 1u, 1u, 8u, 6u, 16u, LD), 0ul, 0ul); /* vluxei32 v16,(a0),v8 */
+    FAULT_AT(VMEM(0u, 1u, 1u, 8u, 6u, 16u, LD), 0ul, 0ul);        /* vluxei32 v16,(a0),v8 */
     VT_EQ(vt_trap_count, 1, "vluxei32 into unmapped gap: traps");
     VT_EQ(vt_trap_cause, 5, "vluxei32 into unmapped gap: load access fault");
     VT_EQ(vt_trap_tval, unmapped, "vluxei32 into unmapped gap: mtval");
+    VT_EQ(vt_trap_vstart, 1, "unmapped gap: saved vstart");
     VT_EQ(VT_CSR_READ(vstart), 1, "vluxei32 into unmapped gap: vstart");
     VT_CSR_WRITE(vstart, 0ul);
     check_v16_bytes(4u, 0xA5u, 7u, "vluxei32 into unmapped gap: element 0 loaded, the rest kept");
 
+    vt_trap_clear();
     EMIT(VMV_VI(16u, 7u));
     EMIT(VSETMAX(E32M1));
-    vt_trap_clear();
-    RUN_AT(VMEM(0u, 1u, 1u, 8u, 6u, 16u, ST), 0ul, 0ul); /* vsuxei32 v16,(a0),v8 */
+    FAULT_AT(VMEM(0u, 1u, 1u, 8u, 6u, 16u, ST), 0ul, 0ul); /* vsuxei32 v16,(a0),v8 */
     VT_EQ(vt_trap_count, 1, "vsuxei32 into unmapped gap: traps");
     VT_EQ(vt_trap_cause, 7, "vsuxei32 into unmapped gap: store access fault");
     VT_EQ(vt_trap_tval, unmapped, "vsuxei32 into unmapped gap: mtval");
+    VT_EQ(vt_trap_vstart, 1, "unmapped gap: saved vstart");
     VT_EQ(VT_CSR_READ(vstart), 1, "vsuxei32 into unmapped gap: vstart");
     VT_CSR_WRITE(vstart, 0ul);
-    VT_EQ(buf[0], 7u, "vsuxei32 into unmapped gap: element 0 stored");
+    for (unsigned i = 0; i < 4; i++)
+        VT_EQ(buf[i], 7u, "vsuxei32 into unmapped gap: element 0 stored");
+    check_v16_value(7u, "vsuxei32 preserved source");
 }
 
 int main(void)

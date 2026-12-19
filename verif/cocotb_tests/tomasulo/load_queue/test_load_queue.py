@@ -35,6 +35,7 @@ from cocotb.triggers import Timer
 from cocotb_tests.byte_coverage import Cases
 from config import MASK32, MASK64, MASK_XLEN
 
+from ..capacity import capacity_offers, check_capacity
 from .lq_interface import CACHED_BASE, LQInterface
 from .lq_model import (
     LQModel,
@@ -714,6 +715,64 @@ async def test_alloc_to_full(dut: Any) -> None:
     assert dut_if.count == LQ_DEPTH, f"Expected count={LQ_DEPTH}, got {dut_if.count}"
     assert dut_if.full, "Should be full"
     assert not dut_if.empty, "Should not be empty"
+
+
+@cocotb.test()
+async def test_capacity_rejection_and_recovery(dut: Any) -> None:
+    """Complete every admitted load across refused offers and live queue refill."""
+    port, model = await setup(dut)
+    pending: list[int] = []
+
+    def check_idle() -> None:
+        check_capacity(port, model.entries, dut.lq_valid, dut.lq_rob_tag)
+        assert not port.mem_outstanding and not port.read_mem_request()["en"]
+        assert not port.read_fu_complete().valid and not port.read_amo_mem_write()["en"]
+
+    async def complete_one() -> None:
+        # Resolve only this owner. Put the payload in the high lane of a
+        # distinct cold beat so a stale size or extension changes the result.
+        tag = pending.pop(0)
+        address = 0x4000 + 8 * tag + 8 - (1 << (tag % 4))
+        beat = 0x8070_6050_4030_2010 ^ (tag * 0x0101_0101_0101_0101)
+        port.drive_addr_update(tag, address)
+        model.addr_update(tag, address)
+        await port.step()
+        port.clear_addr_update()
+        result = await complete_load_no_forward(port, model, {address & ~7: beat}, tag)
+        assert result.tag == tag
+        check_idle()
+
+    check_idle()
+    for offer in capacity_offers(LQ_DEPTH):
+        for _ in range(offer.release):
+            await complete_one()
+        for tag, drive in (
+            (offer.first, port.drive_alloc),
+            (offer.second, port.drive_alloc_2),
+        ):
+            if tag is not None:
+                size, signed = tag % 4, bool(tag & 4)
+                drive(tag, size=size, sign_ext=signed)
+                assert model.alloc(tag, False, size, signed) == (tag in offer.admitted)
+        pending.extend(offer.admitted)
+        await Timer(1, unit="ns")
+        offer.check_inputs(
+            dut.i_alloc, dut.i_alloc_2, dut.slot1_alloc_en, dut.slot2_alloc_en
+        )
+        assert not port.read_mem_request()["en"] and not port.read_fu_complete().valid
+        await port.step()
+        port.clear_alloc()
+        port.clear_alloc_2()
+        check_idle()
+        assert bool(dut.o_dispatch_full.value) == port.full
+        assert bool(dut.o_dispatch_full_for_2.value) == port.full_for_2
+
+    while pending:
+        await complete_one()
+    for _ in range(3):
+        await port.step()
+        check_idle()
+    assert port.empty and not model.reads
 
 
 # ============================================================================

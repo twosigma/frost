@@ -14,7 +14,9 @@
  *    limitations under the License.
  */
 
-/* Sv39 TLB capacity, walk depth, and address space switch timing. */
+/* Sv39 TLB capacity, walk depth, and address space switch timing.
+ * Reject impossible cycle counts here. The cocotb observer checks the
+ * full row sequence and calibrated comparisons for the simulation models. */
 #include "uart.h"
 #include <stdint.h>
 
@@ -139,7 +141,7 @@ int main(void)
             unsigned long id = 0x10000 + level * 256 + n;
             unsigned groups = n < 16 ? 32 : n;
             struct result r = data_chain(data_va(level, 0), n * 4, groups, id);
-            if (r.signature != data_va(level, 0)) {
+            if (r.cycles < groups * 8 || r.signature != data_va(level, 0)) {
                 uart_puts("<<FAIL>> data chain\n");
                 return 1;
             }
@@ -156,8 +158,9 @@ int main(void)
         unsigned long warm = instruction_chain(IVA, n * 2, 0x50000 + n);
         unsigned long short_run = instruction_chain(IVA, n * 4, 0x20000 + n);
         unsigned long long_run = instruction_chain(IVA, n * 12, 0x30000 + n);
-        if (warm == ~0ul || short_run == ~0ul || long_run == ~0ul) {
-            uart_puts("<<FAIL>> instruction trap\n");
+        if (warm == ~0ul || short_run == ~0ul || long_run == ~0ul || warm < n * 2 ||
+            short_run < n * 4 || long_run < n * 12 || long_run <= short_run) {
+            uart_puts("<<FAIL>> instruction trap or cycles\n");
             return 1;
         }
         uart_printf("MMUREACH I pages=%u visits=%u short=%lu long=%lu delta=%lu\n",
@@ -181,7 +184,7 @@ int main(void)
         }
         unsigned groups = n < 16 ? 32 : n;
         struct result r = data_chain(DVA, n * 4, groups, 0x60000 + n);
-        if (r.signature != DVA) {
+        if (r.cycles < groups * 8 || r.signature != DVA) {
             uart_puts("<<FAIL>> fixed-offset chain\n");
             return 1;
         }
@@ -201,8 +204,8 @@ int main(void)
         activate(ROOT);
         struct result r = context_chain(
             SV39 | (ROOT >> 12), SV39 | ((ROOT + 0x4000) >> 12), DVA, n, 16, 0x40000 + n);
-        if (r.signature != (n ? 6144ul : 0ul)) {
-            uart_puts("<<FAIL>> context signature\n");
+        if (r.cycles < 16 || r.signature != (n ? 6144ul : 0ul)) {
+            uart_puts("<<FAIL>> context signature or cycles\n");
             return 1;
         }
         uart_printf(

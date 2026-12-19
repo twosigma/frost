@@ -1300,6 +1300,8 @@
   "imsic:prove_ids511": [],
   "imsic_file:cover": [],
   "imsic_file:prove": [],
+  "imsic_priority:cover": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL imsic_priority.sv imsic_priority_formal.sv"],
+  "imsic_priority:prove": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL imsic_priority.sv imsic_priority_formal.sv"],
   "instr_operand_classifier:bmc": [],
   "instr_operand_classifier:vector_bmc": [],
   "int_muldiv_shim:cover": [],

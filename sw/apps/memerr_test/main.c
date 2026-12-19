@@ -24,9 +24,10 @@
  * WR_ERROR_LINE. A write reaches DDR only when the L2 evicts the line, so the
  * test writes the line, drains the store with fence.i, and then orders eight
  * reads to lines that share its L2 set. Home eviction probes dirty L1D data before
- * writing DDR. The read fault is handled precisely;
- * the final writeback error must stop the CPU with a sticky fatal indication. The bench plays the
- * X3's ECC reader (test_real_program.py, EccReportDriver): it holds i_ecc_present high and, once
+ * writing DDR. Two loads of the same line must each fault precisely and leave the
+ * destination intact. The final writeback error must stop the CPU with a sticky
+ * fatal indication. The bench plays the X3's ECC reader (test_real_program.py,
+ * EccReportDriver). It holds i_ecc_present high and, once
  * IRQ_EN enables both ECC kinds, reports the corrected and uncorrectable errors and polls this
  * program expects.
  */
@@ -90,21 +91,44 @@ static volatile uint32_t g_status_seen;
 static volatile uint32_t g_other_claims;
 static volatile uint32_t g_expected_read_fault;
 static volatile uint32_t g_read_faults;
+static volatile unsigned long g_read_pc;
+#define LD_SENTINEL 0x13579bdful
 #ifdef FROST_TEST_FATAL_STOP_IRQ
 #define EXTERNAL_IRQ_SOURCE 2u
 static volatile uint32_t g_test_irqs;
 #endif
 
-__attribute__((noinline, used)) void memerr_irq_c(void)
+__attribute__((noinline, used)) void memerr_irq_c(unsigned long saved_t2)
 {
     unsigned long cause = csr_read(mcause);
     if (!(cause >> 63)) {
-        if (memory_error_skip_faulting_ld(cause, &g_expected_read_fault, &g_read_faults, NULL))
+        /* Never advance an unrelated instruction. The LD must leave its
+         * register intact and produce a fresh AXI error on each attempt. */
+        if (cause == MEMORY_ERROR_LOAD_ACCESS_FAULT && g_expected_read_fault &&
+            csr_read(mepc) == g_read_pc && csr_read(mtval) == RD_ERROR_LINE &&
+            saved_t2 == LD_SENTINEL &&
+            memory_error_read32(MEMORY_ERROR_AXI_RD_ERRS) == g_read_faults + 1 &&
+            (memory_error_read32(MEMORY_ERROR_STATUS) & MEMORY_ERROR_AXI_RD) &&
+            memory_error_skip_faulting_ld(cause, &g_expected_read_fault, &g_read_faults, NULL))
             return;
         uart_puts("[FAIL] exception mcause=");
         uart_hex(cause);
         uart_puts(" mepc=");
         uart_hex(csr_read(mepc));
+        uart_puts(" mtval=");
+        uart_hex(csr_read(mtval));
+        uart_puts(" t2=");
+        uart_hex(saved_t2);
+        uart_puts(" expected pc=");
+        uart_hex(g_read_pc);
+        uart_puts(" armed=");
+        uart_hex(g_expected_read_fault);
+        uart_puts(" faults=");
+        uart_hex(g_read_faults);
+        uart_puts(" errors=");
+        uart_hex(memory_error_read32(MEMORY_ERROR_AXI_RD_ERRS));
+        uart_puts(" status=");
+        uart_hex(memory_error_read32(MEMORY_ERROR_STATUS));
         uart_puts("\r\n<<FAIL>>\r\n");
         for (;;) {
         }
@@ -137,6 +161,7 @@ __attribute__((naked, aligned(4))) static void memerr_irq_entry(void)
                      "sd a0, 32(sp)\n sd a1, 40(sp)\n sd a2, 48(sp)\n sd a3, 56(sp)\n"
                      "sd a4, 64(sp)\n sd a5, 72(sp)\n sd a6, 80(sp)\n sd a7, 88(sp)\n"
                      "sd t3, 96(sp)\n sd t4, 104(sp)\n sd t5, 112(sp)\n sd t6, 120(sp)\n"
+                     "mv a0, t2\n"
                      "call memerr_irq_c\n"
                      "ld ra, 0(sp)\n ld t0, 8(sp)\n ld t1, 16(sp)\n ld t2, 24(sp)\n"
                      "ld a0, 32(sp)\n ld a1, 40(sp)\n ld a2, 48(sp)\n ld a3, 56(sp)\n"
@@ -187,22 +212,34 @@ int main(void)
     }
     memory_error_write32(MEMORY_ERROR_IRQ_EN, MEMORY_ERROR_AXI_RD | MEMORY_ERROR_AXI_WR);
     enable_external_interrupt();
-    /* Keep MIE clear until the expected access fault has been handled. The
+    /* Keep MIE clear until both access faults have been handled. The
      * DDR monitor raises its interrupt before the failed fill returns through
      * both cache levels; servicing it first would restart the failing load. */
 
-    /* A failed fill raises a precise access fault and never installs data. */
-    g_expected_read_fault = 1;
-    __asm__ volatile(".option push\n.option norvc\nld zero, 0(%0)\n.option pop"
-                     :
-                     : "r"(RD_ERROR_LINE)
-                     : "memory");
+    /* Repeat without invalidation. An installed failed fill would let the
+     * second load succeed or replay an error without a new DDR request.
+     * Read the address from mscratch at the ROB head on each attempt.
+     * Speculative accesses can otherwise add unrelated AXI errors. */
+    for (unsigned attempt = 1; attempt <= 2; attempt++) {
+        unsigned long result;
+        g_expected_read_fault = 1;
+        __asm__ volatile(".option push\n.option norvc\n"
+                         "la t1, 1f\n la t2, g_read_pc\n sd t1, 0(t2)\n"
+                         "csrw mscratch, %1\n csrr t0, mscratch\n"
+                         "li t2, 0x13579bdf\n"
+                         "1: ld t2, 0(t0)\n mv %0, t2\n.option pop"
+                         : "=r"(result)
+                         : "r"(RD_ERROR_LINE)
+                         : "t0", "t1", "t2", "memory");
+        check("read-access-fault", g_read_faults, attempt);
+        check("read-disarmed", g_expected_read_fault, 0);
+        check("read-destination", result, LD_SENTINEL);
+        check("rd-errs", memory_error_read32(MEMORY_ERROR_AXI_RD_ERRS), attempt);
+        uint32_t axi_err = memory_error_read32(MEMORY_ERROR_AXI_ERR);
+        check("rd-err-write-bit", MEMORY_ERROR_AXI_ERR_WRITE(axi_err), 0);
+        check("rd-err-resp", MEMORY_ERROR_AXI_ERR_RESP(axi_err), AXI_RESP_SLVERR);
+    }
     enable_interrupts();
-    check("read-access-fault", g_read_faults, 1);
-    check("rd-errs", wait_reg(MEMORY_ERROR_AXI_RD_ERRS, 1), 1);
-    uint32_t axi_err = memory_error_read32(MEMORY_ERROR_AXI_ERR);
-    check("rd-err-write-bit", MEMORY_ERROR_AXI_ERR_WRITE(axi_err), 0);
-    check("rd-err-resp", MEMORY_ERROR_AXI_ERR_RESP(axi_err), AXI_RESP_SLVERR);
     check("rd-err-irq", wait_seen(MEMORY_ERROR_AXI_RD), MEMORY_ERROR_AXI_RD);
     check("wr-errs-none", memory_error_read32(MEMORY_ERROR_AXI_WR_ERRS), 0);
 

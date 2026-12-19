@@ -27,6 +27,8 @@ from typing import Any
 
 import pytest
 
+from check_capacity_warnings import check_warnings
+
 VERIF_DIR = Path(__file__).resolve().parents[1] / "verif"
 if str(VERIF_DIR) not in sys.path:
     sys.path.insert(0, str(VERIF_DIR))
@@ -35,6 +37,7 @@ alu_model = importlib.import_module("models.alu_model")
 packed_structs = importlib.import_module("utils.packed_structs")
 cpu_structs = importlib.import_module("cocotb_tests.cpu_structs")
 compressed_encode = importlib.import_module("encoders.compressed_encode")
+capacity = importlib.import_module("cocotb_tests.tomasulo.capacity")
 lq_model = importlib.import_module("cocotb_tests.tomasulo.load_queue.lq_model")
 sq_model = importlib.import_module("cocotb_tests.tomasulo.store_queue.sq_model")
 rat_interface = importlib.import_module(
@@ -420,6 +423,38 @@ def test_c_addi_encoder_rejects_hint_encodings(rd: int, nzimm: int) -> None:
 def test_c_nop_has_a_dedicated_encoder() -> None:
     """C.NOP (C.ADDI x0, 0) has its own encoder."""
     assert compressed_encode.enc_c_nop() == 0x0001
+
+
+@pytest.mark.parametrize("depth", (8, 16))
+def test_capacity_scoreboard_rejects_lost_and_overwritten_owners(depth: int) -> None:
+    """A plausible full count must not hide a dropped slot or an overwrite."""
+    entries = [SimpleNamespace(valid=True, rob_tag=tag) for tag in range(depth)]
+    tags = [SimpleNamespace(value=tag) for tag in range(depth)]
+    valid = SimpleNamespace(value=(1 << depth) - 1)
+    port = SimpleNamespace(count=depth, empty=False, full=True, full_for_2=True)
+    capacity.check_capacity(port, entries, valid, tags)
+
+    # Lose slot 1 of the pair offered with only one vacancy.
+    valid.value &= ~(1 << (depth - 1))
+    with pytest.raises(AssertionError, match="resident tags"):
+        capacity.check_capacity(port, entries, valid, tags)
+
+    # Admit a refused request over a live row without changing occupancy.
+    valid.value = (1 << depth) - 1
+    tags[0].value = depth + 1
+    with pytest.raises(AssertionError, match="resident tags"):
+        capacity.check_capacity(port, entries, valid, tags)
+
+
+def test_capacity_warnings_require_the_named_diagnostic() -> None:
+    """Only the specified warning can satisfy each expected occurrence."""
+    prefix = "[100000] %Warning: reservation_station.sv:12: reservation_station: RS: "
+    full = prefix + "dispatch attempted when full\n"
+    pair = prefix + "slot-2 dispatch attempted when full_for_2 (and slot-1 firing)\n"
+    check_warnings("reservation_station", pair + full * 2 + prefix + "unrelated\n")
+    for bad in ("", pair.replace("%Warning", "%Error"), full):
+        with pytest.raises(AssertionError, match="appeared"):
+            check_warnings("reservation_station", bad + full * 2)
 
 
 @pytest.mark.parametrize("full", (False, True))

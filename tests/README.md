@@ -145,6 +145,31 @@ case, including its parameter suffix or a matching regular expression.
 | `delegated_interrupt_during_fetch_stall` | Delegated SEIP and STIP each save the first S-mode PC while AXI holds its fetch address. SRET restores S-mode execution at that PC. |
 | `timer_at_full_l1d_store_buffer` | MTIP arrives at a fence with all eight L1D store records occupied. The test checks the retirement hold through drain, ten distinct store installs and readback after MRET. |
 
+## Direct peripheral checks
+
+Run `./scripts/frost.py cocotb <key>` from the repository root. These keys
+compile the production blocks directly and run without an application.
+To select the added cases in the existing fixtures, use
+`debug_slice_writer --testcase mixed_write_wrap` or
+`uart_rx_backpressure --testcase frame_timing`.
+
+| Key | Boundary and required observations |
+| --- | --- |
+| `debug_slice_writer` | Mixed writes and mirrors across FIFO and counter wrap with random loader occupancy. Compare every physical write and check `o_all_done` on every core edge after two programming edges and two return samples. The independent 4 ns and 10.6 ns clocks exercise digital edge order only. Hardware still requires phase-related clocks for the binary `dc_fifo` pointers. |
+| `dma_test_engine_axi` | Program copies over AXI4-Lite. Score every strobe and selected byte on full-line transfers and four-beat bursts with AW or W leading. Poison unused read lanes and rotate through all WRAP starts. Check CTRL, IRQ, completed lines, ACK and absence of later requests on errors at each R position, a data B or the status B. |
+| `uart_rx_backpressure` | At 16 clocks per bit, vary start phase and bit duration by ±1.75%. Check valid at the synchronized stop midpoint, false starts, bad stops and retention through a second frame. |
+| `uart_tx_min`, `uart_tx` | Decode 8N1 on the pin at one and 699 clocks per bit. Check every cycle from acceptance through the extra mark clock at the end of stop, continuous offers, ready and a reset in a low data bit. |
+| `jtag_tap` | Traverse both TMS choices in all 16 states. Check five-high reset, instruction capture and installation, all 32 opcodes, bypass latency, falling-edge TDO, pause and exactly one DR update per data scan. |
+| `imsic_decode`, `imsic_decode_limits` | Compare the registered hart, level and identity before and after each edge. Sweep both byte orders and every 64-ID boundary on three harts with 191 IDs and four harts with 2047 IDs. Reject unimplemented pages, registers and out-of-range identities. |
+
+The IMSIC decoder accepts qualified word writes. Its low two address bits
+are unused. Check access width and alignment through the SoC with
+`./scripts/frost.py cocotb interrupt_boundaries --testcase imsic_store_lanes`.
+For the complementary arbitrary-mask proof and covers run
+`./scripts/frost.py formal --target imsic_priority`.
+
+## Interrupt and timer boundaries
+
 The `interrupt_boundaries` bench loads short RV64 programs through the BRAM
 programming port of `frost`. Run them with
 `./scripts/frost.py cocotb interrupt_boundaries`, or select a case with
@@ -154,6 +179,7 @@ programming port of `frost`. Run them with
 | Case | Checks |
 | --- | --- |
 | `imsic_page_access_filter` | Store widths, misalignment, AMO faults and both word byte orders at the M and S pages |
+| `imsic_store_lanes` | Every byte and halfword lane, all six unaligned word offsets and adjacent valid stores to both byte orders on each privilege page |
 | `imsic_page_read_zero` | Zero reads from active and unused pages with both pending words preserved |
 | `imsic_topei_write_intent` | Register and immediate CSR forms, discarded results and U-mode traps |
 | `imsic_topei_next_access` | Retirement adjacency, file access spacing and the next winner after a claim, clear, disable or threshold write |
@@ -1290,6 +1316,33 @@ This flips the low bit of the observed result before comparison and must fail.
 | `async_fifo`, `dc_fifo` | `async_fifo_boundaries`, `dc_fifo_boundaries` | Reset with a full queue, stalled reads and repeated payloads straddling pointer wrap |
 | `sram_macros_*` | `sram_boundaries` | Last, first and last addresses across each tile with walking, inverted and repeated words, disabled writes and single lanes where supported |
 
+The standalone `load_queue`, `reservation_station` and `store_queue` suites
+include `test_capacity_rejection_and_recovery`. It offers a pair with one
+vacancy, then each slot alone and both together at full capacity. These
+offers deliberately trigger nonfatal warnings. Only slot 1 of the first
+pair may enter. After releasing one or two rows, the test refills them
+without reset and drains all accepted work. It checks resident ROB tags,
+load requests and completions, both issue lanes and the bytes written by
+each committed store. The test uses the standalone capacity gates. Trusted
+dispatch configurations rely on the caller to withhold excess work.
+
+Run the case alone to check the warning counts as well. The transcript
+check ignores unrelated warnings. Other cases in a full suite can trigger
+the same diagnostics.
+
+```bash
+set -eo pipefail
+for unit in load_queue reservation_station store_queue; do
+    ./scripts/frost.py cocotb "$unit" --testcase test_capacity_rejection_and_recovery 2>&1 |
+        tee /dev/stderr | python3 tests/check_capacity_warnings.py "$unit"
+done
+./scripts/frost.py run pytest tests/test_verification_helpers.py -k capacity
+```
+
+The Python controls drop an admitted row, overwrite a live row with a
+refused tag while the count stays full, and remove or change a warning.
+Each corrupted observation must fail its check.
+
 The arbitration tests hold a request through sustained competition and
 check delivery during contention or after release. Reproduce a case with
 `./scripts/frost.py cocotb <target>`. In `frost_cache_errors`, the cold fill
@@ -1916,7 +1969,8 @@ cycles. It checks that each half of a BRAM row reaches the instruction copy
 once and leaves the data copy alone. It resets the writer with a request
 staged, queued, in either cycle of the completion delay or crossing back in
 Gray code. Each case checks both copies of eight new program-buffer words
-and the final counts for all four release phases.
+and the final counts for all four release phases. The mixed traffic case
+also drains the queue at 255 and 256 writes to catch completion count aliasing.
 `dtm_core` checks sticky status and hard reset with outstanding requests,
 including a coincident reply and a replacement queued while the core is held.
 `debug_module` checks DMI replies, cancellation of a pending write, byte
@@ -4938,21 +4992,24 @@ check ownership and visibility independently. Every formal job declares a
 worker count (`workers: 1..4`) and budget convention,
 enforced by `test_atomic_proof_pairs_and_formal_shards` against the per-case
 records in `fixtures/ci_formal_budgets/`. Formal jobs run through
-`tests/ci_parallel.py formal`, scheduled by recorded `memory_peak_bytes` under
-a 12.0 GB concurrent peak budget (leaving 4 GB headroom on a 16 GB hosted
-runner; tasks with no recorded peak or with a recorded peak above 12.0 GB run
-alone, longest tasks dispatched first when more than one worker runs, collection order at one worker; the budget is
-`FORMAL_MEMORY_BUDGET_BYTES` in `tests/ci_formal.py`, the default of
-`ci_parallel.py formal`). A formal shard declares `workers > 1`
-only when every task in it has a recorded `memory_peak_bytes`; every other
-formal shard runs at `workers: 1` with 2.2x planned wall time at or below the
-360-minute cap. Larger groups split into separate shards; the depth-20
-store-buffer task runs alone. Single-task jobs follow the same cap.
+`tests/ci_parallel.py formal`. One worker keeps pytest collection order.
+With several workers, the scheduler picks the longest waiting task that
+fits the concurrent memory budget. It uses the largest `memory_peak_bytes`
+or `peak_bytes` from each task record and its retained observations.
+`FORMAL_MEMORY_BUDGET_BYTES` in `tests/ci_formal.py` sets the default
+budget of 12.0 GB, leaving 4 GB on a 16 GB hosted runner. Tasks without
+a recorded peak or with a peak above the budget run alone.
+
+Parallel shards require a recorded peak for every task and enough time
+for both task and job margins after adjusting for contention. Each job
+allows at least 2.2 times its planned wall time within the 360-minute cap.
+The depth-20 store-buffer task runs alone.
 
 The load-queue jobs use three single-worker shards. `Load queue configurations`
 runs the core-configuration proof pair, its cover, and the BMC with deferred L0
-store writes. The other load-queue checks run in `Load queue` and
-`Load queue overflow`.
+store writes. The other two shards split the remaining checks.
+`Load queue overflow` runs `load_queue_bmc_cut` and `Load queue` runs
+`lq_tag_order_bmc`.
 
 Two single-worker jobs share the six `tomasulo_wbuf` tasks. `Write buffer
 wrapper` runs the concrete check and both abstract bounded checks.
@@ -5646,7 +5703,7 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Subsystem-grouped jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Jobs dispatch via `tests/ci_parallel.py formal` under a 12.0 GB concurrent recorded-peak memory budget (`workers > 1` only on shards where every task has a recorded `memory_peak_bytes`, `workers: 1` otherwise with 2.2x wall time at or below 360 minutes; tasks without a recorded peak or above 12.0 GB run alone). See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks, sometimes across subsystems, and appear longest first by estimated duration. The 122 jobs use 100 single-worker, 20 two-worker and two three-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 44 jobs into a report |
@@ -6013,8 +6070,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 531 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E, six each in F and G and 15 in H. A includes `debug_conformance`,
+The eight jobs run 537 benches, with 248 in A, 197 in B, 25 in C,
+19 in D, 15 in E, six each in F and G and 21 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6044,13 +6101,17 @@ coverage uploads).
 For each four-way C0 bench, the fast tests check the rounded allowance
 using the latest standard and coverage measurements for that bench.
 
-Unit Tests H runs 15 benches with three workers. The 11.5 GB memory
-budget schedules the vector store bench alone. Each clock case,
-`fetch_dir_4b` and `instruction_type_decoder` reserve 1.6 GB to keep
-that separation. The plan totals 4,322 seconds including setup and
-coverage uploads. The table gives clean BRAM measurements and allowances.
-The allowances for those clock and front-end cases round up 2.2 times
-the longer run.
+Clean standard and full coverage runs of `uart_rx_backpressure` took
+11.62 and 15.72 seconds. The same runs of `debug_slice_writer` took 13.15
+and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
+The plan for A totals 9,806 seconds.
+
+Unit Tests H runs 21 benches with three workers. The 11.5 GB memory
+budget schedules the vector store bench alone. Each clock, front-end and
+direct peripheral case reserves 1.6 GB to keep that separation. Their
+allowances round up 2.2 times the longer run. The plan totals 4,464 seconds
+including setup and coverage uploads. The table gives clean BRAM measurements
+and allowances.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -6059,6 +6120,12 @@ the longer run.
 | `cache_dma_peer` | 36.07 | 58.69 | 1.16 | 130 | 1.6 |
 | `frost_cache_sequences_32` | 43.65 | 85.06 | 1.52 | 188 | 1.6 |
 | `frost_cache_sequences_64` | 50.49 | 232.46 | 1.62 | 512 | 1.8 |
+| `dma_test_engine_axi` | 12.66 | 17.81 | 0.64 | 40 | 1.6 |
+| `imsic_decode` | 12.03 | 16.47 | 0.65 | 37 | 1.6 |
+| `imsic_decode_limits` | 11.50 | 16.79 | 0.64 | 37 | 1.6 |
+| `jtag_tap` | 11.50 | 16.28 | 0.64 | 36 | 1.6 |
+| `uart_tx` | 12.32 | 16.78 | 0.64 | 37 | 1.6 |
+| `uart_tx_min` | 12.51 | 16.20 | 0.64 | 36 | 1.6 |
 | `vcu118_clock_100000000` | 22.57 | 27.33 | 0.73 | 61 | 1.6 |
 | `vcu118_clock_162500000` | 25.32 | 28.81 | 0.73 | 64 | 1.6 |
 | `vcu118_clock_200000000` | 20.62 | 29.37 | 0.73 | 65 | 1.6 |
@@ -6333,11 +6400,14 @@ reduce image setup time.
 The Cocotb and formal matrices each admit up to 20 jobs, ordered longest
 first by measured or estimated hosted duration.
 `tests/fixtures/ci_hosted_job_seconds.json` records successful hosted Cocotb
-durations, using the rounded-up median when several runs are sampled, and
-formal times from a run with substantial fresh proof work.
-The `estimated` entries explain adjustments for changed formal jobs.
+durations, using the rounded-up median when several runs are sampled.
 The three BRAM fetch jobs and Unit Tests F, G and H use projected durations until
 measured separately.
+Formal jobs use the cold task plan including setup, rounded up to whole seconds.
+A job with the same selection and worker count as the reference matrix uses
+the larger of that value and its reference duration. The `estimated` entries
+record the calculation. Equal estimates follow the reference matrix order.
+These estimates determine job order and do not set deadlines.
 Refresh both the file and the formal matrix order when durations change.
 The formal shard's `memory_index` stays with it. The ordinary Cocotb
 indices in `fixtures/ci_cocotb_artifacts.json` determine coverage upload
