@@ -265,9 +265,9 @@ minutes (the default engine did not finish the full-line task's last frame in
 180 minutes). The three zero-line tasks and the six grant BMCs optimize the
 combinational AIG with `dc2` before BMC3, and the grant BMCs use CaDiCaL. This
 preserves the transition relation, inputs, assumptions, assertions and depth.
-The full-line withdrawal check retained 242 assertions and took 6,298.649 seconds
-through the pinned-image runner. Its single-worker shard plans that time plus
-600 seconds of setup within a 255-minute allowance.
+The `Coherence L1D heavy 3a` job runs the full-line withdrawal check
+(`coh_l1d_withdraw_full_bmc`) alongside `coh_l1d_data2_bmc` and
+`coh_l1d_multi_data2_bmc` with two workers. The job limit is 285 minutes.
 The three grant families (`coh_l1d_control_grants_*`) and the zero-line tasks
 run across the parallel `test-formal` matrix in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), where every job's
@@ -398,10 +398,12 @@ The cover reaches its predicate at frame 4,936. Only the observer is
 conditional on `FORMAL` and `COHERENCE_ARRAY_RESET_PROMOTE`; the
 insertion-driven sampler is the production behavior.
 
-The home's 38 tasks run in three CI jobs in
+The 39 `coherence_home` tasks run in three CI jobs in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
-`Coherence home` runs 16 tasks and `Coherence home overflow` runs 17, both
-with one worker. `Coherence home fast D` runs the other five
+`Coherence home` runs 17 home tasks alongside five checks from the link,
+snapshot, store bank and local atomic targets. `Coherence home overflow`
+runs 17 home tasks, including `coh_home_cmo_cover`. Both jobs use one worker.
+`Coherence home fast D` runs the other five home tasks
 (`coh_home_control_ultra_fast_d_bmc`, `coh_home_control64_fast_d_bmc`,
 `coh_home_control_partition_fast_d_bmc`, `coh_home_control64_fast_d_cover`, and
 `coh_home_control_partition_fast_d_cover`) with two workers under the 12.0 GB
@@ -470,6 +472,8 @@ controller state. `coh_l1d_rd_match_multi_stream_prove` proves
 `p_bounded_rd_store_match` by 2-step induction with only initial reset and
 the same producer cutpoints as `coh_l1d_rd_match_multi_prove`.
 Both run alongside the BMC and cover in the `Coherence L1D streaming 8` CI shard.
+This shard also runs `coh_l1d_multi_hold_bmc` and
+`coh_l1d_zero_stream_upper_ep1_prefetch_bmc`.
 `coh_l1d_multi_prefetch_cover` uses the existing three-load training schedule
 and allows channel replies from reset. It keeps the BMC's streaming parameters
 and witnesses the exact clocked enable of each assertion within the same bound,
@@ -1594,30 +1598,32 @@ StoreConditional then keeps W blocked when DMA releases its slot, so its
 `ProbeRead` absorbs the same-sector writeback before `GrantM`.
 
 Opening undefined values with `free_undefined.ys` adds per-RAM free inputs
-that lengthen the boundary tasks. The regression tasks are grouped into
-subsystem-balanced CI jobs in the `test-formal` matrix of
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) so every task
-executes in exactly one shard with `workers` in `1..4`. The exact shard
-filters, worker counts, and job limits live in `.github/workflows/ci.yml`,
-and every per-task measurement and parallel-calibrated limit lives in
-[`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/),
-`formal/*.sby`, and `tests/test_run_formal.py`.
+that lengthen the boundary tasks. The `test-formal` matrix in
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) assigns each case
+to exactly one job. Shard names stay stable for reuse and memory uploads.
+The filters can group independent tasks from several subsystems.
+`Coherence L1D heavy 1b` runs the store-boundary task
+`bmc_load_same_probe_launch` alongside two L1D checks.
+`Coherence L1D heavy 2a` runs two store-boundary tasks,
+`bmc_four_control` and `bmc_intervening_other_flow_w1`.
 
-Every formal matrix entry declares `workers` (`1..4`, default `1`) and
-`budget_convention: allowances` or `budget_convention: measured` in
-`.github/workflows/ci.yml`, ordered longest-first by hosted duration or by an
-estimate for a new or rebalanced shard (`tests/fixtures/ci_hosted_job_seconds.json`).
-Formal jobs run independent pytest tasks via `tests/ci_parallel.py formal`,
-ordered longest-first and capped at a 12.0 GB concurrent recorded-peak memory
-budget (leaving 4 GB headroom on a 16 GB hosted runner; tasks without a
-recorded `memory_peak_bytes` or above 12.0 GB run alone). A shard declares
-`workers > 1` only when every task in it has a recorded `memory_peak_bytes`;
-all other formal shards run at `workers: 1` with 2.2x planned wall time under
-the 360-minute job cap. Coherence L1D jobs with more than one task keep
-`timeout_minutes` at or below 330, so a slower measurement can raise one without
-another split; a single-task job follows its task's allowance. Larger groups
-split while preserving every task and its recorded margin. The write buffer's
-depth-20 task runs alone. The fast shard check collects the workflow's actual test
+Each entry declares its filter, job limit, `workers` (`1..4`) and
+`budget_convention` (`allowances` or `measured`). The matrix lists jobs by
+decreasing estimated duration from `tests/fixtures/ci_hosted_job_seconds.json`.
+The cold task plan includes setup and rounds up to whole seconds for ordering.
+Jobs with the same selection and worker count as the reference matrix use the
+larger of that estimate and the reference duration. Ties follow reference
+matrix order. Task limits come from `formal/*.sby` and `tests/test_run_formal.py`.
+
+`tests/ci_parallel.py formal` keeps pytest collection order with one worker.
+With several workers it picks the longest waiting task that fits the 12.0 GB
+concurrent memory budget, leaving 4 GB on a 16 GB hosted runner. A task with
+no recorded peak or a peak above 12.0 GB runs alone. Parallel jobs require a
+peak for every task. Each job allows at least 2.2 times its planned wall time
+within 360 minutes. Coherence L1D jobs with several tasks have a 330-minute
+cap. The write buffer's depth-20 task runs alone.
+
+The fast shard check collects the workflow's actual test
 command and checks every selected proof, mutation and installed-tool check. The
 [measurement fixture](../tests/fixtures/ci_formal_budgets/) contains the
 machine-readable per-case records, with sources. Every collected case needs a
@@ -1628,7 +1634,7 @@ by the empirically calibrated 4-CPU contention factors in `tests/ci_formal.py`
 (`1.00x`, `1.10x`, `1.28x`, `1.45x` for 1 to 4 workers). Missing declarations,
 missing measurements, stale cases, limits below 2.2 times the parallel-load
 measurement, job timeouts below 2.2 times the measured wall
-time, `workers > 1` shards missing `memory_peak_bytes` on any task, unusable
+time, `workers > 1` shards missing a recorded peak on any task, unusable
 task allowances, and equality at the 80% boundary all fail the
 fast suite. Summed plans charge the runner allowance, including its fallback,
 even when an inner SBY timeout is shorter. The margin check uses the smaller of
@@ -1686,10 +1692,10 @@ Older artifacts counted overlap at the 0.2 s memory samples and can undercount
 brief overlaps. The importer requires `--allow-lower` to lower an existing
 value (integer or float), skips tasks with no measurement file, and prints how
 many tasks gained, raised or kept a record and how many of the fixtures now
-have one. A shard can declare
-`workers > 1` once every task in it has a record; the shards that already do
-(for example `Coherence L1D home premises` and `Coherence grant history`) are
-unchanged.
+have one. The scheduler uses the largest `memory_peak_bytes` or `peak_bytes`
+from the task record and its retained observations. A shard can declare
+`workers > 1` only if every task has a recorded peak and the plan respects
+the concurrent memory cap and the task and job margins.
 
 The recorded plans combine fresh CI call durations with successful local
 container receipts for new and updated proofs. The merged-source receipts
@@ -1800,8 +1806,9 @@ with no issue. Channel stalls and store data remain independent of that
 choice. The four-record tasks each have a limit of at most 15,840 seconds.
 CI runs the four store 2 windows on two workers in `Store boundary 2d`.
 The plan uses the measured store 2 times above with the two-worker
-contention factor and 600 seconds for setup. `Store boundary 2b` runs
-`bmc_amo_other` alone at its original depth of 140.
+contention factor and 600 seconds for setup. `Store boundary 2b` uses two
+workers for `bmc_amo_other` at depth 140 and the two store 0 windows
+`bmc_four_value_0_w2` and `bmc_four_value_0_w0`.
 
 `Store boundary 1c` checks the AMO home completion in two depth-140 tasks.
 `bmc_amo_other_home_id` checks the requester, transaction ID and address
@@ -3200,11 +3207,11 @@ The elaboration checks require the two assertion sets to be disjoint and to
 contain all 190 original cells, including their original enables and predicates.
 `csr_file:vector_presat_bmc` uses Boolector to generate a 20-frame witness
 satisfying the assumptions and all 190 assertions together. The runner
-requires that witness to accept the satisfiability check. All three tasks run
-in Vector 1d. The pinned-image runner measured 20.225 seconds for PDR, 227.989
-seconds for BMC and 43.609 seconds for the witness, totaling 291.823 seconds
-with model preparation and artifact validation. A repeat witness check took
-76.124 seconds, so the shard plans 324.338 seconds of task time plus setup.
+requires that witness to accept the satisfiability check. These three tasks
+account for 324.338 seconds of the `Vector 1d` plan. The job also runs
+`vec_unit_csr_memory_csr_memory_bmc` and `vec_int_exec_mask_bmc`.
+See the [task measurements](../tests/fixtures/ci_formal_budgets/) and
+[job estimate](../tests/fixtures/ci_hosted_job_seconds.json).
 
 | Target | Checks |
 | --- | --- |

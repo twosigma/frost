@@ -4938,21 +4938,24 @@ check ownership and visibility independently. Every formal job declares a
 worker count (`workers: 1..4`) and budget convention,
 enforced by `test_atomic_proof_pairs_and_formal_shards` against the per-case
 records in `fixtures/ci_formal_budgets/`. Formal jobs run through
-`tests/ci_parallel.py formal`, scheduled by recorded `memory_peak_bytes` under
-a 12.0 GB concurrent peak budget (leaving 4 GB headroom on a 16 GB hosted
-runner; tasks with no recorded peak or with a recorded peak above 12.0 GB run
-alone, longest tasks dispatched first when more than one worker runs, collection order at one worker; the budget is
-`FORMAL_MEMORY_BUDGET_BYTES` in `tests/ci_formal.py`, the default of
-`ci_parallel.py formal`). A formal shard declares `workers > 1`
-only when every task in it has a recorded `memory_peak_bytes`; every other
-formal shard runs at `workers: 1` with 2.2x planned wall time at or below the
-360-minute cap. Larger groups split into separate shards; the depth-20
-store-buffer task runs alone. Single-task jobs follow the same cap.
+`tests/ci_parallel.py formal`. One worker keeps pytest collection order.
+With several workers, the scheduler picks the longest waiting task that
+fits the concurrent memory budget. It uses the largest `memory_peak_bytes`
+or `peak_bytes` from each task record and its retained observations.
+`FORMAL_MEMORY_BUDGET_BYTES` in `tests/ci_formal.py` sets the default
+budget of 12.0 GB, leaving 4 GB on a 16 GB hosted runner. Tasks without
+a recorded peak or with a peak above the budget run alone.
+
+Parallel shards require a recorded peak for every task and enough time
+for both task and job margins after adjusting for contention. Each job
+allows at least 2.2 times its planned wall time within the 360-minute cap.
+The depth-20 store-buffer task runs alone.
 
 The load-queue jobs use three single-worker shards. `Load queue configurations`
 runs the core-configuration proof pair, its cover, and the BMC with deferred L0
-store writes. The other load-queue checks run in `Load queue` and
-`Load queue overflow`.
+store writes. The other two shards split the remaining checks.
+`Load queue overflow` runs `load_queue_bmc_cut` and `Load queue` runs
+`lq_tag_order_bmc`.
 
 Two single-worker jobs share the six `tomasulo_wbuf` tasks. `Write buffer
 wrapper` runs the concrete check and both abstract bounded checks.
@@ -5646,7 +5649,7 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Subsystem-grouped jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Jobs dispatch via `tests/ci_parallel.py formal` under a 12.0 GB concurrent recorded-peak memory budget (`workers > 1` only on shards where every task has a recorded `memory_peak_bytes`, `workers: 1` otherwise with 2.2x wall time at or below 360 minutes; tasks without a recorded peak or above 12.0 GB run alone). See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks, sometimes across subsystems, and appear longest first by estimated duration. The 122 jobs use 100 single-worker, 20 two-worker and two three-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 44 jobs into a report |
@@ -6333,11 +6336,14 @@ reduce image setup time.
 The Cocotb and formal matrices each admit up to 20 jobs, ordered longest
 first by measured or estimated hosted duration.
 `tests/fixtures/ci_hosted_job_seconds.json` records successful hosted Cocotb
-durations, using the rounded-up median when several runs are sampled, and
-formal times from a run with substantial fresh proof work.
-The `estimated` entries explain adjustments for changed formal jobs.
+durations, using the rounded-up median when several runs are sampled.
 The three BRAM fetch jobs and Unit Tests F, G and H use projected durations until
 measured separately.
+Formal jobs use the cold task plan including setup, rounded up to whole seconds.
+A job with the same selection and worker count as the reference matrix uses
+the larger of that value and its reference duration. The `estimated` entries
+record the calculation. Equal estimates follow the reference matrix order.
+These estimates determine job order and do not set deadlines.
 Refresh both the file and the formal matrix order when durations change.
 The formal shard's `memory_index` stays with it. The ordinary Cocotb
 indices in `fixtures/ci_cocotb_artifacts.json` determine coverage upload
