@@ -860,7 +860,7 @@ async def node_copy_pages(dut: Any, seed: int, pages: int) -> None:
     """
     zero_fill = os.environ.get("STALE_ZERO", "0") != "0"
     # STALE_ZERO=2 also zeroes the node above the new one, so the zero blocks
-    # fill all four records, and every copy load waits for the zeroes' dones.
+    # can fill the store buffer, and every copy load waits for the zeroes' dones.
     zero_deep = os.environ.get("STALE_ZERO") == "2"
     rng = random.Random(seed)
     c = NodeCluster(dut, rng)
@@ -1154,6 +1154,61 @@ async def zero_push_during_prefetch_lookup(dut: Any) -> None:
     assert block + 32 not in c.speculative_requests
 
 
+async def fill_behind_twin(c: FullCluster, filler_addrs: list[int]) -> None:
+    """Fill one record per home-set alias while endpoint 0 holds the head."""
+    # Consecutive lines would let the fillers borrow look-ahead endpoints.
+    # Combine four dwords in each alias's lower sector. Each of the first
+    # three writes claims credit for the next dword. An idle cycle after
+    # the fourth uses the full sector to reserve the next record.
+    assert c.get("o_store_ready") == 1
+    await c.tick()
+    for idx, addr in enumerate(filler_addrs, 1):
+        for offset in range(0, 32, 8):
+            more = int(offset < 24)
+            await c.set(
+                i_address=addr + offset,
+                i_write_data=0x1111 * idx,
+                i_write_mask=0xFF,
+                i_write_zero=0,
+                i_write_tag=7,
+                i_write_more=more,
+                i_next_same=more,
+            )
+            if more:
+                assert c.get("o_store_ready") == 1
+            c.pushes += 1
+            await c.tick()
+        await c.set(i_write_mask=0)
+        assert int(c.dut.hart.store_count.value) == idx + 1
+        assert c.get("o_store_ready") == 1
+        await c.tick()
+
+
+async def push_wrapped_zero(c: FullCluster, block: int, head_idx: int) -> None:
+    """Check that the waiting twin's next slot is still the older head twin."""
+    hart = c.dut.hart
+    assert c.get("o_store_ready") == 1
+    await c.set(
+        i_address=block,
+        i_write_data=0,
+        i_write_mask=0xFF,
+        i_write_zero=1,
+        i_write_tag=5,
+    )
+    c.pushes += 1
+    await c.tick()
+    await c.set(i_write_mask=0, i_write_zero=0)
+    assert int(hart.store_count.value) == len(hart.store_valid) == 8
+    assert int(hart.store_twin_pending.value) == 1
+    assert int(hart.store_twin_addr.value) == block + 32
+    assert int(hart.store_head_index.value) == head_idx
+    assert int(hart.store_next_alloc.value) == head_idx
+    assert (int(hart.store_twin.value) >> head_idx) & 1 == 1
+    assert (int(hart.store_upper.value) >> head_idx) & 1 == 0
+    assert int(hart.store_acquired.value) == 1 << head_idx
+    assert c.get("o_live_stores") == 1
+
+
 @cocotb.test()
 async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     """Keep look-ahead and stream prefetches off a waiting cbo.zero twin.
@@ -1163,8 +1218,8 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     cbo.zero fills the last record, the next-slot index wraps to the head twin,
     whose o_upper bit cleared when its lower record popped. Neither LookaheadOp
     (GetMZero or GetM) nor an ascending load stream trained in that window may
-    acquire the younger block before its own upper twin allocates; the block
-    acquires with GetMZero once it has.
+    acquire the younger block before its own upper twin allocates. The block
+    then acquires with GetMZero.
     """
     c = FullCluster(dut)
     await c.reset()
@@ -1289,18 +1344,7 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     c.preload(0x80E40040, 0xA500)
     await c.read(0x80E40060)
 
-    for idx, addr in enumerate(filler_addrs):
-        assert c.get("o_store_ready") == 1
-        await c.set(
-            i_address=addr,
-            i_write_data=0x1111 * (idx + 1),
-            i_write_mask=0xFF,
-            i_write_zero=0,
-            i_write_tag=7,
-        )
-        c.pushes += 1
-        await c.tick()
-        await c.set(i_write_mask=0)
+    await fill_behind_twin(c, filler_addrs)
 
     grants_before = len(c.agent_grants)
     c.read_delay = 220
@@ -1328,32 +1372,25 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     assert c.reads_of(block) == 1
     c.read_delay = 7
 
-    assert c.get("o_store_ready") == 1
     req_before = len(c.requests)
-    await c.set(
-        i_address=block,
-        i_write_data=0,
-        i_write_mask=0xFF,
-        i_write_zero=1,
-        i_write_tag=5,
-    )
-    c.pushes += 1
-    await c.tick()
-    await c.set(i_write_mask=0, i_write_zero=0)
+    await push_wrapped_zero(c, block, head_idx)
 
-    assert int(dut.hart.store_count.value) == records
-    assert int(dut.hart.store_twin_pending.value) == 1
-    assert int(dut.hart.store_twin_addr.value) == block + 32
-    for _ in range(80):
-        assert not any(
+    def target_requested() -> bool:
+        return any(
             addr in (block, block + 32) for _, _, _, addr, _ in c.requests[req_before:]
-        ), "younger cbo.zero acquired while its own twin still waited"
+        )
+
+    for _ in range(80):
+        assert not target_requested(), (
+            "younger cbo.zero acquired while its own twin still waited"
+        )
         await c.tick()
     assert int(dut.hart.store_count.value) == records
     assert int(dut.hart.store_twin_pending.value) == 1
-    assert not any(
-        addr in (block, block + 32) for _, _, _, addr, _ in c.requests[req_before:]
-    ), "LookaheadOp acquired block while its own upper twin still waited"
+    assert c.get("o_live_stores") == 1
+    assert not target_requested(), (
+        "LookaheadOp acquired block while its own upper twin still waited"
+    )
 
     # Train and confirm an ascending stream on page + 0x20, +0x40, +0x60 while
     # the last record and store_twin_pending hold block and block + 32.
@@ -1364,9 +1401,9 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
             break
         await c.tick()
     assert int(dut.hart.store_twin_pending.value) == 1
-    assert not any(
-        addr in (block, block + 32) for _, _, _, addr, _ in c.requests[req_before:]
-    )
+    # The stream must reach past the protected block during the wait.
+    assert block + BLOCK in c.speculative_requests
+    assert not target_requested()
 
     # Complete the source-3 L2 prefetch of block, then let the older head finish
     # so the younger twin materializes, GetMZero(block) installs Modified zeros
@@ -1390,13 +1427,15 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     await c.tick()
     await c.set(i_agent_u_ready=0)
 
+    # Include the agent handshake and the allocation edge in the exclusion window.
+    assert int(dut.hart.store_twin_pending.value) == 1
     for _ in range(700):
-        if (
-            int(dut.hart.store_count.value) == 0
-            and int(dut.hart.store_twin_pending.value) == 0
-        ):
+        pending_now = int(dut.hart.store_twin_pending.value)
+        if int(dut.hart.store_count.value) == 0 and not pending_now:
             break
         await c.tick()
+        if pending_now:
+            assert not target_requested()
 
     await c.drain()
     assert any(
@@ -1414,10 +1453,10 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
     endpoints are busy records rd_miss_q in the L1D without owning an endpoint,
     and remains in rd_valid_q after the load queue marks its slot cs_drop. When
     the architectural path fills the store buffer behind an older head twin and
-    pushes cbo.zero(block), store_count == 4 and store_twin_pending == 1 before
+    pushes cbo.zero(block), store_count == 8 and store_twin_pending == 1 before
     the dropped load retries its lookup. LookaheadOp must hold off GetMZero
     until the block's own twin allocates, so the retry's GetS(block + 32)
-    completes ahead of cbo.zero(block) rather than overwriting Modified zeros.
+    completes ahead of cbo.zero(block) and cannot overwrite Modified zeros.
     """
     c = FullCluster(dut)
     await c.reset()
@@ -1554,13 +1593,16 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
     for way in range(4):
         await c.read(0x80E00200 + way * 0x400 + 3 * 32)
 
-    # Occupy all seven load endpoints (ep 1..7): five 600-cycle DDR misses and
-    # two 120-cycle DDR misses, with i_read_ready draining flushed responses.
+    # Occupy all seven load endpoints (ep 1..7) with five 600-cycle DDR misses
+    # and two 120-cycle misses. Memory samples read_delay when the home issues
+    # its read. Keep the delay until then so the endpoints stay busy while
+    # the scalar stores fill the buffer. Drain flushed responses throughout.
     await c.set(i_read_ready=1)
     for slot in range(7):
         c.read_delay = 600 if slot < 5 else 120
         miss_addr = 0x80B00200 + slot * 0x400 + slot * 32
-        c.preload(miss_addr & -64, 0xB100 + slot)
+        miss_block = miss_addr & -BLOCK
+        c.preload(miss_block, 0xB100 + slot)
         await c.set(
             i_address=miss_addr,
             i_read_id=slot,
@@ -1570,7 +1612,11 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
         )
         await c.tick()
         await c.set(i_read_valid=0)
-        await c.tick(5)
+        for _ in range(40):
+            if c.reads_of(miss_block):
+                break
+            await c.tick()
+        assert c.reads_of(miss_block) == 1
     c.read_delay = 7
     for _ in range(40):
         if int(dut.hart.live.value) == 0xFF and int(dut.hart.load_ep_free.value) == 0:
@@ -1602,42 +1648,18 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
     # architectural path commits same-home-set stores and cbo.zero(block),
     # filling the store buffer with store_twin_pending == 1.
     req_before = len(c.requests)
-    for idx, addr in enumerate(filler_addrs):
-        assert c.get("o_store_ready") == 1
-        await c.set(
-            i_address=addr,
-            i_write_data=0x1111 * (idx + 1),
-            i_write_mask=0xFF,
-            i_write_zero=0,
-            i_write_tag=7,
-        )
-        c.pushes += 1
-        await c.tick()
-        await c.set(i_write_mask=0)
-    assert c.get("o_store_ready") == 1
-    await c.set(
-        i_address=block,
-        i_write_data=0,
-        i_write_mask=0xFF,
-        i_write_zero=1,
-        i_write_tag=5,
+    await fill_behind_twin(c, filler_addrs)
+    await push_wrapped_zero(c, block, head_idx)
+    assert int(dut.hart.live.value) == 0xFF
+    assert (int(dut.hart.rd_valid_q.value) >> 7) & 1 == 1
+    assert (int(dut.hart.rd_miss_q.value) >> 7) & 1 == 1
+    assert (int(dut.hart.rd_owned.value) >> 7) & 1 == 0
+    assert not any(
+        addr in (block, block + 32) for _, _, _, addr, _ in c.requests[req_before:]
     )
-    c.pushes += 1
-    await c.tick()
-    await c.set(i_write_mask=0, i_write_zero=0)
-    assert int(dut.hart.store_count.value) == records
-    assert int(dut.hart.store_twin_pending.value) == 1
-    assert int(dut.hart.store_twin_addr.value) == block + 32
 
     saw_gets_while_pending = False
-    seen_idx = req_before
     for _ in range(1000):
-        while seen_idx < len(c.requests):
-            _, _, op, addr, _ = c.requests[seen_idx]
-            seen_idx += 1
-            pending_now = int(dut.hart.store_twin_pending.value)
-            if op == 0 and addr == block + 32 and pending_now:
-                saw_gets_while_pending = True
         if (
             int(dut.hart.store_count.value) == 0
             and int(dut.hart.store_twin_pending.value) == 0
@@ -1645,8 +1667,19 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
             and int(dut.hart.live.value) == 0
         ):
             break
+        # Match requests to the pending bit on their acceptance edge.
+        pending_now = int(dut.hart.store_twin_pending.value)
+        seen_idx = len(c.requests)
         await c.tick()
+        for _, _, op, addr, _ in c.requests[seen_idx:]:
+            if pending_now and addr in (block, block + 32):
+                assert op == 0 and addr == block + 32
+                assert c.get("o_live_stores") == 1
+                saw_gets_while_pending = True
     assert saw_gets_while_pending, "dropped load never retried GetS during pending twin"
     await c.set(i_read_ready=0)
     await c.drain()
+    assert any(
+        op == 10 and addr == block for _, _, op, addr, _ in c.requests[req_before:]
+    )
     await c.check_block(block)
