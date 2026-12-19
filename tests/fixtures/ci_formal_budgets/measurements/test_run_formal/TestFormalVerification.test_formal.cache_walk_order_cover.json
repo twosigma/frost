@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_walk_order_cover]": {
+    "seconds": 2,
+    "source": "local-cache-sequencers"
+  }
+}

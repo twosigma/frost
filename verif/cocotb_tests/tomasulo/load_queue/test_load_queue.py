@@ -1903,9 +1903,10 @@ async def test_flush_cycle_sq_check_payload_capture_contract(dut: Any) -> None:
     await Timer(1, unit="ns")
 
     assert bool(dut.issue_mem_found.value), "full-flush marker was not selected"
-    assert bool(dut.sq_check_payload_en.value), (
-        "full flush must not gate the dead SQ-check payload write"
+    assert int(dut.coherent_stage_take.value) == 0b1111, (
+        "full flush must not gate any dead SQ-check payload write"
     )
+    assert bool(dut.sq_check_payload_en.value)
     assert int(dut.sq_check_addr_next.value) == full_flush_addr
 
     await dut_if.step()
@@ -1944,6 +1945,7 @@ async def test_flush_cycle_sq_check_payload_capture_contract(dut: Any) -> None:
     await Timer(1, unit="ns")
 
     assert bool(dut.issue_mem_found.value), "partial-flush marker was not selected"
+    assert int(dut.coherent_stage_take.value) == 0, "partial flush admitted a copy"
     assert not bool(dut.sq_check_payload_en.value), (
         "partial flush admitted an SQ-check payload capture"
     )
@@ -2376,9 +2378,11 @@ async def test_flush_reuses_slot_and_tag_before_response(dut: Any) -> None:
                 await step_past_probe_verdict(dut_if, replacement)
             drive_reply(dut_if, model, key, 0x5555_0000_FFFF_AAAA)
             await Timer(1, unit="ns")
+            assert not int(dut.accept_mem_response.value)
             assert not dut_if.read_fu_complete().valid and not bool(dut.o_l0_fill.value)
             await dut_if.step()
             dut_if.clear_mem_response()
+            assert not int(dut.lq_data_valid.value)
             assert not dut_if.read_fu_complete().valid and dut_if.count == model.count
             fresh = 0xA1B2_C3D4_0123_4567
             if key == FAST:
@@ -5235,6 +5239,66 @@ async def drain_cached_loads(dut_if: LQInterface, model: LQModel) -> None:
             await checked_completion(dut_if, model)
     assert dut_if.empty and not dut_if.mem_outstanding and not model.reads
     assert not dut_if.read_fu_complete().valid
+
+
+@cocotb.test()
+async def test_late_reply_after_replacement_release(dut: Any) -> None:
+    """Only a surviving owner can buffer a late beat behind a held result."""
+    port, model = await setup(dut)
+    for kill in (False, True):
+        await port.reset_dut()
+        model.reset()
+        port.drive_rob_head_tag(1)
+        port.drive_sq_empty(True)
+        first = await _launch_cached(port, model, 6, CACHED_BASE + 0x1980)
+        await step_past_probe_verdict(port, CACHED_BASE + 0x1980)
+        # Full recovery also restarts allocation at row zero. A selective
+        # flush through tag 6 preserves both the owner and allocation cursor.
+        if kill:
+            port.drive_flush_all()
+            model.flush_all()
+        else:
+            port.drive_partial_flush(6)
+            model.partial_flush(6, 1)
+        await port.step()
+        port.clear_flush_all()
+        port.clear_partial_flush()
+        assert model.reads[first].drop == kill
+
+        # When killed, reuse the same tag and physical entry. Return the new
+        # data first so the row is already released when the old beat arrives.
+        tag = 6 if kill else 7
+        second = await _launch_cached(port, model, tag, CACHED_BASE + 0x1A00)
+        await step_past_probe_verdict(port, CACHED_BASE + 0x1A00)
+        assert second != first
+        assert int(dut.lq_valid.value) == (1 if kill else 3)
+        drive_reply(port, model, second, 0x1234_5678)
+        await port.step()
+        port.clear_mem_response()
+        held = model.get_fu_complete()
+        assert held.valid and held.tag == tag and port.read_fu_complete() == held
+        assert int(dut.lq_valid.value) == (0 if kill else 1)
+        assert not int(dut.lq_data_valid.value)
+
+        drive_reply(port, model, first, 0xDEAD_BEEF)
+        await Timer(1, unit="ns")
+        assert bool(dut.accept_mem_response.value) == (not kill)
+        assert port.read_fu_complete() == held
+        await port.step()
+        port.clear_mem_response()
+        assert int(dut.lq_data_valid.value) == (0 if kill else 1)
+        assert port.read_fu_complete() == held
+        await port.accept_fu_complete()
+        model.free_cdb_entry()
+        if not kill:
+            result = await checked_completion(port, model)
+            assert result.tag == 6 and result.value == 0xDEAD_BEEF
+        assert not model.reads and port.empty and not port.mem_outstanding
+        for _ in range(3):
+            assert (
+                not port.read_fu_complete().valid and not port.read_mem_request()["en"]
+            )
+            await port.step()
 
 
 @cocotb.test()

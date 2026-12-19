@@ -39,6 +39,22 @@ always_comb begin
              i_alloc_req_2.is_fence_i || i_alloc_req_2.is_mret)));
 end
 
+// The controller raises a commit-time recovery for one cycle, the cycle after
+// a mispredicted branch retires, together with the partial flush. A full flush
+// or reset clears it. The ROB takes the same contract at its interface. Without
+// it a recovery that flushes a WFI from the head leaves the serializer in
+// WFI_WAIT, and a FENCE that reaches the head retires on the interrupt wake
+// without the store drain.
+logic f_recovery_branch_q;
+always_ff @(posedge i_clk) begin
+  if (!i_rst_n || i_flush_all) f_recovery_branch_q <= 0;
+  else f_recovery_branch_q <= o_commit_misprediction_raw;
+end
+always_comb begin
+  assume (!i_flush_after_head_commit || f_recovery_branch_q);
+  assume (!i_flush_after_head_commit || i_flush_en || i_flush_all);
+end
+
 // Model responses from registered router launches, never from SQ absorb
 // pulses. A cached scalar returns on the following cycle. The source may
 // delay a zero until the L1D has a slot for its twin, including across flush.

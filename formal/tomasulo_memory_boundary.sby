@@ -1,15 +1,21 @@
 [tasks]
 bmc
+bmc_integrated
 cover_wbuf witness buffer
 cover_wbuf_fence witness buffer
 cover_recovery witness
 cover_l0 witness
 
 [options]
-# The BMC covers frames 0-4. The next frame does not finish within the task
-# budget; the commit-bus target proves the commit-bus properties deeper.
+# The BMC covers frames 0-4 for every assertion. The next frame does not
+# finish within the task budget; the commit-bus target proves the commit-bus
+# properties deeper. The integrated BMC keeps only the checks that belong to
+# this boundary, and its engine covers frames 0-8.
 bmc: mode bmc
 bmc: depth 5
+bmc_integrated: mode bmc
+bmc_integrated: depth 9
+bmc_integrated: aigsmt boolector
 witness: mode cover
 witness: vcd off
 cover_wbuf: depth 24
@@ -23,6 +29,9 @@ timeout 2100
 # The BMC omits the per-frame assumption query, which costs more than the
 # assertion query at this size. The covers exercise the same assumptions.
 bmc: smtbmc --nopresat boolector
+# The integrated BMC unrolls the flattened model into a SAT instance, and a
+# counterexample replays through boolector.
+bmc_integrated: abc bmc3 -g
 witness: smtbmc boolector
 
 [script]
@@ -144,6 +153,29 @@ witness: setattr -unset keep */w:* */c:*
 witness: opt_clean -purge
 witness: memory_map -keepdc
 witness: opt -fast -keepdc
+# The integrated BMC keeps the buffer checks and the cache-boundary and
+# index checks. The concrete units prove their own assertions, and dropping
+# them with the output roots narrows the unrolled cone to what these checks
+# read. Every assumption stays. A guard checks the kept count again after
+# flattening, because a selection that matches nothing removes every check.
+bmc_integrated: select -set integrated_checks c:*p_wbuf_* c:*p_fill_write_matches_fill_valid c:*p_free_after_write c:*p_recovery_no_wakeup c:*p_boundary_fill c:*p_boundary_lookup c:*p_store_index_lo_exact c:*p_amo_index_lo_exact c:*p_fill_index_lo_exact
+bmc_integrated: select -assert-count 18 @integrated_checks
+bmc_integrated: chformal -assert -remove t:$check r:FLAVOR=assert %i @integrated_checks %d
+bmc_integrated: select -assert-count 18 t:$check r:FLAVOR=assert %i
+bmc_integrated: delete -output tomasulo_wrapper/w:o_*
+bmc_integrated: setattr -mod -unset keep_hierarchy *
+bmc_integrated: setattr -unset keep_hierarchy */c:*
+bmc_integrated: flatten
+bmc_integrated: hierarchy -top tomasulo_wrapper
+bmc_integrated: setattr -unset keep */w:* */c:*
+bmc_integrated: opt_clean -purge
+bmc_integrated: select -assert-count 18 t:$check r:FLAVOR=assert %i
+bmc_integrated: memory_map -keepdc
+bmc_integrated: opt -fast -keepdc
+bmc_integrated: techmap
+bmc_integrated: opt -fast -keepdc
+bmc_integrated: setundef -anyseq
+bmc_integrated: opt_clean
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

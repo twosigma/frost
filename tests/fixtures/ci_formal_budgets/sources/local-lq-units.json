@@ -1,0 +1,19 @@
+{
+  "local-lq-units": {
+    "description": "Wall seconds for two successful runs of each depth-2 task in the pinned image. Each run includes container startup and one task, with at most one other task running concurrently. Budgets use the larger reading rounded up.",
+    "wall_seconds": {
+      "lq_units_prove": [
+        11.945,
+        12.873
+      ],
+      "lq_units_cover": [
+        17.627,
+        17.816
+      ],
+      "lq_units_load_lanes_cover": [
+        12.321,
+        10.147
+      ]
+    }
+  }
+}

@@ -1,0 +1,29 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 6
+cover: mode cover
+cover: depth 24
+timeout 180
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top cache_dma_locks_formal --single-unit -DSYNTHESIS dma_coherence_sequencer.sv cache_dma_locks_formal.sv
+hierarchy -top cache_dma_locks_formal
+script free_undefined.ys
+prep -top cache_dma_locks_formal -flatten
+memory_map -keepdc
+opt_clean
+select -assert-count 71 t:$check r:FLAVOR=assert %i
+select -assert-count 9 t:$check r:FLAVOR=cover %i
+select -assert-count 5 t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/lib/cache/dma_coherence_sequencer.sv
+cache_dma_locks_formal.sv
+free_undefined.ys
