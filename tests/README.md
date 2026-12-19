@@ -3363,14 +3363,23 @@ Only the image build and three vector shards run. To run all 9,051
 programs, choose `complete` and leave `slice` empty. The image build,
 one simulator build per width, the complete vector shards and the
 campaign report run. To compare directed integer corners with Spike, enable
-`integer_corners` with `campaign` at `rotation` and `slice` empty. At each
-of VLEN 128, 256 and 512, three DDR shards run eight `vasub` and `vasubu`
-programs, six signed `vnclip.wi`, `vnclip.wv` and `vnclip.wx` programs, and
-ten unsigned `vsaddu.vi`, `vsaddu.vv`, `vsaddu.vx`, `vssubu.vv` and
-`vssubu.vx` programs. Each shard uses a fresh Verilator build and a
-flipped-expectation control. Run `pytest tests/test_riscv_vector_tests.py
--k integer_corner_unsigned_saturation` in the image to check all 96 Spike
-results per unsigned program at both e64,m1 and e8,mf8.
+`integer_corners` with `campaign` at `rotation` and `slice` empty. Each of
+VLEN 128, 256 and 512 runs four DDR shards with fresh Verilator builds.
+Each shard runs both wide and fractional programs for its instructions,
+then flips one expected value and requires the guest to fail that check.
+
+* Averaging subtraction runs eight `vasub` and `vasubu` programs.
+* Signed clipping runs six `vnclip.wi`, `vnclip.wv` and `vnclip.wx` programs.
+* Unsigned saturation runs ten `vsaddu.vi`, `vsaddu.vv`, `vsaddu.vx`,
+  `vssubu.vv` and `vssubu.vx` programs.
+* Fractional multiply and arithmetic right shift run ten `vsmul.vv`,
+  `vsmul.vx`, `vssra.vi`, `vssra.vv` and `vssra.vx` programs.
+
+In the image, run `pytest tests/test_riscv_vector_tests.py -k integer_corner_multiply_shift`
+to check all 96 Spike results per multiply and shift program against exact
+signed arithmetic. This covers minimum times minimum, extreme shifts and all
+four rounding modes at e64,m1 and e8,mf8. Use `-k integer_corner_unsigned_saturation`
+for the corresponding unsigned checks.
 
 Each manual vector dispatch gets its own concurrency group and skips
 regular CI jobs, including lint, fast Python tests,
