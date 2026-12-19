@@ -5695,6 +5695,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
     ),
+    **{
+        f"coherent_zero_c0{suffix}": CocotbRunConfig(
+            python_test_module="cocotb_tests.integration.test_coherent_zero_c0",
+            hdl_toplevel_module="cpu_top",
+            verilator_extra_args=("--assert", "-GENABLE_COHERENCE=1", *args),
+            description=f"DMA completion stalls GetMZero C0 on the four-way hart{link}",
+            required_cases=("dma_completion_stalls_getmzero",),
+            unit_shard="f",
+        )
+        for suffix, args, link in (
+            ("", (), " with direct links"),
+            ("_link1", ("-GMEMORY_LINK_STAGES=1",), " with one link stage"),
+        )
+    },
     "coherent_cpu_local_contention": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_local_atomic_contention",
         hdl_toplevel_module="cpu_top",
@@ -7853,7 +7867,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="CPU fabric response ownership and word-lane selection for full fetch lines",
     ),
     "coherence_home_progress_cpu": CocotbRunConfig(
-        unit_shard="f",
+        unit_shard="g",
         python_test_module="cocotb_tests.cache.test_streaming_way_zero",
         hdl_toplevel_module="cpu_top",
         verilator_extra_args=(

@@ -121,7 +121,8 @@ $(error ASSERTIONS must be 0 or 1 (got '$(ASSERTIONS)'))
 endif
 
 ifeq ($(SAVABLE),1)
-VERILATOR_FLAGS += --savable
+CHECKPOINT_SERIALIZERS := $(ROOT)/hw/sim/native/checkpoint_serializers.h
+VERILATOR_FLAGS += --savable -FI "$(CHECKPOINT_SERIALIZERS)"
 NATIVE_DEFINES += -DFROST_NATIVE_SAVABLE
 CHECKPOINT_LDFLAGS := -lcrypto
 CHECKPOINT_BUILD := $(MODEL_DIR)/checkpoint_build.h
@@ -222,14 +223,14 @@ ifeq ($(SAVABLE),1)
 # Embed the actual source contents (including local edits) and elaboration
 # options. Regenerate after Verilation so the dependency list includes all
 # RTL, nested file lists, includes and any extra Verilator inputs.
-$(CHECKPOINT_BUILD): $(MODEL_DIR)/Vtop.mk $(CONFIG_STAMP) FORCE
+$(CHECKPOINT_BUILD): $(MODEL_DIR)/Vtop.mk $(CONFIG_STAMP) $(CHECKPOINT_SERIALIZERS) FORCE
 	@set -euo pipefail; \
 	tmp=$$(mktemp "$@.XXXXXX"); \
 	trap 'rm -f "$$tmp"' EXIT; \
 	deps=$$(sed 's/^[^:]*: //' "$(MODEL_DIR)/Vtop__ver.d"); \
 	test -n "$$deps"; \
 	source_hash=$$(sha256sum "$(ROOT)"/hw/sim/native/{Makefile,main.cpp,coremark_report.h} \
-		"$(ROOT)/hw/sim/sim_assertions.cpp" \
+		"$(CHECKPOINT_SERIALIZERS)" "$(ROOT)/hw/sim/sim_assertions.cpp" \
 		"$(MTASK_ID_FIXER)" $$deps | sha256sum | cut -d' ' -f1); \
 	model_hash=$$(sha256sum "$(CONFIG_STAMP)" | cut -d' ' -f1); \
 	printf '#define FROST_SOURCE_SHA256 "%s"\n#define FROST_MODEL_SHA256 "%s"\n' \

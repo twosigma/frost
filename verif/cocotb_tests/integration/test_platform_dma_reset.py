@@ -83,6 +83,7 @@ async def _start_dma(
     cpu_clock: Clock | None = None,
     image: list[tuple[int, int]] | None = None,
     reset_ddr: bool = False,
+    ddr_line_bytes: int = 64,
 ) -> AxiSlaveMemory:
     wrapped = hasattr(dut, "i_ddr_axi_rst_n")
     platform = dut.cpu_and_memory_subsystem if wrapped else dut
@@ -128,16 +129,16 @@ async def _start_dma(
         (cpu_clock or Clock(core_clk, CPU_PERIOD_PS, unit="ps")).start()
 
     memory = {0: 0x39}
-    # All platform DDR reset configurations use 64-byte L2 lines.
-    assert len(dut.o_ddr_axi_wstrb) == 64
-    assert len(dut.o_ddr_axi_wdata) == 512
-    assert len(dut.i_ddr_axi_rdata) == 512
+    # The external DDR port uses one AXI beat per L2 line.
+    assert len(dut.o_ddr_axi_wstrb) == ddr_line_bytes
+    assert len(dut.o_ddr_axi_wdata) == ddr_line_bytes * 8
+    assert len(dut.i_ddr_axi_rdata) == ddr_line_bytes * 8
     ram = AxiSlaveMemory(
         dut,
         dut.i_clk,
         "i_ddr_axi_",
         "o_ddr_axi_",
-        64,
+        ddr_line_bytes,
         memory,
         Streams("platform/dma", 21).rng("memory"),
         unique_ids=True,

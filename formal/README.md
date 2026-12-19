@@ -1477,10 +1477,13 @@ combining five bounded loop assertions into named universal reductions). The
 scripted and no-store stream control BMCs retain 242 assertions, and the
 payload tasks retain the complementary five. The free-input, stores-enabled
 depth-32 check uses the independently proved prefetch-conflict and
-read-to-store match identities. It partitions the 242 assertions into six
-disjoint tasks in parallel jobs. `coh_l1d_stream_free_ep_bmc` checks pairwise
-live-endpoint distinctness (1). `coh_l1d_stream_free_store_bmc` checks store
-head, probe exclusion and yield (10). `coh_l1d_stream_free_store_acq_bmc`
+read-to-store match identities. The eight-endpoint
+`coh_l1d_rd_match_stream_prove` keeps word-level comparisons for Boolector
+and proves the registered match identity by two-step induction with the
+initial reset assumption. The depth-32 check partitions the 242 assertions
+into six disjoint tasks in parallel jobs. `coh_l1d_stream_free_ep_bmc` checks
+pairwise live-endpoint distinctness (1). `coh_l1d_stream_free_store_bmc`
+checks store head, probe exclusion and yield (10). `coh_l1d_stream_free_store_acq_bmc`
 checks store endpoint, acquisition and launch (10).
 `coh_l1d_stream_free_grant_bmc` checks grants, snapshots and probes (13).
 `coh_l1d_stream_free_data_bmc` checks read, hit-path, shadow and insert-lookup
