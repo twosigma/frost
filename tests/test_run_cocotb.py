@@ -4453,7 +4453,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="load_queue",
         description=(
             "Load-queue request ownership, completion, fault progress during cached replies, "
-            "atomic ordering, flush and slot reuse, store-word overlap, stale-fill exclusion "
+            "atomic ordering, flush on all capture copies, late replies after slot release "
+            "and reuse, store-word overlap, stale-fill exclusion "
             "and older-vector NC/IO alias holds"
         ),
     ),
@@ -7951,6 +7952,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Production frost_cluster_memory fast D path, late write data across "
             "hart/DMA/line-client transitions, alias drain, DMA at fatal stop, G/U routing, "
+            "four-source C arbitration and payloads, "
             "prefetcher training, split Device writes with delayed responses, and streaming DMA progress under rotating way-zero hits"
         ),
     ),

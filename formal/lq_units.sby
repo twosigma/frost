@@ -1,0 +1,48 @@
+[tasks]
+prove
+cover
+load_lanes_cover lanes
+
+[options]
+prove: mode prove
+cover: mode cover
+lanes: mode cover
+depth 2
+timeout 180
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv riscv_pkg.sv vec_hold_rows.sv
+~lanes: read -sv -D SYNTHESIS load_queue.sv
+read -formal -sv load_unit.sv load_unit_formal.sv
+~lanes: read -formal -sv lq_issue_selector.sv lq_issue_formal.sv lq_capture_prepare_formal.sv lq_result_valid_prepare_formal.sv lq_units_formal.sv
+# Prove all four helpers together. Keep unrelated logic out of the 84 lane traces.
+cover: chparam -set INCLUDE_LANES 0 lq_units_formal
+~lanes: hierarchy -check -top lq_units_formal
+lanes: hierarchy -check -top load_unit_formal
+script free_undefined.ys
+~lanes: prep -flatten -top lq_units_formal
+lanes: prep -flatten -top load_unit_formal
+prove: select -assert-count 117 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 145 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 103 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 61 t:$check r:FLAVOR=cover %i
+lanes: select -assert-count 14 t:$check r:FLAVOR=assert %i
+lanes: select -assert-count 84 t:$check r:FLAVOR=cover %i
+select -assert-none t:$assume t:$*ff* t:$*latch* t:$sr t:$mem* a:init
+select -assert-none t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+load_unit_formal.sv
+lq_issue_formal.sv
+lq_capture_prepare_formal.sv
+lq_result_valid_prepare_formal.sv
+lq_units_formal.sv
+free_undefined.ys
