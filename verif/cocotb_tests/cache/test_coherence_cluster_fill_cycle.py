@@ -41,8 +41,9 @@ def take_response[Reply: tuple[int, ...]](
     address: int | None = None,
     *,
     is_write: Callable[[int], bool] | None = None,
+    hold_writes: bool = False,
 ) -> Reply | None:
-    """Return one due reply, bypassing held reads without blocking writes.
+    """Return one due reply, bypassing responses that are held.
 
     Both cluster models queue (due cycle, ID, data, address) with an
     optional write mask. By default ID bit 4 selects a write response.
@@ -51,30 +52,36 @@ def take_response[Reply: tuple[int, ...]](
     for index, response in enumerate(responses):
         due, ident, _, addr = response[:4]
         write = bool(ident & 16) if is_write is None else is_write(ident)
-        held = hold_reads and not write and (address is None or address == addr)
+        held = (
+            hold_writes
+            if write
+            else hold_reads and (address is None or address == addr)
+        )
         if due <= cycle and not held:
             return responses.pop(index)
     return None
 
 
 class FillCycle(ClusterStress):
-    """Gate memory read responses and the release channel independently."""
+    """Gate memory responses and the release channel independently."""
 
     def __init__(self, dut: Any) -> None:
-        """Start with both channels unheld and no active DMA requests."""
+        """Start with all channels unheld and no active DMA requests."""
         super().__init__(dut, 0)
         self.hold_reads = False
+        self.hold_writes = False
         self.hold_release = False
         self.dmas: dict[int, DmaRequest] = {}
         self.read_addresses: set[int] = set()
 
     async def drive_environment(self) -> None:
-        """Deliver ready memory responses unless a read is held."""
+        """Deliver ready memory responses unless held by the test."""
         response = take_response(
             self.responses,
             self.cycle,
             self.hold_reads,
             is_write=lambda ident: self.mem.live[ident].write,
+            hold_writes=self.hold_writes,
         )
         self.cut_age = self.cut_age + 1 if self.get("o_cut_inval_valid") else 0
         if self.get("o_mem_req_valid") and not self.get("o_mem_req_write"):
