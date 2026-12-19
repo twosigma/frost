@@ -4599,7 +4599,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_crypto_exec_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_crypto_exec",
             hdl_toplevel_module="vec_crypto_exec",
-            description=f"Zvbc, AES, SHA-2 and GHASH results, restart, key broadcast and exact pipeline latency at VLEN {vlen}",
+            description=f"Zvbc, AES, SHA-2 and GHASH structured groups, results, restart, key broadcast and exact pipeline latency at VLEN {vlen}",
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
         for vlen in (128, 256, 512)
@@ -4609,7 +4609,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_crypto_exec",
             hdl_toplevel_module="vec_crypto_exec",
             description=(
-                f"Zvbc, AES, SHA-2 and GHASH results, key broadcast and pipeline latency with VRF_REG_DATA=1 at VLEN {vlen}"
+                f"Zvbc, AES, SHA-2 and GHASH structured groups, results, key broadcast and pipeline latency with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
@@ -4715,7 +4715,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_mask_unit",
         description=(
             "Vector mask unit: mask logical operations, vcpop, vfirst, vmsbf/vmsif/vmsof, "
-            "viota and vid over multi-step instructions against a Python model"
+            "viota and vid against a Python model, including count 512 and first index 511"
         ),
     ),
     "vec_red_unit": CocotbRunConfig(
@@ -4775,13 +4775,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_vrf": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vrf",
         hdl_toplevel_module="vec_vrf",
-        description="Vector register file, 32 entries of 256 bits, 4 read and 2 write ports",
+        description="Vector register file, 32 entries of 256 bits, 4 read and 2 write ports with same-row byte conflicts",
         verilator_extra_args=("-GDEPTH=32", "-GWIDTH=256", "-GNR=4", "-GNW=2"),
     ),
     "vec_vrf_3w": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vrf",
         hdl_toplevel_module="vec_vrf",
-        description="Vector register file, 64 entries of 128 bits, 3 read and 3 write ports",
+        description="Vector register file, 64 entries of 128 bits, 3 read and 3 write ports with same-row byte conflicts",
         verilator_extra_args=("-GDEPTH=64", "-GWIDTH=128", "-GNR=3", "-GNW=3"),
     ),
     **{
@@ -5001,7 +5001,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_integer_exec",
             hdl_toplevel_module="vec_engine",
             description=(
-                "Integer, fixed-point, mask and permutation results, packed mask logic "
+                "Integer, fixed-point ties and saturation, masked register aliases, permutation results, packed mask logic "
                 "with overlap and vstart boundaries, whole-register bursts, mixed-width groups "
                 "and continuous multiply, MAC and reduction beats with byte enables "
                 "and Zvkt operand-independent latency"
@@ -5063,7 +5063,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_vmu",
         description=(
             "VMU sector ordering, per-command masks and data, stalled slots, writeback "
-            "under slot reuse, two-context programs and copies whose stores read partly "
+            "under slot reuse, overlapping split loads, restart and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 128"
         ),
@@ -5074,7 +5074,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_vmu",
         description=(
             "VMU sector ordering, per-command masks and data, stalled slots, writeback "
-            "under slot reuse, two-context programs and copies whose stores read partly "
+            "under slot reuse, overlapping split loads, restart and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 256"
         ),
@@ -5085,7 +5085,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_vmu",
         description=(
             "VMU sector ordering, per-command masks and data, stalled slots, writeback "
-            "under slot reuse, two-context programs and copies whose stores read partly "
+            "under slot reuse, overlapping split loads, restart and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 512"
         ),
@@ -5482,7 +5482,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         name: CocotbRunConfig(
             python_test_module="cocotb_tests.test_sram_macros",
             hdl_toplevel_module=toplevel,
-            description=f"{memory} from the ASIC flow's SRAM macros",
+            description=f"{memory} from the ASIC flow's SRAM macros, including tile endpoints and write enables",
             verilator_extra_args=("+define+FROST_SRAM_MACROS", *parameters),
             extra_env=(("SRAM_MACRO_GRID", grid),),
         )
@@ -7190,13 +7190,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.lib.test_async_fifo",
         hdl_toplevel_module="async_fifo",
         description=(
-            "FIFO data order and flow control across unrelated clocks and reset"
+            "FIFO control and data bits across unrelated clocks, pointer wrap, full drain and reset"
         ),
     ),
     "dc_fifo": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_dc_fifo",
         hdl_toplevel_module="dc_fifo",
-        description=("UART transmit FIFO burst handling and status across two clocks"),
+        description=(
+            "UART transmit FIFO bursts, pointer wrap, full drain, reset and status across two clocks"
+        ),
         verilator_extra_args=("-GDEPTH=128", "-GALMOST_FULL_MARGIN=64"),
     ),
     "uart_rx_backpressure": CocotbRunConfig(
@@ -7257,14 +7259,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.nic.test_nic_rx_engine",
         hdl_toplevel_module="nic_rx_engine",
         description=(
-            "NIC RX data and status byte masks, ring order through wrap and verified payload rates"
+            "NIC RX data and status byte masks, short page splits, DONE reuse, ring wrap and verified payload rates"
         ),
     ),
     "nic_tx_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_tx_engine",
         hdl_toplevel_module="nic_tx_engine",
         description=(
-            "NIC TX frame bytes, completions, verified payload rates and stalled offers across rejection and reset"
+            "NIC TX frame bytes, short page splits, DONE reuse, completions, verified payload rates and stalled offers across rejection and reset"
         ),
     ),
     "nic_tx_segment": CocotbRunConfig(

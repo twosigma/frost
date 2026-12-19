@@ -28,6 +28,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
+from cocotb_tests.nic.page_edges import page_bins, page_edges
 from cocotb_tests.nic.dma_model import (
     ABORT,
     DONE,
@@ -861,3 +862,12 @@ async def test_rx_rate_against_memory_latency(dut: Any) -> None:
             for lat, r in rates.items()
         )
     )
+
+
+@cocotb.test()
+@cocotb.parametrize(wide=[False, True])
+async def rx_page_boundaries(dut: Any, wide: bool) -> None:
+    """Check short buffers at the end of a page and repost slots on DONE."""
+    bins = page_bins("rx", wide)
+    env = await _setup(dut, bins.seed, latency=(3, 9), status_latency=(24, 24))
+    await page_edges(dut, env, RING, BUF + 4096, True, wide, bins)

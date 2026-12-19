@@ -20,6 +20,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
+from cocotb_tests.boundary import Bins
 from .test_vec_engine import Model
 from .test_vec_aes_group import model as aes
 from .test_vec_sha2_group import model as sha, pack
@@ -94,12 +95,10 @@ def execute(
             model.set_elem(vd, i + k, sew, value >> (k * sew) & ((1 << sew) - 1))
 
 
-@cocotb.test()
-async def crypto_families(dut: Any) -> None:
-    """Every group form at supported widths and group capacities."""
+async def start_ports(dut: Any) -> tuple[list[int], list[tuple[int, int]]]:
+    """Reset and attach a register file with the configured read latency."""
     vlen = len(dut.o_wdata)
     reg_data = int(dut.VRF_REG_DATA.value) == 1
-    model = Model(vlen)
     memory = [0] * 32
     writes: list[tuple[int, int]] = []
 
@@ -142,6 +141,16 @@ async def crypto_families(dut: Any) -> None:
     for _ in range(3):
         await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
+    return memory, writes
+
+
+@cocotb.test()
+async def crypto_families(dut: Any) -> None:
+    """Every group form at supported widths and group capacities."""
+    vlen = len(dut.o_wdata)
+    reg_data = int(dut.VRF_REG_DATA.value) == 1
+    model = Model(vlen)
+    memory, writes = await start_ports(dut)
     rng = random.Random(4119 + vlen)
     count = 0
     combined = set()
@@ -429,3 +438,109 @@ async def crypto_families(dut: Any) -> None:
         sorted(combined),
         sorted(identities),
     )
+
+
+def group_inputs(name: str, sew: int) -> dict[str, tuple[int, int, int]]:
+    """Return packed (old destination, vs2, vs1) patterns in element order."""
+    single = name.startswith("clmul")
+    bits = sew if single else 4 * sew
+    full = (1 << bits) - 1
+    lane = (1 << sew) - 1
+    repeated = full // lane * (lane // 5)
+    x = int.from_bytes(bytes(range(1, bits // 8 + 1)), "little")
+    inputs = {
+        "zero": (0, 0, 0),
+        "ones": (full, full, full),
+        "repeat": (repeated, full ^ repeated, repeated),
+        "equal": (x, x, x),
+        "inverse": (x, full ^ x, x if single else full ^ x),
+        "opposite": (x, -x & full, x if single else -x & full),
+    }
+    # The first SHA sum is MAX + 1, with the other terms zero.
+    if name == "MS":
+        inputs["carry"] = (lane, 1 << sew, 0)
+    elif name in ("CL", "CH"):
+        inputs["carry"] = (lane, 0, 1 << (2 * sew if name == "CH" else 0))
+    for bit in range(bits):
+        one = 1 << bit
+        other = 1 << (bits - 1 - bit)
+        inputs[f"walk{bit}"] = (one, other, 0 if name == "GHSH" else one)
+        if single and bit:
+            # Product degree 64 immediately above the degree-63 diagonal.
+            inputs[f"high{bit}"] = (0, one, other << 1)
+    return inputs
+
+
+@cocotb.test()
+async def group_boundaries(dut: Any) -> None:
+    """Check structured groups and both halves of each monomial product."""
+    vlen = len(dut.o_wdata)
+    model = Model(vlen)
+    memory, writes = await start_ports(dut)
+    cases = {}
+    for spec in SPECS:
+        name = spec[0]
+        widths = (
+            (64,)
+            if name.startswith("clmul")
+            else ((32, 64) if name in ("MS", "CL", "CH") else (32,))
+        )
+        for sew in widths:
+            for pattern, operands in group_inputs(name, sew).items():
+                cases[spec, sew, pattern] = operands
+    bins = Bins("group", cases.keys())
+    order = list(cases)
+    bins.rng.shuffle(order)
+    for key in order:
+        (name, f6, sub, f3, opcode), sew, pattern = key
+        vl = 1 if name.startswith("clmul") else 4
+        vd, vs2, vs1 = 16, 8, 24
+        d, a, b = cases[key]
+        if pattern == "equal":
+            if name in ("MS", "CL", "CH"):
+                vs1 = vs2
+            elif f6 != 0x29:
+                vd = vs2
+        model.regs = [bins.rng.getrandbits(vlen) for _ in range(32)]
+        for reg, packed in ((vd, d), (vs2, a), (vs1, b)):
+            for i in range(vl):
+                model.set_elem(reg, i, sew, packed >> (sew * i) & ((1 << sew) - 1))
+        memory[:] = model.regs
+        writes.clear()
+        execute(model, name, sew, vl, 0, 1, vd, vs2, vs1, b, f6, f3, sub or 0)
+        if name.startswith("clmul") and pattern.startswith(("walk", "high")):
+            degree = 63 if pattern.startswith("walk") else 64
+            expected = (1 << degree) >> (64 if name == "clmulh" else 0)
+            assert model.elem(vd, 0, sew) == expected & ((1 << sew) - 1)
+        field = vs1 if sub is None else sub
+        dut.i_insn.value = (
+            f6 << 26 | 1 << 25 | vs2 << 20 | field << 15 | f3 << 12 | vd << 7 | opcode
+        )
+        dut.i_sew.value = sew.bit_length() - 4
+        dut.i_vl.value = vl
+        dut.i_vstart.value = 0
+        dut.i_scalar.value = b if f3 == 6 else bins.rng.getrandbits(64)
+        assert dut.o_idle.value
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        assert not dut.o_idle.value, key
+        bins.accept(key)
+        for cycle in range(20):
+            if dut.o_idle.value:
+                break
+            if f6 == 0x29:
+                assert int(dut.o_raddr.value) & 31 == (vs2 if cycle == 0 else 0)
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(key)
+        assert cycle == 9 + int(dut.VRF_REG_DATA.value) + 4 * (vl * sew > vlen), key
+        assert writes == [
+            (vd + i // vlen, (1 << (min(vlen, vl * sew) // 8)) - 1)
+            for i in range(0, vl * sew, vlen)
+        ], (key, writes)
+        assert (
+            memory[:vd] == model.regs[:vd] and memory[vd + 1 :] == model.regs[vd + 1 :]
+        ), key
+        bins.check(key, memory[vd], model.regs[vd])
+    bins.report()
