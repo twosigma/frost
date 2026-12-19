@@ -467,6 +467,10 @@
       "observed_seconds": 9574,
       "coverage_measurements": "ci_unit_budgets.json#/local_measurements/11"
     },
+    "Unit Tests H": {
+      "observed_seconds": 2902,
+      "coverage_measurements": "ci_unit_budgets.json#/local_measurements/13"
+    },
     "Real Programs (Vector programs, CSR ordering)": {
       "observed_seconds": 0,
       "projection_note": "No complete toggle measurement yet; retain the existing 2400-second case estimate and reserve a separate simulator build. Ordinary measurements do not calibrate toggle execution.",
