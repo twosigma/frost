@@ -62,7 +62,7 @@ def test_directed_profile_cases_use_the_declared_architecture() -> None:
     }
 
 
-@pytest.mark.parametrize("name", ["rva23_priv_test", "rva23_vm_test"])
+@pytest.mark.parametrize("name", ["rva23_priv_test", "rva23_vm_test", "rva23_u_exec"])
 @pytest.mark.parametrize("seed", ["rva23-profile-job-1", "rva23-profile-job-2"])
 def test_profile_programs_use_the_ci_jobs_ddr_seed(
     monkeypatch: pytest.MonkeyPatch, name: str, seed: str
@@ -90,6 +90,16 @@ def test_profile_programs_use_the_ci_jobs_ddr_seed(
     case = runner.CocotbRunner.for_test(name)
     try:
         environment = case.setup_environment()
+        if name == "rva23_u_exec":
+            from cocotb_tests import rva23_common
+
+            args = environment["FROST_VERILATOR_EXTRA_ARGS"].split()
+            rva23_common.check_profile(args)
+            for arg in ["-GVLEN=256", "--assert"]:
+                with pytest.raises(AssertionError, match="missing setting"):
+                    rva23_common.check_profile([a for a in args if a != arg])
+            with pytest.raises(AssertionError, match="backing"):
+                rva23_common.check_profile([*args, "-GDDR_MODEL_BYTES=1073741824"])
         actual = {
             arg.removeprefix("-G").split("=", 1)[0]: int(arg.split("=", 1)[1])
             for arg in environment["FROST_DDR_TIMING_ARGS"].split()
@@ -175,6 +185,30 @@ def test_profile_measurements_cover_the_matrix_and_ci_allowances() -> None:
 @pytest.mark.parametrize(
     ("file", "path", "value", "diagnostic"),
     [
+        (
+            "tests",
+            "userspace_companions.rva23_u_exec.requirements.0",
+            "H",
+            "userspace inventory",
+        ),
+        (
+            "tests",
+            "userspace_companions.rva23_u_exec.requirements.1",
+            "A",
+            "userspace inventory",
+        ),
+        (
+            "tests",
+            "userspace_companions.rva23_u_exec.selection.backing_bytes",
+            1 << 30,
+            "userspace backing",
+        ),
+        (
+            "manifest",
+            "extensions.5.advertisement.isa_tokens",
+            ["zba", "zbb"],
+            "B subset tokens",
+        ),
         ("manifest", "extensions.0.name", "MissingM", "profile inventory"),
         ("manifest", "build.parameters.VLEN", 128, "default X3 VLEN"),
         (
@@ -453,3 +487,58 @@ def test_target_launches_with_matching_parameters(
     assert "-DFROST_DDR_CAPACITY_LOG2_BYTES=30" in arguments
     assert "-GDDR_MODEL_BYTES=1073741824" in arguments
     assert "-DFROST_WIDE_DDR_TEST" in arguments
+
+
+def test_userspace_selection() -> None:
+    """The independent probe selection must cover exactly the U inventory."""
+    from cocotb_tests import rva23_common, rva23_u_exec as suite
+
+    config = target.load_json(target.ROOT / target.TEST_CONFIG)
+    entry = config["userspace_companions"]["rva23_u_exec"]
+    assert entry["requirements"] == suite.NAMES
+    assert len(set(suite.NAMES)) == 34
+    assert entry["negative_controls"] == {str(k): v for k, v in suite.CONTROLS.items()}
+    assert entry["remaining_gaps"] and set(entry["expected_outcomes"]) == {
+        "execution",
+        "external",
+        "linux",
+    }
+    selection = entry["selection"]
+    assert selection["slice"] == 0
+    assert selection["records"] == len(suite.LAYOUT) == len(selection["ordered_inputs"])
+    assert selection["bytes"] == rva23_common.total_bytes(suite.LAYOUT)
+    assert selection["ordered_inputs"] == [
+        [
+            t.case,
+            t.phase,
+            t.op,
+            t.operand,
+            {0: 1 << 62, 2: 1 << 50, 3: 1 << 50}.get(t.phase, 0) if t.case == 33 else 0,
+            t.cause,
+            t.layout.size,
+        ]
+        for t in suite.TRIALS
+    ]
+    inv = target.load_json(target.ROOT / target.MANIFEST)
+    for e in inv["extensions"]:
+        if e["category"] == "u-mandatory":
+            assert e["tests"]["gap"]
+            assert entry["checker"] in e["tests"]["existing"]
+
+
+def test_userspace_report_requires_one_event(tmp_path: Path) -> None:
+    """A lost, duplicated, skipped or failing result cannot satisfy this app."""
+    runner = importlib.import_module("test_run_cocotb")
+    case = runner.TEST_REGISTRY["rva23_u_exec"]
+    assert case.required_cases == ("test_real_program",)
+    path = tmp_path / "results.xml"
+    ok = '<testcase name="test_real_program"/>'
+    for body in (
+        "",
+        ok * 2,
+        ok.replace("/>", "><skipped/></testcase>"),
+        ok.replace("/>", "><failure/></testcase>"),
+    ):
+        path.write_text(f"<testsuite>{body}</testsuite>")
+        with pytest.raises(RuntimeError):
+            runner.check_simulation_report(path, case.required_cases)

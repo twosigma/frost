@@ -199,15 +199,17 @@ control checks the same retirement boundary.
 
 ## Fast checks
 
-The "RVA23 privilege properties" CI selection runs `rva23_priv_test` and
-`rva23_vm_test` in both memory tiers with the declared non-H architectural
+The "RVA23 privilege properties" CI selection runs `rva23_priv_test`,
+`rva23_vm_test` and [`rva23_u_exec`](#rva23u64-userspace-execution)
+in both memory tiers with the declared non-H architectural
 parameters. Their exact outcomes and coverage routes are recorded in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json).
-Run each program with `./scripts/frost.py cocotb <name>`; select DDR with
+Run each program with `./scripts/frost.py cocotb <name>`. Select DDR with
 `FROST_COCOTB_MEM_CONFIG=ddr`. The CSR/trap cases cover Sstvecd, Sstvala,
 Ssu64xl and Sscounterenw. The translation cases cover Ssccptr, Svade,
 Sstvala and Svinval ordering, using cached DDR page tables in both tiers.
 
+The measured privilege and translation matrix covers the first two programs.
 Two additional CLI tests use the X3 profile and a 1 GiB DDR model.
 Both select DDR automatically. Run them separately with
 `./scripts/frost.py cocotb vm_retry_test` and
@@ -300,6 +302,80 @@ scopes sharing its prefix. The ASIC workflow
 exercises these queries in the pinned OpenROAD image on the synthesized
 design. The lookup's flow-specific assumptions are documented in
 [`asic/README.md`](../asic/README.md#timing-constraints).
+
+### RVA23U64 userspace execution
+
+`rva23_u_exec` checks RV64I and the 33 mandatory extensions with
+`VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, `MISALIGNED_HW=1` and
+`ENABLE_CACHED_TIER=1`. Each run uses the 64 MiB default DDR backing.
+The BRAM image boots twice across reset and DDR boots once. The watchdog
+allows 500,000 cycles per boot. The sole `FROST_RVA23_SLICE` value is
+`0` (default). It selects all families and their protection controls.
+
+```bash
+./scripts/frost.py cocotb rva23_u_exec
+FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_u_exec
+./scripts/frost.py cocotb rva23_cached_memory
+./scripts/frost.py run python3 -m pytest tests/test_rva23_u_exec.py tests/test_rva23_linux.py
+./scripts/frost.py run python3 tests/rva23_reference.py --suite rva23_u_exec --slice 0 --out /tmp/reference
+```
+
+The UART `<<PASS>>` marker triggers an independent check of 80 ordered
+records (22,472 bytes) in low BRAM at `0x1c000`. Each boot must overwrite the trailer,
+execute the required ELF sites at their U aliases, retire dependent
+instructions in both slots and deliver the expected S and M exceptions.
+The checker compares raw results and protected bytes, then injects a
+specific mismatch per family and checks the original again. For the split
+load and store it checks the raw misalignment redirects, the two retired
+successors and the full data. Each Zvkt input uses an explicit eight-bit
+mask with readback. The selection
+and rejection list are in [`userspace_companions`](../verif/targets/rva23_non_h_tests.json).
+The sparse DDR companion checks reservation interference, writer order,
+instruction publication and cache effects through DMA and AXI. It also
+reverses the observed reservation and dirty writeback outcomes to test
+both external checks. The Spike
+command checks the deterministic subset in a fresh output directory.
+The [vector memory cases](#test_riscv_testspy), [FP checks](#test_vector_referencepy),
+[architecture tests](#test_arch_compliancepy) and [CI budgets](#ci-integration)
+describe complementary coverage. Functional operand pairs leave latency,
+broad publication, progress and complete profile qualification open.
+
+#### Linux payloads and discovery
+
+The optional build writes a static rv64gc launcher, eight payloads, their
+objects and audits, a missing-interpreter control and `build.json` into
+an empty directory. The default Linux package and discovery programs
+do not link these probes. Use a mounted output directory to keep the files.
+
+```bash
+./scripts/frost.py run python3 tests/rva23_linux.py build --libc musl --out /workspace/build/rva23
+```
+
+For a glibc root, use `--libc glibc --prefix <gnu-cross-prefix> --sysroot <matching-root>`
+and a separate output directory. Copy the directory to an isolated matching
+RV64 Linux root. Provide the firmware identifier in `FROST_RVA23_FIRMWARE`
+if the device tree lacks a bootloader version. Use the release selected in
+[`linux/debian_kernel.py`](../linux/debian_kernel.py) with the V and Supm
+kernel options enabled. The launcher uses
+`sha256sum`, the kernel configuration from `/proc/config.gz` or
+`/boot/config-$(uname -r)`, CPU 0 and its device tree node.
+Run the launcher in the guest from the copied directory.
+
+```bash
+./frost_rva23_launch --suite rva23_u_exec --manifest ./build.json > run.jsonl
+```
+
+Place the transcript beside the build artifacts and run the checker.
+
+```bash
+./scripts/frost.py run python3 tests/rva23_linux.py verify --suite rva23_u_exec --manifest /workspace/build/rva23/build.json --records /workspace/build/rva23/run.jsonl
+```
+
+The checker verifies the launcher, executable and mapped library hashes.
+It requires 34 unique rows and a C checksum per compiler, optimization
+and link form. Missing advertisement, denied access,
+unexpected signals or missing loader evidence leave Linux qualification
+open. Bare-metal success alone cannot establish Linux process behavior.
 
 ### Strict SystemVerilog elaboration
 
