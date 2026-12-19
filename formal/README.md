@@ -49,14 +49,22 @@ executable tokens match the production source. Layout and ordinary comments are
 ignored, strings and synthesis directives in comments are compared, operators
 compare as lexical tokens (`&&` differs from `& &`), and a mismatch names the
 first differing token in each file. The two helper functions and the start of
-the region are found by name, so indentation and spacing inside a declaration
-do not matter; each must be declared once and outside conditional compilation,
-because the text cannot tell which branch of a duplicate or conditional
-declaration is live. The formal runner enforces the same check, and each
-off-head task's CI reuse key includes both the production source and the
-projection checker. The projection includes the production port-4 arbiter and
-compares its request and retained grant between copies, alongside the off-head
-control and active read address.
+the region are found by name in the token stream, so indentation, spacing and
+sharing a line with the previous item do not matter, and an attribute written
+before a declaration is part of the compared text. Each must be declared exactly
+once in the file, as a module item of its own directly in the module (not in a
+generate or other block, not as the body of an `if`, `else` or `for`) and
+outside conditional compilation, because the text cannot tell which of several
+declarations, or which branch, is live. The check does not expand the
+preprocessor. From the start of the file to the end of the region it refuses
+any `define`, `undef`, `include` or macro use, and any conditional directive
+that shares its line with other text or takes anything but one name; the
+compared text itself holds no directive at all. It also stops when it cannot
+match the module and block structure above the region. The formal runner
+enforces the same check, and each off-head task's CI reuse key includes both the
+production source and the projection checker. The projection includes the
+production port-4 arbiter and compares its request and retained grant between
+copies, alongside the off-head control and active read address.
 The target also checks that partial flushes pause completion and preserve older
 pending results, including a grant offered during the pause. A granted result
 may admit the next pending tag on the same edge; assertions preserve the old

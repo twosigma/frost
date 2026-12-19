@@ -14,10 +14,30 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Validate the production-source region used by the off-head proof."""
+"""Validate the production-source region used by the off-head proof.
 
+The proof keeps a copy of three spans of ``vec_unit.sv``: the helper functions
+``aligned_group_parts`` and ``is_younger``, and the off-head region that starts at
+``localparam ... Blocks``. The copy is compared as lexical tokens, so it stands for
+the production source only if those spans are the text the tools compile. The file is
+therefore read as a token stream, and it is refused unless that can be shown:
+
+* each span's declaration is found by its name, wherever it sits on its line, and
+  occurs exactly once in the file, so no copy can be mistaken for the live one;
+* it is a module item of its own, directly in a module: not in a generate or other
+  block, not the body of an ``if`` or ``for``, not under conditional compilation;
+* an attribute written before the declaration is part of the compared text;
+* from the start of the file to the end of the region the text uses no ``define``,
+  ``undef``, ``include`` or macro, and the only directives are conditional ones that
+  stand alone on their line; the compared text itself holds no directive at all.
+
+Anything the reader cannot place raises ValueError rather than being compared.
+"""
+
+from bisect import bisect_left
 from pathlib import Path
 import re
+from typing import NamedTuple
 
 # Lexical tokens of SystemVerilog, as far as this region needs them. Strings come
 # first so that comment markers inside them stay text, then comments, then tokens.
@@ -35,23 +55,64 @@ _LEX = re.compile(
 )
 # Strings and comments alone, for blanking them without touching anything else.
 _LEX_COMMENTS = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*', re.DOTALL)
-# The spans are found by name, so indentation and spacing inside a declaration do
-# not matter. A function header never contains a semicolon before its name.
-_FUNCTION = r"^[ \t]*function\b[^;]*?\b{name}\s*\("
-_REGION_START = r"^[ \t]*localparam\b[^;=]*?\bBlocks\b"
+# The anchors are found by name, wherever they sit on their line.
+_FUNCTIONS = ("aligned_group_parts", "is_younger")
+_REGION = "Blocks"
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 # The banner that ends the region is itself a pair of line comments.
 _REGION_END = (
     r"^[ \t]*//[ \t]*-+[ \t]*\n"
     r"[ \t]*//[ \t]*Head[ \t]+MMU[ \t]*&[ \t]*Vector[ \t]+Memory[ \t]+Unit"
 )
-_CONDITIONAL_OPEN = re.compile(r"`(?:ifdef|ifndef)\b")
-_CONDITIONAL_CLOSE = re.compile(r"`endif\b")
 # A comment that tells a synthesis tool what to skip or keep is part of the program.
 _DIRECTIVE = re.compile(
     r"(?://|/\*)\s*(?:synopsys|synthesis|pragma|cadence|ambit|slang|yosys)\b", re.I
 )
 # Tokens of context shown on each side of the first difference.
 _BEFORE, _AFTER = 4, 8
+# The one kind of directive the source may carry above the end of the region, with
+# the number of names each takes. Every other use of a backtick is refused.
+_CONDITIONALS = {"ifdef": 1, "ifndef": 1, "elsif": 1, "else": 0, "endif": 0}
+_MODULES = ("module", "macromodule")
+# Constructs that hold items or statements: opening word -> the words that close it.
+_OPENING = {
+    "module": {"endmodule"},
+    "macromodule": {"endmodule"},
+    "interface": {"endinterface"},
+    "program": {"endprogram"},
+    "package": {"endpackage"},
+    "class": {"endclass"},
+    "checker": {"endchecker"},
+    "generate": {"endgenerate"},
+    "begin": {"end"},
+    "fork": {"join", "join_any", "join_none"},
+    "case": {"endcase"},
+    "casex": {"endcase"},
+    "casez": {"endcase"},
+    "randcase": {"endcase"},
+    "function": {"endfunction"},
+    "task": {"endtask"},
+    "(": {")"},
+    "[": {"]"},
+    "{": {"}"},
+}
+_CLOSING = {closer for closers in _OPENING.values() for closer in closers}
+
+
+class _Token(NamedTuple):
+    """A lexical token and where it starts and ends in the source."""
+
+    text: str
+    start: int
+    end: int
+
+
+class _Context(NamedTuple):
+    """What encloses a token: open constructs, open conditionals, item start."""
+
+    scopes: tuple[tuple[str, int], ...]
+    conditionals: int
+    item: int
 
 
 def _tokens(text: str) -> list[str]:
@@ -65,52 +126,342 @@ def _tokens(text: str) -> list[str]:
     return found
 
 
-def _mask(text: str, keep_line_comments: bool) -> str:
-    """Blank out strings and comments without moving any other character.
+def _lex(source: str) -> list[_Token]:
+    """Tokenize ``source`` with positions: comments vanish, strings stay whole."""
+    return [
+        _Token(match.group(), match.start(), match.end())
+        for match in _LEX.finditer(source)
+        if match.lastgroup != "comment"
+    ]
+
+
+def _mask(text: str) -> str:
+    """Blank out strings and block comments without moving any other character.
 
     Blanked characters become spaces and newlines stay, so a position or a line
-    number in the result is the one in ``text``. Line comments survive when
-    ``keep_line_comments`` is set.
+    number in the result is the one in ``text``. Line comments survive.
     """
 
     def blank(match: re.Match[str]) -> str:
         found = match.group()
-        if keep_line_comments and found.startswith("//"):
-            return found
-        return re.sub(r"[^\n]", " ", found)
+        return found if found.startswith("//") else re.sub(r"[^\n]", " ", found)
 
     return _LEX_COMMENTS.sub(blank, text)
 
 
-def _declaration(masked: str, pattern: str, what: str) -> re.Match[str]:
-    """Return the one declaration ``pattern`` finds in ``masked``, if it is live.
+def _line(source: str, position: int) -> int:
+    """Return the 1-based line of ``position`` in ``source``."""
+    return source.count("\n", 0, position) + 1
+
+
+def _group_end(tokens: list[_Token], index: int) -> int | None:
+    """Return the index after the parenthesized group that opens at ``index``."""
+    depth = 0
+    for end in range(index, len(tokens)):
+        depth += {"(": 1, ")": -1}.get(tokens[end].text, 0)
+        if depth == 0:
+            return end + 1
+    return None
+
+
+def _function_name(tokens: list[_Token], keyword: int) -> str | None:
+    """Return the name of the function whose ``function`` token is at ``keyword``.
+
+    The name is the identifier before the port list or the ``;`` that ends the
+    header, so the return type, the lifetime and attributes do not matter, and
+    neither does a ``;`` or a parenthesis inside a return type.
+    """
+    depth = 0  # brackets and braces of the return type
+    index = keyword + 1
+    while index < len(tokens):
+        text = tokens[index].text
+        if text in ("endfunction", "function", "endmodule"):
+            return None
+        if text in ("[", "{"):
+            depth += 1
+        elif text in ("]", "}"):
+            depth -= 1
+        elif depth == 0 and text == ";":
+            return tokens[index - 1].text
+        elif depth == 0 and text == "(":
+            after = _group_end(tokens, index)
+            if after is None:
+                return None
+            if after < len(tokens) and tokens[after].text == ";":
+                return tokens[index - 1].text
+            index = after  # a group inside the return type, such as `type(x)`
+            continue
+        index += 1
+    return None
+
+
+def _function_declarations(tokens: list[_Token], name: str) -> list[int]:
+    """Return the index of the ``function`` token of each declaration of ``name``."""
+    return [
+        index
+        for index, token in enumerate(tokens)
+        if token.text == "function" and _function_name(tokens, index) == name
+    ]
+
+
+def _localparam_declarations(tokens: list[_Token], name: str) -> list[int]:
+    """Return the index of the ``localparam`` token of each statement declaring ``name``.
+
+    ``name`` is declared where it is followed by ``=``, so a use of it in the value of
+    another parameter does not count, and neither the type nor a list of declarators
+    in front of it hides it.
+    """
+    found = []
+    for index, token in enumerate(tokens):
+        if token.text != "localparam":
+            continue
+        depth = 0
+        for end in range(index + 1, len(tokens)):
+            text = tokens[end].text
+            depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(text, 0)
+            if depth == 0 and text == ";":
+                break
+            if text == name and end + 1 < len(tokens) and tokens[end + 1].text == "=":
+                found.append(index)
+                break
+    return found
+
+
+def _function_end(tokens: list[_Token], keyword: int) -> int | None:
+    """Return the index of the ``endfunction`` that closes the function at ``keyword``."""
+    for index in range(keyword + 1, len(tokens)):
+        if tokens[index].text == "endfunction":
+            return index
+        if tokens[index].text == "function":
+            break
+    return None
+
+
+def _attribute_end(tokens: list[_Token], index: int) -> int | None:
+    """Return the index after the ``(* ... *)`` attribute that starts at ``index``."""
+    count = len(tokens)
+    if (
+        index + 2 >= count
+        or tokens[index].text != "("
+        or tokens[index + 1].text != "*"
+        or tokens[index + 1].start != tokens[index].end
+        or (
+            tokens[index + 2].text == ")"
+            and tokens[index + 2].start == tokens[index + 1].end
+        )
+    ):
+        return None  # not an attribute; `(*)` is the implicit event list
+    for end in range(index + 2, count - 1):
+        if (
+            tokens[end].text == "*"
+            and tokens[end + 1].text == ")"
+            and tokens[end + 1].start == tokens[end].end
+        ):
+            return end + 2
+    return None
+
+
+def _only_attributes(tokens: list[_Token], first: int, stop: int) -> bool:
+    """Return whether ``tokens[first:stop]`` holds nothing but attribute instances."""
+    index = first
+    while index < stop:
+        end = _attribute_end(tokens, index)
+        if end is None or end > stop:
+            return False
+        index = end
+    return True
+
+
+def _conditional(source: str, tokens: list[_Token], index: int) -> str:
+    """Return the keyword of the conditional directive that the backtick at ``index`` opens.
+
+    A conditional directive is accepted only alone on its line, with the one name it
+    takes, so it never governs text that shares its line. Any other use of a backtick
+    (a define, an undefine, an include, a macro or a directive with a gap in it) is
+    refused: this check compares text and cannot say what such a line compiles to.
+    """
+    tick = tokens[index]
+    line = _line(source, tick.start)
+    word = tokens[index + 1] if index + 1 < len(tokens) else None
+    if word is None or word.start != tick.end or word.text not in _CONDITIONALS:
+        used = (
+            f"`{word.text}"
+            if word is not None and word.start == tick.end
+            else "a backtick"
+        )
+        raise ValueError(
+            f"vec_unit.sv line {line} uses {used} above the end of the projected "
+            "region; the projection compares text and does not expand macros, "
+            "includes or other directives, so that text may use only conditional "
+            "directives that stand alone on their line"
+        )
+    names = _CONDITIONALS[word.text]
+    arguments = tokens[index + 2 : index + 2 + names]
+    after = tokens[index + 2 + names] if index + 2 + names < len(tokens) else None
+    well_formed = (
+        # Nothing before it on its line, exactly its names after it, nothing after those.
+        (index == 0 or _line(source, tokens[index - 1].start) < line)
+        and len(arguments) == names
+        and all(
+            _IDENTIFIER.fullmatch(argument.text) is not None
+            and _line(source, argument.start) == line
+            for argument in arguments
+        )
+        and (after is None or _line(source, after.start) > line)
+    )
+    if not well_formed:
+        raise ValueError(
+            f"vec_unit.sv line {line}: `{word.text} must stand alone on its line"
+            f"{' with exactly one name' if names else ''}; text that shares the line "
+            "may be governed by it in ways this check cannot follow"
+        )
+    return word.text
+
+
+def _walk(
+    source: str, tokens: list[_Token], last: int, watch: set[int]
+) -> dict[int, _Context]:
+    """Follow the module structure and conditional compilation up to token ``last``.
+
+    Return the context just before each token in ``watch``. Parentheses, brackets and
+    braces count as constructs, so a ``;`` inside them never ends an item. A closing
+    word that does not close the innermost construct means the reader has lost the
+    structure, and raises.
+    """
+    contexts: dict[int, _Context] = {}
+    stack: list[tuple[str, int]] = []
+    conditionals = 0
+    item = 0  # first token of the module item being read
+    index = 0
+    while index <= last:
+        text = tokens[index].text
+        if index in watch:
+            contexts[index] = _Context(tuple(stack), conditionals, item)
+        if text == "`":
+            kind = _conditional(source, tokens, index)
+            if kind in ("ifdef", "ifndef"):
+                conditionals += 1
+            elif not conditionals:
+                line = _line(source, tokens[index].start)
+                raise ValueError(
+                    f"vec_unit.sv line {line}: `{kind} closes no open conditional"
+                )
+            elif kind == "endif":
+                conditionals -= 1
+            width = 2 + _CONDITIONALS[kind]
+            if item == index:
+                item = index + width  # a directive before an item is not part of it
+            index += width
+            continue
+        previous = tokens[index - 1].text if index else ""
+        if text in _OPENING and not (
+            text == "fork" and previous in ("wait", "disable")
+        ):
+            stack.append((text, index))
+        elif text in _CLOSING:
+            if not stack or text not in _OPENING[stack[-1][0]]:
+                line = _line(source, tokens[index].start)
+                opened = "anything"
+                if stack:
+                    opener = _line(source, tokens[stack[-1][1]].start)
+                    opened = f"`{stack[-1][0]}` from line {opener}"
+                raise ValueError(
+                    f"vec_unit.sv line {line}: `{text}` does not close {opened}; the "
+                    "check follows modules, blocks and generate constructs, so update "
+                    "tests/zvkt_vtox_projection.py if the source uses a construct it "
+                    "does not know"
+                )
+            stack.pop()
+            if (
+                len(stack) == 1
+                and stack[0][0] in _MODULES
+                and text not in (")", "]", "}")
+            ):
+                item = index + 1
+                if (
+                    index + 2 < len(tokens)
+                    and tokens[index + 1].text == ":"
+                    and _IDENTIFIER.fullmatch(tokens[index + 2].text)
+                ):
+                    item = index + 3  # the label of `end : name`
+        elif text == ";" and len(stack) == 1 and stack[0][0] in _MODULES:
+            item = index + 1
+        index += 1
+    return contexts
+
+
+def _the_declaration(
+    source: str, tokens: list[_Token], what: str, found: list[int]
+) -> int:
+    """Return the one declaration in ``found``, or raise if there is none or several.
 
     The proof copy follows a single declaration. A second one, such as the original
-    kept under an inactive `ifdef beside an edited one in its `else, leaves the
-    text unable to say which is live, and one inside any conditional block depends
-    on defines this check does not evaluate. Both are rejected.
+    kept under an inactive `ifdef beside an edited one in its `else, leaves the text
+    unable to say which is live.
     """
-    found = list(re.finditer(pattern, masked, re.M))
-    lines = [masked.count("\n", 0, hit.start()) + 1 for hit in found]
     if not found:
         raise ValueError(
             f"vec_unit.sv has no {what}; update tests/zvkt_vtox_projection.py "
             "and formal/zvkt_vtox_body.svh"
         )
     if len(found) > 1:
+        lines = ", ".join(str(_line(source, tokens[index].start)) for index in found)
         raise ValueError(
-            f"vec_unit.sv declares {what} {len(found)} times (lines "
-            f"{', '.join(map(str, lines))}); the projection follows one "
-            "declaration, so keep exactly one"
+            f"vec_unit.sv declares {what} {len(found)} times (lines {lines}); "
+            "the projection follows one declaration, so keep exactly one"
         )
-    before = masked[: found[0].start()]
-    if len(_CONDITIONAL_OPEN.findall(before)) > len(_CONDITIONAL_CLOSE.findall(before)):
+    return found[0]
+
+
+def _check_placement(
+    source: str,
+    tokens: list[_Token],
+    what: str,
+    keyword: int,
+    stop: int,
+    context: _Context,
+) -> None:
+    """Raise unless the declaration at ``keyword`` is a live module item of its own.
+
+    ``stop`` is the last token of the compared text. The text cannot show that a
+    declaration in a conditional, a generate block or the body of an ``if`` is live,
+    and it holds no directive that could change what it means.
+    """
+    line = _line(source, tokens[keyword].start)
+    if context.conditionals:
         raise ValueError(
-            f"vec_unit.sv line {lines[0]} declares {what} inside a "
+            f"vec_unit.sv line {line} declares {what} inside a "
             "conditional-compilation block; the projection compares text and cannot "
             "tell which branch is live, so declare it unconditionally"
         )
-    return found[0]
+    if len(context.scopes) != 1 or context.scopes[0][0] not in _MODULES:
+        inner = context.scopes[-1] if context.scopes else None
+        where = (
+            f"inside `{inner[0]}` from line {_line(source, tokens[inner[1]].start)}"
+            if inner
+            else "outside any module"
+        )
+        raise ValueError(
+            f"vec_unit.sv line {line} declares {what} {where}; the projection "
+            "compares text and cannot tell whether that block is live, so declare "
+            "it directly in the module"
+        )
+    if not _only_attributes(tokens, context.item, keyword):
+        shown = " ".join(token.text for token in tokens[context.item : keyword][:6])
+        raise ValueError(
+            f"vec_unit.sv line {line} declares {what} after `{shown}` in the same "
+            "module item; the projection compares text and cannot tell whether "
+            "that is live, so declare it as an item of its own"
+        )
+    for index in range(context.item, stop + 1):
+        if tokens[index].text == "`":
+            used = tokens[index + 1].text if index + 1 < len(tokens) else ""
+            raise ValueError(
+                f"vec_unit.sv line {_line(source, tokens[index].start)} uses "
+                f"`{used} inside the text compared for {what}; the projection "
+                "compares text and does not expand macros, includes or other "
+                "directives, so keep them out of it"
+            )
 
 
 def _production_region(source: str) -> str:
@@ -118,30 +469,45 @@ def _production_region(source: str) -> str:
 
     The anchors are declared names, not whole statements, so an edit to a statement
     shows up as a token difference rather than a missing anchor. They are found in
-    text whose strings and comments are blanked, so commented-out code cannot stand
-    in for the live definitions, and each must be declared exactly once outside
-    conditional compilation.
+    the token stream, so commented-out code cannot stand in for the live definitions,
+    and each must be one module item declared exactly once, directly in the module
+    and outside conditional compilation. The text above the end of the region may not
+    use macros, and the compared text holds no directive.
     """
-    code = _mask(source, keep_line_comments=False)
-    spans = []
-    for name in ("aligned_group_parts", "is_younger"):
-        match = _declaration(code, _FUNCTION.format(name=name), f"function {name}")
-        stop = re.compile(r"\bendfunction\b").search(code, match.end())
+    tokens = _lex(source)
+    names = [f"function {name}" for name in _FUNCTIONS]
+    names.append(f"localparam {_REGION} (the start of the off-head region)")
+    found = [_function_declarations(tokens, name) for name in _FUNCTIONS]
+    found.append(_localparam_declarations(tokens, _REGION))
+    keywords = [_the_declaration(source, tokens, n, f) for n, f in zip(names, found)]
+    region = keywords[-1]
+
+    # The last token and the end position of the text compared for each anchor.
+    stops: list[tuple[int, int]] = []
+    for name, keyword in zip(names[:-1], keywords[:-1]):
+        stop = _function_end(tokens, keyword)
         if stop is None:
-            raise ValueError(f"vec_unit.sv: function {name} has no endfunction")
-        spans.append(source[match.start() : stop.end()])
-    region = _declaration(
-        code, _REGION_START, "localparam Blocks (the start of the off-head region)"
-    )
-    banner = re.search(
-        _REGION_END, _mask(source, keep_line_comments=True)[region.start() :], re.M
-    )
+            raise ValueError(f"vec_unit.sv: {name} has no endfunction")
+        stops.append((stop, tokens[stop].end))
+    banner = re.search(_REGION_END, _mask(source)[tokens[region].start :], re.M)
     if banner is None:
         raise ValueError(
             "vec_unit.sv: the 'Head MMU & Vector Memory Unit' banner that ends the "
             "off-head region is gone; update tests/zvkt_vtox_projection.py"
         )
-    spans.append(source[region.start() : region.start() + banner.start()])
+    banner_at = tokens[region].start + banner.start()
+    last_inside = bisect_left([token.start for token in tokens], banner_at) - 1
+    stops.append((last_inside, banner_at))
+
+    contexts = _walk(source, tokens, max(keywords), set(keywords))
+    spans = []
+    for name, keyword, (stop, stop_at) in zip(names, keywords, stops):
+        context = contexts.get(keyword)
+        if context is None:
+            line = _line(source, tokens[keyword].start)
+            raise ValueError(f"vec_unit.sv line {line}: cannot place {name}")
+        _check_placement(source, tokens, name, keyword, stop, context)
+        spans.append(source[tokens[context.item].start : stop_at])
     return "\n".join(spans)
 
 

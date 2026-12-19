@@ -366,3 +366,286 @@ def test_offhead_projection_still_flags_an_edit_made_while_reindenting(
     )
     with pytest.raises(ValueError, match="projection differs"):
         check_projection(stage(tmp_path, source=replace(live, edited)))
+
+
+def _attributed(text: str) -> str:
+    """Return ``text`` with an attribute in front of its first token."""
+    return "  (* keep = 1 *) " + text.lstrip(" ")
+
+
+def test_offhead_projection_rejects_an_original_hidden_behind_a_macro_body(
+    tmp_path: Path,
+) -> None:
+    """Refuse an inactive original whose `ifdef is balanced by a macro body's `endif.
+
+    The live copy sits in the `else branch with another result type and an attribute
+    before its keyword, which a search for lines that start with `function` skips.
+    """
+    live, changed, _ = DECLARATIONS["is_younger"]
+    decoy = (
+        "`define FROST_PROJECTION_REVIEW_UNUSED_CLOSE `endif\n"
+        "`ifdef FROST_PROJECTION_REVIEW_UNSET\n"
+        f"{live}`else\n{_attributed(changed)}`endif\n"
+    )
+    with pytest.raises(ValueError, match="declares function is_younger 2 times"):
+        check_projection(stage(tmp_path, source=replace(live, decoy)))
+
+
+def test_offhead_projection_rejects_an_original_in_a_false_generate_branch(
+    tmp_path: Path,
+) -> None:
+    """Refuse an original kept in a false generate branch beside an edited live copy."""
+    live, changed, _ = DECLARATIONS["is_younger"]
+    decoy = f"  if (1'b0) begin : review_decoy\n{live}  end\n{_attributed(changed)}"
+    with pytest.raises(ValueError, match="declares function is_younger 2 times"):
+        check_projection(stage(tmp_path, source=replace(live, decoy)))
+
+
+def test_offhead_projection_counts_a_declaration_with_a_struct_return_type(
+    tmp_path: Path,
+) -> None:
+    """Find a second declaration whose return type holds a `;` of its own."""
+    live = DECLARATIONS["is_younger"][0]
+    hidden = (
+        "  function automatic struct packed { logic a; } is_younger("
+        "input logic [TagW-1:0] entry_tag);\n    is_younger.a = 1'b0;\n  endfunction\n"
+    )
+    with pytest.raises(ValueError, match="declares function is_younger 2 times"):
+        check_projection(stage(tmp_path, source=replace(live, live + hidden)))
+
+
+def test_offhead_projection_counts_a_localparam_in_a_declarator_list(
+    tmp_path: Path,
+) -> None:
+    """Find a second `Blocks` declared after another declarator in one statement."""
+    live = DECLARATIONS["region_start"][0]
+    other = "  localparam int unsigned Other = 1, Blocks = VLEN / 32;\n"
+    with pytest.raises(ValueError, match="declares localparam Blocks .* 2 times"):
+        check_projection(stage(tmp_path, source=replace(live, live + other)))
+
+
+def test_offhead_projection_counts_a_declaration_below_the_region(
+    tmp_path: Path,
+) -> None:
+    """Count a copy declared after the banner as well: it is still a second one."""
+    live, changed, _ = DECLARATIONS["is_younger"]
+    banner = "  // Head MMU & Vector Memory Unit\n"
+    with pytest.raises(ValueError, match="declares function is_younger 2 times"):
+        check_projection(stage(tmp_path, source=replace(banner, banner + changed)))
+
+
+@pytest.mark.parametrize("how", ["declaration_line_only", "deeper", "tabs", "spacing"])
+def test_offhead_projection_ignores_layout_of_the_region_start(
+    tmp_path: Path, how: str
+) -> None:
+    """Accept the region's first statement laid out differently, with no token change."""
+    live = DECLARATIONS["region_start"][0]
+    check_projection(
+        stage(tmp_path, source=replace(live, _relayout("region_start", how)))
+    )
+
+
+# Each anchor and the text right before it, so that the two can share a line.
+JOINED = {
+    "aligned_group_parts": (
+        "  endfunction\n\n  function automatic logic [3:0] aligned_group_parts(",
+        "  endfunction function automatic logic [3:0] aligned_group_parts(",
+    ),
+    "is_younger": (
+        "riscv_pkg::ReorderBufferDepth;\n\n  function automatic logic is_younger(",
+        "riscv_pkg::ReorderBufferDepth; function automatic logic is_younger(",
+    ),
+    "region_start": (
+        "  end\n\n  // " + "-" * 74 + "\n"
+        "  // Off-head vector-to-scalar execution (vmv.x.s, vfmv.f.s, vcpop.m, vfirst.m)\n"
+        "  // " + "-" * 74 + "\n  localparam int unsigned Blocks",
+        "  end localparam int unsigned Blocks",
+    ),
+}
+
+
+@pytest.mark.parametrize("anchor", sorted(JOINED))
+def test_offhead_projection_accepts_a_declaration_on_the_line_of_the_previous_item(
+    tmp_path: Path, anchor: str
+) -> None:
+    """Accept a layout-only change that moves a declaration onto the line before it."""
+    before, after = JOINED[anchor]
+    check_projection(stage(tmp_path, source=replace(before, after)))
+
+
+@pytest.mark.parametrize("layout", ["same_line", "own_line"])
+@pytest.mark.parametrize("anchor", sorted(DECLARATIONS))
+def test_offhead_projection_compares_an_attribute_before_a_declaration(
+    tmp_path: Path, anchor: str, layout: str
+) -> None:
+    """Treat an attribute before the keyword as compared text, not as nothing."""
+    live = DECLARATIONS[anchor][0]
+    attribute = "  (* keep = 1 *)"
+    edited = (
+        attribute + " " + live.lstrip(" ")
+        if layout == "same_line"
+        else attribute + "\n" + live
+    )
+    with pytest.raises(ValueError, match="projection differs"):
+        check_projection(stage(tmp_path, source=replace(live, edited)))
+
+
+# Constructs that hold a declaration without making it live: the text before and after
+# it, and the construct the reader names as its innermost scope.
+WRAPPERS = {
+    "generate_if": ("  if (1'b1) begin : review_wrap\n", "  end\n", "begin"),
+    "generate_for": (
+        "  for (genvar g = 0; g < 1; g++) begin : review_wrap\n",
+        "  end\n",
+        "begin",
+    ),
+    "generate_region": ("  generate\n", "  endgenerate\n", "generate"),
+    "generate_case": ("  case (1'b1)\n    1'b1:\n", "  endcase\n", "case"),
+}
+
+
+@pytest.mark.parametrize("wrapper", sorted(WRAPPERS))
+@pytest.mark.parametrize("anchor", sorted(DECLARATIONS))
+def test_offhead_projection_rejects_a_declaration_inside_a_block(
+    tmp_path: Path, anchor: str, wrapper: str
+) -> None:
+    """Refuse a lone declaration in a generate or other block: its branch may be dead."""
+    live = DECLARATIONS[anchor][0]
+    opening, closing, innermost = WRAPPERS[wrapper]
+    root = stage(tmp_path, source=replace(live, opening + live + closing))
+    with pytest.raises(ValueError, match=rf"declares .* inside `{innermost}`"):
+        check_projection(root)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["if (1'b1)", "else", "for (genvar g = 0; g < 1; g++)", 'import "DPI-C"'],
+)
+@pytest.mark.parametrize("anchor", sorted(DECLARATIONS))
+def test_offhead_projection_rejects_a_declaration_that_is_the_body_of_a_statement(
+    tmp_path: Path, anchor: str, prefix: str
+) -> None:
+    """Refuse a declaration that follows `if`, `else` or `for` instead of starting an item."""
+    live = DECLARATIONS[anchor][0]
+    root = stage(tmp_path, source=replace(live, f"  {prefix}\n{live}"))
+    with pytest.raises(ValueError, match="in the same module item"):
+        check_projection(root)
+
+
+# Text that the checker cannot read, and the name its refusal quotes.
+PREPROCESSOR = {
+    "define": ("`define FROST_PROJECTION_REVIEW_X 1\n", "define"),
+    "undef": ("`undef FROST_PROJECTION_REVIEW_X\n", "undef"),
+    "include": ('`include "frost_projection_review.svh"\n', "include"),
+    "macro_use": ("`FROST_PROJECTION_REVIEW_X\n", "FROST_PROJECTION_REVIEW_X"),
+    "timescale": ("`timescale 1ns/1ps\n", "timescale"),
+}
+# Where to put it: before each anchor, inside a helper and inside the region.
+_BODY = "    is_younger = (entry_tag > flush_tag)"
+_REGION_BODY = "  assign ov_idle_admit = (ov_state_q == OV_IDLE) && ov_next_ready;\n"
+PLACES = {
+    "before_first_helper": DECLARATIONS["aligned_group_parts"][0],
+    "between_helpers": DECLARATIONS["is_younger"][0],
+    "before_region": DECLARATIONS["region_start"][0],
+    "inside_a_helper": _BODY,
+    "inside_region": _REGION_BODY,
+}
+
+
+@pytest.mark.parametrize("place", sorted(PLACES))
+@pytest.mark.parametrize("kind", sorted(PREPROCESSOR))
+def test_offhead_projection_refuses_macros_and_other_directives(
+    tmp_path: Path, kind: str, place: str
+) -> None:
+    """Refuse a define, an undefine, an include or a macro use above the region's end."""
+    inserted, word = PREPROCESSOR[kind]
+    anchor = PLACES[place]
+    root = stage(tmp_path, source=replace(anchor, inserted + anchor))
+    with pytest.raises(ValueError, match=rf"uses `{word}\b"):
+        check_projection(root)
+
+
+def test_offhead_projection_does_not_read_below_the_region(tmp_path: Path) -> None:
+    """Leave the text after the banner alone: it cannot change what the region means."""
+    banner = "  // Head MMU & Vector Memory Unit\n"
+    later = (
+        "`define FROST_PROJECTION_REVIEW_LATE 1\n`ifdef FROST_PROJECTION_REVIEW_LATE\n"
+    )
+    check_projection(
+        stage(tmp_path, source=replace(banner, f"{banner}{later}`endif\n"))
+    )
+
+
+# Each conditional directive that shares its line with other text or is malformed.
+BAD_DIRECTIVES = {
+    "code_before": "  logic q_a; `ifdef FROST_PROJECTION_REVIEW_X\n`endif\n",
+    "code_after_ifdef": "`ifdef FROST_PROJECTION_REVIEW_X logic q_a;\n`endif\n",
+    "code_after_else": "`ifdef FROST_PROJECTION_REVIEW_X\n`else logic q_a;\n`endif\n",
+    "code_after_endif": "`ifdef FROST_PROJECTION_REVIEW_X\n`endif logic q_a;\n",
+    "no_name": "`ifdef\n`endif\n",
+    "expression": "`ifdef (FROST_PROJECTION_REVIEW_X || FROST_PROJECTION_REVIEW_Y)\n`endif\n",
+    "two_names": "`ifdef FROST_PROJECTION_REVIEW_X FROST_PROJECTION_REVIEW_Y\n`endif\n",
+    "two_directives": "`ifdef FROST_PROJECTION_REVIEW_X `endif\n",
+    "name_on_else": "`ifdef FROST_PROJECTION_REVIEW_X\n`else FROST_PROJECTION_REVIEW_Y\n`endif\n",
+    "gap": "` ifdef FROST_PROJECTION_REVIEW_X\n`endif\n",
+}
+
+
+@pytest.mark.parametrize("kind", sorted(BAD_DIRECTIVES))
+def test_offhead_projection_refuses_a_conditional_directive_that_shares_its_line(
+    tmp_path: Path, kind: str
+) -> None:
+    """Refuse a conditional directive with other text on its line, before a declaration."""
+    live = DECLARATIONS["is_younger"][0]
+    root = stage(tmp_path, source=replace(live, BAD_DIRECTIVES[kind] + live))
+    with pytest.raises(ValueError, match="must stand alone|uses a backtick"):
+        check_projection(root)
+
+
+@pytest.mark.parametrize("kind", ["else", "elsif FROST_PROJECTION_REVIEW_X", "endif"])
+def test_offhead_projection_refuses_a_conditional_that_closes_nothing(
+    tmp_path: Path, kind: str
+) -> None:
+    """Refuse an `else, `elsif or `endif with no open conditional."""
+    live = DECLARATIONS["is_younger"][0]
+    root = stage(tmp_path, source=replace(live, f"`{kind}\n{live}"))
+    with pytest.raises(ValueError, match="closes no open conditional"):
+        check_projection(root)
+
+
+def test_offhead_projection_accepts_a_balanced_conditional_chain_before_a_declaration(
+    tmp_path: Path,
+) -> None:
+    """Accept `ifdef, `elsif, `else and `endif, each alone on its line, before an anchor."""
+    live = DECLARATIONS["is_younger"][0]
+    chain = (
+        "`ifdef FROST_PROJECTION_REVIEW_X\n  logic q_a;\n"
+        "`elsif FROST_PROJECTION_REVIEW_Y\n  logic q_b;\n"
+        "`else\n  logic q_c;\n`endif\n"
+    )
+    check_projection(stage(tmp_path, source=replace(live, chain + live)))
+
+
+@pytest.mark.parametrize("place", ["inside_a_helper", "inside_region"])
+def test_offhead_projection_refuses_a_conditional_inside_the_compared_text(
+    tmp_path: Path, place: str
+) -> None:
+    """Refuse even a balanced conditional inside a compared span: its branch is unread."""
+    anchor = PLACES[place]
+    inserted = "`ifdef FROST_PROJECTION_REVIEW_X\n  logic q_a;\n`endif\n"
+    root = stage(tmp_path, source=replace(anchor, inserted + anchor))
+    with pytest.raises(ValueError, match=r"uses `ifdef\b"):
+        check_projection(root)
+
+
+@pytest.mark.parametrize(
+    "stray, message",
+    [("  end\n", "does not close"), ("  begin\n", "inside `begin`")],
+)
+def test_offhead_projection_fails_closed_when_the_block_structure_is_lost(
+    tmp_path: Path, stray: str, message: str
+) -> None:
+    """Refuse a source whose blocks the reader cannot match, rather than guess."""
+    live = DECLARATIONS["is_younger"][0]
+    with pytest.raises(ValueError, match=message):
+        check_projection(stage(tmp_path, source=replace(live, stray + live)))
