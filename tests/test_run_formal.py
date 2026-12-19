@@ -1301,7 +1301,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_prefetch_agent.sby",
-        "Prefetch identities, held requests, error completion and reset at both line sizes.",
+        "Prefetch identities, vector fill budget and page bounds, held requests, error completion and reset at both line sizes.",
         tasks=(
             "pf_agent64_prove",
             "pf_agent32_prove",

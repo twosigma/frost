@@ -6,8 +6,8 @@
  * trained on the home's registered copy of its D acceptance. Hart 0's GetS,
  * GetM and sampled vector DMARead requests train the data table, hits included.
  * Its ReadOnce.IF refills train the instruction table (IF_STREAMS entries, none
- * when zero). Both tables load new requests only while i_room reports room
- * for a prefetch fill. Each predicted line uses source 3, class 3 and one
+ * when zero). Vector lookups can overlap installation of a returned read.
+ * Each predicted line uses source 3, class 3 and one
  * coherence_request_endpoint: the data table owns identities 0 to
  * MAX_INFLIGHT - 1, the instruction table the next IF_INFLIGHT.
  *
@@ -17,7 +17,8 @@
  * private data. Each identity stays occupied through G, C and U, and the
  * agent takes every G and U for source 3 when presented. A predicted line
  * that a live identity already holds is dropped, so no two live identities
- * hold one line. Predictions stay within the training access's 4 KiB page.
+ * hold one line. Only sustained vector streams can enter the next cached
+ * page. Their fill budget is independent of the shorter endpoint lifetime.
  * Fatal stop blocks training and endpoint request admission. Occupied
  * identities keep their protocol state.
  */
@@ -33,7 +34,17 @@ module coherence_prefetch_agent #(
     // Instruction-table streams and identities; IF_STREAMS = 0 builds no
     // instruction table.
     parameter int unsigned IF_STREAMS = 2,
-    parameter int unsigned IF_INFLIGHT = 1
+    parameter int unsigned IF_INFLIGHT = 1,
+    // Pace vector reads against occupied home fills and pending lookups.
+    // Zero keeps endpoint-only admission. The home always enforces its reserve.
+    parameter int unsigned VECTOR_INFLIGHT = 6,
+    parameter bit VECTOR_CROSS_PAGE = 1,
+    // Minimum cycles between vector predictions and the part of this
+    // interval in which a returned read can start one new lookup.
+    parameter int unsigned VECTOR_INTERVAL = 15,
+    parameter int unsigned RETURN_WINDOW = 8,
+    parameter longint unsigned DDR_BASE = 64'h8000_0000,
+    parameter longint unsigned DDR_LIMIT = 64'hc000_0000
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -43,6 +54,9 @@ module coherence_prefetch_agent #(
     input logic i_room,
     // Registered memory read events from the home, demand or prefetch.
     input logic i_refill,
+    input logic i_demand_fill,
+    input logic [4:0] i_occupied,
+    input logic i_read_return,
 
     // The home's registered copy of its D acceptance.
     input logic i_train_valid,
@@ -90,7 +104,10 @@ module coherence_prefetch_agent #(
   // slots plus another 64-byte line) after reset or a memory read. Prefetch
   // refills also restart sampling so a useful stream can advance on hits.
   logic [3:0] vector_age_q;
-  wire train_vector = train_hart && vector_read && !vector_age_q[3];
+  wire cached_vector = vector_read && 64'(i_train_addr) >= DDR_BASE &&
+      64'(i_train_addr) < DDR_LIMIT;
+  wire observe_vector = train_hart && cached_vector;
+  wire train_vector = observe_vector && !vector_age_q[3];
   always_ff @(posedge i_clk) begin
     if (i_rst || i_refill) vector_age_q <= '0;
     else if (train_vector) vector_age_q <= vector_age_q + 1'b1;
@@ -100,6 +117,7 @@ module coherence_prefetch_agent #(
       i_train_opcode == coherence_pkg::ReadOnceIF;
 
   logic pf_req_valid, pf_req_ready, pf_resp_valid;
+  logic vector_enable, vector_load;
 `ifdef FORMAL
   logic [Slots-1:0] pf_busy;
   logic [Slots-1:0][2:0] f_phase;
@@ -112,11 +130,17 @@ module coherence_prefetch_agent #(
       .STREAMS(STREAMS),
       .DISTANCE(DISTANCE),
       .MAX_INFLIGHT(MAX_INFLIGHT),
-      .ID_BITS(IdBits)
+      .ID_BITS(IdBits),
+      .VECTOR_CROSS_PAGE(VECTOR_CROSS_PAGE),
+      .DDR_BASE(DDR_BASE),
+      .DDR_LIMIT(DDR_LIMIT)
   ) prefetcher (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_miss_valid(train_demand),
+      .i_miss_vector(observe_vector),
+      .i_vector_enable(vector_enable),
+      .o_vector_load(vector_load),
       .i_miss_addr(i_train_addr),
       .i_enable(i_room),
       .o_req_valid(pf_req_valid),
@@ -145,6 +169,45 @@ module coherence_prefetch_agent #(
 `ifdef FORMAL
   logic [IfNumIds-1:0] if_busy;
 `endif
+
+  // A lookup can still need a fill before the registered room flag
+  // changes. Count it from prediction to grant. The home still enforces
+  // the demand reserve at allocation, including on a simultaneous demand.
+  localparam int unsigned IntervalBits = VECTOR_INTERVAL > 1 ? $clog2(VECTOR_INTERVAL) : 1;
+  localparam int unsigned ReturnBits   = RETURN_WINDOW > 0 ? $clog2(RETURN_WINDOW + 1) : 1;
+  logic [Slots-1:0] pending_q;
+  logic [2:0] demand_hold_q;
+  logic [IntervalBits-1:0] gap_q;
+  logic [ReturnBits-1:0] returning_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      pending_q <= '0;
+      demand_hold_q <= '0;
+      gap_q <= '0;
+      returning_q <= '0;
+    end else begin
+      pending_q <= (pending_q | (ep_request_valid & ep_request_ready)) &
+          ~(ep_g_ready & {Slots{i_g_valid}});
+      if (i_demand_fill) demand_hold_q <= '1;
+      else if (demand_hold_q != 0) demand_hold_q <= demand_hold_q - 1'b1;
+      // Space out the lookups so one burst cannot run past all free
+      // fills. A returning read can overlap one lookup with installation.
+      if (vector_load) gap_q <= IntervalBits'(VECTOR_INTERVAL - 1);
+      else if (gap_q != 0) gap_q <= gap_q - 1'b1;
+      if (i_read_return) returning_q <= ReturnBits'(RETURN_WINDOW);
+      else if (vector_load) returning_q <= '0;
+      else if (returning_q != 0) returning_q <= returning_q - 1'b1;
+    end
+  end
+  // A demand memory read and the next seven cycles use the smaller budget.
+  // Only a vector owner can count a return toward the next lookup.
+  wire quiet = !i_demand_fill && demand_hold_q == 0;
+  wire [5:0] pending = 6'($countones(pending_q)) + 6'(pf_req_valid) + 6'(if_req_valid);
+  wire [5:0] charged = 6'(i_occupied) + pending;
+  wire overlap = quiet && returning_q != 0;
+  wire budget = int'(charged) < VECTOR_INFLIGHT || (overlap && int'(charged) == VECTOR_INFLIGHT);
+  assign vector_enable = VECTOR_INFLIGHT == 0 ? i_room :
+      gap_q == 0 && (i_room || overlap) && budget && (quiet || int'(charged) < MAX_INFLIGHT);
 
   // A table's request duplicates a line that a live identity holds. The
   // instruction table also yields a line the data table is requesting, so
@@ -186,6 +249,9 @@ module coherence_prefetch_agent #(
         .i_clk(i_clk),
         .i_rst(i_rst),
         .i_miss_valid(train_if),
+        .i_miss_vector(1'b0),
+        .i_vector_enable(1'b0),
+        .o_vector_load(),
         .i_miss_addr(i_train_addr),
         .i_enable(i_room),
         .o_req_valid(if_req_valid),
@@ -320,6 +386,9 @@ module coherence_prefetch_agent #(
       .o_payload(o_c)
   );
 
+  if (VECTOR_INTERVAL < 1 || RETURN_WINDOW > VECTOR_INTERVAL) begin : gen_invalid_interval
+    initial $fatal(1, "coherence_prefetch_agent: invalid vector lookup interval");
+  end
   if (MAX_INFLIGHT < 1 || MAX_INFLIGHT + IfLanes > Slots || (IfTable && IF_INFLIGHT < 1) ||
       (L2_LINE_BYTES != 32 && L2_LINE_BYTES != 64)) begin : gen_invalid_config
     initial
@@ -387,6 +456,15 @@ module coherence_prefetch_agent #(
       f_error_q <= '0;
     end else begin
       assert (f_owned_q == ep_live);
+      assert (pending_q == (f_owned_q & ~f_g_q));
+      if (VECTOR_INFLIGHT != 0 && vector_load) begin
+        assert (int'(charged) < VECTOR_INFLIGHT + int'(overlap));
+        assert (gap_q == 0 && (i_room || (quiet && returning_q != 0)));
+        assert (quiet || int'(charged) < MAX_INFLIGHT);
+      end
+      cover (vector_load && quiet && charged == 5);
+      cover (vector_load && overlap && !i_room && charged == 6);
+      cover (i_demand_fill && !vector_enable && charged == 3);
       assert (pf_busy == (f_data_live | (pf_req_valid ? Slots'(1) << pf_req_id : Slots'(0))));
       assert ($countones(f_data_live) <= MAX_INFLIGHT);
       assert ((ep_live & ~(DataLanes | IfLaneMask)) == '0);

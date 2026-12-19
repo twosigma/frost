@@ -57,6 +57,9 @@ module cpu_top #(
     parameter int unsigned L2_PREFETCH = 1,
     parameter int unsigned L2_PREFETCH_DISTANCE = 8,
     parameter int unsigned L2_PREFETCH_INFLIGHT = 3,
+    // Vector streams can cover six fills using the same data identities.
+    parameter int unsigned L2_VECTOR_PREFETCH_INFLIGHT = 6,
+    parameter bit L2_VECTOR_CROSS_PAGE = 1'b1,
     parameter int unsigned L2_LINE_BYTES = 64,
     // Direct tag launch in the coherent home (coherence_home FAST_TAG_LAUNCH).
     parameter bit HOME_FAST_TAG_LAUNCH = 1'b1,
@@ -947,6 +950,8 @@ module cpu_top #(
       .L2_PREFETCH(L2_PREFETCH),
       .L2_PREFETCH_DISTANCE(L2_PREFETCH_DISTANCE),
       .L2_PREFETCH_INFLIGHT(L2_PREFETCH_INFLIGHT),
+      .L2_VECTOR_PREFETCH_INFLIGHT(L2_VECTOR_PREFETCH_INFLIGHT),
+      .L2_VECTOR_CROSS_PAGE(L2_VECTOR_CROSS_PAGE),
       .L2_LINE_BYTES(L2_LINE_BYTES),
       .HOME_FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH),
       .SIM_FAST_MAINT(SIM_FAST_MAINT),

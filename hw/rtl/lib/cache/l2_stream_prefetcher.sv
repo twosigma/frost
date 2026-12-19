@@ -27,19 +27,20 @@
  * IGNORE_BACKWARD, an observation up to 2 * DISTANCE - 1 lines behind an
  * entry in the same page also leaves the entries in place. Other lines
  * replace entries in rotation. Each confirmed entry requests up to DISTANCE
- * lines ahead, within the PAGE_BYTES page of its last training address.
+ * lines ahead. Only vector streams with two consecutive page transitions
+ * may read into the next cached page, by at most eight lines.
  *
  * Each entry keeps its last line and how many later lines it has requested.
  * Successor tests compare that line with the registered predecessor of the
  * observation. An advance shifts the ahead count down by one. The next read
- * preserves the entry's page bits and adds within its page offset.
+ * adds within the page unless the entry qualifies to carry into the next.
  *
  * The cache hierarchy serves requests as ordinary line reads. The coherent
  * wrapper sends protocol Prefetch requests and releases each identity on U.
  * Both paths discard returned data; the L2 fill serves later demands.
  * A registered request holds until acceptance. At most MAX_INFLIGHT reads
- * are outstanding, each under its own id. A new request loads only while
- * i_enable is set; one already loaded still goes out.
+ * are outstanding, each under its own id. The data table has a separate
+ * enable for vector candidates. Neither enable cancels a held request.
  */
 module l2_stream_prefetcher #(
     parameter int unsigned ADDR_WIDTH = 32,
@@ -49,7 +50,10 @@ module l2_stream_prefetcher #(
     parameter int unsigned MAX_INFLIGHT = 4,
     parameter int unsigned ID_BITS = 3,
     parameter int unsigned PAGE_BYTES = 4096,
-    parameter bit IGNORE_BACKWARD = 0
+    parameter bit IGNORE_BACKWARD = 0,
+    parameter bit VECTOR_CROSS_PAGE = 0,
+    parameter longint unsigned DDR_BASE = 64'h8000_0000,
+    parameter longint unsigned DDR_LIMIT = 64'hc000_0000
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -57,7 +61,13 @@ module l2_stream_prefetcher #(
     // A training address, on the cycle the caller accepts its request.
     input logic                  i_miss_valid,
     input logic [ADDR_WIDTH-1:0] i_miss_addr,
-    // Loads a new request while set.
+    // Only the coherent data table can have vector owners. Its extra
+    // admission check never gates a scalar candidate. With i_miss_valid
+    // clear, a vector read only tracks an already confirmed vector run.
+    input logic i_miss_vector,
+    input logic i_vector_enable,
+    output logic o_vector_load,
+    // Enable for ordinary requests.
     input logic                  i_enable,
 
     // Line-port master: reads only.
@@ -65,11 +75,11 @@ module l2_stream_prefetcher #(
     input  logic                  i_req_ready,
     output logic [ADDR_WIDTH-1:0] o_req_addr,
     output logic [   ID_BITS-1:0] o_req_id,
+`ifdef FORMAL
+    output logic [(1<<ID_BITS)-1:0] o_formal_busy,
+`endif
     input  logic                  i_resp_valid,
     input  logic [   ID_BITS-1:0] i_resp_id
-`ifdef FORMAL
-    , output logic [(1<<ID_BITS)-1:0] o_formal_busy
-`endif
 );
 
   localparam int unsigned LineOffBits = $clog2(L2_LINE_BYTES);
@@ -88,6 +98,10 @@ module l2_stream_prefetcher #(
       $fatal(1, "l2_stream_prefetcher: MAX_INFLIGHT must be 1..2**ID_BITS");
     if (DISTANCE < 1 || DISTANCE >= (PAGE_BYTES / L2_LINE_BYTES))
       $fatal(1, "l2_stream_prefetcher: DISTANCE must be 1..lines per page - 1");
+    if (VECTOR_CROSS_PAGE && (PAGE_BYTES != 4096 || DDR_BASE >= DDR_LIMIT ||
+        (DDR_BASE % 64'(PAGE_BYTES)) != 0 || (DDR_LIMIT % 64'(PAGE_BYTES)) != 0 ||
+        DDR_LIMIT > (64'd1 << ADDR_WIDTH)))
+      $fatal(1, "l2_stream_prefetcher: invalid cached page range");
     if ((1 << StreamBits) != STREAMS)
       $fatal(1, "l2_stream_prefetcher: STREAMS must be a power of two");
   end
@@ -97,6 +111,7 @@ module l2_stream_prefetcher #(
   logic [LineOffBits-1:0] miss_offset_unused;
   assign miss_offset_unused = i_miss_addr[LineOffBits-1:0];
 
+  logic obs_vector_q, obs_next_page_q, obs_track_q;
   logic                  obs_valid_q;
   logic [  LineBits-1:0] obs_line_q;
   logic [  LineBits-1:0] obs_line_m1_q;  // obs_line_q - 1
@@ -104,6 +119,13 @@ module l2_stream_prefetcher #(
   always_ff @(posedge i_clk) begin
     if (i_rst) obs_valid_q <= 1'b0;
     else obs_valid_q <= i_miss_valid;
+    if (i_rst) obs_track_q <= 1'b0;
+    else obs_track_q <= i_miss_vector && !i_miss_valid;
+    obs_vector_q <= i_miss_vector;
+    // Check the whole next page once, before the observation fans out.
+    // A widened exclusive limit can represent the end of the address space.
+    obs_next_page_q <= VECTOR_CROSS_PAGE && 64'(i_miss_addr) >= DDR_BASE &&
+        64'(i_miss_addr) < DDR_LIMIT - 64'(PAGE_BYTES);
     obs_line_q <= i_miss_addr[ADDR_WIDTH-1:LineOffBits];
     obs_line_m1_q <= i_miss_addr[ADDR_WIDTH-1:LineOffBits] - LineBits'(1);
     obs_line_limit_q <= (PageLineBits + 1)'(i_miss_addr[LineOffBits+:PageLineBits]) +
@@ -113,6 +135,8 @@ module l2_stream_prefetcher #(
   // ---- Stream table -------------------------------------------------------------
   logic [STREAMS-1:0] st_valid_q;
   logic [STREAMS-1:0] st_conf_q;
+  logic [STREAMS-1:0] st_vector_q, st_next_page_q, st_track_q;
+  logic [1:0] st_pages_q[STREAMS];  // consecutive last-to-first vector advances
   logic [LineBits-1:0] st_line_q[STREAMS];  // the stream's last training line
   logic [AheadBits-1:0] st_ahead_q[STREAMS];  // lines after it already read
   logic [StreamBits-1:0] st_victim_q;  // replaced next, in rotation
@@ -182,20 +206,34 @@ module l2_stream_prefetcher #(
   logic req_fire;
   assign req_fire = req_valid_q && i_req_ready;
 
-  // A confirmed entry with fewer than DISTANCE lines read ahead, whose next
-  // line stays in the training page: the line's index within the page
-  // plus the lines ahead plus one must stay below the page's line count.
-  logic [STREAMS-1:0] cand;
+  // A carry out of the page offset requires two observed vector hand-offs
+  // and space for the entire following page. Repeated sectors do not count.
+  logic [STREAMS-1:0] cand, cross_ok;
+  logic [PageLineBits:0] candidate_offset[STREAMS];
+  logic [LineBits-1:0] candidate_line[STREAMS];
+  // Resolve page carries in parallel with selection. The selected address
+  // then needs only the table mux, including for a vector page transition.
+  for (genvar e = 0; e < STREAMS; e++) begin : gen_candidate
+    if (VECTOR_CROSS_PAGE) begin : gen_carry
+      assign candidate_line[e] = st_line_q[e] + LineBits'(st_ahead_q[e]) + LineBits'(1);
+    end else begin : gen_local
+      assign candidate_line[e] = {st_line_q[e][LineBits-1:PageLineBits],
+                                  candidate_offset[e][PageLineBits-1:0]};
+    end
+  end
   logic cand_any;
   logic [StreamBits-1:0] cand_sel;
   always_comb begin
     cand_any = 1'b0;
     cand_sel = '0;
     for (int e = 0; e < int'(STREAMS); e++) begin
+      candidate_offset[e] = (PageLineBits + 1)'(st_line_q[e][PageLineBits-1:0]) +
+          (PageLineBits + 1)'(st_ahead_q[e]) + (PageLineBits + 1)'(1);
+      cross_ok[e] = VECTOR_CROSS_PAGE && st_vector_q[e] && (&st_pages_q[e]) &&
+          st_next_page_q[e] && int'(st_ahead_q[e]) < 8;
       cand[e] = st_valid_q[e] && st_conf_q[e] && (st_ahead_q[e] < AheadBits'(DISTANCE)) &&
-          ((PageLineBits + 1)'(st_line_q[e][PageLineBits-1:0]) +
-           (PageLineBits + 1)'(st_ahead_q[e]) + (PageLineBits + 1)'(1) <
-           (PageLineBits + 1)'(1 << PageLineBits));
+          (st_vector_q[e] ? (i_vector_enable && !st_track_q[e]) : i_enable) &&
+          (!candidate_offset[e][PageLineBits] || cross_ok[e]);
     end
     for (int e = int'(STREAMS) - 1; e >= 0; e--) begin
       if (cand[e]) begin
@@ -226,16 +264,13 @@ module l2_stream_prefetcher #(
   logic load;
   logic obs_allocates;
   assign obs_allocates = obs_valid_q && !(|obs_succ) && !(|obs_preserved);
-  assign load = (!req_valid_q || req_fire) && cand_any && i_enable &&
+  assign load = (!req_valid_q || req_fire) && cand_any &&
       !(obs_allocates && (st_victim_q == cand_sel)) &&
       free_any;
 
-  // A candidate stays in its entry's page, so only its page offset is added.
   logic [LineBits-1:0] next_line;
-  logic [PageLineBits-1:0] next_offset;
-  assign next_offset = PageLineBits'(st_line_q[cand_sel]) + PageLineBits'(st_ahead_q[cand_sel]) +
-      PageLineBits'(1);
-  assign next_line = (st_line_q[cand_sel] >> PageLineBits << PageLineBits) | LineBits'(next_offset);
+  assign next_line = candidate_line[cand_sel];
+  assign o_vector_load = load && st_vector_q[cand_sel];
 
   // Per entry: a load adds one line ahead, and an advance moves the last line
   // up by one, so the lines ahead count one fewer.
@@ -243,13 +278,18 @@ module l2_stream_prefetcher #(
   always_comb begin
     for (int e = 0; e < int'(STREAMS); e++) begin
       st_loaded[e]   = load && (cand_sel == StreamBits'(e));
-      st_advanced[e] = obs_valid_q && obs_succ[e];
+      // The last prefetched lines in a page can exhaust the sample
+      // budget before the next miss. Keep the exact successor chain, but
+      // wait for a sampled advance before issuing new predictions.
+      st_advanced[e] = obs_succ[e] &&
+          (obs_valid_q || (obs_track_q && st_vector_q[e] && st_conf_q[e]));
     end
   end
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       st_valid_q  <= '0;
+      st_vector_q <= '0;
       st_conf_q   <= '0;
       st_victim_q <= '0;
       req_valid_q <= 1'b0;
@@ -258,16 +298,30 @@ module l2_stream_prefetcher #(
     end else begin
       for (int e = 0; e < int'(STREAMS); e++) begin
         if (st_advanced[e]) begin
+          st_track_q[e] <= obs_track_q;
+          st_vector_q[e] <= obs_vector_q;
+          st_next_page_q[e] <= obs_next_page_q;
+          if (!obs_vector_q || !st_vector_q[e]) st_pages_q[e] <= '0;
+          else if (obs_line_q[PageLineBits-1:0] == '0)
+            st_pages_q[e] <= {st_pages_q[e][0], 1'b1};
           st_line_q[e]    <= obs_line_q;
           st_conf_q[e]    <= 1'b1;
           if (!st_loaded[e] && (st_ahead_q[e] != '0))
             st_ahead_q[e] <= st_ahead_q[e] - AheadBits'(1);
-        end else if (st_loaded[e]) begin
-          st_ahead_q[e] <= st_ahead_q[e] + AheadBits'(1);
+        end else begin
+          if (st_loaded[e]) st_ahead_q[e] <= st_ahead_q[e] + AheadBits'(1);
+          if (obs_valid_q && obs_same[e] && !obs_vector_q) begin
+            st_vector_q[e] <= 1'b0;
+            st_pages_q[e]  <= '0;
+          end
         end
       end
       if (obs_allocates) begin
         st_valid_q[st_victim_q]   <= 1'b1;
+        st_track_q[st_victim_q] <= 1'b0;
+        st_vector_q[st_victim_q]  <= obs_vector_q;
+        st_next_page_q[st_victim_q] <= obs_next_page_q;
+        st_pages_q[st_victim_q]   <= '0;
         st_conf_q[st_victim_q]    <= 1'b0;
         st_line_q[st_victim_q]    <= obs_line_q;
         st_ahead_q[st_victim_q]   <= '0;
@@ -301,11 +355,61 @@ module l2_stream_prefetcher #(
             (PageLineBits + 1)'(st_line_q[e][PageLineBits-1:0])));
       end
   end
-  // A request stays in the page of the stream line it was loaded from.
+  if (VECTOR_CROSS_PAGE) begin : gen_vector_checks
+    for (genvar e = 0; e < STREAMS; e++) begin : gen_entry
+      wire [63:0] origin = 64'(st_line_q[e]) << LineOffBits;
+      // Count actual last-line departures independently of the first-line
+      // check. Never inherit permission from a victim or scalar observation.
+      logic [1:0] f_handoffs_q;
+      always_ff @(posedge i_clk) begin
+        if (i_rst || (obs_allocates && st_victim_q == StreamBits'(e)) ||
+            (obs_valid_q && !obs_vector_q && (obs_same[e] || obs_succ[e])))
+          f_handoffs_q <= '0;
+        else if (st_advanced[e] && st_vector_q[e] && (&st_line_q[e][PageLineBits-1:0]) &&
+            f_handoffs_q < 2)
+          f_handoffs_q <= f_handoffs_q + 1'b1;
+        if (!i_rst && st_valid_q[e]) begin
+          assert (int'(f_handoffs_q) == $countones(st_pages_q[e]));
+          assert (st_pages_q[e] != 2'b10);
+          assert (st_next_page_q[e] == (origin >= DDR_BASE &&
+              origin < DDR_LIMIT - 64'(PAGE_BYTES)));
+          assert (!st_vector_q[e] || (origin >= DDR_BASE && origin < DDR_LIMIT));
+          assert (st_pages_q[e] == 0 || st_vector_q[e]);
+          if (st_loaded[e] && st_vector_q[e]) assert (i_vector_enable && !st_track_q[e]);
+          if (st_loaded[e] && candidate_offset[e][PageLineBits])
+            assert (st_vector_q[e] && st_pages_q[e] == 3 && st_next_page_q[e]);
+        end
+      end
+    end
+    // Exercise a last-to-first hand-off into the last cached page and
+    // a confirmed run that cannot carry past its end.
+    always_ff @(posedge i_clk) begin
+      if (!i_rst) begin
+        cover (st_vector_q[0] && st_pages_q[0] == 1 && !st_next_page_q[0]);
+        cover (st_vector_q[0] && st_conf_q[0] && !st_next_page_q[0] &&
+            &st_line_q[0][PageLineBits-1:0] && !cand[0]);
+      end
+    end
+  end
+  // Keep the origin and authorization with the held request, even when
+  // another observation replaces its entry before the handshake.
   logic [LineBits-PageLineBits-1:0] f_req_page_q;
+  logic f_cross_q;
   always_ff @(posedge i_clk) begin
-    if (load) f_req_page_q <= st_line_q[cand_sel][LineBits-1:PageLineBits];
-    if (!i_rst && req_valid_q) assert (req_line_q[LineBits-1:PageLineBits] == f_req_page_q);
+    if (load) begin
+      f_req_page_q <= st_line_q[cand_sel][LineBits-1:PageLineBits];
+      f_cross_q <= st_vector_q[cand_sel] && (&st_pages_q[cand_sel]);
+    end
+    if (!i_rst && req_valid_q) begin
+      if (VECTOR_CROSS_PAGE && f_cross_q &&
+          req_line_q[LineBits-1:PageLineBits] != f_req_page_q) begin
+        assert ((64'(req_line_q) >> PageLineBits) == 64'(f_req_page_q) + 1);
+        assert (64'(o_req_addr) >= DDR_BASE && 64'(o_req_addr) < DDR_LIMIT);
+        assert (int'(req_line_q[PageLineBits-1:0]) < 8);
+      end else begin
+        assert (req_line_q[LineBits-1:PageLineBits] == f_req_page_q);
+      end
+    end
   end
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin

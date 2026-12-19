@@ -307,26 +307,27 @@ use a stale negative on a racing grant, or skip scalar invalidation.
 `coherence_prefetch_agent` samples the home's registered D acceptances for
 cached VMU reads (source 0, class 3, IDs 2 through 7, DMARead). These share
 the four data streams with GetS and GetM. The table already tracks whole
-L2 lines, so two sectors of one line cannot confirm a stream. Reusing it
-keeps the existing arbitration, 4 KiB limit, demand reserve, instruction
-streams and external DMA pause. Mixed scalar and vector reads can replace
-one another's entries. Scalar-only executions make the same observations
-as before.
+L2 lines, so two sectors of one line cannot confirm a stream. The agent
+keeps the existing request identities, demand reserve, instruction streams
+and external DMA pause. Mixed scalar and vector reads can replace one
+another's entries. Scalar-only executions make the same observations as
+before.
+
+Vector predictions account for both pending lookups and occupied fills.
+The default budget of six contracts to three for eight cycles starting
+with each demand refill. Otherwise a lookup can overlap installation of
+a returned line. Two consecutive last-to-first page transitions
+let the stream predict up to eight lines into the next physical page of
+cached DDR. A scalar takeover or replacement clears this history.
 
 After eight VMU reads without a memory read, the agent stops sampling
-vector accesses. A demand or prefetch memory read restarts sampling. This
-lets a cold stream advance on prefetch hits while reducing redundant
-lookups on repeated passes over resident data. A cold stream starting
-after a long run of hits may need an extra miss to start training.
-
-With VLEN 256 and an 80-cycle DDR model, a sequential 16 KiB load loop
-went from 16,058 to 7,422 cycles on the first pass and took 3,755 cycles
-on the second pass in both versions. Of the 256 first-pass memory reads,
-188 moved from demand to prefetch. Shorter streams can fetch unused lines,
-increase traffic and slow down a kernel that already overlaps its misses.
+new vector streams. An existing confirmed vector stream can still track
+consecutive lines, keeping its page history without issuing new predictions.
+A demand or prefetch memory read restarts sampling. Short streams can fetch
+unused lines and slow down a kernel that already overlaps its misses.
 
 The `coherence_prefetch` and `coherence_prefetch_equal` tests check both
-line sizes, each VMU ID, the sampling limit, page boundaries, dirty data,
+line sizes, each VMU ID, the sampling limit, fill budgets, DDR bounds, dirty data,
 DMA ordering and interleaved scalar streams. The `vec_head_mmu` tests
 check that device and uncached accesses bypass the cached descriptors.
 

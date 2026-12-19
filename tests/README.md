@@ -670,7 +670,8 @@ PutM controls full, and instruction and data
 streams on one line, where no line is requested twice while an identity
 holds it. Each vector line ID trains on consecutive L2 lines. The tests
 check repeated sectors, the eight-read sampling limit, restart on refill,
-page bounds, dirty data, interleaved scalar streams and a paused prefetch
+six overlapping fills with two demand slots available, page transitions,
+the cached DDR limit, dirty data, interleaved scalar streams and a paused prefetch
 of a line modified by DMA. Misaligned reads, vector
 writes and external DMA reads cannot train the table.
 The transport driver admits DMA at D and models the ingress's response

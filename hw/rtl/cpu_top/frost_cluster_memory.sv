@@ -35,6 +35,9 @@ module frost_cluster_memory #(
     parameter int unsigned L2_PREFETCH = 1,
     parameter int unsigned L2_PREFETCH_DISTANCE = 8,
     parameter int unsigned L2_PREFETCH_INFLIGHT = 3,
+    // Vector streams can cover six fills using the same data identities.
+    parameter int unsigned L2_VECTOR_PREFETCH_INFLIGHT = 6,
+    parameter bit L2_VECTOR_CROSS_PAGE = 1'b1,
     parameter int unsigned L2_LINE_BYTES = 64,
     // Direct tag launch in the coherent home (coherence_home FAST_TAG_LAUNCH).
     parameter bit HOME_FAST_TAG_LAUNCH = 1'b1,
@@ -347,7 +350,11 @@ module frost_cluster_memory #(
           .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
           .L2_LINE_BYTES(L2_LINE_BYTES),
           .DISTANCE(L2_PREFETCH_DISTANCE),
-          .MAX_INFLIGHT(L2_PREFETCH_INFLIGHT)
+          .MAX_INFLIGHT(L2_PREFETCH_INFLIGHT),
+          .VECTOR_INFLIGHT(L2_VECTOR_PREFETCH_INFLIGHT),
+          .VECTOR_CROSS_PAGE(L2_VECTOR_CROSS_PAGE),
+          .DDR_BASE(riscv_pkg::DdrBase),
+          .DDR_LIMIT(riscv_pkg::DdrLimit)
       ) agent (
           .i_clk(i_clk),
           .i_rst(rst_leaf[RstLeafPrefetch]),
@@ -355,6 +362,9 @@ module frost_cluster_memory #(
           .i_pause(pf_pause),
           .i_room(home_prefetch_room),
           .i_refill(o_l2_perf_events.fill || o_l2_perf_events.fill_prefetch),
+          .i_read_return(down_resp_valid && !down_resp_id[4]),
+          .i_demand_fill(o_l2_perf_events.fill),
+          .i_occupied(o_l2_perf_events.miss_outstanding),
           .i_train_valid(home_accepted),
           .i_train_opcode(home_accepted_opcode),
           .i_train_q(home_accepted_q),

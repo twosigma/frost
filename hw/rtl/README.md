@@ -630,7 +630,8 @@ The main parameters; `frost.sv` documents the rest.
 | `frost.sv` | `L1_CACHE_BYTES` / `L1I_CACHE_BYTES` / `L2_CACHE_BYTES` | `128 KiB` / `16 KiB` / `2 MiB` | L1D, L1I, and L2 sizes |
 | `frost.sv` | `L2_NUM_MSHR` | `8` | L2 home fills, 1 to 16 with one or two L1D endpoints and 2 to 16 with three or more. Prefetch leaves `L2_NUM_MSHR / 4` fills for demand misses, rounded down. |
 | `frost.sv` | `L2_PREFETCH` | `1` | 1 builds the coherence home's prefetch agent (`coherence_prefetch_agent`): Prefetch requests for the lines ahead of the hart's ascending data and instruction streams |
-| `frost.sv` | `L2_PREFETCH_DISTANCE` / `L2_PREFETCH_INFLIGHT` | `8` / `3` | Lines read ahead of a stream, within its 4 KiB page, and the data requests in flight, 1 to 3, beside one instruction request |
+| `frost.sv` | `L2_PREFETCH_DISTANCE` / `L2_PREFETCH_INFLIGHT` | `8` / `3` | Lines of lookahead and data request identities (1 to 3), beside one instruction identity |
+| `frost.sv` | `L2_VECTOR_PREFETCH_INFLIGHT` / `L2_VECTOR_CROSS_PAGE` | `6` / `1` | Vector fill budget and permission to read into the next cached DDR page after two consecutive page transitions |
 | `frost.sv` | `USE_BEHAVIORAL_DDR` | `1` | 1 ends the tier in the simulation DDR model; 0 exports the bridge's AXI master on `o_ddr_axi_*` |
 | `frost.sv` | `DDR_MODEL_BYTES` / `DDR_MODEL_LATENCY` | `64 MiB` / `80` | DDR size and base delay in cycles before jitter, scheduling and backpressure ([simulation timing](lib/cache/README.md)) |
 | `frost.sv` | `DDR_MODEL_LATENCY_JITTER` / `DDR_MODEL_REORDER` | `0` / `0` | DDR model per-transaction latency jitter, and out-of-order completion across ids (simulation); `FROST_DDR_MODEL_SEED` draws these and the latency for a test run ([tests/README.md](../../tests/README.md#environment-and-output)) |

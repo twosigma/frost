@@ -109,6 +109,8 @@ class PrefetchBench:
         """Start the clock and reset."""
         dut = self.dut
         Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
+        dut.i_miss_vector.value = 0
+        dut.i_vector_enable.value = 0
         dut.i_miss_valid.value = 0
         dut.i_miss_addr.value = 0
         dut.i_enable.value = 1
