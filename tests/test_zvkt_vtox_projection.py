@@ -252,3 +252,117 @@ def test_offhead_projection_treats_synthesis_directives_as_code(
     )
     with pytest.raises(ValueError, match="projection differs"):
         check_projection(root)
+
+
+def _live_helper(name: str) -> str:
+    """Return the text of one helper function as production declares it."""
+    source = (ROOT / SOURCE).read_text()
+    found = re.search(
+        rf"^  function automatic [^\n]*\b{name}\(.*?^  endfunction\n",
+        source,
+        re.M | re.S,
+    )
+    assert found is not None
+    return found.group()
+
+
+# Each anchored declaration: its live text, a copy with an executable edit, and the
+# prefix the checker finds it by.
+_REGION_LINE = "  localparam int unsigned Blocks = VLEN / 64;\n"
+DECLARATIONS = {
+    "is_younger": (
+        _live_helper("is_younger"),
+        _live_helper("is_younger").replace(
+            "function automatic logic is_younger(", "function automatic bit is_younger("
+        ),
+        "function automatic logic is_younger(",
+    ),
+    "aligned_group_parts": (
+        _live_helper("aligned_group_parts"),
+        _live_helper("aligned_group_parts").replace(
+            "reg_idx[4:3] == base[4:3]", "reg_idx[4:2] == base[4:2]"
+        ),
+        "function automatic logic [3:0] aligned_group_parts(",
+    ),
+    "region_start": (
+        _REGION_LINE,
+        _REGION_LINE.replace("VLEN / 64", "VLEN / 32"),
+        "localparam int unsigned Blocks",
+    ),
+}
+
+
+@pytest.mark.parametrize("anchor", sorted(DECLARATIONS))
+def test_offhead_projection_rejects_an_inactive_duplicate_declaration(
+    tmp_path: Path, anchor: str
+) -> None:
+    """Refuse the original kept under an inactive `ifdef beside an edited copy."""
+    live, changed, _ = DECLARATIONS[anchor]
+    assert changed != live
+    decoy = f"`ifdef FROST_PROJECTION_REVIEW_UNUSED\n{live}`else\n{changed}`endif\n"
+    root = stage(tmp_path, source=replace(live, decoy))
+    with pytest.raises(ValueError, match=r"declares .* 2 times \(lines \d+, \d+\)"):
+        check_projection(root)
+
+
+@pytest.mark.parametrize(
+    "opener", ["`ifdef FROST_PROJECTION_REVIEW_UNUSED", "`ifndef SYNTHESIS"]
+)
+@pytest.mark.parametrize("anchor", sorted(DECLARATIONS))
+def test_offhead_projection_rejects_a_declaration_inside_a_conditional(
+    tmp_path: Path, anchor: str, opener: str
+) -> None:
+    """Refuse a single declaration whose branch the text cannot tell is live."""
+    live = DECLARATIONS[anchor][0]
+    root = stage(tmp_path, source=replace(live, f"{opener}\n{live}`endif\n"))
+    with pytest.raises(ValueError, match="inside a conditional-compilation block"):
+        check_projection(root)
+
+
+def test_offhead_projection_allows_balanced_conditionals_before_a_declaration(
+    tmp_path: Path,
+) -> None:
+    """Count only the conditionals still open at the declaration."""
+    live, _, _ = DECLARATIONS["is_younger"]
+    guarded = "`ifdef FROST_PROJECTION_REVIEW_UNUSED\n  logic unused_q;\n`endif\n"
+    check_projection(stage(tmp_path, source=replace(live, guarded + live)))
+
+
+def _relayout(anchor: str, how: str) -> str:
+    """Return the live text of ``anchor`` with its layout changed, tokens kept."""
+    live, _, prefix = DECLARATIONS[anchor]
+    if how == "declaration_line_only":
+        return "  " + live
+    if how == "deeper":
+        return "".join(
+            "  " + line if line.strip() else line for line in live.splitlines(True)
+        )
+    if how == "tabs":
+        return "".join(
+            "\t" + line.lstrip(" ") if line.strip() else line
+            for line in live.splitlines(True)
+        )
+    spaced = prefix.replace(" ", "   ").replace("(", "\n    (")
+    return live.replace(prefix, spaced, 1)
+
+
+@pytest.mark.parametrize("how", ["declaration_line_only", "deeper", "tabs", "spacing"])
+@pytest.mark.parametrize("anchor", sorted(DECLARATIONS))
+def test_offhead_projection_ignores_indentation_and_declaration_spacing(
+    tmp_path: Path, anchor: str, how: str
+) -> None:
+    """Accept a declaration indented or spaced differently with no token change."""
+    live = DECLARATIONS[anchor][0]
+    check_projection(stage(tmp_path, source=replace(live, _relayout(anchor, how))))
+
+
+def test_offhead_projection_still_flags_an_edit_made_while_reindenting(
+    tmp_path: Path,
+) -> None:
+    """Keep comparing tokens after a reindent: a changed term still differs."""
+    live = DECLARATIONS["is_younger"][0]
+    edited = _relayout("is_younger", "deeper").replace(
+        "(entry_tag > flush_tag)", "(entry_tag < flush_tag)"
+    )
+    with pytest.raises(ValueError, match="projection differs"):
+        check_projection(stage(tmp_path, source=replace(live, edited)))

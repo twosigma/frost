@@ -33,8 +33,19 @@ _LEX = re.compile(
     r"|[-+*/%&|^]=|\S)",
     re.DOTALL,
 )
-# Strings and comments alone, for blanking comments without touching anything else.
+# Strings and comments alone, for blanking them without touching anything else.
 _LEX_COMMENTS = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*', re.DOTALL)
+# The spans are found by name, so indentation and spacing inside a declaration do
+# not matter. A function header never contains a semicolon before its name.
+_FUNCTION = r"^[ \t]*function\b[^;]*?\b{name}\s*\("
+_REGION_START = r"^[ \t]*localparam\b[^;=]*?\bBlocks\b"
+# The banner that ends the region is itself a pair of line comments.
+_REGION_END = (
+    r"^[ \t]*//[ \t]*-+[ \t]*\n"
+    r"[ \t]*//[ \t]*Head[ \t]+MMU[ \t]*&[ \t]*Vector[ \t]+Memory[ \t]+Unit"
+)
+_CONDITIONAL_OPEN = re.compile(r"`(?:ifdef|ifndef)\b")
+_CONDITIONAL_CLOSE = re.compile(r"`endif\b")
 # A comment that tells a synthesis tool what to skip or keep is part of the program.
 _DIRECTIVE = re.compile(
     r"(?://|/\*)\s*(?:synopsys|synthesis|pragma|cadence|ambit|slang|yosys)\b", re.I
@@ -54,50 +65,76 @@ def _tokens(text: str) -> list[str]:
     return found
 
 
-def _blank_comments(text: str, keep_line_comments: bool) -> str:
-    """Blank out comments, never strings, without moving any other character."""
+def _mask(text: str, keep_line_comments: bool) -> str:
+    """Blank out strings and comments without moving any other character.
+
+    Blanked characters become spaces and newlines stay, so a position or a line
+    number in the result is the one in ``text``. Line comments survive when
+    ``keep_line_comments`` is set.
+    """
 
     def blank(match: re.Match[str]) -> str:
         found = match.group()
-        if found[0] == '"' or (keep_line_comments and found.startswith("//")):
+        if keep_line_comments and found.startswith("//"):
             return found
         return re.sub(r"[^\n]", " ", found)
 
     return _LEX_COMMENTS.sub(blank, text)
 
 
+def _declaration(masked: str, pattern: str, what: str) -> re.Match[str]:
+    """Return the one declaration ``pattern`` finds in ``masked``, if it is live.
+
+    The proof copy follows a single declaration. A second one, such as the original
+    kept under an inactive `ifdef beside an edited one in its `else, leaves the
+    text unable to say which is live, and one inside any conditional block depends
+    on defines this check does not evaluate. Both are rejected.
+    """
+    found = list(re.finditer(pattern, masked, re.M))
+    lines = [masked.count("\n", 0, hit.start()) + 1 for hit in found]
+    if not found:
+        raise ValueError(
+            f"vec_unit.sv has no {what}; update tests/zvkt_vtox_projection.py "
+            "and formal/zvkt_vtox_body.svh"
+        )
+    if len(found) > 1:
+        raise ValueError(
+            f"vec_unit.sv declares {what} {len(found)} times (lines "
+            f"{', '.join(map(str, lines))}); the projection follows one "
+            "declaration, so keep exactly one"
+        )
+    before = masked[: found[0].start()]
+    if len(_CONDITIONAL_OPEN.findall(before)) > len(_CONDITIONAL_CLOSE.findall(before)):
+        raise ValueError(
+            f"vec_unit.sv line {lines[0]} declares {what} inside a "
+            "conditional-compilation block; the projection compares text and cannot "
+            "tell which branch is live, so declare it unconditionally"
+        )
+    return found[0]
+
+
 def _production_region(source: str) -> str:
     """Return the source the proof projection must reproduce.
 
-    The anchors are declaration prefixes, not whole statements, so an edit to a
-    statement shows up as a token difference rather than a missing anchor. They are
-    found in text whose comments are blanked, so commented-out code cannot stand in
-    for the live definitions.
+    The anchors are declared names, not whole statements, so an edit to a statement
+    shows up as a token difference rather than a missing anchor. They are found in
+    text whose strings and comments are blanked, so commented-out code cannot stand
+    in for the live definitions, and each must be declared exactly once outside
+    conditional compilation.
     """
-    code = _blank_comments(source, keep_line_comments=False)
+    code = _mask(source, keep_line_comments=False)
     spans = []
     for name in ("aligned_group_parts", "is_younger"):
-        match = re.search(rf"^  function automatic [^\n]*\b{name}\(", code, re.M)
-        if match is None:
-            raise ValueError(
-                f"vec_unit.sv has no function {name}; update "
-                "tests/zvkt_vtox_projection.py and formal/zvkt_vtox_body.svh"
-            )
-        stop = code.find("endfunction", match.end())
-        if stop < 0:
+        match = _declaration(code, _FUNCTION.format(name=name), f"function {name}")
+        stop = re.compile(r"\bendfunction\b").search(code, match.end())
+        if stop is None:
             raise ValueError(f"vec_unit.sv: function {name} has no endfunction")
-        spans.append(source[match.start() : stop + len("endfunction")])
-    region = re.search(r"^  localparam int unsigned Blocks\b", code, re.M)
-    if region is None:
-        raise ValueError(
-            "vec_unit.sv has no `localparam int unsigned Blocks`, the start of the "
-            "off-head region; update tests/zvkt_vtox_projection.py"
-        )
-    # The banner that ends the region is itself a pair of line comments.
+        spans.append(source[match.start() : stop.end()])
+    region = _declaration(
+        code, _REGION_START, "localparam Blocks (the start of the off-head region)"
+    )
     banner = re.search(
-        r"^[ \t]*// -+[ \t]*\n[ \t]*// Head MMU & Vector Memory Unit",
-        _blank_comments(source, keep_line_comments=True)[region.start() :],
-        re.M,
+        _REGION_END, _mask(source, keep_line_comments=True)[region.start() :], re.M
     )
     if banner is None:
         raise ValueError(
