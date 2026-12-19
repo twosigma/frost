@@ -362,28 +362,23 @@ int main(void)
 
     /* The register fields that are immediates in vsetvli (bits 24:20, part of
      * vtypei) and vsetivli (bits 19:15, the AVL) must not make the instruction
-     * wait for that register. Here they name s3 (x19), written by an instruction
-     * that completes behind a divide at the ROB head and so has broadcast its
-     * result, but not retired, when the vector-config instruction dispatches. */
+     * wait for that register. Here they name s3 (x19). An older divide keeps
+     * the s3 write in the ROB while nine compressed nops give it time to
+     * broadcast its result before the configuration instruction dispatches.
+     * Align each divide to a 32-byte I-cache line so a refill cannot split
+     * the sequence. The consumer starts at byte 24, leaving room for a full
+     * eight-byte fetch in the same line. */
     {
         unsigned long rd, q;
         __asm__ volatile("li t1, 1000000007\n"
                          "li t2, 3\n"
+                         ".balign 32\n"
                          "div %1, t1, t2\n"
                          "vsetvli_producer:\n"
-                         "li s3, 1\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
+                         "c.li s3, 1\n"
+                         ".rept 9\n"
+                         "c.nop\n"
+                         ".endr\n"
                          "vsetvli_consumer:\n"
                          ".insn i 0x57, 7, %0, x0, 0x013\n" /* vsetvli rd, x0, e32 m8 */
                          : "=r"(rd), "=&r"(q)
@@ -393,21 +388,13 @@ int main(void)
             "vsetvli behind a done producer of its vtypei bits", rd, ref_vlmax(0x013), 0x013);
         __asm__ volatile("li t1, 1000000007\n"
                          "li t2, 3\n"
+                         ".balign 32\n"
                          "div %1, t1, t2\n"
                          "vsetivli_producer:\n"
-                         "li s3, 1\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
+                         "c.li s3, 1\n"
+                         ".rept 9\n"
+                         "c.nop\n"
+                         ".endr\n"
                          "vsetivli_consumer:\n"
                          ".insn i 0x57, 7, %0, x19, %2\n" /* vsetivli rd, 19, e32 m1 */
                          : "=r"(rd), "=&r"(q)

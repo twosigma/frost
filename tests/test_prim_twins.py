@@ -26,6 +26,9 @@ A block is named by the first primitive instance in its primitive arm, as
 `relative/path.sv::instance_name`; a second block with the same name in one
 file is `instance_name#2`. A block with no primitive instance is named by its
 first line of code. A COVERAGE value of None covers every block in the file.
+
+Fast tests check the registry. Select `-m slow` to rerun the pin comparisons
+with one LUT or enable fault at a time in a private copy of the RTL.
 """
 
 from pathlib import Path
@@ -42,6 +45,8 @@ RUN_FORMAL = Path(__file__).with_name("test_run_formal.py")
 
 CPU = "cpu_and_mem/cpu/"
 LQ = CPU + "tomasulo/load_queue/load_queue.sv"
+WRAPPER = CPU + "tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv"
+SOC = "soc_top/soc_top.sv"
 MACRO = "FROST_XILINX_PRIMS"
 PRIMITIVE = re.compile(r"\b(?:LUT[1-6]|MUXF[789]|FD[RSCP]E|CARRY[48])\b")
 DIRECTIVE = re.compile(r"^\s*`(ifdef|ifndef|elsif|else|endif)\b(.*)$")
@@ -51,7 +56,7 @@ MACRO_USE = re.compile(rf"^\s*`(?:ifdef|ifndef|elsif)\s+{MACRO}\b")
 # The sby file must define the macro, read Yosys's cell models, list the RTL
 # file, and be registered in tests/test_run_formal.py.
 COVERAGE: dict[str, dict[str, tuple[str, ...] | None]] = {
-    # Older proofs of small helper cones: pin-level references or a mux reference.
+    # Comparisons at the pins of a helper or a selected part of a larger module.
     "data_mem_response_mux.sby": {"cpu_and_mem/data_mem_response_mux.sv": None},
     "line_arbiter_grant.sby": {"lib/cache/line_port_arbiter.sv": None},
     "lq_l0_lookup.sby": {CPU + "tomasulo/load_queue/lq_l0_cache.sv": None},
@@ -75,6 +80,9 @@ COVERAGE: dict[str, dict[str, tuple[str, ...] | None]] = {
     "lq_result_pins.sby": {
         LQ: ("u_late_completion", "u_late_response", "u_late_allocation")
     },
+    "issue_valid_pins.sby": {WRAPPER: ("u_mem_live_valid", "u_int_issue_valid_0")},
+    "issue_lane_tag_bit.sby": {WRAPPER: ("u_tag",)},
+    "mmio_read_pins.sby": {SOC: ("mmio_read_data_ff",)},
     "coherence_home_forward_pins.sby": {
         "lib/cache/coherence_home.sv": ("u_below_ready", "u_pick")
     },
@@ -97,12 +105,7 @@ COVERAGE: dict[str, dict[str, tuple[str, ...] | None]] = {
     "immu_twin.sby": {CPU + "mmu/immu.sv": None},
     "fp_engine_twin.sby": {CPU + "ex_stage/fpu/fp_engine.sv": None},
     "store_queue_twin.sby": {CPU + "tomasulo/store_queue/store_queue.sv": None},
-    "coherent_store_pma_twin.sby": {
-        CPU + "tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv": ("u_zero", "u_allow")
-    },
-    "issue_lane_tag_bit.sby": {
-        CPU + "tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv": ("u_tag",)
-    },
+    "coherent_store_pma_twin.sby": {WRAPPER: ("u_zero", "u_allow")},
     "reservation_station_twin.sby": {
         CPU + "tomasulo/reservation_station/reservation_station.sv": None
     },
@@ -110,11 +113,7 @@ COVERAGE: dict[str, dict[str, tuple[str, ...] | None]] = {
 
 # Blocks with no check, as `file::name` -> why. Remove an entry in the change
 # that adds its check.
-NOT_COVERED: dict[str, str] = {
-    "cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv::u_mem_live_valid": "needs the whole Tomasulo wrapper elaborated; its twin did not finish in half an hour",
-    "cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv::u_int_issue_valid_0": "needs the whole Tomasulo wrapper elaborated; its twin did not finish in half an hour",
-    "soc_top/soc_top.sv::mmio_read_data_ff": "needs the whole SoC elaborated; an enable flop with reset tied low",
-}
+NOT_COVERED: dict[str, str] = {}
 
 # Guards that instantiate no primitive: module attributes, INIT localparams and
 # the selection of an XPM memory. They have no portable twin to compare.
@@ -517,6 +516,87 @@ def test_covering_file_defines_the_macro(sby: str) -> None:
             for commands, files in tasks
         ), f"{sby} has no task that retains {filename} with models and -D {MACRO}"
     assert f'"{sby}"' in RUN_FORMAL.read_text(), f"{sby} is not registered"
+
+
+# Each edit is confined to one primitive arm in a private copy. Exercise
+# both lanes separately and distinguish the payload and address enables.
+PIN_FAULTS = {
+    "u_select": ("lq_state_pins", "u_select", "32'hf0f0ccaa", "32'hf1f0ccaa"),
+    "sq_check_pending_ff": (
+        "lq_state_pins",
+        "sq_check_pending_ff",
+        ".CE(1'b1)",
+        ".CE(1'b0)",
+    ),
+    "sq_check_idx_ff": (
+        "lq_state_pins",
+        "sq_check_idx_ff",
+        ".CE(sq_check_payload_en)",
+        ".CE(sq_check_payload_en ^ (g_sq_idx == 0))",
+    ),
+    "sq_check_addr_q_b": (
+        "lq_state_pins",
+        "sq_check_idx_ff",
+        "if (sq_check_payload_en_b)",
+        "if (sq_check_payload_en_c)",
+    ),
+    "cs_inval_ff": ("lq_state_pins", "cs_inval_ff", ".CE(1'b1)", ".CE(sl != 0)"),
+    "u_mem_live_valid": (
+        "issue_valid_pins",
+        "u_mem_live_valid",
+        "16'hfffe",
+        "16'hffff",
+    ),
+    "u_int_issue_valid_0": (
+        "issue_valid_pins",
+        "u_int_issue_valid_0",
+        "8'hae",
+        "8'haa",
+    ),
+    "u_int_issue_valid_1": (
+        "issue_valid_pins",
+        "u_int_issue_valid_0",
+        "16'haaea",
+        "16'haaaa",
+    ),
+    "u_tag_0": ("issue_lane_tag_bit", "u_tag", "32'hFFD800D8", "32'hFFD800D9"),
+    "u_tag_1": (
+        "issue_lane_tag_bit",
+        "u_tag",
+        "64'hFFFFD8FF0000D800",
+        "64'hFFFFD8FF0000D900",
+    ),
+    "mmio_read_data_ff": (
+        "mmio_read_pins",
+        "mmio_read_data_ff",
+        ".CE(mmio_response_capture)",
+        ".CE(mmio_response_capture ^ (g_mmio_read_data == 0))",
+    ),
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("case", PIN_FAULTS)
+def test_primitive_pin_fault(tmp_path: Path, case: str) -> None:
+    """Demand a counterexample from the original prove task for a LUT or CE fault."""
+    from test_run_formal import FORMAL_TARGETS, FormalRunner
+
+    name, block, before, after = PIN_FAULTS[case]
+    target = next(t for t in FORMAL_TARGETS if t.name == name)
+    (file,) = COVERAGE[target.sby_file]
+    runner = FormalRunner()
+    proof = sby_config.stage_proof(FORMAL / target.sby_file, ROOT, tmp_path)
+    runner.formal_dir = proof.parent
+    path = tmp_path / "hw/rtl" / file
+    source = path.read_text()
+    (arm,) = (body for _, body in arms(source) if instance_name(body) == block)
+    assert source.count(arm) == 1 and before in arm
+    path.write_text(source.replace(arm, arm.replace(before, after, 1)))
+
+    result = runner.run_formal(target, "prove")
+    log = result.stdout + result.stderr
+    assert result.returncode == 2 and "DONE (FAIL, rc=2)" in log, log[-3000:]
+    assert f"Assert failed in {name}" in log, log[-3000:]
 
 
 @pytest.mark.parametrize(

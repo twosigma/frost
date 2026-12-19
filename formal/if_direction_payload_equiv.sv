@@ -14,12 +14,9 @@
  *    limitations under the License.
  */
 
-// Checks that the fetch stage's branch-direction payload select can drop its
-// NOP term. original_live is the reference select (with !effective_nop) and
-// candidate_live omits it; each passes through a real stall_capture_reg under
-// the same flush, stall, and replay controls, and the two outputs must match
-// on every non-NOP packet. A flush on the first cycle initializes the
-// saved-NOP bit.
+// Standalone check of the former fetch payload select. Both versions use
+// stall_capture_reg. The active IF path stores direction bits in parcels
+// and is checked separately by the if_stage bench.
 module if_direction_payload_equiv (
     input logic i_clk,
     i_flush,
@@ -72,4 +69,43 @@ module if_direction_payload_equiv (
   );
   assign original_out  = replay ? original_sc : original_live;
   assign candidate_out = replay ? candidate_sc : candidate_live;
+
+  // Equivalence alone misses a common capture error. Track both data
+  // values at stall entry and check the raw outputs even on a flush,
+  // when replay is bypassed but the old capture is still visible.
+  wire  [1:0] live = {original_live, candidate_live};
+  wire  [1:0] observed = {original_sc, candidate_sc};
+  logic [1:0] expected;
+  always @(posedge i_clk) begin
+    if (i_flush) expected <= 2'b00;
+    else if (i_stall && !i_stall_registered) expected <= live;
+    if (initialized) begin
+      p_capture : assert (observed == (i_stall_registered ? expected : live));
+      p_replay : assert (candidate_out == (replay ? expected[0] : candidate_live));
+    end
+  end
+
+  // Require adjacent cycles with changing data. The registered stall
+  // input stays unconstrained in every assertion.
+  wire  enter_stall = i_stall && !i_stall_registered && !i_sel_nop;
+  logic captured = 0;
+  logic held = 0;
+  logic released = 0;
+  logic recaptured = 0;
+  logic flushed = 0;
+  logic flushed_entry = 0;
+  always @(posedge i_clk) begin
+    captured <= enter_stall && !i_flush && candidate_live;
+    held <= captured && i_stall && replay && !candidate_live && candidate_out;
+    released <= held && !i_stall && replay && !candidate_live && candidate_out;
+    recaptured <= released && enter_stall && !i_flush && !candidate_live;
+    flushed <= held && i_flush && i_stall && i_stall_registered && candidate_sc;
+    flushed_entry <= released && enter_stall && i_flush && candidate_live;
+    c_release_recapture :
+    cover (recaptured && !i_stall && replay && candidate_live && !candidate_out);
+    if (!i_flush && !i_stall && i_stall_registered && candidate_live && !candidate_sc) begin
+      c_flush_during_hold : cover (flushed && candidate_out);
+      c_flush_on_entry : cover (flushed_entry && candidate_out);
+    end
+  end
 endmodule

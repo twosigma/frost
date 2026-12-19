@@ -81,12 +81,12 @@ class DmaOp:
 
 
 class LoadQueueStub:
-    """Plays the load queue on the sequencer's handshake.
+    """Model the external LQ by 32-byte line and score each DMA slot.
 
-    Admits every line (after admit_delay cycles), completes every
-    invalidation (after inval_delay cycles), and records the events so a test
-    can check the sequence per slot: admit, inval, release, in that order,
-    exactly once per DMA write and never for a DMA read.
+    Admission waits for older atomics. Invalidation discards copies and LR
+    state and marks observations for replay before returning done. Both
+    replies can be delayed independently. An admitted line stays blocked
+    until the release following its L2 handshake.
     """
 
     def __init__(self, dut: Any, *, admit_delay: int = 0, inval_delay: int = 0) -> None:
@@ -98,10 +98,38 @@ class LoadQueueStub:
         self.invals: list[int] = []  # slot
         self.releases: list[int] = []  # slot
         self.open_slots: dict[int, int] = {}  # slot -> address, admitted not released
+        self.atomic_lines: set[int] = set()
+        self.reservation: int | None = None
+        self.copies: set[int] = set()
+        self.observed: dict[int, int] = {}
+        self.replay: set[int] = set()
         self.history: list[DmaOp] = []
         self.live: dict[int, DmaOp] = {}
         self.release_due: int | None = None
         self._task = cocotb.start_soon(self._run())
+
+    @staticmethod
+    def line(addr: int) -> int:
+        """Map any atomic byte address to the corresponding probe line."""
+        return addr & -LINE_BYTES
+
+    def begin_atomic(self, addr: int) -> bool:
+        """Return whether the CPU can start an atomic on this line."""
+        line = self.line(addr)
+        if line in self.open_slots.values() or line in self.atomic_lines:
+            return False
+        self.atomic_lines.add(line)
+        return True
+
+    def end_atomic(self, addr: int) -> None:
+        """Complete an AMO or drain a committed SC."""
+        self.atomic_lines.remove(self.line(addr))
+
+    def _invalidate(self, line: int) -> None:
+        self.copies = {a for a in self.copies if self.line(a) != line}
+        if self.reservation is not None and self.line(self.reservation) == line:
+            self.reservation = None
+        self.replay.update(t for t, a in self.observed.items() if self.line(a) == line)
 
     async def _run(self) -> None:
         dut = self._dut
@@ -112,8 +140,17 @@ class LoadQueueStub:
         admit_wait = inval_wait = 0
         cycle = ports["dma"].cycle
         while True:
-            dut.i_coh_admit_ready.value = int(admit_wait >= self.admit_delay)
-            dut.i_coh_inval_done.value = int(inval_wait >= self.inval_delay)
+            addr = int(dut.o_coh_admit_addr.value)
+            dut.i_coh_admit_ready.value = int(
+                dut.o_coh_admit_valid.value
+                and admit_wait >= self.admit_delay
+                and addr not in self.atomic_lines
+            )
+            if dut.o_coh_inval_valid.value and not inval_wait:
+                self._invalidate(self.open_slots[int(dut.o_coh_inval_slot.value)])
+            dut.i_coh_inval_done.value = int(
+                dut.o_coh_inval_valid.value and inval_wait >= self.inval_delay
+            )
             await RisingEdge(dut.i_clk)
             cycle += 1
             release = (
@@ -182,6 +219,7 @@ class LoadQueueStub:
                     and slot not in self.open_slots
                 )
                 if dut.i_coh_admit_ready.value:
+                    assert addr not in self.atomic_lines
                     self.open_slots[slot] = addr
                     self.admits.append(admit)
                     op.phase = "invalidate"
@@ -219,6 +257,7 @@ class LoadQueueStub:
 
     def stop(self) -> None:
         """Every accepted request has exactly one response and all writes released."""
+        assert not self.atomic_lines
         assert not self.live and not self.open_slots and self.release_due is None
         assert all(op.finish for op in self.history)
         writes = sum(op.write for op in self.history)

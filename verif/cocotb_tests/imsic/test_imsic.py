@@ -21,21 +21,23 @@ and *topei claims. Every cycle it compares each file's *ireg read, illegal
 flag and *topei with the cycle-level model in imsic_model.py, and after
 every clock edge both interrupt lines of every hart; the directed tests also
 check the values the AIA specification gives. A file reports *topei a cycle
-behind its registers, so the directed tests, like the CPU, leave a cycle
-after each write or claim; the random test does not, and the model checks
-every cycle of it. IMSIC_NUM_HARTS,
+behind its registers. The CPU-style sequences leave a cycle after each
+write or claim. The contention and random tests also drive adjacent
+accesses. The model checks every cycle. IMSIC_NUM_HARTS,
 IMSIC_NUM_IDS, IMSIC_APLIC_DELIVERY, IMSIC_M_BASE_ADDR and IMSIC_S_BASE_ADDR
 must match the -G parameters of the build (test_run_cocotb.py sets both).
 """
 
 import os
 import random
+from itertools import product
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.directed import CheckedBins
 from cocotb_tests.imsic.imsic_model import (
     EIDELIVERY,
     EIDELIVERY_APLIC,
@@ -947,3 +949,93 @@ async def test_refreshed_interrupt_priority(dut: Any) -> None:
     assert await b.claim(level, hart) == 0
     assert await b.read(level, hart, EIP0) == 0
     assert not b.line(level, hart)
+
+
+@cocotb.test()
+async def test_winner_contention(dut: Any) -> None:
+    """Time a decoded MSI around the exact pending bit cleared by a CSR or claim.
+
+    Keep a lower priority identity pending when possible. At equal threshold
+    the claim must be inert even though the EIP bit is still readable.
+    """
+    b = Bench(dut)
+    await b.start()
+    ids = sorted({1, NUM_IDS} | {i for i in range(1, NUM_IDS) if i % 64 in (0, 63)})
+    # The unit accepts a claim with an EIP set on the same edge. No MSI
+    # in this control, so a missing CSR set cannot hide behind the MSI.
+    races = [
+        (op, delay, be)
+        for op, delay, be in product(("claim", "clear"), (-1, 0, 1), (False, True))
+    ] + [("set-claim", 0, False)]
+    races += [(op, 0, be) for op in ("zero", "absent", "alias") for be in (False, True)]
+    # Cross the first and last transitions in every file. For the largest
+    # build also probe every interior word end with a late refresh, which
+    # exposes a one-cycle hole before the selected identity wins again.
+    ends = {1, 63, 64, NUM_IDS - 64, NUM_IDS - 63, NUM_IDS}
+    cases = list(product(FILES, sorted(ends.intersection(ids)), (False, True), races))
+    for file, i in product(FILES, ids):
+        if i not in ends:
+            cases.append((file, i, False, ("claim", 1, bool(i & 1))))
+    bins = CheckedBins("winner contention", cases)
+    bins.rng.shuffle(cases)
+    for file in FILES:
+        await b.deliver(*file)
+        await b.enable_all(*file)
+    for key in cases:
+        file, identity, masked, (op, delay, be) = key
+        level, hart = file
+        select = eip_select(identity)
+        bit = 1 << (identity % 64)
+        other = identity + 1 if identity < NUM_IDS else 0
+        await b.csrrw(*file, EITHRESHOLD, identity if masked else 0)
+        if other:
+            await b.csrrs(*file, eip_select(other), 1 << (other % 64))
+        await b.csrrs(*file, select, bit)
+        winner = 0 if masked else identity
+        await b.expect_topei(*file, winner)
+        assert b.line(*file) == int(not masked), key
+
+        page = (M_BASE if level == MACHINE else S_BASE) + hart * PAGE_BYTES
+        payload = {
+            "absent": NUM_IDS + 1,
+            "zero": 0,
+            "alias": (1 << ID_BITS) | identity,
+        }.get(op, identity)
+        msi = (page + SETEIPNUM_BE, byteswap32(payload)) if be else (page, payload)
+        action = CsrAccess(
+            select=select,
+            claim=op != "clear",
+            write=op in ("clear", "set-claim"),
+            keep=MASK64 ^ bit if op == "clear" else MASK64,
+            set_=bit if op == "set-claim" else 0,
+        )
+        # Decode takes one edge. delta=0 means MMIO at -1, file update
+        # at 0. Sample the immediate gap for a late refresh as well.
+        companion = 1 << (other % 64) if other and eip_select(other) == select else 0
+        cleared = op == "clear" or (not masked and op != "set-claim")
+        refresh = op in ("clear", "claim")
+        for edge in range(-2, 2):
+            write = msi if op != "set-claim" and edge == delay - 1 else None
+            access = action if edge == 0 else CsrAccess(select)
+            pending, top = (await b.cycle(write, {file: access}))[file]
+            if edge == 0:
+                assert (pending, top) == (bit | companion, topei_value(winner)), key
+                bins.accept(key)
+            if edge == 1:
+                gap = cleared and not (refresh and delay == 0)
+                assert pending == companion | (0 if gap else bit), key
+        await b.idle()
+        present = not cleared or (refresh and delay >= 0)
+        next_id = 0 if masked else (identity if present else other)
+        await b.expect_topei(*file, next_id)
+        assert b.line(*file) == int(bool(next_id)), key
+        if other:
+            assert await b.read(*file, eip_select(other)) & (1 << (other % 64)), key
+        bins.check(
+            key, await b.read(*file, select), companion | (bit if present else 0)
+        )
+        await b.csrrc(*file, select, bit)
+        if other:
+            await b.csrrc(*file, eip_select(other), 1 << (other % 64))
+        await b.expect_topei(*file, 0)
+    bins.finish()

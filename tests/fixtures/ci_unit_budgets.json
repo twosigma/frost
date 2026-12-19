@@ -67,6 +67,7 @@
     "backing_btb_four_way": 20,
     "branch_jump_unit": 15,
     "branch_resolution": 15,
+    "cache_dma_peer": 130,
     "cached_tier_adapter": 19,
     "cached_tier_adapter_split": 19,
     "cdb_arbiter": 18,
@@ -220,6 +221,7 @@
     "ex_comb_synthesizer": 15,
     "fence_i_pair_drain": 20,
     "fence_pair_drain": 500,
+    "fetch_dir_4b": 53,
     "fetch_parcel_queue": 60,
     "fetch_provider": 24,
     "fetch_provider_direct": 25,
@@ -257,6 +259,8 @@
     "frost_cache_l2_lines_waiters2": 73,
     "frost_cache_l2_lines_ways1": 61,
     "frost_cache_reorder": 22,
+    "frost_cache_sequences_32": 188,
+    "frost_cache_sequences_64": 512,
     "frost_cache_ways1": 18,
     "frost_cache_wide_addr": 59,
     "frost_cluster_memory": 55,
@@ -281,6 +285,7 @@
     "imsic_default": 18,
     "imsic_limits": 95,
     "imsic_predecode_alignment": 45,
+    "instruction_type_decoder": 62,
     "int_alu_shim": 30,
     "int_alu_shim_shift_hint": 28,
     "int_muldiv_shim": 22,
@@ -431,6 +436,12 @@
     "trap_unit": 17,
     "uart_mmio_repro": 1548,
     "uart_rx_backpressure": 29,
+    "vcu118_clock_100000000": 61,
+    "vcu118_clock_162500000": 64,
+    "vcu118_clock_200000000": 65,
+    "vcu118_clock_240000000": 68,
+    "vcu118_clock_250000000": 61,
+    "vcu118_clock_280000000": 69,
     "vcu118_ddr_init": 15,
     "vcu118_ddr_init_reset": 36,
     "vcu118_phy_mdio": 21,
@@ -530,6 +541,8 @@
     "vec_xbar": 19,
     "vec_xbar_512": 17,
     "walk_request_select": 25,
+    "x3_cpu_clock_gty_div1": 90,
+    "x3_cpu_clock_gty_div2": 83,
     "x3_ddr_init": 15,
     "x3_ddr_init_shallow": 15,
     "x3_ddr_init_two_beats": 14,
@@ -885,6 +898,114 @@
         "coherence_home_store_progress": 1935331328
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "99bb23d314e1c4929ea63e1dc2beebf83818491c",
+      "description": "Clean BRAM runs of the component cache and DMA peer benches in the pinned image with two compiler jobs, one simulation thread, seed 3731 and the compiler cache disabled. Both wall times include container startup, make clean, compilation and the full suite. Coverage includes line, branch, cover-point and toggle instrumentation. Peaks come from the container's cgroup memory.peak.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/cache/cache_dma_peer.sv": "e533801ca07b9191b1e0af0f948ca558efa9913f5fc44e1918b947cf880c769a",
+        "verif/cocotb_tests/cache/test_cache_dma_peer.py": "726730daf86418325b4dabdf16465d2bb08ccc5f5caceb106cc23d0eb5f760f8",
+        "verif/cocotb_tests/cache/test_frost_cache_dma.py": "27e12941178ed681cc36e84a3c302de683976230902d97a2bce61de81caf5002",
+        "verif/cocotb_tests/cache/test_frost_cache_sequences.py": "a2cfdab623e686cde055194289c92ea7d3350cfad3187a36c1ea278d6decbcf8"
+      },
+      "measured_seconds": {
+        "cache_dma_peer": 58.685,
+        "frost_cache_sequences_32": 85.059,
+        "frost_cache_sequences_64": 232.464
+      },
+      "standard_measured_seconds": {
+        "cache_dma_peer": 36.069,
+        "frost_cache_sequences_32": 43.653,
+        "frost_cache_sequences_64": 50.494
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "cache_dma_peer": 1155543040,
+        "frost_cache_sequences_32": 1516597248,
+        "frost_cache_sequences_64": 1622544384
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "cache_dma_peer": 681758720,
+        "frost_cache_sequences_32": 965730304,
+        "frost_cache_sequences_64": 1106018304
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "23d48b18b74203fc764230a953d2a86bb013e614",
+      "description": "Clean BRAM clock runs in the pinned image with two compiler jobs, one simulation thread, seed 3731 and the compiler cache disabled. Wall time includes container startup, make clean, compilation and simulation. Coverage includes line, branch, cover-point and full toggle instrumentation. Peaks use cgroup memory.peak. Each clock case reserves 1.6 GB to keep the 10 GB vector store bench alone.",
+      "test_source_sha256": {
+        "tests/fixtures/x3/BUFGCE_DIV.sv": "6328094da7d4df69682d26bf1fc03dcaf78147ff6251eb2aa0996a7bec86467a",
+        "verif/cocotb_tests/MMCME4_ADV.sv": "9e9a24a8e1c2cbb2e1ddea3833ae286782434e7368bc4e082a02084ad717a59b",
+        "verif/cocotb_tests/test_vcu118_clock.py": "7e26eff5db3e39792fda21c8b8af479cf7cfbe32bfa05849d2465803f790f6d6",
+        "verif/cocotb_tests/test_x3_cpu_clock_gty.py": "d392a9150166df4efd28ce9cf14de37fa7c42d29c3d39650f7e691455328f97b",
+        "verif/cocotb_tests/x3_cpu_clock_gty_wiz.sv": "583e0af5ab5e1fc5506c20f8dcf5fc8e19c405ae21cc577203aba1673305d357"
+      },
+      "measured_seconds": {
+        "vcu118_clock_100000000": 27.331,
+        "vcu118_clock_162500000": 28.811,
+        "vcu118_clock_200000000": 29.368,
+        "vcu118_clock_240000000": 30.669,
+        "vcu118_clock_250000000": 27.304,
+        "vcu118_clock_280000000": 31.128,
+        "x3_cpu_clock_gty_div1": 40.738,
+        "x3_cpu_clock_gty_div2": 37.347
+      },
+      "standard_measured_seconds": {
+        "vcu118_clock_100000000": 22.566,
+        "vcu118_clock_162500000": 25.32,
+        "vcu118_clock_200000000": 20.624,
+        "vcu118_clock_240000000": 22.826,
+        "vcu118_clock_250000000": 22.336,
+        "vcu118_clock_280000000": 20.896,
+        "x3_cpu_clock_gty_div1": 19.504,
+        "x3_cpu_clock_gty_div2": 22.564
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "vcu118_clock_100000000": 622350336,
+        "vcu118_clock_162500000": 732745728,
+        "vcu118_clock_200000000": 733159424,
+        "vcu118_clock_240000000": 674287616,
+        "vcu118_clock_250000000": 664461312,
+        "vcu118_clock_280000000": 693182464,
+        "x3_cpu_clock_gty_div1": 679444480,
+        "x3_cpu_clock_gty_div2": 734519296
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "vcu118_clock_100000000": 729919488,
+        "vcu118_clock_162500000": 714547200,
+        "vcu118_clock_200000000": 620261376,
+        "vcu118_clock_240000000": 665415680,
+        "vcu118_clock_250000000": 724021248,
+        "vcu118_clock_280000000": 619823104,
+        "x3_cpu_clock_gty_div1": 703270912,
+        "x3_cpu_clock_gty_div2": 732065792
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "23d48b18b74203fc764230a953d2a86bb013e614",
+      "description": "Clean BRAM builds in the pinned image with two compiler jobs, one simulator thread, seed 512911 and the compiler cache disabled. Wall times include container startup, make clean, compilation and the full bench. Coverage enables line, branch, cover-point and toggle instrumentation. Peaks use the container cgroup memory.peak.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/if_stage/branch_prediction/test_fetch_dir_4b.py": "1a4a01e44aa66d877e834f895cdb8dd23c63de5f8569feeb64dd4439515a93fa",
+        "verif/cocotb_tests/id_stage/test_instruction_type_decoder.py": "42de2684b298cd5e2497b3f6cbee7c0291d6e26e1339a572fbc59fd6aca5828b"
+      },
+      "measured_seconds": {
+        "fetch_dir_4b": 23.712,
+        "instruction_type_decoder": 28.105
+      },
+      "standard_measured_seconds": {
+        "fetch_dir_4b": 17.519,
+        "instruction_type_decoder": 22.835
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "fetch_dir_4b": 610201600,
+        "instruction_type_decoder": 642031616
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "fetch_dir_4b": 640122880,
+        "instruction_type_decoder": 631808000
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -981,7 +1102,7 @@
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 3394
+    "Unit Tests H": 4322
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1018,14 +1139,23 @@
     "cpu_top_memory_errors": 9000000000,
     "cpu_top_vec_ff_irq": 9000000000,
     "cpu_top_vector_store_routes": 10000000000,
+    "frost_cache_sequences_64": 1800000000,
     "memory_cdc_late_alias_core_reset": 8600000000,
     "perf_vector_and_store_accounting": 10500000000,
     "rs_reserve_one": 1700000000,
     "tomasulo_issue_default": 3800000000,
-    "tomasulo_issue_split": 3800000000
+    "tomasulo_issue_split": 3800000000,
+    "vcu118_clock_100000000": 1600000000,
+    "vcu118_clock_162500000": 1600000000,
+    "vcu118_clock_200000000": 1600000000,
+    "vcu118_clock_240000000": 1600000000,
+    "vcu118_clock_250000000": 1600000000,
+    "vcu118_clock_280000000": 1600000000,
+    "x3_cpu_clock_gty_div1": 1600000000,
+    "x3_cpu_clock_gty_div2": 1600000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, fetch_dir_4b and instruction_type_decoder, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1288,6 +1418,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "cache_dma_peer": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "cached_tier_adapter": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1448,6 +1582,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "fetch_dir_4b": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "fetch_parcel_queue": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1534,6 +1672,10 @@
     },
     "imsic_predecode_harness": {
       "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "instruction_type_decoder": {
+      "bytes": 1600000000,
       "source": "assumed"
     },
     "int_alu_shim": {

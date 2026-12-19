@@ -14,9 +14,12 @@
  *    limitations under the License.
  */
 
-// Digital clock boundaries for x3_frost. The test drives the oscillator and
-// the lock indication separately, leaving the board reference running.
-module IBUFDS (
+// The two boards share the input buffer and the free-running divider.
+// Termination and power settings have no digital effect.
+module IBUFDS #(
+    parameter string DIFF_TERM = "FALSE",
+    parameter string IBUF_LOW_PWR = "TRUE"
+) (
     input  logic I,
     IB,
     output logic O
@@ -39,6 +42,7 @@ module IBUFDS_GTE4 #(
   assign ODIV2 = O;
 endmodule
 
+// The X3 reset tests drive the oscillator and lock indication separately.
 module MMCME2_ADV #(
     parameter real CLKIN1_PERIOD = 0.0,
     parameter int DIVCLK_DIVIDE = 1,
@@ -61,7 +65,7 @@ module MMCME2_ADV #(
   assign LOCKED   = lock && !RST && !PWRDWN;
 endmodule
 
-// Only the non-inverted, always enabled 1, 2 and 4 configurations in x3_frost.
+// Only the non-inverted, always enabled 1, 2 and 4 configurations.
 module BUFGCE_DIV #(
     parameter int unsigned BUFGCE_DIVIDE = 1,
     parameter bit IS_CE_INVERTED = 0,

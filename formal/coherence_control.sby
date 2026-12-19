@@ -86,10 +86,11 @@ arm_select: prep -top coherent_atomic_select
 arm_pair: hierarchy -top coherent_atomic_select_formal
 arm_pair: script free_undefined.ys
 arm_pair: prep -flatten -top coherent_atomic_select_formal
-payload_wide: chparam -set WIDTH 74 coherence_c_payload
-payload: hierarchy -top coherence_c_payload
+payload: read -formal -sv coherence_c_payload_formal.sv
+payload_wide: chparam -set WIDTH 74 coherence_c_payload_formal
+payload: hierarchy -top coherence_c_payload_formal
 payload: script free_undefined.ys
-payload: prep -top coherence_c_payload
+payload: prep -top coherence_c_payload_formal
 arbiter: chparam -set WIDTH 12 -set PORTS 3 coherence_d_arbiter
 large_arbiter: chparam -set PORTS 24 coherence_d_arbiter
 held_arbiter: chparam -set HOLD_VALID 1 coherence_d_arbiter
@@ -146,8 +147,8 @@ credit: prep -top coherence_miss_credit
 arm_select: select -assert-count 2 t:$check r:FLAVOR=assert %i
 arm_pair: select -assert-count 29 t:$check r:FLAVOR=assert %i
 arm_pair: select -assert-count 4 t:$check r:FLAVOR=cover %i
-coh_c_payload_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
-coh_c_payload_wide_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
+coh_c_payload_prove: select -assert-count 5 t:$check r:FLAVOR=assert %i
+coh_c_payload_wide_prove: select -assert-count 5 t:$check r:FLAVOR=assert %i
 coh_read_flags_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
 coh_read_owners1_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
 coh_read_owners3_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
@@ -165,6 +166,7 @@ select: select -assert-count 4 t:$check r:FLAVOR=assert %i
 grant_select: select -assert-count 5 t:$check r:FLAVOR=assert %i
 
 [files]
+coherence_c_payload_formal.sv
 coherent_atomic_select_formal.sv
 ../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/coherent_atomic_select.sv
 ../hw/rtl/lib/cache/coherence_c_payload.sv
