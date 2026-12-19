@@ -254,7 +254,8 @@ module coherence_l1d #(
   logic active;
   logic [7:0] rd_valid_q, rd_ready_q, rd_miss_q;
   logic [ADDR_WIDTH-1:0] rd_addr_q[8];
-  logic [1:0] rd_kind_q[8];
+  // Keep the late read allocation on the data path of the kind copy.
+  (* extract_enable = "no" *) logic [1:0] rd_kind_q[8];
   logic [1:0] rd_buffered_kind[8];
   logic [2:0] rd_size_q[8];
   logic [TAG_BITS-1:0] rd_tag_q[8];
@@ -628,7 +629,7 @@ module coherence_l1d #(
       grant_bypass, single_demand_grant, rd_all_owned;
   (* keep = "true" *) logic grant_bypass_ep_any, grant_bypass_ctx;
   (* keep = "true" *) logic [EpSlots-1:0] bypass_ep_win;
-  logic [EpSlots-1:0] ep_bypass_ready, demand_grant_mask, bypass_lower_offer;
+  logic [EpSlots-1:0] ep_bypass_ready, demand_grant_mask;
   logic [1:0] ep_grant_offset[EpSlots], grant_word_offset;
   logic [63:0] grant_word, bypass_data;
   logic [2:0] hit_read_slot, bypass_id_local, bypass_slot, bypass_id;
@@ -701,10 +702,11 @@ module coherence_l1d #(
     // (READ_KIND_PROOF), which compares rd_kind_q with it.
     assign {rd_addr_q[slot], rd_buffered_kind[slot], rd_size_q[slot], rd_tag_q[slot]} =
         rd_payload_flat[slot*ReadPayloadWidth+:ReadPayloadWidth];
+    (* keep = "true" *) wire slot_open;
+    assign slot_open = !rd_valid_q[slot] && i_read_id == 3'(slot);
     always_ff @(posedge i_clk) begin
       if (i_rst) rd_kind_q[slot] <= ReadLoad;
-      else if (i_read_valid && !rd_valid_q[slot] && i_read_id == 3'(slot))
-        rd_kind_q[slot] <= i_read_kind;
+      else if (i_read_valid && slot_open) rd_kind_q[slot] <= i_read_kind;
     end
   end
 `ifdef READ_KIND_PROOF
@@ -2106,20 +2108,17 @@ module coherence_l1d #(
     grant = pick_onehot[0] ? ep_grant[0] : grant_other;
   end
   // Answer an ordinary-load grant on acceptance when every valid read has an
-  // endpoint owner and no other demand grant is queued. Evaluate priority
-  // directly from grant_offer so bypass selection stays parallel to grant_select.
+  // endpoint owner and no other demand grant is queued. Use the same
+  // nonzero priority as the grant packet, before credit qualification.
   assign demand_grant_mask = ep_grant_valid & ~ep_store & ~ld_prefetch_q;
   assign single_demand_grant = (demand_grant_mask & (demand_grant_mask - EpSlots'(1))) == '0;
   assign rd_all_owned = (rd_valid_q & ~rd_owned_q) == '0;
   always_comb begin
-    bypass_lower_offer = '0;
     bypass_ep_win = '0;
     bypass_slot = '0;
     grant_word_offset = '0;
     for (int ep = 1; ep < MISSES; ep++) begin
-      for (int k = 1; k < ep; k++) bypass_lower_offer[ep] |= grant_offer[k];
-      bypass_ep_win[ep] = grant_offer[ep] && ep_bypass_ready[ep] &&
-          !bypass_lower_offer[ep];
+      bypass_ep_win[ep] = grant_other_first[ep] && ep_bypass_ready[ep];
       if (bypass_ep_win[ep]) begin
         bypass_slot |= ld_read_q[ep];
         grant_word_offset |= ep_grant_offset[ep];
@@ -2728,9 +2727,13 @@ module coherence_l1d #(
     freeze_store_full_q <= (operation_q == TwinOp ||
         (operation_q == GrantOp && selected_grant_store)) &&
         store_full[store_head_index];
-  assign eviction_update = phase_q == Freeze && freeze_store_full_q &&
-      rd_valid_q == '0 && wb_freeze_ready[freeze_slot_q];
-  assign array_update_phase = phase_q == Update || eviction_update;
+  // Prepare eligibility independently of the selected put's ready signal.
+  (* keep = "true" *) wire freeze_can_fuse;
+  (* keep = "true" *) wire in_update;
+  assign freeze_can_fuse = phase_q == Freeze && freeze_store_full_q && rd_valid_q == '0;
+  assign in_update = phase_q == Update;
+  assign eviction_update = freeze_can_fuse && wb_freeze_ready[freeze_slot_q];
+  assign array_update_phase = in_update || eviction_update;
 `ifndef SYNTHESIS
 `ifndef FORMAL
   always_ff @(posedge i_clk) begin
@@ -3119,6 +3122,18 @@ module coherence_l1d #(
   end
   assign look_youngest = store_head_index + StoreIdxBits'(store_count) - StoreIdxBits'(1);
   assign look_penultimate = store_head_index + StoreIdxBits'(store_count) - StoreIdxBits'(2);
+  // Resolve older conflicts in parallel with the local gather and twin checks.
+  wire [STORE_RECORDS-1:0] look_older_conflict;
+  for (genvar slot = 0; slot < STORE_RECORDS; slot++) begin : gen_look_conflict
+    wire conflict = |(store_valid & look_older[slot] & look_pair_conflict_q[slot]);
+    if (MISSES >= 3) begin : gen_lookahead
+      (* keep = "true" *) wire resolved;
+      assign resolved = conflict;
+      assign look_older_conflict[slot] = resolved;
+    end else begin : gen_direct
+      assign look_older_conflict[slot] = conflict;
+    end
+  end
   always_comb begin
     borrowed_live = borrowed_full_q;
     look_blocked = store_acquired | store_checked_q | ~store_valid | look_owner_conflict_q;
@@ -3157,8 +3172,7 @@ module coherence_l1d #(
     if (!look_snapshot_valid_q) look_blocked = '1;
     look_other_gathering = 1'b0;
     for (int slot = 0; slot < STORE_RECORDS; slot++) begin
-      if (|(store_valid & look_older[slot] & look_pair_conflict_q[slot]))
-        look_blocked[slot] = 1'b1;
+      if (look_older_conflict[slot]) look_blocked[slot] = 1'b1;
       look_candidate[slot] = !look_blocked[slot] && StoreIdxBits'(slot) != store_head_index;
       // A gathering independent row has priority over a sibling. Match the
       // two ages in the non-head window before decoding the wrapped slot.
@@ -3180,13 +3194,39 @@ module coherence_l1d #(
     look_found = (|look_other) || (!look_other_gathering && (|look_candidate));
     look_pick = (|look_other) ? look_oldest_other : (look_other_gathering ? '0 : look_oldest);
     look_index = '0;
-    look_addr = look_found ? '0 : store_addr[0];
     for (int slot = 0; slot < STORE_RECORDS; slot++) begin
-      if (look_pick[slot]) begin
-        look_index |= StoreIdxBits'(slot);
-        look_addr |= store_addr[slot];
+      if (look_pick[slot]) look_index |= StoreIdxBits'(slot);
+    end
+  end
+
+  // Gather at most three records per part. A procedural test ignores unknown
+  // picks. Any asserted pick implies look_found, even with unknown peers.
+  wire [ADDR_WIDTH-1:0] look_addr_part [SbBlockGroups];
+  for (genvar grp = 0; grp < SbBlockGroups; grp++) begin : gen_look_addr_part
+    localparam int unsigned First = 3 * grp;
+    localparam int unsigned Stop = First + 3 < STORE_RECORDS ? First + 3 : STORE_RECORDS;
+    logic [ADDR_WIDTH-1:0] part;
+    always_comb begin
+      part = '0;
+      for (int unsigned slot = First; slot < Stop; slot++) begin
+        if (look_pick[slot]) part |= store_addr[slot];
       end
     end
+    if (MISSES >= 3) begin : gen_lookahead
+      (* keep = "true" *) wire [ADDR_WIDTH-1:0] selected;
+      assign selected = part;
+      assign look_addr_part[grp] = selected;
+    end else begin : gen_direct
+      assign look_addr_part[grp] = part;
+    end
+  end
+  logic [ADDR_WIDTH-1:0] look_picked_addr;
+  always_comb begin
+    look_picked_addr = '0;
+    for (int grp = 0; grp < SbBlockGroups; grp++) look_picked_addr |= look_addr_part[grp];
+    // With no definite pick the selected sum is zero. Preserve the original
+    // conditional merge with record zero when look_found is unknown.
+    look_addr = look_found ? look_picked_addr : store_addr[0];
   end
   assign look_available = MISSES >= 3 && look_valid_q && !borrowed_live &&
       !borrowed_load_wait_q && load_ep_free &&
