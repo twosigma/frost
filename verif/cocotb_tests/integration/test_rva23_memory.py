@@ -14,8 +14,9 @@
 
 """FROST companions for the RVA23 cached memory properties.
 
-Run ./scripts/frost.py cocotb rva23_cached_memory for all five tests.
-Select one with --testcase and its lowercase extension name. cpu_top boots
+Run ./scripts/frost.py cocotb rva23_cached_memory for all seven tests.
+Select one with --testcase and its lowercase extension name, or use
+--testcase 'test_byte_.*' for the two directed byte matrices. cpu_top boots
 from cached DDR backed by the integration bench's sparse AXI memory. All
 instructions use the real fetch path, including the short programs below.
 """
@@ -28,6 +29,7 @@ import cocotb
 
 from testrig import atomics, cmo, mmu
 
+from cocotb_tests.byte_coverage import Cases
 from cocotb_tests.cache.test_coherence_home import unpack
 from cocotb_tests.integration import rva23_memory as ref
 from cocotb_tests.integration.test_coherent_cpu_faults import System, literal
@@ -570,3 +572,255 @@ async def ziccamoa(dut: Any) -> None:
         for amo_first in (False, True)
     }
     assert writer_orders == expected, expected - writer_orders
+
+
+class AtomicEffects:
+    """Observe atomic writes at launch and array acceptance, including no-ops."""
+
+    def __init__(self, machine: Machine) -> None:
+        """Attach before reset release and keep observing through DMA readback."""
+        self.machine = machine
+        self.launches: list[tuple[int, int, int, int]] = []
+        self.installs: list[tuple[int, int, int, bytes]] = []
+        self.cycles: list[int] = []
+        self.reservations: set[tuple[int, int]] = set()
+        self.cuts = 0
+        machine.watch = self.sample
+
+    def sample(self) -> None:
+        """Check active lanes even when a later retry writes the same address."""
+        s = self.machine
+        c = s.cache.l1d
+        if s.lq.o_reservation_valid.value:
+            self.reservations.add(
+                (
+                    int(s.lq.o_reservation_addr.value),
+                    1 << int(s.lq.o_reservation_size.value),
+                )
+            )
+        self.cuts += int(s.lq.coh_reservation_inval.value)
+        if c.i_write_atomic.value and c.i_write_mask.value:
+            self.cycles.append(s.cycle)
+            self.launches.append(
+                (
+                    int(c.i_write_tag.value),
+                    int(c.i_address.value),
+                    int(c.i_write_mask.value),
+                    int(c.i_write_data.value),
+                )
+            )
+        if c.array.update_fire.value and int(c.operation_q.value) == 5:  # AtomicWriteOp
+            addr = int(c.atomic_addr_q.value)
+            mask = int(c.atomic_mask_q.value)
+            assert int(c.array.i_update_addr.value) // 32 == addr // 32
+            assert int(c.array.i_update_mask.value) & mask == mask
+            self.installs.append(
+                (
+                    int(c.atomic_tag_q.value),
+                    addr,
+                    mask,
+                    int(c.array.i_update_data.value).to_bytes(32, "little"),
+                )
+            )
+
+    def check(self, writes: list[tuple[int, int, int, bytes]]) -> None:
+        """Compare both ports with the straight-line program's ordered updates."""
+        assert len(self.launches) == len(self.installs) == len(writes), (
+            self.launches,
+            self.installs,
+            writes,
+        )
+        for launch, install, (pc, addr, width, sector) in zip(
+            self.launches, self.installs, writes
+        ):
+            tag = ((pc - BOOT) // 4) % 32
+            mask = (1 << width) - 1
+            assert launch[:3] == (tag, addr, mask << (addr % 8)), (launch, pc)
+            lane = addr % 32
+            beat = launch[3].to_bytes(8, "little")
+            assert beat[addr % 8 : addr % 8 + width] == sector[lane : lane + width]
+            assert install == (tag, addr, mask << lane, sector), (install, pc, sector)
+
+
+@cocotb.test()
+async def test_byte_reservation_reuse(dut: Any) -> None:
+    """Cross LR and SC order bits with address changes, stores and coherent cuts."""
+    cases = Cases(
+        dut,
+        "reservation",
+        (
+            (width, lane, delta, lr_order, sc_order, event)
+            for width, lane in ((4, 0), (4, 4), (8, 0))
+            for delta in (0, 4, 8, 32, 64)
+            if delta != 4 or width == 4
+            for lr_order in range(4)
+            for sc_order in range(4)
+            for event in ("none", "store", "snoop", "sibling")
+            if event != "sibling" or delta == 0
+        ),
+    )
+    base = 0x82000140
+    wins = 0
+    for key in cases.order:
+        width, lane, delta, lr_order, sc_order, event = key
+        s = Machine(dut)
+        effects = AtomicEffects(s)
+        image = bytearray(cases.rng.randbytes(96))
+        s.seed(base, image)
+        address = base + lane
+        target = base + (lane ^ delta)
+        size = 2 if width == 4 else 3
+        change = 32 if event == "sibling" else 0
+        byte = image[change] ^ 255
+        body = literal(4, address) + [
+            addi(9, 4, target - address),
+            addi(7, 0, -103),
+            addi(10, 0, 251),
+            addi(11, 0, 79),
+            addi(12, 0, byte),
+        ]
+        dma = event in ("snoop", "sibling")
+        if dma:
+            # Stop fetch at the SC, leaving no instruction between LR and SC.
+            body += [addi(0, 0, 0)] * (15 - len(body))
+            s.hold_read = BOOT + 64
+        lr_pc = BOOT + 4 * len(body)
+        lr = atomics.lr(5, 4, width, lr_order >> 1, lr_order & 1).word
+        body.append(lr)
+        if event == "store":
+            body.append(store(12, 4, -lane, 0))
+        sc_pc = BOOT + 4 * len(body)
+        body += [
+            atomics.sc(6, 7, 9, width, sc_order >> 1, sc_order & 1).word,
+            # Neither success nor failure may leave the original LR usable.
+            atomics.sc(13, 10, 4, width).word,
+            lr,
+            atomics.sc(14, 11, 4, width, sc_order >> 1, sc_order & 1).word,
+            load(15, 4, 0, size),
+        ]
+        await s.start(body)
+        if dma:
+            await s.wait_for(lambda: s.held_read is not None and bool(s.retired[lr_pc]))
+            assert s.lq.o_reservation_valid.value
+            await s.dma(base + change, byte)
+            assert not s.retired[sc_pc]
+            assert bool(s.lq.o_reservation_valid.value) == (event == "sibling"), key
+            s.release()
+        await s.finish()
+        assert effects.reservations == {(address, width)}, key
+        assert effects.cuts == int(event == "snoop"), key
+        old = int.from_bytes(image[lane : lane + width], "little")
+        assert s.result(lr_pc, 5) == ref.extend(old, width), key
+        status = s.result(sc_pc, 6)
+        cases.accept(key)
+        # This implementation matches exact PA and width, and cancels on
+        # any write to the reserved 32-byte sector. A quiescent retry wins.
+        allowed = {1} if delta or event in ("store", "snoop") else {0}
+        assert status in allowed and s.result(sc_pc + 4, 13) == 1, (key, status)
+        writes = []
+        if event != "none":
+            image[change] = byte
+        if status == 0:
+            wins += 1
+            image[lane : lane + width] = (-103).to_bytes(width, "little", signed=True)
+            writes.append((sc_pc, address, width, bytes(image[:32])))
+        prior = int.from_bytes(image[lane : lane + width], "little")
+        assert s.result(sc_pc + 8, 5) == ref.extend(prior, width), key
+        assert s.result(sc_pc + 12, 14) == 0, key
+        image[lane : lane + width] = (79).to_bytes(width, "little")
+        writes.append((sc_pc + 12, address, width, bytes(image[:32])))
+        assert s.result(sc_pc + 16, 15) == 79, key
+        assert not s.lq.o_reservation_valid.value
+        assert await s.readback(base, len(image)) == image, key
+        effects.check(writes)
+        cases.check(key)
+        if len(cases.checked) % 120 == 0:
+            dut._log.info("LR/SC scenarios checked=%d", len(cases.checked))
+    assert wins == 96
+    dut._log.info(
+        "SC first successes=%d failed reuses=%d retries=%d",
+        wins,
+        len(cases.checked),
+        len(cases.checked),
+    )
+    cases.finish(720)
+
+
+@cocotb.test()
+async def test_byte_amo_relations(dut: Any) -> None:
+    """Hold a dependent observation behind a stall while DMA contends for the AMO."""
+    cases = Cases(
+        dut,
+        "AMO",
+        (
+            (op, width, lane, relation)
+            for op in ref.AMO_OPS
+            for width, lane in ((4, 0), (4, 4), (8, 0))
+            for relation in ("equal", "lt", "gt", "plus", "minus", "max", "min")
+        ),
+    )
+    base = 0x82000140
+    for key in cases.order:
+        op, width, lane, relation = key
+        s = Machine(dut)
+        effects = AtomicEffects(s)
+        address = base + lane
+        sign = 1 << (8 * width - 1)
+        mask = 2 * sign - 1
+        equal = cases.rng.randrange(sign, mask)
+        old, operand = {
+            "equal": (equal, equal),
+            "lt": (sign, sign - 1),
+            "gt": (sign - 1, sign),
+            "plus": (mask, 1),
+            "minus": (0, mask),
+            "max": (sign - 1, 1),
+            "min": (sign, mask),
+        }[relation]
+        data = bytearray(cases.rng.randbytes(32))
+        data[lane : lane + width] = old.to_bytes(width, "little")
+        s.seed(base, data)
+        arg = operand | (cases.rng.getrandbits(32) << 32 if width == 4 else 0)
+        body = literal(4, address) + literal(7, arg) + [0x40000937]  # x18 = DONE
+        pc = BOOT + 4 * len(body)
+        body += [
+            atomics.amo(op, 6, 7, 4, width, aq=1, rl=1).word,
+            load(17, 18, 0, 3),
+            FENCE,
+            load(8, 4, -lane, 3),
+        ]
+        new = ref.amo_result(op, width, old, operand)
+        data[lane : lane + width] = new.to_bytes(width, "little")
+        s.hold_read = DONE
+        await s.start(body)
+        c = s.cache
+        await s.wait_for(
+            lambda: bool(c.i_read_valid.value) and int(c.i_read_kind.value) == 2
+        )
+        assert (
+            int(c.i_address.value) == address and 1 << int(c.i_read_size.value) == width
+        )
+        ident = int(c.i_read_id.value)
+        await s.step()
+        await s.wait_for(
+            lambda: bool(c.o_read_valid.value) and int(c.o_read_id.value) == ident
+        )
+        # Start DMA after the AMO has acquired the sector and before it
+        # presents any write. The snapshot must see the new generation.
+        assert c.o_atomic_live.value and not effects.launches
+        snapshot = await s.dma(base)
+        assert len(s.dma_accepts) == 1 and s.dma_accepts[0] < effects.cycles[0], key
+        cases.accept(key)
+        assert snapshot.to_bytes(32, "little") == data, key
+        await s.wait_for(lambda: s.held_read is not None)
+        for _ in range(cases.rng.randint(3, 9)):
+            await s.step()
+            assert not s.retired[pc + 12]
+        s.release()
+        await s.finish()
+        assert s.result(pc, 6) == ref.extend(old, width), key
+        assert s.result(pc + 12, 8) == int.from_bytes(data[:8], "little"), key
+        assert await s.readback(base, 32) == data, key
+        effects.check([(pc, address, width, bytes(data))])
+        cases.check(key)
+    cases.finish(189)

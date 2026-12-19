@@ -4455,7 +4455,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Load-queue request ownership, completion, fault progress during cached replies, "
             "atomic ordering, flush on all capture copies, late replies after slot release "
             "and reuse, store-word overlap, stale-fill exclusion "
-            "and older-vector NC/IO alias holds"
+            "and older-vector NC/IO alias holds, plus every integer load lane through misses, hits and stalls"
         ),
     ),
     "load_queue_no_prepare_busy": CocotbRunConfig(
@@ -4474,7 +4474,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "load_queue_sq_forward": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
-        description="Load-queue behavior with store-to-load forwarding enabled",
+        description="Load-queue behavior with store-to-load forwarding enabled for every integer size, lane and extension",
         verilator_extra_args=("-GENABLE_SQ_FORWARD_FAST_PATH=1",),
         extra_env=(("FROST_TEST_SQ_FORWARD_FAST_PATH", "1"),),
     ),
@@ -4568,7 +4568,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="store_wbuf",
         description="Post-commit write buffer byte reuse, merging, overlapping and delayed "
         "drains, aged drain under load pressure, SQ cursor priority, forwarding and "
-        "per-byte order against a byte model",
+        "per-byte order against a byte model, including overlapping hot beats through refill",
         verilator_extra_args=("--assert",),
     ),
     "store_queue_axi": CocotbRunConfig(
@@ -5689,7 +5689,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "X3 cached DDR profile companions for Zic64b, Ziccif, Ziccrse, "
-            "Ziccamoa and Za64rs with coherent DMA (CLI only)"
+            "Ziccamoa and Za64rs with coherent DMA, LR/SC reuse and contended AMO operand pairs (CLI only)"
         ),
         include_in_pytest=False,
         verilator_extra_args=(
@@ -5827,7 +5827,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GADDR_WIDTH=56"),
         python_test_module="cocotb_tests.cache.test_coherence_read_stream",
         hdl_toplevel_module="coherence_read_stream",
-        description="Three-miss stream confirmation, isolated record pairs, bounded look-ahead and cancellation",
+        description="Three-miss stream confirmation, isolated record pairs, bounded look-ahead and cancellation at page replacement",
     ),
     "coherence_l1d_grant_pressure": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GCACHE_BYTES=4096", "-GMISSES=4"),
@@ -6622,7 +6622,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Independent completions, parallel way reads, dispatch-cycle lookup "
             "offers, dirty recalls across hashed collisions, way pins, victim locks, "
             "prefetches, grants forwarded from fills, CMO ordering between DMA "
-            "readers, and streaming placement under overlapping sector pins"
+            "readers, streaming placement under overlapping sector pins and mixed-ID byte visibility"
         ),
         verilator_extra_args=(
             "--assert",
@@ -7839,7 +7839,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Misaligned-access engine against a reference: traps and failing sector addresses, "
             "split sector requests and backpressure, terminal ordering, writebacks, stored bytes "
-            "and concurrent hart stop with write failure"
+            "and concurrent hart stop with write failure, plus every sector, line and page split distance"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -7854,7 +7854,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ptw",
         description=(
             "Walk-cache hits, discards and Svvptc-permitted page-table changes "
-            "against a reference Sv39 walk, including Svnapot and Svpbmt encodings"
+            "against a reference Sv39 walk, including endpoint PTEs, Svnapot and Svpbmt encodings"
         ),
     ),
     "l2tlb": CocotbRunConfig(
@@ -7862,7 +7862,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="l2tlb",
         description=(
             "Second-level TLB: ASID and global entries, superpages, every SFENCE.VMA "
-            "form, 512-page and 32-superpage residency and a random run against a reference"
+            "form, 512-page and 32-superpage residency, a random run against a reference and high-PPN endpoint retries"
         ),
     ),
     "soc_vcu118": CocotbRunConfig(
@@ -8125,7 +8125,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="axi_coherent_bridge",
             description=(
                 f"AXI4 bursts of every type, size and alignment become coherent line "
-                f"requests{note} with exact segment order, active bytes, allocation hints, errors and reset"
+                f"requests{note} with exact segment order, active bytes, allocation hints, errors, reset and same-ID page-end recovery"
             ),
             verilator_extra_args=args,
         )
@@ -8142,7 +8142,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "cocotb_tests.axi.test_coherent_axi_ingress"
             ),
             hdl_toplevel_module="coherent_axi_test_harness",
-            description=f"AXI bursts through {slots} coherent credits, ordered segments, held offers, response deadlines, release before B and reset",
+            description=f"AXI bursts through {slots} coherent credits, ordered segments, held offers, response deadlines, release before B, reset and same-ID page-end recovery",
             extra_env=(
                 ("FROST_INGRESS_SLOTS", str(slots)),
                 ("FROST_AXI_LINE_IDS", str(slots)),
