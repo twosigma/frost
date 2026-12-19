@@ -635,6 +635,10 @@ The real-memory RVFI fixture joins the low BRAM and cached responses the
 same way. The directed `hart_mixed_page_word1` and
 `presenter_mixed_page_word1` tests check both directions, including loops
 from a spanning branch at `…ffa` or a compressed branch at `…ffc` back to `…ff4`.
+For the compressed branch, the first fall-through at `…000` needs a new key.
+The next seven reuse that page. The port change still holds instruction
+delivery on every exit. If a speculative backedge reaches `…ffc` again,
+the final redirect to `…ffe` must capture the new starting parcel.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
 boundary (`FETCH_LINE_BYTES`). A provider may fill or prefetch only its
