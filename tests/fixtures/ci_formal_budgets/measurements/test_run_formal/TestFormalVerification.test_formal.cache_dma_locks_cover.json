@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_dma_locks_cover]": {
+    "seconds": 5,
+    "source": "local-cache-sequencers"
+  }
+}

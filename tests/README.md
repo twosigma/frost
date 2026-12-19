@@ -850,6 +850,41 @@ drains. The cluster combining case holds
 a store grant and checks the performance events and data for two stores
 that combine behind it.
 
+The component cache suites run without an application. Select a full suite
+by key. The runner checks that every required case ran, so omit `--testcase`.
+
+```sh
+./scripts/frost.py cocotb frost_cache_sequences_32
+./scripts/frost.py cocotb frost_cache_sequences_64
+./scripts/frost.py cocotb cache_dma_peer
+```
+
+Both `frost_cache_sequences_*` keys use `frost_cache_test_harness` with
+32-byte L1 lines, direct-mapped L1D, two prefetch IDs and reordered DDR
+responses (seed 3731). The suffix selects the L2 line size in bytes.
+
+* `test_cluster_prefetch_reorder` checks concurrent L1D, L1I, walk, DMA
+  and prefetch requests by ID against a byte image. It requires an actual
+  out-of-order fill and checks the masked update after a fence.
+* `test_maintenance_last_fill` holds a dirty maintenance writeback behind
+  the final instruction fill of its L2 line and checks each sector afterward.
+* `test_hart_dirty_eviction` swaps the walker and DMA probe targets during
+  eviction. It checks walker priority, dirty writeback data and completion,
+  probe acknowledgements, releases and requester IDs.
+* `test_dma_line_hold` uses the DMA fixture's line-aware load queue. It
+  delays invalidate-done by 24 cycles and checks replay, LR cancellation
+  and exclusion of matching atomics until the release after L2 acceptance.
+
+`cache_dma_peer` connects the DMA sequencer directly to the load queue,
+`lq_coherence_port` and `sc_pending_unit`. The bench drives dispatch, the
+probe responder and memory. `test_dma_atomic_windows` holds an older AMO
+or successful SC while a different line proceeds. Admission reserves the
+line before the probe. `test_dma_admit_inval_release_same_line` checks the
+exact replay mask and cancellation of a matching LR before the DMA write
+can enter L2. `test_dma_late_reply` checks that a stale reply cannot refill
+L0 and that a new LR or AMO waits for release. This pairing exercises the
+component interface independently of the CPU's home-based coherence path.
+
 `coherence_full_line_pressure` delays one store miss that will replace a
 dirty upper sector. Eight consecutive stores to the original block acquire
 both sectors on a borrowed endpoint. The control returns the miss at
@@ -5824,8 +5859,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 517 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E, six each in F and G and one in H. A includes `debug_conformance`,
+The eight jobs run 521 benches, with 248 in A, 197 in B, 25 in C,
+19 in D, 15 in E, six each in F and G and five in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -5855,15 +5890,18 @@ coverage uploads).
 For each four-way C0 bench, the fast tests check the rounded allowance
 using the latest standard and coverage measurements for that bench.
 
-Unit Tests H runs `cpu_top_vector_store_routes` and
-`coherence_home_store_progress`. The vector store bench's clean coverage run
-took 1,046.36 seconds (standard run 279.12 seconds) and peaked at 8.37 GB of
-cgroup memory, with a 2,302-second allowance and a 10 GB memory estimate.
-The home progress bench took 223.59 seconds with full coverage and 88.71
-seconds in a standard run. It peaked at 2.87 GB, with a 492-second
-allowance and a 3.5 GB memory estimate. The shard memory budget schedules
-the two benches serially. The plan totals 3,394 seconds including setup
-and coverage uploads.
+Unit Tests H runs five benches with three workers. The 11.5 GB memory
+budget schedules the vector store bench alone. The other four can share
+workers within the cap. The plan totals 3,966 seconds including setup
+and coverage uploads. Clean BRAM measurements and allowances are below.
+
+| Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `cpu_top_vector_store_routes` | 279.12 | 1,046.36 | 8.37 | 2,302 | 10.0 |
+| `coherence_home_store_progress` | 88.71 | 223.59 | 2.87 | 492 | 3.5 |
+| `cache_dma_peer` | 36.07 | 58.69 | 1.16 | 130 | 1.6 |
+| `frost_cache_sequences_32` | 43.65 | 85.06 | 1.52 | 188 | 1.6 |
+| `frost_cache_sequences_64` | 50.49 | 232.46 | 1.62 | 512 | 1.8 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

@@ -117,6 +117,13 @@ else ifeq ($(TOPLEVEL),fu_cdb_adapter)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.f
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),cache_dma_peer)
+COMPILE_ARGS := \
+        -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.f \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/atomics/sc_pending_unit.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/coherence/lq_coherence_port.sv \
+        $(ROOT)/hw/rtl/lib/cache/dma_coherence_sequencer.sv
+VERILOG_SOURCES := $(ROOT)/verif/cocotb_tests/cache/cache_dma_peer.sv
 else ifeq ($(TOPLEVEL),load_queue)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.f

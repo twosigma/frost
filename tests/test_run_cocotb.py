@@ -6734,9 +6734,54 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Overlapping cache requests with out-of-order DDR responses",
         verilator_extra_args=("-GMEM_REORDER=1",),
     ),
-    # DMA coherence: the fourth (DMA) upstream port through the coherence
-    # sequencer, with the bench playing the load queue's admit/inval/release
-    # handshake. In-order and out-of-order DDR completion.
+    # Both L2 widths share the component fixture. Two prefetch IDs compete
+    # with DMA while L1D, L1I and walker requests are outstanding.
+    **{
+        f"frost_cache_sequences_{width}": CocotbRunConfig(
+            python_test_module="cocotb_tests.cache.test_frost_cache_sequences",
+            hdl_toplevel_module="frost_cache_test_harness",
+            description=(
+                f"Probe arbitration, line holds, prefetch and reordered fills with {width}-byte L2 lines"
+            ),
+            unit_shard="h",
+            verilator_extra_args=(
+                "--assert",
+                f"-GL2_LINE_BYTES={width}",
+                "-GL1D_WAYS=1",
+                "-GUP_ID_BITS=4",
+                "-GL2_NUM_MSHR=8",
+                "-GL2_NUM_WAITERS=2",
+                "-GL2_PREFETCH=1",
+                "-GL2_PREFETCH_DISTANCE=2",
+                "-GL2_PREFETCH_INFLIGHT=2",
+                "-GMEM_LATENCY=32",
+                "-GMEM_LATENCY_JITTER=47",
+                "-GMEM_REORDER=1",
+            ),
+            extra_env=(("FROST_DDR_MODEL_SEED", "3731"),),
+            required_cases=(
+                "test_cluster_prefetch_reorder",
+                "test_maintenance_last_fill",
+                "test_hart_dirty_eviction",
+                "test_dma_line_hold",
+            ),
+        )
+        for width in (32, 64)
+    },
+    "cache_dma_peer": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_cache_dma_peer",
+        hdl_toplevel_module="cache_dma_peer",
+        description="DMA admission, replay and reservation cancellation with the LQ and SC unit",
+        unit_shard="h",
+        verilator_extra_args=("--assert",),
+        required_cases=(
+            "test_dma_admit_inval_release_same_line",
+            "test_dma_atomic_windows",
+            "test_dma_late_reply",
+        ),
+    ),
+    # The component DMA suites model per-line LQ admission, invalidation
+    # and release at the boundary of the real cache hierarchy.
     "frost_cache_dma": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache_dma",
         hdl_toplevel_module="frost_cache_test_harness",

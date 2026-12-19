@@ -3252,6 +3252,8 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherent_l0` | Unrestricted next valid-state equality for `coherent_l0_flags` across fills, store updates, and word, line, and block invalidations at 128 (`coh_l0_flags_prove`) and 256 (`coh_l0_flags256_prove`) entries, proved at depth 1 with no assumptions |
 | `cache_way_choice` | In any register state of a 256-byte, 4-way `frost_cache` with 8-byte lines: an allocation that completes takes a way outside the tag stage's ownership mask (built from its registered set matches; simulation checks allocations against the miss slots themselves), the completion that one-cycle tags factor by the compare's outcome equals its reference form, a lone hit names its way, the way an access touches is never the next pseudo-LRU victim, and the victim walk restricted to the unowned ways picks one of them, the pseudo-LRU way whenever that one is unowned. Also runs direct-mapped and with delayed UltraRAM tags. The checks are combinational, so the depth is one cycle |
 | `cache_flash_valid` | A 256-byte flash-valid cache with 8-byte lines, two miss slots and two writeback slots, free inputs and arbitrary functional initial state. A free watched set/tag has an independent installation/invalidation history: after an accepted invalidate-all it cannot hit until installed again. Separate assignment checks restate valid-flop reset/clear, registered read and last-set sweep entry; fast-mode RAM-valid agreement checks the duplicate representation. BMC runs 16 cycles; 24-cycle covers witness installation/hit, invalidation/miss and reinstallation/hit in four-way fast, direct-mapped fast and four-way hardware modes |
+| `cache_dma_locks` | Three DMA locks, one owner per active line, ordered probe and invalidation, release and response ID, error and data through both reply stages |
+| `cache_walk_order` | An accepted walk probes its aligned line and receives its acknowledgement before the tagged read. The response retains the walk ID, error and data |
 | `coherence_observation` | The load queue's coherence port tracks one arbitrary ROB tag's observations through retirement, flush, and tag reuse, and replays it when DMA invalidates its line. See below |
 | `coherence_replay_compare` | DMA-invalidation replay masks built from chunked compares equal full-width line equality at XLEN 32, 64, and 66. Assumes one initial reset. The depth-12 cover also targets the last row, including a match, one unequal chunk, replay in the next phase and reset during comparison. |
 | `fvtri_cpu` | Connected cached CPU at X3 settings, VLEN 256 and depth 96. Each monitor has a BMC and a cover task. The only shared assumptions require initial reset, outstanding cached read IDs and held refused responses. External instruction and agent inputs remain symbolic. See the connected checks below. |
@@ -3289,6 +3291,29 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `dmmu_twin` | The lookup-stage and result-stage VA selects (LUT3 per bit) equal their portable forms. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 810-second limit (see Primitive twins) |
 | `immu_twin` | The physical-address-valid select (LUT5) and the next-state LUTs of word 1's fault, its cause, its VA-placeholder select and the neighbor-miss flag equal their portable form. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 180-second limit (see Primitive twins) |
 | `immu_twin` (`immu_twin_hold`) | The same at the fetch stage's four hold-polarity copies (`PA_VALID_COPIES=4`, `PA_COPY_HOLD=1`), where each copy LUT forms the fetch hold, within a 180-second limit (see Primitive twins) |
+
+Run both induction and reachability for either component sequencer with
+
+```sh
+./scripts/frost.py formal --target cache_dma_locks
+./scripts/frost.py formal --target cache_walk_order
+```
+
+Both harnesses use 32-bit addresses and 32-byte lines. They require initial
+reset and constrain peer replies to outstanding handshakes. Ready signals
+can stall indefinitely. The proofs establish safety without assuming
+eventual progress. CI runs both pairs in Other tasks.
+
+* `cache_dma_locks` uses fresh three-bit IDs on acceptance and nonempty
+  write masks. The independent slot history distinguishes L2 acceptance
+  and release from lock reuse on response. Induction uses depth 6. Nine
+  depth-24 covers include all locks occupied, a same-line collision on
+  release with a spare slot, independent probe, invalidation and issue
+  stalls, and out-of-order replies. Each task has a 180-second limit.
+* `cache_walk_order` checks the two-bit walk ID and probe ID 11. L2 must
+  echo the fired read ID. Induction uses depth 10. Two depth-14 covers
+  reach a successful read and an error after stalls at both interfaces.
+  Each task has a 90-second limit.
 
 `coherence_observation` follows an arbitrary ROB tag, so it covers all 32 at
 XLEN 64: the pending observation, its table entry and line, cleanup on
