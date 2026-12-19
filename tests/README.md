@@ -133,6 +133,18 @@ creates the backlog while all AXI responses remain live. Each run
 checks the retirement-derived `mepc`, timer `mcause`, bounded trap or
 withdrawal progress, and exactly-once memory and CSR effects.
 
+`./scripts/frost.py cocotb cpu_top_vec_ff_irq` also exercises these
+interrupt and debug boundaries at VLEN 256. Use `--testcase` to select a
+case, including its parameter suffix or a matching regular expression.
+
+| Case | Checks |
+| --- | --- |
+| `single_step_vector_store_before_uncached_amo` | A stepped vector store drains with a disjoint uncached AMO at the ROB head. Both the vector interlock and the backend hold block issue. Debug saves the AMO PC and the AMO executes once after DRET. |
+| `timer_during_uncached_amo` | MTIP arrives during the AMO read, write or retirement, alone or with haltreq. The AMO retires once. A simultaneous halt wins and the pending timer takes after DRET. |
+| `timer_wake_uncached_amo` | MTIP wakes WFI and defers the following AMO. A sustained request saves the AMO PC. Withdrawal releases the same ROB entry without a flush. |
+| `delegated_interrupt_during_fetch_stall` | Delegated SEIP and STIP each save the first S-mode PC while AXI holds its fetch address. SRET restores S-mode execution at that PC. |
+| `timer_at_full_l1d_store_buffer` | MTIP arrives at a fence with all eight L1D store records occupied. The test checks the retirement hold through drain, ten distinct store installs and readback after MRET. |
+
 The `interrupt_boundaries` bench loads short RV64 programs through the BRAM
 programming port of `frost`. Run them with
 `./scripts/frost.py cocotb interrupt_boundaries`, or select a case with
@@ -1430,7 +1442,8 @@ selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`),
 every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
 non-waveform selective-visibility `frost` builds (default 1), capped at
-`NUMBER_OF_CPU_CORES` and the container's CPU affinity; thread counts above 1
+`NUMBER_OF_CPU_CORES` and Python's available CPU count. That count honors
+`PYTHON_CPU_COUNT` when Python supports the override. Thread counts above 1
 are experimental. Because Verilator 5.054 emits 0-based `Verilated::mtaskId(0)`
 in `*_mtask0` while its threaded message queue reserves `0` for calls outside
 any mtask, `tests/Makefile` runs `hw/sim/fix_verilator_mtask_ids.py` after
@@ -2685,13 +2698,14 @@ release at retirement. The VMU and head benches cover sector mapping, masks,
 restart, odd-word gathers, permission boundaries and uncached fallbacks at
 every VLEN.
 
-`cpu_top_vec_ff_irq` runs a masked `vle32ff.v` at VLEN 256. The second
+`cpu_top_vec_ff_irq` runs the interrupt and debug cases above and a
+masked `vle32ff.v` at VLEN 256. The second
 cached DDR sector receives an AXI read error with a machine timer interrupt
 pending under the shield. The test checks that the trim retires first, the
 handler reads the successor PC, `vl=10` and `vstart=0`, and all 16 destination
 words retain the expected values, including the entire failed sector.
 Job D runs this bench with a 1,440-second allowance and a 9.0 GB reservation.
-A clean local toggle coverage run with four compile jobs took 646.75 seconds
+A clean local toggle coverage run of the masked load with four compile jobs took 646.75 seconds
 and peaked at 8.34 GB. Job C runs `nic_pause_gmii`, D also runs
 `coherence_home_progress_full` and E runs `vec_integer_exec_v256`.
 
@@ -4911,7 +4925,7 @@ duplicate record keys across files. No shared index or merge driver is needed.
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
 | `NUMBER_OF_CPU_CORES` | Parallel Verilator build jobs (default: every core; a seed sweep divides them among its workers) |
 | `FROST_FULL_VISIBILITY=1` | Build `frost` with `--public-flat-rw` instead of `hw/sim/frost_cocotb_visibility.vlt` |
-| `FROST_VERILATOR_THREADS` | Verilator `--threads` count for non-waveform selective-visibility `frost` builds (default 1; capped at `NUMBER_OF_CPU_CORES` and CPU affinity; ignored for `WAVES=1`, full visibility, or unit tops) |
+| `FROST_VERILATOR_THREADS` | Verilator `--threads` count for non-waveform selective-visibility `frost` builds (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, full visibility, and unit tops use one thread. |
 | `FROST_RETIRE_TRACE=1` | Enable `tests/retire_trace.log` from the reorder buffer in `frost` runs (default 0). Unit tops that include the reorder buffer enable its writer by default. |
 | `COCOTB_MAX_CYCLES` | Cycle budget per application run (default 500,000); some targets set their own |
 | `COCOTB_COREMARK_MAX_CYCLES` | CoreMark and CoreMark-PRO cycle budget (default 15,000,000; the registry sets 20,000,000 for `coremark_pro_loops`) |
@@ -5874,6 +5888,9 @@ peak memory, and set allowances of 1,662 and 1,714 seconds. Moving
 `coherence_home_progress_cpu` from F to G keeps both shards under the
 9,818-second cap (8,897 seconds for F and 9,574 for G, including setup and
 coverage uploads).
+
+For each four-way C0 bench, the fast tests check the rounded allowance
+using the latest standard and coverage measurements for that bench.
 
 Unit Tests H runs `cpu_top_vector_store_routes` and
 `coherence_home_store_progress`. The vector store bench's clean coverage run

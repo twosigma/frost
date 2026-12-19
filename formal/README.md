@@ -437,7 +437,7 @@ path and read assertions split among `coh_l1d_multi_path_bmc`,
 `coh_l1d_multi_read_bmc`. The remaining task, `coh_l1d_multi_prefetch_bmc`,
 enables streaming with three endpoints, one stream and four store records.
 It checks the 11 prefetch and stream replacement assertions through 34 frames
-using ABC BMC3 with Glucose. It assumes two identities proved on the same
+using ABC BMC3 with CaDiCaL. It assumes two identities proved on the same
 streaming configuration with zero and full-line stores disabled and
 `i_write_zero` tied low. `coh_l1d_conflict_multi_stream_prove` checks
 `p_prefetch_conflict_split` for both `prefetch_busy` values with arbitrary
@@ -2346,6 +2346,17 @@ Once vector memory drains, the trap unit takes the single-step halt with that
 AMO still at the head. The load queue and vector memory table are blackboxed,
 so the witness describes their control interfaces.
 
+The `step_issue_prove` task elaborates the load queue and vector memory
+table with the same CPU parameters. It cuts register and memory state,
+leaves blackbox outputs free and uses depth-one induction without
+assumptions. While `step_done_q` is set, the backend recovery hold makes
+the load queue see a busy bus. The proof checks that busy signal and
+independently excludes both a read request and an AMO launch. This covers
+every cycle of a vector drain, even with the scalar SQ empty and the atomic
+start hold clear. It says nothing about completion of an earlier request.
+The `cpu_top_vec_ff_irq` bench reaches the waiting AMO from reset and checks
+its execution after debug return.
+
 ### Decode, rename, and dispatch
 
 | Target | Checks |
@@ -3471,7 +3482,7 @@ the search. A positive cover alone does not prove a safety property.
 | --- | --- |
 | `coherence_l1d_arbitration` | Free channels on the original burst. Count arbitration opportunities while another offer is held. Check readiness independently. Cover two distinct pending replies, the first at the age limit, on each of G, U and WA through cycles 156 and 158. |
 | `store_wbuf_responses` | Preserve the scalar next-cycle acknowledgement. Permit an unbounded wait for zero allocation or a serial pass reply, including a pass error. Launch a pass only after idle and empty. Allow two symbolic 128-byte windows. Check response routing and zero retention alongside the original byte properties. |
-| `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. Allocation keeps the ROB's one-serializing-class contract, as the dedicated commit-bus target does through the ROB's own assumptions. The BMC keeps all wrapper, buffer and cache assertions, omits the per-frame assumption query and checks frames 0-4. The four cover tasks separate forwarding and delayed zero, fence drain, L0, and recovery. They drop the assertions and keep only the cone of the goals. The buffer covers also tie off translation, recovery, interrupts and external FU completions, and the fence cover skips frames 0-9, which hold no witness. |
+| `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. Allocation keeps the ROB's one-serializing-class contract, as the dedicated commit-bus target does through the ROB's own assumptions. Commit-time recovery arrives the cycle after a mispredicted branch retires, with the partial flush, as the controller raises it. The BMC keeps all wrapper, buffer and cache assertions, omits the per-frame assumption query and checks frames 0-4. The integrated BMC keeps the buffer, cache-boundary and index assertions, unrolls the flattened model as a SAT instance and checks frames 0-8. The four cover tasks separate forwarding and delayed zero, fence drain, L0, and recovery. They drop the assertions and keep only the cone of the goals. The buffer covers also tie off translation, recovery, interrupts and external FU completions, and the fence cover skips frames 0-9, which hold no witness. |
 | `coherence_l1d_boundary` | Single-endpoint CPU-side triggers, with the original protocol assumptions. The accepted SC plus simultaneous ordinary store is a negative control, also isolated in `cover_sc_pressure`. LocalCheck, ID reuse, delayed local SC write and checked probe are separate goals. This checks the consumer's scope only. |
 | `coherence_l1d_cut_wait` | A single invalidating probe and a competing read, with both cut latencies free. Check owner and payload retention and keep the original bounded probe-age assertion. Cover release after exceeding both partner deadlines. |
 | `coherent_hart_cache_publication` | Production caches with both DMA requesters. Check and witness all four symbolic RSW values on the finite schedule, including a PTW access-fault exit. Require IF, line and walk completion by frame 199 on that schedule. Trace four records, accepted DMA and the fence separately, and search through frame 239 for late responses. `bmc_free_channels` uses the free driver and retains the original four-record assertion even if early service may drain a record. |

@@ -7528,12 +7528,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "cpu_top_vec_ff_irq": CocotbRunConfig(
-        python_test_module="cocotb_tests.integration.test_cpu_top_vec_ff_irq",
+        python_test_module=(
+            "cocotb_tests.integration.test_cpu_top_vec_ff_irq,"
+            "cocotb_tests.integration.test_cpu_top_irq_boundaries"
+        ),
         unit_shard="d",
         hdl_toplevel_module="cpu_top",
         description=(
-            "Masked fault-only-first load trims on a checked DDR sector error "
-            "before taking a pending timer interrupt at VLEN 256"
+            "VLEN 256 masked fault-only-first trim on a DDR sector error with MTIP "
+            "pending, single-step vector store drain before uncached AMO issue, "
+            "halt and timer priority, delegated interrupts during fetch stalls, "
+            "full L1D store buffer drain and WFI wake before AMO"
         ),
         verilator_extra_args=(
             "--assert",
