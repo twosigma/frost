@@ -1409,6 +1409,8 @@
   "lq_l0_lookup:lookup512_xilinx_prove": ["design 0 read 3: read -sv -DSYNTHESIS -DFROST_XILINX_PRIMS lq_l0_cache.sv"],
   "lq_l0_lookup:lookup8_prove": ["design 0 read 2: read -sv -DSYNTHESIS lq_l0_cache.sv"],
   "lq_l0_lookup:lookup8_xilinx_prove": ["design 0 read 3: read -sv -DSYNTHESIS -DFROST_XILINX_PRIMS lq_l0_cache.sv"],
+  "lq_l0_store_update:bmc": [],
+  "lq_l0_store_update:cover": [],
   "lq_normal_fill_policy:bmc_legacy": ["design 0 read 11: read -formal -DSYNTHESIS -DF_LQ_PREMATCH_ONLY -DF_LQ_NORMAL_FILL_POLICY_PROOF -sv load_queue.sv"],
   "lq_normal_fill_policy:bmc_normal": ["design 0 read 11: read -formal -DSYNTHESIS -DF_LQ_PREMATCH_ONLY -DF_LQ_NORMAL_FILL_POLICY_PROOF -sv load_queue.sv"],
   "lq_normal_fill_policy:bmc_strict": ["design 0 read 11: read -formal -DSYNTHESIS -DF_LQ_PREMATCH_ONLY -DF_LQ_NORMAL_FILL_POLICY_PROOF -sv load_queue.sv"],

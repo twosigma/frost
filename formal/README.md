@@ -2596,7 +2596,7 @@ from the full coherent `cpu_ooo` configuration in several ways.
   Early recovery follows a partial flush outside head-commit recovery.
   The router can acknowledge only outstanding writes.
 
-`wbuf_bmc` checks 11 assertions from reset through frame 11. The proof
+`wbuf_bmc` checks 13 assertions from reset through frame 11. The proof
 tracks one symbolic cached byte, comparing the latest value leaving the SQ
 with the value written at the router port. An AMO write to its dword ends
 value tracking. While the two values differ, a load probing that byte must
@@ -2606,14 +2606,20 @@ byte on the probe edge, even an older entry covering the whole load cannot
 forward. An SQ match retains priority.
 
 Each drain beat requires prior L1D credit and drives the L0 store port with
-its address, block flag, hash and write-through permission. The lookup must
-miss on the draining dword or zero block. Inside `lq_l0_cache`, the proof
-predicts the action of each non-block launch from the strobes, resident
-tag, previous store, fill and invalidations. One cycle later it checks the
-RAM write enable, index, tag, data, byte enables and next valid bit for an
-update, or the invalidation for a clear, allowing a different-tag fill to
-replace the entry. `lookup_pending` must identify exactly a lookup of the
-pending dword and suppress its hit. These checks include pass-through
+its address, block flag, hash and update permission. Outside a coherent cut
+hold, a plain drain beat has update permission exactly when it is
+write-through or `ENABLE_L0_CACHED_STORE_UPDATE` is set. Any update outside
+the write-through PMA, from a drain or a direct write, is a plain cached
+router write (cached PMA, not MMIO, SC or `cbo.zero`) with the hold low.
+Memory in this model changes at the router write; `lq_l0_store_update`
+checks the L0 against the L1D's later installation and coherent cuts. The
+lookup must miss on the draining dword or zero block. Inside `lq_l0_cache`,
+the proof predicts the action of each non-block launch from the strobes,
+resident tag, previous store, fill and invalidations. One cycle later it
+checks the RAM write enable, index, tag, data, byte enables and next valid
+bit for an update, or the invalidation for a clear, allowing a different-tag
+fill to replace the entry. `lookup_pending` must identify exactly a lookup
+of the pending dword and suppress its hit. These checks include pass-through
 writes and use the wrapper inputs without standalone cache assumptions.
 External read data remains unconstrained.
 
@@ -2763,6 +2769,7 @@ checks the queue with deferred L0 store writes. `Load queue` and
 | `lq_capacity` | The full and full-for-two flags equal comparisons of the entry count |
 | `lq_l0_cache` | The L0 cache at 128 and 256 entries: MMIO never hits, a hit needs a valid matching tag, an admitted fill then hits with its data, byte-enabled store updates replace exactly the selected bytes and preserve the others, and flush/DMA invalidation clears entries. Store updates take priority over fills; AMO/DMA invalidation overrides them. The balanced store/AMO tag comparisons and preselected update-invalidation predicates equal their direct reference expressions. `bmc`/`bmc_256` check 8 cycles from reset, `prove`/`prove_256` prove all 22 assertions unboundedly by k-induction, and `cover`/`cover_256` run to depth 12 covering fill-hit, partial-store hit, post-reset non-empty flush, DMA lookup suppression, and store and AMO invalidation reachability. With the deferred store write (`*_defer` tasks) each registered verdict matches the entry the launch edge left: nothing means the dword is absent, a partial update means it is present, and a clear leaves it absent; a pending store's dword never hits. |
 | `lq_l0_lookup` | Valid-bit selection and permission equal direct indexed lookup for arbitrary valid bits, index and invalidation inputs at 8, 16, 32, 128, 256 and 512 entries. Portable and primitive (LUT6 with MUXF7, MUXF8 and MUXF9) implementations are proved without state or assumptions |
+| `lq_l0_store_update` | The production `lq_l0_cache` (eight entries, hashed index, deferred store write) takes router write beats with the core's L0 permission: the write-through PMA, or a plain cached store outside a coherent cut hold, as `riscv_pkg::l0_cached_store_update_ok` defines. A model beside it holds up to three of the L1D's uninstalled writes of one symbolic cached dword, in order, and one coherent cut at a time. One byte lane is tracked: its local value is the installed byte with the uninstalled writes applied. The L1D installs the writes in order, never during a cut or external write of the line. A cut holds from the probe capture until the CPU side is invalidated. Its admission queries the L0 line, including a pending deferred update, and registers a clean or held answer; a clean answer skips the invalidation, and the external write lands after the cut. Reads issue with no write pending and no cut of the line; a read issued while the external write is outstanding returns data ordered after it. A store, cut or port 2 write of the dword kills a read's fill, and the cut also kills fills of its line. Other fills, port 2 writes, cbo.zero blocks and read-fence flushes are otherwise free. Every L0 hit of the dword, in every cycle, must return the local value (`p_l0_hit_local`), and after a clean answer no dword of the cut line may hit until the hold ends (`p_clean_answer_holds`). `bmc` checks 12 frames from reset. `cover` reaches hits on bytes of a full and of a partial store before installation, a hit across an external write that changed the byte after a clean answer, a plain cached store of the line during the hold after a clean answer, a fill ordered after an external write, both admission answers and a hit on a filled value. Setting the `CUT_GATE` parameter to 0 drops the cut-hold term from the permission; `p_clean_answer_holds` then fails |
 | `lq_prematch_cofactors` | Every candidate match and its registered selection equal a direct tag CAM, for candidate-tag inputs, ready-vector picks, translation, and idle entries; bounded and unbounded |
 | `lq_ram_payload` | The load-result RAM's two write ports and the CDB value mux equal the reference priority, in the default, store-forwarding (`bmc_forward`), forwarding-without-L0 (`bmc_forward_only`), and CPU-settings (`bmc_core`) builds. The CPU settings enable response errors, Normal-memory caching and pre-issue ready selection. An independent shift-and-extend reference checks the L0 and memory payloads for all aligned integer widths, including the bypass values. Also shows that a cache hit never coincides with a staged AMO at the ROB head |
 | `lq_capture` | Monotonicity holds for the capture and clear producer choices. Staged state uses SQ emptiness or a per-load exclusion only on a new capture or replacement. Coherent capture enables, clear decisions, completion validity, bypass eligibility, entry release, and staged control next state equal the reference for arbitrary current state at depths 4, 8, and 16. Forwarding and L0 variants and the primitive implementation are included; result validity, allocation, sector matching and memory launch equal their reference equations |

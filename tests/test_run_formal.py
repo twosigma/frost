@@ -3725,6 +3725,11 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "lq_l0_store_update.sby",
+        "Every L0 hit of a cached dword returns its newest value while cached stores "
+        "update the L0 before the L1D installs them, across coherent cuts and external writes",
+    ),
+    FormalTarget(
         "backing_btb.sby",
         "Backing BTB lookups match a mirror of its sets, every set holds each "
         "valid tag once, a redirect drops held and outstanding reads, and training holds current "

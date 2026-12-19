@@ -40,7 +40,7 @@ extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 | `CACHED_TIER_EN` | 1 | With the tier absent, reject reads to the cached region and its Svpbmt alias before forwarding or launch |
 | `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, 1 GiB | Cached (DDR) region |
 | `REGISTERED_SECTOR_MATCH` | 0; 1 in the core | Register each entry's same-sector matches against coherent L1D holders and store pushes (described below) |
-| `STORE_STRB_PMA_CHECKED` | 0; 1 in `tomasulo_wrapper` | Producer qualifies `i_cache_store_strb` with the store address's PMA |
+| `STORE_STRB_PMA_CHECKED` | 0; 1 in `tomasulo_wrapper` | The producer gates `i_cache_store_strb` (the wrapper passes a write-through or plain cached store's byte enables, see [Cached stores](#cached-stores)); 0 applies the write-through PMA check here |
 | `PROBE_LAUNCH` | 0; 1 in the core when `CACHED_TIER_EN` is set | An ordinary cached load reads memory in its probe cycle ([Launch during the probe](#launch-during-the-probe)) |
 | `VECTOR` | 0; passed from `tomasulo_wrapper` | Accept head-serialized vector low-BRAM store invalidations (`i_vec_inval_*`) on L0 port 2 and the LR reservation register |
 
@@ -653,15 +653,17 @@ replace newer L0 store data. Head-serialized operations share port 2.
 
 | Source | Granule | When |
 |--------|---------|------|
-| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores, including SC, update the enabled bytes on a hit and can allocate with a full-dword write. Stores with zero L0 strobes clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
+| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores, including SC, update the enabled bytes on a hit and can allocate with a full-dword write. In the core, plain cached stores do the same outside a coherent cut hold; see [Cached stores](#cached-stores). Stores with zero L0 strobes clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
 | Rejected Normal SC | Dword | `i_sc_fault_valid` captures a clear for the saved physical dword. Port 2 applies it one cycle later, before trap redirect. |
 | Cached `cbo.zero` | 64-byte block (eight entries, tag-blind) | At the direct SQ launch or the buffer drain, suppress same-cycle hits and clear the block. An in-flight load of the block fills no L0 entry. |
 | SQ cbo.flush / cbo.inval | 64-byte block (eight entries, tag-blind) | The cycle the entry frees, without a write; as for cached cbo.zero, including an in-flight load of the block |
 | AMO write / vector low-BRAM store (`VECTOR=1`) | Dword | When the AMO write completes, or on `i_vec_inval_valid` (both head-serialized on L0 port 2) |
 | DMA write | 32-byte line (four entries, tag-blind) | On the coherence port's invalidation edge; a same-cycle hit is suppressed |
 
-The wrapper qualifies the byte enables with the registered write-through
-PMA from the SQ on direct writes and from the buffer on drains.
+The wrapper passes the byte enables of a store with the registered
+write-through PMA, from the SQ on direct writes and from the buffer on
+drains, and of a plain cached store, described next. Every other store
+gets zero strobes.
 SC.W merges into a matching dword and SC.D can allocate one before B.
 An OKAY response leaves those bytes in place. SC entries never forward,
 so the SQ holds overlapping loads until the SC completes. On a precise
@@ -704,6 +706,32 @@ A response that arrives with the
 partial flush that kills its load may therefore still fill. A lookup sees a
 fill only from the next cycle; forwarding the fill would put the flush logic
 on the data-memory read-address path.
+
+### Cached stores
+
+In the core (`tomasulo_wrapper` `ENABLE_L0_CACHED_STORE_UPDATE`, set by
+`riscv_pkg::NormalL0CachedStoreUpdate`), a plain cached store also passes
+its byte enables when its write reaches the router port, from the SQ on a
+direct write or from the write buffer on a drain. It updates a matching
+dword or allocates one with a full-dword write, as a write-through store
+does. SC, `cbo.zero`, NC and IO stores keep zero strobes
+(`riscv_pkg::l0_cached_store_update_ok` reads the write's registered class
+bits). With the parameter at 0 a cached store clears a matching dword.
+
+The L0 can then hold store bytes that the L1D installs later. They are the
+hart's newest values for those bytes. Another writer (DMA or a vector
+store) cuts the line before its write. The cut's L0 line query, in the
+cycle after the probe capture, sees a pending deferred update. No store
+gets update permission while `i_coherent_cut_hold` is high, from the
+capture through the end of the cut, so a store launched then only clears
+its dword. No store makes an entry of the line valid between the query and
+the invalidation, and a clean answer stays true until the hold ends.
+A store that updates the L0 after the cut installs after that write, so
+its bytes remain the newest. An older read still in flight cannot fill
+over the store (see the response tracking above).
+`formal/lq_l0_store_update.sby` checks every L0 hit on a tracked byte
+against the newest value under this ordering, and that a clean answer stays
+true through the hold.
 
 `L0_CACHE_DEPTH` comes down from `frost` and must be a power of two from 8 to
 2^28: the index must reach above the four-dword DMA line, and the tag
