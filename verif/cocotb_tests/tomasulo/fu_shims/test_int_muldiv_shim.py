@@ -25,12 +25,15 @@ runs MULW through the full-width multiplier.
 
 import os
 import random
+from itertools import product
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
+from cocotb_tests.directed import CheckedBins
+from cocotb_tests.ex_stage.test_divider import Operation, expected_steps, reference
 from cocotb_tests.pipeline_timing import check_valid, pulse_train
 from config import XLEN
 
@@ -1733,3 +1736,164 @@ async def test_carryless_pipeline_and_divide_recovery(dut: Any) -> None:
                         pending,
                         expected,
                     )
+
+
+def _exception_pairs(
+    width: int, signed: bool
+) -> list[tuple[str, int, int, str, int, int]]:
+    """Pair exact divisors with products carrying across DSP tile boundaries."""
+    sign = 1 << (width - 1)
+    large = sign - 1 if signed else 2 * sign - 1
+    near = 1 << 17
+    return [
+        ("min/-1", sign, -1, "MULHU", (1 << 54) - 1, (1 << 35) - 1),
+        ("zero", sign + 3, 0, "MULH", (1 << 63) - 1, (1 << 63) - 1),
+        ("smaller", -near if signed else near, near + 1, "MULW", 0x7FFFFFFF, 3),
+        (
+            "larger",
+            near,
+            1 - near if signed else near - 1,
+            "MULHSU",
+            -(1 << 35) - 1,
+            (1 << 54) + 1,
+        ),
+        ("power-1", large, near - 1, "MUL", (1 << 27) - 1, (1 << 35) + 1),
+        ("power+1", large, near + 1, "CLMULH", (1 << 63) + 1, (1 << 54) - 1),
+        ("long", large, 1, "MULW", 0xFFFFFFFD, 0x80000001),
+    ]
+
+
+@cocotb.test()
+async def test_exceptional_completion_races(dut: Any) -> None:
+    """Align short or long divide and multiply outputs, then stall or kill.
+
+    All issue offsets come from operand magnitudes and configured pipeline
+    lengths. No DUT done signal is used to decide when to flush.
+    """
+    iface = await setup(dut)
+    rng = random.Random(cocotb.RANDOM_SEED)
+    mask64 = (1 << 64) - 1
+    pairs = []
+    for width, signed, remainder in product((32, 64), (True, False), (True, False)):
+        div = (
+            ("REM" if remainder else "DIV")
+            + ("" if signed else "U")
+            + ("W" if width == 32 else "")
+        )
+        for shape, a, b, mul, x, y in _exception_pairs(width, signed):
+            noise = [rng.getrandbits(32) for _ in range(4)]
+            for invert in range(2 if width == 32 or mul == "MULW" else 1):
+                operands = [a, b, x, y]
+                for i, value in enumerate(operands):
+                    word = width == 32 if i < 2 else mul == "MULW"
+                    if word:
+                        high = noise[i] ^ (0xFFFFFFFF if invert else 0)
+                        operands[i] = high << 32 | (value & 0xFFFFFFFF)
+                    else:
+                        operands[i] = value & mask64
+                dividend, divisor, mx, my = operands
+                op = Operation(dividend, divisor, signed, width == 32, remainder)
+                steps = expected_steps(op, XLEN)
+                div_latency = steps + 2 if steps else 1
+                mul_latency = (
+                    WORD_MUL_LATENCY if mul == "MULW" else 3 if mul == "CLMULH" else 6
+                )
+                assert div_latency != mul_latency  # one issue port
+                due = max(div_latency, mul_latency)
+                races = [("mul-first", 0), ("div-first", 0)]
+                # For a fast divide, due-1 is the issue itself. Only
+                # schedule flushes after both requests have been accepted.
+                delays = (-1, 0, 1) if steps else (0, 1)
+                races.extend(product(("kill-mul", "kill-div", "full"), delays))
+                for race, delay in races:
+                    key = (div, shape, mul, invert, race, delay)
+                    pairs.append(
+                        (key, due, due - div_latency, due - mul_latency, op, mx, my)
+                    )
+
+    bins = CheckedBins(
+        "mixed completion", ((p[0], port) for p in pairs for port in ("mul", "div"))
+    )
+    rng.shuffle(pairs)
+    killed = simultaneous = 0
+    for key, due, div_issue, mul_issue, op, mx, my in pairs:
+        div, _, mul, _, race, delay = key
+        # The younger operation wraps across a branch at tag 31. Its age
+        # need not match its issue order.
+        mul_tag, div_tag = (0, 30) if race == "kill-mul" else (30, 0)
+        flush = due + delay if race in ("kill-mul", "kill-div", "full") else None
+        expected = {
+            "mul": (mul_tag, getattr(alu_model, mul.lower())(mx, my)),
+            "div": (div_tag, reference(op, XLEN)),
+        }
+        take = {"mul": due + 2, "div": due + 5}
+        if race == "div-first":
+            take["mul"], take["div"] = take["div"], take["mul"]
+        drop = {port for port in take if race in ("kill-" + port, "full")}
+        seen: dict[str, list[int]] = {"mul": [], "div": []}
+        for cycle in range(due + 9):
+            iface.clear_mul_accepted()
+            iface.clear_div_accepted()
+            iface.clear_issue()
+            if cycle == flush:
+                if race == "full":
+                    iface.drive_flush()
+                else:
+                    iface.drive_partial_flush(31, 30)
+            issue = None
+            if cycle == div_issue:
+                issue = ("div", div_tag, div, op.dividend, op.divisor)
+            if cycle == mul_issue:
+                issue = ("mul", mul_tag, mul, mx, my)
+            if issue is not None:
+                port, tag, name, a, b = issue
+                iface.drive_issue(False, tag, _op(name), a, b)
+                await Timer(1, unit="ns")
+                assert not iface.read_busy(), (key, cycle)
+                if port == "div":
+                    assert not iface.read_div_busy(), (key, cycle)
+                iface.drive_issue(True, tag, _op(name), a, b)
+            if cycle == take["mul"] and "mul" not in drop:
+                iface.drive_mul_accepted()
+            if cycle == take["div"] and "div" not in drop:
+                iface.drive_div_accepted()
+            await iface.step()
+            if issue is not None:
+                bins.accept((key, issue[0]))
+            iface.clear_flush()
+            iface.clear_partial_flush()
+            for port, result in (
+                ("mul", iface.read_mul_fu_complete()),
+                ("div", iface.read_div_fu_complete()),
+            ):
+                end = flush if port in drop else take[port]
+                assert end is not None
+                if port == "div":
+                    assert iface.read_div_busy() == (div_issue <= cycle < end), (
+                        key,
+                        cycle,
+                    )
+                assert result["valid"] == (due <= cycle < end), (key, cycle, result)
+                if result["valid"]:
+                    assert (result["tag"], result["value"]) == expected[port], (
+                        key,
+                        cycle,
+                        result,
+                    )
+                    assert not result["exception"] and not result["fp_flags"]
+                    seen[port].append(cycle)
+            if cycle == due and all(seen.values()):
+                simultaneous += 1
+        for port in take:
+            end = flush if port in drop else take[port]
+            assert end is not None
+            bins.check((key, port), seen[port], list(range(due, end)))
+            killed += int(port in drop)
+    assert simultaneous and killed
+    cocotb.log.info(
+        "Simultaneous results=%d killed=%d taken=%d",
+        simultaneous,
+        killed,
+        len(pairs) * 2 - killed,
+    )
+    bins.finish()

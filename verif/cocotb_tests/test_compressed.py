@@ -20,6 +20,8 @@ three-bit field.
 
 The tests check committed register values against the op_tables evaluators.
 The random stream also checks both retirement packets for paired writes.
+The directed streams also check write enables for unchanged values, hints,
+restoring pairs and dependent compressed consumers of CSR results.
 The random stream uses cocotb's seed and can put instructions in both halves
 of a word to exercise bundled dispatch.
 
@@ -27,6 +29,7 @@ Usage: ``./scripts/frost.py cocotb compressed``.
 """
 
 import random
+from itertools import product
 
 import cocotb
 from cocotb.clock import Clock
@@ -55,6 +58,10 @@ from encoders.op_tables import (
     C_ALU_IMM_LIMITED,
     C_ALU_REG,
 )
+from encoders.instruction_encode import IType, RType, enc_csr
+from cocotb_tests.cpu_ooo.perf.csr_state import CSR_CASES, FCSR, MSCRATCH, CsrState
+from cocotb_tests.directed import CheckedBins, integer_edges
+from cocotb_tests.retirement_stream import Result, run_stream
 from models.memory_model import MemoryModel
 from cocotb_tests.test_helpers import DUTInterface, TestStatistics
 from cocotb_tests.test_common import TestConfig, EVENT_WAIT_BUDGET_CYCLES
@@ -538,3 +545,116 @@ async def test_random_compressed_alu_instructions(dut: Any) -> None:
     await run_random_compressed_test(
         dut, TestConfig(num_loops=400, min_coverage_count=5)
     )
+
+
+def _shift(value: int, width: int, op: str, amount: int) -> int:
+    """Compute at the effective width, then sign extend all W results."""
+    mask = (1 << width) - 1
+    x = value & mask
+    if op == "sra" and x >> (width - 1):
+        x -= 1 << width
+    y = (x << amount if op == "sll" else x >> amount) & mask
+    return (y - (1 << width) if y >> (width - 1) else y) & MASK_XLEN
+
+
+def _scalar_cases(src: int, value: int, width: int) -> list[Result]:
+    """Keep x8 for the dependent pairs and x9 for native shifts."""
+    key = (width, value)
+    cases = [
+        Result(enc_c_mv(8, src), 8, value, (*key, "seed")),
+        Result(enc_c_mv(8, 8), 8, value, (*key, "identity")),
+        Result(enc_c_addi(8, 1), 8, (value + 1) & MASK_XLEN, (*key, "add")),
+        Result(enc_c_addi(8, -1), 8, value, (*key, "restore")),
+        Result(enc_c_nop(), 0, 0, (*key, "nop")),
+        Result(0x0005, 0, 0, (*key, "addi-x0-hint")),
+        Result(0x0401, 8, value, (*key, "addi-zero-hint")),
+        Result(0x0006, 0, 0, (*key, "slli-x0-hint")),
+    ]
+    amounts = (0, 31, 32, 63) if width == 64 else (0, 31)
+    for reg, n in enumerate(amounts, 2):
+        for op, compressed in (
+            ("sll", enc_c_slli),
+            ("srl", enc_c_srli),
+            ("sra", enc_c_srai),
+        ):
+            expected = _shift(value, width, op, n)
+            funct3 = 1 if op == "sll" else 5
+            funct7 = 32 if op == "sra" else 0
+            imm = IType.encode(
+                funct7 << 5 | n, src, funct3, 9, 0x13 if width == 64 else 0x1B
+            )
+            rr = RType.encode(
+                funct7, reg, src, funct3, 9, 0x33 if width == 64 else 0x3B
+            )
+            cases += [
+                Result(imm, 9, expected, (*key, op, "imm", n)),
+                Result(rr, 9, expected, (*key, op, "reg", n)),
+            ]
+            if width == 64:
+                # Clear shamt[4:0] of the shift-by-one encoding for the
+                # legal HINT excluded by the normal compressed encoders.
+                code = compressed(8, n) if n else compressed(8, 1) & ~0x7C
+                cases += [
+                    Result(enc_c_mv(8, src), 8, value, (*key, op, "reload", n)),
+                    Result(code, 8, expected, (*key, op, "compressed", n)),
+                ]
+    return cases
+
+
+@cocotb.test()
+async def test_unchanged_and_restoring_pairs(dut: Any) -> None:
+    """Observe retire and write enables even when the final value is unchanged."""
+    rng = random.Random(cocotb.RANDOM_SEED)
+    values = [(64, x) for x in integer_edges(64)]
+    values += [(32, x | (rng.getrandbits(32) << 32)) for x in integer_edges(32)]
+    rng.shuffle(values)
+    batches = [values[i : i + 22] for i in range(0, len(values), 22)]
+    programs = [
+        [
+            inst
+            for reg, (width, value) in enumerate(batch, 10)
+            for inst in _scalar_cases(reg, value, width)
+        ]
+        for batch in batches
+    ]
+    bins = CheckedBins("scalar", (inst.key for p in programs for inst in p))
+    harness = CompressedHarness(dut)
+    regs = [0] + [rng.getrandbits(64) for _ in range(31)]
+    regs[2:6] = [0, 31, 32, 63]
+    await harness.start(TestConfig(), regs)
+    for batch, program in zip(batches, programs, strict=True):
+        # Only NOPs are in flight while replacing the read-only source bank.
+        for reg, (_, value) in enumerate(batch, 10):
+            harness.dut_if.write_register(reg, value)
+        await run_stream(harness.dut_if, program, bins)
+    bins.finish()
+
+
+@cocotb.test()
+async def test_csr_compressed_consumers(dut: Any) -> None:
+    """Decode real Zicsr instructions, checking write intent, rd and readback."""
+    rng = random.Random(cocotb.RANDOM_SEED)
+    regs = [0] + [rng.getrandbits(64) for _ in range(31)]
+    regs[1:5] = [0, 3 << 13, 1, MASK_XLEN]
+    harness = CompressedHarness(dut)
+    await harness.start(TestConfig(), regs)
+    state = CsrState()
+    program = [Result(enc_csr(0x300, 2, 2, 0), 0, 0, ("enable-fs",))]
+    cases = list(product(CSR_CASES, (0, 8)))
+    rng.shuffle(cases)
+    for (address, op, field), rd in cases:
+        key = (address, op, field, rd)
+        operand = field if op & 4 else regs[field]
+        old = state.apply(address, op, operand)
+        if rd:
+            regs[rd] = old
+        alias = MSCRATCH if address == MSCRATCH else FCSR
+        program += [
+            Result(enc_csr(address, field, op, rd), rd, old, (*key, "rmw")),
+            Result(enc_c_mv(9, 8), 9, regs[8], (*key, "consumer")),
+            Result(enc_c_mv(9, 9), 9, regs[8], (*key, "identity")),
+            Result(enc_csr(alias, 0, 2, 10), 10, state.read(alias), (*key, "readback")),
+        ]
+    bins = CheckedBins("zicsr", (inst.key for inst in program))
+    await run_stream(harness.dut_if, program, bins)
+    bins.finish()

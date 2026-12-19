@@ -18,19 +18,25 @@ INT_RS port 0, MEM_RS and MUL_RS wake from both of INT_RS's stage-2 registers.
 The program runner schedules external results on the DIV slot and checks
 operands, broadcasts, issue cycles and ports against the program model.
 The guard tests also exercise a live MUL/ADD/XOR chain while FP and memory
-activity changes the availability of the early lanes.
+activity changes the availability of the early lanes. The wrap test tracks
+full-width operands and writes through checkpoint restore and tag reuse.
 """
 
 from dataclasses import dataclass
+from itertools import product
 from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
 
+from cocotb_tests.directed import CheckedBins, integer_edges
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     unpack_cdb_broadcast,
 )
-from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import AllocationRequest
+from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
+    AllocationRequest,
+    BranchUpdate,
+)
 
 from .test_tomasulo_wrapper import (
     FU_DIV,
@@ -41,6 +47,7 @@ from .test_tomasulo_wrapper import (
     RS_MEM,
     RS_MUL,
     _parse_instr_op_enum,
+    make_branch_req,
     make_fp_req,
     make_int_req,
     make_store_req,
@@ -831,3 +838,201 @@ async def test_memory_issue_keeps_index_order_under_sq_pressure(dut: Any) -> Non
     for _ in range(3):
         await iface.step()
     assert bool(iface.sq_empty)
+
+
+@cocotb.test()
+async def test_wrap_recovery_wakeup(dut: Any) -> None:
+    """Reuse tags 0 and 1 following an early redirect at 31.
+
+    A surviving and a wrong-path writer to x5 broadcast together. The
+    registered results reach the stations on the restore edge. Reallocate
+    tag 0 on the first free edge or one later, meeting the older writer's
+    commit decision or its registered RAT clear respectively.
+    """
+    iface, _ = await setup_test(dut)
+    cases = list(product(integer_edges(64), (0, 1)))
+    bins = CheckedBins("wrap recovery", cases)
+    bins.rng.shuffle(cases)
+    high = 0xFFFFFFFF00000000
+    pc = 0xFFFF_FFFF_8000_1002  # canonical high VA, second halfword
+    target = pc + 8
+    for key in cases:
+        fresh, gap = key
+        stale = fresh ^ high
+        salt = (bins.rng.getrandbits(30) + 1) << 32
+        older = fresh ^ salt
+        await iface.reset_dut()
+        # Advance the actual tail rather than depositing a wrapped index.
+        for tag in range(30):
+            assert (
+                await iface.dispatch(AllocationRequest(pc=tag * 4, is_fence=True))
+                == tag
+            )
+        for _ in range(3):
+            await iface.step()
+        assert iface.rob_empty and iface.head_tag == 30
+        iface.set_commit_hold()
+        iface.set_rs_fu_ready(True)
+        iface.set_int_src1(5, stale)
+        iface.set_int_src2(0, fresh)
+        assert await iface.dispatch(make_int_req(pc, 5)) == 30
+        cp = iface.checkpoint_alloc_id
+        branch = make_branch_req(pc + 4, predicted_target=pc + 256)
+        assert await iface.dispatch(branch, checkpoint_save=True) == 31
+        assert await iface.dispatch(make_int_req(pc + 256, 5)) == 0
+        # A killed consumer would issue a different opcode on reused tag 1.
+        iface.drive_rs_dispatch(
+            op=OPS["ADD"],
+            rob_tag=1,
+            src1_ready=False,
+            src1_tag=0,
+            src2_ready=False,
+            src2_tag=0,
+            src3_ready=True,
+        )
+        iface.drive_branch_update(BranchUpdate(31, False, target, True))
+        assert await iface.dispatch(make_int_req(pc + 260, 6)) == 1
+        iface.clear_branch_update()
+        iface.clear_rs_dispatch()
+        before = iface.read_int_src1()
+        assert before.renamed and before.tag == 0 and before.value == stale, key
+
+        iface.drive_fu_complete(FU_DIV, 30, older)
+        iface.drive_fu_complete(FU_MUL, 0, stale)
+        dut.i_early_recovery_en.value = 1
+        dut.i_early_recovery_tag.value = 31
+        await Timer(1, unit="ps")
+        assert iface.read_cdb_grant() == (1 << FU_DIV) | (1 << FU_MUL), key
+        await iface.step()
+        iface.clear_all_fu_completes()
+        dut.i_early_recovery_en.value = 0
+        iface.drive_flush_en(31)
+        iface.drive_checkpoint_restore(cp)
+        await Timer(1, unit="ps")
+        lanes = [
+            unpack_cdb_broadcast(int(signal.value))
+            for signal in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified)
+        ]
+        assert {p.tag: p.value for p in lanes if p.valid} == {30: older, 0: stale}, key
+        assert not iface.read_alloc_response()[0] and not iface.commit_valid
+        assert (
+            not iface.read_rs_issue()["valid"]
+            and not iface.read_int_rs_issue_2()["valid"]
+        )
+        await iface.step()
+        iface.clear_flush_en()
+        iface.clear_checkpoint_restore()
+        iface.set_commit_hold(False)
+        await Timer(1, unit="ps")
+        restored = iface.read_int_src1()
+        assert restored.renamed and restored.tag == 30 and restored.value == stale, key
+        assert iface.rob_count == 2 and iface.read_alloc_response()[:2] == (True, 0)
+        source = await iface.read_rob_entry_value(30)
+        assert source == older and iface.rob_entry_done(30), key
+
+        retired = []
+        issued = []
+        broadcasts = []
+        for cycle in range(16):
+            if cycle == gap:
+                iface.drive_alloc_request(make_int_req(target, 5))
+                iface.drive_rat_rename(0, 5, 0)
+                iface.drive_rs_dispatch(
+                    op=OPS["XOR"],
+                    rob_tag=0,
+                    src1_ready=True,
+                    src1_value=source,
+                    src2_ready=True,
+                    src2_value=salt,
+                    src3_ready=True,
+                )
+            if cycle == gap + 1:
+                iface.drive_alloc_request(make_int_req(target + 4, 6))
+                iface.drive_rat_rename(0, 6, 1)
+                iface.drive_rs_dispatch(
+                    op=OPS["OR"],
+                    rob_tag=1,
+                    src1_ready=False,
+                    src1_tag=0,
+                    src2_ready=False,
+                    src2_tag=0,
+                    src3_ready=True,
+                )
+            await Timer(1, unit="ps")
+            if cycle in (gap, gap + 1):
+                assert iface.read_alloc_response()[:2] == (True, cycle - gap), key
+            if cycle in (gap + 1, gap + 2):
+                renamed = iface.read_int_src1()
+                assert renamed.renamed and renamed.tag == 0
+                assert not iface.rob_entry_done(0)
+            if cycle == 1:
+                assert (
+                    dut.u_rat.i_commit_valid.value
+                    and int(dut.u_rat.i_commit_tag.value) == 30
+                )
+            for issue in (iface.read_rs_issue(), iface.read_int_rs_issue_2()):
+                if issue["valid"]:
+                    issued.append(
+                        (
+                            cycle,
+                            issue["rob_tag"],
+                            issue["op"],
+                            issue["src1_value"],
+                            issue["src2_value"],
+                        )
+                    )
+            for signal in (dut.o_cdb, dut.o_cdb_2):
+                packet = unpack_cdb_broadcast(int(signal.value))
+                if packet.valid:
+                    assert not packet.exception
+                    broadcasts.append((packet.tag, packet.value))
+            for commit in (iface.read_commit(), iface.read_commit_2()):
+                if commit["valid"]:
+                    assert not commit["exception"]
+                    if commit["tag"] == 31:
+                        assert commit["is_branch"] and not commit["dest_valid"]
+                        # The commit packet retains the original miss even after recovery.
+                        assert commit["early_recovered"] and commit["misprediction"]
+                    else:
+                        assert commit["dest_valid"] and not commit["dest_rf"]
+                    retired.append(
+                        (
+                            commit["tag"],
+                            commit["pc"],
+                            commit["dest_reg"],
+                            commit["value"] if commit["dest_valid"] else None,
+                        )
+                    )
+            if cycle == 0:
+                assert retired == [(30, pc, 5, older)], (key, retired)
+            await iface.step()
+            if cycle in (gap, gap + 1):
+                iface.record_allocated_tags(cycle - gap)
+                iface.clear_alloc_request()
+                iface.clear_rat_rename()
+                iface.clear_rs_dispatch()
+                if cycle == gap + 1:
+                    bins.accept(key)
+        assert iface.rob_empty and not iface.read_int_src1().renamed
+        iface.set_int_src1(5, fresh)
+        await Timer(1, unit="ps")
+        assert iface.read_int_src1().value == fresh
+        assert iface.read_int_src2().value == 0
+        assert len(issued) == 2, (key, issued)
+        first = issued[0][0]
+        assert issued == [
+            (first, 0, OPS["XOR"], older, salt),
+            (first + 1, 1, OPS["OR"], fresh, fresh),
+        ], (key, issued)
+        assert broadcasts == [(0, fresh), (1, fresh)], (key, broadcasts)
+        bins.check(
+            key,
+            retired,
+            [
+                (30, pc, 5, older),
+                (31, pc + 4, 0, None),
+                (0, target, 5, fresh),
+                (1, target + 4, 6, fresh),
+            ],
+        )
+    bins.finish()
