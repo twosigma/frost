@@ -81,6 +81,9 @@ class ClusterMemoryBench:
         self.auto_complete_line = True
         self._hart_c_queue: deque[int] = deque()
         self._line_c_queue: deque[int] = deque()
+        self._c_start = 0
+        self._c_held: tuple[int, int] | None = None
+        self.c_transfers: list[int] = []
         self.before_edge: Callable[[], None] | None = None
 
     def initial_line(self, line_addr: int) -> int:
@@ -157,6 +160,41 @@ class ClusterMemoryBench:
             (256, wdata),
         )
         return q, pkt
+
+    def check_completions(self) -> None:
+        """Predict the registered C winner from the four offers before each edge."""
+        tier = self.tier
+        offers = (
+            self.get("i_coherent_c") if self.get("i_coherent_c_valid") else None,
+            int(tier.dma_c.value) if int(tier.dma_c_valid.value) else None,
+            int(tier.pf_c.value) if int(tier.pf_c_valid.value) else None,
+            self.get("i_line_c") if self.get("i_line_c_valid") else None,
+        )
+        ready = (
+            self.get("o_coherent_c_ready"),
+            int(tier.dma_c_ready.value),
+            int(tier.pf_c_ready.value),
+            self.get("o_line_c_ready"),
+        )
+        assert int(tier.home_c_valid.value) == (self._c_held is not None)
+        if self._c_held is None:
+            assert not any(ready)
+            for offset in range(4):
+                port = (self._c_start + offset) % 4
+                payload = offers[port]
+                if payload is not None:
+                    self._c_held = port, payload
+                    break
+        else:
+            port, packet = self._c_held
+            assert offers[port] == packet, (self.cycle, port, offers)
+            assert int(tier.home_c.value) == packet, (self.cycle, port, packet)
+            accept = int(tier.home_c_ready.value)
+            assert ready == tuple(accept if i == port else 0 for i in range(4))
+            if accept:
+                self.c_transfers.append(port)
+                self._c_start = (port + 1) % 4
+                self._c_held = None
 
     def check_requests(self) -> None:
         """Bind each grant to the accepted client request before generating C."""
@@ -284,6 +322,7 @@ class ClusterMemoryBench:
 
             # Sample handshakes before rising edge.
             if not self.get("i_rst"):
+                self.check_completions()
                 self.check_requests()
             if self.before_edge is not None:
                 self.before_edge()
@@ -1010,6 +1049,44 @@ async def late_write_data_survives_fast_and_registered_d_transitions(dut: Any) -
     assert await b.dma_read(a1, req_id=3) == expected1
     assert (await b.hart_gets(a0, slot=2))[4] == expected0
     assert (await b.hart_gets(a1, slot=3))[4] == expected1
+    assert 1 in b.c_transfers
+
+
+@cocotb.test()
+async def competing_c_packets(dut: Any) -> None:
+    """Offer distinct hart and line completions together, then check both releases."""
+    b = ClusterMemoryBench(dut)
+    await b.reset()
+    b.auto_complete_hart = b.auto_complete_line = False
+    _, hart = b.hart_d_packet(GET_S, 0x8000_1800, slot=3)
+    _, line = b.line_d_packet(DMA_WRITE, 0x8000_18C0, slot=6, mask=1, wdata=0x5A)
+    for client, packet in (("coherent", hart), ("line", line)):
+        valid = f"i_{client}_d_valid"
+        await b.set(**{valid: 1, f"i_{client}_d": packet})
+        for _ in range(100):
+            accepted = b.get(f"o_{client}_d_ready")
+            await b.tick()
+            if accepted:
+                break
+        else:
+            raise AssertionError(f"{client} demand timed out")
+        await b.set(**{valid: 0})
+
+    for _ in range(300):
+        if b.hart_grants and b.line_grants:
+            break
+        await b.tick()
+    assert len(b.hart_grants) == len(b.line_grants) == 1
+    assert not b.c_transfers
+    b._hart_c_queue.append(b.c_packet(b.hart_grants[0]))
+    b._line_c_queue.append(b.c_packet(b.line_grants[0], written=True))
+    for _ in range(100):
+        await b.tick()
+        if b.hart_releases and b.line_releases:
+            break
+    assert b.c_transfers == [0, 3]
+    assert len(b.hart_releases) == len(b.line_releases) == 1
+    assert not b.requests
 
 
 @cocotb.test()
@@ -1123,6 +1200,7 @@ async def prefetcher_trains_on_fast_path_demands_and_shares_d_path(dut: Any) -> 
     await b.wait_fills_idle()
     assert len(b.fast_admits) >= 6
     assert b.pf_offers, "real frost_cluster_memory prefetcher did not issue a prefetch"
+    assert 2 in b.c_transfers
     prefetched_addr = b.pf_offers[-1][1]
     reads_before = len(b.axi_reads)
     grant = await b.hart_gets(prefetched_addr, slot=0)
