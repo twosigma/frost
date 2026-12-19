@@ -5846,18 +5846,20 @@ toplevel estimate. Moving `mops` from B to C keeps the planned jobs at
 coverage uploads.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
-and each test's largest elapsed time across the three runs, rounded up to
-seconds. The GMII PAUSE bench uses a local full-suite measurement of 1,235
-seconds after adding refresh and held-frame cases. The expanded crypto
-transfer benches also record local clean-build measurements, with a
-2.2-times allowance in their planned seconds. The same
+and the original per-test allowances from the largest elapsed times across
+the three runs, rounded up to seconds. The GMII PAUSE bench uses a local
+full-suite measurement of 1,235 seconds after adding refresh and held-frame
+cases. The expanded crypto transfer benches also record local clean-build
+measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases and clean coverage
 runs of `store_wbuf`, `tomasulo_wrapper_wbuf`, `cpu_top_writethrough` and the
 six back-end benches in Unit Tests C and E.
-The expanded `cpu_top_writethrough`, `coherence_store_pressure` and
-`coherence_store_pressure_link1` take allowances of 960, 185 and 168 seconds
-from their clean coverage measurements. Unit Tests A runs both store-pressure
-variants.
+The expanded `coherence_store_pressure` and `coherence_store_pressure_link1`
+take allowances of 185 and 168 seconds from their clean coverage measurements.
+Unit Tests A runs both store-pressure variants. `cpu_top_writethrough` uses a
+960-second serial planning allowance. Its hosted worker duration includes
+the simulator build and fits the allowance after the parallel multiplier for
+Unit Tests D. The fixture records that duration under `hosted_measurements`.
 Each job also receives ten minutes for setup and coverage uploads, more
 than the observed overhead of the hosted unit jobs listed above. The initial
 allowances for `coherence_cluster_lr_credit` and `coherence_l1d_grant_pressure`
@@ -6094,8 +6096,9 @@ reduce image setup time.
 
 The Cocotb and formal matrices each admit up to 20 jobs, ordered longest
 first by measured or estimated hosted duration.
-`tests/fixtures/ci_hosted_job_seconds.json` records median successful Cocotb
-durations and formal times from a run with substantial fresh proof work.
+`tests/fixtures/ci_hosted_job_seconds.json` records successful hosted Cocotb
+durations, using the rounded-up median when several runs are sampled, and
+formal times from a run with substantial fresh proof work.
 The `estimated` entries explain adjustments for changed formal jobs.
 The three BRAM fetch jobs and Unit Tests F, G and H use projected durations until
 measured separately.
