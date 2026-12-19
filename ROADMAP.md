@@ -49,11 +49,12 @@ for `Ssstrict`. Other optional choices are `Zabha`, `Zacas`, `Ziccamoc`,
 
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An internal uncached attribute that keeps the real address would remove the alias and that limitation; it is deferred.
 
-Improve the vector memory path with paired 64-byte transfers within one
-authorized command, full-line store allocation without fetching old data,
-a read-only L1D probe filter, and prefetch training on vector reads. Keep
-the 32-byte fallback and preserve ordering and partial faults in paired
-transfers. Extend checked runs to overlap work across sector boundaries.
+Cached vector reads now train the L2 stream prefetcher. Improve the vector
+memory path with paired 64-byte transfers within one authorized command,
+full-line store allocation without fetching old data, and a read-only L1D
+probe filter. Keep the 32-byte fallback and preserve ordering and partial
+faults in paired transfers. Extend checked runs to overlap work across
+sector boundaries.
 The earlier [vector memory study](docs/vector_memory_next.md) describes the
 designs and their checks. Settle these interface choices before replicating
 the hart's line client.
