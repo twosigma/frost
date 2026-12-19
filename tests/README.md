@@ -5836,6 +5836,9 @@ peak memory, and set allowances of 1,662 and 1,714 seconds. Moving
 9,818-second cap (8,897 seconds for F and 9,574 for G, including setup and
 coverage uploads).
 
+For each four-way C0 bench, the fast tests check the rounded allowance
+using the latest standard and coverage measurements for that bench.
+
 Unit Tests H runs `cpu_top_vector_store_routes` and
 `coherence_home_store_progress`. The vector store bench's clean coverage run
 took 1,046.36 seconds (standard run 279.12 seconds) and peaked at 8.37 GB of
