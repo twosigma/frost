@@ -100,6 +100,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("cache_walk_order", "cover"): 90,
     ("cache_dma_locks", "prove"): 180,
     ("cache_dma_locks", "cover"): 180,
+    ("issue_valid_pins", "prove"): 90,
+    ("issue_valid_pins", "cover"): 90,
+    ("mmio_read_pins", "prove"): 90,
+    ("mmio_read_pins", "cover"): 90,
     ("rob_serializer", "prove"): 90,
     ("rob_serializer", "cover"): 90,
     ("vec_sector", "prove_lemmas_ff"): 300,
@@ -1591,6 +1595,18 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "issue_valid_pins.sby",
+        "Portable and Xilinx memory completion and INT issue valids agree with "
+        "early load wakeup enabled and disabled.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "mmio_read_pins.sby",
+        "MMIO data FDREs match the portable response register across captures, holds "
+        "and resets of the separate valid bit.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "rob_serializer.sby",
         "Serialized head ownership, drain and wake obligations, retirement and cancellation",
         tasks=("prove", "cover"),
@@ -2637,7 +2653,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_state_pins.sby",
-        "Portable and Xilinx CDB mux, SQ check registers and cached-slot flags agree on shared pins.",
+        "Portable and Xilinx CDB mux, SQ controls, payload, address copies and "
+        "cached-slot flags match independent references on shared pins.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -10939,6 +10956,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "issue_lane_tag_bit": ["prove", "cover"],
         "cache_walk_order": ["prove", "cover"],
         "cache_dma_locks": ["prove", "cover"],
+        "issue_valid_pins": ["prove", "cover"],
+        "mmio_read_pins": ["prove", "cover"],
+        "lq_state_pins": ["prove", "cover"],
         "rob_serializer": ["prove", "cover"],
         "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
@@ -11243,6 +11263,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "issue_lane_tag_bit",
         "cache_walk_order",
         "cache_dma_locks",
+        "issue_valid_pins",
+        "mmio_read_pins",
         "rob_serializer",
     ):
         for task in ("prove", "cover"):
