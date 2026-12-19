@@ -354,9 +354,11 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
         await dm.write_gpr(a5, int(nf2))
         await fast_wr_csr(CSR_DPC, init_pc)
         # With flush set, an iteration costs up to two DDR accesses, the store
-        # miss and the write-back. At long DDR latencies the 256 iterations for
-        # fof_trim outlast the 400 polls of resume(wait_halted=True), so wait
-        # for the ebreak with a larger limit.
+        # miss and the write-back. At long DDR latencies the 240 iterations of
+        # fof_trim's flushed memory initialization (its expect_vl) outlast the
+        # 400 polls of resume(wait_halted=True), so wait for the ebreak with a
+        # larger limit. The 256-element staging initialization runs without
+        # flush.
         await dm.resume()
         await dm.wait_status(DMSTATUS_ALLHALTED, timeout=2000)
         assert await fast_rd_csr(CSR_DPC) == init_pc + 44
