@@ -135,6 +135,7 @@
     "coherence_home_progress_full": 180,
     "coherence_home_rowread": 114,
     "coherence_home_service_counters": 120,
+    "coherence_home_store_progress": 492,
     "coherence_l1d": 33,
     "coherence_l1d_grant_pressure": 60,
     "coherence_l1d_store_stream": 33,
@@ -863,6 +864,27 @@
         "cpu_top_vector_store_routes": 4333391872
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "c09cf974574a8ab6d9632112767aba479c188f7f",
+      "description": "Clean BRAM builds of coherence_home_store_progress with two compiler jobs, one simulation thread, seed 1337 and the compiler cache disabled. Both wall times include container startup, make clean, compilation and the test. Full coverage includes line, branch, cover-point and toggle coverage.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/cache/test_coherence_cluster_fill_cycle.py": "34623aab312616608baeb2bae6ad95524c1b00407eab3a52db5f0a4c0cef702c",
+        "verif/cocotb_tests/cache/test_coherence_home_store_progress.py": "cf238c8659bf82107b6303260d556bb9123d50a402604bfe3230e5f07393b553"
+      },
+      "measured_seconds": {
+        "coherence_home_store_progress": 223.59
+      },
+      "standard_measured_seconds": {
+        "coherence_home_store_progress": 88.71
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "coherence_home_store_progress": 2872246272
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "coherence_home_store_progress": 1935331328
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -959,7 +981,7 @@
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 2902
+    "Unit Tests H": 3394
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -992,6 +1014,7 @@
   "memory_budget_bytes": 11500000000,
   "case_memory_peak_bytes": {
     "cluster_alias_redirect": 8500000000,
+    "coherence_home_store_progress": 3500000000,
     "cpu_top_memory_errors": 9000000000,
     "cpu_top_vec_ff_irq": 9000000000,
     "cpu_top_vector_store_routes": 10000000000,

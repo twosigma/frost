@@ -6079,6 +6079,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Head store admission past seven DMA readers of three borrowed stores, "
         "with the fewest home completions the hart's completion reserve allows",
     ),
+    "coherence_home_store_progress": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_coherence_home_store_progress",
+        hdl_toplevel_module="coherence_cluster_test_harness",
+        unit_shard="h",
+        required_cases=("stores_and_disjoint_word_rmw_under_home_pressure",),
+        verilator_extra_args=(
+            "--assert",
+            "-GADDR_WIDTH=56",
+            "-GL1D_CACHE_BYTES=131072",
+            "-GL1D_WAYS=4",
+            "-GL1D_MISSES=8",
+            "-GL1D_STREAM_PREFETCH=1",
+            "-GHOME_CACHE_BYTES=2097152",
+            "-GHOME_WAYS=4",
+            "-GHOME_FILLS=8",
+            "-GHOME_FAST_TAG_LAUNCH=1",
+            "-GLINE_BYTES=64",
+        ),
+        description="Borrowed stores, dirty evictions and disjoint-word read-modify-write at full home occupancy",
+    ),
     **{
         f"coherence_home_progress{suffix}": CocotbRunConfig(
             verilator_extra_args=(

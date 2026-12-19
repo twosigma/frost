@@ -742,9 +742,9 @@ configuration also checks all four copies for the hit port.
 It checks the change from two packed banks to four when the tag entry
 grows from 36 to 37 bits.
 
-Both coherence home progress configurations and the three stale-line reuse
-cases run in Cocotb Unit Tests C. The cluster stress and fill cycle cases
-and the three `ddr_dma_reset*` benches run in B.
+`coherence_home_progress`, `coherence_home_progress_full` and the three
+stale-line reuse cases run in Unit Tests C. The cluster stress and
+fill cycle cases and the three `ddr_dma_reset*` benches run in B.
 See the [unit-bench shard budgets](#unit-bench-shard-budgets).
 The stress cases vary memory response order and delay, grant and release
 backpressure, and masked CPU and DMA writes. They check that every DMA read
@@ -777,6 +777,16 @@ A separate phase races an AMO with a DMA write to the same bytes. The
 invalidation orders the two writes. The AMO read and final DMA read must
 agree with that order. Memory requests and CPU read responses stall
 independently, and cut admission waits zero to three stalled edges.
+
+`coherence_home_store_progress` uses one hart's L1D and DMA with the four-way
+128 KiB L1D and four-way 2 MiB home. It requires all eight home fills and
+eight store records to be occupied alongside three borrowed store endpoints
+and two dirty evictions. Three DMA reads seat behind borrowed stores while
+other DMA misses compete for fills. A resident word load must pass the
+buffered write to the other word of its doubleword. Its dependent masked
+write combines while the store buffer is full, and a load of both words
+waits for the writes. The bench bounds the drain after memory resumes and
+checks every byte through DMA and in backing memory after flush.
 
 | Registry entry | Seed | Scalar writes | Configuration |
 | --- | ---: | ---: | --- |
@@ -5826,13 +5836,15 @@ peak memory, and set allowances of 1,662 and 1,714 seconds. Moving
 9,818-second cap (8,897 seconds for F and 9,574 for G, including setup and
 coverage uploads).
 
-Unit Tests H runs `cpu_top_vector_store_routes` alone. Its clean coverage run
+Unit Tests H runs `cpu_top_vector_store_routes` and
+`coherence_home_store_progress`. The vector store bench's clean coverage run
 took 1,046.36 seconds (standard run 279.12 seconds) and peaked at 8.37 GB of
-cgroup memory, which sets an allowance of 2,302 seconds and a plan of 2,902
-seconds including setup and coverage uploads. The bench keeps a 10 GB estimate,
-so it cannot overlap any other bench in F or G. Added to either job it would
-plan 11,199 seconds for F and 11,876 for G, over the 9,818-second cap, and A
-through E have at most 170 seconds of headroom.
+cgroup memory, with a 2,302-second allowance and a 10 GB memory estimate.
+The home progress bench took 223.59 seconds with full coverage and 88.71
+seconds in a standard run. It peaked at 2.87 GB, with a 492-second
+allowance and a 3.5 GB memory estimate. The shard memory budget schedules
+the two benches serially. The plan totals 3,394 seconds including setup
+and coverage uploads.
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
