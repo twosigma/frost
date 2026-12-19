@@ -214,6 +214,45 @@ def _group_end(tokens: list[_Token], index: int) -> int | None:
     return None
 
 
+def _skip_group(words: list[str], at: int, opener: str, closer: str) -> int:
+    """Return the index after the group that ``opener`` opens at ``at``, or the end."""
+    depth = 0
+    for end in range(at, len(words)):
+        depth += {opener: 1, closer: -1}.get(words[end], 0)
+        if depth == 0:
+            return end + 1
+    return len(words)
+
+
+def instantiates(words: list[str], name: str) -> bool:
+    """Return whether the active tokens in ``words`` hold an instance of ``name``.
+
+    Match the module name, an optional parameter list, the instance name, any array
+    dimensions and the opening parenthesis of the port list. A function return type
+    can have the same shape, so skip names introduced by a declaration keyword,
+    including when a lifetime comes before the name. Skip qualified names and labels.
+    """
+    for at, word in enumerate(words):
+        if word != name:
+            continue
+        previous = words[at - 1] if at else ""
+        if previous in _LIFETIMES and at > 1:
+            previous = words[at - 2]
+        if previous in (*_MODULES, "function", "task", "typedef", ":", "::", "."):
+            continue
+        after = at + 1
+        if words[after : after + 2] == ["#", "("]:
+            after = _skip_group(words, after + 1, "(", ")")
+        if after >= len(words) or not _IDENTIFIER.fullmatch(words[after]):
+            continue
+        after += 1  # the instance name
+        while words[after : after + 1] == ["["]:
+            after = _skip_group(words, after, "[", "]")
+        if words[after : after + 1] == ["("]:
+            return True
+    return False
+
+
 def _function_name(tokens: list[_Token], keyword: int) -> str | None:
     """Return the name of the function whose ``function`` token is at ``keyword``.
 
