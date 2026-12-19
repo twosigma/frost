@@ -2718,7 +2718,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "cbo_zero_pages in the VCU118 shape: 4 MiB L2, CPU clock twice the "
-            "SoC clock and asynchronous to it, DDR latency jitter and reordering"
+            "SoC clock and asynchronous to it, DDR latency jitter and reordering. "
+            "Compare every block's final DDR write after set eviction"
         ),
         extra_env=(
             ("COCOTB_MAX_CYCLES", "6000000"),
@@ -2726,7 +2727,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("FROST_CMO_DDR_MIN_EVICTIONS", "32"),
             ("FROST_L2_CACHE_BYTES", "4194304"),
             ("FROST_CPU_PERIOD_PS", "1500"),
-            ("EXTRA_CFLAGS", "-DFROST_DDR_CAPACITY_LOG2_BYTES=36"),
+            (
+                "EXTRA_CFLAGS",
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=36 -DCBO_PAGES_CHECK_DDR",
+            ),
         ),
         verilator_extra_args=(
             "--assert",

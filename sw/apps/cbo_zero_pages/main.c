@@ -30,8 +30,11 @@
  * Inside the round some pages get extra dirty stores before the clear.
  * Right after it, freelist-style stores land in the zeroed blocks and a
  * metadata array is updated, as the slab allocator does after kernel_init_pages.
- * Check every dword, then flush and check again through the linear map
- * after the marked window. A second pass changes the order and aliases.
+ * Check every dword, then evict and check again after the marked window.
+ * Normally the CPU flushes and reloads through the linear map. The full
+ * asynchronous board simulation displaces the pages with conflicting reads
+ * and checks the final bytes at DDR, avoiding serialized flushes and reloads.
+ * A second pass changes the order and aliases.
  * Every round marks the first page's initial block in sscratch; the DDR
  * watcher requires that block to be written back before the round ends.
  *
@@ -261,10 +264,26 @@ static void check_freelist(unsigned long address, unsigned long original_va)
     }
 }
 
-/* Keep explicit writebacks out of the window that requires a real victim.
- * Flush even the last group, which has no later colliding clear. */
-static void reload_round(unsigned pass, unsigned round)
+/* Keep the extra evictions outside the window that requires a real victim.
+ * Include the last group, which has no later colliding clear. */
+static void verify_round(unsigned pass, unsigned round)
 {
+#ifdef CBO_PAGES_CHECK_DDR
+    /* Use fresh tags in the 8 MiB above the data or L1D eviction region.
+     * Each read stream conflicts with all 64 sets of this round. The DDR
+     * watch requires every block's actual bytes and B response, even if
+     * replacement or a late private write-back kept a line resident. */
+    unsigned long base = (pass & 1) ? 0x83800000ul : 0x82800000ul;
+    unsigned long pa = page_pa(pass, round, 0);
+    for (unsigned k = 0; k < 2 * CACHE_L2_WAYS; k++) {
+        unsigned long line = frost_l2_collision_addr(pa, base + k * WAY_SPAN);
+        unsigned long linear = to_va(line, 0);
+        for (unsigned long block = linear; block < linear + PAGE; block += BLOCK)
+            (void) *(volatile unsigned long *) block;
+    }
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    csr_write(sscratch, (0xCB0Dul << 48) | (pass * CBO_PAGES_ROUNDS + round));
+#else
     for (unsigned group = 0; group < CBO_PAGES_ALIAS; group++) {
         unsigned long pa = page_pa(pass, round, group);
         unsigned long linear = to_va(pa, 0);
@@ -276,6 +295,7 @@ static void reload_round(unsigned pass, unsigned round)
         __asm__ volatile("fence rw, rw" ::: "memory");
         check_freelist(linear, to_va(pa, (round + group + pass) % 3u));
     }
+#endif
 }
 
 /* Push a 64-byte block's two 32-byte L1D sectors into the L2 before the next
@@ -355,7 +375,7 @@ static void workload(void)
                 g_pages = count;
             }
             close_eviction_window();
-            reload_round(pass, round);
+            verify_round(pass, round);
             uart_putchar(pass ? 'w' : 'c'); /* progress: one mark per round */
         }
         __asm__ volatile("sfence.vma" ::: "memory");
