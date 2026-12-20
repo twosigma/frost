@@ -3009,7 +3009,9 @@ one-beat returns, mask and seed dependencies and a flush while retired
 writes drain. Crypto programs compare issue and write cycles for two operand
 sets, exercising independent and dependent streams, all three vector source
 ports, a scalar key inside an earlier destination, memory and integer
-dependencies, and flush during writeback.
+dependencies, and flush during writeback. A carry-less multiply stream
+checks that an empty body at zero length or at `vstart == vl` leaves no
+dependency while a real producer enforces the ten-cycle separation.
 An older load feeding a multiply retains its base across a
 younger branch redirect but reads it again on a configuration change.
 
