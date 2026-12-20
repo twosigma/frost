@@ -214,7 +214,7 @@ def execute(
     if name.startswith("mv") and name.endswith("r"):
         vl = int(name[2:-1]) * model.vlen // sew
     if name == "mv_s_x":
-        vl, start = (1, 0) if start < vl else (0, 0)
+        vl, start = (1, 0) if start == 0 and vl != 0 else (0, 0)
     vlmax = int(model.vlen // sew * lm)
     for i in range(start, vl):
         a = old.elem(vs2, i, aw)

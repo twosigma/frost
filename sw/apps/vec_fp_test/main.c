@@ -2887,28 +2887,137 @@ static void expect_v16(uint64_t expected, const char *what)
         expect_v16(0x5555555555555555ull, "illegal FP instruction preserves v16");                 \
     } while (0)
 
-#ifndef VT_SPIKE
+static void check_fp_trap(uintptr_t pc, uint32_t word, unsigned start, int fault)
+{
+    VT_EQ(vt_trap_count, fault, "FP trap count");
+    if (fault) {
+        VT_EQ(vt_trap_epc, pc, "FP fault PC");
+        VT_EQ(vt_trap_cause, 2, "FP illegal instruction");
+        VT_EQ(vt_trap_tval, word, "FP trapped word");
+        VT_EQ(vt_trap_vstart, start, "FP saved start");
+    }
+    vt_trap_clear();
+}
+
+/* Compare all words, including a second register for widening. Keep the
+ * target alone under reserved frm. Restore RNE before any helper or move. */
 static void reserved_vector_rounding_modes(void)
 {
-    /* The core rejects reserved frm even for FP operations with fixed rounding
-     * or no rounding, and even when the body is empty. */
-    setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
-    splat(8, 0x7f8000017f800001ull);
-    __asm__ volatile("fmv.w.x fa0, %0" : : "r"(0x40000000u) : "fa0");
-    for (unsigned rm = 5; rm <= 7; rm++) {
-        VT_CSR_WRITE(frm, rm);
+    const uint64_t one = 0x3f8000003f800000ull;
+    const uint64_t old = 0x5555555555555555ull;
+    enum {
+        scalar_extract,
+        rtz,
+        rod,
+        wide_10,
+        wide_11,
+        wide_12,
+        sign,
+        broadcast,
+        compare,
+        minimum,
+        classify,
+        rsqrt,
+        slide,
+        merge,
+        insert,
+        add,
+        recip,
+    };
+    const uint64_t inputs[] = {
+        [scalar_extract] = one,
+        [rtz] = 0x3fc000003fc00000ull,
+        [rod] = 0x3ff0000000000001ull,
+        [wide_10] = 0xffffffff00000001ull,
+        [wide_11] = 0xffffffff00000001ull,
+        [wide_12] = one,
+        [sign] = one,
+        [broadcast] = one,
+        [compare] = one,
+        [minimum] = one,
+        [classify] = one,
+        [rsqrt] = one,
+        [slide] = one,
+        [merge] = one,
+        [insert] = one,
+        [add] = one,
+        [recip] = one,
+    };
+    uint64_t reference[2 * IMAGE_WORDS];
+    vt_trap_clear();
+    VT_CSR_WRITE(frm, 0);
+    for (unsigned op = 0; op <= recip; op++) {
         for (unsigned vl = 0; vl <= 2; vl += 2) {
-            ILLEGAL_FP_VD(OPV(0x00, 1, 8, 8, 1, 16), vl);  /* vfadd.vv */
-            ILLEGAL_FP_VD(OPV(0x12, 1, 8, 7, 1, 16), vl);  /* vfcvt.rtz.x.f.v */
-            ILLEGAL_FP_VD(OPV(0x08, 1, 8, 8, 1, 16), vl);  /* vfsgnj.vv */
-            ILLEGAL_FP_VD(OPV(0x17, 1, 0, 10, 5, 16), vl); /* vfmv.v.f */
-            ILLEGAL_FP_VD(OPV(0x18, 1, 8, 8, 1, 16), vl);  /* vmfeq.vv */
+            for (unsigned rm = 0; rm <= 7; rm = rm ? rm + 1 : 5) {
+                uintptr_t pc;
+                uint64_t scalar, flags;
+                uint32_t word;
+                int fault = rm && (op == add || op == recip);
+                setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+                splat(0, 1);
+                splat(8, inputs[op]);
+                splat(9, inputs[op]);
+                splat(24, 0xc0000000c0000000ull);
+                splat(16, op == compare ? ~0ull : old);
+                splat(17, old);
+                VT_EQ(setvl(vl, VT_VTYPE(VT_E32, VT_M1, 0)), vl, "frm probe length");
+                VT_CSR_WRITE(fflags, 8);
+                VT_EQ(vt_trap_count, 0, "frm probe setup");
+#define PROBE(name, insn)                                                                          \
+    case name:                                                                                     \
+        word = insn;                                                                               \
+        __asm__ volatile("fmv.w.x fa0, %4\n\tfmv.d.x f3, zero\n\tlla %0, 1f\n\t"                   \
+                         "csrw frm, %3\n1: .word %5\n\tcsrr %1, fflags\n\t"                        \
+                         "csrw frm, zero\n\tfmv.x.d %2, f3"                                        \
+                         : "=&r"(pc), "=&r"(flags), "=r"(scalar)                                   \
+                         : "r"(rm), "r"(0x40000000u), "i"(insn)                                    \
+                         : "fa0", "f3", "memory");                                                 \
+        break
+                switch (op) {
+                    PROBE(scalar_extract, 0x428011d7u);
+                    PROBE(rtz, OPV(0x12, 1, 8, 7, 1, 16));
+                    PROBE(rod, OPV(0x12, 1, 8, 21, 1, 16));
+                    PROBE(wide_10, OPV(0x12, 1, 8, 10, 1, 16));
+                    PROBE(wide_11, OPV(0x12, 1, 8, 11, 1, 16));
+                    PROBE(wide_12, OPV(0x12, 1, 8, 12, 1, 16));
+                    PROBE(sign, OPV(8, 1, 8, 24, 1, 16));
+                    PROBE(broadcast, OPV(0x17, 1, 0, 10, 5, 16));
+                    PROBE(compare, OPV(0x18, 1, 8, 8, 1, 16));
+                    PROBE(minimum, OPV(5, 1, 8, 24, 1, 16));
+                    PROBE(classify, OPV(0x13, 1, 8, 16, 1, 16));
+                    PROBE(rsqrt, OPV(0x13, 1, 8, 4, 1, 16));
+                    PROBE(slide, OPV(0x0e, 1, 8, 10, 5, 16));
+                    PROBE(merge, OPV(0x17, 0, 8, 10, 5, 16));
+                    PROBE(insert, OPV(0x10, 1, 0, 10, 5, 16));
+                    PROBE(add, OPV(0, 1, 8, 8, 1, 16));
+                    PROBE(recip, OPV(0x13, 1, 8, 5, 1, 16));
+                    default:
+                        __builtin_unreachable();
+                }
+#undef PROBE
+                check_fp_trap(pc, word, 0, fault);
+                VT_EQ(flags, 8 | (vl && (op == rtz || op == rod)), "frm probe flags");
+                if (op == scalar_extract)
+                    VT_EQ(scalar, 0xffffffff3f800000ull, "vfmv.f.s boxed element zero");
+                setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+                for (unsigned i = 0; i < 2 * IMAGE_WORDS; i++) {
+                    uint64_t got = extract(16 + i / IMAGE_WORDS);
+                    if (!rm)
+                        reference[i] = got;
+                    if (fault || !vl)
+                        VT_EQ(got, op == compare && i < IMAGE_WORDS ? ~0ull : old,
+                              "empty or faulting body");
+                    else if (rm)
+                        VT_EQ(got, reference[i], "frm independent result and tail");
+                    if (!i && vl && (op == rtz || op == rod))
+                        VT_EQ(got, op == rtz ? 0x100000001ull : 0x3f8000013f800001ull,
+                              "RTZ and odd rounding");
+                }
+            }
         }
     }
-    VT_CSR_WRITE(frm, 0);
     VT_CSR_WRITE(fflags, 0);
 }
-#endif
 
 #define RESERVED_FP_UNARY(funct6, vs1) ILLEGAL_FP_VD(OPV(funct6, 1, 12, vs1, 1, 16), 2)
 
@@ -3116,9 +3225,7 @@ static void special_cases(void)
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16));
     ILLEGAL(OPV(0, 1, 8, 8, 5, 16)); /* Reserved dynamic rounding mode. */
     VT_CSR_WRITE(frm, 0);
-#ifndef VT_SPIKE
     reserved_vector_rounding_modes();
-#endif
     reserved_vector_fp_unary();
     setvl(~0ul, 0);
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16)); /* FP add has no eight-bit format. */
@@ -3152,23 +3259,34 @@ static void special_cases(void)
     VT_EQ(value, 0xffffffff7f800001ull, "FP scalar extract ignores nonzero vstart");
     VT_EQ(VT_CSR_READ(vstart), 0, "FP scalar extract clears vstart");
 
-    for (unsigned start = 0; start <= 2; start++) {
-        setvl(~0ul, VT_VTYPE(VT_E32, VT_M1, 0));
-        splat(8, 7);
-        VT_EQ(setvl(2, VT_VTYPE(VT_E32, VT_M1, 0)), 2, "scalar insert length");
-        vt_trap_clear();
-        __asm__ volatile("fmv.w.x fa0, %0\n\tcsrw vstart, %1\n\t.word %2"
-                         :
-                         : "r"(42u), "r"(start), "i"(OPV(0x10, 1, 0, 10, 5, 8))
-                         : "fa0", "memory");
-        VT_EQ(VT_CSR_READ(vstart), 0, "FP scalar insert clears vstart");
-        VT_EQ(vt_trap_count, 0, "FP scalar insert accepts vstart");
-        setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
-        VT_EQ(extract(8), (7ull << 32) | (start < 2 ? 42 : 7), "FP scalar insert at vstart");
-        for (unsigned word = 1; word < VEC_VLEN / 64; word++)
-            VT_EQ(extract(8), (7ull << 32) | 7, "FP scalar insert preserves tail");
-    }
 #endif
+    vt_trap_clear();
+    for (unsigned vl = 0; vl <= 2; vl++) {
+        for (unsigned n = 0; n <= 4; n++) {
+            unsigned start = n == 4 ? VEC_VLEN - 1 : n;
+            const uint32_t word = OPV(0x10, 1, 0, 10, 5, 8);
+            uintptr_t pc;
+            setvl(~0ul, VT_VTYPE(VT_E32, VT_M1, 0));
+            splat(8, 7);
+            VT_EQ(setvl(vl, VT_VTYPE(VT_E32, VT_M1, 0)), vl, "FP insert length");
+            VT_CSR_WRITE(vxsat, 0);
+            VT_CSR_WRITE(fflags, 8);
+            VT_EQ(vt_trap_count, 0, "FP insert setup");
+            __asm__ volatile("fmv.w.x fa0, %1\n\tlla %0, 1f\n\tcsrw vstart, %2\n1: .word %3"
+                             : "=&r"(pc)
+                             : "r"(0x42280000u), "r"(start), "i"(word)
+                             : "fa0", "memory");
+            check_fp_trap(pc, word, start, start != 0);
+            VT_EQ(VT_CSR_READ(vstart), 0, "FP insert live start");
+            VT_EQ(VT_CSR_READ(vxsat), 0, "FP insert saturation");
+            VT_EQ(VT_CSR_READ(fflags), 8, "FP insert flags");
+            setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+            for (unsigned i = 0; i < IMAGE_WORDS; i++)
+                VT_EQ(extract(8), (7ull << 32) | (!i && !start && vl ? 0x42280000u : 7),
+                      "FP insert destination and tail");
+        }
+    }
+    VT_CSR_WRITE(fflags, 0);
     vt_trap_clear();
 }
 

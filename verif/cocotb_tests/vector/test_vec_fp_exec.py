@@ -305,7 +305,7 @@ def execute(
     acc = old.elem(vs1, 0, dw)
     flags = 0
     if name == "mv_s_f":
-        vl, start = (1, 0) if start < vl else (0, 0)
+        vl, start = (1, 0) if start == 0 and vl != 0 else (0, 0)
     for i in range(start, vl):
         active = bool(
             vm or ((old.regs[0] >> i) & 1) or name in {"merge", "mv_v_f", "mv_s_f"}

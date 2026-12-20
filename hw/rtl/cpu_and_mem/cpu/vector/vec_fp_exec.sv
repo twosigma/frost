@@ -102,6 +102,8 @@ module vec_fp_exec #(
   logic [1:0] sew_q;
   logic [2:0] rm_q;
   logic [15:0] vl_q, idx_q, limit_q, source_idx_q;
+  // SNAP resets the cursor. Decide from the incoming cursor before that edge.
+  wire do_insert = idx_q == 0 && vl_q != 0;
   logic [63:0] scalar_q, a_q, b_q, c_q, acc_q, result_q;
   logic [VLEN-1:0] mask_q;
   logic [2:0][VLEN-1:0] regs_q;
@@ -442,7 +444,7 @@ module vec_fp_exec #(
   // The adder's operand choices, ordered_feedback and ordered_feedback &&
   // active_q, registered a cycle ahead. WAIT_RESULT follows the LAUNCH of a
   // computed element and lasts until a result that does not continue the sum;
-  // ordered_more_q and active_q load only in WAIT_RESULT (and EXTRACT).
+  // continuation clears on reset or accept and loads only in WAIT_RESULT.
   logic ordered_more_d, feedback_d, feedback_q, feedback_active_q;
   assign ordered_more_d = ordered_sum_q && aw == dw && following_idx < limit_q && !group_end;
   always_comb begin
@@ -470,8 +472,9 @@ module vec_fp_exec #(
       .o_flags(ordered_flags)
   );
   always_ff @(posedge i_clk) begin
+    if (i_rst || accept_instruction) ordered_more_q <= 1'b0;
+    else if (state == WAIT_RESULT) ordered_more_q <= ordered_more_d;
     if (state == WAIT_RESULT) begin
-      ordered_more_q <= ordered_more_d;
       ordered_next_a_q <= cut(64'(regs_q[0] >> (8 * int'(ByteBits'(following_idx << aw)))), aw);
       ordered_next_active_q <= insn_q[25] || mask_q[MaskBits'(following_idx)];
     end
@@ -793,7 +796,7 @@ module vec_fp_exec #(
   // following_idx < limit_q, so its index advance leaves this bit clear.
   always_ff @(posedge i_clk) begin
     if (accept_instruction) idx_done_q <= i_vstart >= i_vl;
-    else if (state == SNAP && scalar_move) idx_done_q <= idx_q >= vl_q;
+    else if (state == SNAP && scalar_move) idx_done_q <= !do_insert;
     else if (stream_step || state == ADVANCE) idx_done_q <= following_idx >= limit_q;
   end
 
@@ -841,7 +844,7 @@ module vec_fp_exec #(
           source_idx_q <= '0;
         end
         if (scalar_move) begin
-          limit_q <= idx_q < vl_q ? 16'd1 : 16'd0;
+          limit_q <= do_insert ? 16'd1 : 16'd0;
           idx_q   <= 0;
         end
       end

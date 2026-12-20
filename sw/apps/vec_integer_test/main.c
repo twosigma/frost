@@ -3939,23 +3939,38 @@ static void special_cases(void)
         VT_EQ(a0, 0x81726354a5b6c7d8ull, "scalar extract ignores vstart");
     }
     VT_EQ(VT_CSR_READ(vstart), 0, "scalar extract clears vstart");
-    VT_CSR_WRITE(vstart, 1);
-    {
-        register unsigned long a0 __asm__("a0") = 0x1234;
-        __asm__ volatile(".word %1" ::"r"(a0), "i"(OPV(0x10, 1, 0, 10, 6, 16)) : "memory");
+#endif
+    for (unsigned vl = 0; vl <= 2; vl++) {
+        for (unsigned n = 0; n <= 4; n++) {
+            unsigned start = n == 4 ? VEC_VLEN - 1 : n;
+            const uint32_t word = OPV(0x10, 1, 0, 10, 6, 16);
+            uintptr_t pc;
+            setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+            splat(16, 0xaaaaaaaaaaaaaaaaull);
+            VT_EQ(setvl(vl, VT_VTYPE(VT_E64, VT_M1, 0)), vl, "integer insert length");
+            VT_CSR_WRITE(vxsat, 0);
+            VT_CSR_WRITE(fflags, 8);
+            VT_EQ(vt_trap_count, 0, "integer insert setup");
+            register unsigned long a0 __asm__("a0") = 0x1234;
+            __asm__ volatile("lla %0, 1f\n\tcsrw vstart, %2\n1: .word %3"
+                             : "=&r"(pc)
+                             : "r"(a0), "r"(start), "i"(word)
+                             : "memory");
+            if (start)
+                check_illegal(pc, word, start);
+            else
+                VT_EQ(vt_trap_count, 0, "integer insert at zero start");
+            VT_EQ(VT_CSR_READ(vstart), 0, "integer insert live start");
+            VT_EQ(VT_CSR_READ(vxsat), 0, "integer insert saturation");
+            VT_EQ(VT_CSR_READ(fflags), 8, "integer insert flags");
+            setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+            for (unsigned i = 0; i < IMAGE_WORDS; i++)
+                VT_EQ(extract(16), !i && !start && vl ? 0x1234 : 0xaaaaaaaaaaaaaaaaull,
+                      "integer insert destination and tail");
+        }
     }
-    VT_EQ(VT_CSR_READ(vstart), 0, "scalar insert clears vstart");
-    VT_EQ(extract(16), 0x1234, "scalar insert writes element zero");
-    setvl(1, 24);
-    splat(16, 0x4321);
-    VT_CSR_WRITE(vstart, 1);
-    {
-        register unsigned long a0 __asm__("a0") = 0x1234;
-        __asm__ volatile(".word %1" ::"r"(a0), "i"(OPV(0x10, 1, 0, 10, 6, 16)) : "memory");
-    }
-    VT_EQ(vt_trap_count, 0, "scalar insert at vstart equal to vl does not trap");
-    VT_EQ(VT_CSR_READ(vstart), 0, "scalar insert at vstart equal to vl clears vstart");
-    VT_EQ(extract(16), 0x4321, "scalar insert at vstart equal to vl is a no-op");
+    VT_CSR_WRITE(fflags, 0);
+#ifndef VT_SPIKE
     /* Inactive elements are undisturbed under all four vta/vma policies.
        Chain a narrowing write into a dependent widening shift. */
     VT_CSR_WRITE(vxsat, 1);

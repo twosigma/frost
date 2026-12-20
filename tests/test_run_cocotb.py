@@ -1806,7 +1806,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Integer/fixed-point/mask/permutation instruction forms at VLEN {vlen}, "
                 "including mixed-width mask and tail policies, whole moves, CSR rounding, "
-                "saturation and precise illegal traps"
+                "saturation and precise scalar insert restart traps"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
@@ -1826,7 +1826,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"FP arithmetic, reductions, masks and conversions at VLEN {vlen}, "
                 "with checks for skipped operations, scalar dependencies and discards, "
-                "bounded inference numerics, ordered flag readback and FS on FP CSR accesses"
+                "scalar insert restart, reserved frm, ordered flag readback and FS on FP CSR accesses"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(

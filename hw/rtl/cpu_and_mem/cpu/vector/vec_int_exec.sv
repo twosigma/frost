@@ -91,6 +91,8 @@ module vec_int_exec #(
   logic [1:0] sew_q, rm_q;
   logic [2:0] lmul_q;
   logic [15:0] vl_q, vstart_q, idx_q, out_idx_q, limit_q;
+  // SNAP resets the cursor. Decide from the incoming cursor before that edge.
+  wire do_insert = idx_q == 0 && vl_q != 0;
   // At e8 and m8 a group can hold exactly VLEN elements.
   logic [MaskBits:0] vlmax_q;
   logic [63:0] scalar_q;
@@ -538,7 +540,7 @@ module vec_int_exec #(
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(state == LAUNCH && mask_op_sel),
-      .i_first(idx_q == 0),
+      .i_first(idx_q == vstart_q),
       .i_op(mask_op),
       .i_sew(vec_pkg::SEW64),
       .i_a(mask_a),
@@ -803,7 +805,7 @@ module vec_int_exec #(
         mask0_q <= i_rdata[3];
         if (mask_logic) regs_q[2] <= i_rdata[2];
         if (scalar_move) begin
-          limit_q <= (idx_q < vl_q) ? 16'd1 : 16'd0;
+          limit_q <= do_insert ? 16'd1 : 16'd0;
           idx_q   <= 0;
         end
       end

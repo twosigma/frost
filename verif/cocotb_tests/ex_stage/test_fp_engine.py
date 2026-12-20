@@ -391,6 +391,7 @@ async def test_half_precision(dut: Any) -> None:
     for h in HP_CORNERS:
         for rm in ROUNDING_MODES:
             await inj.run("FCVT_D_H", rm, box16(h))
+            await inj.run("FCVT_S_H", rm, box16(h))
         await inj.run("FMV_X_H", 0, box16(h))
         await inj.run("FMV_H_X", 0, h | 0x1234_5678_9ABC_0000)
 
@@ -483,8 +484,13 @@ async def test_zfa(dut: Any) -> None:
         for op in ("FMINM_S", "FMAXM_S", "FLEQ_S", "FLTQ_S"):
             await inj.run(op, 0, raw, box(sp(2.0)))
             await inj.run(op, 0, box(sp(2.0)), raw)
-        await inj.run("FROUND_S", 0, raw)
-        await inj.run("FROUNDNX_S", 0, raw)
+        for rm in ROUNDING_MODES:
+            await inj.run("FROUND_S", rm, raw)
+            await inj.run("FROUNDNX_S", rm, raw)
+    # The integer payload crosses bit 31 while upper bits are discarded.
+    for word in (0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF):
+        for sign in (-1, 1):
+            await inj.run("FCVTMOD_W_D", 1, dp(sign * ((1 << 32) + word + 0.5)))
 
     _check_counters(dut, inj.count)
     dut._log.info("Zfa vectors: %d", inj.count)

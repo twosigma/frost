@@ -1867,6 +1867,102 @@ jobs:
       max-parallel: 20
       matrix:
         include:
+          - shard: Vector FP policy 1
+            memory_index: 122
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[vec_scalar_insert_vstart_insert_fp_bmc] or test_formal[vec_scalar_insert_vstart_insert_fp_cover] or test_formal[vec_scalar_insert_vstart_insert_int_bmc] or test_formal[vec_scalar_insert_vstart_insert_int_cover] or test_formal[vec_fp_ordered_more_xprop_bmc] or test_formal[vec_fp_ordered_more_xprop_cover]"
+          - shard: Vector FP policy 2
+            memory_index: 123
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[vec_int_mask_vstart_bmc] or test_formal[vec_int_mask_vstart_cover] or test_formal[restart_pkg_bmc] or test_formal[restart_pkg_cover] or test_formal[dispatch_vfp_frm_bmc] or test_formal[dispatch_vfp_frm_cover]"
+          - shard: Vector FP policy 3
+            memory_index: 124
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[restart_dispatch_q0r0_bmc] or test_formal[restart_dispatch_q0r0_cover] or test_formal[restart_dispatch_q0r1_bmc] or test_formal[restart_dispatch_q0r1_cover] or test_formal[restart_dispatch_q1r0_bmc] or test_formal[restart_dispatch_q1r0_cover]"
+          - shard: Vector FP policy 4
+            memory_index: 125
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[restart_dispatch_q1r1_bmc] or test_formal[restart_dispatch_q1r1_cover] or test_formal[restart_dispatch_integer_bmc] or test_formal[restart_dispatch_integer_cover] or test_formal[fp_leaf_ieee_equiv_f16i8_bmc] or test_formal[fp_leaf_ieee_equiv_f16i8_cover]"
+          - shard: Vector FP policy 5
+            memory_index: 126
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[fp_leaf_ieee_equiv_f16i16_bmc] or test_formal[fp_leaf_ieee_equiv_f16i16_cover] or test_formal[fp_leaf_ieee_equiv_f16i32_bmc] or test_formal[fp_leaf_ieee_equiv_f16i32_cover] or test_formal[fp_leaf_ieee_equiv_i8f16_bmc] or test_formal[fp_leaf_ieee_equiv_i8f16_cover]"
+          - shard: Vector FP policy 6
+            memory_index: 127
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[fp_leaf_ieee_equiv_i16f16_bmc] or test_formal[fp_leaf_ieee_equiv_i16f16_cover] or test_formal[fp_leaf_ieee_equiv_i32f16_bmc] or test_formal[fp_leaf_ieee_equiv_i32f16_cover] or test_formal[fp_leaf_ieee_equiv_f16f32_bmc] or test_formal[fp_leaf_ieee_equiv_f16f32_cover]"
+          - shard: Vector FP policy 7
+            memory_index: 128
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[fp_leaf_ieee_equiv_div16_bmc] or test_formal[fp_leaf_ieee_equiv_div16_cover] or test_formal[fp_leaf_ieee_equiv_estimate16_bmc] or test_formal[fp_leaf_ieee_equiv_estimate16_cover] or test_formal[fp_leaf_ieee_equiv_f32i16_bmc] or test_formal[fp_leaf_ieee_equiv_f32i16_cover]"
+          - shard: Vector FP policy 8
+            memory_index: 129
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[fp_leaf_ieee_equiv_f32i32_bmc] or test_formal[fp_leaf_ieee_equiv_f32i32_cover] or test_formal[fp_leaf_ieee_equiv_f32i64_bmc] or test_formal[fp_leaf_ieee_equiv_f32i64_cover] or test_formal[fp_leaf_ieee_equiv_i16f32_bmc] or test_formal[fp_leaf_ieee_equiv_i16f32_cover]"
+          - shard: Vector FP policy 9
+            memory_index: 130
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[fp_leaf_ieee_equiv_i32f32_bmc] or test_formal[fp_leaf_ieee_equiv_i32f32_cover] or test_formal[fp_leaf_ieee_equiv_i64f32_bmc] or test_formal[fp_leaf_ieee_equiv_i64f32_cover] or test_formal[fp_leaf_ieee_equiv_f32f16_bmc] or test_formal[fp_leaf_ieee_equiv_f32f16_cover]"
+          - shard: Vector FP policy 10
+            memory_index: 131
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[fp_leaf_ieee_equiv_f32f64_bmc] or test_formal[fp_leaf_ieee_equiv_f32f64_cover] or test_formal[fp_leaf_ieee_equiv_div32_bmc] or test_formal[fp_leaf_ieee_equiv_div32_cover] or test_formal[fp_leaf_ieee_equiv_estimate32_bmc] or test_formal[fp_leaf_ieee_equiv_estimate32_cover]"
+          - shard: Vector FP policy 11
+            memory_index: 132
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[fp_leaf_ieee_equiv_scalar32_bmc] or test_formal[fp_leaf_ieee_equiv_scalar32_cover] or test_formal[fp_leaf_ieee_equiv_f64i32_bmc] or test_formal[fp_leaf_ieee_equiv_f64i32_cover] or test_formal[fp_leaf_ieee_equiv_f64i64_bmc] or test_formal[fp_leaf_ieee_equiv_f64i64_cover]"
+          - shard: Vector FP policy 12
+            memory_index: 133
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[fp_leaf_ieee_equiv_i32f64_bmc] or test_formal[fp_leaf_ieee_equiv_i32f64_cover] or test_formal[fp_leaf_ieee_equiv_i64f64_bmc] or test_formal[fp_leaf_ieee_equiv_i64f64_cover] or test_formal[fp_leaf_ieee_equiv_f64f32_bmc] or test_formal[fp_leaf_ieee_equiv_f64f32_cover]"
+          - shard: Vector FP policy 13
+            memory_index: 134
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[fp_leaf_ieee_equiv_div64_bmc] or test_formal[fp_leaf_ieee_equiv_div64_cover] or test_formal[fp_leaf_ieee_equiv_estimate64_bmc] or test_formal[fp_leaf_ieee_equiv_estimate64_cover] or test_formal[fp_leaf_ieee_equiv_scalar64_bmc] or test_formal[fp_leaf_ieee_equiv_scalar64_cover]"
+          - shard: Vector FP policy 14
+            memory_index: 135
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[vec_opve_head_bounds_bmc] or test_formal[vec_opve_head_bounds_cover] or test_formal[vec_fixed_mul_div_equiv_w8_bmc] or test_formal[vec_fixed_mul_div_equiv_w8_cover] or test_formal[vec_fixed_mul_div_equiv_w16_bmc] or test_formal[vec_fixed_mul_div_equiv_w16_cover]"
+          - shard: Vector FP policy 15
+            memory_index: 136
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[vec_fixed_mul_div_equiv_w32_bmc] or test_formal[vec_fixed_mul_div_equiv_w32_cover] or test_formal[vec_fixed_mul_div_equiv_w64_bmc] or test_formal[vec_fixed_mul_div_equiv_w64_cover] or test_formal[vec_crypto_bypass_v128_bmc] or test_formal[vec_crypto_bypass_v128_cover]"
+          - shard: Vector FP policy 16
+            memory_index: 137
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[vec_crypto_bypass_v256_bmc] or test_formal[vec_crypto_bypass_v256_cover] or test_formal[vec_crypto_bypass_v512_bmc] or test_formal[vec_crypto_bypass_v512_cover]"
           - shard: Coherence harts 1
             memory_index: 33
             workers: 1
@@ -2106,7 +2202,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 360
-            pytest_filter: "((not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_head_admission or vec_issue_admission or vec_sector or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or tomasulo_wbuf or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or test_vec_store_walk_mutations or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)) and not (test_formal[store_wbuf_bmc_deep])) and not (test_formal[dma_fault_ or test_formal[store_link_history_ or test_formal[maintenance_production_cross_ or test_formal[vec_csr_ring_ or test_formal[vec_scalar_wrap_ or test_formal[fp_pipe_full_reuse_ or test_formal[rs_fold_delivery_ or test_formal[rs_mem_history_ or test_formal[rs_b2b_admission16_ or test_formal[rob_replay_history_ or store_wbuf_claim or nic_dma_equal or fv118_ or vec_hold_reuse or ma_request_cover)"
+            pytest_filter: "((not (rs_int_equiv or test_formal[vec_scalar_insert_vstart_ or test_formal[vec_fp_ordered_more_xprop_ or test_formal[vec_int_mask_vstart_ or test_formal[restart_pkg_ or test_formal[dispatch_vfp_frm_ or test_formal[restart_dispatch_ or test_formal[fp_leaf_ieee_equiv_ or test_formal[vec_opve_head_bounds_ or test_formal[vec_fixed_mul_div_equiv_ or test_formal[vec_crypto_bypass_ or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_head_admission or vec_issue_admission or vec_sector or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or tomasulo_wbuf or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or test_vec_store_walk_mutations or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)) and not (test_formal[store_wbuf_bmc_deep])) and not (test_formal[dma_fault_ or test_formal[store_link_history_ or test_formal[maintenance_production_cross_ or test_formal[vec_csr_ring_ or test_formal[vec_scalar_wrap_ or test_formal[fp_pipe_full_reuse_ or test_formal[rs_fold_delivery_ or test_formal[rs_mem_history_ or test_formal[rs_b2b_admission16_ or test_formal[rob_replay_history_ or store_wbuf_claim or nic_dma_equal or fv118_ or vec_hold_reuse or ma_request_cover)"
           - shard: Store boundary 1a
             memory_index: 11
             workers: 1

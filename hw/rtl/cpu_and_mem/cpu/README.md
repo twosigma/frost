@@ -1354,7 +1354,7 @@ architectural `vtype` reload cannot overwrite a younger load/store's clear. A
 later CSR access or full flush discards the prediction before reloading the
 architectural state. The ownership bit adds no dispatch wait, including after
 immediate configuration instructions. Most arithmetic rejects nonzero `vstart`,
-which the specification permits. Whole-register moves, scalar inserts, carry-less
+which the specification permits. Whole-register moves, carry-less
 multiply and packed dots honor the start index. A packed dot checks the
 architectural index when the tracker predicts a nonzero start. An index
 at or above VLMAX traps, while an index in the tail leaves `vd` unchanged. Cryptographic element groups restart at multiples of four.
@@ -1374,10 +1374,10 @@ fault waits for the backend to drain. The engine reads
 all four elements of each source before writing the group, preserves prestart
 and tail elements, and uses a fixed sequence for a given instruction and
 configuration. Masked carry-less multiply suppresses only the destination write.
-The four scalar moves execute with any `vstart`, where the specification would
-also permit a trap: `vmv.x.s` and `vfmv.f.s` read element zero, and `vmv.s.x`
-and `vfmv.s.f` write element zero when `vstart < vl`, including
-`0 < vstart < vl`, and nothing when `vstart >= vl`. When arithmetic retires,
+The scalar extracts `vmv.x.s` and `vfmv.f.s` read element zero regardless of
+`vstart` and `vl`. FROST rejects `vmv.s.x` and `vfmv.s.f` at any nonzero
+`vstart`, even with an empty body. At zero start they write element zero
+only for nonzero `vl`. When arithmetic retires,
 `vec_unit` queues it with its scalar and the architectural `vl`, `vtype`,
 `vstart`, `vxrm` and `frm`, and the engine executes it after commit; the CSR
 file clears `vstart` and sets VS Dirty. `vmv.x.s`, `vcpop.m`,
@@ -1421,9 +1421,11 @@ older instruction's operands.
 
 Floating-point arithmetic uses the same queue. A vector FP instruction is an FP
 instruction for `mstatus.FS` (Off makes it illegal, at ID and again at
-allocation) and uses `frm`: a reserved rounding mode makes every vector FP
-instruction illegal at allocation, including moves and compares, which the
-specification permits. A `VARITH_F` instruction obtains its f-register operand
+allocation). FROST traps on reserved `frm` for dynamic rounding, including
+sum reductions, square root and reciprocal estimate, even with no active
+elements. Moves, slides, merge, min/max, sign, compares, class, reciprocal
+square-root estimate, fixed RTZ/ROD and exact widening conversions ignore
+`frm`. A `VARITH_F` instruction obtains its f-register operand
 through FP_RS, including ordinary producer dependencies and flush handling. The FP engine
 returns the raw scalar bits on CDB slot 4 with zero flags; retirement carries
 that value into the committed vector queue. The vector lane applies NaN boxing
@@ -1441,10 +1443,8 @@ instruction and none of a younger one, in program order with scalar FP
 instructions, whose flags accrue as they retire. Simulation checks in
 `cpu_ooo` enforce the dependency rules above at CSR commit. Independent CSR
 writes may coincide with a vector flag pulse; `csr_file` checks flag
-accumulation and dirty-state updates for those collisions. Two choices the
-specification leaves to the implementation differ from Spike: `vfmv.f.s` and
-`vfmv.s.f` execute with a
-nonzero `vstart`, where Spike traps them, and with every element masked off,
+accumulation and dirty-state updates for those collisions. FROST executes `vfmv.f.s` with nonzero `vstart`,
+where Spike traps it. With every element masked off,
 `vfredusum` returns its seed unchanged and raises no flag even for a signaling
 NaN, where Spike returns the canonical NaN and raises invalid.
 

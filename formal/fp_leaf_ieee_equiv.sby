@@ -1,0 +1,221 @@
+[tasks]
+f16i8_bmc f16i8
+f16i8_cover f16i8
+f16i16_bmc f16i16
+f16i16_cover f16i16
+f16i32_bmc f16i32
+f16i32_cover f16i32
+i8f16_bmc i8f16
+i8f16_cover i8f16
+i16f16_bmc i16f16
+i16f16_cover i16f16
+i32f16_bmc i32f16
+i32f16_cover i32f16
+f16f32_bmc f16f32
+f16f32_cover f16f32
+div16_bmc div16
+div16_cover div16
+estimate16_bmc estimate16
+estimate16_cover estimate16
+f32i16_bmc f32i16
+f32i16_cover f32i16
+f32i32_bmc f32i32
+f32i32_cover f32i32
+f32i64_bmc f32i64
+f32i64_cover f32i64
+i16f32_bmc i16f32
+i16f32_cover i16f32
+i32f32_bmc i32f32
+i32f32_cover i32f32
+i64f32_bmc i64f32
+i64f32_cover i64f32
+f32f16_bmc f32f16
+f32f16_cover f32f16
+f32f64_bmc f32f64
+f32f64_cover f32f64
+div32_bmc div32
+div32_cover div32
+estimate32_bmc estimate32
+estimate32_cover estimate32
+scalar32_bmc scalar32
+scalar32_cover scalar32
+f64i32_bmc f64i32
+f64i32_cover f64i32
+f64i64_bmc f64i64
+f64i64_cover f64i64
+i32f64_bmc i32f64
+i32f64_cover i32f64
+i64f64_bmc i64f64
+i64f64_cover i64f64
+f64f32_bmc f64f32
+f64f32_cover f64f32
+div64_bmc div64
+div64_cover div64
+estimate64_bmc estimate64
+estimate64_cover estimate64
+scalar64_bmc scalar64
+scalar64_cover scalar64
+
+[options]
+f16i8_bmc: mode bmc
+f16i8_bmc: depth 72
+f16i8_cover: mode cover
+f16i8_cover: depth 72
+f16i16_bmc: mode bmc
+f16i16_bmc: depth 72
+f16i16_cover: mode cover
+f16i16_cover: depth 72
+f16i32_bmc: mode bmc
+f16i32_bmc: depth 72
+f16i32_cover: mode cover
+f16i32_cover: depth 72
+i8f16_bmc: mode bmc
+i8f16_bmc: depth 72
+i8f16_cover: mode cover
+i8f16_cover: depth 72
+i16f16_bmc: mode bmc
+i16f16_bmc: depth 72
+i16f16_cover: mode cover
+i16f16_cover: depth 72
+i32f16_bmc: mode bmc
+i32f16_bmc: depth 72
+i32f16_cover: mode cover
+i32f16_cover: depth 72
+f16f32_bmc: mode bmc
+f16f32_bmc: depth 72
+f16f32_cover: mode cover
+f16f32_cover: depth 72
+div16_bmc: mode bmc
+div16_bmc: depth 72
+div16_cover: mode cover
+div16_cover: depth 72
+estimate16_bmc: mode bmc
+estimate16_bmc: depth 72
+estimate16_cover: mode cover
+estimate16_cover: depth 72
+f32i16_bmc: mode bmc
+f32i16_bmc: depth 72
+f32i16_cover: mode cover
+f32i16_cover: depth 72
+f32i32_bmc: mode bmc
+f32i32_bmc: depth 72
+f32i32_cover: mode cover
+f32i32_cover: depth 72
+f32i64_bmc: mode bmc
+f32i64_bmc: depth 72
+f32i64_cover: mode cover
+f32i64_cover: depth 72
+i16f32_bmc: mode bmc
+i16f32_bmc: depth 72
+i16f32_cover: mode cover
+i16f32_cover: depth 72
+i32f32_bmc: mode bmc
+i32f32_bmc: depth 72
+i32f32_cover: mode cover
+i32f32_cover: depth 72
+i64f32_bmc: mode bmc
+i64f32_bmc: depth 72
+i64f32_cover: mode cover
+i64f32_cover: depth 72
+f32f16_bmc: mode bmc
+f32f16_bmc: depth 72
+f32f16_cover: mode cover
+f32f16_cover: depth 72
+f32f64_bmc: mode bmc
+f32f64_bmc: depth 72
+f32f64_cover: mode cover
+f32f64_cover: depth 72
+div32_bmc: mode bmc
+div32_bmc: depth 72
+div32_cover: mode cover
+div32_cover: depth 72
+estimate32_bmc: mode bmc
+estimate32_bmc: depth 72
+estimate32_cover: mode cover
+estimate32_cover: depth 72
+scalar32_bmc: mode bmc
+scalar32_bmc: depth 72
+scalar32_cover: mode cover
+scalar32_cover: depth 72
+f64i32_bmc: mode bmc
+f64i32_bmc: depth 72
+f64i32_cover: mode cover
+f64i32_cover: depth 72
+f64i64_bmc: mode bmc
+f64i64_bmc: depth 72
+f64i64_cover: mode cover
+f64i64_cover: depth 72
+i32f64_bmc: mode bmc
+i32f64_bmc: depth 72
+i32f64_cover: mode cover
+i32f64_cover: depth 72
+i64f64_bmc: mode bmc
+i64f64_bmc: depth 72
+i64f64_cover: mode cover
+i64f64_cover: depth 72
+f64f32_bmc: mode bmc
+f64f32_bmc: depth 72
+f64f32_cover: mode cover
+f64f32_cover: depth 72
+div64_bmc: mode bmc
+div64_bmc: depth 72
+div64_cover: mode cover
+div64_cover: depth 72
+estimate64_bmc: mode bmc
+estimate64_bmc: depth 72
+estimate64_cover: mode cover
+estimate64_cover: depth 72
+scalar64_bmc: mode bmc
+scalar64_bmc: depth 72
+scalar64_cover: mode cover
+scalar64_cover: depth 72
+timeout 2400
+
+[engines]
+smtbmc boolector
+
+[script]
+f16i8: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=16 -GIW=8 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+f16i16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=16 -GIW=16 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+f16i32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=16 -GIW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+i8f16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=1 -GW=16 -GIW=8 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+i16f16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=1 -GW=16 -GIW=16 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+i32f16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=1 -GW=16 -GIW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+f16f32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=2 -GW=16 -GDW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+div16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=3 -GW=16 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+estimate16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=4 -GW=16 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+f32i16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=32 -GIW=16 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+f32i32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=32 -GIW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+f32i64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=32 -GIW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+i16f32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=1 -GW=32 -GIW=16 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+i32f32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=1 -GW=32 -GIW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+i64f32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=1 -GW=32 -GIW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+f32f16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=2 -GW=32 -GDW=16 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+f32f64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=2 -GW=32 -GDW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+div32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=3 -GW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+estimate32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=4 -GW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+scalar32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+f64i32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=64 -GIW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+f64i64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=64 -GIW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+i32f64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=1 -GW=64 -GIW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+i64f64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=1 -GW=64 -GIW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+f64f32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=2 -GW=64 -GDW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+div64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=3 -GW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+estimate64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=4 -GW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+scalar64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+hierarchy -top fp_leaf_ieee_equiv_formal
+script free_undefined.ys
+prep -top fp_leaf_ieee_equiv_formal -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
+fp_leaf_ieee_equiv_formal.sv
+free_undefined.ys
