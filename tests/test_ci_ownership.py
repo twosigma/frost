@@ -122,7 +122,9 @@ LOCAL = {
         for width in (128, 512)
     ],
     "Draft packed dot instructions with default and disabled decode": [
+        "vec_dot4_v128",
         "vec_dot4_v256",
+        "vec_dot4_v512",
         "vec_dot4_disabled_v256",
     ],
     "Vector bring-up, performance and unsplit crypto cases": [

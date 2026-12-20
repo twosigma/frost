@@ -3825,12 +3825,22 @@ instructions each. The engine must be idle before each offer and return
 to idle within 500 clocks. The bench then compares all 32 vector registers
 with the reference model.
 
-The CLI-only `vec_dot4_v256` test keeps the whole register images in
-cached DDR for the full policy sweep. It checks all seven draft packed byte dot
-encodings, both source orders for mixed-sign vv, all e32 groups,
+The CLI-only `vec_dot4_v128`, `vec_dot4_v256` and `vec_dot4_v512` tests keep
+whole register images in cached DDR. They check all seven draft packed byte
+dot encodings, both source orders for mixed-sign vv, all e32 groups,
 mask and tail policies, wraparound, `vstart` and precise illegal traps.
+At m1 and m4 the accumulator can alias either vector source or both.
+An unmasked write to v0 must succeed. A masked write must trap at the dot
+instruction and leave the entire destination group intact.
+For `vdot4a.vv` and `vdot4aus.vx` at m8, the machine timer sweep must
+record `mepc` at the dot and at the following instruction. The test checks
+that `vstart` is zero on entry and after return and each word accumulates once.
+Separate `csrw vstart` cases start at element 1, one element into the
+second register, the last element and `vl`. The empty case uses
+`vl = VLMAX - 1` because a start at VLMAX traps. Each case checks the
+prestart and tail sentinels, the active sums and the cleared `vstart`.
 `vec_dot4_disabled_v256` uses BRAM with `FROST_VECTOR_DOT4=0` and checks that
-all seven encodings trap. Both reject the reserved unsigned/signed vv
+all seven encodings trap. All four tests reject the reserved unsigned/signed vv
 word. With VS enabled and `VECTOR=0`, `id_stage` rejects these words
 in both slots with either mask setting. `vec_mul_lane` checks fixed
 latency and all 65,536 byte pairs for
