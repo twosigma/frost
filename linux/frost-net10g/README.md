@@ -237,6 +237,9 @@ update-initramfs -u -k all
   `dkms.conf` together whenever the driver changes.
   `tests/test_frost_net10g_driver.py` checks that they match and that the
   driver, its DKMS packaging, and the module build agree.
+- Update the `FROST_DRIVER_VERSION` result in the
+  [Linux console fixture](../../tests/fixtures/x3_linux_boot_console.log) to
+  match the driver. Preserve the terminal escapes and CRLF line endings.
 - Follow the kernel's coding style: run the kernel's
   `scripts/checkpatch.pl --no-tree -f` on changed files. The repository's C
   formatter and license-header hooks skip this directory.
