@@ -25,7 +25,7 @@ flags and a full flush after retirement.
 Integer streams check uninterrupted feed, retired writes across a flush,
 source hazards, widening accumulator halves and memory ordering.
 Crypto streams check the head bounds service, dependent bypasses, key
-broadcast and draining reservations across a speculative flush.
+broadcast, empty issues and draining reservations across a speculative flush.
 Masked reductions and viota.m race individual source overwrites and stores of
 the result, with a full flush after the conflicting pair retires.
 
@@ -988,6 +988,60 @@ async def test_crypto_handoff(dut: Any) -> None:
                 ([t - h.feed[0] for t in h.feed], [t - h.feed[0] for t in h.writes])
             )
         assert traces[0] == traces[1], "operand-dependent crypto schedule"
+
+
+@cocotb.test()
+async def test_crypto_empty_issue(dut: Any) -> None:
+    """Only a real producer delays a later carry-less multiply."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    vtype = make_vtype(64)
+
+    def vclmul(vd: int, vs2: int) -> int:
+        # vclmul.vv vd, vs2, v20
+        return 0x32002057 | vs2 << 20 | 20 << 15 | vd << 7
+
+    program = [
+        vclmul(8, 16),  # Empty body
+        0xC180F057,  # vsetivli zero, 1, e64, m1, tu, mu
+        vclmul(12, 16),
+        vclmul(24, 8),  # Reads the untouched v8
+        vclmul(28, 12),  # Waits for the write to v12
+    ]
+    for vl, start in ((0, 0), (1, 1)):
+        h = CryptoHarness(dut, random.Random(143))
+        b = h.bench
+        await b.reset()
+        b.set_state(i_vtype=vtype, i_vl=vl, i_vstart=start, i_rob_empty=0)
+        for tag, word in enumerate(program):
+            await b.tick(
+                i_alloc=1,
+                i_alloc_tag=tag,
+                i_alloc_insn=word,
+                i_alloc_is_varith=int(tag != 1),
+                i_alloc_is_vcfg=int(tag == 1),
+                i_alloc_vtype=vtype,
+            )
+        for tag in range(len(program)):
+            b.set_state(i_head_tag=tag + 1, i_rob_empty=int(tag == len(program) - 1))
+            s = await h.step(
+                dict(
+                    i_commit_valid=1,
+                    i_commit_tag=tag,
+                    i_vcfg_commit_valid=int(tag == 1),
+                )
+            )
+            assert not s["commit_hold"]
+            b.set_state(i_vstart=0)
+            if tag == 1:
+                b.set_state(i_vl=1)
+        for _ in range(32):
+            if (await h.step({}))["idle"]:
+                break
+        else:
+            raise AssertionError("crypto stream did not drain")
+        assert len(h.feed) == 3 and h.events.get("handoff") == 2
+        assert [t - h.feed[0] for t in h.feed] == [0, 2, 10], (vl, start, h.feed)
+        assert h.writes == [t + 6 for t in h.feed]
 
 
 @cocotb.test()
