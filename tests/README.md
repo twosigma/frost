@@ -5939,21 +5939,27 @@ locally. The native runner checks its source, configuration and executable
 digest before running the selected programs.
 
 The generated vector shards share a DDR seed and use a cold reset.
-The whole-SoC cocotb shards draw DDR model timing and power-up
-state. The workflow sets `FROST_DDR_MODEL_SEED` and
-`FROST_RANDOM_START_SEED` from the run ID, the job, and its matrix index; the
-ordinary Cocotb jobs use the memory tier and the shard name in place of the
-index, so reordering that matrix leaves every job's draws as they were.
+The whole-SoC cocotb shards and Unit Tests A through H randomize power-up
+state and, where applicable, DDR model timing. The workflow sets
+`FROST_DDR_MODEL_SEED` and `FROST_RANDOM_START_SEED` from the run ID, the
+job, and its matrix index. The ordinary Cocotb jobs use the memory tier and
+shard name in place of the index, so reordering the matrix preserves each
+job's draws.
 Registry entries can pin these settings; the vector performance comparisons
 use the archived benchmark configuration described above.
 A failing test's output names both draws, and rerunning the job repeats
 them. To reproduce a job's power-up draw locally, pass both seeds with the
-job's `FROST_VERILATOR_THREADS` and `FROST_COVERAGE` settings and leave
+job's `FROST_VERILATOR_THREADS`, `FROST_COVERAGE`, and
+`FROST_COVERAGE_TOGGLE` settings and leave
 `WAVES=1`, `FROST_HANG_PROBE`, and `FROST_FULL_VISIBILITY=1` unset. These
 checks run in the pull-request and merge jobs. Each program runs
 once per configured reset sequence; random power-up adds no simulation runs.
-Standalone unit jobs use ordinary power-up. Unit benches can select random
-power-up with `FROST_RANDOM_START_SEED`.
+
+Unit Tests A through H use one power-up seed per shard with the startup
+sweep disabled. For example, to replay a Unit Tests A run, set both seeds
+to `<run-id>-test-verilator-bram-Unit Tests A` and set
+`FROST_VERILATOR_THREADS`, `FROST_COVERAGE`, and `FROST_COVERAGE_TOGGLE` to
+`1`. The separate physical address aperture unit checks keep ordinary power-up.
 
 In the BRAM job of the CoreMark shard, the `coremark` test also records a
 calibration trace of CoreMark's timed region and saves the validated UART

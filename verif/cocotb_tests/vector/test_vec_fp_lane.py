@@ -18,7 +18,6 @@ import random
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 from ..fp_boundaries import (
@@ -31,13 +30,14 @@ from ..fp_boundaries import (
     conversion_cases,
     residual_cases,
 )
+from .test_vec_engine import start_clock_in_reset
 from .test_vec_fcvt import fp_value
 from .test_vec_fp_exec import allowed, element, geometry
 
 
 async def reset_lane(dut: Any) -> None:
     """Start the lane clock and clear all requests."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     for name in (
         "i_valid",
         "i_kind",
@@ -54,7 +54,6 @@ async def reset_lane(dut: Any) -> None:
         "i_c",
     ):
         getattr(dut, name).value = 0
-    dut.i_rst.value = 1
     for _ in range(3):
         await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
