@@ -1950,7 +1950,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="vec_dot4_test",
             nic_mac_clocks=False,
             description=(
-                "Packed byte dot instructions trap when disabled"
+                "All seven disabled packed byte dot encodings trap in BRAM at VLEN 256"
                 if disabled
                 else f"Packed byte dot vv/vx results, overlaps, masks, timer IRQs, vstart resume and traps at VLEN {vlen}"
             ),
@@ -1966,7 +1966,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 ("FROST_COCOTB_MEM_CONFIG", "bram" if disabled else "ddr"),
                 ("COCOTB_MAX_CYCLES", "5000000"),
             ),
-            include_in_pytest=False,
+            include_in_pytest=vlen == 256,
         )
         for vlen, suffix, disabled in (
             (128, "", 0),
@@ -6125,9 +6125,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "Plain cached stores that update or allocate L0 dwords before and after "
-            "same-sector vector stores and loads, VLEN 256 (CLI only)"
+            "same-sector vector stores and loads, VLEN 256"
         ),
-        include_in_pytest=False,
+        unit_shard="h",
+        required_cases=("cached_store_vector_order",),
         verilator_extra_args=(
             "--assert",
             "-GENABLE_COHERENCE=1",
@@ -10491,6 +10492,7 @@ UNIT_TEST_PARAMS = [
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
 #   - vec_perf_bench and its FP companion: all widths force cached DDR; select once.
 #   - vec_arch_test uses a fixed BRAM signature and cached DDR operands.
+#   - The two packed dot programs select cached DDR and BRAM respectively.
 DDR_TIER_EXCLUDE = {
     name
     for name in REAL_PROGRAM_TESTS
@@ -10507,6 +10509,8 @@ DDR_TIER_EXCLUDE = {
         "hart_mixed_page_word1",
         "hw_debug_check_openocd",
         "presenter_mixed_page_word1",
+        "vec_dot4_v256",
+        "vec_dot4_disabled_v256",
     }
 }
 

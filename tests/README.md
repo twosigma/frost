@@ -1638,8 +1638,14 @@ a coherent DMA readback. Its controls check that the stored dwords lose to a lat
 write, also after `cbo.clean` or `cbo.flush`, and to `cbo.zero`, that an AMO
 reads the stored value, and that an SC passes no L0 strobes. The CLI-only
 `l0_cached_store_race` runs every offset with and without the DMA strobe
-covering the store's bytes, and `l0_cached_store_vector` orders the same
-stores with vector stores and loads to the sector at VLEN 256.
+covering the store's bytes.
+
+Unit Tests H runs `l0_cached_store_vector` at VLEN 256. It checks 48
+combinations of four scalar store cases, three access orders and gaps of
+0, 1, 3 or 6 instructions. A vector store precedes or follows the scalar
+store, or a vector load copies the sector after the scalar store. The bench
+checks scalar loads before and after a fence, the copy, coherent DMA
+readback and L0 update and invalidation events.
 
 `cpu_uncached_adapter` replaces a store in a full queue on the oldest
 store's response edge. It checks the next request under backpressure and
@@ -1841,6 +1847,7 @@ in `DDR_TIER_EXCLUDE`: the DDR probes (`ddr_*`), which already target DDR,
 the fetch fuzzers (`*_fetch_fuzz`), which use their own build,
 `rvfi_memory`, `rvfi_memory_l1i32`, `hart_mixed_page_word1` and
 `presenter_mixed_page_word1`, which already run from DDR,
+`vec_dot4_v256` and `vec_dot4_disabled_v256`, which select their own layouts,
 `vec_string_<part>_v*` correctness sweeps, which CI runs in the BRAM tier,
 `fencei_jit_bench`, whose generated code already runs in DDR,
 and `vec_perf_bench_v*` and `vec_perf_bench_shapes_v*`, which always
@@ -2435,10 +2442,10 @@ the separate scalar TestRIG WFI step turn it off. The default TestRIG
 build supplies the sweep for the WFI shard. After a successful simulation
 with the sweep enabled, the runner reuses the system model for short
 startup checks. Programs sharing an executable, DDR timing and startup base
-share its completed check. The planner divides an estimated 180-second job
-budget across configurations using the effective build settings, including
-the capped Verilator thread count, along with runtime DDR timing and startup
-base. It fixes the seed count before the checks run.
+share its completed check. By default the planner divides an estimated
+180-second job budget across configurations. It uses the effective build
+settings, including the capped Verilator thread count, along with runtime
+DDR timing and startup base. It fixes the seed count before the checks run.
 SRAM and large-cache models use their own per-seed cost estimates.
 The allocation reserves three starts per cached-tier model: two assertion
 controls that must fail after reset with their original diagnostics, and
@@ -3835,9 +3842,12 @@ instructions each. The engine must be idle before each offer and return
 to idle within 500 clocks. The bench then compares all 32 vector registers
 with the reference model.
 
-The CLI-only `vec_dot4_v128`, `vec_dot4_v256` and `vec_dot4_v512` tests keep
-whole register images in cached DDR. They check all seven draft packed byte
-dot encodings, both source orders for mixed-sign vv, all e32 groups,
+The Vector programs job selects `vec_dot4_v256` and `vec_dot4_disabled_v256`
+once on the BRAM axis. Its arithmetic and crypto group covers both in toggle
+runs. The `vec_dot4_v128` and `vec_dot4_v512` variants stay CLI-only. All
+three enabled tests keep whole register images in cached DDR. They check all
+seven draft packed byte dot encodings, both source orders for mixed-sign vv,
+all e32 groups,
 mask and tail policies, wraparound, `vstart` and precise illegal traps.
 At m1 and m4 the accumulator can alias either vector source or both.
 An unmasked write to v0 must succeed. A masked write must trap at the dot
@@ -6307,8 +6317,11 @@ run their companion `vec_perf_bench_shapes_v*` width in its own single-worker
 DDR. Because each pair shares its 4-thread Verilator configuration, CI builds
 the three models once in `build-sim-models` and downloads them into both jobs.
 Vector programs selects every remaining pytest registry name that starts
-with `vec_`, so a vector program added later joins it without a workflow
-change; "Runtime and other" excludes the same prefix. In regular CI, multi-test
+with `vec_`. "Runtime and other" excludes the same prefix. The BRAM row
+requests seven startup seeds per build and its arithmetic and crypto
+toggle job requests 18. These counts cover the separate build with
+packed dot instructions disabled. Other toggle jobs and the DDR row
+use the default allocation. In regular CI, multi-test
 shards run up to four independent cases concurrently via `tests/ci_parallel.py`
 in isolated worker directories with a shared local model cache and serialized
 full-SoC Verilator builds, and `tests/ci_verilator.py` orders matrix entries
@@ -6358,8 +6371,8 @@ check the multiplier for every recorded local and hosted measurement. Include an
 build in the cost. Refresh the inputs when a complete hosted run measures the
 selection. If the ceiling prevents the 1.8 multiplier, the recorded plan caps
 the selection's total cost.
-The `local_measurements` entries retain complete container elapsed times,
-including builds. The fast check requires each recorded tier's allowance to
+The `local_measurements` entries record elapsed times and the build costs
+included in each run. The fast check requires each recorded tier's allowance to
 be at least 2.2 times its measurement. The allocation-fault program's current
 325-second BRAM and 292-second DDR runs have 800- and 650-second allowances.
 The separate CSR-ordering toggle job retains its 2,400-second estimate and
@@ -6489,8 +6502,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 561 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 12 in F, six in G and 40 in H. A includes `debug_conformance`,
+The eight jobs run 562 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G and 41 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6528,17 +6541,21 @@ Clean standard and full coverage runs of `uart_rx_backpressure` took
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
 The plan for A totals 9,785 seconds.
 
-Unit Tests H runs 40 benches with three workers. The 11.5 GB memory
-budget schedules the 10 GB vector store bench alone and prevents the two
-misaligned access benches from running together. The ordinary and toggle
-plans each total 7,053 seconds including setup and coverage uploads.
-The table shows clean BRAM measurements. Allowances round up 2.2 times
-the longest measured run for each bench. The two misaligned access
-benches use full coverage measurements only.
+Unit Tests H runs 41 benches with three workers. Under the 11.5 GB memory
+budget, `cpu_top_vector_store_routes` and `l0_cached_store_vector` each
+reserve 10 GB and run alone, and the two misaligned access benches cannot
+run together. The ordinary and toggle jobs share the 9,355-second plan in
+[`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json). The estimate for
+`l0_cached_store_vector` uses the ratio of full coverage to standard run
+time for `cpu_top_vector_store_routes`. The table shows clean BRAM
+measurements. Allowances round up at least 2.2 times the longest measured
+or estimated run for each bench. The two misaligned access benches use
+full coverage measurements only.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `cpu_top_vector_store_routes` | 279.12 | 1,046.36 | 8.37 | 2,302 | 10.0 |
+| `l0_cached_store_vector` | 233.13 | — | 5.19 | 2,302 | 10.0 |
 | `cpu_top_misaligned_no_assist` | — | 508.98 | 8.26 | 1,120 | 8.5 |
 | `cpu_top_misaligned_assist` | — | 554.62 | 7.95 | 1,221 | 8.1 |
 | `coherence_home_store_progress` | 88.71 | 223.59 | 2.87 | 492 | 3.5 |
@@ -6849,8 +6866,8 @@ The Cocotb and formal matrices each admit up to 20 jobs, ordered longest
 first by measured or estimated hosted duration.
 `tests/fixtures/ci_hosted_job_seconds.json` records successful hosted Cocotb
 durations, using the rounded-up median when several runs are sampled.
-The three BRAM fetch jobs, Vector strings and Unit Tests F, G and H use
-projected durations until measured separately.
+The three BRAM fetch jobs, BRAM Vector programs, Vector strings and Unit
+Tests F, G and H use projected durations until measured separately.
 Formal jobs use the cold task plan including setup, rounded up to whole seconds.
 A job with the same selection and worker count as the reference matrix uses
 the larger of that value and its reference duration. The `estimated` entries

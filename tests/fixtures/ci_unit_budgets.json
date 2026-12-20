@@ -307,6 +307,7 @@
     "interrupt_boundaries": 720,
     "ittage_predictor": 18,
     "jtag_tap": 36,
+    "l0_cached_store_vector": 2302,
     "l1d_lookup_cpu": 892,
     "l2_slots_4x2": 61,
     "l2_stream_prefetcher": 17,
@@ -1255,6 +1256,25 @@
         "cpu_top_misaligned_no_assist": 8261935104
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "1ed4acec5d91f3232cf98dd7a8b0e7dbec83d2ef",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM run without coverage. Wall time includes make clean, compilation and simulation with four compiler jobs, one simulation thread, seed 1337 and compiler caching disabled. Peak values are the maxima of cgroup memory.current and anonymous memory sampled every 100 ms.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/integration/test_l0_cached_store_vector.py": "c11734548ed1f9942aafc580eb4be65c24d89810c30cc9e05d5a298bd73c0f5e"
+      },
+      "measured_seconds": {
+        "l0_cached_store_vector": 233.129
+      },
+      "container_memory_peak_bytes": {
+        "l0_cached_store_vector": 5191704576
+      },
+      "peak_anon_bytes": {
+        "l0_cached_store_vector": 4528836608
+      },
+      "projection_note": "Estimate full coverage using the ratio of covered to standard seconds for cpu_top_vector_store_routes. Round up after applying the allowance multiplier and use that bench's allowance as a minimum. Both reserve 10 GB to run alone.",
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1351,7 +1371,7 @@
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 7053
+    "Unit Tests H": 9355
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1390,6 +1410,7 @@
     "cpu_top_vec_ff_irq": 9000000000,
     "cpu_top_vector_store_routes": 10000000000,
     "frost_cache_sequences_64": 1800000000,
+    "l0_cached_store_vector": 10000000000,
     "memory_cdc_late_alias_core_reset": 8600000000,
     "perf_vector_and_store_accounting": 10500000000,
     "rs_reserve_one": 1700000000,
