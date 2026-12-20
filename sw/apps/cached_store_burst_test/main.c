@@ -22,91 +22,131 @@
 
 #define cells ((volatile uint64_t *) (uintptr_t) 0x81080000)
 #define CELLS_PER_PAGE (4096 / sizeof(uint64_t))
-volatile uint64_t traps;
 
-__attribute__((naked, aligned(4))) static void store_trap(void)
+static volatile uint64_t traps, bad_trap;
+extern const char burst_ecall[];
+
+__attribute__((interrupt("machine"), aligned(4))) static void store_trap(void)
 {
-    __asm__ volatile("addi sp, sp, -16\n"
-                     "sd t0, 0(sp)\n"
-                     "sd t1, 8(sp)\n"
-                     "la t0, traps\n"
-                     "ld t1, 0(t0)\n"
-                     "addi t1, t1, 1\n"
-                     "sd t1, 0(t0)\n"
-                     "csrr t0, mepc\n"
-                     "addi t0, t0, 4\n"
-                     "csrw mepc, t0\n"
-                     "ld t0, 0(sp)\n"
-                     "ld t1, 8(sp)\n"
-                     "addi sp, sp, 16\n"
-                     "mret\n");
+    uintptr_t pc = csr_read(mepc);
+    if (csr_read(mcause) != EXC_ECALL_M || pc != (uintptr_t) burst_ecall)
+        bad_trap = 1;
+    traps++;
+    csr_write(mepc, pc + 4);
+}
+
+/* Each burst has a different low byte. Tag the destination in the next byte
+ * and the iteration in the top byte, outside the subword stores. */
+static uint64_t merged_word(uint64_t v)
+{
+    return v | ((v & 0xff) << 8) | ((v & 0xffff) << 16);
+}
+
+static int mismatch(uint64_t first, uint64_t v, uint64_t last)
+{
+    int fail = cells[0] != first;
+    fail |= cells[1] != (v | 0x100);
+    fail |= cells[4] != (v | 0x400);
+    fail |= cells[5] != (last | 0x500);
+    return fail;
+}
+
+/* Keep a single labelled ECALL and its two-word fetch window on the burst's
+ * line. The last store needs ownership of a fresh line each time. */
+__attribute__((noipa)) static void trap_burst(volatile uint64_t *cold, uint64_t v)
+{
+    __asm__ volatile(".balign 32\n"
+                     "sd %[v], 0(%[p])\n"
+                     "sd %[b], 8(%[p])\n"
+                     "sd %[c], 32(%[p])\n"
+                     "sd %[d], 40(%[p])\n"
+                     "sd %[e], 0(%[cold])\n"
+                     "burst_ecall: ecall\n"
+                     :
+                     : [p] "r"(cells),
+                       [cold] "r"(cold),
+                       [v] "r"(v),
+                       [b] "r"(v | 0x100),
+                       [c] "r"(v | 0x400),
+                       [d] "r"(v | 0x500),
+                       [e] "r"(v | 0x600)
+                     : "memory");
 }
 
 int main(void)
 {
     csr_write(mtvec, (uintptr_t) store_trap);
-    traps = 0;
+    traps = bad_trap = 0;
     for (unsigned i = 0; i < 64; i++)
         cells[i] = i;
     __asm__ volatile("fence rw, rw" ::: "memory");
-    int fail = cells[0] != 0;
-    for (uint64_t value = 1; value <= 16; value++) {
+    int fail = 0;
+    for (unsigned i = 0; i < 64; i++)
+        fail |= cells[i] != i;
+    for (uint64_t i = 1; i <= 16; i++) {
+        uint64_t v = (i << 56) | (i - 1) * 8 | 1;
         uint64_t merged;
         __asm__ volatile("sd %[v], 0(%[p])\n"
                          "sb %[v], 1(%[p])\n"
                          "sh %[v], 2(%[p])\n"
                          "ld %[r], 0(%[p])\n"
                          : [r] "=r"(merged)
-                         : [p] "r"(cells), [v] "r"(value)
+                         : [p] "r"(cells), [v] "r"(v)
                          : "memory");
-        fail |= merged != (value | (value << 8) | (value << 16));
+        fail |= merged != merged_word(v);
         /* FENCE.I drains stores to both sectors. */
+        v++;
+        __asm__ volatile(
+            "sd %[v], 0(%[p])\n"
+            "sd %[b], 8(%[p])\n"
+            "sd %[c], 32(%[p])\n"
+            "sd %[d], 40(%[p])\n"
+            "sb %[v], 1(%[p])\n"
+            "sh %[v], 2(%[p])\n"
+            "fence.i\n"
+            :
+            : [p] "r"(cells), [v] "r"(v), [b] "r"(v | 0x100), [c] "r"(v | 0x400), [d] "r"(v | 0x500)
+            : "memory");
+        fail |= mismatch(merged_word(v), v, v);
+
+        volatile uint64_t *cold = cells + i * CELLS_PER_PAGE;
+        uint64_t ecall_word = ++v;
+        trap_burst(cold, v);
+        fail |= traps != i;
+        fail |= mismatch(v, v, v);
+        fail |= *cold != (v | 0x600);
+
+        /* A successful SC changes the LR value. Neither atomic burst
+         * rewrites the fourth word of the ECALL burst. */
+        v++;
+        uint64_t old, status, replacement = v | 0x800;
         __asm__ volatile("sd %[v], 0(%[p])\n"
-                         "sd %[v], 8(%[p])\n"
-                         "sd %[v], 32(%[p])\n"
-                         "sd %[v], 40(%[p])\n"
-                         "sb %[v], 1(%[p])\n"
-                         "sh %[v], 2(%[p])\n"
-                         "fence.i\n" ::[p] "r"(cells),
-                         [v] "r"(value)
-                         : "memory");
-        fail |= cells[0] != (value | (value << 8) | (value << 16));
-        fail |= cells[1] != value || cells[4] != value || cells[5] != value;
-        /* Keep ECALL's two-word fetch window on the burst's line.
-         * The final store needs ownership of a fresh line each time. */
-        volatile uint64_t *cold = cells + value * CELLS_PER_PAGE;
-        __asm__ volatile(".balign 32\n"
-                         "sd %[v], 0(%[p])\n"
-                         "sd %[v], 8(%[p])\n"
-                         "sd %[v], 32(%[p])\n"
-                         "sd %[v], 40(%[p])\n"
-                         "sd %[v], 0(%[cold])\n"
-                         "ecall\n" ::[p] "r"(cells),
-                         [v] "r"(value),
-                         [cold] "r"(cold)
-                         : "memory");
-        fail |= cells[0] != value || cells[5] != value;
-        fail |= *cold != value;
-        uint64_t old, status;
-        __asm__ volatile("sd %[v], 0(%[p])\n"
-                         "sd %[v], 8(%[p])\n"
-                         "sd %[v], 32(%[p])\n"
+                         "sd %[b], 8(%[p])\n"
+                         "sd %[c], 32(%[p])\n"
                          "lr.d %[old], (%[p])\n"
-                         "sc.d %[status], %[v], (%[p])\n"
+                         "sc.d %[status], %[new], (%[p])\n"
                          : [old] "=&r"(old), [status] "=&r"(status)
-                         : [p] "r"(cells), [v] "r"(value)
+                         : [p] "r"(cells),
+                           [v] "r"(v),
+                           [b] "r"(v | 0x100),
+                           [c] "r"(v | 0x400),
+                           [new] "r"(replacement)
                          : "memory");
-        fail |= old != value || status != 0;
+        fail |= old != v || status != 0;
+        fail |= mismatch(replacement, v, ecall_word);
+
+        v++;
         __asm__ volatile("sd %[v], 0(%[p])\n"
-                         "sd %[v], 8(%[p])\n"
-                         "sd %[v], 32(%[p])\n"
+                         "sd %[b], 8(%[p])\n"
+                         "sd %[c], 32(%[p])\n"
                          "amoadd.d %[old], %[v], (%[p])\n"
                          : [old] "=&r"(old)
-                         : [p] "r"(cells), [v] "r"(value)
+                         : [p] "r"(cells), [v] "r"(v), [b] "r"(v | 0x100), [c] "r"(v | 0x400)
                          : "memory");
-        fail |= old != value || cells[0] != 2 * value;
+        fail |= old != v;
+        fail |= mismatch(2 * v, v, ecall_word);
     }
-    fail |= traps != 16;
+    fail |= traps != 16 || bad_trap;
     uart_puts(fail ? "<<FAIL>>\n" : "<<PASS>>\n");
     for (;;) {
     }

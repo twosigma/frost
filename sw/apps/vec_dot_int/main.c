@@ -22,10 +22,15 @@
  * loops over vector lengths that cover empty, single-element, partial-strip,
  * exact-strip and multi-strip inputs, with extreme-value operands. Grouped
  * variants check m2/m4/m8 boundaries and independent accumulators as well.
+ * Single calls to the benchmark's widening i32 dot start with seeded
+ * accumulator lanes and a specified VL.
  */
 
 #include "dot_variants.h"
 #include "vec_test.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 
 int64_t dot_i8(const int8_t *a, const int8_t *b, size_t n);
 int64_t dot_u8(const uint8_t *a, const uint8_t *b, size_t n);
@@ -37,6 +42,8 @@ int64_t dot_i8_vmacc(const int8_t *a, const int8_t *b, size_t n);
 int64_t dot_i16_vmacc(const int16_t *a, const int16_t *b, size_t n);
 int64_t dot_i32_vmacc(const int32_t *a, const int32_t *b, size_t n);
 int64_t dot_i64_vmacc(const int64_t *a, const int64_t *b, size_t n);
+int64_t
+dot_i32_vwmacc_seeded(const int32_t *a, const int32_t *b, size_t n, size_t vl, const uint64_t *acc);
 
 #define MAXN 2200
 static uint64_t seed = 0xfeedfacecafebeefull;
@@ -50,6 +57,48 @@ static union {
 
 static unsigned long sizes[40];
 static unsigned size_count;
+
+static void check_vwmacc(size_t n, size_t vl, const uint64_t *acc, const char *what)
+{
+    uint64_t want = 0;
+    for (size_t i = 0; i < n; i++)
+        want += (uint64_t) ((int64_t) a.i32[i] * b.i32[i]);
+    uint64_t got = (uint64_t) dot_i32_vwmacc_seeded(a.i32, b.i32, n, vl, acc);
+    if (got != want) {
+        vt_puts("n=");
+        vt_dec(n);
+        vt_puts(" entry_vl=");
+        vt_dec(vl);
+        vt_puts(" ");
+    }
+    VT_EQ(got, want, what);
+}
+
+static void test_vwmacc(size_t lanes)
+{
+    uint64_t acc[lanes];
+    const size_t lengths[] = {0, 1, lanes - 1, lanes, lanes + 1, (2 * lanes) - 1, 64};
+    const size_t entry_vls[] = {0, 1, lanes};
+
+    /* Isolate a stale lane on full strips, then a live lane above a one-element tail. */
+    memset(a.i32, 0, 64 * sizeof(int32_t));
+    memset(b.i32, 0, 64 * sizeof(int32_t));
+    memset(acc, 0, sizeof acc);
+    acc[1] = 1;
+    check_vwmacc(64, 1, acc, "vwmacc dirty entry");
+    acc[1] = 0;
+    a.i32[1] = b.i32[1] = 1;
+    check_vwmacc(lanes + 1, lanes, acc, "vwmacc short tail");
+
+    memset(acc, 0xa5, sizeof acc);
+    for (int i = 0; i < 64; i++) {
+        a.i32[i] = (i % 2) ? i - 100000 : i + 70000;
+        b.i32[i] = (i % 4) >= 2 ? i + 120000 : i - 90000;
+    }
+    for (size_t i = 0; i < sizeof lengths / sizeof lengths[0]; i++)
+        for (size_t j = 0; j < sizeof entry_vls / sizeof entry_vls[0]; j++)
+            check_vwmacc(lengths[i], entry_vls[j], acc, "vwmacc signed");
+}
 
 static void init_sizes(unsigned long bytes)
 {
@@ -203,6 +252,7 @@ int main(void)
         VT_TRUE(0, "unsupported length");
         return vt_finish("vec_dot_int");
     }
+    test_vwmacc(bytes / sizeof(int32_t));
     init_sizes(bytes);
     test_int();
     VT_EQ(ordinary_signs, 3, "ordinary e64 signs");

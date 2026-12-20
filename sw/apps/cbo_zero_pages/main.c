@@ -20,17 +20,21 @@
  * clear_page (arch/riscv/lib/clear_page.S with a 64-byte block) is an
  * unrolled loop of sixteen cbo.zero instructions per iteration, four
  * iterations per 4 KiB page. Here it runs from cached DDR, fetched through
- * the L1I as kernel text is. Each page is reached through either a 1 GiB
- * linear-map alias or 4 KiB page tables, so data translation walks page
- * tables in cached DDR while cbo.zero blocks are in flight.
+ * the L1I as kernel text is. Pages are reached through 1 GiB, 2 MiB and
+ * 4 KiB mappings, so data translation walks page tables in cached DDR
+ * while cbo.zero blocks are in flight.
  *
  * Pages use distinct physical tags with matching hashed L2 sets, so
  * successive clears of the same sets evict Modified zero lines and their
- * write-backs race new zero fills. Before a clear, some pages are dirtied
- * with stores (a page in prior use); right after it, freelist-style stores
- * land in the zeroed blocks and a metadata array is updated, as the slab
- * allocator does after kernel_init_pages. Every block is then checked by a
- * load. A second pass clears the same pages warm, in a different order.
+ * write-backs race new zero fills. Poison every page before each round.
+ * Inside the round some pages get extra dirty stores before the clear.
+ * Right after it, freelist-style stores land in the zeroed blocks and a
+ * metadata array is updated, as the slab allocator does after kernel_init_pages.
+ * Check every dword, then evict and check again after the marked window.
+ * Normally the CPU flushes and reloads through the linear map. The full
+ * asynchronous board simulation displaces the pages with conflicting reads
+ * and checks the final bytes at DDR, avoiding serialized flushes and reloads.
+ * A second pass changes the order and aliases.
  * Every round marks the first page's initial block in sscratch; the DDR
  * watcher requires that block to be written back before the round ends.
  *
@@ -80,7 +84,10 @@ _Static_assert(CBO_PAGES_ALIAS >= 2u * CACHE_L2_WAYS,
 #define DATA_BASE 0x82000000ul
 #define META_BASE 0x83000000ul
 #define L1D_EVICT_BASE 0x83600000ul
-#define DIRTY_PATTERN 0x5EEDF00DCAFE0000ul
+#define DIRTY_PATTERN 0x5EEDF00DCAFE8080ul /* Leave no zero bytes before a clear. */
+
+_Static_assert(CBO_PAGES_OBJ >= 8 && CBO_PAGES_OBJ % 8 == 0 && PAGE % CBO_PAGES_OBJ == 0,
+               "Freelist objects must consist of whole dwords and tile the page");
 
 #define CAUSE_ECALL_S 9ul
 #define CAUSE_ECALL_M 11ul
@@ -237,6 +244,60 @@ static void note_error(unsigned long va)
     g_errors = g_errors + 1;
 }
 
+static void poison_page(unsigned long pa)
+{
+    volatile unsigned long *p = (volatile unsigned long *) to_va(pa, 0);
+    for (unsigned long i = 0; i < PAGE / 8; i++)
+        p[i] = ~0ul;
+}
+
+static void check_freelist(unsigned long address, unsigned long original_va)
+{
+    const volatile unsigned long *p = (const volatile unsigned long *) address;
+    const unsigned long words = CBO_PAGES_OBJ / 8;
+    for (unsigned long i = 0; i < PAGE / 8; i += words) {
+        if (p[i] != original_va + (i + words) * 8)
+            note_error(address + i * 8);
+        for (unsigned long j = 1; j < words; j++)
+            if (p[i + j] != 0)
+                note_error(address + (i + j) * 8);
+    }
+}
+
+/* Keep the extra evictions outside the window that requires a real victim.
+ * Include the last group, which has no later colliding clear. */
+static void verify_round(unsigned pass, unsigned round)
+{
+#ifdef CBO_PAGES_CHECK_DDR
+    /* Use fresh tags in the 8 MiB above the data or L1D eviction region.
+     * Each read stream conflicts with all 64 sets of this round. The DDR
+     * watch requires every block's actual bytes and B response, even if
+     * replacement or a late private write-back kept a line resident. */
+    unsigned long base = (pass & 1) ? 0x83800000ul : 0x82800000ul;
+    unsigned long pa = page_pa(pass, round, 0);
+    for (unsigned k = 0; k < 2 * CACHE_L2_WAYS; k++) {
+        unsigned long line = frost_l2_collision_addr(pa, base + k * WAY_SPAN);
+        unsigned long linear = to_va(line, 0);
+        for (unsigned long block = linear; block < linear + PAGE; block += BLOCK)
+            (void) *(volatile unsigned long *) block;
+    }
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    csr_write(sscratch, (0xCB0Dul << 48) | (pass * CBO_PAGES_ROUNDS + round));
+#else
+    for (unsigned group = 0; group < CBO_PAGES_ALIAS; group++) {
+        unsigned long pa = page_pa(pass, round, group);
+        unsigned long linear = to_va(pa, 0);
+        for (unsigned long block = linear; block < linear + PAGE; block += BLOCK)
+            __asm__ volatile(".insn i 0x0F, 2, x0, %0, 2"
+                             :
+                             : "r"(block)
+                             : "memory"); /* cbo.flush */
+        __asm__ volatile("fence rw, rw" ::: "memory");
+        check_freelist(linear, to_va(pa, (round + group + pass) % 3u));
+    }
+#endif
+}
+
 /* Push a 64-byte block's two 32-byte L1D sectors into the L2 before the next
  * colliding page runs, without touching the block's hashed L2 set.
  *
@@ -275,6 +336,8 @@ static void workload(void)
     unsigned long count = 0;
     for (unsigned pass = 0; pass < CBO_PAGES_PASSES; pass++) {
         for (unsigned round = 0; round < CBO_PAGES_ROUNDS; round++) {
+            for (unsigned group = 0; group < CBO_PAGES_ALIAS; group++)
+                poison_page(page_pa(pass, round, group));
             open_eviction_window(pass * CBO_PAGES_ROUNDS + round, page_pa(pass, round, 0));
             for (unsigned group = 0; group < CBO_PAGES_ALIAS; group++) {
                 unsigned long pa = page_pa(pass, round, group);
@@ -306,22 +369,13 @@ static void workload(void)
                 for (unsigned long obj = 0; obj < PAGE; obj += CBO_PAGES_OBJ)
                     p[obj / 8] = va + obj + CBO_PAGES_OBJ;
                 meta[count & 511u] = pa | 1u;
-                /* One load per block, at a dword the freelist leaves zero. */
-                for (unsigned long blk = 0; blk < PAGE / BLOCK; blk++) {
-                    unsigned long index = blk * 8 + 1 + (blk % 7);
-                    if ((index * 8) % CBO_PAGES_OBJ == 0)
-                        index--; /* a freelist slot: check the dword before it */
-                    if (p[index] != 0)
-                        note_error(va + index * 8);
-                }
-                for (unsigned long obj = 0; obj < PAGE; obj += CBO_PAGES_OBJ)
-                    if (p[obj / 8] != va + obj + CBO_PAGES_OBJ)
-                        note_error(va + obj);
+                check_freelist(va, va);
                 evict_l1d_block(pa);
                 count++;
                 g_pages = count;
             }
             close_eviction_window();
+            verify_round(pass, round);
             uart_putchar(pass ? 'w' : 'c'); /* progress: one mark per round */
         }
         __asm__ volatile("sfence.vma" ::: "memory");
@@ -337,6 +391,11 @@ static void workload(void)
         unsigned long slot = first + 4 + (i % 8);
         unsigned long table_pa = PT_DYN + i * PAGE;
         volatile unsigned long *table = (volatile unsigned long *) to_va(table_pa, 0);
+        /* Poison through the linear map before installing the new mapping.
+         * Its first use below must still be clear_page. */
+        for (unsigned long e = 0; e < 8; e++)
+            poison_page(DATA_BASE + ((i * 8 + e) % 2048) * PAGE);
+        poison_page(table_pa);
         clear_page((unsigned long) table);
         for (unsigned long e = 0; e < 8; e++)
             table[e * 64 + (i % 8)] = PTE_PPN(DATA_BASE + ((i * 8 + e) % 2048) * PAGE) | PTE_V |
@@ -351,6 +410,20 @@ static void workload(void)
             p[3] = va;
             if (p[3] != va || p[9] != 0)
                 note_error(va);
+        }
+        /* Check all eight leaves at their intended physical destinations,
+         * and all PTEs, including the slots the walker did not read. */
+        for (unsigned long e = 0; e < 8; e++) {
+            unsigned long pa = DATA_BASE + ((i * 8 + e) % 2048) * PAGE;
+            unsigned long va = VA_PAGED + (slot << 21) + (e * 64 + i % 8) * PAGE;
+            volatile unsigned long *p = (volatile unsigned long *) to_va(pa, 0);
+            for (unsigned long w = 0; w < PAGE / 8; w++)
+                if (p[w] != (w == 3 ? va : 0))
+                    note_error(pa + w * 8);
+            unsigned long pte = PTE_PPN(pa) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D | PTE_G;
+            for (unsigned long w = 0; w < 64; w++)
+                if (table[e * 64 + w] != (w == i % 8 ? pte : 0))
+                    note_error(table_pa + (e * 64 + w) * 8);
         }
         g_pages = g_pages + 1;
         uart_putchar('t');
@@ -440,8 +513,8 @@ int main(void)
     g_cause = CAUSE_ECALL_S;
 #else
     build_tables();
-    csr_set(0x30c, 1ul << 62);  /* mstateen0.ENVCFG grants S access to senvcfg. */
-    csr_write(0x30A, 1ul << 7); /* menvcfg.CBZE */
+    csr_set(0x30c, 1ul << 62);                 /* mstateen0.ENVCFG grants S access to senvcfg. */
+    csr_write(0x30A, (1ul << 7) | (1ul << 6)); /* menvcfg.CBZE and CBCFE for reloads */
     __asm__ volatile("csrw satp, %0\n sfence.vma" : : "r"(SATP_SV39 | (PT_ROOT >> 12)) : "memory");
     /* The trap bypasses the S-mode C epilogue. The continuation restores sp
      * and s0. The S workload may clobber the other allocatable integer registers. */

@@ -22,10 +22,10 @@
  * window targets 4 KiB caches. DDR_MLP_FULL_CACHE uses conflicting sets in
  * the 128 KiB L1D and configured hashed L2 (2 MiB by default).
  *
- * Check the sum, final pointer, and sampled stores. Passing requires misses
+ * Check the sum, full and partial chase endpoints, and both words of
+ * every line touched by the test. Passing requires misses
  * on at least half the independent loads, overlapping misses in the
- * independent-load pass, and misses on at least half the stores. The L1D
- * buffers two ordered stores and issues one store acquisition at a time.
+ * independent-load pass, and misses on at least half the stores.
  * Full-cache mode also checks aggregate L2 miss traffic.
  * Report each pass's cache-counter deltas; the chase is the serialized
  * control.
@@ -134,7 +134,7 @@ int main(void)
 {
     volatile uint32_t *const probe = (volatile uint32_t *) PROBE_BASE;
     uint32_t i;
-    uint64_t expected_sum = 0;
+    const uint64_t expected_sum = NUM_LINES * (NUM_LINES - 1u) / 2u;
     uint64_t got_sum;
     uint32_t chase_end;
     uint64_t ind_miss, ind_overlap, ind_cycles, ind_elapsed;
@@ -147,11 +147,12 @@ int main(void)
     uart_printf("==================================\n");
 
     /* Seed: word 0 of line i holds the next line of the chase (i+1 mod N)
-     * and also contributes to the independent sum. Stores miss too. */
+     * and also contributes to the independent sum. Poison word 1 so a lost
+     * store cannot match zero or a previous run's data after reset. */
     for (i = 0; i < NUM_LINES; i++) {
         uint32_t next = (i + 1u) % NUM_LINES;
         probe[i * (LINE_BYTES / 4u)] = next;
-        expected_sum += next;
+        probe[i * (LINE_BYTES / 4u) + 1u] = ~i;
     }
 
     /* Each conflicting line is read and then hit to advance L1D replacement. */
@@ -220,8 +221,17 @@ int main(void)
                 (unsigned long) store_miss,
                 (unsigned long) store_overlap);
     uart_printf("store burst: L2 misses=%lu\n", (unsigned long) store_l2_miss);
-    for (i = 0; i < NUM_LINES; i += 97u) {
-        if (probe[i * (LINE_BYTES / 4u) + 1u] != i) {
+    /* Keep the measured chase at a full lap. A no-op chase cannot also
+     * reach the last line after one fewer step in this untimed control. */
+    uint32_t partial = pointer_chase(probe, NUM_LINES - 1u);
+    if (partial != NUM_LINES - 1u) {
+        uart_printf("ERROR: short chase ended at %u, expected %u\n", partial, NUM_LINES - 1u);
+        failures++;
+    }
+    for (i = 0; i < NUM_LINES; i++) {
+        uint32_t next = probe[i * (LINE_BYTES / 4u)];
+        uint32_t stored = probe[i * (LINE_BYTES / 4u) + 1u];
+        if (next != (i + 1u) % NUM_LINES || stored != i) {
             uart_printf("ERROR: store burst readback mismatch at line %lu\n", (unsigned long) i);
             failures++;
         }
