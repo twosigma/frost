@@ -62,18 +62,18 @@ namespace eval frost_ddr {
     # Walk *through* combinational logic and hierarchy. Only the first
     # sampler D and sinks downstream of the five terminal gates are legal.
     set expected [list [get_property NAME $first]]
-    set copies [get_pins -of_objects $dist -filter {REF_PIN_NAME == Q}]
     foreach gate $out {
-      set upstream [all_fanin -flat -startpoints_only -to $gate]
-      if {$mask ni $upstream} {error "Missing raw protection on $gate"}
+      # Compare registers so clock and asynchronous pins identify the same cell.
+      set upstream [all_fanin -flat -startpoints_only -only_cells $gate]
+      if {$raw ni $upstream} {error "Missing raw protection on $gate"}
       set has_copy 0
-      foreach q $copies {if {$q in $upstream} {set has_copy 1}}
+      foreach replica $dist {if {$replica in $upstream} {set has_copy 1}}
       if {!$has_copy} {error "Missing transport protection on $gate"}
-      set loads [all_fanout -flat -endpoints_only -from $gate]
+      set loads [all_fanout -flat -endpoints_only $gate]
       if {![llength $loads]} {error "No DDR receiver on $gate"}
       lappend expected {*}[get_property NAME $loads]
     }
-    set actual [all_fanout -flat -endpoints_only -from $mask]
+    set actual [all_fanout -flat -endpoints_only $mask]
     if {[lsort -unique [get_property NAME $actual]] ne [lsort -unique $expected]} {
       error "Unapproved transitive DDR mask fanout $actual"
     }
@@ -87,12 +87,12 @@ namespace eval frost_ddr {
         if {$d ni $loads} {error "Logic between $q and $d"}
       }
       if {$source ne $raw && [lsort $loads] ne [lsort $ds]} {error "Extra sampler load on $q"}
-      paths $q $ds $routed
+      paths $source $ds $routed
     }
     foreach replica $dist {
       set q [get_pins -of_objects $replica -filter {REF_PIN_NAME == Q}]
-      set leaves [all_fanout -flat -endpoints_only -from $q]
-      paths $q $leaves $routed
+      set leaves [all_fanout -flat -endpoints_only $q]
+      paths $replica $leaves $routed
     }
     set controls [require catchers [get_pins -of_objects [concat $raw $shifts] \
         -filter {REF_PIN_NAME == CLR || REF_PIN_NAME == PRE}] 5]

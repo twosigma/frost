@@ -7813,6 +7813,162 @@ def test_timing_summary_matches_the_rounded_endpoint_decision(failing: int) -> N
     )
 
 
+def _run_timing_check(
+    tmp_path: Path, model: str, case: str, expected_error: str | None
+) -> None:
+    """Run a build check with mock Vivado objects and require the intended outcome."""
+    harness = tmp_path / "timing_check.tcl"
+    harness.write_text(
+        r"""
+set case [lindex $argv 0]
+proc timing_path {pin {bound 0.0} {margin 0.125}} {
+    set id path[incr ::path_count]
+    set ::property_ENDPOINT_PIN($id) $pin
+    set ::property_REQUIREMENT($id) $bound
+    set ::property_SLACK($id) $margin
+    return $id
+}
+proc get_property {name object} {
+    if {$name eq "NAME"} {return $object}
+    return [set ::property_${name}($object)]
+}
+"""
+        + model
+    )
+    result = subprocess.run(
+        ["tclsh", str(harness), case],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if expected_error is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0, result.stdout
+        assert expected_error in result.stderr
+
+
+@pytest.mark.parametrize(
+    "case, expected_error",
+    [
+        ("valid", None),
+        ("missing_raw", "Missing raw protection on gate4"),
+        ("missing_transport", "Missing transport protection on gate4"),
+        ("extra_load", "Unapproved transitive DDR mask fanout"),
+        ("missing_min", "Incomplete DDR min paths from s1"),
+        ("missing_max", "Incomplete DDR max paths from dist1"),
+    ],
+)
+def test_ddr_isolation_tcl(
+    tmp_path: Path, case: str, expected_error: str | None
+) -> None:
+    """Check both boards with five gates split across two distribution registers."""
+    model = r"""
+source fpga/build/ddr_isolation.tcl
+proc get_cells {args} {
+    switch -glob -- [lindex $args end] {
+        *frost_processor/ddr_boundary* {return boundary}
+        *mask_q_reg* {return raw}
+        *release_q_reg* {return {r0 r1 r2 r3}}
+        *sample_q_reg* {return {s0 s1}}
+        *distribution_q_reg* {return {dist0 dist1}}
+        *ddr_hold_q_reg* {return {h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15}}
+        default {error "Unexpected cells $args"}
+    }
+}
+proc filter {objects condition} {
+    switch -- $condition {
+        {NAME =~ "*sample_q_reg[0]"} {return [lindex $objects 0]}
+        {NAME =~ "*sample_q_reg[1]"} {return [lindex $objects 1]}
+        {NAME !~ "*release_q_reg[0]/D"} {return [lrange $objects 1 end]}
+        default {error "Unexpected filter $condition"}
+    }
+}
+array set direct {raw/Q {s0/D lut/I} s0/Q s1/D s1/Q {dist0/D dist1/D}}
+proc get_nets {args} {return [lindex $args end]}
+proc get_clocks {option pin} {
+    return [dict get {raw/C cpu divided_clock_by_4 div4} $pin]
+}
+proc get_ports {port} {return $port}
+proc set_false_path {args} {}
+proc get_pins {args} {
+    if {$args eq "u_clock_gen/u_mmcm/LOCKED"} {return $args}
+    set cells [lindex $args end-2]
+    switch -- [lindex $args end] {
+        {REF_PIN_NAME =~ "o_controls[*]"} {return {gate0 gate1 gate2 gate3 gate4}}
+        {DIRECTION == IN} {return $::direct($cells)}
+        {REF_PIN_NAME == CLR || REF_PIN_NAME == PRE} {return {raw/PRE r0/CLR r1/CLR r2/CLR r3/CLR}}
+        {REF_PIN_NAME == D && NAME !~ "*ddr_hold_q_reg[0]/D"} {
+            return [lmap cell [lrange $cells 1 end] {format %s/D $cell}]
+        }
+        default {
+            if {![regexp {^REF_PIN_NAME == (D|Q|C|CLR)$} [lindex $args end] -> pin]} {
+                error "Unexpected pins $args"
+            }
+            return [lmap cell $cells {format %s/%s $cell $pin}]
+        }
+    }
+}
+
+array set drivers {
+    gate0 {raw dist0} gate1 {raw dist0} gate2 {raw dist0}
+    gate3 {raw dist1} gate4 {raw dist1}
+}
+if {$case eq "missing_raw"} {set drivers(gate4) dist1}
+if {$case eq "missing_transport"} {set drivers(gate4) raw}
+proc all_fanin {args} {
+    if {"-to" in $args || "-flat" ni $args || "-startpoints_only" ni $args} {
+        error "Invalid all_fanin arguments $args"
+    }
+    set cells $::drivers([lindex $args end])
+    if {"-only_cells" in $args} {return $cells}
+    return [lmap cell $cells {format %s/C $cell}]
+}
+array set leaves {
+    gate0 a/D gate1 b/D gate2 c/D gate3 d/D gate4 e/D
+    raw/Q {s0/D a/D b/D c/D d/D e/D}
+    dist0/Q {a/D b/D c/D} dist1/Q {d/D e/D}
+}
+if {$case eq "extra_load"} {lappend leaves(raw/Q) extra/D}
+proc all_fanout {args} {
+    if {"-from" in $args || "-flat" ni $args || "-endpoints_only" ni $args} {
+        error "Invalid all_fanout arguments $args"
+    }
+    return $::leaves([lindex $args end])
+}
+proc get_timing_paths {args} {
+    set options [lsearch -all -inline -not -exact $args -quiet]
+    set from [dict get $options -from]
+    set sinks [dict get $options -to]
+    set delay [dict get $options -delay_type]
+    if {[string match */Q $from]} {error "Invalid timing startpoint $from"}
+    set source [regsub {/C$} $from ""]
+    if {$source ni {raw s0 s1 dist0 dist1 cpu div4}} {error "Unexpected launch $source"}
+    set ::checked($source,$delay) [lsort $sinks]
+    if {($::case eq "missing_min" && $source eq "s1" && $delay eq "min") ||
+        ($::case eq "missing_max" && $source eq "dist1" && $delay eq "max")} {
+        set sinks [lrange $sinks 1 end]
+    }
+    return [lmap pin $sinks {timing_path $pin}]
+}
+foreach board {x3 vcu118} {
+    foreach stage {link opt final} {
+        array unset checked
+        frost_ddr::check $board $stage
+        foreach {source sinks} {
+            raw s0/D s0 s1/D s1 {dist0/D dist1/D} dist0 {a/D b/D c/D} dist1 {d/D e/D}
+        } {
+            foreach delay {min max} {
+                if {$checked($source,$delay) ne $sinks} {error "Wrong $source $delay endpoints"}
+            }
+        }
+    }
+}
+"""
+    _run_timing_check(tmp_path, model, case, expected_error)
+
+
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
 def test_nic_recovery_launch_groups(board: str) -> None:
     """Match the board selectors to the linked first-stage inventories."""
@@ -7851,3 +8007,84 @@ def test_nic_recovery_launch_groups(board: str) -> None:
         timed = first - 2 + 44 + 48 + 64 + 16
         assert f'"NIC first stages" $stages {first}' in linked
         assert f'"timed NIC first stages and mailbox bits" $paths {timed}' in linked
+
+
+@pytest.mark.parametrize(
+    "case, expected_error",
+    [
+        ("valid", None),
+        ("cdc_bound", "NIC recovery max requirement"),
+        ("wrong_hold", "NIC recovery min requirement"),
+        ("early", "NIC recovery invalid min margin"),
+        ("late", "NIC recovery invalid max margin"),
+        ("untimed", "NIC recovery invalid max margin"),
+        ("infinite", "NIC recovery invalid min margin"),
+        ("duplicate", "NIC recovery min launch mismatch"),
+    ],
+)
+def test_nic_recovery_gmii_paths(
+    tmp_path: Path, case: str, expected_error: str | None
+) -> None:
+    """Require resolved pins and ordinary local setup and hold for both GMII paths."""
+    model = r"""
+source fpga/build/nic_recovery.tcl
+array set property_PERIOD {core 6.154 TXUSRCLK2 6.206 RXUSRCLK2 6.206 pcs 8.0}
+set stages {u_eth1g/u_boot_reset/chain_q_reg[0]/PRE u_eth1g/u_boot_reset/chain_q_reg[1]/PRE}
+foreach mac {nic_mac nic_1g_mac} {
+    foreach {source instance width} $frost_nic::controls {
+        for {set i 0} {$i < $width} {incr i} {
+            lappend stages [format {%s/u_cdc/u_recovery/%s/stage_q_reg[0][%d]/D} $mac $instance $i]
+        }
+    }
+}
+foreach {instance bit} {startup_request 0 startup_reply 0 fault_sync 0 fault_sync 1} {
+    lappend stages [format {nic_mac/u_mac/u_recovery/%s/stage_q_reg[0][%d]/D} $instance $bit]
+}
+proc filter {pins condition} {
+    regexp {NAME =~ "([^"]+)"} $condition -> pattern
+    return [lsearch -all -inline -glob $pins [string map {{[} {\[} {]} {\]}} $pattern]]
+}
+proc get_cells {args} {return channel}
+proc get_clocks {option pin} {return $pin}
+proc get_pins {args} {
+    switch -glob -- [lindex $args 0] {
+        -hierarchical {return [filter $::stages [lindex $args end]]}
+        -of_objects {return [lindex [lindex $args end] end]}
+        u_clock_gen/* {return core}
+        u_eth1g/* {return pcs}
+        default {return [list collection [lindex $args 0]]}
+    }
+}
+proc get_timing_paths {args} {
+    lassign [dict get $args -to] tag pins
+    if {$tag ne "collection"} {error "Expected a pin collection"}
+    set delay [dict get $args -delay_type]
+    set paths {}
+    foreach pin $pins {
+        set bound 3.0
+        set margin [expr {$::stage eq "final" ? 0.0 : -0.125}]
+        if {[string match nic_1g_mac/*/u_watch_rx_tx/* $pin]} {
+            if {[dict get $args -from] ne "pcs"} {error "Wrong GMII launch clock"}
+            incr ::local($delay)
+            set bound [expr {$delay eq "min" ? 0.0 : 8.0}]
+            if {$::stage eq "final" && [string match */u_echo/* $pin]} {
+                switch -- "$::case/$delay" {
+                    cdc_bound/max - wrong_hold/min {set bound 3.0}
+                    early/min - late/max {set margin -0.125}
+                    untimed/max {set margin ""}
+                    infinite/min {set margin Inf}
+                    duplicate/min {set pin [lindex $pins 0]}
+                }
+            }
+        }
+        lappend paths [timing_path $pin $bound $margin]
+    }
+    return $paths
+}
+foreach stage {link opt final} {
+    array set local {min 0 max 0}
+    frost_nic::check vcu118 $stage
+    if {$local(min) != 2 || $local(max) != 2} {error "Incomplete local GMII checks"}
+}
+"""
+    _run_timing_check(tmp_path, model, case, expected_error)

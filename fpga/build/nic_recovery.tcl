@@ -23,20 +23,31 @@ namespace eval frost_nic {
     return $objects
   }
 
-  proc paths {pins clock routed} {
+  proc paths {pins clock routed {delay max} {bound 3.0}} {
     require "launch clock" $clock 1
-    if {[get_property PERIOD $clock] <= 3.0} {error "NIC path bound too loose for $clock"}
+    set period [get_property PERIOD $clock]
+    if {![string is double -strict $period] || !($period > 3.0 && $period < Inf)} {
+      error "Invalid NIC clock period $period for $clock"
+    }
     set seen {}
-    foreach path [get_timing_paths -from $clock -to $pins -nworst 1 -max_paths 32] {
-      set slack [get_property SLACK $path]
-      if {[get_property REQUIREMENT $path] != 3.0 || ![string is double -strict $slack] ||
-          ($routed && $slack < 0)} {
-        error "NIC recovery invalid bound or slack on $path"
+    # Grouping by launch clock leaves a Tcl list. Restore the pin collection
+    # for Vivado and compare the returned endpoints with the original list.
+    foreach path [get_timing_paths -delay_type $delay -from $clock -to [get_pins $pins] \
+        -nworst 1 -max_paths [llength $pins]] {
+      set endpoint [get_property ENDPOINT_PIN $path]
+      set requirement [get_property REQUIREMENT $path]
+      if {$requirement != $bound} {
+        error "NIC recovery $delay requirement on $endpoint was $requirement, expected $bound"
       }
-      lappend seen [get_property ENDPOINT_PIN $path]
+      set slack [get_property SLACK $path]
+      if {![string is double -strict $slack] || !($slack > -Inf && $slack < Inf) ||
+          ($routed && $slack < 0)} {
+        error "NIC recovery invalid $delay margin on $endpoint ($slack)"
+      }
+      lappend seen $endpoint
     }
     if {[lsort $seen] ne [lsort $pins]} {
-      error "NIC recovery launch mismatch from $clock, expected $pins, got $seen"
+      error "NIC recovery $delay launch mismatch from $clock, expected $pins, got $seen"
     }
   }
 
@@ -122,9 +133,10 @@ namespace eval frost_nic {
       dict for {source pins} $grouped {
         require "$mac $source launches" $pins [dict get {core 9 tx 5 rx 4 pcs 7 local 2} $source]
         if {$source eq "local"} {
-          foreach delay {min max} {
-            require "local $delay paths" [get_timing_paths -delay_type $delay -from $pcs -to $pins -max_paths 2] 2
-          }
+          # Both GMII directions use the same PCS clock. Check same-edge
+          # hold and next-edge setup on the request and echo.
+          paths $pins $pcs $routed min 0.0
+          paths $pins $pcs $routed max [get_property PERIOD $pcs]
         } else {
           paths $pins [set $source] $routed
         }
