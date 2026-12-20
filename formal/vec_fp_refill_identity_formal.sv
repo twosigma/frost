@@ -143,7 +143,13 @@ module vec_fp_refill_identity_formal #(
     end
     if (past && !rst) begin
       p_phase : assert (dut.issue_q == (dut.state == 15));
-      p_due : assert (dut.due_q == {3{dut.roll_due}});
+      // In an arbitrary induction state a local word or position copy
+      // could disagree with the shared decision. Prove the relation on
+      // every edge so that a missed take also holds every data slice.
+      p_due :
+      assert (dut.due_q == {3{dut.roll_due}} && dut.slice_due_q == {24{dut.roll_due}} &&
+              (!dut.roll_q || dut.slice_word_q == {24{dut.expected_word_q}}) &&
+              dut.slice_load == {24{dut.capture || dut.roll_swap}});
       // Induction can start with a stale pre-injection token. Check the
       // response the consumer actually sees, even if a flipped bit fixes it.
       // The reset-to-drain checks below require a natural match and a miss

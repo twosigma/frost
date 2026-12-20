@@ -196,8 +196,11 @@ same five-read, two-write register file in either configuration.
 | `vec_fp_roll_csr` | 16, 192, 384 | CPU commit, CSR flag merge and suppression, rounding mode and pending status |
 | `vec_fp_roll_sum` | 16, 160, 256 | Accumulator feedback and original group boundary reads. `long_cover` searches 3,072 clocks for the 128-term FP16 sum and next acceptance. |
 
-The transition proofs check local invariants with recurrent reset. The
-bounded traces check additional reset-to-drain schedules. The stream
+The transition proofs check local invariants with recurrent reset.
+The phase, stream and refill proofs compare each 32-bit slice's word,
+position and load enable with the shared decision. This includes an
+inductive check that a missed take preserves all three banks.
+The bounded traces check additional reset-to-drain schedules. The stream
 and fixed-service models have symbolic arithmetic results and flags.
 The latter derives return dates from launches for the exercised FMA,
 conversion and sum formats. Numerical validation uses the actual lanes,

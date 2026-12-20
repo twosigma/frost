@@ -109,7 +109,13 @@ module vec_fp_roll_formal #(
     if (past) begin
       p_step : assert (dut.stream_step == step);
       p_issue : assert (dut.issue_q == (dut.state == 15));
-      p_due : assert (dut.due_q == {3{at_due}});
+      // In an arbitrary induction state a local word or position copy
+      // could disagree with the shared decision. Prove the relation on
+      // every edge so that a missed take also holds every data slice.
+      p_due :
+      assert (dut.due_q == {3{at_due}} && dut.slice_due_q == {24{at_due}} &&
+              (!dut.roll_q || dut.slice_word_q == {24{dut.expected_word_q}}) &&
+              dut.slice_load == {24{dut.capture || dut.roll_swap}});
       p_cancel : assert (dut.roll_cancel == cancel);
       p_take : assert (dut.roll_swap == (at_due && step && dut.current_match));
       p_force : assert (!dut.force_addr_q || (!dut.step_registers && !dut.roll_q));

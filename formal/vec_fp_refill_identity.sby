@@ -40,6 +40,8 @@ rolling_trace: select -assert-count 30 t:$check r:FLAVOR=assert %i
 rolling_trace: select -assert-count 4 t:$check r:FLAVOR=cover %i
 rolling_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
 
+bmc_mode: memory_map -keepdc
+bmc_mode: opt -fast -keepdc
 cover_mode: memory_map -keepdc
 cover_mode: opt -fast -keepdc
 
