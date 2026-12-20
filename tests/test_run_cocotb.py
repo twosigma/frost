@@ -1893,7 +1893,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 "Packed byte dot instructions trap when disabled"
                 if disabled
-                else f"Packed byte dot vv/vx results, overlaps, masks, restart and traps at VLEN {vlen}"
+                else f"Packed byte dot vv/vx results, overlaps, masks, timer IRQs, vstart resume and traps at VLEN {vlen}"
             ),
             verilator_extra_args=(
                 "-GVECTOR=1",
