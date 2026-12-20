@@ -213,3 +213,31 @@ module vec_fp_roll_formal #(
     end
   end
 endmodule
+
+// Split the two-bit delay choice on the reset edge. Each BMC trace
+// samples it exactly once, so these four walks exhaust the same inputs.
+// Keep arbitrary backpressure in the local proof and free cover choices.
+module vec_fp_roll_walk_formal #(
+    parameter int SHAPE = 0
+) (
+    input logic clk,
+    reset,
+    input logic [1:0] block,
+    input logic [1:0] geometry,
+    input logic [7:0] length,
+    input logic [255:0] mask
+);
+  for (genvar k = 0; k < 4; k++) begin : g_delay
+    vec_fp_roll_formal #(
+        .SHAPE(SHAPE)
+    ) walk (
+        .clk(clk),
+        .reset(reset),
+        .block(block),
+        .geometry(geometry),
+        .delay_choice(2'(k)),
+        .length(length),
+        .mask(mask)
+    );
+  end
+endmodule

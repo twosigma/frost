@@ -16,7 +16,10 @@ cover: depth 256
 original_prove: depth 16
 original_bmc: depth 160
 original_cover: depth 256
-timeout 3600
+prove_mode: timeout 3600
+bmc_mode: timeout 7200
+cover_mode: timeout 7200
+cover_mode: vcd off
 
 [engines]
 bmc_mode: smtbmc --nopresat boolector
@@ -44,8 +47,12 @@ rolling_trace: select -assert-count 19 t:$check r:FLAVOR=assert %i
 rolling_trace: select -assert-count 6 t:$check r:FLAVOR=cover %i
 rolling_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
 
-memory_map -keepdc
+# Retain RAMs in the longer runs. Expanding all the VRF and VIQ rows
+# into flops makes the solver exhaust memory before the final writes.
+prove_mode: memory_map -keepdc
 opt -keepdc -purge
+bmc_mode: opt_clean -purge
+cover_mode: opt_clean -purge
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

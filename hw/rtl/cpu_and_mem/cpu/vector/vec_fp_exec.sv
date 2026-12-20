@@ -129,6 +129,8 @@ module vec_fp_exec #(
   logic roll_more, roll_short, roll_swap, roll_cross, roll_cancel;
   logic request_next, advance_source, due_d;
   logic [2:0] due_q;
+  logic [2:0][VLEN/32-1:0] slice_due_q, slice_load;
+  logic [2:0][VLEN/32-1:0][2:0] slice_word_q;
   logic roll_due, roll_miss, force_addr_q, swapped_q, current_match;
   logic use_b_q, rows_fit;
   logic [3:0][4:0] selected_addr, rf_rows_q, data_rows_q;
@@ -862,10 +864,10 @@ module vec_fp_exec #(
   end
   assign arriving_fp = data_fp_q && fault != 7;
   assign veto = fault == 8;
-  assign current_match = arriving.valid && arriving.owner == context_q &&
-      arriving.word_idx == expected_word_q && arriving_fp && !veto &&
+  wire packet_match = arriving.valid && arriving.owner == context_q && arriving_fp && !veto &&
       arriving_rows[0] == expected_q[0] && (!use_b_q || arriving_rows[1] == expected_q[1]) &&
       arriving_rows[2] == expected_q[2];
+  assign current_match = packet_match && arriving.word_idx == expected_word_q;
 
   // Once a response is lost the physical address may already lead by a
   // word. Suppress even the equal-width increment and rebuild from idx.
@@ -880,7 +882,6 @@ module vec_fp_exec #(
     if (!Rolling || i_rst) begin
       overlap_saved_q <= 1'b0;
       roll_q <= 1'b0;
-      due_q <= '0;
       group_q <= '0;
       pair_q <= '0;
       pairs_left_q <= '0;
@@ -889,7 +890,6 @@ module vec_fp_exec #(
     end else begin
       if (accept_instruction) overlap_saved_q <= incoming_overlap;
       roll_q  <= roll_d;
-      due_q   <= {3{due_d}};
       group_q <= group_d;
       pair_q  <= pair_d;
       if (pre_q) begin
@@ -928,15 +928,33 @@ module vec_fp_exec #(
       (state == IDLE && prepare_forward_q);
   if (Rolling) begin : g_snapshot
     for (genvar r = 0; r < 3; r++) begin : g_bank
+      assign due_q[r] = slice_due_q[r][0];
       for (genvar b = 0; b < VLEN / 32; b++) begin : g_slice
+        // Resolve the word check alongside the physical route and rows.
+        // Each copy drives just one 32-bit snapshot enable.
+        (* keep = "true", dont_touch = "true" *) logic due_local_q;
+        (* keep = "true", dont_touch = "true" *) logic [2:0] word_local_q;
+        (* keep = "true" *) always_ff @(posedge i_clk) begin
+          if (i_rst) due_local_q <= 1'b0;
+          else due_local_q <= due_d;
+          if (pre_q || (roll_cross && group_d < last_group_q)) word_local_q <= next_word;
+        end
         (* max_fanout = 32 *) wire load;
-        assign load = capture || (due_q[r] && stream_step && current_match);
+        assign load = capture || (due_local_q && stream_step && packet_match &&
+            arriving.word_idx == word_local_q);
+        assign slice_due_q[r][b] = due_local_q;
+        assign slice_word_q[r][b] = word_local_q;
+        assign slice_load[r][b] = load;
         always_ff @(posedge i_clk) begin
           if (load) regs_q[r][32*b+:32] <= i_rdata[r][32*b+:32];
         end
       end
     end
   end else begin : g_plain_snapshot
+    assign due_q = '0;
+    assign slice_due_q = '0;
+    assign slice_word_q = '0;
+    assign slice_load = {3 * (VLEN / 32) {capture}};
     always_ff @(posedge i_clk) if (capture) regs_q <= i_rdata[2:0];
   end
 
@@ -1365,6 +1383,9 @@ module vec_fp_exec #(
         end
       end
       assert (due_q == {3{roll_due}});
+      assert (slice_due_q == {3 * (VLEN / 32) {roll_due}});
+      if (roll_q) assert (slice_word_q == {3 * (VLEN / 32) {expected_word_q}});
+      assert (slice_load == {3 * (VLEN / 32) {capture || roll_swap}});
       assert ((due_q & {3{stream_step && current_match}}) == {3{roll_swap}});
       if (Rolling && state == SNAP) assert (data_fp_q && data_rows_q[3] == 0);
       if (Rolling && state == CAPTURE) begin

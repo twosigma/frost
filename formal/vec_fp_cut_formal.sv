@@ -127,7 +127,10 @@ module vec_fp_cut_formal #(
   always @(posedge clk) begin
     past <= 1;
     if (past) begin
-      p_due : assert (dut.due_q == {3{dut.roll_due}});
+      p_due :
+      assert (dut.due_q == {3{dut.roll_due}} && dut.slice_due_q == {24{dut.roll_due}} &&
+              (!dut.roll_q || dut.slice_word_q == {24{dut.expected_word_q}}) &&
+              dut.slice_load == {24{capture || dut.roll_swap}});
       p_idle_phase : assert (dut.idle_port_q == (dut.state == 0));
       p_broadcast_phase : assert (dut.bc_port_q == (dut.state == 17));
       p_serial_phase : assert (dut.serial_we_q == serial);

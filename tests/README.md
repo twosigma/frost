@@ -3517,13 +3517,16 @@ It also requires failure at VLEN 128 with one wrong expected bit.
 Masked `vmfne.vv` and `vmflt.vv` write into their own predicate `v0` with a
 partial final mask byte. The cases check active quiet NaNs, disabled signaling
 NaNs, unchanged masked bits and FROST's preservation of neighbouring tail bits.
+
 Four explicit cocotb selectors check within-instruction FP read-ahead at
 VLEN 256. Run each once with `FROST_VEC_FP_ROLLING=0` and again with
 `FROST_VEC_FP_ROLLING=1`. The default is zero. The runner rejects empty,
 bare, conflicting and nonnumeric settings before invoking Verilator.
 
 * `vec_fp_random` checks SoftFloat results, write strobes, return ownership,
-  mask and tail preservation, launch dates and completion flags.
+  mask and tail preservation, launch dates and completion flags. It sweeps
+  fractional and whole groups, boundary lengths, alternating empty pairs,
+  first- and last-active masks and restarts at the execution interface.
 * `vec_fp_roll_stall` reduces lane readiness with its matching prediction
   and checks cancellation and retention of the last pair.
 * `vec_fp_refill_identity` perturbs a response only at consumption and

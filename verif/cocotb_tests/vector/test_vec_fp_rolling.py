@@ -1041,3 +1041,74 @@ async def mixed_groups(dut: Any) -> None:
             [stream("cvt20", sew, 4, i) for i in range(128)],
         )
     emit("mixed", inputs=b.digest.hexdigest(), **b.stats)
+
+
+@cocotb.test()
+async def masked_tails(dut: Any) -> None:
+    """Exercise each boundary with empty pairs and preserved destination bytes."""
+    b = Bench(dut)
+    masks = [
+        0,
+        ALL,
+        1,
+        *(
+            int(pattern * (64 // len(pattern)), 16)
+            for pattern in ("55", "aa", "9621a507", "33", "cc")
+        ),
+    ]
+    for sew in (16, 32):
+        for name in STREAM:
+            aw, dw, _, _ = geometry(name, sew)
+            width = 256 // max(aw, dw)
+            for vf in (False,) if name == "cvt12" else (False, True):
+                for lm in (0.25, 0.5, 1, 2, 4, 8):
+                    if lm * 64 < sew or lm * dw > 8 * sew:
+                        continue
+                    vmax = int(256 * lm // sew)
+                    sizes = {0, 1, 2, 24, 40, 47, 48, 49, vmax - 1, vmax}
+                    for boundary in (width // 2, *range(width, vmax + 1, width)):
+                        sizes.update(range(boundary - 1, boundary + 2))
+                    ops = [
+                        Op(
+                            name,
+                            sew=sew,
+                            vl=vl,
+                            lm=lm,
+                            vm=0,
+                            scalar_form=vf,
+                            rm=k % 5,
+                            scalar=0xFFFFFFFFFFFF4000,
+                        )
+                        for k, vl in enumerate(sorted(sizes))
+                        if 0 <= vl <= vmax
+                    ]
+                    for k, mask in enumerate(masks):
+                        await b.run(ops, image(1200 + k, mask))
+                    # Last-active-only masks depend on the particular VL.
+                    for op in ops:
+                        if op.vl:
+                            await b.run([op], image(1300 + op.vl, 1 << (op.vl - 1)))
+                    # Nonzero restarts are leaf probes. CPU legality is
+                    # checked independently before commit to the vector unit.
+                    vl = max(1, vmax - 1)
+                    starts = {
+                        0,
+                        1,
+                        3,
+                        7,
+                        8,
+                        31,
+                        width - 1,
+                        width,
+                        width + 1,
+                        vl - 1,
+                        vl,
+                        vl + 1,
+                        vmax,
+                        vmax + 1,
+                    }
+                    await b.run(
+                        [replace(ops[-1], vl=vl, start=i) for i in sorted(starts)],
+                        image(1400 + vmax, masks[5]),
+                    )
+    emit("masked_tails", inputs=b.digest.hexdigest(), **b.stats)

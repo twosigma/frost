@@ -188,7 +188,7 @@ same five-read, two-write register file in either configuration.
 | Target | Induction, BMC, cover depths | Scope |
 | --- | --- | --- |
 | `vec_fp_cut` | 8, 64, 96 | Phase and current write equations, original registered transition schedule when disabled, and an eight-word FMA replay |
-| `vec_fp_roll` | 16, 160, 192 | The four BMC tasks per mode partition native half, native single, widening half and widening single. Each checks pair positions, canceled early reads, retained operands, source rows and partial tails. `stall_cover` searches 64 clocks. |
+| `vec_fp_roll` | 16, 160, 192 | The four BMC tasks per mode partition native half, native single, widening half and widening single. Each checks pair positions, canceled early reads, retained operands, source rows and partial tails. Each walk instantiates all four choices for the reset-sampled delay. The local proof retains arbitrary per-lane stalls. In the original schedule the four identical stream decode checks merge into one at preparation. `stall_cover` searches 64 clocks. |
 | `vec_fp_refill_identity` | 12, 80, 128 | Owner, word, route and row checks at the transfer. The two read stages use the actual register file in the bounded runs. |
 | `vec_fp_roll_lanes` | 24, 128, 160 | Real arithmetic lane readiness, latency changes, exclusion, fixed exact products and an iterative divide |
 | `vec_fp_handoff` | 24, 160, 192 | Two registered owners, early finish, transfer debt, returned exceptions and slot reuse |
@@ -204,7 +204,9 @@ conversion and sum formats. Numerical validation uses the actual lanes,
 SoftFloat and the separate Spike transcript. A cover task alone establishes
 reachability only. The CPU binding and vector unit use the production
 arithmetic modules. Their explicit local timeouts are separate from the
-measured CI memory jobs.
+measured CI memory jobs. The longer vector-unit tasks keep memories as
+arrays and have a two-hour budget. Cover saves Yosys witnesses with VCD
+output disabled.
 
 ### Local reachability diagnostics
 

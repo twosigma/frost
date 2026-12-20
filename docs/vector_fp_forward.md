@@ -34,8 +34,12 @@ stays at v0 and each active bit uses the absolute element index.
 The executor samples the selected physical rows and route with the
 address and follows the response through the fabric register. It checks
 validity, context, word, route, both used sources and old destination
-against the expected next word on the consuming step. Acceptance and
-reset invalidate older tokens. A match one clock earlier gives no
+against the expected next word on the consuming step. Each 32-bit
+snapshot slice has a local due bit and expected word register. Its
+enable combines those checks with the current step and the common
+route, row, owner and validity checks. The phase proof checks agreement
+of every copy and every slice enable. Acceptance and reset invalidate
+older tokens. A match one clock earlier gives no
 permission to swap. On mismatch, the old last pair still enters the
 operand registers. The snapshot holds, lookahead tokens clear and the
 next boundary goes through ADDRESS, READ, READ2, CAPTURE and EXTRACT.

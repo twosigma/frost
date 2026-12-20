@@ -896,14 +896,14 @@ module vec_unit #(
   (* keep = "true" *) wire stream_compatible;
   // A single-beat reduction directly after a product would return on
   // the same edge. Keep that transition on the final-write path.
-  assign stream_compatible = !i_rst && count_q != 0 &&
+  assign stream_compatible = count_q != 0 &&
         active_stream_q.valid && next_stream.valid &&
         !(active_stream_q.mul && !next_stream.mul && next_stream.single) &&
         !(|(viq_src_mask_q[head_q] & (non_grp_wr_mask_q | tail_wr))) &&
         !(next_stream.mac && (|(e_wr_mask & tail_wr) ||
           (!aligned_mac && |(e_wr_mask & non_grp_wr_mask_q))));
   always_ff @(posedge i_clk) begin
-    stream_clear_q <= stream_compatible && !pop;
+    stream_clear_q <= !i_rst && stream_compatible && !pop;
   end
 
   // A crypto stream has a fixed group size and aligned register layout.
@@ -1803,10 +1803,12 @@ module vec_unit #(
   function automatic logic next_overlap(input logic stay, input logic advance,
                                         input logic incoming);
     if (FP_ROLLING && VLEN == 256) begin
-      return pop ? ((push && count_q == 1) ? incoming : advance) :
-                   ((push && count_q == 0) ? incoming : stay);
+      next_overlap = pop ? ((push && count_q == 1) ? incoming : advance) :
+                           ((push && count_q == 0) ? incoming : stay);
+    end else begin
+      next_overlap = (push && (count_q == ($clog2(Depth) + 1)'(pop))) ? incoming :
+          pop ? advance : stay;
     end
-    return (push && (count_q == ($clog2(Depth) + 1)'(pop))) ? incoming : pop ? advance : stay;
   endfunction
   function automatic logic cmd_overlap(input logic [31:0] rw, input logic [31:0] wr,
                                        input logic is_store, input logic [31:0] mask);
