@@ -2030,7 +2030,8 @@ def test_the_regression_does_not_touch_the_board_when_the_root_is_unset(
 # Composite X3 UART fixture. The boot and stage output come from one
 # recording with the regression's typed-input notes removed. The ISA probe
 # command echo, four case verdicts, summary and exit come from a separate
-# Linux console capture. Both excerpts preserve CRs and escapes.
+# Linux console capture. The driver version tracks the source module.
+# Both excerpts preserve CRs and escapes.
 # Bash disables bracketed paste before each command's first output:
 # ESC[?2004l CR <output>. Anchored patterns must handle that prefix.
 BOARD_CONSOLE = REPO_ROOT / "tests/fixtures/x3_linux_boot_console.log"

@@ -538,6 +538,14 @@ def test_reset_tree_resolves_the_production_syscon(tmp_path: Path) -> None:
     assert cells(node + "/reboot", "regmap") == cells(node, "phandle")
     assert cells(node + "/reboot", "offset") == [0]
     assert cells(node + "/reboot", "value") == [packer.SYSRESET_VALUE]
+    assert cells("/memory@80000000", "reg") == [packer.DDR_BASE, 0x4000000]
+    assert cells("/cpus/cpu@0", "riscv,cbom-block-size") == [64]
+    for prop in ("#address-cells", "#size-cells"):
+        assert cells("/reserved-memory", prop) == [1]
+    assert cells("/reserved-memory", "ranges") == []
+    persist = "/reserved-memory/persist@803ff000"
+    assert cells(persist, "reg") == [0x803FF000, 0x100]
+    assert cells(persist, "frost,persist-on-reset") == []
 
 
 def test_vcu118_device_tree_isa_matches_the_boot_packer() -> None:
