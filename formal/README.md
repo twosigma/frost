@@ -2883,14 +2883,15 @@ compare and a miss for the cleared dword on the next lookup cycle.
 `tests/test_formal_control_partitions.py` elaborates the unpartitioned model
 and checks the exact assertion union, with identical assumptions and covers.
 Both groups leave the SC fault address and valid bit free to drive L0
-invalidation. ABC BMC3 uses CaDiCaL for `bmc`, `bmc_probe_launch` and
-`bmc_core_config_queue`, and Glucose for `bmc_core_config_amo` and the
-two busy-port-disabled checks.
+invalidation. ABC BMC3 uses CaDiCaL for `bmc`, `bmc_no_prepare_busy_queue`,
+`bmc_probe_launch` and `bmc_core_config_queue`, and Glucose for
+`bmc_core_config_amo` and `bmc_no_prepare_busy_amo`.
 
 With busy-port preparation disabled, `bmc_no_prepare_busy_amo` checks the
-75 `p_amo_*` assertions and `bmc_no_prepare_busy_queue` checks the other 170.
-Both use the same depth-12 model with 40 assumptions and 24 covers. The
-partition test compares them to the saved configuration of the combined proof.
+75 `p_amo_*` assertions and `bmc_no_prepare_busy_queue` checks the other 170
+(using `dc2` and CaDiCaL). Both use the same depth-12 model with 40 assumptions
+and 24 covers. The partition test compares them to the saved configuration of
+the combined proof and pins `bmc_no_prepare_busy_queue`'s engine.
 `Load queue overflow` runs the AMO group and `Load queue` runs the queue group.
 
 The single-worker `Load queue configurations` CI shard runs both
