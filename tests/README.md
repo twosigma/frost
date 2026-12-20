@@ -4621,14 +4621,23 @@ traffic cannot consume the weekly queue. The main and pull-request policies
 above still apply outside the ordinary execution group.
 
 Two weekly slots preserve six for ordinary work while keeping the combined
-limit at eight. The profiled complete pass is forecast to use 34.4 runner-hours
-and take 17.36 hours on the weekly queue or 6.05 hours on the ordinary queue,
-including image/preparation, per-shard handling, cleanup and baseline recording.
-These forecasts start when a pipeline enters its execution group and assume its
-runner slots are available. Prior queued work and contention from other workflows add wait
-time. Nine of thirteen sampled main commit runs selected the complete pass;
-the latest three CI-triggered runs lacked a valid baseline. A docs-only selection
-with a valid baseline costs about 0.065 runner-hours and 3.9 minutes after admission.
+limit at eight. On 2026-12-12,
+[run 48935664500](https://github.com/twosigma/frost/actions/runs/48935664500)
+used 34.82 runner-hours over 8.01 h elapsed on the ordinary queue. Under the
+previous limits, 96 ordinary equivalence attempts reached 180 s and 32
+word-level SAT attempts reached 600 s. If all of them use the full increase,
+the extra allowance is `96 * (400 - 180) + 32 * (1260 - 600) = 42,240 s`,
+or 11.73 runner-hours. Using the observed cutoff elapsed times gives 42,231 s.
+Holding the workload, shard packing and other costs fixed gives a reference
+ceiling of about 46.55 runner-hours.
+
+Use actual job durations and queue wall time from the next complete hosted
+pass to update the forecast. Estimates after admission to an execution group
+assume its runner slots are available. Earlier queued work and contention
+from other workflows add wait time. Nine of thirteen sampled main commit runs
+selected the complete pass. The latest three CI-triggered runs in that sample
+lacked a valid baseline. A docs-only selection with a valid baseline costs
+about 0.065 runner-hours and 3.9 minutes after admission.
 The marker and cleanup jobs each have an unmeasured ten-second forecast allowance.
 
 The 1.7 GB `frontend-frost-image` has 35-day retention, covering GitHub's
@@ -4837,40 +4846,54 @@ shift whole. Every comparison must report completed proofs;
 permits different internal wires without accepting a different transition.
 Do not add `equiv_simple -short`: the signed FMA regression passes
 incorrectly with that option in the pinned tool. Unsupported state layouts,
-mismatched initialization, tool errors and timeouts fail the job.
+mismatched initialization, tool errors and unresolved proofs fail the job.
 
 The [shard planner](yosys_equivalence_shards.py) uses the
 [recorded job and memory measurements](fixtures/ci_yosys_equivalence_shards.json)
-to pack the profiled complete pass of 4,827 comparisons into 128 jobs. It groups
-comparisons by source view and safe worker count, allocates shards by measured
-work, and places the longest comparisons first on the least-loaded worker lanes.
+to pack the 4,833 comparisons from the 2026-12-12 hosted reference run into
+128 jobs. It groups comparisons by source view and safe worker count, allocates
+shards by measured work, and places the longest comparisons first on the
+least-loaded worker lanes.
 Partial selections scale the shard count by their estimated work relative to
 that complete pass, retaining at least one shard per selected view/memory class.
 A small selection in one class shares one shard; an empty selection creates none.
 All views share one matrix; the reusable proof workflow creates one job per
 shard. Module lists travel in the selection artifact, keeping matrix outputs
-small. The fixture records per-view inventories, per-module elapsed times,
-Yosys peak memory, source job and artifact IDs, and local process-tree samples.
-Proof-step timings from runs 48473471898 and 48620883036 exclude image download
-and checkout. Matching five-module selections use the mean step time,
-distributed by recorded per-module durations; changed selections use their own
-receipts. New, unmeasured variants stay in the plan and run serially with the
-full per-comparison time estimate; when a selection holds so many of them that
-128 shards would exceed a job's time budget, the plan adds shards, up to the
-256-job matrix limit, instead of failing; a selection that still
-does not fit in 256 jobs fails with the headroom error. Changes to the planner or its
-fixtures select a complete pass. A historical memory sample is complete only
-when every logged tool exit includes its peak. Timed-out or killed stages
-without a peak make the whole comparison serial until a complete local
-process-tree measurement covers it; its observed elapsed time still guides packing.
+small. New, unmeasured variants run serially with the full per-comparison
+time estimate. If 128 shards would exceed a job's time budget, the planner
+adds shards up to the 256-job matrix limit. A selection that still does
+not fit fails with the headroom error. Changes to the planner or its fixtures
+select a complete pass.
+
+The reference matches the selection matrix and all five design inventories
+from [run 48935664500](https://github.com/twosigma/frost/actions/runs/48935664500)
+by view and case ID. Shards 0–25 each ran one previously unmeasured comparison.
+The planner uses the supervisor's elapsed time (6.310–766.216 s) from each
+passing `results.json` row. Each worker receipt reports a pass for the same
+case and `resources.json` confirms one worker.
+
+The fixture retains the earlier job and artifact IDs, timings and local
+memory samples. Proof-step times from runs 48473471898 and 48620883036
+exclude image download and checkout. Matching five-module selections use
+the mean step time distributed by recorded per-module durations. Changed
+selections use their own receipts.
+
+For the 26 single-comparison shards, `peak_bytes` is the container's cgroup
+high-water mark, at least the tool peak in the worker receipt. Sixteen have
+complete memory evidence. In each view, `store_wbuf` hit the old ordinary
+equivalence limit and `tomasulo_wrapper` hit the old word-level SAT limit.
+These ten keep their times and observed peaks but reserve one worker and
+the full container until measured under the raised limits. Earlier Yosys
+logs need a peak for every tool exit. A complete local process-tree sample
+can supply missing memory evidence.
 
 Each shard uses one to four isolated worker processes. Its planned memory is
 256 MiB for the supervisor plus, per worker, 1.5 times the largest measured
 comparison peak in the shard and 512 MiB of interpreter allowance. The peak
-is the maximum of historical Yosys peaks and any local process-tree RSS or
-container peak, including page cache. Worker counts keep that reservation
-within 14,000,000,000 bytes. Docker enforces the same aggregate ceiling with
-swap disabled, leaving at least 2 GB for the host on the standard
+is the maximum of historical Yosys peaks, local process-tree RSS and any
+single-comparison container peak, including page cache. Worker counts keep
+that reservation within 14,000,000,000 bytes. Docker enforces the same
+ceiling with swap disabled, leaving at least 2 GB for the host on standard
 [16 GB Linux runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 A variant with unknown or incomplete memory measurements reserves the whole
 comparison budget and runs alone.
@@ -4892,10 +4915,10 @@ below 80% of the 330-minute limit. Every Yosys process retains the
 Each worker writes a separate log and result receipt. The supervisor requires
 both a zero exit and a matching passing receipt, records each module's name
 and instance, and finishes the remaining comparisons after individual
-failures. A timeout, signal, missing result or exhausted shard deadline fails
-the shard. Cleanup kills the worker and all tool process groups in its session,
-including tools orphaned by a killed worker. The always-run artifact upload
-retains the aggregate results, individual receipts, logs, scripts and witnesses.
+failures. A worker timeout, signal, missing result or exhausted shard deadline
+fails the shard. Cleanup kills the worker and all tool process groups in
+its session, including tools orphaned by a killed worker. The always-run
+artifact upload retains aggregate results, receipts, logs, scripts and witnesses.
 The aggregate inventory is written atomically before workers start and tracks
 pending and running modules, so killing the supervisor cannot leave a stale
 passing subset as the only evidence.
@@ -4965,13 +4988,26 @@ cells, stopped retries past the deadline, and grouped observations; each
 fix regression fails with its fix reverted. Unit tests keep the dead parts of a wide write and the ports of a
 memory that is not abstracted, and a bounded check shows that an unpacked
 memory returns every read of the packed one.
-The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the
-representative stage durations and Yosys peak memory. A fast test requires
-each process limit to be at least 2.2 times every recorded duration it covers.
-The first complete passing hosted run supplied the longest stages and highest
-Yosys peak from all five views. The fixture also records earlier local
-preparation and proof samples, including every ASIC variant requiring
-generate-path normalization. [GitHub Actions run 48935664500](https://github.com/twosigma/frost/actions/runs/48935664500)
+
+The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records
+representative durations of completed stages and Yosys peak memory.
+[GitHub Actions run 48935664500](https://github.com/twosigma/frost/actions/runs/48935664500)
+supplied the longest completed extraction, ordinary equivalence and word-level
+SAT attempts. Its longest second stage took 248.54 s and its highest Yosys
+peak was 4,073.81 MiB. Local measurements still hold the longest native
+elaboration (180.25 s), longest second stage (538.71 s) and overall peak
+(7,990.59 MiB). Local samples include every ASIC variant requiring
+generate-path normalization.
+
+A fast test checks the source and phase of all 13 required hosted receipts.
+Only elaboration, lowering and the second stage require a limit of at least
+2.2 times each recorded duration. Ordinary equivalence (`equivalence`) and
+word-level SAT (`proof`) are bounded preliminary attempts. On timeout,
+ordinary equivalence falls through to word-level SAT, which passes any
+remaining obligations to the second stage.
+Elapsed times at whole-stage cutoffs are lower bounds on completion times.
+Applying a rolling 2.2× margin to these attempts would keep raising their
+limits as longer attempts finish near each new cutoff.
 
 Production inventories, exact proof scripts, logs and result records are
 uploaded as workflow artifacts. Local validation samples modules rather
