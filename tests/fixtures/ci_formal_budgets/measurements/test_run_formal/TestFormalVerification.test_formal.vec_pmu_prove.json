@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_pmu_prove]": {
+    "seconds": 9,
+    "source": "local-vector-pmu"
+  }
+}

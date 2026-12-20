@@ -2382,7 +2382,7 @@ the fetch fuzzers (`*_fetch_fuzz`), which use their own build,
 `vec_dot4_v256` and `vec_dot4_disabled_v256`, which select their own layouts,
 `vec_string_<part>_v*` correctness sweeps, which CI runs in the BRAM tier,
 `fencei_jit_bench`, whose generated code already runs in DDR,
-and `vec_perf_bench_v*` and `vec_perf_bench_shapes_v*`, which always
+and `vec_perf_bench_v*`, `vec_perf_bench_shapes_v*` and `vec_util_matrix`, which always
 place the program in cached DDR. It also skips
 `ecc_scrub_test`, `cache_counters_openocd` and `hw_debug_check_openocd`, whose
 programs run from BRAM in either tier. `device_shield_test` (with
@@ -2625,6 +2625,7 @@ reset the CPU themselves for each case.
 | `ddr_walk` | The zero sweep must precede all DDR writes. CPU reset retains the patterns from the first boot. |
 | `hart_mixed_page_word1`, `presenter_mixed_page_word1` | One boot of the fixed DDR image exercises both crossing directions and four same-page loops. The bench checks each retirement sequence through the final trap. |
 | `vec_arch_test_v256`, `vec_arch_test_v128` | One BRAM signature and timer sweep at each width. |
+| `vec_util_matrix` | Checks vector HPM pulses and useful work at VLEN 256 with fixed cached DDR. Runs once on the BRAM axis. |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One application boot with warmed scalar and vector measurements. Each width forces cached DDR and skips the duplicate tier. |
 | `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128_sha512`, `vec_crypto_irq_test_v128_aes_sha256`, `vec_crypto_irq_test_v256_sha512`, `vec_crypto_irq_test_v256_aes_sha256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | The shim refuses to re-enter mutable OpenSBI state without a fresh preload |
@@ -2866,7 +2867,8 @@ of DDR timing. To vary cocotb stimulus while keeping DDR fixed, set
 `FROST_DDR_MODEL_SEED` explicitly when using `--seed-sweep`.
 
 The `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` and
-corresponding `vec_perf_bench_shapes_v*` entries pin default initialization and fixed memory settings for comparable
+corresponding `vec_perf_bench_shapes_v*` entries, along with `vec_util_matrix`,
+pin default initialization and fixed memory settings for comparable
 cycle counts. Their registry settings override the job's randomization.
 
 ```bash
@@ -3584,7 +3586,9 @@ correct VMT generation after its replies and load writebacks.
 The `vec_unit_memorder_v*` benches run retired programs of vector loads,
 stores and arithmetic on shared registers through the production unit, with
 stalled requests and responses returned after random delays in random order,
-and compare every stored byte with an in-order reference. They require
+and compare every stored byte with an in-order reference. They check the
+PMU load and store pulses against the two-edge handshake history, the
+priority between stall reasons and the packed dot subset. They require
 independent multiply-adds to issue while a load is in flight, loads to start
 while older arithmetic on other registers runs, two independent loads to be
 in the memory unit at once, arithmetic to overwrite a store's source
@@ -3873,7 +3877,13 @@ for a four-hour job, and is omitted from the optional toggle-coverage matrix.
 Those per-width allowances keep at least 2.2 times fresh-build local container
 runs (which included simulator builds); refresh them from hosted measurements
 once available. CSV capture is optional and disabled by default.
-The companion entries use a twelve-million-cycle ceiling for their numerical
+The utilization matrix shares the VLEN 256 model and uses its own single-worker
+job with coverage disabled, a 6,600,000-cycle limit and one boot.
+The [measurement guide](../sw/apps/vec_util_matrix/README.md) describes the
+three passes, result checks, slot weights and 80% threshold. The cocotb
+checker rejects incomplete output and recomputes the grades from the counters.
+
+The FP companion entries use a twelve-million-cycle ceiling for their numerical
 checks and separate per-width jobs, as recorded in the FP shape notes.
 
 The `vec_hold_rows` and `vec_hold_rows_direct` unit benches use the load and

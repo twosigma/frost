@@ -1427,6 +1427,32 @@ module csr_file #(
       event_q <= !i_rst && context_q;
     end
     assign vec_events = {event_q, i_vec_pmu_pulse[14:0]};
+`ifdef CSR_SSCOFPMF_PROOF
+    logic f_context_valid = 1'b0;
+    logic f_context_expected;
+    // Decode both saved instructions independently of vector_trap.
+    wire f_m_vec = mtval[6:0] == 7'h57 || mtval[6:0] == 7'h77 ||
+        ((mtval[6:0] == 7'h07 || mtval[6:0] == 7'h27) &&
+         (mtval[14:12] == 0 || mtval[14:12] >= 5));
+    wire f_s_vec = stval[6:0] == 7'h57 || stval[6:0] == 7'h77 ||
+        ((stval[6:0] == 7'h07 || stval[6:0] == 7'h27) &&
+         (stval[14:12] == 0 || stval[14:12] >= 5));
+    always @(posedge i_clk) begin
+      f_context_valid <= !i_rst;
+      f_context_expected <= config_q || (save_m_q && mcause == 2 && f_m_vec) ||
+          (save_s_q && scause == 2 && f_s_vec) || (vs_q == FsOff && mstatus_vs == FsInitial) ||
+          (vs_q != FsDirty && mstatus_vs == FsDirty);
+      if (f_context_valid && !i_rst) begin
+        assert (vec_events[14:0] == i_vec_pmu_pulse[14:0]);
+        assert ({save_m_q, save_s_q} == $past({i_trap_save_m, i_trap_save_s}));
+        assert (vs_q == $past(mstatus_vs));
+        assert (config_q == $past(i_vcfg_commit.valid ||
+            (vec_csr_write && i_csr_address == riscv_pkg::CsrVstart)));
+        assert (context_q == f_context_expected);
+        assert (vec_events[15] == $past(context_q));
+      end
+    end
+`endif
   end else begin : gen_no_vec_events
     assign vec_events = '0;
   end
@@ -4363,6 +4389,17 @@ module csr_file #(
     f_q_lcofip_written <= storage_csr_write &&
         ((i_csr_address == riscv_pkg::CsrMip) ||
          ((i_csr_address == riscv_pkg::CsrSip) && mideleg_lcofi));
+  end
+  // Prove the entire mode history from the source edge, including
+  // arbitrary transitions during transport.
+  if (VECTOR) begin : gen_f_vec_priv
+    always @(posedge i_clk) begin
+      if (f_hpm_q_valid && !i_rst) begin
+        assert (retire_priv_q == f_q_priv);
+        assert (vec_priv_d2_q == $past(retire_priv_q));
+        assert (vec_priv_d3_q == $past(vec_priv_d2_q));
+      end
+    end
   end
   for (genvar n = HpmFirst; n <= HpmLast; n++) begin : gen_f_sscofpmf
     localparam int unsigned K = n - HpmFirst;

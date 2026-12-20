@@ -5608,7 +5608,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
-                f"reordered line-client responses, whole moves, mixed-width chains, "
+                f"reordered line-client responses, PMU handshake timing and stall priority, "
+                f"whole moves, mixed-width chains, "
                 f"continuous integer issue, short reductions, crypto forwarding, "
                 f"empty crypto instructions, key dependencies, retired writes across flush, "
                 f"load preparation across a younger redirect, "
@@ -10379,6 +10380,22 @@ for _vlen in (128, 256, 512):
         ),
     )
 
+# Share the calibrated VLEN 256 DDR model. The program checks useful beats
+# against the instruction geometry before grading the elapsed cycle ratio.
+_matrix_model = TEST_REGISTRY["vec_perf_bench_v256"]
+TEST_REGISTRY["vec_util_matrix"] = replace(
+    _matrix_model,
+    app_name="vec_util_matrix",
+    description="Vector HPM useful beats, stalls and elapsed utilization at VLEN 256",
+    extra_env=(
+        *(
+            (key, "6600000" if key == "COCOTB_MAX_CYCLES" else value)
+            for key, value in _matrix_model.extra_env
+        ),
+        ("EXTRA_CFLAGS", "-DMATRIX_SIM"),
+    ),
+)
+
 # The full power-of-two raw-DDR capacity matrix. Keep the historical 64 GiB
 # entry above for existing callers; all entries use the same byte-level
 # bridge test, including the last representable line and +4 GiB separation.
@@ -10881,7 +10898,7 @@ UNIT_TEST_PARAMS = [
 #     in cached DDR; moving the driver does not add an invalidation case.
 #   - cache_counters_openocd, hw_debug_check_openocd: their program runs from
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
-#   - vec_perf_bench and its FP companion: all widths force cached DDR; select once.
+#   - vec_perf_bench, FP shapes and vec_util_matrix force cached DDR. Select once.
 #   - vec_arch_test uses a fixed BRAM signature and cached DDR operands.
 #   - The two packed dot programs select cached DDR and BRAM respectively.
 DDR_TIER_EXCLUDE = {
@@ -10889,6 +10906,7 @@ DDR_TIER_EXCLUDE = {
     for name in REAL_PROGRAM_TESTS
     if name.endswith("_fetch_fuzz")
     or name.startswith(("ddr_", "rvfi_memory"))
+    or name == "vec_util_matrix"
     or name.startswith(("vec_perf_bench_", "vec_arch_test_"))
     or name.startswith("vec_string_")
     or name

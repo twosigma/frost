@@ -317,6 +317,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu_pm", "pm_unaligned_fault_cover"): 120,
     ("vec_head_prepare", "prepare_bmc"): 3600,
     ("vec_head_prepare", "prepare_cover"): 720,
+    ("vec_pmu", "prove"): 120,
     ("vec_issue_admission", "prove"): 240,
     ("vec_issue_admission", "cover"): 360,
     ("vec_head_admission", "decode_prove"): 180,
@@ -2727,8 +2728,14 @@ FORMAL_TARGETS = [
     FormalTarget(
         "csr_sscofpmf.sby",
         "Sscofpmf counter overflow, OF stickiness, inhibits, privilege attribution "
-        "and LCOFIP updates hold from arbitrary state",
-        tasks=("prove", "prove_integrated", "prove_perf_off"),
+        "and LCOFIP updates hold from arbitrary state, including vector events",
+        tasks=(
+            "prove",
+            "prove_integrated",
+            "prove_perf_off",
+            "prove_vector",
+            "prove_vector_perf_off",
+        ),
     ),
     FormalTarget(
         "rs_mem_onehot.sby",
@@ -3290,6 +3297,11 @@ FORMAL_TARGETS = [
             "vscalar_two_io_bmc",
             "vscalar_two_io_cover",
         ),
+    ),
+    FormalTarget(
+        "vec_pmu.sby",
+        "Vector observer registration, handshake attribution, stall priority and reset",
+        tasks=("prove",),
     ),
     FormalTarget(
         "vec_issue_admission.sby",
@@ -8162,6 +8174,7 @@ SBY_TASKS = [
     ("prove_copy", "Staged address copies sample identical inputs on every edge"),
     ("prove_perf_off", "Unbounded proof with profiling counters absent"),
     ("prove_vector", "Unbounded proof with vector state enabled"),
+    ("prove_vector_perf_off", "Unbounded vector proof without profiling counters"),
     ("bmc_raw", "Bounded checks of the raw-input interface"),
     ("cover_raw", "Reach queue boundaries through the raw-input interface"),
     ("prove_raw", "Unbounded equivalence with eight raw-wakeup candidates"),

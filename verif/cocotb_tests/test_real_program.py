@@ -7022,6 +7022,13 @@ async def test_real_program(dut: Any) -> None:
             check_string_shard(
                 uart_monitor.get_output(), os.environ["FROST_STRING_SHARD"]
             )
+        elif app_name == "vec_util_matrix":
+            from vector_pmu import check_output as check_utilization
+
+            rows_checked = check_utilization(
+                uart_monitor.get_output(), os.environ.get("FROST_VEC_UTIL_PAGE", "")
+            )
+            cocotb.log.info("Checked %d vector utilization rows", rows_checked)
         elif app_name == "vec_perf_bench":
             from vector_perf import check_output
 
