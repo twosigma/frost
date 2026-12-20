@@ -1,13 +1,23 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_snapshot_coh_snapshot_versions_cover]": {
-    "seconds": 437.3,
-    "source": "recorded-local-fetch-cache-overlap",
+    "seconds": 319.0,
+    "peak_bytes": 10463412224,
+    "source": "local-eight-record-peak-refresh",
     "observations": [
+      {
+        "seconds": 228.133703,
+        "peak_bytes": 7177752576,
+        "source": "local-l1d-write-overlap"
+      },
+      {
+        "seconds": 437.3,
+        "source": "recorded-local-fetch-cache-overlap",
+        "superseded": "Measured before the cluster harness split the hart's D arbitration from the other requesters and enabled the header fast path to the home. The current four-way cover completes in 228.134 seconds."
+      },
       {
         "seconds": 225.86,
         "source": "ci-46098319719"
       }
-    ],
-    "peak_bytes": 10463412224
+    ]
   }
 }

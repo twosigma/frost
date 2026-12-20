@@ -193,6 +193,8 @@ class Op:
             return enc_vle32(self.vd) | (2 << 26) | (11 << 20)
         if self.kind == "vadd":
             return enc_vadd_vx(self.vd, self.vs2)
+        if self.kind == "vdot4a":
+            return 0xB2002057 | self.vs2 << 20 | self.vs1 << 15 | self.vd << 7
         if self.kind == "vwaddu":
             return 0xC2002057 | self.vs2 << 20 | self.vs1 << 15 | self.vd << 7
         if self.kind == "vnsrl":
@@ -328,6 +330,13 @@ class Reference:
                 op.vd,
                 [(lo >> 1) | (hi << 31) for lo, hi in zip(parts[::2], parts[1::2])],
             )
+        elif op.kind == "vdot4a":
+            x, y, acc = self.elems(op.vs1), self.elems(op.vs2), self.elems(op.vd)
+            for i in range(len(acc)):
+                left = struct.unpack("<4b", x[i].to_bytes(4, "little"))
+                right = struct.unpack("<4b", y[i].to_bytes(4, "little"))
+                acc[i] += sum(j * k for j, k in zip(left, right))
+            self.put(op.vd, acc)
         elif op.kind == "vmv8r":
             self.regs[op.vd : op.vd + 8] = self.regs[op.vs2 : op.vs2 + 8]
         elif op.kind == "vmv":
@@ -1054,6 +1063,13 @@ async def test_integer_stream_dependencies(dut: Any) -> None:
             [Op("vle", vd=r, addr=BASE + r * stride(h.vlen)) for r in range(0, 32, lm)],
             lmul=lm,
         )
+        dot = Op("vdot4a", vd=12, vs1=4, vs2=8)
+        h.flush_tail = True
+        await h.run([dot] * 4, lmul=lm)
+        assert h.flushed
+        if lm == 4 and h.vlen >= 256:
+            assert h.feed[-1] - h.feed[0] + 1 == 4 * lm * h.vlen // 64, h.feed
+        h.feed.clear()
         mac = Op("vmacc", vd=12, vs1=4, vs2=8)
         await h.run([mac] * 4, lmul=lm)
         if lm == 4 and h.vlen >= 256:
@@ -1061,6 +1077,9 @@ async def test_integer_stream_dependencies(dut: Any) -> None:
         await h.run(
             [
                 Op("vmul", vd=0, vs1=4, vs2=8),
+                dot,
+                Op("vdot4a", vd=16, vs1=8, vs2=12),
+                Op("vmacc", vd=12, vs1=16, vs2=8),
                 Op("vmul", vd=16, vs1=8, vs2=12),
                 Op("vredsum", vd=20, vs1=4, vs2=8),
                 Op("vmacc", vd=16, vs1=8, vs2=12),

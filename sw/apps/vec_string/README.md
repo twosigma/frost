@@ -48,7 +48,12 @@ supplied count.
 Run the `vec_string_v128`, `vec_string_v256`, and `vec_string_v512` cocotb
 entries through the repository container. The quick selection retains directed
 first-byte, unsigned-character, alignment, strip-boundary, zero-length, and
-callable-entry checks. The Spike reference suite also runs each build at its
+callable-entry checks. Every overlap checks both the returned destination
+and the bytes. All sections must finish without traps, including those before
+the page-end cases. Each registered `vec_string_<part>_v<width>` sweep also
+checks the UART case signature and counts against the selected length,
+offset, source and direction grid. See the [disposable controls](../vec_perf_bench/README.md#executable-result-checks).
+The Spike reference suite also runs each build at its
 own VLEN and the VLEN-128 executable at both wider widths.
 
 Recorded comparisons

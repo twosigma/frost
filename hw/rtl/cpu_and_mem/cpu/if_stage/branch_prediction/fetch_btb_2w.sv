@@ -315,7 +315,7 @@ module fetch_btb_2w #(
     end
   end
 
-  logic [1:0] bank_valid_lookup;
+  (* keep = "true" *) logic [1:0] bank_valid_lookup;
   logic [1:0] bank_hw_lookup;
   logic [1:0] bank_is_ret;
   logic [1:0] bank_is_call;
@@ -361,11 +361,13 @@ module fetch_btb_2w #(
         i_ras_page_cross : (&bank_payload_lookup[b][4+EvenDirBits+1+:10]);
   end
 
-  // Combine valid, counter direction, tier check, W0 halfword eligibility, and
-  // span qualification with the 3-bit upper-tag reduction without extra keep
-  // barriers so late tier/RAS signals enter at the final LUT level.
+  // Check W0's tag, direction and halfword in parallel with the valid read.
+  // With both results kept per bank, the raw bank select needs just PC[2],
+  // two valid bits and two matches. A tier mismatch still blocks W1.
+  (* keep = "true" *)logic [1:0] bank_w0_match;
+
+  // Leave the tier and span checks free to fold into the tag reduction.
   logic [1:0] bank_meta_ok;
-  (* keep = "true" *)logic [1:0] bank_meta_w0_raw_ok;
   logic [1:0] bank_meta_w0_ok;
   logic [1:0] bank_meta_w0_span_ok;
   logic [1:0] bank_meta_w1_steer_ok;
@@ -377,9 +379,9 @@ module fetch_btb_2w #(
   logic [1:0] bank_w1_steer;
   logic [1:0] bank_w1_span_taken;
   for (genvar b = 0; b < 2; b++) begin : gen_bank_taken
+    assign bank_w0_match[b] =
+        (&bank_upper_eq_l2[b]) && bank_counter_lookup[b][1] && bank_w0_elig[b];
     assign bank_meta_ok[b] = bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b];
-    assign bank_meta_w0_raw_ok[b] =
-        bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_w0_elig[b];
     assign bank_meta_w0_ok[b] =
         bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b] && bank_w0_elig[b];
     assign bank_meta_w0_span_ok[b] =
@@ -389,7 +391,7 @@ module fetch_btb_2w #(
     assign bank_meta_w1_span_ok[b] =
         bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b] && bank_is_span[b];
 
-    assign bank_w0_raw_taken[b] = (&bank_upper_eq_l2[b]) && bank_meta_w0_raw_ok[b];
+    assign bank_w0_raw_taken[b] = bank_valid_lookup[b] && bank_w0_match[b];
     assign bank_w0_taken[b] = (&bank_upper_eq_l2[b]) && bank_meta_w0_ok[b];
     assign bank_w0_span_taken[b] = (&bank_upper_eq_l2[b]) && bank_meta_w0_span_ok[b];
     assign bank_w1_taken[b] = (&bank_upper_eq_l2[b]) && bank_meta_ok[b];

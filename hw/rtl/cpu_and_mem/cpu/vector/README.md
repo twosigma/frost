@@ -180,7 +180,8 @@ carries its destination register, slice, active bytes and any wide addend
 through the multiplier. A reduction starts from the scalar seed and writes
 only the low element on the final return. The standalone
 executor skips whole input registers on a multiply restart. CPU dispatch
-traps nonzero `vstart` for these multiplies, MACs and reductions.
+traps nonzero `vstart` for standard multiplies, MACs and reductions.
+Packed dots accept an element restart and use the MAC reservations below.
 
 The vector issue queue records source and destination groups and stream
 eligibility at insertion. A registered check on the waiting head lets a
@@ -205,3 +206,38 @@ reservation until another owner replaces it or it completes. Other streams
 release source-only registers after the last read. Draining destinations
 remain protected. Loads, store gathers and vector-to-scalar reads observe
 the outstanding destination reservations. Retired work survives a flush.
+
+## Packed byte dot products
+
+The vector build enables the
+[Zvdot4a8i draft 0.7](https://github.com/riscv/riscv-isa-manual/blob/df736009d09ccf8f7dfebf8eabefa7de9261efdf/src/unpriv/vector-dot.adoc)
+instructions by default. Define `FROST_VECTOR_DOT4=0` when compiling the RTL to make
+all seven encodings illegal. A build with `VECTOR=0` also rejects them.
+The draft is unratified. Its OP-V decode in `riscv_pkg::vector_dot4`
+uses opcode `0x57`, funct3 `010` (vv) or `110` (vx) and either mask
+setting. It adds no discovery bit.
+
+| funct6 | OPMVV | OPMVX | Byte signs in vs2 and vs1/rs1 |
+| --- | --- | --- | --- |
+| 101000 | `vdot4au.vv` | `vdot4au.vx` | unsigned, unsigned |
+| 101010 | `vdot4asu.vv` | `vdot4asu.vx` | signed, unsigned |
+| 101100 | `vdot4a.vv` | `vdot4a.vx` | signed, signed |
+| 101110 | reserved | `vdot4aus.vx` | unsigned, signed |
+
+For unsigned by signed vector operands, exchange the sources of
+`vdot4asu.vv`. Each active e32 element adds four corresponding byte
+products to its old value modulo 2^32. The scalar forms broadcast the
+low word of rs1. The operation leaves `vxsat` unchanged. FROST preserves
+masked, tail and prestart elements under all policy settings. A legal
+e32 group uses mf2, m1, m2, m4 or m8 and ordinary same-width overlap
+rules. The bytes are packed inside 32-bit elements, so every other
+SEW traps. Configuration clamps `vl`. A restart at or above VLMAX
+traps. A restart in the tail leaves the destination unchanged. A
+successful instruction clears `vstart` even when the body is empty.
+
+The lane registers the two signedness controls with the operands.
+Each 64-bit beat reuses eight signed 9×9 multipliers. Two registered
+addition levels form four 17-bit pairs and two 18-bit sums alongside
+the last multiplier stage and product assembly. The existing e32
+accumulators add the sign- or zero-extended sums to the old destination
+with the same six-cycle lane latency.

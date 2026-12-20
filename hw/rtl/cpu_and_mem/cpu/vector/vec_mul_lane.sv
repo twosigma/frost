@@ -28,7 +28,9 @@
 
   SEW 16, 32 and 64 share four 33x33 signed multipliers (one 17x17 slice each
   at SEW 16, two 33x33 slices at SEW 32, and the four 32-bit quadrant products
-  at SEW 64), while SEW 8 uses eight 9x9 signed products. Operands are
+  at SEW 64). SEW 8 and packed dot products share eight 9x9 signed
+  multipliers. Each dot reduces four byte products into the low half of
+  an SEW 32 product for the existing wrapping accumulator. Operands are
   registered before the multipliers, followed by three multiplier pipeline
   stages, one product-assembly register stage, and the final output/accumulate
   register stage.
@@ -48,7 +50,9 @@ module vec_mul_lane (
 );
 
 
-  // Stage 0: input registers.
+  // Stage 0: register signedness with the operands so Stage A only
+  // selects the element widths. Packed dots use the byte products.
+  logic x_signed, y_signed;
   logic s0_valid;
   vec_pkg::mul_op_e s0_op;
   vec_pkg::sew_e s0_sew;
@@ -56,21 +60,19 @@ module vec_mul_lane (
   always_ff @(posedge i_clk) begin
     if (i_rst) s0_valid <= 1'b0;
     else s0_valid <= i_valid;
-    s0_op  <= i_op;
+    x_signed <= i_op[3] ? i_op[1] : (i_op == vec_pkg::VM_MULH || i_op == vec_pkg::VM_MULHSU);
+    y_signed <= i_op[3] ? i_op[0] : (i_op == vec_pkg::VM_MULH);
+    s0_op <= i_op;
     s0_sew <= i_sew;
-    s0_x   <= i_x;
-    s0_y   <= i_y;
-    s0_z   <= i_z;
+    s0_x <= i_x;
+    s0_y <= i_y;
+    s0_z <= i_z;
   end
 
-  // x is signed for MULH and MULHSU, y only for MULH; the low-half results
+  // For ordinary products x is signed for MULH and MULHSU, y only for MULH. The low-half results
   // (MUL, MACC, NMSAC) are the same for any signedness. Stage A prepares and
   // registers the four 33-bit signed multiplier operands (shared by SEW 16,
   // 32 and 64) and the eight 9-bit signed operands for SEW 8.
-  logic x_signed, y_signed;
-  assign x_signed = (s0_op == vec_pkg::VM_MULH) || (s0_op == vec_pkg::VM_MULHSU);
-  assign y_signed = (s0_op == vec_pkg::VM_MULH);
-
   logic signed [32:0] ax_d[4], ay_d[4];
   logic signed [8:0] a8x_d[8], a8y_d[8];
   always_comb begin
@@ -174,6 +176,31 @@ module vec_mul_lane (
     end
   end
 
+  // After two product registers, reduce in parallel with the last
+  // multiplier stage and then with quadrant assembly. Unsigned pairs
+  // fit 17 bits (2*255*255), mixed pairs fit signed 17 bits (minimum
+  // -2*128*255). One more bit suffices for each four-product sum.
+  logic [16:0] dot_pair_q[4];
+  logic [31:0] dot_word  [2];
+  for (genvar k = 0; k < 4; k++) begin : gen_dot_pair
+    logic [15:0] a, b;
+    logic sx;
+    assign a  = pp8[1][32*k+:16];
+    assign b  = pp8[1][32*k+16+:16];
+    assign sx = pop[1] != vec_pkg::VM_DOT_UU;
+    always_ff @(posedge i_clk) dot_pair_q[k] <= {sx & a[15], a} + {sx & b[15], b};
+  end
+  for (genvar k = 0; k < 2; k++) begin : gen_dot_word
+    logic [16:0] a, b;
+    logic [17:0] sum;
+    logic sx;
+    assign a = dot_pair_q[2*k];
+    assign b = dot_pair_q[2*k+1];
+    assign sx = pop[2] != vec_pkg::VM_DOT_UU;
+    assign sum = {sx & a[16], a} + {sx & b[16], b};
+    assign dot_word[k] = {{14{sx & sum[17]}}, sum};
+  end
+
   // Stage 2: combine SEW64 quadrants and pack the selected width's products
   // into one 128-bit register before the final accumulate stage.
   logic [95:0] p64_mid;
@@ -191,7 +218,10 @@ module vec_mul_lane (
         pm[MulStages-1][1][31:0],
         pm[MulStages-1][0][31:0]
       };
-      vec_pkg::SEW32: prod_next = {pm[MulStages-1][1][63:0], pm[MulStages-1][0][63:0]};
+      vec_pkg::SEW32:
+      prod_next = pop[MulStages-1][3] ?
+          {32'd0, dot_word[1], 32'd0, dot_word[0]} :
+          {pm[MulStages-1][1][63:0], pm[MulStages-1][0][63:0]};
       default: prod_next = p64;
     endcase
   end

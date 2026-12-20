@@ -43,6 +43,8 @@ def check_cocotb_report(
     # satisfy the selection, even if an unrelated test passed.
     all_cases = report.findall(".//testcase")
     cases = [case for case in all_cases if case.find("skipped") is None]
+    if required == ("test_real_program",) and len(all_cases) != len(cases):
+        raise RuntimeError(f"{path}: skipped case in single real program report")
     if required:
         ran = [case.get("name", "") for case in cases]
         if sorted(ran) != sorted(required):

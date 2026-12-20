@@ -152,7 +152,7 @@ def test_literal_profile(compiler: str, tmp_path: Path) -> None:
             "--sysroot=" + root,
         ]
     )
-    for part in ("payload.c", "ops.S"):
+    for part in ("payload.c", "ops.S", "state.S"):
         obj = tmp_path / (part + ".o")
         subprocess.run(
             [
@@ -181,6 +181,10 @@ def test_literal_profile(compiler: str, tmp_path: Path) -> None:
             timeout=15,
         )
         assert linux.scan(dump)["instructions"]
+        if part == "state.S":
+            assert "00807557" in dump and "c103f357" in dump
+            with pytest.raises(AssertionError, match="scalar code"):
+                linux.scan("0: c22022f3 csrrs x5,0xc22,x0", scalar=True)
 
 
 def fixture_records(root: Path) -> tuple[Path, list[dict[str, Any]]]:
@@ -316,3 +320,114 @@ def test_guest_transcript(tmp_path: Path) -> None:
     clang.write_bytes((tmp_path / "gcc-O2-static.payload.o").read_bytes())
     with pytest.raises(AssertionError, match="compiler object"):
         verify()
+
+
+@pytest.mark.parametrize(
+    "expired,rc", [(True, -9), (True, 0), (False, 124), (False, -15), (False, 0)]
+)
+def test_direct_supervision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expired: bool, rc: int
+) -> None:
+    """Wrapper status 124, termination and wall expiry are independent."""
+    import rva23_qemu as qemu
+
+    class Child:
+        returncode = rc
+        waits = 0
+
+        def wait(self, timeout: int) -> int:
+            self.waits += 1
+            if expired and self.waits == 1:
+                raise subprocess.TimeoutExpired("qemu", timeout)
+            return rc
+
+        def terminate(self) -> None:
+            assert expired
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Child())
+    result = qemu.supervise(tmp_path, "on")
+    assert result["timeout"] == expired
+    assert result["signal"] == (-rc if rc < 0 else None)
+    assert result["exit"] == (rc if rc >= 0 else None)
+    assert result["argv"][0] == "/usr/local/bin/qemu-system-riscv64"
+
+
+def test_both_emulator_outcomes_survive_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An on-leg timeout and an off-leg exit must both precede adjudication."""
+    import rva23_qemu as qemu
+
+    calls: list[str] = []
+
+    def supervise(out: Path, leg: str) -> dict[str, Any]:
+        calls.append(leg)
+        for name in ("console", "stderr"):
+            (out / name).write_text("incomplete")
+        return dict(
+            exit=None if leg == "on" else 124,
+            signal=9 if leg == "on" else None,
+            timeout=leg == "on",
+        )
+
+    monkeypatch.setattr(qemu, "stage", lambda *args: dict(pair="0" * 32))
+    monkeypatch.setattr(qemu, "supervise", supervise)
+    with pytest.raises(AssertionError):
+        qemu.run_pair(
+            tmp_path / "build.json", tmp_path, tmp_path / "base", "sha256:" + "1" * 64
+        )
+    assert calls == ["on", "off"]
+    for leg in calls:
+        receipt = json.loads((tmp_path / leg / "receipt.json").read_bytes())
+        assert receipt["timeout"] == (leg == "on") and "decode_error" in receipt
+        assert receipt["exit"] == (124 if leg == "off" else None)
+        assert receipt["signal"] == (9 if leg == "on" else None)
+        assert receipt["lock"] == linux.digest(tmp_path / leg / "inputs.json")
+
+
+@pytest.mark.parametrize("stage", ["off", "policy"])
+def test_first_word_denial(stage: str) -> None:
+    """A denial must belong to the identified PIE at the exact first word."""
+    import rva23_qemu as qemu
+
+    identity = "f" * 64
+    entry = dict(sha256=identity, first=0x1220)
+    name = "gcc-O2-pie"
+    pc = 0x21220
+    data = (
+        f"pre 8 0 1 {pc}\nfirst 0 0 0 4 1 {pc} {pc} {0x00807557} " + "a5" * 1024 + "\n"
+    )
+    row = dict(
+        stage=stage,
+        cell=name,
+        pid=8,
+        elf=identity,
+        exe=identity,
+        start=1,
+        release=2,
+        end=3,
+        signal=0,
+        errno=0,
+        status=0,
+        timeout=0,
+        libraries=[["loader", identity]],
+        ticks=[1, 0, 0, 0, 2, 0, 0, 0],
+        maps=f"21000-23000 r-xp 00001000 00:01 1 /rva23/{name}\n".encode().hex(),
+        payload=data.encode().hex(),
+        bytes=len(data),
+    )
+    qemu.cell(row, entry, {identity})
+    for broken in (
+        data.replace(f" {pc} {pc} ", f" {pc + 4} {pc} "),
+        data.replace(" 4 1 ", " 4 2 "),
+        data.replace("a5", "a4", 1),
+        data.replace(str(0x00807557), str(0x00807553)),
+    ):
+        with pytest.raises(AssertionError):
+            qemu.cell(
+                dict(row, payload=broken.encode().hex(), bytes=len(broken)),
+                entry,
+                {identity},
+            )
+    with pytest.raises(AssertionError):
+        qemu.cell(row, dict(entry, first=0x1224), {identity})
