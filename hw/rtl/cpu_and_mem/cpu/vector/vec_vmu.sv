@@ -109,6 +109,8 @@ module vec_vmu #(
     parameter bit CONCURRENT = 1'b1,
     parameter bit FORWARD = 1'b1,
     parameter bit PREDECODED_MASK = 1'b0,
+    // Prefer consecutive IDs, skipping occupied slots. Zero waits in ring order.
+    parameter bit ANY_FREE = 1'b1,
     localparam int unsigned NumSlots = 6,
     localparam int unsigned SlotBits = 3,
     localparam int unsigned NumCtx = 2,
@@ -529,9 +531,23 @@ module vec_vmu #(
     end
   end
 
-  logic [SlotBits-1:0] alloc_ptr_next2;
-  assign alloc_ptr_next2 = (alloc_ptr_next_q == SlotBits'(NumSlots - 1)) ?
-      '0 : (alloc_ptr_next_q + 3'd1);
+  // Keep a free selection through stalls and store gather. Pick its replacement
+  // in parallel with allocation, excluding the slot consumed on this edge.
+  // The preferred successor is registered too. When it is busy, a priority
+  // pick supplies any other free ID without changing the queue's issue order.
+  logic [NumSlots-1:0] other_free;
+  logic [SlotBits-1:0] alloc_pick;
+  logic next_available;
+  always_comb begin
+    other_free = ~buf_valid_q & ~(NumSlots'(1) << alloc_ptr_q);
+    next_available = ANY_FREE ? (|other_free) : !buf_valid_any[alloc_ptr_next_q];
+    alloc_pick = alloc_ptr_next_q;
+    if (ANY_FREE && buf_valid_any[alloc_ptr_next_q]) begin
+      for (int s = NumSlots - 1; s >= 0; s--) begin
+        if (other_free[s]) alloc_pick = SlotBits'(s);
+      end
+    end
+  end
 
   // --------------------------------------------------------------------------
   // Issue pipeline advance & hand-off control
@@ -547,7 +563,7 @@ module vec_vmu #(
   assign l_load_alloc = l_valid_q && !is_store_q && !l_empty &&
       !buf_valid_any[alloc_ptr_q] && !pay_valid_q[pay_wr_q];
   assign l_handoff_slot_ok = g_valid_q
-      ? (g_last_cap && !buf_valid_any[alloc_ptr_next_q] && !pay_valid_q[!pay_wr_q])
+      ? (g_last_cap && next_available && !pay_valid_q[!pay_wr_q])
       : (!buf_valid_any[alloc_ptr_q] && !pay_valid_q[pay_wr_q]);
   assign l_handoff = l_valid_q && is_store_q && !l_empty && l_handoff_slot_ok;
   assign l_adv = l_skip || l_load_alloc || l_handoff;
@@ -974,6 +990,15 @@ module vec_vmu #(
             issue_state_q                 <= VMU_ACTIVE;
           end
         end else if (issue_state_q == VMU_ACTIVE) begin
+          // A full pool can leave the pointer on an occupied ID. Retry the
+          // pick as soon as another ID is free, even with stage L stalled.
+          if (l_load_alloc || g_last_cap ||
+              (ANY_FREE && buf_valid_any[alloc_ptr_q] && next_available)) begin
+            alloc_ptr_q <= alloc_pick;
+            alloc_ptr_next_q <= (alloc_pick == SlotBits'(NumSlots - 1)) ?
+                '0 : alloc_pick + SlotBits'(1);
+          end
+
           // Stage G: streaming store gather & final allocation
           if (g_last_cap) begin
             buf_valid_q[alloc_ptr_q]   <= 1'b1;
@@ -990,8 +1015,6 @@ module vec_vmu #(
             pay_rec_q[pay_wr_q]        <= move_cap && !(|move_def);
             pay_slot_q[pay_wr_q]       <= alloc_ptr_q;
             pay_wr_q                   <= !pay_wr_q;
-            alloc_ptr_q                <= alloc_ptr_next_q;
-            alloc_ptr_next_q           <= alloc_ptr_next2;
             if (g_last_q) begin
               ctx_issuing_q[iss_ctx_q]      <= 1'b0;
               ctx_captured_q[iss_ctx_q]     <= 1'b1;
@@ -1081,8 +1104,6 @@ module vec_vmu #(
             pay_rec_q[pay_wr_q]         <= 1'b0;
             pay_slot_q[pay_wr_q]        <= alloc_ptr_q;
             pay_wr_q                    <= !pay_wr_q;
-            alloc_ptr_q                 <= alloc_ptr_next_q;
-            alloc_ptr_next_q            <= alloc_ptr_next2;
             if (l_last_q) begin
               ctx_issuing_q[iss_ctx_q] <= 1'b0;
               issue_state_q            <= VMU_IDLE;
@@ -1344,6 +1365,8 @@ module vec_vmu #(
       assert (!(g_last_cap && g_rd_valid_q));
       assert (g_last_cap_q == (g_valid_q && g_cap_valid_q && (g_cap_reg_q == g_reg_hi_q)));
       assert (!l_valid_q || (l_empty_q == (l_byte_mask_q == '0)));
+      assert (!(l_load_alloc || g_last_cap) || !buf_valid_any[alloc_ptr_q]);
+      assert (!next_available || (alloc_pick != alloc_ptr_q && !buf_valid_any[alloc_pick]));
       assert (!g_valid_q || (!buf_valid_q[alloc_ptr_q] && !pay_valid_q[pay_wr_q]));
       assert (alloc_ptr_next_q ==
               ((alloc_ptr_q == SlotBits'(NumSlots - 1)) ? '0 : (alloc_ptr_q + 3'd1)));
@@ -1438,6 +1461,19 @@ module vec_vmu #(
         f_pending[o_lc_req_id-2] <= 1'b1;
         f_issued <= f_issued + 1'b1;
       end
+      p_alloc_free :
+      assert (!l_load_alloc || (alloc_ptr_q < SlotBits'(NumSlots) &&
+              !buf_valid_any[alloc_ptr_q] && !f_pending[alloc_ptr_q]));
+      p_pick_free :
+      assert (!next_available || (alloc_pick < SlotBits'(NumSlots) &&
+              alloc_pick != alloc_ptr_q && !buf_valid_any[alloc_pick]));
+      if (f_past_valid && !$past(
+              i_rst
+          ) && $past(
+              l_valid_q && !l_empty && !(&buf_valid_q) && !l_load_alloc
+          )) begin
+        p_free_after_stall : assert (!buf_valid_any[alloc_ptr_q]);
+      end
       // First load request queues on the third edge after acceptance (visible
       // four cycles after the accepting edge).
       if (f_started && (f_since_accept == 4'd3)) begin
@@ -1490,6 +1526,8 @@ module vec_vmu #(
           o_lc_req_valid && i_lc_req_ready
       ));
       c_six_live : cover (f_pending == 6'b111111);
+      c_skip_busy :
+      cover (f_issued == 6 && f_pending[0] && o_lc_req_valid && i_lc_req_ready && o_lc_req_id != 2);
     end
   end
 `endif

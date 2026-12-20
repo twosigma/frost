@@ -257,6 +257,79 @@ async def vector_sampling_restarts_on_refill(dut: Any) -> None:
 
 
 @cocotb.test()
+async def vector_fill_window(dut: Any) -> None:
+    """Use six fills behind three identities, then fill both demand slots."""
+    b = PrefetchHome(dut)
+    await b.reset()
+    base = 0x80020000
+    for address in (base, base + b.line):
+        assert await b.read(address) == b.expected(address)
+    b.read_delay = 400
+    await b.set(i_train_enable=1)
+    for slot in (2, 3):
+        await b.vector_read(base + (slot - 2) * b.line, slot)
+    await b.set(i_train_enable=0)
+    await b.until(lambda: b.refills["fill_prefetch"] == 6)
+    await b.tick(40)
+    assert b.max_live <= DATA_IDS
+    assert b.lines("D") == [base + i * b.line for i in range(2, 8)]
+    assert b.get("fill_live_q").bit_count() == 6
+    # Two different sets, neither in the prediction window.
+    demands = {base + i * b.line for i in (10, 11)}
+    for i, address in enumerate(sorted(demands)):
+        await b.submit(0, address, slot=i)
+    await b.until(lambda: b.get("fill_live_q").bit_count() == 8)
+    live = b.get("fill_prefetch_q")
+    assert live.bit_count() == 6
+    assert {b.fill_address(i) for i in range(8) if not (live >> i) & 1} == demands
+    for _ in range(2):
+        grant = await b.take_grant()
+        demands.remove(grant[3])
+        assert grant[4:] == (b.expected(grant[3]), 0)
+        await b.complete(grant)
+    await b.drain()
+    assert b.lines("D") == [base + i * b.line for i in range(2, 10)]
+
+
+@cocotb.test()
+async def vector_page_run(dut: Any) -> None:
+    """Require two demand hand-offs, bound a bad guess and stop at DDR end."""
+    b = PrefetchHome(dut)
+    await b.reset()
+    await b.set(i_train_enable=1)
+    limit = 0xC0000000
+    # The first page contributes only its last two lines. Continue through
+    # three complete pages, including the final page of cached memory.
+    start = limit - 3 * 4096 - 2 * b.line
+    for index, address in enumerate(range(start, limit, b.line)):
+        await b.vector_read(address, 2 + index % 6)
+        if (address + b.line) % 4096 == 0:
+            await b.tick(150)
+            boundary = address + b.line
+            past = [a for a in b.lines("D") if a >= boundary]
+            expected = 8 if boundary == limit - 4096 else 0
+            assert past == [boundary + n * b.line for n in range(expected)], (
+                hex(boundary),
+                [hex(a) for a in past],
+            )
+    assert all(start <= a < limit for a in b.lines("D"))
+    assert all(start <= a < limit for _, write, a, *_ in b.transactions if not write)
+
+
+@cocotb.test()
+async def vector_outside_cached_range(dut: Any) -> None:
+    """Even a synthetic line-client request outside cached DDR cannot train."""
+    b = PrefetchHome(dut)
+    await b.reset()
+    await b.set(i_train_enable=1)
+    for base in (0x7FFFF000, 0xC0000000, 0xFFFFF000):
+        for i in range(3):
+            await b.vector_read(base + i * b.line, 2 + i)
+    await b.tick(40)
+    assert not b.pf
+
+
+@cocotb.test()
 async def vector_training_exclusions(dut: Any) -> None:
     """Exclude misaligned reads, vector writes and external DMA with VMU-like IDs."""
     b = PrefetchHome(dut)

@@ -911,7 +911,8 @@ PutM controls full, and instruction and data
 streams on one line, where no line is requested twice while an identity
 holds it. Each vector line ID trains on consecutive L2 lines. The tests
 check repeated sectors, the eight-read sampling limit, restart on refill,
-page bounds, dirty data, interleaved scalar streams and a paused prefetch
+six overlapping fills with two demand slots available, page transitions,
+the cached DDR limit, dirty data, interleaved scalar streams and a paused prefetch
 of a line modified by DMA. Misaligned reads, vector
 writes and external DMA reads cannot train the table.
 The transport driver admits DMA at D and models the ingress's response
@@ -2944,7 +2945,10 @@ and non-PMA PBMT faults alongside successful U/S, SUM, MXR, and D controls.
 the first two elements of a fault-only-first load complete. The interrupted
 load leaves `vl=4` and reports `vstart=2` without a synchronous fault.
 Restarting at element 2 retires with `vl=2`.
-The `vec_vmu_v*` bench also runs random programs of loads and stores on shared
+The `vec_vmu_v*` bench holds the first response until nine later sectors
+have issued across two contexts. It checks ID reuse and every register
+byte as the remaining slots cycle through writeback.
+It also runs random programs of loads and stores on shared
 registers and sectors through both contexts, holding each command for random
 cycles and answering requests after random delays in random order. Every
 accepted sector must match its command's next address, direction, byte enables

@@ -26,7 +26,7 @@ benches compose these modules independently of the CPU hierarchy.
 | `line_port_arbiter.sv` | N:1 tagged arbiter: fixed priority by port index, optional starvation bound, port index prefixed to ids |
 | `dma_coherence_sequencer.sv` | Takes each DMA request through the L1D, and each DMA write through the load queue as well, before it reaches the L2 |
 | `walker_coherence_sequencer.sv` | Probes the L1D before each page-table walk read reaches the L2; one read in flight |
-| `l2_stream_prefetcher.sv` | Watches a stream of misses and reads the lines ahead of ascending streams into the L2, never past the page of the last miss; the component hierarchy's shared level has one, the coherent prefetch agent two |
+| `l2_stream_prefetcher.sv` | Reads ahead of ascending L2 line streams. The component hierarchy has one table and the coherent agent has two. Only confirmed vector streams can cross pages |
 | `coherence_prefetch_agent.sv` | The coherent home's source 3: two stream tables, for the hart's data requests and its instruction refills, choose lines that Prefetch requests read into the L2 through four request endpoints |
 | `coherence_prefetch_pause.sv` | Holds new prefetch requests while DMA is offered or outstanding and for seven idle cycles after |
 | `line_port_axi_bridge.sv` | Line port to single-beat AXI4 master; line ids become AXI ids, and each response carries the error bit of its RRESP or BRESP. The NIC's DMA master is one |
@@ -996,7 +996,8 @@ The L1D has eight read slots and `L1D_NUM_MSHR` request endpoints.
 The home has `L2_NUM_MSHR` fills and `L2_NUM_WB` victim write slots.
 The CPU permits 1 to 16 fills with one or two L1D endpoints, and 2 to 16
 with three or more. `L2_NUM_WAITERS` has no effect on the CPU hierarchy; `L2_PREFETCH`,
-`L2_PREFETCH_DISTANCE` and `L2_PREFETCH_INFLIGHT` configure the home's
+`L2_PREFETCH_DISTANCE`, `L2_PREFETCH_INFLIGHT`, `L2_VECTOR_PREFETCH_INFLIGHT`
+and `L2_VECTOR_CROSS_PAGE` configure the home's
 prefetcher (see The home's prefetcher).
 
 L1D performance events count scalar CPU requests. CPU reads count at their
@@ -1550,15 +1551,45 @@ the line client. To limit redundant lookups on hot streams, the agent samples
 eight accepted VMU reads after reset or a registered memory read event
 (`fill` or `fill_prefetch`). A new event restarts sampling, so prefetch
 refills keep a cold stream advancing even when demands hit. A read accepted
-during a restart uses the previous count. Sampling never gates scalar or
-instruction training, or cancels a prediction.
+during a restart uses the previous count. After eight samples an exact
+successor can still advance a confirmed vector entry without creating a
+stream or making new predictions. This keeps the page history through a
+run of hits near a boundary. A sampled advance resumes prediction. Scalar
+and instruction observations have no sample limit.
 
-Each sampled sector counts toward the limit, but a second observation of the
-same L2 line does not advance a stream. Two consecutive L2 lines confirm a
-stream. The table requests up to `L2_PREFETCH_DISTANCE` (8) lines after its
-last line, never past that line's 4 KiB page, each line once while the entry
-holds the stream. The tables load new requests only while the home reports
-room for a prefetch fill.
+Two consecutive L2 lines confirm a stream. A second sector of the same
+line counts as a sample but cannot advance the stream. A vector advance
+makes the entry a vector stream. A scalar observation of the current or
+next line clears vector ownership and page history, as does replacement.
+The table requests up to `L2_PREFETCH_DISTANCE` (8) lines ahead, each line
+once while the entry holds the stream.
+
+With `L2_VECTOR_CROSS_PAGE=1`, a vector stream can read into the next
+physical 4 KiB page after two consecutive page transitions. Each transition
+requires a vector read of the last line followed by one of the first line
+of the next page in that stream. The agent checks the cached DDR range
+`[DdrBase, DdrLimit)` before tracking a vector read. The table requires
+room for the entire next page and can speculate at most eight lines into
+it. A prediction grants no permission to a later load. Scalar, instruction
+and component streams always stop at the page boundary.
+
+The home must report room to load a scalar or instruction prediction.
+A vector candidate checks `L2_VECTOR_PREFETCH_INFLIGHT` (6). The agent
+counts occupied non-maintenance fills plus predictions in the request
+registers and endpoints still awaiting a grant. A fill and its lookup
+can briefly count together. A demand refill and the next seven cycles
+limit the vector candidate to the ordinary data budget and require room.
+
+In a quiet interval, one returned memory read can start the next vector
+lookup while the home installs the line. The agent spaces vector lookups
+by at least `VECTOR_INTERVAL` cycles (15). A return can advance one
+lookup for `RETURN_WINDOW` cycles (8), at most one interval. This keeps
+a burst from spending its lookahead on lines that would find the fill
+slots full. A lookup never guarantees a fill. The home applies its own
+reserve at the allocation decision. A request identity can return well
+before its fill finishes, so six fills can overlap without increasing
+the number of completions. Setting the vector budget to zero selects the
+ordinary room check without pacing.
 
 The instruction table enables `IGNORE_BACKWARD`. A refill up to
 `2 * L2_PREFETCH_DISTANCE - 1` lines behind an entry's last line in the
@@ -2580,11 +2611,11 @@ entries in place. The filter distance is capped at the page's line count
 minus one. This option defaults to zero and is enabled for the prefetch
 agent's instruction table. For each confirmed stream the prefetcher
 reads the lines after its last miss, up to `L2_PREFETCH_DISTANCE` (8) lines
-ahead and never past the 4 KiB page of that miss, so it reads only memory
-that a demand access in the same page showed to exist.
+ahead. The component hierarchy stays in the 4 KiB page of that miss.
+The coherent data table can also follow the vector streams described above.
 Successor matching compares the observed line's registered predecessor
-with the table's last line. Predicted addresses keep that line's page bits
-and add the lookahead within the page.
+with the table's last line. Only an authorized vector prediction can
+carry out of the page offset.
 
 The reads are ordinary line reads on the prefetcher's side of the DMA port,
 at most `L2_PREFETCH_INFLIGHT` outstanding (4 by default).
@@ -2717,7 +2748,7 @@ to answer.
 
 | Target family | Coverage |
 | --- | --- |
-| `coherence_prefetch*` | The prefetch agent against the home at 32- and 64-byte lines: VMU read selection and sampling, page bounds, scalar streams alongside vector reads and DMA, data identities held at C and U, GrantAck at each lookup before the fill's memory response, fills that install on their own, a failed fill, reset and fatal stop, demands joining prefetch fills, dirty replacement, PutM beside live prefetches of its line, marked DMA fills, DMA responses before C and U, progress with every hart and DMA completion slot, every engine's result buffer and both PutM controls full, and instruction and data streams on one line |
+| `coherence_prefetch*` | With 32- and 64-byte lines, the agent and home tests check VMU read selection and sampling, six fills alongside two demands, page transitions and DDR bounds, scalar streams alongside vector reads and DMA, data identities held at C and U, GrantAck at each lookup before the fill's memory response, fills that install on their own, a failed fill, reset and fatal stop, demands joining prefetch fills, dirty replacement, PutM beside live prefetches of its line, marked DMA fills, DMA responses before C and U, progress with every hart and DMA completion slot, every engine's result buffer and both PutM controls full, and instruction and data streams on one line |
 | `coherence_prefetch_contention*` | Demand latency and bandwidth with competing streams, dirty victims and DMA, with and without prefetch |
 | `coherence_cluster_stress*` | Seeded CPU loads and stores with DMA and delayed channels, whole-prefix store visibility, hart load values bounded by DMA write acceptance and grant, hart reads to a DMA-written sector between grant and release, contributor counts, final sector data, and minimum counts for DMA read overlap and store acquisition scenarios |
 | `coherence_cluster_fill_cycle*` | Head store progress with two or four home fills while younger store grants and seated DMA readers hold borrowed fills |
