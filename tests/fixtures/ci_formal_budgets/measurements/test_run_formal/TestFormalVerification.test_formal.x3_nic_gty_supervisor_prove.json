@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[x3_nic_gty_supervisor_prove]": {
+    "seconds": 2,
+    "source": "local-nic-gty-supervisors",
+    "memory_peak_bytes": 278753280,
+    "memory_source": "local-nic-gty-supervisors"
+  }
+}

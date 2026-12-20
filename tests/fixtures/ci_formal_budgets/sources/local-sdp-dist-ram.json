@@ -1,0 +1,13 @@
+{
+  "local-sdp-dist-ram": {
+    "description": "Each task passed in a separate pinned image invocation with a single task selected. Wall seconds include container startup, elaboration, solver and result checks. Peaks sample the container cgroup memory.peak. The complete eight-task run also passed in one invocation.",
+    "base_commit": "f2973832cf04df2660834bb6a4e5d1d8374e7c21",
+    "target_wall_seconds": 8.9,
+    "source_sha256": {
+      "formal/free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
+      "formal/sdp_dist_ram.sby": "8f7857b53a20f4b363698b38ebdda2e599ca5ebe41e1c54fcc174a96053ee062",
+      "formal/sdp_dist_ram_formal.sv": "42c04b91fb93fa93308d020fc9d8ce0845e1dbccf2f76cac87e6d7dff7ae6151",
+      "hw/rtl/lib/ram/sdp_dist_ram.sv": "674f39678f5663433af26738e785c240f02786cc0135f37b70b5d482d5efdcbb"
+    }
+  }
+}

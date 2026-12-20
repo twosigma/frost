@@ -1,0 +1,20 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vcu118_nic_gty_supervisor_cover]": {
+    "seconds": 4.86,
+    "source": "local-nic-gty-supervisors",
+    "memory_peak_bytes": 278994944,
+    "memory_source": "local-nic-gty-supervisors",
+    "observations": [
+      {
+        "seconds": 10,
+        "source": "local-nic-gty-supervisors",
+        "superseded": "SMTBMC before switching to BTORMC and replaying the same ten depth-64 witnesses."
+      },
+      {
+        "seconds": 8,
+        "source": "local-nic-gty-supervisors",
+        "superseded": "SMTBMC before switching to BTORMC and replaying the same ten depth-64 witnesses."
+      }
+    ]
+  }
+}

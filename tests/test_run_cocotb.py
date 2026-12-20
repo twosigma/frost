@@ -4678,6 +4678,42 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=("Integer ALU results with captured shift amounts enabled"),
         verilator_extra_args=("-GUSE_SHIFT_AMOUNT_HINT=1",),
     ),
+    **{
+        f"vec_cfg_unit_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_cfg_unit",
+            hdl_toplevel_module="vec_cfg_unit",
+            description=(
+                f"All vset forms, SEW and LMUL codes, reserved bits, AVL, vill and VLMAX at VLEN {vlen}"
+            ),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
+            extra_env=(("FROST_TEST_VLEN", str(vlen)),),
+            required_cases=("configuration_matrix",),
+            unit_shard="f",
+        )
+        for vlen in (128, 256, 512)
+    },
+    "vec_div_lane": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_div_lane",
+        hdl_toplevel_module="vec_div_lane",
+        description="Sized signed and unsigned quotients and remainders, exact latency and reset during division",
+        required_cases=("divide_and_cancel",),
+        unit_shard="f",
+    ),
+    "vec_fixed_lane": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_fixed_lane",
+        hdl_toplevel_module="vec_fixed_lane",
+        description="All byte pairs and wider boundaries, rounding, saturation, carry, extension and exact latency",
+        required_cases=("fixed_arithmetic",),
+        unit_shard="f",
+    ),
+    "vec_ordered_sum": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_ordered_sum",
+        hdl_toplevel_module="vec_ordered_sum",
+        description="Native and widening FP32/64 reduction steps, timing and cumulative flags against SoftFloat",
+        verilator_extra_args=("--assert",),
+        required_cases=("ordered_reductions",),
+        unit_shard="f",
+    ),
     "vec_int_lane": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_int_lane",
         hdl_toplevel_module="vec_int_lane",
@@ -5483,6 +5519,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "counter overflow, return arbitration and store draining"
         ),
     ),
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.lib.test_sdp_dist_ram_init",
+            hdl_toplevel_module="sdp_dist_ram_init",
+            description=f"Sparse {1 << addr}x{width} image, disabled writes and asynchronous reads",
+            verilator_extra_args=(
+                f"-GADDR_WIDTH={addr}",
+                f"-GDATA_WIDTH={width}",
+                "-GUSE_INIT_FILE=1",
+                f"-GINIT_FILE='\"../verif/cocotb_tests/lib/{image}.mem\"'",
+            ),
+            required_cases=("image_and_overwrites",),
+            unit_shard="h",
+        )
+        for name, addr, width, image in (
+            ("sdp_dist_ram_init_min", 1, 32, "ram_min"),
+            ("sdp_dist_ram_init", 13, 1, "ram_bit"),
+            ("sdp_dist_ram_init_wide", 13, 32, "ram_wide"),
+        )
+    },
     "packed_tag_uram_13": CocotbRunConfig(
         python_test_module="cocotb_tests.test_sdp_packed_tag_uram",
         hdl_toplevel_module="sdp_packed_tag_uram",
@@ -7230,6 +7286,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="axi_cdc_reset_pair_tb",
         description="Paired reset of queued AXI CDC traffic with either clock stopped",
     ),
+    "cdc_synchronizers": CocotbRunConfig(
+        python_test_module="cocotb_tests.lib.test_cdc_synchronizers",
+        hdl_toplevel_module="cdc_synchronizers_tb",
+        description="Level and reset synchronizers at two through five destination edges",
+        required_cases=("sampled_levels", "stopped_clock_release"),
+        unit_shard="h",
+    ),
     "cdc_mailbox": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_cdc_mailbox",
         hdl_toplevel_module="cdc_mailbox",
@@ -7339,6 +7402,28 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Event counts survive clock crossings, counter wrap, and reset with rebase"
         ),
     ),
+    "eth10g_pcs_rx": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_eth10g_pcs_rx",
+        hdl_toplevel_module="eth10g_pcs_rx",
+        description="PCS slips, lock and BER thresholds, XGMII errors and recovery",
+        required_cases=("lock_and_ber_recovery",),
+        unit_shard="h",
+    ),
+    "eth10g_pcs_tx": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_eth10g_pcs_tx",
+        hdl_toplevel_module="eth10g_pcs_tx",
+        description="PCS elastic transfers against the Clause 49 table and serial scrambler",
+        required_cases=("elastic_blocks",),
+        unit_shard="h",
+    ),
+    "nic_desc_fetch": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_nic_desc_fetch",
+        hdl_toplevel_module="nic_desc_fetch",
+        description="Descriptor prefetch across wrap, late posting, retry and invalidation in both layouts",
+        verilator_extra_args=("-GADDR_WIDTH=36",),
+        required_cases=("ring_generations",),
+        unit_shard="h",
+    ),
     "nic_irq": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_irq",
         hdl_toplevel_module="nic_irq",
@@ -7383,6 +7468,33 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_tx_segment",
         description="NIC frame segmentation offload cuts frames at the MSS with exact headers",
     ),
+    "vcu118_eth1g": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_vcu118_eth1g",
+        hdl_toplevel_module="vcu118_frost",
+        description="VCU118 PHY bootstrap, PCS reset, independent locks, GMII enables and link loss",
+        verilator_extra_args=(
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+            "-DFROST_BOARD_ETH1G",
+            "--assert",
+        ),
+        required_cases=("bootstrap_and_traffic",),
+        unit_shard="h",
+    ),
+    **{
+        f"{board}_nic_gty": CocotbRunConfig(
+            python_test_module="cocotb_tests.nic.test_nic_gty",
+            hdl_toplevel_module=f"{board}_frost",
+            description=f"{board.upper()} GTY raw loopback, bit slip, PMA mode, clock stretch and recovery",
+            verilator_extra_args=(
+                f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+                f"-DFROST_{board.upper()}_NIC_GTY",
+                "--assert",
+            ),
+            required_cases=("raw_loopback_and_relock",),
+            unit_shard="h",
+        )
+        for board, bits in (("x3", 30), ("vcu118", 31))
+    },
     "vcu118_sgmii_link": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_vcu118_sgmii_link",
         hdl_toplevel_module="vcu118_sgmii_link",
@@ -7435,7 +7547,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_pause_tx": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause_tx",
         hdl_toplevel_module="nic_pause_tx",
-        description="First data beat under renewed receive pauses and alternating control frames",
+        description="10G data admission, received PAUSE countdown, stalled requests, refresh and release",
+        extra_env=(("FROST_PAUSE_TICKS", "8"),),
+        unit_shard="h",
+    ),
+    "nic_pause_tx_gmii": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_nic_pause_tx",
+        hdl_toplevel_module="nic_pause_tx",
+        description="GMII data admission, received PAUSE countdown, stalled requests, refresh and release",
+        verilator_extra_args=("-GGMII_MODE=1",),
+        extra_env=(("FROST_PAUSE_TICKS", "64"),),
+        unit_shard="h",
+    ),
+    "nic_pause_rx": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_nic_pause_rx",
+        hdl_toplevel_module="nic_pause_rx",
+        description="Committed PAUSE destinations, interval events and FIFO forwarding under backpressure",
+        required_cases=("committed_frames",),
+        unit_shard="h",
     ),
     "nic_pause_rx_wire": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause_rx_wire",
@@ -8673,6 +8802,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="imem_predecode_line",
         description="Instruction-line predecode matches the Python generator",
     ),
+    "imem_sideband_scalar_bank": CocotbRunConfig(
+        python_test_module="cocotb_tests.predecode.test_imem_sideband_scalar_bank",
+        hdl_toplevel_module="imem_sideband_scalar_bank_tb",
+        description="Even and odd IMEM scalar images, unrelated clocks, programming and fallback",
+        required_cases=("scalar_overlay",),
+        unit_shard="h",
+    ),
     "imem_predecode_fast_replica": CocotbRunConfig(
         python_test_module="cocotb_tests.predecode.test_imem_predecode_fast_replica",
         hdl_toplevel_module="imem_predecode",
@@ -8814,6 +8950,29 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ooo_pipeline_control",
         description="Out-of-order pipeline stalls, replay, and recovery control",
     ),
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.cpu_ooo.register_files.test_generic_regfile",
+            hdl_toplevel_module="generic_regfile",
+            description=(
+                f"{reads}R{writes}W register array, stalls, write priority and "
+                f"{'protected' if zero else 'writable'} row zero"
+            ),
+            verilator_extra_args=(
+                f"-GDATA_WIDTH={width}",
+                f"-GNUM_READ_PORTS={reads}",
+                f"-GNUM_WRITE_PORTS={writes}",
+                f"-GHARDWIRE_ZERO={zero}",
+            ),
+            required_cases=("register_array",),
+            unit_shard="h",
+        )
+        for name, reads, writes, width, zero in (
+            ("generic_regfile", 2, 1, 32, 1),
+            ("generic_regfile_int", 4, 2, 64, 1),
+            ("generic_regfile_fp", 6, 2, 64, 0),
+        )
+    },
     "ooo_register_files": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.register_files.test_ooo_register_files",
         hdl_toplevel_module="ooo_register_files",
@@ -10959,6 +11118,7 @@ class CocotbRunner:
         sim_build_dir = self._get_sim_build_dir(env)
         env["SIM_BUILD"] = str(sim_build_dir)
 
+        scalar_image = None
         try:
             prebuilt_local = self._prepare_local_shared_model(env, sim_build_dir)
 
@@ -11007,6 +11167,16 @@ class CocotbRunner:
                         Path(mem_name),
                         _program_memory_target(program_memory_file, mem_name),
                     )
+
+            if self.hdl_toplevel_module == "imem_sideband_scalar_bank_tb":
+                # INIT_FILE holds six characters. Use a private name in the
+                # simulation directory and leave any app image alone.
+                image = Path("sb.mem")
+                image.symlink_to(
+                    self.repository_root_directory
+                    / "verif/cocotb_tests/predecode/sb.mem"
+                )
+                scalar_image = image
 
             # Export PYTHONPATH in the shell so the simulator child inherits it.
             pythonpath = env.get("PYTHONPATH", "")
@@ -11060,6 +11230,8 @@ class CocotbRunner:
             return result
 
         finally:
+            if scalar_image is not None:
+                scalar_image.unlink(missing_ok=True)
             # Sweep workers share the symlinks with their siblings; the sweep
             # parent removes them after the whole pool drains.
             if self.app_name and not self.skip_app_compile:
@@ -11188,6 +11360,71 @@ def test_board_clock_guard(
             REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_reset_sync.sv",
             fixtures / "x3_cpu_clock_gty_wiz.sv",
         ]
+    _run_board_guard(tmp_path, module, parameters, sources, error)
+
+
+@pytest.mark.parametrize(
+    ("ms", "timeout", "retries", "guard_only", "error"),
+    [
+        (4, 2, 1, False, ""),
+        (3, 2, 1, False, "MS_CYCLES too small"),
+        (4, 1, 1, False, "RESET_TIMEOUT_MS too small"),
+        (4, 2, 1, True, ""),
+        (4, 2, 0, True, "LOCK_RETRIES_PER_RX_RESET too small"),
+    ],
+)
+def test_x3_nic_gty_supervisor_guard(
+    tmp_path: Path, ms: int, timeout: int, retries: int, guard_only: bool, error: str
+) -> None:
+    """Check the minimum legal configuration and each adjacent illegal value."""
+    rtl = REPOSITORY_ROOT / "boards/x3/x3_nic_gty.sv"
+    sources = [
+        REPOSITORY_ROOT / "hw/rtl/peripherals/nic/nic_pkg.sv",
+        REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_sync.sv",
+        rtl,
+    ]
+    module = "x3_nic_gty_supervisor"
+    parameters = (
+        f".MS_CYCLES({ms}), .PULSE_CYCLES(2), .RESET_TIMEOUT_MS({timeout}), "
+        f".LOCK_RETRIES_PER_RX_RESET({retries})"
+    )
+    if retries == 0:
+        # RetryBits becomes zero. The size cast fails before time zero.
+        result = subprocess.run(
+            [
+                "verilator",
+                "--lint-only",
+                "--assert",
+                "--top-module",
+                module,
+                "-GLOCK_RETRIES_PER_RX_RESET=0",
+                *sources,
+            ],
+            cwd=tmp_path,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        assert result.returncode != 0
+        diagnostic = result.stdout + result.stderr
+        assert "Size-changing cast to zero or negative size: 0" in diagnostic, (
+            diagnostic
+        )
+        assert "RetryBits'(LOCK_RETRIES_PER_RX_RESET - 1)" in diagnostic, diagnostic
+    if guard_only:
+        # Run the verbatim declaration and initial block in isolation for
+        # both zero and its positive control, without the illegal cast.
+        text = rtl.read_text()
+        end = text.index("\n  end\n", text.index("  initial begin")) + len("\n  end\n")
+        probe = tmp_path / rtl.name
+        probe.write_text(text[:end] + "endmodule\n")
+        sources = [probe]
+    _run_board_guard(tmp_path, module, parameters, sources, error)
+
+
+def _run_board_guard(
+    tmp_path: Path, module: str, parameters: str, sources: list[Path], error: str
+) -> None:
     # Leave the clock inputs idle. A legal instance must reach time one.
     (tmp_path / "probe.sv").write_text(
         f"module probe; {module} #({parameters}) dut ();\n"
@@ -11228,7 +11465,8 @@ def test_board_clock_guard(
             ),
             "",
         )
-        assert f"{module}.sv:" in first and f"{module}: {error}" in first, output
+        source = module.removesuffix("_supervisor")
+        assert f"{source}.sv:" in first and f"{module}: {error}" in first, output
         print(first)
     else:
         assert result.returncode == 0 and "configuration accepted" in output, output
@@ -11322,6 +11560,9 @@ def _run_single_seed(
     if runner.app_name == "irq_take_latency":
         os.environ["FROST_COCOTB_WORK_DIR"] = os.path.join(temp_dir, f"irq_{seed}")
         os.environ["FROST_COCOTB_LOCK_DIR"] = os.path.join(temp_dir, "locks")
+    elif test_name == "imem_sideband_scalar_bank":
+        # Each worker creates and removes its own short image link.
+        os.environ["FROST_COCOTB_WORK_DIR"] = os.path.join(temp_dir, f"bank_{seed}")
     else:
         runner.skip_app_compile = True
 

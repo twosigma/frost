@@ -89,16 +89,30 @@ L1D_HOME_ZERO_LEMMAS = (
 # those files and document the budgets and depths in formal/README.md.
 # CI reuse reads each registry assignment without importing this module.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("sdp_dist_ram", "prove"): 60,
+    ("sdp_dist_ram", "cover"): 60,
+    ("sdp_dist_ram", "ram_min_prove"): 60,
+    ("sdp_dist_ram", "ram_min_cover"): 60,
+    ("sdp_dist_ram", "ram_odd_prove"): 60,
+    ("sdp_dist_ram", "ram_odd_cover"): 60,
+    ("sdp_dist_ram", "ram_xlen_prove"): 60,
+    ("sdp_dist_ram", "ram_xlen_cover"): 60,
     ("wfi_commit_guard", "armed_prove"): 120,
     ("wfi_commit_guard", "armed_cover"): 300,
     ("wfi_commit_guard", "step_issue_prove"): 120,
     ("cdb_live_value_restore", "prove"): 90,
     ("cdb_live_value_restore", "cover"): 90,
+    ("fp_pipe_lzc", "prove"): 90,
+    ("fp_pipe_lzc", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
     ("issue_lane_tag_bit", "cover"): 90,
     ("decode_targets", "prove"): 90,
     ("decode_targets", "cover"): 90,
     ("if_direction_payload", "cover"): 90,
+    ("x3_nic_gty_supervisor", "prove"): 120,
+    ("x3_nic_gty_supervisor", "cover"): 120,
+    ("vcu118_nic_gty_supervisor", "prove"): 120,
+    ("vcu118_nic_gty_supervisor", "cover"): 120,
     ("cache_walk_order", "prove"): 90,
     ("cache_walk_order", "cover"): 90,
     ("cache_dma_locks", "prove"): 180,
@@ -1582,6 +1596,11 @@ FORMAL_TARGETS = [
     FormalTarget(
         "cdb_live_value_restore.sby",
         "Both CDB lanes restore live ALU results or preserve tree data at five widths",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "fp_pipe_lzc.sby",
+        "Leading-zero count against a linear search at widths 27, 56 and 217",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -4224,6 +4243,20 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
+        "sdp_dist_ram.sby",
+        "Asynchronous distributed RAM reads match the last enabled write to an arbitrary row.",
+        tasks=(
+            "prove",
+            "cover",
+            "ram_min_prove",
+            "ram_min_cover",
+            "ram_odd_prove",
+            "ram_odd_cover",
+            "ram_xlen_prove",
+            "ram_xlen_cover",
+        ),
+    ),
+    FormalTarget(
         "mwp_dist_ram.sby",
         "Multi-write-port LVT distributed RAM: staged write forwarding and port priority.",
         tasks=("bmc", "bmc_addr1", "bmc_unstaged", "cover"),
@@ -4244,8 +4277,18 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
+        "x3_nic_gty_supervisor.sby",
+        "X3 GTY retry escalation, reset priority, loopback recovery and signal permission.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vcu118_nic_gty_supervisor.sby",
+        "VCU118 GTY retry escalation, reset priority, loopback recovery and signal permission.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "nic_reset_split_equiv.sby",
-        "NIC reset split equivalence: core and MAC reset controllers match the monolithic FSM.",
+        "NIC reset split equivalence, DMA drain and reset duration, MAC generations and clock qualification.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -4261,6 +4304,11 @@ FORMAL_TARGETS = [
     FormalTarget(
         "nic_diag.sby",
         "NIC diagnostic CDC pin and register mapping, disabled slots, and PHY sample equivalence.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "nic_tx_beat_merge.sby",
+        "NIC TX segment byte order, FIFO framing, stalled tails and flush recovery.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -4363,6 +4411,12 @@ LOCAL_FORMAL_TARGETS.extend(
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("ram_min_prove", "Prove 2x1 distributed RAM readback"),
+    ("ram_min_cover", "Reach 2x1 distributed RAM readback"),
+    ("ram_odd_prove", "Prove 8x9 distributed RAM readback"),
+    ("ram_odd_cover", "Reach 8x9 distributed RAM readback"),
+    ("ram_xlen_prove", "Prove 32x64 distributed RAM readback"),
+    ("ram_xlen_cover", "Reach 32x64 distributed RAM readback"),
     (
         "edges_pair_bmc",
         "L1D sector installation and readback across grant timings, requests and cache geometries",
@@ -10969,14 +11023,22 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "cdb_live_value_restore": ["prove", "cover"],
+        "fp_pipe_lzc": ["prove", "cover"],
         "issue_lane_tag_bit": ["prove", "cover"],
         "decode_targets": ["prove", "cover"],
         "if_direction_payload": ["bmc", "prove", "cover"],
+        "x3_nic_gty_supervisor": ["prove", "cover"],
+        "vcu118_nic_gty_supervisor": ["prove", "cover"],
         "cache_walk_order": ["prove", "cover"],
         "cache_dma_locks": ["prove", "cover"],
         "issue_valid_pins": ["prove", "cover"],
         "mmio_read_pins": ["prove", "cover"],
         "lq_state_pins": ["prove", "cover"],
+        "sdp_dist_ram": [
+            f"{prefix}{mode}"
+            for prefix in ("", "ram_min_", "ram_odd_", "ram_xlen_")
+            for mode in ("prove", "cover")
+        ],
         "rob_serializer": ["prove", "cover"],
         "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
@@ -11277,8 +11339,13 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith(home_prefix) and node not in home_proofs
     }
     for pair in (
+        "nic_tx_beat_merge",
+        "nic_reset_split_equiv",
+        "x3_nic_gty_supervisor",
+        "vcu118_nic_gty_supervisor",
         "nic_tx_hold",
         "cdb_live_value_restore",
+        "fp_pipe_lzc",
         "issue_lane_tag_bit",
         "decode_targets",
         "if_direction_payload",
@@ -11297,6 +11364,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         assert any(
             node.endswith(f"[imsic_priority_{task}]")
             for node in selected_by_shard["Memory management and interrupts"]
+        ), task
+    for task in required["sdp_dist_ram"]:
+        assert any(
+            node.endswith(f"[sdp_dist_ram_{task}]")
+            for node in selected_by_shard["Other tasks"]
         ), task
     for task in required["lq_units"]:
         assert any(
@@ -13788,6 +13860,30 @@ def test_pm_mode_select_ddr36_define_value(tmp_path: Path) -> None:
         match=r"pm_mode_select:bmc_ddr36: define inputs differ.*BYTES=36.*BYTES=35",
     ):
         runner.run_formal(target, task)
+
+
+def test_sdp_dist_ram_geometries() -> None:
+    """Keep the proof and witnesses on the same RAM at every size."""
+    path = Path(__file__).resolve().parents[1] / FORMAL_DIR / "sdp_dist_ram.sby"
+    source = sby_config.source(path)
+    for prefix, addr, data in (
+        ("", 5, 32),
+        ("ram_min_", 1, 1),
+        ("ram_odd_", 3, 9),
+        ("ram_xlen_", 5, 64),
+    ):
+        proof = source.task(prefix + "prove")
+        cover = source.task(prefix + "cover")
+        assert proof.commands(path.parent) == cover.commands(path.parent)
+        assert int(proof.options["depth"]) >= 3
+        assert int(cover.options["depth"]) >= 8
+        (reader,) = [
+            cmd for cmd in proof.commands(path.parent) if cmd[0] == "read_slang"
+        ]
+        assert [arg for arg in reader if arg.startswith("-G")] == [
+            f"-GADDR_WIDTH={addr}",
+            f"-GDATA_WIDTH={data}",
+        ]
 
 
 def test_home_control_ultra_fast_d_bmc_parameters() -> None:

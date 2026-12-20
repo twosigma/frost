@@ -751,6 +751,28 @@ instructions can lead a pair or start slot 2. `imem_predecode_fast_replica`
 and `imem_predecode_capacity` enable the optional metadata banks and apply
 that rule through programming writes, bank swaps and overlay boundaries.
 
+Run the following app-free benches with `./scripts/frost.py cocotb <key>`.
+Unit Tests H runs every key with coverage. Each run requires all the listed
+cocotb functions to pass. The directed cases use seed `20261219` by default.
+The log reports accepted and checked cases. To exercise the comparator,
+set `FROST_BOUNDARY_NEGATIVE` to the control name in the last column.
+For example, `FROST_BOUNDARY_NEGATIVE=cdc_reset_sync ./scripts/frost.py cocotb cdc_synchronizers`
+must fail in `stopped_clock_release`.
+
+| Registry keys | Function and scope | Negative control |
+|---|---|---|
+| `imem_sideband_scalar_bank` | `scalar_overlay` checks all seven predicates per parity against the predecode software model. With independent 7 ns write and 11 ns read clocks it loads a sparse image, reads all four rows, repeats misses, checks disabled reads and programs both stored and alias addresses. The fixture drives the previous response directly. The parent retains its phase-related clocks. | `imem_sideband_scalar_bank` |
+| `generic_regfile`, `generic_regfile_int`, `generic_regfile_fp` | `register_array` checks the default 2R1W file and the 64-bit 4R2W integer and 6R2W FP files. It checks every read port before and after writes, all enable masks, stall and highest-port priority. Each protected row-zero copy must retain its unspecified initial value. FP row zero is writable. | `generic_regfile` |
+| `sdp_dist_ram_init_min`, `sdp_dist_ram_init`, `sdp_dist_ram_init_wide` | `image_and_overwrites` checks the first and last rows in a 2×32 RAM and sparse images in 8192×1 and 8192×32 RAMs. It checks initial asynchronous reads, disabled writes, overwrites and independent read and write addresses. Image holes have no expected value. | `sdp_dist_ram_init` |
+| `cdc_synchronizers` | `sampled_levels` compares four independent bits with destination-edge history across single-bit transitions and synchronous resets. `stopped_clock_release` checks asynchronous assertion, restart offsets, early taps and a second pulse just before release. Both sweep stages 2 through 5, including the two depths used in the design. Digital simulation does not model metastability. | `cdc_sync`, `cdc_reset_sync` |
+
+The [distributed RAM proof](../formal/README.md#distributed-ram-readback)
+checks `sdp_dist_ram` from its normal all-zero startup state.
+The IMEM and initialized RAM benches drive write clocks and enables
+idle before HDL evaluation so that a randomized initial clock cannot
+overwrite the image. Set `FROST_RANDOM_START_SEED=3731` to exercise
+random power-up with the same directed inputs.
+
 `coherence_dma_ingress` and `coherence_dma_ingress_8` issue all four or eight credits before G and check reordered
 G/C/U, full identities, streaming hints and reset at response presentation.
 They check stop before the first stalled edge, hold a stalled D through
@@ -1439,7 +1461,7 @@ for the limits that retirement and recovery impose on a running program.
 | Pending reads, store traffic and instruction walks | `cpu_uncached_adapter`, `data_mem_request_router`, `cached_tier_adapter`, `walk_request_select` |
 | Result lanes, a head square root and low-row reuse ahead of a ready INT instruction | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
 | Head fault, store conditional and aged writes | `load_queue`, `tomasulo_wrapper`, `store_wbuf` |
-| PAUSE and data frames | `nic_pause_tx` |
+| PAUSE and data frames | `nic_pause_tx`, `nic_pause_tx_gmii` |
 | Gather reads, head and off-head service and sector writeback | `vec_vrf_read_arbiter`, `vec_unit_offhead_v128`, `vec_vmu_v128` |
 | Fixed interrupt priority, mirror copies in isolated openings and writes queued behind mirrors | `imsic_default`, `imsic_msi_test`, `debug_slice_writer`, `debug_fence_test` |
 
@@ -2425,6 +2447,36 @@ and run `pytest tests/test_frost_signal_visibility.py`. A bench that forces
 `FROST_FULL_VISIBILITY=1` in every registration needs no selective rules for its
 own file; the same check still validates its RTL paths and imported helpers.
 
+#### Network block tests
+
+These app-free targets drive production blocks at their ports.
+Run `./scripts/frost.py cocotb <target>` from the repository root.
+The data generators default to seed 20261219. Use `--random-seed` to
+replay a different seed. To flip one observed bit before comparison,
+set `FROST_BOUNDARY_NEGATIVE` to the control name. The TX block comparison
+must fail when you run
+`FROST_BOUNDARY_NEGATIVE=pcs_tx ./scripts/frost.py cocotb eth10g_pcs_tx`.
+
+| Target | Control | Checks |
+| --- | --- | --- |
+| `eth10g_pcs_rx` | `pcs_rx` | Candidate slips and lock at 64 headers, the 16th invalid header in and across lock windows, two full BER windows, local faults, errors, termination lookahead and recovery |
+| `eth10g_pcs_tx` | `pcs_tx` | Every Clause 49 table format, random data and illegal words through sink stalls. The serial scrambler advances once per accepted word |
+| `nic_desc_fetch` | `desc_fetch` | Both descriptor layouts on a 36-bit port, late posting, two live cache slots, ring wrap, read error retry, invalidate and restart with a read outstanding |
+| `nic_pause_rx` | `pause_rx` | Commit-time destinations, pause interval and event timing, interrupted delivery and exact FIFO words under stalls |
+| `nic_pause_tx`, `nic_pause_tx_gmii` | `pause_tx` | Data admission, received intervals at 8 or 64 enabled ticks per quantum, a stalled request over refresh, station changes and one zero-quanta release |
+
+The receive filter gets the destination decision from the MAC. The bench
+generates the two tag bits at commit and can change the live address
+before delivery. Short untagged prefixes exercise forwarding outside the
+MAC's normal length guarantee. A reset interrupts a tagged transfer after
+the interval but before the final beat. The wire observer has its own
+framing and CRC checks in `nic_pause_rx_wire`.
+
+Run `./scripts/frost.py formal --target nic_tx_beat_merge` for byte-stream
+conservation and `./scripts/frost.py formal --target nic_reset_split_equiv`
+for both reset controllers. Each command runs induction and reachability.
+The [formal guide](../formal/README.md#peripherals) lists their assumptions.
+
 The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `nic_top_rx_fifo`,
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
 `nic_rx_engine` checks status write order through ring wrap. It checks buffer
@@ -2456,7 +2508,7 @@ from the point when the waiting engine gains priority.
 the subsystem, and varies the first returning edge relative to clock-OK.
 It checks fresh application, reset hold, READY, empty FIFOs, event totals
 and one new tagged transfer each way.
-The two PAUSE benches measure the gap after a busy transmitter, the last start
+The two MAC-level PAUSE benches measure the gap after a busy transmitter, the last start
 after PAUSE reception and the spacing of refresh FCS ends under load. They use
 enabled GMII bytes at all three speeds and enabled XGMII words with lane offsets.
 The receive tests check the full interval after transmission, immediate
@@ -3724,6 +3776,24 @@ Each form needs at least one distinguishing result or flag at each length.
 The new images check guard registers and use integer calculations for exact
 results, including the accumulator seeds. Spike controls omit an integer
 average and an FP add to verify that the checks detect skipped operations.
+
+Run the following app-free benches with `./scripts/frost.py cocotb <key>`.
+Each key requires its named case to pass in the XML report. Unit Tests F
+runs all six with coverage.
+
+| Key | Direct check |
+| --- | --- |
+| `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and register AVL boundaries. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
+| `vec_fixed_lane` | All 65,536 byte pairs in each `vxrm` mode for each binary operation at SEW 8, with both carry and borrow settings where applicable. Clips use a double-width source. Wider boundaries include every effective scaling and clipping shift, halfway neighbors, signed limits, multiply saturation and extensions. Check each full result and saturation bit four clocks after launch, including gaps in the stream. |
+| `vec_div_lane` | Signed and unsigned division and remainder at SEW 8 through 64 with extended operands. Require exactly 64 clocks even for zero divisors and signed overflow. Reset on iteration 1, 32 or 64 and immediately reuse the lane. |
+| `vec_ordered_sum` | Alternate native FP32 and FP64 with FP16-to-FP32 and FP32-to-FP64 sums. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. The FP executor checks the final hardware flag pulse. |
+
+Set `FROST_VECTOR_NEGATIVE_CONTROL=1` on the same command to require a
+deliberate mismatch. The fixtures flip a reserved-type verdict, a saturation
+bit or a widening invalid flag, or report division one cycle early. Each
+such run should fail its comparison. The [leading-zero proof](../formal/fp_pipe_lzc.sby)
+runs separately with `./scripts/frost.py formal --target fp_pipe_lzc`.
+
 The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
@@ -5480,6 +5550,37 @@ drains and the load succeeds after reboot. The no-reset control completes
 the original load. The split-clock cases run in Unit Tests G. The common-clock
 cases run in the [Extended Cocotb alias-core-reset shard](#extended-cocotb-cache-checks).
 
+### Board PHY interfaces
+
+Select one app-free case with `./scripts/frost.py cocotb <key>`. Unit
+Tests H runs these cases with assertions enabled. The same board fixtures
+connect the real wrappers to the subsystem ports. The PHY tests keep the
+production timer values.
+
+* `vcu118_eth1g` connects the Clause 22 PHY peer to the management pad
+  and drives a digital PCS. It checks the reset and settle intervals,
+  bootstrap writes, receive-counter polling and the two clock-OK pins over
+  all combinations of TX lock, RX lock, PCS reset and clock enable before
+  and after initialization. It compares GMII bytes, errors, status and
+  registered link loss mid-frame at 1, 10 and 100 clocks per byte.
+* `x3_nic_gty` and `vcu118_nic_gty` connect the production supervisors
+  and raw registers to the wizard ports. A digital cable returns sampled
+  TX words under an independent RX clock. It drops one bit then 63 bits
+  in a stream of 64b/66b sync headers and payloads. The test checks both
+  registers, walking bits, continuous validity, loopback encoding, clock
+  permission edges, PHY reset and the first block with signal permission
+  after each recovery. The cable injects slip because the wrappers expose
+  raw data. The soft PCS handles block alignment.
+
+Use `./scripts/frost.py pytest -k test_x3_nic_gty_supervisor_guard` for
+the separate configuration checks. The minimum legal settings reach time
+one. Short millisecond and timeout settings stop at the corresponding
+guard. Zero retries cause Verilator to reject the zero-width cast before
+simulation. The test checks that diagnostic on the full module and runs
+the declaration and initial block verbatim with zero and one retry.
+The [supervisor proofs](../formal/README.md#gty-supervisors) check retry
+and reset ordering with short timers.
+
 ## Coverage
 
 `FROST_COVERAGE=1` builds simulations that use `tests/Makefile` with
@@ -6146,8 +6247,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 537 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E, six each in F and G and 21 in H. A includes `debug_conformance`,
+The eight jobs run 559 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G and 38 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6162,7 +6263,10 @@ require each unit bench to appear once.
 
 Unit Tests F runs `coherent_zero_c0`, `coherent_zero_c0_link1`,
 `cpu_top_memory_errors`, `rs_reserve_one`, `tomasulo_issue_default` and
-`tomasulo_issue_split`. Unit Tests G runs `cluster_alias_redirect`,
+`tomasulo_issue_split`, along with the three `vec_cfg_unit_v*` configurations,
+`vec_fixed_lane`, `vec_div_lane` and `vec_ordered_sum`. The six vector
+benches took 17.83 to 184.18 seconds with full coverage and peaked below
+0.76 GB per container. Unit Tests G runs `cluster_alias_redirect`,
 `cluster_alias_two_fetch_progress`, `coherence_home_progress_cpu`,
 `memory_cdc_late_alias_core_reset`, `uart_mmio_repro` and
 `uart_rx_backpressure`. Each allowance rounds up 2.2 times the slower of the
@@ -6180,14 +6284,15 @@ using the latest standard and coverage measurements for that bench.
 Clean standard and full coverage runs of `uart_rx_backpressure` took
 11.62 and 15.72 seconds. The same runs of `debug_slice_writer` took 13.15
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
-The plan for A totals 9,806 seconds.
+The plan for A totals 9,785 seconds.
 
-Unit Tests H runs 21 benches with three workers. The 11.5 GB memory
-budget schedules the vector store bench alone. Each clock, front-end and
-direct peripheral case reserves 1.6 GB to keep that separation. Their
-allowances round up 2.2 times the longer run. The plan totals 4,464 seconds
-including setup and coverage uploads. The table gives clean BRAM measurements
-and allowances.
+Unit Tests H runs 38 benches with three workers. The 11.5 GB memory
+budget schedules the 10 GB vector store bench alone. The lighter direct
+cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
+each total 4,925 seconds including setup and coverage uploads. The table
+shows clean BRAM measurements and allowances. The new direct case
+allowances round up 2.2 times the longer of the standard and full
+coverage runs.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -6212,6 +6317,23 @@ and allowances.
 | `x3_cpu_clock_gty_div2` | 22.56 | 37.35 | 0.73 | 83 | 1.6 |
 | `fetch_dir_4b` | 17.52 | 23.71 | 0.64 | 53 | 1.6 |
 | `instruction_type_decoder` | 22.84 | 28.11 | 0.64 | 62 | 1.6 |
+| `eth10g_pcs_rx` | 11.60 | 14.02 | 1.11 | 31 | 1.6 |
+| `eth10g_pcs_tx` | 9.55 | 10.28 | 1.13 | 23 | 1.6 |
+| `nic_desc_fetch` | 10.06 | 13.26 | 1.12 | 30 | 1.6 |
+| `nic_pause_rx` | 9.18 | 11.99 | 1.05 | 27 | 1.6 |
+| `nic_pause_tx` | 10.20 | 12.15 | 1.13 | 27 | 1.6 |
+| `nic_pause_tx_gmii` | 9.75 | 11.74 | 1.09 | 26 | 1.6 |
+| `vcu118_eth1g` | 16.91 | 27.79 | 1.12 | 62 | 1.6 |
+| `vcu118_nic_gty` | 18.44 | 29.18 | 1.08 | 65 | 1.6 |
+| `x3_nic_gty` | 19.12 | 31.97 | 1.09 | 71 | 1.6 |
+| `cdc_synchronizers` | 12.56 | 15.60 | 0.64 | 35 | 1.6 |
+| `generic_regfile` | 11.16 | 16.52 | 0.64 | 37 | 1.6 |
+| `generic_regfile_fp` | 14.41 | 16.78 | 0.65 | 37 | 1.6 |
+| `generic_regfile_int` | 16.98 | 15.32 | 0.65 | 38 | 1.6 |
+| `imem_sideband_scalar_bank` | 20.98 | 23.61 | 0.76 | 52 | 1.6 |
+| `sdp_dist_ram_init` | 11.97 | 14.49 | 0.64 | 32 | 1.6 |
+| `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
+| `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

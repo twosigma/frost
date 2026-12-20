@@ -1,0 +1,10 @@
+{
+  "local-fp-pipe-lzc": {
+    "description": "SBY elapsed clock seconds in the pinned image with a concurrent cocotb job. Each task uses the larger of two successful runs at depth 2. Target wall times include both tasks and container startup.",
+    "sby_elapsed_seconds": {
+      "fp_pipe_lzc_prove": [2, 3],
+      "fp_pipe_lzc_cover": [7, 7]
+    },
+    "target_wall_seconds": [12.51, 13.03]
+  }
+}
