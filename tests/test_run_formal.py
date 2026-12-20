@@ -980,7 +980,9 @@ LOCAL_FORMAL_TARGETS: list["FormalTarget"] = []
 def all_formal_targets() -> list["FormalTarget"]:
     """Expand every file once for explicit selection and full input audits."""
     return [
-        replace(t, tasks=t.tasks + t.local_tasks, local_tasks=()) if t.local_tasks else t
+        replace(t, tasks=t.tasks + t.local_tasks, local_tasks=())
+        if t.local_tasks
+        else t
         for t in FORMAL_TARGETS
     ] + LOCAL_FORMAL_TARGETS
 
