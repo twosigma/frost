@@ -6263,8 +6263,38 @@ def test_preflight_scalar_binary_scan_fails_closed_and_scopes_leaf_exception(
     assert hw.linux_root_preflight(root, REPO_ROOT, environment)
 
 
+def test_frost_isa_probe_dot4_encoding(tmp_path: Path) -> None:
+    """Check the signed, unmasked vdot4a.vv v24, v8, v16 at the SIGILL label."""
+    cross = "riscv64-linux-"
+    if not shutil.which(cross + "gcc"):
+        pytest.skip("requires the RISC-V Linux toolchain")
+    binary = tmp_path / "frost_isa_probe"
+    hw.subprocess.run(
+        [
+            cross + "gcc",
+            *hw.ROOT_PROGRAM_CFLAGS,
+            *hw.ROOT_PROGRAM_EXTRA_CFLAGS[binary.name],
+            "-Wall",
+            "-Werror",
+            "-o",
+            binary,
+            ISA_PROBE_SOURCE,
+            ISA_PROBE_ASM,
+        ],
+        check=True,
+        timeout=60,
+    )
+    hw._check_scalar_static_binary(cross, binary, binary.name)
+    code = hw.subprocess.check_output(
+        [cross + "objdump", "-d", "--disassemble=isa_probe_dot4_vdot4a_vv", binary],
+        text=True,
+        timeout=10,
+    )
+    assert re.search(r"<isa_probe_dot4_insn>:\s+[0-9a-f]+:\s+b2882c57\b", code), code
+
+
 def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
-    """Build frost_isa_probe's parser self-test natively and run it."""
+    """Build and run the parser and dot product verdict checks on the host."""
     assert ISA_PROBE_SOURCE.is_file() and ISA_PROBE_ASM.is_file()
     compiler = next(
         (hw.shutil.which(name) for name in ("cc", "gcc") if hw.shutil.which(name)), None
@@ -6298,6 +6328,7 @@ def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
         "sha256",
         "isa-parser",
         "dt-parser",
+        "dot4",
         "core-valid",
         "core-scalar",
         "core-owner",
