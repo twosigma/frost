@@ -658,19 +658,22 @@ async def full_completion_queue_progress(dut: Any) -> None:
     for address in (stream, stream + b.line):
         assert await b.read(address) == b.expected(address)
     await b.set(i_train_enable=0)
-    await b.until(lambda: len(b.live) == DATA_IDS)
+    # D only admits the prefetch. Wait for all three lookup decisions at G
+    # so none can evict a line we are about to count on for a hit.
+    await b.until(lambda: len(b.lines("G")) == DATA_IDS)
     requests = (
         [(0, s) for s in range(8)]
         + [(5, 0), (5, 1), (6, 0), (6, 1)]
         + [(7, s) for s in range(8)]
     )
-    # The line in each way: resident, clean and returned lines hit.
-    ways = {(address // b.line % 4, way): address for address, way in b.allocations}
+    # Keep the last allocation in each hashed set and way.
+    ways = {(b.set_index(address), way): address for address, way in b.allocations}
     resident = sorted(
         address
         for address in ways.values()
         if address in b.returned and b.private.get(address, (0, 0))[0] != 3
     )[:8]
+    assert len(resident) == 8
     addresses = resident + [
         base + 0x4000 + index * b.line for index in range(len(requests) - len(resident))
     ]
