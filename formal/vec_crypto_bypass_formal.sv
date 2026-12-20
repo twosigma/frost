@@ -19,22 +19,46 @@
 // Evaluate the architectural group on the read edge, three clocks before
 // the physical core launch. This shadow is current by the next legal read.
 module vec_crypto_bypass_formal #(
-    parameter int VLEN = 128
+    parameter int VLEN = 128,
+    parameter bit COVER_MODE = 0
 ) (
     input logic clk,
-    input logic [1:0] lmul,
-    input logic [2:0] kind,
-    input logic [4:0] gap,
-    input logic [15:0] vl,
-    input logic [63:0] key,
-    input logic [31:0][VLEN-1:0] seed,
-    input logic reverse,
-    masked,
-    high,
-    input logic [1:0] dependency
+    input logic [1:0] raw_lmul,
+    input logic [2:0] raw_kind,
+    input logic [4:0] raw_gap,
+    input logic [15:0] raw_vl,
+    input logic [63:0] raw_key,
+    input logic [31:0][VLEN-1:0] raw_seed,
+    input logic raw_reverse,
+    raw_masked,
+    raw_high,
+    input logic [1:0] raw_dependency
 );
   localparam int Bytes = VLEN / 8;
+  // The cover goals concern issue, bypass selection and retirement.
+  // Keep the full seed and scalar input symbolic for the data checks.
+  wire [63:0] key = COVER_MODE ? '0 : raw_key;
+  wire [31:0][VLEN-1:0] seed = COVER_MODE ? '0 : raw_seed;
   logic [7:0] cycle = 0;
+
+  // Choose one pair of transactions on the reset edge. The GHASH pairs
+  // read all three producer ports at issue spacings of seven, eight and
+  // nine cycles. AES exercises a late read and a dependent broadcast key.
+  logic [3:0] saved;
+  if (COVER_MODE) always @(posedge clk) if (cycle == 0) saved <= raw_gap[3:0];
+  wire [3:0] example = cycle == 0 ? raw_gap[3:0] : saved;
+  wire [2:0] kind = !COVER_MODE ? raw_kind :
+      example <= 2 ? 1 : example <= 4 ? 0 : example == 5 ? 4 : example == 6 ? 3 : 2;
+  wire [1:0] lmul = !COVER_MODE ? raw_lmul :
+      example <= 2 ? 2 : example == 4 ? 0 : example <= 6 ? 1 : 3;
+  wire [15:0] vl = !COVER_MODE ? raw_vl :
+      example <= 2 ? 16 : example == 3 ? 8 : example <= 6 ? 4 : 2;
+  wire [4:0] gap = !COVER_MODE ? raw_gap :
+      example == 1 ? 6 : example == 2 ? 7 : example == 3 ? 8 : 0;
+  wire [1:0] dependency = COVER_MODE ? 2'd3 : raw_dependency;
+  wire reverse = COVER_MODE ? example == 8 : raw_reverse;
+  wire masked = COVER_MODE ? example == 7 : raw_masked;
+  wire high = COVER_MODE ? example == 9 : raw_high;
   // Hold the symbolic transaction across all phases, including retirement.
   // read_slang leaves undriven anyconst wires free to change each cycle.
   always @(posedge clk)
@@ -225,6 +249,19 @@ module vec_crypto_bypass_formal #(
   logic [8:0] pos[11];
   logic [255:0] result[6], sa[3], sb[3], sd[3];
   logic [7:0] first_cycle, separation;
+  // Merge one register at a time. An indexed assignment for each byte
+  // builds a separate variable shift across the entire packed VRF.
+  function automatic logic [VLEN-1:0] write_bytes(input logic [VLEN-1:0] old_data,
+                                                  input logic [VLEN-1:0] new_data,
+                                                  input logic [Bytes-1:0] strobes);
+    for (int j = 0; j < Bytes; j++)
+    write_bytes[8*j+:8] = strobes[j] ? new_data[8*j+:8] : old_data[8*j+:8];
+  endfunction
+  // Compute the shadow write directly from the reference group width.
+  // The upper half of a split SHA group occupies the next register.
+  wire [255:0] group_mask = carry ? 256'({64{1'b1}}) : sha ? '1 : 256'({128{1'b1}});
+  wire [VLEN-1:0] shadow_mask = VLEN'(group_mask) << pos[4];
+  wire [VLEN-1:0] shadow_data = VLEN'(value) << pos[4];
   wire upper = split && token[10];
   wire [4:0] expected_addr = upper ? tag[10] + 1 : tag[8];
   wire [Bytes-1:0] enable = split ? '1 :
@@ -298,9 +335,11 @@ module vec_crypto_bypass_formal #(
       end
       if (dut.launch && !wide) for (int p = 0; p < 3; p++) assert ($onehot0(dut.bypass_q[1][p]));
       if (active[4]) begin
-        for (int j = 0; j < 32; j++)
-        if (j < (carry ? 8 : sha ? 32 : 16))
-          arch[tag[4]+(j/Bytes)][pos[4]+8*(j%Bytes)+:8] <= value[8*j+:8];
+        arch[tag[4]] <= (arch[tag[4]] & ~shadow_mask) | (shadow_data & shadow_mask);
+        if (split) begin
+          assert (pos[4] == 0 && tag[4] < 31);
+          arch[tag[4]+1'b1] <= VLEN'(value >> 128);
+        end
       end
       assert (we == (active[8] || upper));
       if (we) begin
@@ -308,8 +347,8 @@ module vec_crypto_bypass_formal #(
         for (int j = 0; j < Bytes; j++)
         if (be[j]) begin
           assert (data[8*j+:8] == expected[8*j+:8]);
-          physical[wa][8*j+:8] <= data[8*j+:8];
         end
+        physical[wa] <= write_bytes(physical[wa], data, be);
       end
       if (cycle == 196) assert (issued == 2 && idle && physical == arch);
       cover (carry && !act && read);

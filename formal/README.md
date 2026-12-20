@@ -3968,9 +3968,20 @@ the dispatcher. Its grant remains independent of the saved head.
 
 A multi-cycle symbolic transaction uses top-level inputs and an explicit
 stability condition after its first sample. A grant can still change on every
-cycle. The crypto shadow samples the VRF seed during reset only. The
-runner limits crypto bypass covers to two concurrent SBY processes so
-simultaneous VRF witness replays fit in memory.
+cycle. The crypto shadow samples the VRF seed during reset only.
+
+The crypto bypass BMC keeps the data, seed and issue schedule symbolic
+through all 198 frames. The shadow merges byte strobes within the selected
+register and checks the second register of a split SHA write separately.
+For the 100-frame covers a reset-time selector chooses dependent GHASH,
+AES, broadcast-key, SHA and carry-less operations with zero initial data.
+The GHASH examples exercise all three source ports at issue separations
+of seven, eight and nine cycles. Mapping the memories keeps replay from
+indexing unused addresses in short queues. The runner limits concurrent
+witness replays to two. The VLEN 128, 256 and 512 covers took 1,147.957,
+1,096.498 and 1,633.957 seconds locally. Their allowances are 2,580, 2,460
+and 3,600 seconds respectively, rounding the required 2.2 times each
+measurement up to the next minute. The BMC limits remain 2,400 seconds.
 
 The ordered-reduction cover runs the interrupted transaction, records
 each of its six events when it occurs, and queries the record at frame 121.
@@ -4045,8 +4056,9 @@ overlapping broadcast and FMA write, all four widening forms, a masked
 beat and a full tag wrap. The three engine covers seed all 32 registers,
 then issue scan, packed mask, narrowing shift, GHASH, carry-less multiply,
 AES and FP operations at idle boundaries. All nine use mapped memories
-and replay at most two witnesses at once. The caller and engine proofs
-retain symbolic instructions, data and timing.
+and replay at most two witnesses at once. The 164-frame engine cover at
+VLEN 512 allows 2,760 seconds for the measured 1,243.396-second run.
+The caller and engine proofs retain symbolic instructions, data and timing.
 Standalone cover runs fill the widening slots, reset, then exercise
 signaling NaNs, a blocked narrow operation and a retry. The general lane
 also sees wide B. The induction tasks retain unrestricted input data.

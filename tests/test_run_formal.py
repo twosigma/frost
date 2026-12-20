@@ -89,6 +89,10 @@ L1D_HOME_ZERO_LEMMAS = (
 # those files and document the budgets and depths in formal/README.md.
 # CI reuse reads each registry assignment without importing this module.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("vec_fp_lane_dead_ff_equiv", "engine512_cover"): 2760,
+    ("vec_crypto_bypass", "v128_cover"): 2580,
+    ("vec_crypto_bypass", "v256_cover"): 2460,
+    ("vec_crypto_bypass", "v512_cover"): 3600,
     ("wfi_commit_guard", "armed_prove"): 120,
     ("wfi_commit_guard", "armed_cover"): 300,
     ("cdb_live_value_restore", "prove"): 90,

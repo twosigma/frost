@@ -74,7 +74,8 @@ engine512_prove: mode prove
 engine512_prove: depth 26
 engine512_cover: mode cover
 engine512_cover: depth 164
-timeout 2400
+~engine512_cover: timeout 2400
+engine512_cover: timeout 2760
 
 [engines]
 directed: btor btormc
