@@ -6413,7 +6413,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GHOME_FAST_TAG_LAUNCH=1",
             "-GLINE_BYTES=64",
         ),
-        description="Borrowed stores, dirty evictions and disjoint-word read-modify-write at full home occupancy",
+        description="Borrowed stores, four dirty evictions and disjoint-word read-modify-write at full home occupancy",
     ),
     **{
         f"coherence_home_progress{suffix}": CocotbRunConfig(
@@ -6893,7 +6893,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_prefetch_test_harness",
         description=(
             "Prefetch identities held at C and U, errors, demand joins, PutM, "
-            "vector fill budgets and DDR bounds, instruction streams and DMA responses before C/U"
+            "vector fill budgets and DDR bounds, instruction streams, write-back "
+            "throttling and DMA responses before C/U"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -6928,8 +6929,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Independent completions, parallel way reads, dispatch-cycle lookup "
             "offers, dirty recalls across hashed collisions, way pins, victim locks, "
-            "prefetches, grants forwarded from fills, CMO ordering between DMA "
-            "readers, streaming placement under overlapping sector pins and mixed-ID byte visibility"
+            "prefetches under four-slot write-back pressure, grants forwarded from "
+            "fills, CMO ordering between DMA readers, streaming placement under "
+            "overlapping sector pins and mixed-ID byte visibility"
         ),
         verilator_extra_args=(
             "--assert",
@@ -8359,7 +8361,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="soc_axi_slave",
         verilator_extra_args=("-GLOCAL_USER_ENABLE=1",),
         description="FROST AXI decode, READY isolation, W before AW, narrow lanes, "
-        "DDR reset cancellation, fill progress, local read order, throughput, errors and stalls",
+        "DDR reset cancellation, reordered fill and write-back IDs, fill progress, "
+        "local read order, throughput, errors and stalls",
     ),
     "cpu_memory_fabric": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_memory_fabric",
@@ -8630,27 +8633,28 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_x3_ddr_init",
         hdl_toplevel_module="x3_ddr_init",
         description=(
-            "X3 DDR sweep, stalls, errors, asynchronous restart, independent "
-            "AW/WLAST limits, early and unmatched B controls, and release after "
-            "the final successful response"
+            "X3 DDR sweep with stalls at eight pending writes, errors, asynchronous "
+            "restart, independent AW/WLAST limits, early and unmatched B controls, "
+            "and release after the final successful response"
         ),
-        verilator_extra_args=("-GREGION_BYTES=4096", "-GMAX_OUTSTANDING=4"),
+        verilator_extra_args=("-GREGION_BYTES=4096",),
         extra_env=(
             ("DDR_INIT_REGION_BYTES", "4096"),
-            ("DDR_INIT_MAX_OUTSTANDING", "4"),
+            ("DDR_INIT_MAX_OUTSTANDING", "16"),
         ),
     ),
     "vcu118_ddr_init": CocotbRunConfig(
         python_test_module="cocotb_tests.test_x3_ddr_init",
         hdl_toplevel_module="vcu118_ddr_init",
         description=(
-            "VCU118 DDR sweep, stalls, errors, asynchronous restart and pre-edge "
-            "AW/WLAST checks including simultaneous first AW, WLAST and B"
+            "VCU118 DDR sweep with stalls at eight pending writes, errors, asynchronous "
+            "restart and pre-edge AW/WLAST checks including simultaneous first AW, "
+            "WLAST and B"
         ),
-        verilator_extra_args=("--assert", "-GREGION_BYTES=4096", "-GMAX_OUTSTANDING=4"),
+        verilator_extra_args=("--assert", "-GREGION_BYTES=4096"),
         extra_env=(
             ("DDR_INIT_REGION_BYTES", "4096"),
-            ("DDR_INIT_MAX_OUTSTANDING", "4"),
+            ("DDR_INIT_MAX_OUTSTANDING", "16"),
         ),
     ),
     # Keep the DDR benches' direct clock control. These builds move the

@@ -395,6 +395,7 @@ coherence_cluster_test_harness #(
       .HOME_COMPLETIONS(WIDE ? 8 : 4),
       .HOME_RESULTS(WIDE ? 4 : 2),
       .HOME_FILLS(WIDE ? 4 : 2),
+      .HOME_NUM_WB(2),
       .HOME_PREFETCH_SLOTS(0),
       // The reduced home runs without the hart's completion reserve.
       .HART_COMPLETION_RESERVE(1'b0),

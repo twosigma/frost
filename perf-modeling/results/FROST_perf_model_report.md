@@ -8,7 +8,7 @@
 
 - `platform_top.sv` joins `cpu_top.sv` and `soc_top.sv` across a 6-bit-ID, 512-bit AXI4 boundary. L1 uses 32-byte lines and L2 uses 64-byte lines.
 - At `410aa8f3e866fffb078fc8f7fd3672866d83d131` (22 October 2026), `cpu_top.sv` defaulted to four L2 fill slots and `soc_top.sv` set behavioral DDR latency to 30 cycles.
-- Current `cpu_top.sv` uses a two-wide core, a 32-entry ROB, an eight-entry LQ and a 16-entry SQ. Its four-way caches default to 16 KiB L1I, 128 KiB L1D and 2 MiB L2. It defaults to eight L1D request endpoints, eight L2 fill slots and two L2 writeback slots, with L2 prefetch enabled.
+- Current `cpu_top.sv` uses a two-wide core, a 32-entry ROB, an eight-entry LQ and a 16-entry SQ. Its four-way caches default to 16 KiB L1I, 128 KiB L1D and 2 MiB L2. It defaults to eight L1D request endpoints, eight L2 fill slots and four L2 writeback slots, with L2 prefetch enabled.
 - `soc_axi_slave.sv` routes cached DDR addresses to a single 5-bit-ID, 512-bit DDR AXI port and low BRAM/MMIO addresses to a local port. `soc_top.sv` defaults to 80 cycles of behavioral DDR latency and `NUM_SLOTS=max(L2MaxSlots, 8)`.
 - The sweep's `rtl_baseline` uses **8 L2 fill slots** and **80 cycles** of behavioral DDR latency as recorded in its `ModelConfig`.
 

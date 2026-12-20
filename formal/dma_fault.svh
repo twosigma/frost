@@ -86,6 +86,7 @@ coherence_cluster_test_harness #(
     .HOME_COMPLETIONS(4),
     .HOME_RESULTS(2),
     .HOME_FILLS(1),
+    .HOME_NUM_WB(2),
     .HOME_PREFETCH_SLOTS(0)
 ) fault_cluster (
     .i_clk(i_clk),

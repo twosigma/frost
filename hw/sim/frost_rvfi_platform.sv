@@ -55,7 +55,7 @@ module frost_rvfi_platform #(
     // Compatibility geometry: the L1D holds eight reads; the home serializes acquisition.
     parameter int unsigned L1D_NUM_MSHR = 8,
     parameter int unsigned L2_NUM_MSHR = 4,
-    parameter int unsigned L2_NUM_WB = 2,
+    parameter int unsigned L2_NUM_WB = 4,
     // Compatibility parameters; the home has no read waiter or prefetch queue.
     parameter int unsigned L2_NUM_WAITERS = 2,
     parameter int unsigned L2_PREFETCH = 1,

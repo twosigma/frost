@@ -34,7 +34,7 @@
       "source": "hw/rtl/cpu_top/cpu_top.sv:39; hw/rtl/soc_top/soc_top.sv:35 (410aa8f3e)"
     },
     {
-      "fact": "Current cpu_top defaults are L1I 16 KiB, L1D 128 KiB, L2 2 MiB, four ways, eight L1D request endpoints, eight L2 fill slots, two L2 writeback slots and two L2 waiters. L2 prefetch is enabled with distance eight and three in flight.",
+      "fact": "Current cpu_top defaults are L1I 16 KiB, L1D 128 KiB, L2 2 MiB, four ways, eight L1D request endpoints, eight L2 fill slots, four L2 writeback slots and two L2 waiters. L2 prefetch is enabled with distance eight and three in flight.",
       "source": "hw/rtl/cpu_top/cpu_top.sv:47-60"
     },
     {

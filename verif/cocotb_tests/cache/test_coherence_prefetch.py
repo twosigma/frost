@@ -657,6 +657,57 @@ async def dma_response_before_delayed_completion(dut: Any) -> None:
 
 
 @cocotb.test()
+async def held_prediction_survives_writeback_pressure(dut: Any) -> None:
+    """Keep a loaded request through throttling and defer the next until B."""
+    for opcode, table in ((0, "pf"), (READ_ONCE_IF, "if")):
+        b = PrefetchHome(dut)
+        await b.reset()
+        b.write_delay = 50000
+        dirty = [0x80000000 + i * b.conflict_stride for i in range(7)]
+        for address in dirty[:6]:
+            await b.finish(await b.start(DMA_WRITE, address, 0x1234, 0xF))
+        assert set(b.mem.live) == {16, 17} and b.get("home_room")
+
+        # The last four lines of a page map to sets 3, 2, 1, 0. Keep DMA
+        # paused at C so the first prediction loads but cannot enter D.
+        start = 0x80011000 - 4 * b.line
+        stream = [start + i * b.line for i in range(4)]
+        assert [b.set_index(addr) for addr in stream] == [3, 2, 1, 0]
+        await b.submit(DMA_WRITE, 0x80020000 + b.line, 0x5678, 0xF)
+        grant = await b.take_grant()
+        await b.set(i_train_enable=1)
+        for address in stream[:2]:
+            assert await b.read(address, opcode) == b.expected(address)
+        await b.set(i_train_enable=0)
+        agent = dut.gen_prefetch.agent
+        valid = getattr(agent, f"{table}_req_valid")
+        addr = getattr(agent, f"{table}_req_addr")
+        await b.until(lambda: int(valid.value))
+        assert int(addr.value) == stream[2] and b.get("dma_pause")
+
+        # Another demand takes the third WB while the offer is held.
+        assert await b.read(dirty[6]) == b.expected(dirty[6])
+        assert b.get("wb_sent_q") == 7 and not b.get("home_room")
+        assert int(valid.value) and int(addr.value) == stream[2] and not b.pf
+        await b.complete(grant, written=True)
+        await b.drain(1)
+        await b.tick(30)
+        assert b.lines("D") == [stream[2]] and b.reads_of(stream[2]) == 1
+        assert not int(valid.value) and not b.get("home_room")
+
+        # Free one slot. The previously suppressed line must still issue.
+        assert [r[1] for r in b.responses] == [16, 17, 18]
+        b.responses[-1] = (b.cycle, *b.responses[-1][1:])
+        await b.tick(2)
+        assert b.get("home_room")
+        await b.drain(2)
+        assert b.lines("D") == stream[2:] and b.reads_of(stream[3]) == 1
+        assert b.lines("U") == b.lines("D")
+        b.responses = [(b.cycle, *r[1:]) for r in reversed(b.responses)]
+        await b.until(lambda: not b.mem.live)
+
+
+@cocotb.test()
 async def full_completion_queue_progress(dut: Any) -> None:
     """Drain full hart and DMA slots, results and PutM with prefetches held."""
     b = PrefetchHome(dut)
@@ -680,19 +731,22 @@ async def full_completion_queue_progress(dut: Any) -> None:
     for address in (stream, stream + b.line):
         assert await b.read(address) == b.expected(address)
     await b.set(i_train_enable=0)
-    await b.until(lambda: len(b.live) == DATA_IDS)
+    # D only admits the prefetch. Wait for all three lookup decisions at G
+    # so none can evict a line we are about to count on for a hit.
+    await b.until(lambda: len(b.lines("G")) == DATA_IDS)
     requests = (
         [(0, s) for s in range(8)]
         + [(5, 0), (5, 1), (6, 0), (6, 1)]
         + [(7, s) for s in range(8)]
     )
-    # The line in each way: resident, clean and returned lines hit.
-    ways = {(address // b.line % 4, way): address for address, way in b.allocations}
+    # Keep the last allocation in each hashed set and way.
+    ways = {(b.set_index(address), way): address for address, way in b.allocations}
     resident = sorted(
         address
         for address in ways.values()
         if address in b.returned and b.private.get(address, (0, 0))[0] != 3
     )[:8]
+    assert len(resident) == 8
     addresses = resident + [
         base + 0x4000 + index * b.line for index in range(len(requests) - len(resident))
     ]

@@ -1386,8 +1386,8 @@ its line until the destination is installed. Clean S and L0 copies
 may outlive an L2 replacement. Replacement recalls every victim sector
 without a directory hint, merges dirty replies, and freezes the complete
 victim image before reusing its row. A valid victim reserves one of the
-`L2_NUM_WB` (two by default) writeback slots before its first recall. Detached
-writes use memory IDs `16` through `16 + L2_NUM_WB - 1` (16 and 17 by default).
+`L2_NUM_WB` (four by default) writeback slots before its first recall. Detached
+writes use memory IDs `16` through `16 + L2_NUM_WB - 1` (16 through 19 by default).
 The physical address stays locked until
 a successful memory B response. A failed fill cannot expose the detached
 victim tag. Grants pin their destination through C and U. An absorbed PutM
@@ -1574,6 +1574,12 @@ it. A prediction grants no permission to a later load. Scalar, instruction
 and component streams always stop at the page boundary.
 
 The home must report room to load a scalar or instruction prediction.
+This registered hint requires more than `PREFETCH_RESERVE` free fills
+and, when the home has multiple write-back slots, at least two free
+slots on the previous cycle. It can defer hits and cold misses too.
+Loaded offers keep their addresses and identities, and the home checks
+allocation at lookup. A lower count of prefetches declined for
+write-back pressure can therefore reflect fewer offers reaching the home.
 A vector candidate checks `L2_VECTOR_PREFETCH_INFLIGHT` (6). The agent
 counts occupied non-maintenance fills plus predictions in the request
 registers and endpoints still awaiting a grant. A fill and its lookup

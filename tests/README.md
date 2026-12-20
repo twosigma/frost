@@ -858,7 +858,10 @@ Without it each scenario has a fixed seed. The mux peer allows ordered ID
 reuse and interleaves R beats across IDs. The platform DMA reset peer reserves
 a bridge ID on AW or AR until the corresponding response. The
 `line_port_axi_bridge` suite drives adjacent R and B replies and simultaneous
-offers with a held B. These schedules use external cocotb memory peers.
+offers with a held B. At the board DDR boundary, `soc_axi_slave` issues
+eight reads and four writes before any response, then checks reordered
+IDs, data and errors while B stalls across R transfers. These schedules
+use external cocotb memory peers.
 The SystemVerilog behavioral DDR used by the L2-line suite still inserts a
 bubble between responses on the same channel.
 
@@ -959,8 +962,11 @@ must restore the original streaming preference. Prefetch
 cases check the completion slots
 kept for prefetches, the no-fill flag, prefetch fills, the fill reserve and
 the last way and write-back slot, and PutM and replacement beside live
-prefetches; the cluster bench runs prefetches through its agent port. They
-run in the unit shard. The program shards
+prefetches. Clean and dirty recalls, hits, invalid-way fills and a demand
+eviction share a window with delayed write responses returned in reverse
+order. Data and instruction streams each hold an offer through write-back
+pressure and resume after a response. The cluster bench runs prefetches
+through its agent port. These tests run in the unit shard. The program shards
 exercise the coherent hierarchy in both memory configurations. Whole-L1D
 maintenance is active in simulation. Synthesis checks cover both line sizes
 at 32-bit and 56-bit physical widths. A four-way L1D geometry check
@@ -1008,7 +1014,7 @@ independently, and cut admission waits zero to three stalled edges.
 `coherence_home_store_progress` uses one hart's L1D and DMA with the four-way
 128 KiB L1D and four-way 2 MiB home. It requires all eight home fills and
 eight store records to be occupied alongside three borrowed store endpoints
-and two dirty evictions. Three DMA reads seat behind borrowed stores while
+and four dirty evictions. Three DMA reads seat behind borrowed stores while
 other DMA misses compete for fills. A resident word load must pass the
 buffered write to the other word of its doubleword. Its dependent masked
 write combines while the store buffer is full, and a load of both words
@@ -5488,6 +5494,10 @@ clocks during initialization and asserts power-on reset before driving
 the first clock edge. To repeat with another draw, set
 `FROST_RANDOM_START_SEED` and run `dma_cdc_reset` with
 `--testcase dma_cdc_first_soc_edge`.
+
+`x3_ddr_init` and `vcu118_ddr_init` retain the board initializers' 16-write
+limit. A peer accepting eight writes on ID zero holds off the next address
+and data until B and checks release only after the last response.
 
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5

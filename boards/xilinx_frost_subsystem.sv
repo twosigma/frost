@@ -38,6 +38,7 @@ module xilinx_frost_subsystem #(
     // L2 line size (see frost.sv); the DDR AXI data width follows it.
     parameter int unsigned L2_LINE_BYTES = 64,
     parameter int unsigned L2_NUM_MSHR = 8,
+    parameter int unsigned L2_NUM_WB = 4,
     parameter int unsigned L2_PREFETCH_INFLIGHT = 3,
     // Register stages on every channel between the hart and the cluster
     // memory (cpu_top MEMORY_LINK_STAGES); 0 connects them directly.
@@ -364,6 +365,7 @@ module xilinx_frost_subsystem #(
       .L2_CACHE_BYTES(L2_CACHE_BYTES),
       .L2_LINE_BYTES(L2_LINE_BYTES),
       .L2_NUM_MSHR(L2_NUM_MSHR),
+      .L2_NUM_WB(L2_NUM_WB),
       .L2_PREFETCH_INFLIGHT(L2_PREFETCH_INFLIGHT),
       .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES),
       .VECTOR(VECTOR),

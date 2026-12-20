@@ -31,6 +31,7 @@ module coherence_cluster_test_harness #(
     parameter int unsigned HOME_COMPLETIONS = coherence_pkg::completion_count(1),
     parameter int unsigned HOME_RESULTS = 8,
     parameter int unsigned HOME_FILLS = 8,
+    parameter int unsigned HOME_NUM_WB = 4,
     parameter int unsigned HOME_PREFETCH_SLOTS = coherence_pkg::PrefetchIds,
     // Leave one of the home's demand completions to each identity of the
     // hart's demand link (the L1D endpoints and the Zicbom requester): the D
@@ -890,6 +891,7 @@ module coherence_cluster_test_harness #(
       .COMPLETIONS(HOME_COMPLETIONS),
       .RESULTS(HOME_RESULTS),
       .FILLS(HOME_FILLS),
+      .NUM_WB(HOME_NUM_WB),
       .PREFETCH_SLOTS(HOME_PREFETCH_SLOTS),
       .LINE_BYTES(LINE_BYTES),
       .FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH),

@@ -49,6 +49,7 @@ arbiter: chparam -set WIDTH 12 -set PORTS 3 -set HOLD_VALID 1 coherence_d_arbite
 idle: chparam -set IDLE_PAYLOAD_LOAD 1 coherence_d_arbiter
 two: chparam -set SLOTS 2 -set RESULT_SLOTS 2 -set PREFETCH_SLOTS 0 coherence_home_completions
 three: chparam -set SLOTS 3 -set RESULT_SLOTS 2 -set PREFETCH_SLOTS 0 coherence_home_completions
+home: chparam -set NUM_WB 2 coherence_home
 home: hierarchy -check -top coherence_home
 array: hierarchy -check -top coherence_home_array
 endpoint: hierarchy -check -top coherence_home_endpoint

@@ -27,7 +27,8 @@ module x3_frost #(
     // default is 0 at every clock divider.
     parameter int unsigned PERF_COUNTERS = 0,
     // Number of 32-byte Normal-memory instruction-cache lines.
-    parameter int unsigned NORMAL_FETCH_LINES = 256
+    parameter int unsigned NORMAL_FETCH_LINES = 256,
+    parameter int unsigned L2_NUM_WB = 4
 ) (
     input logic i_sysclk_n,  // Differential system clock negative
     input logic i_sysclk_p,  // Differential system clock positive (300 MHz)
@@ -508,6 +509,7 @@ module x3_frost #(
       .USE_BEHAVIORAL_DDR(0),
       .L2_LINE_BYTES(L2LineBytes),
       .L2_NUM_MSHR(8),
+      .L2_NUM_WB(L2_NUM_WB),
       .L2_PREFETCH_INFLIGHT(3),
       .PERF_COUNTERS(PERF_COUNTERS),
       .NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),

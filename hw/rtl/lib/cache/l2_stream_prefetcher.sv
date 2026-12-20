@@ -39,8 +39,11 @@
  * wrapper sends protocol Prefetch requests and releases each identity on U.
  * Both paths discard returned data; the L2 fill serves later demands.
  * A registered request holds until acceptance. At most MAX_INFLIGHT reads
- * are outstanding, each under its own id. The data table has a separate
- * enable for vector candidates. Neither enable cancels a held request.
+ * are outstanding, each under its own id. A new request loads only while
+ * i_enable is set; the data table has a separate enable for vector
+ * candidates. Neither enable cancels a held request: loss of fill or
+ * write-back headroom at the coherent home cannot withdraw an offer or
+ * release its id.
  */
 module l2_stream_prefetcher #(
     parameter int unsigned ADDR_WIDTH = 32,

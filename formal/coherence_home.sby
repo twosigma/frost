@@ -74,7 +74,7 @@ bmc4_cov: timeout 900
 wb: mode prove
 wb: depth 4
 wb_cov: mode cover
-wb_cov: depth 30
+wb_cov: depth 320
 wb_cov: vcd_sim on
 wb_cov: timeout 900
 covers: mode cover
@@ -105,7 +105,7 @@ fast_covers: timeout 600
 coh_home_control4_bmc: timeout 2040
 coh_home_control4_ultra_fast_bmc: timeout 1560
 coh_home_control_fast_d_bmc: timeout 3420
-coh_home_wb_prove: timeout 240
+coh_home_wb_prove: timeout 900
 
 coh_home_fill_result_cover: depth 60
 
@@ -151,6 +151,7 @@ covers: read -sv coherence_home_completions.sv
 ctl: read -formal -sv -D COHERENCE_HOME_CONTROL coherence_home.sv coherence_home_control_harness.sv
 wb: read -formal -sv -D SYNTHESIS -D COHERENCE_HOME_WB_PROOF coherence_home.sv
 wb_cov: read -formal -sv -D SYNTHESIS -D COHERENCE_HOME_WB_PROOF -D COHERENCE_HOME_WB_COVER coherence_home.sv
+wb_cov: read -formal -sv coherence_home_harness.sv
 covers: read -formal -sv -D COHERENCE_HOME_WB_PROOF -D COHERENCE_HOME_COVER coherence_home.sv coherence_home_harness.sv
 ~slang_ctl: read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
 ctl: read -formal -sv -D COHERENCE_HOME_CONTROL coherence_home_array.sv
@@ -180,7 +181,8 @@ fast_d64_slang: read_slang --top coherence_home_control_harness --single-unit --
 fast_d64_cov_slang: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_FAST_D_COVER -GLINE_BYTES=64 -GWAYS=1 -GFAST_TAG_LAUNCH=1 -GFAST_D=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 fast_d_part_slang: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -GPREFETCH_SLOTS=1 -GFAST_TAG_LAUNCH=1 -GFAST_D=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 fast_d_part_cov_slang: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_FAST_D_COVER -GPREFETCH_SLOTS=1 -GFAST_TAG_LAUNCH=1 -GFAST_D=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
-unit: chparam -set CACHE_BYTES 128 -set WAYS 1 -set ULTRA 0 -set COMPLETIONS 2 -set RESULTS 2 -set FILLS 2 -set PREFETCH_SLOTS 0 coherence_home
+wb: chparam -set CACHE_BYTES 512 -set WAYS 4 -set NUM_WB 4 -set ULTRA 0 -set COMPLETIONS 2 -set RESULTS 2 -set FILLS 2 -set PREFETCH_SLOTS 0 coherence_home
+wb_cov: chparam -set WB4 1 coherence_home_harness
 wide: chparam -set LINE_BYTES 64 -set WAYS 1 coherence_home_control_harness
 four: chparam -set WAYS 4 -set FILLS 3 -set PREFETCH_RESERVE 1 coherence_home_control_harness
 ultra: chparam -set ULTRA 1 -set PREFETCH_RESERVE 0 coherence_home_control_harness
@@ -194,9 +196,11 @@ slang_ctl: script free_undefined.ys
 slang_ctl: prep -flatten -top coherence_home_control_harness
 cmo_fast_ctl: select -assert-count 5 t:$check r:FLAVOR=cover %i
 cmo_fast_ctl: select -clear
-unit: hierarchy -top coherence_home
+wb: hierarchy -top coherence_home
+wb_cov: hierarchy -top coherence_home_harness
 unit: script free_undefined.ys
-unit: prep -flatten -top coherence_home
+wb: prep -flatten -top coherence_home
+wb_cov: prep -flatten -top coherence_home_harness
 error: chparam -set FAIL_B 1 coherence_home_harness
 covers: hierarchy -top coherence_home_harness
 covers: script free_undefined.ys
@@ -258,9 +262,9 @@ coh_home_fast_cover: select -assert-count 840 t:$check r:FLAVOR=assert %i
 coh_home_fill_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 coh_home_fast_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 cmo_base: select -assert-count 4 t:$check r:FLAVOR=cover %i
-wb: select -assert-count 98 t:$check r:FLAVOR=assert %i
-wb_cov: select -assert-count 98 t:$check r:FLAVOR=assert %i
-wb_cov: select -assert-count 4 t:$check r:FLAVOR=cover %i
+# Two more frozen-slot triples and the three headroom checks.
+unit: select -assert-count 107 t:$check r:FLAVOR=assert %i
+wb_cov: select -assert-count 7 t:$check r:FLAVOR=cover %i
 covers: select -assert-count 293 t:$check r:FLAVOR=assert %i
 covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
 pfcover: select -assert-count 6 t:$check r:FLAVOR=cover %i

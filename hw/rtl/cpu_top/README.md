@@ -429,7 +429,8 @@ provide coherence between separate CPU instances.
 contains `coherence_home`. The [cache interface](../lib/cache/README.md#coherent-one-hart-cache-path)
 uses S/M permissions for one hart. The home admits twenty-four requests,
 four of them kept for its stream prefetcher, with eight probe/data engines and
-`L2_NUM_MSHR` fill controls (eight by default). Engines share image storage
+`L2_NUM_MSHR` fill controls (eight by default). Valid victims reserve one of
+`L2_NUM_WB` write-back slots (four by default). Engines share image storage
 with eight result credits, and a ninth result buffer holds a grant forwarded
 from a fill. Two ordinary PutM controls drain independently.
 Identities and way pins last through Release.

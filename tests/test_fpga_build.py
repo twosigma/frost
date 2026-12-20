@@ -1866,33 +1866,134 @@ def test_cpu_clock_divider_reaches_synthesis_and_the_block_design() -> None:
     assert ".CLK_FREQ_HZ(CpuClkHz)," in top
 
 
+# Model the interface properties set by the board scripts. Propagation to
+# the SmartConnect input happens only when the design is validated.
+_DDR_BD_STUBS = r"""
+foreach cmd {create_bd_design create_bd_cell create_bd_intf_port create_bd_port
+             get_bd_ports get_bd_pins get_bd_intf_ports get_bd_intf_pins
+             get_bd_addr_segs get_bd_addr_spaces assign_bd_address exclude_bd_addr_seg
+             connect_bd_intf_net connect_bd_net save_bd_design} {
+    proc $cmd {args} {return [lindex $args end]}
+}
+proc set_property {key value obj} {
+    if {$key eq "-dict"} {
+        foreach {prop val} $value {set ::config($obj,$prop) $val}
+    } else {
+        set ::config($obj,$key) $value
+    }
+}
+proc validate_bd_design {} {
+    foreach key [array names ::config S00_AXI,*] {
+        set ::config(ddr_smc/$key) $::config($key)
+    }
+    set ::validated 1
+}
+proc get_property {prop obj} {return $::config($obj,$prop)}
+"""
+
+
+@pytest.mark.parametrize("board", ("x3", "vcu118"))
+def test_ddr_s00_concurrency(tmp_path: Path, board: str) -> None:
+    """Reject missing, ambiguous or changed CPU interface settings before save."""
+    harness = tmp_path / "ddr_s00.tcl"
+    harness.write_text(
+        _DDR_BD_STUBS
+        + r"""
+lassign $argv board target key value
+source fpga/build/${board}_ddr_bd.tcl
+proc connect_bd_intf_net {a b} {puts "NET $a $b"}
+proc connect_bd_net {args} {puts "WIRE $args"}
+proc lookup {kind obj} {
+    if {[info exists ::validated]} {
+        puts "LOOKUP $kind $obj"
+        if {$obj eq $::target && $::key eq "lookup"} {return $::value}
+    }
+    return $obj
+}
+proc get_bd_intf_ports {args} {return [lookup port [lindex $args end]]}
+proc get_bd_intf_pins {args} {return [lookup pin [lindex $args end]]}
+proc get_property {prop obj} {
+    if {![info exists ::validated]} {error "premature property check"}
+    if {$obj eq $::target && $prop eq $::key} {
+        if {$::value eq "absent"} {error "unknown property"}
+        return $::value
+    }
+    puts "READ $obj $prop $::config($obj,$prop)"
+    return $::config($obj,$prop)
+}
+proc save_bd_design {} {puts "SAVE"}
+create_${board}_ddr_bd
+foreach key [array names config] {puts "SET $key $config($key)"}
+"""
+    )
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["tclsh", str(harness), board, *args],
+            cwd=REPO_ROOT,
+            env={**os.environ, "FROST_CPU_CLK_DIV": "1", "FROST_VECTOR": "0"},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    result = run()
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    before_save = lines[: lines.index("SAVE")]
+    assert "NET S00_AXI ddr_smc/S00_AXI" in lines
+    assert "NET ddr_smc/M00_AXI ddr4_0/C0_DDR4_S_AXI" in lines
+    assert "WIRE cpu_clk ddr_smc/aclk" in lines
+    assert "WIRE ddr4_0/c0_ddr4_ui_clk ddr_smc/aclk1" in lines
+    assert "NET jtag_axi_ddr/M_AXI ddr_smc/S01_AXI" in lines
+    if board == "x3":
+        assert "NET ECC_AXI ddr_smc/S02_AXI" in lines
+    for key, value in (
+        ("PROTOCOL", "AXI4"),
+        ("DATA_WIDTH", 512),
+        ("ID_WIDTH", 5),
+        ("MAX_BURST_LENGTH", 1),
+    ):
+        assert f"SET S00_AXI,CONFIG.{key} {value}" in lines
+    assert "SET ddr4_0,CONFIG.C0.DDR4_AxiIDWidth 5" in lines
+    assert "SET ddr4_0,CONFIG.C0.DDR4_AxiDataWidth 512" in lines
+    for line in lines:
+        if re.match(r"SET \S+,CONFIG\.NUM_(READ|WRITE)_(OUTSTANDING|THREADS) ", line):
+            assert line.startswith(("SET S00_AXI,", "SET ddr_smc/S00_AXI,"))
+
+    for kind, obj in (("port", "S00_AXI"), ("pin", "ddr_smc/S00_AXI")):
+        assert f"LOOKUP {kind} {obj}" in before_save
+        for invalid in ("", "one two"):
+            failure = run(obj, "lookup", invalid)
+            assert failure.returncode != 0 and obj in failure.stderr
+            assert "SAVE" not in failure.stdout
+        for direction, expected in (("READ", 16), ("WRITE", 8)):
+            for field in ("OUTSTANDING", "THREADS"):
+                prop = f"CONFIG.NUM_{direction}_{field}"
+                assert f"READ {obj} {prop} {expected}" in before_save
+                for invalid in ("absent", "", "2", "auto"):
+                    failure = run(obj, prop, invalid)
+                    assert failure.returncode != 0 and "SAVE" not in failure.stdout
+                    assert prop in failure.stderr and obj in failure.stderr
+
+
 def test_x3_ddr_ui_reset_wiring(tmp_path: Path) -> None:
     """Trace the reset of the controller's AXI ports out to the board wrapper."""
     harness = tmp_path / "ddr_reset.tcl"
     harness.write_text(
-        """
+        _DDR_BD_STUBS
+        + """
 source fpga/build/x3_ddr_bd.tcl
-foreach cmd {create_bd_design create_bd_cell create_bd_intf_port
-             get_bd_intf_ports get_bd_intf_pins connect_bd_intf_net get_bd_pins
-             get_bd_addr_segs get_bd_addr_spaces assign_bd_address exclude_bd_addr_seg
-             validate_bd_design save_bd_design} {
-    proc $cmd {args} {return [lindex $args end]}
-}
 proc create_bd_port {args} {
     set name [lindex $args end]
     set ::ports($name) $args
     return $name
 }
-proc set_property {args} {
-    if {[lindex $args 0] eq "CONFIG.POLARITY"} {
-        set ::polarity([lindex $args end]) [lindex $args 1]
-    }
-}
 proc get_bd_ports {name} {return [lindex $::ports($name) end]}
 proc connect_bd_net {args} {puts $args}
 create_x3_ddr_bd
 if {[lsearch -exact $ports(ui_reset) O] < 0} {error "ui_reset must be an output"}
-if {$polarity(ui_reset) ne "ACTIVE_HIGH"} {error "ui_reset must be active high"}
+if {$config(ui_reset,CONFIG.POLARITY) ne "ACTIVE_HIGH"} {error "ui_reset must be active high"}
 """
     )
     result = subprocess.run(
@@ -6645,7 +6746,9 @@ def test_vcu118_ddr_clock_and_capacity_contract(
 ) -> None:
     """Execute the BD script and compare its clocks and aperture with the build."""
     harness = tmp_path / "bd.tcl"
-    harness.write_text(r"""
+    harness.write_text(
+        _DDR_BD_STUBS
+        + r"""
 proc create_bd_port {args} {
     set index [lsearch -exact $args -freq_hz]
     if {$index >= 0} {puts "CLOCK [lindex $args end] [lindex $args [expr {$index+1}]]"}
@@ -6658,19 +6761,10 @@ proc assign_bd_address {args} {
         puts "CAPACITY [lindex $args [expr {$index+1}]]"
     }
 }
-proc unknown {cmd args} {
-    switch -- $cmd {
-        create_bd_design - create_bd_cell - create_bd_intf_port -
-        get_bd_ports - get_bd_pins - get_bd_intf_ports - get_bd_intf_pins -
-        get_bd_addr_spaces - get_bd_addr_segs {return [lindex $args end]}
-        set_property - connect_bd_net - connect_bd_intf_net -
-        exclude_bd_addr_seg - validate_bd_design - save_bd_design {return}
-        default {error "Unexpected command $cmd $args"}
-    }
-}
 source [lindex $argv 0]
 create_vcu118_ddr_bd
-""")
+"""
+    )
     design = REPO_ROOT / "fpga/build/vcu118_ddr_bd.tcl"
     env = {
         key: value
