@@ -5559,7 +5559,7 @@ cases run in the [Extended Cocotb alias-core-reset shard](#extended-cocotb-cache
 
 Select one app-free case with `./scripts/frost.py cocotb <key>`. Unit
 Tests H runs these cases with assertions enabled. The same board fixtures
-connect the real wrappers to the subsystem ports. The PHY tests keep the
+connect the real wrappers to the subsystem ports. The full wrappers keep the
 production timer values.
 
 * `vcu118_eth1g` connects the Clause 22 PHY peer to the management pad
@@ -5568,6 +5568,11 @@ production timer values.
   all combinations of TX lock, RX lock, PCS reset and clock enable before
   and after initialization. It compares GMII bytes, errors, status and
   registered link loss mid-frame at 1, 10 and 100 clocks per byte.
+  It repeats the bootstrap after SW5 and MMCM lock loss entirely inside
+  a stopped management clock interval.
+* `x3_nic_gty_supervisor` and `vcu118_nic_gty_supervisor` use short timers
+  to move synchronized block lock across the first and tenth retry and
+  collide RX-only completion with a one-sample or persistent PLL loss.
 * `x3_nic_gty` and `vcu118_nic_gty` connect the production supervisors
   and raw registers to the wizard ports. A digital cable returns sampled
   TX words under an independent RX clock. It drops one bit then 63 bits
@@ -6291,10 +6296,10 @@ Clean standard and full coverage runs of `uart_rx_backpressure` took
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
 The plan for A totals 9,785 seconds.
 
-Unit Tests H runs 39 benches with three workers. The 11.5 GB memory
+Unit Tests H runs 41 benches with three workers. The 11.5 GB memory
 budget schedules the 10 GB vector store bench alone. The lighter direct
 cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
-each total 4,936 seconds including setup and coverage uploads. The table
+each total 4,990 seconds including setup and coverage uploads. The table
 shows clean BRAM measurements and allowances. The new direct case
 allowances round up 2.2 times the longer of the standard and full
 coverage runs.
@@ -6340,6 +6345,8 @@ coverage runs.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 | `x3_ecc_consumer` | 13.65 | 12.66 | 1.60 | 31 | 1.7 |
+| `x3_nic_gty_supervisor` | 12.99 | 13.19 | 1.54 | 30 | 1.7 |
+| `vcu118_nic_gty_supervisor` | 13.71 | 13.26 | 1.54 | 31 | 1.7 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

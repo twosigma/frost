@@ -587,7 +587,9 @@
     "vec_fp_overlap_reg_v128": 132,
     "vec_fp_overlap_reg_v256": 145,
     "vec_fp_overlap_reg_v512": 150,
-    "x3_ecc_consumer": 31
+    "x3_ecc_consumer": 31,
+    "x3_nic_gty_supervisor": 30,
+    "vcu118_nic_gty_supervisor": 31
   },
   "stress_calibration": {
     "main_commit": "e9bd5360348560292f9471ec8bd0d485394edb83",
@@ -1254,6 +1256,27 @@
         "x3_ecc_consumer": 1064964096
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "5c0f17a93cee54b7a8e4920e53d2fb0090d665b1",
+      "description": "Clean builds in the pinned image with eight jobs and seed 4901. Wall time includes startup, compilation and simulation. Peak bytes from cgroup memory.peak. Coverage includes toggle coverage.",
+      "measured_seconds": {
+        "x3_nic_gty_supervisor": 13.185,
+        "vcu118_nic_gty_supervisor": 13.264
+      },
+      "standard_measured_seconds": {
+        "x3_nic_gty_supervisor": 12.993,
+        "vcu118_nic_gty_supervisor": 13.712
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "x3_nic_gty_supervisor": 1537380352,
+        "vcu118_nic_gty_supervisor": 1538252800
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "x3_nic_gty_supervisor": 934195200,
+        "vcu118_nic_gty_supervisor": 986841088
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1350,7 +1373,7 @@
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 4936
+    "Unit Tests H": 4990
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -2402,6 +2425,14 @@
       "source": "assumed"
     },
     "x3_ecc_consumer": {
+      "bytes": 1700000000,
+      "source": "assumed"
+    },
+    "x3_nic_gty_supervisor": {
+      "bytes": 1700000000,
+      "source": "assumed"
+    },
+    "vcu118_nic_gty_supervisor": {
       "bytes": 1700000000,
       "source": "assumed"
     }

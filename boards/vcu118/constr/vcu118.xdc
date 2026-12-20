@@ -663,6 +663,12 @@ remove_cells_from_pblock [get_pblocks pblock_slr2] [get_cells -quiet -hierarchic
     NAME =~ "u_frost_subsystem/*" && PRIMITIVE_GROUP == CONFIGURATION && PRIMITIVE_LEVEL != INTERNAL
 }]
 
+# Only the two management reset catcher presets see these asynchronous
+# sources. The release chain and all sequencer loads stay timed on CPU/4.
+set boot_pins [get_pins -hierarchical -filter {NAME =~ "u_eth1g/u_boot_reset/chain_q_reg[*]/PRE"}]
+set_false_path -from [get_ports cpu_reset] -to $boot_pins
+set_false_path -through [get_pins u_clock_gen/u_mmcm/LOCKED] -to $boot_pins
+
 # Limit the external button exception to the asynchronous reset chains.
 # MMCM RST has no timing check. Keep synchronous reset consumers visible.
 set_false_path -from [get_ports cpu_reset] -to [get_pins -hierarchical -filter {

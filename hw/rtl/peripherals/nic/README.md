@@ -128,7 +128,13 @@ which keeps both clocks and READY, and retries after each further 100 ms
 without lock. Every tenth retry in a row is a full RX reset (GTRXRESET)
 instead. UG578 asks for that after the receive inputs are connected or the
 far end powers up, so a fiber plugged in later can still lock. Block lock, or any
-reset other than the PCS reset, restarts the count.
+reset other than the PCS reset, restarts the count. A synchronized lock
+sample on the deadline cancels even the tenth retry. On a full restart
+the supervisor waits for TX done low, TX recovery and a subsequent RX
+done low. RUN requires synchronized PLL lock and both done levels. PHY
+reset or collateral loss preempts RX or PCS completion. A healthy
+completion wins on the last timeout sample. RX signal permission follows
+the decision through its own synchronizer.
 
 These events take clock-OK down:
 

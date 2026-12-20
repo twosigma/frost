@@ -4292,12 +4292,12 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "x3_nic_gty_supervisor.sby",
-        "X3 GTY retry escalation, reset priority, loopback recovery and signal permission.",
+        "X3 GTY retry cancellation, PLL lock, reset priority, loopback and signal permission.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
         "vcu118_nic_gty_supervisor.sby",
-        "VCU118 GTY retry escalation, reset priority, loopback recovery and signal permission.",
+        "VCU118 GTY retry cancellation, PLL lock, reset priority, loopback and signal permission.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(

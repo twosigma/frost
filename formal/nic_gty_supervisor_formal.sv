@@ -101,8 +101,9 @@ module nic_gty_supervisor_formal (
   wire waiting = !cold && !running && lead == 0 && width_left == 0;
   wire change = s.loopback != expected_loop;
   wire retry_due = &misses;
-  wire acknowledged = s.tx && s.rx && (outstanding == Pcs ?
+  wire done_levels = s.tx && s.rx && (outstanding == Pcs ?
       (s.pcs && (pcs_low || age >= 4)) : rx_low);
+  wire acknowledged = s.pll && done_levels;
   wire collateral_loss = outstanding != Full && (!s.pll || !s.tx || (outstanding == Pcs && !s.rx));
 
   // A new command reserves four drain edges. Only a datapath command
@@ -112,13 +113,13 @@ module nic_gty_supervisor_formal (
     request = Idle;
     if (running) begin
       if (s.reset || !s.pll || !s.tx || !s.rx) request = Full;
-      else if (change || (retry_due && pcs_attempts == 2)) request = Datapath;
-      else if (retry_due) request = Pcs;
+      else if (change || (retry_due && !s.locked && pcs_attempts == 2)) request = Datapath;
+      else if (retry_due && !s.locked) request = Pcs;
     end else if (lead != 0 && outstanding != Full) begin
       if (s.reset) request = Full;
       else if (outstanding == Pcs && change) request = Datapath;
     end else if (waiting) begin
-      if (s.reset || (!acknowledged && (collateral_loss || age == 8))) request = Full;
+      if (s.reset || collateral_loss || (!acknowledged && age == 8)) request = Full;
       else if (acknowledged && change) request = Datapath;
     end
   end
@@ -208,7 +209,7 @@ module nic_gty_supervisor_formal (
                    consecutive == 2 && !s.locked && !change;
       phy_wait <= waiting && outstanding == Pcs && s.reset;
       pll_wait <= waiting && outstanding == Datapath && !s.pll && !s.reset &&
-                  s.tx && !acknowledged && age < 8;
+                  s.tx && !done_levels && age < 8;
       retry_timeout <= waiting && outstanding == Datapath && !s.reset &&
                        s.tx && s.pll && !acknowledged && age == 8;
       collision <= running && retry_due && pcs_attempts == 2 && !s.pll &&
@@ -264,5 +265,42 @@ module nic_gty_supervisor_formal (
     if (queued) p_no_gap : assert (!signal_ok && !rx_ok && !full && !pcs);
     c_one_restart : cover (restarted && loopback && running && rx_ok && signal_ok);
     c_timeout_recovery : cover (timed_out && loopback && running && tx_ok && rx_ok && signal_ok);
+  end
+
+  // Check the decision directly, separately from its pipelined RX effect.
+  // Only the observations here tap the DUT. The predictor above is pin-only.
+  logic history = 0;
+  wire  healthy = s.pll && s.tx && s.rx && !s.reset && !change;
+  wire  boundary = running && retry_due && s.locked && healthy;
+  wire  collision_done = waiting && done_levels && !s.pll && !s.reset && !change;
+  always_ff @(posedge clk) begin
+    history <= 1;
+    p_permission : assert (dut.sig_permit_q == running);
+    if (history && running) begin
+      p_health : assert ($past(healthy));
+      if (!$past(running)) begin
+        p_fresh :
+        assert ($past(waiting && acknowledged && (outstanding != Full || (tx_low && rx_low))));
+      end
+    end
+    if (history && $past(boundary)) begin
+      p_cancel : assert (running && !full && !datapath && !pcs);
+      c_cancel_pcs : cover ($past(pcs_attempts == 0) && running);
+      c_cancel_rx : cover ($past(pcs_attempts == 2) && running);
+    end
+    c_unlocked_timeout :
+    cover (collision_done && outstanding == Full && age == 8 && request == Full);
+    c_final_lock :
+    cover (history && $past(
+        collision_done && outstanding == Full
+    ) && waiting && age == 8 && healthy && acknowledged);
+    if (history && $past(collision_done && outstanding == Datapath)) begin
+      c_rx_dip : cover (s.pll && outstanding == Full);
+      c_rx_lost : cover (!s.pll && outstanding == Full);
+    end
+    if (history && $past(collision_done && outstanding == Pcs)) begin
+      c_pcs_dip : cover (s.pll && outstanding == Full);
+      c_pcs_lost : cover (!s.pll && outstanding == Full);
+    end
   end
 endmodule

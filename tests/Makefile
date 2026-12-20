@@ -778,7 +778,8 @@ VERILOG_SOURCES += $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
     $(ROOT)/boards/vcu118/vcu118_nic_gty.sv
 endif
 ifneq ($(filter -DFROST_BOARD_ETH1G,$(FROST_VERILATOR_EXTRA_ARGS)),)
-VERILOG_SOURCES += $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
+VERILOG_SOURCES += $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv \
+    $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
     $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
     $(ROOT)/verif/cocotb_tests/nic/vcu118_pcs_pma_1g.sv \
     $(ROOT)/boards/vcu118/vcu118_eth1g.sv
@@ -788,6 +789,12 @@ VERILOG_SOURCES += $(ROOT)/tests/fixtures/x3/BUFGCE_DIV.sv \
     $(ROOT)/verif/cocotb_tests/MMCME4_ADV.sv \
     $(ROOT)/boards/vcu118/vcu118_clock.sv
 endif
+else ifneq ($(filter x3_nic_gty_supervisor vcu118_nic_gty_supervisor,$(TOPLEVEL)),)
+GT_BOARD := $(firstword $(subst _, ,$(TOPLEVEL)))
+COMPILE_ARGS := $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+    $(ROOT)/boards/$(GT_BOARD)/$(GT_BOARD)_nic_gty.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),x3_ecc_consumer)
 COMPILE_ARGS := \
 	$(ROOT)/boards/x3/x3_ecc_reader.sv \

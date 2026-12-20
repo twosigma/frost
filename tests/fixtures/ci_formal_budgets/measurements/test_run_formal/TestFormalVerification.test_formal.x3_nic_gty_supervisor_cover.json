@@ -1,9 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[x3_nic_gty_supervisor_cover]": {
-    "seconds": 4.96,
-    "source": "local-nic-gty-supervisors",
-    "memory_peak_bytes": 278753280,
-    "memory_source": "local-nic-gty-supervisors",
+    "seconds": 7.465,
+    "source": "local-x3-nic-gty-supervisor",
+    "memory_peak_bytes": 278872064,
+    "memory_source": "local-x3-nic-gty-supervisor",
     "observations": [
       {
         "seconds": 10,
@@ -14,6 +14,11 @@
         "seconds": 8,
         "source": "local-nic-gty-supervisors",
         "superseded": "SMTBMC before switching to BTORMC and replaying the same ten depth-64 witnesses."
+      },
+      {
+        "seconds": 4.96,
+        "source": "local-nic-gty-supervisors",
+        "superseded": "Earlier RTL and verification scope."
       }
     ]
   }

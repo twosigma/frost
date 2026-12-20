@@ -7468,6 +7468,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_tx_segment",
         description="NIC frame segmentation offload cuts frames at the MSS with exact headers",
     ),
+    **{
+        f"{board}_nic_gty_supervisor": CocotbRunConfig(
+            python_test_module="cocotb_tests.nic.test_gty_supervisor",
+            hdl_toplevel_module=f"{board}_nic_gty_supervisor",
+            description=f"{board.upper()} block lock on retry and PLL loss at completion",
+            verilator_extra_args=(
+                "-GMS_CYCLES=8",
+                "-GLOCK_RETRY_MS=1",
+                "-GLOCK_RETRIES_PER_RX_RESET=10",
+                "-GRESET_TIMEOUT_MS=4",
+                "-GPULSE_CYCLES=2",
+                "--assert",
+            ),
+            unit_shard="h",
+        )
+        for board in ("x3", "vcu118")
+    },
     "vcu118_eth1g": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_vcu118_eth1g",
         hdl_toplevel_module="vcu118_frost",
