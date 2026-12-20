@@ -95,6 +95,47 @@ def test_misa_expectation_follows_simulation_parameters(
         runner.restore_environment()
 
 
+@pytest.mark.parametrize("name", ["opensbi_smoke", "opensbi_smoke_vector_v256"])
+def test_opensbi_payload_and_dtb_follow_misa_v(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
+) -> None:
+    """The simulation parameters override any board settings inherited by make."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
+    import compile_app
+
+    apps = tmp_path / "sw/apps"
+    smoke = apps / "opensbi_smoke"
+    smoke.mkdir(parents=True)
+    for filename in ("Makefile", "sw.mem", "sw_ddr.mem"):
+        (smoke / filename).touch()
+    monkeypatch.setattr(compile_app, "get_apps_directory", lambda: apps)
+    vector = name == "opensbi_smoke_vector_v256"
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "")
+    monkeypatch.setenv("FROST_LINUX_BOARD", "vcu118")
+    monkeypatch.setenv("FROST_LINUX_VECTOR", "0" if vector else "1")
+    monkeypatch.setenv("FROST_LINUX_VLEN", "512")
+    builds: list[dict[str, str]] = []
+
+    def run(
+        command: list[str], *, env: dict[str, str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if command[1] != "clean":
+            builds.append(env)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(compile_app.subprocess, "run", run)
+    runner = test_run_cocotb.CocotbRunner.for_test(name)
+    try:
+        assert runner.setup_environment()["FROST_EXPECT_MISA_V"] == str(int(vector))
+        assert runner._compile_app()
+        (env,) = builds
+        assert env["FROST_LINUX_BOARD"] == "x3"
+        assert env.get("FROST_LINUX_VECTOR") == ("1" if vector else None)
+        assert env.get("FROST_LINUX_VLEN") == ("256" if vector else None)
+    finally:
+        runner.restore_environment()
+
+
 @pytest.mark.parametrize(
     ("arguments", "external", "expected"),
     [

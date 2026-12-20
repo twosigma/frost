@@ -128,6 +128,17 @@ static int __init scrub_test_init(void)
 	int stop_err;
 	int ret = -EINVAL;
 
+	/*
+	 * TCG checks translation for cbo.clean without accessing the bus.
+	 * Use an unmapped VA here and keep the valid-PTE bus fault for AMOs.
+	 */
+	if (!IS_ENABLED(CONFIG_RISCV_ISA_ZICBOM) ||
+	    !riscv_isa_extension_available(NULL, ZICBOM) ||
+	    riscv_cbom_block_size != MEMERR_LINE_BYTES)
+		return -EOPNOTSUPP;
+	if (memerr_clean_block(NULL) != -EFAULT)
+		return -EINVAL;
+
 	bad_page = alloc_pages(GFP_KERNEL | __GFP_ZERO, 1);
 	if (!bad_page)
 		return -ENOMEM;

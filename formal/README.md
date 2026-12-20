@@ -3307,8 +3307,23 @@ See the [task measurements](../tests/fixtures/ci_formal_budgets/) and
 | `rob_serializer` | An independent record of accepted heads, WFI wakes, store drains and CSR responses checks both stalls, cache requests, SFENCE windows and retirement events. The ROB keeps a head stable during its handshake. Both stalls clear for a waiting WFI on a live or saved wake, and the serializer keeps that WFI owned until retirement is permitted. Native fences and translation CSRs also retain ownership through a blocked response. Plain FENCE, xRET and ordinary CSR can end their waits on a blocked response and retry from idle. Reset and full flush cancel ownership and discard any saved wake. PDR proves safety from reset. The depth-12 covers include WFI retirement after a blocked interrupt pulse, a fresh WFI waiting after a full flush discards a saved wake, a delayed SFENCE filter, FENCE.I after drain and cancellation on the sync completion edge. |
 | `rob_retire_stall` | Retirement strobes and every performance event equal a reference built from the serializer's full commit stall |
 | `rob_start_cofactor` | CSR and xRET start signals equal the reference equations, the head mask stays one-hot, and CSR and xRET entries never take the CDB bypass; unbounded. Assumes an initial reset |
+| `stimecmp_irq_window` | A committed `stimecmp` write holds M/S interrupt entry while the CSR file compares the updated value and the trap unit samples priority. Checks the registered compare, both STCE selections, drain requests, release, target and cause. Covers timer assertion and arming, cancellation of an armed timer, STIP winning over an armed LCOFIP and delegated LCOFIP winning after STIP clears. |
 | `trap_unit` | Checks mutual exclusion of traps and returns, debug priority, sampled M priority over S, and the registered cause and vector offset for each target, including LCOFI. A withdrawing winner keeps the boundary closed for reselection. Each retry retains the survivors and removes the failed choice. Checks steady MTI progress, vectored entry, pipeline stalls, committed-store drain and agreement of the entry target and take outputs with their references. Assumes the start events are mutually exclusive. `prove` shows that `csr_file`'s entry enables equal the take and steering outputs, that the CSR entry enables and the assist start built with the re-entry inhibit at their last level equal their plain forms, and that a post-CSR selection refresh cannot consume an architectural interrupt, from arbitrary state. Once an exception has been latched, the trap value, which applies the pointer-masking transform after its registers, equals a reference that latches the transformed value on the same edges; unbounded in `prove`. The depth-20 check also verifies GO, M-target supervisor priority on the full sample and vector offsets 36, 4 and 20 on the registered selection, including retries. The depth-25 covers include competing sources during vectored takes, debug stepping and WFI wakeup with interrupts disabled. |
 | `csr_file_twin` | The fetch-return privilege select (LUT6, LUT4) equals its portable form, with VECTOR=0 and with VECTOR=1 at VLEN 256. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins). This checks the primitive replacement, not vector CSR semantics |
+
+Run `./scripts/frost.py formal --target stimecmp_irq_window` for the
+depth-5 induction proof and depth-20 cover search. Both run in **Memory
+management and interrupts** with a 60-second allowance each. The proof binds
+to `cpu_ooo` at the registered commit bus. It leaves the ROB outputs and
+the HPM overflow request free and makes no assumptions. The witnesses use
+spaced CSR commits after reset and keep `mtime` fixed across the write.
+
+For a write at T, `stimecmp_pending_q` captures the comparison at T+1.
+The trap unit samples the resulting `stip_eff` at T+2. With no intervening
+CSR commit, a live, armed winner can enter at T+3 subject to the usual
+take gates. A timer that first arms at T+3 can enter at T+4. The check
+compares both target classes against an independent priority scan.
+Debug entry and synchronous exceptions have separate take rules.
 
 ### Execution units and CDB
 
