@@ -107,6 +107,7 @@ NON_SIGNAL_EXTENSIONS = frozenset(
         "elf",
         "fst",
         "gdb",
+        "gz",
         "json",
         "jsonl",
         "log",

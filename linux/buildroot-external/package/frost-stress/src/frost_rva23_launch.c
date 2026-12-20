@@ -26,9 +26,11 @@
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #if __has_include(<asm/hwprobe.h>)
@@ -79,7 +81,7 @@ static void file(const char *path)
     hex(data, n);
 }
 
-static void digest(const char *path)
+static void hash_file(const char *path, char value[65])
 {
     int fds[2];
     if (pipe(fds))
@@ -95,20 +97,37 @@ static void digest(const char *path)
         _exit(127);
     }
     close(fds[1]);
-    char value[65] = {0};
+    value[64] = 0;
     int status;
     ssize_t n = read(fds[0], value, 64);
     close(fds[0]);
     if (waitpid(child, &status, 0) != child || status || n != 64)
         exit(2);
+}
+
+static void digest(const char *path)
+{
+    char value[65];
+    hash_file(path, value);
     printf("\"%s\"", value);
 }
 
+static int state_mode;
 static void probe(const cpu_set_t *mask)
 {
-    struct riscv_hwprobe pairs[] = {
-        {3, 0}, {4, 0}, {16, 0}, {6, 0}, {12, 0}, {15, 0}, {9, 0}, {10, 0}, {0x7fffffff, 0}};
-    size_t n = sizeof(pairs) / sizeof(*pairs);
+    struct riscv_hwprobe pairs[] = {{3, 0},
+                                    {4, 0},
+                                    {16, 0},
+                                    {6, 0},
+                                    {12, 0},
+                                    {15, 0},
+                                    {9, 0},
+                                    {10, 0},
+                                    {0x7fffffff, 0},
+                                    {0, 0},
+                                    {1, 0},
+                                    {2, 0}};
+    size_t n = sizeof(pairs) / sizeof(*pairs) - (state_mode ? 0 : 3);
     size_t bytes = mask ? sizeof(*mask) : 0;
     long rc = syscall(__NR_riscv_hwprobe, pairs, n, bytes, mask, 0);
     int err = rc < 0 ? errno : 0;
@@ -132,7 +151,7 @@ static void discovery(const char *manifest)
     if (sched_setaffinity(0, sizeof(set), &set) || sched_getaffinity(0, sizeof(actual), &actual) ||
         !CPU_EQUAL(&actual, &set))
         exit(2);
-    printf("{\"version\":%d,\"kind\":\"discovery\",\"manifest\":", VERSION);
+    printf("{\"version\":%d,\"kind\":\"discovery\",\"manifest\":", state_mode ? 2 : VERSION);
     digest(manifest);
     fputs(",\"launcher\":", stdout);
     digest("./frost_rva23_launch");
@@ -158,6 +177,12 @@ static void discovery(const char *manifest)
     file("/proc/cpuinfo");
     fputs(",\"vector_policy\":", stdout);
     file("/proc/sys/abi/riscv_v_default_allow");
+    if (state_mode) {
+        fputs(",\"tag_policy\":", stdout);
+        file("/proc/sys/abi/tagged_addr_disabled");
+        fputs(",\"timebase\":", stdout);
+        file("/sys/firmware/devicetree/base/cpus/timebase-frequency");
+    }
     printf(",\"vector_control\":%d", prctl(70, 0ul, 0ul, 0ul, 0ul));
     fputs(",\"status\":", stdout);
     file(CPU "status");
@@ -188,7 +213,7 @@ static void discovery(const char *manifest)
         }
     }
     pclose(config);
-    puts("]}");
+    fputs(state_mode ? "]}" : "]}\n", stdout);
 }
 
 /* Hash the actual executable mappings of each binary at its first stop.
@@ -298,10 +323,15 @@ static void child(const char *name, int id)
     puts("}");
 }
 
+#include "frost_rva23_observer.h"
+
 int main(int argc, char **argv)
 {
-    if (argc != 5 || strcmp(argv[1], "--suite") || strcmp(argv[2], "rva23_u_exec") ||
-        strcmp(argv[3], "--manifest"))
+    if (argc != 5 || strcmp(argv[1], "--suite") || strcmp(argv[3], "--manifest"))
+        return 2;
+    if (!strcmp(argv[2], "rva23_u_state"))
+        return launch_state_v2(argv[4], getenv("FROST_RVA23_MODE"));
+    if (strcmp(argv[2], "rva23_u_exec"))
         return 2;
     discovery(argv[4]);
     child("negative/missing", 0);

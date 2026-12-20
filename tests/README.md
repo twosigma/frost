@@ -226,7 +226,7 @@ control checks the same retirement boundary.
 ## Fast checks
 
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test`,
-`rva23_vm_test` and [`rva23_u_exec`](#rva23u64-userspace-execution)
+`rva23_vm_test` and the [userspace programs](#rva23u64-userspace-execution)
 in both memory tiers with the declared non-H architectural
 parameters. Their exact outcomes and coverage routes are recorded in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json).
@@ -331,6 +331,22 @@ design. The lookup's flow-specific assumptions are documented in
 
 ### RVA23U64 userspace execution
 
+Four workers share the model in each tier. Each program uses two BRAM boots
+and one DDR boot. For ordered signatures, set `FROST_RVA23_EVIDENCE_DIR` to
+a fresh absolute mounted directory and use the same unique `FROST_RVA23_RUN_ID`
+for both tiers. Pass the directory as `--observed` to `tests/rva23_reference.py`
+with the matching suite and slice 0. Keep the three boot directories together.
+Replay checks the tier images, ELF, toolchain, source digests, timing arguments,
+reset identities, ordered logs and projections. A standalone reference checks Spike only.
+The enabled vector path has a scalar LW control in the target and reference.
+Its input word `0x9bfee1c4` must produce `0xffffffff9bfee1c4` in an XLEN consumer.
+
+| Ordered signature | Records | Bytes | Cycles per boot | Spike rows |
+| --- | ---: | ---: | ---: | ---: |
+| rva23_u_state | 19 | 24,632 | 600,000 | 8 |
+| rva23_u_mem | 52 | 22,504 | 800,000 | 28 |
+| rva23_u_edge | 31 | 13,432 | 1,000,000 | 9 |
+
 `rva23_u_exec` checks RV64I and the 33 mandatory extensions with
 `VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, `MISALIGNED_HW=1` and
 `ENABLE_CACHED_TIER=1`. Each run uses the 64 MiB default DDR backing.
@@ -345,6 +361,36 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_u_exec
 ./scripts/frost.py run python3 -m pytest tests/test_rva23_u_exec.py tests/test_rva23_linux.py
 ./scripts/frost.py run python3 tests/rva23_reference.py --suite rva23_u_exec --slice 0 --out /tmp/reference
 ```
+
+#### User trap and restart checks
+
+The `bindings` table under `rva23_u_edge` in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) maps each
+family to direct sites, named companions and their required observations.
+Collect each on its own route. The BRAM vector profile requires VLEN 256,
+1 GiB of backing, 16 results and 12 illegal groups. For IRQs either run the
+full sweep or keep both masks `0x038` and `0x1c7`. SM denials leave Zvksg
+partial. Timing and broad vector crosses still require separate evidence.
+
+`rva23_u_edge` compares the first trap and both closers for each phase.
+An S calibration produces up to 16 distinct timer delays. Only a timer at
+the strided load with a partial prefix, followed by an exact retry through
+poisoned source data, can finish the timed trial. Every boot must have
+70 plus the number of attempts in raw events. The reference checks only
+nine portable outcomes, including two armed halfword recoveries.
+
+#### Ordered user memory checks
+
+`rva23_u_mem` distinguishes 13 scalar assist redirects from 52 saved
+S traps and 52 final M entries. The split LW at B+29 uses the same high-bit
+word as the aligned control. The checker verifies all 64 result bits,
+all 18 selected AMO words, bounded LR/SC success, cache controls, both
+DMA transfers at the SoC edge and both RX executions through one alias.
+The separate `rva23_cached_memory` selection requires seven passing DDR
+cases, including both byte-interference checks. Those cases supply
+external cache, DMA, refill and reservation observations.
+
+#### User execution signature
 
 The UART `<<PASS>>` marker triggers an independent check of 80 ordered
 records (22,472 bytes) in low BRAM at `0x1c000`. Each boot must overwrite the trailer,

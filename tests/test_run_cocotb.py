@@ -1477,7 +1477,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="fs_off_test",
         nic_mac_clocks=False,
         description=(
-            "F/D, Zfhmin and Zfa FS legality, dirty state and halfword forwarding"
+            "F/D, Zcd, Zfhmin and Zfa FS legality, enabled reserved words, dirty state and halfword forwarding"
         ),
     ),
     "zicbop_test": CocotbRunConfig(
@@ -1700,6 +1700,69 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         required_cases=("test_real_program",),
     ),
+    "rva23_u_state": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="rva23_u_state",
+        description="Three U contexts must preserve register files across traps, with exact FS, VS and tagged-address controls.",
+        include_in_pytest=True,
+        rerun_after_reset=True,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "600000"),
+            ("FROST_RVA23_SUITE", "rva23_u_state"),
+        ),
+        required_cases=("test_real_program",),
+    ),
+    "rva23_u_mem": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="rva23_u_mem",
+        description="Split scalar and vector accesses, atomic ordering, cache policy, coherent COPY and FILL and two fenced code publications use one ordered trap log.",
+        include_in_pytest=True,
+        rerun_after_reset=True,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "800000"),
+            ("FROST_RVA23_SUITE", "rva23_u_mem"),
+        ),
+        required_cases=("test_real_program",),
+    ),
+    "rva23_u_edge": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="rva23_u_edge",
+        description="Trap and restart checks bind original parcels, split fetch, vector page repair, fault-only-first and a partial strided-load timer retry.",
+        include_in_pytest=True,
+        rerun_after_reset=True,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "1000000"),
+            ("FROST_RVA23_SUITE", "rva23_u_edge"),
+        ),
+        required_cases=("test_real_program",),
+    ),
     "rv64ssvnapot_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -1795,7 +1858,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "vsetvli, vsetivli and vsetvl with the vector unit at VLEN 256: rd, vl, vtype and "
-            "vstart at the requested width, distinct writebacks, immediate dispatch with "
+            "vstart, all policies and the 2*VLMAX boundary, distinct writebacks, immediate dispatch with "
             "s3 pending, keep forms, VS Dirty and the VS-Off trap"
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
@@ -5831,6 +5894,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
     },
     "rva23_cached_memory": CocotbRunConfig(
+        required_cases=(
+            "zic64b",
+            "za64rs",
+            "ziccrse",
+            "ziccif",
+            "ziccamoa",
+            "test_byte_reservation_reuse",
+            "test_byte_amo_relations",
+        ),
         python_test_module="cocotb_tests.integration.test_rva23_memory",
         hdl_toplevel_module="cpu_top",
         description=(

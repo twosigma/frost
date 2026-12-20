@@ -219,6 +219,86 @@ def check(root: Path = ROOT) -> list[str]:
     for key in ("source", "assembly", "checker"):
         if not (root / companion[key]).is_file():
             errors.append(f"missing userspace {key}")
+    from cocotb_tests.rva23_plan import PLANS, selection as user_selection
+
+    users = selection["userspace_companions"]
+    equal("userspace programs", sorted(users), sorted(["rva23_u_exec", *PLANS]))
+    for name, (_, routes, requirements, *_) in PLANS.items():
+        user = users.get(name, {})
+        equal(f"{name} routes", user.get("routes"), ["T" + i for i in routes])
+        equal(f"{name} requirements", user.get("requirements"), requirements.split())
+        equal(f"{name} tiers", user.get("memory_configs"), ["bram", "ddr"])
+        equal(f"{name} inputs", user.get("selection"), user_selection(name))
+        for key, path in (
+            ("source", f"sw/apps/{name}/main.c"),
+            ("assembly", f"sw/apps/{name}/probes.S"),
+            ("checker", f"verif/cocotb_tests/{name}.py"),
+        ):
+            if user.get(key) != path or not (root / path).is_file():
+                errors.append(f"{name} missing {key}")
+        for key in ("negative_controls", "expected_outcomes", "remaining_gaps"):
+            if not user.get(key):
+                errors.append(f"{name} missing {key}")
+        for entry in manifest["extensions"]:
+            if (
+                entry["name"] in requirements.split()
+                and user.get("checker") not in entry["tests"]["existing"]
+            ):
+                errors.append(f"{name} missing binding {entry['name']}")
+    bindings = users.get("rva23_u_edge", {}).get("bindings", {})
+    components = {word for name in bindings for word in name.split()}
+    expected_bindings = set(PROFILE_INVENTORY["u-mandatory"].split()) - {"B", "C"}
+    expected_bindings.update(
+        "RV64I Zba Zbb Zbs Zca Zcd Zvkb Zvbc Zvkn Zvknc Zvkng Zvksg".split()
+    )
+    equal(
+        "userspace bindings",
+        sorted(word for word in components if word[0].isupper()),
+        sorted(expected_bindings),
+    )
+    equal(
+        "vector bindings",
+        sorted(name[2:] for name in bindings if name.startswith("V ")),
+        ["arithmetic", "configuration", "legality", "memory", "restart"],
+    )
+    # riscv-tests is a separate checkout. Validate its selected cases against
+    # the pinned inventory even when the ISA sources are absent.
+    isa = load_json(root / "tests/architecture_manifest.json")["riscv-tests"]
+    isa_sources = {
+        source
+        for group in isa["groups"]
+        if group["outcome"] == "PASS"
+        for source in group["sources"]
+    }
+    isa_families = {source.split("/")[0] for source in isa_sources}
+    for family, binding in bindings.items():
+        names = binding.get("companions", [])
+        if (
+            not names
+            or len(names) != len(set(names))
+            or not all(binding.get(k) for k in ("sites", "required"))
+        ):
+            errors.append(f"{family} incomplete companion binding")
+        for extra in binding.get("additional", []):
+            if extra.startswith("rv64"):
+                if extra not in (isa_sources if "/" in extra else isa_families):
+                    errors.append(f"{family} missing riscv-tests companion {extra}")
+                continue
+            if extra.endswith(".S"):
+                folder = (
+                    "verif/testrig"
+                    if extra.startswith("vector_")
+                    else "verif/testrig/traces"
+                )
+            elif extra.endswith(".py"):
+                folder = "tests"
+            else:
+                if extra not in selection["arch_test"]["suites"]:
+                    errors.append(f"{family} missing ACT group {extra}")
+                continue
+            if not (root / folder / extra).is_file():
+                errors.append(f"{family} missing companion {extra}")
+    equal("SM status", bindings.get("Zvksg", {}).get("sites"), "partial, unadvertised")
     entries = {entry["name"]: entry for entry in manifest["extensions"]}
     equal(
         "B subset tokens",
