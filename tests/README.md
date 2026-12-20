@@ -373,6 +373,9 @@ full sweep or keep both masks `0x038` and `0x1c7`. SM denials leave Zvksg
 partial. Timing and broad vector crosses still require separate evidence.
 
 `rva23_u_edge` compares the first trap and both closers for each phase.
+In `302/3`, `vle32ff.v` loads elements 0–2 and trims `vl` to 3. The checker
+verifies that FROST preserves the seeded values in elements 3–7 of `v8`
+and rejects a bit flip in each of those elements independently.
 An S calibration produces up to 16 distinct timer delays. Only a timer at
 the strided load with a partial prefix, followed by an exact retry through
 poisoned source data, can finish the timed trial. Every boot must have
@@ -1979,6 +1982,9 @@ bytes, and compressed stores preserve their guards in S and U mode. Its
 misaligned accesses to DDR use the misaligned-access engine.
 `opensbi_smoke_no_misaligned_hw` exercises the same checks with the engine
 disabled, so OpenSBI emulates those accesses, as it does for low BRAM.
+The local `./scripts/frost.py cocotb opensbi_smoke_vector_v256` target
+also checks active and masked bytes, store guards, whole-register transfers
+and preservation of `vl` and `vtype` on misaligned low BRAM accesses.
 
 `opensbi_reset_cold` and `opensbi_reset_warm` each have a covered BRAM-only
 CI shard. Run them locally with
@@ -1991,8 +1997,11 @@ fresh BRAM and DDR preload before firmware can run again. It returns directly
 from its final ReadOnly phase without the ordinary application's final-edge
 wrapper.
 
-These tests shorten firmware setup with a tree containing only the boot hart,
-console and SYSRESET, and DDR model latency 1. They use the same firmware
+These tests shorten firmware setup with a tree containing the boot hart,
+DDR, a 256-byte persistent region, console and SYSRESET, and DDR model
+latency 1. The payload dirties four blocks. The bench matches each sentinel
+on the DDR write channels and requires a successful response for each
+before SYSRESET rises. They use the same firmware
 cache, guarded build rule and boot messages as `opensbi_smoke`; changing the
 payload or packer does not bypass the firmware input checks. The reset request
 has a ten-millisecond simulated-time budget.
@@ -3061,8 +3070,8 @@ String correctness runs in regular CI as `vec_string_<part>_v128`,
 `sw/apps/vec_string` routines without copying their implementation. The
 [string partition table](fixtures/vector_string_shards.json) selects a routine,
 length range and, for the dense prefix comparisons, source and direction.
-Each entry uses 4 simulator threads, capped to the available cores, and
-prints its section cycles, check count, case count and case signature.
+Each entry runs with one simulator thread and prints its section cycles,
+check count, case count and case signature.
 Case-local input seeds make a case identical in the combined reference sweep
 and in an independently built piece. `test_string_shards_preserve_every_case`
 runs both forms on Spike and requires an exact partition without duplicates.
@@ -3113,63 +3122,33 @@ which covers that download.
 | Page-crossing destinations | 2 | 2,060,000 | 1380 |
 | Callable entries and dispatch | 7 | 4,390,000 | 840 |
 
-Every piece runs at VLEN 128, 256 and 512. The job table sums the allowances
-for all three widths; every row reserves another 600 seconds and remains
-below 80% of its timeout. The setup allowance includes the capped startup
-checks. These are regular jobs with coverage collection disabled.
+The 15 BRAM jobs run all 446 pieces at VLEN 128, 256 and 512, for 1,338
+cases with coverage collection disabled. Each job runs four workers. The
+planner takes pieces in decreasing order of allowance and puts all three
+widths in the first job that fits. It applies the 1.15 contention factor
+to each case and caps the four-worker bound at 9,300 seconds. Including
+setup, each plan fits within 10,000 seconds.
 
-| CI job | Pieces | All-width case allowance (s) | Startup reserve (s) | Timeout (min) |
+Each job shares one startup and DDR seed base across its cases. The startup
+sweep runs 18 samples plus assertion controls for each of the three models.
+
+| CI job | Pieces | Parallel execution plan (s) | Setup seconds | Timeout (min) |
 |---|---:|---:|---:|---:|
-| Vector strings 001 | 2 | 9,090 | 600 | 300 |
-| Vector strings 002 | 3 | 9,270 | 600 | 300 |
-| Vector strings 003 | 2 | 9,270 | 600 | 300 |
-| Vector strings 004 | 3 | 9,270 | 600 | 300 |
-| Vector strings 005 | 3 | 9,270 | 600 | 300 |
-| Vector strings 006 | 3 | 9,090 | 600 | 300 |
-| Vector strings 007 | 4 | 9,270 | 600 | 300 |
-| Vector strings 008 | 4 | 9,270 | 600 | 300 |
-| Vector strings 009 | 4 | 9,270 | 600 | 300 |
-| Vector strings 010 | 4 | 9,270 | 600 | 300 |
-| Vector strings 011 | 4 | 9,270 | 600 | 300 |
-| Vector strings 012 | 5 | 9,270 | 600 | 300 |
-| Vector strings 013 | 5 | 9,270 | 600 | 300 |
-| Vector strings 014 | 5 | 9,270 | 600 | 300 |
-| Vector strings 015 | 5 | 9,270 | 600 | 300 |
-| Vector strings 016 | 6 | 9,270 | 600 | 300 |
-| Vector strings 017 | 6 | 9,270 | 600 | 300 |
-| Vector strings 018 | 6 | 9,270 | 600 | 300 |
-| Vector strings 019 | 6 | 9,180 | 600 | 300 |
-| Vector strings 020 | 7 | 9,270 | 600 | 300 |
-| Vector strings 021 | 7 | 9,270 | 600 | 300 |
-| Vector strings 022 | 7 | 9,270 | 600 | 300 |
-| Vector strings 023 | 8 | 9,270 | 600 | 300 |
-| Vector strings 024 | 8 | 9,270 | 600 | 300 |
-| Vector strings 025 | 8 | 9,270 | 600 | 300 |
-| Vector strings 026 | 8 | 9,270 | 600 | 300 |
-| Vector strings 027 | 9 | 9,270 | 600 | 300 |
-| Vector strings 028 | 9 | 9,270 | 600 | 300 |
-| Vector strings 029 | 9 | 9,270 | 600 | 300 |
-| Vector strings 030 | 10 | 9,270 | 600 | 300 |
-| Vector strings 031 | 10 | 9,270 | 600 | 300 |
-| Vector strings 032 | 10 | 9,000 | 600 | 300 |
-| Vector strings 033 | 10 | 9,000 | 600 | 300 |
-| Vector strings 034 | 10 | 9,000 | 600 | 300 |
-| Vector strings 035 | 11 | 9,270 | 600 | 300 |
-| Vector strings 036 | 12 | 9,270 | 600 | 300 |
-| Vector strings 037 | 12 | 9,270 | 600 | 300 |
-| Vector strings 038 | 12 | 9,270 | 600 | 300 |
-| Vector strings 039 | 13 | 9,270 | 600 | 300 |
-| Vector strings 040 | 13 | 9,270 | 600 | 300 |
-| Vector strings 041 | 13 | 9,270 | 600 | 300 |
-| Vector strings 042 | 15 | 9,270 | 600 | 300 |
-| Vector strings 043 | 15 | 9,270 | 600 | 300 |
-| Vector strings 044 | 16 | 9,000 | 600 | 300 |
-| Vector strings 045 | 17 | 9,180 | 600 | 300 |
-| Vector strings 046 | 17 | 9,180 | 600 | 300 |
-| Vector strings 047 | 20 | 9,000 | 600 | 300 |
-| Vector strings 048 | 20 | 9,000 | 600 | 300 |
-| Vector strings 049 | 22 | 9,090 | 600 | 300 |
-| Vector strings 050 | 8 | 2,880 | 600 | 300 |
+| Vector strings 001 | 6 | 9,289 | 600 | 300 |
+| Vector strings 002 | 9 | 9,289 | 600 | 300 |
+| Vector strings 003 | 11 | 9,289 | 600 | 300 |
+| Vector strings 004 | 14 | 9,289 | 600 | 300 |
+| Vector strings 005 | 17 | 9,289 | 600 | 300 |
+| Vector strings 006 | 20 | 9,289 | 600 | 300 |
+| Vector strings 007 | 23 | 9,289 | 600 | 300 |
+| Vector strings 008 | 26 | 9,289 | 600 | 300 |
+| Vector strings 009 | 30 | 9,289 | 600 | 300 |
+| Vector strings 010 | 34 | 9,289 | 600 | 300 |
+| Vector strings 011 | 37 | 9,289 | 600 | 300 |
+| Vector strings 012 | 41 | 9,211 | 600 | 300 |
+| Vector strings 013 | 48 | 9,289 | 600 | 300 |
+| Vector strings 014 | 60 | 9,289 | 600 | 300 |
+| Vector strings 015 | 70 | 8,564 | 600 | 300 |
 
 <!-- /vector-string-ci-table -->
 
@@ -5316,6 +5295,20 @@ duplicate record keys across files. No shared index or merge driver is needed.
 
 ## Environment and output
 
+`scripts/frost.py` forwards `COCOTB_*` and `FROST_*` variables by name.
+The simulation shortcuts also inherit these host settings when set.
+
+- `cocotb` and `pytest` pass `OPT_FAST`, `OPT_SLOW`, `OPT_GLOBAL` and
+  `VERILATOR_NUMA_STRATEGY`.
+- [`native`](../hw/sim/native/README.md#running-applications) passes
+  `ASSERTIONS`, `SAVABLE`, `PORTABLE`, `STATIC_RUNTIME`, `CXX_OPT_FAST`,
+  `CXX_OPT_SLOW`, `CXX_OPT_GLOBAL`, `NATIVE_LDFLAGS` and `VERILATOR_NUMA_STRATEGY`.
+
+For example, `SAVABLE=1 ./scripts/frost.py native hello_world` builds a
+model with checkpoint support. With the general `run` command, pass these
+settings to the tool directly, as in
+`./scripts/frost.py run make -C hw/sim/native build SAVABLE=1`.
+
 | Variable | Purpose |
 |----------|---------|
 | `COCOTB_TEST_FILTER` | Test-function regex. The runner appends `$` to the value passed through `--testcase`. |
@@ -5915,8 +5908,9 @@ requires a separate savable build and an extra live CoreMark run. The native
 CI job checks the portable runner with `--ci`. The
 [Linux stress suite](test_linux_stress.py) boots one-hart QEMU guests from
 a locally built Buildroot image to check perf counters and vector context.
-`test_scrub_recovers_from_amo_access_fault` builds the scrub test module
-and boots the pinned RISC-V kernel under QEMU.
+`test_scrub_recovers_from_amo_access_fault` boots the pinned RISC-V kernel
+under QEMU with Zicbom and checks AMO access faults, a cache-clean page
+fault and concurrent scrubbing.
 
 The Physical address aperture jobs in regular CI exercise 1, 64 and
 128 GiB. Enable `pa_width_sweep` when dispatching regular CI to add ten
@@ -6027,21 +6021,27 @@ locally. The native runner checks its source, configuration and executable
 digest before running the selected programs.
 
 The generated vector shards share a DDR seed and use a cold reset.
-The whole-SoC cocotb shards draw DDR model timing and power-up
-state. The workflow sets `FROST_DDR_MODEL_SEED` and
-`FROST_RANDOM_START_SEED` from the run ID, the job, and its matrix index; the
-ordinary Cocotb jobs use the memory tier and the shard name in place of the
-index, so reordering that matrix leaves every job's draws as they were.
+The whole-SoC cocotb shards and Unit Tests A through H randomize power-up
+state and, where applicable, DDR model timing. The workflow sets
+`FROST_DDR_MODEL_SEED` and `FROST_RANDOM_START_SEED` from the run ID, the
+job, and its matrix index. The ordinary Cocotb jobs use the memory tier and
+shard name in place of the index, so reordering the matrix preserves each
+job's draws.
 Registry entries can pin these settings; the vector performance comparisons
 use the archived benchmark configuration described above.
 A failing test's output names both draws, and rerunning the job repeats
 them. To reproduce a job's power-up draw locally, pass both seeds with the
-job's `FROST_VERILATOR_THREADS` and `FROST_COVERAGE` settings and leave
+job's `FROST_VERILATOR_THREADS`, `FROST_COVERAGE`, and
+`FROST_COVERAGE_TOGGLE` settings and leave
 `WAVES=1`, `FROST_HANG_PROBE`, and `FROST_FULL_VISIBILITY=1` unset. These
 checks run in the pull-request and merge jobs. Each program runs
 once per configured reset sequence; random power-up adds no simulation runs.
-Standalone unit jobs use ordinary power-up. Unit benches can select random
-power-up with `FROST_RANDOM_START_SEED`.
+
+Unit Tests A through H use one power-up seed per shard with the startup
+sweep disabled. For example, to replay a Unit Tests A run, set both seeds
+to `<run-id>-test-verilator-bram-Unit Tests A` and set
+`FROST_VERILATOR_THREADS`, `FROST_COVERAGE`, and `FROST_COVERAGE_TOGGLE` to
+`1`. The separate physical address aperture unit checks keep ordinary power-up.
 
 In the BRAM job of the CoreMark shard, the `coremark` test also records a
 calibration trace of CoreMark's timed region and saves the validated UART
@@ -6181,14 +6181,17 @@ shards run up to four independent cases concurrently via `tests/ci_parallel.py`
 in isolated worker directories with a shared local model cache and serialized
 full-SoC Verilator builds, and `tests/ci_verilator.py` orders matrix entries
 longest-first by median hosted duration, with the planned wall time for a job that
-has none recorded. Each job runs its own random-start sweep with one fixed allocation, so shards are not merged to save setup: a merged job would run fewer startup samples per build configuration (`tests/test_ci_job_order.py` checks this). Each real-program job has a four-hour
-timeout, including setup and coverage uploads, unless its shard sets
-`timeout_minutes`. Size the timeout at 1.8 times the planned parallel wall
+has none recorded. Each job shares a fixed random-start allocation across its
+build configurations. `tests/test_ci_job_order.py` checks each program's
+startup sample floor. Each real-program job has a four-hour timeout,
+including setup and coverage uploads, unless its shard sets `timeout_minutes`.
+Size the timeout at 1.8 times the planned parallel wall
 time (with every local measurement retaining at least 2.2 times its measured
 4-CPU parallel duration), rounded up to whole minutes. The real-program ceiling
-is 300 minutes. CoreMark-PRO nnet, Vector crypto interrupts, Vector profile checks and
-both OpenSBI smoke variants use that ceiling. `debug_openocd_test` runs alone
-in its own 1-worker shard (`Debug and UART, OpenOCD and GDB`, 240-minute default
+is 300 minutes. CoreMark-PRO nnet, Vector crypto interrupts, Vector profile
+checks, Vector strings and both OpenSBI smoke variants use that ceiling.
+`debug_openocd_test` runs alone in its own 1-worker shard
+(`Debug and UART, OpenOCD and GDB`, 240-minute default
 timeout) so OpenOCD and GDB retain full runner headroom for the 1800-second
 real-time GDB session limit, while the remaining 12 Debug and UART tests run at
 four workers under the 240-minute default. Debug program buffer runs
@@ -6588,6 +6591,12 @@ computes a key for each one, a SHA-256 over:
   which the image build job computes and each job checks after loading the
   image), a schema version and a salt constant in `tests/ci_reuse.py`.
 
+Editing `scripts/frost.py` changes both kinds of keys. The values of the
+simulation shortcut settings and random startup seeds do not enter either
+key. Synthesis settings such as `FROST_DDR_CAPACITY_LOG2_BYTES` and
+`FROST_YOSYS_GENERIC_TIMEOUT_SEC` enter through the generated script and
+timeout.
+
 A `[files]` entry must be one relative path to a file in the repository, and
 a synthesis source or include directory must lie in the repository or the
 test's temporary directory; anything else fails the test. The key does not
@@ -6686,8 +6695,8 @@ The Cocotb and formal matrices each admit up to 20 jobs, ordered longest
 first by measured or estimated hosted duration.
 `tests/fixtures/ci_hosted_job_seconds.json` records successful hosted Cocotb
 durations, using the rounded-up median when several runs are sampled.
-The three BRAM fetch jobs and Unit Tests F, G and H use projected durations until
-measured separately.
+The three BRAM fetch jobs, Vector strings and Unit Tests F, G and H use
+projected durations until measured separately.
 Formal jobs use the cold task plan including setup, rounded up to whole seconds.
 A job with the same selection and worker count as the reference matrix uses
 the larger of that value and its reference duration. The `estimated` entries

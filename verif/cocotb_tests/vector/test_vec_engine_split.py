@@ -30,7 +30,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge
 
 from cocotb_tests.vector.test_vec_engine import (
@@ -40,6 +39,7 @@ from cocotb_tests.vector.test_vec_engine import (
     Model,
     check_group,
     check_reads,
+    start_clock_in_reset,
 )
 from cocotb_tests.vector.test_vec_crypto_exec import SPECS, execute as execute_crypto
 
@@ -325,7 +325,7 @@ async def reset_and_load(dut: Any, vlen: int, rng: random.Random) -> Model:
         "i_xw_be",
     ):
         getattr(dut, sig).value = 0
-    dut.i_rst.value = 1
+    start_clock_in_reset(dut, 2)
     for _ in range(3):
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
@@ -499,7 +499,6 @@ async def test_vec_engine_split_directed(dut: Any) -> None:
     vlen = len(dut.o_xr_data)
     epr32 = vlen // 32
     rng = random.Random(9001 + vlen)
-    Clock(dut.i_clk, 2, unit="ns").start()
     model = await reset_and_load(dut, vlen, rng)
 
     # 1. Independent back-to-back stream proves o_grp_ready streams at 1 op/cycle.
@@ -690,7 +689,6 @@ async def test_vec_engine_split_random(dut: Any) -> None:
     """Randomized back-to-back split-issue bursts against the reference model."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(20400 + vlen)
-    Clock(dut.i_clk, 2, unit="ns").start()
     model = await reset_and_load(dut, vlen, rng)
 
     total_ops = 0

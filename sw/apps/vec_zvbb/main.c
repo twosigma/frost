@@ -129,18 +129,26 @@ static uint64_t cpop(uint64_t a, unsigned bits)
 }
 
 /* One vector operation over N elements at SEW = BITS with LMUL = 2. Under
- * BODY, v8 holds a, v10 holds b and the result goes to v12. */
+ * BODY, v8 holds a, v10 holds b and the result goes to v12. Start both
+ * memory and the register at the complement of each expected lane. */
 #define VV_CASE(NAME, BITS, INSN, EXPR)                                                            \
     static void NAME##_##BITS(void)                                                                \
     {                                                                                              \
         unsigned bytes = BITS / 8;                                                                 \
         fill(BITS);                                                                                \
-        memset(obuf, 0, sizeof obuf);                                                              \
+        uint64_t expected[N];                                                                      \
+        for (unsigned i = 0; i < N; i++) {                                                         \
+            uint64_t a = get(abuf, i, bytes), b = get(bbuf, i, bytes);                             \
+            (void) b;                                                                              \
+            expected[i] = (EXPR) & mask_of(BITS);                                                  \
+            put(obuf, i, bytes, ~expected[i]);                                                     \
+        }                                                                                          \
         unsigned long done = 0, vl;                                                                \
         while (done < N) {                                                                         \
             __asm__ volatile("vsetvli %0, %1, e" #BITS ", m2, ta, ma\n\t"                          \
                              "vle" #BITS ".v v8, (%2)\n\t"                                         \
-                             "vle" #BITS ".v v10, (%3)\n\t" INSN "\n\t"                            \
+                             "vle" #BITS ".v v10, (%3)\n\t"                                        \
+                             "vle" #BITS ".v v12, (%4)\n\t" INSN "\n\t"                            \
                              "vse" #BITS ".v v12, (%4)\n\t"                                        \
                              : "=&r"(vl)                                                           \
                              : "r"(N - done),                                                      \
@@ -153,9 +161,7 @@ static uint64_t cpop(uint64_t a, unsigned bits)
         unsigned bad = 0;                                                                          \
         for (unsigned i = 0; i < N; i++) {                                                         \
             uint64_t a = get(abuf, i, bytes), b = get(bbuf, i, bytes);                             \
-            (void) a;                                                                              \
-            (void) b;                                                                              \
-            uint64_t want = (EXPR) & mask_of(BITS);                                                \
+            uint64_t want = expected[i];                                                           \
             if (get(obuf, i, bytes) != want) {                                                     \
                 if (!bad++) {                                                                      \
                     vt_fail_head(#NAME " e" #BITS, __LINE__);                                      \
@@ -173,6 +179,7 @@ static uint64_t cpop(uint64_t a, unsigned bits)
                 }                                                                                  \
             }                                                                                      \
         }                                                                                          \
+        VT_EQ(vt_trap_count, 0, #NAME " e" #BITS " trap");                                         \
         vt_checks++;                                                                               \
     }
 
@@ -202,12 +209,18 @@ VV_CASE(vandn_vx, 8, "li t0, 0x3c\n\tvandn.vx v12, v8, t0", a & ~0x3cull)
     {                                                                                              \
         unsigned bytes = BITS / 8;                                                                 \
         fill(BITS);                                                                                \
-        memset(obuf, 0, sizeof obuf);                                                              \
+        uint64_t expected[N];                                                                      \
+        for (unsigned i = 0; i < N; i++) {                                                         \
+            uint64_t a = get(abuf, i, bytes), b = get(bbuf, i, bytes);                             \
+            expected[i] = (a << (b % (2 * BITS))) & mask_of(2 * BITS);                             \
+            put(obuf, i, 2 * bytes, ~expected[i]);                                                 \
+        }                                                                                          \
         unsigned long done = 0, vl;                                                                \
         while (done < N) {                                                                         \
             __asm__ volatile("vsetvli %0, %1, e" #BITS ", m1, ta, ma\n\t"                          \
                              "vle" #BITS ".v v8, (%2)\n\t"                                         \
                              "vle" #BITS ".v v9, (%3)\n\t"                                         \
+                             "vle" #WBITS ".v v12, (%4)\n\t"                                       \
                              "vwsll.vv v12, v8, v9\n\t"                                            \
                              "vsetvli x0, %0, e" #WBITS ", m2, ta, ma\n\t"                         \
                              "vse" #WBITS ".v v12, (%4)\n\t"                                       \
@@ -221,13 +234,12 @@ VV_CASE(vandn_vx, 8, "li t0, 0x3c\n\tvandn.vx v12, v8, t0", a & ~0x3cull)
         }                                                                                          \
         unsigned bad = 0;                                                                          \
         for (unsigned i = 0; i < N; i++) {                                                         \
-            uint64_t a = get(abuf, i, bytes), b = get(bbuf, i, bytes);                             \
-            uint64_t want = (a << (b % (2 * BITS))) & mask_of(2 * BITS);                           \
-            if (get(obuf, i, 2 * bytes) != want && !bad++) {                                       \
+            if (get(obuf, i, 2 * bytes) != expected[i] && !bad++) {                                \
                 vt_fail_head("vwsll e" #BITS, __LINE__);                                           \
                 vt_puts("\r\n");                                                                   \
             }                                                                                      \
         }                                                                                          \
+        VT_EQ(vt_trap_count, 0, "vwsll e" #BITS " trap");                                          \
         vt_checks++;                                                                               \
     }
 WSLL_CASE(8, 16)
@@ -251,13 +263,19 @@ static void clmul128(uint64_t a, uint64_t b, uint64_t *lo, uint64_t *hi)
 static void test_clmul(void)
 {
     fill(64);
-    memset(obuf, 0, sizeof obuf);
     unsigned long done = 0, vl;
-    uint8_t lo_buf[N * 8], hi_buf[N * 8];
+    uint64_t lo_buf[N], hi_buf[N], want_lo[N], want_hi[N];
+    for (unsigned i = 0; i < N; i++) {
+        clmul128(get(abuf, i, 8), get(bbuf, i, 8), &want_lo[i], &want_hi[i]);
+        lo_buf[i] = ~want_lo[i];
+        hi_buf[i] = ~want_hi[i];
+    }
     while (done < N) {
         __asm__ volatile("vsetvli %0, %1, e64, m2, ta, ma\n\t"
                          "vle64.v v8, (%2)\n\t"
                          "vle64.v v10, (%3)\n\t"
+                         "vle64.v v12, (%4)\n\t"
+                         "vle64.v v14, (%5)\n\t"
                          "vclmul.vv v12, v8, v10\n\t"
                          "vclmulh.vv v14, v8, v10\n\t"
                          "vse64.v v12, (%4)\n\t"
@@ -266,36 +284,37 @@ static void test_clmul(void)
                          : "r"(N - done),
                            "r"(abuf + done * 8),
                            "r"(bbuf + done * 8),
-                           "r"(lo_buf + done * 8),
-                           "r"(hi_buf + done * 8)
+                           "r"(lo_buf + done),
+                           "r"(hi_buf + done)
                          : "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "memory");
         done += vl;
     }
     unsigned bad = 0;
     for (unsigned i = 0; i < N; i++) {
-        uint64_t lo, hi;
-        clmul128(get(abuf, i, 8), get(bbuf, i, 8), &lo, &hi);
-        if ((get(lo_buf, i, 8) != lo || get(hi_buf, i, 8) != hi) && !bad++) {
+        if ((lo_buf[i] != want_lo[i] || hi_buf[i] != want_hi[i]) && !bad++) {
             vt_fail_head("vclmul/vclmulh", __LINE__);
             vt_puts("\r\n");
         }
     }
     vt_checks++;
-    /* vx form. */
+    VT_EQ(vt_trap_count, 0, "vclmul.vv or vclmulh.vv trap");
     /* Element 1 of abuf is all ones (fill case 1), so both halves of the product with x are
      * nonzero. */
     uint64_t x = 0x8000000000000001ull, lo, hi;
-    uint64_t vlo, vhi;
+    clmul128(get(abuf, 1, 8), x, &lo, &hi);
+    uint64_t vlo = ~lo, vhi = ~hi;
     __asm__ volatile("vsetivli x0, 1, e64, m1, ta, ma\n\t"
                      "vle64.v v8, (%2)\n\t"
+                     "vmv.s.x v9, %0\n\t"
+                     "vmv.s.x v10, %1\n\t"
                      "vclmul.vx v9, v8, %3\n\t"
                      "vclmulh.vx v10, v8, %3\n\t"
                      "vmv.x.s %0, v9\n\t"
                      "vmv.x.s %1, v10\n\t"
-                     : "=&r"(vlo), "=&r"(vhi)
+                     : "+&r"(vlo), "+&r"(vhi)
                      : "r"(abuf + 8), "r"(x)
                      : "v8", "v9", "v10", "memory");
-    clmul128(get(abuf, 1, 8), x, &lo, &hi);
+    VT_EQ(vt_trap_count, 0, "vclmul.vx or vclmulh.vx trap");
     VT_EQ(lo != 0 && hi != 0, 1, "vclmul.vx operands give nonzero products");
     VT_EQ(vlo, lo, "vclmul.vx");
     VT_EQ(vhi, hi, "vclmulh.vx");

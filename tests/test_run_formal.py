@@ -97,6 +97,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("sdp_dist_ram", "ram_odd_cover"): 60,
     ("sdp_dist_ram", "ram_xlen_prove"): 60,
     ("sdp_dist_ram", "ram_xlen_cover"): 60,
+    ("stimecmp_irq_window", "prove"): 60,
+    ("stimecmp_irq_window", "cover"): 60,
     ("wfi_commit_guard", "armed_prove"): 120,
     ("wfi_commit_guard", "armed_cover"): 300,
     ("wfi_commit_guard", "step_issue_prove"): 120,
@@ -3280,6 +3282,12 @@ FORMAL_TARGETS = [
         "debug GO, CSR entry enables in every state, and the trap value with its "
         "pointer-masking transform after the register",
         tasks=("bmc", "cover", "prove"),
+    ),
+    FormalTarget(
+        "stimecmp_irq_window.sby",
+        "Committed stimecmp writes refresh STIP and M/S interrupt priority "
+        "before the first permitted take",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "csr_file.sby",
@@ -11337,6 +11345,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ]
         + ["sc_wa_general_bmc", "sc_wa_general_cover"],
         "imsic_priority": ["prove", "cover"],
+        "stimecmp_irq_window": ["prove", "cover"],
         "imsic": [
             "bmc_ids2047",
             "prove_ids2047_prio_oh",
@@ -11596,6 +11605,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for target_name, owner in (
         ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
         ("lq_state_pins", "Load queue"),
+        ("stimecmp_irq_window", "Memory management and interrupts"),
         ("if_direction_payload", "Other tasks"),
     ):
         for name in required[target_name]:

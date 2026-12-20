@@ -85,7 +85,8 @@ static void test_memmove(void)
             /* Reference through a temporary. */
             memcpy(b_, s, n);
             memcpy(ref + 100 + delta, b_, n);
-            memmove_rvv(d, s, n);
+            void *result = memmove_rvv(d, s, n);
+            VT_EQ(result, d, "memmove overlap return");
             VT_EQ(memcmp(a_, ref, 400), 0, "memmove overlap");
         }
     }
@@ -270,6 +271,7 @@ static void test_dispatch_edges(void)
 static void test_page_end(void)
 {
     uint8_t *end = (uint8_t *) VT_FF_END;
+    VT_EQ(vt_trap_count, 0, "unexpected trap before page-end checks");
     vt_trap_clear();
     for (unsigned len = 0; len <= 200; len += LSTEP) {
         uint8_t *s = end - (len + 1);
@@ -277,8 +279,9 @@ static void test_page_end(void)
         VT_EQ(strlen_rvv((char *) s), len, "strlen at the page end");
         VT_EQ(strchr_rvv((char *) s, 0), s + len, "strchr NUL at the page end");
         memset(b_, 0x33, sizeof b_);
-        strcpy_rvv((char *) b_ + 8, (char *) s);
-        VT_EQ(memcmp(b_ + 8, s, len + 1), 0, "strcpy at the page end");
+        char *result = strcpy_rvv((char *) b_ + 8, (char *) s);
+        int mismatch = memcmp(b_ + 8, s, len + 1);
+        VT_TRUE(result == (char *) b_ + 8 && mismatch == 0, "strcpy at the page end and return");
         VT_EQ(b_[8 + len + 1], 0x33, "strcpy guard at the page end");
     }
     static const unsigned counts[] = {

@@ -44,7 +44,6 @@ from ci_sim_plan import plan, registry_tests
 from ci_verilator import (
     FETCH_BRAM,
     HOSTED_SECONDS_FILE,
-    REAL_PROGRAM_PARALLEL_FACTOR,
     TOGGLE_BUDGET_FILE,
     UNIT_MEMORY_BUDGET_BYTES,
     UNIT_PARALLEL_FACTOR,
@@ -53,7 +52,11 @@ from ci_verilator import (
     job_matrix,
     toggle_job_minutes,
 )
-from real_program_limits import real_program_cycle_limit, real_program_runs
+from real_program_limits import (
+    REAL_PROGRAM_PARALLEL_FACTOR,
+    real_program_cycle_limit,
+    real_program_runs,
+)
 from rvv_ci import matrix
 from test_run_cocotb import (
     COREMARK_PRO_TESTS,
@@ -67,7 +70,7 @@ from test_run_cocotb import (
     UNIT_TESTS_IN_JOB_D,
     UNIT_TESTS_IN_JOB_E,
 )
-from vector_string_shards import STRING_CI_NAMES, STRING_SHARDS, STRING_SIM_THREADS
+from vector_string_shards import STRING_CI_NAMES, STRING_SHARDS
 
 
 VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
@@ -293,18 +296,25 @@ def test_string_correctness_runs_every_piece_at_every_width(
     expected = {
         part.test_name(width) for part in STRING_SHARDS for width in (128, 256, 512)
     }
+    assert len(expected) == 1338
+    assert len(STRING_CI_NAMES) == 15
     actual: Counter[str] = Counter()
     for shard in real_program_shards:
         if shard.name not in STRING_CI_NAMES:
             assert not (shard.cases & expected)
             continue
         assert shard.tier == "bram" and not shard.coverage
+        assert shard.workers == 4 and shard.timeout_minutes == 300
         assert shard.cases and shard.cases <= expected
         actual.update(shard.cases)
         overhead = budgets["job_overhead_seconds"]["bram"][shard.name]
         assert overhead == 600
-        allowance = sum(budgets["case_seconds"]["bram"][name] for name in shard.cases)
-        assert allowance + overhead < shard.timeout_minutes * 60 * 80 // 100
+        costs = [
+            Decimal(budgets["case_seconds"]["bram"][name])
+            * REAL_PROGRAM_PARALLEL_FACTOR
+            for name in shard.cases
+        ]
+        assert parallel_plan_seconds(costs, shard.workers) <= 9300
     assert actual == Counter(dict.fromkeys(expected, 1))
     for part in STRING_SHARDS:
         for width in (128, 256, 512):
@@ -313,7 +323,7 @@ def test_string_correctness_runs_every_piece_at_every_width(
             assert config.app_name == "vec_string_sweep" and config.include_in_pytest
             env = dict(config.extra_env)
             assert env["EXTRA_CFLAGS"] == part.cflags
-            assert env["FROST_VERILATOR_THREADS"] == str(STRING_SIM_THREADS)
+            assert env["FROST_VERILATOR_THREADS"] == "1"
             assert real_program_cycle_limit("vec_string_sweep", env) == part.max_cycles
             assert budgets["case_seconds"]["bram"][name] == part.allowance_seconds
 

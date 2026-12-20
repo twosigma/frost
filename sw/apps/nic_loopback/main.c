@@ -17,7 +17,7 @@
 /*
  * NIC loopback test (hw/rtl/peripherals/nic, sw/lib/include/nic.h).
  *
- * Send frames through loopback and compare every received byte. Use
+ * Compare every received byte and check guards on both sides of the frame. Use
  * MAC_LOOPBACK with a shared MAC clock and PMA_LOOPBACK with independent
  * transceiver clocks; select_loopback explains the clock constraint.
  *
@@ -62,6 +62,13 @@
 #define ENTRIES 16u
 #define BUF_STRIDE 0x4000u /* 16 KiB per buffer: a jumbo frame with room */
 #define RX_BUF_LEN 9216u
+#define RX_PREFIX_GUARD 16
+#define RX_SUFFIX_GUARD 32
+#define RX_ALIGNMENTS 7u
+#define RX_STEP 9u
+_Static_assert(RX_PREFIX_GUARD + (RX_ALIGNMENTS - 1u) * RX_STEP + RX_BUF_LEN + RX_SUFFIX_GUARD <
+                   BUF_STRIDE,
+               "guarded RX buffer must fit in its slot");
 static volatile struct nic_desc *const rx_ring = (volatile struct nic_desc *) (DDR_SCRATCH);
 static volatile struct nic_desc *const tx_ring =
     (volatile struct nic_desc *) (DDR_SCRATCH + 0x1000u);
@@ -70,6 +77,19 @@ static volatile struct nic_desc *const tx_ring =
 
 static const uint8_t station[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
 static const uint8_t other[6] = {0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE};
+
+#if NIC_CMO_LOOPBACK
+static const uint32_t frame_lengths[] = {120u, 224u, 336u, 448u, 640u, 896u, 1152u, 1518u};
+#else
+static const uint32_t frame_lengths[] = {60u, 61u, 100u, 1518u, 9000u, 20u, 200u, 64u};
+#endif
+#define FRAME_COUNT (sizeof(frame_lengths) / sizeof(frame_lengths[0]))
+static const uint32_t moderation_lengths[] = {80u, 81u, 82u};
+#define IRQ_LEN 300u
+#define STATION_LEN 130u
+#define PROMISC_LEN 140u
+#define RESET_LEN 2000u
+#define RESTART_LEN 500u
 
 static uint32_t g_failures;
 static uint32_t g_rx_posted, g_rx_reaped, g_tx_posted;
@@ -110,16 +130,40 @@ static int wait_dd(volatile struct nic_desc *d, uint32_t budget)
     return 0;
 }
 
-static void post_rx(uint32_t n)
+static uint32_t rx_addr(uint32_t posted)
 {
-    for (uint32_t k = 0; k < n; k++) {
-        uint32_t i = g_rx_posted % ENTRIES;
-        rx_ring[i].addr = RX_BUF(i) + (g_rx_posted % 7u) * 9u; /* varied alignments */
-        rx_ring[i].len = RX_BUF_LEN;
-        rx_ring[i].status = 0;
-        g_rx_posted++;
-    }
-    __asm__ volatile("fence w, o" ::: "memory"); /* the descriptors before the doorbell */
+    return RX_BUF(posted % ENTRIES) + RX_PREFIX_GUARD + (posted % RX_ALIGNMENTS) * RX_STEP;
+}
+
+static uint32_t rx_length(uint32_t len)
+{
+    return len < 60u ? 60u : len; /* MAC padding */
+}
+
+static uint8_t guard_byte(uint32_t i, int off)
+{
+    return (uint8_t) (0xA5u ^ (i * 13u + off));
+}
+
+/* Seed only the 48 guard bytes, even for a jumbo frame. */
+static void post_rx_with_guard(uint32_t expected_len)
+{
+    uint32_t i = g_rx_posted % ENTRIES;
+    uint32_t addr = rx_addr(g_rx_posted);
+    volatile uint8_t *buf = (volatile uint8_t *) (uintptr_t) addr;
+    for (int off = -RX_PREFIX_GUARD; off < 0; off++)
+        buf[off] = guard_byte(i, off);
+    for (int off = 0; off < RX_SUFFIX_GUARD; off++)
+        buf[expected_len + off] = guard_byte(i, expected_len + off);
+    rx_ring[i].addr = addr;
+    rx_ring[i].len = RX_BUF_LEN;
+    rx_ring[i].status = 0;
+    g_rx_posted++;
+}
+
+static void publish_rx(void)
+{
+    __asm__ volatile("fence w, o" ::: "memory"); /* guards and descriptors before the doorbell */
     nic_write(NIC_RX_TAIL, g_rx_posted % ENTRIES);
 }
 
@@ -158,6 +202,22 @@ static uint32_t send_tx(uint32_t len, const uint8_t *da, uint32_t seed)
     return i;
 }
 
+static int check_guard(const volatile uint8_t *buf, uint32_t i, int start, int size)
+{
+    for (int off = start; off < start + size; off++) {
+        uint8_t got = buf[off];
+        if (got != guard_byte(i, off)) {
+            uart_printf("RX descriptor %u guard offset %d got %x want %x\n",
+                        i,
+                        off,
+                        got,
+                        guard_byte(i, off));
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* Reap the next RX descriptor and check that it holds the frame sent as
  * (len, da, seed). */
 static int reap_rx(uint32_t len, const uint8_t *da, uint32_t seed, const char *what)
@@ -172,14 +232,22 @@ static int reap_rx(uint32_t len, const uint8_t *da, uint32_t seed, const char *w
                     nic_read(NIC_RX_HEAD));
         return 0;
     }
-    uint32_t expected_len = len < 60u ? 60u : len;
+    uint32_t expected_len = rx_length(len);
     uint32_t status = rx_ring[i].status;
     if (status != (NIC_DESC_DD | expected_len)) {
         uart_printf("%s: RX status %x, expected %x\n", what, status, NIC_DESC_DD | expected_len);
         return 0;
     }
     __asm__ volatile("fence r, r" ::: "memory"); /* DD before the data */
-    const volatile uint8_t *buf = (const volatile uint8_t *) (uintptr_t) rx_ring[i].addr;
+    uint32_t addr = rx_addr(g_rx_reaped - 1u);
+    if (rx_ring[i].addr != addr) {
+        uart_printf("%s: RX descriptor %u address changed\n", what, i);
+        return 0;
+    }
+    const volatile uint8_t *buf = (const volatile uint8_t *) (uintptr_t) addr;
+    if (!check_guard(buf, i, -RX_PREFIX_GUARD, RX_PREFIX_GUARD) ||
+        !check_guard(buf, i, expected_len, RX_SUFFIX_GUARD))
+        return 0;
     for (uint32_t b = 0; b < expected_len; b++) {
         uint8_t w = b < len ? frame_byte(b, da, seed) : 0; /* the MAC pads with zeros */
         if (buf[b] != w) {
@@ -277,7 +345,26 @@ static int bringup(int loopback)
     g_rx_posted = 0;
     g_rx_reaped = 0;
     g_tx_posted = 0;
-    post_rx(ENTRIES - 1u);
+    if (loopback) {
+        for (uint32_t k = 0; k < FRAME_COUNT; k++)
+            post_rx_with_guard(rx_length(frame_lengths[k]));
+        if (!NIC_CMO_LOOPBACK) {
+            /* In receive order, omitting the unicast dropped by the filter. */
+            post_rx_with_guard(IRQ_LEN);
+            for (uint32_t k = 0; k < 3; k++)
+                post_rx_with_guard(moderation_lengths[k]);
+            post_rx_with_guard(STATION_LEN);
+            post_rx_with_guard(PROMISC_LEN);
+            post_rx_with_guard(RESET_LEN);
+        }
+    } else {
+        post_rx_with_guard(RESTART_LEN);
+    }
+    /* Keep the ring one slot short of full even on the shorter runs.
+     * Unused descriptors have no expected frame, so guard their capacity. */
+    while (g_rx_posted < ENTRIES - 1u)
+        post_rx_with_guard(RX_BUF_LEN);
+    publish_rx();
     nic_write(NIC_RX_ITR, 0);
     nic_write(NIC_TX_ITR, 0);
     nic_write(NIC_IRQ_STATUS, NIC_IRQ_RX | NIC_IRQ_TX | NIC_IRQ_RX_DROP | NIC_IRQ_DESC_ERR);
@@ -312,29 +399,24 @@ static int bringup(int loopback)
 /* ---- Loopback frame sizes and padding ---- */
 static void test_frames(void)
 {
-#if NIC_CMO_LOOPBACK
-    static const uint32_t lengths[] = {120u, 224u, 336u, 448u, 640u, 896u, 1152u, 1518u};
-#else
-    static const uint32_t lengths[] = {60u, 61u, 100u, 1518u, 9000u, 20u, 200u, 64u};
-#endif
     int ok = 1;
     uint32_t bytes = 0;
-    for (uint32_t k = 0; k < sizeof(lengths) / sizeof(lengths[0]); k++) {
+    for (uint32_t k = 0; k < FRAME_COUNT; k++) {
         uint64_t t0 = rdmtime();
-        uint32_t idx = send_tx(lengths[k], station, k + 1u);
-        int got = reap_rx(lengths[k], station, k + 1u, "frames");
+        uint32_t idx = send_tx(frame_lengths[k], station, k + 1u);
+        int got = reap_rx(frame_lengths[k], station, k + 1u, "frames");
         /* Elapsed mtime ticks include frame preparation, transmission,
          * reception and byte checks. */
-        uart_printf("frame %u bytes: %u ticks\n", lengths[k], (uint32_t) (rdmtime() - t0));
+        uart_printf("frame %u bytes: %u ticks\n", frame_lengths[k], (uint32_t) (rdmtime() - t0));
         if (!got)
             ok = 0;
         if (!wait_dd(&tx_ring[idx], WAIT_DD) || tx_ring[idx].status != NIC_DESC_DD) {
             uart_printf("frames: TX descriptor %u status %x\n", idx, tx_ring[idx].status);
             ok = 0;
         }
-        bytes += lengths[k];
+        bytes += frame_lengths[k];
     }
-    uint32_t n = sizeof(lengths) / sizeof(lengths[0]);
+    uint32_t n = FRAME_COUNT;
     if (nic_read_counter(NIC_CNT_TX_FRAMES) != n || nic_read_counter(NIC_CNT_RX_FRAMES) != n ||
         nic_read_counter(NIC_CNT_TX_BYTES) != bytes) {
         uart_printf("frames: counters tx %u rx %u bytes %u\n",
@@ -406,8 +488,8 @@ static void test_irq(void)
     nic_write(NIC_IRQ_MASK, NIC_IRQ_RX | NIC_IRQ_TX);
     enable_external_interrupt();
     enable_interrupts();
-    send_tx(300u, station, 77u);
-    if (!reap_rx(300u, station, 77u, "irq"))
+    send_tx(IRQ_LEN, station, 77u);
+    if (!reap_rx(IRQ_LEN, station, 77u, "irq"))
         ok = 0;
     uint32_t budget = WAIT_IRQ;
     while (budget-- && (g_irq_seen & (NIC_IRQ_RX | NIC_IRQ_TX)) != (NIC_IRQ_RX | NIC_IRQ_TX))
@@ -421,11 +503,11 @@ static void test_irq(void)
     nic_write(NIC_RX_ITR, NIC_ITR(0xFFFF, 3));
     nic_write(NIC_IRQ_MASK, NIC_IRQ_RX);
     g_irq_seen = 0;
-    send_tx(80u, station, 1u);
-    if (!reap_rx(80u, station, 1u, "moderation"))
+    send_tx(moderation_lengths[0], station, 1u);
+    if (!reap_rx(moderation_lengths[0], station, 1u, "moderation"))
         ok = 0;
-    send_tx(81u, station, 2u);
-    if (!reap_rx(81u, station, 2u, "moderation"))
+    send_tx(moderation_lengths[1], station, 2u);
+    if (!reap_rx(moderation_lengths[1], station, 2u, "moderation"))
         ok = 0;
     uint64_t t_wait = rdmtime();
     /* Long enough for an early raise to show, well inside the 0xFFFF-tick deadline. */
@@ -435,8 +517,8 @@ static void test_irq(void)
         uart_printf("moderation: RX raised after two completions\n");
         ok = 0;
     }
-    send_tx(82u, station, 3u);
-    if (!reap_rx(82u, station, 3u, "moderation"))
+    send_tx(moderation_lengths[2], station, 3u);
+    if (!reap_rx(moderation_lengths[2], station, 3u, "moderation"))
         ok = 0;
     budget = WAIT_IRQ;
     while (budget-- && !(g_irq_seen & NIC_IRQ_RX))
@@ -472,13 +554,13 @@ static void test_filter(void)
         ok = 0;
     nic_write(NIC_IRQ_STATUS, NIC_IRQ_RX_DROP);
     /* The next RX descriptor is untouched: a station frame lands in it. */
-    send_tx(130u, station, 6u);
-    if (!reap_rx(130u, station, 6u, "filter"))
+    send_tx(STATION_LEN, station, 6u);
+    if (!reap_rx(STATION_LEN, station, 6u, "filter"))
         ok = 0;
     /* Promiscuous: the other unicast is delivered. */
     nic_write(NIC_CTRL, NIC_CTRL_RX_EN | NIC_CTRL_TX_EN | NIC_CTRL_PROMISC);
-    send_tx(140u, other, 8u);
-    if (!reap_rx(140u, other, 8u, "promisc"))
+    send_tx(PROMISC_LEN, other, 8u);
+    if (!reap_rx(PROMISC_LEN, other, 8u, "promisc"))
         ok = 0;
     nic_write(NIC_CTRL, NIC_CTRL_RX_EN | NIC_CTRL_TX_EN);
     check("filter", ok);
@@ -490,11 +572,13 @@ static void test_reset(void)
     int ok = 1;
     /* Exceed the available RX descriptors so frames remain in the FIFO and
      * MAC when the RX ring runs dry. */
-    post_rx(2u);
+    post_rx_with_guard(RESET_LEN);
+    post_rx_with_guard(RESET_LEN);
+    publish_rx();
     uint32_t available = g_rx_posted - g_rx_reaped;
     for (uint32_t k = 0; k < available + 3u; k++)
-        send_tx(2000u, station, 40u + k);
-    if (!reap_rx(2000u, station, 40u, "reset"))
+        send_tx(RESET_LEN, station, 40u + k);
+    if (!reap_rx(RESET_LEN, station, 40u, "reset"))
         ok = 0;
     nic_write(NIC_CTRL, NIC_CTRL_RESET);
     if (!wait_status(NIC_STATUS_RESET_BUSY, 0, WAIT_READY)) {
@@ -525,8 +609,8 @@ static void test_reset(void)
                         g_irq_seen);
             ok = 0;
         }
-        send_tx(500u, station, 9u);
-        if (!reap_rx(500u, station, 9u, "after reset"))
+        send_tx(RESTART_LEN, station, 9u);
+        if (!reap_rx(RESTART_LEN, station, 9u, "after reset"))
             ok = 0;
     }
     disable_interrupts();
