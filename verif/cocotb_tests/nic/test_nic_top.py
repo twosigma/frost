@@ -1236,7 +1236,7 @@ async def test_unrelated_mac_clocks(dut: Any) -> None:
 
 
 async def _link_after_live_reset(
-    dut: Any, *, stop_clocks: bool, extra_reset: bool = True
+    dut: Any, *, stop_clocks: bool, extra_reset: bool = True, silent: bool = False
 ) -> None:
     """Compare loss of clock-OK alone with loss of the actual clock edges too."""
     nic = await with_timeout(
@@ -1293,8 +1293,9 @@ async def _link_after_live_reset(
         if stop_clocks:
             for clk in nic.mac_clocks:
                 clk.stop()
-        dut.i_tx_clk_ok.value = 0
-        dut.i_rx_clk_ok.value = 0
+        if not silent:
+            dut.i_tx_clk_ok.value = 0
+            dut.i_rx_clk_ok.value = 0
         for phase in ("clock loss", "CTRL.RESET", "i_rst"):
             before = edges.copy()
             busy_cycles = 0
@@ -1307,7 +1308,7 @@ async def _link_after_live_reset(
             if phase != "clock loss":
                 await with_timeout(nic.wait_status(ST_RESET_BUSY, 0), 5, "us")
                 assert busy_cycles, f"{phase} missed RESET_BUSY"
-            await with_timeout(nic.cycles(64), 1, "us")
+            await with_timeout(nic.cycles(145 if silent else 64), 2, "us")
             link = await nic.rd(LINK)
             irq = await nic.rd(IRQ_STATUS)
             assert not (
@@ -1329,7 +1330,7 @@ async def _link_after_live_reset(
                 changes,
             )
             assert all((n == 0) == stop_clocks for n in delta), "MAC clock coverage"
-            assert not int(dut.i_tx_clk_ok.value) and not int(dut.i_rx_clk_ok.value)
+            assert int(dut.i_tx_clk_ok.value) == int(dut.i_rx_clk_ok.value) == silent
             assert link & (LINK_CARRIER | 0xC0) == 0
             assert changes == ([0] if phase == "clock loss" else []), phase
             assert irq == (IRQ_LINK if changes else 0) and pin == bool(changes)
@@ -1379,6 +1380,13 @@ async def test_no_clock_link_after_live_reset(dut: Any) -> None:
 async def test_no_clock_link_from_startup(dut: Any) -> None:
     """The pre-reset startup acknowledgement cannot release a new request."""
     await _link_after_live_reset(dut, stop_clocks=True, extra_reset=False)
+
+
+@cocotb.skipif(RAW_LOOPBACK, reason="needs independent clocks")
+@cocotb.test(timeout_time=1200, timeout_unit="us")
+async def silent_clock_loss(dut: Any) -> None:
+    """Drop carrier and interrupt on parked clocks with both pins still high."""
+    await _link_after_live_reset(dut, stop_clocks=True, silent=True)
 
 
 @cocotb.test()

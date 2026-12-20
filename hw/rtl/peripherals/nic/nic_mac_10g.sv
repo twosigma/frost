@@ -102,6 +102,7 @@ module nic_mac_10g #(
 
   assign o_raw_loopback_en = (RAW_LOOPBACK != 0);
 
+  logic rx_down_tx, rx_progress_tx;
   nic_mac_cdc #(
       .FIFO_DEPTH(FIFO_DEPTH),
       .RX_FIFO_DEPTH(RX_FIFO_DEPTH),
@@ -142,6 +143,8 @@ module nic_mac_10g #(
       .i_rx_clk_ok             (i_rx_clk_ok),
       .o_tx_rst                (tx_rst),
       .o_rx_rst                (rx_rst),
+      .o_rx_down_tx            (rx_down_tx),
+      .o_rx_progress_tx        (rx_progress_tx),
       .o_mac_tx_tvalid         (mac_tx_tvalid),
       .i_mac_tx_tready         (mac_tx_tready),
       .o_mac_tx_tdata          (mac_tx_tdata),
@@ -218,12 +221,15 @@ module nic_mac_10g #(
 
   // ---- 10GBASE-R MAC and 64b/66b PCS ------------------------------------------------------
   eth10g_mac_pcs #(
-      .MAX_FRAME_BYTES(MAX_FRAME_BYTES)
+      .EXTERNAL_RX_WATCH(1'b1),
+      .MAX_FRAME_BYTES  (MAX_FRAME_BYTES)
   ) u_mac (
       .i_tx_clk         (i_tx_clk),
       .i_tx_rst         (tx_rst),
       .i_rx_clk         (i_rx_clk),
       .i_rx_rst         (rx_rst),
+      .i_rx_down_tx     (rx_down_tx),
+      .i_rx_progress_tx (rx_progress_tx),
       .i_paused         (tx_paused),
       .i_tx_pause       (mac_tx_pause),
       .s_axis_tdata     (mac_tx_tdata),

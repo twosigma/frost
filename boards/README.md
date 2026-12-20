@@ -34,6 +34,8 @@ and instruction miss streams.
 | `x3/x3_cpu_clock_gty.sv` | CPU clock from a dedicated GTY transmitter |
 | `x3/constr/x3.xdc` | Pin and timing constraints |
 | `x3/constr/x3_cdc.tcl` | Linked NIC clock checks, DDR reset checks and JTAG FIFO bounds |
+| `../fpga/build/nic_recovery.tcl` | Per-launch checks for both boards and reset recovery constraints for out-of-context MACs |
+| `../fpga/build/ddr_isolation.tcl` | Common hardware DDR mask, sampler and reset distribution checks on both boards |
 | `x3/constr/cpu_clock_boundary.tcl` | Debug transport clock/CDC and optional CPU clock-boundary constraints, applied after synthesis |
 
 `x3/x3_frost.f` lists the board RTL. The Vivado flow generates the loader,
@@ -84,8 +86,15 @@ AXI reset restarts polling at ECC_ON_OFF after the new sweep. Check for
 ECC errors with
 `fpga/ddr_ecc/ddr_ecc_status.py`.
 
-Once initialization is done, `x3_ecc_reader` polls the ECC registers.
-It waits 262,144 CPU clocks between polls, so the wait length follows the
+Once initialization is done, `x3_ecc_reader` checks ECC_ON_OFF even while
+the memory error unit is in reset. STATUS polling starts on release even
+if checking is off. A consumer reset lets an in-flight poll finish, holds
+the result through reset and requests an immediate follow-up. Each boot
+can see a persistent UE once. The CE baseline survives consumer reset,
+including the sentinel after a successful count write. An AXI-Lite error
+drops active, delivers the fields already acquired without a poll pulse
+and stops the reader until fabric reset. A missing response can stall it.
+The normal wait is 262,144 CPU clocks between polls, so it follows the
 CPU divider. It reports corrected and uncorrectable errors to FROST's
 memory error unit (`hw/rtl/cpu_and_mem/memory_error_unit.sv`), with the CPU
 physical address of the 64-byte line the controller captured. It translates

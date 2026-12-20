@@ -135,16 +135,15 @@ class Port:
         return word & 0x3FF if valid else None
 
 
-@cocotb.test(timeout_time=80, timeout_unit="ms")
+@cocotb.test(timeout_time=200, timeout_unit="ms")
 async def bootstrap_and_traffic(dut: Any) -> None:
     """Check pad bootstrap, clock gates, enabled bytes and link loss during DV."""
     port = Port(dut)
     p, n, clk = port.pcs, port.nic, dut.u_clock_gen
     dut.cpu_reset.value = 1
     clk.o_locked.value = 0
-    Clock(clk.o_clk_div4, DIV_NS, "ns", impl="gpi", set_action=Immediate).start(
-        start_high=False
-    )
+    management = Clock(clk.o_clk_div4, DIV_NS, "ns", impl="gpi", set_action=Immediate)
+    management.start(start_high=False)
     await ClockCycles(clk.o_clk_div4, 6)
     await FallingEdge(clk.o_clk_div4)
     assert not dut.o_phy_rst_n.value and p.reset.value
@@ -152,7 +151,7 @@ async def bootstrap_and_traffic(dut: Any) -> None:
     cocotb.start_soon(_transitions(p.reset, resets))
     clk.o_locked.value = 1
     dut.cpu_reset.value = 0
-    first = int(get_sim_time("ns")) + DIV_NS // 2
+    first = int(get_sim_time("ns")) + 2 * DIV_NS + DIV_NS // 2
     await RisingEdge(dut.o_phy_rst_n)
     assert int(get_sim_time("ns")) == first + (RESET_CLOCKS - 1) * DIV_NS
     assert not dut.o_phy_mdc.value and p.reset.value
@@ -227,15 +226,44 @@ async def bootstrap_and_traffic(dut: Any) -> None:
         await FallingEdge(clk.o_clk_div4)
         assert (int(p.configuration_vector_0.value), int(p.reset.value)) == old
         await FallingEdge(clk.o_clk_div4)
-        assert int(p.configuration_vector_0.value) == 0x10 | (ctrl & 2)
+        assert int(p.configuration_vector_0.value) == old[0]
         assert bool(p.reset.value) == bool(ctrl & 1)
         assert dut.o_phy_rst_n.value
         p.rst_125_out.value = ctrl & 1
         for edge in range(3):
             ready = ctrl == 2 or (ctrl == 0 and edge < 2)
             await port.cycle(0, 0, True, clock_ok=not ctrl & 1, ready=ready)
+            assert int(p.configuration_vector_0.value) == (
+                old[0] if edge == 0 else 0x10 | (ctrl & 2)
+            )
+
+    # Interrupt a completed bootstrap entirely between management edges.
+    # Repeat the pad transcript so each case starts from a live sequencer.
+    for button in (0, 1):
+        await FallingEdge(clk.o_clk_div4)
+        management.stop()
+        assert dut.o_phy_rst_n.value and not p.reset.value
+        await Timer(1, unit="ns")
+        dut.cpu_reset.value = button
+        clk.o_locked.value = 0
+        await Timer(4 * DIV_NS, unit="ns")
+        dut.cpu_reset.value = 0
+        clk.o_locked.value = 1
+        await Timer(4 * DIV_NS - 1, unit="ns")
+        assert not clk.o_clk_div4.value
+        management.start(start_high=False)
+        await FallingEdge(clk.o_clk_div4)
+        assert not dut.o_phy_rst_n.value and p.reset.value
+        await RisingEdge(dut.o_phy_rst_n)
+        phy = Dp83867(SimpleNamespace(o_mdio_t=pad.T, o_mdio_o=dut.io_phy_mdio))
+        await _transactions(dut, phy, 14)
+        assert phy.direct == {REG_PHYCR: 0x5848, REG_BMCR: 0x1340}
+        assert (phy.ext[0x31], phy.ext[0xD3], phy.ext[0x16F]) == (0x70, 0x4000, 0x15)
+        assert p.reset.value
+        await FallingEdge(p.reset)
 
     dut.cpu_reset.value = 1
+    await FallingEdge(clk.o_clk_div4)
     await FallingEdge(clk.o_clk_div4)
     assert not dut.o_phy_rst_n.value and p.reset.value
     # A stale PCS status is independent of clock availability until the

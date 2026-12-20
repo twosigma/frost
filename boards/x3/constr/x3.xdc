@@ -456,22 +456,36 @@ set_max_delay -datapath_only 3.0 -from $nic_pause_payload -to $nic_pause_capture
 # CPU clock. It and every synchronizer's second stage need setup and hold.
 # GT reset done and CDR lock are the only live PHY status inputs.
 set nic_levels [get_pins -hierarchical -filter {NAME =~ "*/stage_q_reg[0][*]/D" &&
-    (NAME =~ "*nic_mac/u_cdc/*" || NAME =~ "*nic_mac/u_mac/fault_sync/*" ||
-     NAME =~ "*nic_mac/u_mac/startup_request/*" || NAME =~ "*nic_mac/u_mac/startup_reply/*" ||
+    (NAME =~ "*nic_mac/u_cdc/*" || NAME =~ "*nic_mac/u_mac/u_recovery/fault_sync/*" ||
+     NAME =~ "*nic_mac/u_mac/u_recovery/startup_request/*" || NAME =~ "*nic_mac/u_mac/u_recovery/startup_reply/*" ||
      NAME =~ "*nic/u_phy_status_sync/stage_q_reg[0][1]/D" ||
      NAME =~ "*nic/u_phy_status_sync/stage_q_reg[0][2]/D" || NAME =~ "nic_transceiver/u_supervisor/*")}]
 set_max_delay -datapath_only 3.0 -from $nic_core_clk -to [filter $nic_levels {
+    NAME =~ "*/u_cdc/u_recovery/u_watch_rx_core/u_request/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_watch_tx_core/u_request/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_rx/u_phase/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_tx/u_phase/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_rx/u_grant/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_tx/u_grant/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_receipt/*" ||
     NAME =~ "*/u_core_sync/*" || NAME =~ "*/sync_gen/*" || NAME =~ "*/u_desc_starved_sync/*" ||
     NAME =~ "*/u_rx_limit/sync_request/*" || NAME =~ "*/u_mac_rx_mbx/sync_request/*" ||
     NAME =~ "*/u_tx_cfg_mbx/sync_request/*"}]
 set_max_delay -datapath_only 3.0 -from $nic_tx_clk -to [filter $nic_levels {
+    NAME =~ "*/u_cdc/u_recovery/u_watch_tx_core/u_echo/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_watch_rx_tx/u_request/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_tx_ack/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_trip/*" ||
     NAME =~ "*/u_tx_sync/*" || NAME =~ "*/u_tx_status_sync/*" || NAME =~ "*/gen_domain[0].sync_far/*" ||
-    NAME =~ "*/startup_request/*" || NAME =~ "*/u_tx_rst_to_rx/*" || NAME =~ "*/u_tx_cfg_mbx/sync_acknowledge/*" ||
+    NAME =~ "*/startup_request/*" || NAME =~ "*/u_tx_cfg_mbx/sync_acknowledge/*" ||
     NAME =~ "*/u_pause_ev_mbx/sync_acknowledge/*"}]
 set_max_delay -datapath_only 3.0 -from $nic_rx_clk -to [filter $nic_levels {
+    NAME =~ "*/u_cdc/u_recovery/u_watch_rx_core/u_echo/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_watch_rx_tx/u_echo/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_rx_ack/*" ||
     NAME =~ "*/u_rx_sync/*" || NAME =~ "*/u_gt_sync/stage_q_reg[0][0]/D" ||
     NAME =~ "*/u_rx_status_sync/*" || NAME =~ "*/gen_domain[1].sync_far/*" ||
-    NAME =~ "*/startup_reply/*" || NAME =~ "*/u_rx_rst_to_tx/*" || NAME =~ "*/fault_sync/*" || NAME =~ "*/u_pause_lvl_sync/*" ||
+    NAME =~ "*/startup_reply/*" || NAME =~ "*/fault_sync/*" || NAME =~ "*/u_pause_lvl_sync/*" ||
     NAME =~ "*/u_pause_ev_mbx/sync_request/*" || NAME =~ "*/u_rx_limit/sync_acknowledge/*" ||
     NAME =~ "*/u_mac_rx_mbx/sync_acknowledge/*"}]
 set_max_delay -datapath_only 3.0 -from $nic_freerun_clk -to [filter $nic_levels {

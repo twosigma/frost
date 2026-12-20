@@ -22,7 +22,9 @@
  * and RX ports plus reset, flow-control, link-status, and counter-total
  * sideband signals. Faces the concrete MAC/PCS in i_tx_clk and i_rx_clk with
  * MAC-domain 64-bit AXI4-Stream, synchronized resets, XGMII pause snooping,
- * status capture, and event-pulse counters.
+ * status capture, and event-pulse counters. Clock progress qualifies
+ * READY independently of PAUSE. A separate two-ended mailbox exchange
+ * blocks PAUSE across each restart, including a silent clock stop.
  *
  * RX and TX beats cross as 68-bit FIFO words {code, data}, keeping the beat
  * code {last, bytes - 1} compact inside the async FIFOs while converting
@@ -79,6 +81,8 @@ module nic_mac_cdc #(
     input  logic i_rx_clk_ok,
     output logic o_tx_rst,
     output logic o_rx_rst,
+    output logic o_rx_down_tx,
+    output logic o_rx_progress_tx,
 
     // MAC-domain TX AXI4-Stream master (toward MAC transmitter).
     output logic        o_mac_tx_tvalid,
@@ -136,6 +140,27 @@ module nic_mac_cdc #(
   logic [1:0] clk_ok, in_reset, applied_gen, applied_valid;
   logic [1:0] req, gen, core_rst_dom;
   logic tx_rst, rx_rst;
+  logic [1:0] pin_ok;
+  logic authorized_rx, permit_tx, drain_tx, clear_rx, clear_tx;
+  nic_pause_recovery u_recovery (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_restart(i_restart),
+      .i_pin_ok(pin_ok),
+      .i_ready(o_ready),
+      .i_tx_clk(i_tx_clk),
+      .i_tx_rst(tx_rst),
+      .i_rx_clk(i_rx_clk),
+      .i_rx_rst(rx_rst),
+      .o_clk_ok(clk_ok),
+      .o_rx_down_tx(o_rx_down_tx),
+      .o_rx_progress_tx(o_rx_progress_tx),
+      .o_authorized_rx(authorized_rx),
+      .o_permit_tx(permit_tx),
+      .o_drain_tx(drain_tx),
+      .o_clear_rx(clear_rx),
+      .o_clear_tx(clear_tx)
+  );
 
   cdc_sync #(
       .WIDTH(2)
@@ -143,7 +168,7 @@ module nic_mac_cdc #(
       .i_clk  (i_clk),
       .i_rst  (i_rst),
       .i_async({i_rx_clk_ok, i_tx_clk_ok}),
-      .o_sync (clk_ok)
+      .o_sync (pin_ok)
   );
 
   nic_mac_reset_ctrl u_mac_reset (
@@ -415,7 +440,7 @@ module nic_mac_cdc #(
   end
 
   logic [$clog2(RX_FIFO_DEPTH):0] rx_occupancy;
-  logic pf_valid, pf_ready, pause_rx_ev, want_pause;
+  logic pf_valid, pf_ready, pause_rx_ev, want_pause, eligible;
   logic [67:0] pf_word;
   logic [15:0] pause_rx_interval;
   nic_pause_rx_wire #(
@@ -424,6 +449,8 @@ module nic_mac_cdc #(
       .i_clk           (i_rx_clk),
       .i_rst           (rx_rst),
       .i_enable        (i_rx_wire_valid),
+      .i_authorized    (authorized_rx),
+      .o_eligible      (eligible),
       .i_xgmii_data    (i_rx_wire_data),
       .i_xgmii_ctrl    (i_rx_wire_ctrl),
       .i_mac           (mac_rx_s),
@@ -487,37 +514,29 @@ module nic_mac_cdc #(
       .WIDTH(3)
   ) u_pause_lvl_sync (
       .i_clk  (i_tx_clk),
-      .i_rst  (1'b0),
+      .i_rst  (!permit_tx),
       .i_async({want_pause, cfg_ctrl}),
       .o_sync ({want_pause_s, tx_en_s, rx_en_s})
   );
 
-  logic rx_rst_in_tx, tx_rst_in_rx, pause_rst_rx, pause_rst_tx;
-  cdc_sync u_rx_rst_to_tx (
-      .i_clk  (i_tx_clk),
-      .i_rst  (1'b0),
-      .i_async(rx_rst),
-      .o_sync (rx_rst_in_tx)
-  );
-  cdc_sync u_tx_rst_to_rx (
-      .i_clk  (i_rx_clk),
-      .i_rst  (1'b0),
-      .i_async(tx_rst),
-      .o_sync (tx_rst_in_rx)
-  );
-  // Either domain's reset clears both halves of the pause-event mailbox.
-  assign pause_rst_rx = rx_rst || tx_rst_in_rx;
-  assign pause_rst_tx = tx_rst || rx_rst_in_tx;
+  // Drain while closed, but preserve an early RX submission during grant
+  // skew in phase 00. Wait two TX edges to refill the level synchronizer.
+  logic [1:0] levels_valid_q;
+  always_ff @(posedge i_tx_clk) begin
+    if (!permit_tx) levels_valid_q <= '0;
+    else levels_valid_q <= {levels_valid_q[0], 1'b1};
+  end
+  wire consume = permit_tx && levels_valid_q[1];
   logic pend_q, pe_ready, pause_ev_tx;
   logic [15:0] pend_interval_q, pause_interval_tx;
   /* verilator lint_off UNUSEDSIGNAL */
   logic pe_idle;
   /* verilator lint_on UNUSEDSIGNAL */
   always_ff @(posedge i_rx_clk) begin
-    if (pause_rst_rx) pend_q <= 1'b0;
+    if (!authorized_rx) pend_q <= 1'b0;
     else begin
       if (pend_q && pe_ready) pend_q <= 1'b0;
-      if (pause_rx_ev) begin
+      if (pause_rx_ev && eligible) begin
         pend_q          <= 1'b1;
         pend_interval_q <= pause_rx_interval;
       end
@@ -527,16 +546,16 @@ module nic_mac_cdc #(
       .WIDTH(16)
   ) u_pause_ev_mbx (
       .i_src_clk  (i_rx_clk),
-      .i_src_rst  (pause_rst_rx),
+      .i_src_rst  (clear_rx),
       .i_src_data (pend_interval_q),
-      .i_src_valid(pend_q),
+      .i_src_valid(pend_q && authorized_rx),
       .o_src_ready(pe_ready),
       .o_src_idle (pe_idle),
       .i_dst_clk  (i_tx_clk),
-      .i_dst_rst  (pause_rst_tx),
+      .i_dst_rst  (clear_tx),
       .o_dst_data (pause_interval_tx),
       .o_dst_valid(pause_ev_tx),
-      .i_dst_ready(1'b1)
+      .i_dst_ready(drain_tx || consume)
   );
   nic_pause_tx #(
       .GMII_MODE(GMII_MODE)
@@ -547,11 +566,11 @@ module nic_mac_cdc #(
       .i_tx_busy       (i_tx_busy),
       .i_tx_no_prefetch(i_tx_no_prefetch),
       .i_mac           (mac_tx_s),
-      .i_rx_en         (rx_en_s),
-      .i_tx_en         (tx_en_s && txc_valid_q),
+      .i_rx_en         (consume && rx_en_s),
+      .i_tx_en         (consume && tx_en_s && txc_valid_q),
       .i_interval_cfg  (interval_cfg_s),
-      .i_want_pause    (want_pause_s),
-      .i_pause_ev      (pause_ev_tx),
+      .i_want_pause    (consume && want_pause_s),
+      .i_pause_ev      (consume && pause_ev_tx),
       .i_pause_interval(pause_interval_tx),
       .i_f_word        (f_word),
       .i_f_valid       (f_valid),

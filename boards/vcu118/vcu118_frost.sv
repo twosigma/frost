@@ -348,6 +348,7 @@ module vcu118_frost #(
       .i_ddr_axi_rlast  (ddr_axi_rlast),
 
       // No CPU-visible ECC telemetry.
+      .o_ecc_consumer_rst (),
       .i_ecc_present      (1'b0),
       .i_ecc_poll         (1'b0),
       .i_ecc_ce_valid     (1'b0),

@@ -120,7 +120,7 @@ def test_filelist_and_lock(tmp_path):
     for h, count in (
         (1, 5),
         (2, 205 + f.has_filter),
-        (7, 290 + f.has_reset_hold + f.has_filter),
+        (7, 295 + f.has_reset_hold + f.has_filter),
     ):
         src, inc, files = mf.filelist(ROOT, h)
         assert len(src) == len(set(src)) == count

@@ -2528,6 +2528,7 @@
     "vcu118_ddr_init_reset",
     "vcu118_eth1g",
     "vcu118_nic_gty",
+    "vcu118_nic_gty_supervisor",
     "vcu118_phy_mdio",
     "vcu118_sgmii_link",
     "vec_aes_group",
@@ -2645,12 +2646,14 @@
     "x3_ddr_init",
     "x3_ddr_init_shallow",
     "x3_ddr_init_two_beats",
+    "x3_ecc_consumer",
     "x3_ecc_reader",
     "x3_frost_reset",
     "x3_frost_reset_div2",
     "x3_frost_reset_div3",
     "x3_frost_reset_div4",
-    "x3_nic_gty"
+    "x3_nic_gty",
+    "x3_nic_gty_supervisor"
    ],
    "ddr": []
   },
@@ -3101,6 +3104,7 @@
     "vcu118_ddr_init_reset",
     "vcu118_eth1g",
     "vcu118_nic_gty",
+    "vcu118_nic_gty_supervisor",
     "vcu118_phy_mdio",
     "vcu118_sgmii_link",
     "vec_aes_group",
@@ -3212,12 +3216,14 @@
     "x3_ddr_init",
     "x3_ddr_init_shallow",
     "x3_ddr_init_two_beats",
+    "x3_ecc_consumer",
     "x3_ecc_reader",
     "x3_frost_reset",
     "x3_frost_reset_div2",
     "x3_frost_reset_div3",
     "x3_frost_reset_div4",
-    "x3_nic_gty"
+    "x3_nic_gty",
+    "x3_nic_gty_supervisor"
    ],
    "ddr": []
   }

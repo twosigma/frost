@@ -2589,7 +2589,13 @@ from the point when the waiting engine gains priority.
 `nic_mac_cdc` stops either MAC clock with queued words, resets
 the subsystem, and varies the first returning edge relative to clock-OK.
 It checks fresh application, reset hold, READY, empty FIFOs, event totals
-and one new tagged transfer each way.
+and one new tagged transfer each way. It also parks RX with a high
+clock-OK pin, high FIFO demand and a received 0xffff interval, with and
+without the core clock. It interrupts mailbox recovery at each command.
+`nic_top_unrelated_clocks` checks carrier and interrupt changes with both
+MAC clocks parked and the pins still high. Standalone `integration` and
+`integration_sram_macros` check Remote Fault on the reconciled and decoded
+wire streams after a silent stop during a long frame.
 The two MAC-level PAUSE benches measure the gap after a busy transmitter, the last start
 after PAUSE reception and the spacing of refresh FCS ends under load. They use
 enabled GMII bytes at all three speeds and enabled XGMII words with lane offsets.
@@ -5499,6 +5505,11 @@ the first clock edge. To repeat with another draw, set
 limit. A peer accepting eight writes on ID zero holds off the next address
 and data until B and checks release only after the last response.
 
+`x3_ecc_consumer` connects the poller to the real MMIO unit. It samples
+reports on the consumer edge and checks sticky UE across boots, split
+maintenance writes, delayed errors, interrupt enable and simultaneous
+STATUS clear. The board peer permits only ECC_ON_OFF before core release.
+
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
 and lock loss and sweeps calibration bounces around the release threshold
@@ -5564,11 +5575,11 @@ compilation took 134 seconds for X3 and 91 seconds for VCU118. Run them with
 `ddr_reset_distribution` and `ddr_reset_distribution_async` check the external
 DDR reset with common and independent CPU clocks. Both entries enable RTL
 assertions. They pulse fabric reset with the SoC clock stopped and repeat
-the request during release. With a common clock, fabric reset asserts
-immediately, the CPU reset register holds its value until the first resumed
-edge, and the cycle counter clears on the next edge. The fourth resumed
-edge releases fabric reset, the fifth releases bridge reset and the sixth
-releases CPU reset. The cycle counter starts on the seventh edge.
+the request during release. With a common clock the five output
+controls isolate immediately. The bench scores both sampler stages and
+distribution on each returning edge. For a single settled pulse the raw
+mask drops after edge 5, distribution after edge 8, the bridge after
+edge 9 and the CPU after edge 10.
 
 `platform_dma_reset` and `platform_dma_reset_async` run a DMA copy from
 BRAM firmware with the external DDR transport active. Each interrupts a
@@ -5619,7 +5630,7 @@ reset pulse entirely inside a clock stop and checks the first resumed edges.
 It also stalls a DDR read until the decoder buffers the address, then
 holds ARREADY high across the clock stop. The external DDR request VALIDs
 and response READYs must drop before any clock edge and remain low on the
-first resumed edge. Restarted firmware must copy a fresh byte.
+first resumed edge through the sampled transport reset. Restarted firmware must copy a fresh byte.
 
 `./scripts/frost.py cocotb memory_cdc_late_alias_core_reset` tests
 `platform_top` with a 1.3 ns CPU clock, a 3 ns SoC clock and external DDR.
@@ -5675,7 +5686,7 @@ cases run in the [Extended Cocotb alias-core-reset shard](#extended-cocotb-cache
 
 Select one app-free case with `./scripts/frost.py cocotb <key>`. Unit
 Tests H runs these cases with assertions enabled. The same board fixtures
-connect the real wrappers to the subsystem ports. The PHY tests keep the
+connect the real wrappers to the subsystem ports. The full wrappers keep the
 production timer values.
 
 * `vcu118_eth1g` connects the Clause 22 PHY peer to the management pad
@@ -5684,6 +5695,11 @@ production timer values.
   all combinations of TX lock, RX lock, PCS reset and clock enable before
   and after initialization. It compares GMII bytes, errors, status and
   registered link loss mid-frame at 1, 10 and 100 clocks per byte.
+  It repeats the bootstrap after SW5 and MMCM lock loss entirely inside
+  a stopped management clock interval.
+* `x3_nic_gty_supervisor` and `vcu118_nic_gty_supervisor` use short timers
+  to move synchronized block lock across the first and tenth retry and
+  collide RX-only completion with a one-sample or persistent PLL loss.
 * `x3_nic_gty` and `vcu118_nic_gty` connect the production supervisors
   and raw registers to the wizard ports. A digital cable returns sampled
   TX words under an independent RX clock. It drops one bit then 63 bits
@@ -6368,8 +6384,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 561 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 12 in F, six in G and 40 in H. A includes `debug_conformance`,
+The eight jobs run 564 benches, with 245 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G and 45 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6405,12 +6421,12 @@ using the latest standard and coverage measurements for that bench.
 Clean standard and full coverage runs of `uart_rx_backpressure` took
 11.62 and 15.72 seconds. The same runs of `debug_slice_writer` took 13.15
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
-The plan for A totals 9,785 seconds.
+The plan for A totals 9,743 seconds.
 
-Unit Tests H runs 40 benches with three workers. The 11.5 GB memory
+Unit Tests H runs 45 benches with three workers. The 11.5 GB memory
 budget schedules the 10 GB vector store bench alone. The lighter direct
 cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
-each total 5,138 seconds including setup and coverage uploads. The table
+each total 5,337 seconds including setup and coverage uploads. The table
 shows clean BRAM measurements and allowances. The new direct case
 allowances round up 2.2 times the longer of the standard and full
 coverage runs.
@@ -6457,6 +6473,11 @@ coverage runs.
 | `sdp_dist_ram_init` | 11.97 | 14.49 | 0.64 | 32 | 1.6 |
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
+| `x3_ecc_consumer` | 13.65 | 12.66 | 1.60 | 31 | 1.7 |
+| `x3_nic_gty_supervisor` | 12.99 | 13.19 | 1.54 | 30 | 1.7 |
+| `vcu118_nic_gty_supervisor` | 13.71 | 13.26 | 1.54 | 31 | 1.7 |
+| `x3_ecc_reader` | 18.64 | 18.35 | 1.60 | 42 | 1.7 |
+| `nic_pause_10g` | 51.15 | 81.81 | 2.05 | 180 | 2.2 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

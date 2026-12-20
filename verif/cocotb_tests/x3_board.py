@@ -269,6 +269,7 @@ class X3Board:
         self.init_low += int(not self.init.i_rst_n.value)
         self.reader_low += int(self.ecc.i_rst.value)
         count = len(self.accepted)
+        self.polls += int(self.cpu.i_ecc_poll.value)
         self._handshakes(divided)
         if not before.fabric:
             assert len(self.accepted) == count, "accepted a transfer in fabric reset"
@@ -285,8 +286,10 @@ class X3Board:
                 self.lock.value = 1
         await Timer(PERIOD_PS // 2 - 1, unit="ps")
         self.clk.value = 0
+        # Stub the registered consumer reset. Keep the reader's fabric
+        # reset independent even if calibration alone holds the CPU.
+        self.cpu.o_ecc_consumer_rst.value = int(not before.core)
         self.phase = (self.phase + 1) % 4
-        self.polls += int(self.cpu.i_ecc_poll.value)
         await Timer(1, unit="ps")
         assert not self.d.cpu_clk.value
         return replace(before, taken=tuple(self.accepted[count:]))
@@ -308,6 +311,7 @@ class X3Board:
             int(self.init.REGION_BYTES.value) == 256
             and int(self.ecc.POLL_CYCLES.value) == POLL
         )
+        self.cpu.o_ecc_consumer_rst.value = 1
         self.clk.value = 0
         if GTY:
             self.source.o_clk_div4.value = 0
@@ -377,7 +381,10 @@ class X3Board:
             and self.cpu.i_rst_n.value
             and self.d.jtag_aresetn.value
         )
-        assert self.reads[:3] == [ON_OFF, STATUS, COUNT]
+        # The port-only subsystem models programming reset through this edge.
+        assert self.reads == [ON_OFF] and self.polls == 0
+        await self.advance(8)
+        assert self.reads == [ON_OFF, STATUS, COUNT] and self.polls == 1
 
     async def loader_write(self, stall: str) -> None:
         """Start a loader write and hold exactly one of its two channels."""

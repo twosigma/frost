@@ -21,4 +21,5 @@
 -f $(ROOT)/hw/rtl/peripherals/peripherals.f
 
 # Top-level FROST integration module
+$(ROOT)/hw/rtl/ddr_axi_isolation.sv
 $(ROOT)/hw/rtl/frost.sv
