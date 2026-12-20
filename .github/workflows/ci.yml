@@ -143,12 +143,12 @@ jobs:
       full: ${{ steps.select.outputs.full }}
       main_run: ${{ steps.count.outputs.main_run }}
       main_lifetime: ${{ steps.count.outputs.main_lifetime }}
-      # False on a push to main whose count was not restored or could not be
-      # kept: the formal and synthesis jobs then prove everything and read and
-      # write no markers.
+      # A clean miss starts a new lifetime. Run 0 proves everything and can
+      # save markers for run 1. A failed lookup or an unconfirmed count
+      # disables both reading and writing markers.
       reuse: >-
         ${{ github.event_name != 'push' || (
-        steps.restore-count.outputs.cache-matched-key != '' &&
+        steps.restore-count.outcome == 'success' &&
         steps.count.outcome == 'success' &&
         steps.check-count.outputs.cache-hit == 'true') }}
     steps:
@@ -405,7 +405,6 @@ jobs:
           MODELS: ${{ toJSON(matrix.models) }}
           TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
           VERILATOR_VERSION: ${{ env.VERILATOR_VERSION }}
-          FROST_DDR_MODEL_SEED: rvv-${{ github.run_id }}
           FROST_VERILATOR_THREADS: "1"
         run: |
           key=$(python3 tests/ci_sim_models.py cache-key "$ARTIFACT" "$MODELS" "$TOOLS_ID")
@@ -425,7 +424,6 @@ jobs:
           TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
           CACHE_KEY: ${{ steps.model-cache-key.outputs.key }}
           CACHE_HIT: ${{ steps.model-cache.outputs.cache-hit }}
-          FROST_DDR_MODEL_SEED: rvv-${{ github.run_id }}
           FROST_SKIP_SUBMODULE_INIT: "1"
           FROST_VERILATOR_THREADS: "1"
         run: |
@@ -1970,6 +1968,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 355
             pytest_filter: "(((coherence_store_boundary and (bmc_amo_other_c2b or bmc_amo_other_home_state)) or (coherence_store_boundary and not (coherence_store_boundary_bmc_four or coherence_store_boundary_bmc_intervening or coherence_store_boundary_prove_intervening_fatal_sticky or amo or probe))) and not (test_formal[coherence_store_boundary_bmc_load_other] or test_formal[coherence_store_boundary_bmc_load_same] or test_formal[coherence_store_boundary_bmc_sc] or test_formal[coherence_store_boundary_cover_edges_same] or test_formal[coherence_store_boundary_cover_load] or test_formal[coherence_store_boundary_cover_old] or test_formal[coherence_store_boundary_cover_sc])) and not (test_formal[coherence_store_boundary_bmc_amo_other_home_state])"
+          - shard: Other tasks
+            memory_index: 48
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: "(((not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_head_admission or vec_issue_admission or vec_sector or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or tomasulo_wbuf or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or test_vec_store_walk_mutations or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)) and not (test_formal[store_wbuf_bmc_deep])) and not (test_formal[dma_fault_ or test_formal[store_link_history_ or test_formal[maintenance_production_cross_ or test_formal[vec_csr_ring_ or test_formal[vec_scalar_wrap_ or test_formal[fp_pipe_full_reuse_ or test_formal[rs_fold_delivery_ or test_formal[rs_mem_history_ or test_formal[rs_b2b_admission16_ or test_formal[rob_replay_history_ or store_wbuf_claim or nic_dma_equal or fv118_ or vec_hold_reuse or ma_request_cover)) and not (test_formal[store_wbuf_bmc] or test_formal[store_queue_bmc_trusted])"
           - shard: Coherence L1D 5b
             memory_index: 4
             workers: 1
@@ -2006,12 +2010,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 335
             pytest_filter: "(((coherent_hart_cache_production) or (coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_l1d_stream_free_nostore_bmc or coh_l1d_stream_outlier_prove) or (coh_hart_maint_free_owned_prove) or (coh_hart_maint_four_free_ or coh_hart_maint_owned_cover)) and not (test_formal[coherent_hart_cache_coh_hart_maint_free_owned_prove])) and not (test_formal[coherence_l1d_coh_l1d_stream_free_nostore_bmc])"
-          - shard: Other tasks
-            memory_index: 48
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: "(((not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_head_admission or vec_issue_admission or vec_sector or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or tomasulo_wbuf or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or test_vec_store_walk_mutations or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)) and not (test_formal[store_wbuf_bmc_deep])) and not (test_formal[dma_fault_ or test_formal[store_link_history_ or test_formal[maintenance_production_cross_ or test_formal[vec_csr_ring_ or test_formal[vec_scalar_wrap_ or test_formal[fp_pipe_full_reuse_ or test_formal[rs_fold_delivery_ or test_formal[rs_mem_history_ or test_formal[rs_b2b_admission16_ or test_formal[rob_replay_history_ or store_wbuf_claim or nic_dma_equal or fv118_ or vec_hold_reuse or ma_request_cover)) and not (test_formal[store_wbuf_bmc] or test_formal[store_queue_bmc_trusted])"
           - shard: Store boundary 2d
             memory_index: 7
             workers: 2
@@ -3465,13 +3463,20 @@ jobs:
             br2-dl-mmu-
             br2-dl-
 
+      - name: Read the pinned Buildroot revision
+        id: br2-key
+        run: |
+          revision=$(git rev-parse --verify HEAD:linux/buildroot)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
       - name: Cache Buildroot ccache (host and target package objects)
         uses: actions/cache@v6.1.0
         with:
           path: linux/ccache
-          key: br2-ccache-mmu-${{ hashFiles('Dockerfile', 'linux/buildroot-external/configs/**') }}-${{ github.sha }}
+          key: br2-ccache-mmu-${{ steps.br2-key.outputs.revision }}-${{ hashFiles('Dockerfile', 'linux/buildroot-external/**') }}
           restore-keys: |
-            br2-ccache-mmu-${{ hashFiles('Dockerfile', 'linux/buildroot-external/configs/**') }}-
+            br2-ccache-mmu-${{ steps.br2-key.outputs.revision }}-
+            br2-ccache-mmu-
 
       # Invalidate the package cache when the pin changes.
       - name: Cache the Debian kernel packages

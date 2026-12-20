@@ -1318,13 +1318,22 @@ def test_real_program_boot_count() -> None:
             real_program_runs(2, irq_cases=count)
 
 
+PROFILE_LIMITS = {
+    "rva23_u_exec": 500000,
+    "rva23_u_state": 600000,
+    "rva23_u_mem": 800000,
+    "rva23_u_edge": 1000000,
+}
+
+
+@pytest.mark.parametrize("key", PROFILE_LIMITS)
 def test_userspace_shard(
+    key: str,
     program_nodes: dict[str, str],
     real_program_shards: list[ProgramShard],
     budgets: dict[str, Any],
 ) -> None:
-    """Check collection, job ownership, clocks, reset count and shared model."""
-    key = "rva23_u_exec"
+    """Check ownership, clocks, reset count, shared model and measured headroom."""
     assert (
         program_nodes[key]
         == f"tests/test_run_cocotb.py::TestRealPrograms::test_real_program[{key}]".casefold()
@@ -1342,7 +1351,7 @@ def test_userspace_shard(
     )
     assert entry.verilator_extra_args.count("--assert") == 1
     assert dict(entry.extra_env) == {
-        "COCOTB_MAX_CYCLES": "500000",
+        "COCOTB_MAX_CYCLES": str(PROFILE_LIMITS[key]),
         "FROST_RVA23_SUITE": key,
     }
     measurement = next(
@@ -1354,14 +1363,17 @@ def test_userspace_shard(
             s for s in real_program_shards if s.tier == tier and key in s.selected
         )
         assert shard.name == "RVA23 privilege properties" and not shard.coverage
-        assert shard.workers == 3 and shard.timeout_minutes == 240
-        assert shard.cases == {"rva23_priv_test", "rva23_vm_test", key}
-        assert (
-            0
-            < measurement["clean_seconds"][tier]
-            <= measurement["measured_seconds"][tier]
-        )
-        assert measurement["clean_peak_bytes"][tier] > 0
-        assert limit >= ceil(
-            measurement["allowance_multiplier"] * measurement["measured_cycles"][tier]
+        assert shard.workers == 4 and shard.timeout_minutes == 240
+        assert shard.cases == {"rva23_priv_test", "rva23_vm_test", *PROFILE_LIMITS}
+        assert entry.required_cases == ("test_real_program",)
+        assert limit == PROFILE_LIMITS[key]
+        assert budgets["shard_planned_seconds"][tier][shard.name] < 8000
+        seconds = measurement["measured_seconds"][tier]
+        assert 0 < measurement["build_allowance_seconds"] < seconds
+        if key == "rva23_u_exec":
+            assert 0 < measurement["clean_seconds"][tier] <= seconds
+            assert measurement["clean_peak_bytes"][tier] > 0
+        cycles = measurement["measured_cycles"][tier]
+        assert cycles > 0 and limit >= ceil(
+            measurement["allowance_multiplier"] * cycles
         )

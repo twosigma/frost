@@ -14,7 +14,8 @@
  *    limitations under the License.
  */
 
-/* A probe ends at its first delegated trap. The S vector issues exactly
+/* By default a probe ends at its first delegated trap. Resumable probes
+ * use private S and M stacks and explicitly rearm xscratch for each xRET. The S vector issues exactly
  * one ECALL to M. Both frames live outside U mappings. No C runs on a
  * faulting stack. A second entry before recovery takes the failure path. */
     .text
@@ -40,6 +41,13 @@
     sd t0, 272(sp)
     csrr t0, \mode\()status
     sd t0, 280(sp)
+#ifdef RVA23_SUCCESSOR
+    sd zero, 0(sp)
+    li t1, 0xa5a5a5a5a5a5a5a5
+    .irp n,288,296,304,312,320,328
+    sd t1, \n(sp)
+    .endr
+#endif
     li t1, 0x6000
     and t1, t0, t1
     beqz t1, 1f
@@ -88,24 +96,50 @@ enter:
     csrs mstatus, t0
     lla t0, .Lsupervisor
     csrw mepc, t0
+#ifdef RVA23_SUCCESSOR
+    csrr t0, mstatus
+    lla t1, m_before
+    sd t0, 0(t1)
+#endif
     mret
 .Lsupervisor:
     lla t0, s_vector
     csrw stvec, t0
+#ifdef RVA23_SUCCESSOR
+    csrr t0, sstatus
+    lla t1, s_before
+    sd t0, 0(t1)
+#ifdef RVA23_RESUME_S
+    li t0, 2
+    beq a5, t0, initial_s
+#endif
+#endif
     bnez a5, .Ls_probe
     csrw sepc, a4
     lla ra, u_done
     li t0, 0x100000000
     add ra, ra, t0
-    li sp, 0x40002000
+#ifndef RVA23_STACK
+#define RVA23_STACK 0x40002000
+#endif
+    li sp, RVA23_STACK
+#ifdef RVA23_SUCCESSOR
+    mv t0,a3
+#endif
     sret
 .Ls_probe:
     lla ra, s_done
+#ifdef RVA23_SUCCESSOR
+    mv t0,a3
+#endif
     jr a4
 s_done:
     ebreak
 s_vector:
     capture s
+#ifdef RVA23_RESUME_S
+    j dispatch_s
+#endif
 return_m:
     ecall
 .Lrecursive:
@@ -114,6 +148,11 @@ return_m:
     j .
 m_vector:
     capture m
+#ifdef RVA23_RESUME_M
+    ld t0, 256(sp)
+    li t1, 9
+    bne t0, t1, dispatch_m
+#endif
     lla t0, .Lresume
     csrw mepc, t0
     li t0, 0x1800

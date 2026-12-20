@@ -4,9 +4,9 @@ cover
 
 [options]
 prove: mode prove
-prove: depth 4
+prove: depth 8
 cover: mode cover
-cover: depth 14
+cover: depth 24
 
 [engines]
 smtbmc boolector
@@ -18,8 +18,8 @@ script free_undefined.ys
 prep -top nic_reset_split_equiv -flatten
 ~cover: chformal -cover -remove
 opt_clean
-select -assert-count 24 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+select -assert-count 42 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 12 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/lib/cdc/cdc_sync.sv

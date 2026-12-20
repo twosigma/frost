@@ -1368,9 +1368,15 @@ def test_campaign_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
                 json.dumps(ci.result_manifest(folder, 128, mode, f"{i + 1}/2"))
             )
 
+    monkeypatch.setenv("FROST_DDR_MODEL_SEED", "rvv-1")
     write_manifests("complete")
     out = tmp_path / "out"
     assert ci.collect(tmp_path, out) == 0
+    # A shared executable can serve another seed, but its results cannot.
+    with monkeypatch.context() as patch:
+        patch.setenv("FROST_DDR_MODEL_SEED", "rvv-2")
+        assert ci.collect(tmp_path, out) == 1
+        assert "result manifest differs" in (out / "summary.md").read_text()
     monkeypatch.setattr(ci, "FORM_PLANS", ci.COMPLETE_PLANS)
     monkeypatch.setattr(ci, "FORMS_PER_WIDTH", 2)
     assert ci.collect(tmp_path, out, forms=True) == 1

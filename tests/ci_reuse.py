@@ -720,11 +720,10 @@ FORMAL_NODE = re.compile(
     r"^tests/test_run_formal\.py::TestFormalVerification::test_formal\[(.+)\]$"
 )
 RECORD_NAME = "formal-selection.json"
-# A CI job runs with an empty FROST_REUSE_DIR when the gate could not keep
-# the main-run count; it then neither reads nor writes markers.
+# The gate passes an empty FROST_REUSE_DIR if it cannot track main runs.
 REUSE_OFF = (
-    "Reuse is off: the main-run count was not restored or saved, so every check "
-    "is proved and no marker is read or written."
+    "Reuse is off because the gate could not verify the main-run count. "
+    "Every check is proved and no marker is read or written."
 )
 
 
