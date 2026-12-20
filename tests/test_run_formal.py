@@ -622,7 +622,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_prefetch_cover"): 1200,
     ("coherence_home", "coh_home_dispatch_cover"): 1800,
     ("coherence_home", "coh_home_fast_cover"): 600,
-    ("coherence_home", "coh_home_wb_prove"): 240,
+    ("coherence_home", "coh_home_wb_prove"): 900,
     ("coherence_home", "coh_home_wb_cover"): 900,
     ("coherence_home", "coh_home_victim_cover"): 180,
     ("coherence_home", "coh_home_error_cover"): 180,
@@ -6878,7 +6878,7 @@ SBY_TASKS = [
     ),
     (
         "coh_home_wb_prove",
-        "Detached victim ownership through B and forwarded sector bytes.",
+        "Four write-back owners, prefetch headroom and forwarded sector bytes.",
     ),
     ("coh_home_victim_cover", "Victim allocation, delayed B, and blocked refetch."),
     ("coh_home_error_cover", "Failed B preserves dirty victim ownership."),
@@ -8690,7 +8690,7 @@ SBY_TASKS = [
     ),
     (
         "coh_home_wb_cover",
-        "Reachability of coherence home writeback queue scenarios.",
+        "Four pending writes, prefetch allocation at two and throttling at three.",
     ),
     (
         "coh_ingress_cover",
@@ -12393,12 +12393,12 @@ HOME_TWIN_GATE_READS = (
 )
 HOME_TWIN_SMALL_PARAMS = (
     "chparam -set CACHE_BYTES 128 -set WAYS 1 -set ULTRA 0 -set COMPLETIONS 2 "
-    "-set RESULTS 2 -set FILLS 2 -set PREFETCH_SLOTS 0 coherence_home"
+    "-set RESULTS 2 -set FILLS 2 -set PREFETCH_SLOTS 0 -set NUM_WB 2 coherence_home"
 )
 HOME_TWIN_FOUR_PARAMS = (
     "chparam -set CACHE_BYTES 1024 -set WAYS 4 -set ULTRA 1 -set COMPLETIONS 4 "
     "-set RESULTS 3 -set FILLS 3 -set PREFETCH_RESERVE 1 -set PREFETCH_SLOTS 0 "
-    "coherence_home"
+    "-set NUM_WB 2 coherence_home"
 )
 L1D_TWIN_GOLD_READS = (
     "read -sv -D SYNTHESIS cache_perf_pkg.sv coherence_pkg.sv",
@@ -13739,6 +13739,22 @@ def test_pm_mode_select_ddr36_define_value(tmp_path: Path) -> None:
         match=r"pm_mode_select:bmc_ddr36: define inputs differ.*BYTES=36.*BYTES=35",
     ):
         runner.run_formal(target, task)
+
+
+def test_home_writeback_geometry() -> None:
+    """Keep the four-way ownership proof and its driven reachability checks together."""
+    sby = Path(__file__).resolve().parents[1] / FORMAL_DIR / "coherence_home.sby"
+    source = sby_config.source(sby)
+    for task in ("coh_home_wb_prove", "coh_home_wb_cover"):
+        script = [" ".join(cmd) for cmd in source.task(task).commands(sby.parent)]
+        assert "select -assert-count 107 t:$check r:FLAVOR=assert %i" in script
+        if task == "coh_home_wb_prove":
+            assert any("-set WAYS 4 -set NUM_WB 4" in cmd for cmd in script)
+            assert "prep -flatten -top coherence_home" in script
+        else:
+            assert "chparam -set WB4 1 coherence_home_harness" in script
+            assert "prep -flatten -top coherence_home_harness" in script
+            assert "select -assert-count 7 t:$check r:FLAVOR=cover %i" in script
 
 
 def test_home_control_ultra_fast_d_bmc_parameters() -> None:
@@ -17492,7 +17508,7 @@ def test_home_twin_snapshot_budget() -> None:
             geometry = (
                 "chparam -set CACHE_BYTES 1024 -set WAYS 4 -set ULTRA 1 "
                 "-set COMPLETIONS 4 -set RESULTS 3 -set FILLS 3 "
-                "-set PREFETCH_RESERVE 1 -set PREFETCH_SLOTS 0 coherence_home"
+                "-set PREFETCH_RESERVE 1 -set PREFETCH_SLOTS 0 -set NUM_WB 2 coherence_home"
             )
             assert script.count(geometry) == 2
 

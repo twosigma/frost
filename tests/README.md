@@ -742,8 +742,11 @@ must restore the original streaming preference. Prefetch
 cases check the completion slots
 kept for prefetches, the no-fill flag, prefetch fills, the fill reserve and
 the last way and write-back slot, and PutM and replacement beside live
-prefetches; the cluster bench runs prefetches through its agent port. They
-run in the unit shard. The program shards
+prefetches. Clean and dirty recalls, hits, invalid-way fills and a demand
+eviction share a window with delayed write responses returned in reverse
+order. Data and instruction streams each hold an offer through write-back
+pressure and resume after a response. The cluster bench runs prefetches
+through its agent port. These tests run in the unit shard. The program shards
 exercise the coherent hierarchy in both memory configurations. Whole-L1D
 maintenance is active in simulation. Synthesis checks cover both line sizes
 at 32-bit and 56-bit physical widths. A four-way L1D geometry check
@@ -791,7 +794,7 @@ independently, and cut admission waits zero to three stalled edges.
 `coherence_home_store_progress` uses one hart's L1D and DMA with the four-way
 128 KiB L1D and four-way 2 MiB home. It requires all eight home fills and
 eight store records to be occupied alongside three borrowed store endpoints
-and two dirty evictions. Three DMA reads seat behind borrowed stores while
+and four dirty evictions. Three DMA reads seat behind borrowed stores while
 other DMA misses compete for fills. A resident word load must pass the
 buffered write to the other word of its doubleword. Its dependent masked
 write combines while the store buffer is full, and a load of both words

@@ -6168,7 +6168,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GHOME_FAST_TAG_LAUNCH=1",
             "-GLINE_BYTES=64",
         ),
-        description="Borrowed stores, dirty evictions and disjoint-word read-modify-write at full home occupancy",
+        description="Borrowed stores, four dirty evictions and disjoint-word read-modify-write at full home occupancy",
     ),
     **{
         f"coherence_home_progress{suffix}": CocotbRunConfig(
@@ -6648,7 +6648,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_prefetch_test_harness",
         description=(
             "Prefetch identities held at C and U, errors, demand joins, PutM, "
-            "vector read training, instruction streams and DMA responses before C/U"
+            "vector read training, instruction streams, write-back throttling "
+            "and DMA responses before C/U"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -6683,8 +6684,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Independent completions, parallel way reads, dispatch-cycle lookup "
             "offers, dirty recalls across hashed collisions, way pins, victim locks, "
-            "prefetches, grants forwarded from fills, CMO ordering between DMA "
-            "readers, and streaming placement under overlapping sector pins"
+            "prefetches under four-slot write-back pressure, grants forwarded from "
+            "fills, CMO ordering between DMA readers, and streaming placement "
+            "under overlapping sector pins"
         ),
         verilator_extra_args=(
             "--assert",

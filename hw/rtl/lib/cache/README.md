@@ -1385,8 +1385,8 @@ its line until the destination is installed. Clean S and L0 copies
 may outlive an L2 replacement. Replacement recalls every victim sector
 without a directory hint, merges dirty replies, and freezes the complete
 victim image before reusing its row. A valid victim reserves one of the
-`L2_NUM_WB` (two by default) writeback slots before its first recall. Detached
-writes use memory IDs `16` through `16 + L2_NUM_WB - 1` (16 and 17 by default).
+`L2_NUM_WB` (four by default) writeback slots before its first recall. Detached
+writes use memory IDs `16` through `16 + L2_NUM_WB - 1` (16 through 19 by default).
 The physical address stays locked until
 a successful memory B response. A failed fill cannot expose the detached
 victim tag. Grants pin their destination through C and U. An absorbed PutM
@@ -1558,7 +1558,12 @@ same L2 line does not advance a stream. Two consecutive L2 lines confirm a
 stream. The table requests up to `L2_PREFETCH_DISTANCE` (8) lines after its
 last line, never past that line's 4 KiB page, each line once while the entry
 holds the stream. The tables load new requests only while the home reports
-room for a prefetch fill.
+room. This registered hint requires more than `PREFETCH_RESERVE` free fills
+and, when the home has multiple write-back slots, at least two free slots
+on the previous cycle. It can defer hits and cold misses too. Loaded offers
+keep their addresses and identities, and the home checks allocation at lookup.
+A lower count of prefetches declined for write-back pressure can therefore
+reflect fewer offers reaching the home.
 
 The instruction table enables `IGNORE_BACKWARD`. A refill up to
 `2 * L2_PREFETCH_DISTANCE - 1` lines behind an entry's last line in the

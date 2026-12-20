@@ -6,8 +6,9 @@
  * trained on the home's registered copy of its D acceptance. Hart 0's GetS,
  * GetM and sampled vector DMARead requests train the data table, hits included.
  * Its ReadOnce.IF refills train the instruction table (IF_STREAMS entries, none
- * when zero). Both tables load new requests only while i_room reports room
- * for a prefetch fill. Each predicted line uses source 3, class 3 and one
+ * when zero). Both tables use the home's registered fill and write-back
+ * headroom to pause new predictions. Already loaded offers keep their
+ * identities and proceed to lookup. Each uses source 3, class 3 and one
  * coherence_request_endpoint: the data table owns identities 0 to
  * MAX_INFLIGHT - 1, the instruction table the next IF_INFLIGHT.
  *

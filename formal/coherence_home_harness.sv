@@ -16,17 +16,21 @@
 
 `include "coherence_types.svh"
 
-// Three writes visit two conflicting lines while a victim response is delayed.
+// The two-slot case revisits a victim while B is delayed. The four-slot
+// case keeps every B pending through the last demand eviction.
 module coherence_home_harness #(
-    parameter bit FAIL_B = 1'b0
+    parameter bit FAIL_B = 1'b0,
+    parameter bit WB4 = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst
 );
   `FROST_COHERENCE_TYPES(32)
   logic past_valid = 1'b0;
-  logic [1:0] number_q;
+  logic [3:0] number_q;
+  logic write_stalled_q, mem_ready;
   logic live_q, d_ready, p_valid, r_valid, r_ready, g_valid, c_valid, c_ready, u_valid;
+  wire offer = !live_q && number_q < (WB4 ? 10 : 3);
   coh_d_t demand;
   coh_p_t probe;
   coh_r_t reply;
@@ -43,24 +47,46 @@ module coherence_home_harness #(
     demand.q.port_class = 3;
     demand.addr = number_q == 1 ? 32'd128 : 32'd0;
     demand.mask = '1;
-    response_valid = read_pending || b_pending && b_age == 50;
+    if (WB4) begin
+      // Exercise a forwarded upper sector and a zero fill in set one.
+      // In set zero, write six distinct lines to fill the four ways and
+      // detach two dirty victims. A prefetch takes the third slot and a
+      // demand takes the fourth. The 1 KiB stride skips the folded bit.
+      demand.addr = {18'b0, number_q, 10'b0};
+      demand.size = 3'd5;
+      if (number_q < 2) begin
+        demand.q = '0;
+        demand.size = 3'd3;
+        demand.mask = '0;
+        demand.addr[6] = 1'b1;
+        demand.addr[5] = number_q == 0;
+        demand.opcode = number_q == 0 ? coherence_pkg::GetS : coherence_pkg::GetMZero;
+      end else if (number_q == 8) begin
+        demand.opcode = coherence_pkg::Prefetch;
+        demand.q.src = 3;
+        demand.mask = '0;
+      end else demand.wdata = '1;
+    end
+    mem_ready = !WB4 || !mem_write || write_stalled_q;
+    response_valid = read_pending || (!WB4 && b_pending && b_age == 50);
     response_id = read_pending ? read_id : b_id;
     response_error = !read_pending && FAIL_B;
   end
   coherence_home #(
+      .NUM_WB(WB4 ? 4 : 2),
       .COMPLETIONS(2),
       .RESULTS(2),
       .PREFETCH_SLOTS(0),
       .FILLS(2),
-      .LINE_BYTES(32),
-      .CACHE_BYTES(64),
-      .WAYS(1),
+      .LINE_BYTES(WB4 ? 64 : 32),
+      .CACHE_BYTES(WB4 ? 512 : 64),
+      .WAYS(WB4 ? 4 : 1),
       .ULTRA(0)
   ) home (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_fatal_stop(1'b0),
-      .i_d_valid(!live_q && number_q < 3),
+      .i_d_valid(offer),
       .o_d_ready(d_ready),
       .i_d(demand),
       .i_fast_valid(1'b0),
@@ -93,7 +119,7 @@ module coherence_home_harness #(
       .o_accepted_q(),
       .o_accepted_addr(),
       .o_mem_req_valid(mem_valid),
-      .i_mem_req_ready(1'b1),
+      .i_mem_req_ready(mem_ready),
       .o_mem_req_write(mem_write),
       .o_mem_req_addr(),
       .o_mem_req_data(),
@@ -101,7 +127,7 @@ module coherence_home_harness #(
       .o_mem_req_id(mem_id),
       .i_mem_resp_valid(response_valid),
       .i_mem_resp_id(response_id),
-      .i_mem_resp_data('0),
+      .i_mem_resp_data({(WB4 ? 512 : 256) {WB4}}),
       .i_mem_resp_error(response_error),
       .o_fatal(),
       .o_fatal_addr()
@@ -113,6 +139,7 @@ module coherence_home_harness #(
       else assume (!i_rst);
     if (i_rst) begin
       number_q <= 0;
+      write_stalled_q <= 0;
       live_q <= 0;
       r_valid <= 0;
       reply <= '0;
@@ -123,7 +150,8 @@ module coherence_home_harness #(
       b_id <= 0;
       b_age <= 0;
     end else begin
-      if (!live_q && number_q < 3 && d_ready) live_q <= 1;
+      if (offer && d_ready) live_q <= 1;
+      write_stalled_q <= mem_valid && !mem_ready;
       if (u_valid) begin
         live_q   <= 0;
         number_q <= number_q + 1'b1;
@@ -142,12 +170,12 @@ module coherence_home_harness #(
         completion.tid <= grant.tid;
         completion.addr <= grant.addr;
         completion.status <= coherence_pkg::Consumed;
-        completion.write_done <= 1;
+        completion.write_done <= !WB4 || (number_q != 0 && number_q != 8);
       end
       if (c_valid && c_ready) c_valid <= 0;
       read_pending <= mem_valid && !mem_write;
       if (mem_valid && !mem_write) read_id <= mem_id;
-      if (mem_valid && mem_write) begin
+      if (!WB4 && mem_valid && mem_write) begin
         b_pending <= 1;
         b_id <= mem_id;
         b_age <= 0;

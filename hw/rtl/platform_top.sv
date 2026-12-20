@@ -54,7 +54,7 @@ module platform_top #(
     // for demand misses.
     parameter int unsigned L1D_NUM_MSHR = 8,
     parameter int unsigned L2_NUM_MSHR = 8,
-    parameter int unsigned L2_NUM_WB = 2,
+    parameter int unsigned L2_NUM_WB = 4,
     // Waiter settings have no effect on the coherent home. L2_PREFETCH
     // builds its prefetch agent, which reads up to L2_PREFETCH_DISTANCE lines
     // ahead of the hart's data and instruction streams, with
