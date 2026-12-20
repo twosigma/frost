@@ -1,0 +1,127 @@
+{
+  "type": "object",
+  "properties": {
+    "format": {
+      "const": 2
+    },
+    "action": {
+      "enum": [
+        "discover",
+        "verify"
+      ]
+    },
+    "case": {
+      "type": "string",
+      "minLength": 1
+    },
+    "approval": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "map_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "exits": {
+      "type": "object",
+      "properties": {
+        "plan": {
+          "const": 0
+        },
+        "launcher": {
+          "const": 0
+        },
+        "tool": {
+          "const": 0
+        },
+        "extraction": {
+          "const": 0
+        }
+      },
+      "required": [
+        "plan",
+        "launcher",
+        "tool",
+        "extraction"
+      ],
+      "additionalProperties": false
+    },
+    "stages": {
+      "type": "object",
+      "properties": {
+        "synth": {
+          "type": "object",
+          "properties": {
+            "clean": {
+              "type": "boolean"
+            },
+            "stable": {
+              "type": "object",
+              "minProperties": 1
+            },
+            "summary": {
+              "type": "object",
+              "minProperties": 1
+            }
+          },
+          "required": [
+            "clean",
+            "stable",
+            "summary"
+          ],
+          "additionalProperties": false
+        },
+        "mapped": {
+          "type": "object",
+          "properties": {
+            "clean": {
+              "type": "boolean"
+            },
+            "stable": {
+              "type": "object",
+              "minProperties": 1
+            },
+            "summary": {
+              "type": "object",
+              "minProperties": 1
+            }
+          },
+          "required": [
+            "clean",
+            "stable",
+            "summary"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "synth",
+        "mapped"
+      ],
+      "additionalProperties": false
+    },
+    "outputs": {
+      "type": "object",
+      "minProperties": 1
+    }
+  },
+  "required": [
+    "format",
+    "action",
+    "case",
+    "approval",
+    "map_id",
+    "exits",
+    "stages",
+    "outputs"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

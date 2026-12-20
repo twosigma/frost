@@ -2275,8 +2275,9 @@ packing functions in `sw/common/generate_imem_predecode_init.py`, including
 the scalar metadata copies and the SRAM tiles. The image load does not repeat
 on warm reset.
 
-System simulations start with Verilator runtime assertions disabled before
-the first HDL evaluation. The shared bench enables them after eighteen SoC
+The cocotb Makefile passes `--assert` to Verilator for every toplevel.
+Only `frost` starts with runtime assertions disabled before the first HDL
+evaluation (`+verilator+noassert`). The shared bench enables them after eighteen SoC
 clock edges and the driven cold-reset pulse's four CPU edges. The CPU wait
 also covers a slow or delayed CPU clock. A local reset register's random
 initial value cannot enable the checks. Runtime `$error` diagnostics are
@@ -3442,10 +3443,12 @@ Makefile, `main.cpp`, `coremark_report.h`, `frost_native.vlt`, the DPI glue in
 supply the build recipe, C++ harness, CoreMark report parser, signal visibility,
 assertion control, and multithreaded mtask ID normalization. Build and
 consume artifacts in the pinned frost image.
-`FROST_DDR_MODEL_SEED` selects the system bench's repeatable latency, jitter
-and reordering settings in both backends. The additional channel phases,
-stalls and response scheduling below apply to cocotb. Give every shard the build job's
-DDR settings. Native simulations use synchronous clocks and a cold reset.
+`FROST_DDR_MODEL_SEED` selects repeatable latency, jitter and reordering
+at launch in both backends. The native RVV build can serve different seeds.
+An explicit `DDR_MODEL_LATENCY` also sets the compiled default, so it must
+match between build and use. Only cocotb uses the additional channel phases,
+stalls and response scheduling. Native simulations use synchronous clocks
+and a cold reset.
 
 Native counts through the marker and observes 32 more cycles within the
 limit to catch an immediate failure. A pass requires a fresh binary CPU
@@ -3626,9 +3629,9 @@ the DDR seed and local command. After the image expires, check out the tested
 commit and run that command. Each failed or unfinished program has a command
 with `--test NAME` for its exact split.
 
-A successful run writes `manifest.json` with the width, mode, part and
+A successful run writes `manifest.json` with the width, mode, part, DDR seed and
 SHA-256 of the summary, selected names, results, simulator manifest and suite
-log. CI checks those files before packing them once into
+log. CI checks the seed and those files before packing them once into
 `rvv-v<width>-<job-index>.zip`. A failed or interrupted simulation keeps its
 verdict and publishes available diagnostics, including failure logs. The
 upload remains required on every non-cancelled job.
@@ -5466,7 +5469,9 @@ L2 set walk. `frost_reset_release` checks the reset synchronizers and their
 consumer edges, then runs a cached load from BRAM firmware. Its L2 monitor
 starts at the synchronized platform reset assertion and checks one walk.
 The `frost_reset_release_hw_init` variant checks all 8,192 L2 sets and
-covers the load reaching the home during the walk.
+covers the load reaching the home during the walk. Both benches arm RTL
+assertions while L2 is still in reset, immediately before releasing the DDR
+and system reset inputs, and check that they remain armed after the load.
 The hardware-initialization keys are CLI-only because each needs a separate
 full-platform or full-system build. They log initialization cycles and
 request offers observed during the walk.
@@ -6522,16 +6527,15 @@ one; a missed input is bounded three ways:
   of `main` runs). A canary that fails fails its job, names the run that wrote
   the marker, and removes the marker.
 - **Every tenth `main` run.** The gate job counts pushes to `main` in the
-  Actions cache (a rerun keeps its run's count). When no earlier count is
-  restored or the count cannot be kept, the gate still succeeds and the run
-  turns reuse off: every task and target is proved, no marker is read or
-  written, and each job's summary says so. A marker records the count of the
-  run that wrote it, and a `main` run reuses only markers of its own block of
-  ten counts written at or before its own count, while the first run of each
-  block reuses nothing, so whatever that run did not finish stays due in the
-  next runs: a stale pass is reported by at most nine consecutive `main` runs.
-  A lost count starts again at 0 with a new lifetime (the run that restarted
-  it); markers of an earlier lifetime are not reused.
+  Actions cache. A rerun keeps its count. A successful lookup with no match
+  starts a new lifetime at count 0. That run proves everything and saves
+  fresh passes for run 1 once the gate confirms the count was saved. If the
+  lookup fails or the gate cannot verify the count, the gate still succeeds
+  and each job reports that it proves every check without reading or writing
+  markers. Within a lifetime, a `main` run reuses only markers from its own
+  block of ten counts written at or before its count. The first run of each
+  block reuses nothing. Unfinished checks stay due, so a stale pass can be
+  reported by at most nine consecutive `main` runs.
 - **Forcing.** Start a full manual CI run on a branch with `reprove`
   set, or push to `main` a head commit that contains `[reprove]` (a pull
   request's commits do not carry it to the run). Changing `SALT` in
