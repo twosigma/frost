@@ -1004,6 +1004,18 @@ LOCAL_FORMAL_TARGETS.extend(
             "Delayed zero and serial pass-through responses, errors and high address aliases",
         ),
         FormalTarget(
+            "coherence_l1d_overlap.sby",
+            "Masked L1D write retirement, set exclusion and independent lookup dispatch",
+            tasks=(
+                "overlap_array_prove",
+                "overlap_array_cover",
+                "overlap_bytes_bmc",
+                "overlap_l1d_prove",
+                "overlap_l1d_cover",
+                "overlap_trace_bmc",
+            ),
+        ),
+        FormalTarget(
             "coherence_l1d_boundary.sby",
             "CPU protocol triggers at a single L1D endpoint",
             tasks=("cover", "cover_sc_pressure"),
@@ -1711,6 +1723,7 @@ FORMAL_TARGETS = [
             "coh_idle_select_stream_prove",
             "coh_idle_phase_prove",
             "coh_idle_phase_stream_prove",
+            "coh_idle_phase_stream_serial_prove",
             "coh_read_kind_prove",
             "coh_array_reply_prove",
             "coh_array_reply4_prove",
@@ -2971,10 +2984,11 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_lmul_legality_equiv.sby",
-        "Vector arithmetic legality, including FP and cryptographic element groups at each vector length, equals the reference "
-        "for every vtype and instruction; dispatch applies it with the VTOX and "
-        "nonzero-vstart rules. The registered legality and restart classes match "
-        "the current queue head whenever it is ready",
+        "Vector arithmetic legality, including FP, cryptographic element groups and "
+        "packed dot bounds at each vector length, matches the reference for every "
+        "vtype and instruction. Dispatch applies the VTOX and restart rules. "
+        "Registered legality and restart classes match the ready queue head "
+        "using the sampled restart index for packed dots",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
@@ -3778,6 +3792,11 @@ FORMAL_TARGETS = [
             "cover_defer",
             "bmc_256_defer",
         ),
+    ),
+    FormalTarget(
+        "lq_l0_store_update.sby",
+        "Every L0 hit of a cached dword returns its newest value while cached stores "
+        "update the L0 before the L1D installs them, across coherent cuts and external writes",
     ),
     FormalTarget(
         "backing_btb.sby",
@@ -6412,6 +6431,30 @@ SBY_TASKS = [
         "lookup_stream_prove",
         "L1D lookup address selected last by head readiness equals the reference, eight slots, streaming.",
     ),
+    (
+        "overlap_array_prove",
+        "Prove set exclusion, physical read addresses and exactly one completion per write.",
+    ),
+    (
+        "overlap_array_cover",
+        "Reach a concurrent lookup, port and hint conflicts, tag-only completion and reset.",
+    ),
+    (
+        "overlap_bytes_bmc",
+        "Check a symbolic byte and both tag copies with overlapping requests.",
+    ),
+    (
+        "overlap_l1d_prove",
+        "Prove L1D write ownership and the successor handoff across the write tail.",
+    ),
+    (
+        "overlap_l1d_cover",
+        "Reach different-set grant dispatch and same-set blocking with two load endpoints.",
+    ),
+    (
+        "overlap_trace_bmc",
+        "Check both grant schedules through completion under response backpressure.",
+    ),
     ("coh_array_select_prove", "Conditional data selection with one way."),
     ("coh_array_select4_prove", "Conditional data selection with four ways."),
     ("coh_array_select56_prove", "Conditional data selection at 56 address bits."),
@@ -6607,7 +6650,11 @@ SBY_TASKS = [
     ),
     (
         "coh_idle_phase_stream_prove",
-        "Idle phase and endpoint-zero install class with stream endpoints.",
+        "Idle phase and endpoint-zero install class with stream endpoints through any fatal stop.",
+    ),
+    (
+        "coh_idle_phase_stream_serial_prove",
+        "Serial stream Idle phase and endpoint-zero install class with arbitrary inputs.",
     ),
     ("coh_read_kind_prove", "Per-slot read kinds equal buffered allocation payloads."),
     ("coh_array_reply_prove", "Registered response indication with block RAM."),
@@ -11704,11 +11751,14 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         },
     ),
     "coherence_l1d_twin": (
-        "the two autoname passes pair free cells before equiv_simple, which reads undefined bits as zero",
+        "pair free cells and name the read-flag terms in both forms "
+        "before equiv_simple reads undefined bits as zero",
         {
             "l1d_twin_single l1d_twin_multi l1d_twin_stream l1d_twin_line32": [
                 "autoname t:$anyseq",
+                "autoname n:$*coherence_read_flags.sv*",
                 "autoname t:$anyseq",
+                "autoname n:$*coherence_read_flags.sv*",
                 "equiv_simple",
             ],
         },
@@ -11722,7 +11772,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_read_capture": (
         "converted together with coherence_l1d, in its own commit",
         {
-            "coh_read_capture_prove coh_read_capture_stream_prove coh_idle_select_prove coh_idle_select_stream_prove coh_idle_phase_prove coh_idle_phase_stream_prove coh_read_kind_prove coh_array_reply_prove coh_array_reply4_prove coh_array_reply_uram_prove coh_array_reply4_uram_prove": [
+            "coh_read_capture_prove coh_read_capture_stream_prove coh_idle_select_prove coh_idle_select_stream_prove coh_idle_phase_prove coh_idle_phase_stream_prove coh_idle_phase_stream_serial_prove coh_read_kind_prove coh_array_reply_prove coh_array_reply4_prove coh_array_reply_uram_prove coh_array_reply4_uram_prove": [
                 "memory_map"
             ],
         },
@@ -12417,6 +12467,11 @@ DBQ_TWIN_PARAMETERS = (
     "chparam -set WIDTH 8 -set SHADOW_WIDTH 3 -set SPLIT_SHADOW_STALL 1 "
     "-set STALL_LATE_COPIES 4 decoded_bundle_queue"
 )
+L1D_READ_FLAG_POINTS = (
+    "select -assert-min 1 w:$*coherence_read_flags.sv*",
+    "select -assert-none n:$*coherence_read_flags.sv* t:$anyseq %i",
+    "autoname n:$*coherence_read_flags.sv*",
+)
 HIDE_FUNC_AND_LOOP_TEMPS = ("w:*$func$*", "w:*$fordecl_block$*")
 HOME_ENGINE_TWIN_GOLD = (
     "read -sv -D SYNTHESIS coherence_pkg.sv coherence_home_engine.sv",
@@ -12885,8 +12940,8 @@ TWIN_COMPARISONS = {
         ),
         registers=466,
         clock="i_clk",
-        gold_only_free=220,
-        gate_only_free=220,
+        gold_only_free=190,
+        gate_only_free=190,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("fp_engine_twin", "fp_engine_twin"): TwinComparison(
@@ -12955,7 +13010,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=238,
-        all_points=34174,
+        all_points=34680,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12967,18 +13022,19 @@ TWIN_COMPARISONS = {
         ),
         registers=674,
         clock="i_clk",
-        paired_free=550,
+        paired_free=552,
         gold_only_free=57,
-        gate_only_free=155,
+        gate_only_free=158,
         equiv_free=60,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
-        primitive_points=241,
-        all_points=44042,
+        primitive_points=242,
+        all_points=44534,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12988,20 +13044,21 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=714,
+        registers=730,
         clock="i_clk",
-        paired_free=567,
-        gold_only_free=53,
-        gate_only_free=151,
+        paired_free=568,
+        gold_only_free=55,
+        gate_only_free=157,
         equiv_free=48,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
-        primitive_points=243,
-        all_points=68420,
+        primitive_points=244,
+        all_points=68913,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -13011,20 +13068,21 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=841,
+        registers=856,
         clock="i_clk",
-        paired_free=620,
-        gold_only_free=56,
-        gate_only_free=154,
+        paired_free=621,
+        gold_only_free=58,
+        gate_only_free=160,
         equiv_free=7,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
-        primitive_points=243,
-        all_points=68374,
+        primitive_points=244,
+        all_points=68867,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -13034,13 +13092,14 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=831,
+        registers=846,
         clock="i_clk",
-        paired_free=620,
-        gold_only_free=56,
-        gate_only_free=154,
+        paired_free=621,
+        gold_only_free=58,
+        gate_only_free=160,
         equiv_free=7,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
@@ -15322,8 +15381,8 @@ DONT_CARE_MUTATIONS: list[tuple[str, str, tuple[tuple[str, str], ...]]] = [
         "dmmu_twin",
         (
             (
-                "select -assert-count 220 t:$anyseq\nrename -top gold\n",
-                "select -assert-count 220 t:$anyseq\nsetundef -one\nrename -top gold\n",
+                "select -assert-count 190 t:$anyseq\nrename -top gold\n",
+                "select -assert-count 190 t:$anyseq\nsetundef -one\nrename -top gold\n",
             ),
         ),
     ),
@@ -15567,6 +15626,27 @@ DONT_CARE_MUTATIONS: list[tuple[str, str, tuple[tuple[str, str], ...]]] = [
         "flag",
         "decoded_bundle_queue_twin",
         (("autoname t:$anyseq\nrename -top gold", "autoname\nrename -top gold"),),
+    ),
+    # Reject a wider read-flag selection or a second pass on the same form.
+    (
+        "flag",
+        "coherence_l1d_twin",
+        (
+            (
+                "autoname n:$*coherence_read_flags.sv*\nrename -top gold",
+                "autoname n:$*\nrename -top gold",
+            ),
+        ),
+    ),
+    (
+        "flag",
+        "coherence_l1d_twin",
+        (
+            (
+                "rename -top gate\n",
+                "autoname n:$*coherence_read_flags.sv*\nrename -top gate\n",
+            ),
+        ),
     ),
     # A further command in pinned tasks of a file with an open entry.
     (

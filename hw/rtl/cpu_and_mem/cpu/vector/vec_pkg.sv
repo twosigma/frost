@@ -67,13 +67,18 @@ package vec_pkg;
   // Multiply lane operations. x and y are the multiplicand elements and z
   // the addend; the sequencer picks them from vs1, vs2 and vd (vmacc and
   // vmadd differ only in that choice).
-  typedef enum logic [2:0] {
-    VM_MUL    = 3'd0,  // low SEW bits of x * y
-    VM_MULH   = 3'd1,  // high SEW bits, signed x signed
-    VM_MULHU  = 3'd2,  // high SEW bits, unsigned x unsigned
-    VM_MULHSU = 3'd3,  // high SEW bits, signed x x unsigned y
-    VM_MACC   = 3'd4,  // low SEW bits of z + x * y
-    VM_NMSAC  = 3'd5   // low SEW bits of z - x * y
+  typedef enum logic [3:0] {
+    VM_MUL    = 4'd0,  // low SEW bits of x * y
+    VM_MULH   = 4'd1,  // high SEW bits, signed x signed
+    VM_MULHU  = 4'd2,  // high SEW bits, unsigned x unsigned
+    VM_MULHSU = 4'd3,  // high SEW bits, signed x x unsigned y
+    VM_MACC   = 4'd4,  // low SEW bits of z + x * y
+    VM_NMSAC  = 4'd5,  // low SEW bits of z - x * y
+    // Packed dot controls: bits 1 and 0 sign-extend x and y respectively.
+    VM_DOT_UU = 4'b1000,
+    VM_DOT_US = 4'b1001,
+    VM_DOT_SU = 4'b1010,
+    VM_DOT_SS = 4'b1011
   } mul_op_e;
 
   // Mask unit operations. The logical ones combine two mask registers bit by
