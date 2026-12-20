@@ -3225,8 +3225,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_vrf_read_arbiter.sby",
-        "Shared VRF read ownership with cycle-exact retention equivalence and retired-store priority; "
-        "watched-byte capture against the production VRF at every supported vector length",
+        "Shared VRF read ownership, retention equivalence, retired-store priority, equal-address "
+        "reads across all five ports and watched-byte capture at every supported vector length",
         tasks=(
             "port4_control_prove",
             "port4_bmc_v128",
@@ -7696,14 +7696,23 @@ SBY_TASKS = [
     ("vscalar_younger_cover", "Younger vector LQ/SQ and VMT boundary reachability."),
     (
         "port4_control_prove",
-        "Shared VRF read grant, unrestricted recurrence equivalence and synchronous capture control_prove.",
+        "Shared VRF grants, unrestricted recurrence equivalence and all ten equal-address read pairs.",
     ),
     ("port4_bmc_v128", "Shared VRF read grant and synchronous capture bmc_v128."),
-    ("port4_cover_v128", "Shared VRF read grant and synchronous capture cover_v128."),
+    (
+        "port4_cover_v128",
+        "VRF grants and capture at VLEN 128, plus unwritten read aliases.",
+    ),
     ("port4_bmc_v256", "Shared VRF read grant and synchronous capture bmc_v256."),
-    ("port4_cover_v256", "Shared VRF read grant and synchronous capture cover_v256."),
+    (
+        "port4_cover_v256",
+        "VRF grants and capture at VLEN 256, plus unwritten read aliases.",
+    ),
     ("port4_bmc_v512", "Shared VRF read grant and synchronous capture bmc_v512."),
-    ("port4_cover_v512", "Shared VRF read grant and synchronous capture cover_v512."),
+    (
+        "port4_cover_v512",
+        "VRF grants and capture at VLEN 512, plus unwritten read aliases.",
+    ),
     ("bounds_prove_v128", "Ordinary-span bounds prove at VLEN 128."),
     ("bounds_cover_v128", "Ordinary-span bounds cover at VLEN 128."),
     ("bounds_prove_v256", "Ordinary-span bounds prove at VLEN 256."),

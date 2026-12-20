@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Back-to-back split-issue (SPLIT_ISSUE=1) checks for vec_engine.
+"""First-use and back-to-back split-issue (SPLIT_ISSUE=1) checks for vec_engine.
 
 Drives vec_engine the same way vec_unit does: group-ALU instructions issue on
 the first cycle o_grp_ready is high without waiting for o_idle, exercising the
@@ -304,12 +304,15 @@ def read_mask(op: EngineOp) -> int:
     return mask
 
 
-async def reset_and_load(dut: Any, vlen: int, rng: random.Random) -> Model:
-    """Reset vec_engine and populate all 32 vector registers with random values."""
+async def reset_engine(dut: Any) -> None:
+    """Reset the engine without initializing the vector register file."""
     for sig in (
         "i_valid",
         "i_int_valid",
         "i_fp_valid",
+        "i_fp_prepare",
+        "i_frm",
+        "i_vxrm",
         "i_crypto_valid",
         "i_insn",
         "i_vsew",
@@ -331,6 +334,10 @@ async def reset_and_load(dut: Any, vlen: int, rng: random.Random) -> Model:
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
 
+
+async def reset_and_load(dut: Any, vlen: int, rng: random.Random) -> Model:
+    """Reset vec_engine and populate all 32 vector registers with random values."""
+    await reset_engine(dut)
     model = Model(vlen)
     full_be = (1 << (vlen // 8)) - 1
     for r in range(32):
@@ -491,6 +498,59 @@ def rand_grp_op(rng: random.Random, vlen: int, narrow_pool: bool) -> EngineOp:
         imm5=rng.getrandbits(5),
         imm6_hi=rng.getrandbits(1),
     )
+
+
+@cocotb.test(stage=-1)
+async def first_equal_reads(dut: Any) -> None:
+    """Check identities on fresh registers before any memory-side writes."""
+    vlen = len(dut.o_xr_data)
+    await reset_engine(dut)
+    full = (1 << vlen) - 1
+    signs = sum(1 << bit for bit in range(31, vlen, 32))
+    # For each operation the selected bits must be zero for every input.
+    # vnmsac computes vd - vs2 * 1, and vghsh multiplies (vd XOR vs1) by vs2.
+    # The square of a binary polynomial has only even powers.
+    cases = (
+        # name, issue, funct6, funct3, sew, vd, vs2, vs1/rs1, checked bits
+        ("vxor.vv", dut.i_valid, 0x0B, 0, 8, 0, 0, 0, full),
+        ("vsub.vv", dut.i_valid, 0x02, 0, 32, 1, 2, 2, full),
+        ("vssub.vv", dut.i_int_valid, 0x23, 0, 8, 3, 4, 4, full),
+        ("vnmsac.vx", dut.i_int_valid, 0x2F, 6, 32, 5, 5, 1, full),
+        ("vfsgnjx.vv", dut.i_fp_valid, 0x0A, 1, 32, 6, 7, 7, signs),
+        ("vmflt.vv", dut.i_fp_valid, 0x1B, 1, 32, 8, 9, 9, (1 << (vlen // 32)) - 1),
+        ("vclmul.vv", dut.i_crypto_valid, 0x0C, 2, 64, 10, 11, 11, full // 3 * 2),
+        ("vghsh.vv", dut.i_crypto_valid, 0x2C, 2, 32, 12, 13, 12, full),
+    )
+    failures = []
+    for name, issue, f6, f3, sew, vd, vs2, vs1, mask in cases:
+        assert int(dut.o_idle.value)
+        opcode = 0x77 if name == "vghsh.vv" else 0x57
+        dut.i_insn.value = (
+            f6 << 26 | 1 << 25 | vs2 << 20 | vs1 << 15 | f3 << 12 | vd << 7 | opcode
+        )
+        dut.i_rs1.value = 1
+        dut.i_vsew.value = {8: 0, 32: 2, 64: 3}[sew]
+        dut.i_vl.value = vlen // sew
+        dut.i_xr_addr.value = vd
+        issue.value = 1
+        await FallingEdge(dut.i_clk)
+        issue.value = 0
+        sat = 0
+        for cycles in range(2000):
+            assert not int(dut.o_unsupported.value), name
+            sat |= int(dut.o_sat.value)
+            if int(dut.o_idle.value):
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(f"{name} did not finish")
+        assert cycles, f"{name} did not issue"
+        await FallingEdge(dut.i_clk)  # Read after the last write edge.
+        bad = int(dut.o_xr_data.value) & mask
+        dut._log.info(f"{name} busy={cycles} nonzero={bad:#x} sat={sat}")
+        if bad or sat:
+            failures.append(f"{name} nonzero={bad:#x} sat={sat}")
+    assert not failures, failures
 
 
 @cocotb.test()
