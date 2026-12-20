@@ -151,7 +151,12 @@ def scan(disassembly: str, scalar: bool = False) -> dict[str, int]:
         if sew == 16 and op.startswith("vf"):
             assert op in ("vfwcvt.f.f.v", "vfncvt.f.f.w"), "forbidden instruction Zvfh"
         vector_mem = opcode in (7, 39) and ((insn >> 12) & 7) in (0, 5, 6, 7)
-        if op.startswith("v") or opcode == 0x57 or vector_mem:
+        vector_csr = (
+            opcode == 0x73
+            and insn >> 20 in (8, 9, 10, 15, 0xC20, 0xC21, 0xC22)
+            and bool(insn & 0x7000)
+        )
+        if op.startswith("v") or opcode == 0x57 or vector_mem or vector_csr:
             assert not scalar, "vector instruction in scalar code"
             counts["vector"] += 1
         counts["instructions"] += 1
@@ -176,7 +181,9 @@ def resolve(root: Path, name: str) -> Path:
     raise ValueError(f"missing library {name}")
 
 
-def build(out: Path, libc: str, prefix: str, sysroot: Path | None) -> None:
+def build(
+    out: Path, libc: str, prefix: str, sysroot: Path | None, suite: str = "rva23_u_exec"
+) -> None:
     """Require both frontends at each optimization and link form, preserving tool logs."""
     out.mkdir(parents=True, exist_ok=True)
     assert not any(out.iterdir()), "output must be empty"
@@ -268,6 +275,10 @@ def build(out: Path, libc: str, prefix: str, sysroot: Path | None) -> None:
         artifacts={},
         libraries={loader: digest(resolve(root, loader))},
     )
+    state = suite == "rva23_u_state"
+    assert state or suite == "rva23_u_exec"
+    if state:
+        scalar.append("-fno-tree-slp-vectorize")
     for compiler, driver in drivers.items():
         defs = run(*driver, *profile, "-dM", "-E", "-x", "c", "/dev/null")
         assert (
@@ -290,6 +301,26 @@ def build(out: Path, libc: str, prefix: str, sysroot: Path | None) -> None:
         check_header(info, form, loader)
         tokens = architecture(info)
         counts = scan(dump, kind == "scalar")
+        if state and kind == "scalar":
+            assert not re.search(
+                r"\b(vstart|vcsr|vlenb|vtype|vxrm|vxsat|vl)\b", dump
+            ), "early V CSR"
+        if state and kind == "state":
+            assert "<first_use>:" in dump and "<state_after>:" in dump
+            # All extended code must stay within the named assembly leaves.
+            inside = False
+            for block in re.split(r"(?m)^(?=[0-9a-f]+ <[^>]+>:$)", dump):
+                label = re.match(r"[0-9a-f]+ <([^>]+)>:", block)
+                if not label:
+                    continue
+                if label[1] == "first_use":
+                    inside = True
+                if label[1] == "state_after":
+                    inside = False
+                if not inside and re.search(
+                    r"(?m)^\s*[0-9a-f]+:\s+[0-9a-f]{4,8}\s+\S+", block
+                ):
+                    scan(block, scalar=True)
         if kind == "profile":
             required = {n.lower() for n in q0.NAMES[1:]} | {
                 "i",
@@ -302,6 +333,8 @@ def build(out: Path, libc: str, prefix: str, sysroot: Path | None) -> None:
             if form != "object":
                 assert re.search(r"^\s+TLS\s+0x", info, re.M), f"{name} missing TLS"
         for needed in re.findall(r"Shared library: \[([^]]+)\]", info):
+            if state and needed == "libstatefixture.so":
+                continue
             manifest["libraries"][needed] = digest(resolve(root, needed))
         return dict(
             sha256=digest(path),
@@ -323,6 +356,93 @@ def build(out: Path, libc: str, prefix: str, sysroot: Path | None) -> None:
         launcher,
     )
     manifest["launcher"] = inspect(launcher, "static", "scalar")
+    if state:
+        manifest.update(version=2, suite=suite)
+        fixture = "libstatefixture.so"
+        (out / "fixture.c").write_text("int state_ready(void) { return 1; }\n")
+        run(
+            gcc,
+            sysflag,
+            *scalar,
+            "-shared",
+            "-fPIC",
+            "-Wl,-soname," + fixture,
+            "fixture.c",
+            "-o",
+            fixture,
+        )
+        cells = {}
+        for compiler, opt, form in MATRIX:
+            name = "-".join((compiler, opt, form))
+            objects = []
+            for suffix, flags, kind in (
+                ("c", scalar, "scalar"),
+                ("S", profile, "profile"),
+            ):
+                obj = f"{name}.{suffix}.o"
+                source = SRC / ("frost_rva23_state." + suffix)
+                run(
+                    *drivers[compiler],
+                    *flags,
+                    "-" + opt,
+                    "-fPIE" if form == "pie" else "-fno-pie",
+                    "-MD",
+                    "-MF",
+                    obj + ".d",
+                    "-c",
+                    str(source),
+                    "-o",
+                    obj,
+                )
+                manifest["objects"][obj] = inspect(obj, "object", kind)
+                manifest["objects"][obj]["deps"] = digest(out / (obj + ".d"))
+                objects.append(obj)
+            link = (
+                ["-static", "-no-pie"]
+                if form == "static"
+                else [
+                    "-pie",
+                    "-L.",
+                    "-Wl,--no-as-needed",
+                    "-lstatefixture",
+                    "-Wl,-rpath,$ORIGIN:/lib",
+                ]
+            )
+            run(gcc, sysflag, *profile, "-Wl,--no-relax", *objects, *link, "-o", name)
+            entry = inspect(name, form, "state")
+            image = Image(out / name, prefix)
+            assert image.instruction("site_first_v") == 0x00807557
+            assert image.instruction("site_second_v") == 0xC103F357
+            entry.update(
+                first=image.pc["site_first_v"],
+                second=image.pc["site_second_v"],
+                objects=objects,
+                segments=image.regions,
+                fp_wait=image.pc["state_wait"],
+                fp_end=image.pc["state_end"],
+                faults=[image.pc["policy_load"], image.pc["policy_store"]],
+            )
+            manifest["artifacts"][name] = entry
+            cells[name] = entry["sha256"]
+        for lib in list(manifest["libraries"]):
+            path = resolve(root, lib)
+            for needed in re.findall(
+                r"Shared library: \[([^]]+)\]",
+                run(prefix + "readelf", "-dW", str(path)),
+            ):
+                manifest["libraries"][needed] = digest(resolve(root, needed))
+        (out / "audit.json").write_text(json.dumps(manifest, indent=2))
+        wire = dict(
+            version=2,
+            suite=suite,
+            libc=libc,
+            launcher=digest(out / launcher),
+            audit=digest(out / "audit.json"),
+            fixture=digest(out / fixture),
+            cells=cells,
+        )
+        (out / "build.json").write_text(json.dumps(wire, separators=(",", ":")))
+        return
     for compiler, opt, form in MATRIX:
         name = "-".join((compiler, opt, form))
         objects = []
@@ -607,16 +727,25 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     builder = actions.add_parser("build")
+    builder.add_argument(
+        "--suite", choices=["rva23_u_exec", "rva23_u_state"], default="rva23_u_exec"
+    )
     builder.add_argument("--libc", choices=list(LOADERS), required=True)
     builder.add_argument("--prefix", default="riscv64-linux-")
     builder.add_argument("--sysroot", type=Path)
     builder.add_argument("--out", type=Path, required=True)
     checker = actions.add_parser("verify")
-    checker.add_argument("--suite", choices=["rva23_u_exec"], required=True)
+    checker.add_argument(
+        "--suite", choices=["rva23_u_exec", "rva23_u_state"], required=True
+    )
     checker.add_argument("--manifest", type=Path, required=True)
     checker.add_argument("--records", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "build":
-        build(args.out.resolve(), args.libc, args.prefix, args.sysroot)
+        build(args.out.resolve(), args.libc, args.prefix, args.sysroot, args.suite)
+    elif args.suite == "rva23_u_state":
+        from rva23_qemu import verify_pair
+
+        verify_pair(args.manifest.resolve(), args.records.resolve())
     else:
         print(json.dumps(verify(args.manifest, args.records), indent=2))

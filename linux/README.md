@@ -622,3 +622,28 @@ six firmware, kernel, device-tree and initramfs files before upload.
 This checks firmware and Linux use of high physical memory on
 QEMU. It does not exercise FROST's RTL, DDR controller, or NIC traffic above
 4 GiB.
+
+
+### Opt-in RVA23 user state
+
+The separate state bundle uses a scalar launcher with a version 2 manifest.
+Use `tests/rva23_linux.py build --suite rva23_u_state --libc musl --out DIR`
+inside the pinned environment. For glibc supply `--libc glibc --prefix PREFIX
+--sysroot ROOT` and a matching private root archive. Run
+`tests/rva23_qemu.py --manifest DIR/build.json --root BASE.cpio --image SHA256_ID
+--out PAIR` with Python 3. The musl archive is
+`linux/build-mmu/images/rootfs-frost.cpio`. The firmware comes from the same
+image directory. The host retains both child statuses, signals and independent
+deadline flags before checking either leg. Replay with
+`python3 tests/rva23_linux.py verify --suite rva23_u_state --manifest DIR/build.json
+--records PAIR/on/run.jsonl`. The other leg must remain alongside it.
+
+Each V-enabled cell runs policy, first use, runnable process handoffs and
+native signal checks. The observer arms PID-filtered tracing before waking
+the worker on a private shared futex. The disposable V-enabled QEMU boot
+also temporarily disables the tagged syscall ABI to check rejection, then
+restores it before the matrix. The V-disabled boot uses the same binaries and requires
+an exact first-word illegal instruction. The guest needs tracefs and a matching
+loader and library set. A paired emulator receipt covers only that staged root.
+Deployed roots require independent discovery and execution evidence. The
+default build and the version 1 execution bundle keep their original interface.

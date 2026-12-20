@@ -66,6 +66,10 @@ execution-unit operand-independence proofs, including scalar multiply and
 vector integer, crypto, FP slide-one and off-head VMV.X.S paths. Whole-core dependent-use
 qualification remains a separate part of route T10.
 
+[rva23_u_state](cocotb_tests/rva23_u_state.py) checks 19 records per reset epoch.
+Three U contexts must preserve register files across traps, with exact FS, VS and tagged-address controls.
+Open coverage includes deployed Linux roots and asynchronous schedules.
+
 The `userspace_companions` entry for [`rva23_u_exec`](../tests/README.md#rva23u64-userspace-execution)
 maps RV64I and the 33 mandatory U extensions to ordered trials in the
 "RVA23 privilege properties" job. Both tiers use the same VLEN 256 model

@@ -1196,6 +1196,89 @@
         "Controlled operand-dependent latency",
         "Complete profile qualification"
       ]
+    },
+    "rva23_u_state": {
+      "source": "sw/apps/rva23_u_state/main.c",
+      "assembly": "sw/apps/rva23_u_state/probes.S",
+      "checker": "verif/cocotb_tests/rva23_u_state.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T2",
+        "T3",
+        "T6",
+        "T8",
+        "T9"
+      ],
+      "requirements": [
+        "RV64I",
+        "F",
+        "D",
+        "Zicsr",
+        "V",
+        "Supm"
+      ],
+      "selection": {
+        "suite": 1,
+        "slice": 0,
+        "records": 19,
+        "bytes": 24632,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 600000,
+        "spike_rows": 8,
+        "htif_bytes": 16128,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [100, 0, "rotate", 0, [8, 8, 8, 8, 9], [8, 8, 8, 8, 9], 6832, "+4"],
+          [100, 1, "rotate", 1, [9223372036854775813, 9223372036854775813, 9223372036854775813, 8, 9], [9223372036854775813, 9223372036854775813, 9223372036854775813, 8, 9], 6832, "same PC"],
+          [100, 2, "rotate", 2, [9223372036854775813, 9223372036854775813, 9223372036854775813, 8, 9], [9223372036854775813, 9223372036854775813, 9223372036854775813, 8, 9], 6832, "same PC"],
+          [101, 0, "vsetivli", 1073741952, [2, 9], [2, 9], 272, "terminal"],
+          [101, 1, "vlenb", 1073741952, [2, 9], [2, 9], 272, "terminal"],
+          [101, 2, "vle32", 1073741952, [2, 9], [2, 9], 272, "terminal"],
+          [101, 3, "vadd", 1073741952, [8, 9], [8, 9], 272, "terminal"],
+          [101, 4, "vfadd", 1073741952, [2, 9], [2, 9], 272, "terminal"],
+          [101, 5, "fadd", 1073741952, [2, 9], [2, 9], 272, "terminal"],
+          [101, 6, "fadd", 1073741952, [8, 9], [8, 9], 272, "terminal"],
+          [101, 7, "vfadd", 1073741952, [8, 8, 9], [8, 8, 9], 272, "+4"],
+          [102, 0, "U LD", 1073741888, [8, 9], [8, 9], 240, "terminal"],
+          [102, 1, "U LD", 9223372037928517696, [13, 9], [13, 9], 240, "terminal"],
+          [102, 2, "U LD", 9223372037928517696, [8, 9], [8, 9], 240, "terminal"],
+          [102, 3, "U LD", 9224497937835360320, [13, 9], [13, 9], 240, "terminal"],
+          [102, 4, "U LD", 9224497937835360320, [8, 9], [8, 9], 240, "terminal"],
+          [102, 5, "U LD", 140738562097216, [13, 9], [13, 9], 240, "terminal"],
+          [102, 6, "U LD", 9223372037928558656, [13, 9], [13, 9], 240, "terminal"],
+          [102, 7, "S LD", 9223372037928558656, [13, 9], [13, 9], 240, "terminal"]
+        ]
+      },
+      "negative_controls": [
+        "v31 corruption",
+        "f17 clobber",
+        "cleared vstart",
+        "wrong root",
+        "timer PC",
+        "raw or CSR IRQ bit",
+        "stale mask",
+        "gated write",
+        "SD",
+        "stripped bit 50"
+      ],
+      "expected_outcomes": "Three U contexts must preserve register files across traps, with exact FS, VS and tagged-address controls.",
+      "remaining_gaps": [
+        "deployed Linux roots and asynchronous schedules"
+      ]
     }
   }
 }

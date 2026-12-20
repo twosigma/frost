@@ -338,7 +338,8 @@
           "verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py",
           "tests/test_arch_compliance.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_state.py"
         ],
         "routes": [
           "T2"
@@ -378,7 +379,8 @@
           "verif/cocotb_tests/ex_stage/test_fp_engine.py",
           "verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_state.py"
         ],
         "routes": [
           "T2"
@@ -500,7 +502,8 @@
           "sw/apps/smode_test/main.c",
           "verif/cocotb_tests/test_directed_traps.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_state.py"
         ],
         "routes": [
           "T6"
@@ -1132,7 +1135,8 @@
           "tests/test_vector_legality_reference.py",
           "verif/cocotb_tests/vector/test_vec_engine.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_state.py"
         ],
         "routes": [
           "T3",
@@ -1599,7 +1603,8 @@
           "sw/apps/vm_retry_test/main.S",
           "verif/cocotb_tests/vm_signature.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_state.py"
         ],
         "routes": [
           "T9"
@@ -3385,7 +3390,8 @@
       },
       "tests": {
         "existing": [
-          "tests/test_arch_compliance.py"
+          "tests/test_arch_compliance.py",
+          "verif/cocotb_tests/rva23_u_state.py"
         ],
         "routes": [
           "T1",

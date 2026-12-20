@@ -226,7 +226,7 @@ control checks the same retirement boundary.
 ## Fast checks
 
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test`,
-`rva23_vm_test` and [`rva23_u_exec`](#rva23u64-userspace-execution)
+`rva23_vm_test` and the [userspace programs](#rva23u64-userspace-execution)
 in both memory tiers with the declared non-H architectural
 parameters. Their exact outcomes and coverage routes are recorded in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json).
@@ -330,6 +330,20 @@ design. The lookup's flow-specific assumptions are documented in
 [`asic/README.md`](../asic/README.md#timing-constraints).
 
 ### RVA23U64 userspace execution
+
+Four workers share the model in each tier. Each program uses two BRAM boots
+and one DDR boot. For ordered signatures, set `FROST_RVA23_EVIDENCE_DIR` to
+a fresh absolute mounted directory and use the same unique `FROST_RVA23_RUN_ID`
+for both tiers. Pass the directory as `--observed` to `tests/rva23_reference.py`
+with the matching suite and slice 0. Keep the three boot directories together.
+Replay checks the tier images, ELF, toolchain, source digests, timing arguments,
+reset identities, ordered logs and projections. A standalone reference checks Spike only.
+The enabled vector path has a scalar LW control in the target and reference.
+Its input word `0x9bfee1c4` must produce `0xffffffff9bfee1c4` in an XLEN consumer.
+
+| Ordered signature | Records | Bytes | Cycles per boot | Spike rows |
+| --- | ---: | ---: | ---: | ---: |
+| rva23_u_state | 19 | 24,632 | 600,000 | 8 |
 
 `rva23_u_exec` checks RV64I and the 33 mandatory extensions with
 `VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, `MISALIGNED_HW=1` and

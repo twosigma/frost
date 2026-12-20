@@ -62,7 +62,9 @@ def test_directed_profile_cases_use_the_declared_architecture() -> None:
     }
 
 
-@pytest.mark.parametrize("name", ["rva23_priv_test", "rva23_vm_test", "rva23_u_exec"])
+@pytest.mark.parametrize(
+    "name", ["rva23_priv_test", "rva23_vm_test", "rva23_u_exec", "rva23_u_state"]
+)
 @pytest.mark.parametrize("seed", ["rva23-profile-job-1", "rva23-profile-job-2"])
 def test_profile_programs_use_the_ci_jobs_ddr_seed(
     monkeypatch: pytest.MonkeyPatch, name: str, seed: str
@@ -90,7 +92,7 @@ def test_profile_programs_use_the_ci_jobs_ddr_seed(
     case = runner.CocotbRunner.for_test(name)
     try:
         environment = case.setup_environment()
-        if name == "rva23_u_exec":
+        if name.startswith("rva23_u_"):
             from cocotb_tests import rva23_common
 
             args = environment["FROST_VERILATOR_EXTRA_ARGS"].split()
@@ -526,10 +528,11 @@ def test_userspace_selection() -> None:
             assert entry["checker"] in e["tests"]["existing"]
 
 
-def test_userspace_report_requires_one_event(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["rva23_u_exec", "rva23_u_state"])
+def test_userspace_report_requires_one_event(tmp_path: Path, name: str) -> None:
     """A lost, duplicated, skipped or failing result cannot satisfy this app."""
     runner = importlib.import_module("test_run_cocotb")
-    case = runner.TEST_REGISTRY["rva23_u_exec"]
+    case = runner.TEST_REGISTRY[name]
     assert case.required_cases == ("test_real_program",)
     path = tmp_path / "results.xml"
     ok = '<testcase name="test_real_program"/>'
@@ -542,3 +545,34 @@ def test_userspace_report_requires_one_event(tmp_path: Path) -> None:
         path.write_text(f"<testsuite>{body}</testsuite>")
         with pytest.raises(RuntimeError):
             runner.check_simulation_report(path, case.required_cases)
+
+
+def test_ordered_contracts() -> None:
+    """Pin schema, routes, width, ordered rows and the ordinary model floors."""
+    from cocotb_tests.rva23_plan import PLANS, selection
+    from cocotb_tests import rva23_common
+
+    registry = target.load_json(target.ROOT / target.TEST_CONFIG)[
+        "userspace_companions"
+    ]
+    floors = target.load_json(target.ROOT / "tests/fixtures/ci_startup_samples.json")[
+        "floors"
+    ]["ordinary"]
+    assert set(registry) == set(rva23_common.SUITES)
+    for name, (number, routes, requirements, *_) in PLANS.items():
+        rows = registry[name]
+        assert rows["routes"] == ["T" + i for i in routes]
+        assert rows["requirements"] == requirements.split()
+        assert rows["selection"] == selection(name)
+        assert number == rva23_common.SUITES[name]
+        assert all(floors[t][name] == 62 for t in ("bram", "ddr"))
+    args = "-GVECTOR=1 -GVLEN=256 -GVECTOR_ADVERTISE=1 -GMISALIGNED_HW=1 -GENABLE_CACHED_TIER=1 --assert".split()
+    for extra in (
+        "--assert",
+        "-GVLEN=256",
+        "-GVLEN=128",
+        "--noassert",
+        "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+    ):
+        with pytest.raises(AssertionError):
+            rva23_common.check_profile([extra, *args])
