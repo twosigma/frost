@@ -3002,7 +3002,10 @@ cached run, recording completion before the return from S-mode.
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
 and completion after `dret`, and single-steps over multi-element strided loads
-and stores to verify the whole instruction completes before halting.
+and stores to verify the whole instruction completes before halting. An e32
+m2 FP add crosses a register boundary on its ninth and last active element.
+The step checks the next PC, the invalid flag from that element, a preserved
+divide-by-zero flag and all 16 destination words, including seven tails.
 
 The `vec_uncached_test_v128`, `vec_uncached_test_v256`, and
 `vec_uncached_test_v512` programs exercise every vector load and store form

@@ -19,12 +19,12 @@
 */
 package vec_pkg;
 
-  // Select by literal spelling. Concatenation makes an empty definition,
-  // an unknown value or a non-Boolean digit an unresolved identifier.
+  // Paste both ends of the literal. A missing digit, an expression or an
+  // unknown spelling cannot select either Boolean constant.
 `ifdef FROST_VEC_FP_ROLLING
-  localparam bit RollingValue0 = 1'b0;
-  localparam bit RollingValue1 = 1'b1;
-  `define FROST_ROLLING_LITERAL(x) RollingValue``x
+  localparam bit RollingValue0Bit = 1'b0;
+  localparam bit RollingValue1Bit = 1'b1;
+  `define FROST_ROLLING_LITERAL(x) RollingValue``x``Bit
   localparam bit FpRolling = `FROST_ROLLING_LITERAL(`FROST_VEC_FP_ROLLING);
   `undef FROST_ROLLING_LITERAL
 `else

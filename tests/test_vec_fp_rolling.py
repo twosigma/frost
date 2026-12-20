@@ -22,7 +22,7 @@ SWITCH = "FROST_VEC_FP_ROLLING"
 
 
 @pytest.mark.parametrize(
-    "value", ["", "01", "true", "on", "x", "1'b1", " 1", "2", "-1"]
+    "value", ["", "01", "true", "on", "x", "1'b1", " 1", "2", "-1", "1+0", "0||1"]
 )
 def test_bad_rolling_values(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     """Reject invalid settings before they can silently select a schedule."""

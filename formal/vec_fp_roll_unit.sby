@@ -20,7 +20,7 @@ timeout 3600
 
 [engines]
 bmc_mode: smtbmc --nopresat boolector
-prove_mode: smtbmc boolector
+prove_mode: smtbmc --nopresat boolector -- --noincr
 cover_mode: smtbmc boolector
 
 [script]
@@ -43,6 +43,9 @@ original_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
 rolling_trace: select -assert-count 19 t:$check r:FLAVOR=assert %i
 rolling_trace: select -assert-count 6 t:$check r:FLAVOR=cover %i
 rolling_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
+
+memory_map -keepdc
+opt -keepdc -purge
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

@@ -23,6 +23,7 @@ import random
 from typing import Any
 
 import cocotb
+from cocotb.handle import Immediate
 from cocotb.triggers import Timer
 
 from cocotb_tests.vector.test_vec_engine import Model
@@ -170,6 +171,9 @@ class Bench:
 
     def __init__(self, dut: Any) -> None:
         """Check the elaborated configuration before counting transfers."""
+        # Settle both pins before a random initial clock can create an edge.
+        dut.i_clk.value = Immediate(0)
+        dut.i_rst.value = Immediate(1)
         self.d = dut
         for name in ("VRF_REG_DATA", "REGISTERED_HAZARD", "PREDECODED_OVERLAP"):
             assert read(getattr(dut, name)) == 1

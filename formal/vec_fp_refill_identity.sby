@@ -24,10 +24,10 @@ prove_mode: smtbmc --nopresat boolector -- --noincr
 cover_mode: smtbmc boolector
 
 [script]
-rolling_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
-rolling_trace: read_slang --single-unit --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
-original_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
-original_trace: read_slang --single-unit --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
+rolling_local: read_slang --single-unit -GEXPECT_ROLLING=1 -GLOCAL_CHECK=1 --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
+rolling_trace: read_slang --single-unit -GEXPECT_ROLLING=1 --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
+original_local: read_slang --single-unit -GEXPECT_ROLLING=0 -GLOCAL_CHECK=1 --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
+original_trace: read_slang --single-unit -GEXPECT_ROLLING=0 --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
 hierarchy -top vec_fp_refill_identity_formal
 script free_undefined.ys
 prep -top vec_fp_refill_identity_formal -flatten

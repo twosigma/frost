@@ -23,6 +23,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 from .test_vec_engine import Model
@@ -499,10 +500,17 @@ class OverlapBench:
         self.model.regs = self.memory.copy()
 
 
+def start_clock(dut: Any) -> None:
+    """Drive reset before any edge, including randomized startup."""
+    dut.i_clk.value = Immediate(0)
+    dut.i_rst.value = Immediate(1)
+    Clock(dut.i_clk, 10, unit="ns").start(start_high=False)
+
+
 @cocotb.test()
 async def overlapping_instructions(dut: Any) -> None:
     """Check mixed returns, masks, all dependencies, broadcasts, and reset."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock(dut)
     dut.i_rdata.value = 0
     b = OverlapBench(dut)
     await b.tick(reset=True)
@@ -649,7 +657,7 @@ async def overlapping_instructions(dut: Any) -> None:
 @cocotb.test()
 async def dependent_rounded_beats(dut: Any) -> None:
     """Check dependent rounded operands, precise flags, owner reuse and fallback."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock(dut)
     dut.i_rdata.value = 0
     b = OverlapBench(dut)
     await b.tick(reset=True)
@@ -841,7 +849,7 @@ async def dependent_rounded_beats(dut: Any) -> None:
 @cocotb.test()
 async def multi_producer_operands(dut: Any) -> None:
     """Check preserved producer tails and mixed VRF/forwarded source operands."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock(dut)
     dut.i_rdata.value = 0
     b = OverlapBench(dut)
     await b.tick(reset=True)
@@ -941,7 +949,7 @@ async def multi_producer_operands(dut: Any) -> None:
 @cocotb.test()
 async def registered_hazard_admissions(dut: Any) -> None:
     """Exercise fast and forwarded admissions through the i_next_a/i_next_b contract."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock(dut)
     dut.i_rdata.value = 0
     b = OverlapBench(dut)
     await b.tick(reset=True)

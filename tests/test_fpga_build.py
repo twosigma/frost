@@ -1682,16 +1682,14 @@ def test_synthesis_rejects_implicit_nets_and_late_declarations(message: str) -> 
 def test_step_arm_state_is_declared_before_first_use() -> None:
     """Declare debug-step signals once, before use, to avoid implicit nets."""
     cpu = (REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv").read_text()
-    first_uses = {
-        "step_armed_q": "csr_debug_mode || step_armed_q",
-        "step_armed_rob_q": "widen_commit_ok && !step_armed_rob_q",
-        "step_done_q": "step_done_set, step_done_q",
-        "step_done_set": "step_done_set, step_done_q",
-    }
-    for signal, first_use in first_uses.items():
-        declarations = list(re.finditer(rf"\blogic\s+{signal}\s*;", cpu))
+    # Formatting a packed list can put the two step terms on different
+    # lines. Check the first identifier itself, ignoring comments.
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", cpu, flags=re.DOTALL)
+    for signal in ("step_armed_q", "step_armed_rob_q", "step_done_q", "step_done_set"):
+        declarations = list(re.finditer(rf"\blogic\s+({signal})\s*;", code))
         assert len(declarations) == 1
-        assert declarations[0].end() < cpu.index(first_use)
+        first = re.search(rf"\b{signal}\b", code)
+        assert first and first.start() == declarations[0].start(1)
 
 
 def test_mispredict_dispatch_recovery_has_one_structural_gate() -> None:

@@ -2901,7 +2901,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "Debug Mode partial vector loads dirty mstatus.VS, mid-run haltreq/"
-            "dret resumption with vstart, and single-step over strided loads and stores"
+            "dret resumption with vstart, and single-step over strided loads, stores and an FP add"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
     ),

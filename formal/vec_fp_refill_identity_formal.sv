@@ -19,6 +19,9 @@
 // The fixed return calendar comes from launches, never the tag FIFO.
 // Numerical results have a separate arithmetic and differential check.
 module vec_fp_refill_identity_formal #(
+    // The schedule must not use the decoder being checked. A build that
+    // accidentally enables numeric zero must fail the original calendar.
+    parameter bit EXPECT_ROLLING = 0,
     parameter bit LOCAL_CHECK = 0
 ) (
     input logic clk,
@@ -133,7 +136,7 @@ module vec_fp_refill_identity_formal #(
       transferred <= 0;
     end else begin
       if (cycle < 100) cycle <= cycle + 1;
-      if (injection != 0 && vec_pkg::FpRolling) retry <= 1;
+      if (injection != 0 && EXPECT_ROLLING) retry <= 1;
       due <= {due[7:0], dut.lane_launch};
       if (dut.stream_launch) launched <= launched + 1;
       if (we) transferred <= transferred + 1;
@@ -171,25 +174,27 @@ module vec_fp_refill_identity_formal #(
   // Full reset-to-drain trace in BMC and cover. Induction above checks
   // the local transition rules independently of this test calendar.
   if (!LOCAL_CHECK) begin : g_calendar
-    wire expected = vec_pkg::FpRolling ?
+    wire expected = EXPECT_ROLLING ?
         ((t >= 29 && t <= 40) || (retry ? (t >= 46 && t <= 49) : (t >= 41 && t <= 44))) :
         (t >= 29 && t <= 56 && (t-29)%8 < 4);
-    wire [6:0] last = !vec_pkg::FpRolling ? 67 : retry ? 60 : 55;
+    wire [6:0] last = !EXPECT_ROLLING ? 67 : retry ? 60 : 55;
     wire [4:0] word_offset = launched >> 2;
+    for (genvar l = 0; l < 2; l++) begin : g_lane
+      always @(posedge clk) begin
+        if (!rst && !init && expected) begin
+          p_word_a : assert (dut.stream_a_q[l] == 12 + word_offset);
+          p_word_b : assert (dut.stream_b_q[l] == 4 + word_offset);
+          p_word_c : assert (dut.stream_c_q[l] == 8 + word_offset);
+        end
+      end
+    end
     always @(posedge clk) begin
       if (!rst && !init) begin
         p_return : assert (dut.lane_returns == due[8]);
         p_ready : assert (!valid || ready);
         p_launch : assert (dut.lane_launch == {2{expected}});
         p_ordinal : assert (!expected || dut.idx_q == 2 * launched);
-        if (expected) begin
-          for (int l = 0; l < 2; l++) begin
-            assert (dut.stream_a_q[l] == 12 + word_offset);
-            assert (dut.stream_b_q[l] == 4 + word_offset);
-            assert (dut.stream_c_q[l] == 8 + word_offset);
-          end
-        end
-        if (vec_pkg::FpRolling) begin
+        if (EXPECT_ROLLING) begin
           if (t == 38) assert (dut.current_match);
           if (t == 39) begin
             assert (dut.roll_due && dut.stream_step && dut.idx_q == 20);
@@ -200,7 +205,7 @@ module vec_fp_refill_identity_formal #(
           if (retry && t >= 41 && t <= 45) assert (dut.state == t - 37);
           if (t == 40) assert (dut.idx_q == 22);
         end else begin
-          assert (!(dut.roll_q || dut.roll_miss || dut.roll_swap || dut.roll_cross));
+          p_off : assert (!(dut.roll_q || dut.roll_miss || dut.roll_swap || dut.roll_cross));
         end
         if (we) begin
           assert (waddr == 8 + (transferred >> 2));
@@ -209,7 +214,7 @@ module vec_fp_refill_identity_formal #(
         assert ((we && transferred == 15) == (t == last));
         if (t > last) assert (transferred == 16 && launched == 16 && !we && !dut.roll_q);
         c_last : cover (t == last && we && !retry);
-        if (vec_pkg::FpRolling) begin
+        if (EXPECT_ROLLING) begin
           c_miss : cover (t == 39 && dut.roll_miss && injection == 4);
           c_retry : cover (retry && t == last && we);
           c_drop : cover (t == 39 && dut.roll_miss && injection == 1);
