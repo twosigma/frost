@@ -197,6 +197,7 @@ static int memerr_clean_line(void *line)
 		if (err)
 			return err;
 	}
+	/* Order the cache cleans before unmapping the page and counting the scrub. */
 	mb();
 #endif
 	return 0;

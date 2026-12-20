@@ -229,8 +229,9 @@ update-initramfs -u -k all
 
 ## Changing the driver
 
-- Keep one source that builds for every Debian kernel you deploy. Guard newer
-  kernel APIs with `LINUX_VERSION_CODE`, and test against each target
+- Keep one source that builds for every Debian kernel you deploy. The driver
+  selects the `get` and `validate` callbacks independently from their types in
+  `struct devlink_param` so it also handles backports. Test against each target
   kernel's headers with `dkms build`. CI covers only the pinned kernel.
 - Bump `MODULE_VERSION` in `frost_net10g.c` and `PACKAGE_VERSION` in
   `dkms.conf` together whenever the driver changes.

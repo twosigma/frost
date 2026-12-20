@@ -31,8 +31,8 @@
  *
  * The source is built as a module for Debian 13's kernels (6.12 from trixie
  * and 7.3 from trixie-backports), through DKMS on a Debian root and the same
- * way for the kernel FROST packs, with LINUX_VERSION_CODE guards where the
- * devlink parameter callbacks differ across series.
+ * way for the kernel FROST packs. The target headers determine which
+ * devlink parameter callbacks to use.
  */
 
 #include <linux/bitfield.h>
@@ -57,7 +57,6 @@
 #include <linux/timer.h>
 #include <linux/u64_stats_sync.h>
 #include <linux/unaligned.h>
-#include <linux/version.h>
 #include <linux/workqueue.h>
 #include <net/checksum.h>
 #include <net/ip6_checksum.h>
@@ -1736,7 +1735,6 @@ static struct frost_priv *frost_devlink_priv(struct devlink *devlink)
 	return *(struct frost_priv **)devlink_priv(devlink);
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
 static int frost_dl_rx_fifo_get(struct devlink *devlink, u32 id,
 				struct devlink_param_gset_ctx *ctx,
 				struct netlink_ext_ack *extack)
@@ -1744,14 +1742,12 @@ static int frost_dl_rx_fifo_get(struct devlink *devlink, u32 id,
 	ctx->val.vu32 = frost_devlink_priv(devlink)->rx_fifo_limit * FROST_FIFO_WORD_BYTES;
 	return 0;
 }
-#else
-static int frost_dl_rx_fifo_get(struct devlink *devlink, u32 id,
-				struct devlink_param_gset_ctx *ctx)
+
+static int frost_dl_rx_fifo_get_legacy(struct devlink *devlink, u32 id,
+				       struct devlink_param_gset_ctx *ctx)
 {
-	ctx->val.vu32 = frost_devlink_priv(devlink)->rx_fifo_limit * FROST_FIFO_WORD_BYTES;
-	return 0;
+	return frost_dl_rx_fifo_get(devlink, id, ctx, NULL);
 }
-#endif
 
 static int frost_dl_rx_fifo_set(struct devlink *devlink, u32 id, struct devlink_param_gset_ctx *ctx,
 				struct netlink_ext_ack *extack)
@@ -1766,22 +1762,14 @@ static int frost_dl_rx_fifo_set(struct devlink *devlink, u32 id, struct devlink_
 	return err;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
-#define FROST_DEVLINK_VAL_TYPE union devlink_param_value *
-#define FROST_DEVLINK_VAL_U32(val) ((val)->vu32)
-#else
-#define FROST_DEVLINK_VAL_TYPE union devlink_param_value
-#define FROST_DEVLINK_VAL_U32(val) ((val).vu32)
-#endif
-
 static int frost_dl_rx_fifo_validate(struct devlink *devlink, u32 id,
-				     FROST_DEVLINK_VAL_TYPE val,
+				     union devlink_param_value *val,
 				     struct netlink_ext_ack *extack)
 {
 	struct frost_priv *priv = frost_devlink_priv(devlink);
 	u32 min = FROST_FIFO_LIMIT_MIN * FROST_FIFO_WORD_BYTES;
 	u32 max = priv->rx_fifo_depth * FROST_FIFO_WORD_BYTES;
-	u32 bytes = FROST_DEVLINK_VAL_U32(val);
+	u32 bytes = val->vu32;
 
 	if (bytes % FROST_FIFO_WORD_BYTES || bytes < min || bytes > max) {
 		NL_SET_ERR_MSG_FMT_MOD(extack, "rx_fifo_bytes must be a multiple of %u from %u to %u",
@@ -1791,14 +1779,30 @@ static int frost_dl_rx_fifo_validate(struct devlink *devlink, u32 id,
 	return 0;
 }
 
-#undef FROST_DEVLINK_VAL_U32
-#undef FROST_DEVLINK_VAL_TYPE
+static int frost_dl_rx_fifo_validate_legacy(struct devlink *devlink, u32 id,
+					    union devlink_param_value val,
+					    struct netlink_ext_ack *extack)
+{
+	return frost_dl_rx_fifo_validate(devlink, id, &val, extack);
+}
+
+/*
+ * Devlink added extack to get and switched validate to a pointer in
+ * separate releases. Match each callback independently, including backports.
+ */
+#define FROST_DL_CALLBACK(op, fn)					\
+	_Generic(((struct devlink_param *)0)->op,			\
+		 typeof(&(fn)) : (fn), typeof(&fn##_legacy) : fn##_legacy)
 
 static const struct devlink_param frost_devlink_params[] = {
 	DEVLINK_PARAM_DRIVER(FROST_DEVLINK_PARAM_RX_FIFO_BYTES, "rx_fifo_bytes",
 			     DEVLINK_PARAM_TYPE_U32, BIT(DEVLINK_PARAM_CMODE_RUNTIME),
-			     frost_dl_rx_fifo_get, frost_dl_rx_fifo_set, frost_dl_rx_fifo_validate),
+			     FROST_DL_CALLBACK(get, frost_dl_rx_fifo_get),
+			     frost_dl_rx_fifo_set,
+			     FROST_DL_CALLBACK(validate, frost_dl_rx_fifo_validate)),
 };
+
+#undef FROST_DL_CALLBACK
 
 static const struct devlink_ops frost_devlink_ops;
 
