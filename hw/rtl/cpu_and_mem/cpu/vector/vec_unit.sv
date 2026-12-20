@@ -890,14 +890,20 @@ module vec_unit #(
     if (i_rst) active_stream_q <= '0;
     else if (pop_int_exec) active_stream_q <= next_stream;
     else if (eng_idle) active_stream_q <= '0;
-    // A single-beat reduction directly after a product would return on
-    // the same edge. Keep that transition on the final-write path.
-    stream_clear_q <= !i_rst && count_q != 0 && !pop &&
+  end
+  // Keep the mask comparison independent of late FP readiness. Only
+  // the final veto depends on this head actually leaving the queue.
+  (* keep = "true" *) wire stream_compatible;
+  // A single-beat reduction directly after a product would return on
+  // the same edge. Keep that transition on the final-write path.
+  assign stream_compatible = !i_rst && count_q != 0 &&
         active_stream_q.valid && next_stream.valid &&
         !(active_stream_q.mul && !next_stream.mul && next_stream.single) &&
         !(|(viq_src_mask_q[head_q] & (non_grp_wr_mask_q | tail_wr))) &&
         !(next_stream.mac && (|(e_wr_mask & tail_wr) ||
           (!aligned_mac && |(e_wr_mask & non_grp_wr_mask_q))));
+  always_ff @(posedge i_clk) begin
+    stream_clear_q <= stream_compatible && !pop;
   end
 
   // A crypto stream has a fixed group size and aligned register layout.
@@ -1791,9 +1797,17 @@ module vec_unit #(
   // completing context drops its hazard on that edge, without sending the
   // retirement decision through the register-group reduction.
   logic [$clog2(Depth)-1:0] head_p1;
-  logic nh_from_push;
   assign head_p1 = head_q + 1'b1;
-  assign nh_from_push = push && (count_q == ($clog2(Depth) + 1)'(pop));
+  // Choose the waiting and advanced verdicts independently. A singleton
+  // replacement uses the arriving masks only on the advanced path.
+  function automatic logic next_overlap(input logic stay, input logic advance,
+                                        input logic incoming);
+    if (FP_ROLLING && VLEN == 256) begin
+      return pop ? ((push && count_q == 1) ? incoming : advance) :
+                   ((push && count_q == 0) ? incoming : stay);
+    end
+    return (push && (count_q == ($clog2(Depth) + 1)'(pop))) ? incoming : pop ? advance : stay;
+  endfunction
   function automatic logic cmd_overlap(input logic [31:0] rw, input logic [31:0] wr,
                                        input logic is_store, input logic [31:0] mask);
     cmd_overlap = |((is_store ? wr : rw) & mask);
@@ -1811,8 +1825,8 @@ module vec_unit #(
     assign store_adv  = |(viq_wr_mask_q[head_p1] & vmu_ctx_mask[32*c+:32]);
     assign store_push = |(push_wr_mask & vmu_ctx_mask[32*c+:32]);
     always_ff @(posedge i_clk) begin
-      hz_load_q[c] <= nh_from_push ? load_push : pop ? load_adv : load_stay;
-      hz_store_q[c] <= nh_from_push ? store_push : pop ? store_adv : store_stay;
+      hz_load_q[c] <= next_overlap(load_stay, load_adv, load_push);
+      hz_store_q[c] <= next_overlap(store_stay, store_adv, store_push);
       hz_load_kept_q[c] <= !i_rst && vmu_ctx_load_kept[c];
       hz_store_kept_q[c] <= !i_rst && vmu_ctx_store_kept[c];
     end
@@ -1833,8 +1847,7 @@ module vec_unit #(
         !vmu_accept && !vmem_tail_valid_q && count_q != '0 && !pop && !hz_stay_cmd;
   end
   always_ff @(posedge i_clk) begin
-    hz_cmd_q <= !i_rst && vmu_accept &&
-        (nh_from_push ? hz_push_cmd : pop ? hz_adv_cmd : hz_stay_cmd);
+    hz_cmd_q <= !i_rst && vmu_accept && next_overlap(hz_stay_cmd, hz_adv_cmd, hz_push_cmd);
     if (i_rst) vmu_busy_q <= 1'b0;
     else vmu_busy_q <= !(vmu_idle_next && !vmu_accept);
   end
