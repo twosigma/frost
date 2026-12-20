@@ -49,6 +49,12 @@ transfers are widened. CPU address `0x80000000` maps the first 1 GiB.
 ECC management sits at region offset `0x40000000`, reachable from the DDR
 JTAG master and the ECC reader.
 
+On both X3 and VCU118 the CPU port requests 16 outstanding reads and eight
+outstanding writes, with 16 read threads and eight write threads. After
+validation the block design scripts check these settings on both `S00_AXI`
+and `ddr_smc/S00_AXI` before saving. The number of transactions reaching
+the controller concurrently also depends on the generated interconnect.
+
 After calibration, `x3_ddr_init` zeroes the region so every word has valid ECC
 (about 0.1 seconds). It writes whole 512-bit controller words, one per beat:
 a partial-word write would make the controller read the uninitialized rest of

@@ -642,7 +642,10 @@ Without it each scenario has a fixed seed. The mux peer allows ordered ID
 reuse and interleaves R beats across IDs. The platform DMA reset peer reserves
 a bridge ID on AW or AR until the corresponding response. The
 `line_port_axi_bridge` suite drives adjacent R and B replies and simultaneous
-offers with a held B. These schedules use external cocotb memory peers.
+offers with a held B. At the board DDR boundary, `soc_axi_slave` issues
+eight reads and four writes before any response, then checks reordered
+IDs, data and errors while B stalls across R transfers. These schedules
+use external cocotb memory peers.
 The SystemVerilog behavioral DDR used by the L2-line suite still inserts a
 bubble between responses on the same channel.
 
@@ -5047,6 +5050,10 @@ a fresh mirror to ensure the cancelled word never reaches instruction memory.
 clock, CPU state through the fabric and core releases, and power-on reset
 with a stopped SoC clock. Both targets check that
 cold reset waits for a delayed CPU clock while programming clocks continue.
+
+`x3_ddr_init` and `vcu118_ddr_init` retain the board initializers' 16-write
+limit. A peer accepting eight writes on ID zero holds off the next address
+and data until B and checks release only after the last response.
 
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
