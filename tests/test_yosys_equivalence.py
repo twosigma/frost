@@ -60,6 +60,10 @@ CASES = {
 ELABORATION_SECONDS = 900
 LOWERING_SECONDS = 180
 PROOF_SECONDS = 420
+# The longest completed ordinary equivalence and word-level SAT attempts took
+# 179.76 s and 559.91 s. The former 2.2x rule required at least 396 s and
+# 1,232 s in whole seconds. Keep round budgets of 400 s and 21 minutes for
+# these bounded attempts, 4 s and 28 s above those minimums respectively.
 FRONTEND_EQUIV_SECONDS = 400
 FRONTEND_SAT_SECONDS = 1260
 # A word-level comparison that runs longer, or that the stage's allowance does
