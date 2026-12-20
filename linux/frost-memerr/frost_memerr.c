@@ -13,7 +13,8 @@
  *
  * The driver samples new addresses before clearing the observed status bits,
  * logs the reports and exposes counters as read-only sysfs attributes.
- * Observed CE addresses queue line scrubs in process context. A background
+ * Observed CE addresses queue atomic line scrubs in process context, with
+ * explicit writeback when Zicbom is available. A background
  * patrol reads RAM to find errors in idle data. A failed fill raises a
  * precise load access fault (cause 5) for a CPU load or a store/AMO access
  * fault for the scrub AMO. The scrub and patrol paths recover locally from
@@ -49,6 +50,9 @@
 
 #ifdef CONFIG_RISCV
 #include <asm/asm-extable.h>
+#include <asm/cacheflush.h>
+#include <asm/cpufeature.h>
+#include <asm/insn-def.h>
 #endif
 
 #define MEMERR_CAPS 0x00
@@ -155,6 +159,49 @@ static int memerr_scrub_word(u64 *word)
 #endif
 }
 
+#if defined(CONFIG_RISCV) && defined(CONFIG_64BIT) && defined(CONFIG_MMU)
+static int memerr_clean_block(void *addr)
+{
+	register void *a0 asm("a0") = addr;
+	int err = 0;
+
+	/* Recover synchronous faults at the CBO just as for the scrub AMO. */
+	asm volatile("1:\n\t" CBO_CLEAN(a0)
+		     "\tj 2f\n"
+		     "3:\tli %[err], %[efault]\n"
+		     "2:\n"
+		     _ASM_EXTABLE(1b, 3b)
+		     : [err] "+&r" (err)
+		     : "r" (a0), [efault] "i" (-EFAULT)
+		     : "memory");
+	return err;
+}
+#endif
+
+static int memerr_clean_line(void *line)
+{
+#if defined(CONFIG_RISCV) && defined(CONFIG_64BIT) && defined(CONFIG_MMU)
+	unsigned int step, off;
+	int err;
+
+	if (!IS_ENABLED(CONFIG_RISCV_ISA_ZICBOM) ||
+	    !riscv_isa_extension_available(NULL, ZICBOM))
+		return 0;
+	step = riscv_cbom_block_size;
+	if (!step)
+		return 0;
+
+	/* Push the corrected data through both caches for fresh DDR ECC. */
+	for (off = 0; off < MEMERR_LINE_BYTES; off += step) {
+		err = memerr_clean_block((u8 *)line + off);
+		if (err)
+			return err;
+	}
+	mb();
+#endif
+	return 0;
+}
+
 static int frost_memerr_scrub_line(struct frost_memerr *me, u64 addr)
 {
 	struct memerr_ram_check check = {
@@ -188,6 +235,8 @@ static int frost_memerr_scrub_line(struct frost_memerr *me, u64 addr)
 		if (err)
 			break;
 	}
+	if (!err)
+		err = memerr_clean_line(words);
 	vunmap(mapping);
 	if (err) {
 		dev_err_ratelimited(me->dev, "scrub failed at line %#llx (%d)\n",
@@ -631,5 +680,5 @@ module_platform_driver(frost_memerr_driver);
 
 MODULE_DESCRIPTION("FROST memory error unit driver");
 /* The DKMS package version: PACKAGE_VERSION in dkms.conf matches it */
-MODULE_VERSION("1.3");
+MODULE_VERSION("1.4");
 MODULE_LICENSE("Dual BSD/GPL");
