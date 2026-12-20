@@ -247,7 +247,7 @@
     "Coherence L1D 2b": "Rounded-up cold plan. Plan from ci_formal_budgets with 2 workers and 600 s for setup totals 7964.764 s. The reference hosted observation at c2f321e03 is 9396 s.",
     "Coherence L1D 1d": "Higher of reference and rounded-up cold plan. Plan from ci_formal_budgets with 1 worker and 600 s for setup totals 7797.88 s. The reference hosted observation at c2f321e03 is 5562 s.",
     "Coherence L1D heavy 1b": "Rounded-up cold plan. Plan from ci_formal_budgets with 1 worker and 600 s for setup totals 7750.31 s. The reference hosted observation at c2f321e03 is 6103 s.",
-    "CSR profiling": "Rounded-up cold plan. Plan from ci_formal_budgets with 1 worker and 600 s for setup totals 7744.43 s. The reference hosted observation at c2f321e03 is 7654 s.",
+    "CSR profiling": "Rounded-up cold plan. Plan from ci_formal_budgets with 1 worker and 600 s for setup totals 7997.938 s. The reference hosted observation at c2f321e03 is 7654 s.",
     "Store boundary 1a": "Higher of reference and rounded-up cold plan. Plan from ci_formal_budgets with 1 worker and 600 s for setup totals 7678 s. The reference hosted observation at c2f321e03 is 6404 s.",
     "Coherence array 2": "Higher of reference and rounded-up cold plan. Plan from ci_formal_budgets with 1 worker and 600 s for setup totals 7675.82 s. The reference hosted observation at c2f321e03 is 6203 s.",
     "Coherence L1D 1c": "Rounded-up cold plan. Plan from ci_formal_budgets with 1 worker and 600 s for setup totals 7600.76 s. The reference hosted observation at c2f321e03 is 4923 s.",
@@ -290,7 +290,7 @@
     "Coherence home fast D": "Higher of reference and rounded-up cold plan. Plan from ci_formal_budgets with 2 workers and 600 s for setup totals 2212.259 s. The reference hosted observation at c2f321e03 is 1062 s."
   },
   "formal": {
-    "CSR profiling": 7745,
+    "CSR profiling": 7998,
     "Coherence L1D 1a": 6657,
     "Coherence L1D 1b": 6703,
     "Coherence L1D 1c": 7601,

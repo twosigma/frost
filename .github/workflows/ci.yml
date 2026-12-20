@@ -2096,6 +2096,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 300
             pytest_filter: "((if_prediction_walk_past or fetch_parcel_queue) or (fetch_shadow_capture or (backing_btb and not _twin))) and not (test_formal[fetch_accepted_)"
+          - shard: CSR profiling
+            memory_index: 14
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: "(((csr_file_bmc and not csr_file_bmc_perf_off) or (coherence_l1d and coh_l1d_local and prove) or (coherent_local_atomic and sc_cover)) or (csr_file_bmc_perf_off or (coherent_local_atomic and (amo_bmc or reservation_prove)))) and not (test_formal[coherent_local_atomic_sc_cover])"
           - shard: Coherence L1D 2b
             memory_index: 13
             workers: 2
@@ -2132,12 +2138,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 295
             pytest_filter: "(((coh_l1d_withdraw_zero_bmc)) and not (test_formal[coherence_l1d_coh_l1d_withdraw_zero_bmc])) or (test_formal[coherence_store_boundary_bmc_load_same_probe_launch] or test_formal[coherence_l1d_coh_l1d_multi_atomic_bmc] or test_formal[coherence_l1d_coh_l1d_multi_read_bmc])"
-          - shard: CSR profiling
-            memory_index: 14
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: "(((csr_file_bmc and not csr_file_bmc_perf_off) or (coherence_l1d and coh_l1d_local and prove) or (coherent_local_atomic and sc_cover)) or (csr_file_bmc_perf_off or (coherent_local_atomic and (amo_bmc or reservation_prove)))) and not (test_formal[coherent_local_atomic_sc_cover])"
           - shard: Store boundary 1a
             memory_index: 11
             workers: 1
