@@ -34,6 +34,9 @@ module vec_scalar_insert_vstart_formal #(
   wire issue = cycle == 1;
   wire insert = start == 0 && vl != 0;
   wire [63:0] scalar = FP ? 64'hffffffff42280000 : 64'h1234;
+  // The stimulus is boxed as a single. As a half it is unboxed and
+  // therefore contributes the canonical half NaN on an active insert.
+  wire [63:0] element = FP && sew == 1 ? 64'h7e00 : scalar;
   wire [4:0] vd = FP ? 8 : 16;
   wire [15:0] be = (16'd1 << (1 << sew)) - 1;
   wire [127:0] old = FP ? {4{32'd7}} : {2{64'haaaaaaaaaaaaaaaa}};
@@ -109,7 +112,7 @@ module vec_scalar_insert_vstart_formal #(
   end
   always_comb begin
     expected = old;
-    for (int b = 0; b < 8; b++) if (insert && be[b]) expected[b*8+:8] = scalar[b*8+:8];
+    for (int b = 0; b < 8; b++) if (insert && be[b]) expected[b*8+:8] = element[b*8+:8];
   end
   always @(posedge clk) begin
     assume (!FP || sew >= 1);
@@ -134,7 +137,7 @@ module vec_scalar_insert_vstart_formal #(
         if (!Witness) assert (insert);
         for (int b = 0; b < 8; b++)
         if (enable[b]) begin
-          assert (data[b*8+:8] == scalar[b*8+:8]);
+          assert (data[b*8+:8] == element[b*8+:8]);
           image[b*8+:8] <= data[b*8+:8];
         end
         wrote <= 1;

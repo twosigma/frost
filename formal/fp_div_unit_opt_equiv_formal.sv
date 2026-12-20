@@ -100,7 +100,33 @@ module fp_div_unit_opt_equiv_formal (
       if (!gi)
         assert ({gold.a_q, gold.b_q, gold.is_d, gold.rm_q} ==
                        {dut.a_q, dut.b_q, dut.is_d, dut.rm_q});
+      // Bound time to completion at each phase, including optional NORM.
+      case (gold.state)
+        0: assert (age == 0);
+        1: assert (age == 1);
+        2: assert (age == 2);
+        3: assert (age <= 3);
+        4: begin
+          assert (gold.steps > 0 && gold.steps <= (gold.is_d ? 14 : 7));
+          assert (age + 6'(gold.steps) <= 18);
+          assert (gold.mult[0] == 0);
+          for (int m = 1; m < 16; m++) assert (gold.mult[m] == dut.mult[m]);
+        end
+        5: assert (age <= 18 && gold.steps == 0);
+        6: assert (age <= 19);
+        7: assert (age <= 20);
+      endcase
+      if (!gi) assert (gold.sign_q == dut.sign_q);
+      if (gold.state >= 2) begin
+        assert ({gold.ma, gold.mb, gold.lza_q, gold.lzb_q, gold.exp_diff_q} ==
+                {dut.ma, dut.mb, dut.lza_q, dut.lzb_q, dut.exp_diff_q});
+        assert ({gold.sp_nan_q, gold.sp_nv_q, gold.sp_dz_q, gold.sp_inf_q, gold.sp_zero_q} ==
+                {dut.sp_nan_q, dut.sp_nv_q, dut.sp_dz_q, dut.sp_inf_q, dut.sp_zero_q});
+      end
       if (gold.state == 4 || gold.state == 5) begin
+        assert (gold.exp_adjust_q == dut.exp_adjust_q);
+        if (gold.steps != (gold.is_d ? 14 : 7))
+          assert (gold.eq == gold.exp_diff_q + gold.exp_adjust_q);
         assert ({gold.steps, gold.rem, gold.quo} == {dut.steps, dut.rem, dut.quo});
         if (gold.steps != (gold.is_d ? 14 : 7)) assert (gold.eq == dut.eq);
       end
@@ -109,6 +135,9 @@ module fp_div_unit_opt_equiv_formal (
         cover (gold.digit == 0 && gold.rem != 0);
         cover (gold.digit == 15);
       end
+      if (gold.state == 6 && !(gold.sp_nan_q || gold.sp_inf_q || gold.sp_zero_q))
+        assert ({gold.r_m, gold.r_rnd, gold.r_stk, gold.r_tiny, gold.r_e} ==
+                {dut.r_m, dut.r_rnd, dut.r_stk, dut.r_tiny, dut.r_e});
       cover (i_start && killed && i_rst_n && !i_kill);
       cover (gold.state == 2);
       cover (gold.state == 1 && gold.special);

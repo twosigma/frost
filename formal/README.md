@@ -3960,6 +3960,9 @@ owner, full drain and reset with two owners. Both tasks allow 300 seconds.
 - `vec_fixed_mul_div_equiv` — Check byte dot signedness, widening products, division, rounding and sticky saturation through integer writeback.
 - `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources and architectural byte retirement through drain.
 
+The scalar-insert check treats its single-precision stimulus as an invalid
+NaN box at half precision. The expected half result is the canonical NaN.
+
 A multi-cycle symbolic transaction uses top-level inputs and an explicit
 stability condition after its first sample. A grant can still change on every
 cycle. The crypto shadow samples the VRF seed during reset only.
@@ -3984,6 +3987,11 @@ format while reset cancels a different format. The divide recurrence has a
 remainder bound for nonzero divisors. The raw native remainder comparison
 also runs for zero divisors. The estimate proof maps the constant tables
 before induction. Both cover searches retain their 140-frame horizons.
+
+The scalar divider and AES proofs use two induction frames. The divider
+checks the phase-specific age and quotient countdown, all stored multiples,
+the captured exponent and the rounding inputs. AES compares every populated
+stage through bubbles, with constant lookup tables mapped before induction.
 
 Before qualifying either primitive twin, run
 `./scripts/frost.py run python3 tests/measure_fp_engine_twin.py` and review

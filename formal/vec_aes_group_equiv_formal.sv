@@ -57,8 +57,15 @@ module vec_aes_group_equiv_formal (
     rounds <= {rounds[11:0], i_rnd};
     if (seen) begin
       assert ({dut.s2_valid, dut.s1_valid, dut.s0_valid} == due[2:0]);
-      if (due[0]) assert ({dut.s0_op, dut.s0_rnd} == {gold.s0_op, gold.s0_rnd});
-      if (due[1]) begin
+      assert ({gold.s2_valid, gold.s1_valid, gold.s0_valid} == due[2:0]);
+      // Data advances on bubbles too. Relate every populated stage so the
+      // unqualified comparison after pipeline fill is inductive.
+      if (due[0] || filled[0]) begin
+        assert ({dut.s0_op, dut.s0_rnd} == {gold.s0_op, gold.s0_rnd});
+        assert ({dut.s0_state, dut.s0_key} == {gold.s0_state, gold.s0_key});
+      end
+      if (due[1] || filled[1]) begin
+        assert ({dut.s1_state, dut.s1_key} == {gold.s1_state, gold.s1_key});
         assert ({dut.s1_op, dut.s1_rnd} == {gold.s1_op, gold.s1_rnd});
         case (gold.s1_op)
           vec_pkg::VA_KF1, vec_pkg::VA_KF2: assert (dut.s1_sub[127:96] == gold.s1_key_sub);
@@ -66,7 +73,7 @@ module vec_aes_group_equiv_formal (
           default: assert (dut.s1_sub == gold.s1_fwd);
         endcase
       end
-      if (due[2]) begin
+      if (due[2] || filled[2]) begin
         assert (dut.s2_op == gold.s2_op && dut.s2_key == gold.s2_key);
         case (gold.s2_op)
           vec_pkg::VA_EM: assert (dut.s2_data == gold.s2_shifted);
@@ -87,6 +94,7 @@ module vec_aes_group_equiv_formal (
 
   always @(posedge i_clk) begin
     if (!seen) assume (i_rst);
+    if (!seen) assert (filled == 0);
     seen <= 1;
     filled <= {filled[2:0], 1'b1};
     due <= i_rst ? '0 : {due[2:0], i_valid};

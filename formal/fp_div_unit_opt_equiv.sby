@@ -4,7 +4,7 @@ cover
 
 [options]
 prove: mode prove
-prove: depth 24
+prove: depth 2
 cover: mode cover
 cover: depth 52
 timeout 2400
@@ -17,6 +17,7 @@ read_slang --single-unit --top fp_div_unit_opt_equiv_formal -DSYNTHESIS riscv_pk
 hierarchy -top fp_div_unit_opt_equiv_formal
 script free_undefined.ys
 prep -top fp_div_unit_opt_equiv_formal -flatten
+memory_map -keepdc
 select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 

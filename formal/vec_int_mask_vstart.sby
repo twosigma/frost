@@ -3,6 +3,7 @@ bmc
 cover
 
 [options]
+vcd_sim on
 bmc: mode bmc
 bmc: depth 112
 cover: mode cover
@@ -10,7 +11,8 @@ cover: depth 112
 timeout 2400
 
 [engines]
-smtbmc boolector
+bmc: abc bmc3 -g
+cover: btor btormc
 
 [script]
 read_slang --single-unit --top vec_int_mask_vstart_formal -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_int_mask_vstart_formal.sv
