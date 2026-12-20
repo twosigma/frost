@@ -1,0 +1,5 @@
+{
+  "local-stimecmp-irq-window": {
+    "description": "Separate passing SymbiYosys runs in fresh pinned Linux containers with four build jobs. Wall seconds include elaboration, Boolector and witness generation. max_rss_kib is the largest child process RSS from getrusage. memory_peak_bytes is the container cgroup peak."
+  }
+}
