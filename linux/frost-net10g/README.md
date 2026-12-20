@@ -74,7 +74,15 @@ Scatter-gather is offered only when `ABI_CTRL` bit 6 identifies hardware that ac
 chains; older hardware receives linear packets. TX completion and reset release each mapping
 at its final descriptor piece, using the matching single-buffer or page DMA unmap operation.
 TCP segmentation also requires bits 3 and 4. IPv6 packets with extension headers use software
-segmentation so routing headers retain their final-destination checksum seed.
+segmentation so routing headers retain their final-destination checksum seed. The driver
+requires the full IP and TCP headers in the linear part of the skb and sends short,
+malformed or split headers to software segmentation. It makes the fixed TCP header
+writable before changing the checksum seed.
+
+On each open the driver programs `TICK` from the NIC node's `clock-frequency` before
+setting the interrupt moderation delays. It rounds to the nearest whole number of
+cycles per microsecond, with a minimum of one. A missing or zero frequency produces
+a warning and leaves the hardware default in place.
 
 The checksum features appear when `ABI_CTRL` bit 3 (checksum offload supported) reads one,
 and the driver sets bit 2 at each open so the NIC reports the RX checksum. `ethtool -K
@@ -93,6 +101,9 @@ The default RX descriptor ring occupies 64 KiB (4096 entries of 16 bytes), with
 4095 descriptors available for posting. At MTU 1500 with 4 KiB pages, its
 posted buffers occupy 8 MiB, plus descriptor and page-pool bookkeeping.
 The TX descriptor ring occupies 8 KiB at its default 512 entries.
+With the Debian kernel's 17-fragment limit, the driver stops TX below 28 free
+descriptors and wakes it when completions bring the free count to 56. Even
+the minimum 64-entry ring has 63 usable slots.
 
 RX buffers come from a DMA-mapped page pool. At MTU 1500, two buffers share
 one page; smaller MTUs can fit more. Buffers too large to share use a whole

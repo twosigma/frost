@@ -564,11 +564,12 @@ int main(void)
 
 
 def test_tso_uses_software_for_ipv6_extension_headers(tmp_path: Path) -> None:
-    """A routing header's final destination must not be replaced by the current IPv6 DA."""
+    """Reject routing headers and incomplete or malformed TCP headers before TSO."""
     _run_driver_function(
         tmp_path,
         r"""
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #define SKB_GSO_TCPV4 1
 #define SKB_GSO_TCPV6 2
@@ -583,21 +584,28 @@ def test_tso_uses_software_for_ipv6_extension_headers(tmp_path: Path) -> None:
 #define htons(x) (x)
 typedef uint64_t netdev_features_t;
 struct net_device { int unused; };
+struct iphdr { char bytes[20]; };
 struct ipv6hdr { char bytes[40]; };
-struct sk_buff { unsigned int len, l3, l4, hdr, protocol, encapsulation;
+struct tcphdr { char bytes[20]; };
+struct sk_buff { unsigned int len, headlen, l3, l4, hdr, protocol, encapsulation;
                  unsigned int gso_type, gso_size; };
 #define skb_shinfo(skb) (skb)
 #define skb_is_gso(skb) ((skb)->gso_size != 0)
 #define skb_network_offset(skb) ((skb)->l3)
-#define skb_tcp_all_headers(skb) ((skb)->hdr)
+#define skb_headlen(skb) ((skb)->headlen)
 #define skb_transport_offset(skb) ((skb)->l4)
 #define vlan_get_protocol(skb) ((skb)->protocol)
+static unsigned int skb_tcp_all_headers(const struct sk_buff *skb)
+{
+    assert(skb->headlen >= skb->l4 + sizeof(struct tcphdr));
+    return skb->hdr;
+}
 """,
         "frost_features_check",
         r"""
 int main(void)
 {
-    struct sk_buff skb = { .len = 3000, .l3 = 14, .l4 = 54, .hdr = 74,
+    struct sk_buff skb = { .len = 3000, .headlen = 3000, .l3 = 14, .l4 = 54, .hdr = 74,
                           .protocol = ETH_P_IPV6, .gso_type = SKB_GSO_TCPV6,
                           .gso_size = 1460 };
     assert(frost_features_check(&skb, 0, 7) == 7);
@@ -612,6 +620,20 @@ int main(void)
     skb.protocol = 0x0800; skb.l3 = 14; skb.l4 = 38; skb.hdr = 58;
     skb.gso_type = SKB_GSO_TCPV4;
     assert(frost_features_check(&skb, 0, 7) == 7);
+    /* Split fixed header, then split TCP options. */
+    skb.headlen = skb.l4 + 12;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    skb.headlen = skb.l4 + 20;
+    skb.hdr = skb.l4 + 24;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    skb.headlen = skb.hdr;
+    assert(frost_features_check(&skb, 0, 7) == 7);
+    /* Invalid TCP doff and too little room for the IPv4 header. */
+    skb.hdr = skb.l4 + 16;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    skb.l4 = skb.l3 + 16;
+    skb.hdr = skb.l4 + 20;
+    assert(frost_features_check(&skb, 0, 7) == 4);
     return 0;
 }
 """,

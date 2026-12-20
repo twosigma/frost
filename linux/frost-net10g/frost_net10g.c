@@ -48,6 +48,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/netdevice.h>
+#include <linux/of.h>
 #include <linux/of_net.h>
 #include <linux/platform_device.h>
 #include <linux/skbuff.h>
@@ -88,6 +89,7 @@
 #define NET10G_PHY_STATUS		0x068
 #define NET10G_RX_COALESCE		0x048
 #define NET10G_TX_COALESCE		0x04c
+#define NET10G_TICK			0x050
 #define NET10G_RX_ITR			NET10G_RX_COALESCE
 #define NET10G_TX_ITR			NET10G_TX_COALESCE
 #define NET10G_ABI_CTRL			0x06c
@@ -299,6 +301,7 @@ struct frost_priv {
 	bool sg_abi;		/* descriptor chaining, advertised by the long-segment ABI */
 	bool segment_abi;	/* hardware frame segmentation present */
 	u32 rx_coalesce, tx_coalesce;	/* interrupt moderation, written at each open */
+	u32 tick;		/* cycles per microsecond, 0 keeps the reset default */
 
 	u32 rx_entries, tx_entries;	/* ring sizes, applied at the next open */
 	u32 rx_mask, tx_mask;		/* entries - 1 */
@@ -535,8 +538,8 @@ static void frost_tx_reap(struct frost_priv *priv, int budget)
 	 * as xmit reported them. No wake once the core has cleared
 	 * netif_running(): stop is about to free the ring.
 	 */
-	__netif_txq_completed_wake(txq, pkts, bytes, frost_tx_free(priv), 1,
-				   !netif_running(ndev));
+	__netif_txq_completed_wake(txq, pkts, bytes, frost_tx_free(priv),
+				   FROST_TX_WAKE_DESCS, !netif_running(ndev));
 	__netif_tx_unlock(txq);
 }
 
@@ -1058,6 +1061,8 @@ static int frost_up(struct net_device *ndev)
 		goto err_reset;
 	}
 
+	if (priv->tick)
+		writel(priv->tick, priv->base + NET10G_TICK);
 	writel(priv->rx_coalesce, priv->base + NET10G_RX_COALESCE);
 	writel(priv->tx_coalesce, priv->base + NET10G_TX_COALESCE);
 	writel(NET10G_IRQ_ALL, priv->base + NET10G_IRQ_STATUS);
@@ -1149,16 +1154,18 @@ static netdev_tx_t frost_start_xmit(struct sk_buff *skb,
 	 * frost_features_check() has already sent unsuitable skbs to software GSO.
 	 */
 	if (is_gso) {
-		unsigned int l4 = skb_transport_offset(skb), tcphl = tcp_hdrlen(skb);
+		unsigned int l4 = skb_transport_offset(skb), tcphl;
 		bool ip6 = vlan_get_protocol(skb) == htons(ETH_P_IPV6);
 
-		if (unlikely(skb_cow_head(skb, 0))) {
+		/* Pulling or unsharing the TCP header can move the linear data. */
+		if (unlikely(skb_ensure_writable(skb, l4 + sizeof(struct tcphdr)))) {
 			dev_kfree_skb_any(skb);
 			u64_stats_update_begin(&priv->tx_syncp);
 			u64_stats_inc(&priv->tx_dropped);
 			u64_stats_update_end(&priv->tx_syncp);
 			return NETDEV_TX_OK;
 		}
+		tcphl = tcp_hdrlen(skb);
 		if (ip6)
 			tcp_hdr(skb)->check = ~csum_ipv6_magic(&ipv6_hdr(skb)->saddr,
 							       &ipv6_hdr(skb)->daddr, 0,
@@ -1371,7 +1378,7 @@ static void frost_get_stats64(struct net_device *ndev,
 
 /*
  * The segmentation stage takes TCP over IPv4 or IPv6 behind an Ethernet header with at most one
- * VLAN tag, headers up to NET10G_TSO_MAX_HDR bytes and an even L4 offset. Anything else is
+ * VLAN tag, linear headers up to NET10G_TSO_MAX_HDR bytes and an even L4 offset. Anything else is
  * segmented by the stack before it reaches the driver. IPv6 extension headers also take the
  * software path: a routing header can change the pseudo-header's final destination.
  */
@@ -1380,13 +1387,21 @@ static netdev_features_t frost_features_check(struct sk_buff *skb, struct net_de
 {
 	if (skb_is_gso(skb)) {
 		unsigned int l3 = skb_network_offset(skb);
-		unsigned int hdr = skb_tcp_all_headers(skb);
+		unsigned int l4 = skb_transport_offset(skb);
+		bool ip6 = vlan_get_protocol(skb) == htons(ETH_P_IPV6);
+		unsigned int hdr;
 
+		/* skb_tcp_all_headers() reads doff from the linear TCP header. */
 		if ((skb_shinfo(skb)->gso_type & ~(SKB_GSO_TCPV4 | SKB_GSO_TCPV6)) ||
 		    skb->encapsulation || (l3 != ETH_HLEN && l3 != ETH_HLEN + VLAN_HLEN) ||
-		    (vlan_get_protocol(skb) == htons(ETH_P_IPV6) &&
-		     skb_transport_offset(skb) != l3 + sizeof(struct ipv6hdr)) ||
-		    (skb_transport_offset(skb) & 1) || hdr > NET10G_TSO_MAX_HDR ||
+		    (ip6 ? l4 != l3 + sizeof(struct ipv6hdr) : l4 < l3 + sizeof(struct iphdr)) ||
+		    (l4 & 1) || l4 > NET10G_TSO_MAX_HDR ||
+		    skb_headlen(skb) < l4 + sizeof(struct tcphdr))
+			return features & ~NETIF_F_GSO_MASK;
+
+		hdr = skb_tcp_all_headers(skb);
+		if (hdr < l4 + sizeof(struct tcphdr) || hdr > NET10G_TSO_MAX_HDR ||
+		    skb_headlen(skb) < hdr ||
 		    skb_shinfo(skb)->gso_size > FIELD_MAX(NET10G_CTX_MSS) || skb->len <= hdr ||
 		    skb->len - hdr > FIELD_MAX(NET10G_CTX_PAYLOAD))
 			features &= ~NETIF_F_GSO_MASK;
@@ -1828,6 +1843,13 @@ static int frost_devlink_init(struct frost_priv *priv)
 	return devm_add_action_or_reset(dev, frost_devlink_unregister, devlink);
 }
 
+static u32 frost_tick(u32 clk_hz)
+{
+	if (!clk_hz)
+		return 0;
+	return max_t(u32, 1, DIV_ROUND_CLOSEST((u64)clk_hz, USEC_PER_SEC));
+}
+
 static int frost_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1836,7 +1858,7 @@ static int frost_probe(struct platform_device *pdev)
 	void __iomem *base;
 	bool wide_abi = false;
 	int irq, err;
-	u32 id;
+	u32 id, clk_hz;
 
 	base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(base))
@@ -1892,6 +1914,11 @@ static int frost_probe(struct platform_device *pdev)
 	spin_lock_init(&priv->ctrl_lock);
 	u64_stats_init(&priv->rx_syncp);
 	u64_stats_init(&priv->tx_syncp);
+
+	if (!of_property_read_u32(dev->of_node, "clock-frequency", &clk_hz))
+		priv->tick = frost_tick(clk_hz);
+	if (!priv->tick)
+		dev_warn(dev, "missing or zero clock-frequency, keeping hardware TICK default\n");
 
 	err = of_get_ethdev_address(dev->of_node, ndev);
 	if (err == -EPROBE_DEFER)
@@ -1971,5 +1998,5 @@ module_platform_driver(frost_driver);
 
 MODULE_DESCRIPTION("FROST net10g 10GBASE-R Ethernet driver");
 /* The DKMS package version: PACKAGE_VERSION in dkms.conf matches it */
-MODULE_VERSION("1.5");
+MODULE_VERSION("1.6");
 MODULE_LICENSE("Dual BSD/GPL");
