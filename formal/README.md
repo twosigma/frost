@@ -3960,6 +3960,10 @@ owner, full drain and reset with two owners. Both tasks allow 300 seconds.
 - `vec_fixed_mul_div_equiv` — Check byte dot signedness, widening products, division, rounding and sticky saturation through integer writeback.
 - `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources and architectural byte retirement through drain.
 
+A multi-cycle symbolic transaction uses top-level inputs and an explicit
+stability condition after its first sample. A grant can still change on every
+cycle. The crypto shadow samples the VRF seed during reset only.
+
 These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
 
 ## Vector and floating-point area checks
@@ -3972,6 +3976,14 @@ width and valid with each input. Iterative checks use the reference idle
 signals for admission, project all three ready bits, and track the remaining
 edges to completion. The full vector comparison seeds the architectural VRF
 through its write port before checking byte-enabled writes and readback.
+
+The estimate and divide proofs use three and five induction frames,
+respectively. Phase, owner and remaining-time invariants link each shared
+unit to the native bank. The next-ready comparison includes a valid on one
+format while reset cancels a different format. The divide recurrence has a
+remainder bound for nonzero divisors. The raw native remainder comparison
+also runs for zero divisors. The estimate proof maps the constant tables
+before induction. Both cover searches retain their 140-frame horizons.
 
 Before qualifying either primitive twin, run
 `./scripts/frost.py run python3 tests/measure_fp_engine_twin.py` and review

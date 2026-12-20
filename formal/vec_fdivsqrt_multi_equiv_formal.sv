@@ -79,6 +79,8 @@ module vec_fdivsqrt_multi_equiv_formal #(
       assert (rv == (due ? 4'b0001 << owner : 4'b0));
       assert (valid == due && (!valid || fmt == owner));
       assert ((&idle[3:1]) == (!pending || due));
+      assert ((dut.state == 0) == (!pending || due));
+      if (pending) assert (owner != 0 && (FMT == 0 || owner == FMT));
       if (pending && !due) begin
         assert (remaining <= 63 && owner == dut.fmt_q);
         assert (prediction[owner] == (remaining == 1));
@@ -95,6 +97,7 @@ module vec_fdivsqrt_multi_equiv_formal #(
     localparam int W = 8 << f;
     localparam int E = f == 1 ? 5 : f == 2 ? 8 : 11;
     localparam int P = W - E;
+    localparam int Bias = (1 << (E - 1)) - 1;
     logic [W-1:0] data;
     logic [  4:0] fl;
     vec_fdivsqrt #(
@@ -120,6 +123,15 @@ module vec_fdivsqrt_multi_equiv_formal #(
         if (!idle[f]) begin
           assert (pending && owner == 2'(f) && dut.state == gold.state);
           assert (dut.state <= 10);
+          assert (dut.op_sqrt == operation);
+          assert (dut.a_q[W-1:0] == gold.a_q && dut.b_q[W-1:0] == gold.b_q);
+          // Four setup steps, P+1 recurrence steps and five rounding steps.
+          if (dut.state < 5)
+            assert (remaining == P + 11 - dut.state);
+            else if (dut.state == 5) begin
+              assert (dut.cnt <= P && remaining == P + 6 - dut.cnt);
+              assert (dut.q < (55'd1 << dut.cnt));
+            end else assert (remaining == 11 - dut.state);
           assert (dut.op_sqrt == gold.op_sqrt && dut.rm == gold.rm);
           if (dut.state >= 2) begin
             assert (dut.spec_q == gold.spec_q && dut.sign_q == gold.sign_q);
@@ -130,24 +142,42 @@ module vec_fdivsqrt_multi_equiv_formal #(
             assert (dut.sig_b == (53'(gold.sig_b) << (53 - P)));
             assert (dut.exp_a == gold.exp_a && dut.exp_b == gold.exp_b);
           end
+          if (dut.state >= 4) begin
+            assert (int'(dut.exp_a) >= 1 - Bias - P && int'(dut.exp_a) <= Bias + 1);
+            assert (int'(dut.exp_b) >= 1 - Bias - P && int'(dut.exp_b) <= Bias + 1);
+            assert (dut.sig_a == 0 || dut.sig_a[52]);
+            assert (dut.sig_b == 0 || dut.sig_b[52]);
+          end
           if (dut.state >= 5) begin
+            assert (int'(dut.exp_r) >= -2 * Bias - P - 1 && int'(dut.exp_r) <= 2 * Bias + P);
             assert (dut.cnt == 6'(gold.cnt) && dut.q == 54'(gold.q));
             assert (dut.exp_r == gold.exp_r);
             if (operation) begin
               assert (dut.rad == (108'(gold.rad) << (106 - 2 * P)));
               assert (dut.rem == 57'(gold.rem));
+              // The remainder after each bit is at most twice the partial root.
+              assert (dut.rem <= (57'(dut.q) << 1));
               if (dut.state == 5) assert (dut.rem[56:55] == 0);
             end else begin
               assert (dut.rem == (57'(gold.rem) << (53 - P)));
               assert (dut.divisor == (53'(gold.divisor) << (53 - P)));
-              if (dut.state == 5) assert (!dut.rem[56]);
+              // Zero-divisor special results still compare every raw remainder
+              // bit, but the recurrence has no finite divisor bound in that case.
+              if (dut.divisor != 0) begin
+                assert (dut.rem < (57'(dut.divisor) << 1));
+                if (dut.state == 5) assert (!dut.rem[56]);
+              end
             end
           end
           if (dut.state >= 7) begin
             assert (dut.win == 55'(gold.win) && dut.xsticky == gold.xsticky);
             assert (dut.rsh == 6'(gold.rsh) && dut.carry_full == gold.carry_full);
           end
-          if (dut.state >= 8) assert (dut.tiny == gold.tiny);
+          if (dut.state >= 8) assert (dut.tiny == gold.tiny && dut.exp_n == gold.exp_n);
+          if (dut.state >= 9) begin
+            assert (dut.ovf_eq == gold.ovf_eq && dut.ovf_gt == gold.ovf_gt);
+            assert (dut.ef0[E-1:0] == gold.ef0 && dut.ef1[E-1:0] == gold.ef1);
+          end
           if (dut.state >= 9) assert (dut.up == gold.up && dut.inexact == gold.inexact);
           if (dut.state == 10) assert (dut.sig_r == 54'(gold.sig_r));
         end

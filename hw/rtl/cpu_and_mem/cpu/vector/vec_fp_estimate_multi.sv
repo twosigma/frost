@@ -353,8 +353,9 @@ module vec_fp_estimate_multi (
   assign o_ready_next[0] = 1'b0;
   for (genvar f = 1; f <= 3; f++) begin : g_ready
     assign o_ready[f] = state == IDLE || fmt_q != f[1:0];
-    assign o_ready_next[f] = state == IDLE ? !(i_valid && i_fmt == f[1:0]) :
-                             fmt_q != f[1:0] || state == OUTPUT;
+    // Each idle format sees its own valid, even when reset cancels a
+    // different owner. Only the busy format predicts the last state.
+    assign o_ready_next[f] = o_ready[f] ? !(i_valid && i_fmt == f[1:0]) : state == OUTPUT;
   end
   always_ff @(posedge i_clk) begin
     if (i_rst) begin

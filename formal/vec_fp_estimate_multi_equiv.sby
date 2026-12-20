@@ -10,19 +10,19 @@ double_cover double
 
 [options]
 mixed_prove: mode prove
-mixed_prove: depth 68
+mixed_prove: depth 3
 mixed_cover: mode cover
 mixed_cover: depth 140
 half_prove: mode prove
-half_prove: depth 68
+half_prove: depth 3
 half_cover: mode cover
 half_cover: depth 140
 single_prove: mode prove
-single_prove: depth 68
+single_prove: depth 3
 single_cover: mode cover
 single_cover: depth 140
 double_prove: mode prove
-double_prove: depth 68
+double_prove: depth 3
 double_cover: mode cover
 double_cover: depth 140
 timeout 2400
@@ -38,6 +38,7 @@ double: read_slang --single-unit --top vec_fp_estimate_multi_equiv_formal -GFMT=
 hierarchy -top vec_fp_estimate_multi_equiv_formal
 script free_undefined.ys
 prep -top vec_fp_estimate_multi_equiv_formal -flatten
+memory_map -keepdc
 select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 

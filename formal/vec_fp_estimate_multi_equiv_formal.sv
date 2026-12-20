@@ -78,6 +78,8 @@ module vec_fp_estimate_multi_equiv_formal #(
       assert (rv == (due ? 4'b0001 << owner : 4'b0));
       assert (valid == due && (!valid || fmt == owner));
       assert ((&idle[3:1]) == (!pending || due));
+      assert ((dut.state == 0) == (!pending || due));
+      if (pending) assert (owner != 0 && (FMT == 0 || owner == FMT));
       if (pending && !due) begin
         assert (remaining <= 63 && owner == dut.fmt_q);
         assert (prediction[owner] == (remaining == 1));
@@ -118,7 +120,20 @@ module vec_fp_estimate_multi_equiv_formal #(
         if (!idle[f]) begin
           assert (pending && owner == 2'(f) && dut.state == gold.state);
           assert (dut.state <= 4);
+          // Tie the independent latency counter to every reachable phase.
+          // Normalization takes P-1 steps, followed by lookup, pack and output.
+          if (dut.state == 1) begin
+            assert (dut.count_q <= P - 2);
+            assert (remaining == P + 2 - dut.count_q);
+          end else begin
+            assert (dut.count_q == P - 1);
+            assert (remaining == 5 - dut.state);
+          end
           assert (dut.count_q == 6'(gold.count_q));
+          assert (int'(dut.exp_q) >= 1 - int'(dut.count_q) && int'(dut.exp_q) < (1 << E));
+          assert ({dut.sign_q, dut.rm_q, dut.nan_q, dut.snan_q, dut.inf_q, dut.zero_q} ==
+                  {gold.sign_q, gold.rm_q, gold.nan_q, gold.snan_q, gold.inf_q, gold.zero_q});
+          if (dut.state == 4) assert (result == 64'(data) && flags == fl);
           assert (dut.sig_q == (53'(gold.sig_q) << (53 - P)));
           assert (dut.exp_q == gold.exp_q && dut.sqrt_q == gold.sqrt_q);
           if (dut.state >= 3)

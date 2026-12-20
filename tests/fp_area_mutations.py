@@ -413,8 +413,8 @@ MUTATIONS = (
         "vec_fdivsqrt_multi_equiv",
         "mixed_prove",
         "vec_fdivsqrt_multi",
-        "fmt_q != f[1:0] || state == R5",
-        "fmt_q != f[1:0]",
+        ": state == R5;",
+        ": 1'b0;",
         "assert (ready ==",
     ),
     Mutation(
