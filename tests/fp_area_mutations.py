@@ -147,6 +147,14 @@ class Mutation:
 
     def replay_inputs(self) -> str:
         """Drive the same diagnostic transaction in both private copies."""
+        if self.name == "last-busy":
+            # The mixed-format bank must predict availability on the
+            # last busy edge, even for an exact half-precision quotient.
+            return """always @(posedge i_clk) begin
+    assume (i_rst == !seen && i_valid == (seen && !pending));
+    assume (i_fmt == 1 && !i_sqrt && i_rm == 0);
+    assume (i_a == 16'h3c00 && i_b == 16'h3c00);
+  end"""
         if self.target == "vec_fixed_mul_div_equiv":
             # Unsigned dot with bit 7 set, half an LSB rounded to even,
             # inactive saturating add, unsigned divide by zero.

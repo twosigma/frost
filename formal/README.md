@@ -4049,7 +4049,7 @@ depth, inputs and solver. The short replays include reset, launch and the
 observation edge. The two scalar divider probes check the first digit and
 its successor. The ordered reduction checks the first feedback sample.
 The iterative vector tests use half precision for the shortest witness,
-including the mixed-format ready check. The scalar engine, divider, GHASH,
+including an exact 1/1 quotient for the mixed-format ready check. The scalar engine, divider, GHASH,
 integer writeback and crypto probes use directed inputs. Widening probes
 reuse the lane cover sequence. Insert, scan and ordered replays use BTOR
 for witness capture. These choices affect only private diagnostic copies.
