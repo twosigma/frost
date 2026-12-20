@@ -1595,8 +1595,14 @@ def test_one_per_form_rotation() -> None:
         assert {int(name.rsplit("-", 1)[1]) // 4 for name in chosen} == {0, 1, 2}
 
 
-def test_native_vector_verdict_needs_fresh_guest_evidence(tmp_path: Path) -> None:
+def test_native_vector_verdict_needs_fresh_guest_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A zero exit and a PASS in the process log cannot certify a vector image."""
+    from test_run_cocotb import ddr_model_timing
+
+    monkeypatch.setenv("FROST_DDR_MODEL_SEED", "rvv-2")
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "-GDDR_MODEL_LATENCY=160")
     for name in IMAGE_FILES:
         (tmp_path / name).write_text("00000000\n")
     model = VectorSimulator("native", 128, DEFAULT_DDR_BYTES, 200)
@@ -1609,6 +1615,7 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --uart-out) if [ -f "$2.input" ]; then cp "$2.input" "$2"; fi ;;
         --summary-json) cp "$2.input" "$2" ;;
+        +*) echo "$1"; shift; continue ;;
     esac
     shift 2
 done
@@ -1638,6 +1645,11 @@ exit "$SIM_STATUS"
     uart.write_bytes(b"<<PASS>>\n")
     positive = model.run(tmp_path)
     assert positive.passed and positive.cycles == 81
+    # Pass only the three resolved timing values, keeping explicit pins.
+    timing = {**ddr_model_timing("rvv-2"), "DDR_MODEL_LATENCY": 160}
+    assert (tmp_path / "native.log").read_text().splitlines()[1:] == [
+        f"+{name}={value}" for name, value in timing.items()
+    ]
     model.max_cycles = 81  # No room left for the trailing failure check.
     assert not model.run(tmp_path).passed
     model.max_cycles = 200
@@ -1679,7 +1691,12 @@ def test_prebuilt_simulator_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Bind the artifact to the build inputs, tool, bytes and model geometry."""
+    monkeypatch.delenv("DDR_MODEL_LATENCY", raising=False)
+    monkeypatch.delenv("FROST_DDR_MODEL_SEED", raising=False)
+    monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
     model = VectorSimulator("native", 128, DEFAULT_DDR_BYTES, 100)
+    build_args = model.model_settings["FROST_VERILATOR_EXTRA_ARGS"].split()
+    assert "+define+FROST_RUNTIME_DDR" in build_args
     stage = tmp_path / "checkout"
     hw = stage / "hw"
     rtl = hw / "rtl/example.sv"
@@ -1699,6 +1716,12 @@ def test_prebuilt_simulator_identity(
     artifact = tmp_path / "artifact"
     model.export_native(artifact)
     model.use_native(artifact)
+    with monkeypatch.context() as patch:
+        patch.setenv("FROST_DDR_MODEL_SEED", "rvv-2")
+        VectorSimulator("native", 128, DEFAULT_DDR_BYTES, 100).use_native(artifact)
+        patch.setenv("DDR_MODEL_LATENCY", "40")
+        with pytest.raises(ValueError, match="model settings"):
+            VectorSimulator("native", 128, DEFAULT_DDR_BYTES, 100).use_native(artifact)
     for width, capacity in ((256, DEFAULT_DDR_BYTES), (128, 4096)):
         with pytest.raises(ValueError, match="model settings"):
             VectorSimulator("native", width, capacity, 100).use_native(artifact)

@@ -5,6 +5,7 @@ coh_idle_select_prove idle l1d
 coh_idle_select_stream_prove idle stream l1d
 coh_idle_phase_prove phasereg l1d
 coh_idle_phase_stream_prove phasereg stream l1d
+coh_idle_phase_stream_serial_prove phasereg stream l1d
 coh_read_kind_prove kind l1d
 coh_array_reply_prove reply
 coh_array_reply4_prove reply four
@@ -41,6 +42,7 @@ read -formal -sv -D ARRAY_REPLY_PROOF coherence_array.sv
 l1d: read -formal -sv -D READ_CAPTURE_PROOF -D READ_KIND_PROOF -D IDLE_SELECT_PROOF coherence_l1d.sv
 l1d: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
 stream: chparam -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d
+coh_idle_phase_stream_serial_prove: chparam -set WRITE_OVERLAP 0 coherence_l1d
 l1d: hierarchy -check -top coherence_l1d
 reply: chparam -set CACHE_BYTES 64 -set WAYS 1 coherence_array
 four: chparam -set CACHE_BYTES 256 -set WAYS 4 coherence_array

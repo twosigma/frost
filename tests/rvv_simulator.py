@@ -121,7 +121,7 @@ class VectorSimulator:
     def __init__(
         self, backend: str, vlen: int, ddr_bytes: int, max_cycles: int
     ) -> None:
-        """Use the system bench's DDR draw and select the test's geometry."""
+        """Select the model geometry and resolve the system bench's DDR timing."""
         from test_run_cocotb import CocotbRunner
 
         self.backend = backend
@@ -174,6 +174,16 @@ class VectorSimulator:
                 raise ValueError(f"conflicting {key} in FROST_VERILATOR_EXTRA_ARGS")
             args = [arg for arg in args if not arg.startswith(prefix)]
         args.extend(("-GVECTOR=1", f"-GVLEN={vlen}"))
+        if backend == "native":
+            # The runner includes drawn and pinned timing in its -G options.
+            # Use its resolved values at launch so all seeds share one binary.
+            # Only this harness separates UART bytes from the model's stdout.
+            timing = self.env["FROST_DDR_TIMING_ARGS"].split()
+            args = [arg for arg in args if arg not in timing]
+            args.append("+define+FROST_RUNTIME_DDR")
+            # Preserve native channel behavior. Stress and independent phases
+            # in FROST_DDR_PROFILE_ARGS belong to the cocotb backend.
+            self._native_timing = ["+" + arg.removeprefix("-G") for arg in timing]
         self.env["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(args)
         self.model_settings = {
             key: self.env.get(key, default)
@@ -303,6 +313,7 @@ class VectorSimulator:
                 str(capture),
                 "--max-cycles",
                 str(self.max_cycles + RESET_PREFIX),
+                *self._native_timing,
             ]
         else:
             (directory / "results.xml").unlink(missing_ok=True)

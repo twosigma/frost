@@ -7103,3 +7103,90 @@ async def upper_sector_store_before_zero_done(dut: Any) -> None:
             got_by_id[1],
         )
         assert c0_transfer_cycle < upper_d_cycle
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS < 3)
+async def fill_lookup_during_write(dut: Any) -> None:
+    """Distinguish a real second tag read from a queued or serialized grant."""
+    b = AttachedMemory(dut)
+    a = 0x80000000
+    for different, reset in ((True, False), (False, False), (True, True)):
+        await b.reset()
+        await b.issue(0, a)
+        await b.issue(1, a + 0x1000 + 32 * different)
+        await b.requests_at_least(2)
+        first, second = (ep for ep, _ in b.requests)
+        assert first != second and first and second
+        await b.send_grant(0)
+        await b.send_grant(1)
+        await b.wait("array_update_phase")
+        assert b.get("update_ready") and not b.get("array_ready")
+        await b.tick()
+        assert b.get("grant_valid") and b.get("grant_pick") == second
+        assert not b.get("update_ready") and not b.get("grant_install")
+        assert b.get("array_ready") == b.get("overlap_grant") == different
+        assert b.get("grant_accept") == different
+        await b.tick()
+        assert b.get("write_commit") and b.get("grant_install")
+        assert b.get("ep_install") == 1 << first
+        assert b.get("next_grant_q") == different
+        assert not b.get("o_c_valid")
+        if reset:
+            # Drop the first commit and the second lookup together. Reuse
+            # the original slot and require a fresh D for the written set.
+            await b.reset()
+            assert not b.get("write_commit") and not b.get("o_c_valid")
+            await b.issue(0, a)
+            await b.requests_at_least(1)
+            await b.send_grant(0)
+            await b.complete(0)
+        else:
+            await b.tick()
+            assert b.get("phase_q") == (2 if different else 0)
+            if different:
+                assert b.get("grant_ep_q") == second
+                assert b.get("array_valid")
+            # Neither C nor the CPU response channel supplies write credit.
+            await b.wait("o_c_valid", (1 << first) | (1 << second))
+            await b.complete(1)
+            await b.complete(0)
+        await b.checked()
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS < 3)
+async def read_and_store_write_handoffs(dut: Any) -> None:
+    """Start an independent read behind a masked hit and a store behind its fill."""
+    a = 0x80000000
+    for different in (True, False):
+        b = AttachedMemory(dut)
+        await b.reset()
+        await b.store(a, 0x1122334455667788)
+        await b.requests_at_least(1)
+        await b.send_grant(0)
+        await b.complete(0)
+        await b.store(a, 0xAA00BB00CC00DD00, 0xAA)
+        await b.wait("phase_q", 1)
+        assert b.get("operation_q") == 1
+        await b.issue(0, a + 0x1000 + 32 * different)
+        await b.wait("array_update_phase")
+        await b.wait("update_ready")
+        await b.tick()
+        assert b.get("overlap_read") == different
+        await b.tick()
+        assert b.get("store_pop") and b.get("next_read_q") == different
+        await b.requests_at_least(2)
+        await b.send_grant(1)
+        await b.store(a + 8, 0xBADC0FFEE, 0x1F)
+        await b.wait("array_update_phase")
+        await b.wait("update_ready")
+        await b.tick()
+        assert b.get("overlap_store") == different
+        await b.tick()
+        assert b.get("grant_install") and b.get("next_store_q") == different
+        await b.wait("o_pending_store", 0)
+        assert b.installed == 3
+        await b.complete(1)
+        await b.issue(1, a)
+        await b.issue(2, a + 8)
+        await b.checked()
+        assert len(b.requests) == 2

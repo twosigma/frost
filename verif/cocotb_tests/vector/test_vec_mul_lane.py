@@ -19,7 +19,8 @@ each result is compared six cycles after the cycle that takes its input,
 which also checks the fixed latency. Directed operands (zero, one, all ones,
 the signed limits) are mixed in so the sign and overflow cases of every
 element width are reached. The wide products are checked at SEW 8, 16, 32 and 64
-for the three signedness forms.
+for the three signedness forms. Packed dots sweep every pair of input bytes
+under all four sign combinations and mix independent words and ordinary products.
 """
 
 import random
@@ -35,6 +36,9 @@ LATENCY = 6
 OPS = {"MUL": 0, "MULH": 1, "MULHU": 2, "MULHSU": 3, "MACC": 4, "NMSAC": 5}
 
 
+DOTS = {"DOT_UU": 8, "DOT_US": 9, "DOT_SU": 10, "DOT_SS": 11}
+
+
 def signed(x: int, w: int) -> int:
     """Return x as a signed w-bit value."""
     return x - (1 << w) if x >> (w - 1) else x
@@ -42,6 +46,17 @@ def signed(x: int, w: int) -> int:
 
 def lane(op: str, sew: int, x: int, y: int, z: int) -> tuple[int, int]:
     """Return the lane's (result, wide) for one input."""
+    if op in DOTS:
+        words = 0
+        for shift in (0, 32):
+            total = (z >> shift) & 0xFFFFFFFF
+            for j in range(shift, shift + 32, 8):
+                a, b = x >> j & 255, y >> j & 255
+                total += (signed(a, 8) if op[-2] == "S" else a) * (
+                    signed(b, 8) if op[-1] == "S" else b
+                )
+            words |= (total & 0xFFFFFFFF) << shift
+        return words, 0
     w = 8 << sew
     n = 64 // w
     mask = (1 << w) - 1
@@ -116,7 +131,8 @@ async def test_vec_mul_lane_random(dut: Any) -> None:
 
     names = list(OPS)
     sweep = 8 * len(names)
-    count = 5000
+    dots = list(DOTS)
+    count = 5000 + len(dots) * 65536
     pending = {}
     checked = 0
     for cycle, index in enumerate(issue_slots(count, LATENCY)):
@@ -124,10 +140,18 @@ async def test_vec_mul_lane_random(dut: Any) -> None:
             if index < sweep:
                 op, sew = names[index % len(names)], (index // len(names)) % 4
             else:
-                op, sew = rng.choice(names), rng.randrange(4)
+                op = rng.choice(names + dots)
+                sew = 2 if op in DOTS else rng.randrange(4)
             x, y, z = operand(rng), operand(rng), operand(rng)
+            if index >= 5000:
+                pair, mode = divmod(index - 5000, len(dots))
+                op, sew = dots[mode], 2
+                # Four equal products hit both reduction limits. Keep
+                # unrelated bytes above them to catch inter-word carry.
+                x = (x << 32 & 0xFFFFFFFF00000000) | (pair >> 8) * 0x01010101
+                y = (y << 32 & 0xFFFFFFFF00000000) | (pair & 255) * 0x01010101
             dut.i_valid.value = 1
-            dut.i_op.value = OPS[op]
+            dut.i_op.value = DOTS[op] if op in DOTS else OPS[op]
             dut.i_sew.value = sew
             dut.i_x.value = x
             dut.i_y.value = y

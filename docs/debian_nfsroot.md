@@ -317,11 +317,11 @@ FROST_LINUX_NFSROOT=192.0.2.1:/srv/nfs/debian
 FROST_LINUX_IP=192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off
 ```
 
-For an X3 image that exposes V to Linux, select `present`. Leave off
+On X3 the ISA probe expects Linux to expose V by default. Leave off
 `linux_boot` to run the default stage list.
 
 ```bash
-./fpga/hw_regression.py --board x3 --linux-isa-expect present linux_boot
+./fpga/hw_regression.py --board x3 linux_boot
 ```
 
 The stage packs the pinned kernel from the checkout's cache
@@ -392,7 +392,10 @@ CPU-visible ECC poll count.
 VCU118 reports the controller's ECC state separately through JTAG in the
 `ddr_ecc` stage. The patrol check allows 150 one-second waits. It then runs
 `frost_isa_probe` to check ISA discovery and register-state handling against
-`--linux-isa-expect`. The default `absent` applies when Linux reports no V.
+`--linux-isa-expect`. The default is `present` on X3 and on VCU118 with
+`--vector`, and `absent` on scalar VCU118 or when X3 uses `--vlen 0`.
+An explicit `--linux-isa-expect present` or `--linux-isa-expect absent`
+overrides the probe default. The DTB must still match the target.
 It also runs `frost_supm_probe` to check the Supm tagged-address ABI through
 `prctl(PR_SET_TAGGED_ADDR_CTRL)`. The stage runs the NIC loopback test from
 `/dev/shm` on the interface named in the

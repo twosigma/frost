@@ -1,0 +1,114 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+cover: mode cover
+depth 14
+bmc: aigsmt boolector
+timeout 2100
+
+[engines]
+bmc: abc bmc3 -g
+cover: smtbmc boolector
+
+[script]
+# Keep the real ROB, serializer, SQ and write buffer. Unrelated results
+# are arbitrary. Do not bind flush, translation, interrupts or FU inputs.
+read_slang --top tomasulo_wrapper --single-unit -DSYNTHESIS --blackboxed-module register_alias_table --blackboxed-module load_queue --blackboxed-module int_alu_shim --blackboxed-module int_muldiv_shim --blackboxed-module fp_shim --blackboxed-module dmmu -GCACHE_NORMAL_MEMORY=1 -GCMO_HOME=1 -GSTORE_WBUF=1 -GL0_CACHE_DEPTH=512 -GL0_STORE_DEFER=1 -GREGISTERED_SECTOR_MATCH=1 -GLQ_PROBE_LAUNCH=1 -GMEM_RESPONSE_ERRORS=1 riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv int_muldiv_shim.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv store_wbuf.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv tomasulo_wrapper.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv w3_fence.sv
+hierarchy -top tomasulo_wrapper
+script free_undefined.ys
+select -assert-count 1 c:*a_reset t:$check %i
+select -assert-count 1 c:*a_first t:$check %i
+select -assert-count 1 c:*a_second t:$check %i
+select -assert-count 1 c:*a_after t:$check %i
+select -assert-count 1 c:*a_live t:$check %i
+select -assert-count 1 c:*a_ack t:$check %i
+select -assert-count 1 c:*a_credit t:$check %i
+select -assert-count 1 c:*a_error t:$check %i
+select -assert-count 1 c:*p_fixed t:$check %i
+select -assert-count 1 c:*p_wbuf_pending t:$check %i
+select -assert-count 1 c:*p_watch_identity t:$check %i
+select -assert-count 1 c:*p_wbuf_fence_empty t:$check %i
+select -assert-count 1 c:*p_watch_lane t:$check %i
+select -assert-count 1 c:*c_capture t:$check %i
+select -assert-count 1 c:*c_pending t:$check %i
+select -assert-count 1 c:*c_fire t:$check %i
+select -assert-count 1 c:*c_first t:$check %i
+select -assert-count 1 c:*c_second t:$check %i
+select -assert-count 1 c:*c_survivor t:$check %i
+select -assert-count 1 c:*c_cut t:$check %i
+select -assert-count 1 c:*c_clear t:$check %i
+select -assert-count 1 c:*c_other_lane t:$check %i
+select -assert-count 5 t:$check r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=assume %i
+select -assert-count 9 t:$check r:FLAVOR=cover %i
+cutpoint -blackbox
+setundef -undriven -anyseq
+delete -output w:*
+opt_clean -purge
+prep -top tomasulo_wrapper -flatten
+select -assert-count 5 t:$check r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=assume %i
+select -assert-count 9 t:$check r:FLAVOR=cover %i
+memory_map -keepdc
+opt -fast -keepdc
+bmc: techmap
+bmc: opt -fast -keepdc
+setundef -anyseq
+opt_clean
+
+[files]
+../../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../../hw/rtl/lib/ram/sdp_dist_ram.sv
+../../hw/rtl/lib/ram/mwp_dist_ram.sv
+../../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/sfence_operand_store.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/register_alias_table/register_alias_table.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/rs_issue2_selector.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
+../../hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv
+../../hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/store_addr/sq_early_addr_pipeline.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/commit_bus/commit_bus_pipeline.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/dispatch_routing/dispatch_rs_router.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/atomics/sc_pending_unit.sv
+../../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/coherent_atomic_select.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/wakeup/mem_wakeup_merge.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/coherence/lq_coherence_port.sv
+../../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+../../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
+../../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
+../../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv
+../../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
+../../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_capacity.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_payload_store.sv
+../free_undefined.ys
+w3_fence.sv

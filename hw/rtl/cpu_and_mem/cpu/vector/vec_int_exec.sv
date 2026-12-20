@@ -15,7 +15,7 @@
  */
 
 // Committed integer operations outside the group ALU path.
-// Single-width and widening integer multiply/multiply-accumulate execute
+// Integer multiply, multiply-accumulate and packed dot products execute
 // through one shared 64-bit multiply lane in pipelined 64-bit beats, skipping
 // register groups and upper beats outside vstart..vl. Integer and
 // widening-sum reductions stream one 64-bit lane per cycle through the
@@ -90,7 +90,9 @@ module vec_int_exec #(
   logic [31:0] insn_q;
   logic [1:0] sew_q, rm_q;
   logic [2:0] lmul_q;
-  logic [15:0] vl_q, vstart_q, idx_q, out_idx_q, limit_q, vlmax_q;
+  logic [15:0] vl_q, vstart_q, idx_q, out_idx_q, limit_q;
+  // At e8 and m8 a group can hold exactly VLEN elements.
+  logic [MaskBits:0] vlmax_q;
   logic [63:0] scalar_q;
   logic [VLEN-1:0] mask0_q, mask1_q, mask2_q;
   logic [2:0][VLEN-1:0] regs_q;
@@ -209,9 +211,7 @@ module vec_int_exec #(
   assign fractional = iv && (f6 == 6'h27) && (f3 != 3);
   assign wide_mul = mv && (f6 >= 6'h38);
   assign wide_mac = mv && (f6 >= 6'h3c);
-  assign multiply_op = fractional || wide_mul ||
-      (mv && ((f6 >= 6'h24 && f6 <= 6'h27) || f6 == 6'h29 ||
-               f6 == 6'h2b || f6 == 6'h2d || f6 == 6'h2f));
+  assign multiply_op = fractional || wide_mul || (mv && (f6[5:2] == 4'b1001 || f6[5:3] == 3'b101));
   assign grp_mul_op = multiply_op && !fractional;
   assign divide_op = mv && (f6 >= 6'h20) && (f6 <= 6'h23);
   assign permute = (iv && (f6 == 6'h0c || f6 == 6'h0e || f6 == 6'h0f)) ||
@@ -421,6 +421,12 @@ module vec_int_exec #(
       6'h24, 6'h38, 6'h3c: rd.mul_op = vec_pkg::VM_MULHU;
       6'h26, 6'h3a, 6'h3e, 6'h3f: rd.mul_op = vec_pkg::VM_MULHSU;
       6'h27, 6'h3b, 6'h3d: rd.mul_op = vec_pkg::VM_MULH;
+      // Only admitted OPM forms reach the product stream. The even
+      // 101xxx encodings use the same old-vd port as vmacc.
+      6'h28: rd.mul_op = vec_pkg::VM_DOT_UU;
+      6'h2a: rd.mul_op = vec_pkg::VM_DOT_SU;
+      6'h2c: rd.mul_op = vec_pkg::VM_DOT_SS;
+      6'h2e: rd.mul_op = vec_pkg::VM_DOT_US;
       6'h29, 6'h2d: rd.mul_op = vec_pkg::VM_MACC;
       6'h2b, 6'h2f: rd.mul_op = vec_pkg::VM_NMSAC;
       default: rd.mul_op = vec_pkg::VM_MUL;
@@ -753,8 +759,8 @@ module vec_int_exec #(
       idx_q <= i_vstart;
       out_idx_q <= 0;
       limit_q <= i_vl;
-      vlmax_q <= i_lmul[2] ? (16'(Bytes) >> (4'(i_sew) + (4'd8 - {1'b0,i_lmul}))) :
-            ((16'(Bytes) << i_lmul) >> i_sew);
+      vlmax_q <= i_lmul[2] ? ((MaskBits+1)'(Bytes) >> (4'(i_sew) + (4'd8 - {1'b0,i_lmul}))) :
+            (((MaskBits+1)'(Bytes) << i_lmul[1:0]) >> i_sew);
       raddr_q[0] <= i_insn[24:20];
       raddr_q[1] <= i_insn[19:15];
       raddr_q[2] <= i_insn[11:7];
