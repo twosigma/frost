@@ -3,6 +3,8 @@ bmc
 cover
 
 [options]
+cover: skip 121
+vcd_sim on
 bmc: mode bmc
 bmc: depth 122
 cover: mode cover
@@ -10,13 +12,17 @@ cover: depth 122
 timeout 2400
 
 [engines]
-smtbmc boolector
+bmc: abc bmc3 -g
+cover: btor btormc
 
 [script]
-read_slang --single-unit --top vec_fp_ordered_more_xprop_formal -DSYNTHESIS riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_ordered_more_xprop_formal.sv
+bmc: read_slang --single-unit --top vec_fp_ordered_more_xprop_formal -DSYNTHESIS riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_ordered_more_xprop_formal.sv
+cover: read_slang --single-unit --top vec_fp_ordered_more_xprop_formal -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_ordered_more_xprop_formal.sv
 hierarchy -top vec_fp_ordered_more_xprop_formal
 script free_undefined.ys
 prep -top vec_fp_ordered_more_xprop_formal -flatten
+cover: memory_map -keepdc
+cover: opt_clean
 select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 

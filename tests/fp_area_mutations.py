@@ -77,12 +77,21 @@ class Mutation:
         return text
 
     def debug_config(self, text: str) -> str:
-        """Change only the selected task's mode and depth for a bounded replay."""
+        """Prepare the selected task for bounded replay and witness capture."""
         prefix = self.task + ": "
         mode = "prove" if self.task.endswith("prove") else "bmc"
         if text.count(prefix + "mode " + mode) != 1:
             raise ValueError(self.task)
         text = text.replace(prefix + "mode " + mode, prefix + "mode bmc")
+        # The pinned aiw2yw converter cannot replay the ABC counterexample
+        # when a folded input is absent from the AIG witness map. Use the
+        # same BTOR engine for both sides of these private BMC replays.
+        if self.target in {
+            "vec_scalar_insert_vstart",
+            "vec_int_mask_vstart",
+            "vec_fp_ordered_more_xprop",
+        }:
+            text = text.replace(prefix + "abc bmc3 -g", prefix + "btor btormc")
         # Witnesses for long arithmetic may exceed a short induction horizon.
         cover = self.task.removesuffix(mode) + "cover"
         depth = int(text.split(cover + ": depth ", 1)[1].split()[0])
@@ -101,11 +110,93 @@ class Mutation:
         }.get(self.target)
         if latency is not None:
             depth = latency + 3
+        elif self.target == "fp_engine_area_equiv":
+            depth = {
+                "i2f-fast": 6,
+                "fcvtmod-extension": 32,
+                "tininess": 48,
+                "sqrt-sticky": 64,
+            }[self.name]
+        elif self.target == "vec_fp_lane_dead_ff_equiv":
+            # Replay the same widening stream as the lane cover task.
+            depth = 44
+            command = next(
+                line
+                for line in text.splitlines()
+                if line.startswith(prefix + "read_slang ")
+            )
+            text = text.replace(
+                command, command.replace("-DSYNTHESIS", "-GCOVER_MODE=1 -DSYNTHESIS")
+            )
+        elif self.target == "vec_fixed_mul_div_equiv":
+            # Division takes 64 iterations after issue, including a zero divisor.
+            depth = 96 if self.name == "div-zero" else 24
+        elif self.target == "vec_crypto_bypass":
+            depth = 20
+        elif self.target == "vec_fp_ordered_more_xprop":
+            # The first feedback sample is visible by cycle 13.
+            depth = 16
+        elif self.target == "fp_div_unit_opt_equiv":
+            # Both probes observe the first radix digit or its successor.
+            depth = 8
         elif self.target == "vec_mask_bit_equiv":
             depth = 12
         else:
             depth = max(old, depth)
         return text.replace(prefix + f"depth {old}\n", prefix + f"depth {depth}\n")
+
+    def replay_inputs(self) -> str:
+        """Drive the same diagnostic transaction in both private copies."""
+        if self.target == "vec_fixed_mul_div_equiv":
+            # Unsigned dot with bit 7 set, half an LSB rounded to even,
+            # inactive saturating add, unsigned divide by zero.
+            op, a, b = {
+                "byte-sign": (40, 128, 1),
+                "tie-even": (42, 1, 1),
+                "masked-sat": (32, 255, 1),
+                "div-zero": (32, 1, 0),
+            }[self.name]
+            fixed = int(self.name in {"tie-even", "masked-sat"})
+            active = int(self.name != "masked-sat")
+            return f"""always @(posedge clk) begin
+    assume (f == {op} && !vx && integer_form == {fixed} && active == {active});
+    assume (a == {a} && b == {b} && c == 0 && rm == 1);
+  end"""
+        if self.target == "vec_crypto_bypass":
+            return """always @(posedge clk) begin
+    assume (kind == 0 && gap == 0 && lmul == 0 && vl == 4);
+    assume (dependency == 1 && seed == 0 && key == 0);
+  end"""
+        if self.target == "fp_div_unit_opt_equiv":
+            return """always @(posedge i_clk) begin
+    assume (i_rst_n == seen && !i_kill && dbl && i_rm == 0);
+    assume (i_src1 == 64'h3ff0000000000000 && i_src2 == 64'h4008000000000000);
+  end"""
+        if self.target == "vec_ghash_karatsuba_equiv":
+            # Force a nonzero high product in both the byte-reversed group
+            # and the separate lane. Keep owner, half and reset free.
+            return """always @(posedge i_clk) begin
+    assume (i_a == 64'h8000000000000000 && i_b == 64'h8000000000000000);
+    assume (i_vd == 128'h10000000000000000 && i_vs2 == i_vd && i_vs1 == 0);
+  end"""
+        if self.target == "fp_engine_area_equiv":
+            # Inexact root, nonzero integer, negative modular result and a
+            # tiny inexact narrowing conversion. Launch once after reset.
+            opcode, operand = {
+                "sqrt-sticky": ("FSQRT_S", "ffffffff40000000"),
+                "i2f-fast": ("FCVT_D_W", "0000000000000001"),
+                "fcvtmod-extension": ("FCVTMOD_W_D", "bff0000000000000"),
+                "tininess": ("FCVT_S_D", "3690000000000000"),
+            }[self.name]
+            return f"""logic kicked = 0;
+  always @(posedge i_clk) begin
+    assume (i_rst_n == seen && !kill);
+    assume (i_rs_issue.valid == (seen && !kicked));
+    assume (op == {opcode} && i_rs_issue.src1_value == 64'h{operand});
+    assume (i_rs_issue.rm == 0);
+    kicked <= seen;
+  end"""
+        return ""
 
     def inputs(self) -> tuple[Path, list[int]]:
         """Resolve inputs through the selected task, without invoking SBY."""
@@ -213,7 +304,7 @@ MUTATIONS = (
         "vec_int_exec",
         ".i_first(idx_q == vstart_q)",
         ".i_first(idx_q == 0)",
-        "assert (data[32*",
+        "assert (suffix_matches)",
     ),
     Mutation(
         "byte-sign",
@@ -611,6 +702,13 @@ def run(mutation: Mutation, folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=False)
     proof = sby_config.stage_proof(mutation.proof, ROOT, folder)
     proof.write_text(mutation.debug_config(proof.read_text()))
+    if stimulus := mutation.replay_inputs():
+        # Append after all assertions so the checked line numbers stay fixed.
+        harness = proof.with_name(mutation.harness)
+        body, end, tail = harness.read_text().rpartition("endmodule")
+        if not end or tail.strip():
+            raise ValueError(mutation.harness)
+        harness.write_text(body + "  " + stimulus + "\nendmodule" + tail)
     for label in ("baseline", "mutant"):
         if label == "mutant":
             rtl = folder / relative

@@ -13,6 +13,10 @@ shim11_prove shim11
 shim11_cover shim11
 
 [options]
+full_cover: vcd_sim on
+specialized_cover: vcd_sim on
+shim10_cover: vcd_sim on
+shim11_cover: vcd_sim on
 full_prove: mode prove
 full_prove: depth 28
 full_cover: mode cover
@@ -40,7 +44,18 @@ shim11_cover: depth 264
 timeout 2400
 
 [engines]
-smtbmc boolector
+full_prove: smtbmc boolector
+full_cover: btor btormc
+specialized_prove: smtbmc boolector
+specialized_cover: btor btormc
+shim00_prove: smtbmc boolector
+shim00_cover: smtbmc boolector
+shim01_prove: smtbmc boolector
+shim01_cover: smtbmc boolector
+shim10_prove: smtbmc boolector
+shim10_cover: btor btormc
+shim11_prove: smtbmc boolector
+shim11_cover: btor btormc
 
 [script]
 full: read_slang --single-unit --top fp_engine_area_equiv_formal -GPIPE=0 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv

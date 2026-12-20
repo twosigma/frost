@@ -50,6 +50,9 @@ module fp_engine_area_equiv_formal #(
     logic [36:0] visited;
     instr_op_e owner;
     wire start = i_rs_issue.valid;
+    // The standalone engine cancels an operation in progress. An idle
+    // launch still takes effect when kill and start arrive together.
+    wire cancel = kill && !gi;
     gold_fp_engine gold (
         .i_clk,
         .i_rst_n,
@@ -88,13 +91,13 @@ module fp_engine_area_equiv_formal #(
     logic reissued;
     always @(posedge i_clk) begin
       if (i_rst_n && start) assume (gi && !(PIPE && (arithmetic || divide)));
-      killed <= !i_rst_n || kill;
+      killed <= !i_rst_n || cancel;
       if (!i_rst_n) begin
         kill_states <= 0;
         reissued <= 0;
-      end else if (kill) kill_states[gold.state_q] <= 1;
+      end else if (cancel) kill_states[gold.state_q] <= 1;
       else if (start && killed) reissued <= 1;
-      if (!i_rst_n || kill || gd) begin
+      if (!i_rst_n || cancel || gd) begin
         outstanding <= 0;
         visited <= 0;
         age <= 0;
@@ -119,15 +122,27 @@ module fp_engine_area_equiv_formal #(
             if (gold.state_q == 32) assert (!gold.eff_sub_q && !dut.eff_sub_q);
           end
         end
-        if (gold.state_q == 1) begin
+        if (cancel) begin
+          assert (gold.state_d == 0 && dut.state_d == 0);
+        end else if (gold.state_q == 1) begin
           if (gold.dec_q.cls inside {8, 9, 10, 11, 12, 13}) assert (gold.state_d == 33);
           if (gold.dec_q.cls == 6) assert (gold.state_d == (gold.fast_i2f_int == 0 ? 33 : 34));
         end
-        if (gold.state_q == 34) assert (gold.state_d == 35);
-        if (gold.state_q == 35) assert (gold.state_d == 33);
+        if (!cancel && gold.state_q == 34) assert (gold.state_d == 35);
+        if (!cancel && gold.state_q == 35) assert (gold.state_d == 33);
         if (gold.state_q == 4) assert ({gold.x_q, gold.ex_q} == {dut.x_q, dut.ex_q});
         if (gold.state_q inside {7, 8, 14, 15, 16, 17, 20, 21, 22, 23, 24, 28, 29, 30, 31, 32, 36})
-          assert ({gold.r_q, gold.e_q} == {dut.r_q, dut.e_q});
+        begin
+          assert (gold.r_q == dut.r_q);
+          // A zero FMA product bypasses the product exponent load. Alignment
+          // uses the addend exponent if nonzero, or packs an exact zero.
+          if (gold.dec_q.cls == 2 && gold.zr_q && gold.r_q == 0 &&
+              gold.state_q inside {7, 28, 32}) begin
+            assert (dut.zr_q);
+            if (gold.state_q != 7) assert (gold.zx_q && dut.zx_q);
+            if (gold.state_q == 32) assert (gold.zero_res_q && dut.zero_res_q);
+          end else assert (gold.e_q == dut.e_q);
+        end
         if (gold.state_q == 8 || gold.state_q == 36) assert (gold.sh_cnt_q == dut.sh_cnt_q);
         if (gold.state_q inside {12, 15, 16, 17, 18})
           assert ({gold.q_q, gold.cnt_q} == {dut.q_q, dut.cnt_q});

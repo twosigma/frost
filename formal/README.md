@@ -3968,7 +3968,20 @@ the dispatcher. Its grant remains independent of the saved head.
 
 A multi-cycle symbolic transaction uses top-level inputs and an explicit
 stability condition after its first sample. A grant can still change on every
-cycle. The crypto shadow samples the VRF seed during reset only.
+cycle. The crypto shadow samples the VRF seed during reset only. The
+runner limits crypto bypass covers to two concurrent SBY processes so
+simultaneous VRF witness replays fit in memory.
+
+The ordered-reduction cover runs the interrupted transaction, records
+each of its six events when it occurs, and queries the record at frame 121.
+BMC checks all 122 frames with and without the interrupt.
+
+Integer writeback covers select dot products, widening forms, minimum
+signed products and exceptional division operands at reset. All completion
+covers wait until after reset. Their predicates persist after retirement,
+so the cover engine retains all 140 frames and queries frame 139. BMC
+checks every frame and leaves the three sources, operation, mask and
+rounding mode symbolic.
 
 These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
 
@@ -4005,6 +4018,11 @@ checks the phase-specific age and quotient countdown, all stored multiples,
 the captured exponent and the rounding inputs. AES compares every populated
 stage through bubbles, with constant lookup tables mapped before induction.
 
+The standalone engine observer treats kill as cancellation only while
+busy. A launch on an idle kill edge still starts an operation. The zero
+FMA product bypass can leave its exponent unwritten. The checker compares
+the result register, zero markers and completed data and flags on that path.
+
 Before qualifying either primitive twin, run
 `./scripts/frost.py run python3 tests/measure_fp_engine_twin.py` and review
 the two sets of counts. The `--write` option updates the matching SBY and
@@ -4017,18 +4035,25 @@ subsequent head and holds a prepared head stable until issue or withdrawal.
 The unregistered case computes hazards locally. The general lane accepts
 either wide operand. Only the specialized lane assumes narrow B on widening
 arithmetic, an assertion at each of the two executor launch ports.
+Standalone cover runs fill the widening slots, reset, then exercise
+signaling NaNs, a blocked narrow operation and a retry. The general lane
+also sees wide B. The induction tasks retain unrestricted input data.
 
 Run `python3 tests/fp_area_mutations.py` to check the negative control
 inventory. After the positive proofs and covers, run
 `./scripts/frost.py run python3 tests/fp_area_mutations.py --run all --out fp-area-traces`
-in a clean checkout. Each case stages a private copy, checks the unchanged
-BMC, applies a single mutation and requires a failed assertion at the
-expected location and a witness file. For the integer lane, AES, GHASH,
-estimate and vector divide edits, both private replays cover a transaction
-plus reset, launch and observation. The iterative replays use half precision
-for the shortest witness, including the mixed-format ready check. These
-bounds never change the registered proof or cover tasks. Review the trace
-for the intended trigger. Use a fresh directory for each run.
+in a clean checkout. Each case stages a private copy, requires a passing
+baseline BMC and applies a single mutation. The mutant must fail the named
+assertion and produce a nonempty Yosys witness. Both runs use the same
+depth, inputs and solver. The short replays include reset, launch and the
+observation edge. The two scalar divider probes check the first digit and
+its successor. The ordered reduction checks the first feedback sample.
+The iterative vector tests use half precision for the shortest witness,
+including the mixed-format ready check. The scalar engine, divider, GHASH,
+integer writeback and crypto probes use directed inputs. Widening probes
+reuse the lane cover sequence. Insert, scan and ordered replays use BTOR
+for witness capture. These choices affect only private diagnostic copies.
+Review the trace for the intended trigger. Use a fresh directory for each run.
 
 - `vec_f2i_multi_equiv` — vec_f2i native reference bank, delayed width ownership, mixed formats and all flags.
 - `vec_i2f_multi_equiv` — vec_i2f native reference bank, delayed width ownership, mixed formats and all flags.

@@ -101,7 +101,7 @@ module fp_div_unit_opt_equiv_formal (
         assert ({gold.a_q, gold.b_q, gold.is_d, gold.rm_q} ==
                        {dut.a_q, dut.b_q, dut.is_d, dut.rm_q});
       // Bound time to completion at each phase, including optional NORM.
-      case (gold.state)
+      unique case (gold.state)
         0: assert (age == 0);
         1: assert (age == 1);
         2: assert (age == 2);

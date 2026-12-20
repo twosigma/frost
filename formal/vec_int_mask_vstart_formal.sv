@@ -70,6 +70,10 @@ module vec_int_mask_vstart_formal (
       .o_wbe(be)
   );
   wire [3:0] element = start[3:0] + writes + masked;
+  // The first bad suffix can be a packed scan bit or an element write.
+  // Check both encodings at the same architectural data assertion.
+  wire suffix_matches = scan ? data[1:0] == (second ? 2 : 0) :
+      data[32*element[1:0]+:32] == (id_op || !second ? writes : 0);
   always @(posedge clk) begin
     assume (variant <= 6);
     if (cycle < 112) cycle <= cycle + 1;
@@ -98,12 +102,12 @@ module vec_int_mask_vstart_formal (
       end
       if (we) begin
         assert (running && !empty && element < vl && wa == 8 + element[2]);
+        assert (suffix_matches);
         if (scan) begin
-          assert (be == 1 && data[1:0] == (second ? 2 : 0));
+          assert (be == 1);
           dest[7:0] <= data[7:0];
         end else begin
           assert (be == (16'hf << (4 * element[1:0])));
-          assert (data[32*element[1:0]+:32] == (id_op || !second ? writes : 0));
         end
         writes <= writes + 1;
       end

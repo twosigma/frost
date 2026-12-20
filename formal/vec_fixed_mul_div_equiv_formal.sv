@@ -17,18 +17,40 @@
 // Drive real decoder, registered pre-write reads and byte retirement. All
 // operands, mask bits and the old accumulator are independent.
 module vec_fixed_mul_div_equiv_formal #(
-    parameter int W = 32
+    parameter int W = 32,
+    parameter bit COVER_MODE = 0
 ) (
     input logic clk,
-    input logic [5:0] f,
-    input logic vx,
-    active,
-    integer_form,
-    input logic [1:0] rm,
-    input logic [127:0] a,
-    b,
-    c
+    input logic [5:0] source_f,
+    input logic source_vx,
+    source_active,
+    source_integer_form,
+    input logic [1:0] source_rm,
+    input logic [127:0] source_a,
+    source_b,
+    source_c
 );
+  // In cover mode a four-bit selector chooses a concrete transaction.
+  // The four rounding modes use the saturating signed minimum product.
+  // Other choices exercise a masked product, signed overflow, both zero
+  // divisor remainders, the four dot products and both widening forms.
+  // BMC retains the entire symbolic input space.
+  localparam logic [127:0] SignBit = 128'd1 << (W - 1);
+  logic [7:0] cycle = 0;
+  logic [3:0] sample;
+  always @(posedge clk) if (cycle == 0) sample <= source_f[3:0];
+  wire [3:0] choice = cycle == 0 ? source_f[3:0] : sample;
+  wire [5:0] operation = choice == 5 ? 33 : choice == 6 ? 34 : choice == 7 ? 35 :
+                         choice == 8 ? 40 : choice == 9 ? 42 : choice == 10 ? 44 :
+                         choice == 11 ? 46 : choice == 12 ? 58 : choice == 13 ? 63 : 39;
+  wire [5:0] f = COVER_MODE ? operation : source_f;
+  wire vx = COVER_MODE ? choice == 11 || choice == 13 : source_vx;
+  wire active = COVER_MODE ? choice != 4 : source_active;
+  wire integer_form = COVER_MODE ? choice < 5 : source_integer_form;
+  wire [1:0] rm = COVER_MODE ? choice[1:0] : source_rm;
+  wire [127:0] a = COVER_MODE ? SignBit : source_a;
+  wire [127:0] b = COVER_MODE ? (choice == 5 ? '1 : choice < 5 ? SignBit : '0) : source_b;
+  wire [127:0] c = COVER_MODE ? '0 : source_c;
   localparam int S = $clog2(W / 8);
   wire [2:0] form = {vx, !integer_form, 1'b0};
   wire [31:0] word = {f, 1'b0, 5'd8, 5'd24, form, 5'd16, 7'h57};
@@ -43,7 +65,6 @@ module vec_fixed_mul_div_equiv_formal #(
   logic [ 15:0] be;
   logic [  4:0] wa;
   logic we, idle, sat, sticky, done;
-  logic [7:0] cycle = 0;
   // Hold the symbolic transaction across all phases, including retirement.
   // read_slang leaves undriven anyconst wires free to change each cycle.
   always @(posedge clk)
@@ -210,7 +231,8 @@ module vec_fixed_mul_div_equiv_formal #(
   end
   if (W == 32)
     for (genvar k = 0; k < 4; k++)
-    always @(posedge clk) cover (done && active && dot && f == 40 + 2 * k);
-  if (W < 64) always @(posedge clk) cover (done && active && wide && f == 63);
-  for (genvar m = 0; m < 4; m++) always @(posedge clk) cover (done && active && f == 39 && rm == m);
+    always @(posedge clk) cover (cycle != 0 && done && active && dot && f == 40 + 2 * k);
+  if (W < 64) always @(posedge clk) cover (cycle != 0 && done && active && wide && f == 63);
+  for (genvar m = 0; m < 4; m++)
+  always @(posedge clk) cover (cycle != 0 && done && active && f == 39 && rm == m);
 endmodule

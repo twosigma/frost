@@ -16,7 +16,9 @@
 
 // First work after reset, interrupted work and immediate reuse. The second
 // reduction crosses v16/v17 and skips element one.
-module vec_fp_ordered_more_xprop_formal (
+module vec_fp_ordered_more_xprop_formal #(
+    parameter bit COVER_MODE = 0
+) (
     input logic clk,
     input logic interrupt
 );
@@ -30,7 +32,9 @@ module vec_fp_ordered_more_xprop_formal (
   logic [3:0][4:0] addr;
   logic [3:0][127:0] rd, pipe;
   logic idle, ready, we, flags;
-  wire rst = cycle == 0 || (interrupt && cycle == 13);
+  // The reset-and-replay witness also exercises the initial and masked
+  // feedback paths. BMC keeps both choices of the interrupt input.
+  wire rst = cycle == 0 || ((COVER_MODE || interrupt) && cycle == 13);
   wire issue = !rst && idle && accepted < 2;
   wire second = accepted != 0;
   vec_fp_exec #(
@@ -56,6 +60,9 @@ module vec_fp_ordered_more_xprop_formal (
       .o_flags_valid(flags),
       .o_we(we)
   );
+  // Record every original event after reset, so the cover queries can
+  // share the complete reset-and-replay history at the final frame.
+  logic [5:0] reached = 0;
   always @(posedge clk) begin
     if (cycle != 127) cycle <= cycle + 1;
     for (int p = 0; p < 4; p++) begin
@@ -91,12 +98,14 @@ module vec_fp_ordered_more_xprop_formal (
       end
       if (accepted == 0) assert (!we && !dut.ordered_launch && !dut.ordered_valid);
       if (cycle == 120) assert (retired == 2 && idle);
-      cover (first_wait && accepted == 1);
-      cover (dut.ordered_continue && dut.feedback_active_q);
-      cover (dut.ordered_continue && !dut.ordered_next_active_q);
-      cover (dut.ordered_valid && dut.reduction_more && dut.group_end);
-      cover (issue && second && retired == 1);
-      cover (retired == 2 && idle && replay);
+      if (first_wait && accepted == 1) reached[0] <= 1;
+      if (dut.ordered_continue && dut.feedback_active_q) reached[1] <= 1;
+      if (dut.ordered_continue && !dut.ordered_next_active_q) reached[2] <= 1;
+      if (dut.ordered_valid && dut.reduction_more && dut.group_end) reached[3] <= 1;
+      if (issue && second && retired == 1) reached[4] <= 1;
+      if (retired == 2 && idle && replay) reached[5] <= 1;
     end
   end
+  for (genvar event_id = 0; event_id < 6; event_id++)
+  always @(posedge clk) cover (reached[event_id]);
 endmodule

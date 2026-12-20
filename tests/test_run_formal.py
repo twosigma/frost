@@ -9432,6 +9432,14 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
+    # The six reduction events are latched over the entire replay.
+    ("vec_fp_ordered_more_xprop", "cover"): 121,
+    # All integer completion predicates hold through the final frame.
+    # Keep every transition, including reset, and query the covers there.
+    ("vec_fixed_mul_div_equiv", "w8_cover"): 139,
+    ("vec_fixed_mul_div_equiv", "w16_cover"): 139,
+    ("vec_fixed_mul_div_equiv", "w32_cover"): 139,
+    ("vec_fixed_mul_div_equiv", "w64_cover"): 139,
     ("coherence_l1d_progress", "progress_cover"): 112,
     ("coherence_l1d_arbitration", "cover"): 158,
     ("coherent_hart_cache_publication", "cover"): 199,
@@ -24410,8 +24418,14 @@ class FormalRunner:
                 uses_slang=any(cmd.form.id == "read_slang" for cmd in expanded),
                 source_projection=sby_config.store_completion_cone_helper(sby_path),
             )
+            # Crypto bypass can emit over a dozen wide VRF witnesses in
+            # adjacent frames. Bound concurrent Yosys replay processes.
+            limit_replays = (
+                target.name == "vec_crypto_bypass" and expected_mode == "cover"
+            )
             cmd = [
                 "sby",
+                *(["-j", "2"] if limit_replays else []),
                 "-f",
                 "-d",
                 str(workdir),

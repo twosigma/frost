@@ -19,25 +19,26 @@
 module vec_fp_lane_dead_ff_equiv_formal #(
     parameter int KIND = 0,
     parameter int VLEN = 128,
-    parameter bit REG_DATA = 0
+    parameter bit REG_DATA = 0,
+    parameter bit COVER_MODE = 0
 ) (
     input logic i_clk,
-    i_rst,
-    i_valid,
+    raw_i_rst,
+    raw_i_valid,
     i_prepare,
-    i_signed,
-    i_neg_prod,
-    i_neg_add,
-    input logic [2:0] i_kind,
-    i_rm,
+    raw_i_signed,
+    raw_i_neg_prod,
+    raw_i_neg_add,
+    input logic [2:0] raw_i_kind,
+    raw_i_rm,
     lmul,
-    input logic [3:0] i_op,
-    input logic [1:0] i_aw,
-    i_bw,
-    i_dw,
-    input logic [63:0] i_a,
-    i_b,
-    i_c,
+    input logic [3:0] raw_i_op,
+    input logic [1:0] raw_i_aw,
+    raw_i_bw,
+    raw_i_dw,
+    input logic [63:0] raw_i_a,
+    raw_i_b,
+    raw_i_c,
     input logic [15:0] vl,
     start,
     input logic [31:0] word,
@@ -49,6 +50,31 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     next_b,
     input logic [3:0][VLEN-1:0] data
 );
+  // Only standalone cover tasks use the witness sequence. Fill every
+  // widening slot before resetting, then exercise signaling NaNs, a wide
+  // B operand where supported, and a narrow retry after the FMA conflict.
+  logic [7:0] cycle = 0;
+  if (COVER_MODE) always @(posedge i_clk) cycle <= cycle + 1'b1;
+  wire wide_sample = cycle < 25;
+  wire from_single = cycle == 22;
+  wire direct_b = KIND == 1 && (cycle == 23 || cycle == 24);
+  wire i_rst = COVER_MODE ? cycle == 0 || cycle == 19 : raw_i_rst;
+  wire i_valid = COVER_MODE ? wide_sample || cycle == 34 : raw_i_valid;
+  wire i_signed = COVER_MODE ? 1'b0 : raw_i_signed;
+  wire i_neg_prod = COVER_MODE ? 1'b0 : raw_i_neg_prod;
+  wire i_neg_add = COVER_MODE ? 1'b0 : raw_i_neg_add;
+  wire [2:0] i_kind = COVER_MODE ? 0 : raw_i_kind;
+  wire [2:0] i_rm = COVER_MODE ? 0 : raw_i_rm;
+  wire [3:0] i_op = COVER_MODE ? 2 : raw_i_op;
+  wire [1:0] i_dw = COVER_MODE ? (from_single ? 3 : 2) : raw_i_dw;
+  wire [1:0] i_aw = COVER_MODE ? (wide_sample && !from_single ? 1 : 2) : raw_i_aw;
+  wire [1:0] i_bw = COVER_MODE ? (direct_b ? i_dw : i_aw) : raw_i_bw;
+  wire [63:0] i_a = COVER_MODE ?
+      (from_single ? 64'h7f800001 : cycle == 20 ? 64'h7c01 : 64'h3c00) : raw_i_a;
+  wire [63:0] i_b = COVER_MODE ?
+      (cycle == 20 || cycle == 21 ? 64'h7c01 : cycle == 24 ? 64'h3f807c01 :
+       direct_b || from_single ? 64'h3f800000 : 64'h3c00) : raw_i_b;
+  wire [63:0] i_c = COVER_MODE ? 0 : raw_i_c;
   localparam int Bytes = VLEN / 8;
   logic seen = 0;
   always @(posedge i_clk) begin
