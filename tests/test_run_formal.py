@@ -5827,11 +5827,11 @@ SBY_TASKS = [
     ),
     (
         "coh_l1d_local_multi_owned_prove",
-        "A failed read stays owned beside other endpoints, by induction.",
+        "Inductively check failed read ownership and pending writes with three endpoints.",
     ),
     (
         "coh_l1d_local_ways_owned_prove",
-        "A failed read stays owned with multiple ways, by induction.",
+        "Inductively check failed read ownership and pending writes with four ways.",
     ),
     ("coh_l1d_local_sector_prove", "Local sector admission and identity by induction."),
     (
@@ -22296,32 +22296,45 @@ def test_local_sector_lemma_models_match() -> None:
         "select -assert-count 6 t:$check r:FLAVOR=assert %i",
         role_check.format("assume"),
     ]
-    # An owned task's proof supports its owner task, so it assumes nothing back.
-    owned_names = owned_facts.split()
-    owned_names.insert(1, "c:p_owned_*")
-    owned_commands = [
-        "chformal -assert -remove t:$check r:FLAVOR=assert %i "
-        + " ".join(owned_names)
-        + " %u" * (len(owned_names) - 1)
-        + " %d",
-        "select -assert-count 31 t:$check r:FLAVOR=assert %i",
-    ]
-    # Only these reads differ from the owner task's model: both expose the
-    # request endpoint's phase, and neither changes its design logic.
-    owned_reads = {
-        "read -sv coherence_request_endpoint.sv": (
-            "read -formal -sv coherence_request_endpoint.sv"
-        ),
-        "read -formal -sv -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv "
-        "coherence_l1d.sv": (
-            "read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF "
-            "coherence_read_payload.sv coherence_l1d.sv"
-        ),
-    }
 
     def validate_owned(
-        owner: dict[str, list[str]], owned: dict[str, list[str]]
+        owner: dict[str, list[str]],
+        owned: dict[str, list[str]],
+        *,
+        overlap: bool,
     ) -> None:
+        # Each task proves all 31 facts without assuming any back. The two
+        # multi-endpoint models must also prove that the write is in flight.
+        names = owned_facts.split()
+        names.insert(1, "c:p_owned_*")
+        if overlap:
+            names.append("c:p_tail_token")
+        owned_commands = [
+            "chformal -assert -remove t:$check r:FLAVOR=assert %i "
+            + " ".join(names)
+            + " %u" * (len(names) - 1)
+            + " %d"
+        ]
+        if overlap:
+            owned_commands.append(
+                "select -assert-count 1 c:p_tail_token t:$check %i r:FLAVOR=assert %i"
+            )
+        count = 32 if overlap else 31
+        owned_commands.append(
+            f"select -assert-count {count} t:$check r:FLAVOR=assert %i"
+        )
+        # Expose the endpoint phase and the assertions without changing the design.
+        extra = "-D WRITE_OVERLAP_PROOF " if overlap else ""
+        owned_reads = {
+            "read -sv coherence_request_endpoint.sv": (
+                "read -formal -sv coherence_request_endpoint.sv"
+            ),
+            "read -formal -sv -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv "
+            "coherence_l1d.sv": (
+                "read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF "
+                f"{extra}coherence_read_payload.sv coherence_l1d.sv"
+            ),
+        }
         assert owned.keys() == owner.keys()
         for section in owned.keys() - {"[options]", "[engines]", "[script]"}:
             assert owned[section] == owner[section]
@@ -22374,7 +22387,17 @@ def test_local_sector_lemma_models_match() -> None:
         sector = config(f"coh_l1d_local{geometry}_sector_prove")
         validate(owner, sector)
         owned = config(f"coh_l1d_local{geometry}_owned_prove")
-        validate_owned(owner, owned)
+        overlap = geometry != ""
+        validate_owned(owner, owned, overlap=overlap)
+        if overlap:
+            without_token = [
+                line.replace("c:p_tail_token", "c:p_tail_owner")
+                for line in owned["[script]"]
+            ]
+            with pytest.raises(AssertionError):
+                validate_owned(
+                    owner, {**owned, "[script]": without_token}, overlap=True
+                )
         for section, line in (
             ("[script]", "chformal -assert2assume c:p_local_lookup_owner"),
             ("[script]", "chparam -set MISSES 4 coherence_l1d"),
@@ -22385,7 +22408,7 @@ def test_local_sector_lemma_models_match() -> None:
             altered_owned = {key: list(value) for key, value in owned.items()}
             altered_owned.setdefault(section, []).append(line)
             with pytest.raises(AssertionError):
-                validate_owned(owner, altered_owned)
+                validate_owned(owner, altered_owned, overlap=overlap)
         for side, section, line in (
             (0, "[script]", "chformal -assert -remove c:p_local_sc_lookup"),
             (0, "[script]", "chformal -remove -assert c:p_local_sc_lookup"),

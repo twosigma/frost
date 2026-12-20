@@ -493,8 +493,15 @@ edge, and a speculative grant. Cover queries start at frame 4 after the
 initial grant flag has settled, with every transition from reset retained.
 `coh_l1d_multi_path_prove` proves `p_bounded_path_slots` and
 `p_bounded_path_answer_once` unboundedly by four-step induction over the array
-and hit-path cutpoints, assuming only the lemmas that
-`coh_l1d_local_multi_owned_prove` proves. Three additional
+and hit-path cutpoints, using the 31 ownership lemmas from
+`coh_l1d_local_multi_owned_prove`. Both that proof and
+`coh_l1d_local_ways_owned_prove` also prove `p_tail_token` on their own models.
+With overlapping writes, a non-maintenance controller in `UpdateWait` must
+see completion or have accepted a masked write at the previous edge.
+This excludes an induction state with an empty write pipe and no way
+to complete. The path proof keeps its original 31 premises.
+
+Three additional
 narrow-counter tasks (`PATH_CONF_BITS=1`) exercise hit-path confidence release
 and re-arm inside depth 40 (`coh_l1d_conf1_stores_bmc` with 35 assertions,
 `coh_l1d_conf1_paths_bmc` with 77 and `coh_l1d_conf1_multi_store_bmc` with 15),
