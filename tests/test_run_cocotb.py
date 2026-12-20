@@ -3658,7 +3658,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="opensbi_smoke",
         nic_mac_clocks=False,
         rerun_after_reset=False,
-        description="S-mode SBI cold reboot through syscon to the boot shim reload guard",
+        description="SBI cold reboot with reserved DDR writeback and boot shim reload guard",
         extra_env=(
             ("OPENSBI_SMOKE_PAYLOAD_SRC", "reset.c"),
             ("OPENSBI_SMOKE_PACKER", "reset_pack_image.py"),
@@ -3673,7 +3673,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         rerun_after_reset=False,
         description=(
-            "S-mode SBI warm reboot through syscon to the boot shim reload guard. OpenSBI "
+            "SBI warm reboot with reserved DDR writeback and boot shim reload guard. OpenSBI "
             "routes cold and warm reboot to the same SYSRESET register here, so "
             "this differs from opensbi_reset_cold only in the SBI reset type"
         ),
