@@ -24418,10 +24418,14 @@ class FormalRunner:
                 uses_slang=any(cmd.form.id == "read_slang" for cmd in expanded),
                 source_projection=sby_config.store_completion_cone_helper(sby_path),
             )
-            # Crypto bypass can emit over a dozen wide VRF witnesses in
-            # adjacent frames. Bound concurrent Yosys replay processes.
-            limit_replays = (
-                target.name == "vec_crypto_bypass" and expected_mode == "cover"
+            # Both checks emit many wide witnesses in adjacent frames.
+            # Bound the number of concurrent Yosys replay processes.
+            limit_replays = expected_mode == "cover" and (
+                target.name == "vec_crypto_bypass"
+                or (
+                    target.name == "vec_fp_lane_dead_ff_equiv"
+                    and task.startswith(("caller", "engine"))
+                )
             )
             cmd = [
                 "sby",

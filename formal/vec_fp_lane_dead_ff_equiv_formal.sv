@@ -458,6 +458,14 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       logic [31:0][VLEN-1:0] shadow;
       logic [VLEN-1:0] observed;
       logic observe, issued, wrote;
+      // Update just the selected register once. Avoid a full packed VRF
+      // shift for every enabled byte of the architectural shadow.
+      logic [VLEN-1:0] merged;
+      always_comb begin
+        merged = shadow[gold.rf_waddr[0]];
+        for (int b = 0; b < Bytes; b++)
+        if (gold.rf_wbe[0][b]) merged[8*b+:8] = gold.rf_wdata[0][8*b+:8];
+      end
       gold_vec_engine #(
           .VLEN(VLEN)
       ) gold (
@@ -523,8 +531,8 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             for (int b = 0; b < Bytes; b++)
             if (gold.rf_wbe[0][b]) begin
               assert (gold.rf_wdata[0][8*b+:8] == dut.rf_wdata[0][8*b+:8]);
-              shadow[gold.rf_waddr[0]][8*b+:8] <= gold.rf_wdata[0][8*b+:8];
             end
+            shadow[gold.rf_waddr[0]] <= merged;
           end
           if (gold.u_int_exec.u_mask.i_valid) begin
             assert (gold.u_int_exec.mask_scan || gold.u_int_exec.iota || gold.u_int_exec.id_op);

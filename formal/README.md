@@ -4040,6 +4040,13 @@ subsequent head and holds a prepared head stable until issue or withdrawal.
 The unregistered case computes hazards locally. The general lane accepts
 either wide operand. Only the specialized lane assumes narrow B on widening
 arithmetic, an assertion at each of the two executor launch ports.
+The six caller covers use a 256-frame sequence of prepared adds, an
+overlapping broadcast and FMA write, all four widening forms, a masked
+beat and a full tag wrap. The three engine covers seed all 32 registers,
+then issue scan, packed mask, narrowing shift, GHASH, carry-less multiply,
+AES and FP operations at idle boundaries. All nine use mapped memories
+and replay at most two witnesses at once. The caller and engine proofs
+retain symbolic instructions, data and timing.
 Standalone cover runs fill the widening slots, reset, then exercise
 signaling NaNs, a blocked narrow operation and a retry. The general lane
 also sees wide B. The induction tasks retain unrestricted input data.
