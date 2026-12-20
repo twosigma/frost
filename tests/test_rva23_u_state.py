@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 import rva23_reference as ref
 from cocotb_tests import rva23_common as wire, rva23_u_state as state
+from cocotb_tests.rva23_order import app_inputs
 from cocotb_tests.rva23_plan import PLANS, selection
 
 
@@ -97,6 +98,19 @@ def linked(suite: Any, tmp_path: Path) -> None:
         image.pc["rva23_suite"] = 0
         with pytest.raises(AssertionError):
             image.check_map(suite.NUMBER)
+
+
+def test_shared_inputs_exclude_tier_outputs(tmp_path: Path) -> None:
+    """Building the other tier changes sw.S while probes.S remains an input."""
+    sources = {
+        tmp_path / name for name in ("Makefile", "probes.S", "ops.inc", "main.c")
+    }
+    for p in sources:
+        p.touch()
+    assert app_inputs(tmp_path) == sources
+    for name in ("sw.S", "sw.elf", "sw.mem", "sw64.mem", "sw_ddr.mem"):
+        (tmp_path / name).touch()
+    assert app_inputs(tmp_path) == sources
 
 
 def test_state(tmp_path: Path) -> None:

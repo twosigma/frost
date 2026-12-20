@@ -57,7 +57,10 @@ void start_owner(void)
     unsigned j = owner;
     activate(ROOT + 65536ul * j, j + 1, 0xf0ul | ((word) pmm[j] << 32));
     copy_words((volatile word *) &s_frame, CONTEXT(j), 42);
-    delay = phase && entries < 3 ? 256 : 0;
+    /* The timer starts before the GPR restore and SRET. Allow cold DDR
+     * fetches, translation and the tagged LD to finish before interrupting
+     * the 8192-iteration loop, even on the first handoff. */
+    delay = phase && entries < 3 ? 4096 : 0;
     deadline = POISON;
     restore_all(CONTEXT(j) + 42, &s_frame.fcsr);
 }
@@ -185,17 +188,18 @@ int main(void)
         begin(102, p, 240);
         word ptr = tags[p] | (p < 6 ? WINDOW + 64 : K);
         activate(ROOT, 1, 0xf0ul | ((word) pmm[p < 4 ? p / 2 : 2] << 32));
-        volatile word *data = DATA(p < 6 ? FRAME0 + 64 : 0x81116040ul);
-        data[-2] = data[-1] = data[1] = data[2] = POISON;
-        data[0] = 0x1122334400000050ul;
+        word pa = p < 6 ? FRAME0 + 64 : 0x81116040ul;
+        volatile word *span = DATA(pa - 2 * sizeof(word));
+        span[0] = span[1] = span[3] = span[4] = POISON;
+        span[2] = 0x1122334400000050ul;
         enter(OUT, ptr, 0, POISON, (word) op_load + (p == 7 ? 0 : U_ALIAS), p == 7);
         volatile word *q = payload + 20;
         q[0] = s_frame.x[11];
         q[1] = csr_read(0x10a);
         q[2] = s_frame.x[5];
         q[3] = POISON;
-        copy_words(q + 4, data - 2, 2);
-        copy_words(q + 6, data + 1, 2);
+        copy_words(q + 4, span, 2);
+        copy_words(q + 6, span + 3, 2);
         finish();
     }
     publish();

@@ -43,6 +43,16 @@ def digest(data: bytes) -> str:
 IMAGES = ("sw.mem", "sw64.mem", "sw_ddr.mem")
 
 
+def app_inputs(folder: Path) -> set[Path]:
+    """Exclude common.mk's tier-specific sw.S disassembly from shared inputs."""
+    return {
+        p
+        for p in folder.iterdir()
+        if p.name != "sw.S"
+        and (p.name == "Makefile" or p.suffix in (".S", ".inc", ".c", ".h", ".ld"))
+    }
+
+
 def provenance(suite: Any) -> dict[str, Any]:
     """Bind the checker, linked app inputs, toolchain and exact selection."""
     from importlib.metadata import version
@@ -62,11 +72,7 @@ def provenance(suite: Any) -> dict[str, Any]:
         root / "sw/common/link_ddr.ld",
     }
     for folder in {app, common, root / "sw/apps/rva23_u_state"}:
-        files.update(
-            p
-            for p in folder.iterdir()
-            if p.name == "Makefile" or p.suffix in (".S", ".inc", ".c", ".h", ".ld")
-        )
+        files.update(app_inputs(folder))
     files.update(
         Path(__file__).with_name(n + ".py")
         for n in (
