@@ -3872,8 +3872,23 @@ including the width that cannot be a narrowing destination.
 For all 46 multiply, MAC, packed dot and reduction forms,
 they check consecutive lane launches, tagged write addresses and byte
 enables, including fractional groups, restart boundaries and legal overlap.
+
+The `vec_vrf` and `vec_vrf_3w` benches start with `unwritten_reads`.
+Every subset of two or more readers addresses the same unwritten entry
+for one cycle. The expected value comes from a separate read by the lowest
+numbered port in the subset. A final one-byte collision checks visibility
+on the write edge and the next edge while all other bytes remain unwritten.
+
 The `vec_engine_split_v*` tests overlap the next instruction's setup with
 compare writeback and check both old-destination and mask dependencies.
+Before the bench fills the register file, `first_equal_reads` checks
+`vxor`, `vsub` and `vssub` of a register with itself, including the
+saturation output. It checks that `vfsgnjx` clears every sign, `vmflt`
+clears every active mask bit and `vclmul` leaves every odd bit clear.
+Two more cases make the old destination equal to `vs2` for `vnmsac.vx`
+with a multiplier of one and to `vs1` for `vghsh.vv`. Both must yield zero.
+Run `FROST_RANDOM_START_SEED=12345 ./scripts/frost.py cocotb vec_engine_split_v256 --testcase first_equal_reads`
+to exercise independent power-up values.
 
 Mask-register logical instructions process 64 packed bits per cycle. The
 engine benches check all eight operations and the `vmmv`, `vmclr`, `vmset`
