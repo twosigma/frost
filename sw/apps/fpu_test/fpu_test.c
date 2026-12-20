@@ -17,7 +17,7 @@
 /*
  * FPU Compliance Test
  *
- * Focuses on subnormal handling, fused multiply-add, rounding, and conversions.
+ * Checks subnormals, fused multiply-add, rounding, conversions and exception flags.
  * Prints <<PASS>> on success or <<FAIL>> on any mismatch.
  */
 
@@ -35,6 +35,9 @@
 #define FP_NEG_ONE_HALF 0xbfc00000u
 #define FP_POS_INF 0x7f800000u
 #define FP_QNAN 0x7fc00000u
+#define FP_SNAN 0x7f800001u
+#define FP_MAX_FINITE 0x7f7fffffu
+#define FP_TINY_POSITIVE 0x33800000u /* 2^-24 */
 
 #define FP_MIN_NORMAL 0x00800000u
 #define FP_MAX_SUBNORMAL 0x007fffffu
@@ -53,6 +56,9 @@
 #define DP_NEG_ONE_HALF 0xbff8000000000000ull
 #define DP_POS_INF 0x7ff0000000000000ull
 #define DP_QNAN 0x7ff8000000000000ull
+#define DP_SNAN 0x7ff0000000000001ull
+#define DP_MAX_FINITE 0x7fefffffffffffffull
+#define DP_TINY_POSITIVE 0x3ca0000000000000ull /* 2^-53 */
 
 #define DP_MIN_NORMAL 0x0010000000000000ull
 #define DP_MAX_SUBNORMAL 0x000fffffffffffffull
@@ -563,6 +569,43 @@ static inline uint64_t fld_fsd_roundtrip(uint64_t a)
     return scratch64[1];
 }
 
+static inline int64_t fcvt_l_d(uint64_t a)
+{
+    int64_t result;
+    __asm__ volatile("fmv.d.x ft0, %1\n\tfcvt.l.d %0, ft0" : "=r"(result) : "r"(a) : "ft0");
+    return result;
+}
+
+static inline uint64_t fcvt_s_d(uint64_t a)
+{
+    uint64_t result;
+    __asm__ volatile("fmv.d.x ft0, %1\n\tfcvt.s.d ft1, ft0\n\tfmv.x.w %0, ft1"
+                     : "=r"(result)
+                     : "r"(a)
+                     : "ft0", "ft1");
+    return result;
+}
+
+static inline unsigned feq_u32(uint32_t a, uint32_t b)
+{
+    unsigned result;
+    __asm__ volatile("fmv.w.x ft0, %1\n\tfmv.w.x ft1, %2\n\tfeq.s %0, ft0, ft1"
+                     : "=r"(result)
+                     : "r"(a), "r"(b)
+                     : "ft0", "ft1");
+    return result;
+}
+
+static inline unsigned feq_u64(uint64_t a, uint64_t b)
+{
+    unsigned result;
+    __asm__ volatile("fmv.d.x ft0, %1\n\tfmv.d.x ft1, %2\n\tfeq.d %0, ft0, ft1"
+                     : "=r"(result)
+                     : "r"(a), "r"(b)
+                     : "ft0", "ft1");
+    return result;
+}
+
 static unsigned flags(void)
 {
     unsigned result;
@@ -582,9 +625,40 @@ static void check_flags(void)
     ISOLATED("fmul.s exact tiny", fmul_u32(FP_MIN_NORMAL, FP_POS_HALF), 0);
     ISOLATED("fdiv.s UF|NX", fdiv_u32(FP_MIN_SUBNORMAL, FP_POS_TWO), 3);
     ISOLATED("fsqrt.s NV", fsqrt_u32(FP_NEG_ONE), 16);
+    ISOLATED("fadd.s OF|NX", fadd_u32(FP_MAX_FINITE, FP_MAX_FINITE), 0x05);
+    ISOLATED("fmul.s OF|NX", fmul_u32(FP_MAX_FINITE, FP_POS_TWO), 0x05);
+    ISOLATED("fmadd.s OF|NX", fmadd_u32(FP_MAX_FINITE, FP_POS_TWO, FP_POS_ZERO), 0x05);
+    ISOLATED("fdiv.s DZ", fdiv_u32(FP_POS_ONE, FP_POS_ZERO), 0x08);
+    ISOLATED("fadd.s NX", fadd_u32(FP_POS_ONE, FP_TINY_POSITIVE), 0x01);
+    ISOLATED("fmadd.s NX", fmadd_u32(FP_POS_ONE, FP_POS_ONE, FP_TINY_POSITIVE), 0x01);
+    ISOLATED("fadd.s exact", fadd_u32(FP_POS_ONE, FP_POS_TWO), 0);
+    ISOLATED("fcvt.w.s overflow NV", fcvt_w_s(FP_MAX_FINITE), 0x10);
+    ISOLATED("fcvt.w.s NX", fcvt_w_s(FP_POS_ONE_HALF), 0x01);
+    ISOLATED("fadd.s sNaN NV", fadd_u32(FP_SNAN, FP_POS_ONE), 0x10);
+    ISOLATED("fmul.s sNaN NV", fmul_u32(FP_SNAN, FP_POS_ONE), 0x10);
+    ISOLATED("fmin.s sNaN NV", fmin_u32(FP_SNAN, FP_POS_ONE), 0x10);
+    ISOLATED("feq.s sNaN NV", feq_u32(FP_SNAN, FP_POS_ONE), 0x10);
+    ISOLATED("feq.s quiet NaN", feq_u32(FP_QNAN, FP_POS_ONE), 0);
+
     ISOLATED("fmul.d exact tiny", fmul_u64(DP_MIN_NORMAL, DP_POS_HALF), 0);
     ISOLATED("fdiv.d UF|NX", fdiv_u64(DP_MIN_SUBNORMAL, DP_POS_TWO), 3);
     ISOLATED("fsqrt.d NV", fsqrt_u64(DP_NEG_ONE), 16);
+    ISOLATED("fadd.d OF|NX", fadd_u64(DP_MAX_FINITE, DP_MAX_FINITE), 0x05);
+    ISOLATED("fmul.d OF|NX", fmul_u64(DP_MAX_FINITE, DP_POS_TWO), 0x05);
+    ISOLATED("fmadd.d OF|NX", fmadd_u64(DP_MAX_FINITE, DP_POS_TWO, DP_POS_ZERO), 0x05);
+    ISOLATED("fdiv.d DZ", fdiv_u64(DP_POS_ONE, DP_POS_ZERO), 0x08);
+    ISOLATED("fadd.d NX", fadd_u64(DP_POS_ONE, DP_TINY_POSITIVE), 0x01);
+    ISOLATED("fmadd.d NX", fmadd_u64(DP_POS_ONE, DP_POS_ONE, DP_TINY_POSITIVE), 0x01);
+    ISOLATED("fadd.d exact", fadd_u64(DP_POS_ONE, DP_POS_TWO), 0);
+    ISOLATED("fcvt.l.d overflow NV", fcvt_l_d(DP_MAX_FINITE), 0x10);
+    ISOLATED("fcvt.l.d NX", fcvt_l_d(DP_POS_ONE_HALF), 0x01);
+    ISOLATED("fcvt.s.d OF|NX", fcvt_s_d(DP_MAX_FINITE), 0x05);
+    ISOLATED("fcvt.s.d UF|NX", fcvt_s_d(DP_MIN_NORMAL), 0x03);
+    ISOLATED("fadd.d sNaN NV", fadd_u64(DP_SNAN, DP_POS_ONE), 0x10);
+    ISOLATED("fmul.d sNaN NV", fmul_u64(DP_SNAN, DP_POS_ONE), 0x10);
+    ISOLATED("fmin.d sNaN NV", fmin_u64(DP_SNAN, DP_POS_ONE), 0x10);
+    ISOLATED("feq.d sNaN NV", feq_u64(DP_SNAN, DP_POS_ONE), 0x10);
+    ISOLATED("feq.d quiet NaN", feq_u64(DP_QNAN, DP_POS_ONE), 0);
 #undef ISOLATED
     __asm__ volatile("fsflags zero");
     (void) fdiv_u32(FP_MIN_SUBNORMAL, FP_POS_TWO);
@@ -594,6 +668,19 @@ static void check_flags(void)
     (void) fdiv_u64(DP_MIN_SUBNORMAL, DP_POS_TWO);
     (void) fsqrt_u64(DP_NEG_ONE);
     test_u32("D accrued UF|NX|NV", flags(), 0x13);
+
+    /* Accrue across precisions, then prove exact results preserve all five flags. */
+    __asm__ volatile("fsflags zero");
+    (void) fdiv_u32(FP_MIN_SUBNORMAL, FP_POS_TWO);
+    (void) fmul_u64(DP_MAX_FINITE, DP_POS_TWO);
+    (void) fdiv_u32(FP_POS_ONE, FP_POS_ZERO);
+    (void) fsqrt_u64(DP_NEG_ONE);
+    unsigned accrued = flags();
+    (void) fadd_u32(FP_POS_ONE, FP_POS_TWO);
+    (void) fmul_u64(DP_POS_ONE, DP_POS_TWO);
+    unsigned preserved = flags();
+    test_u32("accrued NV|DZ|OF|UF|NX", accrued, 0x1F);
+    test_u32("sticky after exact S and D", preserved, 0x1F);
 }
 
 int main(void)
@@ -670,7 +757,6 @@ int main(void)
 
     uart_printf("\n-- Rounding Modes (FADD.S) --\n");
     /* 1.0 + 2^-24 lies exactly halfway between 1.0 and 1.0 + ulp (ulp = 2^-23). */
-#define FP_TINY_POSITIVE 0x33800000u /* 2^-24 = 5.96e-8 */
     /* 1.0 + 2^-24:
      * - RNE: 1.0 (tie to even; the mantissa LSB of 1.0 is 0)
      * - RTZ: 1.0
@@ -751,7 +837,6 @@ int main(void)
     test_xlen("fcvt.w.d -2.5 RMM -> -3", fcvt_w_d_rmm(DP_NEG_TWO_HALF), -3);
 
     uart_printf("\n-- Rounding Modes (FADD.D) --\n");
-#define DP_TINY_POSITIVE 0x3ca0000000000000ull /* 2^-53 */
     test_u64("fadd 1+tiny RNE -> 1", fadd_u64(DP_POS_ONE, DP_TINY_POSITIVE), DP_POS_ONE);
     test_u64("fadd 1+tiny RTZ -> 1", fadd_d_rtz(DP_POS_ONE, DP_TINY_POSITIVE), DP_POS_ONE);
     test_u64("fadd 1+tiny RDN -> 1", fadd_d_rdn(DP_POS_ONE, DP_TINY_POSITIVE), DP_POS_ONE);
