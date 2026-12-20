@@ -13233,7 +13233,7 @@ TWIN_COMPARISONS = {
     ),
     ("fp_engine_twin", "fp_engine_twin"): TwinComparison(
         primitive_points=43,
-        all_points=7930,
+        all_points=7779,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
@@ -13245,15 +13245,15 @@ TWIN_COMPARISONS = {
             "dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 1 fp_engine",
         ),
-        registers=63,
+        registers=60,
         clock="i_clk",
-        gold_only_free=680,
-        gate_only_free=680,
+        gold_only_free=766,
+        gate_only_free=766,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("fp_engine_twin", "fp_engine_slim_twin"): TwinComparison(
         primitive_points=43,
-        all_points=7930,
+        all_points=4058,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
@@ -13265,10 +13265,10 @@ TWIN_COMPARISONS = {
             "dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 0 fp_engine",
         ),
-        registers=63,
+        registers=42,
         clock="i_clk",
-        gold_only_free=680,
-        gate_only_free=680,
+        gold_only_free=449,
+        gate_only_free=449,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("store_queue_twin", "sq_twin"): TwinComparison(
