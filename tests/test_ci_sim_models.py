@@ -1150,7 +1150,9 @@ def _verilator_stub_args(tmp_path: Path) -> list[str]:
     return [f"VERILATOR_BIN_DIR={stub_dir}"]
 
 
-def _makefile_compile_command(tmp_path: Path, env_overrides: dict[str, str]) -> dict:
+def _makefile_compile_command(
+    tmp_path: Path, env_overrides: dict[str, str], *, top: str = "frost"
+) -> dict:
     """Return models.compile_command() for the Verilator line tests/Makefile emits."""
     build = tmp_path / "sim_build"
     build.mkdir(exist_ok=True)
@@ -1183,7 +1185,7 @@ def _makefile_compile_command(tmp_path: Path, env_overrides: dict[str, str]) -> 
             "-f",
             str(models.TESTS / "Makefile"),
             f"ROOT={models.ROOT}",
-            "TOPLEVEL=frost",
+            f"TOPLEVEL={top}",
             f"SIM_BUILD={build}",
             *_verilator_stub_args(tmp_path),
             f"{build}/Vtop.mk",
@@ -1198,6 +1200,26 @@ def _makefile_compile_command(tmp_path: Path, env_overrides: dict[str, str]) -> 
     assert result.returncode == 0, result.stdout + result.stderr
     line = next(raw for raw in result.stdout.splitlines() if " -cc --exe " in raw)
     return models.compile_command(shlex.split(line), "")
+
+
+@pytest.mark.parametrize("top", ["cdb_arbiter", "axil_checker", "frost"])
+def test_makefile_assertions_match_model_settings(tmp_path: Path, top: str) -> None:
+    """An explicit registry --assert must reuse the default assertion build."""
+    if shutil.which("cocotb-config") is None:
+        pytest.skip("cocotb-config is not on PATH")
+    explicit = {"FROST_VERILATOR_EXTRA_ARGS": "--assert"}
+    default = _makefile_compile_command(tmp_path, {}, top=top)
+    assert "--assert" in default["verilator"]
+    assert ("+define+FROST_SIM_ASSERTIONS" in default["verilator"]) == (top == "frost")
+    assert _makefile_compile_command(tmp_path, explicit, top=top) == default
+    assert models.settings(top, explicit) == models.settings(top, {})
+
+
+def test_model_settings_preserve_assertion_overrides() -> None:
+    """An explicit assertion override makes the order of the flags significant."""
+    for args in ("--no-assert --assert", "--assert --no-assert"):
+        env = {"FROST_VERILATOR_EXTRA_ARGS": args}
+        assert models.settings("cdb_arbiter", env)["FROST_VERILATOR_EXTRA_ARGS"] == args
 
 
 def _assert_makefile_frost_vars_covered() -> None:
@@ -1332,15 +1354,6 @@ def test_missing_build_variable_fails_makefile_consistency_check(
             _assert_makefile_frost_vars_covered()
 
 
-def test_cache_ddr_timing_helper_matches_cocotb_runner() -> None:
-    """Stdlib DDR draw helper in ci_sim_models matches test_run_cocotb exactly."""
-    from test_run_cocotb import ddr_model_timing
-
-    for idx in range(50):
-        seed = f"rvv-{idx}"
-        assert models._ddr_timing_for_seed(seed) == ddr_model_timing(seed)
-
-
 def _make_mini_repo(tmp_path: Path) -> Path:
     """Create a minimal checkout tree covering every Verilator cache input class."""
     repo = tmp_path / "repo"
@@ -1460,26 +1473,21 @@ def test_bundle_cache_key_changes_on_every_verilator_build_input(
     assert changed_key != base_key, change
 
 
-def test_bundle_cache_key_tracks_rvv_ddr_timing(tmp_path: Path) -> None:
-    """Native rvv bundles incorporate drawn DDR timing because it is compiled in."""
+def test_bundle_cache_key_tracks_native_rvv_latency(tmp_path: Path) -> None:
+    """The explicit latency is a native build input. The campaign seed is not."""
     repo = _make_mini_repo(tmp_path)
     rvv_bundle = [{"key": "rvv-256", "vlen": 256}]
     tools_id = "image-" + "1" * 64
-    key_a = models.bundle_cache_key(
-        "sim-rvv-256",
-        rvv_bundle,
-        tools_id,
-        env={"VERILATOR_VERSION": "5.054", "FROST_DDR_MODEL_SEED": "rvv-1"},
-        root=repo,
+
+    def key(**env: str) -> str:
+        return models.bundle_cache_key(
+            "sim-rvv-256", rvv_bundle, tools_id, env=env, root=repo
+        )
+
+    assert (
+        key() == key(FROST_DDR_MODEL_SEED="rvv-1") == key(FROST_DDR_MODEL_SEED="rvv-2")
     )
-    key_b = models.bundle_cache_key(
-        "sim-rvv-256",
-        rvv_bundle,
-        tools_id,
-        env={"VERILATOR_VERSION": "5.054", "FROST_DDR_MODEL_SEED": "rvv-2"},
-        root=repo,
-    )
-    assert key_a != key_b
+    assert key(DDR_MODEL_LATENCY="40") != key(DDR_MODEL_LATENCY="80")
 
 
 @pytest.mark.parametrize(
@@ -1564,6 +1572,8 @@ def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
     producer = workflow["jobs"]["build-sim-models"]
     assert producer["permissions"] == {"contents": "read", "actions": "read"}
     steps = producer["steps"]
+    assert "FROST_DDR_MODEL_SEED" not in producer.get("env", {})
+    assert all("FROST_DDR_MODEL_SEED" not in step.get("env", {}) for step in steps)
     assert any(s.get("run") == "python3 tests/ci_transfers.py image" for s in steps)
     assert any(
         "zstd -dc /tmp/frost-dev.tar.zst | docker load" in str(s.get("run", ""))

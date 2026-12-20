@@ -7315,7 +7315,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="frost",
             include_in_pytest=not suffix,
             description=(
-                "i_rst_n release edges at both synchronizers and their consumers, "
+                "With RTL assertions armed, check i_rst_n release edges at both "
+                "synchronizers and their consumers, "
                 "followed by a cached load"
                 + (" after the hardware cache initialization walk" if suffix else "")
             ),

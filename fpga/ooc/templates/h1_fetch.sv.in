@@ -1,0 +1,579 @@
+module h1_fetch #(
+    parameter int unsigned KEYS = 1
+) (
+    input logic i_clk,
+    input logic [riscv_pkg::XLEN-1:0] i_pc_d,
+    input logic i_pc_en,
+`ifdef OOC_TRAP
+    input logic i_fetch_trap_hold,
+`endif
+    input logic i_fatal_error,
+    input logic i_stall,
+    input logic i_fence_i_flush,
+    input logic i_debug_invalidate,
+    input logic i_retarget,
+    input logic i_xret_retarget,
+    input logic i_replay,
+    input logic i_need_word1,
+    input logic i_miss_outstanding,
+    output logic [63:0] o_instruction,
+    output logic o_instruction_valid,
+    output logic [riscv_pkg::ImemFetchSidebandWidth-1:0] o_sideband,
+    output logic [3:0] o_faults,
+    output logic o_word1_ready,
+    output logic o_u_instr_valid_next,
+    output logic o_c_instr_valid_next,
+    input logic i_rst,
+    input logic i_active,
+    input logic i_priv_u,
+    input logic i_tlb_invalidate,
+    input riscv_pkg::tlb_flush_t i_tlb_flush,
+    input logic [riscv_pkg::AsidBits-1:0] i_asid,
+    input logic i_full_flush,
+    output logic o_pa_valid,
+`ifndef OOC_TRAP
+    output logic [4-1:0] o_pa_valid_copy,
+`endif
+    output logic o_split_tier,
+    output logic o_fault0_early,
+    output logic o_split_tier_early,
+    output logic o_walk_req_valid,
+    input logic i_walk_req_ready,
+    output logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn,
+    input logic i_walk_resp_valid,
+    input riscv_pkg::ptw_resp_t i_walk_resp,
+    output logic [7:0] o_u_pc_metadata_by_parity,
+    output logic [3:0] o_u_pc_pairability_by_parity,
+    output logic [1:0] o_u_slot2_start_valid_lo_by_parity,
+    output logic o_u_instr_bank_sel_r,
+    output logic [riscv_pkg::XLEN-3:0] o_u_served_word,
+    output logic [riscv_pkg::XLEN-3:0] o_u_served_last_word,
+    output logic [riscv_pkg::XLEN-3:0] o_u_served_prev_word,
+    output logic o_u_served_prev_word_valid,
+    output logic o_u_line_req_valid,
+    input logic i_u_line_req_ready,
+    output logic [riscv_pkg::PhysAddrBits-1:0] o_u_line_req_addr,
+    output logic [1-1:0] o_u_line_req_id,
+    input logic i_u_line_resp_valid,
+    input logic i_u_line_resp_error,
+    input logic [1-1:0] i_u_line_resp_id,
+    input logic [32*8-1:0] i_u_line_resp_rdata,
+    output logic [7:0] o_c_pc_metadata_by_parity,
+    output logic [3:0] o_c_pc_pairability_by_parity,
+    output logic [1:0] o_c_slot2_start_valid_lo_by_parity,
+    output logic o_c_instr_bank_sel_r,
+    output logic [riscv_pkg::XLEN-3:0] o_c_served_word,
+    output logic [riscv_pkg::XLEN-3:0] o_c_served_last_word,
+    output logic [riscv_pkg::XLEN-3:0] o_c_served_prev_word,
+    output logic o_c_served_prev_word_valid,
+    output logic o_c_perf_miss_stall,
+    output logic o_c_line_req_valid,
+    input logic i_c_line_req_ready,
+    output logic o_c_line_req_write,
+    output logic [riscv_pkg::PhysAddrBits-1:0] o_c_line_req_addr,
+    output logic [32*8-1:0] o_c_line_req_wdata,
+    output logic [32-1:0] o_c_line_req_wstrb,
+    output logic [4-1:0] o_c_line_req_id,
+    input logic i_c_line_resp_valid,
+    input logic i_c_line_resp_error,
+    input logic [4-1:0] i_c_line_resp_id,
+    input logic [32*8-1:0] i_c_line_resp_rdata
+);
+
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_pc_d_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_pc_en_q;
+`ifdef OOC_TRAP
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_trap_hold_q;
+`endif
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fatal_error_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_stall_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fence_i_flush_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_debug_invalidate_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_retarget_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_xret_retarget_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_replay_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_need_word1_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_miss_outstanding_q;
+  logic [63:0] o_instruction_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] o_instruction_q;
+  logic o_instruction_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_instruction_valid_q;
+  logic [riscv_pkg::ImemFetchSidebandWidth-1:0] o_sideband_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::ImemFetchSidebandWidth-1:0] o_sideband_q;
+  logic [3:0] o_faults_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_faults_q;
+  logic o_word1_ready_d;
+  logic o_u_instr_valid_next_d;
+  logic o_c_instr_valid_next_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_word1_ready_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_u_instr_valid_next_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_c_instr_valid_next_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_rst_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_active_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_priv_u_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_tlb_invalidate_q;
+  (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::tlb_flush_t i_tlb_flush_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::AsidBits-1:0] i_asid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_full_flush_q;
+  logic o_pa_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_pa_valid_q;
+`ifndef OOC_TRAP
+  logic [4-1:0] o_pa_valid_copy_d;
+`endif
+`ifndef OOC_TRAP
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4-1:0] o_pa_valid_copy_q;
+`endif
+  logic o_split_tier_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_split_tier_q;
+  logic o_fault0_early_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_fault0_early_q;
+  logic o_split_tier_early_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_split_tier_early_q;
+  logic o_walk_req_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_walk_req_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_walk_req_ready_q;
+  logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_walk_resp_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::ptw_resp_t i_walk_resp_q;
+  logic [7:0] o_u_pc_metadata_by_parity_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [7:0] o_u_pc_metadata_by_parity_q;
+  logic [3:0] o_u_pc_pairability_by_parity_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_u_pc_pairability_by_parity_q;
+  logic [1:0] o_u_slot2_start_valid_lo_by_parity_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_u_slot2_start_valid_lo_by_parity_q;
+  logic o_u_instr_bank_sel_r_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_u_instr_bank_sel_r_q;
+  logic [riscv_pkg::XLEN-3:0] o_u_served_word_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-3:0] o_u_served_word_q;
+  logic [riscv_pkg::XLEN-3:0] o_u_served_last_word_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-3:0] o_u_served_last_word_q;
+  logic [riscv_pkg::XLEN-3:0] o_u_served_prev_word_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-3:0] o_u_served_prev_word_q;
+  logic o_u_served_prev_word_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_u_served_prev_word_valid_q;
+  logic o_u_line_req_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_u_line_req_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_u_line_req_ready_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] o_u_line_req_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_u_line_req_addr_q;
+  logic [1-1:0] o_u_line_req_id_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] o_u_line_req_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_u_line_resp_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_u_line_resp_error_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] i_u_line_resp_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [32*8-1:0] i_u_line_resp_rdata_q;
+  logic [7:0] o_c_pc_metadata_by_parity_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [7:0] o_c_pc_metadata_by_parity_q;
+  logic [3:0] o_c_pc_pairability_by_parity_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_c_pc_pairability_by_parity_q;
+  logic [1:0] o_c_slot2_start_valid_lo_by_parity_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_c_slot2_start_valid_lo_by_parity_q;
+  logic o_c_instr_bank_sel_r_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_c_instr_bank_sel_r_q;
+  logic [riscv_pkg::XLEN-3:0] o_c_served_word_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-3:0] o_c_served_word_q;
+  logic [riscv_pkg::XLEN-3:0] o_c_served_last_word_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-3:0] o_c_served_last_word_q;
+  logic [riscv_pkg::XLEN-3:0] o_c_served_prev_word_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-3:0] o_c_served_prev_word_q;
+  logic o_c_served_prev_word_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_c_served_prev_word_valid_q;
+  logic o_c_perf_miss_stall_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_c_perf_miss_stall_q;
+  logic o_c_line_req_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_c_line_req_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_c_line_req_ready_q;
+  logic o_c_line_req_write_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_c_line_req_write_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] o_c_line_req_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_c_line_req_addr_q;
+  logic [32*8-1:0] o_c_line_req_wdata_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [32*8-1:0] o_c_line_req_wdata_q;
+  logic [32-1:0] o_c_line_req_wstrb_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [32-1:0] o_c_line_req_wstrb_q;
+  logic [4-1:0] o_c_line_req_id_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4-1:0] o_c_line_req_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_c_line_resp_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_c_line_resp_error_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4-1:0] i_c_line_resp_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [32*8-1:0] i_c_line_resp_rdata_q;
+
+  logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa0;
+  logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa1;
+  logic fetch_split_hint;
+  logic fetch_fault0;
+  logic fetch_fault0_page;
+  logic fetch_fault1;
+  logic fetch_fault1_page;
+  logic fetch_line_after_ok;
+
+  always_ff @(posedge i_clk) begin
+    i_pc_d_q <= i_pc_d;
+    i_pc_en_q <= i_pc_en;
+`ifdef OOC_TRAP
+    i_fetch_trap_hold_q <= i_fetch_trap_hold;
+`endif
+    i_fatal_error_q <= i_fatal_error;
+    i_stall_q <= i_stall;
+    i_fence_i_flush_q <= i_fence_i_flush;
+    i_debug_invalidate_q <= i_debug_invalidate;
+    i_retarget_q <= i_retarget;
+    i_xret_retarget_q <= i_xret_retarget;
+    i_replay_q <= i_replay;
+    i_need_word1_q <= i_need_word1;
+    i_miss_outstanding_q <= i_miss_outstanding;
+    o_instruction_q <= o_instruction_d;
+    o_instruction_valid_q <= o_instruction_valid_d;
+    o_sideband_q <= o_sideband_d;
+    o_faults_q <= o_faults_d;
+    o_word1_ready_q <= o_word1_ready_d;
+    o_u_instr_valid_next_q <= o_u_instr_valid_next_d;
+    o_c_instr_valid_next_q <= o_c_instr_valid_next_d;
+    i_rst_q <= i_rst;
+    i_active_q <= i_active;
+    i_priv_u_q <= i_priv_u;
+    i_tlb_invalidate_q <= i_tlb_invalidate;
+    i_tlb_flush_q <= i_tlb_flush;
+    i_asid_q <= i_asid;
+    i_full_flush_q <= i_full_flush;
+    o_pa_valid_q <= o_pa_valid_d;
+`ifndef OOC_TRAP
+    o_pa_valid_copy_q <= o_pa_valid_copy_d;
+`endif
+    o_split_tier_q <= o_split_tier_d;
+    o_fault0_early_q <= o_fault0_early_d;
+    o_split_tier_early_q <= o_split_tier_early_d;
+    o_walk_req_valid_q <= o_walk_req_valid_d;
+    i_walk_req_ready_q <= i_walk_req_ready;
+    o_walk_vpn_q <= o_walk_vpn_d;
+    i_walk_resp_valid_q <= i_walk_resp_valid;
+    i_walk_resp_q <= i_walk_resp;
+    o_u_pc_metadata_by_parity_q <= o_u_pc_metadata_by_parity_d;
+    o_u_pc_pairability_by_parity_q <= o_u_pc_pairability_by_parity_d;
+    o_u_slot2_start_valid_lo_by_parity_q <= o_u_slot2_start_valid_lo_by_parity_d;
+    o_u_instr_bank_sel_r_q <= o_u_instr_bank_sel_r_d;
+    o_u_served_word_q <= o_u_served_word_d;
+    o_u_served_last_word_q <= o_u_served_last_word_d;
+    o_u_served_prev_word_q <= o_u_served_prev_word_d;
+    o_u_served_prev_word_valid_q <= o_u_served_prev_word_valid_d;
+    o_u_line_req_valid_q <= o_u_line_req_valid_d;
+    i_u_line_req_ready_q <= i_u_line_req_ready;
+    o_u_line_req_addr_q <= o_u_line_req_addr_d;
+    o_u_line_req_id_q <= o_u_line_req_id_d;
+    i_u_line_resp_valid_q <= i_u_line_resp_valid;
+    i_u_line_resp_error_q <= i_u_line_resp_error;
+    i_u_line_resp_id_q <= i_u_line_resp_id;
+    i_u_line_resp_rdata_q <= i_u_line_resp_rdata;
+    o_c_pc_metadata_by_parity_q <= o_c_pc_metadata_by_parity_d;
+    o_c_pc_pairability_by_parity_q <= o_c_pc_pairability_by_parity_d;
+    o_c_slot2_start_valid_lo_by_parity_q <= o_c_slot2_start_valid_lo_by_parity_d;
+    o_c_instr_bank_sel_r_q <= o_c_instr_bank_sel_r_d;
+    o_c_served_word_q <= o_c_served_word_d;
+    o_c_served_last_word_q <= o_c_served_last_word_d;
+    o_c_served_prev_word_q <= o_c_served_prev_word_d;
+    o_c_served_prev_word_valid_q <= o_c_served_prev_word_valid_d;
+    o_c_perf_miss_stall_q <= o_c_perf_miss_stall_d;
+    o_c_line_req_valid_q <= o_c_line_req_valid_d;
+    i_c_line_req_ready_q <= i_c_line_req_ready;
+    o_c_line_req_write_q <= o_c_line_req_write_d;
+    o_c_line_req_addr_q <= o_c_line_req_addr_d;
+    o_c_line_req_wdata_q <= o_c_line_req_wdata_d;
+    o_c_line_req_wstrb_q <= o_c_line_req_wstrb_d;
+    o_c_line_req_id_q <= o_c_line_req_id_d;
+    i_c_line_resp_valid_q <= i_c_line_resp_valid;
+    i_c_line_resp_error_q <= i_c_line_resp_error;
+    i_c_line_resp_id_q <= i_c_line_resp_id;
+    i_c_line_resp_rdata_q <= i_c_line_resp_rdata;
+  end
+
+  assign o_instruction = o_instruction_q;
+  assign o_instruction_valid = o_instruction_valid_q;
+  assign o_sideband = o_sideband_q;
+  assign o_faults = o_faults_q;
+  assign o_word1_ready = o_word1_ready_q;
+  assign o_u_instr_valid_next = o_u_instr_valid_next_q;
+  assign o_c_instr_valid_next = o_c_instr_valid_next_q;
+  assign o_pa_valid = o_pa_valid_q;
+`ifndef OOC_TRAP
+  assign o_pa_valid_copy = o_pa_valid_copy_q;
+`endif
+  assign o_split_tier = o_split_tier_q;
+  assign o_fault0_early = o_fault0_early_q;
+  assign o_split_tier_early = o_split_tier_early_q;
+  assign o_walk_req_valid = o_walk_req_valid_q;
+  assign o_walk_vpn = o_walk_vpn_q;
+  assign o_u_pc_metadata_by_parity = o_u_pc_metadata_by_parity_q;
+  assign o_u_pc_pairability_by_parity = o_u_pc_pairability_by_parity_q;
+  assign o_u_slot2_start_valid_lo_by_parity = o_u_slot2_start_valid_lo_by_parity_q;
+  assign o_u_instr_bank_sel_r = o_u_instr_bank_sel_r_q;
+  assign o_u_served_word = o_u_served_word_q;
+  assign o_u_served_last_word = o_u_served_last_word_q;
+  assign o_u_served_prev_word = o_u_served_prev_word_q;
+  assign o_u_served_prev_word_valid = o_u_served_prev_word_valid_q;
+  assign o_u_line_req_valid = o_u_line_req_valid_q;
+  assign o_u_line_req_addr = o_u_line_req_addr_q;
+  assign o_u_line_req_id = o_u_line_req_id_q;
+  assign o_c_pc_metadata_by_parity = o_c_pc_metadata_by_parity_q;
+  assign o_c_pc_pairability_by_parity = o_c_pc_pairability_by_parity_q;
+  assign o_c_slot2_start_valid_lo_by_parity = o_c_slot2_start_valid_lo_by_parity_q;
+  assign o_c_instr_bank_sel_r = o_c_instr_bank_sel_r_q;
+  assign o_c_served_word = o_c_served_word_q;
+  assign o_c_served_last_word = o_c_served_last_word_q;
+  assign o_c_served_prev_word = o_c_served_prev_word_q;
+  assign o_c_served_prev_word_valid = o_c_served_prev_word_valid_q;
+  assign o_c_perf_miss_stall = o_c_perf_miss_stall_q;
+  assign o_c_line_req_valid = o_c_line_req_valid_q;
+  assign o_c_line_req_write = o_c_line_req_write_q;
+  assign o_c_line_req_addr = o_c_line_req_addr_q;
+  assign o_c_line_req_wdata = o_c_line_req_wdata_q;
+  assign o_c_line_req_wstrb = o_c_line_req_wstrb_q;
+  assign o_c_line_req_id = o_c_line_req_id_q;
+
+  logic [riscv_pkg::XLEN-1:0] pc_q;
+  logic pc_page_cross_q, fetch_pa0_is_cached, response_ready;
+  logic [1:0] provider_sel, provider_q;
+  logic split_retarget_q;
+  logic [1:0][63:0] fetch_instr;
+  logic [1:0][riscv_pkg::ImemFetchSidebandWidth-1:0] fetch_sideband;
+  logic [1:0] fetch_valid, ready1, err0, err1, page0, page1;
+  (* dont_touch = "true" *) logic [2:0] fetch_fatal_q;
+  (* max_fanout = 16, keep = "true" *) logic [1:0] provider_ctl_q;
+  (* max_fanout = 16, keep = "true" *) logic [1:0] provider_btb_q;
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst_q) begin
+      pc_q <= '0;
+      pc_page_cross_q <= 1'b0;
+    end else if (i_pc_en_q) begin
+      pc_q <= i_pc_d_q;
+      pc_page_cross_q <= &i_pc_d_q[11:2];
+    end
+  end
+  assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
+  assign provider_sel[0] = fetch_pa0_is_cached;
+  assign provider_sel[1] = riscv_pkg::fetch_word1_cached(
+      fetch_pa0_is_cached, fetch_pa1, o_pa_valid_d, fetch_fault0, fetch_fault1
+  );
+  always_ff @(posedge i_clk) begin
+    if (i_rst_q) begin
+      provider_q <= '0;
+      provider_ctl_q <= '0;
+      provider_btb_q <= '0;
+      split_retarget_q <= 1'b0;
+      fetch_fatal_q <= '0;
+    end else begin
+      provider_q <= provider_sel;
+      provider_ctl_q <= provider_sel;
+      provider_btb_q <= provider_sel;
+      split_retarget_q <= (provider_q != provider_sel) && ((^provider_q) || (^provider_sel));
+      fetch_fatal_q <= {3{i_fatal_error_q}};
+    end
+  end
+  assign response_ready = fetch_valid[provider_q[0]] && fetch_valid[provider_q[1]];
+  assign o_instruction_valid_d = (provider_q[0] == fetch_pa0_is_cached) &&
+      ((^provider_q) == fetch_split_hint) && response_ready &&
+      !split_retarget_q && !fetch_fatal_q[0];
+  assign o_word1_ready_d = ready1[provider_q[1]];
+  assign o_faults_d = {page1[provider_q[1]], err1[provider_ctl_q[1]],
+                       page0[provider_q[0]], err0[provider_ctl_q[0]]};
+  for (genvar k = 0; k < 64; k++) begin : gen_instruction
+    localparam int W = k / 32;
+    if (k % 16 < 2) begin : gen_length
+      assign o_instruction_d[k] = fetch_instr[provider_ctl_q[W]][k];
+    end else if (k % 16 <= 6 || k % 16 >= 13) begin : gen_opcode
+      assign o_instruction_d[k] = fetch_instr[provider_btb_q[W]][k];
+    end else begin : gen_payload
+      assign o_instruction_d[k] = fetch_instr[provider_q[W]][k];
+    end
+  end
+  for (genvar k = 0; k < riscv_pkg::ImemFetchSidebandWidth; k++) begin : gen_sideband
+    localparam int W = k / riscv_pkg::ImemSidebandWidth;
+    localparam int B = k % riscv_pkg::ImemSidebandWidth;
+    if (B == riscv_pkg::ImemSbAllowsSlot2AfterLo || B == riscv_pkg::ImemSbAllowsSlot2AfterHi ||
+        B == riscv_pkg::ImemSbSlot2StartValidLo || B == riscv_pkg::ImemSbSlot2StartValidHi
+`ifdef OOC_R2
+        || B == riscv_pkg::ImemSbIsControlLo || B == riscv_pkg::ImemSbIsControlHi
+        || B == riscv_pkg::ImemSbCondBranchLo || B == riscv_pkg::ImemSbCondBranchHi
+        || B == riscv_pkg::ImemSbSlot2StartNonctrlLo || B == riscv_pkg::ImemSbSlot2StartNonctrlHi
+`endif
+    ) begin : gen_drain
+      assign o_sideband_d[k] = fetch_sideband[provider_ctl_q[W]][k];
+    end else if (B == riscv_pkg::ImemSbIsCompressedLo || B == riscv_pkg::ImemSbIsCompressedHi ||
+                 B == riscv_pkg::ImemSbIsIndirectLo || B == riscv_pkg::ImemSbIsIndirectHi) begin : gen_validation
+      assign o_sideband_d[k] = fetch_sideband[provider_btb_q[W]][k];
+    end else begin : gen_payload
+      assign o_sideband_d[k] = fetch_sideband[provider_q[W]][k];
+    end
+  end
+
+  immu #(
+      .XLEN(riscv_pkg::XLEN),
+      .NUM_ENTRIES(16),
+      .PA_VALID_COPIES(4),
+      .PA_COPY_HOLD(1'b1)
+`ifdef OOC_HAS_FETCH_PAGE_KEYS
+      , .FETCH_PAGE_KEYS(KEYS)
+`endif
+  ) u_immu (
+      .i_clk(i_clk),
+      .i_rst(i_rst_q),
+      .i_active(i_active_q),
+      .i_priv_u(i_priv_u_q),
+      .i_tlb_invalidate(i_tlb_invalidate_q),
+      .i_tlb_flush(i_tlb_flush_q),
+      .i_asid(i_asid_q),
+      .i_full_flush(i_full_flush_q),
+      .i_pc(pc_q),
+      .i_pc_page_cross(pc_page_cross_q),
+      .o_pa0(fetch_pa0),
+      .o_pa1(fetch_pa1),
+      .o_pa_valid(o_pa_valid_d),
+      .o_split_hint(fetch_split_hint),
+`ifdef OOC_TRAP
+      .o_pa_valid_copy(),
+`else
+      .o_pa_valid_copy(o_pa_valid_copy_d),
+`endif
+      .o_fault0(fetch_fault0),
+      .o_fault0_page(fetch_fault0_page),
+      .o_fault1(fetch_fault1),
+      .o_fault1_page(fetch_fault1_page),
+      .o_split_tier(o_split_tier_d),
+      .o_fault0_early(o_fault0_early_d),
+      .o_split_tier_early(o_split_tier_early_d),
+      .o_line_after_ok(fetch_line_after_ok),
+      .o_walk_req_valid(o_walk_req_valid_d),
+      .i_walk_req_ready(i_walk_req_ready_q),
+      .o_walk_vpn(o_walk_vpn_d),
+      .i_walk_resp_valid(i_walk_resp_valid_q),
+      .i_walk_resp(i_walk_resp_q)
+  );
+
+  fetch_provider #(
+      .LINE_BYTES(32),
+      .LINE_ID_BITS(1),
+      .VICTIM_LINES(256),
+      .DIRECT_LOOKUP(1'b1),
+      .FETCH_LINE_BYTES(32),
+      .ENABLE_RESPONSE_ERRORS(1'b1),
+      .PAIRED_PROVIDER(1'b1),
+      .CACHED_PROVIDER(1'b0)
+  ) uncached_fetch (
+      .i_clk(i_clk),
+      .i_rst(i_rst_q),
+      .i_pc(pc_q),
+      .i_pa0(fetch_pa0),
+      .i_pa1(fetch_pa1),
+      .i_pa_valid(o_pa_valid_d),
+      .i_fault0(fetch_fault0),
+      .i_fault0_page(fetch_fault0_page),
+      .i_fault1(fetch_fault1),
+      .i_fault1_page(fetch_fault1_page),
+`ifdef OOC_TRAP
+      .i_line_after_ok(fetch_line_after_ok && !i_fetch_trap_hold_q),
+`else
+      .i_line_after_ok(fetch_line_after_ok),
+`endif
+      .i_retarget(i_retarget_q || split_retarget_q),
+      .i_xret_retarget(1'b0),
+      .i_fetch_replay_consume(i_replay_q),
+      .i_need_word1(i_need_word1_q),
+      .i_pipeline_stall(i_stall_q || fetch_fatal_q[1]),
+      .o_instr(fetch_instr[0]),
+      .o_instr_sideband(fetch_sideband[0]),
+      .o_pc_metadata_by_parity(o_u_pc_metadata_by_parity_d),
+      .o_pc_pairability_by_parity(o_u_pc_pairability_by_parity_d),
+      .o_slot2_start_valid_lo_by_parity(o_u_slot2_start_valid_lo_by_parity_d),
+      .o_instr_bank_sel_r(o_u_instr_bank_sel_r_d),
+      .o_served_word(o_u_served_word_d),
+      .o_served_last_word(o_u_served_last_word_d),
+      .o_served_prev_word(o_u_served_prev_word_d),
+      .o_served_prev_word_valid(o_u_served_prev_word_valid_d),
+      .o_served_fault0(err0[0]),
+      .o_served_fault0_page(page0[0]),
+      .o_served_fault1(err1[0]),
+      .o_served_fault1_page(page1[0]),
+      .o_instr_word1_ready(ready1[0]),
+      .o_instr_valid(fetch_valid[0]),
+      .o_instr_valid_next(o_u_instr_valid_next_d),
+      .i_l1i_miss_outstanding(1'b0),
+      .o_perf_miss_stall(),
+      .o_line_req_valid(o_u_line_req_valid_d),
+      .i_line_req_ready(i_u_line_req_ready_q),
+      .o_line_req_write(),
+      .o_line_req_addr(o_u_line_req_addr_d),
+      .o_line_req_wdata(),
+      .o_line_req_wstrb(),
+      .o_line_req_id(o_u_line_req_id_d),
+      .i_line_resp_valid(i_u_line_resp_valid_q),
+      .i_line_resp_error(i_u_line_resp_error_q),
+      .i_line_resp_id(i_u_line_resp_id_q),
+      .i_line_resp_rdata(i_u_line_resp_rdata_q),
+      .i_invalidate(i_fence_i_flush_q || i_debug_invalidate_q)
+  );
+
+  fetch_provider #(
+      .LINE_BYTES(32),
+      .LINE_ID_BITS(4),
+      .VICTIM_LINES(64),
+      .DIRECT_LOOKUP(1'b1),
+      .FETCH_LINE_BYTES(32),
+      .ENABLE_RESPONSE_ERRORS(1'b1),
+      .PAIRED_PROVIDER(1'b1),
+      .CACHED_PROVIDER(1'b1)
+  ) cached_fetch (
+      .i_clk(i_clk),
+      .i_rst(i_rst_q),
+      .i_pc(pc_q),
+      .i_pa0(fetch_pa0),
+      .i_pa1(fetch_pa1),
+      .i_pa_valid(o_pa_valid_d),
+      .i_fault0(fetch_fault0),
+      .i_fault0_page(fetch_fault0_page),
+      .i_fault1(fetch_fault1),
+      .i_fault1_page(fetch_fault1_page),
+`ifdef OOC_TRAP
+      .i_line_after_ok(fetch_line_after_ok && !i_fetch_trap_hold_q),
+`else
+      .i_line_after_ok(fetch_line_after_ok),
+`endif
+      .i_retarget(i_retarget_q || split_retarget_q),
+      .i_xret_retarget(i_xret_retarget_q),
+      .i_fetch_replay_consume(i_replay_q),
+      .i_need_word1(i_need_word1_q),
+      .i_pipeline_stall(i_stall_q || fetch_fatal_q[2]),
+      .o_instr(fetch_instr[1]),
+      .o_instr_sideband(fetch_sideband[1]),
+      .o_pc_metadata_by_parity(o_c_pc_metadata_by_parity_d),
+      .o_pc_pairability_by_parity(o_c_pc_pairability_by_parity_d),
+      .o_slot2_start_valid_lo_by_parity(o_c_slot2_start_valid_lo_by_parity_d),
+      .o_instr_bank_sel_r(o_c_instr_bank_sel_r_d),
+      .o_served_word(o_c_served_word_d),
+      .o_served_last_word(o_c_served_last_word_d),
+      .o_served_prev_word(o_c_served_prev_word_d),
+      .o_served_prev_word_valid(o_c_served_prev_word_valid_d),
+      .o_served_fault0(err0[1]),
+      .o_served_fault0_page(page0[1]),
+      .o_served_fault1(err1[1]),
+      .o_served_fault1_page(page1[1]),
+      .o_instr_word1_ready(ready1[1]),
+      .o_instr_valid(fetch_valid[1]),
+      .o_instr_valid_next(o_c_instr_valid_next_d),
+      .i_l1i_miss_outstanding(i_miss_outstanding_q),
+      .o_perf_miss_stall(o_c_perf_miss_stall_d),
+      .o_line_req_valid(o_c_line_req_valid_d),
+      .i_line_req_ready(i_c_line_req_ready_q),
+      .o_line_req_write(o_c_line_req_write_d),
+      .o_line_req_addr(o_c_line_req_addr_d),
+      .o_line_req_wdata(o_c_line_req_wdata_d),
+      .o_line_req_wstrb(o_c_line_req_wstrb_d),
+      .o_line_req_id(o_c_line_req_id_d),
+      .i_line_resp_valid(i_c_line_resp_valid_q),
+      .i_line_resp_error(i_c_line_resp_error_q),
+      .i_line_resp_id(i_c_line_resp_id_q),
+      .i_line_resp_rdata(i_c_line_resp_rdata_q),
+      .i_invalidate(i_fence_i_flush_q)
+  );
+
+endmodule
