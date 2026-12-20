@@ -5025,7 +5025,10 @@ Each CI target and task pair is a separate pytest case. Select
 `LOCAL_FORMAL_TARGETS` or a CI target's extra `local_tasks` with `--target`.
 For example, `./scripts/frost.py formal --target coherence_l1d_overlap`
 runs all six tasks. CI runs only `overlap_array_prove` and `overlap_l1d_prove`
-on Coherence L1D stream proofs. Fast checks compare all tasks with the SBY files.
+on Coherence L1D stream proofs. That job also runs both proofs and both covers
+for `coherence_l1d_local_overlap`, which checks write completion and owner
+handoffs with independent update readiness in one-way and four-way caches.
+Fast checks compare all tasks with the SBY files.
 Selecting no matching task is an error.
 Fast checks require disjoint, exhaustive placement of CI cases across the `test-formal`
 matrix in `.github/workflows/ci.yml` and enforce at least 2.2 times the

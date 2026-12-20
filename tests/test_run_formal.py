@@ -1076,6 +1076,11 @@ LOCAL_FORMAL_TARGETS.extend(
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
     FormalTarget(
+        "coherence_l1d_local_overlap.sby",
+        "L1D write completion and owner handoff with arbitrary update readiness",
+        tasks=("prove", "cover", "prove_four_way", "cover_four_way"),
+    ),
+    FormalTarget(
         "coherence_l1d_overlap.sby",
         "Masked L1D write retirement, set exclusion and independent lookup dispatch",
         tasks=("overlap_array_prove", "overlap_l1d_prove"),
@@ -9211,6 +9216,9 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_l1d_progress", "progress_cover"): 112,
     ("coherence_l1d_arbitration", "cover"): 158,
+    # Query the handoffs at frame 20 with all transitions from reset.
+    ("coherence_l1d_local_overlap", "cover"): 20,
+    ("coherence_l1d_local_overlap", "cover_four_way"): 20,
     ("coherent_hart_cache_publication", "cover"): 199,
     ("coherence_sc_wa_overlap", "cover"): 70,
     # Preserve every transition from reset and query the final cover frame.
@@ -11212,6 +11220,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "coherence_l1d_local_overlap": [
+            "prove",
+            "cover",
+            "prove_four_way",
+            "cover_four_way",
+        ],
         "coherence_l1d_overlap": ["overlap_array_prove", "overlap_l1d_prove"],
         "lq_units": ["prove", "cover", "load_lanes_cover"],
         "load_queue": [
@@ -11594,6 +11608,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for node in selected_by_shard["Load queue"]
         ), task
     for target_name, owner in (
+        ("coherence_l1d_local_overlap", "Coherence L1D stream proofs"),
         ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
         ("lq_state_pins", "Load queue"),
         ("if_direction_payload", "Other tasks"),
@@ -22678,6 +22693,76 @@ def test_local_sector_lemma_models_match() -> None:
             altered[side].setdefault(section, []).append(line)
             with pytest.raises(AssertionError):
                 validate(*altered)
+
+
+@pytest.mark.parametrize("geometry,suffix", [("multi", ""), ("ways", "_four_way")])
+def test_coherence_l1d_local_overlap_models(geometry: str, suffix: str) -> None:
+    """Keep completion connected and witness the same model that proves retirement."""
+    owned = l1d_task_config(f"coh_l1d_local_{geometry}_owned_prove")
+    target = "coherence_l1d_local_overlap"
+    proof = formal_task_config(target, f"prove{suffix}")
+    cover = formal_task_config(target, f"cover{suffix}")
+    assert (
+        proof["[files]"]
+        == cover["[files]"]
+        == [
+            *owned["[files]"],
+            "coherence_l1d_boundary.svh",
+        ]
+    )
+    cut = (
+        "cutpoint w:array_valid w:array_hit w:array_state w:array_addr "
+        "w:array_data w:array_way w:array_available w:update_ready"
+    )
+    for task in (owned, proof, cover):
+        assert [line for line in task["[script]"] if line.startswith("cutpoint ")] == [
+            cut
+        ]
+
+    # The proof inherits the control parameters, endpoint phases and interface
+    # contracts. Only the covers may schedule traffic on the public ports.
+    def elaboration(script: list[str]) -> list[str]:
+        return [
+            line
+            for line in script
+            if line.startswith(("read ", "chparam ", "hierarchy ", "prep "))
+        ]
+
+    model = elaboration(owned["[script]"])
+    params = [line for line in model if line.startswith("chparam ")]
+    settings = " ".join(
+        line.removeprefix("chparam ").removesuffix(" coherence_l1d") for line in params
+    )
+    expected = [
+        line.replace(
+            "-D WRITE_OVERLAP_PROOF ", "-D WRITE_OVERLAP_PROOF -D L1D_BOUNDARY_WITNESS "
+        )
+        for line in model
+        if line not in params
+    ]
+    expected.insert(
+        expected.index("hierarchy -top coherence_l1d"),
+        f"chparam {settings} -set WRITE_OVERLAP 1 coherence_l1d",
+    )
+    assert elaboration(proof["[script]"]) == expected
+    script = cover["[script]"]
+    schedule = " -D L1D_RETIRE_COVER"
+    assert sum(line.count(schedule) for line in script) == 1
+    assert [
+        line for line in proof["[script]"] if line != "chformal -cover -remove"
+    ] == [line.replace(schedule, "") for line in script]
+    assert [
+        line for line in script if line.startswith(("connect ", "delete -input "))
+    ] == [
+        "delete -input w:i_write_zero",
+        "connect -set i_write_zero 1'b0",
+    ]
+    assert [line for line in script if assertion_command(line)] == [
+        "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_retire_* c:p_owned_operation %u %d",
+        "select -assert-count 12 t:$check r:FLAVOR=assert %i",
+        "chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_retire_* %d",
+        "select -assert-count 5 t:$check r:FLAVOR=cover %i",
+    ]
 
 
 def test_stream_owned_cover_model_matches() -> None:
