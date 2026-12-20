@@ -1164,6 +1164,12 @@ configurations also return two grants back to back. They check a different-set
 lookup during write retirement, same-set blocking, reset on the commit edge
 and exactly one response per surviving read while C and U are delayed.
 
+The local `coherence_l1d_overlap_races` bench uses four endpoints and
+`WRITE_OVERLAP=1`. It checks load ordering across a store, dirty probe replies
+at three write stages, grant errors and write-back credit, hit-port and
+`cbo.zero` interlocks, and reset during a read or store handoff. Run it with
+`./scripts/frost.py cocotb coherence_l1d_overlap_races`.
+
 `perf_csr_half` drives dispatch independently of CSR commit to check HPM3
 when it switches from disabled or dispatch to L1I access. With L1I idle,
 both the early and later counter reads must stay at zero. The control
@@ -2230,6 +2236,14 @@ reload. It sweeps memory-controller and PTW response latency so old acceptance
 and responses land before, on, and after invalidation across 4 KiB pages, 2 MiB
 superpages, and page-crossing instruction fetches whose second page changes,
 while plain branch recovery with no mapping change retains its clean fill.
+
+Unit Tests H runs `cpu_top_misaligned_no_assist` and
+`cpu_top_misaligned_assist` with hardware assistance disabled and enabled,
+respectively. Each checks `mcause`, `mepc` and `mtval` for misaligned
+`lw`, `sw`, `lr.w`, `sc.w` and `amoswap.w`. An unmapped physical address
+raises an access fault in Bare mode and through a read-write Sv39 mapping.
+An execute-only Sv39 mapping must raise a page fault first. The bench
+also checks that no transaction reaches the unmapped address.
 
 Run the standalone Sv39 physical address map checks with
 `./scripts/frost.py run bash -ec 'cd tests && make clean && pytest -v test_pmap.py'`.
@@ -3812,12 +3826,22 @@ instructions each. The engine must be idle before each offer and return
 to idle within 500 clocks. The bench then compares all 32 vector registers
 with the reference model.
 
-The CLI-only `vec_dot4_v256` test keeps the whole register images in
-cached DDR for the full policy sweep. It checks all seven draft packed byte dot
-encodings, both source orders for mixed-sign vv, all e32 groups,
+The CLI-only `vec_dot4_v128`, `vec_dot4_v256` and `vec_dot4_v512` tests keep
+whole register images in cached DDR. They check all seven draft packed byte
+dot encodings, both source orders for mixed-sign vv, all e32 groups,
 mask and tail policies, wraparound, `vstart` and precise illegal traps.
+At m1 and m4 the accumulator can alias either vector source or both.
+An unmasked write to v0 must succeed. A masked write must trap at the dot
+instruction and leave the entire destination group intact.
+For `vdot4a.vv` and `vdot4aus.vx` at m8, the machine timer sweep must
+record `mepc` at the dot and at the following instruction. The test checks
+that `vstart` is zero on entry and after return and each word accumulates once.
+Separate `csrw vstart` cases start at element 1, one element into the
+second register, the last element and `vl`. The empty case uses
+`vl = VLMAX - 1` because a start at VLMAX traps. Each case checks the
+prestart and tail sentinels, the active sums and the cleared `vstart`.
 `vec_dot4_disabled_v256` uses BRAM with `FROST_VECTOR_DOT4=0` and checks that
-all seven encodings trap. Both reject the reserved unsigned/signed vv
+all seven encodings trap. All four tests reject the reserved unsigned/signed vv
 word. With VS enabled and `VECTOR=0`, `id_stage` rejects these words
 in both slots with either mask setting. `vec_mul_lane` checks fixed
 latency and all 65,536 byte pairs for
@@ -4622,14 +4646,23 @@ traffic cannot consume the weekly queue. The main and pull-request policies
 above still apply outside the ordinary execution group.
 
 Two weekly slots preserve six for ordinary work while keeping the combined
-limit at eight. The profiled complete pass is forecast to use 34.4 runner-hours
-and take 17.36 hours on the weekly queue or 6.05 hours on the ordinary queue,
-including image/preparation, per-shard handling, cleanup and baseline recording.
-These forecasts start when a pipeline enters its execution group and assume its
-runner slots are available. Prior queued work and contention from other workflows add wait
-time. Nine of thirteen sampled main commit runs selected the complete pass;
-the latest three CI-triggered runs lacked a valid baseline. A docs-only selection
-with a valid baseline costs about 0.065 runner-hours and 3.9 minutes after admission.
+limit at eight. On 2026-12-12,
+[run 48935664500](https://github.com/twosigma/frost/actions/runs/48935664500)
+used 34.82 runner-hours over 8.01 h elapsed on the ordinary queue. Under the
+previous limits, 96 ordinary equivalence attempts reached 180 s and 32
+word-level SAT attempts reached 600 s. If all of them use the full increase,
+the extra allowance is `96 * (400 - 180) + 32 * (1260 - 600) = 42,240 s`,
+or 11.73 runner-hours. Using the observed cutoff elapsed times gives 42,231 s.
+Holding the workload, shard packing and other costs fixed gives a reference
+ceiling of about 46.55 runner-hours.
+
+Use actual job durations and queue wall time from the next complete hosted
+pass to update the forecast. Estimates after admission to an execution group
+assume its runner slots are available. Earlier queued work and contention
+from other workflows add wait time. Nine of thirteen sampled main commit runs
+selected the complete pass. The latest three CI-triggered runs in that sample
+lacked a valid baseline. A docs-only selection with a valid baseline costs
+about 0.065 runner-hours and 3.9 minutes after admission.
 The marker and cleanup jobs each have an unmeasured ten-second forecast allowance.
 
 The 1.7 GB `frontend-frost-image` has 35-day retention, covering GitHub's
@@ -4838,40 +4871,54 @@ shift whole. Every comparison must report completed proofs;
 permits different internal wires without accepting a different transition.
 Do not add `equiv_simple -short`: the signed FMA regression passes
 incorrectly with that option in the pinned tool. Unsupported state layouts,
-mismatched initialization, tool errors and timeouts fail the job.
+mismatched initialization, tool errors and unresolved proofs fail the job.
 
 The [shard planner](yosys_equivalence_shards.py) uses the
 [recorded job and memory measurements](fixtures/ci_yosys_equivalence_shards.json)
-to pack the profiled complete pass of 4,827 comparisons into 128 jobs. It groups
-comparisons by source view and safe worker count, allocates shards by measured
-work, and places the longest comparisons first on the least-loaded worker lanes.
+to pack the 4,833 comparisons from the 2026-12-12 hosted reference run into
+128 jobs. It groups comparisons by source view and safe worker count, allocates
+shards by measured work, and places the longest comparisons first on the
+least-loaded worker lanes.
 Partial selections scale the shard count by their estimated work relative to
 that complete pass, retaining at least one shard per selected view/memory class.
 A small selection in one class shares one shard; an empty selection creates none.
 All views share one matrix; the reusable proof workflow creates one job per
 shard. Module lists travel in the selection artifact, keeping matrix outputs
-small. The fixture records per-view inventories, per-module elapsed times,
-Yosys peak memory, source job and artifact IDs, and local process-tree samples.
-Proof-step timings from runs 48473471898 and 48620883036 exclude image download
-and checkout. Matching five-module selections use the mean step time,
-distributed by recorded per-module durations; changed selections use their own
-receipts. New, unmeasured variants stay in the plan and run serially with the
-full per-comparison time estimate; when a selection holds so many of them that
-128 shards would exceed a job's time budget, the plan adds shards, up to the
-256-job matrix limit, instead of failing; a selection that still
-does not fit in 256 jobs fails with the headroom error. Changes to the planner or its
-fixtures select a complete pass. A historical memory sample is complete only
-when every logged tool exit includes its peak. Timed-out or killed stages
-without a peak make the whole comparison serial until a complete local
-process-tree measurement covers it; its observed elapsed time still guides packing.
+small. New, unmeasured variants run serially with the full per-comparison
+time estimate. If 128 shards would exceed a job's time budget, the planner
+adds shards up to the 256-job matrix limit. A selection that still does
+not fit fails with the headroom error. Changes to the planner or its fixtures
+select a complete pass.
+
+The reference matches the selection matrix and all five design inventories
+from [run 48935664500](https://github.com/twosigma/frost/actions/runs/48935664500)
+by view and case ID. Shards 0–25 each ran one previously unmeasured comparison.
+The planner uses the supervisor's elapsed time (6.310–766.216 s) from each
+passing `results.json` row. Each worker receipt reports a pass for the same
+case and `resources.json` confirms one worker.
+
+The fixture retains the earlier job and artifact IDs, timings and local
+memory samples. Proof-step times from runs 48473471898 and 48620883036
+exclude image download and checkout. Matching five-module selections use
+the mean step time distributed by recorded per-module durations. Changed
+selections use their own receipts.
+
+For the 26 single-comparison shards, `peak_bytes` is the container's cgroup
+high-water mark, at least the tool peak in the worker receipt. Sixteen have
+complete memory evidence. In each view, `store_wbuf` hit the old ordinary
+equivalence limit and `tomasulo_wrapper` hit the old word-level SAT limit.
+These ten keep their times and observed peaks but reserve one worker and
+the full container until measured under the raised limits. Earlier Yosys
+logs need a peak for every tool exit. A complete local process-tree sample
+can supply missing memory evidence.
 
 Each shard uses one to four isolated worker processes. Its planned memory is
 256 MiB for the supervisor plus, per worker, 1.5 times the largest measured
 comparison peak in the shard and 512 MiB of interpreter allowance. The peak
-is the maximum of historical Yosys peaks and any local process-tree RSS or
-container peak, including page cache. Worker counts keep that reservation
-within 14,000,000,000 bytes. Docker enforces the same aggregate ceiling with
-swap disabled, leaving at least 2 GB for the host on the standard
+is the maximum of historical Yosys peaks, local process-tree RSS and any
+single-comparison container peak, including page cache. Worker counts keep
+that reservation within 14,000,000,000 bytes. Docker enforces the same
+ceiling with swap disabled, leaving at least 2 GB for the host on standard
 [16 GB Linux runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 A variant with unknown or incomplete memory measurements reserves the whole
 comparison budget and runs alone.
@@ -4893,10 +4940,10 @@ below 80% of the 330-minute limit. Every Yosys process retains the
 Each worker writes a separate log and result receipt. The supervisor requires
 both a zero exit and a matching passing receipt, records each module's name
 and instance, and finishes the remaining comparisons after individual
-failures. A timeout, signal, missing result or exhausted shard deadline fails
-the shard. Cleanup kills the worker and all tool process groups in its session,
-including tools orphaned by a killed worker. The always-run artifact upload
-retains the aggregate results, individual receipts, logs, scripts and witnesses.
+failures. A worker timeout, signal, missing result or exhausted shard deadline
+fails the shard. Cleanup kills the worker and all tool process groups in
+its session, including tools orphaned by a killed worker. The always-run
+artifact upload retains aggregate results, receipts, logs, scripts and witnesses.
 The aggregate inventory is written atomically before workers start and tracks
 pending and running modules, so killing the supervisor cannot leave a stale
 passing subset as the only evidence.
@@ -4966,13 +5013,26 @@ cells, stopped retries past the deadline, and grouped observations; each
 fix regression fails with its fix reverted. Unit tests keep the dead parts of a wide write and the ports of a
 memory that is not abstracted, and a bounded check shows that an unpacked
 memory returns every read of the packed one.
-The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the
-representative stage durations and Yosys peak memory. A fast test requires
-each process limit to be at least 2.2 times every recorded duration it covers.
-The first complete passing hosted run supplied the longest stages and highest
-Yosys peak from all five views. The fixture also records earlier local
-preparation and proof samples, including every ASIC variant requiring
-generate-path normalization. [GitHub Actions run 48935664500](https://github.com/twosigma/frost/actions/runs/48935664500)
+
+The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records
+representative durations of completed stages and Yosys peak memory.
+[GitHub Actions run 48935664500](https://github.com/twosigma/frost/actions/runs/48935664500)
+supplied the longest completed extraction, ordinary equivalence and word-level
+SAT attempts. Its longest second stage took 248.54 s and its highest Yosys
+peak was 4,073.81 MiB. Local measurements still hold the longest native
+elaboration (180.25 s), longest second stage (538.71 s) and overall peak
+(7,990.59 MiB). Local samples include every ASIC variant requiring
+generate-path normalization.
+
+A fast test checks the source and phase of all 13 required hosted receipts.
+Only elaboration, lowering and the second stage require a limit of at least
+2.2 times each recorded duration. Ordinary equivalence (`equivalence`) and
+word-level SAT (`proof`) are bounded preliminary attempts. On timeout,
+ordinary equivalence falls through to word-level SAT, which passes any
+remaining obligations to the second stage.
+Elapsed times at whole-stage cutoffs are lower bounds on completion times.
+Applying a rolling 2.2× margin to these attempts would keep raising their
+limits as longer attempts finish near each new cutoff.
 
 Production inventories, exact proof scripts, logs and result records are
 uploaded as workflow artifacts. Local validation samples modules rather
@@ -6351,8 +6411,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 559 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 12 in F, six in G and 38 in H. A includes `debug_conformance`,
+The eight jobs run 561 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G and 40 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6390,17 +6450,19 @@ Clean standard and full coverage runs of `uart_rx_backpressure` took
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
 The plan for A totals 9,785 seconds.
 
-Unit Tests H runs 38 benches with three workers. The 11.5 GB memory
-budget schedules the 10 GB vector store bench alone. The lighter direct
-cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
-each total 4,925 seconds including setup and coverage uploads. The table
-shows clean BRAM measurements and allowances. The new direct case
-allowances round up 2.2 times the longer of the standard and full
-coverage runs.
+Unit Tests H runs 40 benches with three workers. The 11.5 GB memory
+budget schedules the 10 GB vector store bench alone and prevents the two
+misaligned access benches from running together. The ordinary and toggle
+plans each total 7,053 seconds including setup and coverage uploads.
+The table shows clean BRAM measurements. Allowances round up 2.2 times
+the longest measured run for each bench. The two misaligned access
+benches use full coverage measurements only.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `cpu_top_vector_store_routes` | 279.12 | 1,046.36 | 8.37 | 2,302 | 10.0 |
+| `cpu_top_misaligned_no_assist` | — | 508.98 | 8.26 | 1,120 | 8.5 |
+| `cpu_top_misaligned_assist` | — | 554.62 | 7.95 | 1,221 | 8.1 |
 | `coherence_home_store_progress` | 88.71 | 223.59 | 2.87 | 492 | 3.5 |
 | `cache_dma_peer` | 36.07 | 58.69 | 1.16 | 130 | 1.6 |
 | `frost_cache_sequences_32` | 43.65 | 85.06 | 1.52 | 188 | 1.6 |

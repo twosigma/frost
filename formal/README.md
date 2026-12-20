@@ -2209,11 +2209,23 @@ The direct cover requires both a PC change that expires the fault and a
 held xRET borrow followed by a fresh retry. The original direct cover in
 CI still includes the held-request witness.
 
-In the pending zero-store history, `edges_pending_cover` asks for a lower
-sector write during Update. The L1D writes that sector during Freeze in
-the observed history. The separate `edges_pending_freeze_cover` checks
-this timing, the upper twin write and both readbacks at the same bound.
-The original Update goal and all the safety checks remain.
+In the directed pending zero-store history (`HISTORY=6`), the full
+lower-sector grant replaces a dirty victim in the one-way L1D. All three
+training reads have returned and no read slot is live. The writeback slot
+accepts the victim on the same `Freeze` edge that the array accepts the
+lower sector, so the controller goes straight to `UpdateWait`.
+
+The registered `edges_pending_freeze_cover` targets that write, the upper
+twin write in `Update` and both readbacks. The 400-frame `edges_pending_bmc`
+checks both zero installs at the array handshake regardless of phase,
+verifies the readbacks and requires completion by cycle 380.
+
+In the standalone diagnostic
+[`edges_pending_cover`](investigations/coherence_grant_timing.sby),
+`c38_zero_lo` requires the lower store grant to write in `Update`. The
+later `Update` write at that address serves a read, so the goal is
+unreached on this schedule. This bounded result does not rule out a
+lower store install in `Update` under mixed traffic.
 
 The L1D forwarding tasks use a 32-bit controller or a 56-bit controller
 with a parallel 64-bit read selector. The 64-bit path accepts the same
@@ -2925,14 +2937,15 @@ compare and a miss for the cleared dword on the next lookup cycle.
 `tests/test_formal_control_partitions.py` elaborates the unpartitioned model
 and checks the exact assertion union, with identical assumptions and covers.
 Both groups leave the SC fault address and valid bit free to drive L0
-invalidation. ABC BMC3 uses CaDiCaL for `bmc`, `bmc_probe_launch` and
-`bmc_core_config_queue`, and Glucose for `bmc_core_config_amo` and the
-two busy-port-disabled checks.
+invalidation. ABC BMC3 uses CaDiCaL for `bmc`, `bmc_no_prepare_busy_queue`,
+`bmc_probe_launch` and `bmc_core_config_queue`, and Glucose for
+`bmc_core_config_amo` and `bmc_no_prepare_busy_amo`.
 
 With busy-port preparation disabled, `bmc_no_prepare_busy_amo` checks the
-75 `p_amo_*` assertions and `bmc_no_prepare_busy_queue` checks the other 170.
-Both use the same depth-12 model with 40 assumptions and 24 covers. The
-partition test compares them to the saved configuration of the combined proof.
+75 `p_amo_*` assertions and `bmc_no_prepare_busy_queue` checks the other 170
+(using `dc2` and CaDiCaL). Both use the same depth-12 model with 40 assumptions
+and 24 covers. The partition test compares them to the saved configuration of
+the combined proof and pins `bmc_no_prepare_busy_queue`'s engine.
 `Load queue overflow` runs the AMO group and `Load queue` runs the queue group.
 
 The single-worker `Load queue configurations` CI shard runs both
@@ -3797,7 +3810,7 @@ the search. A positive cover alone does not prove a safety property.
 | --- | --- |
 | `coherence_l1d_arbitration` | Free channels on the original burst. Count arbitration opportunities while another offer is held. Check readiness independently. Cover two distinct pending replies, the first at the age limit, on each of G, U and WA through cycles 156 and 158. |
 | `store_wbuf_responses` | Preserve the scalar next-cycle acknowledgement. Permit an unbounded wait for zero allocation or a serial pass reply, including a pass error. Launch a pass only after idle and empty. Allow two symbolic 128-byte windows. Check response routing and zero retention alongside the original byte properties. |
-| `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. Allocation keeps the ROB's one-serializing-class contract, as the dedicated commit-bus target does through the ROB's own assumptions. Commit-time recovery arrives the cycle after a mispredicted branch retires, with the partial flush, as the controller raises it. The BMC keeps all wrapper, buffer and cache assertions, omits the per-frame assumption query and checks frames 0-4. The integrated BMC keeps the buffer, cache-boundary and index assertions, unrolls the flattened model as a SAT instance and checks frames 0-8. The four cover tasks separate forwarding and delayed zero, fence drain, L0, and recovery. They drop the assertions and keep only the cone of the goals. The buffer covers also tie off translation, recovery, interrupts and external FU completions, and the fence cover skips frames 0-9. Use [the unskipped fence pair](diagnostics/README.md#buffered-fence-retirement) to test survival across partial flushes with the same inputs on both sides. |
+| `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. A successful non-PMA walk response must place the entire 4 KiB, 2 MiB or 1 GiB leaf outside cached DDR. The PTW uses an uncached alias or faults on overlap. Allocation keeps the ROB's one-serializing-class contract, as the dedicated commit-bus target does through the ROB's own assumptions. Commit-time recovery arrives the cycle after a mispredicted branch retires, with the partial flush, as the controller raises it. The BMC keeps all wrapper, buffer and cache assertions, omits the per-frame assumption query and checks frames 0-4. At depth 11 the integrated BMC checks 18 buffer, cache-boundary and index assertions over frames 0-10. This includes the single-completion check at frame 9 and plain FENCE retirement at frame 10. The four cover tasks separate forwarding and delayed zero, fence drain, L0, and recovery. They drop the assertions and keep only the cone of the goals. The buffer covers also tie off translation, recovery, interrupts and external FU completions, and the fence cover skips frames 0-9. It tracks a plain FENCE accepted with a nonempty buffer until the same tag retires with the buffer empty. Use [the unskipped fence pair](diagnostics/README.md#buffered-fence-retirement) to test survival across partial flushes with the same inputs on both sides. |
 | `coherence_l1d_boundary` | Single-endpoint CPU-side triggers, with the original protocol assumptions. The accepted SC plus simultaneous ordinary store is a negative control, also isolated in `cover_sc_pressure`. LocalCheck, ID reuse, delayed local SC write and checked probe are separate goals. This checks the consumer's scope only. |
 | `coherence_l1d_cut_wait` | A single invalidating probe and a competing read, with both cut latencies free. Check owner and payload retention and keep the original bounded probe-age assertion. Cover release after exceeding both partner deadlines. |
 | `coherent_hart_cache_publication` | Production caches with both DMA requesters. Check and witness all four symbolic RSW values on the finite schedule, including a PTW access-fault exit. Require IF, line and walk completion by frame 199 on that schedule. Trace four records, accepted DMA and the fence separately, and search through frame 239 for late responses. `bmc_free_channels` uses the free driver and retains the original four-record assertion even if early service may drain a record. |
