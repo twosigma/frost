@@ -63,7 +63,14 @@ def test_directed_profile_cases_use_the_declared_architecture() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["rva23_priv_test", "rva23_vm_test", "rva23_u_exec", "rva23_u_state"]
+    "name",
+    [
+        "rva23_priv_test",
+        "rva23_vm_test",
+        "rva23_u_exec",
+        "rva23_u_state",
+        "rva23_u_mem",
+    ],
 )
 @pytest.mark.parametrize("seed", ["rva23-profile-job-1", "rva23-profile-job-2"])
 def test_profile_programs_use_the_ci_jobs_ddr_seed(
@@ -528,7 +535,7 @@ def test_userspace_selection() -> None:
             assert entry["checker"] in e["tests"]["existing"]
 
 
-@pytest.mark.parametrize("name", ["rva23_u_exec", "rva23_u_state"])
+@pytest.mark.parametrize("name", ["rva23_u_exec", "rva23_u_state", "rva23_u_mem"])
 def test_userspace_report_requires_one_event(tmp_path: Path, name: str) -> None:
     """A lost, duplicated, skipped or failing result cannot satisfy this app."""
     runner = importlib.import_module("test_run_cocotb")

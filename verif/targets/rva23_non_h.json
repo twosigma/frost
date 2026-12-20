@@ -294,7 +294,8 @@
           "verif/cocotb_tests/cache/test_local_atomics.py",
           "verif/cocotb_tests/cache/test_coherence_cluster.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T1",
@@ -339,7 +340,8 @@
           "tests/test_arch_compliance.py",
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
-          "verif/cocotb_tests/rva23_u_state.py"
+          "verif/cocotb_tests/rva23_u_state.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T2"
@@ -627,7 +629,8 @@
           "sw/apps/itlb_test/main.c",
           "verif/cocotb_tests/integration/test_rva23_memory.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T4",
@@ -671,7 +674,8 @@
           "verif/cocotb_tests/integration/test_local_atomic_contention.py",
           "verif/cocotb_tests/integration/test_rva23_memory.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T4"
@@ -714,7 +718,8 @@
           "verif/cocotb_tests/cache/test_local_atomics.py",
           "verif/cocotb_tests/integration/test_rva23_memory.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T4"
@@ -762,7 +767,8 @@
           "sw/apps/vec_stride_test/main.c",
           "verif/testrig/vector_misaligned_ddr.S",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T4",
@@ -805,7 +811,8 @@
           "verif/cocotb_tests/cache/test_local_atomics.py",
           "verif/cocotb_tests/integration/test_rva23_memory.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T4"
@@ -884,7 +891,8 @@
           "sw/apps/cbo_mgmt_test/main.c",
           "verif/cocotb_tests/integration/test_rva23_memory.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T5"
@@ -926,7 +934,8 @@
           "verif/cocotb_tests/cache/test_coherence_cbo_mgmt.py",
           "sw/apps/svpbmt_cmo_test/main.c",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T5"
@@ -964,7 +973,8 @@
         "existing": [
           "sw/apps/zicbop_test/main.c",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T1",
@@ -1006,7 +1016,8 @@
           "sw/apps/cbo_zero_test/main.c",
           "verif/cocotb_tests/cache/test_coherence_cbo_zero.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T5"
@@ -1136,7 +1147,8 @@
           "verif/cocotb_tests/vector/test_vec_engine.py",
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
-          "verif/cocotb_tests/rva23_u_state.py"
+          "verif/cocotb_tests/rva23_u_state.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T3",
@@ -1556,7 +1568,8 @@
           "sw/apps/zawrs_test/main.c",
           "verif/testrig/traces/zawrs_ops.S",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T1",
@@ -3391,7 +3404,8 @@
       "tests": {
         "existing": [
           "tests/test_arch_compliance.py",
-          "verif/cocotb_tests/rva23_u_state.py"
+          "verif/cocotb_tests/rva23_u_state.py",
+          "verif/cocotb_tests/rva23_u_mem.py"
         ],
         "routes": [
           "T1",

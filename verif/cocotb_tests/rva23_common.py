@@ -34,7 +34,7 @@ RECORD = struct.Struct("<4I")
 TRAILER = struct.Struct("<2I")
 
 
-SUITES = {"rva23_u_exec": 0, "rva23_u_state": 1}
+SUITES = {"rva23_u_exec": 0, "rva23_u_state": 1, "rva23_u_mem": 2}
 
 
 def program(name: str) -> Any:
@@ -53,6 +53,13 @@ def check_profile(args: Sequence[str]) -> None:
         "-GENABLE_CACHED_TIER=1",
         "--assert",
     )
+    assert not any("FROST_WIDE_DDR_TEST" in a for a in args), "backing"
+    args = [
+        a.replace(
+            "+define+FROST_DDR_CAPACITY_LOG2_BYTES", "-DFROST_DDR_CAPACITY_LOG2_BYTES"
+        )
+        for a in args
+    ]
     effective = {arg.partition("=")[0]: arg for arg in args}
     for arg in required:
         assert effective.get(arg.partition("=")[0]) == arg, f"missing setting {arg}"

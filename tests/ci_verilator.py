@@ -203,7 +203,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "workers": 4,
             "coverage": [],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
-            "pytest_filter": "[rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state]",
+            "pytest_filter": "[rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state] or [rva23_u_mem]",
         },
         {
             "name": "Real Programs (Privilege and MMU)",
@@ -519,7 +519,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "coverage": ["bram"],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
-                "not ([rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state] or "
+                "not ([rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state] or [rva23_u_mem] or "
                 "[coremark] or [coremark_profile] or [amo_irq_torture_sim] or "
                 "[tick_torture_sim] or [drain_trapframe_test] or "
                 "[restore_window_stress] or [mret_drain_deadlock] or "

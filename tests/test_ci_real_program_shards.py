@@ -1318,7 +1318,11 @@ def test_real_program_boot_count() -> None:
             real_program_runs(2, irq_cases=count)
 
 
-PROFILE_LIMITS = {"rva23_u_exec": 500000, "rva23_u_state": 600000}
+PROFILE_LIMITS = {
+    "rva23_u_exec": 500000,
+    "rva23_u_state": 600000,
+    "rva23_u_mem": 800000,
+}
 
 
 @pytest.mark.parametrize("key", PROFILE_LIMITS)

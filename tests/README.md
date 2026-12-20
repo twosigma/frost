@@ -344,6 +344,7 @@ Its input word `0x9bfee1c4` must produce `0xffffffff9bfee1c4` in an XLEN consume
 | Ordered signature | Records | Bytes | Cycles per boot | Spike rows |
 | --- | ---: | ---: | ---: | ---: |
 | rva23_u_state | 19 | 24,632 | 600,000 | 8 |
+| rva23_u_mem | 52 | 22,504 | 800,000 | 28 |
 
 `rva23_u_exec` checks RV64I and the 33 mandatory extensions with
 `VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, `MISALIGNED_HW=1` and
@@ -359,6 +360,19 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_u_exec
 ./scripts/frost.py run python3 -m pytest tests/test_rva23_u_exec.py tests/test_rva23_linux.py
 ./scripts/frost.py run python3 tests/rva23_reference.py --suite rva23_u_exec --slice 0 --out /tmp/reference
 ```
+
+#### Ordered user memory checks
+
+`rva23_u_mem` distinguishes 13 scalar assist redirects from 52 saved
+S traps and 52 final M entries. The split LW at B+29 uses the same high-bit
+word as the aligned control. The checker verifies all 64 result bits,
+all 18 selected AMO words, bounded LR/SC success, cache controls, both
+DMA transfers at the SoC edge and both RX executions through one alias.
+The separate `rva23_cached_memory` selection requires seven passing DDR
+cases, including both byte-interference checks. Those cases supply
+external cache, DMA, refill and reservation observations.
+
+#### User execution signature
 
 The UART `<<PASS>>` marker triggers an independent check of 80 ordered
 records (22,472 bytes) in low BRAM at `0x1c000`. Each boot must overwrite the trailer,

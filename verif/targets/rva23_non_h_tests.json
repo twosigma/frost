@@ -1279,6 +1279,128 @@
       "remaining_gaps": [
         "deployed Linux roots and asynchronous schedules"
       ]
+    },
+    "rva23_u_mem": {
+      "source": "sw/apps/rva23_u_mem/main.c",
+      "assembly": "sw/apps/rva23_u_mem/probes.S",
+      "checker": "verif/cocotb_tests/rva23_u_mem.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T3",
+        "T4",
+        "T5",
+        "T6"
+      ],
+      "requirements": [
+        "RV64I",
+        "A",
+        "F",
+        "V",
+        "Ziccif",
+        "Zicclsm",
+        "Ziccrse",
+        "Ziccamoa",
+        "Za64rs",
+        "Zic64b",
+        "Zicbom",
+        "Zicbop",
+        "Zicboz",
+        "Zawrs"
+      ],
+      "selection": {
+        "suite": 2,
+        "slice": 0,
+        "records": 52,
+        "bytes": 22504,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 800000,
+        "spike_rows": 28,
+        "htif_bytes": 5984,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [200, 0, "LHU/SH", 1073741953, [4, 6, 8, 9], [8, 9], 432, "assisted successors"],
+          [200, 1, "LW/SW", 1073741981, [4, 6, 8, 9], [8, 9], 432, "assisted successors"],
+          [200, 2, "LD/SD", 1073742013, [4, 6, 8, 9], [8, 9], 432, "assisted successors"],
+          [200, 3, "LD/SD", 1073745917, [4, 6, 8, 9], [8, 9], 432, "assisted successors"],
+          [200, 4, "FLW/FSW", 1073741953, [4, 6, 8, 9], [8, 9], 432, "assisted successors"],
+          [200, 5, "VLE32", 1073741981, [8, 9], [8, 9], 432, "terminal"],
+          [200, 6, "VSE32", 1073741981, [8, 9], [8, 9], 432, "terminal"],
+          [200, 7, "LD", 1073766401, [4, 4, 9], [4, 9], 432, "terminal"],
+          [200, 8, "SD", 1073766401, [6, 6, 9], [6, 9], 432, "terminal"],
+          [200, 9, "SD", 1073745917, [6, 15, 9], [15, 9], 432, "terminal"],
+          [201, 0, "AMOSWAP.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 1, "AMOSWAP.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 2, "AMOADD.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 3, "AMOADD.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 4, "AMOXOR.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 5, "AMOXOR.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 6, "AMOAND.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 7, "AMOAND.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 8, "AMOOR.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 9, "AMOOR.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 10, "AMOMIN.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 11, "AMOMIN.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 12, "AMOMAX.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 13, "AMOMAX.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 14, "AMOMINU.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 15, "AMOMINU.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 16, "AMOMAXU.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 17, "AMOMAXU.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [202, 0, "LR/SC.W", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [202, 1, "LR/SC.D", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [202, 2, "SC.D-twice", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [202, 3, "LR.D", 1073741953, [4, 9], [4, 9], 432, "terminal"],
+          [202, 4, "SC.D", 1073741953, [6, 9], [6, 9], 432, "terminal"],
+          [202, 5, "AMOADD.D", 1073741953, [6, 9], [6, 9], 432, "terminal"],
+          [202, 6, "WRS.NTO", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [202, 7, "alias", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 0, "ZERO", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 1, "ZERO", 1073741983, [8, 9], [8, 9], 432, "terminal"],
+          [203, 2, "ZERO", 1073741984, [8, 9], [8, 9], 432, "terminal"],
+          [203, 3, "ZERO", 1073742015, [8, 9], [8, 9], 432, "terminal"],
+          [203, 4, "CLEAN", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 5, "FLUSH", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 6, "INVAL", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 7, "INVAL", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 8, "ZERO", 1073741952, [2, 9], [2, 9], 432, "terminal"],
+          [203, 9, "FLUSH", 1073741952, [2, 9], [2, 9], 432, "terminal"],
+          [203, 10, "INVAL", 1073741952, [2, 9], [2, 9], 432, "terminal"],
+          [203, 11, "PREFETCH", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [204, 0, "release/acquire", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [204, 1, "COPY", 2165440512, [8, 9], [8, 9], 432, "M readback and ACK"],
+          [204, 2, "FILL", 2165444608, [8, 9], [8, 9], 432, "terminal"],
+          [204, 3, "publish twice", 1073750016, [8, 9], [8, 9], 432, "terminal"]
+        ]
+      },
+      "negative_controls": [
+        "assist order",
+        "unsigned LW",
+        "disabled lane",
+        "partial store",
+        "AMO guard",
+        "second SC",
+        "CBIE inversion",
+        "missing DMA response",
+        "stale fetch"
+      ],
+      "expected_outcomes": "Split scalar and vector accesses, atomic ordering, cache policy, coherent COPY and FILL and two fenced code publications use one ordered trap log.",
+      "remaining_gaps": [
+        "multi-hart ordering and aperture-wide stress"
+      ]
     }
   }
 }

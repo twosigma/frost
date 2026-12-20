@@ -70,6 +70,10 @@ qualification remains a separate part of route T10.
 Three U contexts must preserve register files across traps, with exact FS, VS and tagged-address controls.
 Open coverage includes deployed Linux roots and asynchronous schedules.
 
+[rva23_u_mem](cocotb_tests/rva23_u_mem.py) checks 52 records per reset epoch.
+Split scalar and vector accesses, atomic ordering, cache policy, coherent COPY and FILL and two fenced code publications use one ordered trap log.
+Open coverage includes multi-hart ordering and aperture-wide stress.
+
 The `userspace_companions` entry for [`rva23_u_exec`](../tests/README.md#rva23u64-userspace-execution)
 maps RV64I and the 33 mandatory U extensions to ordered trials in the
 "RVA23 privilege properties" job. Both tiers use the same VLEN 256 model
