@@ -130,3 +130,151 @@
  	} else if ((insn & INSN_MASK_FSW) == INSN_MATCH_FSW) {
  		len = 4;
  		fp = true;
+--- a/lib/sbi/sbi_trap_v_ldst.c
++++ b/lib/sbi/sbi_trap_v_ldst.c
+@@ -165,7 +165,7 @@
+ {
+ 	struct sbi_trap_regs *regs = &tcntx->regs;
+ 	struct sbi_trap_info uptrap;
+-	ulong vl = csr_read(CSR_VL);
++	ulong orig_vl = csr_read(CSR_VL), evl = orig_vl;
+ 	ulong vtype = csr_read(CSR_VTYPE);
+ 	ulong vlenb = csr_read(CSR_VLENB);
+ 	ulong vstart = csr_read(CSR_VSTART), orig_vstart = vstart;
+@@ -189,7 +189,7 @@
+ 	if (IS_UNIT_STRIDE_LOAD(insn) || IS_FAULT_ONLY_FIRST_LOAD(insn)) {
+ 		stride = nf * len;
+ 	} else if (IS_WHOLE_REG_LOAD(insn)) {
+-		vl = (nf * vlenb) >> view;
++		evl = (nf * vlenb) >> view;
+ 		nf = 1;
+ 		vemul = 0;
+ 		emul = 1;
+@@ -203,18 +203,25 @@
+
+ 	if (illegal) {
+ 		struct sbi_trap_info trap = {
+-			uptrap.cause = CAUSE_ILLEGAL_INSTRUCTION,
+-			uptrap.tval = insn,
++			.cause = CAUSE_ILLEGAL_INSTRUCTION,
++			.tval = insn,
+ 		};
+ 		return sbi_trap_redirect(regs, &trap);
++	}
++
++	if (vstart >= evl) {
++		vsetvl(orig_vl, vtype); /* Clear vstart */
++		if (orig_vstart)
++			SET_VS_DIRTY(regs);
++		return 1;
+ 	}
+
+ 	do {
+ 		if (masked) {
+ 			if (vstart == orig_vstart || vstart % mask_len == 0)
+-				/* Fetch a mask_len chunk of mask */
+-				get_vreg(vlenb, 0, vstart / mask_len * mask_len,
+-					 mask_len, mask);
++				/* The mask is indexed in bits, get_vreg in bytes. */
++				get_vreg(vlenb, 0, (vstart / mask_len) * (mask_len / 8),
++					 mask_len / 8, mask);
+
+ 			if (~mask[vstart % mask_len / 8] & BIT(vstart % 8))
+ 				continue;
+@@ -241,11 +248,11 @@
+ 				continue;
+
+ 			if (IS_FAULT_ONLY_FIRST_LOAD(insn) && vstart != 0) {
+-				vl = vstart;
++				orig_vl = vstart;
+ 				goto done;
+ 			}
+
+-			vsetvl(vl, vtype);
++			vsetvl(orig_vl, vtype);
+ 			csr_write(CSR_VSTART, vstart);
+ 			/* Don't forget to set dirty if vstart has changed */
+ 			if (vstart != orig_vstart)
+@@ -258,11 +265,11 @@
+ 		for (ulong seg = 0; seg < nf; seg++)
+ 			set_vreg(vlenb, vd + seg * emul, vstart * len,
+ 				 len, &bytes[seg * len]);
+-	} while (++vstart < vl);
++	} while (++vstart < evl);
+
+ done:
+ 	/* restore clobbered vl/vtype */
+-	vsetvl(vl, vtype); // VSTART resets to 0
++	vsetvl(orig_vl, vtype); // VSTART resets to 0
+
+ 	/*
+ 	 * At least 1 element is processed, or vl is changed above in
+@@ -278,7 +285,7 @@
+ {
+ 	struct sbi_trap_regs *regs = &tcntx->regs;
+ 	struct sbi_trap_info uptrap;
+-	ulong vl = csr_read(CSR_VL);
++	ulong orig_vl = csr_read(CSR_VL), evl = orig_vl;
+ 	ulong vtype = csr_read(CSR_VTYPE);
+ 	ulong vlenb = csr_read(CSR_VLENB);
+ 	ulong vstart = csr_read(CSR_VSTART), orig_vstart = vstart;
+@@ -302,7 +309,7 @@
+ 	if (IS_UNIT_STRIDE_STORE(insn)) {
+ 		stride = nf * len;
+ 	} else if (IS_WHOLE_REG_STORE(insn)) {
+-		vl = (nf * vlenb) >> view;
++		evl = (nf * vlenb) >> view;
+ 		nf = 1;
+ 		vemul = 0;
+ 		emul = 1;
+@@ -316,18 +323,21 @@
+
+ 	if (illegal) {
+ 		struct sbi_trap_info trap = {
+-			uptrap.cause = CAUSE_ILLEGAL_INSTRUCTION,
+-			uptrap.tval = insn,
++			.cause = CAUSE_ILLEGAL_INSTRUCTION,
++			.tval = insn,
+ 		};
+ 		return sbi_trap_redirect(regs, &trap);
+ 	}
++
++	if (vstart >= evl)
++		goto done;
+
+ 	do {
+ 		if (masked) {
+ 			if (vstart == orig_vstart || vstart % mask_len == 0)
+-				/* Fetch a mask_len chunk of mask */
+-				get_vreg(vlenb, 0, vstart / mask_len * mask_len,
+-					 mask_len, mask);
++				/* The mask is indexed in bits, get_vreg in bytes. */
++				get_vreg(vlenb, 0, (vstart / mask_len) * (mask_len / 8),
++					 mask_len / 8, mask);
+
+ 			if (~mask[vstart % mask_len / 8] & BIT(vstart % 8))
+ 				continue;
+@@ -356,7 +366,7 @@
+ 			if (!uptrap.cause)
+ 				continue;
+
+-			vsetvl(vl, vtype);
++			vsetvl(orig_vl, vtype);
+ 			csr_write(CSR_VSTART, vstart);
+ 			/* Don't forget to set dirty if vstart has changed */
+ 			if (vstart != orig_vstart)
+@@ -364,10 +374,11 @@
+ 			sbi_misaligned_v_tinst_fixup(&uptrap);
+ 			return sbi_trap_redirect(regs, &uptrap);
+ 		}
+-	} while (++vstart < vl);
+-
++	} while (++vstart < evl);
++
++done:
+ 	/* restore clobbered vl/vtype */
+-	vsetvl(vl, vtype); // VSTART resets to 0
++	vsetvl(orig_vl, vtype); // VSTART resets to 0
+
+ 	/*
+ 	 * No need to set dirty for memory store, but as VSTART resets to

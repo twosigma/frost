@@ -80,7 +80,10 @@ the engine disabled those accesses trap. Misaligned accesses to low BRAM
 and misaligned LR, SC and AMOs also trap. OpenSBI handles address-misaligned
 exceptions in M-mode until the kernel requests their delegation through FWFT.
 The firmware emulates misaligned `FLH` and `FSH` alongside the wider scalar
-floating-point loads and stores.
+floating-point loads and stores. For masked vector accesses it copies at
+most 128 bytes of `v0` at a time (32 bytes at VLEN=256). Whole-register
+transfers use their own element count and preserve the caller's `vl`
+and `vtype`, including on a redirected fault.
 
 ## Memory map
 
