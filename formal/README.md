@@ -214,10 +214,12 @@ Run through the pinned Docker image:
 
 The Coherence L1D stream proofs job runs `overlap_array_prove` and
 `overlap_l1d_prove` for `coherence_l1d_overlap`. They check write retirement,
-physical BRAM row exclusion and reader ownership. Select the target explicitly
+physical BRAM row exclusion, reader ownership and read-overlap cancellation on
+store pushes, pending twins and store-blocked slots. Select the target explicitly
 to include `overlap_array_cover`, `overlap_bytes_bmc`, `overlap_l1d_cover`
-and `overlap_trace_bmc`. The diagnostics exercise different-set lookup and
-same-set blocking with stalled completions. Add `--task` to run just one.
+and `overlap_trace_bmc`. The diagnostics exercise different-set lookup,
+same-set blocking and UpdateWait store-push cancellation with stalled
+completions. Add `--task` to run just one.
 The job budgets ten cases on one worker with 600 seconds for setup and a
 90-minute timeout. Its estimate uses the complete measured invocations.
 

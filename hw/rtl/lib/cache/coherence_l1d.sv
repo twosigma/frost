@@ -3469,11 +3469,10 @@ module coherence_l1d #(
       !(retiring.pop && tail_q && store_acquired[store_next_index]);
   assign overlap_store = overlap_window && !grant_valid && !retiring.pop &&
       store_head_ready && pending_addr_q[5+:SetBits] != update_addr_q[5+:SetBits];
-  // Hold the selector's previous pick. An update cannot acquire a read
-  // or create a new WB conflict (a fused freeze requires no live reads).
-  // A push or deferred allocation cancels the sample. Check for a new
-  // attachment or hit-port owner locally, and leave retries to Idle.
-  // Never steal a store continuation or pay a read turn with a prefetch.
+  // Hold the selector's previous pick; an update cannot acquire a read or
+  // create a WB conflict, and a push or pending twin cancels on either edge.
+  // Check for a new attachment, hit-port owner or store block locally, leave
+  // retries to Idle, and never steal a store continuation or prefetch turn.
   assign overlap_read = overlap_window && !grant_valid && !look_ready &&
       !(retiring.op == GrantOp && retiring.prefetch && store_read_turn_q) &&
       (retiring.pop ? (!tail_q || (store_read_turn_q && read_waiting_q)) : !store_head_ready) &&
@@ -3481,6 +3480,7 @@ module coherence_l1d #(
       !rd_miss_q[prepared_slot_q] && !rd_wait_q[prepared_slot_q] &&
       !path_owned[prepared_slot_q] && !(s2_valid_q && s2_slot_q == prepared_slot_q) &&
       !(path_req_q && path_id_q == prepared_slot_q) &&
+      !store_push && !store_twin_pending && !rd_store_blocked[prepared_slot_q] &&
       prepared_read_addr_q[5+:SetBits] != update_addr_q[5+:SetBits];
   if (Overlap) begin : gen_successor
     always_ff @(posedge i_clk) begin
@@ -8616,6 +8616,9 @@ end
             !grant_failure && grant_pick != '0 && !i_p_valid &&
             array_request_addr == grant.addr &&
             grant.addr[5+:SetBits] != update_addr_q[5+:SetBits]);
+      if (overlap_read)
+        p_tail_read_cancel : assert (!store_push && !store_twin_alloc &&
+            !store_twin_pending && !rd_store_blocked[prepared_slot_q]);
       if (active && next_lookup) begin
         p_tail_handoff : assert (write_commit && $onehot({next_grant_q, next_store_q,
             next_read_q}) && lookup_addr_q[5+:SetBits] != update_addr_q[5+:SetBits]);
@@ -8623,6 +8626,9 @@ end
         if (next_grant_q)
           p_tail_generation : assert (f_tail_packet == $past(grant) &&
               !ep_install[next_grant_ep_q] && live[next_grant_ep_q]);
+        if (next_read_q)
+          p_tail_read_unblocked : assert (!$past(store_push) && !$past(store_twin_alloc) &&
+              !$past(store_twin_pending) && !rd_store_blocked[selected_read_q]);
       end
       if ($past(next_lookup && active)) begin
         p_tail_started : assert (phase_q == LookupWait && !next_lookup);
@@ -8633,14 +8639,28 @@ end
     end
   end
 `ifdef WRITE_OVERLAP_TRACE
-  // Feed two independent loads to the real D endpoints, then return both
-  // accepted requests back to back. Hold C, U and the CPU response. Bit 5
-  // selects between an independent set and a different tag of the same set.
-  (* anyconst *) logic f_tail_other;
+  // Mode 0: feed two independent loads to the real D endpoints, then return
+  // both accepted requests back to back. Mode 1: return one set-0 load grant
+  // while a set-1 load queues, then either let overlap_read launch or push a
+  // set-1 store on the UpdateWait cycle to cancel it.
+  (* anyconst *) logic f_tail_other, f_tail_cancel_mode;
   logic [5:0] f_tail_age = 0;
   logic [1:0] f_tail_seen = 0, f_tail_sent = 0;
+  logic f_tail_rd2_sent = 0, f_tail_store_sent = 0;
+  logic f_tail_read_eligible, f_tail_push_cancel;
   coh_d_t f_tail_d1, f_tail_d2;
   coh_g_t f_tail_g;
+  assign f_tail_read_eligible = overlap_window && !grant_valid && !look_ready &&
+      !(retiring.op == GrantOp && retiring.prefetch && store_read_turn_q) &&
+      (retiring.pop ? (!tail_q || (store_read_turn_q && read_waiting_q)) : !store_head_ready) &&
+      prepared_read_q && rd_kind_q[prepared_slot_q] == ReadLoad &&
+      !rd_miss_q[prepared_slot_q] && !rd_wait_q[prepared_slot_q] &&
+      !path_owned[prepared_slot_q] && !(s2_valid_q && s2_slot_q == prepared_slot_q) &&
+      !(path_req_q && path_id_q == prepared_slot_q) &&
+      prepared_read_addr_q[5+:SetBits] != update_addr_q[5+:SetBits];
+  assign f_tail_push_cancel = f_tail_cancel_mode && f_tail_other &&
+      f_tail_rd2_sent && !f_tail_store_sent && f_tail_read_eligible &&
+      active && !atomic_q && !amo_waiting && store_launch_ready_q;
   always_comb begin
     f_tail_g = '0;
     f_tail_g.opcode = coherence_pkg::GrantS;
@@ -8654,23 +8674,45 @@ end
     assume (i_rst == !f_past_valid);
     assume (!i_fatal_stop && !i_sc_valid && !i_sc_commit && !i_maint_valid);
     assume (!i_p_valid && !i_wa_valid && !i_u_valid && i_d_ready == '1 && !i_read_ready);
-    assume (!i_write_atomic && !i_write_zero && i_write_mask == 0 && !i_next_same);
-    assume (i_read_valid == (f_tail_age == 4 || f_tail_age == 5));
-    assume (i_address == (f_tail_age == 4 ? 32'h80000000 :
-        (f_tail_other ? 32'h80001020 : 32'h80001000)));
-    assume (i_read_kind == ReadLoad && i_read_id == 3'(f_tail_age == 5) &&
-        i_read_size == 3 && i_read_tag == 0);
-    assume (i_g_valid == (&f_tail_seen && f_tail_sent < 2) && i_g == f_tail_g && i_c_ready == 0);
+    assume (!i_write_atomic && !i_write_zero && !i_next_same);
+    if (!f_tail_cancel_mode) begin
+      assume (i_write_mask == 0);
+      assume (i_read_valid == (f_tail_age == 4 || f_tail_age == 5));
+      assume (i_address == (f_tail_age == 4 ? 32'h80000000 :
+          (f_tail_other ? 32'h80001020 : 32'h80001000)));
+      assume (i_read_kind == ReadLoad && i_read_id == 3'(f_tail_age == 5) &&
+          i_read_size == 3 && i_read_tag == 0);
+      assume (i_g_valid == (&f_tail_seen && f_tail_sent < 2) && i_g == f_tail_g && i_c_ready == 0);
+    end else begin
+      assume (i_write_mask == (f_tail_push_cancel ? 8'h01 : 8'h00));
+      if (f_tail_age == 4) begin
+        assume (i_read_valid && i_address == 32'h80000000 && i_read_id == 3'd0);
+      end else if (f_tail_seen[0] && !f_tail_rd2_sent) begin
+        assume (i_address == 32'h80000020 && i_read_id == 3'd1);
+      end else begin
+        assume (!i_read_valid && i_address == 32'h80000020 && i_read_id == 3'd1);
+      end
+      assume (i_read_kind == ReadLoad && i_read_size == 3 && i_read_tag == 0);
+      assume (i_g_valid == (f_tail_seen[0] && f_tail_sent == 0) &&
+          i_g == f_tail_g && i_c_ready == 0);
+    end
     if (!i_rst) begin
       if (o_d_valid[1]) f_tail_d1 <= o_d[1];
       if (o_d_valid[2]) f_tail_d2 <= o_d[2];
       f_tail_seen <= f_tail_seen | o_d_valid[2:1];
       if (i_g_valid && o_g_ready) f_tail_sent <= f_tail_sent + 1'b1;
-      c_tail_concurrent : cover (f_tail_other && grant_install && next_grant_q &&
-          ep_install == 3'b010 && next_grant_ep_q == 2 && $past(overlap_grant));
-      c_tail_conflict : cover (!f_tail_other && overlap_window && grant_valid &&
-          !array_ready && !grant_accept && !grant_install);
-      c_tail_complete : cover (f_tail_other && o_c_valid == 3'b110);
+      if (f_tail_cancel_mode && f_tail_age > 4 && i_read_valid) f_tail_rd2_sent <= 1'b1;
+      if (f_tail_push_cancel) f_tail_store_sent <= 1'b1;
+      c_tail_concurrent : cover (!f_tail_cancel_mode && f_tail_other && grant_install &&
+          next_grant_q && ep_install == 3'b010 && next_grant_ep_q == 2 && $past(overlap_grant));
+      c_tail_conflict : cover (!f_tail_cancel_mode && !f_tail_other && overlap_window &&
+          grant_valid && !array_ready && !grant_accept && !grant_install);
+      c_tail_complete : cover (!f_tail_cancel_mode && f_tail_other && o_c_valid == 3'b110);
+      c_tail_read_overlap : cover (f_tail_cancel_mode && !f_tail_other && active &&
+          next_read_q && selected_read_q == 3'd1 && !rd_store_blocked[selected_read_q]);
+      c_tail_read_cancel : cover (f_tail_cancel_mode && f_tail_other && active &&
+          $past(f_tail_read_eligible && store_push && !overlap_read) &&
+          !next_read_q && rd_store_blocked[$past(prepared_slot_q)]);
     end
   end
 `endif
