@@ -55,6 +55,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "fpga/common"))
 from vcu118_metadata import (  # noqa: E402
+    fdt_cpu_isa_info,
     fdt_node_enabled,
     fdt_nodes,
     verify_dtb_vector_config,
@@ -333,6 +334,7 @@ def gen_dts(
     board: str = "x3",
     vector: bool | None = None,
     vlen: int = 256,
+    zvdot4a8i: bool = False,
 ) -> str:
     """Return the FROST device tree source for the OpenSBI + Sv39 boot.
 
@@ -340,12 +342,15 @@ def gen_dts(
     mem_size is the size of the memory node at DDR_BASE; vector overrides
     whether the CPU node advertises V (default: True for x3, False for vcu118);
     vlen is the vector register length, which bounds the Zvl*b names.
+    Set zvdot4a8i to advertise the draft packed byte dot products.
     """
     has_vector = (board == "x3") if vector is None else vector
     if vlen not in (128, 256, 512):
         raise ValueError(f"vlen must be 128, 256 or 512 (got {vlen})")
     if not has_vector and vlen != 256:
         raise ValueError("--vlen requires a vector device tree (--vector)")
+    if zvdot4a8i and not has_vector:
+        raise ValueError("--zvdot4a8i requires a vector device tree (--vector)")
     if board == "x3" and vlen != 256:
         raise ValueError("x3 vector length is fixed at 256 bits")
     if board == "x3":
@@ -358,6 +363,10 @@ def gen_dts(
         isa_string = VCU118_VECTOR_ISA_STRING if has_vector else VCU118_ISA_STRING
     if has_vector and vlen != 256:
         isa_extensions = vector_length_extensions(isa_extensions, vlen)
+    if zvdot4a8i:
+        at = isa_extensions.index("zve32f")
+        isa_extensions = (*isa_extensions[:at], "zvdot4a8i", *isa_extensions[at:])
+    if vlen != 256 or zvdot4a8i:
         isa_string = "rv64imafdcv_" + "_".join(isa_extensions[7:])
     ext_list = ",\n\t\t\t\t".join(
         ", ".join(f'"{e}"' for e in isa_extensions[i : i + 6])
@@ -879,11 +888,21 @@ def validate_platform_dtb(
     clk_hz: int,
     mem_limit: int,
     source: str,
+    zvdot4a8i: bool | None = None,
 ) -> int:
-    """Check a supplied boot DTB against the selected board and its DDR limit."""
+    """Check the platform, DDR limit and any explicit dot product requirement."""
     isa = verify_dtb_vector_config(
         dtb, expected_vector=vector, expected_vlen=vlen, source=source
     )
+    if zvdot4a8i is not None:
+        info = fdt_cpu_isa_info(dtb)
+        for name, tokens in (
+            ("riscv,isa", info["isa_tokens"]),
+            ("riscv,isa-extensions", info["ext_tokens"]),
+        ):
+            if tokens is not None and ("zvdot4a8i" in tokens) != zvdot4a8i:
+                flag = "--zvdot4a8i" if zvdot4a8i else "--no-zvdot4a8i"
+                raise ValueError(f"{source}: DTB {name} does not match {flag}")
     nodes = fdt_nodes(dtb)
     compatibles = nodes[("",)].get("compatible", b"").split(b"\0")
     targets = {name for name in (b"frost,x3", b"frost,vcu118") if name in compatibles}
@@ -1155,6 +1174,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="vector register length in bits; names Zvl*b up to it (default: 256)",
     )
+    parser.add_argument(
+        "--zvdot4a8i",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="advertise draft 0.7 Zvdot4a8i with V (default: off). "
+        "With --dtb, check the supplied ISA only if either flag is given",
+    )
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument(
         "--dtb",
@@ -1179,6 +1205,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--ip applies only with --nfsroot")
     if args.vector is None:
         args.vector = args.board == "x3"
+    if args.zvdot4a8i and not args.vector:
+        parser.error("--zvdot4a8i requires a vector device tree (--vector)")
     if args.vlen is not None:
         if not args.vector:
             parser.error("--vlen requires a vector device tree (--vector)")
@@ -1238,6 +1266,7 @@ def main(argv: list[str] | None = None) -> int:
             clk_hz=args.clk,
             mem_limit=args.mem_size,
             source=args.dtb,
+            zvdot4a8i=args.zvdot4a8i,
         )
     else:
         dtb = compile_dtb(
@@ -1251,6 +1280,7 @@ def main(argv: list[str] | None = None) -> int:
                 board=args.board,
                 vector=args.vector,
                 vlen=args.vlen,
+                zvdot4a8i=bool(args.zvdot4a8i),
             ),
             out_dir,
             args.dtc,

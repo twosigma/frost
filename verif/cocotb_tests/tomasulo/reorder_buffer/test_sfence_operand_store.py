@@ -19,7 +19,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, Timer
+from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 from .reorder_buffer_model import REORDER_BUFFER_DEPTH
 
@@ -28,7 +28,7 @@ from .reorder_buffer_model import REORDER_BUFFER_DEPTH
 async def test_operand_lifetimes(dut: Any) -> None:
     """Score late captures, allocation priority on both ports and untouched rows."""
     rng = Random(0x5FECE)
-    Clock(dut.i_clk, 10, unit="ns").start()
+    Clock(dut.i_clk, 10, unit="ns").start(start_high=False)
     ready: dict[int, int] = {}
     assert len(dut.i_cap_data) == 38
     assert 1 << len(dut.i_head_idx) == REORDER_BUFFER_DEPTH
@@ -50,6 +50,8 @@ async def test_operand_lifetimes(dut: Any) -> None:
         dut.i_cap_live.value = int(live)
         dut.i_cap_tag.value = capture if capture is not None else 0
         dut.i_cap_data.value = data
+        # A randomized clock can fall at startup before reset has been sampled.
+        await RisingEdge(dut.i_clk)
         await FallingEdge(dut.i_clk)
 
         if reset:

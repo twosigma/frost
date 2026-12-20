@@ -105,7 +105,7 @@ def cocotb_jobs(
             unit = shard["name"].startswith("Unit Tests")
             covered = tier in shard["coverage"]
             env = {
-                "FROST_RANDOM_START": "0" if unit else "1",
+                "FROST_RANDOM_START": "1",
                 "FROST_COVERAGE": str(int(covered)),
                 "FROST_COVERAGE_TOGGLE": str(int(unit or (toggle and covered))),
             }

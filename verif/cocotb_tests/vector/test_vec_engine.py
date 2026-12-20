@@ -29,6 +29,7 @@ from collections.abc import Callable
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 # funct6 -> (name, forms) for OPIVV (vv), OPIVX (vx), OPIVI (vi)
@@ -197,12 +198,21 @@ class Model:
                 self.set_elem(vd, i, sew, v)
 
 
+def start_clock_in_reset(dut: Any, period_ns: int) -> None:
+    """Establish the external clock and synchronous reset before HDL evaluation."""
+    # A randomized high clock can trigger FP assertions before queued writes
+    # take effect. Drive the input pins immediately, then supply the first edge.
+    dut.i_clk.value = Immediate(0)
+    dut.i_rst.value = Immediate(1)
+    Clock(dut.i_clk, period_ns, unit="ns").start(start_high=False)
+
+
 @cocotb.test()
 async def test_vec_engine_integer(dut: Any) -> None:
     """Require idle before issue and within 500 clocks, then compare all registers."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(2040 + vlen)
-    Clock(dut.i_clk, 2, unit="ns").start()
+    start_clock_in_reset(dut, 2)
     for sig in (
         "i_valid",
         "i_insn",
@@ -219,7 +229,6 @@ async def test_vec_engine_integer(dut: Any) -> None:
         "i_xw_be",
     ):
         getattr(dut, sig).value = 0
-    dut.i_rst.value = 1
     for _ in range(3):
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)

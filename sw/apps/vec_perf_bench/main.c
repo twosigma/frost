@@ -31,19 +31,22 @@
 #include "bench.h"
 #include "vec_test.h"
 
-uint64_t bench_vadd_m1_vl4(unsigned iters, uint64_t *out_elem0);
-uint64_t bench_vadd_m4_vl4(unsigned iters, uint64_t *out_elem0);
-uint64_t bench_vadd_m8_vl4(unsigned iters, uint64_t *out_elem0);
-uint64_t bench_vadd_indep(unsigned iters, uint64_t *out_elem0);
-uint64_t bench_vadd_dep(unsigned iters, uint64_t *out_elem0);
-uint64_t bench_vadd_vmu_overlap(unsigned iters, const int32_t *src, uint64_t *out_elem0);
-uint64_t bench_vwmacc_vl4(unsigned iters, uint64_t *out_elem0);
-uint64_t bench_vwmul_vl4(unsigned iters, uint64_t *out_elem0);
-uint64_t bench_vmacc_vl4(unsigned iters, uint64_t *out_elem0);
-uint64_t bench_vredsum_vl4(unsigned iters, uint64_t *out_elem0);
-uint64_t bench_vredsum_e64_vl4(unsigned iters, uint64_t *out_elem0);
-uint64_t bench_vmv_xs_idle(unsigned iters, uint64_t *out_sum);
-uint64_t bench_vmv_xs_behind_vec(unsigned iters, uint64_t *out_sum);
+/* kernels.S writes the scalar at offset 0 and the active lanes at offset 8. */
+struct probe_result {
+    uint64_t scalar;
+    union {
+        uint32_t lanes[32];
+        uint64_t wide[4];
+    };
+};
+
+typedef uint64_t probe_fn(unsigned iters, struct probe_result *out);
+probe_fn bench_vadd_m1_vl4, bench_vadd_m4_vl4, bench_vadd_m8_vl4;
+probe_fn bench_vadd_indep, bench_vadd_dep;
+probe_fn bench_vwmacc_vl4, bench_vwmul_vl4, bench_vmacc_vl4;
+probe_fn bench_vredsum_vl4, bench_vredsum_e64_vl4;
+probe_fn bench_vmv_xs_idle, bench_vmv_xs_behind_vec;
+uint64_t bench_vadd_vmu_overlap(unsigned iters, const int32_t *src, struct probe_result *out);
 
 int64_t dot_i32_scalar_asm(const int32_t *a, const int32_t *b, size_t n);
 int64_t dot_i32_rvv_vwmacc(const int32_t *a, const int32_t *b, size_t n);
@@ -106,6 +109,57 @@ static void report_kernel(const char *name, uint64_t cyc, uint64_t units, const 
     vt_puts(")\r\n");
 }
 
+static uint64_t overlap(unsigned iters, struct probe_result *out)
+{
+    return bench_vadd_vmu_overlap(iters, dot_a, out);
+}
+
+static uint64_t probe(const char *name, probe_fn *fn, unsigned iters, uint64_t want)
+{
+    struct probe_result out;
+    memset(&out, 0xff, sizeof out);
+    uint64_t elapsed = fn(iters, &out);
+    VT_EQ(out.scalar, want, name);
+    if (fn == bench_vwmacc_vl4 || fn == bench_vwmul_vl4) {
+        for (unsigned i = 0; i < 4; i++)
+            VT_EQ(out.wide[i], want, name);
+    } else if (fn == overlap) {
+        for (unsigned i = 0; i < 8; i++)
+            VT_EQ(out.lanes[i], want, name);
+        for (unsigned i = 0; i < 4; i++)
+            VT_EQ(out.lanes[8 + i], (uint32_t) dot_a[i], "overlapped load");
+    } else if (fn == bench_vmv_xs_behind_vec) {
+        for (unsigned i = 0; i < 16; i++)
+            VT_EQ(out.lanes[i], iters, "add behind scalar transfer");
+    } else if (fn != bench_vredsum_vl4 && fn != bench_vredsum_e64_vl4 && fn != bench_vmv_xs_idle) {
+        /* Reductions and the idle transfer have only a scalar result. */
+        unsigned lanes = fn == bench_vadd_indep ? 32 : 4;
+        for (unsigned i = 0; i < lanes; i++)
+            VT_EQ(out.lanes[i], want, name);
+    }
+    return elapsed;
+}
+
+static void run_probe(const char *name,
+                      probe_fn *fn,
+                      unsigned short_iters,
+                      unsigned long_iters,
+                      uint64_t short_result,
+                      uint64_t long_result,
+                      unsigned delta_ops)
+{
+    probe(name, fn, short_iters, short_result);
+    uint64_t t1 = probe(name, fn, short_iters, short_result);
+    uint64_t t2 = probe(name, fn, long_iters, long_result);
+    report_op(name, t1, t2, delta_ops);
+}
+
+static void poison_copy(uint8_t *dst)
+{
+    for (size_t i = 0; i < COPY_N; i++)
+        dst[i] = (uint8_t) ~copy_src[i];
+}
+
 int main(void)
 {
     vt_enable_vector();
@@ -127,114 +181,34 @@ int main(void)
         copy_ref[i] = 0;
     }
 
-    uint64_t out = 0;
-    uint64_t t1, t2;
+    run_probe("vadd_m1_vl4", bench_vadd_m1_vl4, 1, 3, 16, 48, 32);
+    run_probe("vadd_m4_vl4", bench_vadd_m4_vl4, 1, 3, 16, 48, 32);
+    run_probe("vadd_m8_vl4", bench_vadd_m8_vl4, 1, 3, 16, 48, 32);
+    run_probe("vadd_indep", bench_vadd_indep, 1, 3, 7, 7, 32);
+    run_probe("vadd_dep", bench_vadd_dep, 1, 3, 16, 48, 32);
+    run_probe("vadd_vmu_overlap", overlap, 2, 10, 5, 5, 8);
+    run_probe("vwmacc_vl4", bench_vwmacc_vl4, 1, 3, 8 * 15, 24 * 15, 16);
+    run_probe("vwmul_vl4", bench_vwmul_vl4, 1, 3, 21, 21, 16);
+    run_probe("vmacc_vl4", bench_vmacc_vl4, 1, 3, 8 * 15, 24 * 15, 16);
+    run_probe("vredsum_vl4", bench_vredsum_vl4, 1, 3, 8 * 8, 24 * 8, 16);
+    run_probe("vredsum_e64_vl4", bench_vredsum_e64_vl4, 1, 3, 8 * 8, 24 * 8, 16);
+    run_probe("vmv_xs_idle", bench_vmv_xs_idle, 1, 3, 8 * 5, 24 * 5, 16);
+    run_probe("vmv_xs_behind_vec", bench_vmv_xs_behind_vec, 2, 10, 2 * 7, 10 * 7, 8);
 
-    /* Item 4: vadd at vl=4 for m1, m4, m8 (16 ops/iter; delta = 32 ops). */
-    bench_vadd_m1_vl4(1, &out);
-    t1 = bench_vadd_m1_vl4(1, &out);
-    VT_EQ(out, 16, "vadd_m1_vl4");
-    t2 = bench_vadd_m1_vl4(3, &out);
-    VT_EQ(out, 48, "vadd_m1_vl4_long");
-    report_op("vadd_m1_vl4", t1, t2, 32);
-
-    bench_vadd_m4_vl4(1, &out);
-    t1 = bench_vadd_m4_vl4(1, &out);
-    VT_EQ(out, 16, "vadd_m4_vl4");
-    t2 = bench_vadd_m4_vl4(3, &out);
-    VT_EQ(out, 48, "vadd_m4_vl4_long");
-    report_op("vadd_m4_vl4", t1, t2, 32);
-
-    bench_vadd_m8_vl4(1, &out);
-    t1 = bench_vadd_m8_vl4(1, &out);
-    VT_EQ(out, 16, "vadd_m8_vl4");
-    t2 = bench_vadd_m8_vl4(3, &out);
-    VT_EQ(out, 48, "vadd_m8_vl4_long");
-    report_op("vadd_m8_vl4", t1, t2, 32);
-
-    /* Item 3: independent vs dependent vadd, plus engine+VMU overlap. */
-    bench_vadd_indep(1, &out);
-    t1 = bench_vadd_indep(1, &out);
-    VT_EQ(out, 7, "vadd_indep");
-    t2 = bench_vadd_indep(3, &out);
-    VT_EQ(out, 7, "vadd_indep_long");
-    report_op("vadd_indep", t1, t2, 32);
-
-    bench_vadd_dep(1, &out);
-    t1 = bench_vadd_dep(1, &out);
-    VT_EQ(out, 16, "vadd_dep");
-    t2 = bench_vadd_dep(3, &out);
-    VT_EQ(out, 48, "vadd_dep_long");
-    report_op("vadd_dep", t1, t2, 32);
-
-    bench_vadd_vmu_overlap(2, dot_a, &out);
-    t1 = bench_vadd_vmu_overlap(2, dot_a, &out);
-    VT_EQ(out, 5, "vadd_vmu_overlap");
-    t2 = bench_vadd_vmu_overlap(10, dot_a, &out);
-    VT_EQ(out, 5, "vadd_vmu_overlap_long");
-    report_op("vadd_vmu_overlap", t1, t2, 8);
-
-    /* Item 5: 4-element vwmacc, vwmul, vmacc, vredsum (8 ops/iter; delta = 16 ops). */
-    bench_vwmacc_vl4(1, &out);
-    t1 = bench_vwmacc_vl4(1, &out);
-    VT_EQ(out, 8 * 15, "vwmacc_vl4");
-    t2 = bench_vwmacc_vl4(3, &out);
-    VT_EQ(out, 24 * 15, "vwmacc_vl4_long");
-    report_op("vwmacc_vl4", t1, t2, 16);
-
-    bench_vwmul_vl4(1, &out);
-    t1 = bench_vwmul_vl4(1, &out);
-    VT_EQ(out, 21, "vwmul_vl4");
-    t2 = bench_vwmul_vl4(3, &out);
-    VT_EQ(out, 21, "vwmul_vl4_long");
-    report_op("vwmul_vl4", t1, t2, 16);
-
-    bench_vmacc_vl4(1, &out);
-    t1 = bench_vmacc_vl4(1, &out);
-    VT_EQ(out, 8 * 15, "vmacc_vl4");
-    t2 = bench_vmacc_vl4(3, &out);
-    VT_EQ(out, 24 * 15, "vmacc_vl4_long");
-    report_op("vmacc_vl4", t1, t2, 16);
-
-    bench_vredsum_vl4(1, &out);
-    t1 = bench_vredsum_vl4(1, &out);
-    VT_EQ(out, 8 * 8, "vredsum_vl4");
-    t2 = bench_vredsum_vl4(3, &out);
-    VT_EQ(out, 24 * 8, "vredsum_vl4_long");
-    report_op("vredsum_vl4", t1, t2, 16);
-
-    bench_vredsum_e64_vl4(1, &out);
-    t1 = bench_vredsum_e64_vl4(1, &out);
-    VT_EQ(out, 8 * 8, "vredsum_e64_vl4");
-    t2 = bench_vredsum_e64_vl4(3, &out);
-    VT_EQ(out, 24 * 8, "vredsum_e64_vl4_long");
-    report_op("vredsum_e64_vl4", t1, t2, 16);
-
-    /* Item 6: vmv.x.s idle and behind an unrelated multi-group vadd. */
-    bench_vmv_xs_idle(1, &out);
-    t1 = bench_vmv_xs_idle(1, &out);
-    VT_EQ(out, 8 * 5, "vmv_xs_idle");
-    t2 = bench_vmv_xs_idle(3, &out);
-    VT_EQ(out, 24 * 5, "vmv_xs_idle_long");
-    report_op("vmv_xs_idle", t1, t2, 16);
-
-    bench_vmv_xs_behind_vec(2, &out);
-    t1 = bench_vmv_xs_behind_vec(2, &out);
-    VT_EQ(out, 2 * 7, "vmv_xs_behind_vec");
-    t2 = bench_vmv_xs_behind_vec(10, &out);
-    VT_EQ(out, 10 * 7, "vmv_xs_behind_vec_long");
-    report_op("vmv_xs_behind_vec", t1, t2, 8);
-
-    /* i32 dot product (64 elements, warmed in L1D and branch predictor). */
-    int64_t ref_dot = 0;
+    /* Sum of 64 signed products from the alternating low 16 bits of the
+     * seeded sequence above, computed off target with unbounded integers. */
+    const int64_t ref_dot = 8031192467LL;
     for (int w = 0; w < 8; w++)
-        ref_dot = dot_i32_scalar_asm(dot_a, dot_b, DOT_N);
+        (void) dot_i32_scalar_asm(dot_a, dot_b, DOT_N);
     uint64_t c0 = rdcycle();
     int64_t got_sc = dot_i32_scalar_asm(dot_a, dot_b, DOT_N);
     uint64_t c1 = rdcycle();
     VT_EQ(got_sc, ref_dot, "dot_i32_scalar");
     report_kernel("dot_i32_scalar", c1 - c0, DOT_N, "elem");
 
+    /* Start warm-ups in e64/m2 after the m4 probe. The kernel sets VLMAX
+     * itself, and vec_dot_int tests other entry lengths separately. */
+    __asm__ volatile("vsetvli t0, zero, e64, m2, ta, ma" ::: "t0", "memory");
     for (int w = 0; w < 8; w++)
         (void) dot_i32_rvv_vwmacc(dot_a, dot_b, DOT_N);
     c0 = rdcycle();
@@ -262,16 +236,20 @@ int main(void)
     /* Reference memcpy at m1 (256 bytes, warmed in L1D and branch predictor). */
     for (int w = 0; w < 8; w++)
         memcpy_scalar_asm(copy_ref, copy_src, COPY_N);
+    poison_copy(copy_ref);
     c0 = rdcycle();
     memcpy_scalar_asm(copy_ref, copy_src, COPY_N);
     c1 = rdcycle();
+    VT_EQ(memcmp(copy_ref, copy_src, COPY_N), 0, "memcpy_scalar");
     report_kernel("memcpy_scalar", c1 - c0, COPY_N / 16, "16B");
 
     for (int w = 0; w < 8; w++)
         memcpy_m1_rvv(copy_dst, copy_src, COPY_N);
+    poison_copy(copy_dst);
     c0 = rdcycle();
     memcpy_m1_rvv(copy_dst, copy_src, COPY_N);
     c1 = rdcycle();
+    VT_EQ(memcmp(copy_dst, copy_src, COPY_N), 0, "memcpy_m1_rvv source");
     VT_EQ(memcmp(copy_dst, copy_ref, COPY_N), 0, "memcpy_m1_rvv");
     report_kernel("memcpy_m1_rvv", c1 - c0, COPY_N / 16, "16B");
 
