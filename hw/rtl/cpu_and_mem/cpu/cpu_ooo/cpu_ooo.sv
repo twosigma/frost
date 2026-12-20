@@ -83,6 +83,9 @@ module cpu_ooo #(
     parameter bit CBO_INVAL_AS_FLUSH = 1'(`FROST_CBO_INVAL_AS_FLUSH),
     // A second port can update Normal RAM while the hart is running.
     parameter bit NORMAL_MEMORY_WRITER = 1'b0,
+    // if_stage F1_OWNER_BYPASS: retire an owed F1 window on its registered
+    // single-provider owner (frost_hart frost_fetch_owner).
+    parameter bit F1_OWNER_BYPASS = 1'b0,
     // The walker's line port carries the L1s' 32-byte lines.
     localparam int unsigned WalkLineBytes = 32
 ) (
@@ -187,6 +190,8 @@ module cpu_ooo #(
     // Fetch window valid (see if_stage). Low BRAM may withhold it for a
     // metadata fallback miss or a captured-response publication hold.
     input logic i_instr_valid,
+    // See if_stage; only F1 retirement takes it.
+    input logic i_instr_f1_bypass = 1'b0,
     // Served window's per-word fault flags and its provider (see if_stage).
     input logic i_instr_fault0,
     input logic i_instr_fault0_page,
@@ -200,6 +205,8 @@ module cpu_ooo #(
     // Live provider response consumed or captured by IF this cycle. Slow low-
     // BRAM responses use this to distinguish publication from a squash.
     output logic o_fetch_live_claim,
+    // An F1 window is owed and no redirect cancels it this cycle (if_stage).
+    output logic o_f1_owner_wait,
     // Require both words at a boundary; captured with the physical request.
     output logic o_fetch_need_word1,
     // Front-end stall (pipeline_ctrl.stall) for the fetch providers. The
@@ -1021,7 +1028,8 @@ module cpu_ooo #(
 
   if_stage #(
       .XLEN(XLEN),
-      .USE_EXTERNAL_TAGE_FOLD(1'b1)
+      .USE_EXTERNAL_TAGE_FOLD(1'b1),
+      .F1_OWNER_BYPASS(F1_OWNER_BYPASS)
   ) if_stage_inst (
       .i_clk,
       .i_boot_addr,
@@ -1046,6 +1054,7 @@ module cpu_ooo #(
       .i_served_prev_word_high,
       .i_served_prev_word_valid_high,
       .i_instr_valid,
+      .i_instr_f1_bypass,
       .i_instr_word1_ready,
       .i_instr_fault0,
       .i_instr_fault0_page,
@@ -1054,6 +1063,7 @@ module cpu_ooo #(
       .i_served_high,
       .o_fetch_replay_consume,
       .o_fetch_live_claim,
+      .o_f1_owner_wait,
       .o_fetch_need_word1,
       .o_fetch_pa0,
       .o_fetch_pa1,

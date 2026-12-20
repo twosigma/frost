@@ -9195,9 +9195,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.if_stage.test_immu",
         hdl_toplevel_module="immu_test_harness",
         description=(
-            "16-entry ITLB, intra-page fetch translation, retargets and page-crossing faults"
+            "16-entry ITLB, two fetch keys, alternating pages, retargets and crossing faults"
         ),
         verilator_extra_args=("--assert",),
+    ),
+    "immu_one_key": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_immu",
+        hdl_toplevel_module="immu_test_harness",
+        description="Single fetch key, warm ITLB recapture and crossing faults",
+        include_in_pytest=False,
+        extra_env=(("FROST_IMMU_KEYS", "1"),),
+        verilator_extra_args=("-GFETCH_PAGE_KEYS=1", "--assert"),
     ),
     "immu_1g": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_immu",
