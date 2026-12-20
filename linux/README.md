@@ -233,6 +233,24 @@ VCU118 device tree describes its scalar configuration.
 Both the default and `--vector` VCU118 device trees omit `svpbmt` because the
 VCU118's 2 GiB DDR map has no uncached alias.
 
+The packer omits the draft 0.7 Zvdot4a8i packed byte dot products by default.
+Use `frost_boot_image.py --zvdot4a8i` only with a vector build that enables
+`FROST_VECTOR_DOT4`. This adds `zvdot4a8i` to both `riscv,isa` and
+`riscv,isa-extensions`. X3 selects V by default. VCU118 requires `--vector`.
+With a supplied `--dtb`, `--zvdot4a8i` requires the extension and
+`--no-zvdot4a8i` requires its absence in each ISA property present.
+Omit both flags to accept either choice.
+
+The pinned kernel has no `riscv_hwprobe` bit for this draft.
+`frost_isa_probe dot4` runs `vdot4a.vv` in a child and checks for a signed
+result of 40 and a zero `vstart`. Use `--expect present` to require that
+result or `--expect absent` to require `SIGILL` at the dot product
+instruction (at the initial `vsetivli` on a scalar hart). The default
+`--expect auto` accepts either outcome. Execution can succeed without a
+device tree advertisement. A trap when hart 0 lists `zvdot4a8i` in
+`riscv,isa-extensions` fails in every mode with
+`dt_claims_zvdot4a8i_but_sigill`.
+
 The generated DTB declares the
 [implemented extensions and profile properties](../README.md#supported-risc-v-extensions),
 including Sstc, Smaia, Ssaia, Smstateen, Ssstateen, Sscofpmf, Sstvala, Svade,
