@@ -5938,8 +5938,9 @@ def test_linux_dtb_option_env_preflight_and_cli_dispatch(
     prepared: tuple[Any, dict[str, str]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """--linux-dtb and FROST_LINUX_DTB validate the DTB and forward it to the loader."""
+    """Check DTB validation, loader forwarding and the CLI's ISA probe selection."""
     root, environment = prepared
     dtb = tmp_path / "custom.dtb"
     dtb.write_bytes(_build_fdt_with_cpu_isa("rv64imafdcv_zvl256b", ("v", "zvl256b")))
@@ -5991,7 +5992,7 @@ def test_linux_dtb_option_env_preflight_and_cli_dispatch(
     real_linux_stage = hw.linux_stage
 
     def capture_stage(*args: Any, **kwargs: Any) -> Any:
-        seen_expect.append(kwargs.get("isa_expect", hw.LINUX_ISA_EXPECT_DEFAULT))
+        seen_expect.append(kwargs["isa_expect"])
         return real_linux_stage(*args, **kwargs)
 
     monkeypatch.setattr(hw, "linux_stage", capture_stage)
@@ -6015,6 +6016,39 @@ def test_linux_dtb_option_env_preflight_and_cli_dispatch(
     assert hw.main() == 0
     assert seen[hw.LINUX_STAGE]["env"][hw.LINUX_DTB_ENV] == str(dtb.resolve())
     assert seen_expect == ["present"]
+
+    # Use a temporary repo so local VCU118 build metadata cannot select a mode.
+    monkeypatch.setattr(hw, "source_driver_version", lambda repo: "1.0")
+    for options, expected in (
+        (["--board", "x3"], "present"),
+        (["--board", "x3", "--vlen", "0"], "absent"),
+        (["--board", "x3", "--linux-isa-expect", "absent"], "absent"),
+        (["--board", "vcu118"], "absent"),
+        (["--board", "vcu118", "--vector"], "present"),
+        (["--board", "vcu118", "--linux-isa-expect", "present"], "present"),
+    ):
+        seen_expect.clear()
+        monkeypatch.setattr(
+            hw.sys, "argv", ["runner", "--repo", str(tmp_path), *options, "linux_boot"]
+        )
+        assert hw.main() == 0, options
+        assert seen_expect == [expected], options
+
+    # Reject a scalar DTB before starting the default X3 probe.
+    dtb.write_bytes(
+        _build_fdt_with_cpu_isa("rv64imafdc", ("i", "m", "a", "f", "d", "c"))
+    )
+    seen_expect.clear()
+    monkeypatch.setattr(
+        hw.sys,
+        "argv",
+        ["runner", "--board", "x3", "--linux-dtb", str(dtb), "linux_boot"],
+    )
+    with pytest.raises(SystemExit) as stopped:
+        hw.main()
+    assert stopped.value.code == 2
+    assert "requires 'v'" in capsys.readouterr().err
+    assert not seen_expect
 
 
 def _build_fdt_with_cpu_isa(isa_str: str, ext_list: tuple[str, ...]) -> bytes:

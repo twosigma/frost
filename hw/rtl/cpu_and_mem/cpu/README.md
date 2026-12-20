@@ -1143,12 +1143,21 @@ With `FROST_SIM_ASSERTIONS`, the diagnostic follows the simulator's runtime
 assertion setting. The device shield also has its own
 [drain and service watchdog](tomasulo/load_queue/README.md#device-read-interrupt-shield).
 
-The cycle after a CSR write refreshes that sample before any M or S
-interrupt can enter. A write to `mireg` or `sireg` or a claim through
-`mtopei` or `stopei` extends the refresh by one cycle. The IMSIC registers
-its new line in that cycle, letting a newly enabled external interrupt
-outrank a timer already armed at the same privilege. At CSR commit the core registers a dispatch hold
-for the refresh if any source is pending. A level can first rise during
+The cycle after a CSR commit refreshes that sample before any M or S
+interrupt can enter. Two kinds of updates need one extra cycle because
+their interrupt lines are registered.
+
+- After a write to `mireg` or `sireg` or a claim through `mtopei` or
+  `stopei`, the IMSIC registers its new line. A newly enabled external
+  interrupt can outrank a timer already armed at the same privilege.
+- After a write to `stimecmp`, the timer registers the result of
+  `mtime >= stimecmp`. The extra sample lets an enabled STIP outrank
+  a simultaneous LCOFIP. The comparator runs continuously, so changing
+  `menvcfg.STCE` only selects between this result and the software STIP
+  bit and needs no extra cycle.
+
+At CSR commit the core registers a dispatch hold for the entire refresh
+if any source is pending. A level can first rise during
 the refresh, even after an unrelated CSR. To cover that case the core
 also reserves the cycle when a local enable is set or the CSR writes
 `mie` or `sie`, provided the hart is below M or `mstatus.MIE` is set.
@@ -1158,7 +1167,8 @@ operation from acquiring its interrupt shield ahead of the interrupt.
 The trap unit checks the updated state during the refresh, including new
 arrivals. Only its drain request extends the hold through arming and store
 drain. Without that request the reservation costs at most one dispatch
-cycle, overlapping register writeback when the CSR has a destination.
+cycle for ordinary CSRs and two for the updates above. The first cycle
+overlaps register writeback when the CSR has a destination.
 The refresh leaves the CSR's own retirement and the exception, debug and
 xRET take paths unchanged.
 
@@ -1332,14 +1342,14 @@ for that result, and dispatch
 takes it into the allocation's illegal-instruction check. Scalar instructions
 and vector loads, stores and configuration instructions do not wait, and the
 decode stages and the queue are those of a build without the unit, except that
-only `VECTOR=1` decodes the floating-point and crypto forms. Only the
+only `VECTOR=1` decodes the floating-point, packed dot and crypto forms. Only the
 floating-point forms count as FP instructions. The queue head registers the
 restart classes with arithmetic legality. For a vector build, the queue also
 samples four reservation station selects on the same edge as the head control
 fields. Paired dispatch uses those selects when it checks station capacity
 before saving a rename checkpoint.
-`vec_arith_legality` has no adder or magnitude compare: register
-groups are 2-bit size codes from tables of LMUL and SEW, alignment is a test
+In dispatch, configuration has already bounded `vl`. The remaining checks
+use bit tests. Register groups are 2-bit size codes from tables of LMUL and SEW, alignment is a test
 of a register number's low bits, and two aligned groups overlap exactly when
 their register numbers agree above the larger group's size. Without the unit,
 dispatch uses the four LMUL classes of `vector/vec_lmul_legality.sv` that the
@@ -1355,9 +1365,11 @@ checkpoint also records whether an allocation owns that prediction, so a delayed
 architectural `vtype` reload cannot overwrite a younger load/store's clear. A
 later CSR access or full flush discards the prediction before reloading the
 architectural state. The ownership bit adds no dispatch wait, including after
-immediate configuration instructions. Arithmetic rejects nonzero `vstart`,
-which the specification permits. Whole-register moves and carry-less multiply honor
-the start index. Cryptographic element groups restart at multiples of four.
+immediate configuration instructions. Most arithmetic rejects nonzero `vstart`,
+which the specification permits. Whole-register moves, scalar inserts, carry-less
+multiply and packed dots honor the start index. A packed dot checks the
+architectural index when the tracker predicts a nonzero start. An index
+at or above VLMAX traps, while an index in the tail leaves `vd` unchanged. Cryptographic element groups restart at multiples of four.
 AES, SHA-2 and GHASH use four-element groups. The registered geometry check
 requires room for a complete group even when `vl` is zero. SHA-512 at VLEN 128
 uses LMUL 2 or larger. A scalar AES key occupies the first group of its
@@ -1840,7 +1852,9 @@ yields the element's carry out, which the compares and minimum and maximum
 use. Compares write one bit per element to `o_mask`.
 `vec_mul_lane` forms each element's full product with the signedness the
 operation selects and returns the low or high half, or an accumulate; its full
-products feed the widening multiplies. `vec_mask_unit` runs the mask-register
+products feed the widening multiplies. The
+[packed byte dot product](vector/README.md#packed-byte-dot-products) also uses
+this lane for two 32-bit accumulations per beat. `vec_mask_unit` runs the mask-register
 logical operations, `vcpop.m`, `vfirst.m`, `vmsbf.m`, `vmsif.m`, `vmsof.m`,
 `viota.m` and `vid.v` as a series of one-cycle steps, 64 mask bits or one
 64-bit word of elements each, keeping the running count, the first-bit flag and
@@ -1930,8 +1944,8 @@ halves for expansion into the existing lanes. Narrowing packs the low
 half of each shifted element and enables bytes in just the corresponding
 half of the destination. Mask, tail and restart checks use the element
 index of the wide group. No extra register file port is needed.
-`vec_int_exec` streams single-width and widening integer multiply and
-multiply-accumulate through one shared 64-bit multiply lane in pipelined 64-bit
+`vec_int_exec` streams single-width and widening integer multiply,
+multiply-accumulate and packed dots through one shared 64-bit multiply lane in pipelined 64-bit
 beats (skipping register groups and upper beats outside `vstart..vl`), streams
 integer and widening-sum reductions one 64-bit lane per cycle through the
 pipelined reduction tree, runs the mask logical instructions (`vmand.mm`
@@ -2053,7 +2067,7 @@ The next VIQ head's overlaps with each memory
 context and the context's ownership after retirement are sampled separately
 on the same edge. Their narrow registered verdicts combine for issue, so a
 completed load or captured store releases its registers without another cycle.
-Integer multiply, MAC and reduction instructions can share
+Integer multiply, MAC, packed dot and reduction instructions can share
 [`vec_int_exec`'s pipeline](vector/README.md#integer-multiply-and-reduction)
 in issue order. Each MAC reserves its inputs until replacement or
 completion. Other streams release their inputs on the last VRF read.

@@ -66,6 +66,27 @@ execution-unit operand-independence proofs, including scalar multiply and
 vector integer, crypto, FP slide-one and off-head VMV.X.S paths. Whole-core dependent-use
 qualification remains a separate part of route T10.
 
+[rva23_u_state](cocotb_tests/rva23_u_state.py) checks 19 records per reset epoch.
+Three U contexts must preserve register files across traps, with exact FS, VS and tagged-address controls.
+Open coverage includes deployed Linux roots and asynchronous schedules.
+
+[rva23_u_mem](cocotb_tests/rva23_u_mem.py) checks 52 records per reset epoch.
+Split scalar and vector accesses, atomic ordering, cache policy, coherent COPY and FILL and two fenced code publications use one ordered trap log.
+Open coverage includes multi-hart ordering and aperture-wide stress.
+
+[rva23_u_edge](cocotb_tests/rva23_u_edge.py) checks 31 records per reset epoch.
+Trap and restart checks bind original parcels, split fetch, vector page repair, fault-only-first and a partial strided-load timer retry.
+Open coverage includes broader FP and vector operand crosses and independent timing evidence.
+
+The `userspace_companions` entry for [`rva23_u_exec`](../tests/README.md#rva23u64-userspace-execution)
+maps RV64I and the 33 mandatory U extensions to ordered trials in the
+"RVA23 privilege properties" job. Both tiers use the same VLEN 256 model
+as the privilege and translation programs. Each boot checks raw ELF sites,
+both commit slots, S and M trap frames, results and memory guards. The
+Zkt and Zvkt pairs compare functions and retired sites only. DMA interference
+and dirty writeback require the separate `rva23_cached_memory` tests. Linux
+discovery, process policy and loader checks use separate opt-in binaries.
+
 The `directed_profile_tests` records in the test selection describe the
 bare-metal `rva23_priv_test` (T6/T8) and `rva23_vm_test` (T4/T6/T7) cases,
 including their exact expected outcomes and measured allowances. CI's
@@ -115,7 +136,7 @@ FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=3
 ./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test
 ```
 
-Ordinary CI runs both programs with the job's own `FROST_DDR_MODEL_SEED`,
+Ordinary CI runs all three programs with the job's own `FROST_DDR_MODEL_SEED`,
 without the qualification pins. Fast checks verify that the registry keeps
 all three settings available to that job's draw.
 
@@ -139,7 +160,7 @@ flowchart LR
     Sail --> Compare
 ```
 
-Signature suites compare architectural results with Spike references
+The pinned signature suites compare architectural results with Spike references
 committed to the repository, so Spike is needed only to regenerate them. The
 architecture tests of misaligned loads and stores in the DDR tier, where
 FROST performs those accesses in hardware, compare with references from the

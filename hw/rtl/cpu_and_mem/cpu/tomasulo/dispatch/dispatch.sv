@@ -774,6 +774,7 @@ module dispatch #(
                                                          !i_vec_restart_ok[1]);
   end else begin : gen_local_restart
     assign restart_forbidden = ((slot1_is_varith && !(VECTOR && ((op == riscv_pkg::VARITH_C) ||
+              riscv_pkg::vector_dot4(i_from_id_to_ex.insn_bits) ||
               ((i_from_id_to_ex.insn_bits[31:27] == 5'b00110) &&
                (i_from_id_to_ex.insn_bits[13:12] == 2'b10)))) &&
             !((i_from_id_to_ex.insn_bits[14:12] == 3'b011 &&
@@ -999,6 +1000,8 @@ module dispatch #(
   vec_arith_legality u_f_arith_legality (
       .i_vtype  (i_vtype_spec),
       .i_insn   (32'(i_from_id_to_ex.instruction)),
+      .i_vl(16'd0),
+      .i_vstart(16'd0),
       .o_illegal(f_arith_illegal)
   );
   assign f_arith_illegal_ref = riscv_pkg::vector_arith_illegal(
@@ -1014,6 +1017,8 @@ module dispatch #(
     ) geometry (
         .i_vtype(i_vtype_spec),
         .i_insn(32'(i_from_id_to_ex.instruction)),
+        .i_vl(f_vl),
+        .i_vstart(f_start),
         .o_illegal(illegal)
     );
     always_comb begin
@@ -1023,13 +1028,13 @@ module dispatch #(
                                               f_vl, f_start));
     end
   end
-  // Whole-register moves, carry-less multiply and scalar inserts have
+  // Whole moves, packed dots, carry-less multiply and scalar inserts have
   // element restart. Crypto groups check alignment at the head. Scalar
   // extraction (vmv.x.s, vfmv.f.s) ignores vstart. Population/first-set require zero.
   always_comb begin
     f_vstart_forbidden = 1'b0;
     if (slot1_is_varith && op != riscv_pkg::VARITH_C) begin
-      f_vstart_forbidden = 1'b1;
+      f_vstart_forbidden = !riscv_pkg::vector_dot4(i_from_id_to_ex.insn_bits);
       case ({
         i_from_id_to_ex.insn_bits[31:26], i_from_id_to_ex.insn_bits[14:12]
       })
@@ -1650,7 +1655,7 @@ module dispatch #(
     // Vector arithmetic uses its registered legality (VECTOR) or its queued
     // LMUL class, and vill; VTOX uses vill, and VTOF (vfmv.f.s) the
     // arithmetic legality. Arithmetic other than whole-register moves,
-    // scalar inserts, carry-less multiply and element groups requires zero vstart.
+    // scalar inserts, packed dots, carry-less multiply and element groups requires zero vstart.
     // The same restriction applies to vcpop.m and vfirst.m.
     if (QUEUED_RESTART_CHECK) begin
       o_rob_alloc_req.vec_illegal =

@@ -69,15 +69,19 @@ def program_stores() -> Iterator[Beat]:
     """Ordinary cached stores in the program, excluding SC and AMO writes."""
     for i in range(64):
         yield Beat(CELLS + i * 8, 255, i)
-    for v in range(1, 17):
-        byte = Beat(CELLS + 1, 2, v << 8)
-        half = Beat(CELLS + 2, 12, v << 16)
-        burst = [Beat(CELLS + off, 255, v) for off in (0, 8, 32, 40)]
-        yield from (burst[0], byte, half)
-        yield from (*burst, byte, half)  # FENCE.I
-        yield from (*burst, Beat(CELLS + v * 4096, 255, v))  # ECALL
-        yield from burst[:3]  # LR/SC
-        yield from burst[:3]  # AMOADD
+    # Merged load, FENCE.I, ECALL, LR/SC, AMOADD. The final two bursts
+    # leave word 5 untouched. Only ECALL also writes a fresh page.
+    for iteration in range(1, 17):
+        for phase, count in enumerate((1, 4, 4, 3, 3), start=1):
+            low = 8 * (iteration - 1) + phase
+            data = (iteration << 56) + low
+            for word in (0, 1, 4, 5)[:count]:
+                yield Beat(CELLS + word * 8, 255, data + word * 256)
+            if phase <= 2:
+                yield Beat(CELLS + 1, 2, low << 8)
+                yield Beat(CELLS + 2, 12, low << 16)
+            if phase == 3:
+                yield Beat(CELLS + iteration * 4096, 255, data + 6 * 256)
 
 
 @dataclass
@@ -347,7 +351,7 @@ class StoreBurstWatch:
         pop = self.install == self.edge
         assert int(c.store_pop.value) == pop, (self.edge, self.install, self.records)
         if pop:
-            assert int(array.o_update_ready.value)
+            assert int(array.o_update_done.value)
             self.hits["installed_beats"] += self.records.popleft().count
             self.hits["install"] += 1
             self.head = (self.head + 1) % self.capacity
@@ -364,7 +368,8 @@ class StoreBurstWatch:
             assert int(array.i_update_addr.value) == head.address
             assert int(array.i_update_mask.value) & head.mask == head.mask
             assert int(array.i_update_data.value) & expanded(head.mask) == head.data
-            # The L1D array has one data-write stage, then reports idle.
+            # A masked write completes two edges after acceptance.
+            # With overlap the array blocks another write through that edge.
             self.install = self.edge + 2
         combined = False
         if beat:

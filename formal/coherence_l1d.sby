@@ -88,8 +88,8 @@ coh_l1d_stream_answer_cover stream multi answercover covermode padded word_smt
 coh_l1d_local_prove single narrow local owner
 coh_l1d_local_multi_prove multi narrow local owner padded
 coh_l1d_local_owned_prove single narrow owned epphase
-coh_l1d_local_multi_owned_prove multi narrow owned padded epphase
-coh_l1d_local_ways_owned_prove ways narrow owned padded epphase
+coh_l1d_local_multi_owned_prove multi narrow owned padded epphase overlapowned
+coh_l1d_local_ways_owned_prove ways narrow owned padded epphase overlapowned
 coh_l1d_local_sector_prove single narrow local sector
 coh_l1d_local_multi_sector_prove multi narrow local sector padded
 coh_l1d_local_ways_sector_prove ways narrow local sector padded
@@ -581,7 +581,8 @@ word3: read -formal -sv -D STORE_DATA_PROOF -D STORE_BYTE_WORD=3 coherence_read_
 payload: read -formal -sv -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
 grantdata: read -formal -sv -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
 local: read -formal -sv -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv coherence_l1d.sv
-owned: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
+coh_l1d_local_owned_prove: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
+overlapowned: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF coherence_read_payload.sv coherence_l1d.sv
 pathslots: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D PATH_SLOTS_PROOF coherence_read_payload.sv coherence_l1d.sv
 localscheduled: read -formal -sv -D LOCAL_ATOMIC_PROOF -D LOCAL_ATOMIC_COVER coherence_read_payload.sv coherence_l1d.sv
 answer: read -formal -sv -D READ_ANSWER_PROOF coherence_read_payload.sv coherence_l1d.sv
@@ -983,8 +984,14 @@ local: chformal -assert -remove c:p_local_probe_data
 # Each owned task proves the local atomic lemmas, the read ownership lemmas and
 # the selected read's kind by 8-step induction and assumes nothing from the
 # owner or sector tasks.
-owned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind %u %u %u %u %u %u %u %u %u %u %u %u %d
-owned: select -assert-count 31 t:$check r:FLAVOR=assert %i
+coh_l1d_local_owned_prove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind %u %u %u %u %u %u %u %u %u %u %u %u %d
+coh_l1d_local_owned_prove: select -assert-count 31 t:$check r:FLAVOR=assert %i
+# With overlapping writes, a non-maintenance UpdateWait needs a live write.
+# Prove this in the cut model too. Otherwise induction can start in a wait
+# with an empty write pipe and dispatch a successor without a completion.
+overlapowned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_tail_token %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+overlapowned: select -assert-count 1 c:p_tail_token t:$check %i r:FLAVOR=assert %i
+overlapowned: select -assert-count 32 t:$check r:FLAVOR=assert %i
 # Prove p_bounded_path_slots and p_bounded_path_answer_once unboundedly over
 # arbitrary array behavior, assuming only the 31 lemmas proved by
 # coh_l1d_local_multi_owned_prove on the same multi/padded configuration.
@@ -1012,9 +1019,10 @@ sector: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_sector c:
 sector: chformal -assert2assume c:p_local_lookup_owner c:p_local_sc_lookup
 sector: select -assert-count 6 t:$check r:FLAVOR=assert %i
 sector: select -assert-count 2 c:p_local_lookup_owner c:p_local_sc_lookup %u t:$check %i r:FLAVOR=assume %i
-# Array behavior is arbitrary for controller induction. Cutting update_ready
-# alone preserves array_ready as update_ready && !i_update_valid. Real-array
-# byte and completion checks run in the bounded tasks and the array proofs.
+# Induction leaves the array response and write acceptance arbitrary.
+# Keep the write pipe intact so a masked write completes two edges after
+# acceptance even when update_ready changes. The array proofs check bytes
+# and completion with the actual ready logic.
 owned: cutpoint w:array_valid w:array_hit w:array_state w:array_addr w:array_data w:array_way w:array_available w:update_ready
 pathslots: cutpoint w:array_valid w:array_hit w:array_state w:array_addr w:array_data w:array_way w:array_available w:update_ready w:path_ready w:path_hit w:path_data
 local: cutpoint w:array_valid w:array_hit w:array_state w:array_addr w:array_data w:array_way w:array_available w:update_ready

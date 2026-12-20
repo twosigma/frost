@@ -53,7 +53,7 @@ module coherence_read_flags (
     output logic [7:0] o_error
 );
   logic [7:0] response_mask, failure_mask, hit_mask, fill_mask, path_mask;
-  (* keep = "true" *) logic [7:0] complete_mask, ready_preserved, error_preserved, error_set;
+  (* keep = "true" *) logic [7:0] complete_mask, error_preserved, error_set;
   (* keep = "true" *) logic [7:0] miss_mask, valid_preserved;
   assign response_mask = i_response_valid ? 8'h01 << i_response_id : '0;
   assign failure_mask = i_failure_valid ? 8'h01 << i_failure_id : '0;
@@ -62,11 +62,6 @@ module coherence_read_flags (
   assign path_mask = i_path_valid ? 8'h01 << i_path_id : '0;
   assign complete_mask = failure_mask | hit_mask | fill_mask | path_mask | i_answer_mask;
   assign o_complete = complete_mask;
-  // A response normally takes a ready slot, which no completion meets; a
-  // completion that leaves on the response register in its own cycle ends
-  // the slot.
-  wire [7:0] ready_set = complete_mask & ~response_mask;
-  assign ready_preserved = i_ready & ~response_mask;
   assign error_preserved = i_error & ~failure_mask;
   assign error_set = failure_mask & {8{i_failure_error}};
   assign valid_preserved = i_valid & ~response_mask;
@@ -79,15 +74,19 @@ module coherence_read_flags (
   assign allocation_mask = i_allocate_valid ? selected_slot : '0;
   assign o_valid = valid_preserved | allocation_mask;
   (* keep = "true" *) logic [7:0] miss_choices[2];
-  (* keep = "true" *) logic [7:0] ready_choices[2], error_choices[2];
+  (* keep = "true" *) logic [7:0] error_choices[2];
+  // A response consumes even a same-cycle completion. Retain the indexed
+  // choice so an unknown allocation enable still yields an unknown word.
+  logic [7:0] ready_late [2];
+  assign ready_late[0] = ~response_mask & (complete_mask | i_ready);
+  assign ready_late[1] = ~response_mask & (complete_mask | (i_ready & ~selected_slot));
   for (genvar allocated = 0; allocated < 2; allocated++) begin : gen_allocation_choice
     wire [7:0] mask = allocated != 0 ? selected_slot : '0;
     assign miss_choices[allocated]  = miss_mask | (i_miss & ~mask);
-    assign ready_choices[allocated] = ready_set | (ready_preserved & ~mask);
     assign error_choices[allocated] = error_set | (error_preserved & ~mask);
   end
   assign o_miss  = miss_choices[i_allocate_valid];
-  assign o_ready = ready_choices[i_allocate_valid];
+  assign o_ready = ready_late[i_allocate_valid];
   assign o_error = error_choices[i_allocate_valid];
 
 `ifndef SYNTHESIS

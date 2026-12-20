@@ -89,16 +89,30 @@ L1D_HOME_ZERO_LEMMAS = (
 # those files and document the budgets and depths in formal/README.md.
 # CI reuse reads each registry assignment without importing this module.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("sdp_dist_ram", "prove"): 60,
+    ("sdp_dist_ram", "cover"): 60,
+    ("sdp_dist_ram", "ram_min_prove"): 60,
+    ("sdp_dist_ram", "ram_min_cover"): 60,
+    ("sdp_dist_ram", "ram_odd_prove"): 60,
+    ("sdp_dist_ram", "ram_odd_cover"): 60,
+    ("sdp_dist_ram", "ram_xlen_prove"): 60,
+    ("sdp_dist_ram", "ram_xlen_cover"): 60,
     ("wfi_commit_guard", "armed_prove"): 120,
     ("wfi_commit_guard", "armed_cover"): 300,
     ("wfi_commit_guard", "step_issue_prove"): 120,
     ("cdb_live_value_restore", "prove"): 90,
     ("cdb_live_value_restore", "cover"): 90,
+    ("fp_pipe_lzc", "prove"): 90,
+    ("fp_pipe_lzc", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
     ("issue_lane_tag_bit", "cover"): 90,
     ("decode_targets", "prove"): 90,
     ("decode_targets", "cover"): 90,
     ("if_direction_payload", "cover"): 90,
+    ("x3_nic_gty_supervisor", "prove"): 120,
+    ("x3_nic_gty_supervisor", "cover"): 120,
+    ("vcu118_nic_gty_supervisor", "prove"): 120,
+    ("vcu118_nic_gty_supervisor", "cover"): 120,
     ("cache_walk_order", "prove"): 90,
     ("cache_walk_order", "cover"): 90,
     ("cache_dma_locks", "prove"): 180,
@@ -978,8 +992,13 @@ LOCAL_FORMAL_TARGETS: list["FormalTarget"] = []
 
 
 def all_formal_targets() -> list["FormalTarget"]:
-    """Return both the CI targets and the opt-in local diagnostics."""
-    return FORMAL_TARGETS + LOCAL_FORMAL_TARGETS
+    """Expand every file once for explicit selection and full input audits."""
+    return [
+        replace(t, tasks=t.tasks + t.local_tasks, local_tasks=())
+        if t.local_tasks
+        else t
+        for t in FORMAL_TARGETS
+    ] + LOCAL_FORMAL_TARGETS
 
 
 @dataclass(frozen=True)
@@ -988,7 +1007,8 @@ class FormalTarget:
 
     sby_file: str  # Filename of the .sby file (e.g., "trap_unit.sby")
     description: str  # Human-readable description
-    tasks: tuple[str, ...] = ("bmc", "cover")  # Tasks this target supports
+    tasks: tuple[str, ...] = ("bmc", "cover")  # Default tasks for this registry
+    local_tasks: tuple[str, ...] = ()  # Additional tasks only with --target
 
     @property
     def name(self) -> str:
@@ -1055,6 +1075,17 @@ LOCAL_FORMAL_TARGETS.extend(
 # Registry of formal verification targets.
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
+    FormalTarget(
+        "coherence_l1d_overlap.sby",
+        "Masked L1D write retirement, set exclusion and independent lookup dispatch",
+        tasks=("overlap_array_prove", "overlap_l1d_prove"),
+        local_tasks=(
+            "overlap_array_cover",
+            "overlap_bytes_bmc",
+            "overlap_l1d_cover",
+            "overlap_trace_bmc",
+        ),
+    ),
     FormalTarget(
         "coherence_grant_timing.sby",
         "L1D sector installation and readback across grant timings, requests and cache geometries",
@@ -1585,6 +1616,11 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "fp_pipe_lzc.sby",
+        "Leading-zero count against a linear search at widths 27, 56 and 217",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "issue_lane_tag_bit.sby",
         "Generic logic and Xilinx LUTs implement the same two-lane load tag truth table",
         tasks=("prove", "cover"),
@@ -1711,6 +1747,7 @@ FORMAL_TARGETS = [
             "coh_idle_select_stream_prove",
             "coh_idle_phase_prove",
             "coh_idle_phase_stream_prove",
+            "coh_idle_phase_stream_serial_prove",
             "coh_read_kind_prove",
             "coh_array_reply_prove",
             "coh_array_reply4_prove",
@@ -2971,10 +3008,11 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_lmul_legality_equiv.sby",
-        "Vector arithmetic legality, including FP and cryptographic element groups at each vector length, equals the reference "
-        "for every vtype and instruction; dispatch applies it with the VTOX and "
-        "nonzero-vstart rules. The registered legality and restart classes match "
-        "the current queue head whenever it is ready",
+        "Vector arithmetic legality, including FP, cryptographic element groups and "
+        "packed dot bounds at each vector length, matches the reference for every "
+        "vtype and instruction. Dispatch applies the VTOX and restart rules. "
+        "Registered legality and restart classes match the ready queue head "
+        "using the sampled restart index for packed dots",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
@@ -3780,6 +3818,11 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "lq_l0_store_update.sby",
+        "Every L0 hit of a cached dword returns its newest value while cached stores "
+        "update the L0 before the L1D installs them, across coherent cuts and external writes",
+    ),
+    FormalTarget(
         "backing_btb.sby",
         "Backing BTB lookups match a mirror of its sets, every set holds each "
         "valid tag once, a redirect drops held and outstanding reads, and training holds current "
@@ -4224,6 +4267,20 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
+        "sdp_dist_ram.sby",
+        "Asynchronous distributed RAM reads match the last enabled write to an arbitrary row.",
+        tasks=(
+            "prove",
+            "cover",
+            "ram_min_prove",
+            "ram_min_cover",
+            "ram_odd_prove",
+            "ram_odd_cover",
+            "ram_xlen_prove",
+            "ram_xlen_cover",
+        ),
+    ),
+    FormalTarget(
         "mwp_dist_ram.sby",
         "Multi-write-port LVT distributed RAM: staged write forwarding and port priority.",
         tasks=("bmc", "bmc_addr1", "bmc_unstaged", "cover"),
@@ -4244,8 +4301,18 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
+        "x3_nic_gty_supervisor.sby",
+        "X3 GTY retry escalation, reset priority, loopback recovery and signal permission.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vcu118_nic_gty_supervisor.sby",
+        "VCU118 GTY retry escalation, reset priority, loopback recovery and signal permission.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "nic_reset_split_equiv.sby",
-        "NIC reset split equivalence: core and MAC reset controllers match the monolithic FSM.",
+        "NIC reset split equivalence, DMA drain and reset duration, MAC generations and clock qualification.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -4261,6 +4328,11 @@ FORMAL_TARGETS = [
     FormalTarget(
         "nic_diag.sby",
         "NIC diagnostic CDC pin and register mapping, disabled slots, and PHY sample equivalence.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "nic_tx_beat_merge.sby",
+        "NIC TX segment byte order, FIFO framing, stalled tails and flush recovery.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -4288,6 +4360,42 @@ FORMAL_TARGETS = [
 # Producer contracts and vector traffic. These checks run only with an explicit --target.
 LOCAL_FORMAL_TARGETS.extend(
     [
+        FormalTarget(
+            "diagnostics/w3_flush_contract.sby",
+            "Flush priority, registered copies and checkpoint controls under the CPU input contract",
+            tasks=("prove", "cover"),
+        ),
+        FormalTarget(
+            "diagnostics/w3_flush_parent.sby",
+            "Connected recovery producers and flush pins at the retiring ROB",
+        ),
+        FormalTarget(
+            "diagnostics/w3_branch_ram.sby",
+            "Direct predictions and JALR links at the connected integer station consumer",
+        ),
+        FormalTarget(
+            "diagnostics/w3_fetch_contract.sby",
+            "Coherent accepted fetch windows, illegal compressed parcels and checkpoint ownership",
+        ),
+        FormalTarget(
+            "diagnostics/w3_fence.sby",
+            "Retirement of a watched fence allocated behind buffered writes in either lane",
+        ),
+        FormalTarget(
+            "diagnostics/w3_fence_min_frame.sby",
+            "Search from reset for the first matching watched fence retirement",
+            tasks=("cover",),
+        ),
+        FormalTarget(
+            "diagnostics/fv118_free.sby",
+            "VMT ownership witnesses with free rollback and response timing",
+            tasks=("fv118_free_cover",),
+        ),
+        FormalTarget(
+            "diagnostics/nic_dma_equal_free.sby",
+            "Equal-address DMA witnesses with the standalone safety inputs",
+            tasks=("equal_free_cover",),
+        ),
         FormalTarget(
             "diagnostics/lq_identity.sby",
             "Preissue identity without the selected MEM station tag premise",
@@ -4363,6 +4471,17 @@ LOCAL_FORMAL_TARGETS.extend(
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("fv118_free_cover", "Reach VMT reuse and release without the directed schedule"),
+    (
+        "equal_free_cover",
+        "Reach equal-address DMA transactions without the directed schedule",
+    ),
+    ("ram_min_prove", "Prove 2x1 distributed RAM readback"),
+    ("ram_min_cover", "Reach 2x1 distributed RAM readback"),
+    ("ram_odd_prove", "Prove 8x9 distributed RAM readback"),
+    ("ram_odd_cover", "Reach 8x9 distributed RAM readback"),
+    ("ram_xlen_prove", "Prove 32x64 distributed RAM readback"),
+    ("ram_xlen_cover", "Reach 32x64 distributed RAM readback"),
     (
         "edges_pair_bmc",
         "L1D sector installation and readback across grant timings, requests and cache geometries",
@@ -5803,11 +5922,11 @@ SBY_TASKS = [
     ),
     (
         "coh_l1d_local_multi_owned_prove",
-        "A failed read stays owned beside other endpoints, by induction.",
+        "Inductively check failed read ownership and pending writes with three endpoints.",
     ),
     (
         "coh_l1d_local_ways_owned_prove",
-        "A failed read stays owned with multiple ways, by induction.",
+        "Inductively check failed read ownership and pending writes with four ways.",
     ),
     ("coh_l1d_local_sector_prove", "Local sector admission and identity by induction."),
     (
@@ -6412,6 +6531,30 @@ SBY_TASKS = [
         "lookup_stream_prove",
         "L1D lookup address selected last by head readiness equals the reference, eight slots, streaming.",
     ),
+    (
+        "overlap_array_prove",
+        "Prove set exclusion, physical read addresses and exactly one completion per write.",
+    ),
+    (
+        "overlap_array_cover",
+        "Reach a concurrent lookup, port and hint conflicts, tag-only completion and reset.",
+    ),
+    (
+        "overlap_bytes_bmc",
+        "Check a symbolic byte and both tag copies with overlapping requests.",
+    ),
+    (
+        "overlap_l1d_prove",
+        "Prove L1D write ownership and the successor handoff across the write tail.",
+    ),
+    (
+        "overlap_l1d_cover",
+        "Reach different-set grant dispatch and same-set blocking with two load endpoints.",
+    ),
+    (
+        "overlap_trace_bmc",
+        "Check both grant schedules through completion under response backpressure.",
+    ),
     ("coh_array_select_prove", "Conditional data selection with one way."),
     ("coh_array_select4_prove", "Conditional data selection with four ways."),
     ("coh_array_select56_prove", "Conditional data selection at 56 address bits."),
@@ -6607,7 +6750,11 @@ SBY_TASKS = [
     ),
     (
         "coh_idle_phase_stream_prove",
-        "Idle phase and endpoint-zero install class with stream endpoints.",
+        "Idle phase and endpoint-zero install class with stream endpoints through any fatal stop.",
+    ),
+    (
+        "coh_idle_phase_stream_serial_prove",
+        "Serial stream Idle phase and endpoint-zero install class with arbitrary inputs.",
     ),
     ("coh_read_kind_prove", "Per-slot read kinds equal buffered allocation payloads."),
     ("coh_array_reply_prove", "Registered response indication with block RAM."),
@@ -10745,6 +10892,105 @@ def test_standalone_formal_tasks() -> None:
     assert found == DIAGNOSTIC_DEPTHS
 
 
+def test_local_safety_companions() -> None:
+    """Compare the effective models, including source paths, before accepting a witness."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    diagnostics = directory / "diagnostics"
+    local = {t.name: t.tasks for t in LOCAL_FORMAL_TARGETS}
+
+    for target, task in (
+        ("store_wbuf_claim", "claim"),
+        ("vec_int_exec_mask_pair", "pair"),
+        ("vec_hold_reuse", "vhold_lq"),
+        ("vec_hold_reuse", "vhold_sq"),
+        ("vec_hold_reuse", "vhold_sq_cursor"),
+        ("fv118", "fv118"),
+        ("nic_dma_equal", "equal"),
+    ):
+        safety = sby_config.source(directory / f"standalone/{target}.sby").task(
+            f"{task}_bmc"
+        )
+        if target in {"fv118", "nic_dma_equal"}:
+            witness_dir = diagnostics
+            witness_name = f"{target}_free"
+            assert local[witness_name] == (f"{task}_free_cover",)
+            witness = sby_config.source(witness_dir / f"{witness_name}.sby").task(
+                f"{task}_free_cover"
+            )
+            directed = sby_config.source(directory / f"{target}.sby").task(
+                f"{task}_cover"
+            )
+            assert witness.engines == directed.engines
+            assert witness.options["depth"] == directed.options["depth"]
+        else:
+            witness_dir = directory
+            witness = sby_config.source(directory / f"{target}.sby").task(
+                f"{task}_cover"
+            )
+        assert safety.options["mode"] == "bmc" and witness.options["mode"] == "cover"
+        assert safety.options["depth"] == witness.options["depth"]
+        assert "skip" not in witness.options
+        assert {k: (directory / v).resolve() for k, v in safety.files.items()} == {
+            k: (witness_dir / v).resolve() for k, v in witness.files.items()
+        }
+        commands = safety.commands(directory)
+        if task == "pair":
+            # The mask-pair cover maps the pipeline RAM for witness replay.
+            index = next(i for i, cmd in enumerate(commands) if cmd[0] == "prep") + 1
+            commands[index:index] = [["memory_map", "-keepdc"], ["opt", "-keepdc"]]
+        assert witness.commands(witness_dir) == commands, task
+        if task == "fv118":
+            assert witness.options["vcd_sim"] == "on"
+
+
+def test_recovery_diagnostic_pairs() -> None:
+    """A hit must exercise the same checks and premises within the safety bound."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR / "diagnostics"
+    local = {t.name for t in LOCAL_FORMAL_TARGETS}
+    for name in (
+        "w3_flush_contract",
+        "w3_flush_parent",
+        "w3_fetch_contract",
+        "w3_branch_ram",
+        "w3_fence",
+    ):
+        assert name in local
+        source = sby_config.source(directory / f"{name}.sby")
+        safety = source.task("prove" if name == "w3_flush_contract" else "bmc")
+        witness = source.task("cover")
+        assert safety.options["depth"] == witness.options["depth"]
+        assert "skip" not in safety.options and "skip" not in witness.options
+        assert safety.files == witness.files
+        expected = witness.commands(directory)
+        if name == "w3_fence":
+            # AIG lowering must follow the identical elaboration and memory mapping.
+            expected[-2:-2] = [["techmap"], ["opt", "-fast", "-keepdc"]]
+        assert safety.commands(directory) == expected, name
+
+    assert "w3_fence_min_frame" in local
+    pair = sby_config.source(directory / "w3_fence.sby").task("cover")
+    search = sby_config.source(directory / "w3_fence_min_frame.sby").task("cover")
+    assert search.files == pair.files
+    assert search.options == pair.options
+    assert search.engines == pair.engines
+    expected = pair.commands(directory)
+    index = expected.index(["memory_map", "-keepdc"])
+    expected[index:index] = [
+        [
+            "chformal",
+            "-cover",
+            "-remove",
+            "t:$check",
+            "r:FLAVOR=cover",
+            "%i",
+            "c:*c_fire",
+            "%d",
+        ],
+        ["select", "-assert-count", "1", "t:$check", "r:FLAVOR=cover", "%i"],
+    ]
+    assert search.commands(directory) == expected
+
+
 def test_formal_target_tasks_are_registered() -> None:
     """Every SBY task must be registered and preserve its mode and checked frames."""
     formal_dir = Path(__file__).resolve().parents[1] / FORMAL_DIR
@@ -10846,6 +11092,31 @@ def test_local_diagnostics_require_explicit_target(
         assert error.value.code == 2
 
 
+def test_overlap_task_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run only safety proofs by default and keep all six explicit tasks."""
+    name = "coherence_l1d_overlap"
+    proofs = ("overlap_array_prove", "overlap_l1d_prove")
+    local = (
+        "overlap_array_cover",
+        "overlap_bytes_bmc",
+        "overlap_l1d_cover",
+        "overlap_trace_bmc",
+    )
+    target = next(t for t in FORMAL_TARGETS if t.name == name)
+    assert target.tasks == proofs and target.local_tasks == local
+    assert [t.tasks for t in all_formal_targets() if t.name == name] == [proofs + local]
+
+    def unexpected_tool(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Local overlap checks require an explicit target")
+
+    monkeypatch.setattr(subprocess, "run", unexpected_tool)
+    for task in local:
+        monkeypatch.setattr(sys, "argv", ["test_run_formal.py", "--task", task])
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2
+
+
 def test_formal_cli_rejects_empty_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     """A valid global task that a target does not declare cannot pass zero jobs."""
     monkeypatch.setattr(
@@ -10941,6 +11212,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "coherence_l1d_overlap": ["overlap_array_prove", "overlap_l1d_prove"],
         "lq_units": ["prove", "cover", "load_lanes_cover"],
         "load_queue": [
             "bmc_core_config_amo",
@@ -10969,14 +11241,22 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "cdb_live_value_restore": ["prove", "cover"],
+        "fp_pipe_lzc": ["prove", "cover"],
         "issue_lane_tag_bit": ["prove", "cover"],
         "decode_targets": ["prove", "cover"],
         "if_direction_payload": ["bmc", "prove", "cover"],
+        "x3_nic_gty_supervisor": ["prove", "cover"],
+        "vcu118_nic_gty_supervisor": ["prove", "cover"],
         "cache_walk_order": ["prove", "cover"],
         "cache_dma_locks": ["prove", "cover"],
         "issue_valid_pins": ["prove", "cover"],
         "mmio_read_pins": ["prove", "cover"],
         "lq_state_pins": ["prove", "cover"],
+        "sdp_dist_ram": [
+            f"{prefix}{mode}"
+            for prefix in ("", "ram_min_", "ram_odd_", "ram_xlen_")
+            for mode in ("prove", "cover")
+        ],
         "rob_serializer": ["prove", "cover"],
         "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
@@ -11277,8 +11557,13 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith(home_prefix) and node not in home_proofs
     }
     for pair in (
+        "nic_tx_beat_merge",
+        "nic_reset_split_equiv",
+        "x3_nic_gty_supervisor",
+        "vcu118_nic_gty_supervisor",
         "nic_tx_hold",
         "cdb_live_value_restore",
+        "fp_pipe_lzc",
         "issue_lane_tag_bit",
         "decode_targets",
         "if_direction_payload",
@@ -11298,12 +11583,18 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             node.endswith(f"[imsic_priority_{task}]")
             for node in selected_by_shard["Memory management and interrupts"]
         ), task
+    for task in required["sdp_dist_ram"]:
+        assert any(
+            node.endswith(f"[sdp_dist_ram_{task}]")
+            for node in selected_by_shard["Other tasks"]
+        ), task
     for task in required["lq_units"]:
         assert any(
             node.endswith(f"[lq_units_{task}]")
             for node in selected_by_shard["Load queue"]
         ), task
     for target_name, owner in (
+        ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
         ("lq_state_pins", "Load queue"),
         ("if_direction_payload", "Other tasks"),
     ):
@@ -11312,6 +11603,22 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 node.endswith(f"[{target_name}_{name}]")
                 for node in selected_by_shard[owner]
             ), (target_name, name)
+    # Pin the existing reachability cases and their neighboring safety job.
+    # A blanket exclusion for BMC names would lose the VMT wrap check.
+    for case in (
+        "store_wbuf_claim_claim_cover",
+        "vec_int_exec_mask_pair_pair_cover",
+        "vec_hold_reuse_vhold_lq_cover",
+        "vec_hold_reuse_vhold_sq_cover",
+        "vec_hold_reuse_vhold_sq_cursor_cover",
+        "fv118_fv118_cover",
+        "nic_dma_equal_equal_cover",
+        "vec_vmt_wrap_vmt_bmc",
+    ):
+        assert (
+            f"tests/test_run_formal.py::TestFormalVerification::test_formal[{case}]"
+            in selected_by_shard["Harness reachability"]
+        ), case
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
@@ -11704,11 +12011,14 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         },
     ),
     "coherence_l1d_twin": (
-        "the two autoname passes pair free cells before equiv_simple, which reads undefined bits as zero",
+        "pair free cells and name the read-flag terms in both forms "
+        "before equiv_simple reads undefined bits as zero",
         {
             "l1d_twin_single l1d_twin_multi l1d_twin_stream l1d_twin_line32": [
                 "autoname t:$anyseq",
+                "autoname n:$*coherence_read_flags.sv*",
                 "autoname t:$anyseq",
+                "autoname n:$*coherence_read_flags.sv*",
                 "equiv_simple",
             ],
         },
@@ -11722,7 +12032,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_read_capture": (
         "converted together with coherence_l1d, in its own commit",
         {
-            "coh_read_capture_prove coh_read_capture_stream_prove coh_idle_select_prove coh_idle_select_stream_prove coh_idle_phase_prove coh_idle_phase_stream_prove coh_read_kind_prove coh_array_reply_prove coh_array_reply4_prove coh_array_reply_uram_prove coh_array_reply4_uram_prove": [
+            "coh_read_capture_prove coh_read_capture_stream_prove coh_idle_select_prove coh_idle_select_stream_prove coh_idle_phase_prove coh_idle_phase_stream_prove coh_idle_phase_stream_serial_prove coh_read_kind_prove coh_array_reply_prove coh_array_reply4_prove coh_array_reply_uram_prove coh_array_reply4_uram_prove": [
                 "memory_map"
             ],
         },
@@ -12417,6 +12727,11 @@ DBQ_TWIN_PARAMETERS = (
     "chparam -set WIDTH 8 -set SHADOW_WIDTH 3 -set SPLIT_SHADOW_STALL 1 "
     "-set STALL_LATE_COPIES 4 decoded_bundle_queue"
 )
+L1D_READ_FLAG_POINTS = (
+    "select -assert-min 1 w:$*coherence_read_flags.sv*",
+    "select -assert-none n:$*coherence_read_flags.sv* t:$anyseq %i",
+    "autoname n:$*coherence_read_flags.sv*",
+)
 HIDE_FUNC_AND_LOOP_TEMPS = ("w:*$func$*", "w:*$fordecl_block$*")
 HOME_ENGINE_TWIN_GOLD = (
     "read -sv -D SYNTHESIS coherence_pkg.sv coherence_home_engine.sv",
@@ -12885,8 +13200,8 @@ TWIN_COMPARISONS = {
         ),
         registers=466,
         clock="i_clk",
-        gold_only_free=220,
-        gate_only_free=220,
+        gold_only_free=190,
+        gate_only_free=190,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("fp_engine_twin", "fp_engine_twin"): TwinComparison(
@@ -12955,7 +13270,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=238,
-        all_points=34174,
+        all_points=34680,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12967,18 +13282,19 @@ TWIN_COMPARISONS = {
         ),
         registers=674,
         clock="i_clk",
-        paired_free=550,
+        paired_free=552,
         gold_only_free=57,
-        gate_only_free=155,
+        gate_only_free=158,
         equiv_free=60,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
-        primitive_points=241,
-        all_points=44042,
+        primitive_points=242,
+        all_points=44534,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12988,20 +13304,21 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=714,
+        registers=730,
         clock="i_clk",
-        paired_free=567,
-        gold_only_free=53,
-        gate_only_free=151,
+        paired_free=568,
+        gold_only_free=55,
+        gate_only_free=157,
         equiv_free=48,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
-        primitive_points=243,
-        all_points=68420,
+        primitive_points=244,
+        all_points=68913,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -13011,20 +13328,21 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=841,
+        registers=856,
         clock="i_clk",
-        paired_free=620,
-        gold_only_free=56,
-        gate_only_free=154,
+        paired_free=621,
+        gold_only_free=58,
+        gate_only_free=160,
         equiv_free=7,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
-        primitive_points=243,
-        all_points=68374,
+        primitive_points=244,
+        all_points=68867,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -13034,13 +13352,14 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=831,
+        registers=846,
         clock="i_clk",
-        paired_free=620,
-        gold_only_free=56,
-        gate_only_free=154,
+        paired_free=621,
+        gold_only_free=58,
+        gate_only_free=160,
         equiv_free=7,
         name_free=True,
+        post_cut_checks=L1D_READ_FLAG_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
@@ -13788,6 +14107,30 @@ def test_pm_mode_select_ddr36_define_value(tmp_path: Path) -> None:
         match=r"pm_mode_select:bmc_ddr36: define inputs differ.*BYTES=36.*BYTES=35",
     ):
         runner.run_formal(target, task)
+
+
+def test_sdp_dist_ram_geometries() -> None:
+    """Keep the proof and witnesses on the same RAM at every size."""
+    path = Path(__file__).resolve().parents[1] / FORMAL_DIR / "sdp_dist_ram.sby"
+    source = sby_config.source(path)
+    for prefix, addr, data in (
+        ("", 5, 32),
+        ("ram_min_", 1, 1),
+        ("ram_odd_", 3, 9),
+        ("ram_xlen_", 5, 64),
+    ):
+        proof = source.task(prefix + "prove")
+        cover = source.task(prefix + "cover")
+        assert proof.commands(path.parent) == cover.commands(path.parent)
+        assert int(proof.options["depth"]) >= 3
+        assert int(cover.options["depth"]) >= 8
+        (reader,) = [
+            cmd for cmd in proof.commands(path.parent) if cmd[0] == "read_slang"
+        ]
+        assert [arg for arg in reader if arg.startswith("-G")] == [
+            f"-GADDR_WIDTH={addr}",
+            f"-GDATA_WIDTH={data}",
+        ]
 
 
 def test_home_control_ultra_fast_d_bmc_parameters() -> None:
@@ -15322,8 +15665,8 @@ DONT_CARE_MUTATIONS: list[tuple[str, str, tuple[tuple[str, str], ...]]] = [
         "dmmu_twin",
         (
             (
-                "select -assert-count 220 t:$anyseq\nrename -top gold\n",
-                "select -assert-count 220 t:$anyseq\nsetundef -one\nrename -top gold\n",
+                "select -assert-count 190 t:$anyseq\nrename -top gold\n",
+                "select -assert-count 190 t:$anyseq\nsetundef -one\nrename -top gold\n",
             ),
         ),
     ),
@@ -15567,6 +15910,27 @@ DONT_CARE_MUTATIONS: list[tuple[str, str, tuple[tuple[str, str], ...]]] = [
         "flag",
         "decoded_bundle_queue_twin",
         (("autoname t:$anyseq\nrename -top gold", "autoname\nrename -top gold"),),
+    ),
+    # Reject a wider read-flag selection or a second pass on the same form.
+    (
+        "flag",
+        "coherence_l1d_twin",
+        (
+            (
+                "autoname n:$*coherence_read_flags.sv*\nrename -top gold",
+                "autoname n:$*\nrename -top gold",
+            ),
+        ),
+    ),
+    (
+        "flag",
+        "coherence_l1d_twin",
+        (
+            (
+                "rename -top gate\n",
+                "autoname n:$*coherence_read_flags.sv*\nrename -top gate\n",
+            ),
+        ),
     ),
     # A further command in pinned tasks of a file with an open entry.
     (
@@ -22184,32 +22548,45 @@ def test_local_sector_lemma_models_match() -> None:
         "select -assert-count 6 t:$check r:FLAVOR=assert %i",
         role_check.format("assume"),
     ]
-    # An owned task's proof supports its owner task, so it assumes nothing back.
-    owned_names = owned_facts.split()
-    owned_names.insert(1, "c:p_owned_*")
-    owned_commands = [
-        "chformal -assert -remove t:$check r:FLAVOR=assert %i "
-        + " ".join(owned_names)
-        + " %u" * (len(owned_names) - 1)
-        + " %d",
-        "select -assert-count 31 t:$check r:FLAVOR=assert %i",
-    ]
-    # Only these reads differ from the owner task's model: both expose the
-    # request endpoint's phase, and neither changes its design logic.
-    owned_reads = {
-        "read -sv coherence_request_endpoint.sv": (
-            "read -formal -sv coherence_request_endpoint.sv"
-        ),
-        "read -formal -sv -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv "
-        "coherence_l1d.sv": (
-            "read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF "
-            "coherence_read_payload.sv coherence_l1d.sv"
-        ),
-    }
 
     def validate_owned(
-        owner: dict[str, list[str]], owned: dict[str, list[str]]
+        owner: dict[str, list[str]],
+        owned: dict[str, list[str]],
+        *,
+        overlap: bool,
     ) -> None:
+        # Each task proves all 31 facts without assuming any back. The two
+        # multi-endpoint models must also prove that the write is in flight.
+        names = owned_facts.split()
+        names.insert(1, "c:p_owned_*")
+        if overlap:
+            names.append("c:p_tail_token")
+        owned_commands = [
+            "chformal -assert -remove t:$check r:FLAVOR=assert %i "
+            + " ".join(names)
+            + " %u" * (len(names) - 1)
+            + " %d"
+        ]
+        if overlap:
+            owned_commands.append(
+                "select -assert-count 1 c:p_tail_token t:$check %i r:FLAVOR=assert %i"
+            )
+        count = 32 if overlap else 31
+        owned_commands.append(
+            f"select -assert-count {count} t:$check r:FLAVOR=assert %i"
+        )
+        # Expose the endpoint phase and the assertions without changing the design.
+        extra = "-D WRITE_OVERLAP_PROOF " if overlap else ""
+        owned_reads = {
+            "read -sv coherence_request_endpoint.sv": (
+                "read -formal -sv coherence_request_endpoint.sv"
+            ),
+            "read -formal -sv -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv "
+            "coherence_l1d.sv": (
+                "read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF "
+                f"{extra}coherence_read_payload.sv coherence_l1d.sv"
+            ),
+        }
         assert owned.keys() == owner.keys()
         for section in owned.keys() - {"[options]", "[engines]", "[script]"}:
             assert owned[section] == owner[section]
@@ -22262,7 +22639,17 @@ def test_local_sector_lemma_models_match() -> None:
         sector = config(f"coh_l1d_local{geometry}_sector_prove")
         validate(owner, sector)
         owned = config(f"coh_l1d_local{geometry}_owned_prove")
-        validate_owned(owner, owned)
+        overlap = geometry != ""
+        validate_owned(owner, owned, overlap=overlap)
+        if overlap:
+            without_token = [
+                line.replace("c:p_tail_token", "c:p_tail_owner")
+                for line in owned["[script]"]
+            ]
+            with pytest.raises(AssertionError):
+                validate_owned(
+                    owner, {**owned, "[script]": without_token}, overlap=True
+                )
         for section, line in (
             ("[script]", "chformal -assert2assume c:p_local_lookup_owner"),
             ("[script]", "chparam -set MISSES 4 coherence_l1d"),
@@ -22273,7 +22660,7 @@ def test_local_sector_lemma_models_match() -> None:
             altered_owned = {key: list(value) for key, value in owned.items()}
             altered_owned.setdefault(section, []).append(line)
             with pytest.raises(AssertionError):
-                validate_owned(owner, altered_owned)
+                validate_owned(owner, altered_owned, overlap=overlap)
         for side, section, line in (
             (0, "[script]", "chformal -assert -remove c:p_local_sc_lookup"),
             (0, "[script]", "chformal -remove -assert c:p_local_sc_lookup"),
@@ -25967,7 +26354,7 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s                           # Run every CI target's declared tasks
+  %(prog)s                           # Run the CI tasks only
   %(prog)s --target trap_unit        # Run one target
   %(prog)s --task bmc                # Run only the bmc task
   %(prog)s --verbose                 # Show full sby output
@@ -26034,6 +26421,9 @@ With pytest:
                 f"  {target.name:20} tasks={','.join(target.tasks):15} - {target.description}"
             )
         print("\nLocal diagnostics (explicit --target only):")
+        for target in FORMAL_TARGETS:
+            if target.local_tasks:
+                print(f"  {target.name} tasks={','.join(target.local_tasks)}")
         for target in LOCAL_FORMAL_TARGETS:
             print(
                 f"  {target.name} tasks={','.join(target.tasks)} - {target.description}"

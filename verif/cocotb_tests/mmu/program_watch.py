@@ -125,7 +125,7 @@ class Drain:
         cache, array = self.l1d, self.l1d.array
         if int(cache.store_pop.value):
             # UpdateWait ends after the array's registered write.
-            assert int(array.o_update_ready.value)
+            assert int(array.o_update_done.value)
             self.installed.update(self.updating)
             self.updating.clear()
         if not (int(array.i_update_valid.value) and int(array.o_update_ready.value)):

@@ -28,6 +28,7 @@ Each application runs twice by default, with reset between runs.
 The cpu_top group drives short programs and checks individual fetch responses
 and trap saves through the standalone hart and memory fabric.
 
+FROST_RVA23_SUITE selects the U execution signature and retirement checker.
 FROST_RVA23_COUNTER_TRAPS=1 selects the DDR companion for rva23_priv_test.
 On <<SIGNATURE>> the host checks the complete BRAM record before passing.
 
@@ -6636,6 +6637,38 @@ async def test_real_program(dut: Any) -> None:
 
     configure_branch_prediction(dut)
 
+    from cocotb_tests import rva23_common
+
+    profile_watch: rva23_common.Monitor | None = None
+    if rva23_common.select_suite(
+        app_name, os.getenv("FROST_RVA23_SUITE"), os.getenv("FROST_RVA23_SLICE", "0")
+    ):
+        from cocotb_tests import rva23_order
+
+        assert app_name is not None
+        tier = os.environ.get("FROST_COCOTB_MEM_CONFIG", "bram")
+        assert num_runs == {"bram": 2, "ddr": 1}[tier], (
+            f"{tier} requested {num_runs} boots"
+        )
+        rva23_common.check_profile(os.environ["FROST_VERILATOR_EXTRA_ARGS"].split())
+        image = rva23_common.Image(program_elf_path(app_name))
+        suite_id = rva23_common.SUITES[app_name]
+        suite = rva23_common.program(app_name)
+        image.check_map(suite_id)
+        rva23_order.check_boot(image, app_name, tier)
+        assert image.pc["u_begin"] == _load_symbol_address("u_begin", app_name)
+        suite.audit(image)
+        size = rva23_common.total_bytes(suite.LAYOUT)
+        if suite_id:
+            profile_watch = rva23_order.OrderedMonitor(
+                dut, cpu_clock(dut), image, size, read_low_bram_words, suite, tier
+            )
+        else:
+            suite.check_fp()
+            profile_watch = rva23_common.Monitor(
+                dut, cpu_clock(dut), image, size, read_low_bram_words
+            )
+
     check_priv_state = os.environ.get("FROST_PRIV_STATE") == "1"
     if check_priv_state:
         from cocotb_tests import priv_state
@@ -6795,6 +6828,13 @@ async def test_real_program(dut: Any) -> None:
     uart_runs: list[str] = []
     completed_runs = 0
     for run_number in range(1, num_runs + 1):
+        profile_task = None
+        if profile_watch is not None:
+            profile_watch.stop = False
+            profile_watch.clear()
+            if isinstance(profile_watch, rva23_order.OrderedMonitor):
+                profile_watch.start(run_number)
+            profile_task = cocotb.start_soon(profile_watch.run())
         if coverage is not None:
             coverage.clear()
         if cmo_watch is not None:
@@ -6883,21 +6923,47 @@ async def test_real_program(dut: Any) -> None:
             if app_name == "fs_off_test":
                 assert uart_driver is not None
                 cocotb.start_soon(uart_driver.send(b"\x5a"))
-            await run_until_complete(
-                dut,
-                uart_monitor,
-                success_marker,
-                initial_text,
-                has_defined_endpoint,
-                max_cycles,
-                run_number=run_number,
-                app_name=app_name,
-                on_timeout=(
-                    coverage.check_wake
-                    if isinstance(coverage, WfiRecoveryWatch)
-                    else None
-                ),
-            )
+            try:
+                await run_until_complete(
+                    dut,
+                    uart_monitor,
+                    success_marker,
+                    initial_text,
+                    has_defined_endpoint,
+                    max_cycles,
+                    run_number=run_number,
+                    app_name=app_name,
+                    on_timeout=(
+                        coverage.check_wake
+                        if isinstance(coverage, WfiRecoveryWatch)
+                        else None
+                    ),
+                )
+            finally:
+                if profile_watch is not None and profile_task is not None:
+                    profile_watch.stop = True
+                    try:
+                        await profile_task
+                    finally:
+                        if isinstance(profile_watch, rva23_order.OrderedMonitor):
+                            await profile_watch.join()
+                    await RisingEdge(dut.i_clk)
+            if profile_watch is not None:
+                context = f"boot={run_number} slice=0 seed={os.getenv('FROST_RANDOM_START_SEED')} DDR={os.getenv('FROST_DDR_MODEL_SEED')}"
+                try:
+                    if isinstance(profile_watch, rva23_order.OrderedMonitor):
+                        summary = profile_watch.verify()
+                    else:
+                        summary = suite.verify(
+                            profile_watch.snapshot(), profile_watch.events, image.pc
+                        )
+                except AssertionError as error:
+                    raise AssertionError(f"{context} {error}") from error
+                cocotb.log.info("RVA23U64 %s %s", context, summary)
+            if app_name == "vec_vsetvl_test":
+                from cocotb_tests.rva23_plan import check_grants
+
+                check_grants(uart_monitor.get_output())
             if dma_order is not None:
                 assert dma_order.done(), "Missing DMA restart or copy trial"
                 await dma_order

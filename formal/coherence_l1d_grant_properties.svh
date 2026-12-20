@@ -40,7 +40,7 @@ for (genvar ep = 0; ep < MISSES; ep++) begin : gen_grant_owner
   assign f_go_sector[ep] = request.addr[ADDR_WIDTH-1:5];
   assign f_go_zero[ep] = HOME_LINE_BYTES == 64 && request.opcode == coherence_pkg::GetMZero;
   assign f_go_pending[ep] = live[ep] &&
-      ((|f_ep_phase[ep][3:1]) ||
+      ((|f_ep_phase[ep][3:1]) || (next_grant_q && next_grant_ep_q == EpBits'(ep)) ||
        (operation_q == GrantOp && grant_ep_q == EpBits'(ep) &&
         (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
          phase_q == Update)));
@@ -127,10 +127,24 @@ always_comb begin
     end
   end
 end
+// While a write is pending the array can be idle for reads but must
+// refuse a second write. Keep the installed grant out of the store
+// continuation and its successor on a distinct, unpopped head.
+wire f_go_retiring = retiring.op == operation_q && retiring.pop == write_actions.pop &&
+    (operation_q != GrantOp ||
+     (retiring.ep == grant_ep_q && retiring.store == selected_grant_store)) &&
+    (!Overlap || update_done || (f_arr_phase == 4'd1 && !update_ready));
+wire f_go_successor = phase_q == UpdateWait && update_done && $onehot(
+    {next_grant_q, next_store_q, next_read_q}
+) && (!next_store_q || (!retiring.pop && lookup_addr_q == pending_addr_q));
+
 always_ff @(posedge i_clk)
   if (!i_rst && active) begin
     p_go_distinct : assert (&f_go_distinct);
-    p_go_pending : assert (&f_go_pending_ok);
+    p_go_pending :
+    assert (&f_go_pending_ok &&
+        (phase_q != UpdateWait || operation_q == MaintOp || f_go_retiring) &&
+        (!overlap_grant || grant_valid) && (!next_lookup || f_go_successor));
     p_go_acquire : assert (&f_go_acquire_ok);
     p_go_acquire_owners : assert (f_go_acquire_owners);
     // #747 lets a head store wait in Acquire without write-back credit.

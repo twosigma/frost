@@ -2242,6 +2242,13 @@ LINUX_BOOT_OUTPUTS = (
 NFS_EXPORT = "192.0.2.1:/srv/nfs/debian"
 
 
+def _synthetic_kernel_config(helper: ModuleType) -> str:
+    """Use the same built-ins for the cached boot tree and the Debian package."""
+    return "# CONFIG_MODVERSIONS is not set\n" + "".join(
+        f"{name}=y\n" for name in helper.REQUIRED_KERNEL_CONFIG
+    )
+
+
 def _linux_boot_tree(tmp_path: Path) -> Path:
     """Build a temporary linux_boot tree and return its app directory.
 
@@ -2288,9 +2295,7 @@ def _linux_boot_tree(tmp_path: Path) -> Path:
             if name == "image"
             else f"# synthetic {name}\n".encode()
         )
-    helper.required_files(root)["config"].write_text(
-        "".join(f"{name}=y\n" for name in helper.REQUIRED_IRQCHIP_CONFIG)
-    )
+    helper.required_files(root)["config"].write_text(_synthetic_kernel_config(helper))
     helper.write_manifest(root)
     (tmp_path / "frost_net10g.ko").write_bytes(bytes(range(97)) * 5)
     (tmp_path / "frost_memerr.ko").write_bytes(bytes(range(89)) * 3)
@@ -2855,13 +2860,7 @@ def _synthetic_packages(helper: ModuleType) -> dict[str, bytes]:
             (
                 "file",
                 f"usr/lib/modules/{release}/config",
-                (
-                    b"# CONFIG_MODVERSIONS is not set\n"
-                    b"CONFIG_RISCV_APLIC=y\n"
-                    b"CONFIG_RISCV_APLIC_MSI=y\n"
-                    b"CONFIG_RISCV_IMSIC=y\n"
-                    b"CONFIG_RISCV_ISA_SUPM=y\n"
-                ),
+                _synthetic_kernel_config(helper).encode(),
             ),
             ("file", f"usr/lib/modules/{release}/System.map", b"0 T _start\n"),
         ],
@@ -3555,20 +3554,12 @@ def test_linux_boot_make_passes_br2_external_to_every_buildroot_call() -> None:
         assert 'BR2_EXTERNAL="$(BR2_EXTERNAL)"' in call, call
 
 
-@pytest.mark.parametrize(
-    "missing",
-    [
-        "CONFIG_RISCV_APLIC",
-        "CONFIG_RISCV_APLIC_MSI",
-        "CONFIG_RISCV_IMSIC",
-        "CONFIG_RISCV_ISA_SUPM",
-    ],
-)
+@pytest.mark.parametrize("missing", _load_module(DEBIAN_KERNEL).REQUIRED_KERNEL_CONFIG)
 @pytest.mark.parametrize("value", ["m", "n"])
-def test_debian_kernel_rejects_missing_builtin_irqchips(
+def test_debian_kernel_rejects_missing_builtin_irqchips_and_platform_options(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str, value: str
 ) -> None:
-    """A valid cached extraction must support the advertised MSI topology and Supm."""
+    """Even a cache entry with a valid manifest must have each option built in."""
     helper = _load_module(DEBIAN_KERNEL)
     fetched = _offline_download(helper, monkeypatch)
     root = helper.fetch(tmp_path)
@@ -3577,9 +3568,31 @@ def test_debian_kernel_rejects_missing_builtin_irqchips(
     config.write_text(config.read_text().replace(f"{missing}=y", f"{missing}={value}"))
     helper.write_manifest(root)
     assert helper.manifest_holds(root)
-    with pytest.raises(RuntimeError, match=missing):
+    with pytest.raises(
+        RuntimeError, match=f"missing required built-in kernel options: {missing}$"
+    ):
         helper.fetch(tmp_path)
     assert len(fetched) == len(helper.PACKAGES)
+
+
+def test_debian_kernel_reports_all_missing_options(tmp_path: Path) -> None:
+    """Report absent, modular and disabled options together by name."""
+    helper = _load_module(DEBIAN_KERNEL)
+    config = helper.required_files(tmp_path)["config"]
+    config.parent.mkdir(parents=True)
+    settings = _synthetic_kernel_config(helper)
+    settings = settings.replace("CONFIG_RISCV_ISA_ZICBOM=y\n", "")
+    settings = settings.replace("CONFIG_NET_DEVLINK=y", "CONFIG_NET_DEVLINK=m")
+    settings = settings.replace(
+        "CONFIG_STRICT_DEVMEM=y", "# CONFIG_STRICT_DEVMEM is not set"
+    )
+    config.write_text(settings)
+    with pytest.raises(RuntimeError) as error:
+        helper.check_interrupt_config(tmp_path)
+    assert str(error.value) == (
+        f"{config}: missing required built-in kernel options: "
+        "CONFIG_RISCV_ISA_ZICBOM, CONFIG_NET_DEVLINK, CONFIG_STRICT_DEVMEM"
+    )
 
 
 @pytest.mark.parametrize("board", ["x3", "vcu118"])

@@ -105,8 +105,28 @@ a 1G NIC and flash boot registers.
 | `[0x4800_0000, +2 MiB)` | IMSIC device window. Machine files start at `0x4800_0000` and supervisor files at `0x4810_0000`, with 4 KiB per hart and 63 identities per file. |
 | `[0x8000_0000, +DDR size)` | Cached DDR. The DTB advertises the board's DDR size: 1 GiB on X3, 2 GiB on VCU118. |
 
-SYSRESET and debug `ndmreset` preserve BRAM and DDR while discarding dirty
-cache lines. Before an SBI reboot on a Zicbom hart, OpenSBI cleans the first
+FROST has no physical memory protection (PMP) entries. OpenSBI detects
+`pmp_count = 0`, marks its M-mode RAM as `no-map` in
+`/reserved-memory/mmode_resv*` and disables the machine APLIC and IMSIC
+nodes in the DTB it passes to Linux. Linux honors these reservations, but
+S-mode code can still access firmware memory and write SYSRESET directly.
+Only run trusted kernels and modules.
+
+The [kernel check](#kernel) requires `CONFIG_STRICT_DEVMEM=y` and
+`CONFIG_IO_STRICT_DEVMEM=y`. These settings block access to system RAM
+and busy MMIO ranges through `/dev/mem` even for root. Unclaimed MMIO can
+remain accessible. The filters do not isolate M-mode from the kernel.
+
+SYSRESET and debug `ndmreset` preserve BRAM and DDR but discard dirty L1D
+and L2 lines. Linux requests cold and warm reboots through SBI SRST when
+available. SBI SRST does not guarantee a cache flush. To preserve a DDR buffer
+across reset, reserve it against reuse, stop writes to it, use Zicbom
+`cbo.clean` on every overlapping 64-byte block and issue `fence iorw, iorw`
+before requesting reset. A fence alone does not write dirty data back to DDR.
+There is no shutdown device. SBI shutdown returns unsupported, so Linux
+halts on `poweroff`.
+
+Before an SBI reboot on a Zicbom hart, OpenSBI cleans the first
 `reg` range of up to eight enabled `/reserved-memory` children marked
 `frost,persist-on-reset` or compatible with `ramoops`. The firmware saves
 the ranges at boot, checks that they fit in DDR, and uses the CPU's
@@ -130,12 +150,6 @@ address probes, flushes the tagged blocks through to DRAM, and reloads them
 to check for address aliasing. It reloads OpenSBI, the DTB and U-Boot and
 checks each payload's CRC. U-Boot
 then follows its configured boot command.
-Linux uses SBI SRST when it detects this firmware service. Only cold and
-warm reboot are supported; there is no shutdown device.
-Any supervisor-mode code can write SYSRESET directly: the platform has no
-PMP enforcement, and OpenSBI exposes the syscon region with S-mode read/write
-permissions. Root can also reach it through `/dev/mem`. `poweroff` cannot
-remove power: the SBI shutdown request returns unsupported and Linux halts.
 
 The PMA map has five regions: the BRAM, the MMIO register window
 `[0x4000_0000, 0x4003_1000)`, the APLIC window `[0x4400_0000, 0x4440_0000)`,
@@ -441,9 +455,12 @@ payload reports cycle, instruction, time, and IPC deltas for its own workload.
 
 [`debian_kernel.py`](debian_kernel.py) downloads Debian's riscv64 kernel and
 headers from snapshot.debian.org and checks their sizes and SHA-256 sums.
-It also requires built-in APLIC, APLIC MSI and IMSIC drivers and
-`CONFIG_RISCV_ISA_SUPM` in the packaged kernel configuration, including when
-reusing a cached extraction. The pinned release is `7.3.4+deb13-riscv64`
+On both fresh extraction and cache reuse, it checks that all 19 options in
+`REQUIRED_KERNEL_CONFIG` are built in (`=y`). They cover APLIC and IMSIC
+interrupts, RISC-V ISA and SBI PMU support, the serial console, syscon reset,
+networking, debugfs and the [`/dev/mem` restrictions](#memory-map). A failure
+lists every missing, disabled or modular option.
+The pinned release is `7.3.4+deb13-riscv64`
 (`7.3.4-1~bpo13+1` from Debian 13 `trixie-backports`); the snapshot, package
 versions, and checksums are in the script. FROST runs this kernel unmodified,
 with its NIC and memory error drivers built as separate modules.
@@ -639,3 +656,28 @@ six firmware, kernel, device-tree and initramfs files before upload.
 This checks firmware and Linux use of high physical memory on
 QEMU. It does not exercise FROST's RTL, DDR controller, or NIC traffic above
 4 GiB.
+
+
+### Opt-in RVA23 user state
+
+The separate state bundle uses a scalar launcher with a version 2 manifest.
+Use `tests/rva23_linux.py build --suite rva23_u_state --libc musl --out DIR`
+inside the pinned environment. For glibc supply `--libc glibc --prefix PREFIX
+--sysroot ROOT` and a matching private root archive. Run
+`tests/rva23_qemu.py --manifest DIR/build.json --root BASE.cpio --image SHA256_ID
+--out PAIR` with Python 3. The musl archive is
+`linux/build-mmu/images/rootfs-frost.cpio`. The firmware comes from the same
+image directory. The host retains both child statuses, signals and independent
+deadline flags before checking either leg. Replay with
+`python3 tests/rva23_linux.py verify --suite rva23_u_state --manifest DIR/build.json
+--records PAIR/on/run.jsonl`. The other leg must remain alongside it.
+
+Each V-enabled cell runs policy, first use, runnable process handoffs and
+native signal checks. The observer arms PID-filtered tracing before waking
+the worker on a private shared futex. The disposable V-enabled QEMU boot
+also temporarily disables the tagged syscall ABI to check rejection, then
+restores it before the matrix. The V-disabled boot uses the same binaries and requires
+an exact first-word illegal instruction. The guest needs tracefs and a matching
+loader and library set. A paired emulator receipt covers only that staged root.
+Deployed roots require independent discovery and execution evidence. The
+default build and the version 1 execution bundle keep their original interface.

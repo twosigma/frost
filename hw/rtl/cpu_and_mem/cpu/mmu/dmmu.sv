@@ -295,35 +295,46 @@ module dmmu (
   assign s1c_rd0 = s1c_raw0;
   assign s1c_rd1 = s1c_raw1;
 
-  // Compare each way's 20-bit tag and 9-bit ASID in 3-bit kept chunks in
-  // parallel with per-way PMA and permission checks, so neither way lookup
-  // nor walk-request generation serializes through a way payload mux.
-  // The ASID chunks below cover exactly 9 bits. Simulation-only elaboration
-  // check, so the synthesized logic is unchanged.
+  // Compare each way's 20-bit tag and 9-bit ASID in parallel with per-way PMA
+  // and permission checks, so neither way lookup nor walk-request generation
+  // serializes through a way payload mux. Synthesis builds each 128-row way
+  // from two 64-row LUTRAM banks, so every read bit is a bank pair selected
+  // by the index MSB. One kept LUT selects and compares each bit; a 3-bit
+  // chunk took a chain of three. Six terms of up to six bits then feed one
+  // LUT per way hit. The global bit joins both ASID terms, since
+  // g || (a && b) == (g || a) && (g || b).
+  // The terms below cover exactly 20 tag and 9 ASID bits. Simulation-only
+  // elaboration check, so the synthesized logic is unchanged.
 `ifndef SYNTHESIS
-  if (riscv_pkg::AsidBits != 9) begin : gen_s1c_asid_width_check
-    initial $fatal(1, "dmmu: the S1 cache ASID compare is chunked for 9-bit ASIDs");
+  if (riscv_pkg::AsidBits != 9 || S1cTagBits != 20) begin : gen_s1c_cmp_width_check
+    initial $fatal(1, "dmmu: the S1 cache compare is split for 20-bit tags and 9-bit ASIDs");
   end
 `endif
-  (* keep = "true" *) logic [S1cWays-1:0][9:0] s1c_cmp_chunk;
-  (* keep = "true" *) logic [S1cWays-1:0] s1c_tag_lo_eq;
-  (* keep = "true" *) logic [S1cWays-1:0] s1c_hi_asid_ok;
-  logic [S1cWays-1:0] s1c_way_hit;
+  (* keep = "true" *) logic [S1cWays-1:0][S1cTagBits-1:0] s1c_tag_bit_eq;
+  (* keep = "true" *) logic [S1cWays-1:0][riscv_pkg::AsidBits-1:0] s1c_asid_bit_eq;
+  (* keep = "true" *) logic [S1cWays-1:0] s1c_way_g;
+  (* keep = "true" *) logic [S1cWays-1:0][1:0] s1c_valid_half;
+  (* keep = "true" *) logic [S1cWays-1:0][5:0] s1c_hit_term;
+  (* keep = "true" *) logic [S1cWays-1:0] s1c_way_hit;
+  (* keep = "true" *) logic [S1cWays-1:0] s1c_way_hit_ctl;
   logic s1c_hit;
   for (genvar w = 0; w < S1cWays; w++) begin : gen_s1c_cmp
     s1c_entry_t w_rd;
     assign w_rd = (w == 0) ? s1c_rd0 : s1c_rd1;
-    for (genvar c = 0; c < 6; c++) begin : gen_tag_chunk
-      assign s1c_cmp_chunk[w][c] = w_rd.tag[3*c+:3] == s1c_rtag[3*c+:3];
-    end
-    assign s1c_cmp_chunk[w][6] = w_rd.tag[19:18] == s1c_rtag[19:18];
-    for (genvar c = 0; c < 3; c++) begin : gen_asid_chunk
-      assign s1c_cmp_chunk[w][7+c] = w_rd.asid[3*c+:3] == i_asid[3*c+:3];
-    end
-    assign s1c_tag_lo_eq[w] = &s1c_cmp_chunk[w][5:0];
-    assign s1c_hi_asid_ok[w] = s1c_valid_q[w][s1c_ridx] && s1c_cmp_chunk[w][6] &&
-        (w_rd.g || (&s1c_cmp_chunk[w][9:7]));
-    assign s1c_way_hit[w] = s1c_tag_lo_eq[w] && s1c_hi_asid_ok[w];
+    assign s1c_tag_bit_eq[w] = ~(w_rd.tag ^ s1c_rtag);
+    assign s1c_asid_bit_eq[w] = ~(w_rd.asid ^ i_asid);
+    assign s1c_way_g[w] = w_rd.g;
+    assign s1c_hit_term[w][0] = &s1c_tag_bit_eq[w][5:0];
+    assign s1c_hit_term[w][1] = &s1c_tag_bit_eq[w][11:6];
+    assign s1c_hit_term[w][2] = &s1c_tag_bit_eq[w][17:12];
+    assign s1c_valid_half[w][0] = s1c_valid_q[w][{1'b0, s1c_ridx[S1cIdxBits-2:0]}];
+    assign s1c_valid_half[w][1] = s1c_valid_q[w][{1'b1, s1c_ridx[S1cIdxBits-2:0]}];
+    assign s1c_hit_term[w][3] = s1c_valid_half[w][s1c_ridx[S1cIdxBits-1]] &&
+        (&s1c_tag_bit_eq[w][19:18]);
+    assign s1c_hit_term[w][4] = s1c_way_g[w] || (&s1c_asid_bit_eq[w][4:0]);
+    assign s1c_hit_term[w][5] = s1c_way_g[w] || (&s1c_asid_bit_eq[w][8:5]);
+    assign s1c_way_hit[w] = &s1c_hit_term[w];
+    assign s1c_way_hit_ctl[w] = &s1c_hit_term[w];
   end
   assign s1c_hit = |s1c_way_hit;
 
@@ -363,12 +374,15 @@ module dmmu (
     leaf_pma_ok = atomic_page || (device_page && !s1_q.atomic);
   endfunction
 
+  // S2's MMIO bit reads each way's device, permission and high-PPN verdicts
+  // directly (s2_mmio_way); s1c_way_mmio serves the resolution reference.
   logic [S1cWays-1:0] s1c_way_unc;
-  logic [S1cWays-1:0] s1c_way_device;
+  (* keep = "true" *) logic [S1cWays-1:0] s1c_way_device;
   logic [S1cWays-1:0] s1c_way_atomic;
-  logic [S1cWays-1:0] s1c_way_perm_ok;
+  (* keep = "true" *) logic [S1cWays-1:0] s1c_way_perm_ok;
+  (* keep = "true" *) logic [S1cWays-1:0] s1c_way_hi;
   (* keep = "true" *) logic [S1cWays-1:0] s1c_way_clean;
-  (* keep = "true" *) logic [S1cWays-1:0] s1c_way_mmio;
+  logic [S1cWays-1:0] s1c_way_mmio;
   (* keep = "true" *) logic [S1cWays-1:0][1:0] s1c_way_fault;
   for (genvar w = 0; w < S1cWays; w++) begin : gen_s1c_verdict
     s1c_entry_t w_rd;
@@ -385,6 +399,7 @@ module dmmu (
     )));
     assign s1c_way_atomic[w] = !s1c_way_unc[w] && riscv_pkg::pma_atomic_ok(w_pa);
     assign s1c_way_perm_ok[w] = leaf_perm_ok(w_rd.r, w_rd.w, w_rd.x, w_rd.u, w_rd.d);
+    assign s1c_way_hi[w] = w_rd.hi_nonzero;
     assign s1c_way_clean[w] = s1c_way_perm_ok[w] && !w_rd.hi_nonzero && leaf_pma_ok(
         s1c_way_atomic[w], s1c_way_device[w]
     );
@@ -536,8 +551,8 @@ module dmmu (
   // ---------------------------------------------------------------------------
   // While S1 holds an unresolved op, one more op may issue into the S0 skid
   // behind it. On a run of hits S1 hands its op to S2 every cycle and new ops
-  // load S1 directly, with the skid empty. Combine the four level-2 S1 cache
-  // match terms directly in the final gate for s1_move and s1_can_load.
+  // load S1 directly, with the skid empty. The two S1 cache way hits join
+  // s1_move and s1_can_load directly in their final gates.
   (* keep = "true" *)logic s1_live;
   (* keep = "true" *)logic s1_move_no_s1c;
   (* keep = "true" *)logic s1_can_load_early;
@@ -547,14 +562,10 @@ module dmmu (
 
   logic s1_resolved, s1_move;
   assign s1_resolved = s1_valid_q && resolve_now;
-  assign s1_move = s1_move_no_s1c || (s1_live &&
-      ((s1c_tag_lo_eq[0] && s1c_hi_asid_ok[0]) ||
-       (s1c_tag_lo_eq[1] && s1c_hi_asid_ok[1])));
+  assign s1_move = s1_move_no_s1c || (s1_live && (s1c_way_hit_ctl[0] || s1c_way_hit_ctl[1]));
 
   logic s1_can_load;
-  assign s1_can_load = s1_can_load_early || tlb_hit[0] ||
-      (s1c_tag_lo_eq[0] && s1c_hi_asid_ok[0]) ||
-      (s1c_tag_lo_eq[1] && s1c_hi_asid_ok[1]);
+  assign s1_can_load = s1_can_load_early || tlb_hit[0] || s1c_way_hit_ctl[0] || s1c_way_hit_ctl[1];
 
   // ---------------------------------------------------------------------------
   // Match the issue operands against the resident DTLB entries.
@@ -839,25 +850,30 @@ module dmmu (
   logic s2_needs_sq_q, s2_is_sc_q, s2_is_cmo_q;
   logic [riscv_pkg::XLEN-1:0] s2_store_data_q, s2_amo_rs2_q;
 
-  // Compute S2's next MMIO bit for both tlb_is_mmio values and select last,
-  // for timing. Hold the bit when no operation resolves.
-  (* keep = "true" *) logic [1:0] s2_mmio_cases;
+  // Compute S2's next MMIO bit with the late lookups selected last, for
+  // timing. The bit without a DTLB or S1 cache hit and each way's verdict
+  // are prepared first, the S1 cache way hits choose among them, and a DTLB
+  // hit overrides. A noncanonical or misaligned op resolves non-MMIO, a
+  // matching walk response with its verdict, and S2 holds the bit when no
+  // operation resolves.
+  logic s2_mmio_live, s2_mmio_ok, s2_mmio_ok_nonatomic;
+  assign s2_mmio_live = s1_valid_q && !s1_noncanonical;
+  assign s2_mmio_ok = s2_mmio_live && !(i_trap_misaligned && s1_misaligned);
+  assign s2_mmio_ok_nonatomic = s2_mmio_ok && !s1_q.atomic;
+  (* keep = "true" *) logic s2_mmio_miss;
+  (* keep = "true" *) logic [S1cWays-1:0] s2_mmio_way;
+  (* keep = "true" *) logic s2_mmio_s1c;
   (* keep = "true" *) logic s2_mmio_next;
-  for (genvar mmio = 0; mmio < 2; mmio++) begin : gen_s2_mmio_cases
-    logic resolved_mmio;
-    always_comb begin
-      resolved_mmio = riscv_pkg::pma_device_quadrant(s1_q.va);
-      if (s1_valid_q) begin
-        if (i_trap_misaligned && s1_misaligned) resolved_mmio = 1'b0;
-        else if (s1_noncanonical) resolved_mmio = 1'b0;
-        else if (tlb_hit[0]) resolved_mmio = (mmio != 0);
-        else if (s1c_hit) resolved_mmio = s1c_is_mmio;
-        else if (walk_resp_for_s1) resolved_mmio = walk_is_mmio;
-      end
-    end
-    assign s2_mmio_cases[mmio] = s1_resolved ? resolved_mmio : s2_is_mmio_q;
+  assign s2_mmio_miss = (s1_valid_q && s1_noncanonical) ? 1'b0 :
+      (s2_mmio_live && walk_resp_for_s1) ? (s2_mmio_ok && walk_is_mmio) : s2_is_mmio_q;
+  for (genvar w = 0; w < S1cWays; w++) begin : gen_s2_mmio_way
+    // s2_mmio_ok && s1c_way_mmio[w], from the way's verdicts in one step.
+    assign s2_mmio_way[w] = s2_mmio_live ? (s2_mmio_ok_nonatomic && s1c_way_perm_ok[w] &&
+        !s1c_way_hi[w] && s1c_way_device[w]) : s2_mmio_miss;
   end
-  assign s2_mmio_next = tlb_is_mmio ? s2_mmio_cases[1] : s2_mmio_cases[0];
+  assign s2_mmio_s1c = s1c_way_hit_ctl[0] ? s2_mmio_way[0] :
+      (s1c_way_hit_ctl[1] ? s2_mmio_way[1] : s2_mmio_miss);
+  assign s2_mmio_next = (s2_mmio_live && tlb_hit[0]) ? (s2_mmio_ok && tlb_is_mmio) : s2_mmio_s1c;
 
   // The TLB verdicts (hit, permission, high PPN, atomic and device page)
   // arrive together after VPN matching and winner selection. The fault
@@ -1051,7 +1067,8 @@ module dmmu (
   assign s1_walk_eligible = s1_valid_q &&
       !s1_noncanonical && !walk_resp_for_s1 && !s1_walk_asked_q &&
       !s1_killed && !i_tlb_invalidate;
-  assign o_walk_req_valid = s1_walk_eligible && !tlb_hit[0] && !s1c_hit;
+  assign o_walk_req_valid = s1_walk_eligible && !tlb_hit[0] &&
+      !(s1c_way_hit_ctl[0] || s1c_way_hit_ctl[1]);
   assign o_walk_vpn = s1_q.va[38:12];
   assign o_walk_hold = s1_valid_q && !s1_walk_asked_q;
 

@@ -1,0 +1,1158 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Freeze inputs, verify ordered declarations and build the two scalar projections."""
+
+import difflib
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+
+from .variants import PERIOD, Case, Features, require
+
+HERE = Path(__file__).resolve().parent
+NARROW = [
+    "hw/rtl/cpu_and_mem/" + name
+    for name in (
+        "cpu/riscv_pkg.sv",
+        "cpu/mmu/dtlb.sv",
+        "cpu/mmu/immu.sv",
+        "imem_predecode_line.sv",
+        "fetch_provider.sv",
+    )
+]
+CLOCKS = {
+    "i_clk": "sys",
+    "i_cpu_clk": "core",
+    "i_clk_div4": "prog",
+    "i_dtm_bscan_tck": "tck",
+    "i_nic_tx_clk": "tx",
+    "i_nic_rx_clk": "rx",
+    "i_free_clk": "free",
+    "i_pcs_clk": "pcs",
+}
+DATA_COUNTS = (
+    (),
+    (31, 40, 735, 1033),
+    (86, 99, 2404, 1396),
+    (43, 46, 1867, 2361),
+    (34, 51, 1046, 1223),
+    (126, 158, 4661, 3377),
+    (56, 41, 750, 711),
+    (48, 36, 886, 830),
+)
+BUILD = dict(
+    part="xcux35-vsva1365-3-e",
+    release="2025.2",
+    build=6299465,
+    threads=2,
+    mode="out_of_context",
+    flatten="rebuilt",
+    synth="AlternateRoutability",
+    opt="Explore",
+)
+
+
+def digest(data):
+    """Return the SHA-256 digest of exact bytes."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def canonical(value):
+    """Use one encoding for content keys and stored JSON."""
+    return (
+        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
+    ).encode()
+
+
+def read_json(path):
+    """Reject duplicate fields, including nested ones."""
+
+    def unique(pairs):
+        require(len(dict(pairs)) == len(pairs), "duplicate JSON key")
+        return dict(pairs)
+
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def local(root, name):
+    """Reject absolute, aliased and escaping input paths, including symlinks."""
+    require(
+        re.fullmatch(r"[\w./+-]+", name, re.ASCII)
+        and name == str(Path(name))
+        and not Path(name).is_absolute()
+        and ".." not in Path(name).parts,
+        name,
+    )
+    path = root / name
+    require(path.resolve() == path and path.is_file(), f"unsafe or missing {path}")
+    return path
+
+
+def bare(text):
+    """Strip comments without joining adjacent tokens."""
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+
+
+def headers(files):
+    """Normalize full module declarations, retaining bound order and signedness."""
+    result = {}
+    for name, body in files.items():
+        if name.endswith(".sv"):
+            for match in re.finditer(r"\bmodule\s+(\w+)\b[^;]*;", bare(body)):
+                module = match[1]
+                require(module not in result, f"duplicate module {module}")
+                result[module] = (name, " ".join(match[0].split()))
+    return result
+
+
+def filelist(root, h):
+    """Mirror the frontend order and retain all contributing lists and includes."""
+    sources = []
+    includes = []
+    seen = {}
+    active = set()
+
+    def read(name):
+        if name not in seen:
+            seen[name] = local(root, name).read_text()
+        return seen[name]
+
+    def visit(name):
+        require(name not in active, f"recursive filelist {name}")
+        active.add(name)
+        for raw in read(name).splitlines():
+            line = raw.split("//")[0].split("#")[0].strip()
+            if not line:
+                continue
+            if line.startswith("-f "):
+                rel = line[3:].strip()
+                visit(
+                    rel[8:]
+                    if rel.startswith("$(ROOT)/")
+                    else str(Path(name).parent / rel)
+                )
+                continue
+            inc = line.startswith("+incdir+")
+            rel = line.removeprefix("+incdir+").removeprefix("$(ROOT)/")
+            require(
+                rel.startswith(("hw/rtl/", "hw/sim/")) and (inc or rel.endswith(".sv")),
+                rel,
+            )
+            entries = includes if inc else sources
+            if rel not in entries:
+                entries.append(rel)
+        active.remove(name)
+
+    if h == 1:
+        sources.extend(NARROW)
+    else:
+        visit("hw/rtl/frost.f" if h == 7 else "hw/rtl/cpu_top/cpu_top.f")
+        require(includes == ["hw/rtl/lib/cache"], "include order")
+
+    def include(name):
+        active = [True]
+        macros = {
+            "SYNTHESIS",
+            "FROST_XILINX_PRIMS",
+            "FROST_VIVADO_SYNTH",
+            "FROST_DDR_CAPACITY_LOG2_BYTES",
+        }
+        for command, inc in re.findall(
+            r'(?m)^\s*\x60(ifdef|ifndef|else|endif|elsif|define|include)\b[ \t]*"?([\w.]*)',
+            bare(read(name)),
+        ):
+            if command in ("ifdef", "ifndef"):
+                active.append((inc in macros) == (command == "ifdef"))
+            elif command == "else":
+                active[-1] = not active[-1]
+            elif command == "elsif":
+                active[-1] = inc in macros
+            elif command == "endif":
+                active.pop()
+            elif command == "define" and all(active):
+                macros.add(inc)
+            if command != "include" or not all(active):
+                continue
+            choices = {
+                str(d / inc)
+                for d in (Path(name).parent, *map(Path, includes))
+                if (root / d / inc).is_file()
+            }
+            require(len(choices) == 1, f"unresolved include {inc}")
+            child = choices.pop()
+            if child not in seen:
+                include(child)
+
+    for name in sources:
+        include(name)
+    return sources, includes, seen
+
+
+def capabilities(root):
+    """Inspect the complete receiver even if a short view excludes a dependency."""
+    sources, _, files = filelist(root, 7)
+    modules = headers(files)
+
+    def body(module):
+        return bare(files[modules[module][0]])
+
+    def param(module, key):
+        return bool(
+            re.search(r"\bparameter\b[^,]*\b" + key + r"\s*=", modules[module][1])
+        )
+
+    f = Features(
+        param("immu", "FETCH_PAGE_KEYS"),
+        param("vec_vmu", "ANY_FREE"),
+        "PairBranchFallthrough" in files[NARROW[0]],
+        param("coherence_l1d", "PROBE_FILTER"),
+        param("coherence_l1d", "WRITE_OVERLAP"),
+        "cdc_reset_hold" in modules,
+        "gen_sq_exclusion" in body("load_queue")
+        and ".i_sq_exclude_enable(lq_wbuf_empty)" in body("tomasulo_wrapper"),
+    )
+    for owner in ("platform_top", "cpu_top", "frost_cluster_memory"):
+        require(param(owner, "L2_VECTOR_PREFETCH_INFLIGHT") == f.has_vector, owner)
+    require(("coherence_l1d_page_filter" in modules) == f.has_filter, "filter list")
+    require(("cdc_reset_hold" in body("soc_top")) == f.has_reset_hold, "reset list")
+    require(
+        re.search(
+            r"\bImemSidebandWidth\s*=\s*" + ("86" if f.has_pairing else "80") + r"\s*;",
+            files[NARROW[0]],
+        ),
+        "sideband width",
+    )
+    if f.has_filter:
+        idx = sources.index("hw/rtl/lib/cache/coherence_l1d.sv")
+        require(
+            [Path(p).stem for p in sources[idx - 2 : idx]]
+            == ["coherence_read_stream", "coherence_l1d_page_filter"],
+            "filter order",
+        )
+    return f, modules, files
+
+
+def check_lock(root, lock):
+    """Compare every reviewed header, package, list projection and shell."""
+    f, modules, files = capabilities(root)
+    records = {}
+    for module, (path, header) in modules.items():
+        records[module] = (path, digest(header.encode()))
+    for path, body in files.items():
+        if path.endswith("_pkg.sv") or path.endswith(".svh"):
+            records["@" + path] = (path, digest(" ".join(bare(body).split()).encode()))
+    for h in (1, 2, 7):
+        src, inc, _ = filelist(root, h)
+        records[f"@list{h}"] = ("-", digest(canonical([src, inc])))
+    for pattern in ("templates/*.sv.in", "lint/*.sv.in"):
+        for path in HERE.glob(pattern):
+            records["@" + path.stem] = (
+                str(path.relative_to(HERE)),
+                digest(path.read_bytes()),
+            )
+    if lock:
+        allowed = {}
+        for line in lock.read_text().splitlines():
+            module, path, *hashes = line.split()
+            require(module not in allowed and hashes, module)
+            allowed[module] = (path, hashes)
+        for module, (path, sha) in records.items():
+            require(
+                module in allowed
+                and path == allowed[module][0]
+                and sha in allowed[module][1],
+                f"review interface {module} in {path}",
+            )
+        for module in allowed.keys() - records.keys():
+            require(
+                module in ("cdc_reset_hold", "coherence_l1d_page_filter"),
+                f"missing interface {module}",
+            )
+    return f, modules, records
+
+
+def preprocess(template, defines):
+    """Select only the Boolean branches used by these templates."""
+    active = [True]
+    output = []
+    for line in template.splitlines():
+        if line.lstrip().startswith(chr(96)):
+            command, *args = line.strip()[1:].split()
+            if command in ("ifdef", "ifndef"):
+                require(len(args) == 1 and args[0].startswith("OOC_"), line)
+                active.append((args[0] in defines) == (command == "ifdef"))
+            elif command == "else" and len(active) > 1:
+                active[-1] = not active[-1]
+            elif command == "endif" and len(active) > 1:
+                active.pop()
+            else:
+                raise ValueError(line)
+        elif all(active):
+            output.append(line)
+    require(len(active) == 1, "unterminated branch")
+    return "\n".join(output) + "\n"
+
+
+def expected_counts(c, f):
+    """Independent non-clock name and packed bit counts."""
+    ni, no, bi, bo = DATA_COUNTS[c.h]
+    if c.trap:
+        ni += 1
+        no -= 1
+        bi += 1
+        bo -= 4
+    if f.has_pairing:
+        bi += 12 * (c.h in (2, 5))
+        bo += 12 * (c.h == 1)
+    if c.h == 7:
+        ni += c.por + 9 * c.dual
+        no += 8 * c.dual
+        bi += c.por + 50 * c.dual
+        bo += 73 * c.dual + 2 * (c.ddr == 31)
+    return ni, no, bi - 192 * c.strict - 256 * (c.beat == 32), bo - 288 * (c.beat == 32)
+
+
+def domain(name):
+    """Derive the required clock independently of the sample process."""
+    if name.startswith(("i_dtm_bscan", "o_dtm_bscan")):
+        return "tck"
+    if name.startswith(("i_instr_mem_", "i_nic_1g_phy_diag_")):
+        return "prog"
+    if name in (
+        "i_nic_tx_clk_ok",
+        "i_nic_rx_clk_ok",
+        "i_nic_phy_status",
+        "i_power_on_rst",
+        "i_nic_1g_cdr_lock",
+    ):
+        return "free"
+    if name.startswith(("i_nic_1g_rx_", "o_nic_1g_tx_", "i_nic_1g_clk_ok")):
+        return "pcs"
+    if name.startswith("o_nic_tx_raw_"):
+        return "tx"
+    if name.startswith("i_nic_rx_"):
+        return "rx"
+    return "sys"
+
+
+def ports(c, f, text):
+    """Match every selected ANSI data name to a single unconditional sample."""
+    header = text.split(";", 1)[0]
+    declarations = re.findall(
+        r"(?m)^\s*(input|output)\s+(.+?)\s+(\w+)\s*,?\s*$", header.rsplit(")", 1)[0]
+    )
+    clocks = {"i_clk"}
+    if c.h == 7:
+        clocks.update(("i_free_clk", "i_dtm_bscan_tck", "i_nic_tx_clk", "i_nic_rx_clk"))
+    if c.split:
+        clocks.add("i_cpu_clk")
+    if c.dual:
+        clocks.add("i_pcs_clk")
+    require(
+        {n for d, t, n in declarations if n in CLOCKS and d == "input" and t == "logic"}
+        == clocks,
+        "clock ports",
+    )
+    samples = {}
+    for edge, clk, block, statement in re.findall(
+        r"always_ff\s*@\((pos|neg)edge (\w+)\)\s*(?:begin\b(.*?)\bend\b|([^;]+;))",
+        text,
+        re.S,
+    ):
+        for line in (block or statement).strip().splitlines():
+            match = re.fullmatch(r"([io]_\w+)_q <= (\w+);", line.strip())
+            if match:
+                name, rhs = match.groups()
+                require(
+                    name not in samples
+                    and rhs == name + ("_d" if name.startswith("o_") else ""),
+                    name,
+                )
+                samples[name] = (CLOCKS[clk], edge)
+    result = {}
+    for direction, typ, name in declarations:
+        if name in clocks:
+            continue
+        edge = "neg" if name.startswith("o_dtm_bscan_tdo_") else "pos"
+        clock = domain(name)
+        require(
+            name not in result and samples.get(name) == (clock, edge),
+            f"sample {name} {samples.get(name)}",
+        )
+        require(
+            text.count(
+                f'(* dont_touch = "true", shreg_extract = "no" *) {typ} {name}_q;'
+            )
+            == 1,
+            name,
+        )
+        require(len(re.findall(rf"\b{name}_q <=", text)) == 1, name)
+        if direction == "output":
+            require(text.count(f"assign {name} = {name}_q;") == 1, name)
+        result[name] = (direction, clock, edge, typ)
+    require(samples.keys() == result.keys(), "sample set")
+    require(
+        tuple(sum(v[0] == d for v in result.values()) for d in ("input", "output"))
+        == expected_counts(c, f)[:2],
+        "port totals",
+    )
+    if c.h == 1:
+        require(
+            re.findall(r"\.o_instr_valid_next\((.*?)\)", text)
+            == ["o_u_instr_valid_next_d", "o_c_instr_valid_next_d"],
+            "next observation",
+        )
+    return result
+
+
+def associations(c, modules, text):
+    """Compare ordered direct associations against actual production declarations."""
+    result = {}
+    for module, params, inst, pins in re.findall(
+        r"(?ms)^  (\w+) #\((.*?)\)\s+(\w+)\s*\((.*?)\);", text
+    ):
+        if module == "BUFGCE_DIV":
+            require(
+                inst == "prog_buf"
+                and ".BUFGCE_DIVIDE(4)" in params
+                and ".CE(1'b1), .CLR(1'b0)" in pins,
+                inst,
+            )
+            continue
+        declaration = modules[module][1]
+        want = re.findall(
+            r"\b(?:input|output|inout)\b[^,;]*?\s([io]_\w+)\b", declaration
+        )
+        actual = re.findall(r"(?m)^\s*,?\s*\.(\w+)\(", pins)
+        settings = re.findall(r"(?m)^\s*,?\s*\.(\w+)\(", params)
+        require(
+            want == actual, (module, len(want), len(actual), set(want) ^ set(actual))
+        )
+        require(
+            len(settings) == len(set(settings))
+            and all(re.search(r"\b" + s + r"\s*=", declaration) for s in settings),
+            module,
+        )
+        require(inst not in result, inst)
+        result[inst] = dict(
+            module=module,
+            parameters=settings,
+            ports=actual,
+            opens=re.findall(r"\.(\w+)\(\)", pins),
+            bindings=digest((params + pins).encode()),
+        )
+    require(
+        sum(len(v["ports"]) for v in result.values())
+        == (0, 122, 192, 92, 88, 339, 99, 201)[c.h],
+        "direct ports",
+    )
+    return result
+
+
+def render(c, f, modules):
+    """Derive sampler and association ledgers from the selected wrapper branch."""
+    defines, params = c.flags(f)
+    path = HERE / "templates" / (c.top + ".sv.in")
+    template = path.read_text()
+    require(template.count("@CLK_FREQ_HZ@") == int(c.h == 7), "clock placeholder")
+    text = template.replace("@CLK_FREQ_HZ@", str(c.frequency))
+    selected = preprocess(text, defines)
+    return (
+        text,
+        ports(c, f, selected),
+        associations(c, modules, selected),
+        defines,
+        params,
+    )
+
+
+def stage(root, out, c, f, modules):
+    """Stage ordered immutable inputs and record the exact external edit ledger."""
+    src, inc, files = filelist(root, c.h)
+    text, banks, instances, defines, params = render(c, f, modules)
+    edits = {}
+    for name, before in files.items():
+        path = out / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        after = c.edit(path.name, before)
+        if before != after:
+            edits[name] = dict(
+                before=digest(before.encode()),
+                after=digest(after.encode()),
+                diff="".join(
+                    difflib.unified_diff(
+                        before.splitlines(True), after.splitlines(True), name, name
+                    )
+                ),
+            )
+        require(not path.exists(), name)
+        path.write_text(after)
+    expected = {
+        file
+        for file, requested in (
+            ("if_stage.sv", c.keys is not None and c.h != 1),
+            ("vec_unit.sv", c.any_free is not None),
+            ("riscv_pkg.sv", c.pairing == 0),
+            ("coherent_hart_cache.sv", c.overlap == 0),
+        )
+        if requested
+    }
+    require({Path(p).name for p in edits} == expected, "unapplied staged edit")
+    wrapper = f"rtl/{c.top}.sv"
+    (out / "rtl").mkdir()
+    (out / wrapper).write_text(text)
+    return dict(
+        sources=src + [wrapper],
+        incdirs=inc,
+        defines=defines,
+        generics=[f"{k}={v}" for k, v in params.items()],
+        ports=[f"{d} {name} {clk} {e}" for name, (d, clk, e, _) in banks.items()],
+        instances=instances,
+        edits=edits,
+        counts=list(expected_counts(c, f)),
+        wrapper=digest(text.encode()),
+    )
+
+
+def owner_checks(c, f, plan):
+    """Make lint-only constant checks bound in the actual consuming modules."""
+    eff = c.effective(f)
+    checks = {c.top: {"riscv_pkg::ImemSidebandWidth": eff["sideband"]}}
+    for d, total in zip(("input", "output"), plan["counts"][2:], strict=True):
+        names = [row.split()[1] for row in plan["ports"] if row.startswith(d + " ")]
+        checks[c.top]["+".join(f"$bits({n})" for n in names)] = total
+    if f.has_pairing:
+        checks[c.top]["riscv_pkg::PairBranchFallthrough"] = int(c.pairing != 0)
+    if c.h != 6 and f.has_keys:
+        checks["immu"] = dict(
+            FETCH_PAGE_KEYS=eff["keys"], TwoKeys=int(eff["keys"] == 2)
+        )
+    if c.h != 1:
+        checks["vec_unit"] = dict(VLEN=c.width, CACHED_TIER_EN=c.cached_tier)
+        if f.has_vector:
+            checks["vec_vmu"] = dict(ANY_FREE=eff["any_free"])
+    if c.h in (1, 3, 4, 7):
+        checks["fetch_provider"] = {
+            "LINE_BYTES == (CACHED_PROVIDER ? 32 : "
+            + ("8" if c.strict else "32")
+            + ")": 1,
+            "ENABLE_RESPONSE_ERRORS": 1,
+            "LINE_ID_BITS == (CACHED_PROVIDER ? 4 : 1)": 1,
+        }
+    if c.h in (3, 4, 7):
+        checks["frost_hart"] = dict(
+            NormalFetchBytes=8 if c.strict else 32, L1D_NUM_MSHR=c.misses
+        )
+        cache = checks["coherence_l1d"] = dict(MISSES=c.misses, Multi=int(c.misses > 1))
+        if f.has_overlap:
+            cache.update(
+                WRITE_OVERLAP=eff["overlap"],
+                Overlap=int(c.misses > 1 and eff["overlap"]),
+            )
+        if f.has_filter:
+            cache.update(
+                PROBE_FILTER=eff["probe"],
+                ProbeFilter=int(eff["probe"] > 0),
+                ProbeFilterActive=int(eff["probe"] == 2),
+            )
+    if c.h in (4, 5, 7):
+        agent = checks["coherence_prefetch_agent"] = dict(MAX_INFLIGHT=3, IF_INFLIGHT=1)
+        if f.has_vector:
+            agent.update(
+                VECTOR_INFLIGHT=eff["fill"],
+                VECTOR_CROSS_PAGE=eff["cross"],
+                VECTOR_INTERVAL=15,
+                RETURN_WINDOW=8,
+            )
+    if c.h in (4, 7):
+        checks["cpu_top"] = dict(
+            RESET_LEAVES=1,
+            RESET_NEXT=1,
+            RESET_ASYNC=int(c.split),
+            NORMAL_MEMORY_WRITER=int(c.dual),
+        )
+    if c.h == 7:
+        checks[c.top]["SeparateCpu"] = int(c.split)
+        checks["platform_top"] = dict(
+            CLK_FREQ_HZ=c.frequency,
+            ASYNC_CPU_CLOCK=int(c.split),
+            POWER_ON_RESET_ENABLE=int(c.por),
+            ENABLE_1G_ETH=int(c.dual),
+        )
+        checks["soc_top"] = dict(CLK_FREQ_HZ=c.frequency)
+        checks["nic_engine"] = dict(TICK_DEFAULT=c.frequency // 1000000)
+        checks["BUFGCE_DIV"] = dict(BUFGCE_DIVIDE=4)
+    return checks
+
+
+def probe_source(checks):
+    """Use Slang elaboration to check values without introducing native probes."""
+    result = []
+    for i, (owner, settings) in enumerate(checks.items()):
+        for j, (expr, want) in enumerate(settings.items()):
+            name = f"ooc_check_{i}_{j}"
+            field = expr if len(expr) < 64 else f"packed_total_{j}"
+            result.extend(
+                [
+                    f"module {name} #(parameter int ACTUAL=0) ();",
+                    f'  if (ACTUAL !== {want}) $error("EFFECTIVE_OWNER_MISMATCH {owner}.{field} requested {want}, effective %0d", ACTUAL);',
+                    "endmodule",
+                    f"bind {owner} {name} #(.ACTUAL({expr})) u_{name} ();",
+                ]
+            )
+    if "immu" in checks:
+        # Resolve the branch and saved fields through the actual bound owner.
+        # An absent or renamed active branch must fail elaboration too.
+        result.append("""
+module ooc_window_owner #(parameter bit ENABLE = 0) ();
+  if (ENABLE) begin
+    wire state_used = ^{immu.gen_saved_window.reusable_q, immu.saved_q.vpn,
+                        immu.saved_q.ppn0, immu.saved_q.ppn1,
+                        immu.saved_valid_q, immu.saved_mru_q};
+  end
+endmodule
+bind immu ooc_window_owner #(.ENABLE(TwoKeys)) u_ooc_window_owner ();
+""")
+    return "\n".join(result) + "\n"
+
+
+STEMS = dict(
+    cold=28,
+    frontend_hot=4,
+    compressed=4,
+    sideband=80,
+    is_compressed_lo=1,
+    is_compressed_hi=1,
+    even_local_pair_valid=1,
+    pairable_native_lo=1,
+    pairable_compressed_hi=1,
+    pairable_native_hi=1,
+    slot2_start_valid_lo=1,
+)
+
+
+def memory(path, width, limit):
+    """Check addresses, row widths, zero high padding and overlap."""
+    cursor = 0
+    words = {}
+    for word in bare(path.read_text()).split():
+        if word.startswith("@"):
+            require(re.fullmatch(r"@[0-9a-fA-F]{1,8}", word), path)
+            cursor = int(word[1:], 16)
+            require(cursor < limit, path)
+            continue
+        require(
+            re.fullmatch(r"[0-9a-fA-F]+", word)
+            and len(word) == (width + 3) // 4
+            and int(word, 16) < 1 << width,
+            f"width {path}",
+        )
+        require(cursor < limit and cursor not in words, f"address {path}")
+        words[cursor] = int(word, 16)
+        cursor += 1
+    require(words, path)
+    return words
+
+
+def verify_program(elf, image):
+    """Reproduce the low memory words from the pinned little-endian RISC-V ELF."""
+    raw = elf.read_bytes()
+    require(
+        raw[:6] == b"\x7fELF\x02\x01" and raw[18:20] == b"\xf3\x00",
+        "ELF class, endian or target",
+    )
+    tool = os.environ.get("RISCV_PREFIX", "riscv64-linux-") + "objcopy"
+    with tempfile.TemporaryDirectory(prefix="ooc-elf-") as folder:
+        path = Path(folder) / "words"
+        subprocess.run(
+            [
+                tool,
+                "-O",
+                "verilog",
+                "--verilog-data-width",
+                "4",
+                "-R",
+                ".comment",
+                "-R",
+                ".note.gnu.build-id",
+                elf,
+                path,
+            ],
+            check=True,
+        )
+        words = memory(path, 32, 1 << 30)
+    # DDR sections begin at byte address 0x80000000. No other overflow
+    # may be silently clipped from the low memory image.
+    low = {i: v for i, v in words.items() if i < 0x80000000 // 4}
+    require(low == memory(image, 32, 65536), "ELF program mismatch")
+    return digest(raw)
+
+
+def images(root, folder, out, width):
+    """Reconstruct every parity row with the receiver's own generation recipe."""
+    require(folder is not None, "--mem required for h7")
+    folder = folder.resolve()
+    words = memory(local(folder, "sw.mem"), 32, 65536)
+    doubles = memory(local(folder, "sw64.mem"), 64, 32768)
+    packed = {}
+    for addr, word in words.items():
+        index = addr // 2
+        packed[index] = packed.get(index, 0) | (word << (32 * (addr % 2)))
+    require(packed == doubles, "memory byte order")
+    names = ["sw.mem", "sw64.mem"]
+    with tempfile.TemporaryDirectory(prefix="ooc-images-") as temp:
+        generator = local(root, "sw/common/generate_imem_predecode_init.py")
+        cmd = [
+            sys.executable,
+            "-B",
+            str(generator),
+            str(folder / "sw.mem"),
+            "--depth-words",
+            "32768",
+            "--image-words",
+            "65536",
+        ]
+        for stem in STEMS:
+            for parity in ("even", "odd"):
+                name = f"sw_imem_{parity}_{stem}.mem"
+                names.append(name)
+                cmd.extend(
+                    [f"--{parity}-{stem.replace('_', '-')}", str(Path(temp) / name)]
+                )
+                memory(
+                    local(folder, name),
+                    width if stem == "sideband" else STEMS[stem],
+                    16384,
+                )
+        subprocess.run(cmd, check=True, cwd=temp)
+        for name in names[2:]:
+            require(
+                (Path(temp) / name).read_bytes() == (folder / name).read_bytes(),
+                f"image reconstruction {name}",
+            )
+    for name in names:
+        shutil.copyfile(local(folder, name), out / name)
+    return names
+
+
+def identity(root, revision):
+    """Bind the clean source tree and ordered parents to an explicit full object ID."""
+    require(re.fullmatch("[0-9a-f]{40}", revision or ""), "full revision")
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(root), *args], text=True
+        ).strip()
+
+    require(git("rev-parse", "HEAD") == revision, "HEAD differs")
+    require(
+        not git(
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            "hw",
+            "fpga/build",
+            "sw/common",
+            "tests/slang",
+            "tests/slang_frontend.py",
+        ),
+        "dirty inputs",
+    )
+    return dict(
+        revision=revision,
+        tree=git("rev-parse", "HEAD^{tree}"),
+        parents=git("show", "-s", "--format=%P", revision).split(),
+    )
+
+
+def hashes(root, paths):
+    """Bind exact bytes, never a path alias or a timestamp."""
+    return {name: digest(local(root, name).read_bytes()) for name in sorted(paths)}
+
+
+def lines(values):
+    """Encode ordered scalars with one LF per record, including the final one."""
+    return "".join(
+        str(int(v) if isinstance(v, bool) else v) + "\n" for v in values
+    ).encode()
+
+
+def projections(case, action):
+    """Regenerate all Tcl data from the approved typed input."""
+    c = Case(**case["shape"])
+    f = Features(**case["capabilities"])
+    eff = c.effective(f)
+    defines, params = c.flags(f)
+    plan = case["plan"]
+    require(
+        case["build"] == BUILD
+        and case["format"] == 2
+        and case["top"] == c.top
+        and case["effective"] == eff
+        and case["period"] == PERIOD[c.div],
+        "case projection",
+    )
+    require(
+        asdict(c) == case["shape"] and asdict(f) == case["capabilities"],
+        "missing fields",
+    )
+    require(
+        plan["defines"] == defines
+        and plan["generics"] == [f"{k}={v}" for k, v in params.items()],
+        "flags",
+    )
+    require(
+        plan["counts"] == list(expected_counts(c, f))
+        and plan["sources"][-1] == f"rtl/{c.top}.sv",
+        "shell projection",
+    )
+    require(action in ("discover", "verify"), "action")
+    settings = [2, c.h, c.top, c.split, c.dual, c.por, c.div, f.has_reset_hold]
+    values = {
+        **asdict(c),
+        **asdict(f),
+        **{"effective_" + k: v for k, v in eff.items()},
+        "period": PERIOD[c.div],
+    }
+    scalars = [
+        f"{k} {int(v) if type(v) is bool else 'default' if v is None else v}"
+        for k, v in values.items()
+    ]
+    return dict(
+        settings=settings,
+        action=[action],
+        variant=scalars,
+        **{
+            k: plan[k]
+            for k in ("ports", "defines", "generics", "incdirs", "sources", "images")
+        },
+    )
+
+
+def freeze(out, case, action, extra=(), discovery=None):
+    """Write an immutable plan and print the digest for independent approval."""
+    (out / "variant.json").write_bytes(canonical(case))
+    for name, values in projections(case, action).items():
+        (out / name).write_bytes(lines(values))
+    names = [str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()]
+    manifest = dict(
+        format=2,
+        action=action,
+        case=digest(canonical(case)),
+        files=hashes(out, names),
+        discovery=discovery,
+        map_id=digest(canonical(hashes(out, extra))) if extra else None,
+    )
+    data = canonical(manifest)
+    (out / "manifest.json").write_bytes(data)
+    return digest(data)
+
+
+def fresh(path, root):
+    """Keep all generated inputs and vendor artifacts outside source trees."""
+    out = path.absolute()
+    require(
+        path.is_absolute()
+        and out.resolve() == out
+        and not out.is_relative_to(root)
+        and not out.is_relative_to(HERE.parents[1]),
+        "external absolute output",
+    )
+    out.mkdir(parents=True, exist_ok=False)
+    return out
+
+
+def plan(args, root, c, f, modules):
+    """Prepare a discovery invocation without running any vendor commands."""
+    receiver = identity(root, args.revision)
+    for value in (args.role, args.side, args.comparison):
+        require(
+            re.fullmatch(r"[\w-]+", value or "", re.ASCII),
+            "role, side and comparison required",
+        )
+    require(f"h{c.h}-div{c.div}" in args.out.name, "include hN-divD in output name")
+    out = fresh(args.out, root)
+    plan = stage(root, out, c, f, modules)
+    plan["images"] = (
+        images(root, args.mem, out, 86 if f.has_pairing else 80) if c.h == 7 else []
+    )
+    if c.h == 7:
+        shutil.copyfile(local(args.mem.resolve(), "sw.elf"), out / "sw.elf")
+        plan["elf"] = verify_program(out / "sw.elf", out / "sw.mem")
+        plan["image_hashes"] = hashes(out, plan["images"])
+    for path in HERE.glob("*.tcl"):
+        shutil.copyfile(path, out / path.name)
+    shutil.copyfile(
+        local(root, "fpga/build/timing_checks.tcl"), out / "timing_checks.tcl"
+    )
+    shutil.copyfile(args.lock, out / "interfaces.lock")
+    for path in HERE.glob("*.py"):
+        target = out / "fpga/ooc" / path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+    scripts = [
+        str(p.relative_to(HERE))
+        for pattern in ("*.py", "*.tcl", "templates/*.in", "lint/*.in", "schema/*.json")
+        for p in HERE.glob(pattern)
+    ]
+    receiver["inputs"] = hashes(
+        root,
+        set(filelist(root, 7)[2])
+        | {
+            "fpga/build/timing_checks.tcl",
+            "sw/common/generate_imem_predecode_init.py",
+            "tests/slang_frontend.py",
+            "tests/slang/xilinx_primitives.sv",
+        },
+    )
+    for path in HERE.glob("schema/*.json"):
+        (out / "fpga/ooc/schema").mkdir(exist_ok=True)
+        shutil.copyfile(path, out / "fpga/ooc/schema" / path.name)
+    case = dict(
+        format=2,
+        top=c.top,
+        shape=asdict(c),
+        capabilities=asdict(f),
+        effective=c.effective(f),
+        period=PERIOD[c.div],
+        receiver=receiver,
+        role=args.role,
+        side=args.side,
+        comparison=args.comparison,
+        build=BUILD,
+        plan=plan,
+        harness=digest(canonical(hashes(HERE, scripts))),
+        lock=digest(args.lock.read_bytes()),
+    )
+    case["id"] = f"h{c.h}-div{c.div}-" + digest(canonical(case))
+    validate_schema("case", case)
+    print(out, freeze(out, case, "discover"))
+
+
+def inventory(out, approval, *, before=False):
+    """Re-hash all inputs and reconstruct projections before entering the tool."""
+    data = local(out, "manifest.json").read_bytes()
+    require(digest(data) == approval, "approval digest")
+    manifest = read_json(out / "manifest.json")
+    require(
+        manifest["format"] == 2 and hashes(out, manifest["files"]) == manifest["files"],
+        "changed input",
+    )
+    case = read_json(out / "variant.json")
+    require(digest(canonical(case)) == manifest["case"], "case hash")
+    validate_schema("case", case)
+    require(
+        case["id"]
+        == f"h{case['shape']['h']}-div{case['shape']['div']}-"
+        + digest(canonical({k: v for k, v in case.items() if k != "id"})),
+        "case id",
+    )
+    require(
+        digest(local(out, "interfaces.lock").read_bytes()) == case["lock"],
+        "interface lock",
+    )
+    plan = case["plan"]
+    if case["shape"]["h"] == 7:
+        require(
+            manifest["files"]["sw.elf"] == plan["elf"]
+            and len(plan["images"]) == len(set(plan["images"])) == 24
+            and hashes(out, plan["images"]) == plan["image_hashes"],
+            "image hashes",
+        )
+    else:
+        require(not plan["images"], "unexpected image")
+    for name in plan["sources"][:-1]:
+        source = case["receiver"]["inputs"][name]
+        edit = plan["edits"].get(name)
+        if edit:
+            require(edit["before"] == source and edit["diff"], name)
+            source = edit["after"]
+        require(manifest["files"][name] == source, f"source projection {name}")
+    verify = manifest["action"] == "verify"
+    require(
+        verify == (manifest["discovery"] is not None)
+        and verify == (manifest["map_id"] is not None),
+        "review binding",
+    )
+    if verify:
+        maps = [path for path in manifest["files"] if path.startswith("maps/")]
+        require(
+            maps and digest(canonical(hashes(out, maps))) == manifest["map_id"],
+            "map digest",
+        )
+    for name, values in projections(case, manifest["action"]).items():
+        require(local(out, name).read_bytes() == lines(values), f"projection {name}")
+    wrapper = local(out, case["plan"]["sources"][-1])
+    require(digest(wrapper.read_bytes()) == case["plan"]["wrapper"], "wrapper")
+    c = Case(**case["shape"])
+    banks = ports(
+        c,
+        Features(**case["capabilities"]),
+        preprocess(wrapper.read_text(), case["plan"]["defines"]),
+    )
+    require(
+        case["plan"]["ports"]
+        == [f"{d} {k} {clk} {e}" for k, (d, clk, e, _) in banks.items()],
+        "port projection",
+    )
+    if before:
+        for marker in (
+            "DISCOVERED",
+            "COMPLETE",
+            "receipts.json",
+            "synth",
+            "mapped",
+            "reopened",
+            "STARTED",
+        ):
+            require(not (out / marker).exists(), f"stale output {marker}")
+    return case, manifest
+
+
+def calibration(args, root):
+    """Stage a byte-checked archived driver with one analysis hook at the end."""
+    driver = args.driver.read_bytes()
+    wrapper = args.wrapper.read_bytes()
+    require(
+        digest(driver)
+        == "224c0ce0a6075d69d5aae50cf5d012a37eae0cddc417846a98d476cdacbfed1f",
+        "archived driver",
+    )
+    require(
+        digest(wrapper)
+        == "8ccafd0c4d653b06c542f1737c516712e6b266731b6d537d0b311b0505187c76",
+        "archived wrapper",
+    )
+    require(
+        driver.count(b"close_project") == 1 and driver.endswith(b"close_project\n"),
+        "driver close",
+    )
+    require(args.role in ("negative", "parent", "corrected"), "calibration role")
+    require(re.fullmatch(r"[0-9a-f]{40}", args.revision or ""), "full revision")
+    out = fresh(args.out, root)
+    (out / "src").mkdir()
+    for path in NARROW:
+        data = subprocess.check_output(
+            ["git", "-C", root, "show", args.revision + ":" + path]
+        )
+        (out / "src" / Path(path).name).write_bytes(data)
+    pins = {
+        "parent": "a50acea98956ee5e63c026fe66ee8b320656e607971ac406331c828ec4c54480",
+        "negative": "f9c60632e0fb5b10cb35553d3c4d5362fedb9b6edd72157210a8a9d8098d7bcc",
+        "corrected": "e63eae055a762204f562e453f5a6ad2083ff48c23f60b71389135a964ef0bfbb",
+    }
+    sources = {
+        name: digest((out / "src" / Path(name).name).read_bytes()) for name in NARROW
+    }
+    require(digest(canonical(sources)) == pins[args.role], "calibration source pin")
+    negative = args.role == "negative"
+    keys = int(args.role != "parent")
+    require(
+        (b"FETCH_PAGE_KEYS" in (out / "src/immu.sv").read_bytes()) == bool(keys),
+        "calibration capability",
+    )
+    hook = b""
+    if negative:
+        hook = b"source calibration.tcl\nhistorical_fetch\n"
+    (out / "flow.tcl").write_bytes(
+        driver.removesuffix(b"close_project\n") + hook + b"close_project\n"
+    )
+    (out / "immu_provider_ooc.sv").write_bytes(wrapper)
+    shutil.copyfile(HERE / "calibration.tcl", out / "calibration.tcl")
+    record = dict(
+        revision=args.revision,
+        role=args.role,
+        original=digest(driver),
+        hook=digest(hook),
+        invocation=["src", "immu_provider_ooc.sv", str(keys), "result"],
+        files=hashes(
+            out, [str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()]
+        ),
+    )
+    (out / "calibration.json").write_bytes(canonical(record))
+    print(out, digest(canonical(record)))
+
+
+def validate_schema(kind, data):
+    """Check the restricted schema vocabulary used in the native Python environment."""
+    types = {
+        "string": str,
+        "object": dict,
+        "array": list,
+        "boolean": bool,
+        "null": type(None),
+    }
+
+    def visit(schema, value, field):
+        require(
+            schema.keys()
+            <= {
+                "$schema",
+                "type",
+                "properties",
+                "required",
+                "additionalProperties",
+                "const",
+                "minProperties",
+                "minLength",
+                "pattern",
+                "enum",
+                "items",
+                "anyOf",
+            },
+            field,
+        )
+        if "anyOf" in schema:
+            for choice in schema["anyOf"]:
+                if types[choice["type"]] is type(value):
+                    visit(choice, value, field)
+                    return
+            raise ValueError(field)
+        if "type" in schema:
+            require(type(value) is types[schema["type"]], field)
+        if "const" in schema:
+            require(canonical(value) == canonical(schema["const"]), field)
+        if "enum" in schema:
+            require(
+                any(canonical(value) == canonical(v) for v in schema["enum"]), field
+            )
+        if "pattern" in schema:
+            require(re.fullmatch(schema["pattern"], value), field)
+        if "items" in schema:
+            for item in value:
+                visit(schema["items"], item, field)
+        if "properties" in schema:
+            require(
+                value.keys() == set(schema["required"])
+                and not schema["additionalProperties"],
+                field,
+            )
+            for name, child in schema["properties"].items():
+                visit(child, value[name], field + "." + name)
+        if "minProperties" in schema or "minLength" in schema:
+            require(
+                len(value) >= schema.get("minProperties", schema.get("minLength")),
+                field,
+            )
+
+    visit(read_json(HERE / "schema" / (kind + ".json")), data, kind)

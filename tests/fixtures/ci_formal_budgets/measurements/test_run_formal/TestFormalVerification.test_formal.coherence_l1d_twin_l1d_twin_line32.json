@@ -1,8 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_twin_l1d_twin_line32]": {
-    "seconds": 168,
-    "source": "local-store-stream-main-merge",
+    "seconds": 218.349,
+    "source": "local-cache-translation-twins",
     "observations": [
+      {
+        "seconds": 168,
+        "source": "local-store-stream-main-merge"
+      },
       {
         "seconds": 132,
         "source": "local-l1d-twin-line32"

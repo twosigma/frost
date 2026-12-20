@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_overlap_overlap_l1d_prove]": {
+    "seconds": 39.375,
+    "source": "local-l1d-overlap-proofs"
+  }
+}
