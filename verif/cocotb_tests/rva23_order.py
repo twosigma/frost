@@ -60,8 +60,9 @@ def provenance(suite: Any) -> dict[str, Any]:
 
     name = suite.__name__.split(".")[-1]
     root = Path(__file__).resolve().parents[2]
-    common = root / "sw/apps/rva23_u_exec"
-    app = root / "sw/apps" / name
+    apps_dir = root / "sw" / "apps"
+    common = apps_dir / "rva23_u_exec"
+    app = apps_dir / name
     files = {
         root / "verif/ddr_timing.py",
         root / "tests/rva23_reference.py",
@@ -71,7 +72,7 @@ def provenance(suite: Any) -> dict[str, Any]:
         root / "sw/common/link.ld",
         root / "sw/common/link_ddr.ld",
     }
-    for folder in {app, common, root / "sw/apps/rva23_u_state"}:
+    for folder in {app, common, apps_dir / "rva23_u_state"}:
         files.update(app_inputs(folder))
     files.update(
         Path(__file__).with_name(n + ".py")
