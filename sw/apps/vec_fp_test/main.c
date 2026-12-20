@@ -2924,29 +2924,19 @@ static void reserved_vector_rounding_modes(void)
         add,
         recip,
     };
-    const uint64_t inputs[] = {
-        [scalar_extract] = one,
-        [rtz] = 0x3fc000003fc00000ull,
-        [rod] = 0x3ff0000000000001ull,
-        [wide_10] = 0xffffffff00000001ull,
-        [wide_11] = 0xffffffff00000001ull,
-        [wide_12] = one,
-        [sign] = one,
-        [broadcast] = one,
-        [compare] = one,
-        [minimum] = one,
-        [classify] = one,
-        [rsqrt] = one,
-        [slide] = one,
-        [merge] = one,
-        [insert] = one,
-        [add] = one,
-        [recip] = one,
-    };
     uint64_t reference[2 * IMAGE_WORDS];
     vt_trap_clear();
     VT_CSR_WRITE(frm, 0);
     for (unsigned op = 0; op <= recip; op++) {
+        /* Select the four exceptional operands directly. Copying a local table
+         * of all 17 inputs overflows a relaxed gp relocation at VLEN 128. */
+        uint64_t input = one;
+        if (op == rtz)
+            input = 0x3fc000003fc00000ull;
+        else if (op == rod)
+            input = 0x3ff0000000000001ull;
+        else if (op == wide_10 || op == wide_11)
+            input = 0xffffffff00000001ull;
         for (unsigned vl = 0; vl <= 2; vl += 2) {
             for (unsigned rm = 0; rm <= 7; rm = rm ? rm + 1 : 5) {
                 uintptr_t pc;
@@ -2961,8 +2951,8 @@ static void reserved_vector_rounding_modes(void)
 #endif
                 setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
                 splat(0, 1);
-                splat(8, inputs[op]);
-                splat(9, inputs[op]);
+                splat(8, input);
+                splat(9, input);
                 splat(24, 0xc0000000c0000000ull);
                 splat(16, op == compare ? ~0ull : old);
                 splat(17, old);
