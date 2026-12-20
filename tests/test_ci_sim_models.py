@@ -1332,15 +1332,6 @@ def test_missing_build_variable_fails_makefile_consistency_check(
             _assert_makefile_frost_vars_covered()
 
 
-def test_cache_ddr_timing_helper_matches_cocotb_runner() -> None:
-    """Stdlib DDR draw helper in ci_sim_models matches test_run_cocotb exactly."""
-    from test_run_cocotb import ddr_model_timing
-
-    for idx in range(50):
-        seed = f"rvv-{idx}"
-        assert models._ddr_timing_for_seed(seed) == ddr_model_timing(seed)
-
-
 def _make_mini_repo(tmp_path: Path) -> Path:
     """Create a minimal checkout tree covering every Verilator cache input class."""
     repo = tmp_path / "repo"
@@ -1460,26 +1451,21 @@ def test_bundle_cache_key_changes_on_every_verilator_build_input(
     assert changed_key != base_key, change
 
 
-def test_bundle_cache_key_tracks_rvv_ddr_timing(tmp_path: Path) -> None:
-    """Native rvv bundles incorporate drawn DDR timing because it is compiled in."""
+def test_bundle_cache_key_tracks_native_rvv_latency(tmp_path: Path) -> None:
+    """The explicit latency is a native build input. The campaign seed is not."""
     repo = _make_mini_repo(tmp_path)
     rvv_bundle = [{"key": "rvv-256", "vlen": 256}]
     tools_id = "image-" + "1" * 64
-    key_a = models.bundle_cache_key(
-        "sim-rvv-256",
-        rvv_bundle,
-        tools_id,
-        env={"VERILATOR_VERSION": "5.054", "FROST_DDR_MODEL_SEED": "rvv-1"},
-        root=repo,
+
+    def key(**env: str) -> str:
+        return models.bundle_cache_key(
+            "sim-rvv-256", rvv_bundle, tools_id, env=env, root=repo
+        )
+
+    assert (
+        key() == key(FROST_DDR_MODEL_SEED="rvv-1") == key(FROST_DDR_MODEL_SEED="rvv-2")
     )
-    key_b = models.bundle_cache_key(
-        "sim-rvv-256",
-        rvv_bundle,
-        tools_id,
-        env={"VERILATOR_VERSION": "5.054", "FROST_DDR_MODEL_SEED": "rvv-2"},
-        root=repo,
-    )
-    assert key_a != key_b
+    assert key(DDR_MODEL_LATENCY="40") != key(DDR_MODEL_LATENCY="80")
 
 
 @pytest.mark.parametrize(
@@ -1564,6 +1550,8 @@ def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
     producer = workflow["jobs"]["build-sim-models"]
     assert producer["permissions"] == {"contents": "read", "actions": "read"}
     steps = producer["steps"]
+    assert "FROST_DDR_MODEL_SEED" not in producer.get("env", {})
+    assert all("FROST_DDR_MODEL_SEED" not in step.get("env", {}) for step in steps)
     assert any(s.get("run") == "python3 tests/ci_transfers.py image" for s in steps)
     assert any(
         "zstd -dc /tmp/frost-dev.tar.zst | docker load" in str(s.get("run", ""))

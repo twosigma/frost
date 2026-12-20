@@ -84,7 +84,7 @@ RESULT_FILES = {
 
 
 def result_manifest(output: Path, vlen: int, mode: str, part: str) -> dict:
-    """Bind a successful shard's five files to its matrix selection."""
+    """Bind a successful shard's five files to its selection and runtime seed."""
     files = {}
     for name in sorted(RESULT_FILES):
         path = output / name
@@ -92,7 +92,13 @@ def result_manifest(output: Path, vlen: int, mode: str, part: str) -> dict:
             raise ValueError(f"missing or empty result file: {path}")
         with path.open("rb") as stream:
             files[name] = hashlib.file_digest(stream, "sha256").hexdigest()
-    return {"vlen": vlen, "mode": mode, "part": part, "files": files}
+    return {
+        "vlen": vlen,
+        "mode": mode,
+        "part": part,
+        "ddr_seed": os.environ.get("FROST_DDR_MODEL_SEED"),
+        "files": files,
+    }
 
 
 def write_result_manifest(output: Path, vlen: int, mode: str, part: str) -> None:

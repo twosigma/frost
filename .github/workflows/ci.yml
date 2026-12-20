@@ -143,12 +143,12 @@ jobs:
       full: ${{ steps.select.outputs.full }}
       main_run: ${{ steps.count.outputs.main_run }}
       main_lifetime: ${{ steps.count.outputs.main_lifetime }}
-      # False on a push to main whose count was not restored or could not be
-      # kept: the formal and synthesis jobs then prove everything and read and
-      # write no markers.
+      # A clean miss starts a new lifetime. Run 0 proves everything and can
+      # save markers for run 1. A failed lookup or an unconfirmed count
+      # disables both reading and writing markers.
       reuse: >-
         ${{ github.event_name != 'push' || (
-        steps.restore-count.outputs.cache-matched-key != '' &&
+        steps.restore-count.outcome == 'success' &&
         steps.count.outcome == 'success' &&
         steps.check-count.outputs.cache-hit == 'true') }}
     steps:
@@ -405,7 +405,6 @@ jobs:
           MODELS: ${{ toJSON(matrix.models) }}
           TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
           VERILATOR_VERSION: ${{ env.VERILATOR_VERSION }}
-          FROST_DDR_MODEL_SEED: rvv-${{ github.run_id }}
           FROST_VERILATOR_THREADS: "1"
         run: |
           key=$(python3 tests/ci_sim_models.py cache-key "$ARTIFACT" "$MODELS" "$TOOLS_ID")
@@ -425,7 +424,6 @@ jobs:
           TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
           CACHE_KEY: ${{ steps.model-cache-key.outputs.key }}
           CACHE_HIT: ${{ steps.model-cache.outputs.cache-hit }}
-          FROST_DDR_MODEL_SEED: rvv-${{ github.run_id }}
           FROST_SKIP_SUBMODULE_INIT: "1"
           FROST_VERILATOR_THREADS: "1"
         run: |
@@ -3465,13 +3463,20 @@ jobs:
             br2-dl-mmu-
             br2-dl-
 
+      - name: Read the pinned Buildroot revision
+        id: br2-key
+        run: |
+          revision=$(git rev-parse --verify HEAD:linux/buildroot)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
       - name: Cache Buildroot ccache (host and target package objects)
         uses: actions/cache@v6.1.0
         with:
           path: linux/ccache
-          key: br2-ccache-mmu-${{ hashFiles('Dockerfile', 'linux/buildroot-external/configs/**') }}-${{ github.sha }}
+          key: br2-ccache-mmu-${{ steps.br2-key.outputs.revision }}-${{ hashFiles('Dockerfile', 'linux/buildroot-external/**') }}
           restore-keys: |
-            br2-ccache-mmu-${{ hashFiles('Dockerfile', 'linux/buildroot-external/configs/**') }}-
+            br2-ccache-mmu-${{ steps.br2-key.outputs.revision }}-
+            br2-ccache-mmu-
 
       # Invalidate the package cache when the pin changes.
       - name: Cache the Debian kernel packages
