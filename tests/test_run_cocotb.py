@@ -8133,7 +8133,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.integration.test_cpu_top_misaligned_causes",
         hdl_toplevel_module="cpu_top",
         description="Bare and Sv39 misaligned exception causes without hardware assist",
-        include_in_pytest=False,
+        include_in_pytest=True,
+        unit_shard="h",
         verilator_extra_args=(
             "--assert",
             "-GMISALIGNED_HW=0",
@@ -8148,7 +8149,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.integration.test_cpu_top_misaligned_causes",
         hdl_toplevel_module="cpu_top",
         description="Bare and Sv39 misaligned exception causes with hardware assist",
-        include_in_pytest=False,
+        include_in_pytest=True,
+        unit_shard="h",
         verilator_extra_args=(
             "--assert",
             "-GMISALIGNED_HW=1",

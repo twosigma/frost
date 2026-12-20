@@ -2230,6 +2230,14 @@ and responses land before, on, and after invalidation across 4 KiB pages, 2 MiB
 superpages, and page-crossing instruction fetches whose second page changes,
 while plain branch recovery with no mapping change retains its clean fill.
 
+Unit Tests H runs `cpu_top_misaligned_no_assist` and
+`cpu_top_misaligned_assist` with hardware assistance disabled and enabled,
+respectively. Each checks `mcause`, `mepc` and `mtval` for misaligned
+`lw`, `sw`, `lr.w`, `sc.w` and `amoswap.w`. An unmapped physical address
+raises an access fault in Bare mode and through a read-write Sv39 mapping.
+An execute-only Sv39 mapping must raise a page fault first. The bench
+also checks that no transaction reaches the unmapped address.
+
 Run the standalone Sv39 physical address map checks with
 `./scripts/frost.py run bash -ec 'cd tests && make clean && pytest -v test_pmap.py'`.
 This opt-in matrix runs `cpu_top_pmap_32`, `cpu_top_pmap_55` and
@@ -6350,8 +6358,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 559 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 12 in F, six in G and 38 in H. A includes `debug_conformance`,
+The eight jobs run 561 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G and 40 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6389,17 +6397,19 @@ Clean standard and full coverage runs of `uart_rx_backpressure` took
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
 The plan for A totals 9,785 seconds.
 
-Unit Tests H runs 38 benches with three workers. The 11.5 GB memory
-budget schedules the 10 GB vector store bench alone. The lighter direct
-cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
-each total 4,925 seconds including setup and coverage uploads. The table
-shows clean BRAM measurements and allowances. The new direct case
-allowances round up 2.2 times the longer of the standard and full
-coverage runs.
+Unit Tests H runs 40 benches with three workers. The 11.5 GB memory
+budget schedules the 10 GB vector store bench alone and prevents the two
+misaligned access benches from running together. The ordinary and toggle
+plans each total 7,053 seconds including setup and coverage uploads.
+The table shows clean BRAM measurements. Allowances round up 2.2 times
+the longest measured run for each bench. The two misaligned access
+benches use full coverage measurements only.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `cpu_top_vector_store_routes` | 279.12 | 1,046.36 | 8.37 | 2,302 | 10.0 |
+| `cpu_top_misaligned_no_assist` | — | 508.98 | 8.26 | 1,120 | 8.5 |
+| `cpu_top_misaligned_assist` | — | 554.62 | 7.95 | 1,221 | 8.1 |
 | `coherence_home_store_progress` | 88.71 | 223.59 | 2.87 | 492 | 3.5 |
 | `cache_dma_peer` | 36.07 | 58.69 | 1.16 | 130 | 1.6 |
 | `frost_cache_sequences_32` | 43.65 | 85.06 | 1.52 | 188 | 1.6 |
