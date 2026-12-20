@@ -1703,10 +1703,12 @@ output for output on every cycle, a reference array with one data RAM of
 reads beside the lookups. The `coherence_array` target checks the hit port's
 tags and bytes against the values written before its read edge, and that the
 port never reads the banks beside a data-reading lookup or a write to its
-set. The local `coherence_l1d_overlap` target checks write completion,
-physical row exclusion, hit-port draining and symbolic byte preservation.
-Its two real load endpoints return consecutive grants with responses held,
-covering a second tag read during retirement and a same-set conflict.
+set. CI runs the array and controller proofs in `coherence_l1d_overlap`
+to check write completion, physical row exclusion, hit-port draining and
+read ownership. Selecting the target explicitly also checks symbolic
+byte preservation. Two load endpoints return consecutive grants with
+responses held, covering a second tag read during retirement and a same-set
+conflict.
 The `coherence_array_progress` target compares the controllers of two
 arrays with independent load inputs. The `coherence_store_bank` target
 tracks scratch rows through the L1D to masked writes, frozen victims, probe
