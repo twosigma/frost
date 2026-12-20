@@ -15,7 +15,7 @@
  */
 
 /*
- * F/D, Zfhmin and Zfa instructions while mstatus.FS is Off.
+ * F/D, Zcd, Zfhmin and Zfa gates and enabled reserved neighbors.
  *
  * With FS Off every scalar FP instruction raises illegal-instruction (mcause 2,
  * mtval the instruction's bits) before it touches memory: an FP load reads
@@ -46,7 +46,7 @@ static int g_ok = 1;
 static volatile unsigned long g_cause;
 static volatile unsigned long g_epc;
 static volatile unsigned long g_tval;
-volatile unsigned long g_extension_pc;
+volatile unsigned long g_extension_pc, g_trapped_t0;
 static volatile uint64_t g_data[2] __attribute__((aligned(16)));
 
 /* Trigger instructions, labeled inside the asm blocks below. */
@@ -56,7 +56,8 @@ extern char trig_a[], trig_b[], trig_c[], trig_d[], trig_e[], trig_g[], trig_h[]
  * the mscratch continuation in M-mode. It uses no FP state. */
 __attribute__((naked, aligned(4))) static void fs_trap_handler(void)
 {
-    __asm__ volatile("csrr t0, mcause\n"
+    __asm__ volatile("la t1, g_trapped_t0\n sd t0, 0(t1)\n"
+                     "csrr t0, mcause\n"
                      "la   t1, g_cause\n"
                      "ld   t2, 0(t1)\n"
                      "li   t3, -1\n"
@@ -151,6 +152,27 @@ static int illegal_at(const char *trigger)
                          : "r"(a), "r"(b), "r"((unsigned long) &g_data[0])                         \
                          : "t0", "t4", "ft0", "ft1", "ft2", "memory");                             \
         report(name, ((state >> 13) & 3u) == ((dirty) ? 3u : 2u));                                 \
+    } while (0)
+
+/* An Off unit would trap on all four words. Keep FS enabled and compare
+ * the actual destination and sticky flags at a known continuation. */
+#define ENABLED_WORD(label, raw, expected, cause)                                                  \
+    do {                                                                                           \
+        unsigned long fp, flags;                                                                   \
+        reset_records();                                                                           \
+        __asm__ volatile(                                                                          \
+            "la t0, 1f\n csrw mscratch,t0\n"                                                       \
+            "la t0, 2f\n la t1,g_extension_pc\n sd t0,0(t1)\n"                                     \
+            "li t0,0x6000\n csrs mstatus,t0\n"                                                     \
+            "li t0,0x3ff0000000000000\n fmv.d.x ft1,t0\n"                                          \
+            "li t0,0x1234\n fmv.d.x ft0,t0\n csrwi fflags,8\n"                                     \
+            "2: .word " #raw "\n ecall\n"                                                          \
+            "1: fmv.x.d %0,ft0\n frflags %1\n"                                                     \
+            : "=&r"(fp), "=&r"(flags)::"t0", "t1", "t2", "t3", "ft0", "ft1", "memory");            \
+        report(label,                                                                              \
+               g_cause == (cause) && g_trapped_t0 == (expected) && fp == 0x1234 && flags == 8 &&   \
+                   ((cause) == 11 ? g_epc == g_extension_pc + 4                                    \
+                                  : illegal_at((const char *) g_extension_pc)));                   \
     } while (0)
 
 static void check_half_forwarding(void)
@@ -384,6 +406,14 @@ int main(void)
         "FS clean fltq.d", "fltq.d t4, ft1, ft2", 0x3FF0000000000000ul, 0x3FF0000000000000ul, 0);
     EXTENSION_STATE(
         "FS clean FCVTMOD.W.D", "fcvtmod.w.d t4, ft1, rtz", 0x3FF0000000000000ul, 0ul, 0);
+    EXTENSION_OFF("FS Off C.FLD", ".2byte 0x2000");
+    EXTENSION_OFF("FS Off C.FSD", ".2byte 0xa000");
+    EXTENSION_OFF("FS Off C.FLDSP", ".2byte 0x2402");
+    EXTENSION_OFF("FS Off C.FSDSP", ".2byte 0xa022");
+    ENABLED_WORD("FS enabled FADD.H", 0x04208053, 0x1234, 2);
+    ENABLED_WORD("FS enabled FCLASS.H", 0xe40092d3, 0x1234, 2);
+    ENABLED_WORD("FS enabled FCVTMOD RTZ", 0xc28092d3, 1, 11);
+    ENABLED_WORD("FS enabled FCVTMOD rm5", 0xc280d2d3, 0x1234, 2);
     check_half_forwarding();
 
     uart_printf(g_ok ? "<<PASS>>\n" : "<<FAIL>>\n");

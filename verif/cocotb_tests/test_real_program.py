@@ -6960,6 +6960,10 @@ async def test_real_program(dut: Any) -> None:
                 except AssertionError as error:
                     raise AssertionError(f"{context} {error}") from error
                 cocotb.log.info("RVA23U64 %s %s", context, summary)
+            if app_name == "vec_vsetvl_test":
+                from cocotb_tests.rva23_plan import check_grants
+
+                check_grants(uart_monitor.get_output())
             if dma_order is not None:
                 assert dma_order.done(), "Missing DMA restart or copy trial"
                 await dma_order

@@ -1322,6 +1322,7 @@ PROFILE_LIMITS = {
     "rva23_u_exec": 500000,
     "rva23_u_state": 600000,
     "rva23_u_mem": 800000,
+    "rva23_u_edge": 1000000,
 }
 
 

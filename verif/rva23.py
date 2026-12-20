@@ -245,6 +245,49 @@ def check(root: Path = ROOT) -> list[str]:
                 and user.get("checker") not in entry["tests"]["existing"]
             ):
                 errors.append(f"{name} missing binding {entry['name']}")
+    bindings = users.get("rva23_u_edge", {}).get("bindings", {})
+    components = {word for name in bindings for word in name.split()}
+    expected = set(PROFILE_INVENTORY["u-mandatory"].split()) - {"B", "C"}
+    expected.update(
+        "RV64I Zba Zbb Zbs Zca Zcd Zvkb Zvbc Zvkn Zvknc Zvkng Zvksg".split()
+    )
+    equal(
+        "userspace bindings",
+        sorted(word for word in components if word[0].isupper()),
+        sorted(expected),
+    )
+    equal(
+        "vector bindings",
+        sorted(name[2:] for name in bindings if name.startswith("V ")),
+        ["arithmetic", "configuration", "legality", "memory", "restart"],
+    )
+    for family, binding in bindings.items():
+        names = binding.get("companions", [])
+        if (
+            not names
+            or len(names) != len(set(names))
+            or not all(binding.get(k) for k in ("sites", "required"))
+        ):
+            errors.append(f"{family} incomplete companion binding")
+        for extra in binding.get("additional", []):
+            if extra.endswith(".S"):
+                folder = (
+                    "verif/testrig"
+                    if extra.startswith("vector_")
+                    else "verif/testrig/traces"
+                )
+            elif extra.endswith(".py"):
+                folder = "tests"
+            else:
+                if (
+                    not extra.startswith("rv64")
+                    and extra not in selection["arch_test"]["suites"]
+                ):
+                    errors.append(f"{family} missing ACT group {extra}")
+                continue
+            if not (root / folder / extra).is_file():
+                errors.append(f"{family} missing companion {extra}")
+    equal("SM status", bindings.get("Zvksg", {}).get("sites"), "partial, unadvertised")
     entries = {entry["name"]: entry for entry in manifest["extensions"]}
     equal(
         "B subset tokens",

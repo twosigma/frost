@@ -341,7 +341,8 @@
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
           "verif/cocotb_tests/rva23_u_state.py",
-          "verif/cocotb_tests/rva23_u_mem.py"
+          "verif/cocotb_tests/rva23_u_mem.py",
+          "verif/cocotb_tests/rva23_u_edge.py"
         ],
         "routes": [
           "T2"
@@ -422,7 +423,8 @@
         "existing": [
           "verif/cocotb_tests/if_stage/test_rvc_decompressor.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_edge.py"
         ],
         "routes": [
           "T1",
@@ -505,7 +507,8 @@
           "verif/cocotb_tests/test_directed_traps.py",
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
-          "verif/cocotb_tests/rva23_u_state.py"
+          "verif/cocotb_tests/rva23_u_state.py",
+          "verif/cocotb_tests/rva23_u_edge.py"
         ],
         "routes": [
           "T6"
@@ -1148,7 +1151,8 @@
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
           "verif/cocotb_tests/rva23_u_state.py",
-          "verif/cocotb_tests/rva23_u_mem.py"
+          "verif/cocotb_tests/rva23_u_mem.py",
+          "verif/cocotb_tests/rva23_u_edge.py"
         ],
         "routes": [
           "T3",
@@ -1449,7 +1453,8 @@
           "verif/cocotb_tests/test_mops.py",
           "verif/testrig/traces/zcb_zimop_zcmop_ntl.S",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_u_edge.py"
         ],
         "routes": [
           "T1"
@@ -3405,7 +3410,8 @@
         "existing": [
           "tests/test_arch_compliance.py",
           "verif/cocotb_tests/rva23_u_state.py",
-          "verif/cocotb_tests/rva23_u_mem.py"
+          "verif/cocotb_tests/rva23_u_mem.py",
+          "verif/cocotb_tests/rva23_u_edge.py"
         ],
         "routes": [
           "T1",

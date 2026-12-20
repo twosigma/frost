@@ -70,6 +70,7 @@ def test_directed_profile_cases_use_the_declared_architecture() -> None:
         "rva23_u_exec",
         "rva23_u_state",
         "rva23_u_mem",
+        "rva23_u_edge",
     ],
 )
 @pytest.mark.parametrize("seed", ["rva23-profile-job-1", "rva23-profile-job-2"])
@@ -535,7 +536,9 @@ def test_userspace_selection() -> None:
             assert entry["checker"] in e["tests"]["existing"]
 
 
-@pytest.mark.parametrize("name", ["rva23_u_exec", "rva23_u_state", "rva23_u_mem"])
+@pytest.mark.parametrize(
+    "name", ["rva23_u_exec", "rva23_u_state", "rva23_u_mem", "rva23_u_edge"]
+)
 def test_userspace_report_requires_one_event(tmp_path: Path, name: str) -> None:
     """A lost, duplicated, skipped or failing result cannot satisfy this app."""
     runner = importlib.import_module("test_run_cocotb")
@@ -546,6 +549,8 @@ def test_userspace_report_requires_one_event(tmp_path: Path, name: str) -> None:
     for body in (
         "",
         ok * 2,
+        ok + '<testcase name="extra"/>',
+        ok + '<testcase name="extra"><skipped/></testcase>',
         ok.replace("/>", "><skipped/></testcase>"),
         ok.replace("/>", "><failure/></testcase>"),
     ):
@@ -583,3 +588,81 @@ def test_ordered_contracts() -> None:
     ):
         with pytest.raises(AssertionError):
             rva23_common.check_profile([extra, *args])
+
+
+def test_bound_companions() -> None:
+    """Cross-check the separate vector, sparse, scalar and ACT routes."""
+    from cocotb_tests.vector import arch_signature as arch
+
+    runner = importlib.import_module("test_run_cocotb")
+    registry = runner.TEST_REGISTRY
+    inventory = target.load_json(target.ROOT / target.TEST_CONFIG)
+    bindings = inventory["userspace_companions"]["rva23_u_edge"]["bindings"]
+    for family, binding in bindings.items():
+        for name in binding["companions"]:
+            case = registry[name]
+            if name.endswith("_v256"):
+                args = case.verilator_extra_args
+                assert [x for x in args if x.startswith("-GVLEN=")] == ["-GVLEN=256"], (
+                    family
+                )
+                if case.hdl_toplevel_module == "frost":
+                    assert "-GVECTOR=1" in args
+    profile = registry["vec_arch_test_v256"]
+    assert "vec_arch_test_v256" in runner.DDR_TIER_EXCLUDE
+    assert dict(profile.extra_env)["FROST_COCOTB_MEM_CONFIG"] == "bram"
+    assert {
+        "-GVECTOR_ADVERTISE=1",
+        "-GMISALIGNED_HW=1",
+        "-GENABLE_CACHED_TIER=1",
+        "-GDDR_MODEL_BYTES=1073741824",
+        "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+        "-DFROST_WIDE_DDR_TEST",
+    } <= set(profile.verilator_extra_args)
+    assert arch.MINIMA == (32, 64, 128, 256)
+    results = arch.expected_results()
+    assert (
+        list(results)
+        == (
+            "AES SHA256-MS SHA256-CH SHA256-CL ANDN ROR CLMUL CLMULH "
+            "GHASH GMUL restart-MS restart-CH restart-CL SHA512-MS SHA512-CH SHA512-CL"
+        ).split()
+    )
+    assert arch.WITNESSES["Zvknc"] - arch.WITNESSES["Zvkn"] == {"CLMUL", "CLMULH"}
+    assert arch.WITNESSES["Zvkng"] - arch.WITNESSES["Zvkn"] == {"GHASH", "GMUL"}
+    words = [1 << 21, 0, 32, 0, 32, 0, 16, 0, 8, 0, 4, 0, 12, 0, 16, 0]
+    for value in results.values():
+        words.extend((value >> shift) & 0xFFFFFFFF for shift in range(0, 256, 32))
+    arch.verify(words, 256)
+    for idx in (0, 2, 4, 12, 14, *range(16, len(words), 8)):
+        broken = words.copy()
+        broken[idx] ^= 3
+        with pytest.raises(AssertionError):
+            arch.verify(broken, 256)
+    prefix = "vec_crypto_irq_test_v256"
+    assert not registry[prefix].include_in_pytest
+    whole = 0
+    for suffix, mask in (("_sha512", 0x038), ("_aes_sha256", 0x1C7)):
+        case = registry[prefix + suffix]
+        assert case.include_in_pytest and "-GVLEN=256" in case.verilator_extra_args
+        env = dict(case.extra_env)
+        assert int(env["FROST_CRYPTO_IRQ_CASE_MASK"], 0) == mask
+        assert (
+            env["EXTRA_CFLAGS"]
+            == "-DCRYPTO_IRQ_CASE_MASK=" + env["FROST_CRYPTO_IRQ_CASE_MASK"]
+        )
+        assert not whole & mask
+        whole |= mask
+    assert whole == 0x1FF
+
+
+def test_grant_boundaries() -> None:
+    """Cross all 22 legal combinations with four policies and both upper edges."""
+    from cocotb_tests.rva23_plan import grants, check_grants
+
+    count, result = grants()
+    assert count == 256 * 8 + 22 * 4 * 2 + 6
+    prefix = f"VLEN 256\r\nvsetvl cases {count}\r\nvsetvl grants "
+    check_grants(prefix + f"{result:x}\r\n")
+    with pytest.raises(AssertionError):
+        check_grants(prefix + f"{result ^ 1:x}\r\n")

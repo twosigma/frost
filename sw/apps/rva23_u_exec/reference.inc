@@ -23,6 +23,9 @@
     .globl _start
 _start:
     lla sp,stack_top
+#ifdef SPIKE_RECOVERY
+    li s10,0
+#endif
     lla t0,reference_trap
     csrw mtvec,t0
     li t0,0x6600

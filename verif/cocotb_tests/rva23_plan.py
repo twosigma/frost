@@ -18,6 +18,16 @@ from typing import Any
 
 IRQ = (1 << 63) + 5
 PLANS = {
+    "rva23_u_edge": (
+        3,
+        "123678",
+        "RV64I C F Zicsr V Zcmop",
+        31,
+        13432,
+        9,
+        704,
+        1000000,
+    ),
     "rva23_u_mem": (
         2,
         "3456",
@@ -174,6 +184,86 @@ def inputs(number: int) -> list[list[Any]]:
                 [8],
                 "M readback and ACK" if p == 1 else "terminal",
             )
+    if number == 3:
+        for p, op in enumerate(
+            "ECALL C.EBREAK illegal reserved sstatus LD SD M-illegal split S-EBREAK".split()
+        ):
+            cause = (8, 3, 2, 2, 2, 13, 15, 2, 12, 3)[p]
+            operand = (
+                0,
+                0x9002,
+                0,
+                4,
+                0x100022F3,
+                0x4000A040,
+                0x40001000,
+                0,
+                0x40004FFE,
+                0x100073,
+            )[p]
+            add(
+                300,
+                p,
+                op,
+                operand,
+                [cause, 8] if p in (1, 2, 3, 4, 7, 8) else [cause],
+                (
+                    "+2"
+                    if p in (1, 2, 3, 7)
+                    else "+4"
+                    if p == 4
+                    else "repair RX"
+                    if p == 8
+                    else "terminal"
+                ),
+            )
+        for p in range(4):
+            add(
+                301,
+                p,
+                "VSE32" if p == 1 else "VLE32",
+                0x40006000 if p == 3 else 0x40000080,
+                [8],
+            )
+        for p, op in enumerate("VLE32 VSE32 masked FOF FOF VLSE32".split()):
+            add(
+                302,
+                p,
+                op,
+                0x40000000 if p == 5 else 0x40001000 if p == 4 else 0x40000FF4,
+                [[13, 8], [15, 8], [8], [8], [13], [IRQ, 8]][p],
+                "1..16 IRQs, partial retry"
+                if p == 5
+                else "same PC"
+                if p < 2
+                else "terminal",
+            )
+        for p, word in enumerate(
+            (
+                0x6081,
+                0x285,
+                0x20D053,
+                0x20E053,
+                0x20F053,
+                0x20F053,
+                0x20F053,
+                0x20F053,
+                0x110,
+                0x10,
+                0x2320157,
+            )
+        ):
+            add(
+                303,
+                p,
+                (
+                    "C.MOP.1 C.ADDI rm5 rm6 frm5 frm6 frm7 frm0 vill e32 vstart1".split()[
+                        p
+                    ]
+                ),
+                word,
+                [8 if p in (0, 1, 7, 9) else 2],
+            )
     return rows
 
 
@@ -203,3 +293,53 @@ def selection(key: str) -> dict[str, Any]:
         ],
         ordered_inputs=inputs(number),
     )
+
+
+def grants() -> tuple[int, int]:
+    """Predict the companion's ordered rd checksum independently of its C decoder."""
+    # Columns use raw LMUL encodings m1..m8, reserved, mf8, mf4 and mf2.
+    capacity = (
+        (32, 64, 128, 256, 0, 4, 8, 16),
+        (16, 32, 64, 128, 0, 0, 4, 8),
+        (8, 16, 32, 64, 0, 0, 0, 4),
+        (4, 8, 16, 32, 0, 0, 0, 0),
+    )
+    count, checksum = 0, 0
+    for policy in range(4):
+        for sew in range(8):
+            for mul in range(8):
+                vt = (policy << 6) | (sew << 3) | mul
+                top = capacity[sew][mul] if sew < 4 else 0
+                avls = [
+                    0,
+                    1,
+                    3,
+                    top - 1 if top else 2,
+                    top,
+                    top + 1,
+                    2 * top + 5,
+                    (1 << 64) - 1,
+                ]
+                if top:
+                    avls.extend((2 * top - 1, 2 * top))
+                for avl in avls:
+                    checksum = ((checksum * 257 + vt) * 257 + min(avl, top)) % (1 << 64)
+                    count += 1
+    return count + 6, checksum
+
+
+def check_grants(output: str) -> None:
+    """Check only the 256-bit companion and preserve the alternate widths."""
+    import re
+
+    widths = re.findall(r"^VLEN (\d+)\s*$", output, re.M)
+    assert widths in (["128"], ["256"], ["512"]), (
+        "missing or duplicate vector configuration"
+    )
+    if widths == ["256"]:
+        count, checksum = grants()
+        assert re.findall(r"^vsetvl cases (\d+)\s*$", output, re.M) == [str(count)]
+        assert [
+            int(x, 16)
+            for x in re.findall(r"^vsetvl grants ([\da-fA-F]+)\s*$", output, re.M)
+        ] == [checksum]

@@ -321,7 +321,7 @@ class Trial:
             if (
                 tval is not None
                 and cause not in (IRQ, 8, 9)
-                and not (self.row.case in (300, 302) and self.row.phase in (0, 1, 8))
+                and self.key not in ("300/8", "302/0", "302/1")
             ):
                 assert not self.values(label), self.key + " denied retirement"
 

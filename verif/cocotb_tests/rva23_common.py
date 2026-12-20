@@ -34,7 +34,7 @@ RECORD = struct.Struct("<4I")
 TRAILER = struct.Struct("<2I")
 
 
-SUITES = {"rva23_u_exec": 0, "rva23_u_state": 1, "rva23_u_mem": 2}
+SUITES = {"rva23_u_exec": 0, "rva23_u_state": 1, "rva23_u_mem": 2, "rva23_u_edge": 3}
 
 
 def program(name: str) -> Any:

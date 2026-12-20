@@ -345,6 +345,7 @@ Its input word `0x9bfee1c4` must produce `0xffffffff9bfee1c4` in an XLEN consume
 | --- | ---: | ---: | ---: | ---: |
 | rva23_u_state | 19 | 24,632 | 600,000 | 8 |
 | rva23_u_mem | 52 | 22,504 | 800,000 | 28 |
+| rva23_u_edge | 31 | 13,432 | 1,000,000 | 9 |
 
 `rva23_u_exec` checks RV64I and the 33 mandatory extensions with
 `VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, `MISALIGNED_HW=1` and
@@ -360,6 +361,23 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_u_exec
 ./scripts/frost.py run python3 -m pytest tests/test_rva23_u_exec.py tests/test_rva23_linux.py
 ./scripts/frost.py run python3 tests/rva23_reference.py --suite rva23_u_exec --slice 0 --out /tmp/reference
 ```
+
+#### User trap and restart checks
+
+The `bindings` table under `rva23_u_edge` in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) maps each
+family to direct sites, named companions and their required observations.
+Collect each on its own route. The BRAM vector profile requires VLEN 256,
+1 GiB of backing, 16 results and 12 illegal groups. For IRQs either run the
+full sweep or keep both masks `0x038` and `0x1c7`. SM denials leave Zvksg
+partial. Timing and broad vector crosses still require separate evidence.
+
+`rva23_u_edge` compares the first trap and both closers for each phase.
+An S calibration produces up to 16 distinct timer delays. Only a timer at
+the strided load with a partial prefix, followed by an exact retry through
+poisoned source data, can finish the timed trial. Every boot must have
+70 plus the number of attempts in raw events. The reference checks only
+nine portable outcomes, including two armed halfword recoveries.
 
 #### Ordered user memory checks
 

@@ -1401,6 +1401,490 @@
       "remaining_gaps": [
         "multi-hart ordering and aperture-wide stress"
       ]
+    },
+    "rva23_u_edge": {
+      "bindings": {
+        "RV64I M": {
+          "sites": "0,1",
+          "companions": [
+            "int_muldiv_shim"
+          ],
+          "required": "XLEN boundaries, divide by zero and signed overflow",
+          "additional": [
+            "I",
+            "M",
+            "rv64ui",
+            "rv64um"
+          ]
+        },
+        "A Ziccrse Ziccamoa Za64rs": {
+          "sites": "2,11,12,14,201,202,204/0",
+          "companions": [
+            "rv64_amo_test",
+            "misaligned_test",
+            "rva23_cached_memory"
+          ],
+          "required": "Constrained success, reservation extent, reuse, interfering writers and AMO pairs",
+          "additional": [
+            "A"
+          ]
+        },
+        "Zicsr Zicntr Zihpm": {
+          "sites": "7-9,100,300/4",
+          "companions": [
+            "rva23_priv_test",
+            "zihpm_test",
+            "instret_test"
+          ],
+          "required": "Counter gating, selectors, inhibit, movement and exact trap PC",
+          "additional": [
+            "hpm_counters.S"
+          ]
+        },
+        "Ziccif Zicclsm": {
+          "sites": "10,13,200,204/3,300/8",
+          "companions": [
+            "smc_fencei_test",
+            "misaligned_test",
+            "rva23_cached_memory",
+            "vec_mem_test_v256",
+            "vec_stride_test_v256"
+          ],
+          "required": "Split frames, local publication and separate DMA refill race",
+          "additional": [
+            "vector_misaligned_ddr.S"
+          ]
+        },
+        "Supm": {
+          "sites": "33,100,102",
+          "companions": [
+            "pm_test",
+            "vm_retry_test"
+          ],
+          "required": "PMLEN transforms, permission denial, Sv39 and Bare restart",
+          "additional": [
+            "ssnpm_pmm.S"
+          ]
+        },
+        "Zba": {
+          "sites": "6 SH1ADD",
+          "companions": [
+            "int_alu_shim"
+          ],
+          "required": "SH1/2/3ADD and .UW, ADD.UW, SLLI.UW with bit 31 and nonzero upper bits",
+          "additional": [
+            "B",
+            "rv64uzba"
+          ]
+        },
+        "Zbb": {
+          "sites": "6 CLZ",
+          "companions": [
+            "int_alu_shim",
+            "int_alu_shim_shift_hint"
+          ],
+          "required": "Logical, count, min/max, extension, rotate and byte shuffle forms plus reserved word immediate",
+          "additional": [
+            "B",
+            "rv64uzbb"
+          ]
+        },
+        "Zbs": {
+          "sites": "6 BSET",
+          "companions": [
+            "int_alu_shim"
+          ],
+          "required": "Register and immediate BSET/BCLR/BINV/BEXT at 0/31/32/63 and wrapped index",
+          "additional": [
+            "B",
+            "rv64uzbs"
+          ]
+        },
+        "Zicond": {
+          "sites": "27",
+          "companions": [
+            "int_alu_shim"
+          ],
+          "required": "Both CZERO forms, full-width condition, zero, alias and dependent consumer",
+          "additional": [
+            "Zicond"
+          ]
+        },
+        "Zca": {
+          "sites": "5,300/1-3,300/7,303/1",
+          "companions": [
+            "rvc_decompressor",
+            "compressed",
+            "c_ext_test",
+            "mops",
+            "directed_traps"
+          ],
+          "required": "65536 expansions and distinct paired retirements, original illegal parcel, mixed-width links",
+          "additional": [
+            "C",
+            "rv64uc"
+          ]
+        },
+        "Zcd": {
+          "sites": "companion only",
+          "companions": [
+            "cf_ext_test",
+            "fs_off_test"
+          ],
+          "required": "C.FLD/C.FSD including SP forms, raw bits, adjacent bytes and FS Off trap",
+          "additional": [
+            "D_Zcd"
+          ]
+        },
+        "Zcb": {
+          "sites": "30",
+          "companions": [
+            "rvc_decompressor",
+            "compressed",
+            "mops"
+          ],
+          "required": "C.LHU, C.ZEXT.B/H, C.SEXT.B/H, C.NOT, guards and reserved 8c40/9000/9c79/9c7d",
+          "additional": [
+            "C",
+            "zcb_zimop_zcmop_ntl.S"
+          ]
+        },
+        "Zihintpause": {
+          "sites": "15",
+          "companions": [
+            "pause_test"
+          ],
+          "required": "Retire, progress, unchanged state without a fixed latency",
+          "additional": [
+            "hints"
+          ]
+        },
+        "Zihintntl": {
+          "sites": "26",
+          "companions": [
+            "mops",
+            "rvc_decompressor"
+          ],
+          "required": "Eight aliases across privilege modes and parcel positions with no state change",
+          "additional": [
+            "zcb_zimop_zcmop_ntl.S"
+          ]
+        },
+        "Zimop Zcmop": {
+          "sites": "28,29,303/0",
+          "companions": [
+            "mops",
+            "rvc_decompressor"
+          ],
+          "required": "128 dependent reads, x0, alias, no write, reserved 6201/6801 cause 2 with original PC and tval",
+          "additional": [
+            "Zimop",
+            "zcb_zimop_zcmop_ntl.S"
+          ]
+        },
+        "Zicbop": {
+          "sites": "18,203/11",
+          "companions": [
+            "zicbop_test"
+          ],
+          "required": "I/R/W at unmapped and protected addresses without fault or write"
+        },
+        "Zicbom": {
+          "sites": "17,203/4-7,203/9-10",
+          "companions": [
+            "cbo_mgmt_test",
+            "cbo_mgmt_test_assert",
+            "svpbmt_cmo_test",
+            "rva23_cached_memory"
+          ],
+          "required": "Both levels of CBCFE/CBIE, forced flush, external writeback vs true discard and both sectors"
+        },
+        "Zicboz Zic64b": {
+          "sites": "16,19,203/0-3,203/8",
+          "companions": [
+            "cbo_zero_test",
+            "cbo_zero_test_assert",
+            "rva23_cached_memory"
+          ],
+          "required": "CBZE gates, both sectors and guards at 0/31/32/63, CPU, DMA and backing bytes",
+          "additional": [
+            "CMO"
+          ]
+        },
+        "Zawrs": {
+          "sites": "32,202/6",
+          "companions": [
+            "zawrs_test"
+          ],
+          "required": "NTO/STO, LR/no LR, bounded progress, TW denial and retained reservation",
+          "additional": [
+            "zawrs_ops.S"
+          ]
+        },
+        "F D": {
+          "sites": "3,4,100,101,200/4,303/2-7",
+          "companions": [
+            "fs_off_test",
+            "fp_dyn_rm_test",
+            "fp_engine_equiv"
+          ],
+          "required": "Five rounding modes, ties, special values, boxing, sticky flags and reserved modes",
+          "additional": [
+            "F",
+            "D",
+            "rv64uf",
+            "rv64ud"
+          ]
+        },
+        "Zfhmin": {
+          "sites": "20",
+          "companions": [
+            "fs_off_test",
+            "fp_engine_equiv"
+          ],
+          "required": "Raw moves, boxing, H/D, sNaN flags and FS-enabled FADD.H/FCLASS.H denials",
+          "additional": [
+            "Zfh",
+            "rv64uzfh/ldst.S"
+          ]
+        },
+        "Zfa": {
+          "sites": "31",
+          "companions": [
+            "fs_off_test",
+            "fp_engine_equiv",
+            "vec_fp_test_v256"
+          ],
+          "required": "32 FLI values, round/NX, min/max and quiet comparisons, FCVTMOD.W.D RTZ vs rm=5, gated FLI.H",
+          "additional": [
+            "F_Zfa",
+            "D_Zfa",
+            "Zfa_H"
+          ]
+        },
+        "Zvfhmin": {
+          "sites": "23",
+          "companions": [
+            "vec_fp_test_v256",
+            "vec_fp_exec_v256"
+          ],
+          "required": "e16/e32 conversions, groups, masks, tails, rounding, flags and FS/VS gates",
+          "additional": [
+            "vector_zvfhmin.S"
+          ]
+        },
+        "V configuration": {
+          "sites": "22,100,101,303/8-10",
+          "companions": [
+            "vec_state_test_v256",
+            "vec_vsetvl_test_v256",
+            "vec_vtype_handoff_test_v256",
+            "vec_csr_order_test_v256",
+            "vec_alloc_fault_test_v256"
+          ],
+          "required": "All vset forms, equal-capacity keep, four policies, vill vs cause 2 and VS"
+        },
+        "V arithmetic": {
+          "sites": "22,25,101,303/10",
+          "companions": [
+            "vec_arith_test_v256",
+            "vec_integer_test_v256",
+            "vec_integer_exec_v256",
+            "vec_fp_test_v256",
+            "vec_fp_exec_v256"
+          ],
+          "required": "Mask, reduction, permutation, widening, narrowing, vxrm, vxsat, flags and dependent reads",
+          "additional": [
+            "test_riscv_vector_tests.py"
+          ]
+        },
+        "V memory": {
+          "sites": "100,200/5-6,301,302",
+          "companions": [
+            "vec_mem_test_v256",
+            "vec_stride_test_v256",
+            "vec_index_test_v256",
+            "vec_segment_test_v256",
+            "vec_order_test_v256"
+          ],
+          "required": "Signed and zero stride, index order, fields, mask bytes, whole registers under vill, fences and guards"
+        },
+        "V legality": {
+          "sites": "101,303/8-10",
+          "companions": [
+            "vec_source_eew_test_v256",
+            "vec_mem_source_eew_test_v256",
+            "vec_mem_reserved_forms_test_v256",
+            "vec_operand_widths"
+          ],
+          "required": "Per-operand EMUL, segment footprint, alignment, overlap, v0 and mixed EEW denials",
+          "additional": [
+            "test_vector_legality_reference.py"
+          ]
+        },
+        "V restart": {
+          "sites": "300/8,301,302",
+          "companions": [
+            "vec_vstart_irq_test_v256",
+            "vec_vstart_reload_test_v256",
+            "vec_ff_test_v256",
+            "vec_index_test_v256",
+            "vec_segment_test_v256",
+            "vm_retry_test"
+          ],
+          "required": "Fault VA, original PC, prestart bytes, first vs later FOF fault, repair and retry"
+        },
+        "Zvbb Zvkb": {
+          "sites": "24",
+          "companions": [
+            "vec_integer_test_v256",
+            "vec_integer_exec_v256",
+            "vec_int_lane"
+          ],
+          "required": "VANDN, VBREV/8, VREV8, VCLZ/VCTZ/VCPOP, rotates including immediate bit 5 and VWSLL with e64 denial",
+          "additional": [
+            "vector_zvbb.S"
+          ]
+        },
+        "Zvbc": {
+          "sites": "companion only",
+          "companions": [
+            "vec_arch_test_v256",
+            "vec_crypto_exec_test_v256",
+            "vec_crypto_exec_v256"
+          ],
+          "required": "e64 VV/VX low and high, restart, e32 and masked v0 denial. IRQ only for VCLMUL.VV",
+          "additional": [
+            "vector_zvbc_zvkned_zvkg.S"
+          ]
+        },
+        "Zvkn Zvknc Zvkng": {
+          "sites": "companion only",
+          "companions": [
+            "vec_arch_test_v256",
+            "vec_crypto_exec_test_v256",
+            "vec_crypto_exec_v256",
+            "vec_crypto_irq_test_v256"
+          ],
+          "required": "AES, SHA-256/512, Zvkb, CLMUL/H and GHASH/GMUL, group restart, width, alignment, mask, overlap and VS denials",
+          "additional": [
+            "vector_zvbc_zvkned_zvkg.S",
+            "vector_zvknhb.S"
+          ]
+        },
+        "Zvksg": {
+          "sites": "partial, unadvertised",
+          "companions": [
+            "vec_crypto_exec_test_v256"
+          ],
+          "required": "Target only at e32,m2,vl=8. Five SM3/SM4 denials with preserved groups and adjacent VAESZ.VS XOR"
+        },
+        "Zkt Zvkt": {
+          "sites": "21,25 functional only",
+          "companions": [
+            "int_muldiv_shim",
+            "vec_integer_exec_v256",
+            "vec_crypto_exec_v256"
+          ],
+          "required": "Timing requires separate operand-dependent input sweeps and latency observations",
+          "additional": [
+            "test_zvkt_vtox_projection.py"
+          ]
+        }
+      },
+      "source": "sw/apps/rva23_u_edge/main.c",
+      "assembly": "sw/apps/rva23_u_edge/probes.S",
+      "checker": "verif/cocotb_tests/rva23_u_edge.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T1",
+        "T2",
+        "T3",
+        "T6",
+        "T7",
+        "T8"
+      ],
+      "requirements": [
+        "RV64I",
+        "C",
+        "F",
+        "Zicsr",
+        "V",
+        "Zcmop"
+      ],
+      "selection": {
+        "suite": 3,
+        "slice": 0,
+        "records": 31,
+        "bytes": 13432,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 1000000,
+        "spike_rows": 9,
+        "htif_bytes": 704,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [300, 0, "ECALL", 0, [8, 9], [8, 9], 432, "terminal"],
+          [300, 1, "C.EBREAK", 36866, [3, 8, 9], [3, 8, 9], 432, "+2"],
+          [300, 2, "illegal", 0, [2, 8, 9], [2, 8, 9], 432, "+2"],
+          [300, 3, "reserved", 4, [2, 8, 9], [2, 8, 9], 432, "+2"],
+          [300, 4, "sstatus", 268444403, [2, 8, 9], [2, 8, 9], 432, "+4"],
+          [300, 5, "LD", 1073782848, [13, 9], [13, 9], 432, "terminal"],
+          [300, 6, "SD", 1073745920, [15, 9], [15, 9], 432, "terminal"],
+          [300, 7, "M-illegal", 0, [2, 8, 9], [2, 8, 9], 432, "+2"],
+          [300, 8, "split", 1073762302, [12, 8, 9], [12, 8, 9], 432, "repair RX"],
+          [300, 9, "S-EBREAK", 1048691, [3, 9], [3, 9], 432, "terminal"],
+          [301, 0, "VLE32", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [301, 1, "VSE32", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [301, 2, "VLE32", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [301, 3, "VLE32", 1073766400, [8, 9], [8, 9], 432, "terminal"],
+          [302, 0, "VLE32", 1073745908, [13, 8, 9], [13, 8, 9], 432, "same PC"],
+          [302, 1, "VSE32", 1073745908, [15, 8, 9], [15, 8, 9], 432, "same PC"],
+          [302, 2, "masked", 1073745908, [8, 9], [8, 9], 432, "terminal"],
+          [302, 3, "FOF", 1073745908, [8, 9], [8, 9], 432, "terminal"],
+          [302, 4, "FOF", 1073745920, [13, 9], [13, 9], 432, "terminal"],
+          [302, 5, "VLSE32", 1073741824, [9223372036854775813, 8, 9], [9223372036854775813, 8, 9], 432, "1..16 IRQs, partial retry"],
+          [303, 0, "C.MOP.1", 24705, [8, 9], [8, 9], 432, "terminal"],
+          [303, 1, "C.ADDI", 645, [8, 9], [8, 9], 432, "terminal"],
+          [303, 2, "rm5", 2150483, [2, 9], [2, 9], 432, "terminal"],
+          [303, 3, "rm6", 2154579, [2, 9], [2, 9], 432, "terminal"],
+          [303, 4, "frm5", 2158675, [2, 9], [2, 9], 432, "terminal"],
+          [303, 5, "frm6", 2158675, [2, 9], [2, 9], 432, "terminal"],
+          [303, 6, "frm7", 2158675, [2, 9], [2, 9], 432, "terminal"],
+          [303, 7, "frm0", 2158675, [8, 9], [8, 9], 432, "terminal"],
+          [303, 8, "vill", 272, [2, 9], [2, 9], 432, "terminal"],
+          [303, 9, "e32", 16, [8, 9], [8, 9], 432, "terminal"],
+          [303, 10, "vstart1", 36831575, [2, 9], [2, 9], 432, "terminal"]
+        ]
+      },
+      "negative_controls": [
+        "wrong recovery",
+        "MPP",
+        "split tval",
+        "prestart overwrite",
+        "poisoned prefix",
+        "stale vl",
+        "missing timer IRQ bit",
+        "illegal retirement",
+        "lost legal twin"
+      ],
+      "expected_outcomes": "Trap and restart checks bind original parcels, split fetch, vector page repair, fault-only-first and a partial strided-load timer retry.",
+      "remaining_gaps": [
+        "broader FP and vector operand crosses and independent timing evidence"
+      ]
     }
   }
 }
