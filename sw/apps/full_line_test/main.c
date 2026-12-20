@@ -32,7 +32,8 @@
  *           including a sweep of CPU start lines in both DMA modes. A DMA
  *           request can reach ingress between the acquisition and its second
  *           sector install. The request waits for Release before
- *           probing. Check the copies and final memory per dword, then
+ *           probing. Require DONE without ERROR for every transfer.
+ *           Check the copies and final memory per dword, then
  *           require a quiet copy to match the CPU's view exactly.
  *
  * The cocotb watch (cocotb_tests/cache/full_line_watch.py) requires the
@@ -486,6 +487,13 @@ static void dma_run(uint64_t src, uint64_t dst, uint32_t bytes, uint32_t mode, u
     dma_engine_start();
 }
 
+static void check_dma(const char *what, uint32_t round)
+{
+    uint32_t status = dma_engine_wait();
+    if ((status & (DMA_ENGINE_STATUS_DONE | DMA_ENGINE_STATUS_ERROR)) != DMA_ENGINE_STATUS_DONE)
+        fail(what, round, status, DMA_ENGINE_STATUS_DONE);
+}
+
 static void test_dma(void)
 {
     uint32_t version = 1;
@@ -506,8 +514,7 @@ static void test_dma(void)
         version++;
         dma_run(DMA_R, DMA_B, bytes, DMA_ENGINE_MODE_COPY | burst, 0);
         write_lines(lines, first, version, gaps);
-        if (dma_engine_wait() & DMA_ENGINE_STATUS_ERROR)
-            fail("dma_copy_error", round, 0, 0);
+        check_dma("dma_copy_error", round);
         for (uint32_t line = 0; line < lines; line++)
             for (uint32_t dw = 0; dw < 8; dw++) {
                 uint64_t got = *(volatile uint64_t *) (DMA_B + 64ul * line + 8ul * dw);
@@ -535,8 +542,7 @@ static void test_dma(void)
             write_during_fill(version);
         else
             write_lines(lines, first, version, gaps);
-        if (dma_engine_wait() & DMA_ENGINE_STATUS_ERROR)
-            fail("dma_fill_error", round, 0, 0);
+        check_dma("dma_fill_error", round);
         for (uint32_t line = 0; line < lines; line++)
             for (uint32_t dw = 0; dw < 8; dw++) {
                 uint64_t got = *(volatile uint64_t *) (DMA_R + 64ul * line + 8ul * dw);
@@ -548,8 +554,7 @@ static void test_dma(void)
             }
         /* A quiet copy sees what the CPU sees. */
         dma_run(DMA_R, DMA_B, bytes, DMA_ENGINE_MODE_COPY | burst, 0);
-        if (dma_engine_wait() & DMA_ENGINE_STATUS_ERROR)
-            fail("quiet_copy_error", round, 0, 0);
+        check_dma("quiet_copy_error", round);
         for (uint32_t i = 0; i < bytes / 8; i++) {
             uint64_t want = *(volatile uint64_t *) (DMA_R + 8ul * i);
             uint64_t got = *(volatile uint64_t *) (DMA_B + 8ul * i);
@@ -560,8 +565,7 @@ static void test_dma(void)
         version++;
         write_lines(lines, first, version, 0);
         dma_run(DMA_R, DMA_B, bytes, DMA_ENGINE_MODE_COPY | burst, 0);
-        if (dma_engine_wait() & DMA_ENGINE_STATUS_ERROR)
-            fail("exact_copy_error", round, 0, 0);
+        check_dma("exact_copy_error", round);
         for (uint32_t line = 0; line < lines; line++)
             for (uint32_t dw = 0; dw < 8; dw++) {
                 uint64_t got = *(volatile uint64_t *) (DMA_B + 64ul * line + 8ul * dw);

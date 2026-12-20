@@ -26,6 +26,12 @@
     ./scripts/frost.py pytest -k unit
 
 The cocotb and pytest shortcuts clean tests/ before running.
+
+The cache and store programs run their data checks on every invocation.
+For example, ./scripts/frost.py cocotb ddr_mlp_test includes the shorter
+untimed chase. Select ddr_mlp_test_full_cache, node_reuse_dup_test,
+node_reuse_test_board, full_line_test_board or store_fill_bench_board
+by name with the same shortcut for the CLI-only configurations.
 """
 
 import contextlib
@@ -811,7 +817,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="cached_store_burst_test",
         nic_mac_clocks=False,
-        description="Track committed cached bytes to installation across traps, FENCE.I, SC and AMO.",
+        description=(
+            "Track distinct cached bursts through installation, check every destination "
+            "after FENCE.I, ECALL, SC and AMO, and verify each ECALL cause and PC"
+        ),
     ),
     "full_line_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -820,7 +829,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Full-line stores end to end: gapped and partial streams, squashed "
-            "stores, ordering after overlapped stores and a DMA follower held through Release"
+            "stores, ordering after overlapped stores, DMA completion and data, "
+            "and a DMA follower held through Release"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
         verilator_extra_args=("--assert",),
@@ -832,7 +842,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Slab-like 256-byte node reuse: memset, memcpy, cbo.zero and partial "
-            "stores on nodes that share hashed L2 sets, checked against a shadow"
+            "stores on nodes that share hashed L2 sets, checked against a "
+            "dword shadow with explicit byte masks"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "12000000"),),
         verilator_extra_args=("--assert",),
@@ -844,7 +855,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "node_reuse_test with __mt_dup's node copy: two zero memsets, memcpy "
-            "from the node below in the page, slot stores; pages share L1D sets"
+            "from the node below in the page, slot stores and a masked metadata "
+            "byte in the shadow. Pages share L1D sets"
         ),
         include_in_pytest=False,
         extra_env=(("COCOTB_MAX_CYCLES", "12000000"), ("EXTRA_CFLAGS", "-DNODE_DUP")),
@@ -940,7 +952,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 False,
             ),
             ("ddr_test", "Cached DDR loads and stores", False),
-            ("ddr_exec_test", "Instruction fetch and execution from cached DDR", False),
+            (
+                "ddr_exec_test",
+                "Cached DDR execution against BRAM and fixed answers",
+                False,
+            ),
             ("nic_loopback", "NIC frame loopback through DDR rings", True),
         )
     },
@@ -1003,7 +1019,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="ddr_exec_test",
         nic_mac_clocks=False,
-        description="Instruction fetch and execution from cached DDR",
+        description="Cached DDR execution against BRAM and fixed answers, cold and warm",
     ),
     "ddr_smc_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1136,8 +1152,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="ddr_heap_test",
         nic_mac_clocks=False,
-        description="Large heap allocations in cached DDR",
-        # About 600,000 cycles at the seed draw's longest DDR latency (160).
+        description=(
+            "Check cached DDR heap bounds and rotating page sentinels in an 8 MiB "
+            "allocation before and after filling a separate 1 MiB allocation"
+        ),
         extra_env=(("COCOTB_MAX_CYCLES", "800000"),),
     ),
     "ddr_mlp_test": CocotbRunConfig(
@@ -1147,7 +1165,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Overlapping DDR cache misses with 4 KiB L1D/L2 caches and profiling "
-            "counters"
+            "counters, full and partial pointer chases and every stored word"
         ),
         verilator_extra_args=(
             "-GL1_CACHE_BYTES=4096",
@@ -1163,7 +1181,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         description=(
             "Overlapping DDR cache misses with 128 KiB L1D and 2 MiB L2 caches "
-            "and eviction through hashed-set collisions"
+            "and eviction through hashed-set collisions. Check both chase "
+            "endpoints and every stored word"
         ),
         verilator_extra_args=(
             "-GL1_CACHE_BYTES=131072",
@@ -1283,7 +1302,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="ddr_exec_test",
         nic_mac_clocks=False,
-        description="Instruction fetch and execution from cached DDR with 32-byte L2 lines",
+        description="Cached DDR execution against BRAM and fixed answers with 32-byte L2 lines",
         verilator_extra_args=("-GL2_LINE_BYTES=32",),
     ),
     "ddr_atomic_test_equal_lines": CocotbRunConfig(
@@ -2668,7 +2687,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="cbo_zero_bench",
         nic_mac_clocks=False,
-        description="Cycles to clear 64 KiB and 1 MiB of cached DDR: sd loop against cbo.zero",
+        description=(
+            "Time sd and cbo.zero on 64 KiB and 1 MiB of poisoned DDR, flushed "
+            "and warm. Check every dword after timing"
+        ),
         extra_env=(("COCOTB_MAX_CYCLES", "40000000"),),
     ),
     "store_fill_bench": CocotbRunConfig(
@@ -2678,7 +2700,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Cycles to write 64 KiB of cached DDR, cold and checked for L1D misses/L2 hits, "
-            "with memset, copy_from_user, partial-line, interleaved-load and cbo.zero streams"
+            "with memset, copy_from_user, partial-line, interleaved-load and cbo.zero streams. "
+            "Check untouched bytes against known backgrounds in both passes"
         ),
         extra_env=(
             ("COCOTB_MAX_CYCLES", "40000000"),
@@ -2717,7 +2740,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Linux clear_page with cbo.zero in S-mode under Sv39: superpage and "
             "4 KiB mappings, required L2 eviction write-backs in every round, "
-            "fresh page-table pages"
+            "full zero and freelist images before and after flush, fresh page-table pages"
         ),
         extra_env=(
             ("COCOTB_MAX_CYCLES", "6000000"),
@@ -2733,7 +2756,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "cbo_zero_pages in the VCU118 shape: 4 MiB L2, CPU clock twice the "
-            "SoC clock and asynchronous to it, DDR latency jitter and reordering"
+            "SoC clock and asynchronous to it, DDR latency jitter and reordering. "
+            "Compare every block's final DDR write after set eviction"
         ),
         extra_env=(
             ("COCOTB_MAX_CYCLES", "6000000"),
@@ -2741,7 +2765,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("FROST_CMO_DDR_MIN_EVICTIONS", "32"),
             ("FROST_L2_CACHE_BYTES", "4194304"),
             ("FROST_CPU_PERIOD_PS", "1500"),
-            ("EXTRA_CFLAGS", "-DFROST_DDR_CAPACITY_LOG2_BYTES=36"),
+            (
+                "EXTRA_CFLAGS",
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=36 -DCBO_PAGES_CHECK_DDR",
+            ),
         ),
         verilator_extra_args=(
             "--assert",
