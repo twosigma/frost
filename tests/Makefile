@@ -512,6 +512,17 @@ else ifeq ($(TOPLEVEL),cdc_gray_count)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/cdc/cdc.f
 VERILOG_SOURCES :=
+else ifneq ($(filter $(TOPLEVEL),eth10g_pcs_rx eth10g_pcs_tx),)
+COMPILE_ARGS := -f $(ROOT)/hw/rtl/net10g/net10g.f
+VERILOG_SOURCES :=
+else ifneq ($(filter $(TOPLEVEL),nic_pause_tx nic_pause_rx),)
+COMPILE_ARGS := $(ROOT)/hw/rtl/peripherals/nic/$(TOPLEVEL).sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),nic_desc_fetch)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
+        $(ROOT)/hw/rtl/peripherals/nic/nic_desc_fetch.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),nic_irq)
 # NIC interrupt block unit bench (status, mask, moderation)
 COMPILE_ARGS := \

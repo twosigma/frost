@@ -1439,7 +1439,7 @@ for the limits that retirement and recovery impose on a running program.
 | Pending reads, store traffic and instruction walks | `cpu_uncached_adapter`, `data_mem_request_router`, `cached_tier_adapter`, `walk_request_select` |
 | Result lanes, a head square root and low-row reuse ahead of a ready INT instruction | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
 | Head fault, store conditional and aged writes | `load_queue`, `tomasulo_wrapper`, `store_wbuf` |
-| PAUSE and data frames | `nic_pause_tx` |
+| PAUSE and data frames | `nic_pause_tx`, `nic_pause_tx_gmii` |
 | Gather reads, head and off-head service and sector writeback | `vec_vrf_read_arbiter`, `vec_unit_offhead_v128`, `vec_vmu_v128` |
 | Fixed interrupt priority, mirror copies in isolated openings and writes queued behind mirrors | `imsic_default`, `imsic_msi_test`, `debug_slice_writer`, `debug_fence_test` |
 
@@ -2425,6 +2425,36 @@ and run `pytest tests/test_frost_signal_visibility.py`. A bench that forces
 `FROST_FULL_VISIBILITY=1` in every registration needs no selective rules for its
 own file; the same check still validates its RTL paths and imported helpers.
 
+#### Network block tests
+
+These app-free targets drive production blocks at their ports.
+Run `./scripts/frost.py cocotb <target>` from the repository root.
+The data generators default to seed 20261219. Use `--random-seed` to
+replay a different seed. To flip one observed bit before comparison,
+set `FROST_BOUNDARY_NEGATIVE` to the control name. The TX block comparison
+must fail when you run
+`FROST_BOUNDARY_NEGATIVE=pcs_tx ./scripts/frost.py cocotb eth10g_pcs_tx`.
+
+| Target | Control | Checks |
+| --- | --- | --- |
+| `eth10g_pcs_rx` | `pcs_rx` | Candidate slips and lock at 64 headers, the 16th invalid header in and across lock windows, two full BER windows, local faults, errors, termination lookahead and recovery |
+| `eth10g_pcs_tx` | `pcs_tx` | Every Clause 49 table format, random data and illegal words through sink stalls. The serial scrambler advances once per accepted word |
+| `nic_desc_fetch` | `desc_fetch` | Both descriptor layouts on a 36-bit port, late posting, two live cache slots, ring wrap, read error retry, invalidate and restart with a read outstanding |
+| `nic_pause_rx` | `pause_rx` | Commit-time destinations, pause interval and event timing, interrupted delivery and exact FIFO words under stalls |
+| `nic_pause_tx`, `nic_pause_tx_gmii` | `pause_tx` | Data admission, received intervals at 8 or 64 enabled ticks per quantum, a stalled request over refresh, station changes and one zero-quanta release |
+
+The receive filter gets the destination decision from the MAC. The bench
+generates the two tag bits at commit and can change the live address
+before delivery. Short untagged prefixes exercise forwarding outside the
+MAC's normal length guarantee. A reset interrupts a tagged transfer after
+the interval but before the final beat. The wire observer has its own
+framing and CRC checks in `nic_pause_rx_wire`.
+
+Run `./scripts/frost.py formal --target nic_tx_beat_merge` for byte-stream
+conservation and `./scripts/frost.py formal --target nic_reset_split_equiv`
+for both reset controllers. Each command runs induction and reachability.
+The [formal guide](../formal/README.md#peripherals) lists their assumptions.
+
 The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `nic_top_rx_fifo`,
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
 `nic_rx_engine` checks status write order through ring wrap. It checks buffer
@@ -2456,7 +2486,7 @@ from the point when the waiting engine gains priority.
 the subsystem, and varies the first returning edge relative to clock-OK.
 It checks fresh application, reset hold, READY, empty FIFOs, event totals
 and one new tagged transfer each way.
-The two PAUSE benches measure the gap after a busy transmitter, the last start
+The two MAC-level PAUSE benches measure the gap after a busy transmitter, the last start
 after PAUSE reception and the spacing of refresh FCS ends under load. They use
 enabled GMII bytes at all three speeds and enabled XGMII words with lane offsets.
 The receive tests check the full interval after transmission, immediate
@@ -6164,8 +6194,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 543 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 12 in F, six in G and 21 in H. A includes `debug_conformance`,
+The eight jobs run 548 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G and 27 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6201,14 +6231,15 @@ using the latest standard and coverage measurements for that bench.
 Clean standard and full coverage runs of `uart_rx_backpressure` took
 11.62 and 15.72 seconds. The same runs of `debug_slice_writer` took 13.15
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
-The plan for A totals 9,806 seconds.
+The plan for A totals 9,785 seconds.
 
-Unit Tests H runs 21 benches with three workers. The 11.5 GB memory
-budget schedules the vector store bench alone. Each clock, front-end and
-direct peripheral case reserves 1.6 GB to keep that separation. Their
-allowances round up 2.2 times the longer run. The plan totals 4,464 seconds
-including setup and coverage uploads. The table gives clean BRAM measurements
-and allowances.
+Unit Tests H runs 27 benches with three workers. The 11.5 GB memory
+budget schedules the 10 GB vector store bench alone. The lighter direct
+cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
+each total 4,574 seconds including setup and coverage uploads. The table
+shows clean BRAM measurements and allowances. The new direct case
+allowances round up 2.2 times the longer of the standard and full
+coverage runs.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -6233,6 +6264,12 @@ and allowances.
 | `x3_cpu_clock_gty_div2` | 22.56 | 37.35 | 0.73 | 83 | 1.6 |
 | `fetch_dir_4b` | 17.52 | 23.71 | 0.64 | 53 | 1.6 |
 | `instruction_type_decoder` | 22.84 | 28.11 | 0.64 | 62 | 1.6 |
+| `eth10g_pcs_rx` | 11.60 | 14.02 | 1.11 | 31 | 1.6 |
+| `eth10g_pcs_tx` | 9.55 | 10.28 | 1.13 | 23 | 1.6 |
+| `nic_desc_fetch` | 10.06 | 13.26 | 1.12 | 30 | 1.6 |
+| `nic_pause_rx` | 9.18 | 11.99 | 1.05 | 27 | 1.6 |
+| `nic_pause_tx` | 10.20 | 12.15 | 1.13 | 27 | 1.6 |
+| `nic_pause_tx_gmii` | 9.75 | 11.74 | 1.09 | 26 | 1.6 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
