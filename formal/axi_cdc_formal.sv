@@ -129,14 +129,12 @@ module axi_cdc_chan_check #(
   wire [PtrBits-1:0] f_inflight = f_wr_ptr - f_rd_ptr;
 
   always_comb begin
-    if (f_init_done) begin
-      // Interface restatements documenting the output reset-gate assigns in
-      // axi_cdc.sv (lines 122, 167, 188, 209, 254) and async_fifo.sv (line 129):
-      // a domain in reset asserts neither READY nor VALID, even before its clock
-      // has produced an edge to clear uninitialized skid or FIFO registers.
-      if (wrst) p_wrst_gates_ready : assert (!wready);
-      if (rrst) p_rrst_gates_valid : assert (!rvalid);
+    // Even before either clock has run, reset blocks a transfer in
+    // either direction regardless of the FIFO and skid register contents.
+    if (wrst) p_wrst_gates_ready : assert (!wready);
+    if (rrst) p_rrst_gates_valid : assert (!rvalid);
 
+    if (f_init_done) begin
       // AXI4 VALID and payload hold steady across non-edge ticks and unready edges.
       if (!prev_rrst && !rrst && prev_rvalid && !(rclk_rose && prev_rready)) begin
         p_hold_until_ready : assert (rvalid && (rdata == prev_rdata));
@@ -248,8 +246,8 @@ module axi_cdc_chan_check #(
   end
 endmodule
 
-// Multiclock formal harness for axi_cdc coupled to cdc_reset_pair, with an
-// optional one-source-clock delay on the source reset to model rst_core.
+// Check axi_cdc both with the paired resets and with the DMA source
+// register, its power-on preset and the return acknowledgement.
 // In safety proofs (COVER_MODE=0), proves all five asynchronous AXI4 channels
 // (AW, W, B, AR, R) unbounded by k-induction at READY_MARGIN=0 with zero AXI
 // input assumptions under genuinely free clocks (arbitrary phase, ratio, and
@@ -430,9 +428,24 @@ module axi_cdc_formal #(
       .o_b_rst_next(pair_b_rst_next)
   );
 
-  logic rst_core_q = 1'b1;
-  always_ff @(posedge i_src_clk) begin
-    rst_core_q <= pair_a_rst;
+  // Apply power-on reset only at startup. The registered source starts
+  // unconstrained and takes subsequent requests on source edges.
+  logic preset, hold_src, rst_core_q;
+  cdc_reset_sync power_on (
+      .i_clk(i_src_clk),
+      .i_arst(!f_init_done),
+      .o_rst(preset),
+      .o_rst_next()
+  );
+  cdc_reset_hold core_hold (
+      .i_src_clk(i_src_clk),
+      .i_dst_clk(i_dst_clk),
+      .i_src_rst(rst_core_q),
+      .o_hold(hold_src)
+  );
+  always_ff @(posedge i_src_clk or posedge preset) begin
+    if (preset) rst_core_q <= 1'b1;
+    else rst_core_q <= pair_a_rst || hold_src;
   end
 
   wire  src_rst = use_dma_src_skew ? rst_core_q : pair_a_rst;
@@ -659,9 +672,75 @@ module axi_cdc_formal #(
 
   generate
     if (!COVER_MODE) begin : g_safety
+      // Count only edges sampling both actual FIFO pins high. Restart
+      // the check on every request, even one interrupting release.
+      logic src_seen, dst_seen;
+      always_ff @(posedge i_src_clk or posedge i_arst) begin
+        if (i_arst) src_seen <= 1'b0;
+        else if (src_rst && dst_rst) src_seen <= 1'b1;
+      end
+      always_ff @(posedge i_dst_clk or posedge i_arst) begin
+        if (i_arst) dst_seen <= 1'b0;
+        else if (src_rst && dst_rst) dst_seen <= 1'b1;
+      end
+      always_comb begin
+        if (!f_init_done) begin
+          p_power_on : assert (src_rst && dst_rst && rst_core_q);
+        end else begin
+          p_preset_covered : assert ((power_on.chain_q & ~u_reset_pair.reset_a.chain_q[1:0]) == '0);
+          if (preset) p_preset_active : assert (rst_core_q);
+          // An acknowledgement cannot retrigger reset after release.
+          // Once a stage has seen the assertion it stays set until the
+          // registered source drops. Track that fact along the two paths.
+          if (!rst_core_q) begin
+            p_no_late_hold : assert (!hold_src && !core_hold.acknowledge.stage_q[0]);
+            if (pair_a_rst) begin
+              if (!u_reset_pair.reset_b.chain_q[0])
+                p_low_first : assert (!core_hold.observe.stage_q[0]);
+              if (!u_reset_pair.reset_b.chain_q[1])
+                p_low_last : assert (!core_hold.observe.stage_q[1]);
+            end
+          end else begin
+            if (!u_reset_pair.reset_b.chain_q[1] && core_hold.observe.stage_q[1])
+              p_seen_stable : assert (core_hold.observe.stage_q[0]);
+            if (!u_reset_pair.peer_b.chain_q[1] && !core_hold.acknowledge.stage_q[0])
+              p_return_stable : assert (core_hold.observe.stage_q[1]);
+            if (!pair_a_rst && !hold_src)
+              p_hold_stable : assert (!core_hold.acknowledge.stage_q[0]);
+          end
+          // Source edge two samples the registered reset. The first
+          // destination edge after the source chain clears sees it too.
+          if (!src_seen) p_src_progress : assert (u_reset_pair.reset_a.chain_q[1]);
+          if (!dst_seen) begin
+            p_dst_progress : assert (u_reset_pair.peer_a.chain_q[0]);
+            if (!u_reset_pair.reset_a.chain_q[0]) p_src_held : assert (src_rst);
+            // If the destination ran only before the source copy rose,
+            // both observation stages sampled zero. The return path
+            // therefore holds the source by the end of its peer chain.
+            if (use_dma_src_skew) begin
+              if (!u_reset_pair.reset_b.chain_q[0])
+                p_observe_first : assert (!core_hold.observe.stage_q[0]);
+              if (!u_reset_pair.reset_b.chain_q[1])
+                p_observe_last : assert (!core_hold.observe.stage_q[1]);
+              if (!u_reset_pair.peer_b.chain_q[1])
+                p_hold_first : assert (core_hold.acknowledge.stage_q[0]);
+              if (!pair_a_rst) p_hold_last : assert (hold_src);
+            end else begin
+              p_direct_observe : assert (u_reset_pair.reset_b.chain_q[0]);
+            end
+          end
+          if (!src_seen || !dst_seen) p_dst_held : assert (dst_rst);
+        end
+      end
+
       // A reset copy sets immediately on assertion. Otherwise it holds
       // between edges and samples the early tap on each local edge.
       always_ff @(posedge gclk) begin
+        // A new request on the release edge clears both monitors.
+        // Check the completed window immediately before that edge.
+        if (f_init_done && ((prev_src_rst && !src_rst) || (prev_dst_rst && !dst_rst))) begin
+          p_overlap_before_release : assert ($past(src_seen && dst_seen));
+        end
         if (f_init_done && !i_arst) begin
           p_a_copy_lockstep :
           assert (pair_a_rst == (src_clk_rose ? $past(pair_a_rst_next) : $past(pair_a_rst)));
@@ -940,6 +1019,7 @@ module axi_cdc_formal #(
       logic prev_dst_awvalid = 1'b0;
       logic saw_dma_skew_midflight_rst = 1'b0;
       logic saw_stopped_clock_in_rst = 1'b0;
+      logic saw_dma_hold = 1'b0;
       logic [2:0] dst_stopped_in_rst_ticks = '0;
 
       always_ff @(posedge i_src_clk) begin
@@ -982,6 +1062,9 @@ module axi_cdc_formal #(
           if (use_dma_src_skew && prev_dst_awvalid && i_arst && !src_rst && dst_rst) begin
             saw_dma_skew_midflight_rst <= 1'b1;
           end
+          if (use_dma_src_skew && saw_dma_skew_midflight_rst && !pair_a_rst &&
+              hold_src && src_rst && dst_rst && dst_stopped_in_rst_ticks >= 3'd6)
+            saw_dma_hold <= 1'b1;
           if (dst_stopped_in_rst_ticks == 3'd6) begin
             saw_stopped_clock_in_rst <= 1'b1;
           end
@@ -1027,6 +1110,10 @@ module axi_cdc_formal #(
           c_post_traffic_dma_skew_reset_recovery :
           cover (!use_div && saw_dma_skew_midflight_rst && !src_rst && !dst_rst && aw_delivered);
 
+          // The source pair has released with the destination parked.
+          // Resume both clocks and deliver another address.
+          c_dma_hold_recovery :
+          cover (!use_div && saw_dma_hold && !src_rst && !dst_rst && aw_delivered);
           // Reach stopped destination clock held safely in reset across >= 6 ticks before release.
           c_stopped_clock_reset_hold :
           cover (!use_div && saw_stopped_clock_in_rst && !src_rst && !dst_rst && aw_delivered);

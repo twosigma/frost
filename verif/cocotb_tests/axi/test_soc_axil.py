@@ -44,6 +44,9 @@ from cocotb_tests.debug.jtag_dtm import (
 from cocotb_tests.test_real_program import fail_on_nic_access
 
 
+SOC_PERIOD_PS = 3000
+
+
 class Bench:
     """Drive one CPU-side AXI transaction at a time."""
 
@@ -54,6 +57,10 @@ class Bench:
         self.cpu_period = int(os.environ.get("FROST_SOC_AXIL_CPU_PERIOD_PS", "0"))
         self.clock = dut.i_cpu_clk if self.cpu_period else dut.i_clk
         self.period = self.cpu_period or 10000
+
+    def soc_steps(self, cycles: int) -> int:
+        """Allow at least this many edges of both clocks when stepping the CPU."""
+        return max(cycles, (cycles * SOC_PERIOD_PS + self.period - 1) // self.period)
 
     async def step(self, **inputs: int) -> dict[str, int]:
         """Sample the CPU-facing bus before advancing its clock."""
@@ -86,7 +93,7 @@ class Bench:
                 signal.value = Immediate(0)
         await ReadWrite()
         if self.cpu_period:
-            Clock(self.dut.i_clk, 3000, unit="ps").start()
+            Clock(self.dut.i_clk, SOC_PERIOD_PS, unit="ps").start()
             await Timer(700, unit="ps")
         for _ in range(20 if self.cpu_period else 5):
             await self.step(rst=1, ddr_axi_rst=1, power_on_rst=1)
@@ -169,7 +176,9 @@ class Bench:
                 break
         else:
             raise AssertionError("CPU AXI W timed out")
-        await self.response("b", status, reset_delay, reset_after_response)
+        await self.response(
+            "b", status, reset_delay, reset_after_response, mirrored=bool(debug_mode)
+        )
 
     async def read(
         self,
@@ -226,6 +235,8 @@ class Bench:
         status: int,
         reset_delay: int | None,
         reset_after_response: bool,
+        *,
+        mirrored: bool = False,
     ) -> dict[str, int]:
         """Hold a response through backpressure and an optional reset pulse."""
         cycle = 0
@@ -247,7 +258,8 @@ class Bench:
             cycle += 1
             return await self.step(**inputs)
 
-        for _ in range(100):
+        # Mirrored writes wait for the programming port on the divided SoC clock.
+        for _ in range(self.soc_steps(100) if mirrored else 100):
             sample = await step()
             if sample[channel + "valid"]:
                 assert sample[channel + "resp"] == status
@@ -1453,7 +1465,12 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
         # 1. Occupy local port with an instruction-line read (size=5, arprot[2]=1), hold R.
         dut.i_axi_rready.value = 0
         await b.address("ar", fetch_line_addr, size=5, prot=4)
-        if not b.cpu_period:
+        if b.cpu_period:
+            # Separate AR and AW by at least one SoC period. Independent
+            # FIFOs can otherwise deliver both addresses on the same edge.
+            for _ in range(b.soc_steps(1) - 1):
+                await b.step()
+        else:
             for _ in range(20):
                 if int(dut.bus_slave.local_busy_q.value) == 1:
                     break
@@ -1521,7 +1538,7 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
             raise RuntimeError("W handshake timed out")
 
         bresp: int | None = None
-        for _ in range(64):
+        for _ in range(b.soc_steps(64)):
             s = await b.step(axi_bready=1)
             if s["bvalid"]:
                 bresp = s["bresp"]

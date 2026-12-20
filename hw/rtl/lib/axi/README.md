@@ -63,12 +63,18 @@ output skid buffer. A channel preserves its full payload and holds VALID
 and payload through backpressure. Address and data channels are independent.
 `DEPTH` defaults to four RAM entries per channel, plus the output skid.
 
-The caller supplies synchronous resets with an overlapping assertion
-window and no traffic until both sides have observed reset.
-`cdc_reset_pair` holds both sides until each clock has advanced its release
-chain, including when a clock stops. Reset discards every queued channel
-beat, so the connected owners reset together. CPU-only reset leaves the
-memory crossing active to drain the CPU master's outstanding requests.
+Each clock must take a rising edge with both FIFO reset pins high in
+the same reset window before either pin falls. Both ends start in reset
+and traffic may begin only after both clocks have observed it. Reset
+discards queued beats, including any accepted on the last active edge
+before a local reset takes effect. Reset the connected owners together.
+CPU-only reset leaves the memory crossing active to drain outstanding
+requests.
+
+`cdc_reset_pair` waits for both release chains. The DMA source uses a
+registered copy, so `cdc_reset_hold` also waits for the CPU to observe
+that copy if the clocks stop in turn. Power-on reset presets the copy
+before the first SoC edge. See the [SoC reset sequence](../../soc_top/README.md).
 
 In the optional FROST CPU clock configuration, the memory master crosses
 before `soc_axi_slave`. DMA crosses after `axi_mux`, and
@@ -280,8 +286,9 @@ id names), the register slices (`axi_register_slice`: per-channel AXI4 and
 AXI4-Lite hold rules, two-entry occupancy bounds, ordered payload transfer
 and reset clearing), and the clock-domain crossing (`axi_cdc`: per-channel AXI4 hold
 rules, in-flight bounds, FIFO ordering across RAM-entry reuse, and reset
-gating under `cdc_reset_pair` and `soc_top`'s 1-source-clock `dma_cdc` skew at
-reduced widths); see the [formal guide](../../../../formal/README.md). The assertions cover response
+gating and overlap for both the paired and registered DMA resets at
+reduced widths). See the [formal guide](../../../../formal/README.md).
+The assertions cover response
 ordering, no duplicate responses and conservation of outstanding requests;
 they do not establish eventual completion or starvation freedom. The three
 bridge cocotb benches and the mux bench check completion with timeouts,

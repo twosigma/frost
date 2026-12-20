@@ -405,7 +405,8 @@ module soc_top #(
   (* max_fanout = 256 *)logic soc_cpu_rst;
   logic soc_axi_rst;
   logic debug_cpu_rst, debug_soc_rst;
-  logic reset_request_soc;
+  logic reset_request_soc, reset_hold_soc, power_on_rst_soc;
+  (* max_fanout = 256 *)logic rst_core;
   // Each domain's reset is built here from the requests that cover it.
   wire  fabric_reset_request = (USE_BEHAVIORAL_DDR != 0) ? i_rst : i_ddr_axi_rst;
   if (ASYNC_CPU_CLOCK) begin : gen_clock_resets
@@ -431,6 +432,14 @@ module soc_top #(
         .o_a_rst_next(),
         .o_b_rst_next(o_cpu_rst_next)
     );
+    // The SoC copy asserts one edge later. Keep it asserted until the
+    // CPU has sampled that copy, even if the clocks stop in turn.
+    cdc_reset_hold core_hold (
+        .i_src_clk(i_clk),
+        .i_dst_clk(core_clk),
+        .i_src_rst(rst_core),
+        .o_hold(reset_hold_soc)
+    );
     cdc_reset_pair debug_reset (
         .i_arst(i_rst),
         .i_a_clk(i_clk),
@@ -445,15 +454,26 @@ module soc_top #(
     assign o_cpu_axi_rst = soc_axi_rst;
     assign o_cpu_rst = soc_cpu_rst;
     assign reset_request_soc = i_rst || dbg_ndmreset || sysreset_q || fabric_reset_request;
+    assign reset_hold_soc = 1'b0;
     assign debug_cpu_rst = i_rst;
     assign debug_soc_rst = i_rst;
   end
-  // The NIC registers the same next value to keep its local reset in step.
-  logic rst_core_next;
-  assign rst_core_next = reset_request_soc;
-  // Limit reset fanout per replica.
-  (* max_fanout = 256 *) logic rst_core;
-  always_ff @(posedge i_clk) rst_core <= rst_core_next;
+  if (ASYNC_CPU_CLOCK && POWER_ON_RESET_ENABLE != 0) begin : gen_soc_power_on
+    cdc_reset_sync preset (
+        .i_clk(i_clk),
+        .i_arst(i_power_on_rst),
+        .o_rst(power_on_rst_soc),
+        .o_rst_next()
+    );
+  end else begin : gen_no_soc_power_on
+    assign power_on_rst_soc = 1'b0;
+  end
+  // Preset the SoC and NIC copies before the first edge. Runtime
+  // requests still take effect together on the next SoC edge.
+  always_ff @(posedge i_clk or posedge power_on_rst_soc) begin
+    if (power_on_rst_soc) rst_core <= 1'b1;
+    else rst_core <= reset_request_soc || reset_hold_soc;
+  end
   assign o_soc_rst = rst_core;
 
   // Memory addressing parameters
@@ -946,7 +966,7 @@ module soc_top #(
     // following edge, even when the core request lasts only one cycle.
     // o_cpu_rst_next is this register's input; cpu_top's reset copies load it
     // too, so the hart and the ingress enter reset with the DMA bridge.
-    assign o_cpu_rst_next = rst_core_next || rst_core;
+    assign o_cpu_rst_next = reset_request_soc || rst_core;
     always_ff @(posedge i_clk) soc_cpu_rst <= o_cpu_rst_next;
   end
   if (ASYNC_CPU_CLOCK) begin : gen_cpu_controls
@@ -1790,7 +1810,9 @@ AxilPorts
         .ENABLE_PHY_DIAG(1'b0)
     ) nic (
         .i_clk(i_clk),
-        .i_rst(rst_core_next),  // registered inside nic_engine; see its header
+        .i_rst(reset_request_soc),
+        .i_rst_hold(reset_hold_soc),
+        .i_rst_preset(power_on_rst_soc),
         .i_reg_axil_awvalid(reg_axil_awvalid[0]),
         .o_reg_axil_awready(reg_axil_awready[0]),
         .i_reg_axil_awaddr(reg_axil_addr_q[11:0]),
@@ -2090,7 +2112,9 @@ AxilPorts
           .ENABLE_PHY_DIAG(1'b1)
       ) nic_1g (
           .i_clk(i_clk),
-          .i_rst(rst_core_next),
+          .i_rst(reset_request_soc),
+          .i_rst_hold(reset_hold_soc),
+          .i_rst_preset(power_on_rst_soc),
           .i_reg_axil_awvalid(reg_axil_awvalid[2]),
           .o_reg_axil_awready(reg_axil_awready[2]),
           .i_reg_axil_awaddr(reg_axil_addr_q[11:0]),

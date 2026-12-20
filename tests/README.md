@@ -5470,6 +5470,18 @@ clock, CPU state through the fabric and core releases, and power-on reset
 with a stopped SoC clock. Both targets check that
 cold reset waits for a delayed CPU clock while programming clocks continue.
 
+`dma_cdc_reset` starts with a pending alias read and checks the first SoC
+edge, all five FIFO reset pairs and both sides of each channel. It also
+stops the SoC clock during `ndmreset` with a partial write and a stalled
+read. The CPU stops after two or three release edges. Both clocks must
+sample both pins high before either releases. Reusing the IDs must return
+only fresh data and responses. `dma_cdc_reset_seeded` runs the first-edge
+case with random startup state and no deposits. The bench parks the
+clocks during initialization and asserts power-on reset before driving
+the first clock edge. To repeat with another draw, set
+`FROST_RANDOM_START_SEED` and run `dma_cdc_reset` with
+`--testcase dma_cdc_first_soc_edge`.
+
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
 and lock loss and sweeps calibration bounces around the release threshold
@@ -6339,8 +6351,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 559 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 12 in F, six in G and 38 in H. A includes `debug_conformance`,
+The eight jobs run 561 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G and 40 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6378,10 +6390,10 @@ Clean standard and full coverage runs of `uart_rx_backpressure` took
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
 The plan for A totals 9,785 seconds.
 
-Unit Tests H runs 38 benches with three workers. The 11.5 GB memory
+Unit Tests H runs 40 benches with three workers. The 11.5 GB memory
 budget schedules the 10 GB vector store bench alone. The lighter direct
 cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
-each total 4,925 seconds including setup and coverage uploads. The table
+each total 5,138 seconds including setup and coverage uploads. The table
 shows clean BRAM measurements and allowances. The new direct case
 allowances round up 2.2 times the longer of the standard and full
 coverage runs.
@@ -6393,6 +6405,8 @@ coverage runs.
 | `cache_dma_peer` | 36.07 | 58.69 | 1.16 | 130 | 1.6 |
 | `frost_cache_sequences_32` | 43.65 | 85.06 | 1.52 | 188 | 1.6 |
 | `frost_cache_sequences_64` | 50.49 | 232.46 | 1.62 | 512 | 1.8 |
+| `dma_cdc_reset` | 40.55 | 73.97 | 1.55 | 163 | 1.8 |
+| `dma_cdc_reset_seeded` | 39.75 | 68.24 | 1.55 | 151 | 1.8 |
 | `dma_test_engine_axi` | 12.66 | 17.81 | 0.64 | 40 | 1.6 |
 | `imsic_decode` | 12.03 | 16.47 | 0.65 | 37 | 1.6 |
 | `imsic_decode_limits` | 11.50 | 16.79 | 0.64 | 37 | 1.6 |

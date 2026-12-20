@@ -602,6 +602,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GMEM_SIZE_BYTES=262144",
         ),
     ),
+    "dma_cdc_reset": CocotbRunConfig(
+        python_test_module="cocotb_tests.axi.test_dma_cdc_reset",
+        hdl_toplevel_module="soc_top",
+        unit_shard="h",
+        description="DMA quiescence on the first SoC edge and reset overlap with either clock stopped",
+        verilator_extra_args=(
+            "--assert",
+            "+define+FROST_SIM_ASSERTIONS",
+            "-GASYNC_CPU_CLOCK=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GEXT_DMA_PORTS=1",
+            "-GEXT_DMA_ID_BITS=4",
+        ),
+    ),
     "frost_async_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.test_async_boundary",
         hdl_toplevel_module="frost",
@@ -9632,6 +9647,15 @@ for _vlen in (256, 128):
         ),
         include_in_pytest=True,
     )
+
+TEST_REGISTRY["dma_cdc_reset_seeded"] = replace(
+    TEST_REGISTRY["dma_cdc_reset"],
+    description="First SoC edge with arbitrary DMA startup state",
+    extra_env=(
+        ("FROST_RANDOM_START_SEED", "dma-reset"),
+        ("COCOTB_TEST_FILTER", "dma_cdc_first_soc_edge$"),
+    ),
+)
 
 TEST_REGISTRY["memerr_test_seeded"] = replace(
     TEST_REGISTRY["memerr_test"],
