@@ -151,6 +151,8 @@ module nic_mac_1g #(
       .i_rx_clk_ok             (i_rx_clk_ok),
       .o_tx_rst                (tx_rst),
       .o_rx_rst                (rx_rst),
+      .o_rx_down_tx            (),
+      .o_rx_progress_tx        (),
       .o_mac_tx_tvalid         (mac_tx_tvalid),
       .i_mac_tx_tready         (mac_tx_tready),
       .o_mac_tx_tdata          (mac_tx_tdata),

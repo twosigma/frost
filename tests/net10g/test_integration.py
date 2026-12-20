@@ -90,6 +90,7 @@ class WireReceiver:
         self.descrambler = SerialReference(True)
         self.active: bytearray | None = None
         self.frames: list[bytes] = []
+        self.faults = 0
 
     def word(self, value: int) -> None:
         """Consume one raw word and check every frame it completes."""
@@ -103,6 +104,10 @@ class WireReceiver:
             assert header in (1, 2)
             data, ctrl, error = decode_reference(self.descrambler.word(payload), header)
             assert not error, "DUT emitted an invalid block"
+            if (data, ctrl) == (0x0200009C0200009C, 0x11):
+                self.faults += 1
+                self.active = None
+                continue
             for lane, byte in enumerate(data.to_bytes(8, "little")):
                 if ctrl >> lane & 1:
                     if byte == 0xFB:
@@ -128,6 +133,8 @@ async def initialize(dut: Any, *, park_rx: bool = False) -> None:
     """Reset both domains, or keep RX parked through three TX reset edges."""
     dut.i_tx_clk.value = 0
     dut.i_rx_clk.value = 0
+    dut.i_rx_down_tx.value = 0
+    dut.i_rx_progress_tx.value = 0
     dut.i_tx_rst.value = 1
     dut.i_rx_rst.value = 1
     dut.i_paused.value = 0
@@ -318,12 +325,15 @@ async def exchange(
 
 async def _cold_start(dut: Any, local: int, rx_edge: bool) -> None:
     # Deposit the uninitialized source pair once. The next RX edge owns both flops.
-    dut.rx_remote_fault_q.value = 0
-    dut.rx_local_fault_q.value = local
+    dut.u_recovery.rx_remote_fault_q.value = 0
+    dut.u_recovery.rx_local_fault_q.value = local
     await initialize(dut, park_rx=True)
     assert not int(dut.i_rx_clk.value) and not int(dut.i_rx_signal_ok.value)
     assert int(dut.i_rx_rst.value)
-    assert (int(dut.rx_remote_fault_q.value), int(dut.rx_local_fault_q.value)) == (
+    assert (
+        int(dut.u_recovery.rx_remote_fault_q.value),
+        int(dut.u_recovery.rx_local_fault_q.value),
+    ) == (
         0,
         local,
     )
@@ -331,7 +341,7 @@ async def _cold_start(dut: Any, local: int, rx_edge: bool) -> None:
         dut.i_rx_clk.value = 1
         await Timer(3, unit="ns")
         dut.i_rx_clk.value = 0
-        assert int(dut.rx_local_fault_q.value) == 1
+        assert int(dut.u_recovery.rx_local_fault_q.value) == 1
     await _check_parked(dut, local, rx_edge)
 
 
@@ -387,7 +397,9 @@ async def tx_restart_with_parked_rx(dut: Any) -> None:
     await exchange(dut, incoming, [], [], random.Random(1))
     assert int(dut.o_tx_link_ready.value)
     await initialize(dut, park_rx=True)
-    assert not int(dut.rx_local_fault_q.value) and not int(dut.rx_remote_fault_q.value)
+    assert not int(dut.u_recovery.rx_local_fault_q.value) and not int(
+        dut.u_recovery.rx_remote_fault_q.value
+    )
     await _check_parked(dut, local=0, rx_edge=False)
 
 
@@ -506,3 +518,94 @@ async def signal_loss_discards_partial_frame_and_relocks(dut: Any) -> None:
     await exchange(
         dut, raw_stream(words, 11), [], [recovered], rng, signal_loss=range(800, 820)
     )
+
+
+@cocotb.test()
+async def silent_stop(dut: Any) -> None:
+    """Stop a healthy RX mid-frame, inject one edge, then recover on real replies."""
+    await initialize(dut)
+    incoming = raw_stream([(0x0707070707070707, 255)] * 2048)
+    wire = WireReceiver()
+    recovery = dut.u_recovery
+
+    async def advance(rx: bool) -> None:
+        if rx:
+            dut.i_rx_raw_data.value = incoming.popleft()
+            dut.i_rx_raw_valid.value = 1
+        await Timer(3, unit="ns")
+        if int(dut.o_tx_raw_valid.value):
+            wire.word(int(dut.o_tx_raw_data.value))
+        dut.i_tx_clk.value = 1
+        await Timer(1, unit="ns")
+        if rx:
+            dut.i_rx_clk.value = 1
+        await Timer(2, unit="ns")
+        dut.i_tx_clk.value = 0
+        dut.i_rx_clk.value = 0
+
+    def blocked() -> None:
+        assert not dut.o_tx_link_ready.value and not dut.s_axis_tready.value
+        assert int(dut.rs_tx_ctrl.value) == 0x11
+        assert int(dut.rs_tx_data.value) == 0x0200009C0200009C
+
+    for _ in range(400):
+        await advance(True)
+    assert dut.o_tx_link_ready.value and dut.o_rx_locked.value
+    dut.s_axis_tdata.value = 0x0807060504030201
+    dut.s_axis_tkeep.value = 255
+    dut.s_axis_tvalid.value = 1
+    # The MAC is store-and-forward. A 1536-byte frame spans the timeout.
+    for beat in range(192):
+        dut.s_axis_tlast.value = int(beat == 191)
+        if not dut.s_axis_tready.value:
+            await advance(True)
+        assert dut.s_axis_tready.value
+        await advance(True)
+    dut.s_axis_tlast.value = 0
+    # Keep the AXIS transfer held through a fault. The interrupted packet
+    # can finish inside the MAC but its tail must never reach the wire.
+    for _ in range(40):
+        await advance(True)
+        if wire.active is not None:
+            break
+    assert wire.active is not None
+    before = wire.faults
+    for edge in range(1, 297):
+        await advance(edge == 180)
+        assert dut.o_rx_locked.value and dut.i_rx_signal_ok.value
+        if edge >= 135:
+            blocked()
+            assert not recovery.tx_request_q.value
+    assert wire.faults >= before + 120 and wire.active is None
+    # Interrupt another startup after a high is in flight. A stale reply
+    # from it must not reopen the next generation.
+    for _ in range(130):
+        await advance(True)
+        if recovery.tx_request_q.value:
+            break
+    assert recovery.tx_request_q.value and not recovery.tx_reply.value
+    dut.i_tx_rst.value = 1
+    await advance(False)
+    wire = WireReceiver()
+    dut.i_tx_rst.value = 0
+    dut.s_axis_tvalid.value = 0
+    for _ in range(150):
+        await advance(False)
+        blocked()
+    low = high = idle = False
+    for _ in range(440):
+        if not recovery.tx_reply.value and not recovery.tx_request_q.value:
+            low = True
+        if recovery.tx_request_q.value and recovery.tx_reply.value:
+            assert low
+            high = True
+        if dut.o_tx_link_ready.value:
+            assert high and idle
+            break
+        if high and dut.o_tx_word_tick.value and not dut.tx_local_fault.value:
+            idle |= (int(dut.mac_tx_ctrl.value), int(dut.mac_tx_data.value)) == (
+                255,
+                0x0707070707070707,
+            )
+        await advance(True)
+    assert low and high and idle and dut.o_tx_link_ready.value

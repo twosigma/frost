@@ -349,7 +349,7 @@
     "nic_irq": 14,
     "nic_mac_cdc": 60,
     "nic_mac_gmii": 39,
-    "nic_pause_10g": 48,
+    "nic_pause_10g": 180,
     "nic_pause_gmii": 1235,
     "nic_pause_rx": 27,
     "nic_pause_rx_wire": 16,
@@ -573,7 +573,7 @@
     "x3_ddr_init": 15,
     "x3_ddr_init_shallow": 15,
     "x3_ddr_init_two_beats": 14,
-    "x3_ecc_reader": 15,
+    "x3_ecc_reader": 42,
     "x3_frost_reset": 40,
     "x3_frost_reset_div2": 40,
     "x3_frost_reset_div3": 40,
@@ -1277,6 +1277,27 @@
         "vcu118_nic_gty_supervisor": 986841088
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "0e14adf2d84da9cba9c7e77441ecabf6f4dd14f9",
+      "description": "Clean builds in the pinned image with eight jobs and seed 4901. Wall time includes startup, compilation and simulation. Peak bytes from cgroup memory.peak. Coverage includes toggle coverage.",
+      "measured_seconds": {
+        "x3_ecc_reader": 18.347,
+        "nic_pause_10g": 81.812
+      },
+      "standard_measured_seconds": {
+        "x3_ecc_reader": 18.641,
+        "nic_pause_10g": 51.153
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "x3_ecc_reader": 1598611456,
+        "nic_pause_10g": 2048864256
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "x3_ecc_reader": 974987264,
+        "nic_pause_10g": 1388445696
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1366,14 +1387,14 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9785,
+    "Unit Tests A": 9743,
     "Unit Tests B": 9781,
     "Unit Tests C": 9752,
     "Unit Tests D": 9648,
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 4990
+    "Unit Tests H": 5146
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -2061,7 +2082,7 @@
       "source": "assumed"
     },
     "nic_mac_10g": {
-      "bytes": 1500000000,
+      "bytes": 2200000000,
       "source": "assumed"
     },
     "nic_mac_1g": {
@@ -2421,7 +2442,7 @@
       "source": "assumed"
     },
     "x3_ecc_reader": {
-      "bytes": 1500000000,
+      "bytes": 1700000000,
       "source": "assumed"
     },
     "x3_ecc_consumer": {

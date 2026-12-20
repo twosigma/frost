@@ -34,6 +34,7 @@ and instruction miss streams.
 | `x3/x3_cpu_clock_gty.sv` | CPU clock from a dedicated GTY transmitter |
 | `x3/constr/x3.xdc` | Pin and timing constraints |
 | `x3/constr/x3_cdc.tcl` | Linked NIC clock checks, DDR reset checks and JTAG FIFO bounds |
+| `../fpga/build/nic_recovery.tcl` | Per-launch checks for both boards and reset recovery constraints for out-of-context MACs |
 | `../fpga/build/ddr_isolation.tcl` | Common hardware DDR mask, sampler and reset distribution checks on both boards |
 | `x3/constr/cpu_clock_boundary.tcl` | Debug transport clock/CDC and optional CPU clock-boundary constraints, applied after synthesis |
 

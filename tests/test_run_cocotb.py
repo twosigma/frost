@@ -7602,6 +7602,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "nic_pause_10g": CocotbRunConfig(
+        unit_shard="h",
         python_test_module="cocotb_tests.nic.test_nic_pause",
         hdl_toplevel_module="nic_mac_10g",
         verilator_extra_args=(
@@ -7677,14 +7678,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_top",
         description=(
             "10G NIC wire traffic, descriptor-starved overflow and LINK across "
-            "resets with independent TX/RX clocks running or stopped"
+            "resets and silent loss of independent TX/RX clocks"
         ),
         verilator_extra_args=("-GRAW_LOOPBACK=0",),
     ),
     "nic_mac_cdc": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_mac_cdc",
         hdl_toplevel_module="nic_mac_cdc",
-        description="Fresh reset acknowledgement, FIFO and counter recovery on TX or RX clock return",
+        description="Clock progress, stopped RX PAUSE expiry, mailbox cancellation and FIFO recovery",
     ),
     "nic_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_reset",
@@ -8615,6 +8616,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="ECC evidence through consumer resets, split maintenance writes and late errors",
     ),
     "x3_ecc_reader": CocotbRunConfig(
+        unit_shard="h",
         python_test_module="cocotb_tests.test_x3_ecc_reader",
         hdl_toplevel_module="x3_ecc_reader",
         description=(

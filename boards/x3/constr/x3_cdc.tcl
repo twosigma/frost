@@ -64,18 +64,18 @@ proc x3_check_nic {cpu_clk_div} {
     x3_require_count "$box toggle first stages" [filter $stages [format {NAME =~ "*/%s/sync_*"} $box]] 2
   }
   foreach sync {startup_request startup_reply} {
-    set bits [filter $stages [format {NAME =~ "*nic_mac/u_mac/%s/*"} $sync]]
+    set bits [filter $stages [format {NAME =~ "*nic_mac/u_mac/u_recovery/%s/*"} $sync]]
     x3_require_count "$sync first stage" $bits 1
   }
   # Exclude the tied-off PHY status bits. The live total includes 60 pointer
-  # bits, 80 event bits, 45 clocked controls and the two raw GT levels.
-  x3_require_count "NIC first stages" $stages 187
+  # bits, 80 event bits, 61 clocked controls and the two raw GT levels.
+  x3_require_count "NIC first stages" $stages 203
   set capture [get_pins -of_objects [filter $mail {NAME =~ "*/o_dst_data_reg*"}] -filter {REF_PIN_NAME == D}]
-  # The 185 clocked stages and 172 mailbox bits have timed paths.
+  # The 201 clocked stages and 172 mailbox bits have timed paths.
   set paths [get_timing_paths -from $clocks -to [concat $stages $capture] -max_paths 400 -nworst 1]
-  x3_require_count "timed NIC first stages and mailbox bits" $paths 357
+  x3_require_count "timed NIC first stages and mailbox bits" $paths 373
   foreach path $paths {
-    if {[get_property REQUIREMENT $path] != 3.0} {
+    if {[get_property REQUIREMENT $path] != 3.0 || ![string is double -strict [get_property SLACK $path]]} {
       error "X3 CDC missing 3 ns bound on [get_property ENDPOINT_PIN $path]"
     }
   }

@@ -2507,7 +2507,13 @@ from the point when the waiting engine gains priority.
 `nic_mac_cdc` stops either MAC clock with queued words, resets
 the subsystem, and varies the first returning edge relative to clock-OK.
 It checks fresh application, reset hold, READY, empty FIFOs, event totals
-and one new tagged transfer each way.
+and one new tagged transfer each way. It also parks RX with a high
+clock-OK pin, high FIFO demand and a received 0xffff interval, with and
+without the core clock. It interrupts mailbox recovery at each command.
+`nic_top_unrelated_clocks` checks carrier and interrupt changes with both
+MAC clocks parked and the pins still high. Standalone `integration` and
+`integration_sram_macros` check Remote Fault on the reconciled and decoded
+wire streams after a silent stop during a long frame.
 The two MAC-level PAUSE benches measure the gap after a busy transmitter, the last start
 after PAUSE reception and the spacing of refresh FCS ends under load. They use
 enabled GMII bytes at all three speeds and enabled XGMII words with lane offsets.
@@ -6294,12 +6300,12 @@ using the latest standard and coverage measurements for that bench.
 Clean standard and full coverage runs of `uart_rx_backpressure` took
 11.62 and 15.72 seconds. The same runs of `debug_slice_writer` took 13.15
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
-The plan for A totals 9,785 seconds.
+The plan for A totals 9,743 seconds.
 
-Unit Tests H runs 41 benches with three workers. The 11.5 GB memory
+Unit Tests H runs 43 benches with three workers. The 11.5 GB memory
 budget schedules the 10 GB vector store bench alone. The lighter direct
 cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
-each total 4,990 seconds including setup and coverage uploads. The table
+each total 5,146 seconds including setup and coverage uploads. The table
 shows clean BRAM measurements and allowances. The new direct case
 allowances round up 2.2 times the longer of the standard and full
 coverage runs.
@@ -6347,6 +6353,8 @@ coverage runs.
 | `x3_ecc_consumer` | 13.65 | 12.66 | 1.60 | 31 | 1.7 |
 | `x3_nic_gty_supervisor` | 12.99 | 13.19 | 1.54 | 30 | 1.7 |
 | `vcu118_nic_gty_supervisor` | 13.71 | 13.26 | 1.54 | 31 | 1.7 |
+| `x3_ecc_reader` | 18.64 | 18.35 | 1.60 | 42 | 1.7 |
+| `nic_pause_10g` | 51.15 | 81.81 | 2.05 | 180 | 2.2 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

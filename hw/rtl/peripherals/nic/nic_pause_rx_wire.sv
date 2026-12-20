@@ -26,6 +26,8 @@ module nic_pause_rx_wire #(
     input logic i_clk,
     input logic i_rst,
     input logic i_enable,
+    input logic i_authorized,
+    output logic o_eligible,
     input logic [63:0] i_xgmii_data,
     input logic [7:0] i_xgmii_ctrl,
     input logic [47:0] i_mac,
@@ -46,6 +48,10 @@ module nic_pause_rx_wire #(
     crc32_advance = value;
   endfunction
 
+  // Classify and count even during recovery. Only a frame authorized
+  // continuously from the sampled /S/ through its event can cross to TX.
+  logic decode_authorized, eligible_q;
+  logic pause_header, is_pause;
   logic decode_valid;
   logic [63:0] decode_data;
   logic [7:0] decode_control, decode_terminate, decode_preamble;
@@ -72,6 +78,7 @@ module nic_pause_rx_wire #(
   always_ff @(posedge i_clk) begin
     if (i_rst) decode_valid <= 1'b0;
     else decode_valid <= i_enable;
+    decode_authorized <= i_authorized;
     decode_data <= i_xgmii_data;
     decode_control <= i_xgmii_ctrl;
     for (int lane = 0; lane < 8; lane++) begin
@@ -148,6 +155,12 @@ module nic_pause_rx_wire #(
     end
   end
 
+  always_ff @(posedge i_clk) begin
+    if (i_rst || !i_authorized) eligible_q <= 0;
+    else if (start_lower || start_upper) eligible_q <= decode_authorized;
+    o_eligible <= !i_rst && eligible_q && i_authorized && commit && is_pause;
+  end
+
   // Data flops need no reset: a validated frame necessarily overwrites all
   // 18 header bytes before its /T/ can publish an event.
   logic [143:0] header_q;
@@ -160,7 +173,6 @@ module nic_pause_rx_wire #(
       end
     end
   end
-  logic pause_header, is_pause;
   assign pause_header = header_q[127:96] == 32'h0100_0888;
   assign is_pause = pause_header && ((header_q[47:0] == 48'h0100_00C2_8001) ||
       (header_q[47:0] == i_mac));

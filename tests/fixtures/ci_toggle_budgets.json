@@ -401,7 +401,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 9785,
+      "observed_seconds": 9743,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -475,7 +475,7 @@
       ]
     },
     "Unit Tests H": {
-      "observed_seconds": 4990,
+      "observed_seconds": 5146,
       "coverage_measurements": [
         "ci_unit_budgets.json#/local_measurements/13",
         "ci_unit_budgets.json#/local_measurements/14",
@@ -487,7 +487,8 @@
         "ci_unit_budgets.json#/local_measurements/21",
         "ci_unit_budgets.json#/local_measurements/22",
         "ci_unit_budgets.json#/local_measurements/23",
-        "ci_unit_budgets.json#/local_measurements/24"
+        "ci_unit_budgets.json#/local_measurements/24",
+        "ci_unit_budgets.json#/local_measurements/25"
       ]
     },
     "Real Programs (Vector programs, CSR ordering)": {

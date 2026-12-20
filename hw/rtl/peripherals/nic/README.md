@@ -20,6 +20,7 @@ driver ([`frost_net10g`](../../../../linux/frost-net10g/README.md)) follows.
 | `nic_pause_rx.sv`, `nic_pause_tx.sv` | MAC | 802.3x flow control around the MACs (see Registers) |
 | `nic_pause_rx_wire.sv` | RX MAC | Validates PAUSE on decoded XGMII before packet storage, independently of host backpressure |
 | `nic_mac_cdc.sv` | MAC + core | Shared core-to-MAC crossing shell: core-clock 64-bit AXI4-Stream TX/RX to 68-bit packet FIFOs and TX checksum side FIFO, `nic_mac_reset_ctrl` and `nic_domain_reset`, 802.3x pause control, status synchronizers, and event counters |
+| `nic_pause_recovery.sv`, `nic_pause_endpoint.sv` | MAC + core | Clock probes, held TX trip, applied PAUSE commands and grant |
 | `nic_mac_10g.sv` | MAC + core | Pluggable 10GBASE-R MAC/PCS block (`eth10g_mac_pcs` behind `nic_mac_cdc`) with raw 64-bit PMA ports and optional raw loopback (`RAW_LOOPBACK`) |
 | `nic_mac_1g.sv` | MAC + core | Pluggable 1 Gb/s GMII MAC block behind `nic_mac_cdc` with native GMII TX/RX ports, 1G PCS status-vector diagnostics, and optional preamble error tolerance (`RX_PREAMBLE_ER_TOLERANT`) |
 | `nic_dma_front.sv` | core | Both engines' requests onto the one DMA line port: eight entries with at most six per side, an order guard for a read and a write of one line, RX priority with grant-counted TX aging, response steering, aperture refusal, and the RESET drain |
@@ -116,7 +117,7 @@ transceiver, wrapped by `boards/x3/x3_nic_gty.sv`:
 | Clocks | QPLL0 from the card's Ethernet reference clock. The TX USRCLK2 and the recovered RX USRCLK2 are the MAC clocks |
 | Supervisor | Runs on a free-running supervisor clock and controls the transceiver's resets |
 
-A direction's clock-OK means its user clock is running and no reset that
+The supervisor's clock-OK means its user clock is running and no reset that
 stops that clock is pending (an RX PCS reset leaves it up); every low
 interval lasts at least 1 ms, so the NIC's synchronizers see it.
 RX_SIGNAL_OK means the transceiver's RX reset is done and no loopback change
@@ -203,8 +204,27 @@ X3). Each MAC domain's reset comes from a handshake:
   would let the core side see the domain out of reset and report it READY
   while the reset came back.
 
+The core probes both raw MAC clocks separately with held, alternating
+challenges. Each clock-OK bit in LINK requires both its synchronized pin
+and measured progress. A TX-clocked probe of RX also holds a trip until
+the core has seen it and revoked PAUSE. This drops RX clock-OK even if
+RX recovered while the core was stopped. The registered block-lock
+diagnostic still goes to the PHY supervisor independently.
+
+After priming, two alternating replies qualify each clock. Expiry takes
+128 unmatched reference edges. Choose periods so that 128 reference
+periods exceed three observed periods plus four reference periods,
+both crossing delays and uncertainty. At 6 ns core and 140 ns TX the
+budget is 768 ns against 444 ns before paths and uncertainty. For a
+silent RX stop allow five TX edges for a final echo, 128 for expiry,
+one for registered down and one for timer clear. A registered core
+revocation takes up to five advancing destination edges for notification
+and one more TX edge for timer clear, assuming each path fits within
+one destination period and each first sample can slip one edge.
+
 A domain is READY when its current generation has been applied, it is out of
-reset, and its clock is reported present. Until then the domain's core-side
+reset, and its clock is qualified. READY can precede PAUSE grant and PCS
+startup completion. Until then the domain's core-side
 FIFO half and the engines' MAC-facing state are held in reset, the register
 block refuses an enable, and the domain's event counters rebase. A clock loss
 in operation starts a new generation by itself, so nothing resumes on stale
@@ -685,8 +705,22 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   The interval is published with the completed frame's event and
   held until the next event. A mailbox transfers the interval to TX while holding its payload
   until acknowledgement. While that transfer is busy, the newest pending interval replaces
-  earlier pending intervals. Either MAC domain's reset clears both mailbox halves and pending
-  events, so a TX restart cannot replay an expired interval.
+  earlier pending intervals. Restart, loss of READY or TX's RX-clock trip
+  closes both users. A stopped peer can extend this blackout indefinitely.
+  RX still counts and tags PAUSE frames. Only a frame authorized continuously
+  from its start can supply a new interval.
+
+  With both domains ready, the core waits for 12 fresh probe completions
+  per domain, refills the applied-command synchronizers and waits for
+  quiet (10), clear (11), release (10) and arm (00) at both ends. Only
+  the synchronized clear bit resets each half of the mailbox. The core
+  grants use separately after both arms. A second interruption restarts
+  the whole exchange. TX drains canceled events while quiet and retains
+  a new event arriving ahead of grant until the level synchronizer refills.
+  Inhibition clears the timer even without word ticks or MAC service.
+  A selected frame can finish under backpressure, followed by at most
+  one zero-quanta release for an outstanding advertisement. A true TX
+  reset discards the output and requires station and interval replay.
 - *Transmit.* PAUSE_CTRL bit 1 takes effect in the RX occupancy comparison
   together with the effective thresholds from the same mailbox message. When
   enabled, reaching PAUSE_HIGH_WATER requests a PAUSE between data frames.
@@ -834,7 +868,7 @@ final scan.
 | --- | --- |
 | `async_fifo`, `cdc_gray_count` | Clock crossings, ordering, reset, and event counts |
 | `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, and absent or lost clocks |
-| `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals and tagged traffic after reset |
+| `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals, silent RX expiry with core parked, interrupted PAUSE recovery and tagged traffic after reset |
 | `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. Checks that either continuously eligible engine fires within 57G cycles after gaining priority when the port accepts whatever is offered at least once every G cycles (1 ≤ G ≤ 64) |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
 | `nic_desc_fetch` | Two-slot prefetch, posting during a read, both descriptor layouts, wrap, retries and invalidation with a stale return |
@@ -881,6 +915,7 @@ For the proof scope and the reset model's treatment of `nic_mac_cdc`'s
 Linux driver testing uses `frost_nettest`. See the
 [driver guide](../../../../linux/frost-net10g/README.md).
 
-The `nic_diag` proof checks the counter-to-register map and each live event
+The `nic_rx_progress` and `eth10g_stop_fault` targets check local PAUSE
+inhibition and fresh PCS startup. The `nic_diag` proof checks the counter-to-register map and each live event
 counter's CDC boundary. It also checks the disabled diagnostic slots and
 the GMII PHY sample and acknowledgement sequence.

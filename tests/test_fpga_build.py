@@ -3415,7 +3415,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "193b897cf237109c07fb8326e1806fab5550ac78893cbeb8df3b07dfa6b6d070"
+        == "5c81fb5de68fd2d52a89cf21787dfc8654c6a55f0ad1a8777e52f8ac9017baf8"
     )
     assert (
         hashlib.sha256(
@@ -7811,3 +7811,43 @@ def test_timing_summary_matches_the_rounded_endpoint_decision(failing: int) -> N
     assert timing_util_summary.extract_timing_summary(report)["timing_met"] == (
         failing == 0
     )
+
+
+@pytest.mark.parametrize("board", ["x3", "vcu118"])
+def test_nic_recovery_launch_groups(board: str) -> None:
+    """Match the board selectors to the linked first-stage inventories."""
+    checks = (REPO_ROOT / "fpga/build/nic_recovery.tcl").read_text()
+    table = checks.split("variable controls {", 1)[1].split("}", 1)[0].split()
+    items = list(zip(*[iter(table)] * 3, strict=True))
+    widths = {name: int(width) for _, name, width in items}
+    assert len(widths) == len(items) and sum(widths.values()) == 18
+    xdc = (REPO_ROOT / f"boards/{board}/constr/{board}.xdc").read_text()
+    assert "u_rx_rst_to_tx" not in xdc and "u_tx_rst_to_rx" not in xdc
+    for group in ["nic", "gmii"] if board == "vcu118" else ["nic"]:
+        limits = (
+            {"core": 9, "tx": 5, "rx": 4} if group == "nic" else {"core": 9, "pcs": 7}
+        )
+        for launch, count in limits.items():
+            clock = ("nic_" if board == "x3" or launch in ("tx", "rx") else "") + launch
+            marker = f"set_max_delay -datapath_only 3.0 -from ${clock}_clk -to [filter ${group}_levels {{"
+            assert xdc.count(marker) == 1
+            selectors = xdc.split(marker)[1].split("}]")[0]
+            paths = re.findall(r'NAME =~ "\*/u_cdc/u_recovery/([\w/]+)/\*"', selectors)
+            expected = [
+                name
+                for source, name, _ in items
+                if source == launch
+                or (
+                    launch == "pcs"
+                    and source != "core"
+                    and not name.startswith("u_watch_rx_tx/")
+                )
+            ]
+            assert sorted(paths) == sorted(expected)
+            assert sum(widths[name] for name in paths) == count
+    if board == "x3":
+        linked = (REPO_ROOT / "boards/x3/constr/x3_cdc.tcl").read_text()
+        first = 2 * (10 + 6 + 14) + 10 * 8 + 43 + sum(widths.values()) + 2
+        timed = first - 2 + 44 + 48 + 64 + 16
+        assert f'"NIC first stages" $stages {first}' in linked
+        assert f'"timed NIC first stages and mailbox bits" $paths {timed}' in linked
