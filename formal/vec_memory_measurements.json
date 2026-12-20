@@ -775,6 +775,24 @@
       "task": "cover",
       "seconds": 176.395,
       "source": "local-fp-area-b5b259d6c5f2"
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v128_cover",
+      "seconds": 1147.957,
+      "source": "local-fp-area-8240602482f9"
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v256_cover",
+      "seconds": 1096.498,
+      "source": "local-fp-area-8240602482f9"
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v512_cover",
+      "seconds": 1633.957,
+      "source": "local-fp-area-8240602482f9"
     }
   ],
   "mutations": [
