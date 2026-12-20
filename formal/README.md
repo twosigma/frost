@@ -2167,11 +2167,23 @@ The direct cover requires both a PC change that expires the fault and a
 held xRET borrow followed by a fresh retry. The original direct cover in
 CI still includes the held-request witness.
 
-In the pending zero-store history, `edges_pending_cover` asks for a lower
-sector write during Update. The L1D writes that sector during Freeze in
-the observed history. The separate `edges_pending_freeze_cover` checks
-this timing, the upper twin write and both readbacks at the same bound.
-The original Update goal and all the safety checks remain.
+In the directed pending zero-store history (`HISTORY=6`), the full
+lower-sector grant replaces a dirty victim in the one-way L1D. All three
+training reads have returned and no read slot is live. The writeback slot
+accepts the victim on the same `Freeze` edge that the array accepts the
+lower sector, so the controller goes straight to `UpdateWait`.
+
+The registered `edges_pending_freeze_cover` targets that write, the upper
+twin write in `Update` and both readbacks. The 400-frame `edges_pending_bmc`
+checks both zero installs at the array handshake regardless of phase,
+verifies the readbacks and requires completion by cycle 380.
+
+In the standalone diagnostic
+[`edges_pending_cover`](investigations/coherence_grant_timing.sby),
+`c38_zero_lo` requires the lower store grant to write in `Update`. The
+later `Update` write at that address serves a read, so the goal is
+unreached on this schedule. This bounded result does not rule out a
+lower store install in `Update` under mixed traffic.
 
 The L1D forwarding tasks use a 32-bit controller or a 56-bit controller
 with a parallel 64-bit read selector. The 64-bit path accepts the same
