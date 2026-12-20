@@ -123,12 +123,42 @@ def test_missing_bitstream_fails_before_discovery(
         programmer.main()
 
 
+@pytest.mark.parametrize(
+    "completion, error",
+    [
+        ("absent", None),
+        ("valid", None),
+        ("stale", "SHA-256"),
+        ("wrong_board", "expected board x3"),
+        ("wrong_part", "wrong FPGA part"),
+        ("wrong_name", "SHA-256"),
+        ("[]", "JSON object"),
+        ("null", "JSON object"),
+        ("{", "invalid completion record"),
+    ],
+)
 def test_program_passes_selected_file_and_endpoint(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    completion: str,
+    error: str | None,
 ) -> None:
     """Programming preserves exact selection and paths containing spaces."""
-    bitstream = tmp_path / "selected image.bit"
-    bitstream.write_bytes(b"test bitstream")
+    image = tmp_path / "selected image.bit"
+    image.write_bytes(b"selected image")
+    if completion != "absent":
+        record = {
+            "board": "vcu118" if completion == "wrong_board" else "x3",
+            "part": "xcvu9p" if completion == "wrong_part" else "xcu26_ux35",
+            "other.bit"
+            if completion == "wrong_name"
+            else image.name: programmer.file_sha256(image),
+        }
+        raw = completion if completion in ("[]", "null", "{") else json.dumps(record)
+        image.with_suffix(".complete.json").write_text(raw)
+        if completion == "stale":
+            image.write_bytes(b"truncated")
     monkeypatch.setattr(
         sys,
         "argv",
@@ -136,7 +166,7 @@ def test_program_passes_selected_file_and_endpoint(
             "program_bitstream.py",
             "x3",
             "--bitstream",
-            str(bitstream),
+            str(image),
             "--target-exact",
             TARGET,
             "--hw-server-url",
@@ -155,10 +185,17 @@ def test_program_passes_selected_file_and_endpoint(
     monkeypatch.setattr(
         programmer.subprocess, "run", lambda command, **kwargs: commands.append(command)
     )
+    if error:
+        with pytest.raises(SystemExit) as rejected:
+            programmer.main()
+        assert rejected.value.code == 2
+        assert error in capsys.readouterr().err
+        assert not selected and not commands
+        return
     programmer.main()
     assert selected[0]["target_exact"] == TARGET
     assert selected[0]["non_interactive"] is True
-    assert commands[0][-4:] == [TARGET, "", str(bitstream), "127.0.0.1:3219"]
+    assert commands[0][-4:] == [TARGET, "", str(image), "127.0.0.1:3219"]
 
 
 def test_loader_build_only_never_discovers(
@@ -3125,13 +3162,9 @@ def _minimal_isa_dtb(tmp_path: Path, name: str, *, vector: bool, vlen: int) -> P
     return out / "frost.dtb"
 
 
-def test_vcu118_bitstream_metadata_and_dtb_verification(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Loader and programmer enforce recorded VCU118 VLEN across Linux, apps, custom DTBs, and prebuilt images."""
-    vcu118_meta = load_module("vcu118_metadata_test", "fpga/common/vcu118_metadata.py")
+@pytest.fixture
+def vcu118_project(tmp_path: Path) -> Path:
+    """Provide the VCU118 loader with the production vector and DDR defaults."""
     fake_root = tmp_path / "repo"
     (fake_root / "fpga/build/vcu118/work").mkdir(parents=True)
     (fake_root / "sw/apps/linux_boot").mkdir(parents=True)
@@ -3147,15 +3180,329 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
     (fake_root / "fpga/build/vcu118_ddr_bd.tcl").symlink_to(
         ROOT / "fpga/build/vcu118_ddr_bd.tcl"
     )
+    return fake_root
 
-    # Program a VLEN-128 bitstream from an external build directory and verify programmed_bitstream.json.
-    ext_work = tmp_path / "ext_build/work"
-    ext_work.mkdir(parents=True)
-    ext_bit = ext_work / "vcu118_frost.bit"
-    ext_bit.write_bytes(b"vcu118-v128-bitstream")
+
+def _write_vcu118_image(work: Path, width: int) -> Path:
+    """Publish an image and the same metadata the build generates."""
+    vcu118_meta = load_module("vcu118_metadata_test", "fpga/common/vcu118_metadata.py")
+    work.mkdir(parents=True, exist_ok=True)
+    image = work / "vcu118_frost.bit"
+    image.write_bytes(f"image-{width}".encode())
     vcu118_meta.write_vcu118_bitstream_metadata(
-        ext_bit, vector=True, vlen=128, cpu_clock_hz=162_500_000
+        image,
+        vector=bool(width),
+        vlen=width,
+        cpu_clock_hz=loader.VCU118_VECTOR_CLOCK_FREQ if width else loader.VCU118_CLK_HZ,
     )
+    return image
+
+
+@pytest.mark.parametrize("change", ["replace", "remove"])
+def test_vcu118_checks_published_profile_before_discovery(
+    vcu118_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str,
+) -> None:
+    """The completion record binds the published width to the selected image."""
+    image = _write_vcu118_image(vcu118_project / "fpga/build/vcu118/work", 128)
+    sidecar = image.with_suffix(".bit.json")
+    record = {
+        "board": "vcu118",
+        image.name: programmer.file_sha256(image),
+        sidecar.name: programmer.file_sha256(sidecar),
+    }
+    image.with_suffix(".complete.json").write_text(json.dumps(record))
+    if change == "replace":
+        sidecar.write_text(json.dumps(json.loads(sidecar.read_text()) | {"vlen": 512}))
+    else:
+        sidecar.unlink()
+    script = vcu118_project / "fpga/program/main.py"
+    monkeypatch.setattr(programmer, "__file__", str(script))
+    monkeypatch.setattr(
+        programmer, "select_target", lambda *a, **k: pytest.fail("cable touched")
+    )
+    monkeypatch.setattr(sys, "argv", ["program", "vcu118"])
+    with pytest.raises(SystemExit):
+        programmer.main()
+    assert f"SHA-256 mismatch for {sidecar.name}" in capsys.readouterr().err
+
+
+def test_vcu118_target_image_round_trip(
+    vcu118_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A selected cable and server identify one programmed vector profile."""
+    root = vcu118_project
+    work = root / "fpga/build/vcu118/work"
+    monkeypatch.setattr(programmer, "__file__", str(root / "fpga/program/main.py"))
+    monkeypatch.setattr(loader, "PROJECT_ROOT", root)
+    monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
+    for name in (
+        "FROST_CPU_CLK_HZ",
+        "FROST_LINUX_VLEN",
+        "FROST_LINUX_DTB",
+        "FROST_LINUX_PREBUILT",
+        "EXTRA_CFLAGS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    cable = "localhost:3121/xilinx_tcf/Digilent/cable"
+    other = cable + "-other"
+    endpoints = {
+        (cable, "one:3121"): 128,
+        (other, "one:3121"): 512,
+        (cable, "two:3121"): 256,
+    }
+    discovered: list[tuple[str, str | None]] = []
+
+    def discover(
+        vivado: str, remote: str, *, hw_server_url: str | None = None
+    ) -> list[str]:
+        discovered.append((remote, hw_server_url))
+        return [TARGET, cable, other]
+
+    monkeypatch.setitem(
+        loader.select_target.__globals__, "get_available_targets", discover
+    )
+    commands: list[list[str]] = []
+
+    def run(command: list[str], *, check: bool) -> None:
+        assert check
+        commands.append(command[command.index("-tclargs") + 1 :])
+
+    monkeypatch.setattr(programmer.subprocess, "run", run)
+    for (name, server), width in endpoints.items():
+        image = _write_vcu118_image(work, width)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "program",
+                "vcu118",
+                "--target-exact",
+                name,
+                "--hw-server-url",
+                server,
+            ],
+        )
+        programmer.main()
+        assert commands[-1] == [str(root), "vcu118", name, "", str(image), server]
+
+    builds: list[tuple[str, int | None]] = []
+
+    def compile_app(*args: Any, **kwargs: Any) -> bool:
+        builds.append((args[4].get("EXTRA_CFLAGS", ""), kwargs.get("vlen")))
+        return True
+
+    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
+    for (name, server), width in endpoints.items():
+        index = "0" if name == cable else "1"
+        remote = server.split(":")[0]
+        before = len(discovered)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "load",
+                "vcu118",
+                "vec_fp_test",
+                remote,
+                "--vector",
+                "--target",
+                index,
+            ],
+        )
+        loader.main()
+        assert discovered[before:] == [(remote, None)]
+        assert builds[-1] == (f"-DVEC_VLEN={width}", None)
+        assert commands[-1] == [str(root), "vec_fp_test", name, remote, "1", ""]
+
+    args = ["--vector", "--target-exact", other, "--hw-server-url", "one:3121"]
+    for app in ("linux_boot", "opensbi_smoke"):
+        monkeypatch.setattr(sys, "argv", ["load", "vcu118", app, *args])
+        loader.main()
+        assert builds[-1] == ("", 512)
+        assert commands[-1] == [str(root), app, other, "", "1", "one:3121"]
+    before = len(discovered)
+    monkeypatch.setattr(
+        sys, "argv", ["load", "vcu118", "vec_fp_test", *args, "--build-only"]
+    )
+    loader.main()
+    assert len(discovered) == before
+    assert builds[-1] == ("-DVEC_VLEN=512", None)
+
+    built, loaded = len(builds), len(commands)
+    for app in ("linux_boot", "vec_fp_test"):
+        monkeypatch.setattr(
+            sys, "argv", ["load", "vcu118", app, *args, "--vlen", "128"]
+        )
+        with pytest.raises(SystemExit) as rejected:
+            loader.main()
+        assert rejected.value.code == 2
+        assert "VLEN 512" in capsys.readouterr().err
+    assert len(builds) == built and len(commands) == loaded
+
+    # An unannotated image must clear only the selected device's profile.
+    image.with_suffix(".bit.json").unlink()
+    monkeypatch.setattr(
+        sys, "argv", ["program", "vcu118", "one", "--target-exact", cable]
+    )
+    programmer.main()
+    for name, width in ((cable, 256), (other, 512)):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "load",
+                "vcu118",
+                "vec_fp_test",
+                "one",
+                "--vector",
+                "--target-exact",
+                name,
+            ],
+        )
+        loader.main()
+        assert builds[-1] == (f"-DVEC_VLEN={width}", None)
+
+
+@pytest.mark.parametrize(
+    "fault, diagnostic",
+    [
+        ("[1]", "JSON object"),
+        ("{", "invalid VCU118 target record"),
+        ("hw_target", "target or server mismatch"),
+        ("hw_server_url", "target or server mismatch"),
+        ("profile", "JSON object"),
+        ("part", "wrong FPGA part"),
+        ("cpu_clock_hz", "invalid cpu_clock_hz"),
+        ("vlen", "vector metadata must have vlen"),
+    ],
+)
+def test_vcu118_rejects_malformed_or_misplaced_target_records(
+    vcu118_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fault: str,
+    diagnostic: str,
+) -> None:
+    """A bad target record cannot silently select a different width."""
+    root = vcu118_project
+    image = _write_vcu118_image(root / "fpga/build/vcu118/work", 128)
+    profile = programmer.read_image_sidecar(image.with_suffix(".bit.json"))
+    device = loader.Vcu118Target(root, "cable", remote_host="host")
+    device.record(image, profile)
+    record = json.loads(device.path.read_text())
+    if fault in ("[1]", "{"):
+        device.path.write_text(fault)
+    else:
+        if fault in ("hw_target", "hw_server_url"):
+            record[fault] = "other"
+        elif fault == "profile":
+            record[fault] = []
+        else:
+            record["profile"][fault] = "xcu26_ux35" if fault == "part" else 0
+        device.path.write_text(json.dumps(record))
+    monkeypatch.setattr(loader, "PROJECT_ROOT", root)
+    monkeypatch.setattr(loader, "select_target", lambda *a, **kw: "cable")
+    monkeypatch.setattr(
+        loader, "compile_app_for_board", lambda *a, **kw: pytest.fail("compiled")
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "load",
+            "vcu118",
+            "vec_fp_test",
+            "--vector",
+            "--hw-server-url",
+            "host:3121",
+        ],
+    )
+    with pytest.raises(SystemExit) as stopped:
+        loader.main()
+    assert stopped.value.code == 2
+    assert diagnostic in capsys.readouterr().err
+
+
+def test_vcu118_target_state_isolation(
+    vcu118_project: Path,
+) -> None:
+    """Check isolation, null profiles and replacement during programming."""
+    root = vcu118_project
+    image = _write_vcu118_image(root / "fpga/build/vcu118/work", 512)
+    profile = programmer.read_image_sidecar(image.with_suffix(".bit.json"))
+    device = loader.Vcu118Target(root, "Cable/A")
+    assert device.read() is None
+    device.record(image, profile)
+    assert device.read() == profile
+    assert (
+        loader.Vcu118Target(root, "Cable/A", hw_server_url="localhost:3121").read()
+        == profile
+    )
+    assert loader.Vcu118Target(root, "cable/A").read() is None
+    assert (
+        loader.Vcu118Target(root, "Cable/A", hw_server_url="localhost:3122").read()
+        is None
+    )
+    device.record(image, None)
+    assert device.read() is None
+    device.record(image, profile)
+    image.write_bytes(b"replaced")
+    with pytest.raises(ValueError, match="SHA-256"):
+        device.record(image, profile)
+    assert device.read() is None
+
+
+@pytest.mark.parametrize(
+    "width,options,reason",
+    [
+        (128, [], "pass --vector"),
+        (128, ["--no-vector"], "pass --vector"),
+        (0, ["--vector"], "is scalar"),
+        (0, ["--vlen", "128"], "requires --vlen 0"),
+    ],
+)
+def test_vcu118_target_requires_matching_vector_mode(
+    vcu118_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    width: int,
+    options: list[str],
+    reason: str,
+) -> None:
+    """Check scalar and vector selections before building or loading."""
+    root = vcu118_project
+    (root / "sw/apps/vec_state_test").mkdir()
+    image = _write_vcu118_image(root / "fpga/build/vcu118/work", width)
+    device = loader.Vcu118Target(root, "selected")
+    device.record(image, programmer.read_image_sidecar(image.with_suffix(".bit.json")))
+    monkeypatch.setattr(loader, "PROJECT_ROOT", root)
+    monkeypatch.setattr(loader, "select_target", lambda *a, **kw: "selected")
+    monkeypatch.setattr(
+        loader, "compile_app_for_board", lambda *a, **kw: pytest.fail("compiled")
+    )
+    monkeypatch.setattr(sys, "argv", ["load", "vcu118", "vec_state_test", *options])
+    with pytest.raises(SystemExit) as stopped:
+        loader.main()
+    assert stopped.value.code == 2
+    assert reason in capsys.readouterr().err
+
+
+def test_vcu118_offline_image_and_dtb_verification(
+    tmp_path: Path,
+    vcu118_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Loader and programmer enforce recorded VCU118 VLEN across Linux, apps, custom DTBs, and prebuilt images."""
+    vcu118_meta = load_module("vcu118_metadata_test", "fpga/common/vcu118_metadata.py")
+    fake_root = vcu118_project
+    ext_bit = _write_vcu118_image(tmp_path / "ext_build/work", 128)
     monkeypatch.setattr(programmer, "select_target", lambda *a, **k: TARGET)
     with monkeypatch.context() as mp:
         mp.setattr(programmer.subprocess, "run", lambda *a, **k: None)

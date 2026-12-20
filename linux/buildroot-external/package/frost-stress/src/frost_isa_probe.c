@@ -31,6 +31,9 @@
  *     its exact PC, that signal frames carry no extended state record, and
  *     that the extended ptrace regset returns EINVAL.
  *
+ * The standalone dot4 command checks the draft signed byte dot product
+ * against the live device tree independently of the V discovery matrix.
+ *
  * Built for RV64GC/LP64D with extended instructions confined to leaf routines
  * in frost_isa_probe_asm.S so startup, C code, and libc stay scalar.
  */
@@ -263,6 +266,8 @@ extern uint64_t isa_probe_read_vlenb(void);
 extern void isa_probe_load_state(const struct ext_reg_state *in);
 extern void isa_probe_dump_state(struct ext_reg_state *out);
 extern void isa_probe_rearm_vstart(uint64_t vstart);
+extern uint32_t isa_probe_dot4_vdot4a_vv(uint32_t a, uint32_t b, uint32_t acc, uint64_t *vstart);
+extern const uint8_t isa_probe_dot4_insn[];
 extern void isa_probe_spin_until_flag(volatile uint32_t *ready_out,
                                       volatile const uint32_t *stop_in);
 extern const uint8_t isa_probe_first_use_insn[];
@@ -755,19 +760,17 @@ parse_isa_string(const char *raw, bool *has_v, bool *has_zve, uint64_t *max_zvl_
     return true;
 }
 
-static bool parse_dt_ext_list(const char *buf,
-                              size_t len,
-                              bool *has_v,
-                              bool *has_zve,
-                              size_t *count_out,
-                              uint64_t *max_zvl_bits_out)
+struct dt_extensions {
+    bool v;
+    bool zve;
+    bool dot4;
+    size_t count;
+    uint64_t max_zvl_bits;
+};
+
+static struct dt_extensions parse_dt_ext_list(const char *buf, size_t len)
 {
-    *has_v = false;
-    *has_zve = false;
-    uint64_t max_zvl = 0;
-    if (max_zvl_bits_out != NULL)
-        *max_zvl_bits_out = 0;
-    size_t count = 0;
+    struct dt_extensions dt = {0};
     size_t off = 0;
     while (off < len) {
         size_t start = off;
@@ -781,22 +784,20 @@ static bool parse_dt_ext_list(const char *buf,
                 tok[i] = (char) tolower((unsigned char) buf[start + i]);
             tok[copy] = '\0';
             if (strcmp(tok, "v") == 0)
-                *has_v = true;
+                dt.v = true;
             if (is_zve_token(tok))
-                *has_zve = true;
+                dt.zve = true;
+            if (strcmp(tok, "zvdot4a8i") == 0)
+                dt.dot4 = true;
             uint64_t zvl = parse_zvl_bits(tok);
-            if (zvl > max_zvl)
-                max_zvl = zvl;
-            count++;
+            if (zvl > dt.max_zvl_bits)
+                dt.max_zvl_bits = zvl;
+            dt.count++;
         }
         if (off < len && buf[off] == '\0')
             off++;
     }
-    if (count_out != NULL)
-        *count_out = count;
-    if (max_zvl_bits_out != NULL)
-        *max_zvl_bits_out = max_zvl;
-    return count > 0;
+    return dt;
 }
 
 static bool parse_cpuinfo_buf(const char *buf,
@@ -1074,6 +1075,29 @@ static size_t build_synthetic_core(uint8_t *out,
     return hdr_total + npos;
 }
 
+struct dot4_result {
+    uint32_t value;
+    uint64_t vstart;
+    bool sigill;
+    bool pc_match;
+};
+
+static const char *dot4_failure(enum expect_mode expect, bool dt_dot4, const struct dot4_result *r)
+{
+    if (r->sigill) {
+        if (dt_dot4)
+            return "dt_claims_zvdot4a8i_but_sigill";
+        if (!r->pc_match)
+            return "sigill_mismatch";
+        return expect == EXPECT_PRESENT ? "expected_present_got_absent" : NULL;
+    }
+    if (r->value != 40)
+        return "result_mismatch";
+    if (r->vstart != 0)
+        return "vstart_nonzero";
+    return expect == EXPECT_ABSENT ? "expected_absent_got_present" : NULL;
+}
+
 static int run_selftest(void)
 {
     /* 1. SHA-256 reference vector ("abc"). */
@@ -1112,19 +1136,54 @@ static int run_selftest(void)
 
     /* 3. DT NUL-delimited extension parser. */
     const char dt_stock[] = "i\0m\0a\0f\0d\0c\0svade\0svvptc\0";
-    size_t dt_cnt = 0;
-    if (!parse_dt_ext_list(dt_stock, sizeof(dt_stock), &has_v, &has_zve, &dt_cnt, &max_zvl) ||
-        has_v || has_zve || dt_cnt != 8 || max_zvl != 0) {
+    struct dt_extensions dt = parse_dt_ext_list(dt_stock, sizeof(dt_stock));
+    if (dt.v || dt.zve || dt.dot4 || dt.count != 8 || dt.max_zvl_bits != 0) {
         printf("FROST_ISA_SELFTEST dt-stock: FAIL\n");
         return 1;
     }
-    const char dt_present[] = "i\0m\0a\0f\0d\0c\0v\0zvl256b\0svvptc\0";
-    if (!parse_dt_ext_list(dt_present, sizeof(dt_present), &has_v, &has_zve, &dt_cnt, &max_zvl) ||
-        !has_v || has_zve || dt_cnt != 9 || max_zvl != 256) {
+    const char dt_present[] = "i\0m\0a\0f\0d\0c\0v\0zvdot4a8i\0zvl256b\0svvptc\0";
+    dt = parse_dt_ext_list(dt_present, sizeof(dt_present));
+    if (!dt.v || dt.zve || !dt.dot4 || dt.count != 10 || dt.max_zvl_bits != 256) {
         printf("FROST_ISA_SELFTEST dt-present: FAIL\n");
         return 1;
     }
+    const char dt_other[] = "v\0xzvdot4a8i\0zvdot4a8ix\0";
+    if (parse_dt_ext_list(dt_other, sizeof(dt_other)).dot4) {
+        printf("FROST_ISA_SELFTEST dt-dot4-token: FAIL\n");
+        return 1;
+    }
     printf("FROST_ISA_SELFTEST dt-parser: pass\n");
+
+    const struct dot4_result executed = {.value = 40};
+    const struct dot4_result trapped = {.sigill = true, .pc_match = true};
+    const struct {
+        enum expect_mode expect;
+        bool dt_dot4;
+        struct dot4_result result;
+        const char *failure;
+    } dot4_cases[] = {
+        {EXPECT_PRESENT, true, executed, ""},
+        {EXPECT_PRESENT, false, executed, ""},
+        {EXPECT_AUTO, false, executed, ""},
+        {EXPECT_ABSENT, false, executed, "expected_absent_got_present"},
+        {EXPECT_ABSENT, false, trapped, ""},
+        {EXPECT_AUTO, false, trapped, ""},
+        {EXPECT_PRESENT, false, trapped, "expected_present_got_absent"},
+        {EXPECT_AUTO, true, trapped, "dt_claims_zvdot4a8i_but_sigill"},
+        {EXPECT_ABSENT, true, trapped, "dt_claims_zvdot4a8i_but_sigill"},
+        {EXPECT_ABSENT, false, {.sigill = true}, "sigill_mismatch"},
+        {EXPECT_AUTO, false, {.value = 41}, "result_mismatch"},
+        {EXPECT_AUTO, false, {.value = 40, .vstart = 1}, "vstart_nonzero"},
+    };
+    for (size_t i = 0; i < sizeof(dot4_cases) / sizeof(dot4_cases[0]); i++) {
+        const char *got =
+            dot4_failure(dot4_cases[i].expect, dot4_cases[i].dt_dot4, &dot4_cases[i].result);
+        if (strcmp(got ? got : "", dot4_cases[i].failure) != 0) {
+            printf("FROST_ISA_SELFTEST dot4: FAIL case=%zu got=%s\n", i, got ? got : "pass");
+            return 1;
+        }
+    }
+    printf("FROST_ISA_SELFTEST dot4: pass\n");
 
     /* 4. ELF64 core and regset encode/compare across VLEN 128, 256, and 512. */
     const uint64_t test_vlenbs[3] = {16U, 32U, 64U};
@@ -1549,12 +1608,9 @@ run_discover(const char *run_id, enum expect_mode expect, uint64_t expected_vlen
     ssize_t dt_ext_len = read_file_bounded(dt_ext_path, dt_ext_buf, sizeof(dt_ext_buf));
     ssize_t dt_isa_len = read_file_bounded(dt_isa_path, dt_isa_buf, sizeof(dt_isa_buf) - 1);
 
-    bool dt_ext_ok = false, dt_ext_v = false, dt_ext_zve = false;
-    size_t dt_ext_cnt = 0;
-    uint64_t dt_ext_zvl_bits = 0;
-    if (dt_ext_len > 0)
-        dt_ext_ok = parse_dt_ext_list(
-            dt_ext_buf, (size_t) dt_ext_len, &dt_ext_v, &dt_ext_zve, &dt_ext_cnt, &dt_ext_zvl_bits);
+    struct dt_extensions dt =
+        parse_dt_ext_list(dt_ext_buf, dt_ext_len > 0 ? (size_t) dt_ext_len : 0);
+    bool dt_ext_ok = dt.count > 0;
 
     bool dt_isa_ok = false, dt_isa_v = false, dt_isa_zve = false;
     uint64_t dt_isa_zvl_bits = 0;
@@ -1565,7 +1621,7 @@ run_discover(const char *run_id, enum expect_mode expect, uint64_t expected_vlen
         dt_isa_buf[0] = '\0';
     }
     uint64_t dt_max_zvl_bits =
-        (dt_ext_zvl_bits > dt_isa_zvl_bits) ? dt_ext_zvl_bits : dt_isa_zvl_bits;
+        (dt.max_zvl_bits > dt_isa_zvl_bits) ? dt.max_zvl_bits : dt_isa_zvl_bits;
 
     char cpuinfo_buf[16384];
     ssize_t cpuinfo_len = read_file_bounded("/proc/cpuinfo", cpuinfo_buf, sizeof(cpuinfo_buf) - 1);
@@ -1628,9 +1684,9 @@ run_discover(const char *run_id, enum expect_mode expect, uint64_t expected_vlen
            run_id,
            cpu_node,
            dt_ext_ok,
-           dt_ext_v,
-           dt_ext_zve,
-           dt_ext_cnt,
+           dt.v,
+           dt.zve,
+           dt.count,
            dt_isa_ok,
            dt_isa_v,
            dt_isa_zve,
@@ -1683,11 +1739,11 @@ run_discover(const char *run_id, enum expect_mode expect, uint64_t expected_vlen
     bool prctl_present = (ctrl >= 0);
     bool prctl_absent = (ctrl < 0 && ctrl_errno == EINVAL);
 
-    bool all_present = dt_ext_v && dt_isa_v && ci_isa_v && ci_hart_v && hwp_all_v && hwp_hart_v &&
+    bool all_present = dt.v && dt_isa_v && ci_isa_v && ci_hart_v && hwp_all_v && hwp_hart_v &&
                        hwcap_v && prctl_present;
-    bool all_absent = !dt_ext_v && !dt_ext_zve && !dt_isa_v && !dt_isa_zve && !ci_isa_v &&
-                      !ci_isa_zve && !ci_hart_v && !ci_hart_zve && !hwp_all_v && !hwp_hart_v &&
-                      !hwcap_v && prctl_absent;
+    bool all_absent = !dt.v && !dt.zve && !dt_isa_v && !dt_isa_zve && !ci_isa_v && !ci_isa_zve &&
+                      !ci_hart_v && !ci_hart_zve && !hwp_all_v && !hwp_hart_v && !hwcap_v &&
+                      prctl_absent;
 
     if (all_present) {
         out.mode = OBS_PRESENT;
@@ -3779,25 +3835,29 @@ static void sigill_handler(int sig, siginfo_t *si, void *uctx)
     siglongjmp(g_sigill_jmp, 1);
 }
 
-static bool probe_expected_sigill(
-    int *scalar_pre_out, int *sigill_out, int *pc_match_out, char *reason, size_t reason_sz)
+static bool install_sigill_handler(void)
 {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = sigill_handler;
     sa.sa_flags = SA_SIGINFO;
     sigemptyset(&sa.sa_mask);
-    if (sigaction(SIGILL, &sa, NULL) != 0) {
+    g_sigill_got = 0;
+    g_sigill_code = 0;
+    g_sigill_addr = 0;
+    g_sigill_pc = 0;
+    return sigaction(SIGILL, &sa, NULL) == 0;
+}
+
+static bool probe_expected_sigill(
+    int *scalar_pre_out, int *sigill_out, int *pc_match_out, char *reason, size_t reason_sz)
+{
+    if (!install_sigill_handler()) {
         snprintf(reason, reason_sz, "sigaction_errno_%d", errno);
         return false;
     }
 
     volatile int scalar_pre = 0;
-    g_sigill_got = 0;
-    g_sigill_code = 0;
-    g_sigill_addr = 0;
-    g_sigill_pc = 0;
-
     if (sigsetjmp(g_sigill_jmp, 1) == 0) {
         scalar_pre = 1;
         (void) isa_probe_first_use_vsetvli();
@@ -4226,6 +4286,76 @@ static bool quick_kernel_present(void)
     return ctrl >= 0;
 }
 
+static void dot4_child(struct dot4_result *r)
+{
+    bool has_control = quick_kernel_present();
+    bool has_v = has_control || (getauxval(AT_HWCAP) & COMPAT_HWCAP_ISA_V) != 0;
+    if (has_control && prctl(PR_RISCV_V_SET_CONTROL, PR_RISCV_V_VSTATE_CTRL_ON) < 0)
+        _exit(1);
+    if (!install_sigill_handler())
+        _exit(2);
+    if (sigsetjmp(g_sigill_jmp, 1) == 0) {
+        /* 100 + 1*5 + (-2)*6 + 3*(-7) + (-4)*8 = 40. */
+        r->value = isa_probe_dot4_vdot4a_vv(0xfc03fe01U, 0x08f90605U, 100U, &r->vstart);
+    } else {
+        /* A scalar hart traps on the initial vsetivli. With V, only the
+         * draft instruction itself can establish absence. */
+        uintptr_t pc = g_sigill_pc;
+        r->sigill = true;
+        r->pc_match = g_sigill_code == ILL_ILLOPC && g_sigill_addr == pc &&
+                      (pc == (uintptr_t) isa_probe_dot4_insn ||
+                       (!has_v && pc == (uintptr_t) isa_probe_dot4_vdot4a_vv));
+    }
+    _exit(0);
+}
+
+static int run_dot4(const char *run_id, enum expect_mode expect)
+{
+    char buf[4096];
+    ssize_t n = read_file_bounded(
+        "/sys/firmware/devicetree/base/cpus/cpu@0/riscv,isa-extensions", buf, sizeof(buf));
+    if (n < 0 && errno == ENOENT)
+        n = 0;
+    if (n < 0 || (size_t) n == sizeof(buf) || (n > 0 && buf[n - 1] != '\0')) {
+        printf("%s id=%s case=dot4 verdict=FAIL reason=dt_read_failed\n", TOKEN_PREFIX, run_id);
+        return 1;
+    }
+    bool dt_dot4 = parse_dt_ext_list(buf, (size_t) n).dot4;
+    struct dot4_result *shm = alloc_shared_mem(sizeof(*shm), NULL);
+    if (shm == MAP_FAILED) {
+        printf("%s id=%s case=dot4 verdict=FAIL reason=shm_alloc_failed\n", TOKEN_PREFIX, run_id);
+        return 1;
+    }
+    pid_t child = fork();
+    if (child == 0)
+        dot4_child(shm);
+
+    int status = 0;
+    const char *reason;
+    if (child < 0)
+        reason = "fork_failed";
+    else if (wait_child_deadline(child, &status, mono_ms() + 5000ULL) != 0)
+        reason = "wait_failed";
+    else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        reason = "child_failed";
+    else
+        reason = dot4_failure(expect, dt_dot4, shm);
+    printf("%s id=%s case=dot4 verdict=%s%s dt_zvdot4a8i=%d hw_zvdot4a8i=%d "
+           "result=%u vstart=%llu sigill=%d pc_match=%d\n",
+           TOKEN_PREFIX,
+           run_id,
+           reason ? "FAIL reason=" : "PASS",
+           reason ? reason : "",
+           dt_dot4,
+           !shm->sigill && shm->value == 40 && shm->vstart == 0,
+           shm->value,
+           (unsigned long long) shm->vstart,
+           shm->sigill,
+           shm->pc_match);
+    munmap(shm, align_page_size(sizeof(*shm)));
+    return reason ? 1 : 0;
+}
+
 static uint64_t probe_hw_vlenb_child(void)
 {
     uint64_t *shm = alloc_shared_mem(sizeof(uint64_t), NULL);
@@ -4297,6 +4427,10 @@ int main(int argc, char **argv)
             core_dir = argv[++i];
         } else if (strcmp(argv[i], "--expect") == 0 && i + 1 < argc) {
             expect = parse_expect_arg(argv[++i]);
+            if (strcmp(cmd, "dot4") == 0 && expect == EXPECT_AUTO && strcmp(argv[i], "auto") != 0) {
+                fprintf(stderr, "frost_isa_probe: --expect requires auto, present or absent\n");
+                return 2;
+            }
         } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
             const char *m = argv[++i];
             if (strcmp(m, "present") == 0)
@@ -4331,6 +4465,8 @@ int main(int argc, char **argv)
         return run_discover(run_id, expect, vlenb, cpu).ok ? 0 : 1;
     if (strcmp(cmd, "illegal") == 0)
         return run_illegal(run_id);
+    if (strcmp(cmd, "dot4") == 0)
+        return run_dot4(run_id, expect);
 
     bool present = (mode_override >= 0) ? (mode_override == 1) : quick_kernel_present();
     if (vlenb == 0) {

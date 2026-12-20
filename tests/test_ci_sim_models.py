@@ -46,6 +46,7 @@ from test_native_sim import UNSEEDED_COCOTB_STRIP_ENV
 from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig
 from test_rvv_ci import job_condition
 from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config, wfi
+from vector_string_shards import STRING_CI_NAMES
 
 WORKFLOW = models.ROOT / ".github/workflows/ci.yml"
 CONSUMER_JOBS = (
@@ -103,6 +104,21 @@ def test_shared_models_match_the_consumers() -> None:
     assert consumers["test-riscv-tests"]["0"]["shared"] == covered
     assert consumers["test-riscv-benchmarks"]["0"]["shared"] == plain
     assert consumers["test-rvv"]["512"]["shared"] == ["rvv-512"]
+    # Each string job uses the same three single-threaded random-start models.
+    string_models = {
+        models.group(
+            {
+                "TOPLEVEL": "frost",
+                "FROST_RANDOM_START": "1",
+                "FROST_VERILATOR_EXTRA_ARGS": f"-GVECTOR=1 -GVLEN={width}",
+            }
+        )
+        for width in (128, 256, 512)
+    }
+    for name in STRING_CI_NAMES:
+        selection = consumers["test-verilator"][f"bram/Real Programs ({name})"]
+        assert set(selection["shared"]) == string_models
+        assert not selection["local"]
     assert len(consumers["test-testrig"]["1"]["shared"]) == 1
     assert len(consumers["test-testrig"]["1"]["local"]) == 1
     assert (

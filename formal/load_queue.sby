@@ -72,11 +72,12 @@ cover_port1_amo: mode cover
 cover_port1_amo: depth 14
 
 [engines]
-# Use BMC3's CaDiCaL backend for the default and probe-launch checks.
-# The split busy-port checks retain Glucose and the same 12 frames.
+# Use BMC3's CaDiCaL backend for the default, busy-port queue, probe-launch,
+# core-configuration queue, cut, and deferred-L0 checks; retain Glucose for
+# the split AMO groups and the same 12 frames.
 bmc: abc dc2; bmc3 -c
 bmc_no_prepare_busy_amo: abc bmc3 -g
-bmc_no_prepare_busy_queue: abc bmc3 -g
+bmc_no_prepare_busy_queue: abc dc2; bmc3 -c
 bmc_probe_launch: abc bmc3 -c
 bmc_core_config_amo: abc bmc3 -g
 core_config_queue: abc bmc3 -c

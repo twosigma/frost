@@ -19,8 +19,8 @@
  * The DDR image supplies the pattern without a CPU store. The registry's
  * +axi_wr_error_addr=0 makes writes of that line return SLVERR, and a failed
  * writeback stops the CPU. The clean eviction must therefore leave AXI_WR_ERRS
- * at zero with the program still running, and the scrubbed line's eviction
- * ends the run in a fatal stop that the bench checks. No ECC reports are
+ * at zero with the program still running. Cleaning the scrubbed line must
+ * trigger the fatal writeback without eviction. No ECC reports are
  * injected by the bench.
  */
 
@@ -110,6 +110,7 @@ int main(void)
             intact = 0;
     }
     check("scrub-preserves-data", intact);
+    check("scrub-awaits-clean", settled_writes() == 0);
     check("no-read-errors", memory_error_read32(MEMORY_ERROR_AXI_RD_ERRS) == 0);
     if (!g_ok) {
         uart_puts("\r\n<<FAIL>>\r\n");
@@ -120,9 +121,10 @@ int main(void)
     /* The bench checks the fatal address, the one failed write and stopped
      * retirement after this banner. */
     uart_puts("\r\n<<EXPECT_FATAL>>\r\n");
-    evict();
+    /* cbo.clean (line), matching the final step of a Linux scrub. */
+    __asm__ volatile(".insn i 0x0f, 2, x0, %0, 1\nfence rw, rw" : : "r"(line) : "memory");
     (void) settled_writes();
-    /* Reached only if the eviction wrote nothing. */
+    /* Reached only if the clean wrote nothing. */
     check("scrub-writeback", 0);
     uart_puts("\r\n<<FAIL>>\r\n");
     for (;;) {
