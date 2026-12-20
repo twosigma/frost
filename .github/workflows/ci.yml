@@ -529,14 +529,14 @@ jobs:
         env:
           FROST_COCOTB_MEM_CONFIG: ${{ matrix.mem_config }}
           FROST_REQUIRE_OPENOCD: "1"
-          # Each job draws its own DDR model timing from this seed
-          # (tests/README.md); a failing test's output names the draw, and a
-          # rerun of the job repeats it. The seeds name the job by its tier
-          # and shard, so reordering the matrix does not change them.
+          # Seed DDR timing and power-up by tier and shard so reruns replay
+          # both draws even if the matrix is reordered (tests/README.md).
           FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
+          FROST_RANDOM_START: "1"
+          FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
+          # Unit benches use the seeded draw without the program startup sweep.
           FROST_STARTUP_SWEEP: ${{ !startsWith(matrix.shard.name, 'Unit Tests') && '1' || '0' }}
           FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
-          FROST_RANDOM_START_SEED: ${{ !startsWith(matrix.shard.name, 'Unit Tests') && format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.mem_config, matrix.shard.name) || '' }}
           # A shard's coverage field lists the memory tiers in which it
           # collects line and branch coverage and the cover points. The unit
           # benches also collect toggle coverage (tests/README.md#coverage).

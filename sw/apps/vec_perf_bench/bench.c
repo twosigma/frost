@@ -21,7 +21,17 @@
 
 static unsigned pair_id;
 static unsigned failures;
-static uint8_t reference[4096] __attribute__((aligned(64)));
+static union {
+    uint8_t bytes[4096];
+    float f32[1024];
+} reference __attribute__((aligned(64)));
+
+struct comparison {
+    void *output;
+    size_t bytes;
+    float tolerance;
+    int correct;
+};
 
 static inline uint64_t cycles(void)
 {
@@ -40,7 +50,33 @@ static inline void drain(void)
     __asm__ volatile("fence rw,rw" ::: "memory");
 }
 
-static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id)
+/* A missing byte cannot match its complement. For tolerant comparisons a
+ * missing float must fail even when the expected value is close to zero. */
+static void poison(const struct comparison *row)
+{
+    uint8_t *dest = row->output;
+    if (row->tolerance)
+        memset(dest, 0xff, row->bytes);
+    else
+        for (size_t i = 0; i < row->bytes; i++)
+            dest[i] = (uint8_t) ~reference.bytes[i];
+}
+
+static int matches(const struct comparison *row, unsigned vector)
+{
+    if (!vector || row->tolerance == 0.0f)
+        return memcmp(row->output, reference.bytes, row->bytes) == 0;
+    const float *got = row->output;
+    for (size_t i = 0; i < row->bytes / sizeof(float); i++) {
+        float want = reference.f32[i];
+        float error = __builtin_fabsf(got[i] - want);
+        if (!(error <= row->tolerance * (1.0f + __builtin_fabsf(want))))
+            return 0;
+    }
+    return 1;
+}
+
+static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id, struct comparison *row)
 {
     /* Run iteration 0 untimed at the shared indirect call site to warm caches
      * and target prediction and gauge kernel length. Scale additional
@@ -51,8 +87,10 @@ static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id)
     unsigned total = 3U;
 
     for (unsigned i = 0; i < total; i++) {
-        /* Branchless marker selection avoids flipping a conditional branch on
-         * the warmup-to-timed boundary immediately before reading cycle. */
+        /* Keep the warm-up calls back to back. Only the timed calls need
+         * a fresh destination, prepared identically on both sides. */
+        if (i >= warmups)
+            poison(row);
         uint32_t cold = (uint32_t) (i - warmups) >> 31;
         unsigned active = (cold - 1U) & id;
         drain();
@@ -64,6 +102,9 @@ static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id)
         marker(0);
         uint64_t elapsed = end - begin;
         if (i == 0) {
+            /* Freeze the first scalar warm-up for all timed comparisons. */
+            if (!(id & 1))
+                memcpy(reference.bytes, row->output, row->bytes);
             warmups = elapsed < 128U    ? 24U
                       : elapsed < 256U  ? 12U
                       : elapsed < 512U  ? 6U
@@ -72,39 +113,41 @@ static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id)
                                         : 1U;
             unsigned samples = elapsed < 1024U ? 2U : 1U;
             total = warmups + samples;
-        } else if (i >= warmups && elapsed < best) {
-            best = elapsed;
+        } else if (i >= warmups) {
+            /* A later good sample must never hide an earlier failure. */
+            if (!matches(row, id & 1) || end <= begin)
+                row->correct = 0;
+            else if (elapsed < best)
+                best = elapsed;
         }
     }
     return best;
 }
 
-void bench_pair(
-    const char *name, bench_fn scalar, bench_fn vector, void *output, size_t bytes, float tolerance)
+static void compare(const char *kind,
+                    const char *name,
+                    bench_fn scalar,
+                    bench_fn vector,
+                    void *output,
+                    size_t bytes,
+                    float tolerance)
 {
     unsigned id = ++pair_id;
     if (!bytes || bytes > sizeof reference) {
         failures++;
         return;
     }
-    uint64_t sc = measure(scalar, 2 * id);
-    memcpy(reference, output, bytes);
-    /* Poison the destination so a missing vector write is observable. */
+    struct comparison row;
+    row.output = output;
+    row.bytes = bytes;
+    row.tolerance = tolerance;
+    row.correct = 1;
     memset(output, 0xa5, bytes);
-    uint64_t vc = measure(vector, 2 * id + 1);
-    int correct = 1;
-    if (tolerance == 0.0f) {
-        correct = memcmp(output, reference, bytes) == 0;
-    } else {
-        const float *got = output;
-        const float *want = (const float *) reference;
-        for (size_t i = 0; i < bytes / sizeof(float); i++) {
-            float error = __builtin_fabsf(got[i] - want[i]);
-            correct &= error <= tolerance * (1.0f + __builtin_fabsf(want[i]));
-        }
-    }
-    failures += !correct;
-    vt_puts("PAIR ");
+    uint64_t sc = measure(scalar, 2 * id, &row);
+    poison(&row);
+    uint64_t vc = measure(vector, 2 * id + 1, &row);
+    failures += !row.correct;
+    vt_puts(kind);
     vt_puts(name);
     vt_puts(" vlen=");
     vt_dec(vt_vlenb() * 8);
@@ -121,7 +164,7 @@ void bench_pair(
     vt_putc((char) ('0' + milli % 10));
     vt_puts(" id=");
     vt_dec(id);
-    vt_puts(correct ? " OK\r\n" : " FAIL\r\n");
+    vt_puts(row.correct ? " OK\r\n" : " FAIL\r\n");
 }
 
 unsigned bench_failures(void)
@@ -129,7 +172,14 @@ unsigned bench_failures(void)
     return failures;
 }
 
-__asm__(".globl vperf_measure\n.set vperf_measure, measure\n"
-        ".globl vperf_pair_id\n.set vperf_pair_id, pair_id\n"
-        ".globl vperf_failures\n.set vperf_failures, failures\n"
-        ".globl vperf_reference\n.set vperf_reference, reference\n");
+void bench_pair(
+    const char *name, bench_fn scalar, bench_fn vector, void *output, size_t bytes, float tolerance)
+{
+    compare("PAIR ", name, scalar, vector, output, bytes, tolerance);
+}
+
+void bench_variant(
+    const char *name, bench_fn scalar, bench_fn vector, void *output, size_t bytes, float tolerance)
+{
+    compare("VARIANT ", name, scalar, vector, output, bytes, tolerance);
+}

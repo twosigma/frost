@@ -20,8 +20,8 @@
  * vcsr, and mstatus.VS. Written without any vector memory access so that it
  * is the first vector program to bring up.
  *
- * Checks, for the requested VLEN (runtime vlenb in standalone builds) and ELEN = 64:
- *   - vlenb is a power of two between 16 and 64 bytes and matches VEC_VLEN when supplied.
+ * Checks for the requested VLEN and ELEN = 64
+ *   - vlenb is a power of two between 16 and 64 bytes and matches the configured width.
  *   - For every SEW and LMUL, an AVL above VLMAX gives vl = VLMAX,
  *     AVL <= VLMAX gives vl = AVL, and AVL = 0 gives vl = 0.
  *   - A reserved vtype (SEW > ELEN, LMUL * ELEN < SEW, reserved LMUL
@@ -63,8 +63,12 @@ static unsigned long expected_vlenb(void)
 {
 #ifdef VEC_VLEN
     return VEC_VLEN / 8;
-#else
+#elif defined(VT_SPIKE) && defined(VEC_MAKE_VLEN)
     return vt_vlenb();
+#elif defined(VEC_MAKE_VLEN)
+    return VEC_MAKE_VLEN / 8;
+#else
+#error "vec_smoke requires VEC_VLEN or VEC_MAKE_VLEN"
 #endif
 }
 
@@ -73,7 +77,11 @@ static void test_vlenb(void)
     unsigned long vlenb = vt_vlenb();
     VT_TRUE(vlenb >= 16 && vlenb <= 64, "vlenb in 16..64");
     VT_TRUE((vlenb & (vlenb - 1)) == 0, "vlenb power of two");
+#if defined(VT_SPIKE) && !defined(VEC_VLEN)
+    VT_TRUE(vlenb >= (unsigned long) (VEC_MAKE_VLEN / 8), "vlenb meets compiled floor");
+#else
     VT_EQ(vlenb, expected_vlenb(), "configured vlenb");
+#endif
     vt_puts("vlenb ");
     vt_dec(vlenb);
     vt_puts("\r\n");

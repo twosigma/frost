@@ -18,7 +18,7 @@
  * U-mode privilege and counter-access tests.
  *
  * Enter naked U-mode bodies through MRET. The M handler records the first
- * trap's mcause and MPP, postpones the timer, and returns to an mscratch
+ * trap's mcause, MPP, mepc and mtval, postpones the timer and returns to an mscratch
  * continuation with MPP=M. Counter tests leave scounteren at its reset
  * value, 0x7FF, so mcounteren alone controls U-mode access.
  */
@@ -50,7 +50,7 @@ static void uart_hex(unsigned long v)
 /* ---- trap state shared with the naked handler ---- */
 /* XLEN-wide: mcause carries the interrupt bit at bit XLEN-1, and the naked
  * handler records it with an XLEN-wide store (LREG/SREG below). */
-static volatile unsigned long g_cause;
+static volatile unsigned long g_cause, g_epc, g_tval;
 static volatile uint32_t g_from_priv; /* mstatus.MPP at trap entry = prev priv */
 
 /* XLEN-natural load/store mnemonics for the naked-handler asm. */
@@ -69,6 +69,10 @@ __attribute__((naked, aligned(4))) static void umode_trap_handler(void)
                      "la   t1, g_cause\n" LREG " t2, 0(t1)\n"
                      "li   t3, -1\n" /* sentinel: only the first trap of each test records */
                      "bne  t2, t3, 2f\n" SREG " t0, 0(t1)\n"
+                     "csrr t0, mepc\n"
+                     "la   t1, g_epc\n" SREG " t0, 0(t1)\n"
+                     "csrr t0, mtval\n"
+                     "la   t1, g_tval\n" SREG " t0, 0(t1)\n"
                      "csrr t0, mstatus\n"
                      "srli t0, t0, 11\n"
                      "andi t0, t0, 0x3\n" /* mstatus.MPP */
@@ -92,6 +96,7 @@ __attribute__((naked, aligned(4))) static void umode_trap_handler(void)
 static unsigned long run_in_umode(void (*ufn)(void))
 {
     g_cause = ~0ul; /* all-ones sentinel (handler compares -1) */
+    g_epc = g_tval = ~0ul;
     g_from_priv = 0xFFFFFFFFu;
     /* Clobbers cover the handler's t0-t3 and the U-mode bodies, including
      * the t4 destination in u_read_counters. */
@@ -110,27 +115,31 @@ static unsigned long run_in_umode(void (*ufn)(void))
 
 /* ---- U-mode test bodies (naked: no prologue, so a mid-loop trap leaves the
  *      M-mode stack frame intact). Each spins after its trapping instruction. */
+#define SITE(name) ".global " #name "\n" #name ":\n"
+extern const char pc_ecall[], pc_spin[], pc_mcsr[], pc_mret[], pc_counters_ecall[];
+extern const char pc_cycle[], pc_time[], pc_time_ecall[], pc_instret[], pc_cycleh[];
+
 __attribute__((naked)) static void u_ecall(void)
 {
-    __asm__ volatile("ecall\n j .");
+    __asm__ volatile(SITE(pc_ecall) "ecall\n j .");
 }
 
 __attribute__((naked)) static void u_spin(void)
 {
-    __asm__ volatile("j .");
+    __asm__ volatile(SITE(pc_spin) "j .");
 }
 
 __attribute__((naked)) static void u_read_mcsr(void)
 {
     /* csrr of an M-CSR is illegal from U (cause 2). The ecall is the cause-8
      * fallback, so a missing check fails the test rather than hanging it. */
-    __asm__ volatile("csrr t0, mstatus\n ecall\n j .");
+    __asm__ volatile(SITE(pc_mcsr) "csrr t0, mstatus\n ecall\n j .");
 }
 
 __attribute__((naked)) static void u_mret_umode(void)
 {
     /* MRET is illegal in U (cause 2). The trailing ecall is a fallback. */
-    __asm__ volatile("mret\n ecall\n j .");
+    __asm__ volatile(SITE(pc_mret) "mret\n ecall\n j .");
 }
 
 __attribute__((naked)) static void u_read_counters(void)
@@ -139,41 +148,51 @@ __attribute__((naked)) static void u_read_counters(void)
      * are illegal regardless of mcounteren. */
     __asm__ volatile("csrr t0, cycle\n"
                      "csrr t2, time\n"
-                     "csrr t4, instret\n"
-                     "ecall\n j .");
+                     "csrr t4, instret\n" SITE(pc_counters_ecall) "ecall\n j .");
 }
 
 /* With scounteren enabled, a clear mcounteren bit makes the U read illegal
  * (cause 2); a set bit lets it reach the trailing ecall (cause 8). */
 __attribute__((naked)) static void u_read_cycle(void)
 {
-    __asm__ volatile("csrr t0, cycle\n ecall\n j .");
+    __asm__ volatile(SITE(pc_cycle) "csrr t0, cycle\n ecall\n j .");
 }
 
 __attribute__((naked)) static void u_read_time(void)
 {
-    __asm__ volatile("csrr t0, time\n ecall\n j .");
+    __asm__ volatile(SITE(pc_time) "csrr t0, time\n" SITE(pc_time_ecall) "ecall\n j .");
 }
 
 __attribute__((naked)) static void u_read_instret(void)
 {
-    __asm__ volatile("csrr t0, instret\n ecall\n j .");
+    __asm__ volatile(SITE(pc_instret) "csrr t0, instret\n ecall\n j .");
 }
 
 __attribute__((naked)) static void u_read_cycleh(void)
 {
-    __asm__ volatile("csrr t0, cycleh\n ecall\n j .");
+    __asm__ volatile(SITE(pc_cycleh) "csrr t0, cycleh\n ecall\n j .");
 }
 
-static int report(const char *name, unsigned long got, unsigned long want, uint32_t from_priv)
+static int
+report(const char *name, unsigned long got, unsigned long want, const char *pc, unsigned long tval)
 {
-    int ok = (got == want) && (from_priv == 0u /* U */);
+    int ok = got == want && g_from_priv == 0u && g_epc == (uintptr_t) pc && g_tval == tval;
     uart_puts(ok ? "[PASS] " : "[FAIL] ");
     uart_puts(name);
     uart_puts(" mcause=");
     uart_hex(got);
     uart_puts(" from_priv=");
-    uart_hex(from_priv);
+    uart_hex(g_from_priv);
+    if (!ok) {
+        uart_puts(" mepc=");
+        uart_hex(g_epc);
+        uart_puts(" want=");
+        uart_hex((uintptr_t) pc);
+        uart_puts(" mtval=");
+        uart_hex(g_tval);
+        uart_puts(" want=");
+        uart_hex(tval);
+    }
     uart_puts("\r\n");
     return ok;
 }
@@ -188,7 +207,7 @@ int main(void)
 
     /* A: ECALL from U-mode -> mcause 8 */
     cause = run_in_umode(&u_ecall);
-    all_ok &= report("A ecall-from-U (want mcause=8)", cause, 8u, g_from_priv);
+    all_ok &= report("A ecall-from-U (want mcause=8)", cause, 8u, pc_ecall, 0);
 
     /* B: timer preempts U-mode with MIE=0 -> mcause = interrupt bit | MTI
      * (bit 63: MCAUSE_INTERRUPT_BIT sits at XLEN-1) */
@@ -200,53 +219,54 @@ int main(void)
     all_ok &= report("B timer-preempts-U (want mcause=INT|MTI)",
                      cause,
                      MCAUSE_INTERRUPT_BIT | INT_MTI,
-                     g_from_priv);
+                     pc_spin,
+                     0);
     disable_timer_interrupt();
 
     /* C: M-mode CSR read from U -> illegal (mcause 2) */
     cause = run_in_umode(&u_read_mcsr);
-    all_ok &= report("C M-CSR-from-U (want mcause=2)", cause, 2u, g_from_priv);
+    all_ok &= report("C M-CSR-from-U (want mcause=2)", cause, 2u, pc_mcsr, 0x300022F3u);
 
     /* D: MRET from U -> illegal (mcause 2) */
     cause = run_in_umode(&u_mret_umode);
-    all_ok &= report("D mret-from-U (want mcause=2)", cause, 2u, g_from_priv);
+    all_ok &= report("D mret-from-U (want mcause=2)", cause, 2u, pc_mret, 0x30200073u);
 
     /* E: mcounteren=0x7 enables the three base counter CSRs in U mode,
      * so the first trap is the trailing ecall. */
     csr_write(mcounteren, 0x7u);
     cause = run_in_umode(&u_read_counters);
-    all_ok &= report("E counters-enabled-from-U (want mcause=8)", cause, 8u, g_from_priv);
+    all_ok &= report("E counters-enabled-from-U (want mcause=8)", cause, 8u, pc_counters_ecall, 0);
 
     /* F: mcounteren=0: rdcycle from U -> illegal */
     csr_write(mcounteren, 0x0u);
     cause = run_in_umode(&u_read_cycle);
-    all_ok &= report("F cycle-gated-from-U (want mcause=2)", cause, 2u, g_from_priv);
+    all_ok &= report("F cycle-gated-from-U (want mcause=2)", cause, 2u, pc_cycle, 0xC00022F3u);
 
     /* G: TM only (0x2): rdtime from U succeeds, so the gate is per bit */
     csr_write(mcounteren, 0x2u);
     cause = run_in_umode(&u_read_time);
-    all_ok &= report("G time-enabled-tm-only (want mcause=8)", cause, 8u, g_from_priv);
+    all_ok &= report("G time-enabled-tm-only (want mcause=8)", cause, 8u, pc_time_ecall, 0);
 
     /* H: TM only (0x2): rdcycle from U still illegal (CY clear, TM set) */
     cause = run_in_umode(&u_read_cycle);
-    all_ok &= report("H cycle-gated-tm-only (want mcause=2)", cause, 2u, g_from_priv);
+    all_ok &= report("H cycle-gated-tm-only (want mcause=2)", cause, 2u, pc_cycle, 0xC00022F3u);
 
     /* I: CY|TM (0x3): rdinstret from U -> illegal (IR clear) */
     csr_write(mcounteren, 0x3u);
     cause = run_in_umode(&u_read_instret);
-    all_ok &= report("I instret-gated-from-U (want mcause=2)", cause, 2u, g_from_priv);
+    all_ok &= report("I instret-gated-from-U (want mcause=2)", cause, 2u, pc_instret, 0xC02022F3u);
 
     /* J: CY|IR (0x5): rdtime from U -> illegal (TM clear) */
     csr_write(mcounteren, 0x5u);
     cause = run_in_umode(&u_read_time);
-    all_ok &= report("J time-gated-from-U (want mcause=2)", cause, 2u, g_from_priv);
+    all_ok &= report("J time-gated-from-U (want mcause=2)", cause, 2u, pc_time, 0xC01022F3u);
 
     /* K (RV64): cycleh does not exist. It traps illegal at any privilege even
      * with every mcounteren bit set, which separates the unconditional *h
      * illegal from the gating that test F covers. */
     csr_write(mcounteren, 0x7u);
     cause = run_in_umode(&u_read_cycleh);
-    all_ok &= report("K cycleh-illegal-at-rv64 (want mcause=2)", cause, 2u, g_from_priv);
+    all_ok &= report("K cycleh-illegal-at-rv64 (want mcause=2)", cause, 2u, pc_cycleh, 0xC80022F3u);
 
     /* L: mcounteren is WARL. CY/TM/IR/HPM3..10 exist, so all-ones reads back as
      * 0x7FF. The csrs exercises the RMW current-value path. */

@@ -487,5 +487,6 @@ int main(void)
     test_gcm_kat();
     test_gcm_random();
     test_sha256();
+    VT_EQ(vt_trap_count, 0, "unexpected crypto trap");
     return vt_finish("vec_crypto");
 }
