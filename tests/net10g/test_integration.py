@@ -564,11 +564,13 @@ async def silent_stop(dut: Any) -> None:
     dut.s_axis_tlast.value = 0
     # Keep the AXIS transfer held through a fault. The interrupted packet
     # can finish inside the MAC but its tail must never reach the wire.
+    started = False
     for _ in range(40):
         await advance(True)
         if wire.active is not None:
+            started = True
             break
-    assert wire.active is not None
+    assert started
     before = wire.faults
     for edge in range(1, 297):
         await advance(edge == 180)
