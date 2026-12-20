@@ -15,8 +15,10 @@
  */
 
 /* A taken branch kills a speculative walk while a dependent arithmetic
- * chain varies its resolution edge. Recovery either replaces the data
- * operation directly or discards the walker through SFENCE.VMA.
+ * chain varies its resolution edge. The killed load's walker can still
+ * answer after branch recovery. SFENCE.VMA instead poisons an in-flight
+ * walk and drains the outstanding line without returning a translation.
+ * Mark each delay outside the probe so the bench can distinguish the paths.
  */
 #include <stdint.h>
 
@@ -42,7 +44,7 @@ __attribute__((naked, aligned(4))) static void fault_entry(void)
                      "li t0, 0x1800\n csrs mstatus, t0\n mret\n");
 }
 
-#define PROBE(delay, discard)                                                                      \
+#define PROBE(delay, target)                                                                       \
     __asm__ volatile(".option push\n.option norvc\n"                                               \
                      "li %0, -1\n la t0, 3f\n csrw mscratch, t0\n"                                 \
                      "li t0, 0x1800\n csrc mstatus, t0\n"                                          \
@@ -50,8 +52,7 @@ __attribute__((naked, aligned(4))) static void fault_entry(void)
                      "mv t0, %4\n li t1, 3\n div t0, t0, t1\n"                                     \
                      "mv t2, t0\n.rept " #delay "\n mul t2, t2, t1\n.endr\n"                       \
                      "bnez t2, 1f\n sub t1, t0, %3\n add t1, t1, %1\n ld %0, 0(t1)\n"              \
-                     "1:\n" discard "ld %0, 0(%2)\n"                                               \
-                     "li t0, 0x20000\n csrc mstatus, t0\n"                                         \
+                     "1:\n" target "li t0, 0x20000\n csrc mstatus, t0\n"                           \
                      "3:\n.option pop\n"                                                           \
                      : "=&r"(value)                                                                \
                      : "r"(train ? GOOD_VA : BAD_VA),                                              \
@@ -60,18 +61,27 @@ __attribute__((naked, aligned(4))) static void fault_entry(void)
                        "r"(train ? 0ul : 0x3333333333333333ul)                                     \
                      : "t0", "t1", "t2", "memory")
 
+/* In the direct case the independent good LD can issue speculatively
+ * before the wrong-path address is ready. Keep both original sweeps and
+ * add two cold-root sweeps. In the branch companion the good address
+ * depends on the branch operand. The XOR contributes zero for both
+ * training and taken passes. */
+enum { DIRECT, INVALIDATE, DEPENDENT, COLD_INVALIDATE, MODES };
+
 #define PHASE(n)                                                                                   \
     case n:                                                                                        \
-        if (discard) {                                                                             \
-            PROBE(n, "sfence.vma\n");                                                              \
+        if (mode == INVALIDATE || mode == COLD_INVALIDATE) {                                       \
+            PROBE(n, "sfence.vma\n ld %0, 0(%2)\n");                                               \
+        } else if (mode == DEPENDENT) {                                                            \
+            PROBE(n, "xor t1, t2, t2\n add t1, t1, %2\n ld %0, 0(t1)\n");                          \
         } else {                                                                                   \
-            PROBE(n, "");                                                                          \
+            PROBE(n, "ld %0, 0(%2)\n");                                                            \
         }                                                                                          \
         break
 
 /* Training and faulting passes use the same branch instruction addresses. */
 __attribute__((noinline, noclone)) static unsigned long
-probe(unsigned int delay, int discard, int train)
+probe(unsigned int delay, int mode, int train)
 {
     unsigned long value;
     switch (delay) {
@@ -125,14 +135,26 @@ int main(void)
     table[65] = (FRAME >> 2) | 0xCFul;
     *(volatile uint64_t *) (FRAME + 24) = VALUE;
     csr_write(satp, (8ul << 60) | (ROOT >> 12));
-    for (int discard = 0; discard < 2; discard++) {
+    for (int mode = DIRECT; mode < MODES; mode++) {
         for (unsigned int delay = 0; delay < 32; delay++) {
             __asm__ volatile("sfence.vma" ::: "memory");
-            ok &= probe(delay, discard, 1) == VALUE;
+            csr_write(sscratch, 0);
+            ok &= probe(delay, mode, 1) == VALUE;
             __asm__ volatile("sfence.vma" ::: "memory");
-            ok &= probe(delay, discard, 0) == VALUE;
+            if (mode == DEPENDENT || mode == COLD_INVALIDATE) {
+                /* Keep a real line read pending across recovery even if the
+                 * predictor and caches changed during a previous boot.
+                 * CBO.FLUSH the root after training, outside the probe. */
+                __asm__ volatile(".insn i 0x0F, 2, zero, %0, 2\n fence rw,rw"
+                                 :
+                                 : "r"(root)
+                                 : "memory");
+            }
+            csr_write(sscratch, 0x100u + 32u * mode + delay);
+            ok &= probe(delay, mode, 0) == VALUE;
         }
     }
+    csr_write(sscratch, 0);
     csr_write(satp, 0);
     ok &= faults == 0;
     uart_puts(ok ? "<<PASS>>\n" : "<<FAIL>>\n");

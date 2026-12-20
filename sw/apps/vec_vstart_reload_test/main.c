@@ -40,15 +40,29 @@ static unsigned long result_element(void)
     return value;
 }
 
+/* Store the complete active result, including lanes above the restart
+ * index. A missing dump must not inherit bytes from the preceding trial. */
+static void check_result(unsigned n, unsigned expected, unsigned traps, const char *label)
+{
+    volatile uint8_t bytes[16];
+    for (unsigned i = 0; i < n; i++)
+        bytes[i] = 0xa5;
+    __asm__ volatile(".insn r 0x27, 0, 1, x2, %0, x0" : : "r"(bytes) : "memory"); /* vse8.v */
+    VT_EQ(vt_trap_count, traps, "destination readback trap count");
+    for (unsigned i = 0; i < n; i++)
+        VT_EQ(bytes[i], expected, label);
+}
+
 #define RUN(label, body, restart)                                                                  \
     do {                                                                                           \
         register unsigned long avl __asm__("a2") = 16;                                             \
         register unsigned long vtr __asm__("a3") = 0xc0;                                           \
         register unsigned long start __asm__("a4") = (restart);                                    \
         register unsigned long address __asm__("a1") = BUFFER;                                     \
+        vt_trap_clear();                                                                           \
         __asm__ volatile(CONFIG_REG : : "r"(avl), "r"(vtr) : "memory");                            \
         VT_CSR_WRITE(vstart, 0);                                                                   \
-        vt_trap_clear();                                                                           \
+        __asm__ volatile(".word 0x5e06b157" ::: "memory"); /* vmv.v.i v2,13 */                     \
         __asm__ volatile(".option push\n.option norvc\n" body ".option pop\n"                      \
                          :                                                                         \
                          : "r"(avl), "r"(vtr), "r"(start), "r"(address)                            \
@@ -59,6 +73,7 @@ static unsigned long result_element(void)
         VT_EQ(VT_CSR_READ(vstart), 0, label " vstart after arithmetic");                           \
         VT_EQ(result_element(), 3, label " arithmetic result");                                    \
         VT_EQ(VT_CSR_READ(vl), 16, label " vl preserved");                                         \
+        check_result(16, 3, 0, label " arithmetic lane");                                          \
     } while (0)
 
 /* A taken branch is preceded by eight fall-through trials at the same PC.
@@ -104,6 +119,7 @@ static unsigned long result_element(void)
                 VT_EQ(VT_CSR_READ(vl), 4, label " recovered vl");                                  \
                 VT_EQ(VT_CSR_READ(vtype), 0xc0, label " recovered vtype");                         \
                 VT_EQ(result_element(), traps ? 13 : 3, label " arithmetic destination");          \
+                check_result(4, traps ? 13 : 3, traps, label " recovered lane");                   \
             }                                                                                      \
         }                                                                                          \
     } while (0)
@@ -135,13 +151,13 @@ int main(void)
     /* Prepare operands once, outside every configuration/CSR/memory window. */
     __asm__ volatile(".word 0xcc087057\n" /* vsetivli x0,16,e8,m1,ta,ma */
                      ".word 0x5e0ab057\n" /* mixed mask bytes 0xf5 */
-                     ".word 0x5e06b157\n" /* vmv.v.i v2,13 */
                      ".word 0x5e00b1d7\n" /* vmv.v.i v3,1 */
                      ".word 0x5e013257\n" /* vmv.v.i v4,2 */
                      :
                      :
                      : "memory");
     VT_CSR_WRITE(vstart, 0);
+    VT_EQ(vt_trap_count, 0, "operand setup");
     for (unsigned high = 0; high < 2; high++) {
         unsigned long restart = high ? 15 : 1;
         RUN("register load", CONFIG_REG START LOAD ADD, restart);

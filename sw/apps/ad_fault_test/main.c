@@ -195,6 +195,19 @@ static int report(const char *name, unsigned long got, unsigned long want)
     return ok;
 }
 
+/* Snapshot both physical words before a retry or a PTE repair can hide a
+ * faulting store or a hardware A/D update. */
+static int
+check_fault_state(unsigned idx, unsigned long frame, unsigned long data, unsigned long ad)
+{
+    unsigned long word = *(volatile unsigned long *) frame;
+    unsigned long entry = l0[idx];
+    unsigned long expected = PTE_PPN(frame) | PTE_V | PTE_R | PTE_W | PTE_X | ad;
+    int ok = report("fault frame", word, data);
+    ok &= report("fault PTE", entry, expected);
+    return ok;
+}
+
 int main(void)
 {
     int ok = 1;
@@ -217,6 +230,7 @@ int main(void)
     /* B: clear D (keep A), sfence, store -> store page fault. */
     set_pte(0, FRAME0, PTE_A, 0);
     RUN_CASE(WIN_S SREG " %1, 0(%0)\n" WIN_END, "r"(VA0), "r"(0xdeadbeeful));
+    ok &= check_fault_state(0, FRAME0, 0x1122334455667788ul, PTE_A);
     ok &= report("B store-D0-cause", g_cause, CAUSE_STORE_PAGE_FAULT);
     ok &= report("B store-D0-tval", g_tval, VA0);
 
@@ -232,6 +246,7 @@ int main(void)
     /* D: clear A and D, sfence, load -> load page fault. */
     set_pte(0, FRAME0, 0, 0);
     RUN_CASE(WIN_S LREG " t3, 0(%0)\n" WIN_END, "r"(VA0));
+    ok &= check_fault_state(0, FRAME0, 0x00c0ffeeul, 0);
     ok &= report("D load-A0-cause", g_cause, CAUSE_LOAD_PAGE_FAULT);
     ok &= report("D load-A0-tval", g_tval, VA0);
 
@@ -241,7 +256,9 @@ int main(void)
     ok &= report("E load-A1-cause", g_cause, CAUSE_ECALL_M);
     ok &= report("E load-A1-value", g_val, 0x00c0ffeeul);
     RUN_CASE(WIN_S SREG " %1, 0(%0)\n" WIN_END, "r"(VA0), "r"(0x5a5a5a5aul));
+    ok &= check_fault_state(0, FRAME0, 0x00c0ffeeul, PTE_A);
     ok &= report("E store-D0-cause", g_cause, CAUSE_STORE_PAGE_FAULT);
+    ok &= report("E store-D0-tval", g_tval, VA0);
 
     /* F: the pager's exact shape on a fresh page: A=1,D=1, kernel touch,
      * rewrite to A=0,D=0 with an address-specific sfence, then store. */
@@ -250,6 +267,7 @@ int main(void)
     ok &= report("F kernel-touch-cause", g_cause, CAUSE_ECALL_M);
     set_pte(1, FRAME1, 0, 1); /* hand to user: A=0, D=0, address sfence */
     RUN_CASE(WIN_S SREG " %1, 0(%0)\n" WIN_END, "r"(VA1), "r"(0xbadbadbadul));
+    ok &= check_fault_state(1, FRAME1, 0x0123456789abcdeful, 0);
     ok &= report("F user-store-cause", g_cause, CAUSE_STORE_PAGE_FAULT);
     ok &= report("F user-store-tval", g_tval, VA1);
 
@@ -258,15 +276,15 @@ int main(void)
     RUN_CASE(WIN_S SREG " %1, 0(%0)\n" LREG " t3, 0(%0)\n" WIN_END "la t1, g_val\n" SREG
                         " t3, 0(t1)\n",
              "r"(VA1),
-             "r"(0xbadbadbadul));
+             "r"(0xface112233445566ul));
     ok &= report("G retry-cause", g_cause, CAUSE_ECALL_M);
-    ok &= report("G retry-value", g_val, 0xbadbadbadul);
+    ok &= report("G retry-value", g_val, 0xface112233445566ul);
 
     /* The physical frames must agree with what the translated stores wrote
      * (the divergence check the pager's memcmp performs). FRAME0 must still
      * hold C's value: E's faulting store must not have landed. */
     val = *(volatile unsigned long *) FRAME1;
-    ok &= report("G frame-matches", val, 0xbadbadbadul);
+    ok &= report("G frame-matches", val, 0xface112233445566ul);
     val = *(volatile unsigned long *) FRAME0;
     ok &= report("G frame0-matches", val, 0x00c0ffeeul);
 

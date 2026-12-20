@@ -102,7 +102,7 @@ def test_shorter_simulation_matrices_leave_room_for_long_jobs_on_main() -> None:
 
 
 def test_formal_shards_are_listed_longest_first_by_hosted_duration() -> None:
-    """List the formal shards by how long their jobs took on a hosted runner."""
+    """List formal shards by decreasing hosted duration estimate."""
     shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
     hosted = json.loads(HOSTED_SECONDS_FILE.read_text())
     names = [shard["shard"] for shard in shards]
@@ -113,6 +113,11 @@ def test_formal_shards_are_listed_longest_first_by_hosted_duration() -> None:
     )
     assert set(hosted["formal"]) == set(names)
     assert set(hosted["estimated"]) <= set(names)
+    assert len(names) == len(set(names))
+    assert all(
+        type(hosted["formal"][name]) is int and hosted["formal"][name] > 0
+        for name in names
+    )
     seconds = [hosted["formal"][name] for name in names]
     assert seconds == sorted(seconds, reverse=True), [
         (name, second) for name, second in zip(names, seconds, strict=True)

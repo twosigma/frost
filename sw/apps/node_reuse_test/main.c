@@ -22,7 +22,8 @@
  * pointer. cbo.zero (clear_page), node rewrites and partial stores mix in. The
  * nodes use distinct physical tags with matching hashed L2 sets, so their
  * lines are evicted and refilled between uses. A shadow copy in other
- * sets models every byte; every load is checked against it.
+ * sets models every byte using aligned dword accesses. Every load is
+ * checked against it.
  */
 #include <stdint.h>
 
@@ -69,6 +70,14 @@ static volatile uint64_t *node(uint32_t n)
 static volatile uint64_t *shadow(uint32_t n)
 {
     return (volatile uint64_t *) (SHADOW_BASE + NODE_BYTES * n);
+}
+
+/* Model little-endian byte lanes without issuing a second subword store. */
+static void shadow_merge(uint32_t n, uint32_t offset, uint64_t value, uint64_t mask)
+{
+    volatile uint64_t *word = shadow(n) + offset / 8;
+    unsigned shift = (offset % 8) * 8;
+    *word = (*word & ~(mask << shift)) | ((value & mask) << shift);
 }
 
 static void fail(const char *what, uint32_t n, uint32_t word, uint64_t got, uint64_t want)
@@ -188,7 +197,7 @@ static void op_dup(uint32_t dst, uint32_t src)
     }
     if (r & 64) {
         ((volatile uint8_t *) node(dst))[0xF8] = (uint8_t) r;
-        ((volatile uint8_t *) shadow(dst))[0xF8] = (uint8_t) r;
+        shadow_merge(dst, 0xF8, r, UINT8_MAX);
     }
     for (uint32_t i = 0; i < NODE_BYTES / 8; i++)
         check_word("dup", dst, i);
@@ -239,12 +248,12 @@ static void op_partial(uint32_t n)
         switch ((r >> 40) % 3) {
             case 0:
                 ((volatile uint8_t *) node(n))[off] = (uint8_t) v;
-                ((volatile uint8_t *) shadow(n))[off] = (uint8_t) v;
+                shadow_merge(n, off, v, UINT8_MAX);
                 break;
             case 1:
                 off &= ~3u;
                 ((volatile uint32_t *) node(n))[off / 4] = (uint32_t) v;
-                ((volatile uint32_t *) shadow(n))[off / 4] = (uint32_t) v;
+                shadow_merge(n, off, v, UINT32_MAX);
                 break;
             default:
                 off &= ~7u;
@@ -252,6 +261,7 @@ static void op_partial(uint32_t n)
                 shadow(n)[off / 8] = v;
                 break;
         }
+        check_word("partial", n, off / 8);
     }
 }
 
