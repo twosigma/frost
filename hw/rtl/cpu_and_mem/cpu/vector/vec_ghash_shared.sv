@@ -91,7 +91,7 @@ module vec_ghash_shared (
   // at or above 128 clears itself and adds x^7 + x^2 + x + 1 shifted to it.
   logic [255:0] full, folded;
   always_comb begin
-    full   = 256'(p_ll) ^ (256'(p_mid ^ p_ll ^ p_hh) << 64) ^ {p_hh, 128'b0};
+    full   = {p_hh, p_ll} ^ {64'b0, p_mid ^ p_ll ^ p_hh, 64'b0};
     folded = full;
     for (int i = 255; i >= 128; i--) begin
       folded[i-128] = folded[i-128] ^ folded[i];
