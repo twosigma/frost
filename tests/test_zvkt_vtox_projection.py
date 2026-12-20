@@ -22,11 +22,50 @@ import re
 
 import pytest
 
-from zvkt_vtox_projection import _lex, _localparam_declarations, check_projection
+from zvkt_vtox_projection import (
+    _lex,
+    _localparam_declarations,
+    check_projection,
+    instantiates,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv"
 PROJECTION = "formal/zvkt_vtox_body.svh"
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "function leaf fn(input logic a);",
+        "function automatic leaf fn(input logic a);",
+        "function static leaf fn(input logic a);",
+        "function automatic\n /* return type */ leaf #(.W(f(2))) fn(input logic a);",
+        "function static pkg::leaf #(4) fn(input logic a);",
+        "function leaf #(4)::word_t fn(input logic a);",
+        # Malformed task and typedef headers can also have the port-list shape.
+        "task static leaf fn(input logic a);",
+        "typedef leaf alias_t(input logic a);",
+    ],
+)
+def test_instance_scan_skips_declaration_headers(declaration: str) -> None:
+    """Skip an instance-shaped candidate when its name is part of a declaration."""
+    assert not instantiates([token.text for token in _lex(declaration)], "leaf")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "leaf u (.a(a));",
+        "leaf #(.W(f(2))) u (.a(a));",
+        "leaf u [0:1][1:0] (.a(a));",
+        "function static leaf fn(input logic a); return a; endfunction\n"
+        "leaf #(.W(f(2))) u [0:1][1:0] (.a(a));",
+    ],
+)
+def test_instance_scan_finds_module_instances(source: str) -> None:
+    """Accept instances with parameters, arrays or a preceding function declaration."""
+    assert instantiates([token.text for token in _lex(source)], "leaf")
 
 
 def stage(

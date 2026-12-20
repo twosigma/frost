@@ -46,6 +46,8 @@
 #include "trap.h"
 #include "uart.h"
 
+#include "../vec_mem_test/timer_probe.h"
+
 /* Cached DDR regions (offset across cache sets). */
 #define DDR_BUF 0x83000000ul
 #define DDR_REF 0x83004200ul
@@ -96,7 +98,6 @@ static volatile unsigned long g_traps __attribute__((used));
 static volatile unsigned long g_epc;
 static volatile unsigned long g_tval;
 static volatile unsigned long g_vstart_trap;
-static volatile uint32_t g_irq;
 
 static void
 check(int cond, const char *what, unsigned long ctx, unsigned long got, unsigned long want)
@@ -1049,41 +1050,55 @@ static void test_legality(void)
 /* ========================================================================== */
 /* 7. Timer interrupts during element runs                                    */
 /* ========================================================================== */
-__attribute__((naked, aligned(4))) static void timer_handler(void)
-{
-    __asm__ volatile("addi sp, sp, -16\n"
-                     "sd   t0, 0(sp)\n"
-                     "sd   t1, 8(sp)\n"
-                     "la   t0, g_irq\n"
-                     "lw   t1, 0(t0)\n"
-                     "addi t1, t1, 1\n"
-                     "sw   t1, 0(t0)\n"
-                     "li   t0, 0x4000001c\n" /* MTIMECMP_HI = ~0u: disarm until the next case */
-                     "li   t1, -1\n"
-                     "sw   t1, 0(t0)\n"
-                     "ld   t0, 0(sp)\n"
-                     "ld   t1, 8(sp)\n"
-                     "addi sp, sp, 16\n"
-                     "mret\n");
-}
-
 static void test_interrupts(void)
 {
     volatile uint8_t *dump = vrf_io + 1024;
     set_trap_handler(&timer_handler);
-    g_irq = 0;
+    unsigned deliveries = 0, during = 0;
     MTIMECMP_HI = 0xFFFFFFFFu;
     enable_timer_interrupt();
-    enable_interrupts();
     fill_buf();
     for (unsigned long iter = 0; iter < 12u; iter++) {
         unsigned long off = 0x40u + iter * 7u;
         long stride = 5 + (long) iter;
         unsigned long vl = setvl(~0ul, 0x01ul); /* e8 m2 */
-        MTIMECMP_HI = 0xFFFFFFFFu;
+        seed_v8_group((uint8_t) (0x91u + iter));
+        for (unsigned long i = 0; i < vl; i++)
+            dump[i] = 0xcc;
+        prepare_timer(vrf_io + 2048, g_vlenb);
         MTIMECMP_LO = MTIME_LO + 4u + (uint32_t) (iter * 9u);
         MTIMECMP_HI = 0u;
-        vlse_v8(DDR_BUF + off, stride, 0, 1);
+        unsigned long pc;
+        __asm__ volatile("1: .insn r 0x07, 0, 0x05, x8, %1, %2\n lla %0, 1b"
+                         : "=r"(pc)
+                         : "r"(DDR_BUF + off), "r"(stride)
+                         : "memory");
+        stop_timer();
+        deliveries += timer_event.count;
+        during += interrupted_run(pc, vl);
+        if (timer_event.count) {
+            unsigned long start = timer_event.vstart;
+            check(!start || interrupted_run(pc, vl),
+                  "MTI restart PC and index",
+                  iter,
+                  timer_event.epc,
+                  pc);
+            if (timer_event.epc == pc) {
+                for (unsigned long i = 0; i < 8u * g_vlenb; i++) {
+                    uint8_t want = i < start && i < vl ? ref[off + i * (unsigned long) stride]
+                                                       : seed_byte((uint8_t) (0x91u + iter), i);
+                    if (timer_event.snapshot[i] != want) {
+                        check(0,
+                              "MTI load prefix and preserved bytes",
+                              (iter << 16) | i,
+                              timer_event.snapshot[i],
+                              want);
+                        break;
+                    }
+                }
+            }
+        }
+        check(rd_vstart() == 0, "completed load clears vstart", iter, rd_vstart(), 0);
         store_v8_group(dump);
         for (unsigned long i = 0; i < vl; i++) {
             uint8_t want = ref[off + i * (unsigned long) stride];
@@ -1096,7 +1111,8 @@ static void test_interrupts(void)
     disable_interrupts();
     disable_timer_interrupt();
     set_trap_handler(&bounce_handler);
-    check(g_irq >= 4u, "timer interrupts taken around element runs", 0, g_irq, 4u);
+    check(during > 0, "MTI stopped a strided load mid-run", 0, during, 1);
+    check(deliveries >= 4u, "timer interrupts taken around element runs", 0, deliveries, 4u);
 }
 
 int main(void)
