@@ -5219,7 +5219,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_engine",
             description=(
                 "Integer, fixed-point ties and saturation, masked register aliases, permutation results, packed mask logic "
-                "with overlap and vstart boundaries, whole-register bursts, mixed-width groups "
+                "with first reads, overlap and vstart boundaries, whole-register bursts, mixed-width groups "
                 "and continuous multiply, MAC, packed dot and reduction beats with byte enables "
                 "and Zvkt operand-independent latency"
             ),

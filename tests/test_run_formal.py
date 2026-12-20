@@ -3023,7 +3023,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_int_exec_mask.sby",
         "VLEN-128 packed mask logic matches RVV bit truth tables with prestart and "
-        "tail preservation, every source/destination overlap, and bounded completion",
+        "tail preservation, independent read copies for equal sources, every "
+        "source/destination overlap, and bounded completion",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
