@@ -7952,15 +7952,26 @@ proc get_property {name object} {
         ("extra_load", "Unapproved transitive DDR mask fanout"),
         ("missing_min", "Incomplete DDR min paths from s1"),
         ("missing_max", "Incomplete DDR max paths from dist1"),
+        ("tied_enable", None),
+        ("checked_enable", None),
+        ("untied_enable", "Incomplete DDR min paths from dist1"),
+        ("lone_enable", "Incomplete DDR min paths from dist1"),
     ],
 )
 def test_ddr_isolation_tcl(
     tmp_path: Path, case: str, expected_error: str | None
 ) -> None:
-    """Check both boards with five gates split across two distribution registers."""
+    """Check both boards with five gates split across two distribution registers.
+
+    The enable cases give one distribution register a block RAM write enable
+    whose upper bit has no setup or hold arc, as in a RAMB36E2 written one bit
+    wide. That pin may go untimed only when it shares the net of a checked pin
+    of the same cell; a pin with a check is always timed.
+    """
     model = r"""
 source fpga/build/ddr_isolation.tcl
 proc get_cells {args} {
+    if {[lindex $args 0] eq "-of_objects"} {return [file dirname [lindex $args 1]]}
     switch -glob -- [lindex $args end] {
         *frost_processor/ddr_boundary* {return boundary}
         *mask_q_reg* {return raw}
@@ -7980,7 +7991,12 @@ proc filter {objects condition} {
     }
 }
 array set direct {raw/Q {s0/D lut/I} s0/Q s1/D s1/Q {dist0/D dist1/D}}
-proc get_nets {args} {return [lindex $args end]}
+array set net {}
+proc get_nets {args} {
+    set object [lindex $args end]
+    if {[info exists ::net($object)]} {return $::net($object)}
+    return $object
+}
 proc get_clocks {option pin} {
     return [dict get {raw/C cpu divided_clock_by_4 div4} $pin]
 }
@@ -8025,6 +8041,26 @@ array set leaves {
     dist0/Q {a/D b/D c/D} dist1/Q {d/D e/D}
 }
 if {$case eq "extra_load"} {lappend leaves(raw/Q) extra/D}
+array set unchecked {}
+set enables {d/D e/D}
+if {[string match *_enable $case]} {
+    if {$case ne "lone_enable"} {lappend leaves(dist1/Q) {ram/WEA[0]}}
+    lappend leaves(dist1/Q) {ram/WEA[1]}
+    set net(ram/WEA\[0\]) we
+    set net(ram/WEA\[1\]) [expr {$case eq "untied_enable" ? "other" : "we"}]
+    if {$case ne "checked_enable"} {set unchecked(ram/WEA\[1\]) 1}
+    set enables $leaves(dist1/Q)
+    if {$case eq "tied_enable"} {set enables {d/D e/D {ram/WEA[0]}}}
+}
+# One object stands for the arc collection; its TYPE is the list of types.
+proc get_timing_arcs {args} {
+    if {[lindex $args end-1] ne "-to"} {error "Invalid get_timing_arcs arguments $args"}
+    set pin [lindex $args end]
+    set arcs arcs[incr ::arc_count]
+    set ::property_TYPE($arcs) [expr {
+        [info exists ::unchecked($pin)] ? "wire wire" : "wire setup hold"}]
+    return $arcs
+}
 proc all_fanout {args} {
     if {"-from" in $args || "-flat" ni $args || "-endpoints_only" ni $args} {
         error "Invalid all_fanout arguments $args"
@@ -8040,6 +8076,8 @@ proc get_timing_paths {args} {
     set source [regsub {/C$} $from ""]
     if {$source ni {raw s0 s1 dist0 dist1 cpu div4}} {error "Unexpected launch $source"}
     set ::checked($source,$delay) [lsort $sinks]
+    # A pin without a setup or hold arc never ends a path.
+    set sinks [lmap pin $sinks {expr {[info exists ::unchecked($pin)] ? [continue] : $pin}}]
     if {($::case eq "missing_min" && $source eq "s1" && $delay eq "min") ||
         ($::case eq "missing_max" && $source eq "dist1" && $delay eq "max")} {
         set sinks [lrange $sinks 1 end]
@@ -8050,9 +8088,9 @@ foreach board {x3 vcu118} {
     foreach stage {link opt final} {
         array unset checked
         frost_ddr::check $board $stage
-        foreach {source sinks} {
-            raw s0/D s0 s1/D s1 {dist0/D dist1/D} dist0 {a/D b/D c/D} dist1 {d/D e/D}
-        } {
+        foreach {source sinks} [list \
+            raw s0/D s0 s1/D s1 {dist0/D dist1/D} dist0 {a/D b/D c/D} dist1 $enables
+        ] {
             foreach delay {min max} {
                 if {$checked($source,$delay) ne $sinks} {error "Wrong $source $delay endpoints"}
             }

@@ -25,6 +25,7 @@ namespace eval frost_ddr {
 
   proc paths {from sinks routed} {
     if {![llength $from] || ![llength $sinks]} {error "Empty DDR path group"}
+    set names [lsort [get_property NAME $sinks]]
     foreach kind {min max} {
       set found [get_timing_paths -quiet -delay_type $kind -from $from -to $sinks \
           -max_paths [llength $sinks] -nworst 1]
@@ -36,10 +37,52 @@ namespace eval frost_ddr {
         }
         lappend endpoints [get_property ENDPOINT_PIN $path]
       }
-      if {[lsort $endpoints] ne [lsort [get_property NAME $sinks]]} {
-        error "Incomplete DDR $kind paths from $from to $sinks"
+      set endpoints [lsort $endpoints]
+      if {$endpoints ne $names} {
+        # Vivado prints only the first 500 objects of a collection. Name
+        # the difference instead of the whole group.
+        set seen [dict create]
+        foreach pin $endpoints {dict incr seen $pin}
+        set missing [lmap pin $names {expr {[dict exists $seen $pin] ? [continue] : $pin}}]
+        error "Incomplete DDR $kind paths from $from: [llength $endpoints] paths for\
+            [llength $names] sinks, missing [lrange $missing 0 19]"
       }
     }
+  }
+
+  # A RAMB36E2 written one bit wide checks its write enable only on WEA[0].
+  # Synthesis ties WEA[3:1] to the same net, but their only arc is the
+  # wire, so no constrained path ends there, although all_fanout lists
+  # them. Such a pin is covered by a checked pin of the same cell on the
+  # same net; any other load stays a sink, and the path check rejects it
+  # unless it has both paths.
+  proc checked {leaves} {
+    set sinks {}
+    set unchecked {}
+    foreach pin $leaves {
+      set arcs [get_timing_arcs -quiet -to $pin]
+      if {[llength $arcs] && [lsort -unique [get_property TYPE $arcs]] eq "wire"} {
+        lappend unchecked $pin
+      } else {
+        lappend sinks $pin
+      }
+    }
+    if {![llength $unchecked]} {return $leaves}
+    set covered [dict create]
+    foreach pin $sinks {
+      dict set covered [get_cells -of_objects $pin] [get_nets -of_objects $pin] 1
+    }
+    set tied 0
+    foreach pin $unchecked {
+      set net [get_nets -of_objects $pin]
+      if {[llength $net] == 1 && [dict exists $covered [get_cells -of_objects $pin] $net]} {
+        incr tied
+      } else {
+        lappend sinks $pin
+      }
+    }
+    puts "DDR distribution: $tied loads without a timing check share a checked pin's net"
+    return $sinks
   }
 
   proc check {board stage} {
@@ -92,7 +135,7 @@ namespace eval frost_ddr {
     foreach replica $dist {
       set q [get_pins -of_objects $replica -filter {REF_PIN_NAME == Q}]
       set leaves [all_fanout -flat -endpoints_only $q]
-      paths $replica $leaves $routed
+      paths $replica [checked $leaves] $routed
     }
     set controls [require catchers [get_pins -of_objects [concat $raw $shifts] \
         -filter {REF_PIN_NAME == CLR || REF_PIN_NAME == PRE}] 5]
