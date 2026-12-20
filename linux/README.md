@@ -80,7 +80,10 @@ the engine disabled those accesses trap. Misaligned accesses to low BRAM
 and misaligned LR, SC and AMOs also trap. OpenSBI handles address-misaligned
 exceptions in M-mode until the kernel requests their delegation through FWFT.
 The firmware emulates misaligned `FLH` and `FSH` alongside the wider scalar
-floating-point loads and stores.
+floating-point loads and stores. For masked vector accesses it copies at
+most 128 bytes of `v0` at a time (32 bytes at VLEN=256). Whole-register
+transfers use their own element count and preserve the caller's `vl`
+and `vtype`, including on a redirected fault.
 
 ## Memory map
 
@@ -122,6 +125,20 @@ across reset, reserve it against reuse, stop writes to it, use Zicbom
 before requesting reset. A fence alone does not write dirty data back to DDR.
 There is no shutdown device. SBI shutdown returns unsupported, so Linux
 halts on `poweroff`.
+
+Before an SBI reboot on a Zicbom hart, OpenSBI cleans the first
+`reg` range of up to eight enabled `/reserved-memory` children marked
+`frost,persist-on-reset` or compatible with `ramoops`. The firmware saves
+the ranges at boot, checks that they fit in DDR, and uses the CPU's
+`riscv,cbom-block-size` to clean every overlapping block. Direct SYSRESET
+stores and debug resets bypass this step.
+
+The optional `frost,flush-l2-bytes` cell on `syscon-reboot` specifies the
+four-way L2 capacity in bytes. It requests an additional eviction pass over
+twice that capacity, starting 1 MiB above the DDR base. OpenSBI skips the
+pass if the firmware exceeds that first MiB or the sweep would exceed DDR.
+The default trees omit this pass. Use explicit reserved ranges for data
+that must reach DDR.
 
 The JTAG and simulation shim consumes a word in data BRAM before
 entering OpenSBI. A reset without a fresh preload returns to that shim,

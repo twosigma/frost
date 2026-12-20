@@ -1982,6 +1982,9 @@ bytes, and compressed stores preserve their guards in S and U mode. Its
 misaligned accesses to DDR use the misaligned-access engine.
 `opensbi_smoke_no_misaligned_hw` exercises the same checks with the engine
 disabled, so OpenSBI emulates those accesses, as it does for low BRAM.
+The local `./scripts/frost.py cocotb opensbi_smoke_vector_v256` target
+also checks active and masked bytes, store guards, whole-register transfers
+and preservation of `vl` and `vtype` on misaligned low BRAM accesses.
 
 `opensbi_reset_cold` and `opensbi_reset_warm` each have a covered BRAM-only
 CI shard. Run them locally with
@@ -1994,8 +1997,11 @@ fresh BRAM and DDR preload before firmware can run again. It returns directly
 from its final ReadOnly phase without the ordinary application's final-edge
 wrapper.
 
-These tests shorten firmware setup with a tree containing only the boot hart,
-console and SYSRESET, and DDR model latency 1. They use the same firmware
+These tests shorten firmware setup with a tree containing the boot hart,
+DDR, a 256-byte persistent region, console and SYSRESET, and DDR model
+latency 1. The payload dirties four blocks. The bench matches each sentinel
+on the DDR write channels and requires a successful response for each
+before SYSRESET rises. They use the same firmware
 cache, guarded build rule and boot messages as `opensbi_smoke`; changing the
 payload or packer does not bypass the firmware input checks. The reset request
 has a ten-millisecond simulated-time budget.
@@ -5918,8 +5924,9 @@ requires a separate savable build and an extra live CoreMark run. The native
 CI job checks the portable runner with `--ci`. The
 [Linux stress suite](test_linux_stress.py) boots one-hart QEMU guests from
 a locally built Buildroot image to check perf counters and vector context.
-`test_scrub_recovers_from_amo_access_fault` builds the scrub test module
-and boots the pinned RISC-V kernel under QEMU.
+`test_scrub_recovers_from_amo_access_fault` boots the pinned RISC-V kernel
+under QEMU with Zicbom and checks AMO access faults, a cache-clean page
+fault and concurrent scrubbing.
 
 The Physical address aperture jobs in regular CI exercise 1, 64 and
 128 GiB. Enable `pa_width_sweep` when dispatching regular CI to add ten
