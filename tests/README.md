@@ -1163,6 +1163,12 @@ configurations also return two grants back to back. They check a different-set
 lookup during write retirement, same-set blocking, reset on the commit edge
 and exactly one response per surviving read while C and U are delayed.
 
+The local `coherence_l1d_overlap_races` bench uses four endpoints and
+`WRITE_OVERLAP=1`. It checks load ordering across a store, dirty probe replies
+at three write stages, grant errors and write-back credit, hit-port and
+`cbo.zero` interlocks, and reset during a read or store handoff. Run it with
+`./scripts/frost.py cocotb coherence_l1d_overlap_races`.
+
 `perf_csr_half` drives dispatch independently of CSR commit to check HPM3
 when it switches from disabled or dispatch to L1I access. With L1I idle,
 both the early and later counter reads must stay at zero. The control
