@@ -17,6 +17,7 @@
 """Program a supported FPGA board over JTAG."""
 
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -29,9 +30,35 @@ from hw_target import (
     validate_target_args,
 )
 from vcu118_metadata import (
-    read_bitstream_sidecar,
-    record_programmed_vcu118_bitstream,
+    Vcu118Target,
+    check_recorded_part,
+    file_sha256,
+    read_image_sidecar,
 )
+
+
+def check_image_completion(image: Path, board: str) -> None:
+    """Check the board and selected file digest when a completion record exists."""
+    path = image.with_suffix(".complete.json")
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    try:
+        record = json.loads(raw)
+        if not isinstance(record, dict):
+            raise ValueError("expected a JSON object")
+        if record.get("board") != board:
+            raise ValueError(f"expected board {board}, found {record.get('board')!r}")
+        check_recorded_part(record, board)
+        if record.get(image.name) != file_sha256(image):
+            raise ValueError(f"SHA-256 mismatch for {image.name}")
+        sidecar = image.with_name(image.name + ".json")
+        if board == "vcu118" and sidecar.name in record:
+            if not sidecar.is_file() or record[sidecar.name] != file_sha256(sidecar):
+                raise ValueError(f"SHA-256 mismatch for {sidecar.name}")
+    except ValueError as error:
+        raise ValueError(f"invalid completion record {path}: {error}") from error
 
 
 def main() -> None:
@@ -84,7 +111,7 @@ def main() -> None:
     # Validate the file before discovery can acquire the cable.
     script_dir = Path(__file__).parent.resolve()
     project_root = script_dir.parent.parent
-    bitstream = (
+    image = (
         args.bitstream
         or (
             project_root
@@ -95,22 +122,18 @@ def main() -> None:
             / f"{args.board}_frost.bit"
         )
     ).resolve()
-    if (
-        bitstream.suffix.lower() != ".bit"
-        or not bitstream.is_file()
-        or bitstream.stat().st_size == 0
-    ):
-        parser.error(f"bitstream must be an existing nonempty .bit file: {bitstream}")
+    profile = None
     try:
-        with bitstream.open("rb") as stream:
-            stream.read(1)
-    except OSError as error:
-        parser.error(f"cannot read bitstream: {error}")
-    if args.board == "vcu118":
-        try:
-            read_bitstream_sidecar(bitstream)
-        except ValueError as error:
-            parser.error(str(error))
+        if image.suffix.lower() != ".bit" or not image.is_file():
+            parser.error(f"expected an existing .bit file: {image}")
+        with image.open("rb") as stream:
+            if not stream.read(1):
+                parser.error(f"empty .bit file: {image}")
+        check_image_completion(image, args.board)
+        if args.board == "vcu118":
+            profile = read_image_sidecar(image.with_name(image.name + ".json"))
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
 
     selected_target = select_target(
         args.vivado_path,
@@ -120,6 +143,8 @@ def main() -> None:
         **target_options,
     )
 
+    if not selected_target:
+        parser.error("a hardware target is required")
     tcl_script = script_dir / "program_bitstream.tcl"
 
     # Vivado options must precede -tclargs or Tcl receives them as arguments.
@@ -136,13 +161,21 @@ def main() -> None:
         args.board,
         selected_target,
         args.remote_host,
-        str(bitstream),
+        str(image),
         args.hw_server_url or "",
     ]
 
     subprocess.run(vivado_command, check=True)
     if args.board == "vcu118":
-        record_programmed_vcu118_bitstream(project_root, bitstream)
+        try:
+            Vcu118Target(
+                project_root,
+                selected_target,
+                remote_host=args.remote_host,
+                hw_server_url=args.hw_server_url,
+            ).record(image, profile)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
 
 
 if __name__ == "__main__":

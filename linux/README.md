@@ -80,7 +80,10 @@ the engine disabled those accesses trap. Misaligned accesses to low BRAM
 and misaligned LR, SC and AMOs also trap. OpenSBI handles address-misaligned
 exceptions in M-mode until the kernel requests their delegation through FWFT.
 The firmware emulates misaligned `FLH` and `FSH` alongside the wider scalar
-floating-point loads and stores.
+floating-point loads and stores. For masked vector accesses it copies at
+most 128 bytes of `v0` at a time (32 bytes at VLEN=256). Whole-register
+transfers use their own element count and preserve the caller's `vl`
+and `vtype`, including on a redirected fault.
 
 ## Memory map
 
@@ -122,6 +125,20 @@ across reset, reserve it against reuse, stop writes to it, use Zicbom
 before requesting reset. A fence alone does not write dirty data back to DDR.
 There is no shutdown device. SBI shutdown returns unsupported, so Linux
 halts on `poweroff`.
+
+Before an SBI reboot on a Zicbom hart, OpenSBI cleans the first
+`reg` range of up to eight enabled `/reserved-memory` children marked
+`frost,persist-on-reset` or compatible with `ramoops`. The firmware saves
+the ranges at boot, checks that they fit in DDR, and uses the CPU's
+`riscv,cbom-block-size` to clean every overlapping block. Direct SYSRESET
+stores and debug resets bypass this step.
+
+The optional `frost,flush-l2-bytes` cell on `syscon-reboot` specifies the
+four-way L2 capacity in bytes. It requests an additional eviction pass over
+twice that capacity, starting 1 MiB above the DDR base. OpenSBI skips the
+pass if the firmware exceeds that first MiB or the sweep would exceed DDR.
+The default trees omit this pass. Use explicit reserved ranges for data
+that must reach DDR.
 
 The JTAG and simulation shim consumes a word in data BRAM before
 entering OpenSBI. A reset without a fresh preload returns to that shim,
@@ -232,6 +249,24 @@ self-test set for the running kernel release (supporting both Linux 6.12's
 VCU118 device tree describes its scalar configuration.
 Both the default and `--vector` VCU118 device trees omit `svpbmt` because the
 VCU118's 2 GiB DDR map has no uncached alias.
+
+The packer omits the draft 0.7 Zvdot4a8i packed byte dot products by default.
+Use `frost_boot_image.py --zvdot4a8i` only with a vector build that enables
+`FROST_VECTOR_DOT4`. This adds `zvdot4a8i` to both `riscv,isa` and
+`riscv,isa-extensions`. X3 selects V by default. VCU118 requires `--vector`.
+With a supplied `--dtb`, `--zvdot4a8i` requires the extension and
+`--no-zvdot4a8i` requires its absence in each ISA property present.
+Omit both flags to accept either choice.
+
+The pinned kernel has no `riscv_hwprobe` bit for this draft.
+`frost_isa_probe dot4` runs `vdot4a.vv` in a child and checks for a signed
+result of 40 and a zero `vstart`. Use `--expect present` to require that
+result or `--expect absent` to require `SIGILL` at the dot product
+instruction (at the initial `vsetivli` on a scalar hart). The default
+`--expect auto` accepts either outcome. Execution can succeed without a
+device tree advertisement. A trap when hart 0 lists `zvdot4a8i` in
+`riscv,isa-extensions` fails in every mode with
+`dt_claims_zvdot4a8i_but_sigill`.
 
 The generated DTB declares the
 [implemented extensions and profile properties](../README.md#supported-risc-v-extensions),

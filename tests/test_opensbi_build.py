@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Exercise firmware reuse with a small Git tree and stand-in build tools."""
+"""Check patched OpenSBI handlers and exercise firmware reuse with stand-in tools."""
 
 import importlib.util
 import os
@@ -179,6 +179,44 @@ def test_firmware_pmu_and_halfword_traps(tmp_path: Path) -> None:
         ["spike", "--isa=rv64imafdc_zicsr_zifencei", elf], timeout=30
     )
     assert result.returncode == 0, f"PMU/FLH/FSH failure mask {result.returncode:#x}"
+
+
+def test_misaligned_vector_emulators(tmp_path: Path) -> None:
+    """Run both patched emulators with bounds-checked register and memory stubs."""
+    helper = _load_builder()
+    if not (helper.OPENSBI_DIR / "Makefile").is_file():
+        pytest.skip("OpenSBI submodule is not checked out")
+    source = tmp_path / "opensbi"
+    helper.stage_source(
+        source, helper.FROST_PATCH.read_bytes(), helper.build_environment()
+    )
+    code = (source / "lib/sbi/sbi_trap_v_ldst.c").read_text()
+    start = code.index("static inline void sbi_misaligned_v_tinst_fixup")
+    end = code.index("\n#else", start)
+    mask_size = next(
+        s for s in code.splitlines() if s.startswith("#define MASK_BUFFLEN")
+    )
+    (tmp_path / "emulators.h").write_text(mask_size + "\n" + code[start:end])
+    fixture = tmp_path / "vector.c"
+    shutil.copyfile(ROOT / "tests/fixtures/opensbi_vector.c.in", fixture)
+    probe = tmp_path / "vector"
+    subprocess.run(
+        [
+            "cc",
+            "-std=c11",
+            "-Wall",
+            "-Werror",
+            "-D__riscv_xlen=64",
+            "-I",
+            source / "include",
+            fixture,
+            "-o",
+            probe,
+        ],
+        check=True,
+        timeout=30,
+    )
+    subprocess.run([probe], check=True, timeout=10)
 
 
 def test_unchanged_inputs_reuse_firmware(builder: ModuleType, tmp_path: Path) -> None:

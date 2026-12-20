@@ -41,6 +41,10 @@ CFLAGS := -march=rv64imafdc_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zb
           -nostdlib -nostartfiles -static -fno-pie -no-pie -fno-stack-protector -ffreestanding -fno-builtin \
           -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-strict-aliasing $(EXTRA_CFLAGS)
 
+ifeq ($(FROST_LINUX_VECTOR),1)
+CFLAGS += -DFROST_SMOKE_VLEN=$(or $(FROST_LINUX_VLEN),256)
+endif
+
 .PHONY: all clean distclean FORCE_OPENSBI FORCE_CONFIG
 
 all: sw.mem sw64.mem sw.txt sw_ddr.mem sw_ddr.txt payload.S

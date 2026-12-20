@@ -12,9 +12,14 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Cycle limits shared by the real-program bench and its CI shard checks."""
+"""Cycle limits and CI execution allowances for real programs."""
 
 from collections.abc import Mapping
+from decimal import Decimal
+
+# Four concurrent simulations measured 0.86 times the serial case duration
+# on four CPUs. Allow 15% over the serial duration when planning CI jobs.
+REAL_PROGRAM_PARALLEL_FACTOR = Decimal("1.15")
 
 _DEFAULT_LIMIT = ("COCOTB_MAX_CYCLES", 500_000)
 _COREMARK_LIMIT = ("COCOTB_COREMARK_MAX_CYCLES", 15_000_000)

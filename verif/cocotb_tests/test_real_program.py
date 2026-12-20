@@ -7036,6 +7036,11 @@ async def test_real_program(dut: Any) -> None:
             cocotb.log.info("FP software method ratchet checked %d pairs", len(rows))
         if app_name == "opensbi_smoke":
             check_opensbi_dbcn(uart_monitor.get_output())
+            if os.environ.get("FROST_EXPECT_MISA_V") == "1":
+                assert (
+                    "  ok   misaligned vl1re32 preserves vill and zero vl\r\n"
+                    in uart_monitor.get_output()
+                ), "Vector firmware checks did not complete"
         elif app_name == "call_stress":
             check_call_stress_printf(uart_monitor.get_output())
         if line_monitor is not None:
