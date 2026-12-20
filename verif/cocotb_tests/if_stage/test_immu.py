@@ -538,6 +538,9 @@ async def test_crossing_then_intra_page_retarget(dut: Any) -> None:
         pc = 0x0080_0FFC
         first = Leaf(vpn=pc >> 12, ppn=0x10)
         second = Leaf(vpn=first.vpn + 1, ppn=successor_ppn, perm_x=successor_exec)
+        # An executable DDR successor makes the crossing a split pair, which the
+        # second key never holds: the revisit recaptures it.
+        split = bool(successor_exec) and successor_ppn >= 0x80000
         await _move_pc(dut, pc)
         dut.i_active.value = 1
         await _cycle(dut)
@@ -563,7 +566,7 @@ async def test_crossing_then_intra_page_retarget(dut: Any) -> None:
         await _cycle(dut)
         _assert_window(dut, _translated_window(second_pc, second))
         await _move_pc(dut, pc)
-        if FETCH_PAGE_KEYS == 1:
+        if FETCH_PAGE_KEYS == 1 or split:
             _assert_invisible(dut)
             await _cycle(dut)
             _assert_invisible(dut)
@@ -1723,10 +1726,11 @@ async def test_fetch_bank_collision(dut: Any) -> None:
     await _accept_request(dut, denied.vpn)
     await _return_leaf(dut, denied)
     _assert_window(dut, _translated_window(pc, denied))
+    # The faulting primary presents its VA, outside DDR. The second key is
+    # eligible only in the primary's tier, so B (in DDR) recaptures.
     await _move_pc(dut, pb)
-    if FETCH_PAGE_KEYS == 1:
-        _assert_invisible(dut)
-        await _cycle(dut)
+    _assert_invisible(dut)
+    await _cycle(dut)
     _assert_window(dut, _translated_window(pb, b))
 
     # Both aliases remain in the ITLB. Neither may reuse the other's key.
@@ -1817,15 +1821,16 @@ async def test_saved_fault_expiry_and_retarget(dut: Any) -> None:
     b = (clean.vpn << 12) | 0x60
     assert not await _fetch_page(dut, a, denied)
     assert not await _fetch_page(dut, b, clean)
+    # The denial presents its VA, outside DDR, while the clean page is in
+    # DDR. The second key is eligible only in the primary's tier, so each
+    # change between them recaptures from the ITLB and the fault replay.
     await _move_pc(dut, a)
-    if FETCH_PAGE_KEYS == 1:
-        _assert_invisible(dut)
-        await _cycle(dut)
+    _assert_invisible(dut)
+    await _cycle(dut)
     _assert_window(dut, _translated_window(a, denied))
     await _move_pc(dut, b)
-    if FETCH_PAGE_KEYS == 1:
-        _assert_invisible(dut)
-        await _cycle(dut)
+    _assert_invisible(dut)
+    await _cycle(dut)
     for _ in range(65):
         _assert_window(dut, _translated_window(b, clean))
         await _cycle(dut)

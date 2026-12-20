@@ -42,7 +42,10 @@ module if_stage #(
     parameter bit USE_EXTERNAL_TAGE_FOLD = 1'b0,
     // Fetch line size at which sequential windows realign; matches the
     // providers' FETCH_LINE_BYTES.
-    parameter int unsigned FETCH_LINE_BYTES = 32
+    parameter int unsigned FETCH_LINE_BYTES = 32,
+    // Retire an owed F1 window on its registered single-provider owner's
+    // reply (i_instr_f1_bypass). Zero ignores that input.
+    parameter bit F1_OWNER_BYPASS = 1'b0
 ) (
     input logic i_clk,
     input logic [riscv_pkg::XLEN-1:0] i_boot_addr = '0,
@@ -75,6 +78,10 @@ module if_stage #(
     // A complete predicted window may use word 1 only under this certificate.
     input logic i_instr_word1_ready = 1'b0,
     input logic i_instr_valid,
+    // The owed F1 window's single-provider owner has its reply ready while
+    // the live translation names another owner. Only F1 retirement and its
+    // push take it; F0 launch keeps i_instr_valid.
+    input logic i_instr_f1_bypass = 1'b0,
     input logic i_instr_fault0,
     input logic i_instr_fault0_page,
     input logic i_instr_fault1,
@@ -103,6 +110,8 @@ module if_stage #(
     output logic [XLEN-1:0] o_pc,
     output logic o_fetch_replay_consume,
     output logic o_fetch_live_claim,
+    // An F1 window is owed and no redirect cancels it this cycle.
+    output logic o_f1_owner_wait,
     output logic o_fetch_need_word1,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa0,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa1,
@@ -288,6 +297,10 @@ module if_stage #(
   assign any_redirect = frontend_flush || i_pd_redirect || i_trap_ctrl.trap_taken ||
       i_trap_ctrl.mret_taken || i_fence_i_flush || i_from_ex_comb.branch_taken;
   assign pqueue_flush = any_redirect;
+  // F1 retirement validity: the live-owner valid, or the registered owner's
+  // reply (F1_OWNER_BYPASS). Every use below is qualified by f1_req_valid_q.
+  logic instr_valid_f1;
+  assign instr_valid_f1 = i_instr_valid || (F1_OWNER_BYPASS && i_instr_f1_bypass);
 
   // ===========================================================================
   // Forward Declarations (declared before first use)
@@ -709,7 +722,7 @@ module if_stage #(
         fetch_miss_active_q <= 1'b0;
       end else begin
         if (|stall_cool_q) stall_cool_q <= stall_cool_q - 4'd1;
-        if (f1_req_valid_q && !i_instr_valid) begin
+        if (f1_req_valid_q && !instr_valid_f1) begin
           if (f1_wait_q == 2'd2) begin
             if (!(|stall_cool_q)) begin
               miss_decay_q        <= 4'd11;
@@ -720,7 +733,7 @@ module if_stage #(
           end
         end else begin
           f1_wait_q <= 2'd0;
-          if (f1_req_valid_q && i_instr_valid && |miss_decay_q) begin
+          if (f1_req_valid_q && instr_valid_f1 && |miss_decay_q) begin
             miss_decay_q        <= miss_decay_q - 4'd1;
             fetch_miss_active_q <= (miss_decay_q > 4'd1);
           end
@@ -1425,12 +1438,12 @@ module if_stage #(
   )-1:2]) || f1_req_q.short_win || i_instr_word1_ready || i_instr_fault0;
   assign f1_resp_match = f1_tag_match && f1_word1_ok;
 
-  assign f1_accept_raw = f1_req_valid_q && i_instr_valid && f1_resp_match;
+  assign f1_accept_raw = f1_req_valid_q && instr_valid_f1 && f1_resp_match;
   // collapsed_armed_q is only set after fetch_pa_valid was observed for this
   // PC, so keep live u_immu translation valid off the F1 accept cone.
   assign f1_collapsed_accept_raw = !f1_req_valid_q && collapsed_armed_q && !f0_stop_fetch &&
       i_instr_valid && f1_resp_match;
-  assign f1_tag_resteer_raw = f1_req_valid_q && i_instr_valid && !f1_resp_match;
+  assign f1_tag_resteer_raw = f1_req_valid_q && instr_valid_f1 && !f1_resp_match;
 
   assign f1_accept = !any_redirect && f1_accept_raw;
   assign f1_tag_resteer = !any_redirect && f1_tag_resteer_raw;
@@ -1635,7 +1648,7 @@ module if_stage #(
   logic f1_false_btb_resteer_cond;
   assign f1_false_btb_resteer_cond =
       !f1_req_q.span_tail && f1_req_q.btb_taken && !f1_req_q.btb_is_span && !f1_btb_ok;
-  assign f1_resteer_raw = f1_req_valid_q && i_instr_valid &&
+  assign f1_resteer_raw = f1_req_valid_q && instr_valid_f1 &&
       (!f1_resp_match || f1_false_btb_resteer_cond);
   assign f1_resteer = !any_redirect && f1_resteer_raw;
   // Recover after the bytes consumed by F1: +4 for a short response, +8
@@ -1815,8 +1828,8 @@ module if_stage #(
   logic [2:0] f1_push_count_notaken;
   // Pass redirect-free push valid to u_parcel_queue; u_parcel_queue resets
   // pointers and counts synchronously when i_flush (pqueue_flush) fires.
-  assign f1_push_valid = i_instr_valid && f1_resp_match &&
-      (f1_req_valid_q || (collapsed_armed_q && !f0_stop_fetch));
+  assign f1_push_valid = f1_resp_match && (f1_req_valid_q ? instr_valid_f1 :
+      (i_instr_valid && collapsed_armed_q && !f0_stop_fetch));
   // When f1_btb_taken_raw holds, f1_src_btb_comp matches hw_comp[f1_btb_pos],
   // so both candidate push counts depend only on registered F1 state.
   assign btb_end_hw = f1_src_btb_pos + (f1_src_btb_comp ? 2'd0 : 2'd1);
@@ -1940,6 +1953,8 @@ module if_stage #(
       end
     end
   end
+
+  assign o_f1_owner_wait = f1_req_valid_q && !any_redirect;
 
   // Capture live synchronous predictor outputs whenever f1_pred_fresh_q is
   // asserted so the hold latch is always valid if the next cycle stalls on a
@@ -2945,12 +2960,14 @@ module if_stage #(
       // 2) An accepted window's served-word tag matches independently of the
       //    chunked/grouped comparator tree.
       if (!pqueue_flush && f1_push_valid && !$isunknown(
-              {i_instr_valid, i_served_high, i_instr_pc_metadata_served_high, sim_served_word,
+              {i_instr_valid, i_instr_f1_bypass, i_served_high, i_instr_pc_metadata_served_high,
+               sim_served_word,
                f1_req_q.pc, f1_push_meta.word0_pc, f1_req_valid_q, collapsed_armed_q,
                f0_stop_fetch}
           )) begin
         p_if_accepted_window_tag_matches :
-        assert (i_instr_valid && (i_served_high == i_instr_pc_metadata_served_high) &&
+        assert ((f1_req_valid_q ? instr_valid_f1 : i_instr_valid) &&
+                (i_served_high == i_instr_pc_metadata_served_high) &&
                 (sim_served_word == f1_req_q.pc[XLEN-1:2]) &&
                 (f1_push_meta.word0_pc == sim_served_word) &&
                 (f1_req_valid_q || (collapsed_armed_q && !f0_stop_fetch)));

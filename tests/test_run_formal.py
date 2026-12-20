@@ -3983,6 +3983,13 @@ FORMAL_TARGETS = [
         tasks=("bmc", "bmc_1g", "bmc_64g", "bmc_128g", "bmc_xlen32", "bmc_xlen72"),
     ),
     FormalTarget(
+        "fetch_owner_hold.sby",
+        "An owed single-provider fetch window keeps its registered owner and "
+        "retires on that owner's reply within a bounded wait; launch keeps the "
+        "live-owner check and a split owner never bypasses it",
+        tasks=("bmc", "prove", "cover"),
+    ),
+    FormalTarget(
         "pc_tage_events.sby",
         "Decoupled fetch PC priority, entry-policy guard, direction index, load/hold, page-end bit, history events and retarget pulses match reference",
         tasks=("pc_tage_events_prove", "pc_tage_events_cover"),
@@ -11227,6 +11234,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "dmmu_ppn_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
         "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
+        "fetch_owner_hold": ["bmc", "prove", "cover"],
         "predictor_fetch_contract": [
             "prove_buffer_source",
             "prove_queue_sideband",
@@ -11586,6 +11594,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for task in required["sdp_dist_ram"]:
         assert any(
             node.endswith(f"[sdp_dist_ram_{task}]")
+            for node in selected_by_shard["Other tasks"]
+        ), task
+    for task in required["fetch_owner_hold"]:
+        assert any(
+            node.endswith(f"[fetch_owner_hold_{task}]")
             for node in selected_by_shard["Other tasks"]
         ), task
     for task in required["lq_units"]:
@@ -13026,10 +13039,10 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv immu.sv",
         ),
-        registers=123,
+        registers=124,
         clock="i_clk",
-        gold_only_free=1408,
-        gate_only_free=1408,
+        gold_only_free=1410,
+        gate_only_free=1410,
     ),
     ("immu_twin", "immu_twin_hold"): TwinComparison(
         primitive_points=12,
@@ -13044,10 +13057,10 @@ TWIN_COMPARISONS = {
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv immu.sv",
             "chparam -set PA_VALID_COPIES 4 -set PA_COPY_HOLD 1 immu",
         ),
-        registers=123,
+        registers=124,
         clock="i_clk",
-        gold_only_free=1408,
-        gate_only_free=1408,
+        gold_only_free=1410,
+        gate_only_free=1410,
     ),
     ("coherence_home_engine_twin", "home_engine_twin32"): TwinComparison(
         primitive_points=1,

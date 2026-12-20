@@ -27,11 +27,11 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-select -assert-count 123 t:$dff
+select -assert-count 124 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut immu/w:*
 select -assert-none immu/t:$dff %co:+[Q] immu/w:* %i %co1 immu/t:* %i
-select -assert-count 1408 t:$anyseq
+select -assert-count 1410 t:$anyseq
 rename -top gold
 design -stash gold
 design -reset
@@ -52,11 +52,11 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-select -assert-count 123 t:$dff
+select -assert-count 124 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut immu/w:*
 select -assert-none immu/t:$dff %co:+[Q] immu/w:* %i %co1 immu/t:* %i
-select -assert-count 1408 t:$anyseq
+select -assert-count 1410 t:$anyseq
 rename -top gate
 design -stash gate
 design -reset
@@ -71,9 +71,9 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-select -assert-count 2816 t:$anyseq
-select -assert-count 1408 t:$anyseq n:*_gold %i
-select -assert-count 1408 t:$anyseq n:*_gate %i
+select -assert-count 2820 t:$anyseq
+select -assert-count 1410 t:$anyseq n:*_gold %i
+select -assert-count 1410 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 ~hold: select -assert-min 6 @blk
