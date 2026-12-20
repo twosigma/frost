@@ -75,6 +75,67 @@ static const struct word_case word_cases[] = {
 
 #define NUM_WORD_CASES (sizeof(word_cases) / sizeof(word_cases[0]))
 
+static int lane_error(const char *op, unsigned offset, uint64_t got, uint64_t want)
+{
+    if (got == want)
+        return 0;
+    uart_printf("%s +%u want=0x%016lx got=0x%016lx FAIL\n", op, offset, want, got);
+    return 1;
+}
+
+/* Check both halves after every byte write, including the partial overwrite. */
+static int check_strobes(void)
+{
+    _Static_assert((OFF_MID_A & 1u) == 0, "the sibling words must share a doubleword");
+    volatile uint32_t *const words = &ddr[OFF_MID_A];
+    volatile uint8_t *const bytes = (volatile uint8_t *) words;
+    volatile uint16_t *const halves = (volatile uint16_t *) words;
+    volatile uint64_t *const dw = (volatile uint64_t *) words;
+    int errors = 0;
+
+    /* Phase 2. Each byte starts with a different nonzero value. */
+    words[0] = 0xCAFEBABEu;
+    words[1] = 0x88776655u;
+    static const uint32_t after_byte[] = {
+        0x88776611u, 0x88772211u, 0x88332211u, 0x44332211u, 0x44AA2211u};
+    for (unsigned i = 0; i < 5; i++) {
+        unsigned off = i == 4 ? 6 : 4 + i;
+        bytes[off] = i == 4 ? 0xAAu : 0x11u * (i + 1);
+        errors += lane_error("sb sibling", off, words[0], 0xCAFEBABEu);
+        errors += lane_error("sb word", off, words[1], after_byte[i]);
+    }
+
+    /* Phase 2b. Check all 64 bits after each halfword store. */
+    uint64_t want = 0x0123456789ABCDEFul;
+    *dw = want;
+    for (unsigned i = 0; i < 4; i++) {
+        uint16_t value = 0xA0B0u + i;
+        halves[i] = value;
+        unsigned shift = 16 * i;
+        want = (want & ~(0xFFFFul << shift)) | ((uint64_t) value << shift);
+        errors += lane_error("sh", 2 * i, *dw, want);
+    }
+
+    /* One sd must update every lane and leave both neighbors intact. */
+    dw[-1] = 0x1122334455667788ul;
+    dw[1] = 0x8877665544332211ul;
+    const uint64_t pattern = 0xFEDCBA9876543210ul;
+    *dw = pattern;
+    for (unsigned i = 0; i < 2; i++) {
+        int64_t got = ((volatile int32_t *) words)[i];
+        errors += lane_error("sd/lw", 4 * i, got, (int32_t) (pattern >> (32 * i)));
+    }
+    for (unsigned i = 0; i < 4; i++)
+        errors += lane_error("sd/lhu", 2 * i, halves[i], (uint16_t) (pattern >> (16 * i)));
+    for (unsigned i = 0; i < 8; i++)
+        errors += lane_error("sd/lbu", i, bytes[i], (uint8_t) (pattern >> (8 * i)));
+    errors += lane_error("sd preceding neighbor", 0, dw[-1], 0x1122334455667788ul);
+    errors += lane_error("sd following neighbor", 0, dw[1], 0x8877665544332211ul);
+    if (!errors)
+        uart_printf("BYTE, HALF and DWORD strobes OK\n");
+    return errors;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -106,40 +167,7 @@ int main(void)
         }
     }
 
-    /* --- Phase 2: byte (sub-word) stores via the line byte strobes. ------- */
-    /* Seed a known word, then overwrite individual bytes and read the word. */
-    volatile uint8_t *const ddr_b = (volatile uint8_t *) CACHED_BASE;
-    const uint32_t byte_word_off = OFF_MID_A + 1u; /* distinct from phase 1 */
-    ddr[byte_word_off] = 0x00000000u;
-    ddr_b[byte_word_off * 4u + 0u] = 0x11u;
-    ddr_b[byte_word_off * 4u + 1u] = 0x22u;
-    ddr_b[byte_word_off * 4u + 2u] = 0x33u;
-    ddr_b[byte_word_off * 4u + 3u] = 0x44u;
-    {
-        uint32_t got = ddr[byte_word_off];
-        uint32_t want = 0x44332211u; /* little-endian assembly of the bytes */
-        if (got != want) {
-            uart_printf(
-                "BYTE want=0x%08lx got=0x%08lx FAIL\n", (unsigned long) want, (unsigned long) got);
-            failures++;
-        } else {
-            uart_printf("BYTE word = 0x%08lx OK\n", (unsigned long) got);
-        }
-    }
-
-    /* Partial byte overwrite: change only byte 2, leave the rest. */
-    ddr_b[byte_word_off * 4u + 2u] = 0xAAu;
-    {
-        uint32_t got = ddr[byte_word_off];
-        uint32_t want = 0x44AA2211u;
-        if (got != want) {
-            uart_printf(
-                "BYTE2 want=0x%08lx got=0x%08lx FAIL\n", (unsigned long) want, (unsigned long) got);
-            failures++;
-        } else {
-            uart_printf("BYTE2 word = 0x%08lx OK\n", (unsigned long) got);
-        }
-    }
+    failures += check_strobes();
 
     /* --- Phase 3: BRAM canary must be untouched by the cached stores. ----- */
     if (bram_canary != 0xC0FFEE11u) {
