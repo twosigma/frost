@@ -178,6 +178,22 @@ def main():
         if not args.all and args.action == "lint":
             cases = cases[33:41]
     for case in cases:
+        case.validate(f)
+        if args.controls:
+            require(
+                not kw.keys()
+                & {
+                    "keys",
+                    "fill",
+                    "cross",
+                    "any_free",
+                    "overlap",
+                    "pairing",
+                    "probe",
+                    "cached_tier",
+                },
+                "control sweep conflicts with explicit setting",
+            )
         for c in controls(case, f) if args.controls else (case,):
             c.validate(f)
             if args.action == "edges":

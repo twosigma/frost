@@ -182,6 +182,7 @@ proc oq::partition {h clocks} {
                 set key [list $block $a $kind]
                 set pair [list $a $kind]
                 set p [single $name [measure $name $kind $cell {} $d]]
+                if {[get_property STARTPOINT_PIN $p] ne $start} {error "WRONG_LAUNCH $start $name"}
                 if {[get_property STARTPOINT_CLOCK $p] ne $a || [get_property ENDPOINT_CLOCK $p] ne $b} {
                     error "wrong pair $start $name"
                 }

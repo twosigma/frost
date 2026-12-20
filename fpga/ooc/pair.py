@@ -147,9 +147,12 @@ def check_stage(root, case, verify):
         measured = pop.checked_paths(root)
         watches = watch_values(root)
         clean = clean and min(measured.values()) >= 0 and min(watches.values()) >= 0
-        trials = pop.live_controls(pop.read_routes(root / "roles.tsv"))
+        roles = pop.read_routes(root / "roles.tsv")
+        trials = pop.live_controls(roles)
         (root / "mutations.json").write_bytes(mf.canonical(trials))
-        whole, crossings = pop.populations(pop.rows(root / "population.tsv", 12))
+        records = pop.rows(root / "population.tsv", 12)
+        pop.connected(root, records, roles)
+        whole, crossings = pop.populations(records)
         policy.reconcile(summary, whole)
         require(crossings, "missing inter-block coverage")
         with (root / "crossings.tsv").open("x") as f:
@@ -474,7 +477,41 @@ def check_controls(trials):
         pop.exact(expected, mutant["diagnostics"], f"rejection {name}")
 
 
-def compare_pair(sides, budget, changes, allowed):
+def align_watches(before, after, relations):
+    """Match continuing alternatives, permitting only reviewed physical changes."""
+    aligned = {key: before[key] for key in after.keys() & before.keys()}
+    covered = set(aligned)
+    seen = set()
+    for record in relations:
+        key = tuple(record["candidate"])
+        prior = [tuple(k) for k in record["predecessors"]]
+        require(
+            key in after
+            and key not in seen
+            and len(prior) == len(set(prior))
+            and re.fullmatch("[a-f0-9]{64}", record["proof"]),
+            f"unreviewed successor {key}",
+        )
+        seen.add(key)
+        if key in before:
+            require(key in prior and len(prior) > 1, f"masked survivor {key}")
+        for old in prior:
+            require(
+                old in before
+                and old[1:3] == key[1:3]
+                and old[0].split(".")[-1] == key[0].split(".")[-1],
+                f"incompatible predecessor {old}",
+            )
+        # Preserve the tightest applicable parent when copies merge.
+        # A genuinely new alternative still owes its full absolute floor.
+        aligned[key] = max((before[old] for old in prior), default=pop.number(0))
+        covered.update(prior)
+    pop.exact(before.keys(), covered, "lost physical alternatives")
+    pop.exact(after.keys(), aligned.keys(), "unmapped physical alternatives")
+    return aligned
+
+
+def compare_pair(sides, budget, changes, allowed, successors):
     """Screen both stages against immediate and frozen matched parents."""
     left, ref, trial = sides
     for base, diff in zip((left, ref), allowed, strict=True):
@@ -491,8 +528,11 @@ def compare_pair(sides, budget, changes, allowed):
                 "overall regression",
             )
         watches = [watch_values(s[0] / stage) for s in sides]
-        for before in watches[:2]:
-            pop.exact(before.keys(), watches[2].keys(), "physical alternatives")
+        require(successors.keys() <= set(STAGES), "unknown stage")
+        relations = successors.get(stage, {})
+        require(relations.keys() <= {"parent", "reference"}, "unknown reference")
+        for i, side in enumerate(("parent", "reference")):
+            watches[i] = align_watches(watches[i], watches[2], relations.get(side, []))
         for prefix in changes:
             require(
                 any(
@@ -663,7 +703,28 @@ def main():
                     left["receiver"]["revision"] != trial["receiver"]["revision"],
                     "aliased receivers",
                 )
-        compare_pair(sides, record["budget"], record["changes"], record["allowed"])
+        if key in required:
+            budget = {
+                "lookahead": "lookahead",
+                "reset": "reset",
+                "exclusion": "exclusion",
+                "translation": "translation",
+                "prefix": "prefix",
+                "branch": "branch",
+                "interaction-2": "branch",
+                "plain-cost-2": "filter",
+                "pair1-cost-2": "filter",
+                "pair1-recovery-2": "filter",
+            }.get(name)
+            if budget:
+                require(record["budget"] == budget, f"wrong budget {name}")
+        compare_pair(
+            sides,
+            record["budget"],
+            record["changes"],
+            record["allowed"],
+            record.get("successors", {}),
+        )
         if args.full and name == "pair1-recovery-2":
             for stage in STAGES:
                 prices[stage, key[2]] = price(sides, stage)

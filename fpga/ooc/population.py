@@ -613,6 +613,43 @@ def checked_paths(root):
     return measured
 
 
+def connected(root, records, roles):
+    """Bind copy membership to the approved pin map and independent path export."""
+    owners = {
+        (role, name): (block, clk, kind, logical)
+        for block, role, clk, kind, name, logical in rows(root / "pins.tsv", 6)
+    }
+    blocks = dict(rows(root / "blocks.tsv", 2))
+    expected = {
+        (p.source, p.sink, p.launch, p.capture, p.analysis) for p in roles.values()
+    }
+    actual = []
+    copies = []
+    for scope, block, target, a, b, src, dst, pin, logical, kind, val, start in records:
+        if scope != "copy":
+            continue
+        launch, la, skind, _ = owners["S", start]
+        capture, cb, dkind, bit = owners["D", pin]
+        require(
+            (block, target, a, b, src, dst, logical)
+            == (launch, capture, la, cb, blocks[launch], blocks[capture], bit),
+            f"copy owner {start} {pin}",
+        )
+        if skind == dkind == "P":
+            actual.append((start, pin, a, b, kind))
+        copies.append((block + "." + kind, start, pin, number(val), a, b))
+    exact(expected, actual, "connected copies")
+    detail = rows(root / "by_source.tsv", 10)
+    exact(
+        copies,
+        (
+            (group, start, pin, number(value), a, b)
+            for group, start, pin, value, a, b, *_ in detail[1:]
+        ),
+        "copy report",
+    )
+
+
 def populations(records):
     """Reconcile physical copy, block, clock pair and global minima before ranking."""
     copy = defaultdict(list)
@@ -621,15 +658,22 @@ def populations(records):
     whole = {}
     seen = set()
     crossings = defaultdict(dict)
+    measured = {}
+    winners = []
     for scope, block, target, a, b, src, dst, pin, logical, kind, val, start in records:
         key = (scope, block, pin, a, b, kind, start if scope == "copy" else "-")
         require(key not in seen and kind in ("min", "max"), f"duplicate {key}")
         seen.add(key)
         value = number(val)
         k = (block, target, a, b, pin, logical, kind)
+        identity = (start, target, a, b, dst, pin, logical, kind)
         if scope == "copy":
+            require(identity not in measured, f"duplicate copy {identity}")
+            measured[identity] = (block, value)
             copy[k].append(value)
-        elif scope == "bank":
+            continue
+        winners.append((identity, block, value, scope))
+        if scope == "bank":
             banks[k] = value
             if (
                 block != target
@@ -643,6 +687,13 @@ def populations(records):
         else:
             require(scope == "global" and (pin, kind) not in whole, scope)
             whole[pin, kind] = value
+    for identity, block, value, scope in winners:
+        require(
+            identity in measured
+            and value == measured[identity][1]
+            and (scope != "bank" or block == measured[identity][0]),
+            f"WRONG_LAUNCH {scope} {identity}",
+        )
     require(whole and {k: min(v) for k, v in copy.items()} == banks, "bank census")
     group = defaultdict(list)
     raw = defaultdict(list)

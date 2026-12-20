@@ -259,3 +259,33 @@ def test_watch_reports(tmp_path):
     inventory.write_text("group\tmin\tmatched\ttimed\tsync\nfetch.max\t2\t2\t2\t2\n")
     with pytest.raises(ValueError, match="watch populations"):
         pair.watch_values(tmp_path)
+
+
+def test_comparison_successors():
+    """Accept reviewed splits or mergers while rejecting vanished alternatives."""
+    a = ("fetch.max", "sys", "sys", "original/D")
+    b = (*a[:3], "replica/D")
+    c = (*a[:3], "merged/D")
+    d = (*a[:3], "fresh/D")
+    old = {a: 1, b: 2}
+    new = {c: 3, d: 4}
+    relation = dict(candidate=c, predecessors=[a, b], proof="e" * 64)
+    extra = dict(candidate=d, predecessors=[], proof="f" * 64)
+    assert pair.align_watches(old, new, [relation, extra]) == {c: 2, d: 0}
+    for records in (
+        [],
+        [relation],
+        [relation, extra, extra],
+        [relation | dict(predecessors=[a]), extra],
+        [relation | dict(proof="-"), extra],
+    ):
+        with pytest.raises(ValueError):
+            pair.align_watches(old, new, records)
+    for bad in (
+        ("fetch.min", "sys", "sys", "original/D"),
+        ("fetch.max", "core", "sys", "original/D"),
+    ):
+        with pytest.raises(ValueError, match="incompatible"):
+            pair.align_watches(
+                {bad: 1, b: 2}, new, [relation | dict(predecessors=[bad, b]), extra]
+            )

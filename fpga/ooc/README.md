@@ -210,7 +210,9 @@ through list. An empty file is valid only for an inapplicable table.
 Use `same`, `successor`, `merged`, `eliminated` or h1's `outside_cut`
 for the history claim. Preserve each new physical copy, its control and
 data alternatives and actual next loads. Supply both analyses on related
-clocks. Include adjacent live consumers for removed functions. A retained
+clocks. Cover every connected pin-to-pin copy in the role map even if it
+loses to another source in the same bank. The separate per-source export
+must match the exact copy set. Include adjacent live consumers for removed functions. A retained
 cell with a dead continuation fails. Cache histories of 137 and 75 pins
 retain their own namespaces and shared members. Area bindings use
 `area.glue` and disjoint `area.NAME` groups. Named watch keys, active
@@ -250,7 +252,13 @@ predeclared JSON array. Start with the output of `edges`. Retain
 Include `budget` from `policy.LIMITS`, a `changes` object mapping affected
 watch prefixes to applicable policies, and `allowed` with two lists of
 exact differing field paths relative to the parent and frozen reference.
-Include additional trials and their attribution controls before launching.
+For a changed physical watch, supply a reviewed `successors` object keyed
+by stage, then by parent or reference. Each list entry gives a `candidate`
+key (watch, launch clock, capture clock, pin), `predecessors` and an
+independently approved `proof` digest. An empty predecessor list denotes
+a new watch. Every old alternative must be accounted for. Merged copies
+retain the tightest prior margin. Include additional trials and their
+attribution controls before launching.
 Pass a second JSON file to compare results. Each row has the same `id`
 and each of the three sides gives its `root` and receipt `sha256`.
 Use the original pricing parent as the reference for active recovery.

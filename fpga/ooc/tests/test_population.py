@@ -176,7 +176,7 @@ def test_census_and_bins():
                     "bit",
                     kind,
                     v,
-                    bank + "/C",
+                    ("A" if bank == "-" else bank) + "/C",
                 )
             )
     whole, cross = pop.populations(data)
@@ -341,3 +341,79 @@ def test_reviewed_successors(tmp_path):
     save("roles", roles)
     save("review", reviews)
     assert len(check()) == 1200
+
+
+def test_losing_copy_in_same_bank(tmp_path):
+    """Dropping a nonwinning launch under an unchanged bank minimum must fail."""
+    paths = competing()
+    (tmp_path / "blocks.tsv").write_text("from\tDUT\nto\tDUT\n")
+    (tmp_path / "pins.tsv").write_text(
+        "from\tS\tsys\tP\tA/C\tA\nfrom\tS\tsys\tP\tB/C\tB\nto\tD\tsys\tP\tstate/D\tstate\n"
+    )
+    rows = []
+    report = ["\t".join(["header"] * 10)]
+    for path in paths.values():
+        v = ".25" if path.source == "A/C" else ".5"
+        rows.append(
+            (
+                "copy",
+                "from",
+                "to",
+                "sys",
+                "sys",
+                "DUT",
+                "DUT",
+                "state/D",
+                "state",
+                path.analysis,
+                v,
+                path.source,
+            )
+        )
+        report.append(
+            "\t".join(
+                (
+                    "from." + path.analysis,
+                    path.source,
+                    path.sink,
+                    v,
+                    "sys",
+                    "sys",
+                    "2",
+                    "1",
+                    "1",
+                    "4",
+                )
+            )
+        )
+    (tmp_path / "by_source.tsv").write_text("\n".join(report) + "\n")
+    pop.connected(tmp_path, rows, paths)
+    with pytest.raises(ValueError, match="connected copies"):
+        pop.connected(tmp_path, rows[:-1], paths)
+    with pytest.raises(ValueError, match="copy owner"):
+        pop.connected(tmp_path, [("copy", "to", *rows[0][2:]), *rows[1:]], paths)
+    for kind in ("max", "min"):
+        for scope in ("bank", "pair", "global"):
+            rows.append(
+                (
+                    scope,
+                    "from" if scope == "bank" else "-",
+                    "to",
+                    "sys",
+                    "sys",
+                    "DUT",
+                    "DUT",
+                    "state/D",
+                    "state",
+                    kind,
+                    ".25",
+                    "A/C",
+                )
+            )
+    pop.populations(rows)
+    for winner in (4, 5, 6):
+        fault = list(rows)
+        fault[winner] = (*rows[winner][:-1], "B/C")
+        with pytest.raises(ValueError, match="WRONG_LAUNCH"):
+            pop.populations(fault)
+    pop.connected(tmp_path, rows, paths)
