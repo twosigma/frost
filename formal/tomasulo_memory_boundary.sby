@@ -10,11 +10,12 @@ cover_l0 witness
 # The BMC covers frames 0-4 for every assertion. The next frame does not
 # finish within the task budget; the commit-bus target proves the commit-bus
 # properties deeper. The integrated BMC keeps only the checks that belong to
-# this boundary, and its engine covers frames 0-8.
+# this boundary. Frames 0-10 include the completion check at frame 9 and
+# retirement of a plain FENCE behind a buffered store at frame 10.
 bmc: mode bmc
 bmc: depth 5
 bmc_integrated: mode bmc
-bmc_integrated: depth 9
+bmc_integrated: depth 11
 bmc_integrated: aigsmt boolector
 witness: mode cover
 witness: vcd off
