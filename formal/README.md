@@ -255,8 +255,8 @@ compare the stable-index tasks before drawing a conclusion about the data.
 ### CI task budgets
 
 Other task names are parameter or width variants of these, such as
-`bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
-run. The runner's default timeout is 40 minutes; per-task overrides live in
+`bmc_xlen32` or `bmc_xilinx`. Each target and task has its own SymbiYosys
+time budget. The runner's default timeout is 40 minutes. Per-task overrides live in
 each `.sby` file and `SBY_TASK_TIMEOUT_OVERRIDES_S` in
 `tests/test_run_formal.py`, calibrated from recorded measurements in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/) so
@@ -1895,10 +1895,15 @@ timeouts live in `formal/*.sby` and
 `tests/test_run_formal.py`; the runner's timeout controls wall-clock allowance,
 and proof depths and engines come from each SBY file.
 `--verbose` prints solver output, and timeouts report up to the last 40
-captured log lines. The runner removes the temporary SBY task directory,
-including its logs and counterexample traces, when the task ends. Formal
-values are two-state, so these checks do not cover X or Z behavior in
-simulation.
+captured log lines.
+
+If Yosys aborts model preparation on the RTLIL `memory_strings.count`
+assertion for `MEMID`, the runner logs the error and retries once in a
+fresh SBY directory. This requires an SBY `ERROR` exit (code 16) with no
+engine result or trace. Both attempts share the task's wall-clock limit.
+The runner removes the temporary directories, logs and counterexample
+traces when the task ends. Formal values are two-state, so these checks
+do not cover X or Z behavior in simulation.
 
 ## Producer contract diagnostics
 
