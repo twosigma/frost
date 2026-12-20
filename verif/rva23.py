@@ -203,7 +203,28 @@ def check(root: Path = ROOT) -> list[str]:
         selection["simulator"]["backing_defines"],
         ["FROST_WIDE_DDR_TEST"],
     )
+    companion = selection["userspace_companions"]["rva23_u_exec"]
+    equal(
+        "userspace inventory",
+        sorted(companion["requirements"]),
+        sorted(["RV64I", *PROFILE_INVENTORY["u-mandatory"].split()]),
+    )
+    equal("userspace tiers", companion["memory_configs"], ["bram", "ddr"])
+    equal("userspace backing", companion["selection"]["backing_bytes"], 1 << 26)
+    equal(
+        "userspace routes",
+        companion["routes"],
+        [f"T{i}" for i in (1, 2, 3, 4, 5, 6, 8, 9, 10)],
+    )
+    for key in ("source", "assembly", "checker"):
+        if not (root / companion[key]).is_file():
+            errors.append(f"missing userspace {key}")
     entries = {entry["name"]: entry for entry in manifest["extensions"]}
+    equal(
+        "B subset tokens",
+        entries.get("B", {}).get("advertisement", {}).get("isa_tokens"),
+        ["zba", "zbb", "zbs"],
+    )
     equal("unique extension names", len(entries), len(manifest["extensions"]))
     for category, names in PROFILE_INVENTORY.items():
         equal(
