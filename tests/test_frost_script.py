@@ -18,6 +18,7 @@ import json
 import os
 import stat
 from collections.abc import Callable, Iterator, Sequence
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -137,15 +138,86 @@ def test_environment_forwarding_is_scoped_and_deterministic() -> None:
         "WAVES": "1",
         "PATH": "/host/bin",
         "AWS_SECRET_ACCESS_KEY": "do-not-forward",
+        "FROST_VERILATOR_ASSERT": "0",
+        "FROST_RANDOM_START_VERILATOR_SEED": "17",
+        "FROST_RANDOM_START_SEED": "",
+        "FROST_RANDOM_START": "1",
     }
 
     assert forwarded_environment_names(environment) == [
         "COCOTB_RANDOM_SEED",
         "DDR_MODEL_LATENCY",
         "FROST_COCOTB_MEM_CONFIG",
+        "FROST_RANDOM_START",
+        "FROST_RANDOM_START_SEED",
+        "FROST_RANDOM_START_VERILATOR_SEED",
+        "FROST_VERILATOR_ASSERT",
         "PYTEST_ADDOPTS",
         "WAVES",
     ]
+
+
+def test_simulator_environment_is_scoped_to_the_shortcut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each shortcut inherits its simulator settings by name in sorted order."""
+    native = {
+        "ASSERTIONS": "0",
+        "SAVABLE": "1",
+        "PORTABLE": "1",
+        "STATIC_RUNTIME": "1",
+        "CXX_OPT_FAST": "-O2 -g",
+        "CXX_OPT_SLOW": "-O1",
+        "CXX_OPT_GLOBAL": "-O2",
+        "NATIVE_LDFLAGS": "-L/example -lm",
+        "VERILATOR_NUMA_STRATEGY": "default",
+    }
+    cocotb = {
+        "OPT_FAST": "-O2 -g",
+        "OPT_SLOW": "",
+        "OPT_GLOBAL": "-O1",
+        "VERILATOR_NUMA_STRATEGY": "default",
+    }
+    common = {
+        "FROST_RANDOM_START_SEED": "example",
+        "FROST_REUSE_TOOLS_ID": "image-test",
+        "FROST_YOSYS_GENERIC_TIMEOUT_SEC": "900",
+    }
+    monkeypatch.setattr(
+        os,
+        "environ",
+        {
+            **native,
+            **cocotb,
+            **common,
+            "HOME": str(tmp_path),
+            "OPT_OTHER": "ignored",
+            "CXX_OPT_OTHER": "ignored",
+            "VERILATOR_ROOT": "/host",
+            "RUNTIME_DDR": "1",
+            "SIM_TIMER_SPEEDUP": "3",
+        },
+    )
+    commands: list[list[str]] = []
+
+    def capture(command: Sequence[str]) -> int:
+        commands.append(list(command))
+        return 0
+
+    monkeypatch.setattr(frost, "run_streaming_command", capture)
+    for argv, settings in (
+        (["native", "hello_world"], native),
+        (["cocotb", "hello_world"], cocotb),
+        (["pytest"], cocotb),
+        (["formal"], {}),
+        (["synthesis"], {}),
+        (["run", "pytest", "tests/test_run_formal.py"], {}),
+        (["lint"], {}),
+        (["shell"], {}),
+    ):
+        assert frost.main(argv) == 0
+        env = [value for flag, value in pairwise(commands.pop()) if flag == "--env"]
+        assert env[2:] == sorted(common | settings), argv
 
 
 def test_cocotb_workflow_forwards_app_compiler_flags() -> None:
@@ -674,6 +746,8 @@ def test_fast_checks_run_exact_lanes_keep_going_and_report_first_failure(
         environment={
             "PYTEST_ADDOPTS": "-q",
             "FROST_SKIP_SUBMODULE_INIT": "0",
+            "ASSERTIONS": "0",
+            "OPT_FAST": "-O1",
         },
         cache_directory=tmp_path / "cache",
         fail_fast=False,
@@ -695,6 +769,8 @@ def test_fast_checks_run_exact_lanes_keep_going_and_report_first_failure(
     ]
     for command in commands:
         assert "PYTEST_ADDOPTS" not in command
+        assert "ASSERTIONS" not in command
+        assert "OPT_FAST" not in command
         assert "FROST_SKIP_SUBMODULE_INIT=1" in command
         assert "FROST_SKIP_SUBMODULE_INIT" not in command
     output = capsys.readouterr().out

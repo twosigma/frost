@@ -130,3 +130,313 @@
  	} else if ((insn & INSN_MASK_FSW) == INSN_MATCH_FSW) {
  		len = 4;
  		fp = true;
+--- a/lib/sbi/sbi_trap_v_ldst.c
++++ b/lib/sbi/sbi_trap_v_ldst.c
+@@ -165,7 +165,7 @@
+ {
+ 	struct sbi_trap_regs *regs = &tcntx->regs;
+ 	struct sbi_trap_info uptrap;
+-	ulong vl = csr_read(CSR_VL);
++	ulong orig_vl = csr_read(CSR_VL), evl = orig_vl;
+ 	ulong vtype = csr_read(CSR_VTYPE);
+ 	ulong vlenb = csr_read(CSR_VLENB);
+ 	ulong vstart = csr_read(CSR_VSTART), orig_vstart = vstart;
+@@ -189,7 +189,7 @@
+ 	if (IS_UNIT_STRIDE_LOAD(insn) || IS_FAULT_ONLY_FIRST_LOAD(insn)) {
+ 		stride = nf * len;
+ 	} else if (IS_WHOLE_REG_LOAD(insn)) {
+-		vl = (nf * vlenb) >> view;
++		evl = (nf * vlenb) >> view;
+ 		nf = 1;
+ 		vemul = 0;
+ 		emul = 1;
+@@ -203,18 +203,25 @@
+
+ 	if (illegal) {
+ 		struct sbi_trap_info trap = {
+-			uptrap.cause = CAUSE_ILLEGAL_INSTRUCTION,
+-			uptrap.tval = insn,
++			.cause = CAUSE_ILLEGAL_INSTRUCTION,
++			.tval = insn,
+ 		};
+ 		return sbi_trap_redirect(regs, &trap);
++	}
++
++	if (vstart >= evl) {
++		vsetvl(orig_vl, vtype); /* Clear vstart */
++		if (orig_vstart)
++			SET_VS_DIRTY(regs);
++		return 1;
+ 	}
+
+ 	do {
+ 		if (masked) {
+ 			if (vstart == orig_vstart || vstart % mask_len == 0)
+-				/* Fetch a mask_len chunk of mask */
+-				get_vreg(vlenb, 0, vstart / mask_len * mask_len,
+-					 mask_len, mask);
++				/* The mask is indexed in bits, get_vreg in bytes. */
++				get_vreg(vlenb, 0, (vstart / mask_len) * (mask_len / 8),
++					 mask_len / 8, mask);
+
+ 			if (~mask[vstart % mask_len / 8] & BIT(vstart % 8))
+ 				continue;
+@@ -241,11 +248,11 @@
+ 				continue;
+
+ 			if (IS_FAULT_ONLY_FIRST_LOAD(insn) && vstart != 0) {
+-				vl = vstart;
++				orig_vl = vstart;
+ 				goto done;
+ 			}
+
+-			vsetvl(vl, vtype);
++			vsetvl(orig_vl, vtype);
+ 			csr_write(CSR_VSTART, vstart);
+ 			/* Don't forget to set dirty if vstart has changed */
+ 			if (vstart != orig_vstart)
+@@ -258,11 +265,11 @@
+ 		for (ulong seg = 0; seg < nf; seg++)
+ 			set_vreg(vlenb, vd + seg * emul, vstart * len,
+ 				 len, &bytes[seg * len]);
+-	} while (++vstart < vl);
++	} while (++vstart < evl);
+
+ done:
+ 	/* restore clobbered vl/vtype */
+-	vsetvl(vl, vtype); // VSTART resets to 0
++	vsetvl(orig_vl, vtype); // VSTART resets to 0
+
+ 	/*
+ 	 * At least 1 element is processed, or vl is changed above in
+@@ -278,7 +285,7 @@
+ {
+ 	struct sbi_trap_regs *regs = &tcntx->regs;
+ 	struct sbi_trap_info uptrap;
+-	ulong vl = csr_read(CSR_VL);
++	ulong orig_vl = csr_read(CSR_VL), evl = orig_vl;
+ 	ulong vtype = csr_read(CSR_VTYPE);
+ 	ulong vlenb = csr_read(CSR_VLENB);
+ 	ulong vstart = csr_read(CSR_VSTART), orig_vstart = vstart;
+@@ -302,7 +309,7 @@
+ 	if (IS_UNIT_STRIDE_STORE(insn)) {
+ 		stride = nf * len;
+ 	} else if (IS_WHOLE_REG_STORE(insn)) {
+-		vl = (nf * vlenb) >> view;
++		evl = (nf * vlenb) >> view;
+ 		nf = 1;
+ 		vemul = 0;
+ 		emul = 1;
+@@ -316,18 +323,21 @@
+
+ 	if (illegal) {
+ 		struct sbi_trap_info trap = {
+-			uptrap.cause = CAUSE_ILLEGAL_INSTRUCTION,
+-			uptrap.tval = insn,
++			.cause = CAUSE_ILLEGAL_INSTRUCTION,
++			.tval = insn,
+ 		};
+ 		return sbi_trap_redirect(regs, &trap);
+ 	}
++
++	if (vstart >= evl)
++		goto done;
+
+ 	do {
+ 		if (masked) {
+ 			if (vstart == orig_vstart || vstart % mask_len == 0)
+-				/* Fetch a mask_len chunk of mask */
+-				get_vreg(vlenb, 0, vstart / mask_len * mask_len,
+-					 mask_len, mask);
++				/* The mask is indexed in bits, get_vreg in bytes. */
++				get_vreg(vlenb, 0, (vstart / mask_len) * (mask_len / 8),
++					 mask_len / 8, mask);
+
+ 			if (~mask[vstart % mask_len / 8] & BIT(vstart % 8))
+ 				continue;
+@@ -356,7 +366,7 @@
+ 			if (!uptrap.cause)
+ 				continue;
+
+-			vsetvl(vl, vtype);
++			vsetvl(orig_vl, vtype);
+ 			csr_write(CSR_VSTART, vstart);
+ 			/* Don't forget to set dirty if vstart has changed */
+ 			if (vstart != orig_vstart)
+@@ -364,10 +374,11 @@
+ 			sbi_misaligned_v_tinst_fixup(&uptrap);
+ 			return sbi_trap_redirect(regs, &uptrap);
+ 		}
+-	} while (++vstart < vl);
+-
++	} while (++vstart < evl);
++
++done:
+ 	/* restore clobbered vl/vtype */
+-	vsetvl(vl, vtype); // VSTART resets to 0
++	vsetvl(orig_vl, vtype); // VSTART resets to 0
+
+ 	/*
+ 	 * No need to set dirty for memory store, but as VSTART resets to
+--- a/lib/utils/reset/fdt_reset_syscon.c
++++ b/lib/utils/reset/fdt_reset_syscon.c
+@@ -8,13 +8,25 @@
+  */
+
+ #include <libfdt.h>
++#include <sbi/riscv_asm.h>
++#include <sbi/riscv_barrier.h>
+ #include <sbi/sbi_ecall_interface.h>
+ #include <sbi/sbi_error.h>
+ #include <sbi/sbi_hart.h>
++#include <sbi/sbi_platform.h>
++#include <sbi/sbi_scratch.h>
+ #include <sbi/sbi_system.h>
+ #include <sbi_utils/fdt/fdt_driver.h>
+ #include <sbi_utils/fdt/fdt_helper.h>
+ #include <sbi_utils/regmap/fdt_regmap.h>
++
++#define MAX_PERSIST_RANGES 8
++#define FROST_FW_RESERVE 0x100000UL
++
++struct syscon_range {
++	ulong start;
++	ulong end;
++};
+
+ struct syscon_reset {
+ 	struct regmap *rmap;
+@@ -22,10 +34,105 @@
+ 	u32 offset;
+ 	u32 value;
+ 	u32 mask;
++	ulong block_size;
++	u32 nr_persist;
++	struct syscon_range persist[MAX_PERSIST_RANGES];
++	struct syscon_range sweep;
+ };
+
+ static struct syscon_reset poweroff;
+ static struct syscon_reset reboot;
++
++/* The supervisor may reuse the DTB after boot. Keep only checked ranges. */
++static void syscon_cache_ranges(const void *fdt, int nodeoff,
++				struct syscon_reset *reset)
++{
++	struct sbi_scratch *scratch = sbi_scratch_thishart_ptr();
++	ulong block = sbi_platform_ptr(scratch)->cbom_block_size;
++	uint64_t base = 0, size, addr, bytes, limit;
++	const fdt32_t *val;
++	int mem, resv, node, len;
++
++	if (!block || (block & (block - 1)))
++		return;
++
++	mem = fdt_node_offset_by_prop_value(fdt, -1, "device_type",
++					    "memory", sizeof("memory"));
++	if (mem < 0 || !fdt_node_is_enabled(fdt, mem) ||
++	    fdt_get_node_addr_size(fdt, mem, 0, &base, &size) ||
++	    base != scratch->fw_start || !size || size > ~0UL - base ||
++	    ((base | size) & (block - 1)))
++		return;
++	limit = base + size;
++	reset->block_size = block;
++
++	/* Eight way-sized slices above the running firmware on a four-way L2. */
++	val = fdt_getprop(fdt, nodeoff, "frost,flush-l2-bytes", &len);
++	if (val && len == (int)sizeof(fdt32_t) &&
++	    scratch->fw_size <= FROST_FW_RESERVE && size > FROST_FW_RESERVE) {
++		bytes = fdt32_to_cpu(*val);
++		if (bytes >= 4 * block && !(bytes & (bytes - 1)) &&
++		    2 * bytes <= size - FROST_FW_RESERVE) {
++			reset->sweep.start = base + FROST_FW_RESERVE;
++			reset->sweep.end = reset->sweep.start + 2 * bytes;
++		}
++	}
++
++	resv = fdt_path_offset(fdt, "/reserved-memory");
++	if (resv < 0)
++		return;
++	fdt_for_each_subnode(node, fdt, resv) {
++		struct syscon_range *range;
++
++		if (!fdt_node_is_enabled(fdt, node) ||
++		    (fdt_node_check_compatible(fdt, node, "ramoops") &&
++		     !fdt_getprop(fdt, node, "frost,persist-on-reset", NULL)))
++			continue;
++
++		addr = 0;
++		if (fdt_get_node_addr_size(fdt, node, 0, &addr, &bytes) ||
++		    !bytes || addr < base || addr >= limit || bytes > limit - addr)
++			continue;
++		range = &reset->persist[reset->nr_persist++];
++		range->start = ROUNDDOWN(addr, block);
++		range->end = ROUNDUP(addr + bytes, block);
++		if (reset->nr_persist == MAX_PERSIST_RANGES)
++			break;
++	}
++}
++
++static void syscon_writeback(const struct syscon_reset *reset)
++{
++	const struct syscon_range *range;
++	ulong addr, block = reset->block_size;
++	u32 i;
++
++	if (!block || !sbi_hart_has_extension(sbi_scratch_thishart_ptr(),
++					      SBI_HART_EXT_ZICBOM))
++		return;
++
++	for (i = 0; i < reset->nr_persist; i++) {
++		range = &reset->persist[i];
++		for (addr = range->start; addr < range->end; addr += block)
++			/* cbo.clean */
++			asm volatile(".insn i 0x0f, 2, x0, %0, 1"
++				     : : "r"(addr) : "memory");
++	}
++
++	/* Optional eviction pass. Flush first so the loads miss in L2. */
++	range = &reset->sweep;
++	if (range->start < range->end) {
++		for (addr = range->start; addr < range->end; addr += block)
++			/* cbo.flush */
++			asm volatile(".insn i 0x0f, 2, x0, %0, 2"
++				     : : "r"(addr) : "memory");
++		smp_mb();
++		for (addr = range->start; addr < range->end; addr += block)
++			(void)*(volatile const u8 *)addr;
++	}
++	/* Order both memory and I/O before the SYSRESET write. */
++	mb();
++}
+
+ static struct syscon_reset *syscon_reset_get(bool is_reboot, u32 type)
+ {
+@@ -52,9 +159,11 @@
+ static void syscon_reset_exec(struct syscon_reset *reset)
+ {
+ 	/* Issue the reset through regmap */
+-	if (reset)
++	if (reset) {
++		syscon_writeback(reset);
+ 		regmap_update_bits(reset->rmap, reset->offset,
+ 				   reset->mask, reset->value);
++	}
+
+ 	/* hang !!! */
+ 	sbi_hart_hang();
+@@ -138,10 +247,12 @@
+ 		reset->mask = fdt32_to_cpu(*mask);
+ 	}
+
+-	if (is_reboot)
++	if (is_reboot) {
++		syscon_cache_ranges(fdt, nodeoff, reset);
+ 		sbi_system_reset_add_device(&syscon_reboot);
+-	else
++	} else {
+ 		sbi_system_reset_add_device(&syscon_poweroff);
++	}
+
+ 	return 0;
+ }
