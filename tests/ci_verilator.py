@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Any
 
 from ci_formal import parallel_plan_seconds
-from vector_string_shards import STRING_CI_GROUPS, STRING_CI_NAMES
+from real_program_limits import REAL_PROGRAM_PARALLEL_FACTOR
+from vector_string_shards import STRING_CI_GROUPS, STRING_CI_NAMES, STRING_WORKERS
 
 REAL_PROGRAM_BUDGET_FILE = (
     Path(__file__).with_name("fixtures") / "ci_real_program_budgets.json"
@@ -34,11 +35,8 @@ ARTIFACT_ORDER_FILE = Path(__file__).with_name("fixtures") / "ci_cocotb_artifact
 HOSTED_SECONDS_FILE = (
     Path(__file__).with_name("fixtures") / "ci_hosted_job_seconds.json"
 )
-# Empirical 4-vCPU parallel contention factors from 4-CPU container runs:
-# - Pure cocotb simulation measured 0.86x (zero contention); keep 1.15x margin.
-# - Unit shards compile distinct Verilator models on -j1 vs -j4 (measured 1.95x
-#   average, 2.08x max across 4 workers on coherence_full_line* benches).
-REAL_PROGRAM_PARALLEL_FACTOR = Decimal("1.15")
+# Unit shards compile distinct Verilator models on -j1 vs -j4 (measured 1.95x
+# average, 2.08x max across 4 workers on coherence_full_line* benches).
 UNIT_PARALLEL_FACTOR = Decimal("2.08")
 # Cap unit shards at 3 workers and 11.5 GB concurrent recorded peaks on 16 GB
 # hosted runners: keeps peak RAM under ~13 GB with headroom for host OS, Docker
@@ -665,7 +663,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "mem_config": "bram",
                 "shard": {
                     "name": f"Real Programs ({name})",
-                    "workers": 1,
+                    "workers": STRING_WORKERS,
                     "timeout_minutes": 300,
                     "coverage": [],
                     "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
