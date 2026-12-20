@@ -412,9 +412,29 @@ def test_scrub_amo_uses_exception_table_recovery() -> None:
     assert "atomic64_add(0," not in source
 
 
+def test_scrub_cleans_line_with_zicbom_before_unmap() -> None:
+    """The temporary mapping covers both the AMOs and guarded DDR writeback."""
+    source = DRIVER_SOURCE.read_text()
+    block = source[source.index("static int memerr_clean_block(") :]
+    block, line = block.split("static int memerr_clean_line(")
+    line, scrub = line.split("static int frost_memerr_scrub_line(")
+    assert "CBO_CLEAN(a0)" in block and "_ASM_EXTABLE(1b, 3b)" in block
+    assert "(-EFAULT)" in block
+    assert "IS_ENABLED(CONFIG_RISCV_ISA_ZICBOM)" in line
+    assert "riscv_isa_extension_available(NULL, ZICBOM)" in line
+    assert "riscv_cbom_block_size" in line
+    assert line.index("memerr_clean_block(") < line.index("mb();")
+    assert (
+        scrub.index("memerr_scrub_word(")
+        < scrub.index("if (!err)\n\t\terr = memerr_clean_line(words);")
+        < scrub.index("vunmap(mapping)")
+        < scrub.index("atomic64_inc(&me->scrubbed_lines)")
+    )
+
+
 @pytest.mark.slow
 def test_scrub_recovers_from_amo_access_fault(tmp_path: Path) -> None:
-    """Fault a real AMO in the worker and debugfs setter, then race a writer."""
+    """Recover a CBO page fault and AMO access faults, then race a writer."""
     kernel = _debian_kernel()
     driver = replace(kernel.MEMERR, directory=tmp_path, name="scrub_test")
     # build_module stages a single translation unit. Only the test module
@@ -458,6 +478,8 @@ int main(void)
             "qemu-system-riscv64",
             "-M",
             "virt",
+            "-cpu",
+            "rv64,zicbom=true,cbom_blocksize=64",
             "-m",
             "512M",
             "-smp",

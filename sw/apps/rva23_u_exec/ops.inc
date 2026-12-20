@@ -377,8 +377,7 @@ end_\id:
     begin 25
     vsetivli zero, 8, e32, m1, tu, mu
     vid.v v8
-    /* VMSET reads both operands of the self-XNOR. Seed the active byte on
-     * each invocation, including the first access after randomized reset. */
+    /* Start each VMSET check with all eight active bits clear. */
     site mask_init
     vmv.s.x v0, zero
     site mask

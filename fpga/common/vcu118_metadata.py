@@ -28,6 +28,8 @@ from typing import Any
 
 VCU118_VECTOR_VLENS = (128, 256, 512)
 VCU118_DEFAULT_VECTOR_VLEN = 256
+VCU118_SCALAR_CLOCK_FREQ = 200_000_000
+VCU118_VECTOR_CLOCK_FREQ = 162_500_000
 VCU118_NETLIST_CONFIG_NAME = "vcu118_netlist_config.json"
 VCU118_PROGRAMMED_METADATA_NAME = "programmed_bitstream.json"
 VCU118_BITSTREAM_SCHEMA = "vcu118_bitstream_v1"
@@ -53,6 +55,21 @@ def bitstream_metadata_path(bitstream: Path) -> Path:
     return bitstream.parent / f"{bitstream.name}.json"
 
 
+def check_recorded_part(record: Mapping[str, Any], board: str) -> None:
+    """Reject an incompatible FPGA part when the image metadata names one."""
+    if "part" not in record:
+        return
+    part = record["part"]
+    if board == "x3":
+        matches = part in ("xcu26_ux35", "xcux35-vsva1365-3-e")
+    else:
+        matches = (
+            board == "vcu118" and isinstance(part, str) and part.startswith("xcvu9p")
+        )
+    if not matches:
+        raise ValueError(f"wrong FPGA part for {board}: {part!r}")
+
+
 def validate_vcu118_metadata(
     data: object, *, expected_schemas: tuple[str, ...]
 ) -> dict[str, Any]:
@@ -66,6 +83,7 @@ def validate_vcu118_metadata(
         )
     if data.get("board") != "vcu118":
         raise ValueError(f"VCU118 metadata has wrong board {data.get('board')!r}")
+    check_recorded_part(data, "vcu118")
     if schema in (VCU118_BITSTREAM_SCHEMA, VCU118_BITSTREAM_UNKNOWN_SCHEMA):
         sha = data.get("bitstream_sha256")
         if not isinstance(sha, str) or _SHA256_HEX_RE.fullmatch(sha) is None:
@@ -87,6 +105,24 @@ def validate_vcu118_metadata(
             )
     elif vlen != 0:
         raise ValueError(f"VCU118 scalar metadata must have vlen=0, got {vlen}")
+    clock = data.get("cpu_clock_hz")
+    expected_clock = VCU118_VECTOR_CLOCK_FREQ if vector else VCU118_SCALAR_CLOCK_FREQ
+    if type(clock) is not int or clock != expected_clock:
+        raise ValueError(f"VCU118 metadata has invalid cpu_clock_hz {clock!r}")
+    if schema == VCU118_NETLIST_SCHEMA or "misaligned_hw" in data:
+        if not isinstance(data.get("misaligned_hw"), bool):
+            raise ValueError("VCU118 misaligned_hw must be a boolean")
+    # The v1 schema permits checkpoints without counter and DDR fields.
+    if "perf_counters" in data:
+        counters = data["perf_counters"]
+        if type(counters) is not int or counters not in (0, 1):
+            raise ValueError("VCU118 perf_counters must be 0 or 1")
+    if "ddr_capacity_log2_bytes" in data:
+        capacity = data["ddr_capacity_log2_bytes"]
+        if type(capacity) is not int or not 30 <= capacity <= 37:
+            raise ValueError(
+                "VCU118 ddr_capacity_log2_bytes must be an integer in 30..37"
+            )
     return dict(data)
 
 
@@ -109,19 +145,24 @@ def write_vcu118_netlist_config(
     vlen: int,
     cpu_clock_hz: int,
     misaligned_hw: bool,
+    perf_counters: int = 0,
+    ddr_capacity_log2_bytes: int | None = None,
 ) -> Path:
-    """Persist VCU118 synthesis-time vector and clock settings in ``work_dir``."""
+    """Persist the VCU118 synthesis settings used to qualify later stages."""
     work_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": VCU118_NETLIST_SCHEMA,
+        "board": "vcu118",
+        "vector": vector,
+        "vlen": vlen if vector else 0,
+        "cpu_clock_hz": cpu_clock_hz,
+        "misaligned_hw": misaligned_hw,
+        "perf_counters": perf_counters,
+    }
+    if ddr_capacity_log2_bytes is not None:
+        payload["ddr_capacity_log2_bytes"] = ddr_capacity_log2_bytes
     record = validate_vcu118_metadata(
-        {
-            "schema": VCU118_NETLIST_SCHEMA,
-            "board": "vcu118",
-            "vector": vector,
-            "vlen": vlen if vector else 0,
-            "cpu_clock_hz": cpu_clock_hz,
-            "misaligned_hw": misaligned_hw,
-        },
-        expected_schemas=(VCU118_NETLIST_SCHEMA,),
+        payload, expected_schemas=(VCU118_NETLIST_SCHEMA,)
     )
     path = work_dir / VCU118_NETLIST_CONFIG_NAME
     path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
@@ -157,25 +198,90 @@ def write_vcu118_bitstream_metadata(
 def read_bitstream_sidecar(bitstream: Path) -> dict[str, Any] | None:
     """Read and verify ``<bitstream>.json`` (tied to ``bitstream`` SHA-256), or None."""
     sidecar = bitstream_metadata_path(bitstream)
-    if not sidecar.is_file():
-        return None
+    return read_image_sidecar(sidecar)
+
+
+def read_image_sidecar(sidecar: Path) -> dict[str, Any] | None:
+    """Verify the image adjacent to a .bit.json file before using its profile."""
     try:
         raw = json.loads(sidecar.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError) as exc:
-        raise ValueError(f"invalid bitstream metadata {sidecar}: {exc}") from exc
+        raise ValueError(f"invalid VCU118 image metadata {sidecar}: {exc}") from exc
+    return _validate_image_profile(raw, image=sidecar.with_suffix(""))
+
+
+def _validate_image_profile(
+    raw: object, *, image: Path | None = None
+) -> dict[str, Any]:
+    """Check the profile and, at programming time, its source file."""
     record = validate_vcu118_metadata(raw, expected_schemas=(VCU118_BITSTREAM_SCHEMA,))
+    if image is None:
+        return record
     expected_digest = record["bitstream_sha256"]
-    if not bitstream.is_file():
-        raise ValueError(
-            f"bitstream metadata {sidecar} has no matching bitstream {bitstream}"
-        )
-    actual_digest = file_sha256(bitstream)
+    if not image.is_file():
+        raise ValueError(f"no matching VCU118 image {image}")
+    actual_digest = file_sha256(image)
     if actual_digest != expected_digest:
         raise ValueError(
-            f"bitstream {bitstream} SHA-256 ({actual_digest[:12]}) does not "
-            f"match its metadata {sidecar} ({expected_digest[:12]})"
+            f"image {image} SHA-256 ({actual_digest[:12]}) does not "
+            f"match its metadata ({expected_digest[:12]})"
         )
     return record
+
+
+class Vcu118Target:
+    """Keep a programmed profile separate for each exact target and server."""
+
+    def __init__(
+        self,
+        project_root: Path,
+        target: str,
+        *,
+        remote_host: str = "",
+        hw_server_url: str | None = None,
+    ) -> None:
+        """Resolve the same endpoint for a positional host and its default port."""
+        if not target.strip() or (remote_host and hw_server_url):
+            raise ValueError("invalid VCU118 target or conflicting hardware servers")
+        server = hw_server_url or f"{remote_host or 'localhost'}:3121"
+        self.context = {"hw_target": target, "hw_server_url": server}
+        key = hashlib.sha256(
+            json.dumps(self.context, sort_keys=True).encode()
+        ).hexdigest()
+        work = project_root / "fpga/build/vcu118/work"
+        self.path = work / f"programmed_image.{key}.json"
+
+    def record(self, image: Path, profile: dict[str, Any] | None) -> None:
+        """Recheck the programmed bytes and clear stale settings on a mismatch."""
+        try:
+            if profile is not None:
+                _validate_image_profile(profile, image=image)
+        except (ValueError, OSError):
+            self.path.unlink(missing_ok=True)
+            raise
+        record = {**self.context, "profile": profile}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+    def read(self) -> dict[str, Any] | None:
+        """Read only this target's profile and verify the stored identity."""
+        try:
+            record = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
+            raise ValueError(
+                f"invalid VCU118 target record {self.path}: {error}"
+            ) from error
+        if not isinstance(record, dict) or "profile" not in record:
+            raise ValueError(f"expected a JSON object with a profile in {self.path}")
+        if any(record.get(key) != value for key, value in self.context.items()):
+            raise ValueError(f"VCU118 target or server mismatch in {self.path}")
+        if record["profile"] is None:
+            return None
+        return _validate_image_profile(record["profile"])
 
 
 def _record_board_bitstream_state(state_path: Path, bitstream: Path) -> Path:
@@ -243,7 +349,7 @@ def _read_board_bitstream_state(
 def record_programmed_vcu118_bitstream(
     project_root: Path, bitstream: Path
 ) -> Path | None:
-    """Record the programmed VCU118 bitstream's metadata under default work dir."""
+    """Record a VCU118 image for callers without a selected hardware target."""
     work_dir = project_root / "fpga" / "build" / "vcu118" / "work"
     return _record_board_bitstream_state(
         work_dir / VCU118_PROGRAMMED_METADATA_NAME, bitstream
@@ -251,7 +357,7 @@ def record_programmed_vcu118_bitstream(
 
 
 def read_vcu118_bitstream_metadata(project_root: Path) -> dict[str, Any] | None:
-    """Return active VCU118 bitstream metadata in ``project_root``, or None."""
+    """Read the unscoped VCU118 record or verified default image for offline use."""
     work_dir = project_root / "fpga" / "build" / "vcu118" / "work"
     return _read_board_bitstream_state(
         work_dir / VCU118_PROGRAMMED_METADATA_NAME,

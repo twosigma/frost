@@ -85,6 +85,10 @@ int main(void)
     if (r.error != -3) /* Invalid reset reason. */
         fail();
     puts_("\r\nSBI reset: requesting reboot\r\n");
+    /* Leave all four reserved blocks dirty for the firmware to clean. */
+    volatile uint64_t *persist = (volatile uint64_t *) 0x803ff000ul;
+    for (unsigned i = 0; i < 4; i++)
+        persist[i * 8] = 0x5053544f52453139ull + i;
     sbi_ecall(SBI_EXT_SRST, 0, FROST_SBI_RESET_TYPE, 0, 0, 0);
     fail();
     return 0;

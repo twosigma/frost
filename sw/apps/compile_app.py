@@ -93,6 +93,7 @@ def compile_app(
     mem_config: str = "bram",
     clean_first: bool = False,
     simulation_memory: dict[str, int] | None = None,
+    opensbi_vector: bool = False,
 ) -> bool:
     """Compile an application for simulation.
 
@@ -105,6 +106,7 @@ def compile_app(
             that common.mk keeps.
         simulation_memory: Explicit simulator overrides, including the PMA
             width when using full-width sparse DDR.
+        opensbi_vector: Build the smoke payload and DT for the simulator's misa.V.
 
     Returns:
         Whether compilation succeeded.
@@ -192,6 +194,11 @@ def compile_app(
         env.pop(LINUX_MEM_SIZE_VAR, None)
         env.pop("FROST_LINUX_VECTOR", None)
         env["FROST_LINUX_BOARD"] = "x3"
+        if app_name == "opensbi_smoke":
+            env.pop("FROST_LINUX_VLEN", None)
+            if opensbi_vector:
+                env["FROST_LINUX_VECTOR"] = "1"
+                env["FROST_LINUX_VLEN"] = "256"  # Fixed by the X3 device tree.
         if env.get("DDR_MODEL_BYTES") or "sparse_capacity_bits" in memory:
             env[LINUX_MEM_SIZE_VAR] = str(model_bytes)
 
