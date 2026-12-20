@@ -68,6 +68,7 @@ UPDATED_KERNELS = {
     "dot_i16_vmacc",
     "dot_i32_vmacc",
     "dot_i32_rvv_vmacc",
+    "dot_i32_rvv_vwmacc",
     "dot_i64_vmacc",
     "dot_f16_fma",
 }

@@ -183,6 +183,14 @@ alternate strips between lane accumulators, add those vectors, then reduce
 active lanes in order from +0. Conversion variants keep one accumulator when
 m4 exhausts the register file.
 
+The `dot_i32_vwmacc_n64` pair uses `dot_i32_rvv_vwmacc`, which clears
+and reduces all e64/m2 lanes. The e32/m1 strips have the same VLMAX,
+and a short final strip preserves partial sums in the inactive lanes.
+An empty input returns zero.
+[`vec_dot_int`](../vec_dot_int/main.c) checks single calls against a scalar
+sum with seeded accumulator lanes and entry VL set to zero, one or VLMAX.
+These checks run separately from the warmed measurements.
+
 The u8, su8 and i16 widening dots use m4 inputs and m8 products, reduced into
 32-bit (u8/su8) or 64-bit (i16) seeds without narrowing a partial sum; `dot_u8`
 and `dot_su8` keep their original 58-byte slots in the DDR benchmark. The
