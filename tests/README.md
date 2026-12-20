@@ -373,6 +373,9 @@ full sweep or keep both masks `0x038` and `0x1c7`. SM denials leave Zvksg
 partial. Timing and broad vector crosses still require separate evidence.
 
 `rva23_u_edge` compares the first trap and both closers for each phase.
+In `302/3`, `vle32ff.v` loads elements 0–2 and trims `vl` to 3. The checker
+verifies that FROST preserves the seeded values in elements 3–7 of `v8`
+and rejects a bit flip in each of those elements independently.
 An S calibration produces up to 16 distinct timer delays. Only a timer at
 the strided load with a partial prefix, followed by an exact retry through
 poisoned source data, can finish the timed trial. Every boot must have
