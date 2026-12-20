@@ -1676,6 +1676,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
     ),
+    "rva23_u_exec": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="rva23_u_exec",
+        description=(
+            "RVA23U64 base and 33 mandatory extensions, U instruction signatures, "
+            "gates and memory controls. Linux ELF and discovery checks run separately."
+        ),
+        include_in_pytest=True,
+        rerun_after_reset=True,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "500000"),
+            ("FROST_RVA23_SUITE", "rva23_u_exec"),
+        ),
+        required_cases=("test_real_program",),
+    ),
     "rv64ssvnapot_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",

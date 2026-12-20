@@ -1316,3 +1316,52 @@ def test_real_program_boot_count() -> None:
             real_program_runs(count)
         with pytest.raises(ValueError, match="at least one boot"):
             real_program_runs(2, irq_cases=count)
+
+
+def test_userspace_shard(
+    program_nodes: dict[str, str],
+    real_program_shards: list[ProgramShard],
+    budgets: dict[str, Any],
+) -> None:
+    """Check collection, job ownership, clocks, reset count and shared model."""
+    key = "rva23_u_exec"
+    assert (
+        program_nodes[key]
+        == f"tests/test_run_cocotb.py::TestRealPrograms::test_real_program[{key}]".casefold()
+    )
+    assert key not in UNIT_TESTS and "[vec_" not in program_nodes[key]
+    entry = TEST_REGISTRY[key]
+    assert (
+        entry.unit_shard is None
+        and not entry.nic_mac_clocks
+        and entry.rerun_after_reset
+    )
+    assert (
+        entry.verilator_extra_args
+        == TEST_REGISTRY["rva23_vm_test"].verilator_extra_args
+    )
+    assert entry.verilator_extra_args.count("--assert") == 1
+    assert dict(entry.extra_env) == {
+        "COCOTB_MAX_CYCLES": "500000",
+        "FROST_RVA23_SUITE": key,
+    }
+    measurement = next(
+        run for run in reversed(budgets["local_measurements"]) if run["program"] == key
+    )
+    limit = real_program_cycle_limit(key, dict(entry.extra_env))
+    for tier in ("bram", "ddr"):
+        (shard,) = (
+            s for s in real_program_shards if s.tier == tier and key in s.selected
+        )
+        assert shard.name == "RVA23 privilege properties" and not shard.coverage
+        assert shard.workers == 3 and shard.timeout_minutes == 240
+        assert shard.cases == {"rva23_priv_test", "rva23_vm_test", key}
+        assert (
+            0
+            < measurement["clean_seconds"][tier]
+            <= measurement["measured_seconds"][tier]
+        )
+        assert measurement["clean_peak_bytes"][tier] > 0
+        assert limit >= ceil(
+            measurement["allowance_multiplier"] * measurement["measured_cycles"][tier]
+        )
