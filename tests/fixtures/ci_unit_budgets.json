@@ -455,6 +455,8 @@
     "vcu118_clock_280000000": 69,
     "vcu118_ddr_init": 15,
     "vcu118_ddr_init_reset": 36,
+    "vcu118_eth1g": 62,
+    "vcu118_nic_gty": 65,
     "vcu118_phy_mdio": 21,
     "vcu118_sgmii_link": 15,
     "vec_aes_group": 22,
@@ -568,6 +570,7 @@
     "x3_frost_reset_div2": 40,
     "x3_frost_reset_div3": 40,
     "x3_frost_reset_div4": 40,
+    "x3_nic_gty": 71,
     "load_queue_l0_defer": 35,
     "lq_l0_cache_128_defer": 29,
     "lq_l0_cache_512_defer": 27,
@@ -1143,6 +1146,31 @@
         "nic_pause_tx_gmii": 939810816
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "c7786ae955cdd5edb041eb767ff8b836dda8911e",
+      "description": "Board PHY cases in the pinned image with four compiler jobs, one simulation thread, seed 4901 and no compiler cache. Times include container startup, make clean, compilation and simulation. Coverage includes line, branch, user and full toggle coverage. Cgroup memory.peak was sampled every 250 ms. Each case reserves 1.6 GB so the 10 GB vector store bench runs alone.",
+      "measured_seconds": {
+        "vcu118_eth1g": 27.785,
+        "vcu118_nic_gty": 29.177,
+        "x3_nic_gty": 31.973
+      },
+      "standard_measured_seconds": {
+        "vcu118_eth1g": 16.905,
+        "vcu118_nic_gty": 18.437,
+        "x3_nic_gty": 19.121
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "vcu118_eth1g": 1123332096,
+        "vcu118_nic_gty": 1076162560,
+        "x3_nic_gty": 1091207168
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "vcu118_eth1g": 977346560,
+        "vcu118_nic_gty": 988110848,
+        "x3_nic_gty": 992583680
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1239,7 +1267,7 @@
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 4574
+    "Unit Tests H": 4711
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1288,8 +1316,11 @@
     "vcu118_clock_240000000": 1600000000,
     "vcu118_clock_250000000": 1600000000,
     "vcu118_clock_280000000": 1600000000,
+    "vcu118_eth1g": 1600000000,
+    "vcu118_nic_gty": 1600000000,
     "x3_cpu_clock_gty_div1": 1600000000,
-    "x3_cpu_clock_gty_div2": 1600000000
+    "x3_cpu_clock_gty_div2": 1600000000,
+    "x3_nic_gty": 1600000000
   },
   "memory_peak_measurements": {
     "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, dma_test_engine_axi, fetch_dir_4b, imsic_decode, instruction_type_decoder, jtag_tap, uart_tx, eth10g_pcs_rx, eth10g_pcs_tx, nic_desc_fetch, nic_pause_rx and nic_pause_tx, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",

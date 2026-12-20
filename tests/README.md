@@ -5528,6 +5528,37 @@ drains and the load succeeds after reboot. The no-reset control completes
 the original load. The split-clock cases run in Unit Tests G. The common-clock
 cases run in the [Extended Cocotb alias-core-reset shard](#extended-cocotb-cache-checks).
 
+### Board PHY interfaces
+
+Select one app-free case with `./scripts/frost.py cocotb <key>`. Unit
+Tests H runs these cases with assertions enabled. The same board fixtures
+connect the real wrappers to the subsystem ports. The PHY tests keep the
+production timer values.
+
+* `vcu118_eth1g` connects the Clause 22 PHY peer to the management pad
+  and drives a digital PCS. It checks the reset and settle intervals,
+  bootstrap writes, receive-counter polling and the two clock-OK pins over
+  all combinations of TX lock, RX lock, PCS reset and clock enable before
+  and after initialization. It compares GMII bytes, errors, status and
+  registered link loss mid-frame at 1, 10 and 100 clocks per byte.
+* `x3_nic_gty` and `vcu118_nic_gty` connect the production supervisors
+  and raw registers to the wizard ports. A digital cable returns sampled
+  TX words under an independent RX clock. It drops one bit then 63 bits
+  in a stream of 64b/66b sync headers and payloads. The test checks both
+  registers, walking bits, continuous validity, loopback encoding, clock
+  permission edges, PHY reset and the first block with signal permission
+  after each recovery. The cable injects slip because the wrappers expose
+  raw data. The soft PCS handles block alignment.
+
+Use `./scripts/frost.py pytest -k test_x3_nic_gty_supervisor_guard` for
+the separate configuration checks. The minimum legal settings reach time
+one. Short millisecond and timeout settings stop at the corresponding
+guard. Zero retries cause Verilator to reject the zero-width cast before
+simulation. The test checks that diagnostic on the full module and runs
+the declaration and initial block verbatim with zero and one retry.
+The [supervisor proofs](../formal/README.md#gty-supervisors) check retry
+and reset ordering with short timers.
+
 ## Coverage
 
 `FROST_COVERAGE=1` builds simulations that use `tests/Makefile` with
@@ -6194,8 +6225,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 548 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 12 in F, six in G and 27 in H. A includes `debug_conformance`,
+The eight jobs run 551 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G and 30 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6233,10 +6264,10 @@ Clean standard and full coverage runs of `uart_rx_backpressure` took
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
 The plan for A totals 9,785 seconds.
 
-Unit Tests H runs 27 benches with three workers. The 11.5 GB memory
+Unit Tests H runs 30 benches with three workers. The 11.5 GB memory
 budget schedules the 10 GB vector store bench alone. The lighter direct
 cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
-each total 4,574 seconds including setup and coverage uploads. The table
+each total 4,711 seconds including setup and coverage uploads. The table
 shows clean BRAM measurements and allowances. The new direct case
 allowances round up 2.2 times the longer of the standard and full
 coverage runs.
@@ -6270,6 +6301,9 @@ coverage runs.
 | `nic_pause_rx` | 9.18 | 11.99 | 1.05 | 27 | 1.6 |
 | `nic_pause_tx` | 10.20 | 12.15 | 1.13 | 27 | 1.6 |
 | `nic_pause_tx_gmii` | 9.75 | 11.74 | 1.09 | 26 | 1.6 |
+| `vcu118_eth1g` | 16.91 | 27.79 | 1.12 | 62 | 1.6 |
+| `vcu118_nic_gty` | 18.44 | 29.18 | 1.08 | 65 | 1.6 |
+| `x3_nic_gty` | 19.12 | 31.97 | 1.09 | 71 | 1.6 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
