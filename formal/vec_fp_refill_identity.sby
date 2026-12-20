@@ -1,0 +1,54 @@
+[tasks]
+prove rolling prove_mode rolling_local
+bmc rolling bmc_mode rolling_trace
+cover rolling cover_mode rolling_trace
+original_prove original prove_mode original_local
+original_bmc original bmc_mode original_trace
+original_cover original cover_mode original_trace
+
+[options]
+prove_mode: mode prove
+bmc_mode: mode bmc
+cover_mode: mode cover
+prove: depth 12
+bmc: depth 80
+cover: depth 128
+original_prove: depth 12
+original_bmc: depth 80
+original_cover: depth 128
+timeout 600
+
+[engines]
+bmc_mode: smtbmc --nopresat boolector
+prove_mode: smtbmc --nopresat boolector -- --noincr
+cover_mode: smtbmc boolector
+
+[script]
+rolling_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
+rolling_trace: read_slang --single-unit --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
+original_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
+original_trace: read_slang --single-unit --top vec_fp_refill_identity_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_fp_service_formal.sv vec_fp_refill_identity_formal.sv
+hierarchy -top vec_fp_refill_identity_formal
+script free_undefined.ys
+prep -top vec_fp_refill_identity_formal -flatten
+prove_mode: select -assert-count 9 t:$check r:FLAVOR=assert %i
+prove_mode: select -assert-count 0 t:$check r:FLAVOR=assume %i
+original_trace: select -assert-count 24 t:$check r:FLAVOR=assert %i
+original_trace: select -assert-count 1 t:$check r:FLAVOR=cover %i
+original_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
+rolling_trace: select -assert-count 30 t:$check r:FLAVOR=assert %i
+rolling_trace: select -assert-count 4 t:$check r:FLAVOR=cover %i
+rolling_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
+
+cover_mode: memory_map -keepdc
+cover_mode: opt -fast -keepdc
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vrf.sv
+vec_fp_service_formal.sv
+vec_fp_refill_identity_formal.sv
+free_undefined.ys
