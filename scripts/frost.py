@@ -63,6 +63,24 @@ FORWARDED_ENV_NAMES = {
     "https_proxy",
     "no_proxy",
 }
+# The pytest shortcut runs the cocotb registry. CI also uses the general
+# run command for formal and synthesis, so it inherits only the common names.
+COCOTB_ENV_NAMES = {"OPT_FAST", "OPT_GLOBAL", "OPT_SLOW", "VERILATOR_NUMA_STRATEGY"}
+WORKFLOW_ENV_NAMES = {
+    "cocotb": COCOTB_ENV_NAMES,
+    "pytest": COCOTB_ENV_NAMES,
+    "native": {
+        "ASSERTIONS",
+        "CXX_OPT_FAST",
+        "CXX_OPT_GLOBAL",
+        "CXX_OPT_SLOW",
+        "NATIVE_LDFLAGS",
+        "PORTABLE",
+        "SAVABLE",
+        "STATIC_RUNTIME",
+        "VERILATOR_NUMA_STRATEGY",
+    },
+}
 
 COCOTB_COMMAND = (
     "bash",
@@ -371,13 +389,15 @@ def workflow_command(workflow: str, arguments: Sequence[str]) -> list[str]:
     raise ValueError(f"unknown workflow: {workflow}")
 
 
-def forwarded_environment_names(environment: Mapping[str, str]) -> list[str]:
-    """Return the allowlisted development-variable names to inherit in the container."""
+def forwarded_environment_names(
+    environment: Mapping[str, str], *, workflow: str = "run"
+) -> list[str]:
+    """Return the host variables this workflow inherits, sorted by name."""
+    allowed = FORWARDED_ENV_NAMES.union(WORKFLOW_ENV_NAMES.get(workflow, ()))
     return sorted(
         name
         for name in environment
-        if name in FORWARDED_ENV_NAMES
-        or any(name.startswith(prefix) for prefix in FORWARDED_ENV_PREFIXES)
+        if name in allowed or name.startswith(FORWARDED_ENV_PREFIXES)
     )
 
 
@@ -480,6 +500,7 @@ def build_docker_command(
     uid: int,
     gid: int,
     environment: Mapping[str, str],
+    workflow: str = "run",
     cache_directory: Path | None = None,
     interactive: bool = False,
     environment_overrides: Mapping[str, str] | None = None,
@@ -508,7 +529,7 @@ def build_docker_command(
         "--env",
         f"npm_config_cache={npm_cache}",
     ]
-    for name in forwarded_environment_names(environment):
+    for name in forwarded_environment_names(environment, workflow=workflow):
         if name in suppressed_environment_names or name in overrides:
             continue
         command.extend(("--env", name))
@@ -1178,6 +1199,7 @@ def run_fast_checks(
             uid=uid,
             gid=gid,
             environment=environment,
+            workflow="check",
             cache_directory=cache_directory,
             environment_overrides={"FROST_SKIP_SUBMODULE_INIT": "1"},
             suppressed_environment_names=frozenset({"PYTEST_ADDOPTS"}),
@@ -1335,6 +1357,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         uid=uid,
         gid=gid,
         environment=os.environ,
+        workflow=args.workflow,
         cache_directory=cache_directory,
         interactive=args.workflow == "shell",
     )

@@ -3,9 +3,10 @@
 Two FP software methods serve as the vector implementations (`gemm_v` and
 `softmax_v`) of `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` in
 `vec_perf_bench`, and both beat scalar at VLEN 128, 256 and 512. The scalar
-functions (`gemm_s` and `softmax_s`) and the original symbol layout are
-unchanged; the replacement vector implementations live in `.vstr_early.fp`
-inside `.text.vdot_acc2`.
+functions (`gemm_s` and `softmax_s`) are shared with the companion.
+The vector implementations live in `.vstr_early.fp` inside `.text.vdot_acc2`.
+The shared timer refreshes the destination outside each measured interval
+and validates every sample before considering its time for the minimum.
 
 - **Four-row tiled GEMM (`gemm_f32_tile4`)**: tiles four rows of `C` together,
   reading each `B` slice once across four independent FMAs per `k` step while

@@ -39,6 +39,7 @@ from ci_sim_plan import (
     plan,
     registry_tests,
 )
+from ci_startup_plan import workflow_environment
 from ci_verilator import aperture_matrix, job_matrix
 from rvv_ci import matrix
 from test_native_sim import UNSEEDED_COCOTB_STRIP_ENV
@@ -851,25 +852,35 @@ def _workflow_job_threads(job: dict) -> str:
     return values[0]
 
 
+def test_verilator_random_start_includes_unit_shards() -> None:
+    """Every shard needs a power-up seed, even when its startup sweep is off."""
+    env = workflow_environment(yaml.safe_load(WORKFLOW.read_text()))
+    assert env["FROST_RANDOM_START"] == "1"
+    assert env["FROST_RANDOM_START_SEED"] == (
+        "${{ github.run_id }}-${{ github.job }}-"
+        "${{ matrix.mem_config }}-${{ matrix.shard.name }}"
+    )
+
+
 def _workflow_runtime_cases(
     jobs: dict, *, full: bool, toggle: bool, event: str, pa_width_sweep: bool
 ) -> Iterator[tuple[str, str, list[tuple[CocotbRunConfig, dict[str, str]]]]]:
     """Build each CI job's actual runtime environment from .github/workflows/ci.yml."""
     if full or toggle:
         threads = _workflow_job_threads(jobs["test-verilator"])
-        for index, row in enumerate(expand_matrix(job_matrix(coverage_only=toggle))):
+        for row in expand_matrix(job_matrix(coverage_only=toggle)):
             tier, shard = row["mem_config"], row["shard"]
+            seed = f"999-test-verilator-{tier}-{shard['name']}"
             unit = shard["name"].startswith("Unit Tests")
             covered = tier in shard["coverage"]
             env = {
                 "FROST_COCOTB_MEM_CONFIG": tier,
                 "FROST_REQUIRE_OPENOCD": "1",
-                "FROST_DDR_MODEL_SEED": f"999-test-verilator-{index}",
+                "FROST_DDR_MODEL_SEED": seed,
                 "FROST_STARTUP_SWEEP": "0" if unit else "1",
-                "FROST_STARTUP_SEED_BASE": f"999-test-verilator-{index}",
-                "FROST_RANDOM_START_SEED": ""
-                if unit
-                else f"999-test-verilator-{index}",
+                "FROST_STARTUP_SEED_BASE": seed,
+                "FROST_RANDOM_START": "1",
+                "FROST_RANDOM_START_SEED": seed,
                 "FROST_COVERAGE": str(int(covered)),
                 "FROST_COVERAGE_TOGGLE": str(int(unit or (toggle and covered))),
                 "FROST_VERILATOR_THREADS": threads,

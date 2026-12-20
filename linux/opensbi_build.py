@@ -52,8 +52,8 @@ LIBFDT_ASSUME_MASK = 0x7  # ASSUME_VALID_DTB | ASSUME_VALID_INPUT | ASSUME_LATES
 FW_TEXT_START = 0x8000_0000
 FW_JUMP_OFFSET = 0x20_0000
 
-# The ISA string the firmware is compiled for: GCC 12+ needs the explicit
-# Zicsr/Zifencei spelling, and OpenSBI's own code uses nothing beyond G+C.
+# GCC 12+ needs explicit Zicsr/Zifencei in the common firmware ISA. The
+# vector trap and Zicbom reboot paths use inline assembly on capable harts.
 PLATFORM_RISCV_ISA = "rv64imafdc_zicsr_zifencei"
 PLATFORM_RISCV_ABI = "lp64d"
 BUILD_STAMP = ".frost-build.json"

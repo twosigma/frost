@@ -13,7 +13,7 @@ EXTS ?= zicsr_zifencei_zba_zbb_zfh_zvfh_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknh
 MARCH := rv64imafdcv_$(EXTS)_zvl$(VLEN)b
 CFLAGS := -march=$(MARCH) -mabi=lp64d -mcmodel=medany -O2 -Wall -Wextra \
           -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie \
-          -fno-stack-protector -fno-asynchronous-unwind-tables -fno-tree-vectorize -fno-tree-slp-vectorize -ffp-contract=off -DVT_SPIKE \
+          -fno-stack-protector -fno-asynchronous-unwind-tables -fno-tree-vectorize -fno-tree-slp-vectorize -ffp-contract=off -DVT_SPIKE -DVEC_MAKE_VLEN=$(VLEN) \
           -I$(COMMON) $(EXTRA_CFLAGS)
 OUT := $(BUILD)/sw_vlen$(VLEN).elf
 all: $(OUT)

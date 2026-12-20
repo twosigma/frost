@@ -1,0 +1,144 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+/* Host model for the two patched emulators. Use OpenSBI's instruction
+ * decoders, replacing only the register, trap and memory interfaces. */
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <sbi/riscv_encoding.h>
+
+typedef unsigned long ulong;
+struct sbi_trap_regs { bool dirty; };
+struct sbi_trap_context { struct sbi_trap_regs regs; };
+struct sbi_trap_info { ulong cause, tval, tval2, tinst, gva; };
+static struct sbi_trap_info redirected;
+static ulong csrs[4096], ops, fault_at, mask_reads, mask_offset;
+#define csr_read(c) csrs[c]
+#define csr_write(c, v) (csrs[c] = (v))
+#define GET_RS1(i, r) 0UL
+#define GET_RS2(i, r) 1UL
+#define BIT(n) (1UL << (n))
+#define SET_VS_DIRTY(r) ((r)->dirty = true)
+
+static int sbi_trap_redirect(struct sbi_trap_regs *regs, struct sbi_trap_info *trap)
+{
+    redirected = *trap;
+    return 0;
+}
+
+static void vsetvl(ulong vl, ulong vtype)
+{
+    csrs[CSR_VL] = vl;
+    csrs[CSR_VTYPE] = vtype;
+    csrs[CSR_VSTART] = 0;
+}
+
+static void get_vreg(ulong vlenb, ulong reg, ulong pos, ulong size, uint8_t *bytes)
+{
+    if (!reg) {
+        assert(size <= 128 && pos + size <= vlenb);
+        assert(size == (vlenb < 128 ? vlenb : 128));
+        mask_offset = pos;
+        mask_reads++;
+    }
+    memset(bytes, 0xaa, size);
+    vsetvl(pos + size, 3);
+}
+
+static void set_vreg(ulong vlenb, ulong reg, ulong pos, ulong size, const uint8_t *bytes)
+{
+    assert(reg == 8 || reg == 16);
+    vsetvl(pos + size, 3);
+}
+
+static void access_memory(uint8_t *bytes, ulong addr, ulong len,
+                          struct sbi_trap_info *trap, ulong cause)
+{
+    if (mask_reads)
+        assert((addr / len) % 2 == 1);
+    *trap = (struct sbi_trap_info){ .cause = ops++ == fault_at ? cause : 0 };
+    memset(bytes, 0, len);
+}
+#define sbi_load_loop(...) access_memory(__VA_ARGS__, CAUSE_LOAD_PAGE_FAULT)
+#define sbi_store_loop(...) access_memory(__VA_ARGS__, CAUSE_STORE_PAGE_FAULT)
+
+#include "emulators.h"
+
+static struct sbi_trap_context ctx;
+static void init(ulong vlenb, ulong vl, ulong type, ulong start)
+{
+    ctx.regs.dirty = false;
+    ops = mask_reads = mask_offset = 0;
+    fault_at = ~0UL;
+    csrs[CSR_VLENB] = vlenb;
+    vsetvl(vl, type);
+    csrs[CSR_VSTART] = start;
+}
+
+int main(void)
+{
+    const ulong e32 = 2 << 3, vill = 1UL << 63;
+    for (int store = 0; store <= 1; store++) {
+        int (*emu)(ulong, struct sbi_trap_context *) =
+            store ? sbi_misaligned_v_st_emulator : sbi_misaligned_v_ld_emulator;
+        ulong masked = store ? 0x00056427 : 0x00056407; /* vse32/vle32 v8, (a0), v0.t */
+        ulong whole = store ? 0x22850827 : 0x22856807;  /* vs2r/vl2re32 v16, (a0) */
+
+        for (ulong n = 32; n <= 64; n *= 2) {
+            init(n, n / 4, e32, 0);
+            assert(emu(masked, &ctx) == 1);
+            assert(mask_reads == 1 && mask_offset == 0 && ops == n / 8);
+            assert(csrs[CSR_VL] == n / 4 && csrs[CSR_VTYPE] == e32);
+        }
+
+        /* Synthetic strided e8/m8 access across the 1024-bit chunk boundary. */
+        init(256, 1028, 3, 1022);
+        assert(emu(store ? 0x08050427 : 0x08050407, &ctx) == 1);
+        assert(mask_reads == 2 && mask_offset == 128 && ops == 3);
+
+        for (ulong start = 0; start <= 4; start += 2) {
+            init(32, start ? 2 : 0, e32, start);
+            assert(emu(masked, &ctx) == 1 && !ops && !mask_reads);
+            assert(!csrs[CSR_VSTART] && ctx.regs.dirty == (start != 0));
+        }
+        init(32, 3, e32, 0);
+        assert(emu(whole, &ctx) == 1 && ops == (store ? 64 : 16));
+        assert(csrs[CSR_VL] == 3 && csrs[CSR_VTYPE] == e32 && !csrs[CSR_VSTART]);
+
+        init(32, 3, e32, 0);
+        fault_at = 5;
+        assert(emu(whole, &ctx) == 0 && ops == 6);
+        assert(redirected.cause == (store ? CAUSE_STORE_PAGE_FAULT : CAUSE_LOAD_PAGE_FAULT));
+        assert(csrs[CSR_VL] == 3 && csrs[CSR_VTYPE] == e32 && csrs[CSR_VSTART] == 5);
+
+        init(32, 0, vill, 0);
+        assert(emu(whole, &ctx) == 1 && ops == (store ? 64 : 16));
+        assert(!csrs[CSR_VL] && csrs[CSR_VTYPE] == vill && !csrs[CSR_VSTART]);
+
+        init(32, 3, e32, 0);
+        ulong illegal = masked | BIT(28);
+        assert(emu(illegal, &ctx) == 0 && !ops);
+        assert(redirected.cause == CAUSE_ILLEGAL_INSTRUCTION && redirected.tval == illegal);
+        assert(!redirected.tval2 && !redirected.tinst && !redirected.gva);
+    }
+    init(32, 7, e32, 0);
+    fault_at = 3;
+    assert(sbi_misaligned_v_ld_emulator(0x03056407, &ctx) == 1); /* vle32ff */
+    assert(csrs[CSR_VL] == 3 && !csrs[CSR_VSTART] && ctx.regs.dirty);
+    return 0;
+}
