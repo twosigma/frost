@@ -19,12 +19,18 @@ import random
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge
+from cocotb.triggers import ClockCycles, FallingEdge
 
 from cocotb_tests.boundary import Bins, masks
 
-from .test_vec_engine import OPS, UNARY, Model, signed, check_reads
+from .test_vec_engine import (
+    OPS,
+    UNARY,
+    Model,
+    signed,
+    check_reads,
+    start_clock_in_reset,
+)
 
 # Mnemonic, funct6, operand class, unary selector (when present).
 SPECS: list[tuple[str, int, int, int | None]] = []
@@ -148,7 +154,7 @@ def check_operands(
         reads.append((vs1, bw, lm * bw / sew))
     if name.startswith("wmacc"):
         reads.append((vd, 2 * sew, 2 * lm))
-    elif name in {"macc", "madd", "nmsub", "nmsac"}:
+    elif name.startswith("dot") or name in {"macc", "madd", "nmsub", "nmsac"}:
         reads.append((vd, sew, lm))
     check_reads(vm, *reads)
 
@@ -254,6 +260,13 @@ def execute(
         elif name in {"aaddu", "aadd", "asubu", "asub"}:
             x, y = (a, b) if name.endswith("u") else (sa, sb)
             result = rounded(x - y if name.startswith("asub") else x + y, 1, rm)
+        elif name.startswith("dot"):
+            result = c
+            for j in range(0, 32, 8):
+                x, y = a >> j & 255, b >> j & 255
+                result += (signed(x, 8) if name[-2] == "s" else x) * (
+                    signed(y, 8) if name[-1] == "s" else y
+                )
         elif name == "smul":
             result = rounded(sa * sb, sew - 1, rm)
             clipped = min((1 << (sew - 1)) - 1, max(-(1 << (sew - 1)), result))
@@ -397,16 +410,21 @@ def execute(
     return sat
 
 
+async def reset_engine(dut: Any, cycles: int = 3) -> None:
+    """Hold reset through the requested rising edges before issuing work."""
+    start_clock_in_reset(dut, 10)
+    dut.i_valid.value = dut.i_xw_en.value = 0
+    await ClockCycles(dut.i_clk, cycles)
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+
+
 @cocotb.test()
 async def whole_register_bursts(dut: Any) -> None:
     """Check the effective length, first byte, reservations and consecutive writes."""
     vlen = len(dut.i_xw_data)
     rng = random.Random(0xC0F0 + vlen)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_valid.value = dut.i_xw_en.value = 0
-    dut.i_rst.value = 1
-    await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut, cycles=1)
     full = (1 << (vlen // 8)) - 1
     dut.i_xw_be.value = full
     for nr in (1, 2, 4, 8):
@@ -485,30 +503,35 @@ async def continuous_integer_beats(dut: Any) -> None:
     vlen = len(dut.i_xw_data)
     rng = random.Random(0xC017 + vlen)
     model = Model(vlen)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_rst.value = 1
-    dut.i_valid.value = dut.i_xw_en.value = 0
     dut.i_xw_be.value = (1 << (vlen // 8)) - 1
-    await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut, cycles=1)
     forms = [
         spec
         for spec in SPECS
         if spec[0].startswith(("mul", "wmul", "wmacc", "red", "wred"))
         or spec[0] in {"macc", "madd", "nmsac", "nmsub"}
     ]
-    assert len(forms) == 39
+    # Unsigned-by-signed vv uses signed-by-unsigned with reversed inputs.
+    for f3 in (2, 6):
+        forms.extend(
+            (name, code, f3, None)
+            for name, code in (("dotuu", 0x28), ("dotsu", 0x2A), ("dotss", 0x2C))
+        )
+    forms.append(("dotus", 0x2E, 6, None))
+    assert len(forms) == 46
     checked = 0
     for name, f6, f3, _ in forms:
         red = name.startswith(("red", "wred"))
         wide = name.startswith("w")
         for sew in (8, 16, 32, 64):
+            if name.startswith("dot") and sew != 32:
+                continue
             if wide and sew == 64:
                 continue
             per_reg = vlen // sew
             per_beat = 64 // sew
             size = sew // 8 * (2 if wide else 1)
-            for code in (5, 6, 7, 0, 2, 3):
+            for code in (5, 6, 7, 0, 1, 2, 3):
                 lm = 2 ** (code if code < 4 else code - 8)
                 if sew > 64 * lm or (wide and not red and lm > 4):
                     continue
@@ -532,6 +555,8 @@ async def continuous_integer_beats(dut: Any) -> None:
                             vs2 = vd + int(lm)
                     if mode == 3 and red:
                         vd = vs2
+                    if name.startswith("dot") and mode == 3 and f3 == 2:
+                        vs1 = vd
                     check_operands(name, f3, f6, None, vm, vd, vs1, vs2, sew, lm)
                     model.regs = [rng.getrandbits(vlen) for _ in range(32)]
                     if mode == 1:
@@ -637,12 +662,8 @@ async def mixed_width_groups(dut: Any) -> None:
     vlen = len(dut.i_xw_data)
     rng = random.Random(0xD0B1E + vlen)
     model = Model(vlen)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_rst.value = 1
-    dut.i_valid.value = dut.i_xw_en.value = 0
     dut.i_xw_be.value = (1 << (vlen // 8)) - 1
-    await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut, cycles=1)
     forms = [
         spec for spec in SPECS if spec[0].startswith(("wadd", "wsub", "wsll", "nsr"))
     ]
@@ -777,14 +798,8 @@ async def integer_families(dut: Any) -> None:
     rng = random.Random(0x5A17)
     vlen = len(dut.i_xw_data)
     model = Model(vlen)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_rst.value = 1
-    dut.i_valid.value = 0
-    dut.i_xw_en.value = 0
     dut.i_xr_addr.value = 0
-    for _ in range(3):
-        await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut)
     cases = [
         (spec, w, rm, False)
         for spec in SPECS
@@ -1085,16 +1100,10 @@ def zvkt_arithmetic_forms() -> list[tuple[str, int, int]]:
 async def zvkt_arithmetic_latency(dut: Any) -> None:
     """Compare execution times for opposite operands at the same vector configuration."""
     vlen = len(dut.i_xw_data)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_rst.value = 1
-    dut.i_valid.value = 0
-    dut.i_xw_en.value = 0
     dut.i_xr_addr.value = 0
     dut.i_frm.value = 0
     dut.i_vxrm.value = 0
-    for _ in range(3):
-        await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut)
     dut.i_vlmul.value = 0
     dut.i_vl.value = 2
     dut.i_vstart.value = 0
@@ -1166,9 +1175,7 @@ async def packed_mask_logic(dut: Any) -> None:
             (op, rng.randrange(vlen + 1), rng.randrange(vlen + 1)) for _ in range(64)
         )
     rng.shuffle(cases)
-    Clock(dut.i_clk, 10, unit="ns").start()
     for sig in (
-        "i_valid",
         "i_insn",
         "i_vsew",
         "i_vlmul",
@@ -1177,16 +1184,12 @@ async def packed_mask_logic(dut: Any) -> None:
         "i_rs1",
         "i_vxrm",
         "i_xr_addr",
-        "i_xw_en",
         "i_xw_addr",
         "i_xw_data",
         "i_xw_be",
     ):
         getattr(dut, sig).value = 0
-    dut.i_rst.value = 1
-    for _ in range(3):
-        await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut)
     # Keep every register image so writes outside the destination are visible.
     regs = [rng.getrandbits(vlen) for _ in range(32)]
     for reg, value in enumerate(regs):
@@ -1303,13 +1306,8 @@ def fixed_inputs(name: str, sew: int, count: int) -> list[int]:
 
 async def start_integer(dut: Any) -> None:
     """Reset the serial engine and enable full register initialization."""
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_rst.value = 1
-    dut.i_valid.value = dut.i_xw_en.value = 0
     dut.i_xw_be.value = (1 << (len(dut.i_xw_data) // 8)) - 1
-    for _ in range(3):
-        await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut)
 
 
 async def check_boundary(

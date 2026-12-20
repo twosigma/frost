@@ -1,0 +1,86 @@
+[tasks]
+overlap_array_prove arr safety
+overlap_array_cover arr reach
+overlap_bytes_bmc arr bytes
+overlap_l1d_prove ctrl safety
+overlap_l1d_cover ctrl reach
+overlap_trace_bmc ctrl trace
+
+[options]
+safety: mode prove
+reach: mode cover
+bytes: mode bmc
+trace: mode bmc
+arr: depth 12
+overlap_l1d_prove: depth 5
+overlap_l1d_cover: depth 36
+overlap_trace_bmc: depth 36
+timeout 600
+~reach: aigsmt boolector
+
+[engines]
+overlap_array_prove: abc pdr
+overlap_l1d_prove: smtbmc boolector
+reach: smtbmc boolector
+bytes: abc bmc3
+trace: smtbmc boolector
+
+[script]
+# The one-way byte check retains the full symbolic row and tag model. Use
+# four physical ways and the production replacement policy for the interlock.
+arr: read -formal -sv -D WRITE_OVERLAP_PROOF sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+bytes: chparam -set CACHE_BYTES 64 -set WAYS 1 -set HIT_PORT 1 -set WRITE_OVERLAP 1 coherence_array
+overlap_array_prove: chparam -set CACHE_BYTES 256 -set WAYS 4 -set HIT_PORT 1 -set BIMODAL_INSERT 1 -set WRITE_OVERLAP 1 coherence_array
+overlap_array_cover: chparam -set CACHE_BYTES 256 -set WAYS 4 -set HIT_PORT 1 -set BIMODAL_INSERT 1 -set WRITE_OVERLAP 1 coherence_array
+arr: hierarchy -check -top coherence_array
+ctrl: read -sv cache_perf_pkg.sv coherence_pkg.sv
+ctrl: read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+ctrl: read -sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv
+overlap_l1d_prove: read -formal -sv -D WRITE_OVERLAP_PROOF coherence_read_payload.sv coherence_l1d.sv
+overlap_l1d_cover: read -formal -sv -D WRITE_OVERLAP_PROOF -D WRITE_OVERLAP_TRACE coherence_read_payload.sv coherence_l1d.sv
+overlap_trace_bmc: read -formal -sv -D WRITE_OVERLAP_PROOF -D WRITE_OVERLAP_TRACE coherence_read_payload.sv coherence_l1d.sv
+ctrl: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 -set STORE_RECORDS 4 -set WRITE_OVERLAP 1 coherence_l1d
+ctrl: hierarchy -check -top coherence_l1d
+script free_undefined.ys
+arr: prep -top coherence_array -flatten
+ctrl: prep -top coherence_l1d -flatten
+overlap_array_prove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_write_* %d
+ctrl: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_tail_* %d
+overlap_array_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_write_* %d
+overlap_l1d_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_tail_* %d
+~reach: chformal -cover -remove
+reach: chformal -assert -remove
+overlap_array_prove: select -assert-count 10 t:$check r:FLAVOR=assert %i
+overlap_array_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
+bytes: select -assert-count 32 t:$check r:FLAVOR=assert %i
+overlap_l1d_prove: select -assert-count 13 t:$check r:FLAVOR=assert %i
+trace: select -assert-count 13 t:$check r:FLAVOR=assert %i
+overlap_l1d_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+memory_map -keepdc
+opt -keepdc
+overlap_array_prove: techmap
+overlap_array_prove: opt -fast -keepdc
+overlap_array_prove: setundef -anyseq
+opt_clean
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys

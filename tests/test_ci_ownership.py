@@ -60,6 +60,10 @@ LOCAL = {
     "Directed X3 cached-memory profile checks with coherent DMA": [
         "rva23_cached_memory"
     ],
+    "Every DMA delay and vector order for L0-updating cached stores": [
+        "l0_cached_store_race",
+        "l0_cached_store_vector",
+    ],
     "Directed X3 DDR translation, retry and pointer masking": [
         "rv64ssvnapot_ddr",
         "vm_retry_test",
@@ -114,6 +118,10 @@ LOCAL = {
             state stride uncached_grant uncached vsetvl vstart_irq vstart_reload
             vtype_handoff""".split()
         for width in (128, 512)
+    ],
+    "Draft packed dot instructions with default and disabled decode": [
+        "vec_dot4_v256",
+        "vec_dot4_disabled_v256",
     ],
     "Vector bring-up, performance and unsplit crypto cases": [
         "vec_crypto_exec_test_v512",

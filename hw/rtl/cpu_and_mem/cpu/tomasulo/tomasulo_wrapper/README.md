@@ -65,6 +65,7 @@ adapter wiring.
 | `MEM_RESPONSE_ERRORS` | 0 | Enable memory response errors in the LQ, precise uncached stores in the SQ (`PRECISE_UNCACHED`), and uncached L0 bypass (`CACHE_UNCACHED_DATA=0`); `cpu_ooo` passes `VARIABLE_UNCACHED` |
 | `L0_CACHE_DEPTH` | 128 (`riscv_pkg::LqL0Depth`) | LQ L0 entries; FROST passes 512 with Normal read caching |
 | `L0_STORE_DEFER` | 0 | Deferred LQ L0 store write (load queue README, L0 cache); FROST sets it with Normal read caching |
+| `ENABLE_L0_CACHED_STORE_UPDATE` | 1 (`riscv_pkg::NormalL0CachedStoreUpdate`) | With `CACHE_NORMAL_MEMORY`, a plain cached store (not SC, `cbo.zero`, NC or IO) updates a matching L0 dword or allocates a full one at its router write, except during a coherent cut hold; see the [load queue](../load_queue/README.md#cached-stores). 0 clears the dword |
 | `CACHED_TIER_EN` | 1 | Pass the hart's cached-tier availability to the load queue for its DDR access check |
 | `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, `0x4000_0000` | Cached (DDR) region, for LQ and SQ tier tagging |
 | `PERF_COUNTERS` | 1 | 0 leaves out `tomasulo_perf_counters`; `o_perf_counter_data` then reads zero |

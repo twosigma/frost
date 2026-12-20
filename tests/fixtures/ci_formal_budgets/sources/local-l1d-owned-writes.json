@@ -1,0 +1,5 @@
+{
+  "local-l1d-owned-writes": {
+    "description": "Commit 1bf8b08775f8cc1701bb6c698da1f4783ddfb122, frost image-0ec448bc3ce33132f11a9e344232e158602e1968c05b132a91e868a08daac812. The one-way and four-way three-endpoint ownership tasks each prove the pending write invariant with their existing 31 assertions. Seconds cover one full pytest -q -m formal -rA invocation per node in a fresh container, timed with monotonic_ns and rounded up to milliseconds. The peak is the container memory.peak reading after pytest exits."
+  }
+}

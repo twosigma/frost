@@ -771,7 +771,7 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         "autoname",
         "autoname",
         pos_arity="1",
-        pos_pattern=re.compile(r"t:\$anyseq"),
+        pos_pattern=re.compile(r"(?:t:\$anyseq|n:\$\*coherence_read_flags\.sv\*)"),
         rejected_reason="public free-cell names decide which values equiv_make pairs",
         transition="act",
         log_kind="pass",

@@ -351,7 +351,7 @@ class StoreBurstWatch:
         pop = self.install == self.edge
         assert int(c.store_pop.value) == pop, (self.edge, self.install, self.records)
         if pop:
-            assert int(array.o_update_ready.value)
+            assert int(array.o_update_done.value)
             self.hits["installed_beats"] += self.records.popleft().count
             self.hits["install"] += 1
             self.head = (self.head + 1) % self.capacity
@@ -368,7 +368,8 @@ class StoreBurstWatch:
             assert int(array.i_update_addr.value) == head.address
             assert int(array.i_update_mask.value) & head.mask == head.mask
             assert int(array.i_update_data.value) & expanded(head.mask) == head.data
-            # The L1D array has one data-write stage, then reports idle.
+            # A masked write completes two edges after acceptance.
+            # With overlap the array blocks another write through that edge.
             self.install = self.edge + 2
         combined = False
         if beat:
