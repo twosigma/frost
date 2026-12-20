@@ -330,7 +330,7 @@ async def test_mixed_formats(dut: Any) -> None:
         (4, 3, 3, 3, 0, (1 << 53) + 1, 0, 0x4340000000000000, 1),
         (4, 3, 3, 3, 0, 1 << 63, 0, 0xC3E0000000000000, 0),
     ]
-    pending = {}
+    pending: dict[int, tuple[int, int]] = {}
     cycle = 0
     for kind, aw, bw, dw, rm, a, b, expected, flags in vectors:
         for pin, value in {

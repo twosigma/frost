@@ -3965,7 +3965,8 @@ static void special_cases(void)
             VT_EQ(VT_CSR_READ(fflags), 8, "integer insert flags");
             setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
             for (unsigned i = 0; i < IMAGE_WORDS; i++)
-                VT_EQ(extract(16), !i && !start && vl ? 0x1234 : 0xaaaaaaaaaaaaaaaaull,
+                VT_EQ(extract(16),
+                      !i && !start && vl ? 0x1234 : 0xaaaaaaaaaaaaaaaaull,
                       "integer insert destination and tail");
         }
     }
