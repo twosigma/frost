@@ -360,12 +360,12 @@ dot_i32_scalar_asm:
     .size   dot_i32_scalar_asm, . - dot_i32_scalar_asm
 
 // int64_t dot_i32_rvv_vwmacc(const int32_t *a, const int32_t *b, size_t n)
-// Accumulates widening products across strips with vwmacc.vv (tu, ma),
-// then one final e64 vredsum.vs and vmv.x.s.
+// Clear and reduce all e64,m2 lanes regardless of entry VL or final strip
+// length. The e32,m1 MAC leaves earlier partial sums above a short tail intact.
     .globl  dot_i32_rvv_vwmacc
     .type   dot_i32_rvv_vwmacc, @function
 dot_i32_rvv_vwmacc:
-    vsetvli zero, zero, e64, m2, ta, ma
+    vsetvli t0, zero, e64, m2, ta, ma
     vmv.v.i v4, 0
 1:  beqz    a2, 2f
     vsetvli t0, a2, e32, m1, tu, ma
@@ -377,7 +377,7 @@ dot_i32_rvv_vwmacc:
     add     a1, a1, t1
     sub     a2, a2, t0
     j       1b
-2:  vsetvli zero, zero, e64, m2, ta, ma
+2:  vsetvli t0, zero, e64, m2, ta, ma
     vmv.s.x v31, zero
     vredsum.vs v31, v4, v31
     vmv.x.s a0, v31
