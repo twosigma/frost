@@ -3070,8 +3070,8 @@ String correctness runs in regular CI as `vec_string_<part>_v128`,
 `sw/apps/vec_string` routines without copying their implementation. The
 [string partition table](fixtures/vector_string_shards.json) selects a routine,
 length range and, for the dense prefix comparisons, source and direction.
-Each entry uses 4 simulator threads, capped to the available cores, and
-prints its section cycles, check count, case count and case signature.
+Each entry runs with one simulator thread and prints its section cycles,
+check count, case count and case signature.
 Case-local input seeds make a case identical in the combined reference sweep
 and in an independently built piece. `test_string_shards_preserve_every_case`
 runs both forms on Spike and requires an exact partition without duplicates.
@@ -3122,63 +3122,33 @@ which covers that download.
 | Page-crossing destinations | 2 | 2,060,000 | 1380 |
 | Callable entries and dispatch | 7 | 4,390,000 | 840 |
 
-Every piece runs at VLEN 128, 256 and 512. The job table sums the allowances
-for all three widths; every row reserves another 600 seconds and remains
-below 80% of its timeout. The setup allowance includes the capped startup
-checks. These are regular jobs with coverage collection disabled.
+The 15 BRAM jobs run all 446 pieces at VLEN 128, 256 and 512, for 1,338
+cases with coverage collection disabled. Each job runs four workers. The
+planner takes pieces in decreasing order of allowance and puts all three
+widths in the first job that fits. It applies the 1.15 contention factor
+to each case and caps the four-worker bound at 9,300 seconds. Including
+setup, each plan fits within 10,000 seconds.
 
-| CI job | Pieces | All-width case allowance (s) | Startup reserve (s) | Timeout (min) |
+Each job shares one startup and DDR seed base across its cases. The startup
+sweep runs 18 samples plus assertion controls for each of the three models.
+
+| CI job | Pieces | Parallel execution plan (s) | Setup seconds | Timeout (min) |
 |---|---:|---:|---:|---:|
-| Vector strings 001 | 2 | 9,090 | 600 | 300 |
-| Vector strings 002 | 3 | 9,270 | 600 | 300 |
-| Vector strings 003 | 2 | 9,270 | 600 | 300 |
-| Vector strings 004 | 3 | 9,270 | 600 | 300 |
-| Vector strings 005 | 3 | 9,270 | 600 | 300 |
-| Vector strings 006 | 3 | 9,090 | 600 | 300 |
-| Vector strings 007 | 4 | 9,270 | 600 | 300 |
-| Vector strings 008 | 4 | 9,270 | 600 | 300 |
-| Vector strings 009 | 4 | 9,270 | 600 | 300 |
-| Vector strings 010 | 4 | 9,270 | 600 | 300 |
-| Vector strings 011 | 4 | 9,270 | 600 | 300 |
-| Vector strings 012 | 5 | 9,270 | 600 | 300 |
-| Vector strings 013 | 5 | 9,270 | 600 | 300 |
-| Vector strings 014 | 5 | 9,270 | 600 | 300 |
-| Vector strings 015 | 5 | 9,270 | 600 | 300 |
-| Vector strings 016 | 6 | 9,270 | 600 | 300 |
-| Vector strings 017 | 6 | 9,270 | 600 | 300 |
-| Vector strings 018 | 6 | 9,270 | 600 | 300 |
-| Vector strings 019 | 6 | 9,180 | 600 | 300 |
-| Vector strings 020 | 7 | 9,270 | 600 | 300 |
-| Vector strings 021 | 7 | 9,270 | 600 | 300 |
-| Vector strings 022 | 7 | 9,270 | 600 | 300 |
-| Vector strings 023 | 8 | 9,270 | 600 | 300 |
-| Vector strings 024 | 8 | 9,270 | 600 | 300 |
-| Vector strings 025 | 8 | 9,270 | 600 | 300 |
-| Vector strings 026 | 8 | 9,270 | 600 | 300 |
-| Vector strings 027 | 9 | 9,270 | 600 | 300 |
-| Vector strings 028 | 9 | 9,270 | 600 | 300 |
-| Vector strings 029 | 9 | 9,270 | 600 | 300 |
-| Vector strings 030 | 10 | 9,270 | 600 | 300 |
-| Vector strings 031 | 10 | 9,270 | 600 | 300 |
-| Vector strings 032 | 10 | 9,000 | 600 | 300 |
-| Vector strings 033 | 10 | 9,000 | 600 | 300 |
-| Vector strings 034 | 10 | 9,000 | 600 | 300 |
-| Vector strings 035 | 11 | 9,270 | 600 | 300 |
-| Vector strings 036 | 12 | 9,270 | 600 | 300 |
-| Vector strings 037 | 12 | 9,270 | 600 | 300 |
-| Vector strings 038 | 12 | 9,270 | 600 | 300 |
-| Vector strings 039 | 13 | 9,270 | 600 | 300 |
-| Vector strings 040 | 13 | 9,270 | 600 | 300 |
-| Vector strings 041 | 13 | 9,270 | 600 | 300 |
-| Vector strings 042 | 15 | 9,270 | 600 | 300 |
-| Vector strings 043 | 15 | 9,270 | 600 | 300 |
-| Vector strings 044 | 16 | 9,000 | 600 | 300 |
-| Vector strings 045 | 17 | 9,180 | 600 | 300 |
-| Vector strings 046 | 17 | 9,180 | 600 | 300 |
-| Vector strings 047 | 20 | 9,000 | 600 | 300 |
-| Vector strings 048 | 20 | 9,000 | 600 | 300 |
-| Vector strings 049 | 22 | 9,090 | 600 | 300 |
-| Vector strings 050 | 8 | 2,880 | 600 | 300 |
+| Vector strings 001 | 6 | 9,289 | 600 | 300 |
+| Vector strings 002 | 9 | 9,289 | 600 | 300 |
+| Vector strings 003 | 11 | 9,289 | 600 | 300 |
+| Vector strings 004 | 14 | 9,289 | 600 | 300 |
+| Vector strings 005 | 17 | 9,289 | 600 | 300 |
+| Vector strings 006 | 20 | 9,289 | 600 | 300 |
+| Vector strings 007 | 23 | 9,289 | 600 | 300 |
+| Vector strings 008 | 26 | 9,289 | 600 | 300 |
+| Vector strings 009 | 30 | 9,289 | 600 | 300 |
+| Vector strings 010 | 34 | 9,289 | 600 | 300 |
+| Vector strings 011 | 37 | 9,289 | 600 | 300 |
+| Vector strings 012 | 41 | 9,211 | 600 | 300 |
+| Vector strings 013 | 48 | 9,289 | 600 | 300 |
+| Vector strings 014 | 60 | 9,289 | 600 | 300 |
+| Vector strings 015 | 70 | 8,564 | 600 | 300 |
 
 <!-- /vector-string-ci-table -->
 
@@ -6211,14 +6181,17 @@ shards run up to four independent cases concurrently via `tests/ci_parallel.py`
 in isolated worker directories with a shared local model cache and serialized
 full-SoC Verilator builds, and `tests/ci_verilator.py` orders matrix entries
 longest-first by median hosted duration, with the planned wall time for a job that
-has none recorded. Each job runs its own random-start sweep with one fixed allocation, so shards are not merged to save setup: a merged job would run fewer startup samples per build configuration (`tests/test_ci_job_order.py` checks this). Each real-program job has a four-hour
-timeout, including setup and coverage uploads, unless its shard sets
-`timeout_minutes`. Size the timeout at 1.8 times the planned parallel wall
+has none recorded. Each job shares a fixed random-start allocation across its
+build configurations. `tests/test_ci_job_order.py` checks each program's
+startup sample floor. Each real-program job has a four-hour timeout,
+including setup and coverage uploads, unless its shard sets `timeout_minutes`.
+Size the timeout at 1.8 times the planned parallel wall
 time (with every local measurement retaining at least 2.2 times its measured
 4-CPU parallel duration), rounded up to whole minutes. The real-program ceiling
-is 300 minutes. CoreMark-PRO nnet, Vector crypto interrupts, Vector profile checks and
-both OpenSBI smoke variants use that ceiling. `debug_openocd_test` runs alone
-in its own 1-worker shard (`Debug and UART, OpenOCD and GDB`, 240-minute default
+is 300 minutes. CoreMark-PRO nnet, Vector crypto interrupts, Vector profile
+checks, Vector strings and both OpenSBI smoke variants use that ceiling.
+`debug_openocd_test` runs alone in its own 1-worker shard
+(`Debug and UART, OpenOCD and GDB`, 240-minute default
 timeout) so OpenOCD and GDB retain full runner headroom for the 1800-second
 real-time GDB session limit, while the remaining 12 Debug and UART tests run at
 four workers under the 240-minute default. Debug program buffer runs
@@ -6722,8 +6695,8 @@ The Cocotb and formal matrices each admit up to 20 jobs, ordered longest
 first by measured or estimated hosted duration.
 `tests/fixtures/ci_hosted_job_seconds.json` records successful hosted Cocotb
 durations, using the rounded-up median when several runs are sampled.
-The three BRAM fetch jobs and Unit Tests F, G and H use projected durations until
-measured separately.
+The three BRAM fetch jobs, Vector strings and Unit Tests F, G and H use
+projected durations until measured separately.
 Formal jobs use the cold task plan including setup, rounded up to whole seconds.
 A job with the same selection and worker count as the reference matrix uses
 the larger of that value and its reference duration. The `estimated` entries
