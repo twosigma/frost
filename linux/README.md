@@ -106,7 +106,21 @@ a 1G NIC and flash boot registers.
 | `[0x8000_0000, +DDR size)` | Cached DDR. The DTB advertises the board's DDR size: 1 GiB on X3, 2 GiB on VCU118. |
 
 SYSRESET and debug `ndmreset` preserve BRAM and DDR while discarding dirty
-cache lines. The JTAG and simulation shim consumes a word in data BRAM before
+cache lines. Before an SBI reboot on a Zicbom hart, OpenSBI cleans the first
+`reg` range of up to eight enabled `/reserved-memory` children marked
+`frost,persist-on-reset` or compatible with `ramoops`. The firmware saves
+the ranges at boot, checks that they fit in DDR, and uses the CPU's
+`riscv,cbom-block-size` to clean every overlapping block. Direct SYSRESET
+stores and debug resets bypass this step.
+
+The optional `frost,flush-l2-bytes` cell on `syscon-reboot` specifies the
+four-way L2 capacity in bytes. It requests an additional eviction pass over
+twice that capacity, starting 1 MiB above the DDR base. OpenSBI skips the
+pass if the firmware exceeds that first MiB or the sweep would exceed DDR.
+The default trees omit this pass. Use explicit reserved ranges for data
+that must reach DDR.
+
+The JTAG and simulation shim consumes a word in data BRAM before
 entering OpenSBI. A reset without a fresh preload returns to that shim,
 which prints `Reload BRAM and DDR` on the native UART and stops. This protects
 against reusing OpenSBI boot state in `.data`. Always reload both images
