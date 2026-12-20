@@ -18,10 +18,11 @@
 // Compare a single owned result, including the precision-only rounding at
 // the normal boundary. Kind 0..5 = F2I, I2F, F2F, div/root, estimate, scalar.
 module fp_leaf_ieee_equiv_formal #(
-    parameter int K  = 0,
-    parameter int W  = 32,
+    parameter int K = 0,
+    parameter int W = 32,
     parameter int IW = 32,
-    parameter int DW = 64
+    parameter int DW = 64,
+    parameter bit COVER_MODE = 0
 ) (
     input logic clk,
     input logic [63:0] x,
@@ -32,6 +33,15 @@ module fp_leaf_ieee_equiv_formal #(
 );
   localparam int E = W == 16 ? 5 : W == 32 ? 8 : 11;
   localparam int F = W - 1 - E, B = (1 << (E - 1)) - 1;
+  // For the scalar divide witnesses use 1/1, 1/3 and min-normal/3
+  // to exercise exact, inexact, and tiny inexact writeback.
+  if (COVER_MODE && K == 5 && W == 64) begin : g_examples
+    always @(posedge clk) begin
+      assume (x == 64'h3ff0000000000000 || x == 64'h0010000000000000);
+      assume (y == 64'h3ff0000000000000 || y == 64'h4008000000000000);
+      assume (rm == 0);
+    end
+  end
   localparam int D = K == 2 ? DW : W;
   localparam int DE = D == 16 ? 5 : D == 32 ? 8 : 11;
   localparam int DF = D - 1 - DE, DB = (1 << (DE - 1)) - 1;

@@ -13,7 +13,8 @@ timeout 2400
 smtbmc boolector
 
 [script]
-read_slang --single-unit --top vec_ghash_karatsuba_equiv_formal -DSYNTHESIS vec_clmul_lane.sv vec_ghash_shared.sv vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv vec_ghash_karatsuba_equiv_formal.sv
+prove: read_slang --single-unit --top vec_ghash_karatsuba_equiv_formal -DSYNTHESIS vec_clmul_lane.sv vec_ghash_shared.sv vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv vec_ghash_karatsuba_equiv_formal.sv
+cover: read_slang --single-unit --top vec_ghash_karatsuba_equiv_formal -GCOVER_MODE=1 -DSYNTHESIS vec_clmul_lane.sv vec_ghash_shared.sv vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv vec_ghash_karatsuba_equiv_formal.sv
 hierarchy -top vec_ghash_karatsuba_equiv_formal
 script free_undefined.ys
 prep -top vec_ghash_karatsuba_equiv_formal -flatten

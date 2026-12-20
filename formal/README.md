@@ -3995,8 +3995,10 @@ For cover tasks only, the mask checker offers an uninterrupted VLEN-long
 stream of ID or IOTA operations and leaves subsequent reseeding free. The
 divider offers operand pairs covering specials, unequal significands, exact
 and inexact roots, gradual underflow and a tie rounding to the smallest
-normal. Each witness must still traverse the production RTL. Neither
-stimulus restriction applies to the corresponding induction task.
+normal. The scalar double-precision divide cover uses exact, inexact and
+tiny inexact quotients. GHASH uses a zero group and the carry-less lane
+uses high bits to reach bit 126. Each witness must still traverse the
+production RTL. These stimulus choices apply only to the cover tasks.
 
 The scalar divider and AES proofs use two induction frames. The divider
 checks the phase-specific age and quotient countdown, all stored multiples,

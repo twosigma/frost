@@ -14,7 +14,9 @@
  *    limitations under the License.
  */
 
-module vec_ghash_karatsuba_equiv_formal (
+module vec_ghash_karatsuba_equiv_formal #(
+    parameter bit COVER_MODE = 0
+) (
     input logic i_clk,
     i_rst,
     i_valid,
@@ -27,6 +29,14 @@ module vec_ghash_karatsuba_equiv_formal (
     i_vs1,
     i_vs2
 );
+  // Only the cover task selects operands. The top bits exercise
+  // product bit 126, and a zero multiplier witnesses a zero group.
+  if (COVER_MODE) begin : g_examples
+    always @(posedge i_clk) begin
+      assume (i_a == 64'h8000000000000000 && i_b == 64'h8000000000000000);
+      assume (i_vs2 == 0 && i_vd == 0 && i_vs1 == 0);
+    end
+  end
   logic seen = 0, killed = 0;
   logic [2:0] due, filled = 0;
   logic [191:0] r, y;
