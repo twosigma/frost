@@ -63,8 +63,8 @@ module coherence_home_harness #(
         demand.opcode = number_q == 0 ? coherence_pkg::GetS : coherence_pkg::GetMZero;
       end else if (number_q == 8) begin
         demand.opcode = coherence_pkg::Prefetch;
-        demand.q.src = 3;
-        demand.mask = '0;
+        demand.q.src  = 3;
+        demand.mask   = '0;
       end else demand.wdata = '1;
     end
     mem_ready = !WB4 || !mem_write || write_stalled_q;
