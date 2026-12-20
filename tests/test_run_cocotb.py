@@ -3394,8 +3394,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="perf_off_test",
         nic_mac_clocks=False,
         description=(
-            "Profiling CSRs read zero with counters disabled; cycle and instret still "
-            "count"
+            "With profiling disabled, misa.X is clear, profiling CSRs read zero, "
+            "writes to read-only CSRs trap precisely, and cycle and instret count"
         ),
     ),
     "hpm_perf_event_test": CocotbRunConfig(
