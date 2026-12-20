@@ -63,10 +63,8 @@ def test_every_formal_task_has_a_key() -> None:
     }
     assert set(registry.tasks) == expected
     assert set(registry.define_inputs) == {
-        f"{task.target}:{task.task}" for task in registry.tasks.values()
-    } | {
         f"{target.name}:{task}"
-        for target in test_run_formal.LOCAL_FORMAL_TARGETS
+        for target in test_run_formal.all_formal_targets()
         for task in target.tasks
     }
     cache = ci_reuse.FileCache()
@@ -711,6 +709,8 @@ def test_decision_reuses_only_valid_markers(
         ("25", "15", "prove"),  # a count that went back
         ("25", "23", "prove"),  # a count that went back within a block
         ("0", "0", "prove"),  # a count of 0 reuses nothing
+        ("0", "1", "reuse"),  # the first run saved a fresh pass
+        ("0", "1@2", "prove"),  # only the same lifetime can use it
         ("3", "0", "prove"),
         ("20", "20", "prove"),  # a rerun of a block's first run
         ("12", "15@2", "prove"),  # a count that started again, at run 2
@@ -1002,7 +1002,7 @@ def test_synthesis_hook_marks_passes_and_skips_them(
 
 
 def test_linux_cache_excludes_firmware_outputs() -> None:
-    """Linux cache restore keys can reuse downloads and ccache, never firmware."""
+    """Cache downloads and package objects by build inputs, never firmware."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     steps = workflow["jobs"]["build-frost-linux-mmu"]["steps"]
     caches = [
@@ -1015,6 +1015,15 @@ def test_linux_cache_excludes_firmware_outputs() -> None:
         "linux/ccache",
         "linux/debian-kernel/dl",
     }
+    ccache = next(cache for cache in caches if cache["path"] == "linux/ccache")
+    revision = next(step for step in steps if step.get("id") == "br2-key")
+    assert "HEAD:linux/buildroot" in revision["run"]
+    prefix = "br2-ccache-mmu-${{ steps.br2-key.outputs.revision }}-"
+    assert (
+        ccache["key"]
+        == prefix + "${{ hashFiles('Dockerfile', 'linux/buildroot-external/**') }}"
+    )
+    assert ccache["restore-keys"].splitlines() == [prefix, "br2-ccache-mmu-"]
 
 
 def test_collection_output_is_checked() -> None:
@@ -1223,12 +1232,11 @@ def test_reuse_off_when_the_count_could_not_be_kept(
     """
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
-    assert "steps.count.outcome" in jobs["gate"]["outputs"]["reuse"]
-    assert (
-        "steps.restore-count.outputs.cache-matched-key"
-        in (jobs["gate"]["outputs"]["reuse"])
-    )
-    assert "steps.check-count.outputs.cache-hit" in jobs["gate"]["outputs"]["reuse"]
+    reuse = jobs["gate"]["outputs"]["reuse"]
+    assert "steps.restore-count.outcome == 'success'" in reuse
+    assert "cache-matched-key" not in reuse  # A successful cold lookup can save passes.
+    assert "steps.count.outcome == 'success'" in reuse
+    assert "steps.check-count.outputs.cache-hit == 'true'" in reuse
     for name in ("test-formal", "test-synthesis", "test-pa-synthesis-width"):
         assert (
             "needs.gate.outputs.reuse == 'true'" in jobs[name]["env"]["FROST_REUSE_DIR"]

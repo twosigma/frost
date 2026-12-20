@@ -1163,6 +1163,37 @@ def test_directed_unit_regressions_keep_coverage_and_measured_allowances() -> No
             assert peak is not None and 0 < observed_peak <= peak, (mode, case)
 
 
+@pytest.mark.parametrize("case", ["coherent_zero_c0", "coherent_zero_c0_link1"])
+def test_c0_unit_allowance_matches_latest_measurements(case: str) -> None:
+    """Budget each four-way C0 bench from its latest run in both build modes."""
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    scaled_seconds = []
+    for mode, field in (
+        ("standard", "standard_measured_seconds"),
+        ("coverage", "measured_seconds"),
+    ):
+        measurement = next(
+            (
+                record
+                for record in reversed(budgets["local_measurements"])
+                if case in record.get(field, {})
+            ),
+            None,
+        )
+        assert measurement is not None, f"{case} is missing a {mode} measurement"
+        seconds = Decimal(str(measurement[field][case]))
+        multiplier = Decimal(str(measurement["allowance_multiplier"]))
+        assert seconds > 0, (case, mode, seconds)
+        assert multiplier >= Decimal("2.2"), (case, mode, multiplier)
+        scaled_seconds.append(multiplier * seconds)
+
+    expected = ceil(max(scaled_seconds))
+    allowance = budgets["case_seconds"][case]
+    assert allowance == expected, (
+        f"{case} has a {allowance}s allowance, expected {expected}s"
+    )
+
+
 def test_store_buffer_unit_configurations() -> None:
     """Keep the standalone, wrapper and device-read checks in the unit shards."""
     for name in ("store_wbuf", "tomasulo_wrapper_wbuf", "cpu_top_writethrough"):
@@ -1285,3 +1316,64 @@ def test_real_program_boot_count() -> None:
             real_program_runs(count)
         with pytest.raises(ValueError, match="at least one boot"):
             real_program_runs(2, irq_cases=count)
+
+
+PROFILE_LIMITS = {
+    "rva23_u_exec": 500000,
+    "rva23_u_state": 600000,
+    "rva23_u_mem": 800000,
+    "rva23_u_edge": 1000000,
+}
+
+
+@pytest.mark.parametrize("key", PROFILE_LIMITS)
+def test_userspace_shard(
+    key: str,
+    program_nodes: dict[str, str],
+    real_program_shards: list[ProgramShard],
+    budgets: dict[str, Any],
+) -> None:
+    """Check ownership, clocks, reset count, shared model and measured headroom."""
+    assert (
+        program_nodes[key]
+        == f"tests/test_run_cocotb.py::TestRealPrograms::test_real_program[{key}]".casefold()
+    )
+    assert key not in UNIT_TESTS and "[vec_" not in program_nodes[key]
+    entry = TEST_REGISTRY[key]
+    assert (
+        entry.unit_shard is None
+        and not entry.nic_mac_clocks
+        and entry.rerun_after_reset
+    )
+    assert (
+        entry.verilator_extra_args
+        == TEST_REGISTRY["rva23_vm_test"].verilator_extra_args
+    )
+    assert entry.verilator_extra_args.count("--assert") == 1
+    assert dict(entry.extra_env) == {
+        "COCOTB_MAX_CYCLES": str(PROFILE_LIMITS[key]),
+        "FROST_RVA23_SUITE": key,
+    }
+    measurement = next(
+        run for run in reversed(budgets["local_measurements"]) if run["program"] == key
+    )
+    limit = real_program_cycle_limit(key, dict(entry.extra_env))
+    for tier in ("bram", "ddr"):
+        (shard,) = (
+            s for s in real_program_shards if s.tier == tier and key in s.selected
+        )
+        assert shard.name == "RVA23 privilege properties" and not shard.coverage
+        assert shard.workers == 4 and shard.timeout_minutes == 240
+        assert shard.cases == {"rva23_priv_test", "rva23_vm_test", *PROFILE_LIMITS}
+        assert entry.required_cases == ("test_real_program",)
+        assert limit == PROFILE_LIMITS[key]
+        assert budgets["shard_planned_seconds"][tier][shard.name] < 8000
+        seconds = measurement["measured_seconds"][tier]
+        assert 0 < measurement["build_allowance_seconds"] < seconds
+        if key == "rva23_u_exec":
+            assert 0 < measurement["clean_seconds"][tier] <= seconds
+            assert measurement["clean_peak_bytes"][tier] > 0
+        cycles = measurement["measured_cycles"][tier]
+        assert cycles > 0 and limit >= ceil(
+            measurement["allowance_multiplier"] * cycles
+        )

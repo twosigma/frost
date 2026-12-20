@@ -459,7 +459,22 @@ module if_stage #(
 
   assign ras_top_is_cached = (ras_sh_pending_push || ras_sh_pending_swap) ?
       f0_ras_link_cached_q : (ras_sh_pending_pop ? ras_below_cached_q : ras_top_cached_q);
-  assign pc_is_cached = riscv_pkg::pma_cached_ok(pc);
+
+  // A naturally aligned power-of-two window has one address prefix.
+  // The limit check excludes empty and wrapping ranges.
+  localparam longint unsigned DdrOffsetMask = riscv_pkg::DdrCapacityBytes - 1;
+  if (XLEN == riscv_pkg::XLEN && riscv_pkg::DdrLimit > riscv_pkg::DdrBase &&
+      (riscv_pkg::DdrCapacityBytes & DdrOffsetMask) == '0 &&
+      (riscv_pkg::DdrBase & DdrOffsetMask) == '0) begin : gen_aligned_pc_tier
+    assign pc_is_cached =
+`ifndef SYNTHESIS
+        // Both PMA comparisons propagate unknowns even in the offset.
+        $isunknown(pc) ? 1'bx :
+`endif
+        (pc & ~DdrOffsetMask) == riscv_pkg::DdrBase;
+  end else begin : gen_pc_tier_range
+    assign pc_is_cached = riscv_pkg::pma_cached_ok(pc);
+  end
 
   // While a registered RAS restore commits into u_ras, forward the exact
   // post-restore top, pointer, count, and cached bit for every non-pure-pop

@@ -1,0 +1,75 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 6
+timeout 90
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv -D SYNTHESIS riscv_pkg.sv soc_top.sv
+read -formal -sv mmio_read_pins.sv
+hierarchy -top mmio_read_side
+script free_undefined.ys
+select -assert-none c:gen_mmio_read_data_ff*.mmio_read_data_ff
+delete t:memory_error_unit t:imsic_decode t:aplic t:cdc_sync t:cdc_reset_sync
+delete t:jtag_tap t:dtm_core t:debug_store_mirror_hold t:debug_module t:debug_slice_writer
+delete t:imem_predecode t:tdp_bram_dc_byte_en t:soc_axi_slave
+flatten
+design -stash portable
+design -reset
+
+read_verilog -formal +/xilinx/cells_sim.v
+read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv soc_top.sv
+read -formal -sv mmio_read_pins.sv
+design -copy-from portable -as mmio_read_portable mmio_read_side
+hierarchy -top mmio_read_pins
+script free_undefined.ys
+select -assert-count 1 t:mmio_read_portable
+select -assert-count 1 t:mmio_read_side
+select -assert-count 64 c:gen_mmio_read_data_ff*.mmio_read_data_ff t:*FDRE* %i
+delete t:memory_error_unit t:imsic_decode t:aplic t:cdc_sync t:cdc_reset_sync
+delete t:jtag_tap t:dtm_core t:debug_store_mirror_hold t:debug_module t:debug_slice_writer
+delete t:imem_predecode t:tdp_bram_dc_byte_en t:soc_axi_slave
+flatten
+
+# Free only the incoming pins. Keep both real valid and data feedback paths.
+cd mmio_read_pins
+select -set original_free t:$anyseq
+cutpoint w:*.dut.rst_core w:*.dut.mmio_response_capture w:*.dut.mmio_load_valid w:*.dut.mmio_response_data
+delete t:$anyseq @original_free %d
+connect -nounset -set p.dut.rst_core rst_core
+connect -nounset -set x.dut.rst_core rst_core
+connect -nounset -set p.dut.mmio_response_capture capture
+connect -nounset -set x.dut.mmio_response_capture capture
+connect -nounset -set p.dut.mmio_load_valid load_valid
+connect -nounset -set x.dut.mmio_load_valid load_valid
+connect -nounset -set p.dut.mmio_response_data data
+connect -nounset -set x.dut.mmio_response_data data
+connect -nounset -set p_data p.dut.mmio_read_data_reg
+connect -nounset -set x_data x.dut.mmio_read_data_reg
+connect -nounset -set p_valid p.dut.mmio_read_data_valid
+connect -nounset -set x_valid x.dut.mmio_read_data_valid
+cd ..
+setattr -unset keep
+setattr -unset dont_touch
+opt_clean
+check -assert
+prep -top mmio_read_pins
+select -assert-none t:$assume t:$*latch* t:$mem* t:$anyseq
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-count 4 t:$check r:FLAVOR=assert %i
+select -assert-count 6 t:$check r:FLAVOR=cover %i
+prove: chformal -cover -remove
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/soc_top/soc_top.sv
+mmio_read_pins.sv
+free_undefined.ys

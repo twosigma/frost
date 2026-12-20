@@ -61,6 +61,10 @@ LOCAL = {
     "Directed X3 cached-memory profile checks with coherent DMA": [
         "rva23_cached_memory"
     ],
+    "Every DMA delay and vector order for L0-updating cached stores": [
+        "l0_cached_store_race",
+        "l0_cached_store_vector",
+    ],
     "Directed X3 DDR translation, retry and pointer masking": [
         "rv64ssvnapot_ddr",
         "vm_retry_test",
@@ -115,6 +119,10 @@ LOCAL = {
             state stride uncached_grant uncached vsetvl vstart_irq vstart_reload
             vtype_handoff""".split()
         for width in (128, 512)
+    ],
+    "Draft packed dot instructions with default and disabled decode": [
+        "vec_dot4_v256",
+        "vec_dot4_disabled_v256",
     ],
     "Vector bring-up, performance and unsplit crypto cases": [
         "vec_crypto_exec_test_v512",
@@ -225,6 +233,74 @@ def test_debug_program_buffer_uses_one_job_local_model(toggle: bool) -> None:
     assert config_for(TEST_REGISTRY["debug_test"], {}) == config_for(
         TEST_REGISTRY["debug_fence_test"], {}
     )
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_home_store_progress_has_one_covered_unit_owner(toggle: bool) -> None:
+    """Keep the full-resource pressure case in Unit Tests H in both modes."""
+    name = "coherence_home_store_progress"
+    owners = [
+        (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        if name in registry_tests(row)
+    ]
+    assert owners == [("bram", "Unit Tests H", ["bram"])]
+    assert TEST_REGISTRY[name].required_cases == (
+        "stores_and_disjoint_word_rmw_under_home_pressure",
+    )
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_cache_sequence_owners(toggle: bool) -> None:
+    """Require one covered BRAM owner per sequencer suite in both modes."""
+    hierarchy = (
+        "test_cluster_prefetch_reorder",
+        "test_maintenance_last_fill",
+        "test_hart_dirty_eviction",
+        "test_dma_line_hold",
+    )
+    suites = {
+        "frost_cache_sequences_32": hierarchy,
+        "frost_cache_sequences_64": hierarchy,
+        "cache_dma_peer": (
+            "test_dma_admit_inval_release_same_line",
+            "test_dma_atomic_windows",
+            "test_dma_late_reply",
+        ),
+    }
+    for name, cases in suites.items():
+        owners = [
+            (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+            for row in job_matrix(coverage_only=toggle)["include"]
+            if name in registry_tests(row)
+        ]
+        assert owners == [("bram", "Unit Tests H", ["bram"])], name
+        assert TEST_REGISTRY[name].required_cases == cases
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_peripheral_unit_owners(toggle: bool) -> None:
+    """Keep each direct peripheral bench in one covered BRAM job."""
+    cases = {
+        "dma_test_engine_axi": "dma_axi_transfers",
+        "imsic_decode": "registered_stores",
+        "imsic_decode_limits": "registered_stores",
+        "jtag_tap": "tap_scans",
+        "uart_tx": "transmit_frames",
+        "uart_tx_min": "transmit_frames",
+    }
+    owners = [
+        (name, row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        for name in registry_tests(row)
+        if name in cases
+    ]
+    assert sorted(owners) == [
+        (name, "bram", "Unit Tests H", ["bram"]) for name in sorted(cases)
+    ]
+    for name, case in cases.items():
+        assert TEST_REGISTRY[name].app_name is None
+        assert TEST_REGISTRY[name].required_cases == (case,)
 
 
 def test_aperture_sweep_owners() -> None:
@@ -373,6 +449,8 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_riscv_vector_tests.py::test_rtl_sample",
         # Home lookup calibration requires FROST_LOOKUP_CALIBRATION_REV.
         "tests/test_capture_home_lookup.py::test_home_lookup_calibration",
+        # CI proves the production pairs. Local runs inject one LUT or CE fault.
+        "tests/test_prim_twins.py::test_primitive_pin_fault",
         # One-hart QEMU guests boot from a locally built Buildroot image.
         "tests/test_linux_stress.py::test_stress_counter_window",
         "tests/test_linux_stress.py::test_stress_counters_exec",

@@ -330,11 +330,16 @@ values above `NUM_IDS`, the other offsets, unused pages and addresses outside
 the regions, `*topei` and claims, the lines with each `eidelivery` value, the
 simultaneous events above, separate harts and levels, the register sequences
 of OpenSBI's and Linux's IMSIC drivers, and random traffic on back-to-back
-cycles. The directed tests leave a cycle after each write or claim, as the CPU
-does; the random traffic does not, and a claim in the cycle right after
-another is checked to read the same identity again. `tests/test_run_cocotb.py` runs it in three shapes: `imsic` (two
-harts, 191 identities), `imsic_default` (the defaults) and `imsic_limits`
-(three harts, 2047 identities, no APLIC delivery, other bases).
+cycles. The CPU-style sequences leave a cycle after each write or claim.
+The contention and random tests also exercise adjacent accesses, including
+a second claim that reads the same identity again. The winner contention
+test targets word boundaries in every file, collides a claim or clear with
+an MSI for that identity, and checks the one-cycle gap when the MSI comes
+late. It includes equal thresholds, absent identities and a simultaneous
+pending-bit set and claim. `tests/test_run_cocotb.py` runs the suite in
+three shapes, `imsic` (two harts, 191 identities), `imsic_default` (the
+defaults) and `imsic_limits` (three harts, 2047 identities, no APLIC
+delivery, other bases).
 
 The formal target `formal/imsic.sby` checks the properties in the modules'
 `ifdef FORMAL` blocks, written from the spec's register map and rules apart

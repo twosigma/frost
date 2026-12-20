@@ -109,7 +109,9 @@ module vec_fixed_lane (
   logic [127:0] shifted_d, low_mask;
   always_comb begin
     shifted_d = 128'($signed(value1) >>> shift1);
-    low_mask = (128'd1 << shift1) - 1;
+    // The low shift1 bits are discarded. Shift ones above them and
+    // invert to form the mask without a 128-bit subtraction.
+    low_mask = ~({128{1'b1}} << shift1);
     discarded_d = |(value1 & low_mask);
     halfway_d = (shift1 != 0) && value1[shift1-1];
     low_d = |(value1 & (low_mask >> 1));

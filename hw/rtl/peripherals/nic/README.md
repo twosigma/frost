@@ -831,6 +831,9 @@ final scan.
 | `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals and tagged traffic after reset |
 | `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. Checks that either continuously eligible engine fires within 57G cycles after gaining priority when the port accepts whatever is offered at least once every G cycles (1 ≤ G ≤ 64) |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
+| `nic_desc_fetch` | Two-slot prefetch, posting during a read, both descriptor layouts, wrap, retries and invalidation with a stale return |
+| `nic_pause_rx` | Committed destination decisions, interval byte order and FIFO backpressure |
+| `nic_pause_tx`, `nic_pause_tx_gmii` | Enabled-tick countdown, data admission, stalled refresh and release with station and interval changes |
 | `nic_rx_engine`, `nic_tx_engine` | Filtering, RX buffer and status masks, ring order through wrap, preservation of posted fields and RX checksum retries in both layouts, payload and completion checks for RX and TX rates, malformed descriptors, aborts, disables, PARAM across ring restart and READY loss, TX_IDLE under backpressure and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, IPv4 version and IHL checks, header and checksum updates, short or excess input, and stalled frame boundaries |
 | `nic_pause_rx_wire` | Both XGMII starts, all termination lanes, enable gaps, CRC, length, header validation and partial-frame reset |
@@ -838,6 +841,8 @@ final scan.
 | `nic_rx_fifo_limit`, `nic_top_rx_fifo` | Runtime FIFO limits and the 8192-word configuration, including GMII receive diagnostic counters, a live MAC_LO write and coalesced PAUSE register writes |
 | `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery from mid-frame signal loss at all GMII rates |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |
+| `vcu118_eth1g` | PHY pad bootstrap, PCS reset order, lock and clock-enable combinations, GMII symbols and link interruption at all three rates |
+| `x3_nic_gty`, `vcu118_nic_gty` | Raw register and bit order, bit slip, loopback control, reset pulses, clock permission and first block on recovery |
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
 | `nic_engine` | Core-clock AXI4-Stream MAC model, every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, TX ring restart and resume with an open chain, PARAM lifetime, IPv4 header consistency, TX descriptor error accounting, external-MAC carrier, TX abort and READY loss at the last merge transfer, descriptor retries, status retries across ring wrap, separate error counts and a stalled TX prefix on read failure |
 | `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, PAUSE counting and DMA across station updates, reordering AXI4 responses, DMA errors and wire checks that a failed TX read drops the frame |
@@ -852,11 +857,16 @@ counts; displayed Gb/s values use the fixed reference frequency printed in the o
 
 Run with `./scripts/frost.py cocotb <target>`. The
 [NIC benches](../../../../verif/cocotb_tests/nic/) contain the detailed cases.
+The `x3_nic_gty_supervisor` and `vcu118_nic_gty_supervisor` formal
+targets check [retry, reset and recovery](../../../../formal/README.md#gty-supervisors).
 The `async_fifo` formal target checks bounded ordering and occupancy under
 unrelated clocks; `nic_dma_front` and `nic_irq` check the DMA front end and
 interrupt moderation and mask non-interference; `nic_reset_split_equiv` proves
 that `nic_core_reset_ctrl` and `nic_mac_reset_ctrl` match a monolithic reset
-controller. `nic_axis_boundary` proves the core-clock AXI4-Stream beat-code
+controller. It also checks the four-clock reset window after DMA drain and
+each MAC domain's clock and generation requirements for READY.
+`nic_tx_beat_merge` proves byte order and end markers across segments,
+stalled tails and flushes. `nic_axis_boundary` proves the core-clock AXI4-Stream beat-code
 bijection and TX checksum side-FIFO framing. `nic_tx_hold` proves the hold
 rule at the engine's FIFO boundary and covers rejection and the reset drain.
 `cdc_mailbox` checks the two-phase CDC mailbox primitive under `cdc_reset_pair`.

@@ -19,15 +19,15 @@ from typing import Any
 import cocotb
 from cocotb_tests.cache.line_scoreboard import drained
 from cocotb_tests.cache.test_frost_cache import _port_transaction, _setup
+from cocotb_tests.cache.test_frost_cache_dma import LoadQueueStub
 
 
 @cocotb.test()
 @drained
 async def read_errors_all_clients_and_retry(dut: Any) -> None:
-    """Check read errors all clients and retry."""
+    """All four read clients propagate errors, retry and hit without LQ writes."""
     await _setup(dut)
-    dut.i_coh_admit_ready.value = 1
-    dut.i_coh_inval_done.value = 1
+    lq = LoadQueueStub(dut)
     for index, port in enumerate(("up", "iup", "wup", "dma")):
         addr = 0x80004000 + index * 0x1000
         dut.i_down_response_error.value = 1
@@ -39,3 +39,4 @@ async def read_errors_all_clients_and_retry(dut: Any) -> None:
         # the shared cache. A hit does not create another bus transaction.
         dut.i_down_response_error.value = 1
         await _port_transaction(dut, port, write=False, addr=addr)
+    lq.stop()

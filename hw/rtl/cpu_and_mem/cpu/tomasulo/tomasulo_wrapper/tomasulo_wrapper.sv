@@ -46,6 +46,10 @@ module tomasulo_wrapper #(
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
     // Deferred LQ L0 store write (lq_l0_cache STORE_DEFER).
     parameter bit L0_STORE_DEFER = 1'b0,
+    // With CACHE_NORMAL_MEMORY, a plain cached store's router write also
+    // passes its byte strobes to the L0 (riscv_pkg::l0_cached_store_update_ok),
+    // so it updates a matching dword or allocates a full one; 0 clears it.
+    parameter bit ENABLE_L0_CACHED_STORE_UPDATE = riscv_pkg::NormalL0CachedStoreUpdate,
     parameter bit EARLY_LOAD_WAKEUP = riscv_pkg::EarlyLoadWakeup,
     // INT_RS issues a dependent operation in the cycle after its ALU producer
     // (reservation station B2B_WAKEUP).
@@ -1798,12 +1802,27 @@ module tomasulo_wrapper #(
   // router port's beat: the drain's from the buffer, else the SQ's.
   logic l0_store_writethrough;
   logic normal_write_buffered;
+  // The L0 store strobes' update permission, separate from the write-through
+  // policy (which also sets the buffered-store error policy below): the
+  // write-through permission, or with ENABLE_L0_CACHED_STORE_UPDATE a plain
+  // cached store outside a coherent cut hold. Without it the strobes are
+  // zero and the store clears its L0 dword.
+  logic l0_store_update;
 
   // Late errors follow the same physical write-through policy as store
   // retirement. An NC or IO mapping disables L0 overlap, but the store
   // still retired before B. SC always waits for its own response.
   assign o_sq_mem_write_buffered = MEM_RESPONSE_ERRORS && CACHE_NORMAL_MEMORY &&
       l0_store_writethrough && !o_coherent_write_sc;
+  assign l0_store_update = l0_store_writethrough ||
+      (ENABLE_L0_CACHED_STORE_UPDATE && CACHE_NORMAL_MEMORY &&
+       riscv_pkg::l0_cached_store_update_ok(
+      o_sq_mem_write_is_cached,
+      o_sq_mem_write_is_mmio,
+      o_coherent_write_sc,
+      o_coherent_write_zero,
+      i_coherent_cut_hold
+  ));
 
   // ===========================================================================
   // Atomics Wiring (LR/SC/AMO support)
@@ -4816,8 +4835,9 @@ module tomasulo_wrapper #(
       .i_cache_store_strb(sq_cache_store_writethrough ? o_sq_mem_write_byte_en : '0),
 `else
       // The router port's write beat (a drain or the SQ's own write) with its
-      // registered write-through PMA (the proof above checks the
-      // STORE_WBUF=0 wiring, where both come from the SQ).
+      // registered write-through PMA or plain cached class (the proof above
+      // checks the STORE_WBUF=0 write-through wiring, where both come from
+      // the SQ).
       .i_cache_invalidate_valid(l0_inv_valid),
       .i_cache_invalidate_addr(sq_cache_invalidate_addr),
       .i_cache_drain(wbuf_drain_write),
@@ -4825,7 +4845,7 @@ module tomasulo_wrapper #(
       .i_cache_invalidate_index_lo(l0_inv_index_lo),
       .i_cache_invalidate_block(l0_inv_block),
       .i_cache_store_data(o_sq_mem_write_data),
-      .i_cache_store_strb(l0_store_writethrough ? o_sq_mem_write_byte_en : '0),
+      .i_cache_store_strb(l0_store_update ? o_sq_mem_write_byte_en : '0),
 `endif
 
 `ifdef L0_STORE_BOUNDARY_PROOF
@@ -6935,8 +6955,13 @@ module tomasulo_wrapper #(
   //   - L0 coherence: no L0 hit returns the byte while it is stale, and no
   //     L0 hit is for the dword (or zero block) of a drain beat on the port;
   //     every drain beat drives the L0 store port with its address, block,
-  //     hashed index bits and write-through permission. lq_l0_cache checks
-  //     the deferred action and lookup suppression on the next cycle.
+  //     hashed index bits and write-through permission, and outside a cut
+  //     hold with the cached-store update permission; an update permission
+  //     beyond write-through names a plain cached write outside a cut hold.
+  //     lq_l0_cache checks the deferred action and lookup suppression on
+  //     the next cycle. The byte's memory here changes at the router write;
+  //     formal/lq_l0_store_update.sby checks the L0 against the L1D's later
+  //     installation and coherent cuts.
   //   - drain: beats follow the L1D's store credit, pass-through writes find
   //     the buffer empty with no beat outstanding, an empty buffer has
   //     written the latest value, and an unblocked buffer with credit drains
@@ -7110,6 +7135,21 @@ module tomasulo_wrapper #(
                   l0_store_writethrough == riscv_pkg::pma_writethrough_ok(
               o_sq_mem_write_addr
           ));
+        // L0 update permission: a drain is a plain write, so outside a cut
+        // hold it carries the cached-store update permission. Any other
+        // dword launch whose permission goes beyond write-through is a plain
+        // write of cached memory (its own address and kind) outside a cut
+        // hold. A block clear, such as a Zicbom pulse without a write,
+        // ignores the strobes.
+        if (wbuf_drain_write && !o_coherent_write_zero && !i_coherent_cut_hold)
+          p_wbuf_drain_l0_update :
+          assert (l0_store_update == (ENABLE_L0_CACHED_STORE_UPDATE || l0_store_writethrough));
+        if (l0_inv_valid && !l0_inv_block && l0_store_update && !l0_store_writethrough)
+          p_wbuf_l0_update_plain_cached :
+          assert (ENABLE_L0_CACHED_STORE_UPDATE && !i_coherent_cut_hold && o_sq_mem_write_en &&
+                  o_sq_mem_write_is_cached && !o_sq_mem_write_is_mmio &&
+                  riscv_pkg::pma_cached_ok(o_sq_mem_write_addr) &&
+                  !o_coherent_write_sc && !o_coherent_write_zero);
         // Drain.
         if (wbuf_drain_write) p_wbuf_drain_after_credit : assert (f_wb_credit_q);
         if (wb_sq_pass)

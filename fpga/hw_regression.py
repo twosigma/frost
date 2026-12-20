@@ -2139,6 +2139,15 @@ LINUX_ISA_EXIT_RE = re.compile(
 _ZVL_EXT_RE = re.compile(r"^zvl(\d+)b$")
 
 
+def default_linux_isa_expect(
+    board: str, *, vector: bool = False, vlen: int | None = None
+) -> str:
+    """Choose the CLI probe mode for the selected target and vector options."""
+    if vlen == 0:
+        return "absent"
+    return "present" if board == "x3" or vector else "absent"
+
+
 def _is_supported_vlenb(vlenb: int) -> bool:
     """Return True if ``vlenb`` is a supported power-of-two register byte width."""
     return (
@@ -4011,10 +4020,11 @@ def _main() -> int:
     parser.add_argument(
         "--linux-isa-expect",
         choices=LINUX_ISA_EXPECT_CHOICES,
-        default=LINUX_ISA_EXPECT_DEFAULT,
+        default=None,
         help=(
-            "Expected ISA extension probe mode during linux_boot "
-            f"(default: {LINUX_ISA_EXPECT_DEFAULT})"
+            "Expected ISA extension probe mode during linux_boot. Defaults to "
+            "present on x3 and vcu118 --vector, absent on scalar vcu118 "
+            "or with --vlen 0"
         ),
     )
     parser.add_argument(
@@ -4281,6 +4291,11 @@ def _main() -> int:
                 loader_env = None
                 if stage_name == LINUX_STAGE:
                     assert linux_root is not None
+                    isa_expect = args.linux_isa_expect
+                    if isa_expect is None:
+                        isa_expect = default_linux_isa_expect(
+                            board, vector=vcu118_vector, vlen=args.vlen
+                        )
                     if linux_root.dtb is not None:
                         expected_linux_vector = True if board == "x3" else vcu118_vector
                         if not expected_linux_vector:
@@ -4306,7 +4321,7 @@ def _main() -> int:
                         net_poke_s,
                         driver_version=source_driver_version(args.repo),
                         board=board,
-                        isa_expect=args.linux_isa_expect,
+                        isa_expect=isa_expect,
                         isa_vlenb=resolve_isa_vlenb(
                             args.repo,
                             board,

@@ -178,6 +178,11 @@ def _enc_cbo_flush(rs1: int) -> int:
     return (2 << 20) | (rs1 << 15) | (2 << 12) | 0x0F
 
 
+def _data_byte(seed: int, elem: int, field: int) -> int:
+    """Byte the init helper writes for one field of element ``elem``."""
+    return (seed + elem + (0x40 if field else 0)) & 0xFF
+
+
 def _enc_vmem(
     store_op: bool,
     nf: int,
@@ -258,6 +263,13 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
     idx_buf = 0x8353_0800
     root, l1, l0, frame = 0x8354_0000, 0x8354_1000, 0x8354_2000, 0x8354_3000
     va_base = 0x0040_0000
+    # The page above the frame is reserved: the fault-only-first cases end their
+    # data on the frame's last byte, so nothing may be written at frame + 4096.
+    # The first 64 bytes hold a sentinel that check_guard compares after each
+    # case initializes its memory.
+    guard = frame + 4096
+    guard_bytes = 64
+    guard_word = 0x5AA5_C33C_F00D_1BAD
 
     # Sv39 page table: page 0 (va_base) mapped to frame, page 1 unmapped (for FoF trim).
     for addr, val in (
@@ -267,6 +279,8 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
         (l0 + 8, 0),
     ):
         await dm.write_mem(addr, 8, val)
+    for offset in range(0, guard_bytes, 8):
+        await dm.write_mem(guard + offset, 8, guard_word)
 
     # Native helper at init_pc: fills a2 elements at a0 (stride a1) with bytes
     # f0 = (a3 + i) & 0xff and (if a5 != 0) f1 = (a3 + i + 0x40) & 0xff,
@@ -340,16 +354,30 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
         await dm.write_gpr(a5, int(nf2))
         await fast_wr_csr(CSR_DPC, init_pc)
         # With flush set, an iteration costs up to two DDR accesses, the store
-        # miss and the write-back. At long DDR latencies the 256 iterations for
-        # fof_trim outlast the 400 polls of resume(wait_halted=True), so wait
-        # for the ebreak with a larger limit.
+        # miss and the write-back. At long DDR latencies the 240 iterations of
+        # fof_trim's flushed memory initialization (its expect_vl) outlast the
+        # 400 polls of resume(wait_halted=True), so wait for the ebreak with a
+        # larger limit. The 256-element staging initialization runs without
+        # flush.
         await dm.resume()
         await dm.wait_status(DMSTATUS_ALLHALTED, timeout=2000)
         assert await fast_rd_csr(CSR_DPC) == init_pc + 44
 
+    async def check_guard(name: str) -> None:
+        """Fail if anything wrote into the reserved page above the frame."""
+        for offset in range(0, guard_bytes, 8):
+            got = await fast_rd_m(guard + offset, 8)
+            assert got == guard_word, (
+                name,
+                "write past frame + 4096",
+                hex(guard + offset),
+                hex(got),
+            )
+
     async def prepare_case(
         *,
         vl: int,
+        mem_elems: int,
         is_store: bool,
         nf: int,
         mem_base: int,
@@ -359,9 +387,15 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
         init_vrf: bool = True,
     ) -> None:
         # Initialize memory and (when requested) VRF staging buffer natively.
+        # Memory covers only the mem_elems elements the instruction can reach: a
+        # fault-only-first case keeps the elements from its fault on in the
+        # unmapped page, so vl of them would run past the frame. The staging
+        # buffer holds all vl elements because the tail checks read them.
         mem_seed = 0x90 if is_store else seed
         reg_seed = seed if is_store else 0xA0
-        await run_init(mem_base, mem_stride, vl, mem_seed, flush=flush, nf2=(nf == 2))
+        await run_init(
+            mem_base, mem_stride, mem_elems, mem_seed, flush=flush, nf2=(nf == 2)
+        )
         if init_vrf:
             await run_init(vrf_buf, 1, vl, reg_seed, flush=False, nf2=False)
             if nf == 2:
@@ -379,6 +413,16 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
 
     # Cached vle8ff.v loads one 32-byte sector per command. Span eight sectors
     # so JTAG haltreq arrives before the trim even at minimum DDR latency.
+    # Eight is the most a case can span: at VLEN=256 the longest fault-only-first
+    # run is e8, LMUL=8 (vl=256), and a fault inside it leaves at most 255
+    # elements, one partial sector and seven full ones. More margin has to come
+    # from faster halt delivery, not from a longer span.
+    # Measured at the minimum DDR latency, where the run is shortest
+    # (FROST_DDR_MODEL_SEED=840 selects it today): the uninterrupted run takes 415
+    # cycles, and the halt is seen 192 cycles after the haltreq write, at element
+    # 48 of 240. The margin, full - halt_lat = 223, subtracts two separately timed
+    # intervals, so read it as headroom, not as the cycles the run still had when
+    # the halt took effect. The DEBUG_HALT log line reports it for every case.
     vle8ff_fault_elem = 16 + 7 * 32
     cases = [
         # (name, insn, vl, is_store, nf, phys_base, va_base, stride, seed, flush, indexed, sv39, expect_vl)
@@ -529,6 +573,7 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
         await fast_wr_csr(CSR_MSTATUS, (await fast_rd_csr(CSR_MSTATUS)) & ~(1 << 17))
         await prepare_case(
             vl=vl,
+            mem_elems=expect_vl,
             is_store=is_store,
             nf=nf,
             mem_base=phys_base,
@@ -537,6 +582,8 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
             flush=flush,
             init_vrf=False,
         )
+        if sv39:
+            await check_guard(name)
         await fast_wr_csr(0x008, 0)
         await dm.exec_progbuf([vset_insn])
         if sv39:
@@ -560,6 +607,7 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
         await fast_wr_csr(CSR_MSTATUS, (await fast_rd_csr(CSR_MSTATUS)) & ~(1 << 17))
         await prepare_case(
             vl=vl,
+            mem_elems=expect_vl,
             is_store=is_store,
             nf=nf,
             mem_base=phys_base,
@@ -568,6 +616,8 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
             flush=flush,
             init_vrf=True,
         )
+        if sv39:
+            await check_guard(name)
         await dm.exec_progbuf([vset_insn])
         if sv39:
             await fast_wr_csr(0x180, (8 << 60) | (root >> 12))
@@ -617,10 +667,12 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
         cause = (dcsr_now & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT
 
         cocotb.log.info(
-            "DEBUG_HALT %-14s full=%d halt_lat=%d polls=%d vstart=%d/%d vs=%d dpc=%#x",
+            "DEBUG_HALT %-14s full=%d halt_lat=%d margin=%d polls=%d vstart=%d/%d "
+            "vs=%d dpc=%#x",
             name,
             t_full,
             halt_cycles,
+            t_full - halt_cycles,
             polls,
             vstart_halt,
             vl_halt,
@@ -629,20 +681,30 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
         )
         assert dpc == insn_pc, (name, hex(dpc), hex(insn_pc))
         assert cause == DCSR_CAUSE_HALTREQ, (name, cause)
-        assert 0 < vstart_halt < expect_vl, (name, vstart_halt, expect_vl)
+        timing = (
+            f"{name}: halt_lat={halt_cycles} full={t_full} vstart={vstart_halt} "
+            f"expect_vl={expect_vl}; the halt must land inside the run (vstart 0 "
+            "is before the first element, expect_vl means the run finished first; "
+            "see the margin note at vle8ff_fault_elem)"
+        )
+        assert 0 < vstart_halt < expect_vl, timing
         assert vl_halt == vl, (name, vl_halt, vl)
         assert (mstatus_halt >> 9) & 3 == 3, (
             f"{name}: mid-run halt left mstatus.VS non-Dirty"
         )
-        assert halt_cycles < t_full, (name, halt_cycles, t_full)
+        assert halt_cycles < t_full, timing
 
         # Temporarily clear MPRV so progbuf memory checks use physical DDR.
         if sv39:
             await fast_wr_csr(CSR_MSTATUS, mstatus_halt & ~(1 << 17))
         saved_s0 = await dm.read_gpr(dm.S0)
         poison_elems = sorted({0, vstart_halt - 1})
-        poison_byte = 0xE7
-        poison_val = poison_byte | ((poison_byte << 8) if nf == 2 else 0)
+
+        def poison_for(elem: int) -> int:
+            # Each field is poisoned with the complement of the byte it carries,
+            # so a resumed run that moves a prestart element again cannot
+            # reproduce the expected byte, whatever the seed or the halt point.
+            return sum((_data_byte(seed, elem, f) ^ 0xFF) << (8 * f) for f in range(nf))
 
         if not is_store:
             # Save v8..v15 with vstart=0, inspect prestart & post-vstart lanes,
@@ -653,7 +715,7 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
             for elem in poison_elems:
                 for f in range(nf):
                     got = await fast_rd_m(dump_buf + f * vl + elem, 1)
-                    want = (seed + elem + (0x40 if f else 0)) & 0xFF
+                    want = _data_byte(seed, elem, f)
                     assert got == want, (
                         name,
                         "prestart_ld",
@@ -665,7 +727,7 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
             for elem in sorted({vstart_halt, expect_vl - 1}):
                 for f in range(nf):
                     got = await fast_rd_m(dump_buf + f * vl + elem, 1)
-                    want = (0xA0 + elem + (0x40 if f else 0)) & 0xFF
+                    want = _data_byte(0xA0, elem, f)
                     assert got == want, (
                         name,
                         "unstarted_ld",
@@ -675,13 +737,13 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
                         hex(want),
                     )
             for elem in poison_elems:
-                await fast_wr_m(phys_base + elem * stride, nf, poison_val)
+                await fast_wr_m(phys_base + elem * stride, nf, poison_for(elem))
         else:
             for elem in poison_elems:
                 got_pair = await fast_rd_m(phys_base + elem * stride, nf)
                 for f in range(nf):
                     got = (got_pair >> (8 * f)) & 0xFF
-                    want = (seed + elem + (0x40 if f else 0)) & 0xFF
+                    want = _data_byte(seed, elem, f)
                     assert got == want, (
                         name,
                         "prestart_st",
@@ -694,7 +756,7 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
                 got_pair = await fast_rd_m(phys_base + elem * stride, nf)
                 for f in range(nf):
                     got = (got_pair >> (8 * f)) & 0xFF
-                    want = (0x90 + elem + (0x40 if f else 0)) & 0xFF
+                    want = _data_byte(0x90, elem, f)
                     assert got == want, (
                         name,
                         "unstarted_st",
@@ -704,7 +766,7 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
                         hex(want),
                     )
             for elem in poison_elems:
-                await fast_wr_m(phys_base + elem * stride, nf, poison_val)
+                await fast_wr_m(phys_base + elem * stride, nf, poison_for(elem))
 
         await dm.write_gpr(dm.S0, saved_s0)
         await fast_wr_csr(0x008, vstart_halt)
@@ -739,9 +801,9 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
                 for f in range(nf):
                     got = await fast_rd_m(dump_buf + f * vl + elem, 1)
                     if elem < expect_vl:
-                        want = (seed + elem + (0x40 if f else 0)) & 0xFF
+                        want = _data_byte(seed, elem, f)
                     else:
-                        want = (0xA0 + elem + (0x40 if f else 0)) & 0xFF
+                        want = _data_byte(0xA0, elem, f)
                     assert got == want, (name, "final_ld", elem, f, hex(got), hex(want))
         else:
             check_elems = sorted(set(poison_elems) | {vstart_halt, vl - 1})
@@ -750,9 +812,11 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
                 for f in range(nf):
                     got = (got_pair >> (8 * f)) & 0xFF
                     if elem in poison_elems:
-                        want = poison_byte
+                        # Stores must leave the poison alone: a rewrite restores
+                        # the byte the register holds.
+                        want = _data_byte(seed, elem, f) ^ 0xFF
                     else:
-                        want = (seed + elem + (0x40 if f else 0)) & 0xFF
+                        want = _data_byte(seed, elem, f)
                     assert got == want, (name, "final_st", elem, f, hex(got), hex(want))
 
 

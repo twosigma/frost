@@ -17,7 +17,7 @@
 /**
  * Check execution through the cached instruction path with branches, calls,
  * recursion, and a multi-line straight-line body. Cold and warm results
- * must match the BRAM reference computations.
+ * must match the BRAM reference computations and fixed 32-bit answers.
  */
 
 #include "../../lib/include/uart.h"
@@ -221,8 +221,11 @@ int main(void)
 
         unsigned got = ddr_checksum(0xDEADBEEFu, 257);
         unsigned want = ref_checksum(0xDEADBEEFu, 257);
-        if (got != want) {
-            uart_printf("FAIL: ddr_checksum pass %d got %x want %x\n", pass, got, want);
+        /* Independent modulo-2^32 calculation: 257 halvings from 0xDEADBEEF,
+         * applying the odd/even correction and adding the bonus at 3,11,...,251. */
+        if (got != want || got != 0x9028655Bu) {
+            uart_printf(
+                "FAIL: ddr_checksum pass %d DDR %x BRAM %x want 9028655b\n", pass, got, want);
             failures++;
         }
 
@@ -239,8 +242,13 @@ int main(void)
 
         unsigned long_got = ddr_long_body(0x13572468u);
         unsigned long_want = ref_long_body(0x13572468u);
-        if (long_got != long_want) {
-            uart_printf("FAIL: ddr_long_body pass %d got %x want %x\n", pass, long_got, long_want);
+        /* Computed separately for k=1..48 by rotating the 32-bit binary
+         * string of ((v XOR k) + 7*k) one place left after each addition. */
+        if (long_got != long_want || long_got != 0xB6E28A3Eu) {
+            uart_printf("FAIL: ddr_long_body pass %d DDR %x BRAM %x want b6e28a3e\n",
+                        pass,
+                        long_got,
+                        long_want);
             failures++;
         }
     }

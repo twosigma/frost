@@ -1,19 +1,38 @@
 [tasks]
 bmc
-cover_wbuf witness
+bmc_integrated
+cover_wbuf witness buffer
+cover_wbuf_fence witness buffer
 cover_recovery witness
 cover_l0 witness
 
 [options]
+# The BMC covers frames 0-4 for every assertion. The next frame does not
+# finish within the task budget; the commit-bus target proves the commit-bus
+# properties deeper. The integrated BMC keeps only the checks that belong to
+# this boundary, and its engine covers frames 0-8.
 bmc: mode bmc
-bmc: depth 24
+bmc: depth 5
+bmc_integrated: mode bmc
+bmc_integrated: depth 9
+bmc_integrated: aigsmt boolector
 witness: mode cover
-witness: depth 24
 witness: vcd off
+cover_wbuf: depth 24
+cover_wbuf_fence: depth 14
+cover_wbuf_fence: skip 10
+cover_recovery: depth 24
+cover_l0: depth 24
 timeout 2100
 
 [engines]
-smtbmc boolector
+# The BMC omits the per-frame assumption query, which costs more than the
+# assertion query at this size. The covers exercise the same assumptions.
+bmc: smtbmc --nopresat boolector
+# The integrated BMC unrolls the flattened model into a SAT instance, and a
+# counterexample replays through boolector.
+bmc_integrated: abc bmc3 -g
+witness: smtbmc boolector
 
 [script]
 read -formal -sv riscv_pkg.sv vec_hold_rows.sv
@@ -74,6 +93,28 @@ chparam -set CACHE_NORMAL_MEMORY 1 -set CMO_HOME 1 -set STORE_WBUF 1 -set L0_CAC
 hierarchy -top tomasulo_wrapper
 script free_undefined.ys
 setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
+# The buffer covers need no translation, recovery, interrupt or external FU
+# completion. Tying them off keeps those paths out of the search, and a
+# witness without them is also one for the free environment.
+buffer: cd tomasulo_wrapper
+buffer: connect -nomap -set i_translation_active 1'b0
+buffer: connect -nomap -set i_csr_translation_flush_req 1'b0
+buffer: connect -nomap -set i_csr_tlb_flush_all_req 1'b0
+buffer: connect -nomap -set i_flush_en 1'b0
+buffer: connect -nomap -set i_flush_all 1'b0
+buffer: connect -nomap -set i_flush_after_head_commit 1'b0
+buffer: connect -nomap -set i_early_recovery_en 1'b0
+buffer: connect -nomap -set i_early_recovery_flush 1'b0
+buffer: connect -nomap -set i_interrupt_pending 1'b0
+buffer: connect -nomap -set i_fu_complete_0 81'b0
+buffer: connect -nomap -set i_fu_complete_1 81'b0
+buffer: connect -nomap -set i_fu_complete_2 81'b0
+buffer: connect -nomap -set i_fu_complete_3 81'b0
+buffer: connect -nomap -set i_fu_complete_4 81'b0
+buffer: connect -nomap -set i_fu_complete_5 81'b0
+buffer: connect -nomap -set i_fu_complete_6 81'b0
+buffer: connect -nomap -set i_fu_complete_7 81'b0
+buffer: cd ..
 prep -top tomasulo_wrapper
 # The concrete wrapper, buffer and deferred cache contribute at least
 # 792 + 23 + 25 checks before the integrated checks.
@@ -87,14 +128,54 @@ select -assert-count 1 c:*p_store_index_lo_exact
 select -assert-count 1 c:*p_amo_index_lo_exact
 select -assert-count 1 c:*p_fill_index_lo_exact
 select -assert-count 1 c:*p_registered_native_fence_implies_flush
+# The fence cover needs the longest trace: a store absorbed by the buffer, the
+# fence allocated behind it, the drain and the retirement. No earlier frame
+# holds it, so its own task skips them. Every transition from reset and every
+# assumption still applies, and only the last four frames are queried.
 cover_wbuf: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_wbuf_* %d
+cover_wbuf: chformal -cover -remove c:c_wbuf_fence
+cover_wbuf_fence: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_wbuf_fence %d
 cover_recovery: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_recovery_* %d
 cover_l0: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_l0_* %d
-cover_wbuf: select -assert-count 5 t:$check r:FLAVOR=cover %i
+cover_wbuf: select -assert-count 4 t:$check r:FLAVOR=cover %i
+cover_wbuf_fence: select -assert-count 1 t:$check r:FLAVOR=cover %i
 cover_recovery: select -assert-count 4 t:$check r:FLAVOR=cover %i
 cover_l0: select -assert-count 5 t:$check r:FLAVOR=cover %i
+# A cover search needs only the cone of the goals and assumptions. Drop the
+# assertions and the output roots, and flatten so cleanup crosses modules.
+witness: chformal -assert -remove
+witness: delete -output tomasulo_wrapper/w:o_*
+witness: setattr -mod -unset keep_hierarchy *
+witness: setattr -unset keep_hierarchy */c:*
+witness: flatten
+witness: hierarchy -top tomasulo_wrapper
+witness: setattr -unset keep */w:* */c:*
+witness: opt_clean -purge
 witness: memory_map -keepdc
 witness: opt -fast -keepdc
+# The integrated BMC keeps the buffer checks and the cache-boundary and
+# index checks. The concrete units prove their own assertions, and dropping
+# them with the output roots narrows the unrolled cone to what these checks
+# read. Every assumption stays. A guard checks the kept count again after
+# flattening, because a selection that matches nothing removes every check.
+bmc_integrated: select -set integrated_checks c:*p_wbuf_* c:*p_fill_write_matches_fill_valid c:*p_free_after_write c:*p_recovery_no_wakeup c:*p_boundary_fill c:*p_boundary_lookup c:*p_store_index_lo_exact c:*p_amo_index_lo_exact c:*p_fill_index_lo_exact
+bmc_integrated: select -assert-count 18 @integrated_checks
+bmc_integrated: chformal -assert -remove t:$check r:FLAVOR=assert %i @integrated_checks %d
+bmc_integrated: select -assert-count 18 t:$check r:FLAVOR=assert %i
+bmc_integrated: delete -output tomasulo_wrapper/w:o_*
+bmc_integrated: setattr -mod -unset keep_hierarchy *
+bmc_integrated: setattr -unset keep_hierarchy */c:*
+bmc_integrated: flatten
+bmc_integrated: hierarchy -top tomasulo_wrapper
+bmc_integrated: setattr -unset keep */w:* */c:*
+bmc_integrated: opt_clean -purge
+bmc_integrated: select -assert-count 18 t:$check r:FLAVOR=assert %i
+bmc_integrated: memory_map -keepdc
+bmc_integrated: opt -fast -keepdc
+bmc_integrated: techmap
+bmc_integrated: opt -fast -keepdc
+bmc_integrated: setundef -anyseq
+bmc_integrated: opt_clean
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

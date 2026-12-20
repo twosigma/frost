@@ -26,6 +26,8 @@ from cocotb_tests.cache.test_coherence_home import FILL_TID_BASE, Home, unpack
 DATA_IDS = 3
 IF_ID = 3
 READ_ONCE_IF = 5
+DMA_READ = 7
+DMA_WRITE = 8
 
 
 class HomeSignals:
@@ -174,6 +176,12 @@ class PrefetchHome(Home):
             assert await self.read(address) == self.expected(address)
         await self.set(i_train_enable=0)
 
+    async def vector_read(self, address: int, slot: int) -> None:
+        """Check the hart line client's data, including dirty private bytes."""
+        grant = await self.start(DMA_READ, address, slot=slot, source=0)
+        assert grant[3:] == (address, self.value(address), 0)
+        await self.finish(grant)
+
     async def until(self, condition: Any, limit: int = 4000) -> None:
         """Bound waits on tracked transactions and resource occupancy."""
         for _ in range(limit):
@@ -188,6 +196,129 @@ class PrefetchHome(Home):
         await self.until(lambda: not self.live)
         await self.until(lambda: self.get("fill_live_q") == 0)
         assert not self.get("o_fatal")
+
+
+@cocotb.test()
+async def vector_read_stream(dut: Any) -> None:
+    """Train from each VMU identity, count sectors once and stop at the page end."""
+    for slot in range(2, 8):
+        b = PrefetchHome(dut)
+        await b.reset()
+        end = 0x80001000
+        base = end - 5 * b.line
+        await b.set(i_train_enable=1)
+        await b.vector_read(base, slot)
+        # The upper sector (a repeat at 32 B) cannot confirm a stream.
+        await b.vector_read(base + b.line - 32, slot)
+        await b.tick(20)
+        assert not b.pf
+        await b.vector_read(base + 2 * b.line - 32, slot)
+        await b.drain(3)
+        await b.tick(20)
+        predicted = list(range(base + 2 * b.line, end, b.line))
+        assert b.lines("D") == predicted
+        assert all(((f[0] >> 1) & 15) < DATA_IDS for _, k, f in b.pf if k == "D")
+        for address in predicted:
+            await b.vector_read(address, slot)
+            assert b.reads_of(address) == 1
+        await b.tick(20)
+        assert b.lines("D") == predicted
+
+
+@cocotb.test()
+async def vector_sampling_restarts_on_refill(dut: Any) -> None:
+    """Confirm a stream on the eighth hit and require a refill for the ninth."""
+    for repeats in (7, 8):
+        b = PrefetchHome(dut)
+        await b.reset()
+        base = 0x80001000 - 11 * b.line
+        for address in (base, base + b.line):
+            assert await b.read(address) == b.expected(address)
+        await b.set(i_train_enable=1)
+        for _ in range(repeats):
+            await b.vector_read(base, 2)
+        await b.vector_read(base + b.line, 3)
+        if repeats == 8:
+            await b.tick(40)
+            assert not b.pf
+            # A cold demand reopens sampling without losing the first line.
+            cold = base + 4096
+            assert await b.read(cold) == b.expected(cold)
+            await b.vector_read(base + b.line, 3)
+        await b.drain(8)
+        assert b.lines("D") == [base + i * b.line for i in range(2, 10)]
+        # Prefetch refills alone reopen sampling after the eighth hit.
+        # Consuming a prefetched line should advance the window by one.
+        demands = b.refills["fill"]
+        await b.vector_read(base + 2 * b.line, 4)
+        await b.drain(9)
+        assert b.refills["fill"] == demands
+        assert b.lines("D")[-1] == base + 10 * b.line
+
+
+@cocotb.test()
+async def vector_training_exclusions(dut: Any) -> None:
+    """Exclude misaligned reads, vector writes and external DMA with VMU-like IDs."""
+    b = PrefetchHome(dut)
+    await b.reset()
+    await b.set(i_train_enable=1)
+    # The external DMA driver maps slots 9 and 14 to IDs 2 and 7.
+    for page, (source, opcode, slots) in enumerate(
+        (
+            (0, DMA_READ, (0, 0)),
+            (0, DMA_READ, (1, 1)),
+            (0, DMA_WRITE, (2, 7)),
+            (2, DMA_READ, (9, 14)),
+        )
+    ):
+        for i, slot in enumerate(slots):
+            address = 0x80000000 + page * 4096 + i * b.line
+            write = opcode == DMA_WRITE
+            grant = await b.start(
+                opcode, address, 0xA5, int(write), slot=slot, source=source
+            )
+            assert not grant[5]
+            await b.finish(grant, written=write)
+    await b.until(lambda: not b.get("dma_pause"))
+    await b.tick(40)
+    assert not b.pf
+
+
+@cocotb.test()
+async def vector_and_scalar_streams_during_dma(dut: Any) -> None:
+    """Preserve dirty bytes and scalar predictions while a DMA write holds admission."""
+    b = PrefetchHome(dut)
+    await b.reset()
+    vector = 0x80001000 - 4 * b.line
+    scalar = vector + 4096
+    target = vector + 2 * b.line
+    # A vector read must still snapshot the dirty L1D sector on an L2 hit.
+    grant = await b.start(1, vector)
+    await b.finish(grant, written=True)
+    b.set_modified(vector, 0xCAFEBABE)
+    await b.submit(DMA_WRITE, target, 0x1234, 0x3)
+    write = await b.take_grant()
+    assert write[3] == target and not write[5]
+    await b.set(i_train_enable=1)
+    for i in range(2):
+        await b.vector_read(vector + i * b.line, 2 + i)
+        address = scalar + i * b.line
+        assert await b.read(address) == b.expected(address)
+    # The write is visible at G. A younger vector read can observe its
+    # masked bytes while DMA still holds back new prefetches until after U.
+    await b.submit(DMA_READ, target, slot=7, source=0)
+    read = await b.take_grant()
+    assert read[3:] == (target, b.value(target), 0)
+    assert read[4] & 0xFFFF == 0x1234
+    await b.tick(20)
+    assert b.get("dma_pause") and not b.pf
+    await b.complete(write, written=True)
+    await b.complete(read)
+    await b.drain(4)
+    assert sorted(b.lines("D")) == [
+        base + i * b.line for base in (vector, scalar) for i in (2, 3)
+    ]
+    assert b.reads_of(target) == 1
 
 
 @cocotb.test()

@@ -13,6 +13,10 @@
       {
         "seconds": 1199.563,
         "source": "local-wrapper-deferred-l0"
+      },
+      {
+        "seconds": 2409.0,
+        "source": "local-l0-cached-store-update"
       }
     ]
   }

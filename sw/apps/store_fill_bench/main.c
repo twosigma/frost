@@ -19,17 +19,16 @@
  * of Linux's memset, copy_from_user (fallback_scalar_usercopy's word loop:
  * eight ld then eight sd per 64-byte block) and clear_page (cbo.zero per
  * block), against partial-line and interleaved-load variants. Each kernel
- * runs on a region not touched since reset (cold: the L1D and L2 miss and
- * DDR holds the old contents) and again after the region was written and
- * then evicted from the L1D by two reads of each 32 KiB eviction slice
+ * runs on a known background flushed to DDR (cold: the L1D and L2 miss)
+ * and again after the region was written and then evicted from the L1D
+ * by two reads of each 32 KiB eviction slice
  * (l2: the L2 holds the lines). Copy sources are warmed before each pass.
  * Each timed kernel ends with a fence, so the count includes draining the
  * store queue and the L1D's store records.
  *
  * Every kernel writes a nonzero, address-dependent pattern (cbo.zero writes
- * zeros). Fully written regions are checked byte for byte afterwards. The
- * L2 partial pass also checks unwritten bytes against its known background;
- * the cold partial pass checks only written bytes.
+ * zeros). Check every dword afterwards, including the two untouched dwords
+ * of every partial block in both passes.
  *
  * Output lines: "FROST_STORE_BENCH <kernel> <cold|l2> bytes=<n> cycles=<n>
  * l1d_misses=<n> sq_full=<n>", the last two from the fixed counters
@@ -63,6 +62,7 @@
 
 #define BLOCK 64ul
 #define SRC_BYTES (16ul << 10)
+#define SRC_SALT 0x5151515151515151ul
 #define EVICT_SLICE_BYTES (32ul << 10) /* One way of the 128 KiB, 4-way L1D. */
 
 _Static_assert(STORE_BENCH_BASE % EVICT_SLICE_BYTES == 0, "align the eviction slices to L1D ways");
@@ -78,7 +78,7 @@ _Static_assert(STORE_BENCH_BYTES > 0 && STORE_BENCH_BYTES % BLOCK == 0,
 static inline unsigned long rdcycle_now(void)
 {
     unsigned long c;
-    __asm__ volatile("rdcycle %0" : "=r"(c));
+    __asm__ volatile("rdcycle %0" : "=r"(c) : : "memory");
     return c;
 }
 
@@ -278,6 +278,14 @@ static void fill_background(unsigned long base, unsigned long bytes, uint64_t sa
         *(volatile uint64_t *) a = pattern(a, salt);
 }
 
+static void flush_background(unsigned long base)
+{
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    for (unsigned long a = base; a < base + STORE_BENCH_BYTES; a += BLOCK)
+        __asm__ volatile(".insn i 0x0F, 2, x0, %0, 2" : : "r"(a) : "memory"); /* cbo.flush */
+    __asm__ volatile("fence rw, rw" ::: "memory");
+}
+
 static void evict_l1d(unsigned long base)
 {
     __asm__ volatile("fence rw, rw" : : : "memory");
@@ -371,7 +379,8 @@ static int check_l2_residency(enum kernel k, unsigned long base)
 }
 #endif
 
-static uint64_t expected(enum kernel k, unsigned long a, uint64_t value, uint64_t background_salt)
+static uint64_t expected(
+    enum kernel k, unsigned long a, unsigned long base, uint64_t value, uint64_t background_salt)
 {
     unsigned long off = a & (BLOCK - 1);
     switch (k) {
@@ -383,7 +392,7 @@ static uint64_t expected(enum kernel k, unsigned long a, uint64_t value, uint64_
             return off < 48 ? value : pattern(a, background_salt);
         case K_MEMCPY:
         case K_MEMCPY_LD:
-            return src_buf[(a % SRC_BYTES) / 8];
+            return pattern((unsigned long) src_buf + (a - base) % SRC_BYTES, SRC_SALT);
         case K_CBO_ZERO:
         default:
             return 0;
@@ -429,7 +438,9 @@ static int check(enum kernel k, unsigned long base, uint64_t value, uint64_t bac
     unsigned long bad = 0;
     for (unsigned long a = base; a < base + STORE_BENCH_BYTES; a += 8) {
         uint64_t got = *(volatile uint64_t *) a;
-        uint64_t want = expected(k, a, value, background_salt);
+        uint64_t want = expected(k, a, base, value, background_salt);
+        if ((k == K_MEMCPY || k == K_MEMCPY_LD) && src_buf[((a - base) % SRC_BYTES) / 8] != want)
+            bad++;
         if (got != want) {
             if (bad < 4)
                 uart_printf("MISMATCH %s at %lx: got %lx want %lx\r\n",
@@ -457,7 +468,7 @@ int main(void)
                      :
                      : "r"(7ul), "r"(8ul));
     for (unsigned long i = 0; i < SRC_BYTES / 8; i++)
-        src_buf[i] = pattern((unsigned long) &src_buf[i], 0x5151515151515151ul);
+        src_buf[i] = pattern((unsigned long) &src_buf[i], SRC_SALT);
     evict_l1d(evict);
 
 #ifdef STORE_BENCH_ONLY
@@ -468,10 +479,12 @@ int main(void)
         for (int pass = 0; pass < 2; pass++) {
             uint64_t value = pattern(base + (unsigned long) pass, 0xA5A5A5A5A5A5A5A5ul) | 1;
             uint64_t background_salt = 0x3C3C3C3C3C3C3C3Cul + (uint64_t) k;
-            if (pass == 1) {
+            fill_background(base, STORE_BENCH_BYTES, background_salt);
+            if (pass == 0) {
+                flush_background(base);
+            } else {
                 /* The l2 pass: the region holds a known background, written
                  * and then evicted from the L1D, so the L2 holds it. */
-                fill_background(base, STORE_BENCH_BYTES, background_salt);
                 evict_l1d(evict);
 #ifdef STORE_BENCH_CHECK_RESIDENCY
                 ok &= check_l2_residency((enum kernel) k, base);
@@ -483,17 +496,7 @@ int main(void)
             if (k == K_MEMCPY || k == K_MEMCPY_LD)
                 warm_source();
             unsigned long cycles = run_kernel((enum kernel) k, base, value);
-            int good;
-            if (k == K_PARTIAL48 && pass == 0) {
-                /* Cold: only the written bytes have a known value. */
-                unsigned long bad = 0;
-                for (unsigned long a = base; a < base + STORE_BENCH_BYTES; a += 8)
-                    if ((a & (BLOCK - 1)) < 48 && *(volatile uint64_t *) a != value)
-                        bad++;
-                good = bad == 0;
-            } else {
-                good = check((enum kernel) k, base, value, background_salt);
-            }
+            int good = check((enum kernel) k, base, value, background_salt);
             ok &= good;
             uart_printf(
                 "FROST_STORE_BENCH %s %s bytes=%lu cycles=%lu l1d_misses=%lu sq_full=%lu%s\r\n",

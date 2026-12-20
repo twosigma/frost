@@ -14,18 +14,23 @@
 
 """Cycle-exact tests of the performance-counter CSR half select.
 
-The harness feeds the real commit-bus register and aggregator into two csr_file
+The harness feeds the real commit-bus register and aggregator into two scalar csr_file
 instances. One returns the aggregator's preselected 32-bit half
 (UsePerfCsrHalf); the reference selects the half from the full 64-bit counter.
-Their outputs must match on every cycle. An independent predictor tracks the
-raw request, selector, snapshots, and returned data on both sides of the edge.
+A third instance enables vector flags. The scalar outputs must match on every
+cycle. An independent predictor tracks the raw request, selector, snapshots,
+and returned data on both sides of the edge.
 """
 
 import random
+from itertools import product
 from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+
+from cocotb_tests.directed import CheckedBins
+from .csr_state import ADDRESSES, CSR_CASES, FCSR, FFLAGS, FRM, MSCRATCH, CsrState
 
 MPERF_SEL = 0x7C0
 MPERF_CTL = 0x7C1
@@ -33,6 +38,7 @@ MPERF_DATA = 0xFC0
 MPERF_DATAH = 0xFC1
 MPERF_COUNT = 0xFC2
 MASK32 = (1 << 32) - 1
+L1D_MISS_SUM = 119  # cache counter 13
 
 
 class PerfHistory:
@@ -52,6 +58,7 @@ class PerfHistory:
         self.live_dispatch = self.live_cache = 0
         self.dispatch = self.cache = self.preceding = 0
         self.dispatch_inc = self.cache_inc = self.pending = 0
+        self.misses = self.old_misses = self.live_misses = self.miss_inc = 0
 
     def enabled(self) -> bool:
         """Apply immediate flush to the already registered request."""
@@ -91,6 +98,8 @@ class PerfHistory:
             # selectors share one input. The other selected events are quiet.
             if 42 <= self.mux < 106:
                 self.data = signal.get("wrapper_data", 0)
+            elif self.mux == L1D_MISS_SUM:
+                self.data = self.old_misses if self.bank else self.misses
             elif self.mux == 106:
                 self.data = self.preceding if self.bank else self.cache
             else:
@@ -98,7 +107,10 @@ class PerfHistory:
             self.mux, self.bank = self.selector & 255, self.previous
             self.live_dispatch += self.dispatch_inc
             self.live_cache += self.cache_inc
+            self.live_misses = (self.live_misses + self.miss_inc) & MASK64
+            self.miss_inc = signal.get("l1d_misses", 0)
             if self.pending:
+                self.old_misses, self.misses = self.misses, self.live_misses
                 self.dispatch = self.live_dispatch
                 self.preceding, self.cache = self.cache, self.live_cache
             self.pending = self.capture()
@@ -200,10 +212,14 @@ async def setup(dut: Any) -> CsrPathChecker:
         "raw_exception",
         "raw_address",
         "raw_op",
+        "raw_rd",
         "raw_value",
         "wrapper_data",
         "dispatch_event",
         "cache_access",
+        "l1d_misses",
+        "vec_fp_flags",
+        "vec_fp_flags_valid",
         "fp_flags",
         "fp_flags_valid",
         "mtime",
@@ -1117,3 +1133,175 @@ async def test_pbmte_readback_and_rmw(dut: Any) -> None:
     await s.step(rst=1, raw_valid=0)
     await s.step(rst=0)
     assert await s.access(menvcfg) == 0
+
+
+@cocotb.test()
+async def test_fp_csr_flag_edges(dut: Any) -> None:
+    """Cross Zicsr operands with flags one edge before, on and after commit.
+
+    The CPU serializes scalar FP with CSR retirement and waits for vector
+    flags before accessing fflags/fcsr. For these two aliases the on-edge
+    case probes the raw scalar read bypass only. A write modifies stored
+    state, while the old value forwarded to rd includes the pending flags.
+    frm and mscratch can legally coincide with vector completion.
+    """
+    s = await setup(dut)
+    cases = list(product(CSR_CASES, (0, 8), ("before", "on", "after", "inactive")))
+    bins = CheckedBins("flag edges", cases)
+    bins.rng.shuffle(cases)
+    for key in cases:
+        (address, op, field), rd, when = key
+        state = CsrState(flags=0x11, rounding=2, scratch=bins.rng.getrandbits(64))
+        await s.access(FCSR, state.read(FCSR), 1)
+        await s.access(MSCRATCH, state.scratch, 1)
+        # Predecoded at this boundary. The compressed suite independently
+        # checks these fields through CPU dispatch and delayed rd writeback.
+        registers = {0: 0, 1: 0, 3: 1, 4: MASK64, 31: bins.rng.getrandbits(64)}
+        operand = field if op & 4 else registers[field]
+        intent = (op & 3) == 1 or field != 0
+        vector = address in (FRM, MSCRATCH)
+        flags = 8
+        if key == ((FRM, 1, 31), rd, "on"):
+            operand = 3
+        await s.step(
+            raw_valid=1,
+            raw_is_csr=1,
+            raw_address=address,
+            raw_op=op if intent else op & 4,
+            raw_value=operand,
+            raw_rd=rd,
+            fp_flags=flags,
+            fp_flags_valid=int(when == "before"),
+            vec_fp_flags=flags,
+            vec_fp_flags_valid=0,
+        )
+        if when == "before":
+            state.flags |= flags
+        assert (
+            int(dut.o_read_enable.value) and int(dut.o_commit_address.value) == address
+        )
+        bins.accept(key)
+        expected = state.apply(address, op, operand)
+        old = await s.step(
+            raw_valid=0,
+            raw_rd=0,
+            fp_flags_valid=int(when == "on" and not vector),
+            vec_fp_flags_valid=int(when == "on" and vector),
+        )
+        if when == "on":
+            if vector:
+                state.flags |= flags
+            else:
+                expected |= flags
+        assert old == expected == int(dut.o_vector.value), (key, old, expected)
+        assert int(dut.o_rd_we.value) == bool(rd), key
+        if rd:
+            assert (
+                int(dut.o_rd.value) == rd and int(dut.o_rd_value.value) == expected
+            ), key
+        await s.idle(fp_flags_valid=int(when == "after"), vec_fp_flags_valid=0)
+        assert not int(dut.o_rd_we.value), key
+        if when == "after":
+            state.flags |= flags
+        await s.idle(fp_flags_valid=0)
+        actual = {}
+        for alias in ADDRESSES:
+            scalar = await s.access(alias)
+            actual[alias] = int(dut.o_vector.value)
+            # Disabled vector extension is a negative control.
+            extra = flags if vector and when == "on" and alias in (FFLAGS, FCSR) else 0
+            assert scalar == state.read(alias) & ~extra, (key, alias, scalar)
+        if key == ((FRM, 1, 31), rd, "on"):
+            assert (actual[FFLAGS], actual[FCSR]) == (0x19, 0x79)
+        bins.check(key, actual, {a: state.read(a) for a in ADDRESSES})
+    bins.finish()
+
+
+async def _read_halves(s: CsrPathChecker, high_first: bool) -> int:
+    """Reassemble two adjacent registered reads without a bubble."""
+    first, second = (
+        (MPERF_DATAH, MPERF_DATA) if high_first else (MPERF_DATA, MPERF_DATAH)
+    )
+    await s.step(raw_valid=1, raw_address=first, raw_is_csr=1, raw_value=0, raw_op=0)
+    a = await s.step(raw_address=second)
+    b = await s.step(raw_valid=0)
+    return a << 32 | b if high_first else b << 32 | a
+
+
+@cocotb.test()
+async def test_counter_edge_carries(dut: Any) -> None:
+    """Count coincident branch retirements and outstanding L1D misses.
+
+    RV64 HPM3 is writable and read whole. The profiling sum is read-only
+    and has low/high snapshot CSRs. Seed its live register once, then use
+    real event inputs, snapshot triggers, selection and read latency.
+    """
+    s = await setup(dut)
+    controls = {
+        "select": (MPERF_SEL, L1D_MISS_SUM),
+        "snapshot": (MPERF_CTL, 1),
+        "inhibit": (0x320, 8),
+        "resume": (0x320, 0),
+        "deselect": (0x323, 0),
+        "flush": (MPERF_CTL, 1),
+    }
+    cases = list(product((32, 64), (0, 1, 2), controls, (False, True)))
+    bins = CheckedBins("counter carries", cases)
+    bins.rng.shuffle(cases)
+    for key in cases:
+        width, count, control, high_first = key
+        start = (1 << width) - 1
+        await s.access(0x320, 8 if control == "resume" else 0, 1)
+        await s.access(0x323, 3, 1)
+        await s.access(MIP, LCOF, 3)
+        await s.access(0xB03, start, 1)
+        await s.access(MPERF_SEL, 0 if control == "select" else L1D_MISS_SUM, 1)
+        dut.u_perf.perf_cache_live[13].value = start
+        s.history.live_misses = start
+        await s.access(MPERF_CTL, 1, 1)
+        await s.idle(3)
+        assert int(dut.u_perf.perf_cache_live[13].value) == start
+        address, data = controls[control]
+        await s.step(
+            raw_valid=1, raw_is_csr=1, raw_address=address, raw_value=data, raw_op=1
+        )
+        assert (
+            int(dut.o_read_enable.value) and int(dut.o_commit_address.value) == address
+        )
+        bins.accept(key)
+        # Flush masks the queued capture, but neither independent event.
+        await s.step(
+            raw_valid=0,
+            flush=int(control == "flush"),
+            hpm_branches=count,
+            l1d_misses=count,
+        )
+        await s.idle(flush=0, hpm_branches=1, l1d_misses=1)
+        await s.idle(3, hpm_branches=0, l1d_misses=0)
+        # The follow-up pulse distinguishes a change effective too early
+        # or too late, and must be outside the original snapshot.
+        at_edge = count if control != "resume" else 0
+        later = int(control not in ("deselect", "inhibit"))
+        total = start + at_edge + later
+        overflow = total > MASK64
+        assert await s.access(0xB03) == total & MASK64, key
+        assert await s.access(0x323) == (0 if control == "deselect" else 3) | (
+            OF if overflow else 0
+        ), key
+        assert bool(await s.access(MIP) & LCOF) == overflow, key
+        assert await s.access(0x320) == (8 if control == "inhibit" else 0)
+        snapshot = (start + (count if control == "snapshot" else 0)) & MASK64
+        assert await _read_halves(s, high_first) == snapshot, key
+        await s.access(MPERF_CTL, 1, 1)
+        # The capture reaches the read mux between these two requests.
+        # Each read returns the selected half of its own generation.
+        updated = (start + count + 1) & MASK64
+        transition = await _read_halves(s, high_first)
+        upper, lower = (snapshot, updated) if high_first else (updated, snapshot)
+        assert transition == (upper & ~MASK32) | (lower & MASK32), key
+        current = await _read_halves(s, high_first)
+        await s.access(MPERF_CTL, 2, 1)
+        await s.idle(3)
+        previous = await _read_halves(s, not high_first)
+        bins.check(key, (current, previous), (updated, snapshot))
+    bins.finish()

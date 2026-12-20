@@ -369,6 +369,35 @@ async def test_load_and_slot2_store_decode_independently(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_integer_load_widths_in_both_slots(dut: Any) -> None:
+    """ID carries the width in funct3 and rejects LOAD/111 despite its raw flags."""
+    await _setup_test(dut)
+    # LB, LH, LW, LD, LBU, LHU, LWU, reserved. Dispatch uses the low two
+    # funct3 bits as log2(bytes) only for an instruction that survives ID.
+    widths = (1, 2, 4, 8, 1, 2, 4, None)
+    for first in range(8):
+        pair = (first, 7 - first)
+        for slot, funct3 in enumerate(pair):
+            load = _pack_i(imm=-1, rs1=8, funct3=funct3, rd=9, opcode=OPC_LOAD)
+            _drive_pd_packet(
+                dut,
+                {"program_counter": BASE_PC + 4 * slot, "instruction": load},
+                slot2=bool(slot),
+            )
+        await _advance_cycle(dut)
+        for slot, funct3 in enumerate(pair):
+            packet = _read_id_packet(dut, slot2=bool(slot))
+            width = widths[funct3]
+            assert packet["is_load_instruction"]
+            assert packet["is_load_unsigned"] == (funct3 in (4, 5, 6, 7))
+            assert packet["is_illegal_instruction"] == (width is None)
+            assert packet["needs_lq"] == (width is not None)
+            if width is not None:
+                assert packet["instruction_operation"] == LW
+                assert 1 << ((packet["instruction"] >> 12) & 3) == width
+
+
+@cocotb.test()
 async def test_program_nop_is_real_and_bubble_is_not(dut: Any) -> None:
     """A NOP in the program is a real instruction in both slots; a bubble is not.
 
@@ -1152,6 +1181,31 @@ async def test_pc_relative_precompute_for_auipc_and_fetch_faults(dut: Any) -> No
         assert packet["is_fetch_fault"] is True
         assert packet["pc_relative_precomputed"] == expected & xlen_mask
 
+    # The fault substitutes a NOP for decode. Its B displacement is zero,
+    # even when the fault address (second halfword) wraps to zero.
+    pc = MASK_XLEN - 1
+    for page in (False, True):
+        for hi in (False, True):
+            for prediction in (pc, 0):
+                _drive_pd_packet(
+                    dut,
+                    {
+                        "program_counter": pc,
+                        "instruction": _pack_j(imm=-2, rd=1, opcode=OPC_JAL),
+                        "fetch_fault": True,
+                        "fetch_fault_page": page,
+                        "fetch_fault_hi": hi,
+                        "btb_predicted_target": prediction,
+                    },
+                )
+                await _advance_cycle(dut)
+                packet = _read_id_packet(dut)
+                assert (
+                    packet["is_fetch_fault"] and packet["is_fetch_fault_page"] == page
+                )
+                assert packet["pc_relative_precomputed"] == (0 if hi else pc)
+                assert packet["btb_correct_non_jalr"] == (prediction == pc)
+
 
 @cocotb.test()
 async def test_btb_target_check_for_direct_branches(dut: Any) -> None:
@@ -1335,6 +1389,34 @@ async def test_extension_encodings_and_operands(dut: Any) -> None:
             assert packet["has_fp_dest"] is False, (slot2, funct3)
             assert packet["has_int_dest"] is False, (slot2, funct3)
             assert packet["rs_type"] == RS_INT, (slot2, funct3)
+
+
+@cocotb.test()
+async def test_packed_dots_require_vector(dut: Any) -> None:
+    """With VS enabled, VECTOR=0 must reject both mask settings in both slots."""
+    await _setup_test(dut)
+    dut.i_mstatus_vs_off.value = 0
+    for slot2 in (False, True):
+        for match in (
+            0xA0002057,
+            0xA8002057,
+            0xB0002057,
+            0xB8002057,  # reserved even with vector support
+            0xA0006057,
+            0xA8006057,
+            0xB0006057,
+            0xB8006057,
+        ):
+            for vm in (0, 1):
+                word = match | (vm << 25) | (8 << 20) | (16 << 15) | (24 << 7)
+                _drive_pd_packet(dut, {}, slot2=not slot2)
+                _drive_pd_packet(
+                    dut, {"program_counter": BASE_PC, "instruction": word}, slot2=slot2
+                )
+                await _advance_cycle(dut)
+                packet = _read_id_packet(dut, slot2=slot2)
+                assert packet["is_illegal_instruction"] is True, (slot2, hex(word))
+                assert not packet["has_int_dest"] and not packet["has_fp_dest"]
 
 
 @cocotb.test()

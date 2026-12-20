@@ -1,0 +1,44 @@
+[tasks]
+bmc
+cover
+
+[options]
+# The registry allowances and CI shards use recorded budget measurements.
+# See formal/README.md for the budgeting rules. Twelve frames include a
+# store, a whole cut with its external write, and later hits; the covers
+# reach every scenario within eight.
+bmc: mode bmc
+bmc: depth 12
+bmc: timeout 900
+bmc: aigsmt boolector
+cover: mode cover
+cover: depth 12
+cover: timeout 300
+
+[engines]
+bmc: abc bmc3
+cover: smtbmc boolector
+
+[script]
+read -formal -sv riscv_pkg.sv
+read -formal -sv sdp_dist_ram.sv
+read -sv coherent_l0_flags.sv
+read -formal -sv lq_l0_cache.sv
+read -formal -sv lq_l0_store_update_formal.sv
+hierarchy -top lq_l0_store_update_formal
+script free_undefined.ys
+prep -top lq_l0_store_update_formal
+~cover: chformal -cover -remove
+cover: chformal -assert -remove
+bmc: select -assert-count 30 t:$check r:FLAVOR=assert %i
+bmc: select -assert-none t:$check r:FLAVOR=cover %i
+cover: select -assert-count 24 t:$check r:FLAVOR=cover %i
+cover: select -assert-none t:$check r:FLAVOR=assert %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+lq_l0_store_update_formal.sv
+free_undefined.ys

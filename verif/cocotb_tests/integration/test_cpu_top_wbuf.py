@@ -156,30 +156,34 @@ async def wbuf_last_owner_fence(dut: Any) -> None:
 
 
 @cocotb.test()
-async def wbuf_hashed_l0_clear(dut: Any) -> None:
-    """Drain SB over a warm LD and keep the other page's L0 hit intact."""
+async def wbuf_hashed_l0_store(dut: Any) -> None:
+    """Drain SB over a warm LD into its hashed L0 dword, not the other page's.
+
+    A plain cached store passes its strobes to the L0 at the drain
+    (ENABLE_L0_CACHED_STORE_UPDATE): the deferred verdict updates the warm
+    dword, and later loads of it hit with the stored byte. With the update
+    disabled the drain clears the dword and the next load refills it.
+    """
     s = BufferedCPU(dut)
     lq = s.wrapper.u_lq
     l0 = lq.u_l0_cache
+    update = bool(int(s.wrapper.ENABLE_L0_CACHED_STORE_UPDATE.value))
     # The production L0 folds the three lowest tag bits into the dword index.
     index = ((A >> 3) & 511) ^ ((A >> 12) & 7)
     other_index = (B >> 3) & 511
     warm: set[int] = set()
-    cleared = missed = refilled = other_hit = False
+    written = missed = refilled = a_hit = other_hit = False
 
     def sample() -> None:
-        nonlocal cleared, missed, refilled, other_hit
+        nonlocal written, missed, refilled, a_hit, other_hit
         addr = int(l0.i_lookup_addr.value)
         if lq.cache_fill_valid.value:
             fill = int(l0.i_fill_addr.value)
             if not s.drains:
                 warm.add(fill)
             elif fill == A:
-                assert (
-                    missed
-                    and l0.i_fill_valid.value
-                    and int(l0.i_fill_data.value) == UPDATED
-                )
+                assert (update or missed) and l0.i_fill_valid.value
+                assert int(l0.i_fill_data.value) == UPDATED
                 refilled = True
         if s.wb.absorb.value:
             assert warm == {A, B} and not l0.i_invalidate_valid.value
@@ -187,6 +191,7 @@ async def wbuf_hashed_l0_clear(dut: Any) -> None:
         assert l0.i_invalidate_valid.value == s.wb.o_drain_write.value
         if s.wb.o_drain_write.value:
             assert int(s.wb.o_write_byte_en.value) == 4
+            assert int(l0.i_store_strb.value) == (4 if update else 0)
             assert not l0.i_invalidate_block.value
             assert int(l0.i_invalidate_addr.value) == A
             assert int(l0.i_invalidate_index_lo.value) == index & 7
@@ -196,10 +201,20 @@ async def wbuf_hashed_l0_clear(dut: Any) -> None:
                 and not l0.o_lookup_hit.value
             )
         if s.drains and s.cycle == s.drains[0] + 1:
-            assert l0.s_clear.value and int(l0.s_index.value) == index
-            cleared = True
-        if cleared and lq.sq_can_issue.value:
-            if addr == A and not refilled:
+            assert int(l0.s_index.value) == index
+            if update:
+                assert l0.s_update.value and not l0.s_clear.value
+                assert int(l0.s_strb.value) == 4
+            else:
+                assert l0.s_clear.value and not l0.s_update.value
+            written = True
+        if written and lq.sq_can_issue.value:
+            if addr == A and update:
+                assert l0.valid.value[index]
+                if l0.o_lookup_hit.value:
+                    assert int(l0.o_lookup_data.value) == UPDATED
+                    a_hit = a_hit or bool(lq.o_l0_hit.value)
+            elif addr == A and not refilled:
                 assert not l0.valid.value[index] and not l0.o_lookup_hit.value
                 missed = True
             if addr == B:
@@ -221,7 +236,8 @@ async def wbuf_hashed_l0_clear(dut: Any) -> None:
         ],
         sample,
     )
-    assert len(s.drains) == 1 and cleared and missed and refilled and other_hit
+    assert len(s.drains) == 1 and written and other_hit
+    assert a_hit and not missed if update else missed and refilled
     assert l0.valid.value[index] and l0.valid.value[other_index]
     assert [data for _, _, data in s.results] == [
         OLD,

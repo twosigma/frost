@@ -117,6 +117,13 @@ else ifeq ($(TOPLEVEL),fu_cdb_adapter)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.f
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),cache_dma_peer)
+COMPILE_ARGS := \
+        -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.f \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/atomics/sc_pending_unit.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/coherence/lq_coherence_port.sv \
+        $(ROOT)/hw/rtl/lib/cache/dma_coherence_sequencer.sv
+VERILOG_SOURCES := $(ROOT)/verif/cocotb_tests/cache/cache_dma_peer.sv
 else ifeq ($(TOPLEVEL),load_queue)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.f
@@ -159,6 +166,25 @@ COMPILE_ARGS := \
         $(ROOT)/hw/sim/fp_softfloat_ref.c \
         -CFLAGS -I/usr/local/include \
         -LDFLAGS '-L/usr/local/lib -Wl,-rpath,/usr/local/lib -lsoftfloat'
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),vec_cfg_unit)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),vec_div_lane)
+VERILOG_SOURCES := $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+else ifeq ($(TOPLEVEL),vec_fixed_lane)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),vec_ordered_sum)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),vec_ordered_add_equiv_harness)
 COMPILE_ARGS := \
@@ -263,11 +289,12 @@ COMPILE_ARGS := \
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),perf_csr_half_test_harness)
 # Preselected perf-counter CSR half against the full-width read (aggregator,
-# commit bus pipeline, and csr_file)
+# commit bus pipeline, commit actions and csr_file)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/cache/cache_perf_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/commit/commit_actions.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/commit_bus/commit_bus_pipeline.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv \
         $(ROOT)/hw/sim/perf_csr_half_test_harness.sv
@@ -276,6 +303,12 @@ else ifeq ($(TOPLEVEL),ooo_pipeline_control)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/pipeline_control/ooo_pipeline_control.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),generic_regfile)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
+        $(ROOT)/hw/rtl/lib/ram/mwp_dist_ram.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/wb_stage/generic_regfile.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),ooo_register_files)
 COMPILE_ARGS := \
@@ -297,6 +330,12 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
         $(ROOT)/hw/rtl/lib/ram/sdp_block_ram.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/backing_btb.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),fetch_dir_4b)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/fetch_dir_4b.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),tage_predictor)
 COMPILE_ARGS := \
@@ -366,6 +405,11 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/pd_stage/pd_redirect_next.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/pd_stage/pd_stage.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),instruction_type_decoder)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/id_stage/instruction_type_decoder.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),id_stage)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
@@ -403,6 +447,10 @@ COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
         -f $(ROOT)/hw/rtl/lib/cache/cache.f
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),jtag_tap)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/debug/jtag_tap.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),dtm_core)
 # Debug transport module unit bench (dtmcs/dmi registers, request handshake)
 COMPILE_ARGS := \
@@ -430,6 +478,11 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/fetch_provider.sv \
         $(ROOT)/hw/rtl/cpu_top/debug_fetch_barrier.sv
 VERILOG_SOURCES := $(ROOT)/hw/sim/debug_fetch_barrier_tb.sv
+else ifeq ($(TOPLEVEL),cdc_synchronizers_tb)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+        $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv
+VERILOG_SOURCES := $(ROOT)/verif/cocotb_tests/lib/cdc_synchronizers_tb.sv
 else ifneq ($(filter $(TOPLEVEL),axi_cdc axi_cdc_reset_pair_tb cdc_mailbox cdc_reset_pair),)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
@@ -453,6 +506,10 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/ram/sdp_block_ram_dc.sv \
         $(ROOT)/hw/rtl/lib/fifo/dc_fifo.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),uart_tx)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/peripherals/uart_tx.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),uart_rx)
 COMPILE_ARGS := $(ROOT)/hw/rtl/peripherals/uart_rx.sv
 VERILOG_SOURCES :=
@@ -466,6 +523,17 @@ else ifeq ($(TOPLEVEL),cdc_gray_count)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/cdc/cdc.f
 VERILOG_SOURCES :=
+else ifneq ($(filter $(TOPLEVEL),eth10g_pcs_rx eth10g_pcs_tx),)
+COMPILE_ARGS := -f $(ROOT)/hw/rtl/net10g/net10g.f
+VERILOG_SOURCES :=
+else ifneq ($(filter $(TOPLEVEL),nic_pause_tx nic_pause_rx),)
+COMPILE_ARGS := $(ROOT)/hw/rtl/peripherals/nic/$(TOPLEVEL).sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),nic_desc_fetch)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
+        $(ROOT)/hw/rtl/peripherals/nic/nic_desc_fetch.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),nic_irq)
 # NIC interrupt block unit bench (status, mask, moderation)
 COMPILE_ARGS := \
@@ -476,6 +544,14 @@ else ifeq ($(TOPLEVEL),nic_dma_front)
 # NIC DMA front-end unit bench (entries, arbitration, refusal, drain)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/peripherals/nic/nic_dma_front.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),dma_test_engine_axi)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/axi/axil_checker.sv \
+        $(ROOT)/hw/rtl/lib/axi/axil_reg_bridge.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_source_checker.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/dma_test_engine.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/dma_test_engine_axi.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),dma_test_engine)
 COMPILE_ARGS := \
@@ -560,7 +636,6 @@ COCOTB_PLUSARGS += +axi_check_drain=1
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_checker.sv
 else ifeq ($(TOPLEVEL),axil_checker)
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axil_checker.sv
-COMPILE_ARGS += --assert
 else ifeq ($(TOPLEVEL),axi_coherent_bridge)
 COCOTB_PLUSARGS += +axi_check_memory=1
 # AXI4 to coherent line-port bridge unit bench
@@ -673,15 +748,45 @@ COMPILE_ARGS := -Wno-PINMISSING \
     $(ROOT)/tests/fixtures/x3/BUFGCE_DIV.sv \
     $(ROOT)/tests/fixtures/x3/ddr_subsys_wrapper.sv
 VERILOG_SOURCES := $(X3_CONE)
+ifneq ($(filter -DFROST_X3_NIC_GTY,$(FROST_VERILATOR_EXTRA_ARGS)),)
+VERILOG_SOURCES += $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+    $(ROOT)/verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv \
+    $(ROOT)/boards/x3/x3_nic_gty.sv
+endif
+ifneq ($(filter -DFROST_BOARD_CLOCKS,$(FROST_VERILATOR_EXTRA_ARGS)),)
+VERILOG_SOURCES += $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv \
+    $(ROOT)/verif/cocotb_tests/x3_cpu_clock_gty_wiz.sv \
+    $(ROOT)/boards/x3/x3_cpu_clock_gty.sv
+endif
 else ifeq ($(TOPLEVEL),vcu118_frost)
-# Exercise the board itself. Cocotb drives the clock, CPU and DDR IP ports.
-# The omitted Ethernet and configuration primitives are outside this cone.
+# Exercise the board itself. Cocotb drives the CPU and DDR IP ports.
+# Select the real Ethernet ports separately from the CPU clock and DDR tests.
 COMPILE_ARGS := -Wno-MODMISSING -Wno-WIDTHTRUNC \
     $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
     $(ROOT)/boards/vcu118/vcu118_ddr_init.sv \
     $(ROOT)/tests/fixtures/jtag_write_model.sv \
     $(ROOT)/tests/fixtures/vcu118/ddr_subsys_wrapper.sv
 VERILOG_SOURCES := $(VCU118_CONE)
+ifneq ($(filter -DFROST_VCU118_NIC_GTY,$(FROST_VERILATOR_EXTRA_ARGS)),)
+VERILOG_SOURCES += $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+    $(ROOT)/tests/fixtures/x3/BUFGCE_DIV.sv \
+    $(ROOT)/verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv \
+    $(ROOT)/boards/vcu118/vcu118_nic_gty.sv
+endif
+ifneq ($(filter -DFROST_BOARD_ETH1G,$(FROST_VERILATOR_EXTRA_ARGS)),)
+VERILOG_SOURCES += $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+    $(ROOT)/verif/cocotb_tests/nic/vcu118_pcs_pma_1g.sv \
+    $(ROOT)/boards/vcu118/vcu118_eth1g.sv
+endif
+ifneq ($(filter -DFROST_BOARD_CLOCKS,$(FROST_VERILATOR_EXTRA_ARGS)),)
+VERILOG_SOURCES += $(ROOT)/tests/fixtures/x3/BUFGCE_DIV.sv \
+    $(ROOT)/verif/cocotb_tests/MMCME4_ADV.sv \
+    $(ROOT)/boards/vcu118/vcu118_clock.sv
+endif
 else ifeq ($(TOPLEVEL),x3_ecc_reader)
 # X3 DDR4 ECC register poller unit bench (AXI4-Lite master only)
 COMPILE_ARGS := \
@@ -697,6 +802,10 @@ else ifeq ($(TOPLEVEL),imsic_predecode_harness)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/peripherals/imsic/imsic.f \
         $(ROOT)/hw/sim/imsic_predecode_harness.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),imsic_decode)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/peripherals/imsic/imsic_decode.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),imsic)
 # IMSIC unit bench (machine and supervisor interrupt files per hart)
@@ -719,6 +828,15 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/imem_predecode_line.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),sdp_dist_ram_init)
+COMPILE_ARGS := $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram_init.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),imem_sideband_scalar_bank_tb)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram_init.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/imem_predecode.sv
+VERILOG_SOURCES := $(ROOT)/verif/cocotb_tests/predecode/imem_sideband_scalar_bank_tb.sv
 else ifeq ($(TOPLEVEL),imem_predecode)
 # Low-BRAM instruction/predecode bank, scalar overlay, and fallback unit bench
 COMPILE_ARGS := \
@@ -775,12 +893,15 @@ COMPILE_ARGS += +define+FROST_DDR_PARTIAL
 endif
 endif
 
-# The system bench enables runtime assertions after driving its cold reset.
+# Compile assertions for every bench. Only the system bench starts with
+# assertions disabled and enables them after driving its cold reset.
 # The runtime switch is parsed before the first HDL evaluation.
 ifeq ($(TOPLEVEL),frost)
 VERILOG_SOURCES += $(ROOT)/hw/sim/sim_assertions.cpp
 COMPILE_ARGS += --assert +define+FROST_SIM_ASSERTIONS +define+FROST_RUNTIME_DDR
 COCOTB_PLUSARGS += +verilator+noassert
+else
+COMPILE_ARGS += --assert
 endif
 # Exercise the same runtime parser at the endpoint and in the cache harnesses.
 ifneq ($(filter axi_behavioral_memory frost_cache_test_harness line_port_arbiter_test_harness,$(TOPLEVEL)),)
@@ -1034,19 +1155,36 @@ clean:: clean-local
 clean-local:
 	@rm -rf dump.vcd dump.fst sw.mem sw64.mem sw_ddr.mem results.xml sim_build
 
-# Keep the physical board top and its port connections. Only shorten the
-# sweep, and use the production clock and subsystem interfaces as test ports.
+# Keep the physical tops and port connections. The DDR reset tests drive
+# clock outputs directly. FROST_BOARD_CLOCKS replaces just those stubs with
+# the real clock sources. Generate identical files for coverage annotation.
+define board_clock_stub
+	echo '`ifndef FROST_BOARD_CLOCKS' >> $@
+	sed '/^);/q' $(word 2,$^) >> $@
+	echo 'endmodule' >> $@
+	echo '`endif' >> $@
+endef
+
 $(VCU118_CONE): $(ROOT)/boards/vcu118/vcu118_frost.sv $(ROOT)/boards/vcu118/vcu118_clock.sv $(ROOT)/boards/xilinx_frost_subsystem.sv | $(SIM_BUILD)
 	sed "s/\.REGION_BYTES(32'h8000_0000)/.REGION_BYTES(256)/" $< > $@
-	for src in $(wordlist 2,3,$^); do sed '/^);/q' $$src; echo endmodule; done >> $@
+	$(board_clock_stub)
+	sed '/^);/q' $(lastword $^) >> $@
+	echo 'endmodule' >> $@
 
 # Retain both X3 clock selections, the reset logic and all three AXI ports.
-# Shorten the sweep and poll interval. Bind an observer with the unmodified
-# programming reset flops to the port-only subsystem stub.
+# Shorten the sweep and poll interval, and scale the GTY supervisor timers
+# for the clock tests. Bind a copy of the programming reset flops to the stub.
 $(X3_CONE): $(ROOT)/boards/x3/x3_frost.sv $(ROOT)/boards/x3/x3_cpu_clock_gty.sv $(ROOT)/boards/x3/x3_nic_gty.sv $(ROOT)/boards/xilinx_frost_subsystem.sv | $(SIM_BUILD)
 	sed -e 's/\.BEATS_PER_BURST(1)/.BEATS_PER_BURST(1), .REGION_BYTES(256)/' \
+	    -e '/x3_cpu_clock_gty #(/a\`ifdef FROST_BOARD_CLOCKS\n      .MS_CYCLES(8), .START_TIMEOUT_MS(3), .PULSE_CYCLES(5),\n`endif' \
 	    -e 's/x3_ecc_reader ecc_reader/x3_ecc_reader #(.POLL_CYCLES(16)) ecc_reader/' $< > $@
-	for src in $(wordlist 2,4,$^); do sed -n "/^module $$(basename $$src .sv) /,/^);/p" $$src; echo endmodule; done >> $@
+	$(board_clock_stub)
+	echo '`ifndef FROST_X3_NIC_GTY' >> $@
+	sed -n '/^module x3_nic_gty /,/^);/p' $(word 3,$^) >> $@
+	echo 'endmodule' >> $@
+	echo '`endif' >> $@
+	sed '/^);/q' $(lastword $^) >> $@
+	echo 'endmodule' >> $@
 	echo 'module programming_reset_probe(input logic i_clk_div4, i_rst_n);' >> $@
 	sed -n '/rst_n_div4_sync = /,/^  end$$/p' $(lastword $^) >> $@
 	echo 'endmodule' >> $@
