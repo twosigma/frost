@@ -391,4 +391,33 @@ module lq_l0_store_update_formal #(
       // A hit on a filled value after an installation.
       c_hit_filled : cover (f_hit && filled_q && rec_count_q == '0 && f_mem_q != f_init);
     end
+
+  // Track one changing byte through a deferred masked write. Its installation
+  // coincides with a different-set fill offer. A cut of the written line
+  // starts on the next cycle and the held answer forces invalidation.
+  wire partial_launch = f_store && !st_zero && st_strb[LANE] && !(&st_be) &&
+      rec_count_q == '0 && lane(
+      st_data
+  ) != f_mem_q && !flush;
+  wire other_set = other_fill_go && !other_fill_kill && other_fill_dword[5] != f_dword[5];
+  logic partial_q, installed_q, cutting_q;
+  always_ff @(posedge i_clk) begin
+    if (!rst_n) begin
+      partial_q   <= 1'b0;
+      installed_q <= 1'b0;
+      cutting_q   <= 1'b0;
+    end else begin
+      partial_q   <= partial_launch;
+      installed_q <= partial_q && install && other_set && !st_go && !amo_go && !flush;
+      if (f_store || f_amo || flush || capture) begin
+        cutting_q <= installed_q && capture && f_cut && f_hit && lane(lookup_data) == f_mem_q &&
+            !f_store && !f_amo && !flush;
+      end else if (external_lands) cutting_q <= 1'b0;
+      c_install_cut : cover (cutting_q && cut_q == CutDecide && l0_held_q);
+      c_external_miss :
+      cover (cutting_q && external_lands && l0_held_q && external_mask[LANE] && lane(
+          external_data
+      ) != f_mem_q && lookup_addr == f_addr && !lookup_hit && !st_go && !amo_go && !flush);
+    end
+  end
 endmodule

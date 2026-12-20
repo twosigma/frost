@@ -79,6 +79,8 @@ possible without training the table first. Lookup data, both ID lanes,
 dispatch, the integer reservation station, its side RAM and branch
 resolution stay connected. This checks the consumer for arbitrary valid
 rows. A hit makes no claim about predictor training from a cold reset.
+The seven covers passed locally with a container peak of 13,287,067,648
+bytes. This exceeds the 12,000,000,000-byte CI scheduling budget.
 
 The CPU jobs inherit the initial reset, response ownership and stalled
 response stability rules of `fvtri_cpu`. The recovery parent uses 12 frames
@@ -138,3 +140,20 @@ also maps RAM for replay. The last two preserve the standalone reads and
 assumption counts, leaving rollback and reply timing or DMA traffic free.
 The original `fv118_cover` and `equal_cover` jobs retain their directed
 schedules. A hit on either schedule cannot establish bounded safety.
+
+### DMA peer backpressure
+
+`./scripts/frost.py formal --target nic_dma_hold --task hold_cover` checks
+two stronger goals in the 96-frame free-input DMA model. A passive observer
+waits for the equal-descriptor reply sequence to finish. It requires 64
+consecutive cycles of an exact conflict with no intervening offers or
+replies, then a blocked request from the other engine. That engine has
+room below its cap, an empty buffer and no pending error. Neither stop
+signal is active. Each hit implies the corresponding long-hold goal in
+`nic_dma_equal_free`.
+
+The search keeps every transition from reset and begins querying at
+step 75. It selects only the two observer covers and retains the 19
+assertions and three assumptions. A hit supplies a witness for one
+direction of backpressure. It gives neither a minimum step nor a safety
+verdict for the full DMA model.
