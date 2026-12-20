@@ -1,0 +1,5 @@
+{
+  "local-lq-busy-queue-cadical": {
+    "description": "Single-container FormalRunner invocation (tests/test_run_formal.py --target load_queue --task bmc_no_prepare_busy_queue --verbose) in frost:toolchain-linux (sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78) on 2026-12-20 with abc dc2; bmc3 -c at 0ff8eef45b. Seconds record 609.0 s, the maximum of runner wall time (585.397 s), SBY elapsed clock (584 s), and SBY process time (609 s); peak_bytes is the container cgroup memory.peak reading (1,465,061,376 bytes) after exit. No result reuse."
+  }
+}
