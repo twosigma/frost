@@ -17,22 +17,82 @@
 // Overapproximate RS opcodes. Require only the appropriate
 // credit. Flush and kill are unrestricted, including launch and DONE.
 module fp_engine_area_equiv_formal #(
-    parameter bit SHIM   = 0,
-    parameter bit PIPE   = 0,
-    parameter bit SQUASH = 0
+    parameter bit SHIM = 0,
+    parameter bit PIPE = 0,
+    parameter bit SQUASH = 0,
+    parameter bit COVER_MODE = 0
 ) (
     input logic i_clk,
-    i_rst_n,
-    kill,
+    raw_rst_n,
+    raw_kill,
     i_flush,
     i_flush_en,
     i_pipe_accepted,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_flush_tag,
     i_rob_head_tag,
-    input riscv_pkg::rs_issue_t i_rs_issue
+    input riscv_pkg::rs_issue_t raw_issue
 );
   import riscv_pkg::*;
   logic seen = 0;
+  logic i_rst_n, kill;
+  rs_issue_t i_rs_issue;
+  if (COVER_MODE && !SHIM) begin : g_witness
+    // Issue one operation at a time. Examples 0-14 follow the class
+    // encoding. Then issue a subnormal root, cancel in MUL, DIV, SQRT
+    // and RSHIFT, and run FCLASS to completion after the last kill.
+    logic [4:0] example = 0;
+    wire  [5:0] state = g_engine.gold.state_q;
+    always @(posedge i_clk) if (seen && (g_engine.gd || kill)) example <= example + 1'b1;
+    always_comb begin
+      i_rst_n = seen;
+      i_rs_issue = '0;
+      i_rs_issue.valid = seen && g_engine.gi && example <= 20;
+      i_rs_issue.src1_value = 64'h3ff0000000000000;
+      i_rs_issue.src2_value = 64'h3ff0000000000000;
+      i_rs_issue.src3_value = 64'h3fe0000000000000;
+      i_rs_issue.op = FCLASS_D;
+      kill = 0;
+      case (example)
+        0: i_rs_issue.op = PIPE ? FCLASS_D : FADD_D;
+        1, 16: begin
+          i_rs_issue.op = PIPE ? FCLASS_D : FMUL_D;
+          kill = example == 16 && state == 5;
+        end
+        2: i_rs_issue.op = PIPE ? FCLASS_D : FMADD_D;
+        3, 17: begin
+          i_rs_issue.op = PIPE ? FCLASS_D : FDIV_D;
+          kill = example == 17 && state == 12;
+        end
+        4, 15, 18, 19: begin
+          i_rs_issue.op = FSQRT_D;
+          if (example == 15) i_rs_issue.src1_value = 64'h0008000000000000;
+          kill = (example == 18 && state == 15) || (example == 19 && state == 8);
+        end
+        5: i_rs_issue.op = FCVT_S_D;
+        6: i_rs_issue.op = FCVT_D_L;
+        7: begin
+          i_rs_issue.op = FCVTMOD_W_D;
+          i_rs_issue.rm = 1;
+          i_rs_issue.src1_value = 64'h43f0000000000000;  // 2**64 needs a left shift.
+        end
+        8: i_rs_issue.op = FEQ_D;
+        9: i_rs_issue.op = FMIN_D;
+        10: kill = g_engine.gd;
+        11: i_rs_issue.op = FSGNJ_D;
+        12: i_rs_issue.op = FMV_X_D;
+        13: i_rs_issue.op = FMV_D_X;
+        14: begin
+          i_rs_issue.op = FROUND_D;
+          i_rs_issue.src1_value = 64'hbfd0000000000000;  // -0.25 rounds to -0.
+        end
+        default: i_rs_issue.op = FCLASS_D;
+      endcase
+    end
+  end else begin : g_symbolic
+    assign i_rst_n = raw_rst_n;
+    assign kill = raw_kill;
+    assign i_rs_issue = raw_issue;
+  end
   instr_op_e op;
   assign op = i_rs_issue.op;
   wire divide = op == FDIV_S || op == FDIV_D;

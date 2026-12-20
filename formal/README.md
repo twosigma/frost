@@ -4022,6 +4022,11 @@ The standalone engine observer treats kill as cancellation only while
 busy. A launch on an idle kill edge still starts an operation. The zero
 FMA product bypass can leave its exponent unwritten. The checker compares
 the result register, zero markers and completed data and flags on that path.
+The two standalone engine cover tasks issue a sequence of operations
+within 512 frames. They exercise every supported class, normal and
+subnormal roots, negative zero, modular conversion and cancellation
+followed by a new issue. The engine proofs and all shim tasks retain
+symbolic stimulus.
 
 Before qualifying either primitive twin, run
 `./scripts/frost.py run python3 tests/measure_fp_engine_twin.py` and review
