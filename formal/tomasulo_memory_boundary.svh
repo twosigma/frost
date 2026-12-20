@@ -55,6 +55,25 @@ always_comb begin
   assume (!i_flush_after_head_commit || i_flush_en || i_flush_all);
 end
 
+// The PTW aliases a non-PMA leaf that overlaps cached DDR or returns an
+// access fault. The DTLB can install a successful response without a matching
+// issue, and a later lookup can use any address in the leaf.
+logic [riscv_pkg::XLEN-1:0] f_walk_mask, f_walk_first, f_walk_last;
+always_comb begin
+  case (i_walk_resp.level)
+    2'd2: f_walk_mask = riscv_pkg::XLEN'(64'h3fff_ffff);
+    2'd1: f_walk_mask = riscv_pkg::XLEN'(64'h001f_ffff);
+    default: f_walk_mask = riscv_pkg::XLEN'(64'h0000_0fff);
+  endcase
+  f_walk_first = riscv_pkg::XLEN'({i_walk_resp.ppn, 12'b0}) & ~f_walk_mask;
+  f_walk_last  = f_walk_first | f_walk_mask;
+  if (i_walk_resp_valid &&
+      i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE &&
+      i_walk_resp.pbmt != riscv_pkg::PbmtPma)
+    a_ptw_non_pma_disjoint :
+    assume (f_walk_first >= riscv_pkg::DdrLimit || f_walk_last < riscv_pkg::DdrBase);
+end
+
 // Model responses from registered router launches, never from SQ absorb
 // pulses. A cached scalar returns on the following cycle. The source may
 // delay a zero until the L1D has a slot for its twin, including across flush.
