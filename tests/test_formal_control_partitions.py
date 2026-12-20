@@ -20,6 +20,7 @@ import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -263,7 +264,11 @@ def test_load_queue_no_prepare_busy_assertion_union(tmp_path: Path) -> None:
     assert {name for name in source.tasks if name.startswith(prefix)} == set(groups)
     configs = {name: source.task(name) for name in groups}
     selections = compile_partition_selections(
-        proof, tmp_path, BUSY_PORT_CONTRACT["original_config"], configs
+        proof,
+        tmp_path,
+        BUSY_PORT_CONTRACT["original_config"],
+        configs,
+        BUSY_PORT_CONTRACT.get("group_engines"),
     )
     original = selections["original"]
     for kind, cells in original.items():
@@ -312,7 +317,17 @@ def test_control_partition_union_rejects_lost_coverage(fault: str) -> None:
         for target, contract in CONTRACTS.items()
     ]
     + [
-        pytest.param("load_queue", task, BUSY_PORT_CONTRACT["original_config"], id=task)
+        pytest.param(
+            "load_queue",
+            task,
+            {
+                **BUSY_PORT_CONTRACT["original_config"],
+                "[engines]": BUSY_PORT_CONTRACT.get("group_engines", {}).get(
+                    task, BUSY_PORT_CONTRACT["original_config"]["[engines]"]
+                ),
+            },
+            id=task,
+        )
         for task in BUSY_PORT_CONTRACT["groups"]
     ],
 )
@@ -342,10 +357,25 @@ def test_control_partition_rejects_changed_model(
         partition_suffix(cfg, baseline)
 
 
-def test_queue_partition_rejects_original_engine() -> None:
+@pytest.mark.parametrize(
+    ("contract", "task"),
+    [
+        pytest.param(
+            CONTRACTS["load_queue"],
+            "bmc_core_config_queue",
+            id="bmc_core_config_queue",
+        ),
+        pytest.param(
+            BUSY_PORT_CONTRACT,
+            "bmc_no_prepare_busy_queue",
+            id="bmc_no_prepare_busy_queue",
+        ),
+    ],
+)
+def test_queue_partition_rejects_original_engine(
+    contract: dict[str, Any], task: str
+) -> None:
     """Catch a return to the solver that exceeds the queue task's budget."""
-    contract = CONTRACTS["load_queue"]
-    task = "bmc_core_config_queue"
     cfg = sby_config.source(ROOT / "formal/load_queue.sby").task(task)
     baseline = contract["original_config"]
     expected = {**baseline, "[engines]": contract["group_engines"][task]}

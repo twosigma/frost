@@ -69,6 +69,11 @@
     "bmc_no_prepare_busy_amo": 75,
     "bmc_no_prepare_busy_queue": 170
   },
+  "group_engines": {
+    "bmc_no_prepare_busy_queue": [
+      "abc dc2; bmc3 -c"
+    ]
+  },
   "assertions": 245,
   "assumptions": 40,
   "covers": 24
