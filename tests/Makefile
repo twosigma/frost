@@ -304,6 +304,12 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/pipeline_control/ooo_pipeline_control.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),generic_regfile)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
+        $(ROOT)/hw/rtl/lib/ram/mwp_dist_ram.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/wb_stage/generic_regfile.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),ooo_register_files)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
@@ -472,6 +478,11 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/fetch_provider.sv \
         $(ROOT)/hw/rtl/cpu_top/debug_fetch_barrier.sv
 VERILOG_SOURCES := $(ROOT)/hw/sim/debug_fetch_barrier_tb.sv
+else ifeq ($(TOPLEVEL),cdc_synchronizers_tb)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+        $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv
+VERILOG_SOURCES := $(ROOT)/verif/cocotb_tests/lib/cdc_synchronizers_tb.sv
 else ifneq ($(filter $(TOPLEVEL),axi_cdc axi_cdc_reset_pair_tb cdc_mailbox cdc_reset_pair),)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
@@ -818,6 +829,15 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/imem_predecode_line.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),sdp_dist_ram_init)
+COMPILE_ARGS := $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram_init.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),imem_sideband_scalar_bank_tb)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram_init.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/imem_predecode.sv
+VERILOG_SOURCES := $(ROOT)/verif/cocotb_tests/predecode/imem_sideband_scalar_bank_tb.sv
 else ifeq ($(TOPLEVEL),imem_predecode)
 # Low-BRAM instruction/predecode bank, scalar overlay, and fallback unit bench
 COMPILE_ARGS := \

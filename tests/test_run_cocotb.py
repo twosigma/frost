@@ -5519,6 +5519,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "counter overflow, return arbitration and store draining"
         ),
     ),
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.lib.test_sdp_dist_ram_init",
+            hdl_toplevel_module="sdp_dist_ram_init",
+            description=f"Sparse {1 << addr}x{width} image, disabled writes and asynchronous reads",
+            verilator_extra_args=(
+                f"-GADDR_WIDTH={addr}",
+                f"-GDATA_WIDTH={width}",
+                "-GUSE_INIT_FILE=1",
+                f"-GINIT_FILE='\"../verif/cocotb_tests/lib/{image}.mem\"'",
+            ),
+            required_cases=("image_and_overwrites",),
+            unit_shard="h",
+        )
+        for name, addr, width, image in (
+            ("sdp_dist_ram_init_min", 1, 32, "ram_min"),
+            ("sdp_dist_ram_init", 13, 1, "ram_bit"),
+            ("sdp_dist_ram_init_wide", 13, 32, "ram_wide"),
+        )
+    },
     "packed_tag_uram_13": CocotbRunConfig(
         python_test_module="cocotb_tests.test_sdp_packed_tag_uram",
         hdl_toplevel_module="sdp_packed_tag_uram",
@@ -7266,6 +7286,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="axi_cdc_reset_pair_tb",
         description="Paired reset of queued AXI CDC traffic with either clock stopped",
     ),
+    "cdc_synchronizers": CocotbRunConfig(
+        python_test_module="cocotb_tests.lib.test_cdc_synchronizers",
+        hdl_toplevel_module="cdc_synchronizers_tb",
+        description="Level and reset synchronizers at two through five destination edges",
+        required_cases=("sampled_levels", "stopped_clock_release"),
+        unit_shard="h",
+    ),
     "cdc_mailbox": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_cdc_mailbox",
         hdl_toplevel_module="cdc_mailbox",
@@ -8775,6 +8802,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="imem_predecode_line",
         description="Instruction-line predecode matches the Python generator",
     ),
+    "imem_sideband_scalar_bank": CocotbRunConfig(
+        python_test_module="cocotb_tests.predecode.test_imem_sideband_scalar_bank",
+        hdl_toplevel_module="imem_sideband_scalar_bank_tb",
+        description="Even and odd IMEM scalar images, unrelated clocks, programming and fallback",
+        required_cases=("scalar_overlay",),
+        unit_shard="h",
+    ),
     "imem_predecode_fast_replica": CocotbRunConfig(
         python_test_module="cocotb_tests.predecode.test_imem_predecode_fast_replica",
         hdl_toplevel_module="imem_predecode",
@@ -8916,6 +8950,29 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ooo_pipeline_control",
         description="Out-of-order pipeline stalls, replay, and recovery control",
     ),
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.cpu_ooo.register_files.test_generic_regfile",
+            hdl_toplevel_module="generic_regfile",
+            description=(
+                f"{reads}R{writes}W register array, stalls, write priority and "
+                f"{'protected' if zero else 'writable'} row zero"
+            ),
+            verilator_extra_args=(
+                f"-GDATA_WIDTH={width}",
+                f"-GNUM_READ_PORTS={reads}",
+                f"-GNUM_WRITE_PORTS={writes}",
+                f"-GHARDWIRE_ZERO={zero}",
+            ),
+            required_cases=("register_array",),
+            unit_shard="h",
+        )
+        for name, reads, writes, width, zero in (
+            ("generic_regfile", 2, 1, 32, 1),
+            ("generic_regfile_int", 4, 2, 64, 1),
+            ("generic_regfile_fp", 6, 2, 64, 0),
+        )
+    },
     "ooo_register_files": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.register_files.test_ooo_register_files",
         hdl_toplevel_module="ooo_register_files",
@@ -11061,6 +11118,7 @@ class CocotbRunner:
         sim_build_dir = self._get_sim_build_dir(env)
         env["SIM_BUILD"] = str(sim_build_dir)
 
+        scalar_image = None
         try:
             prebuilt_local = self._prepare_local_shared_model(env, sim_build_dir)
 
@@ -11109,6 +11167,16 @@ class CocotbRunner:
                         Path(mem_name),
                         _program_memory_target(program_memory_file, mem_name),
                     )
+
+            if self.hdl_toplevel_module == "imem_sideband_scalar_bank_tb":
+                # INIT_FILE holds six characters. Use a private name in the
+                # simulation directory and leave any app image alone.
+                image = Path("sb.mem")
+                image.symlink_to(
+                    self.repository_root_directory
+                    / "verif/cocotb_tests/predecode/sb.mem"
+                )
+                scalar_image = image
 
             # Export PYTHONPATH in the shell so the simulator child inherits it.
             pythonpath = env.get("PYTHONPATH", "")
@@ -11162,6 +11230,8 @@ class CocotbRunner:
             return result
 
         finally:
+            if scalar_image is not None:
+                scalar_image.unlink(missing_ok=True)
             # Sweep workers share the symlinks with their siblings; the sweep
             # parent removes them after the whole pool drains.
             if self.app_name and not self.skip_app_compile:
@@ -11490,6 +11560,9 @@ def _run_single_seed(
     if runner.app_name == "irq_take_latency":
         os.environ["FROST_COCOTB_WORK_DIR"] = os.path.join(temp_dir, f"irq_{seed}")
         os.environ["FROST_COCOTB_LOCK_DIR"] = os.path.join(temp_dir, "locks")
+    elif test_name == "imem_sideband_scalar_bank":
+        # Each worker creates and removes its own short image link.
+        os.environ["FROST_COCOTB_WORK_DIR"] = os.path.join(temp_dir, f"bank_{seed}")
     else:
         runner.skip_app_compile = True
 

@@ -3323,6 +3323,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `cdc_mailbox` | Two-phase toggle-handshake CDC mailbox under free clocks, staggered reset release, and runtime reset re-assertion after traffic, to 50 global ticks (`bmc` and `cover` both at depth 50, adding `c_skew_post_traffic_reset_recovery`, source sends during destination reset, and destination holds during NIC-style assertion skew): destination `o_dst_valid` and `o_dst_data` stay steady across non-edge ticks and unready destination clock edges, at most one transfer is in flight, `o_src_idle` rises only after destination consumption, and every presented or consumed transfer carries the sent payload. Source requests may remain active during either side's reset; each domain's contract is checked under its own reset. Reset model coverage: covers `soc_top`'s `gen_debug_slice_cdc.requests` (`ASYNC_CPU_CLOCK=1`, direct `cdc_reset_pair`) plus a 1-source-clock-delayed `cdc_reset_pair` launch; leaves open `nic_mac_cdc`'s four mailboxes (`u_rx_limit`, `u_mac_rx_mbx`, `u_tx_cfg_mbx`, `u_pause_ev_mbx`, which use `nic_domain_reset` with `HOLD_CYCLES` release and soft per-domain resets) and `soc_top`'s `timer_snapshot` and `observations` mailboxes (the SoC side combines `rst_core` and `soc_axi_rst`, while the CPU side uses the core pair directly). Unexplored inputs: assumes reset on tick 0; ideal synchronizers omit payload settle time |
 | `dc_fifo` | Dual-clock BRAM FIFO (`DEPTH=4`, `DATA_WIDTH=8`) elaborated through `read_slang` and coupled to `cdc_reset_pair`, with both FIFO clear inputs tied low, under free clocks (arbitrary phase, arbitrary ratio, and stopped clocks in reset) and runtime reset re-assertion after traffic, unbounded (`prove` with `ALMOST_FULL_MARGIN=1`, `prove_margin2` with `ALMOST_FULL_MARGIN=2`, depth 3 induction): total unconsumed words stay within `DEPTH`, RAM occupancy stays within `DEPTH - 1`, `o_ready`, `o_almost_full`, and `o_empty` stay conservative with respect to true RAM occupancy, `o_valid` and `o_data` remain stable until a ready read-clock edge, and a re-arming watched transaction proves FIFO ordering and payload integrity across unbounded RAM-entry reuse and the 1-cycle BRAM reload bubble. Reset model coverage: assumes `i_arst` on tick 0 into `cdc_reset_pair`, covering `frost`'s UART TX and RX `dc_fifo` instances when `ASYNC_CPU_CLOCK=1` (`external_reset`), while leaving open those two UART instances under the default `ASYNC_CPU_CLOCK=0` (independent shift-register synchronizers relying on external reset hold width) and `debug_slice_writer`'s `u_req_fifo` (`debug_soc_rst` paired with an independent 2-flop `i_clk_div4` synchronizer in `soc_top`), where `dc_fifo`'s reset-skew hazard is unproved. `cover` (depth 128) reaches RAM-entry reuse across 1:1, 2:1, 1:2, 4:1, and 1:4 divided-clock ratios, full capacity, reload bubble, staggered reset release, and post-traffic reset recovery. Unexplored inputs: binary pointers are sampled atomically across 2-FF synchronizers (valid in hardware only for phase-related clocks), and depth and width are scaled |
 | `sync_dist_ram_fifo` | Synchronous distributed-RAM FIFO at 8 entries to 20 cycles: `o_empty` and `o_full` match an exact occupancy count, empty reads leave pointers and occupancy unchanged, simultaneous push and pop work at full capacity, mid-flight synchronous resets clear state, and a symbolically captured word advances to the head and appears on asynchronous `o_read_data` across pointer wraparound. Assumes an initial reset and assumes overflow (`o_full && i_write_enable && !i_read_enable`, software-paced in `frost`) away |
+| [`sdp_dist_ram`](#distributed-ram-readback) | Unbounded last-write and asynchronous readback checks for a symbolic row in four RAM configurations. Each includes covers for an overwrite, a disabled write and a read returning to the row. |
 | `mwp_dist_ram` | Multi-write-port LVT distributed RAM (`mwp_dist_ram`) and its one-hot read twin (`mwp_dist_ram_ohread`) elaborated through `read_slang` against an architectural watched-address model, with 4 write ports, 2 staged LVT ports, and 2 narrow ports at 8 entries (`bmc`, depth 12) and 2 entries (`bmc_addr1`, depth 10), plus 0 staged ports at 8 entries (`bmc_unstaged`, depth 10): binary reads match same-cycle staged-over-live priority, dual-narrow staged port priority, 1-cycle staged-LVT read forwarding, drain-cycle live-over-staged priority, and narrow-port zero extension; one-hot reads match binary reads and select bank 0 when `i_read_onehot` is zero. Unexplored inputs: `read_slang` two-state initial blocks zero-initialize the LVT and bank RAMs at startup, narrow-port inputs are assumed zero-extended, and `i_read_onehot` is assumed equal to zero or `1 << i_read_address` |
 | `cache_mshr_payload` | Per-entry MSHR data and byte strobes equal the reference indexed fill and store merge, including fills that coincide with stores, on every byte that can be read, in a 256-byte cache with 8-byte lines |
 | `coherence_store_buffer` | The word bits on every live record equal the reductions of the corresponding four byte enables. Eight ordered combining records (with sector data, byte masks and tags held in distributed RAM) conserve accepted scalar stores, byte masks and acknowledgements under address-independent delayed launch credit and `i_next_same` combining credit at seven and eight records. Unbounded induction checks a watched byte, sealed payload stability (including data twins sealed by `i_acquire_pair`), registered `o_full` and `o_upper` flags, and the 32-contributor limit; covers full occupancy, claimed combining at eight records, and simultaneous acceptance, pair sealing and installation. A 48-cycle case checks 33 writes to one younger byte behind a delayed head, saturation, successor allocation and complete ordered drain. A cbo.zero write's lower record and its twin hold the block's zeros, sealed: the twin follows its lower record, readiness stays low while it waits for a record, and the write's done follows its allocation; covers reach a twin waiting on a full buffer, a twin allocated beside a pop and a twin at the head. These proofs assume an interface contract of the buffer's controller (credit before a push, claims, pops, seals and acquisitions; a pair acquisition's record shapes, only together with an acquisition, as the controller holds its pair flag afterwards); `coherence_l1d:coh_l1d_buffer_contract_bmc` checks the same conditions as assertions on the L1D that drives the buffer. The buffer's helper lemmas (`STORE_BUFFER_LEMMAS`), which the L1D's one-endpoint zero-line, full-line and withdrawn-put control BMCs and its zero stream line BMC assume, are proven on the L1D's models by `coherence_l1d:coh_l1d_buffer_lemma_prove`, `coh_l1d_buffer_lemma_withdraw_prove` and `coh_l1d_buffer_lemma_stream_prove` |
@@ -3473,6 +3474,36 @@ and data, bounded and unbounded (ABC PDR), while PA0[31] is clear in the
 current and previous cycles; when it is set, the DDR provider serves the
 fetch and masks the low responses. It assumes a reset on the first two
 cycles, which clears arbitrary memory history.
+
+### Distributed RAM readback
+
+Run `./scripts/frost.py formal --target sdp_dist_ram` for the full sweep.
+Use `--task ram_min_prove`, for example, to select the two-row proof.
+The **Other tasks** job runs each proof by induction at depth 3 and each
+cover search at depth 8, with a 60-second limit per task.
+
+| Rows × bits | Proof | Reachability |
+|---|---|---|
+| 2 × 1 | `ram_min_prove` | `ram_min_cover` |
+| 8 × 9 | `ram_odd_prove` | `ram_odd_cover` |
+| 32 × 32 | `prove` | `cover` |
+| 32 × 64 | `ram_xlen_prove` | `ram_xlen_cover` |
+
+The first frame chooses an arbitrary address that the harness then holds.
+Both RAM ports remain free. An independent word starts at zero and records
+only enabled writes to that address. `p_storage` checks the stored word even
+while the read port looks elsewhere. `p_read` compares the current port
+output with the word whenever the read address selects that row. The
+script requires both assertions, all three covers and no assumptions.
+Each cover starts from a previously written nonzero value and uses
+different write data. A colliding overwrite exposes the old word before
+the edge and the new one after it. A disabled write and a write to
+another address must preserve the word.
+
+To check sensitivity in a scratch copy, connect the harness instance's
+`i_read_address` to `i_write_address` and rerun the target. Each proof
+must produce a `p_read` counterexample. The [image-backed RAM tests](../tests/README.md#test_run_cocotbpy)
+exercise the separate `sdp_dist_ram_init` primitive.
 
 ### Standalone harnesses
 

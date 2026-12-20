@@ -751,6 +751,28 @@ instructions can lead a pair or start slot 2. `imem_predecode_fast_replica`
 and `imem_predecode_capacity` enable the optional metadata banks and apply
 that rule through programming writes, bank swaps and overlay boundaries.
 
+Run the following app-free benches with `./scripts/frost.py cocotb <key>`.
+Unit Tests H runs every key with coverage. Each run requires all the listed
+cocotb functions to pass. The directed cases use seed `20261219` by default.
+The log reports accepted and checked cases. To exercise the comparator,
+set `FROST_BOUNDARY_NEGATIVE` to the control name in the last column.
+For example, `FROST_BOUNDARY_NEGATIVE=cdc_reset_sync ./scripts/frost.py cocotb cdc_synchronizers`
+must fail in `stopped_clock_release`.
+
+| Registry keys | Function and scope | Negative control |
+|---|---|---|
+| `imem_sideband_scalar_bank` | `scalar_overlay` checks all seven predicates per parity against the predecode software model. With independent 7 ns write and 11 ns read clocks it loads a sparse image, reads all four rows, repeats misses, checks disabled reads and programs both stored and alias addresses. The fixture drives the previous response directly. The parent retains its phase-related clocks. | `imem_sideband_scalar_bank` |
+| `generic_regfile`, `generic_regfile_int`, `generic_regfile_fp` | `register_array` checks the default 2R1W file and the 64-bit 4R2W integer and 6R2W FP files. It checks every read port before and after writes, all enable masks, stall and highest-port priority. Each protected row-zero copy must retain its unspecified initial value. FP row zero is writable. | `generic_regfile` |
+| `sdp_dist_ram_init_min`, `sdp_dist_ram_init`, `sdp_dist_ram_init_wide` | `image_and_overwrites` checks the first and last rows in a 2×32 RAM and sparse images in 8192×1 and 8192×32 RAMs. It checks initial asynchronous reads, disabled writes, overwrites and independent read and write addresses. Image holes have no expected value. | `sdp_dist_ram_init` |
+| `cdc_synchronizers` | `sampled_levels` compares four independent bits with destination-edge history across single-bit transitions and synchronous resets. `stopped_clock_release` checks asynchronous assertion, restart offsets, early taps and a second pulse just before release. Both sweep stages 2 through 5, including the two depths used in the design. Digital simulation does not model metastability. | `cdc_sync`, `cdc_reset_sync` |
+
+The [distributed RAM proof](../formal/README.md#distributed-ram-readback)
+checks `sdp_dist_ram` from its normal all-zero startup state.
+The IMEM and initialized RAM benches drive write clocks and enables
+idle before HDL evaluation so that a randomized initial clock cannot
+overwrite the image. Set `FROST_RANDOM_START_SEED=3731` to exercise
+random power-up with the same directed inputs.
+
 `coherence_dma_ingress` and `coherence_dma_ingress_8` issue all four or eight credits before G and check reordered
 G/C/U, full identities, streaming hints and reset at response presentation.
 They check stop before the first stalled edge, hold a stalled D through
@@ -6225,8 +6247,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 551 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 12 in F, six in G and 30 in H. A includes `debug_conformance`,
+The eight jobs run 559 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G and 38 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6264,10 +6286,10 @@ Clean standard and full coverage runs of `uart_rx_backpressure` took
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
 The plan for A totals 9,785 seconds.
 
-Unit Tests H runs 30 benches with three workers. The 11.5 GB memory
+Unit Tests H runs 38 benches with three workers. The 11.5 GB memory
 budget schedules the 10 GB vector store bench alone. The lighter direct
 cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
-each total 4,711 seconds including setup and coverage uploads. The table
+each total 4,925 seconds including setup and coverage uploads. The table
 shows clean BRAM measurements and allowances. The new direct case
 allowances round up 2.2 times the longer of the standard and full
 coverage runs.
@@ -6304,6 +6326,14 @@ coverage runs.
 | `vcu118_eth1g` | 16.91 | 27.79 | 1.12 | 62 | 1.6 |
 | `vcu118_nic_gty` | 18.44 | 29.18 | 1.08 | 65 | 1.6 |
 | `x3_nic_gty` | 19.12 | 31.97 | 1.09 | 71 | 1.6 |
+| `cdc_synchronizers` | 12.56 | 15.60 | 0.64 | 35 | 1.6 |
+| `generic_regfile` | 11.16 | 16.52 | 0.64 | 37 | 1.6 |
+| `generic_regfile_fp` | 14.41 | 16.78 | 0.65 | 37 | 1.6 |
+| `generic_regfile_int` | 16.98 | 15.32 | 0.65 | 38 | 1.6 |
+| `imem_sideband_scalar_bank` | 20.98 | 23.61 | 0.76 | 52 | 1.6 |
+| `sdp_dist_ram_init` | 11.97 | 14.49 | 0.64 | 32 | 1.6 |
+| `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
+| `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
