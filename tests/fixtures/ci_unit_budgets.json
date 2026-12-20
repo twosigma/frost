@@ -453,6 +453,9 @@
     "vcu118_phy_mdio": 21,
     "vcu118_sgmii_link": 15,
     "vec_aes_group": 22,
+    "vec_cfg_unit_v128": 43,
+    "vec_cfg_unit_v256": 40,
+    "vec_cfg_unit_v512": 41,
     "vec_clmul_lane": 17,
     "vec_crypto_exec_reg_v128": 64,
     "vec_crypto_exec_reg_v256": 117,
@@ -460,6 +463,7 @@
     "vec_crypto_exec_v128": 64,
     "vec_crypto_exec_v256": 97,
     "vec_crypto_exec_v512": 301,
+    "vec_div_lane": 49,
     "vec_engine_split_v128": 72,
     "vec_engine_split_v256": 76,
     "vec_engine_split_v512": 109,
@@ -479,6 +483,7 @@
     "vec_fdivsqrt16": 19,
     "vec_fdivsqrt32": 21,
     "vec_fdivsqrt64": 26,
+    "vec_fixed_lane": 406,
     "vec_fma16": 23,
     "vec_fma32": 23,
     "vec_fma64": 25,
@@ -526,6 +531,7 @@
     "vec_operand_widths": 17,
     "vec_ordered_add32": 60,
     "vec_ordered_add64": 90,
+    "vec_ordered_sum": 51,
     "vec_page_reuse": 60,
     "vec_red_unit": 18,
     "vec_sha2_group": 18,
@@ -1055,6 +1061,44 @@
         "uart_tx_min": 637140992,
         "debug_slice_writer": 643424256,
         "uart_rx_backpressure": 612114432
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "58e7dce6b2fde0b900ee3183e0a0cad5d24a6dee",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean vector unit builds in the pinned image with two compiler jobs, one simulation thread, seed 1337 and the compiler cache disabled. Wall times include container startup, make clean, compilation and simulation with up to two containers running. Full coverage uses line, branch, cover-point and toggle coverage. Sampled cgroup memory.peak values fit the leaf estimates.",
+      "measured_seconds": {
+        "vec_cfg_unit_v128": 19.5,
+        "vec_cfg_unit_v256": 17.83,
+        "vec_cfg_unit_v512": 18.42,
+        "vec_div_lane": 22.0,
+        "vec_fixed_lane": 184.18,
+        "vec_ordered_sum": 23.09
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "vec_cfg_unit_v128": 629858304,
+        "vec_cfg_unit_v256": 629428224,
+        "vec_cfg_unit_v512": 641605632,
+        "vec_div_lane": 630149120,
+        "vec_fixed_lane": 632377344,
+        "vec_ordered_sum": 757911552
+      },
+      "standard_measured_seconds": {
+        "vec_cfg_unit_v128": 13.5,
+        "vec_cfg_unit_v256": 12.83,
+        "vec_cfg_unit_v512": 13.03,
+        "vec_div_lane": 16.2,
+        "vec_fixed_lane": 158.93,
+        "vec_ordered_sum": 15.67
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "vec_cfg_unit_v128": 626184192,
+        "vec_cfg_unit_v256": 652320768,
+        "vec_cfg_unit_v512": 650752000,
+        "vec_div_lane": 612564992,
+        "vec_fixed_lane": 640622592,
+        "vec_ordered_sum": 610492416
       },
       "allowance_multiplier": 2.2
     }
@@ -2009,6 +2053,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "vec_cfg_unit": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "vec_clmul_lane": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -2016,6 +2064,10 @@
     "vec_crypto_exec": {
       "bytes": 800000000,
       "source": "measured"
+    },
+    "vec_div_lane": {
+      "bytes": 1500000000,
+      "source": "assumed"
     },
     "vec_engine": {
       "bytes": 1700000000,
@@ -2034,6 +2086,10 @@
       "source": "measured"
     },
     "vec_fdivsqrt": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_fixed_lane": {
       "bytes": 1500000000,
       "source": "assumed"
     },
@@ -2096,6 +2152,10 @@
     "vec_ordered_add_equiv_harness": {
       "bytes": 800000000,
       "source": "measured"
+    },
+    "vec_ordered_sum": {
+      "bytes": 1500000000,
+      "source": "assumed"
     },
     "vec_page_reuse": {
       "bytes": 1500000000,

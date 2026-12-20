@@ -4678,6 +4678,42 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=("Integer ALU results with captured shift amounts enabled"),
         verilator_extra_args=("-GUSE_SHIFT_AMOUNT_HINT=1",),
     ),
+    **{
+        f"vec_cfg_unit_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_cfg_unit",
+            hdl_toplevel_module="vec_cfg_unit",
+            description=(
+                f"All vset forms, SEW and LMUL codes, reserved bits, AVL, vill and VLMAX at VLEN {vlen}"
+            ),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
+            extra_env=(("FROST_TEST_VLEN", str(vlen)),),
+            required_cases=("configuration_matrix",),
+            unit_shard="f",
+        )
+        for vlen in (128, 256, 512)
+    },
+    "vec_div_lane": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_div_lane",
+        hdl_toplevel_module="vec_div_lane",
+        description="Sized signed and unsigned quotients and remainders, exact latency and reset during division",
+        required_cases=("divide_and_cancel",),
+        unit_shard="f",
+    ),
+    "vec_fixed_lane": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_fixed_lane",
+        hdl_toplevel_module="vec_fixed_lane",
+        description="All byte pairs and wider boundaries, rounding, saturation, carry, extension and exact latency",
+        required_cases=("fixed_arithmetic",),
+        unit_shard="f",
+    ),
+    "vec_ordered_sum": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_ordered_sum",
+        hdl_toplevel_module="vec_ordered_sum",
+        description="Native and widening FP32/64 reduction steps, timing and cumulative flags against SoftFloat",
+        verilator_extra_args=("--assert",),
+        required_cases=("ordered_reductions",),
+        unit_shard="f",
+    ),
     "vec_int_lane": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_int_lane",
         hdl_toplevel_module="vec_int_lane",

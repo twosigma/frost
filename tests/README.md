@@ -3724,6 +3724,24 @@ Each form needs at least one distinguishing result or flag at each length.
 The new images check guard registers and use integer calculations for exact
 results, including the accumulator seeds. Spike controls omit an integer
 average and an FP add to verify that the checks detect skipped operations.
+
+Run the following app-free benches with `./scripts/frost.py cocotb <key>`.
+Each key requires its named case to pass in the XML report. Unit Tests F
+runs all six with coverage.
+
+| Key | Direct check |
+| --- | --- |
+| `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and register AVL boundaries. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
+| `vec_fixed_lane` | All 65,536 byte pairs in each `vxrm` mode for each binary operation at SEW 8, with both carry and borrow settings where applicable. Clips use a double-width source. Wider boundaries include every effective scaling and clipping shift, halfway neighbors, signed limits, multiply saturation and extensions. Check each full result and saturation bit four clocks after launch, including gaps in the stream. |
+| `vec_div_lane` | Signed and unsigned division and remainder at SEW 8 through 64 with extended operands. Require exactly 64 clocks even for zero divisors and signed overflow. Reset on iteration 1, 32 or 64 and immediately reuse the lane. |
+| `vec_ordered_sum` | Alternate native FP32 and FP64 with FP16-to-FP32 and FP32-to-FP64 sums. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. The FP executor checks the final hardware flag pulse. |
+
+Set `FROST_VECTOR_NEGATIVE_CONTROL=1` on the same command to require a
+deliberate mismatch. The fixtures flip a reserved-type verdict, a saturation
+bit or a widening invalid flag, or report division one cycle early. Each
+such run should fail its comparison. The [leading-zero proof](../formal/fp_pipe_lzc.sby)
+runs separately with `./scripts/frost.py formal --target fp_pipe_lzc`.
+
 The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
@@ -6146,8 +6164,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 537 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E, six each in F and G and 21 in H. A includes `debug_conformance`,
+The eight jobs run 543 benches, with 248 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G and 21 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6162,7 +6180,10 @@ require each unit bench to appear once.
 
 Unit Tests F runs `coherent_zero_c0`, `coherent_zero_c0_link1`,
 `cpu_top_memory_errors`, `rs_reserve_one`, `tomasulo_issue_default` and
-`tomasulo_issue_split`. Unit Tests G runs `cluster_alias_redirect`,
+`tomasulo_issue_split`, along with the three `vec_cfg_unit_v*` configurations,
+`vec_fixed_lane`, `vec_div_lane` and `vec_ordered_sum`. The six vector
+benches took 17.83 to 184.18 seconds with full coverage and peaked below
+0.76 GB per container. Unit Tests G runs `cluster_alias_redirect`,
 `cluster_alias_two_fetch_progress`, `coherence_home_progress_cpu`,
 `memory_cdc_late_alias_core_reset`, `uart_mmio_repro` and
 `uart_rx_backpressure`. Each allowance rounds up 2.2 times the slower of the

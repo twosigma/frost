@@ -1197,6 +1197,8 @@
   "fp_owners:owner_cover": ["design 0 read 1: read_slang -DSYNTHESIS -DVEC_FP_MEM_OVERLAP_QUEUE -DVEC_FP_OWNER_WITNESS riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_fp_mem_overlap_formal.sv"],
   "fp_pipe_full_reuse:fp_pipe_full_reuse_bmc": ["design 0 read 2: read -sv -DSYNTHESIS dsp_tiled_multiplier_unsigned.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv", "design 0 read 4: read -formal -sv -DFP_SHIM_REAL_ENGINES -DFP_FULL_REUSE fp_shim.sv"],
   "fp_pipe_full_reuse:fp_pipe_full_reuse_cover": ["design 0 read 2: read -sv -DSYNTHESIS dsp_tiled_multiplier_unsigned.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv", "design 0 read 4: read -formal -sv -DFP_SHIM_REAL_ENGINES -DFP_FULL_REUSE fp_shim.sv"],
+  "fp_pipe_lzc:cover": [],
+  "fp_pipe_lzc:prove": [],
   "fp_shim:bmc": [],
   "fp_shim:bmc_launch_squash": [],
   "fp_shim:cover": [],
