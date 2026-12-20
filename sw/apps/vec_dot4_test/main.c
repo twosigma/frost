@@ -59,6 +59,7 @@ static void check_trap(uintptr_t pc, uint32_t word, unsigned start)
 /* One complete LMUL8 group at the largest supported VLEN. */
 enum { words = 128 };
 static _Alignas(64) uint32_t x[words], y[words], old[words], result[words], mask[16];
+static const unsigned long scalar = 0x12345678ff00807ful;
 
 static uint32_t accumulate(unsigned form, uint32_t a, uint32_t b, uint32_t sum)
 {
@@ -103,7 +104,6 @@ static uint32_t accumulate(unsigned form, uint32_t a, uint32_t b, uint32_t sum)
 
 static void exercise(unsigned type, unsigned form, unsigned vl, unsigned start, unsigned total)
 {
-    const unsigned long scalar = 0x12345678ff00807ful;
     __asm__ volatile(".insn r 0x07, 0, 0x01, x0, %0, x8\n"
                      ".insn r 0x07, 0, 0x71, x8, %1, x8\n"
                      ".insn r 0x07, 0, 0x71, x16, %2, x8\n"
@@ -130,6 +130,77 @@ static void exercise(unsigned type, unsigned form, unsigned vl, unsigned start, 
     }
     VT_EQ(mismatches, 0, "whole destination image");
     VT_EQ(vt_trap_count, 0, "legal dot");
+}
+
+/* Read the oracle operands from the images that preceded the write to vd.
+ * The mixed-sign form signs vs2, so the two one-source aliases differ. */
+static void check_overlap(unsigned vl, unsigned form, unsigned vs2, unsigned vs1, unsigned vd)
+{
+    if (vd == 0)
+        __asm__ volatile(".insn r 0x27, 6, 0x01, x0, %0, x0" : : "r"(result) : "memory");
+    else
+        __asm__ volatile(".insn r 0x27, 6, 0x01, x8, %0, x0" : : "r"(result) : "memory");
+    VT_EQ(vt_trap_count, 0, "legal overlap");
+    unsigned mismatches = 0;
+    for (unsigned i = 0; i < vl; ++i) {
+        uint32_t a = vs2 == 8 ? x[i] : y[i];
+        uint32_t b = form & 4 ? (uint32_t) scalar : (vs1 == 8 ? x[i] : y[i]);
+        uint32_t sum = vd == 0 ? old[i] : x[i];
+        mismatches += result[i] != accumulate(form, a, b, sum);
+    }
+    VT_EQ(mismatches, 0, "overlapping accumulator");
+}
+
+static void load_v0(void)
+{
+    __asm__ volatile(".insn r 0x07, 6, 0x01, x0, %0, x0" : : "r"(old) : "memory");
+}
+
+static void check_v0(unsigned vl)
+{
+    __asm__ volatile(".insn r 0x27, 6, 0x01, x0, %0, x0" : : "r"(result) : "memory");
+    VT_EQ(vt_trap_count, 0, "read back v0");
+    unsigned mismatches = 0;
+    for (unsigned i = 0; i < vl; ++i)
+        mismatches += result[i] != old[i];
+    VT_EQ(mismatches, 0, "masked trap preserves v0 group");
+}
+
+static void overlaps(unsigned group, unsigned vl)
+{
+    VT_EQ(configure(~0ul, VT_VTYPE(VT_E32, group, 0)), vl, "overlap length");
+    __asm__ volatile(".insn r 0x07, 6, 0x01, x16, %0, x0" : : "r"(y) : "memory");
+#define ALIAS(f, form, a, b, t, d)                                                                 \
+    do {                                                                                           \
+        __asm__ volatile(".insn r 0x07, 6, 0x01, x8, %0, x0" : : "r"(x) : "memory");               \
+        if ((d) == 0)                                                                              \
+            load_v0();                                                                             \
+        ISSUE(OP(f, 1, a, b, t, d));                                                               \
+        check_overlap(vl, form, a, b, d);                                                          \
+        if ((d) == 0) {                                                                            \
+            load_v0();                                                                             \
+            ILLEGAL(OP(f, 0, a, b, t, d), 0);                                                      \
+            check_v0(vl);                                                                          \
+        }                                                                                          \
+    } while (0)
+#define VV_ALIASES(f, form)                                                                        \
+    ALIAS(f, form, 16, 8, 2, 8);                                                                   \
+    ALIAS(f, form, 8, 16, 2, 8);                                                                   \
+    ALIAS(f, form, 8, 8, 2, 8);                                                                    \
+    ALIAS(f, form, 8, 16, 2, 0)
+#define VX_ALIASES(f, form)                                                                        \
+    ALIAS(f, form, 8, 5, 6, 8);                                                                    \
+    ALIAS(f, form, 8, 5, 6, 0)
+    VV_ALIASES(0x28, 0);
+    VV_ALIASES(0x2a, 2);
+    VV_ALIASES(0x2c, 3);
+    VX_ALIASES(0x28, 4);
+    VX_ALIASES(0x2e, 5);
+    VX_ALIASES(0x2a, 6);
+    VX_ALIASES(0x2c, 7);
+#undef VX_ALIASES
+#undef VV_ALIASES
+#undef ALIAS
 }
 
 int main(void)
@@ -177,6 +248,9 @@ int main(void)
     for (unsigned i = 0; i < 16; i++)
         mask[i] = 0xa59bc639u;
     VT_CSR_WRITE(vxsat, 0);
+    overlaps(VT_M1, total / 8);
+    overlaps(VT_M4, total / 2);
+    VT_EQ(VT_CSR_READ(vxsat), 0, "overlap without saturation");
     const unsigned groups[] = {VT_MF2, VT_M1, VT_M2, VT_M4, VT_M8};
     for (unsigned g = 0; g < 5; ++g) {
         unsigned type = VT_VTYPE(VT_E32, groups[g], 0);

@@ -1885,7 +1885,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         include_in_pytest=False,
     ),
     **{
-        f"vec_dot4{suffix}_v256": CocotbRunConfig(
+        f"vec_dot4{suffix}_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",
             app_name="vec_dot4_test",
@@ -1893,11 +1893,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 "Packed byte dot instructions trap when disabled"
                 if disabled
-                else "Packed byte dot vv/vx results, masks, restart and traps in cached DDR"
+                else f"Packed byte dot vv/vx results, overlaps, masks, restart and traps at VLEN {vlen}"
             ),
             verilator_extra_args=(
                 "-GVECTOR=1",
-                "-GVLEN=256",
+                f"-GVLEN={vlen}",
                 *(("-DFROST_VECTOR_DOT4=0",) if disabled else ()),
             ),
             extra_env=(
@@ -1909,7 +1909,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ),
             include_in_pytest=False,
         )
-        for suffix, disabled in (("", 0), ("_disabled", 1))
+        for vlen, suffix, disabled in (
+            (128, "", 0),
+            (256, "", 0),
+            (512, "", 0),
+            (256, "_disabled", 1),
+        )
     },
     **{
         f"vec_integer_test_v{vlen}": CocotbRunConfig(
