@@ -176,3 +176,26 @@ def check_amo(
             (extend(initial, width), initial_new, other),
             (extend(other, width), other_new, other_new),
         ), (op, width, initial, old, installed, final)
+
+
+def check_external(case: int, phase: int, observed: bool) -> None:
+    """Check live reservation retention or dirty writeback at the AXI boundary."""
+    if case == 14:
+        assert phase in (31, 64)
+        assert observed == (phase == 64), f"14/{phase} DMA reservation"
+    else:
+        assert case == 17 and phase in (0, 1)
+        assert observed == bool(phase), f"17/{phase} dirty writeback"
+
+
+def challenge_external(case: int, phase: int, observed: bool) -> None:
+    """Require the opposite external outcome to fail at the named check."""
+    check_external(case, phase, observed)
+    try:
+        check_external(case, phase, not observed)
+    except AssertionError as error:
+        reason = "DMA reservation" if case == 14 else "dirty writeback"
+        assert str(error).splitlines()[0] == f"{case}/{phase} {reason}"
+    else:
+        raise AssertionError(f"{case}/{phase} external mutant escaped")
+    check_external(case, phase, observed)

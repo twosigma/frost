@@ -203,6 +203,8 @@ async def zic64b(dut: Any) -> None:
             s.result(first_load + 4 * i, 8).to_bytes(8, "little") for i in range(24)
         )
         ref.check_block(kind, loads, backing)
+        if kind in ("inval", "flush"):
+            ref.challenge_external(17, int(kind == "flush"), bool(s.completed_writes))
         assert await s.readback(block - 64, 192) == loads
         dut._log.info("cbo.%s +%d CPU, DMA and AXI guards checked", kind, offset)
 
@@ -241,6 +243,8 @@ async def za64rs(dut: Any) -> None:
         await s.step()
         s.watch = None
         ref.check_reservation(offset, held, cuts)
+        if offset in (31, 64):
+            ref.challenge_external(14, offset, held[-1])
         expected = bytearray(ref.COLD[:96])
         expected[offset] = 0xED
         assert await s.readback(base, 96) == expected
