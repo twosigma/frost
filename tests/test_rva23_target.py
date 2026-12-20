@@ -219,6 +219,12 @@ def test_profile_measurements_cover_the_matrix_and_ci_allowances() -> None:
             ["zba", "zbb"],
             "B subset tokens",
         ),
+        (
+            "tests",
+            "userspace_companions.rva23_u_edge.bindings.Zfhmin.additional.1",
+            "rv64uzfh/fadd.S",
+            "missing riscv-tests companion",
+        ),
         ("manifest", "extensions.0.name", "MissingM", "profile inventory"),
         ("manifest", "build.parameters.VLEN", 128, "default X3 VLEN"),
         (
@@ -636,7 +642,7 @@ def test_bound_companions() -> None:
     arch.verify(words, 256)
     for idx in (0, 2, 4, 12, 14, *range(16, len(words), 8)):
         broken = words.copy()
-        broken[idx] ^= 3
+        broken[idx] ^= 1 << 21 if idx == 0 else 1
         with pytest.raises(AssertionError):
             arch.verify(broken, 256)
     prefix = "vec_crypto_irq_test_v256"

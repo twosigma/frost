@@ -163,7 +163,7 @@ static void gates(unsigned p)
 
 int main(void)
 {
-    init(DELEG);
+    init(RVA23_SUCCESSOR, DELEG);
     for (unsigned j = 0; j < 3; ++j) {
         volatile word *pt = tables(ROOT + 65536ul * j, PRIVATE(j), STACK(j));
         if (!j)

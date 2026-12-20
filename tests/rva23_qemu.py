@@ -412,20 +412,20 @@ def cell(row: dict[str, Any], entry: dict[str, Any], libraries: set[str]) -> Non
         assert int(control) == (26 if row["stage"] == "inherit" else 2)
         return
     for idx, line in enumerate(lines[136:138]):
-        op, store, raw, transformed, addr, saved = line.split()
+        op, store, raw, transformed, fault_addr, saved = line.split()
         assert (
             op == "fault"
             and int(store) == idx
             and int(saved) == entry["faults"][idx] + bias
         )
-        assert int(raw) >> 63 == 1 and raw == transformed == addr
+        assert int(raw) >> 63 == 1 and raw == transformed == fault_addr
     assert len(lines) == 142 and lines[-4:] == [
         "pipe 0 -1 74",
         "pipe 1 8 74",
         "shared locked fork private",
         "complete",
     ]
-    owners = {}
+    owners: dict[int, str] = {}
     cursor = 0
     for i, line in enumerate(lines[2:130]):
         label, n, j, who, epoch, start, end, private, data = line.split()
@@ -467,8 +467,8 @@ def cell(row: dict[str, Any], entry: dict[str, Any], libraries: set[str]) -> Non
                 )
             ), f"owner syscall {n}"
     assert len(set(owners.values())) == 3
-    for n, line in enumerate(lines[130:136]):
-        assert line.startswith(f"signal {n} ")
+    for index, line in enumerate(lines[130:136]):
+        assert line.startswith(f"signal {index} ")
         tokens = line.split()
         assert (int(tokens[6]), int(tokens[7])) == (
             entry["fp_wait"] + bias,

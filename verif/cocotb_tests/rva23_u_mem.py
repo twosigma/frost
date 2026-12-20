@@ -305,7 +305,7 @@ def dma(t: Trial, fill: bool, block: bytes) -> None:
             (4, 1),
         ],
     )
-    expected = []
+    expected: list[tuple[str, int | None]] = []
     for offset in (0, 32):
         if not fill:
             expected.append(("R", SRC + offset))

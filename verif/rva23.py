@@ -247,20 +247,30 @@ def check(root: Path = ROOT) -> list[str]:
                 errors.append(f"{name} missing binding {entry['name']}")
     bindings = users.get("rva23_u_edge", {}).get("bindings", {})
     components = {word for name in bindings for word in name.split()}
-    expected = set(PROFILE_INVENTORY["u-mandatory"].split()) - {"B", "C"}
-    expected.update(
+    expected_bindings = set(PROFILE_INVENTORY["u-mandatory"].split()) - {"B", "C"}
+    expected_bindings.update(
         "RV64I Zba Zbb Zbs Zca Zcd Zvkb Zvbc Zvkn Zvknc Zvkng Zvksg".split()
     )
     equal(
         "userspace bindings",
         sorted(word for word in components if word[0].isupper()),
-        sorted(expected),
+        sorted(expected_bindings),
     )
     equal(
         "vector bindings",
         sorted(name[2:] for name in bindings if name.startswith("V ")),
         ["arithmetic", "configuration", "legality", "memory", "restart"],
     )
+    # riscv-tests is a separate checkout. Validate its selected cases against
+    # the pinned inventory even when the ISA sources are absent.
+    isa = load_json(root / "tests/architecture_manifest.json")["riscv-tests"]
+    isa_sources = {
+        source
+        for group in isa["groups"]
+        if group["outcome"] == "PASS"
+        for source in group["sources"]
+    }
+    isa_families = {source.split("/")[0] for source in isa_sources}
     for family, binding in bindings.items():
         names = binding.get("companions", [])
         if (
@@ -270,6 +280,10 @@ def check(root: Path = ROOT) -> list[str]:
         ):
             errors.append(f"{family} incomplete companion binding")
         for extra in binding.get("additional", []):
+            if extra.startswith("rv64"):
+                if extra not in (isa_sources if "/" in extra else isa_families):
+                    errors.append(f"{family} missing riscv-tests companion {extra}")
+                continue
             if extra.endswith(".S"):
                 folder = (
                     "verif/testrig"
@@ -279,10 +293,7 @@ def check(root: Path = ROOT) -> list[str]:
             elif extra.endswith(".py"):
                 folder = "tests"
             else:
-                if (
-                    not extra.startswith("rv64")
-                    and extra not in selection["arch_test"]["suites"]
-                ):
+                if extra not in selection["arch_test"]["suites"]:
                     errors.append(f"{family} missing ACT group {extra}")
                 continue
             if not (root / folder / extra).is_file():

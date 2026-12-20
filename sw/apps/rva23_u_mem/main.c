@@ -213,7 +213,7 @@ static void trial(unsigned group, unsigned p, unsigned index)
 
 int main(void)
 {
-    init(DELEG | 0x50);
+    init(RVA23_SUCCESSOR, DELEG | 0x50);
     pt = tables(ROOT, FRAME0, RESULT);
     unsigned index = 0;
     const unsigned counts[] = {10, 18, 8, 12, 4};

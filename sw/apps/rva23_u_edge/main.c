@@ -302,7 +302,7 @@ static void trial(unsigned group, unsigned p, char *op)
 
 int main(void)
 {
-    init(GROUPS);
+    init(RVA23_SUCCESSOR, GROUPS);
     pt = tables(ROOT, FRAME0, RESULT);
     pt[10] = LEAF(0x81116000ul) | 0x43;
     unsigned index = 0;

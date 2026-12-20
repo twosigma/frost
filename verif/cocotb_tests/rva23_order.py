@@ -24,6 +24,7 @@ import random
 import shutil
 import subprocess
 import struct
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -200,7 +201,8 @@ class Slot(NamedTuple):
     value: int
 
 
-class Event(NamedTuple):
+@dataclass(frozen=True, slots=True)
+class Event:
     """A retirement or raw take. A raw take follows both ports of its cycle."""
 
     cycle: int
@@ -258,7 +260,7 @@ class Trial:
 
     def ledger(
         self,
-        path: list[tuple[int, str | int, int | None]],
+        path: Sequence[tuple[int, str | int, int | None]],
         primary: int = 0,
         supervisor: bool = False,
         m_first: bool = False,

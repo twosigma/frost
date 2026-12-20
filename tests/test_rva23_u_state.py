@@ -64,7 +64,7 @@ def check_selection(suite: Any) -> None:
         bad = bytearray(data)
         bad[i] ^= 128 if i == 15 else 1
         with pytest.raises(AssertionError):
-            decode(bad)
+            decode(bytes(bad))
     for bad_data in (data[:-4], data + bytes(4)):
         with pytest.raises(AssertionError):
             decode(bad_data)

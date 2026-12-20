@@ -34,13 +34,15 @@ from cocotb_tests import rva23_u_exec as q0
 from cocotb_tests.rva23_common import Image, POISON
 from linux import debian_kernel
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT: Path = Path(__file__).resolve().parents[1]
 
 SRC = ROOT / "linux/buildroot-external/package/frost-stress/src"
 APP = ROOT / "sw/apps/rva23_u_exec"
 TARGET = ROOT / "verif/targets/rva23_non_h.json"
 COMPILERS = ("gcc", "clang")
-MATRIX = tuple(product(COMPILERS, ("O2", "O3"), ("static", "pie")))
+MATRIX: tuple[tuple[str, str, str], ...] = tuple(
+    product(COMPILERS, ("O2", "O3"), ("static", "pie"))
+)
 LOADERS = {
     "musl": "/lib/ld-musl-riscv64.so.1",
     "glibc": "/lib/ld-linux-riscv64-lp64d.so.1",
@@ -425,10 +427,10 @@ def build(
             manifest["artifacts"][name] = entry
             cells[name] = entry["sha256"]
         for lib in list(manifest["libraries"]):
-            path = resolve(root, lib)
+            library = resolve(root, lib)
             for needed in re.findall(
                 r"Shared library: \[([^]]+)\]",
-                run(prefix + "readelf", "-dW", str(path)),
+                run(prefix + "readelf", "-dW", str(library)),
             ):
                 manifest["libraries"][needed] = digest(resolve(root, needed))
         (out / "audit.json").write_text(json.dumps(manifest, indent=2))

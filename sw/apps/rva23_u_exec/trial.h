@@ -109,7 +109,7 @@ static inline void activate(word root, word asid, word env)
     require(csr_read(satp) == satp_value && csr_read(0x10a) == env);
 }
 
-static void init(word deleg)
+static void init(unsigned suite, word deleg)
 {
     csr_write(mie, 0);
     csr_write(mtvec, (word) m_vector);
@@ -123,7 +123,7 @@ static void init(word deleg)
     csr_write(mideleg, 32);
     for (word pa = SIGNATURE; pa < LIMIT; pa += 8)
         *DATA(pa) = POISON;
-    *header = (struct header) {0x52564132, 1, RVA23_SUCCESSOR, RVA23_SLICE, 0, 0, 0, 0};
+    *header = (struct header) {0x52564132, 1, suite, RVA23_SLICE, 0, 0, 0, 0};
     cursor = SIGNATURE + sizeof(*header);
     delegate(deleg);
 }
