@@ -23,11 +23,10 @@ from itertools import product
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 from ..fp_boundaries import Format, boundary_rng
-from .test_vec_engine import Model
+from .test_vec_engine import Model, start_clock_in_reset
 from .test_vec_fcvt import fp_value
 from .test_vec_fp_exec import SPECS, execute, geometry
 
@@ -509,7 +508,7 @@ class OverlapBench:
 @cocotb.test()
 async def overlapping_instructions(dut: Any) -> None:
     """Check mixed returns, masks, all dependencies, broadcasts, and reset."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     dut.i_rdata.value = 0
     b = OverlapBench(dut)
     await b.tick(reset=True)
@@ -656,7 +655,7 @@ async def overlapping_instructions(dut: Any) -> None:
 @cocotb.test()
 async def dependent_rounded_beats(dut: Any) -> None:
     """Check dependent rounded operands, precise flags, owner reuse and fallback."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     dut.i_rdata.value = 0
     b = OverlapBench(dut)
     await b.tick(reset=True)
@@ -848,7 +847,7 @@ async def dependent_rounded_beats(dut: Any) -> None:
 @cocotb.test()
 async def multi_producer_operands(dut: Any) -> None:
     """Check preserved producer tails and mixed VRF/forwarded source operands."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     dut.i_rdata.value = 0
     b = OverlapBench(dut)
     await b.tick(reset=True)
@@ -948,7 +947,7 @@ async def multi_producer_operands(dut: Any) -> None:
 @cocotb.test()
 async def registered_hazard_admissions(dut: Any) -> None:
     """Exercise fast and forwarded admissions through the i_next_a/i_next_b contract."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     dut.i_rdata.value = 0
     b = OverlapBench(dut)
     await b.tick(reset=True)
@@ -1197,7 +1196,7 @@ async def check_flag_pair(b: OverlapBench, case: FlagCase) -> None:
 @cocotb.test()
 async def test_fp_boundaries(dut: Any) -> None:
     """Isolate NV, UF+NX and OF+NX on first/last beats and test suppression."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     dut.i_rdata.value = 0
     b = OverlapBench(dut)
     await b.tick(reset=True)
