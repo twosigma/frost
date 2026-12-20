@@ -416,7 +416,9 @@ module cpu_ooo #(
       if (i_cached_read_valid) assume (fv_rd[i_cached_read_id]);
       if (fv_started && $past(!i_rst && i_cached_read_valid && !o_cached_read_ready))
         assume (i_cached_read_valid && {i_cached_read_id,i_cached_read_data,i_cached_read_error}
-          == $past({i_cached_read_id,i_cached_read_data,i_cached_read_error}));
+          == $past(
+            {i_cached_read_id, i_cached_read_data, i_cached_read_error}
+        ));
       if (i_cached_read_valid && o_cached_read_ready) fv_rd[i_cached_read_id] <= 1'b0;
       if (o_data_mem_cached_read_enable) fv_rd[o_data_mem_cached_read_id] <= 1'b1;
     end
@@ -1539,7 +1541,7 @@ module cpu_ooo #(
   generate
     if (DECODED_QUEUE_DEPTH != 0) begin : gen_decoded_queue
       // The queue's shadow copies have no reset, so even a stalled ID must supply zero.
-      wire copy_ld_hold = !pipeline_ctrl.reset && copy_ld_q;
+      wire  copy_ld_hold = !pipeline_ctrl.reset && copy_ld_q;
       logic queue_valid;
       logic input_indirect;
       riscv_pkg::from_id_to_ex_t queue_packet, queue_packet_2;
@@ -1561,11 +1563,14 @@ module cpu_ooo #(
       /* verilator lint_on UNUSEDSIGNAL */
       assign producer_vec_exc = riscv_pkg::vector_restart_forbidden(decoded_packet, VECTOR);
       assign producer_vec_exc_next = riscv_pkg::vector_restart_forbidden(
-          decoded_packet_next, VECTOR);
+          decoded_packet_next, VECTOR
+      );
       assign producer_vec_exc_next_go = riscv_pkg::vector_restart_forbidden(
-          decoded_packet_next_go, VECTOR);
+          decoded_packet_next_go, VECTOR
+      );
       assign producer_vec_exc_next_hold = riscv_pkg::vector_restart_forbidden(
-          decoded_packet_next_hold, VECTOR);
+          decoded_packet_next_hold, VECTOR
+      );
       assign dispatch_vec_restart_forbidden = queue_vec_exc;
       logic producer_s2_vec, producer_s2_vec_next;
       logic producer_s2_vec_next_go, producer_s2_vec_next_hold;
@@ -1857,16 +1862,27 @@ module cpu_ooo #(
       logic [ShadowWidth-1:0] shadow_next, shadow_next_go, shadow_next_hold;
       assign shadow_next = {
         pipeline_ctrl.stall ? copy_ld_hold : copy_ld_go,
-        producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
-        producer_ctrl_next_2, producer_ctrl_next
+        producer_vec_exc_next,
+        producer_s2_vec_next,
+        producer_vlc_next,
+        producer_ctrl_next_2,
+        producer_ctrl_next
       };
       assign shadow_next_go = {
-        copy_ld_go, producer_vec_exc_next_go, producer_s2_vec_next_go,
-        producer_vlc_next_go, producer_ctrl_next_go_2, producer_ctrl_next_go
+        copy_ld_go,
+        producer_vec_exc_next_go,
+        producer_s2_vec_next_go,
+        producer_vlc_next_go,
+        producer_ctrl_next_go_2,
+        producer_ctrl_next_go
       };
       assign shadow_next_hold = {
-        copy_ld_hold, producer_vec_exc_next_hold, producer_s2_vec_next_hold,
-        producer_vlc_next_hold, producer_ctrl_next_hold_2, producer_ctrl_next_hold
+        copy_ld_hold,
+        producer_vec_exc_next_hold,
+        producer_s2_vec_next_hold,
+        producer_vlc_next_hold,
+        producer_ctrl_next_hold_2,
+        producer_ctrl_next_hold
       };
 
       decoded_bundle_queue #(
@@ -1883,8 +1899,12 @@ module cpu_ooo #(
           .i_valid(pd_valid_q && (decoded_packet.is_real || decoded_packet_2.is_real)),
           .i_packet({decoded_packet_2, decoded_packet}),
           .i_shadow({
-            copy_ld_q, producer_vec_exc, producer_s2_vec, producer_vlc,
-            producer_ctrl_2, producer_ctrl
+            copy_ld_q,
+            producer_vec_exc,
+            producer_s2_vec,
+            producer_vlc,
+            producer_ctrl_2,
+            producer_ctrl
           }),
           .i_shadow_next(shadow_next),
           .i_shadow_next_go(shadow_next_go),
@@ -1902,19 +1922,18 @@ module cpu_ooo #(
           }),
           .o_shadow_next({
             queue_copy_ld_next,
-            queue_vec_exc_next, queue_s2_vec_next, queue_vlc_next,
-            queue_ctrl_next_2, queue_ctrl_next
+            queue_vec_exc_next,
+            queue_s2_vec_next,
+            queue_vlc_next,
+            queue_ctrl_next_2,
+            queue_ctrl_next
           }),
           .o_indirect_pending(decoded_queue_indirect_pending)
       );
 `ifndef SYNTHESIS
       // The queue's split shadow select rebuilds the stall from its terms and
       // takes ID's two outcomes; both must match what ID itself uses.
-`ifdef FORMAL
-      always_comb begin
-`else
-      always @(posedge i_clk) begin
-`endif
+      task automatic check_queue_shadow();
         if (reset_seen_q && !rst_self && !$isunknown(
                 {
                   frontend_stall_without_pa_hold,
@@ -1935,7 +1954,12 @@ module cpu_ooo #(
           p_queue_shadow_outcomes_exact :
           assert (shadow_next == (pipeline_ctrl.stall ? shadow_next_hold : shadow_next_go));
         end
-      end
+      endtask
+`ifdef FORMAL
+      always_comb check_queue_shadow();
+`else
+      always @(posedge i_clk) check_queue_shadow();
+`endif
 `endif
       assign dispatch_vec_lmul_illegal = queue_vlc;
       assign dispatch_slot2_is_vector = queue_s2_vec;
@@ -2875,8 +2899,15 @@ module cpu_ooo #(
         .i_arm_tag(coherent_arm_tag),
         .i_head_valid(head_valid),
         .i_head_tag(head_tag),
-        .i_entry_wins({flush_all, lq_router_flush_all, trap_taken, xret_taken,
-            i_fatal_stop, step_done_set, step_done_q}),
+        .i_entry_wins({
+          flush_all,
+          lq_router_flush_all,
+          trap_taken,
+          xret_taken,
+          i_fatal_stop,
+          step_done_set,
+          step_done_q
+        }),
         .i_commit_valid(rob_commit_valid_raw),
         .i_commit_tag(head_tag),
         .i_home_live(i_coherent_atomic_live),
@@ -3415,12 +3446,16 @@ module cpu_ooo #(
     // before its pending write can complete.
     else
       // Combine the causes after capture; retirement observes the same edge.
-      trap_mret_commit_hold_causes_q <= {trap_pending, mret_start,
-      (trap_drain_wait && !coherent_head_protected),
-      // Single step: after the stepped instruction retires, hold the next
-      // head until the debug halt lands (registered: the first retirement
-      // decides this cycle, the hold blocks the next one).
-      step_done_set, step_done_q};
+      trap_mret_commit_hold_causes_q <= {
+        trap_pending,
+        mret_start,
+        (trap_drain_wait && !coherent_head_protected),
+        // Single step: after the stepped instruction retires, hold the next
+        // head until the debug halt lands (registered: the first retirement
+        // decides this cycle, the hold blocks the next one).
+        step_done_set,
+        step_done_q
+      };
   end
 
   // Single-step engine. DRET with dcsr.step arms the step. The first
@@ -3609,17 +3644,17 @@ module cpu_ooo #(
 
       // ROB done-entry repair read request
       .o_bypass_valid_1(dispatch_bypass_valid_1),
-      .o_bypass_tag_1  (dispatch_bypass_tag_1),
+      .o_bypass_tag_1(dispatch_bypass_tag_1),
       .o_bypass_valid_2(dispatch_bypass_valid_2),
-      .o_bypass_tag_2  (dispatch_bypass_tag_2),
+      .o_bypass_tag_2(dispatch_bypass_tag_2),
       .o_bypass_valid_3(dispatch_bypass_valid_3),
-      .o_bypass_tag_3  (dispatch_bypass_tag_3),
+      .o_bypass_tag_3(dispatch_bypass_tag_3),
       .o_bypass_valid_4(dispatch_bypass_valid_4),
-      .o_bypass_tag_4  (dispatch_bypass_tag_4),
+      .o_bypass_tag_4(dispatch_bypass_tag_4),
       .o_bypass_valid_5(dispatch_bypass_valid_5),
-      .o_bypass_tag_5  (dispatch_bypass_tag_5),
+      .o_bypass_tag_5(dispatch_bypass_tag_5),
       .o_bypass_valid_6(dispatch_bypass_valid_6),
-      .o_bypass_tag_6  (dispatch_bypass_tag_6),
+      .o_bypass_tag_6(dispatch_bypass_tag_6),
       .o_station_bypass_valid(dispatch_station_bypass_valid),
       .o_station_bypass_tag(dispatch_station_bypass_tag),
 
@@ -3689,8 +3724,7 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !rst_self && backend_recovery_hold) begin
-      p_backend_hold_no_alloc :
-      assert (!rob_alloc_req.alloc_valid && !rob_alloc_req_2.alloc_valid);
+      p_backend_hold_no_alloc : assert (!rob_alloc_req.alloc_valid && !rob_alloc_req_2.alloc_valid);
     end
   end
 `endif
@@ -3912,9 +3946,8 @@ module cpu_ooo #(
               DeviceShieldDrainWatchdogCycles
           );
 `else
-        $error(
-            "cpu_ooo: device interrupt shield exceeded drain budget of %0d qualifying samples",
-            DeviceShieldDrainWatchdogCycles);
+        $error("cpu_ooo: device interrupt shield exceeded drain budget of %0d qualifying samples",
+               DeviceShieldDrainWatchdogCycles);
 `endif
     end
   end
@@ -4100,8 +4133,8 @@ module cpu_ooo #(
       ((|csr_mie) || csr_irq_enable_write);
   // Precompute the set and extend terms so late trap_drain_wait enters at the
   // final gate into csr_irq_dispatch_hold_q.
-  (* keep = "true" *) logic csr_irq_hold_set;
-  (* keep = "true" *) logic csr_irq_hold_extend;
+  (* keep = "true" *)logic csr_irq_hold_set;
+  (* keep = "true" *)logic csr_irq_hold_extend;
   // Keep the dispatch reservation through the extra IMSIC or stimecmp sample.
   assign csr_irq_hold_set = csr_commit_fire ? (interrupt_pending || csr_irq_possible) :
       (csr_irq_extra_sample_q && (csr_irq_dispatch_hold_q || interrupt_pending));
@@ -4609,11 +4642,7 @@ module cpu_ooo #(
   // partial flush in place of flush_en. This checks what that relies on:
   // outside a full flush and a commit-time recovery (which the LQ treats as a
   // full flush), the only back-end partial flush is the early-recovery pulse.
-`ifdef FORMAL
-  always_comb begin
-`else
-  always @(posedge i_clk) begin
-`endif
+  task automatic check_partial_flush();
     if (reset_seen_q && !rst_self && !$isunknown(
             {flush_all, commit_recovery_flush_after_head, flush_en, early_backend_recovery_pending}
         )) begin
@@ -4621,7 +4650,12 @@ module cpu_ooo #(
       assert (flush_all || commit_recovery_flush_after_head ||
               (early_backend_recovery_pending == flush_en));
     end
-  end
+  endtask
+`ifdef FORMAL
+  always_comb check_partial_flush();
+`else
+  always @(posedge i_clk) check_partial_flush();
+`endif
 `endif
 
   logic [XLEN-1:0] router_data_mem_addr;
@@ -4752,8 +4786,9 @@ module cpu_ooo #(
   // Scalar IO reads always park in the router before acceptance. Use the
   // held kind with its address, so an unrelated live LQ kind cannot change
   // the AXI attributes of a vector read on the shared port.
-  assign o_uncached_read_device = !riscv_pkg::pma_memory_ok(o_uncached_addr) ||
-      (lq_mem_request_valid && o_coherent_read_kind == riscv_pkg::LqReadDevice);
+  assign o_uncached_read_device = !riscv_pkg::pma_memory_ok(
+      o_uncached_addr
+  ) || (lq_mem_request_valid && o_coherent_read_kind == riscv_pkg::LqReadDevice);
 
   // Share the uncached data port with head-executed vector uncached elements
   // when VECTOR=1. Cached-tier requests (o_data_mem_cached_* and, in
@@ -5105,7 +5140,7 @@ module cpu_ooo #(
         .PREDECODED_MSI(1'b1)
     ) interrupt_file (
         .i_clk,
-        .i_rst(rst_leaf[RstLeafImsic + level]),
+        .i_rst(rst_leaf[RstLeafImsic+level]),
         .i_msi_valid(msi_valid_q[level]),
         .i_msi_id(msi_id_q),
         .i_msi_onehot(msi_onehot_q[level]),
@@ -5128,22 +5163,24 @@ module cpu_ooo #(
     wire [63:0] fv82_mask = (!i_rst && fv82_here && i_msi_id != 0 &&
                              i_msi_id < 64) ? (64'd1 << i_msi_id) : 64'd0;
     wire [7:0] fv82_s = interrupt_file.i_iselect;
-    always @(posedge i_clk) if (fv_started) begin
-      assert (interrupt_file.i_msi_valid == $past(!i_rst && fv82_here));
-      if (interrupt_file.i_msi_valid)
-        assert (interrupt_file.i_msi_id == $past(i_msi_id));
-      assert (interrupt_file.i_msi_onehot == $past(fv82_mask));
-      assert (interrupt_file.i_select_onehot ==
+    always @(posedge i_clk)
+      if (fv_started) begin
+        assert (interrupt_file.i_msi_valid == $past(!i_rst && fv82_here));
+        if (interrupt_file.i_msi_valid) assert (interrupt_file.i_msi_id == $past(i_msi_id));
+        assert (interrupt_file.i_msi_onehot == $past(fv82_mask));
+        assert (interrupt_file.i_select_onehot ==
               {fv82_s == 8'hc0, fv82_s == 8'h80, fv82_s == 8'h72, fv82_s == 8'h70});
-      cover (!i_rst && $past(!i_rst && fv82_here && i_msi_id == 63) &&
-             i_msi_valid && !fv82_here && i_msi_id == 1);
-      cover (!i_rst && $past(!i_rst && fv82_here && i_msi_id == 1) &&
-             fv82_here && i_msi_id == 63);
-      cover (!i_rst && interrupt_file.i_topei_claim &&
+        cover (!i_rst && $past(
+            !i_rst && fv82_here && i_msi_id == 63
+        ) && i_msi_valid && !fv82_here && i_msi_id == 1);
+        cover (!i_rst && $past(
+            !i_rst && fv82_here && i_msi_id == 1
+        ) && fv82_here && i_msi_id == 63);
+        cover (!i_rst && interrupt_file.i_topei_claim &&
              interrupt_file.i_msi_valid && interrupt_file.top_q != 0 &&
              interrupt_file.i_msi_id != 0 && interrupt_file.i_msi_id < 64 &&
              interrupt_file.i_msi_id != 11'(interrupt_file.top_q));
-    end
+      end
 `endif
   end
   assign file_interrupts = {imsic_eip[0], i_interrupts.mtip, i_interrupts.msip};
@@ -6726,10 +6763,10 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     if (rst_self) begin
       amo_at_head_shield_q <= 1'b0;
-      atomic_start_hold_q <= 1'b0;
+      atomic_start_hold_q  <= 1'b0;
     end else begin
       amo_at_head_shield_q <= rob_head_is_amo && head_valid && !defer_atomic_start;
-      atomic_start_hold_q <= atomic_start_hold_d;
+      atomic_start_hold_q  <= atomic_start_hold_d;
     end
   end
 
@@ -6741,8 +6778,7 @@ module cpu_ooo #(
   // The shield counts as down in the cycle a commit clears it. The commit is
   // the shielded access's own, so nothing launched still needs the shield,
   // and a device store right behind it would otherwise keep it up.
-  assign device_start_hold = atomic_start_hold &&
-      (!device_read_shield_q || rob_commit_valid);
+  assign device_start_hold = atomic_start_hold && (!device_read_shield_q || rob_commit_valid);
 
   // Hold interrupts from before a device read or uncached store is accepted
   // through its commit. Uncached stores arm their shield in the SQ;
@@ -6921,15 +6957,23 @@ module cpu_ooo #(
       else
         $error(
             "cpu_ooo: armed interrupt stalled for %0d serviced cycles head=%h D/M/S=%b%b%b dev=%b",
-            ArmedInterruptWatchdogCycles, head_tag, trap_unit_inst.d_take_armed_q,
-            trap_unit_inst.m_take_armed_q, trap_unit_inst.s_take_armed_q, device_read_shield_q
+            ArmedInterruptWatchdogCycles,
+            head_tag,
+            trap_unit_inst.d_take_armed_q,
+            trap_unit_inst.m_take_armed_q,
+            trap_unit_inst.s_take_armed_q,
+            device_read_shield_q
         );
 `else
       if (armed_interrupt_wait_cycles == ArmedInterruptWatchdogCycles - 1)
         $error(
             "cpu_ooo: armed interrupt stalled for %0d serviced cycles head=%h D/M/S=%b%b%b dev=%b",
-            ArmedInterruptWatchdogCycles, head_tag, trap_unit_inst.d_take_armed_q,
-            trap_unit_inst.m_take_armed_q, trap_unit_inst.s_take_armed_q, device_read_shield_q
+            ArmedInterruptWatchdogCycles,
+            head_tag,
+            trap_unit_inst.d_take_armed_q,
+            trap_unit_inst.m_take_armed_q,
+            trap_unit_inst.s_take_armed_q,
+            device_read_shield_q
         );
 `endif
     end
@@ -6992,7 +7036,7 @@ module cpu_ooo #(
     if (PERF_COUNTERS != 0) begin : gen_perf_counters
       perf_counter_aggregator #(
           .PreselectCsrHalf(1'b1),
-          .LocalResetCopy(1'b1)
+          .LocalResetCopy  (1'b1)
       ) perf_counter_aggregator_inst (
           .i_clk,
           .i_rst(rst_leaf[RstLeafPerfCounters]),
@@ -7411,8 +7455,12 @@ module cpu_ooo #(
           p_vec_arith_alloc_ready : assert (vec_arith_ready && vec_tracker_valid);
           p_vec_arith_legality_registered :
           assert (vec_arith_illegal == riscv_pkg::vector_arith_illegal(
-              vec_vtype_spec, 32'(from_id_to_ex.instruction), VLEN, 0,
-              riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0
+              vec_vtype_spec,
+              32'(from_id_to_ex.instruction),
+              VLEN,
+              0,
+              riscv_pkg::vector_dot4(
+                  32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0
           ));
         end
       end
@@ -7453,7 +7501,7 @@ module cpu_ooo #(
     // Compare the pre-redirect owner and the state written by its allocation.
 `ifdef FV080
     localparam int FV80N = riscv_pkg::NumCheckpoints;
-    logic [11:0] fv80_saved [FV80N];
+    logic [11:0] fv80_saved[FV80N];
     logic [11:0] fv80_expected;
     logic fv80_check, fv80_released, fv80_reg, fv80_reused, fv80_redirect;
     logic [8:0] fv80_old;
@@ -7464,8 +7512,13 @@ module cpu_ooo #(
         fv80_insn[31:25] == 7'b1100001 && fv80_insn[19:0] ==
         {5'd12,3'b010,5'd8,7'h57};
     wire fv80_arith = riscv_pkg::vector_arith_illegal(
-        vec_vtype_spec,32'(from_id_to_ex.instruction),VLEN,0,
-        riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0);
+        vec_vtype_spec,
+        32'(from_id_to_ex.instruction),
+        VLEN,
+        0,
+        riscv_pkg::vector_dot4(
+            32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0
+    );
     wire fv80_bad = (fv80_cls[0] && vec_vtype_spec[8]) ||
         (fv80_cls[1] && fv80_arith) || (fv80_cls[2] && vec_vstart_nonzero);
     wire fv80_head = decoded_queue_valid && (vec_alloc_is_varith || vec_alloc_is_vtox);
@@ -7525,9 +7578,11 @@ module cpu_ooo #(
           fv80_redirect <= 0;
         end
         if (checkpoint_restore)
-          fv80_redirect <= fv_started && $past(!i_rst && fv80_head && !vec_alloc &&
-                                               !flush_pipeline) && fv80_head && !vec_alloc &&
-                           32'(from_id_to_ex.instruction) == $past(32'(from_id_to_ex.instruction));
+          fv80_redirect <= fv_started && $past(
+              !i_rst && fv80_head && !vec_alloc && !flush_pipeline
+          ) && fv80_head && !vec_alloc && 32'(from_id_to_ex.instruction) == $past(
+              32'(from_id_to_ex.instruction)
+          );
         if (checkpoint_in_use[0] && !checkpoint_in_use_next[0]) begin
           fv80_released <= fv80_saved[0][9];
           fv80_reg <= 0;
@@ -7625,23 +7680,23 @@ module cpu_ooo #(
   always_comb begin
     completion_owner_rs = '0;
     for (int r = 0; r < u_tomasulo.u_int_rs.DEPTH; r++)
-      if (u_tomasulo.u_int_rs.rs_valid[r])
-        completion_owner_rs[u_tomasulo.u_int_rs.rs_rob_tag[r]] = 1'b1;
+    if (u_tomasulo.u_int_rs.rs_valid[r])
+      completion_owner_rs[u_tomasulo.u_int_rs.rs_rob_tag[r]] = 1'b1;
     if (u_tomasulo.u_int_rs.stage2_valid)
       completion_owner_rs[u_tomasulo.u_int_rs.stage2_rob_tag] = 1'b1;
     for (int r = 0; r < u_tomasulo.u_mul_rs.DEPTH; r++)
-      if (u_tomasulo.u_mul_rs.rs_valid[r])
-        completion_owner_rs[u_tomasulo.u_mul_rs.rs_rob_tag[r]] = 1'b1;
+    if (u_tomasulo.u_mul_rs.rs_valid[r])
+      completion_owner_rs[u_tomasulo.u_mul_rs.rs_rob_tag[r]] = 1'b1;
     if (u_tomasulo.u_mul_rs.stage2_valid)
       completion_owner_rs[u_tomasulo.u_mul_rs.stage2_rob_tag] = 1'b1;
     for (int r = 0; r < u_tomasulo.u_mem_rs.DEPTH; r++)
-      if (u_tomasulo.u_mem_rs.rs_valid[r])
-        completion_owner_rs[u_tomasulo.u_mem_rs.rs_rob_tag[r]] = 1'b1;
+    if (u_tomasulo.u_mem_rs.rs_valid[r])
+      completion_owner_rs[u_tomasulo.u_mem_rs.rs_rob_tag[r]] = 1'b1;
     if (u_tomasulo.u_mem_rs.stage2_valid)
       completion_owner_rs[u_tomasulo.u_mem_rs.stage2_rob_tag] = 1'b1;
     for (int r = 0; r < u_tomasulo.u_fp_rs.DEPTH; r++)
-      if (u_tomasulo.u_fp_rs.rs_valid[r])
-        completion_owner_rs[u_tomasulo.u_fp_rs.rs_rob_tag[r]] = 1'b1;
+    if (u_tomasulo.u_fp_rs.rs_valid[r])
+      completion_owner_rs[u_tomasulo.u_fp_rs.rs_rob_tag[r]] = 1'b1;
     if (u_tomasulo.u_fp_rs.stage2_valid)
       completion_owner_rs[u_tomasulo.u_fp_rs.stage2_rob_tag] = 1'b1;
     if (u_tomasulo.int_rs_issue_2_staged)
@@ -7655,17 +7710,15 @@ module cpu_ooo #(
     // The core uses direct MUL completion: the tracker owns every pipeline
     // slot through its output cycle; there is no MUL result FIFO here.
     for (int p = 0; p < riscv_pkg::MulPipeDepth; p++)
-      if (u_tomasulo.u_muldiv_shim.mul_trk_valid[p] &&
-          !u_tomasulo.u_muldiv_shim.mul_trk_flushed[p])
-        completion_owner_fu[u_tomasulo.u_muldiv_shim.mul_trk_tag[p]] = 1'b1;
+    if (u_tomasulo.u_muldiv_shim.mul_trk_valid[p] && !u_tomasulo.u_muldiv_shim.mul_trk_flushed[p])
+      completion_owner_fu[u_tomasulo.u_muldiv_shim.mul_trk_tag[p]] = 1'b1;
     if (!u_tomasulo.u_muldiv_shim.div_idle)
       completion_owner_fu[u_tomasulo.u_muldiv_shim.div_tag_q] = 1'b1;
     if (!u_tomasulo.u_fp_shim.eng_idle && !u_tomasulo.u_fp_shim.squash_q)
       completion_owner_fu[u_tomasulo.u_fp_shim.tag_q] = 1'b1;
     for (int p = 0; p < u_tomasulo.u_fp_shim.PipeDepth; p++)
-      if (u_tomasulo.u_fp_shim.g_pipe.trk_valid[p] &&
-          !u_tomasulo.u_fp_shim.g_pipe.trk_flushed[p])
-        completion_owner_fu[u_tomasulo.u_fp_shim.g_pipe.trk_tag[p]] = 1'b1;
+    if (u_tomasulo.u_fp_shim.g_pipe.trk_valid[p] && !u_tomasulo.u_fp_shim.g_pipe.trk_flushed[p])
+      completion_owner_fu[u_tomasulo.u_fp_shim.g_pipe.trk_tag[p]] = 1'b1;
     // This existing mask includes only occupied, unflushed FP FIFO slots.
     completion_owner_fu |= u_tomasulo.u_fp_shim.g_pipe.forward_resident;
     // Include both sides of each adapter. A registered-output adapter can
@@ -7692,36 +7745,33 @@ module cpu_ooo #(
     // An address-less allocation cannot complete. The RS or translation
     // stage owns the entry until the address handoff reaches this queue.
     for (int q = 0; q < u_tomasulo.u_lq.DEPTH; q++)
-      if (u_tomasulo.u_lq.lq_valid[q] && u_tomasulo.u_lq.lq_addr_valid[q])
-        completion_owner_mem[u_tomasulo.u_lq.lq_rob_tag[q]] = 1'b1;
+    if (u_tomasulo.u_lq.lq_valid[q] && u_tomasulo.u_lq.lq_addr_valid[q])
+      completion_owner_mem[u_tomasulo.u_lq.lq_rob_tag[q]] = 1'b1;
     // Stores retain their address/translation work here until its direct done
     // or fault transfer. A plain SQ entry waiting for commit cannot complete
     // the ROB and must not conceal a lost address-stage completion.
-    if (u_tomasulo.u_dmmu.s0_valid_q)
-      completion_owner_mem[u_tomasulo.u_dmmu.s0_q.tag] = 1'b1;
-    if (u_tomasulo.u_dmmu.s1_valid_q)
-      completion_owner_mem[u_tomasulo.u_dmmu.s1_q.tag] = 1'b1;
-    if (u_tomasulo.u_dmmu.s2_valid_q)
-      completion_owner_mem[u_tomasulo.u_dmmu.s2_tag_q] = 1'b1;
+    if (u_tomasulo.u_dmmu.s0_valid_q) completion_owner_mem[u_tomasulo.u_dmmu.s0_q.tag] = 1'b1;
+    if (u_tomasulo.u_dmmu.s1_valid_q) completion_owner_mem[u_tomasulo.u_dmmu.s1_q.tag] = 1'b1;
+    if (u_tomasulo.u_dmmu.s2_valid_q) completion_owner_mem[u_tomasulo.u_dmmu.s2_tag_q] = 1'b1;
     // Only precise uncached stores with both operands can complete through
     // the SQ response path. An SC also needs its success permit or a request
     // already sent; a failed SC completes through its separate result path.
     // Committed stores may survive ROB tag reuse and cannot own the new entry.
     for (int q = 0; q < u_tomasulo.u_sq.DEPTH; q++)
-      if (u_tomasulo.u_sq.PRECISE_UNCACHED && u_tomasulo.u_sq.sq_valid[q] &&
+    if (u_tomasulo.u_sq.PRECISE_UNCACHED && u_tomasulo.u_sq.sq_valid[q] &&
           !u_tomasulo.u_sq.sq_committed[q] && u_tomasulo.u_sq.sq_addr_valid[q] &&
           u_tomasulo.u_sq.sq_data_valid[q] && u_tomasulo.u_sq.sq_precise_class[q] &&
           !u_tomasulo.u_sq.sq_is_cmo[q] &&
           (!u_tomasulo.u_sq.sq_is_sc[q] || u_tomasulo.u_sq.sq_sent[q] ||
               (u_tomasulo.u_sq.uncached_sc_permit_q &&
                   u_tomasulo.u_sq.uncached_sc_tag_q == u_tomasulo.u_sq.sq_rob_tag[q])))
-        completion_owner_mem[u_tomasulo.u_sq.sq_rob_tag[q]] = 1'b1;
+      completion_owner_mem[u_tomasulo.u_sq.sq_rob_tag[q]] = 1'b1;
     // Translated SCs wait in the address stages until their PA arrives.
     // Faulting SCs instead hand off to the held fault completion below.
     for (int q = 0; q < u_tomasulo.sc_pending_unit_inst.ScTableDepth; q++)
-      if (u_tomasulo.sc_pending_unit_inst.sct_valid[q] &&
+    if (u_tomasulo.sc_pending_unit_inst.sct_valid[q] &&
           u_tomasulo.sc_pending_unit_inst.sct_addr_valid[q])
-        completion_owner_mem[u_tomasulo.sc_pending_unit_inst.sct_tag[q]] = 1'b1;
+      completion_owner_mem[u_tomasulo.sc_pending_unit_inst.sct_tag[q]] = 1'b1;
     // LQ output valid pauses during any partial flush, including one younger
     // than this result. The retained stage still owns its surviving tag.
     if (u_tomasulo.u_lq.cdb_stage_valid)
@@ -7742,8 +7792,7 @@ module cpu_ooo #(
           gen_vector_unit.u_vec_unit.is_vmem_q | gen_vector_unit.u_vec_unit.ov_pend_q;
       // Only an allocation stage carrying the extraction class can create
       // ov_pend_q. A generic allocation-valid bit would hide a lost class.
-      if (gen_vector_unit.u_vec_unit.alloc_q_valid &&
-          gen_vector_unit.u_vec_unit.alloc_q_is_vtox)
+      if (gen_vector_unit.u_vec_unit.alloc_q_valid && gen_vector_unit.u_vec_unit.alloc_q_is_vtox)
         completion_owner_vec[gen_vector_unit.u_vec_unit.alloc_q_tag] = 1'b1;
       if (gen_vector_unit.u_vec_unit.ov_state_q != gen_vector_unit.u_vec_unit.OV_IDLE &&
           !gen_vector_unit.u_vec_unit.flush_spec_d1_q &&
@@ -7790,10 +7839,16 @@ module cpu_ooo #(
   for (genvar t = 0; t < riscv_pkg::ReorderBufferDepth; t++) begin : gen_completion_owner_check
     always @(posedge i_clk) begin
       if (completion_owner_reset_seen_q && !rst_self) begin
-        p_live_incomplete_has_owner : assert (!completion_owner_missing[t])
+        p_live_incomplete_has_owner :
+        assert (!completion_owner_missing[t])
         else
-          $error("cpu_ooo: completion owner missing tag=%0d head=%0d head_pc=%016x exception=%0b",
-                 t, head_tag, rob_trap_pc, u_tomasulo.u_rob.rob_exception[t]);
+          $error(
+              "cpu_ooo: completion owner missing tag=%0d head=%0d head_pc=%016x exception=%0b",
+              t,
+              head_tag,
+              rob_trap_pc,
+              u_tomasulo.u_rob.rob_exception[t]
+          );
       end
     end
   end
