@@ -19,8 +19,8 @@ script free_undefined.ys
 prep -top lq_sq_exclusion
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
-select -assert-count 3 t:$check r:FLAVOR=assert %i
-select -assert-count 2 t:$check r:FLAVOR=cover %i
+select -assert-count 4 t:$check r:FLAVOR=assert %i
+select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

@@ -251,8 +251,8 @@ module load_queue #(
     // SQ empty / committed-empty (for issue gating)
     // =========================================================================
     input logic i_sq_empty,
-    // Enable only with an empty write buffer and translation off. A live
-    // slot without a single known beat is a wildcard, including block CMOs.
+    // Enable only with an empty write buffer. A live slot without a
+    // single known beat is a wildcard, including block CMOs.
     input logic i_sq_exclude_enable = 1'b0,
     input logic [riscv_pkg::SqDepth-1:0] i_sq_exclude_live = '0,
     input logic [riscv_pkg::SqDepth-1:0] i_sq_exclude_single = '0,
@@ -4674,11 +4674,17 @@ module load_queue #(
     // check in parallel with the late PMA and MMIO classification.
     (* keep = "true" *) wire beat_prechecked;
     assign beat_prechecked = sq_exclude_clear && i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
-    wire update_clear = beat_prechecked && !i_addr_update.is_mmio && coherent_update_class[3];
+    // Both queues use physical addresses. Sv39 preserves every key bit
+    // [8:3], so aliases of a beat always match both groups.
+    wire cached_load = CACHED_TIER_EN && coherent_update_class[0] &&
+        riscv_pkg::pma_cached_ok(i_addr_update.address);
+    (* keep = "true" *) wire update_clear;
+    assign update_clear = beat_prechecked && !i_addr_update.is_mmio &&
+        (coherent_update_class[3] || cached_load);
 
     // A negative stays true for the life of this load. No later dispatch
     // creates an older store. Save the result if the address waits in the
-    // queue and recheck buffer emptiness and translation at actual capture.
+    // queue and recheck buffer emptiness at actual capture.
     always_ff @(posedge i_clk) begin
       for (int e = 0; e < DEPTH; e++) begin
         if (!i_rst_n || i_flush_all || !lq_valid[e]) stored_clear_q[e] <= 1'b0;
@@ -5401,6 +5407,26 @@ module load_queue #(
         update_issue_payload_idx : issue_mem_stored_idx;
     wire [3:0] last_byte = {1'b0, issue_mem_addr[2:0]} +
         ((4'd1 << issue_mem_size_bits) - 4'd1);
+`ifdef FORMAL
+    // Track a possible writer of an arbitrary byte, independently of the
+    // filter and the saved result. A store older than a load is live on
+    // its first cycle. It cannot disappear and return, or change a known
+    // beat. A wildcard keeps every byte possible. Ignore page numbers so
+    // the check includes all virtual aliases and all physical pages.
+    (* anyconst *) logic [$clog2(riscv_pkg::SqDepth)-1:0] watch_slot;
+    (* anyconst *) logic [11:0] watch_byte;
+    logic [DEPTH-1:0] may_write_q;
+    wire may_write = i_sq_exclude_live[watch_slot] &&
+        (!i_sq_exclude_single[watch_slot] ||
+         i_sq_exclude_key[watch_slot*6+:6] == watch_byte[8:3]);
+    always_ff @(posedge i_clk) begin
+      for (int e = 0; e < DEPTH; e++) begin
+        if (!i_rst_n || i_flush_all || !lq_valid[e]) may_write_q[e] <= 1'b1;
+        else may_write_q[e] <= may_write_q[e] && may_write;
+      end
+    end
+    wire [11:0] distance_bytes = watch_byte - issue_mem_addr[11:0];
+`endif
     always_ff @(posedge i_clk) begin
       if (sim_reset_seen_q && i_rst_n && !i_flush_all &&
           sq_check_payload_en && sq_exclude_hit) begin
@@ -5413,8 +5439,13 @@ module load_queue #(
                 !is_load_misaligned(sq_check_size_next, issue_mem_addr) && !last_byte[3] &&
                 !issue_mem_is_fp && !issue_mem_is_lr && !issue_mem_is_amo && !issue_mem_is_mmio &&
                 issue_mem_fault_kind == riscv_pkg::DFAULT_NONE &&
-                riscv_pkg::pma_writethrough_ok(issue_mem_addr));
+                (riscv_pkg::pma_writethrough_ok(issue_mem_addr) ||
+                 (CACHED_TIER_EN && is_cached_addr(issue_mem_addr) &&
+                  riscv_pkg::pma_cached_ok(issue_mem_addr))));
 `ifdef FORMAL
+        p_sq_exclude_disjoint_byte :
+        assert (i_sq_exclude_enable && (!may_write_q[issue_mem_idx] ||
+                distance_bytes >= (12'd1 << issue_mem_size_bits)));
         cover_exclude_arriving : cover (!i_sq_empty && |i_sq_exclude_live && issue_mem_from_update);
         cover_exclude_waiting : cover (!i_sq_empty && |i_sq_exclude_live && !issue_mem_from_update);
 `endif
@@ -8277,6 +8308,20 @@ module lq_sq_exclusion #(
   logic f_live, f_watched, f_plain_load, f_single;
   logic [5:0] f_key;
   logic [DEPTH-1:0] f_column;
+
+  // Independent Sv39 translations, including aliases. No relation between
+  // either VPN and either PPN is required. A wildcard can resolve anywhere.
+  (* anyconst *) logic [38:0] f_load_va, f_store_va;
+  (* anyconst *) logic [43:0] f_load_ppn, f_store_ppn;
+  (* anyconst *) logic [1:0] f_load_size, f_store_size;
+  wire [55:0] f_load_pa = {f_load_ppn, f_load_va[11:0]};
+  wire [55:0] f_store_pa = {f_store_ppn, f_store_va[11:0]};
+  wire [55:0] f_load_last = f_load_pa + ((56'd1 << f_load_size) - 1'b1);
+  wire [55:0] f_store_last = f_store_pa + ((56'd1 << f_store_size) - 1'b1);
+  wire f_addresses_match = i_key == f_load_pa[8:3] &&
+      f_load_pa[55:3] == f_load_last[55:3] &&
+      (!f_single || (f_key == f_store_pa[8:3] && f_store_pa[55:3] == f_store_last[55:3]));
+  wire f_alias = f_load_ppn == f_store_ppn && f_load_va[38:12] != f_store_va[38:12];
 `endif
   logic [DEPTH-1:0] clear_row;
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_load
@@ -8317,6 +8362,14 @@ module lq_sq_exclusion #(
   always_comb begin
     if (f_started) begin
       p_watch_lifetime : assert (f_column[f_load] == (!f_live || f_watched));
+      if (f_live && i_match == (DEPTH'(1) << f_load) && f_watched && f_addresses_match) begin
+        p_no_byte_overlap :
+        assert (!o_clear || (f_load_last < f_store_pa || f_store_last < f_load_pa));
+        cover_alias_hazard :
+        cover (f_alias && f_plain_load && f_single && riscv_pkg::pma_cached_ok(64'(f_load_pa)) &&
+               f_load_pa == f_store_pa && !o_clear);
+        cover_alias_miss : cover (f_alias && riscv_pkg::pma_cached_ok(64'(f_load_pa)) && o_clear);
+      end
       if (f_live && i_match == (DEPTH'(1) << f_load) && o_clear) begin
         p_clear_plain_load : assert (f_plain_load);
         p_clear_disjoint : assert (!f_watched || (f_single && f_key != i_key));

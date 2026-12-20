@@ -1584,9 +1584,16 @@ The `rob_link_value_ram` and `rob_link_value_ram_onehot` benches compare
 shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 `load_queue_writethrough` checks probe timing and returned values for
-independent aligned integer loads of all four widths. It also exercises
-matching and unknown stores, partial-key aliases, buffer and translation
-vetoes, faults and misaligned loads. A rejected Normal SC exercises a younger
+independent aligned integer loads of all four widths. A warm DDR load
+hits one cycle after capture with a disjoint store and two cycles after
+capture with a buffer veto. A matching store forwards over the warm hit.
+Cases include unknown
+stores, partial-key aliases, PBMT overrides, faults, misaligned loads,
+coherence and commit holds, and tag reuse after a flush.
+`cpu_top_writethrough` maps two Sv39 pages to one DDR page. It checks
+forwarding across aliases and an immediate L0 hit on a disjoint beat.
+
+In `load_queue_writethrough`, a rejected Normal SC exercises a younger
 hit on the delayed clear edge, tag reuse after flush, simultaneous fill and
 DMA invalidation, and reservation preservation until the trap. For both
 fast reads and tagged DDR reads, the bench checks that only an overlapping
