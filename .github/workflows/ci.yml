@@ -56,7 +56,7 @@ on:
         type: boolean
         default: false
       extended_cocotb:
-        description: Run extra BRAM Cocotb configurations alongside regular CI
+        description: Run extra BRAM and DDR Cocotb configurations alongside regular CI
         type: boolean
         default: false
       integer_corners:
@@ -68,7 +68,7 @@ on:
         type: string
         required: false
       pa_width_sweep:
-        description: Check CPU access, Sv39 fetch, DMA and NIC at 2, 4, 8, 16 and 32 GiB alongside regular CI
+        description: Check CPU faults, translation, NIC packets and DMA boundaries at 2, 4, 8, 16 and 32 GiB
         type: boolean
         default: false
       campaign:
@@ -634,8 +634,8 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Regular CI runs the boundary rows. Manual aperture sweeps add two shards
-  # per intermediate capacity, each pairing a CPU check with an I/O check.
+  # Regular CI runs the boundary rows. Manual sweeps add three program
+  # shards and one local DMA engine build per intermediate capacity.
   test-pa-width:
     name: Physical address aperture (${{ matrix.capacity_gib }} GiB / ${{ matrix.shard.name }})
     permissions:
@@ -690,8 +690,23 @@ jobs:
           FROST_RANDOM_START_SEED: ${{ matrix.shard.name != 'Unit boundaries' && format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) || '' }}
         run: |
           read -r -a tests <<< "$PA_TESTS"
-          ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/ci_parallel.py cocotb-names --workers "$PA_WORKERS" -- "${tests[@]}"
+          (( ${#tests[@]} > 0 ))
+          ./scripts/frost.py --image frost-dev:latest run bash -ec '
+            make -C tests clean
+            workers=$1
+            shift
+            python3 tests/ci_parallel.py cocotb-names --workers "$workers" \
+              --report-json tests/results/pa.json -- "$@"
+          ' aperture "$PA_WORKERS" "${tests[@]}"
+
+      - name: Save aperture results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pa-results-${{ matrix.capacity_gib }}-${{ strategy.job-index }}
+          path: tests/results/pa.json
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Merge the job's coverage
         if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.capacity_gib) }}
@@ -2810,14 +2825,25 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb &&
       needs.gate.outputs.full == 'true' }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 8
       matrix: ${{ fromJSON(needs.build-docker.outputs.extended_cocotb_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_VERILATOR_THREADS: "1"
+      FROST_COVERAGE: "0"
+      FROST_STARTUP_SWEEP: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+
+      - name: Fetch the Svnapot program and its environment
+        if: matrix.submodules == 'sw/apps/riscv_tests/riscv-tests'
+        uses: ./.github/actions/submodules
+        with:
+          recursive: sw/apps/riscv_tests/riscv-tests
 
       - name: Download Docker image
         uses: actions/download-artifact@v8.0.2
@@ -2834,16 +2860,20 @@ jobs:
       - name: Run the selected Cocotb cases
         env:
           FROST_COCOTB_MEM_CONFIG: ${{ matrix.mem_config }}
-          FROST_SKIP_SUBMODULE_INIT: "1"
           CASES: ${{ matrix.cases }}
         run: |
           set -o pipefail
+          read -r -a cases <<< "$CASES"
+          (( ${#cases[@]} > 0 ))
           mkdir -p tests/results/extended-cocotb
           status=0
-          for key in $CASES; do
-            COCOTB_RESULTS_FILE="results/extended-cocotb/$key.xml" \
+          for key in "${cases[@]}"; do
+            report="results/extended-cocotb/$key.xml"
+            rm -f "tests/$report"
+            COCOTB_RESULTS_FILE="$report" \
               ./scripts/frost.py --image frost-dev:latest cocotb "$key" 2>&1 \
               | tee "tests/results/extended-cocotb/$key.log" || status=1
+            test -s "tests/$report" || status=1
           done
           exit "$status"
 

@@ -14,6 +14,7 @@
 
 """Exercise CI result checks with incomplete and contradictory evidence."""
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from ci_matrix import workflow_jobs
 import ci_required
 from net10g import run as ethernet
 import test_arch_compliance as arch
@@ -31,7 +33,7 @@ from test_run_cocotb import TEST_REGISTRY, check_simulation_report
 import test_yosys_equivalence as equivalence
 
 
-@pytest.mark.parametrize("group", ["controls", "bridge", "axi-four-state"])
+@pytest.mark.parametrize("group", ["controls", "bridge", "axi-four-state", "negative"])
 @pytest.mark.parametrize(
     "problem",
     [
@@ -182,6 +184,9 @@ def test_ethernet_verify_all(
         "pa_vm_fetch_test_2g",
         "pa_dma_test_2g",
         "pa_nic_mmio_test_2g",
+        "pma_fault_test_2g",
+        "vm_test_2g",
+        "pa_nic_packet_test_2g",
     ],
 )
 def test_aperture_program_result(tmp_path: Path, key: str) -> None:
@@ -445,3 +450,80 @@ def test_frontend_logs(
             equivalence.verify_logs()
         assert str(path) in str(failure.value)
         path.write_text("complete")
+
+
+def _run_script(tmp_path: Path, job: str, step: str, stub: str, **env: str) -> int:
+    runner = tmp_path / "scripts/frost.py"
+    runner.parent.mkdir()
+    runner.write_text("#!/bin/bash -eu\n" + stub)
+    runner.chmod(0o755)
+    steps = workflow_jobs()[job]["steps"]
+    (command,) = (s["run"] for s in steps if s.get("name") == step)
+    return subprocess.run(
+        ["bash", "-e", "-c", command], cwd=tmp_path, env={**os.environ, **env}
+    ).returncode
+
+
+@pytest.mark.parametrize("fault", ["none", "empty", "missing", "failed"])
+def test_extended_receipts(tmp_path: Path, fault: str) -> None:
+    """A stale XML or a successful tee must never hide a missing or failed run."""
+    out = tmp_path / "tests/results/extended-cocotb"
+    out.mkdir(parents=True)
+    (out / "first.xml").write_text("stale")
+    stub = """
+    [[ "$*" == "--image frost-dev:latest cocotb $4" ]]
+    echo "$4" >> invocations
+    echo "log for $4"
+    if [[ $4 != first || $FAULT != missing ]]; then
+        echo "<testsuite/>" > "tests/$COCOTB_RESULTS_FILE"
+    fi
+    [[ $4 != first || $FAULT != failed ]]
+    """
+    status = _run_script(
+        tmp_path,
+        "test-cocotb-extended",
+        "Run the selected Cocotb cases",
+        stub,
+        FAULT=fault,
+        CASES="" if fault == "empty" else "first second",
+    )
+    assert (status == 0) == (fault == "none")
+    if fault != "empty":
+        assert (tmp_path / "invocations").read_text().splitlines() == [
+            "first",
+            "second",
+        ]
+        for key in ("first", "second"):
+            assert (out / f"{key}.log").read_text().strip() == f"log for {key}"
+
+
+@pytest.mark.parametrize("names", ["", "first second"])
+def test_aperture_command(tmp_path: Path, names: str) -> None:
+    """Exercise both shells with the workflow's positional arguments and clean."""
+    stub = """
+    [[ "$1 $2 $3" == "--image frost-dev:latest run" ]]
+    shift 3
+    make() { [[ "$*" == "-C tests clean" ]] && touch clean; }
+    python3() {
+        [[ -f clean && "$*" == "tests/ci_parallel.py cocotb-names --workers 1 --report-json tests/results/pa.json -- first second" ]] && touch ran
+    }
+    export -f make python3
+    exec "$@"
+    """
+    status = _run_script(
+        tmp_path,
+        "test-pa-width",
+        "Run aperture checks",
+        stub,
+        PA_TESTS=names,
+        PA_WORKERS="1",
+    )
+    assert (status == 0) == (tmp_path / "ran").exists() == bool(names)
+    steps = workflow_jobs()["test-pa-width"]["steps"]
+    (upload,) = (s for s in steps if s.get("name") == "Save aperture results")
+    assert (
+        upload["with"]["name"]
+        == "pa-results-${{ matrix.capacity_gib }}-${{ strategy.job-index }}"
+    )
+    assert upload["with"]["path"] == "tests/results/pa.json"
+    assert upload["with"]["if-no-files-found"] == "error"

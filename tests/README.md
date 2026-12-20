@@ -236,8 +236,8 @@ Ssu64xl and Sscounterenw. The translation cases cover Ssccptr, Svade,
 Sstvala and Svinval ordering, using cached DDR page tables in both tiers.
 
 The measured privilege and translation matrix covers the first two programs.
-Two additional CLI tests use the X3 profile and a 1 GiB DDR model.
-Both select DDR automatically. Run them separately with
+The manual `x3-vm-ddr` shard runs two additional X3 tests with a 1 GiB
+DDR model. Both select DDR automatically. Run them separately with
 `./scripts/frost.py cocotb vm_retry_test` and
 `./scripts/frost.py cocotb rv64ssvnapot_ddr`. A UART completion marker
 triggers an independent [low RAM signature check](../verif/cocotb_tests/vm_signature.py).
@@ -1292,9 +1292,11 @@ runs receive their store-stream budget from the runner.
 
 `l2_capacity_chase_smoke` checks the dependent-load measurement program
 with 8, 16 and 32 KiB working sets and a 4 MiB L2 in the real-program shards.
-The CLI-only `l2_capacity_chase` entry retains its full-size working sets
-for capacity measurements; `FROST_VERILATOR_EXTRA_ARGS=-GL2_CACHE_BYTES=4194304`
-selects the VCU118 capacity for that run.
+For the full local measurement, run
+`FROST_VERILATOR_EXTRA_ARGS=-GL2_CACHE_BYTES=4194304 ./scripts/frost.py cocotb l2_capacity_chase`.
+Check for exactly four `L2CC` lines in order (1024, 3072, 4096 and 5120 KiB)
+followed by the firmware's `<<PASS>>`. The single XML result cannot confirm
+the ring sizes.
 `l2_capacity_chase_capacity` uses a 32 KiB L2 and 4 KiB private caches.
 Each boot must retire 128 dependent loads on the warmed 8 KiB ring and
 2,048 on the 128 KiB ring. Only DDR reads within each ring count toward
@@ -1927,7 +1929,7 @@ committed stores, invalidate L1I and flush fetch and translation state.
 requests, invalid writes, reset state and BRAM retention. Its marker is
 part of both load images, so loading the program clears state from an
 earlier invocation without clearing it on the resets under test.
-`sysreset_test_hw_init` runs the same cases with `SIM_FAST_MAINT=0`.
+The local `sysreset_test_hw_init` runs the same cases with `SIM_FAST_MAINT=0`.
 It traces the L2 set walk after each external reset and each SYSRESET write.
 In the BRAM tier a SYSRESET can interrupt the preceding walk. The bench
 waits for the final walk after each reload.
@@ -2247,8 +2249,9 @@ also checks that no transaction reaches the unmapped address.
 
 Run the standalone Sv39 physical address map checks with
 `./scripts/frost.py run bash -ec 'cd tests && make clean && pytest -v test_pmap.py'`.
-This opt-in matrix runs `cpu_top_pmap_32`, `cpu_top_pmap_55` and
-`cpu_top_pmap_56` with 1 GiB of DDR and generic region decoding. It checks
+This wrapper and the manual `cpu-pmap` shard run `cpu_top_pmap_32`,
+`cpu_top_pmap_55` and `cpu_top_pmap_56` with 1 GiB of DDR and generic
+region decoding. The matrix checks
 the highest implemented PPN bit on fetch, load and S1-cache DTLB refill, excess
 bits on narrower maps, and the first reserved PTE bit. The 32-bit build also
 maps a 2 MiB leaf and a 1 GiB leaf across the DDR base at `0x8010_0000`. It
@@ -2531,6 +2534,11 @@ Register a bench in `TEST_REGISTRY`:
     description="New feature unit tests",
 ),
 ```
+
+Assign a [registry owner](#cocotb-registry-ownership) for each spelling,
+including entries with `include_in_pytest=False`. For a named CI test, set
+`required_cases` to the complete list of passing XML names after filtering
+and parameter expansion. Include its cold allowance in the job budget.
 
 Check discovery with `./scripts/frost.py cocotb --list-tests`, then run
 `./scripts/frost.py cocotb new_feature`. If a `frost`-toplevel bench reads or
@@ -3810,8 +3818,9 @@ individually. Its monitor requires both immediate forms to dispatch with the
 immediate source ready while the x19 producer is done and still in the ROB.
 
 The `vec_smoke`, `vec_ldst`, `vec_string`, `vec_dot_int`, `vec_dot_fp`,
-`vec_crypto` and `vec_zvbb` bring-up programs are command-line entries. The
-complete string sweep uses the regular-CI partitions listed above; for example,
+`vec_crypto` and `vec_zvbb` bring-up programs are command-line entries.
+Extended Cocotb runs `vec_smoke_v128` and `vec_zvbb_v128` from BRAM.
+The complete string sweep uses the regular-CI partitions listed above, including
 `./scripts/frost.py cocotb vec_string_aligned_copy_v512`.
 Vector loads and stores
 reach low BRAM, device windows, and Svpbmt NC/IO pages as well as cached DDR,
@@ -5533,11 +5542,16 @@ budgets allow 30 seconds for `axi_cdc_256` and 24 seconds for
 targets check register mapping, subsystem reset, fabric reset, and
 AWUSER-tagged Debug-Mode store mirroring across core reset at those CPU
 periods in ps, with a SoC period of 3000 ps. The
-7000 ps configuration runs in the unit-test CI job. These targets and
+7000 ps configuration runs in the unit-test CI job. The manual
+`soc-clock-and-timer` shard runs the other two. These targets and
 common-clock `soc_axil` check that a debug write to the unmapped address
 `0x4003_1000` returns one stable DECERR response across an external core
 reset. The controls check the same write without reset and without the
 debug tag, respectively.
+The mirrored BRAM store cases separate the instruction read and write
+addresses by at least one SoC period and check that the write address
+arrives while the read still owns the port. Their write response bounds
+allow for the divided programming clock when the CPU runs faster than the SoC.
 `soc_async_reset` checks retained writes and requires acceptance of a younger
 debug write address while the second mirror word is stalled. After a reset
 cancels that word, the bench checks the error response and watches through
@@ -5982,11 +5996,27 @@ on the actual Debian kernel. Each named pytest ID needs an executed pass.
 The `bridge` job requires every collected Linux serial test to pass. It also
 requires a nonempty Node suite with zero failures, skips, cancellations or TODOs.
 
-[`test_ci_ownership.py`](test_ci_ownership.py) accounts for every registry
-key, including local performance experiments, intermediate apertures outside the manual sweep,
-additional widths and debug configurations. It audits slow and Cocotb
-pytest discovery against these jobs and standalone runners. Some developer
-checks stay local. `test_primitive_pin_fault` injects LUT or clock-enable
+### Cocotb registry ownership
+
+Fast Python [checks every registry key](test_ci_ownership.py), including
+cases excluded from pytest. Each key needs one primary owner in regular
+CI, a manual job or `LOCAL_ONLY`. DDR and toggle reruns must have a BRAM
+owner. Six exact aperture unit checks repeat ordinary coverage. Service
+captures belong to their ten manual jobs. The six failure probes use
+19 required pytest checks that validate the expected diagnostics.
+
+`LOCAL_GROUPS` lists each local spelling and the reason for keeping it
+local. It includes specialized clock, visibility, cache and vector builds
+that still need separate cold timings, and the DMA lock and cache
+measurements used for local comparisons. Three full soaks exceed the scope
+of the bounded simulation jobs. `amo_irq_torture` runs 24,000 bursts of
+64 AMOs per boot and `amo_irq_torture_jitter` fixes DDR jitter at 19 cycles.
+`tick_torture` needs at least 589,824 timer periods of 8,192 clocks per boot.
+Regular CI runs `amo_irq_torture_sim` and `tick_torture_sim` instead.
+
+The audit also checks slow and Cocotb pytest discovery against these jobs
+and standalone runners. Some developer checks stay local.
+`test_primitive_pin_fault` injects LUT or clock-enable
 faults into private copies of the [primitive comparisons](../formal/README.md#primitive-twins).
 CI runs the unmodified proofs and covers. `test_rtl_sample` exercises a small
 subset of the generated vector campaign. `test_home_lookup_calibration` checks lookup latency and
@@ -6000,14 +6030,27 @@ a locally built Buildroot image to check perf counters and vector context.
 under QEMU with Zicbom and checks AMO access faults, a cache-clean page
 fault and concurrent scrubbing.
 
-The Physical address aperture jobs in regular CI exercise 1, 64 and
-128 GiB. Enable `pa_width_sweep` when dispatching regular CI to add ten
-45-minute shards, two at each of 2, 4, 8, 16 and 32 GiB. The aperture matrix
-runs two jobs at a time in that mode. One shard pairs bare CPU access with
-DMA and the other pairs Sv39 fetch with NIC register MMIO. Within each shard,
-two named programs run serially with BRAM firmware and require a fresh passing
-`test_real_program` result each. The two shards at a given capacity use one
-shared sparse DDR model. Firmware and the model use the same aperture exponent.
+### Physical address aperture jobs
+
+The 15 regular jobs exercise 1, 64 and 128 GiB. At 64 GiB the unit job
+runs both `dma_test_engine_wide_64g` and `dma_test_engine_wide`. They share
+an elaboration and each needs its own passing result.
+
+Enable `pa_width_sweep` on regular manual CI to add 20 jobs, with two
+running at a time. Each of 2, 4, 8, 16 and 32 GiB gets four serial shards.
+
+| Shard | Minutes | Checks |
+| --- | ---: | --- |
+| Bare access and DMA | 45 | Bare CPU access and coherent DMA |
+| Translated fetch and NIC | 45 | Sv39 fetch and NIC register MMIO |
+| Fault, translation and packet | 90 | PMA faults, Sv39 walks and NIC packet loopback |
+| Unit boundaries | 30 | DMA engine last-line copies, status and range errors |
+
+The three program shards use one shared sparse DDR model per capacity.
+Firmware and the model use the same aperture exponent. Each BRAM program
+requires a fresh `test_real_program` pass. The engine builds locally for
+its address width. Each job uploads a `pa-results-<capacity>-<index>`
+report with the outcome and wall time of each exact name.
 
 The bare program checks data and atomics in the final cache line, a distinct
 low DDR word, and a load access fault with the full address at the exclusive
@@ -6362,10 +6405,22 @@ other markers with `./scripts/frost.py run pytest tests -m <marker>`.
 
 ### Extended Cocotb cache checks
 
-Enable `extended_cocotb` on a regular manual CI dispatch to run these BRAM
-benches. The [selector](ci_verilator.py) lists disjoint shards with at most
-two jobs running at once and a 60-minute limit per job. The ownership audit
-counts this selection alongside the regular and physical-address jobs.
+Enable `extended_cocotb` on a regular manual dispatch to run the cache
+checks below and additional CPU, SoC, vector and VM checks. The
+[selector](ci_verilator.py) assigns 14 shards with up to eight jobs at
+once. The original eight retain their 60-minute limits. The added shards
+allow 45 to 165 minutes each. Each runs its keys serially with a clean
+build per key, coverage off and no random startup sweep.
+
+The [named job budgets](fixtures/ci_named_cocotb_budgets.json) list the
+extended shards and changed aperture jobs. `case_seconds` gives the cold
+allowance per key. Entries without a `local_seconds` measurement use
+estimates alone. Local times include the simulator build for a clean
+CLI run or the elapsed task in a clean, serial aperture job. Aperture
+tasks can reuse a matching model within the job. The
+[budget check](test_ci_unit_budgets.py) charges all cases, 600 seconds of
+setup and upload, and 300 seconds for startup on each added aperture
+program shard. Each plan must use less than 80% of its job timeout.
 
 | Registry keys | Checks |
 | --- | --- |
@@ -6374,10 +6429,17 @@ counts this selection alongside the regular and physical-address jobs.
 | `fence_speed_slow`, `fence_speed_fast` | At full cache sizes, check writeback and invalidation intervals, tagged instruction refetches and idle state after maintenance. |
 | `l2_slots_8x2`, `l2_slots_16x4` | Hold the downstream port while cold misses accumulate, then check data, IDs, the 1,000-cycle wait bound and quiescence. |
 | `memory_late_alias_core_reset` | Check stale-response drain and reload with a CPU-only reset on a common clock. |
+| `compressed`, `directed_atomics`, `tomasulo_wrapper_sc_checker` | Check compressed retirement, LR/SC and the filtered SC success flow. |
+| `coherence_cluster_vector_retry`, `coherence_cluster_vector_retry_link1` | Exercise line-client retries with zero and one link stage. |
+| `cpu_top_pmap_32`, `cpu_top_pmap_55`, `cpu_top_pmap_56` | Check generic address maps with 18, 4 and 3 executed tests, respectively. |
+| `soc_async_reset`, `soc_axil_async_1300`, `soc_axil_async_3000`, `hello_world_period` | Check reset, 21 AXI4-Lite cases at each clock period and the greeting timer interval. |
+| `vec_smoke_v128`, `vec_zvbb_v128` | Check vector configuration and bit manipulation at VLEN 128. |
+| `rv64ssvnapot_ddr`, `vm_retry_test` | Check independent DDR signatures for the pinned Svnapot test and translation retries. |
 
 Run a case locally with
-`FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb <key>`. The runner
-requires an executed, passing XML result for each expected Cocotb test.
+`./scripts/frost.py cocotb <key>`. Only the VM shard uses DDR. Run the entire
+key without `--testcase`. The runner requires a passing XML result for
+each expected Cocotb test after any registry filter and clock or width skips.
 The job uploads the XML, cycle-count logs and slot reports. Compare the
 `FULL_LINE_PERF` and `FENCE_I_MAINT_CYCLES` rows across the paired builds.
 
@@ -6768,6 +6830,7 @@ reduce image setup time.
   only when their applications use it. Unit and aperture jobs need none.
   Arch Tests alone fetch riscv-arch-test. The riscv-tests, benchmark,
   torture and generated vector jobs fetch riscv-tests and its environment.
+  Among the extended shards only `x3-vm-ddr` fetches this recursive tree.
   Lint uses those headers, FreeRTOS and both CoreMark trees. The native
   and demo jobs use CoreMark. The Linux image build uses Buildroot and OpenSBI.
   These jobs pass `FROST_SKIP_SUBMODULE_INIT=1` to the development image

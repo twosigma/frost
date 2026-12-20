@@ -190,24 +190,53 @@ def test_every_full_push_cocotb_execution_is_assigned_once() -> None:
 
 
 def test_aperture_sweep_shards_share_one_model_per_capacity() -> None:
-    """The two shards at each capacity receive the same sparse DDR model."""
+    """Three program jobs share the sparse model. Each DMA engine builds locally."""
     producers, consumers = plan(
         True, [], event="workflow_dispatch", pa_width_sweep=True
     )
     built = _assert_plan_consistent(producers, consumers)
     ordinary = aperture_matrix()["include"]
+    programs: Counter[int] = Counter()
+    engines: Counter[int] = Counter()
     models_by_capacity: dict[int, set[str]] = {}
     for row in aperture_matrix(sweep=True)["include"][len(ordinary) :]:
         capacity = row["capacity_gib"]
         selection = consumers["test-pa-width"][f"{capacity}/{row['shard']['name']}"]
+        if row["shard"]["name"] == "Unit boundaries":
+            engines[capacity] += 1
+            (name,) = row["tests"]
+            cfg = TEST_REGISTRY[name]
+            size = capacity << 30
+            assert cfg.hdl_toplevel_module == "dma_test_engine"
+            assert cfg.verilator_extra_args == (
+                f"-GADDR_WIDTH={(0x80000000 + size - 1).bit_length()}",
+                f'"-GAPERTURE_BYTES=64\'h{size:x}"',
+            )
+            assert selection == {
+                "local": [models.group(config_for(cfg, {}))],
+                "shared": [],
+            }
+            continue
+        programs[capacity] += 1
         assert not selection["local"]
         (key,) = selection["shared"]
         (artifact,) = selection["artifacts"]
         assert built[artifact] == [key]
         models_by_capacity.setdefault(capacity, set()).add(key)
-    assert models_by_capacity.keys() == {2, 4, 8, 16, 32}
+    assert engines == Counter([2, 4, 8, 16, 32])
+    assert programs == Counter({size: 3 for size in engines})
     assert all(len(keys) == 1 for keys in models_by_capacity.values())
     assert len(set().union(*models_by_capacity.values())) == len(models_by_capacity)
+    (boundary,) = (
+        r
+        for r in ordinary
+        if r["capacity_gib"] == 64 and r["shard"]["name"] == "Unit boundaries"
+    )
+    aliases = boundary["tests"][-2:]
+    assert aliases == ["dma_test_engine_wide_64g", "dma_test_engine_wide"]
+    assert (
+        len({models.group(config_for(TEST_REGISTRY[key], {})) for key in aliases}) == 1
+    )
 
 
 @pytest.mark.parametrize(
@@ -277,12 +306,19 @@ def test_planner_cli_outputs_valid_github_step_outputs(
     )
     outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
     assert set(outputs) == {"pa_width_matrix", "sim_matrix", "sim_consumers"}
-    assert json.loads(outputs["pa_width_matrix"]) == aperture_matrix(
+    pa_matrix = json.loads(outputs["pa_width_matrix"])
+    assert pa_matrix == aperture_matrix(
         sweep=full == "true"
         and toggle == "false"
         and event == "workflow_dispatch"
         and pa_width_sweep
     )
+    pa_consumers = json.loads(outputs["sim_consumers"]).get("test-pa-width", {})
+    assert set(pa_consumers) == {
+        f"{row['capacity_gib']}/{row['shard']['name']}"
+        for row in pa_matrix["include"]
+        if full == "true"
+    }
     assert len(outputs["sim_matrix"]) < 1_000_000
     assert len(outputs["sim_consumers"]) < 1_000_000
     sim_matrix = json.loads(outputs["sim_matrix"])
@@ -1016,7 +1052,9 @@ def _workflow_runtime_cases(
         (True, False, "push", False),
         (True, False, "pull_request", False),
         (True, False, "workflow_dispatch", True),
+        (True, False, "workflow_dispatch", False),
         (False, True, "workflow_dispatch", False),
+        (False, False, "workflow_dispatch", False),
     ],
 )
 def test_plan_and_job_keys_match_for_every_ci_job(
@@ -1056,7 +1094,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
         plan_keys = planned[(job, label)]
         job_keys = [models.group(config_for(test, env)) for test, env in runtime_cases]
         assert set(job_keys) == set(plan_keys), (job, label, job_keys, plan_keys)
-        if len(job_keys) == len(plan_keys):
+        if job == "test-pa-width" or len(job_keys) == len(plan_keys):
             assert job_keys == plan_keys, (job, label)
         for test, env in runtime_cases:
             run_env = {**env, **dict(test.extra_env)}
@@ -1075,7 +1113,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
                 assert "FROST_SIM_IMPORT" not in run_env
             checked_cases += 1
     assert seen == set(planned)
-    assert checked_cases > 0
+    assert bool(checked_cases) == (full or toggle)
 
     # Non-default visibility, retire-trace, hang-probe, or thread overrides
     # on a selective frost job must fail visibly as unplanned configurations.
