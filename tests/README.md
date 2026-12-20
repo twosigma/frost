@@ -3885,6 +3885,12 @@ body beats plus a fixed overhead. Bits before `vstart` and tail bits are
 retained. Keeping tail bits is permitted under the mask destination's
 always-tail-agnostic policy, regardless of `vta`.
 
+`first_mask_logic` runs before any register initialization. It checks
+the active byte of `vmset.m v0` and full-length equal-source operations
+on separate unwritten registers. Each must finish in four cycles plus one
+cycle per 64-bit beat. To replay with a fixed power-up state,
+run `FROST_RANDOM_START_SEED=12345 ./scripts/frost.py cocotb vec_integer_exec_v256 --testcase first_mask_logic`.
+
 `vec_mask_unit` and `vec_red_unit` compare running results with scalar
 models. `mask_unit_reset_midstream` and `red_unit_reset_midstream` insert
 invalid steps with a different operation and the first-step flag set,
@@ -4985,8 +4991,9 @@ registered PC outputs. The PD comparison reads those same packet and restore
 assertions from `predictor_fetch_contract.sv` and uses them as input assumptions.
 The `vec_int_exec_mask` target checks the production executor's packed mask
 logical instructions at VLEN 128 against independent bit truth tables. Its
-depth-12 BMC includes restart and empty-body cases, tail preservation and
-arbitrary register overlap; 24 covers require all eight operations and four
+depth-12 BMC includes restart and empty-body cases, tail preservation,
+arbitrary register overlap and independent read copies for equal sources.
+The 24 covers require all eight operations and four
 aliases, a positive restart and a partial beat to complete. Both tasks run in
 the `test-formal` matrix of `.github/workflows/ci.yml`, with allowances and
 parallel budgets checked against `tests/fixtures/ci_formal_budgets/` (see the

@@ -106,9 +106,13 @@ All eight operations (`vmandn`, `vmand`, `vmor`, `vmxor`, `vmorn`, `vmnand`,
 architectural CSR clear belongs to its caller.
 
 The harness issues one instruction after reset. Register addresses and all
-32 initial register images are symbolic, and a shared byte-write register
-file with two-cycle reads preserves source/destination overlap. `vstart`
-spans the full input range; `vl` spans zero through VLMAX for every legal
+32 initial register images are symbolic. A byte-write register file with
+two-cycle reads models source/destination overlap. When both sources name
+one register, the second read port can return an independent symbolic
+value to model an unwritten copy. The reference uses one value for both
+operands. The `vmset` and `vmclr` covers require different low bytes on the
+two copies with all eight bits active. `vstart` spans the full input range
+and `vl` spans zero through VLMAX for every legal
 SEW/LMUL at VLEN 128 and ELEN 64, including `vl=128`. Only the instruction
 class, legal vector settings and that `vl` bound constrain the inputs.
 The actual executor and its arithmetic submodules are elaborated together.
