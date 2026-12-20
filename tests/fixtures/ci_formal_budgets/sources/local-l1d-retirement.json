@@ -1,0 +1,5 @@
+{
+  "local-l1d-retirement": {
+    "description": "One complete pytest -q -p no:cacheprovider -m formal -rA invocation per task in a fresh frost container. Monotonic elapsed time includes startup, solving and artifact validation, rounded up to milliseconds. Peak bytes come from the container cgroup memory.peak after pytest exits."
+  }
+}

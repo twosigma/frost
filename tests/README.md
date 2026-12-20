@@ -3023,7 +3023,9 @@ one-beat returns, mask and seed dependencies and a flush while retired
 writes drain. Crypto programs compare issue and write cycles for two operand
 sets, exercising independent and dependent streams, all three vector source
 ports, a scalar key inside an earlier destination, memory and integer
-dependencies, and flush during writeback.
+dependencies, and flush during writeback. A carry-less multiply stream
+checks that an empty body at zero length or at `vstart == vl` leaves no
+dependency while a real producer enforces the ten-cycle separation.
 An older load feeding a multiply retains its base across a
 younger branch redirect but reads it again on a configuration change.
 
@@ -3892,6 +3894,12 @@ operands. For nonempty bodies, completion cycles must equal the number of
 body beats plus a fixed overhead. Bits before `vstart` and tail bits are
 retained. Keeping tail bits is permitted under the mask destination's
 always-tail-agnostic policy, regardless of `vta`.
+
+`first_mask_logic` runs before any register initialization. It checks
+the active byte of `vmset.m v0` and full-length equal-source operations
+on separate unwritten registers. Each must finish in four cycles plus one
+cycle per 64-bit beat. To replay with a fixed power-up state,
+run `FROST_RANDOM_START_SEED=12345 ./scripts/frost.py cocotb vec_integer_exec_v256 --testcase first_mask_logic`.
 
 `vec_mask_unit` and `vec_red_unit` compare running results with scalar
 models. `mask_unit_reset_midstream` and `red_unit_reset_midstream` insert
@@ -4993,8 +5001,9 @@ registered PC outputs. The PD comparison reads those same packet and restore
 assertions from `predictor_fetch_contract.sv` and uses them as input assumptions.
 The `vec_int_exec_mask` target checks the production executor's packed mask
 logical instructions at VLEN 128 against independent bit truth tables. Its
-depth-12 BMC includes restart and empty-body cases, tail preservation and
-arbitrary register overlap; 24 covers require all eight operations and four
+depth-12 BMC includes restart and empty-body cases, tail preservation,
+arbitrary register overlap and independent read copies for equal sources.
+The 24 covers require all eight operations and four
 aliases, a positive restart and a partial beat to complete. Both tasks run in
 the `test-formal` matrix of `.github/workflows/ci.yml`, with allowances and
 parallel budgets checked against `tests/fixtures/ci_formal_budgets/` (see the
@@ -5012,7 +5021,10 @@ Each CI target and task pair is a separate pytest case. Select
 `LOCAL_FORMAL_TARGETS` or a CI target's extra `local_tasks` with `--target`.
 For example, `./scripts/frost.py formal --target coherence_l1d_overlap`
 runs all six tasks. CI runs only `overlap_array_prove` and `overlap_l1d_prove`
-on Coherence L1D stream proofs. Fast checks compare all tasks with the SBY files.
+on Coherence L1D stream proofs. That job also runs both proofs and both covers
+for `coherence_l1d_local_overlap`, which checks write completion and owner
+handoffs with independent update readiness in one-way and four-way caches.
+Fast checks compare all tasks with the SBY files.
 Selecting no matching task is an error.
 Fast checks require disjoint, exhaustive placement of CI cases across the `test-formal`
 matrix in `.github/workflows/ci.yml` and enforce at least 2.2 times the
