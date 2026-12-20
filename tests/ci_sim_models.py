@@ -189,15 +189,15 @@ def settings(top: str, env: Mapping[str, str]) -> dict[str, str]:
     if top in ("frost", "axi_behavioral_memory"):
         runtime = {arg.split("=")[0] for arg in ddr_timing_args(" ".join(arguments))}
         arguments = [arg for arg in arguments if arg.split("=")[0] not in runtime]
-    if top == "frost":
-        # The Makefile enables assertions for this top.
-        if all(
-            arg.startswith(("-G", "-D", "+define+"))
-            or arg.endswith((".sv", ".v", ".vlt"))
-            or arg == "--assert"
-            for arg in arguments
-        ):
-            arguments = [arg for arg in arguments if arg != "--assert"]
+    # Every top already has --assert. Preserve argument order when other
+    # options could consume a value or override the assertion setting.
+    if all(
+        arg.startswith(("-G", "-D", "+define+"))
+        or arg.endswith((".sv", ".v", ".vlt"))
+        or arg == "--assert"
+        for arg in arguments
+    ):
+        arguments = [arg for arg in arguments if arg != "--assert"]
     config = {
         name: env[name]
         for name in MAKEFILE_BUILD_VARIABLES

@@ -1150,7 +1150,9 @@ def _verilator_stub_args(tmp_path: Path) -> list[str]:
     return [f"VERILATOR_BIN_DIR={stub_dir}"]
 
 
-def _makefile_compile_command(tmp_path: Path, env_overrides: dict[str, str]) -> dict:
+def _makefile_compile_command(
+    tmp_path: Path, env_overrides: dict[str, str], *, top: str = "frost"
+) -> dict:
     """Return models.compile_command() for the Verilator line tests/Makefile emits."""
     build = tmp_path / "sim_build"
     build.mkdir(exist_ok=True)
@@ -1183,7 +1185,7 @@ def _makefile_compile_command(tmp_path: Path, env_overrides: dict[str, str]) -> 
             "-f",
             str(models.TESTS / "Makefile"),
             f"ROOT={models.ROOT}",
-            "TOPLEVEL=frost",
+            f"TOPLEVEL={top}",
             f"SIM_BUILD={build}",
             *_verilator_stub_args(tmp_path),
             f"{build}/Vtop.mk",
@@ -1198,6 +1200,26 @@ def _makefile_compile_command(tmp_path: Path, env_overrides: dict[str, str]) -> 
     assert result.returncode == 0, result.stdout + result.stderr
     line = next(raw for raw in result.stdout.splitlines() if " -cc --exe " in raw)
     return models.compile_command(shlex.split(line), "")
+
+
+@pytest.mark.parametrize("top", ["cdb_arbiter", "axil_checker", "frost"])
+def test_makefile_assertions_match_model_settings(tmp_path: Path, top: str) -> None:
+    """An explicit registry --assert must reuse the default assertion build."""
+    if shutil.which("cocotb-config") is None:
+        pytest.skip("cocotb-config is not on PATH")
+    explicit = {"FROST_VERILATOR_EXTRA_ARGS": "--assert"}
+    default = _makefile_compile_command(tmp_path, {}, top=top)
+    assert "--assert" in default["verilator"]
+    assert ("+define+FROST_SIM_ASSERTIONS" in default["verilator"]) == (top == "frost")
+    assert _makefile_compile_command(tmp_path, explicit, top=top) == default
+    assert models.settings(top, explicit) == models.settings(top, {})
+
+
+def test_model_settings_preserve_assertion_overrides() -> None:
+    """An explicit assertion override makes the order of the flags significant."""
+    for args in ("--no-assert --assert", "--assert --no-assert"):
+        env = {"FROST_VERILATOR_EXTRA_ARGS": args}
+        assert models.settings("cdb_arbiter", env)["FROST_VERILATOR_EXTRA_ARGS"] == args
 
 
 def _assert_makefile_frost_vars_covered() -> None:

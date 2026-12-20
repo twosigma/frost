@@ -2275,8 +2275,9 @@ packing functions in `sw/common/generate_imem_predecode_init.py`, including
 the scalar metadata copies and the SRAM tiles. The image load does not repeat
 on warm reset.
 
-System simulations start with Verilator runtime assertions disabled before
-the first HDL evaluation. The shared bench enables them after eighteen SoC
+The cocotb Makefile passes `--assert` to Verilator for every toplevel.
+Only `frost` starts with runtime assertions disabled before the first HDL
+evaluation (`+verilator+noassert`). The shared bench enables them after eighteen SoC
 clock edges and the driven cold-reset pulse's four CPU edges. The CPU wait
 also covers a slow or delayed CPU clock. A local reset register's random
 initial value cannot enable the checks. Runtime `$error` diagnostics are
@@ -5468,7 +5469,9 @@ L2 set walk. `frost_reset_release` checks the reset synchronizers and their
 consumer edges, then runs a cached load from BRAM firmware. Its L2 monitor
 starts at the synchronized platform reset assertion and checks one walk.
 The `frost_reset_release_hw_init` variant checks all 8,192 L2 sets and
-covers the load reaching the home during the walk.
+covers the load reaching the home during the walk. Both benches arm RTL
+assertions while L2 is still in reset, immediately before releasing the DDR
+and system reset inputs, and check that they remain armed after the load.
 The hardware-initialization keys are CLI-only because each needs a separate
 full-platform or full-system build. They log initialization cycles and
 request offers observed during the walk.
