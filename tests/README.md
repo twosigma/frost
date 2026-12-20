@@ -5316,6 +5316,20 @@ duplicate record keys across files. No shared index or merge driver is needed.
 
 ## Environment and output
 
+`scripts/frost.py` forwards `COCOTB_*` and `FROST_*` variables by name.
+The simulation shortcuts also inherit these host settings when set.
+
+- `cocotb` and `pytest` pass `OPT_FAST`, `OPT_SLOW`, `OPT_GLOBAL` and
+  `VERILATOR_NUMA_STRATEGY`.
+- [`native`](../hw/sim/native/README.md#running-applications) passes
+  `ASSERTIONS`, `SAVABLE`, `PORTABLE`, `STATIC_RUNTIME`, `CXX_OPT_FAST`,
+  `CXX_OPT_SLOW`, `CXX_OPT_GLOBAL`, `NATIVE_LDFLAGS` and `VERILATOR_NUMA_STRATEGY`.
+
+For example, `SAVABLE=1 ./scripts/frost.py native hello_world` builds a
+model with checkpoint support. With the general `run` command, pass these
+settings to the tool directly, as in
+`./scripts/frost.py run make -C hw/sim/native build SAVABLE=1`.
+
 | Variable | Purpose |
 |----------|---------|
 | `COCOTB_TEST_FILTER` | Test-function regex. The runner appends `$` to the value passed through `--testcase`. |
@@ -6587,6 +6601,12 @@ computes a key for each one, a SHA-256 over:
 - the identity of the tool image (a digest of its layers and environment,
   which the image build job computes and each job checks after loading the
   image), a schema version and a salt constant in `tests/ci_reuse.py`.
+
+Editing `scripts/frost.py` changes both kinds of keys. The values of the
+simulation shortcut settings and random startup seeds do not enter either
+key. Synthesis settings such as `FROST_DDR_CAPACITY_LOG2_BYTES` and
+`FROST_YOSYS_GENERIC_TIMEOUT_SEC` enter through the generated script and
+timeout.
 
 A `[files]` entry must be one relative path to a file in the repository, and
 a synthesis source or include directory must lie in the repository or the

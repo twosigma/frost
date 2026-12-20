@@ -544,6 +544,7 @@ def synthesis_key(
         "timeout",
         "tools",
         "runner",
+        "wrapper",
         "conftest",
         "template_include_shadow",
         "indirect_memory_name",
@@ -593,6 +594,9 @@ def test_synthesis_key_changes_with_each_input(tmp_path: Path, change: str) -> N
             "    def check_for_errors(\n",
             "    # x\n    def check_for_errors(\n",
         )
+    elif change == "wrapper":
+        (root / "scripts").mkdir()
+        (root / "scripts/frost.py").write_text("# wrapper\n")
     else:
         with open(root / "tests/conftest.py", "a") as stream:
             stream.write("# x\n")
@@ -812,9 +816,24 @@ def report_statuses(path: Path) -> list[str]:
     return [json.loads(line)["status"] for line in path.read_text().splitlines()]
 
 
-def test_formal_hook_marks_passes_and_skips_them(formal_env: dict[str, Any]) -> None:
-    """A pass writes a marker; the next run skips; a failure writes none."""
+def set_simulation_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Vary simulator inputs between writing a marker and checking it for reuse."""
+    monkeypatch.setenv("FROST_VERILATOR_ASSERT", "0")
+    monkeypatch.setenv("FROST_RANDOM_START", "1")
+    monkeypatch.setenv("FROST_RANDOM_START_SEED", "another-run")
+    monkeypatch.setenv("FROST_RANDOM_START_VERILATOR_SEED", "17")
+    monkeypatch.setenv("VERILATOR_NUMA_STRATEGY", "default")
+    monkeypatch.setenv("ASSERTIONS", "0")
+    monkeypatch.setenv("CXX_OPT_FAST", "-O2")
+    monkeypatch.setenv("OPT_FAST", "-O2")
+
+
+def test_formal_hook_marks_passes_and_skips_them(
+    formal_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A formal pass survives simulator setting changes. Failures write no marker."""
     assert run_formal_test("trap_unit_bmc") == "passed"
+    set_simulation_environment(monkeypatch)
     assert run_formal_test("trap_unit_bmc") == "skipped"
     assert formal_env["calls"] == 1
     formal_env["returncode"] = 1
@@ -938,7 +957,7 @@ def test_formal_hook_off_without_marker_directory(
 def test_synthesis_hook_marks_passes_and_skips_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A synthesis pass writes a marker and the next run skips Yosys."""
+    """Reuse depends on synthesis parameters and timeout, independent of simulation."""
     monkeypatch.setattr(test_run_yosys.YosysRunner, "setup_sw_mem", lambda self: None)
     monkeypatch.setattr(
         test_run_yosys.YosysRunner,
@@ -957,6 +976,8 @@ def test_synthesis_hook_marks_passes_and_skips_them(
     monkeypatch.setattr(subprocess, "run", yosys)
     monkeypatch.setenv("FROST_REUSE_DIR", str(tmp_path))
     monkeypatch.setenv("FROST_REUSE_TOOLS_ID", TOOLS)
+    monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "30")
+    monkeypatch.setenv("FROST_YOSYS_GENERIC_TIMEOUT_SEC", "900")
     monkeypatch.delenv("FROST_REUSE_FORCE", raising=False)
     monkeypatch.delenv("FROST_REUSE_MAIN_RUN", raising=False)
     monkeypatch.delenv("FROST_REUSE_MAIN_LIFETIME", raising=False)
@@ -985,8 +1006,13 @@ def test_synthesis_hook_marks_passes_and_skips_them(
     monkeypatch.setenv("FROST_REUSE_DIR", str(tmp_path))
     result["complete"] = True
     assert run() == "passed"
+    set_simulation_environment(monkeypatch)
     assert run() == "skipped"
     assert calls["yosys"] == 4
+    monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "36")
+    assert run() == "passed"
+    monkeypatch.setenv("FROST_YOSYS_GENERIC_TIMEOUT_SEC", "901")
+    assert run() == "passed"
     # A forced run that fails drops the marker and says so.
     monkeypatch.setenv("FROST_REUSE_FORCE", "true")
     result["returncode"] = 1
@@ -1118,6 +1144,7 @@ def test_plan_skips_the_image_only_when_every_task_is_reusable(
     store.record_pass(tasks[0], formal_key(root, tasks[0]), {})
     assert plan(root, markers) == "need_image=true"  # one marker missing
     store.record_pass(tasks[1], formal_key(root, tasks[1]), {})
+    set_simulation_environment(monkeypatch)
     assert plan(root, markers) == "need_image=false"
     selection = markers / ci_reuse.RECORD_NAME
     valid = json.loads(selection.read_text())
