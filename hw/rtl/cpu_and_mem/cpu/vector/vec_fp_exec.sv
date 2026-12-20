@@ -549,7 +549,9 @@ module vec_fp_exec #(
   assign lane_flags = ordered_sum_q ? ordered_flags : lane_exceptions[0];
   assign serial_start = state == LAUNCH && !ordered_sum_q && !scalar_move && !merge_op && !slide_op;
   assign lane_launch[0] = stream_q ? stream_launch && stream_active_q[0] : serial_start;
-  vec_fp_lane u_lane (
+  vec_fp_lane #(
+      .EXECUTOR_ONLY(1'b1)
+  ) u_lane (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(lane_launch[0]),
@@ -574,7 +576,9 @@ module vec_fp_exec #(
   );
   for (genvar l = 1; l < LANES; l++) begin : g_lane
     assign lane_launch[l] = stream_launch && stream_active_q[l];
-    vec_fp_lane u_lane (
+    vec_fp_lane #(
+        .EXECUTOR_ONLY(1'b1)
+    ) u_lane (
         .i_clk(i_clk),
         .i_rst(i_rst),
         .i_valid(lane_launch[l]),
@@ -1035,6 +1039,8 @@ module vec_fp_exec #(
       end
       if (o_idle)
         assert (tag_count_q == 0 && !return_valid_q && !stream_we_q && !broadcast_pending_q);
+      if (|lane_launch && lane_kind_q == 0 && (aw != dw || bw != dw))
+        assert (dw == sew_q + 2'd1 && dw >= 2 && bw == sew_q && (aw == sew_q || aw == dw));
       if (stream_launch) assert (idx_q < limit_q && (|stream_active_q));
       if ($past(fast_accept && !i_rst)) begin
         assert (lane_kind_q == lane_kind && lane_op_q == lane_op && lane_rm_q == lane_rm);

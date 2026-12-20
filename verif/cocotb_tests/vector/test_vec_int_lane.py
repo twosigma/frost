@@ -222,6 +222,8 @@ async def test_vec_int_lane_random(dut: Any) -> None:
             a, b = operand(rng), operand(rng)
             if rng.random() < 0.1:
                 b = a  # equal operands for compares and min/max ties
+            if index == sweep:
+                op, sew, a, b = "ADD", 1, 1, 9
             m = rng.getrandbits(8)
             dut.i_valid.value = 1
             dut.i_op.value = OPS[op]
@@ -240,6 +242,16 @@ async def test_vec_int_lane_random(dut: Any) -> None:
         )
         if origin in pending:
             op, sew, a, b, m, r, f = pending.pop(origin)
+            shift = op if op in {"SLL", "SRL", "SRA", "ROL"} else "ROR"
+            shifted = lane(shift, sew, a, b, m)[0]
+            half = 4 << sew
+            narrow = shifted & 0xFFFFFFFF
+            if sew in (1, 2):
+                narrow = sum(
+                    ((shifted >> (2 * half * k)) & ((1 << half) - 1)) << (half * k)
+                    for k in range(32 // half)
+                )
+            assert int(dut.o_narrow.value) == narrow, (op, sew, a, b, narrow)
             got_r = int(dut.o_result.value)
             got_f = int(dut.o_mask.value)
             assert got_r == r and got_f == f, (

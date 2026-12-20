@@ -1,0 +1,111 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+// GHASH and raw carry-less multiply share LL. The two independent owner
+// pipes track prep and all three product registers, including bubbles.
+module vec_ghash_shared (
+    input  logic         i_clk,
+    input  logic         i_rst,
+    input  logic         i_valid,
+    input  logic         i_gmul,         // vgmul.vv (no X); vghsh.vv otherwise
+    input  logic [127:0] i_vd,
+    input  logic [127:0] i_vs2,
+    input  logic [127:0] i_vs1,
+    input  logic         i_carry,
+    i_high,
+    input  logic [ 63:0] i_a,
+    i_b,
+    output logic         o_carry_valid,
+    output logic [ 63:0] o_carry,
+    output logic         o_valid,
+    output logic [127:0] o_result
+);
+
+  // Reverse the bits of every byte.
+  function automatic logic [127:0] brev8(input logic [127:0] x);
+    for (int i = 0; i < 16; i++) for (int j = 0; j < 8; j++) brev8[8*i+j] = x[8*i+7-j];
+  endfunction
+
+  // Stage 0: the operands in coefficient order.
+  logic [3:0] g_valid_q, c_valid_q;
+  logic s0_high;
+  logic [127:0] s0_s, s0_h;
+  always_ff @(posedge i_clk) begin
+    g_valid_q <= i_rst ? '0 : {g_valid_q[2:0], i_valid};
+    c_valid_q <= i_rst ? '0 : {c_valid_q[2:0], i_carry};
+    s0_s <= i_carry ? 128'(i_a) : brev8(i_gmul ? i_vd : (i_vd ^ i_vs1));
+    s0_h <= i_carry ? 128'(i_b) : brev8(i_vs2);
+    s0_high <= i_high;
+  end
+
+  logic [127:0] p_ll, p_mid, p_hh;
+  logic [63:0] selected;
+  vec_clmul_lane u_ll (
+      .i_clk,
+      .i_rst,
+      .i_valid(g_valid_q[0] || c_valid_q[0]),
+      .i_high(s0_high),
+      .i_a(s0_s[63:0]),
+      .i_b(s0_h[63:0]),
+      .o_valid(),
+      .o_result(selected),
+      .o_product(p_ll)
+  );
+  vec_clmul_lane u_mid (
+      .i_clk,
+      .i_rst,
+      .i_valid(g_valid_q[0]),
+      .i_high(1'b0),
+      .i_a(s0_s[63:0] ^ s0_s[127:64]),
+      .i_b(s0_h[63:0] ^ s0_h[127:64]),
+      .o_valid(),
+      .o_result(),
+      .o_product(p_mid)
+  );
+  vec_clmul_lane u_hh (
+      .i_clk,
+      .i_rst,
+      .i_valid(g_valid_q[0]),
+      .i_high(1'b0),
+      .i_a(s0_s[127:64]),
+      .i_b(s0_h[127:64]),
+      .o_valid(),
+      .o_result(),
+      .o_product(p_hh)
+  );
+
+  // Fold the 256-bit product modulo x^128 + x^7 + x^2 + x + 1: each set bit
+  // at or above 128 clears itself and adds x^7 + x^2 + x + 1 shifted to it.
+  logic [255:0] full, folded;
+  always_comb begin
+    full   = 256'(p_ll) ^ (256'(p_mid ^ p_ll ^ p_hh) << 64) ^ {p_hh, 128'b0};
+    folded = full;
+    for (int i = 255; i >= 128; i--) begin
+      folded[i-128] = folded[i-128] ^ folded[i];
+      folded[i-127] = folded[i-127] ^ folded[i];
+      folded[i-126] = folded[i-126] ^ folded[i];
+      folded[i-121] = folded[i-121] ^ folded[i];
+    end
+  end
+
+  always_ff @(posedge i_clk) begin
+    o_valid <= !i_rst && g_valid_q[3];
+    o_carry_valid <= !i_rst && c_valid_q[3];
+    o_carry <= selected;
+    o_result <= brev8(folded[127:0]);
+  end
+
+endmodule

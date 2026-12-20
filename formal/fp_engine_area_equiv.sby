@@ -1,0 +1,71 @@
+[tasks]
+full_prove full
+full_cover full
+specialized_prove specialized
+specialized_cover specialized
+shim00_prove shim00
+shim00_cover shim00
+shim01_prove shim01
+shim01_cover shim01
+shim10_prove shim10
+shim10_cover shim10
+shim11_prove shim11
+shim11_cover shim11
+
+[options]
+full_prove: mode prove
+full_prove: depth 28
+full_cover: mode cover
+full_cover: depth 264
+specialized_prove: mode prove
+specialized_prove: depth 28
+specialized_cover: mode cover
+specialized_cover: depth 264
+shim00_prove: mode prove
+shim00_prove: depth 28
+shim00_cover: mode cover
+shim00_cover: depth 264
+shim01_prove: mode prove
+shim01_prove: depth 28
+shim01_cover: mode cover
+shim01_cover: depth 264
+shim10_prove: mode prove
+shim10_prove: depth 28
+shim10_cover: mode cover
+shim10_cover: depth 264
+shim11_prove: mode prove
+shim11_prove: depth 28
+shim11_cover: mode cover
+shim11_cover: depth 264
+timeout 2400
+
+[engines]
+smtbmc boolector
+
+[script]
+full: read_slang --single-unit --top fp_engine_area_equiv_formal -GPIPE=0 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+specialized: read_slang --single-unit --top fp_engine_area_equiv_formal -GPIPE=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim00: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=0 -GSQUASH=0 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim01: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=0 -GSQUASH=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim10: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=1 -GSQUASH=0 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim11: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=1 -GSQUASH=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+hierarchy -top fp_engine_area_equiv_formal
+script free_undefined.ys
+prep -top fp_engine_area_equiv_formal -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv
+gold_fp_engine.sv
+gold_fp_div_unit.sv
+gold_fp_shim.sv
+fp_engine_area_equiv_formal.sv
+free_undefined.ys

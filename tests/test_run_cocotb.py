@@ -4614,7 +4614,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_int_lane",
         description=(
             "Vector integer lane: arithmetic, logic, shifts, Zvbb and compares at every "
-            "element width against a Python model, with a fixed latency"
+            "element width, including the narrow port, against a fixed-latency Python model"
         ),
     ),
     **{
@@ -4840,7 +4840,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_fp_lane",
         hdl_toplevel_module="vec_fp_lane",
         verilator_extra_args=("--assert",),
-        description="Mixed FP lane units, formats, return latencies, widening reentry and reset",
+        description="Mixed FP widths, RTZ forms, wide A/B bypasses, return ownership and reset",
     ),
     "vec_fd_fma": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fd_fma",

@@ -3146,7 +3146,7 @@ with model preparation and artifact validation. A repeat witness check took
 | `int_muldiv_shim` | Every tracked integer or carry-less multiply aligns with its unit pipeline. MUL FIFO credits hold under back-pressure and flushes. Carry-less tracker entries preserve the issue tag, and the FIFO input selects the carry-less result. For the divider: `o_div_busy` is high exactly while it is not idle, a completion carries the tag of the latest divide, a kill frees it on the next cycle, and a squashed divide never completes. Runs with the word multiplier on and off (`*_fallback`) and direct completion enabled (`*_direct`). Independent per-source live histories check exact surviving completions and tags through flushes and tag reuse. Direct output payloads select the aligned arithmetic result. Assumes a reset on the first cycle and divides presented only while the divider is idle. Arithmetic values, the FIFO output sequence, and liveness are out of scope |
 | `mul_completion_tag` | Leaving the MUL result's tag unqualified on invalid cycles changes no adapter state, valid result, or arbiter input. Assumes one initial reset |
 | `mul_adapter_grant` | With the real CDB arbiter, the MUL adapter's local grant and the always-granted MUL and MEM adapters produce the same completions and pending bits as stateful adapters, under arbitrary competing results, flushes, and tags; unbounded |
-| `fp_engine_twin` | The normalisation any-bit and partial-select LUTs equal their portable form. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
+| `fp_engine_twin` | Compare the normalisation any-bit and partial-select LUTs with their portable form in both the default engine and the specialized pipelined-shim engine. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
 
 `divider` compares results with Verilog division at 8 bits, where division is
 cheap for the solver; the divider uses the same RTL at both widths. A start
@@ -3959,5 +3959,52 @@ owner, full drain and reset with two owners. Both tasks allow 300 seconds.
 - `vec_opve_head_bounds` — Check OP-VE fast and waited bounds against the saved head, including stalls, flushes and retries.
 - `vec_fixed_mul_div_equiv` — Check byte dot signedness, widening products, division, rounding and sticky saturation through integer writeback.
 - `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources and architectural byte retirement through drain.
+
+These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
+
+## Vector and floating-point area checks
+
+The frozen `gold_*` modules use the PR-1 RTL at `757fce573524` with distinct
+module names for all changed descendants. Common packages, unmodified leaves
+and clocks are shared. The per-format converters, estimate, divide and misc
+units remain available as standalone references. Fixed-depth checks delay
+width and valid with each input. Iterative checks use the reference idle
+signals for admission, project all three ready bits, and track the remaining
+edges to completion. The full vector comparison seeds the architectural VRF
+through its write port before checking byte-enabled writes and readback.
+
+Before qualifying either primitive twin, run
+`./scripts/frost.py run python3 tests/measure_fp_engine_twin.py` and review
+the two sets of counts. The `--write` option updates the matching SBY and
+runner pins together after validating the compiled ports. Then rerun both
+twin tasks. The command never changes the CI guard at proof time.
+
+The caller comparison uses predecoded overlap and registered hazard checks
+with registered VRF data. It constrains the producer's next masks to the
+subsequent head and holds a prepared head stable until issue or withdrawal.
+The unregistered case computes hazards locally. The general lane accepts
+either wide operand. Only the specialized lane assumes narrow B on widening
+arithmetic, an assertion at each of the two executor launch ports.
+
+Run `python3 tests/fp_area_mutations.py` to check the negative control
+inventory. After the positive proofs and covers, run
+`./scripts/frost.py run python3 tests/fp_area_mutations.py --run all --out fp-area-traces`
+in a clean checkout. Each case stages a private copy, checks the unchanged
+BMC, applies a single mutation and requires a failed assertion at the
+expected location and a witness file. Review the trace for the intended
+trigger. Use a fresh directory for each run.
+
+- `vec_f2i_multi_equiv` — vec_f2i native reference bank, delayed width ownership, mixed formats and all flags.
+- `vec_i2f_multi_equiv` — vec_i2f native reference bank, delayed width ownership, mixed formats and all flags.
+- `vec_fp_misc_multi_equiv` — vec_fp_misc native reference bank, delayed width ownership, mixed formats and all flags.
+- `vec_fdivsqrt_multi_equiv` — vec_fdivsqrt phase, recurrence, result and per-format ready prediction.
+- `vec_fp_estimate_multi_equiv` — vec_fp_estimate phase, recurrence, result and per-format ready prediction.
+- `vec_int_lane_opt_equiv` — All three integer lane output ports after fill, including default rotate and narrow packing.
+- `vec_mask_bit_equiv` — One-bit scans, iota and ID versus the general SEW64 mask unit, including reseed and full length.
+- `vec_aes_group_equiv` — AES substitution, schedule, column transforms and four-stage ownership for every round encoding.
+- `vec_ghash_karatsuba_equiv` — Full carry-less products, Karatsuba before folding and both five-stage return streams.
+- `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results.
+- `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO.
+- `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.
 
 These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.

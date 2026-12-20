@@ -1,0 +1,650 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Stage one negative control per proof in a private tree.
+
+The default performs only static checks of the edits and assertion anchors.
+After qualification, use scripts/frost.py run python3 tests/fp_area_mutations.py
+--run all --out <new directory>. A baseline BMC must pass at the same depth
+and the mutation must fail the named assertion with a Yosys witness. Inspect
+each trace for the intended operands and trigger before accepting it.
+"""
+
+import argparse
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import subprocess
+
+import sby_config
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@dataclass(frozen=True)
+class Mutation:
+    """One RTL change and the assertion that must catch it."""
+
+    name: str
+    target: str
+    task: str
+    module: str
+    old: str
+    new: str
+    assertion: str
+
+    @property
+    def proof(self) -> Path:
+        """Return the registered source script."""
+        return ROOT / "formal" / (self.target + ".sby")
+
+    @property
+    def harness(self) -> str:
+        """Select the shared dispatch observer for both dispatch tasks."""
+        name = "dispatch_vfp_frm" if self.target == "restart_dispatch" else self.target
+        return name + "_formal.sv"
+
+    def edit(self, text: str) -> str:
+        """Keep a single changed function even for a register move."""
+        if text.count(self.old) != 1:
+            raise ValueError(f"{self.name} expected exactly one RTL match")
+        text = text.replace(self.old, self.new)
+        if self.name == "divider-setup":
+            anchor = "exp_adjust_q <= $signed("
+            if text.count(anchor) != 1:
+                raise ValueError(anchor)
+            text = text.replace(
+                anchor, "eq <= exp_diff_q + exp_adjust_q;\n        " + anchor
+            )
+        if self.name == "aes-dm":
+            anchor = "default: s2_data <= added;"
+            if text.count(anchor) != 1:
+                raise ValueError(anchor)
+            text = text.replace(
+                anchor, "vec_pkg::VA_DM: s2_data <= shifted;\n      " + anchor
+            )
+        return text
+
+    def debug_config(self, text: str) -> str:
+        """Change only the selected task's mode and depth for a bounded replay."""
+        prefix = self.task + ": "
+        mode = "prove" if self.task.endswith("prove") else "bmc"
+        if text.count(prefix + "mode " + mode) != 1:
+            raise ValueError(self.task)
+        text = text.replace(prefix + "mode " + mode, prefix + "mode bmc")
+        # Witnesses for long arithmetic may exceed a short induction horizon.
+        cover = self.task.removesuffix(mode) + "cover"
+        depth = int(text.split(cover + ": depth ", 1)[1].split()[0])
+        old = int(text.split(prefix + "depth ", 1)[1].split()[0])
+        if self.target == "vec_mask_bit_equiv":
+            depth = 12
+        return text.replace(
+            prefix + f"depth {old}\n", prefix + f"depth {max(old, depth)}\n"
+        )
+
+    def inputs(self) -> tuple[Path, list[int]]:
+        """Resolve inputs through the selected task, without invoking SBY."""
+        cfg = sby_config.source(self.proof).task(self.task)
+        rtl = self.proof.parent / cfg.files[self.module + ".sv"]
+        self.edit(rtl.read_text())
+        self.debug_config(self.proof.read_text())
+        harness = self.proof.parent / cfg.files[self.harness]
+        lines = [
+            n
+            for n, line in enumerate(harness.read_text().splitlines(), 1)
+            if self.assertion in line and "assert" in line
+        ]
+        if not lines:
+            raise ValueError(f"{self.name} missing expected assertion")
+        return rtl.resolve().relative_to(ROOT), lines
+
+
+MUTATIONS = (
+    Mutation(
+        "restart-bit",
+        "restart_pkg",
+        "bmc",
+        "riscv_pkg",
+        "vector_restart_ok[0] = vector_dot4(insn)",
+        "vector_restart_ok[0] = f == 6'h10 || vector_dot4(insn)",
+        "!ok[0]",
+    ),
+    Mutation(
+        "restart-local",
+        "restart_dispatch",
+        "q0r0_bmc",
+        "dispatch",
+        "((slot1_is_varith && !(VECTOR",
+        "((slot1_is_varith && i_from_id_to_ex.insn_bits[31:26] != 6'h10 && !(VECTOR",
+        "req.vec_illegal",
+    ),
+    Mutation(
+        "restart-queue",
+        "restart_dispatch",
+        "q1r1_bmc",
+        "dispatch",
+        "!i_vec_restart_ok[0];",
+        "1'b0;",
+        "req.vec_illegal",
+    ),
+    Mutation(
+        "fp-insert",
+        "vec_scalar_insert_vstart",
+        "insert_fp_bmc",
+        "vec_fp_exec",
+        "idx_q == 0 && vl_q != 0",
+        "idx_q < vl_q",
+        "assert (insert)",
+    ),
+    Mutation(
+        "int-insert",
+        "vec_scalar_insert_vstart",
+        "insert_int_bmc",
+        "vec_int_exec",
+        "idx_q == 0 && vl_q != 0",
+        "idx_q < vl_q",
+        "assert (insert)",
+    ),
+    Mutation(
+        "frm-static",
+        "dispatch_vfp_frm",
+        "bmc",
+        "riscv_pkg",
+        "6, 7, 10, 11, 12, 14, 15, 21, 22, 23: vector_fp_uses_frm",
+        "7, 10, 11, 12, 14, 15, 21, 22, 23: vector_fp_uses_frm",
+        "req.fp_dyn_rm",
+    ),
+    Mutation(
+        "frm-dynamic",
+        "dispatch_vfp_frm",
+        "bmc",
+        "riscv_pkg",
+        "insn[19:15] == 0 || insn[19:15] == 5;",
+        "insn[19:15] == 0;",
+        "req.fp_dyn_rm",
+    ),
+    Mutation(
+        "continuation",
+        "vec_fp_ordered_more_xprop",
+        "bmc",
+        "vec_fp_exec",
+        "if (i_rst || accept_instruction) ordered_more_q <= 1'b0;",
+        "if (1'b0) ordered_more_q <= 1'b0;",
+        "!dut.feedback_q",
+    ),
+    Mutation(
+        "suffix",
+        "vec_int_mask_vstart",
+        "bmc",
+        "vec_int_exec",
+        ".i_first(idx_q == vstart_q)",
+        ".i_first(idx_q == 0)",
+        "assert (data[32*",
+    ),
+    Mutation(
+        "byte-sign",
+        "vec_fixed_mul_div_equiv",
+        "w32_bmc",
+        "vec_mul_lane",
+        "x_signed <= i_op[3] ? i_op[1]",
+        "x_signed <= i_op[3] ? !i_op[1]",
+        "assert (dut.mul_result",
+    ),
+    Mutation(
+        "tie-even",
+        "vec_fixed_mul_div_equiv",
+        "w16_bmc",
+        "vec_fixed_lane",
+        "halfway_d && (low_d || shifted_d[0])",
+        "halfway_d",
+        "assert (dut.fixed_result",
+    ),
+    Mutation(
+        "masked-sat",
+        "vec_fixed_mul_div_equiv",
+        "w8_bmc",
+        "vec_int_exec",
+        "          sat_q <= fixed_sat && active_q;",
+        "          sat_q <= fixed_sat;",
+        "assert (active && first",
+    ),
+    Mutation(
+        "div-zero",
+        "vec_fixed_mul_div_equiv",
+        "w32_bmc",
+        "vec_div_lane",
+        "if (zero_q) o_result <= rem_q ? dividend_q : '1;",
+        "if (zero_q) o_result <= rem_q ? dividend_q : '0;",
+        "assert (dut.div_result",
+    ),
+    Mutation(
+        "group-fast",
+        "vec_opve_head_bounds",
+        "bmc",
+        "vec_unit",
+        "assign group_fast = group_head && varith_commit_only;",
+        "assign group_fast = group_head;",
+        "assert (dut.group_fast",
+    ),
+    Mutation(
+        "crypto-interlock",
+        "vec_crypto_bypass",
+        "v128_bmc",
+        "vec_unit",
+        "crypto_left_q[i] >= 4",
+        "crypto_left_q[i] >= 5",
+        "assert (cycle - first_cycle",
+    ),
+    Mutation(
+        "sqrt-sticky",
+        "fp_engine_area_equiv",
+        "specialized_prove",
+        "fp_engine",
+        ": r_nonzero;",
+        ": 1'b0;",
+        "assert (gold.rem_nz_q",
+    ),
+    Mutation(
+        "i2f-fast",
+        "fp_engine_area_equiv",
+        "full_prove",
+        "fp_engine",
+        "state_d = ST_I2F_NORM;",
+        "state_d = ST_I2F_ROUND;",
+        "assert (gold.state_q ==",
+    ),
+    Mutation(
+        "fcvtmod-extension",
+        "fp_engine_area_equiv",
+        "specialized_prove",
+        "fp_engine",
+        "{{32{r_q[79]}}, r_q[79:48]}",
+        "{(dec_q.alt ? 32'b0 : {32{r_q[79]}}), r_q[79:48]}",
+        "assert ({gr, gf}",
+    ),
+    Mutation(
+        "tininess",
+        "fp_engine_area_equiv",
+        "full_prove",
+        "fp_engine",
+        "flags_d.uf = tiny_q && inexact_q;",
+        "flags_d.uf = !tiny_q && inexact_q;",
+        "assert ({gr, gf}",
+    ),
+    Mutation(
+        "wide-b",
+        "vec_fp_lane_dead_ff_equiv",
+        "general_prove",
+        "vec_fp_lane",
+        "narrow_q[8] ? widen_b_result",
+        "1'b1 ? widen_b_result",
+        "assert ({gold.fma_a",
+    ),
+    Mutation(
+        "wide-nv",
+        "vec_fp_lane_dead_ff_equiv",
+        "specialized_prove",
+        "vec_fp_lane",
+        "wide_nv_q[riscv_pkg::FpPipeDepth-1]",
+        "wide_nv_q[riscv_pkg::FpPipeDepth-2]",
+        "assert ({gy, gf}",
+    ),
+    Mutation(
+        "f2i-tiny",
+        "vec_f2i_multi_equiv",
+        "prove",
+        "vec_f2i_multi",
+        "assign tiny = e < -15'sd1;",
+        "assign tiny = 1'b0;",
+        "assert (dut.discard",
+    ),
+    Mutation(
+        "f2i-big",
+        "vec_f2i_multi_equiv",
+        "prove",
+        "vec_f2i_multi",
+        "assign big = !special && e > imax;",
+        "assign big = 1'b0;",
+        "assert (dut.discard",
+    ),
+    Mutation(
+        "f2i-fit",
+        "vec_f2i_multi_equiv",
+        "prove",
+        "vec_f2i_multi",
+        "rounded < limit) :",
+        "rounded <= limit) :",
+        "assert (result ==",
+    ),
+    Mutation(
+        "f2i-tag",
+        "vec_f2i_multi_equiv",
+        "prove",
+        "vec_f2i_multi",
+        "o_fmt <= fmt_q[4];",
+        "o_fmt <= fmt_q[3];",
+        "assert (fmt ==",
+    ),
+    Mutation(
+        "i2f-sign",
+        "vec_i2f_multi_equiv",
+        "prove",
+        "vec_i2f_multi",
+        "signed_q && raw[7]",
+        "1'b0",
+        "dut.magnitude ==",
+    ),
+    Mutation(
+        "i2f-guard",
+        "vec_i2f_multi_equiv",
+        "prove",
+        "vec_i2f_multi",
+        "win[63:53], win[52]",
+        "win[63:53], win[51]",
+        "assert (result ==",
+    ),
+    Mutation(
+        "i2f-carry",
+        "vec_i2f_multi_equiv",
+        "prove",
+        "vec_i2f_multi",
+        "carry = rounded[11];",
+        "carry = rounded[12];",
+        "assert (result ==",
+    ),
+    Mutation(
+        "sqrt-pair",
+        "vec_fdivsqrt_multi_equiv",
+        "half_prove",
+        "vec_fdivsqrt_multi",
+        "54'b0};",
+        "54'b0} >> 1;",
+        "assert (dut.rad",
+    ),
+    Mutation(
+        "div-count",
+        "vec_fdivsqrt_multi_equiv",
+        "half_prove",
+        "vec_fdivsqrt_multi",
+        "if (cnt == native_p)",
+        "if (cnt == native_p-1)",
+        "dut.state == gold.state",
+    ),
+    Mutation(
+        "div-sticky",
+        "vec_fdivsqrt_multi_equiv",
+        "half_prove",
+        "vec_fdivsqrt_multi",
+        "xsticky <= rem != '0;",
+        "xsticky <= 1'b0;",
+        "assert (dut.win",
+    ),
+    Mutation(
+        "div-carry",
+        "vec_fdivsqrt_multi_equiv",
+        "half_prove",
+        "vec_fdivsqrt_multi",
+        "carry_full <= all_ones &&",
+        "carry_full <= 1'b0 &&",
+        "assert (dut.rsh",
+    ),
+    Mutation(
+        "last-busy",
+        "vec_fdivsqrt_multi_equiv",
+        "mixed_prove",
+        "vec_fdivsqrt_multi",
+        "fmt_q != f[1:0] || state == R5",
+        "fmt_q != f[1:0]",
+        "assert (ready ==",
+    ),
+    Mutation(
+        "estimate-parity",
+        "vec_fp_estimate_multi_equiv",
+        "half_prove",
+        "vec_fp_estimate_multi",
+        "{exp_q[0], sig_q",
+        "{!exp_q[0], sig_q",
+        "assert (dut.estimate_q",
+    ),
+    Mutation(
+        "estimate-stop",
+        "vec_fp_estimate_multi_equiv",
+        "half_prove",
+        "vec_fp_estimate_multi",
+        "count_q == precision_q - 6'd2",
+        "count_q == precision_q - 6'd3",
+        "dut.state == gold.state",
+    ),
+    Mutation(
+        "estimate-overflow",
+        "vec_fp_estimate_multi_equiv",
+        "half_prove",
+        "vec_fp_estimate_multi",
+        "overflow_fp(fmt_q, sign_q, rm_q)",
+        "overflow_fp(fmt_q, sign_q, 3'd0)",
+        "assert (result ==",
+    ),
+    Mutation(
+        "zero-tie",
+        "vec_fp_misc_multi_equiv",
+        "prove",
+        "vec_fp_misc_multi",
+        "a.zero && b.zero && a.sign",
+        "a.zero && b.zero && !a.sign",
+        "assert (result ==",
+    ),
+    Mutation(
+        "compare-nan",
+        "vec_fp_misc_multi_equiv",
+        "prove",
+        "vec_fp_misc_multi",
+        "nv = unordered;",
+        "nv = invalid;",
+        "assert (result ==",
+    ),
+    Mutation(
+        "clmul-align",
+        "vec_ghash_karatsuba_equiv",
+        "prove",
+        "vec_clmul_lane",
+        "<< (8 * g)",
+        "<< (g == 7 ? 55 : 8 * g)",
+        "assert (y == r)",
+    ),
+    Mutation(
+        "cross-term",
+        "vec_ghash_karatsuba_equiv",
+        "prove",
+        "vec_ghash_shared",
+        "p_mid ^ p_ll ^ p_hh",
+        "p_mid ^ p_ll",
+        "assert (original.full",
+    ),
+    Mutation(
+        "carry-high",
+        "vec_ghash_karatsuba_equiv",
+        "prove",
+        "vec_ghash_shared",
+        "s0_high <= i_high;",
+        "s0_high <= !i_high;",
+        "assert (cr == d2)",
+    ),
+    Mutation(
+        "carry-delay",
+        "vec_ghash_karatsuba_equiv",
+        "prove",
+        "vec_ghash_shared",
+        "o_carry_valid <= !i_rst && c_valid_q[3];",
+        "o_carry_valid <= !i_rst && c_valid_q[2];",
+        "assert (eq[1]",
+    ),
+    Mutation(
+        "aes-top",
+        "vec_aes_group_equiv",
+        "prove",
+        "vec_aes_group",
+        "sub_input[127:96] = s0_key[127:96]",
+        "sub_input[127:96] = s0_state[127:96]",
+        "assert (dut.s1_sub[127:96]",
+    ),
+    Mutation(
+        "aes-round",
+        "vec_aes_group_equiv",
+        "prove",
+        "vec_aes_group",
+        "s1_rnd[0] ? s1_key_sub",
+        "!s1_rnd[0] ? s1_key_sub",
+        "assert (dut.s2_data == gold.s2_sched)",
+    ),
+    Mutation(
+        "aes-dm",
+        "vec_aes_group_equiv",
+        "prove",
+        "vec_aes_group",
+        "VA_DM: o_result <= inv_mixed;",
+        "VA_DM: o_result <= inv_mixed ^ s2_key;",
+        "assert (dut.s2_data == gold.s2_added)",
+    ),
+    Mutation(
+        "id-inactive",
+        "vec_mask_bit_equiv",
+        "v128_prove",
+        "vec_mask_bit",
+        "CountBits'(s1_op == vec_pkg::VK_ID)",
+        "CountBits'(s1_op == vec_pkg::VK_ID && s1_act)",
+        "assert ({dut.count_q",
+    ),
+    Mutation(
+        "mask-first",
+        "vec_mask_bit_equiv",
+        "v128_prove",
+        "vec_mask_bit",
+        "s1_first <= s0_first;",
+        "s1_first <= i_first;",
+        "assert (gold.s1_first",
+    ),
+    Mutation(
+        "rotate-default",
+        "vec_int_lane_opt_equiv",
+        "prove",
+        "vec_int_lane",
+        "(s0_op != vec_pkg::VI_SRL) && r",
+        "(s0_op == vec_pkg::VI_ROR) && r",
+        "assert (gold.s1_shift",
+    ),
+    Mutation(
+        "wrap",
+        "vec_int_lane_opt_equiv",
+        "prove",
+        "vec_int_lane",
+        "P + D >= W ? fill_r",
+        "P + D > W ? fill_r",
+        "assert (gold.s1_shift",
+    ),
+    Mutation(
+        "count-halves",
+        "vec_int_lane_opt_equiv",
+        "prove",
+        "vec_int_lane",
+        "s1_lz8[2*i+1] == 8",
+        "s1_lz8[2*i] == 8",
+        "assert (y == r)",
+    ),
+    Mutation(
+        "divider-setup",
+        "fp_div_unit_opt_equiv",
+        "prove",
+        "fp_div_unit",
+        "if (steps == (is_d ? 4'd14 : 4'd7)) eq <= exp_diff_q + exp_adjust_q;",
+        "",
+        "assert (gold.eq",
+    ),
+    Mutation(
+        "divider-digit",
+        "fp_div_unit_opt_equiv",
+        "prove",
+        "fp_div_unit",
+        "trial[0] = {1'b0, rem16};",
+        "trial[0] = '0;",
+        "assert (gold.digit",
+    ),
+)
+
+
+def run(mutation: Mutation, folder: Path) -> None:
+    """Reject parse errors, timeouts, unrelated failures and empty witnesses."""
+    relative, lines = mutation.inputs()
+    folder.mkdir(parents=True, exist_ok=False)
+    proof = sby_config.stage_proof(mutation.proof, ROOT, folder)
+    proof.write_text(mutation.debug_config(proof.read_text()))
+    for label in ("baseline", "mutant"):
+        if label == "mutant":
+            rtl = folder / relative
+            rtl.write_text(mutation.edit(rtl.read_text()))
+        dest = folder / label
+        log = folder / (label + ".log")
+        with log.open("w") as output:
+            result = subprocess.run(
+                ["sby", "-f", "-d", str(dest), proof.name, mutation.task],
+                cwd=proof.parent,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                timeout=2500,
+                check=False,
+            )
+        text = log.read_text()
+        if label == "baseline":
+            if result.returncode != 0 or "DONE (PASS, rc=0)" not in text:
+                raise RuntimeError(f"baseline failure in {log}")
+            continue
+        failures = [
+            line
+            for line in text.splitlines()
+            if "failed assertion " in line or "Assert failed in " in line
+        ]
+        expected = re.compile(
+            re.escape(mutation.harness) + r":(?:" + "|".join(map(str, lines)) + r")\b"
+        )
+        if (
+            result.returncode != 2
+            or "DONE (FAIL, rc=2)" not in text
+            or not any(expected.search(line) for line in failures)
+            or not any(
+                trace.stat().st_size for trace in dest.glob("engine_*/trace*.yw")
+            )
+        ):
+            raise RuntimeError(f"missing intended counterexample in {log}")
+        print(mutation.name, log, flush=True)
+
+
+def main() -> None:
+    """Validate the inventory or collect counterexamples in separate directories."""
+    choices = {m.name: m for m in MUTATIONS}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run", choices=["all", *choices])
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    if not args.run:
+        for m in MUTATIONS:
+            m.inputs()
+        print(f"Checked {len(choices)} mutations without executing proofs")
+        return
+    if args.out is None:
+        parser.error("choose an output directory with --out")
+    for m in MUTATIONS if args.run == "all" else [choices[args.run]]:
+        run(m, args.out.resolve() / m.name)
+
+
+if __name__ == "__main__":
+    main()

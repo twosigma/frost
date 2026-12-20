@@ -1,0 +1,946 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+
+/*
+  The vector engine executes committed vector instructions over DLEN = VLEN
+  register groups.
+
+  Engine VRF read ports 0..3 pass through a fabric output register (rf_rdata_q)
+  before reaching the execution pipelines. The integer group ALU (including
+  mixed-width add/subtract and shifts) is pipelined at one register group
+  per cycle across the VRF address stage (R), the VRF data register stage (R1),
+  the three-stage gold_vec_int_lane pipeline (E0..E2), and writeback (W). Groups
+  before vstart and past vl are skipped. Whole-register moves substitute
+  their encoded register count and effective length for LMUL and vl.
+  Consecutive group-ALU instructions overlap and chain at register-group
+  granularity, stalling only when a source register (or v0 / old vd when
+  used) has a pending write in the pipeline.
+
+  gold_vec_int_exec executes integer multiply/MAC (one shared 64-bit lane per
+  pipelined beat), reductions (pipelined 64-bit lane per cycle), packed mask
+  logic (64 mask bits per cycle), and fixed-point, extension, divide, mask-scan
+  and permutation operations. gold_vec_fp_exec
+  sequences FP16/32/64 arithmetic, conversions and reductions. gold_vec_crypto_exec
+  gathers registered element groups for AES, SHA-2 and GHASH, and handles Zvbc
+  carry-less multiplication. These auxiliary executors take exclusive ownership
+  of engine VRF ports while busy. Split issue can replace an integer or crypto
+  stream on its final VRF read. The caller checks the next descriptor's
+  sources and retains older destination reservations through writeback. o_unsupported pulses for unrecognized
+  encodings.
+
+  Masking and the tail use the register file's byte enables: only active body
+  elements (vstart <= i < vl, and v0[i] set when masked) are written, so tail
+  and inactive elements stay undisturbed, which both policies allow. Integer
+  compares build their mask in a register from the old destination, set one bit
+  per active body element, and write the mask once at the end. FP compares
+  update one mask bit per active element in gold_vec_fp_exec.
+
+  Two ports serve the memory side (and a bench): a read of one register
+  (registered, one cycle) and a byte-enabled write of one register.
+
+  o_wr_mask names every register a group-ALU instruction (through stage W) or
+  a live FP context will still write, and o_rd_mask every register a sequenced
+  group-ALU instruction or a live FP context may still read: for group ALU,
+  the caller's i_rd_mask is held until the read address of its last group has
+  been sampled; for FP, each live context holds its i_fp_rw_mask until its
+  writes drain. The memory side orders its own VRF accesses against both. The
+  caller reserves integer and crypto operands through the last read and
+  destinations through the last write, including replaced streams.
+*/
+module gold_vec_engine #(
+    parameter  int unsigned VLEN                  = 256,
+    parameter  bit          SPLIT_ISSUE           = 1'b0,
+    parameter  bit          FP_PREDECODED_OVERLAP = 1'b0,
+    // The caller states i_fp_rw_mask and i_fp_wr_mask after each edge through
+    // i_fp_next_*; see vec_fp_contexts.
+    parameter  bit          FP_REGISTERED_HAZARD  = 1'b0,
+    localparam int unsigned Lanes                 = VLEN / 64,
+    localparam int unsigned Bytes                 = VLEN / 8,
+    localparam int unsigned ByteBits              = $clog2(Bytes)
+) (
+    input  logic             i_clk,
+    input  logic             i_rst,
+    input  logic             i_valid,
+    input  logic             i_int_valid = 1'b0,
+    input  logic             i_fp_valid = 1'b0,
+    input  logic             i_fp_prepare = 1'b0,
+    input  logic             i_fp_overlap = 1'b0,
+    input  logic             i_crypto_valid = 1'b0,
+    output logic             o_idle,
+    output logic             o_grp_ready,
+    output logic             o_int_stream_ready,
+    output logic             o_int_final_read,
+    output logic             o_int_finishing,
+    output logic             o_crypto_stream_ready,
+    output logic             o_crypto_final_read,
+    output logic             o_fp_ready,
+    input  logic [     31:0] i_fp_rw_mask = 32'hffffffff,
+    input  logic [     31:0] i_fp_wr_mask = 32'hffffffff,
+    input  logic             i_fp_next_a = 1'b0,
+    input  logic [     31:0] i_fp_next_a_rw_mask = 32'd0,
+    input  logic [     31:0] i_fp_next_a_wr_mask = 32'd0,
+    input  logic             i_fp_next_b = 1'b0,
+    input  logic [     31:0] i_fp_next_b_rw_mask = 32'd0,
+    input  logic [     31:0] i_fp_next_b_wr_mask = 32'd0,
+    output logic [     31:0] o_wr_mask,
+    // Registers the instruction issued on i_valid may read (sources, v0 and
+    // any old destination), and those the sequenced instruction still reads
+    input  logic [     31:0] i_rd_mask = 32'd0,
+    output logic [     31:0] o_rd_mask,
+    input  logic [     31:0] i_insn,
+    input  logic [      2:0] i_vsew,
+    input  logic [      2:0] i_vlmul,
+    input  logic [     15:0] i_vl,
+    input  logic [     15:0] i_vstart,
+    input  logic [     63:0] i_rs1,
+    output logic             o_unsupported,
+    input  logic [      1:0] i_vxrm = 2'b00,
+    output logic             o_sat,
+    input  logic [      2:0] i_frm = 3'b000,
+    output logic             o_flags_valid,
+    output logic [      4:0] o_flags,
+    // Memory-side ports
+    input  logic [      4:0] i_xr_addr,
+    output logic [ VLEN-1:0] o_xr_data,
+    input  logic             i_xw_en,
+    input  logic [      4:0] i_xw_addr,
+    input  logic [ VLEN-1:0] i_xw_data,
+    input  logic [Bytes-1:0] i_xw_be
+);
+
+  // --------------------------------------------------------------------------
+  // Register file: reads 0 vs2, 1 vs1, 2 old vd, 3 v0, 4 memory side;
+  // writes 0 engine, 1 memory side. Engine read ports 0..3 are registered once
+  // more in fabric (rf_rdata_q) before fanning out to the execution units.
+  // --------------------------------------------------------------------------
+  logic [1:0] rf_we;
+  logic [1:0][4:0] rf_waddr;
+  logic [1:0][VLEN-1:0] rf_wdata;
+  logic [1:0][Bytes-1:0] rf_wbe;
+  logic [4:0][4:0] rf_raddr;
+  logic [4:0][VLEN-1:0] rf_rdata;
+  logic [3:0][VLEN-1:0] rf_rdata_q;
+  vec_vrf #(
+      .DEPTH(32),
+      .WIDTH(VLEN),
+      .NR(5),
+      .NW(2)
+  ) u_vrf (
+      .i_clk  (i_clk),
+      .i_we   (rf_we),
+      .i_waddr(rf_waddr),
+      .i_wdata(rf_wdata),
+      .i_wbe  (rf_wbe),
+      .i_raddr(rf_raddr),
+      .o_rdata(rf_rdata)
+  );
+  always_ff @(posedge i_clk) begin
+    rf_rdata_q <= rf_rdata[3:0];
+  end
+  assign rf_raddr[4] = i_xr_addr;
+  assign o_xr_data   = rf_rdata[4];
+  assign rf_we[1]    = i_xw_en;
+  assign rf_waddr[1] = i_xw_addr;
+  assign rf_wdata[1] = i_xw_data;
+  assign rf_wbe[1]   = i_xw_be;
+
+  logic aux_idle, aux_we;
+  logic [3:0][4:0] aux_raddr, int_raddr;
+  logic [4:0] aux_waddr, int_waddr;
+  logic [VLEN-1:0] aux_wdata, int_wdata;
+  logic [Bytes-1:0] aux_wbe, int_wbe;
+  logic int_we, d_extra;
+  assign d_extra = riscv_pkg::vector_int_exec_ok(i_insn);
+  gold_vec_int_exec #(
+      .VLEN(VLEN),
+      .STREAM_ISSUE(SPLIT_ISSUE)
+  ) u_int_exec (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_valid(SPLIT_ISSUE ? i_int_valid : (i_valid && o_idle && d_extra)),
+      .i_insn(i_insn),
+      .i_sew(i_vsew[1:0]),
+      .i_lmul(i_vlmul),
+      .i_vl(i_vl),
+      .i_vstart(i_vstart),
+      .i_scalar(i_rs1),
+      .i_vxrm(i_vxrm),
+      .o_stream_ready(o_int_stream_ready),
+      .o_final_read(o_int_final_read),
+      .o_finishing(o_int_finishing),
+      .o_idle(aux_idle),
+      .o_sat(o_sat),
+      .o_raddr(aux_raddr),
+      .i_rdata(rf_rdata_q),
+      .o_we(aux_we),
+      .o_waddr(aux_waddr),
+      .o_wdata(aux_wdata),
+      .o_wbe(aux_wbe)
+  );
+  logic fp_idle, fp_we, d_fp, fp_ready;
+  logic [31:0] fp_wr_mask, fp_rw_mask;
+  logic [3:0][4:0] fp_raddr;
+  logic [4:0] fp_waddr;
+  logic [VLEN-1:0] fp_wdata;
+  logic [Bytes-1:0] fp_wbe;
+  assign d_fp = riscv_pkg::vector_fp_ok(i_insn) && !(i_insn[14:12] == 1 && i_insn[31:26] == 6'h10);
+  gold_vec_fp_exec #(
+      .VLEN(VLEN),
+      .VRF_REG_DATA(1'b1),
+      .PREDECODED_OVERLAP(FP_PREDECODED_OVERLAP),
+      .REGISTERED_HAZARD(FP_REGISTERED_HAZARD)
+  ) u_fp_exec (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_valid(SPLIT_ISSUE ? i_fp_valid : (i_valid && o_idle && d_fp)),
+      .i_prepare(SPLIT_ISSUE && i_fp_prepare && !fp_idle),
+      .i_overlap(i_fp_overlap),
+      .i_insn(i_insn),
+      .i_sew(i_vsew[1:0]),
+      .i_vl(i_vl),
+      .i_vstart(i_vstart),
+      .i_scalar(i_rs1),
+      .i_frm(i_frm),
+      .i_rw_mask(i_fp_rw_mask),
+      .i_wr_mask(i_fp_wr_mask),
+      .i_next_a(i_fp_next_a),
+      .i_next_a_rw_mask(i_fp_next_a_rw_mask),
+      .i_next_a_wr_mask(i_fp_next_a_wr_mask),
+      .i_next_b(i_fp_next_b),
+      .i_next_b_rw_mask(i_fp_next_b_rw_mask),
+      .i_next_b_wr_mask(i_fp_next_b_wr_mask),
+      .o_ready(fp_ready),
+      .o_wr_mask(fp_wr_mask),
+      .o_rw_mask(fp_rw_mask),
+      .o_idle(fp_idle),
+      .o_flags_valid(o_flags_valid),
+      .o_flags(o_flags),
+      .o_raddr(fp_raddr),
+      .i_rdata(rf_rdata_q),
+      .o_we(fp_we),
+      .o_waddr(fp_waddr),
+      .o_wdata(fp_wdata),
+      .o_wbe(fp_wbe)
+  );
+  logic crypto_idle, crypto_we, d_crypto;
+  logic [3:0][4:0] crypto_raddr;
+  logic [4:0] crypto_waddr;
+  logic [VLEN-1:0] crypto_wdata;
+  logic [Bytes-1:0] crypto_wbe;
+  assign d_crypto = riscv_pkg::vector_crypto_ok(i_insn);
+  gold_vec_crypto_exec #(
+      .VLEN(VLEN),
+      .VRF_REG_DATA(1'b1)
+  ) u_crypto_exec (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_valid(SPLIT_ISSUE ? i_crypto_valid : (i_valid && o_idle && d_crypto)),
+      .i_insn(i_insn),
+      .i_sew(i_vsew[1:0]),
+      .i_vl(i_vl),
+      .i_vstart(i_vstart),
+      .i_scalar(i_rs1),
+      .o_idle(crypto_idle),
+      .o_stream_ready(o_crypto_stream_ready),
+      .o_final_read(o_crypto_final_read),
+      .o_raddr(crypto_raddr),
+      .i_rdata(rf_rdata_q),
+      .o_we(crypto_we),
+      .o_waddr(crypto_waddr),
+      .o_wdata(crypto_wdata),
+      .o_wbe(crypto_wbe)
+  );
+  assign rf_raddr[3:0] = !crypto_idle ? crypto_raddr :
+      !fp_idle ? fp_raddr : aux_idle ? int_raddr : aux_raddr;
+  assign rf_we[0] = !crypto_idle ? crypto_we : !fp_idle ? fp_we : aux_idle ? int_we : aux_we;
+  assign rf_waddr[0] = !crypto_idle ? crypto_waddr :
+      !fp_idle ? fp_waddr : aux_idle ? int_waddr : aux_waddr;
+  assign rf_wdata[0] = !crypto_idle ? crypto_wdata :
+      !fp_idle ? fp_wdata : aux_idle ? int_wdata : aux_wdata;
+  assign rf_wbe[0] = !crypto_idle ? crypto_wbe : !fp_idle ? fp_wbe : aux_idle ? int_wbe : aux_wbe;
+
+  // --------------------------------------------------------------------------
+  // Pipelined group-ALU sequencer (Stage R): pre-decoded on seq_accept
+  // --------------------------------------------------------------------------
+  // One group is one register at the wider EEW. Each operand at the
+  // narrower EEW advances by half a register. R1 and E0 retain the parity
+  // of the issued group, including when a RAW stall delays the next one.
+  typedef struct packed {
+    logic expand_a;
+    logic expand_b;
+    logic sign_ext;
+    logic narrow;
+  } width_ctl_t;
+  width_ctl_t d_width, seq_width_q, r1_width_q, e0_width_q;
+  logic r1_high_q, e0_high_q, e1_high_q, e2_high_q;
+  logic e1_narrow_q, e2_narrow_q, w_narrow_q;
+  logic seq_valid_q, seq_started_q, seq_on_last_q;
+  logic seq_ok_q, seq_no_body_q, seq_mask_dest_q, seq_unary_q;
+  logic seq_use_scalar_q, seq_masked_q, seq_need_vs2_q, seq_need_vs1_q, seq_need_v0_q;
+  vec_pkg::int_op_e seq_op_q;
+  logic [4:0] seq_vd_q, r_vs2_addr_q, r_vs1_addr_q;
+  logic [1:0] seq_sew_q;
+  logic [2:0] seq_epr_shift_q;
+  logic [3:0] seq_g_q, seq_last_g_q;
+  logic [15:0] seq_vl_q, seq_vstart_q;
+  logic [63:0] seq_scalar_q;
+  logic [ 7:0] seq_wr_mask_q;
+  logic [31:0] seq_rd_mask_q;
+
+  // Pipeline stages aligned with rf_rdata_q and gold_vec_int_lane:
+  //   R  -> VRF read address presented (seq_*_q)
+  //   R1 -> VRF output exiting BRAM, latched into rf_rdata_q on the R1->E0 edge
+  //   E0 -> rf_rdata_q ready, presented to gold_vec_int_lane
+  //   E1 -> gold_vec_int_lane stage 0 (s0)
+  //   E2 -> gold_vec_int_lane stage 1 (s1)
+  //   W  -> gold_vec_int_lane output valid (o_result / o_mask), writes VRF
+  logic r1_valid_q, r1_mask_dest_q, r1_masked_q, r1_use_scalar_q, r1_first_q, r1_last_q;
+  vec_pkg::int_op_e r1_op_q;
+  logic [1:0] r1_sew_q;
+  logic [4:0] r1_vd_reg_q;
+  logic [15:0] r1_gbase_q, r1_vl_q, r1_vstart_q;
+  logic [63:0] r1_scalar_q;
+
+  logic e0_valid_q, e0_mask_dest_q, e0_masked_q, e0_use_scalar_q, e0_first_q, e0_last_q;
+  vec_pkg::int_op_e e0_op_q;
+  logic [1:0] e0_sew_q;
+  logic [4:0] e0_vd_reg_q;
+  logic [15:0] e0_gbase_q, e0_vl_q, e0_vstart_q;
+  logic [63:0] e0_scalar_q;
+
+  logic e1_valid_q, e1_mask_dest_q, e1_masked_q, e1_last_q;
+  logic [1:0] e1_sew_q;
+  logic [4:0] e1_vd_reg_q;
+  logic [15:0] e1_gbase_q, e1_vl_q, e1_vstart_q;
+  logic [Bytes-1:0] e1_gmask_q;
+
+  logic e2_valid_q, e2_mask_dest_q, e2_last_q;
+  logic [1:0] e2_sew_q;
+  logic [4:0] e2_vd_reg_q;
+  logic [15:0] e2_gbase_q;
+  logic [Bytes-1:0] e2_act_q;
+
+  logic w_valid_q, w_mask_dest_q, w_last_q;
+  logic [1:0] w_sew_q;
+  logic [4:0] w_vd_reg_q;
+  logic [15:0] w_gbase_q;
+  logic [Bytes-1:0] w_wbe_q;
+  logic [VLEN-1:0] w_act_sh_q;
+
+  logic mwr_pending_q;
+  logic [4:0] mwr_vd_q;
+  logic [VLEN-1:0] mres_q;
+
+  // Pre-decode incoming group-ALU instruction (latched on seq_accept).
+  wire [5:0] d_funct6 = i_insn[31:26];
+  wire [2:0] d_funct3 = i_insn[14:12];
+  wire d_vm_bit = i_insn[25];
+  wire [4:0] d_vs2 = i_insn[24:20];
+  wire [4:0] d_vs1 = i_insn[19:15];
+  wire [4:0] d_vd = i_insn[11:7];
+
+  wire d_whole = riscv_pkg::vector_whole_move_ok(i_insn);
+  wire d_mixed = riscv_pkg::vector_mixed_alu_ok(i_insn);
+  wire d_waddsub = d_mixed && ((d_funct3 == 2) || (d_funct3 == 6));
+  assign d_width.expand_a = d_mixed && (d_waddsub ? !d_funct6[2] : (d_funct6 == 6'h35));
+  assign d_width.expand_b = d_mixed;
+  assign d_width.sign_ext = d_waddsub && d_funct6[0];
+  assign d_width.narrow   = d_mixed && !d_waddsub && (d_funct6 != 6'h35);
+
+  logic d_ok, d_mask_dest, d_unary, d_uimm, d_imm6;
+  vec_pkg::int_op_e d_op;
+  always_comb begin
+    d_ok = 1'b0;
+    d_op = vec_pkg::VI_ADD;
+    d_mask_dest = 1'b0;
+    d_unary = 1'b0;
+    d_uimm = 1'b0;
+    d_imm6 = 1'b0;
+    if (i_insn[6:0] == 7'b1010111) begin
+      if (d_mixed) begin
+        d_ok   = 1'b1;
+        d_uimm = 1'b1;
+        if (d_waddsub) d_op = d_funct6[1] ? vec_pkg::VI_SUB : vec_pkg::VI_ADD;
+        else if (d_width.narrow) d_op = d_funct6[0] ? vec_pkg::VI_SRA : vec_pkg::VI_SRL;
+        else d_op = vec_pkg::VI_SLL;
+      end else if (d_funct3 == 3'b000 || d_funct3 == 3'b100 || d_funct3 == 3'b011) begin
+        d_ok = 1'b1;
+        unique casez (d_funct6)
+          6'b000000: d_op = vec_pkg::VI_ADD;
+          6'b000001: d_op = vec_pkg::VI_ANDN;
+          6'b000010: d_op = vec_pkg::VI_SUB;
+          6'b000011: d_op = vec_pkg::VI_RSUB;
+          6'b000100: d_op = vec_pkg::VI_MINU;
+          6'b000101: d_op = vec_pkg::VI_MIN;
+          6'b000110: d_op = vec_pkg::VI_MAXU;
+          6'b000111: d_op = vec_pkg::VI_MAX;
+          6'b001001: d_op = vec_pkg::VI_AND;
+          6'b001010: d_op = vec_pkg::VI_OR;
+          6'b001011: d_op = vec_pkg::VI_XOR;
+          6'b010100: begin
+            d_op   = vec_pkg::VI_ROR;
+            d_uimm = 1'b1;
+          end
+          6'b010101: begin
+            // vrol.vv/.vx; with .vi it is vror.vi with imm[5] set
+            d_op   = (d_funct3 == 3'b011) ? vec_pkg::VI_ROR : vec_pkg::VI_ROL;
+            d_uimm = 1'b1;
+            d_imm6 = (d_funct3 == 3'b011);
+          end
+          6'b010111: d_op = d_vm_bit ? vec_pkg::VI_MV : vec_pkg::VI_MERGE;
+          6'b011000: d_op = vec_pkg::VI_MSEQ;
+          6'b011001: d_op = vec_pkg::VI_MSNE;
+          6'b011010: d_op = vec_pkg::VI_MSLTU;
+          6'b011011: d_op = vec_pkg::VI_MSLT;
+          6'b011100: d_op = vec_pkg::VI_MSLEU;
+          6'b011101: d_op = vec_pkg::VI_MSLE;
+          6'b011110: d_op = vec_pkg::VI_MSGTU;
+          6'b011111: d_op = vec_pkg::VI_MSGT;
+          6'b100101: begin
+            d_op   = vec_pkg::VI_SLL;
+            d_uimm = 1'b1;
+          end
+          6'h27: begin
+            d_op = vec_pkg::VI_MV;
+            d_ok = d_whole;
+          end
+          6'b101000: begin
+            d_op   = vec_pkg::VI_SRL;
+            d_uimm = 1'b1;
+          end
+          6'b101001: begin
+            d_op   = vec_pkg::VI_SRA;
+            d_uimm = 1'b1;
+          end
+          default:   d_ok = 1'b0;
+        endcase
+        d_mask_dest = (d_funct6[5:3] == 3'b011);
+        if (d_funct6 == 6'b010100 && d_funct3 == 3'b011) d_imm6 = 1'b0;
+      end else if (d_funct3 == 3'b010 && d_funct6 == 6'b010010) begin
+        d_unary = 1'b1;
+        d_ok = 1'b1;
+        unique case (d_vs1)
+          5'b01000: d_op = vec_pkg::VI_BREV8;
+          5'b01001: d_op = vec_pkg::VI_REV8;
+          5'b01010: d_op = vec_pkg::VI_BREV;
+          5'b01100: d_op = vec_pkg::VI_CLZ;
+          5'b01101: d_op = vec_pkg::VI_CTZ;
+          5'b01110: d_op = vec_pkg::VI_CPOP;
+          default:  d_ok = 1'b0;
+        endcase
+      end
+    end
+  end
+
+  logic d_use_scalar, d_masked, d_merge;
+  assign d_use_scalar = (d_funct3 == 3'b100) || (d_funct3 == 3'b110) ||
+      (d_funct3 == 3'b011 && !d_whole);
+  // vmerge reads v0 as its select and writes every body element.
+  assign d_masked = !d_vm_bit && !(d_op == vec_pkg::VI_MERGE);
+  assign d_merge = (d_op == vec_pkg::VI_MERGE);
+
+  function automatic logic [63:0] replicate(input logic [63:0] x, input logic [1:0] sew);
+    unique case (sew)
+      2'd0: replicate = {8{x[7:0]}};
+      2'd1: replicate = {4{x[15:0]}};
+      2'd2: replicate = {2{x[31:0]}};
+      default: replicate = x;
+    endcase
+  endfunction
+
+  logic [63:0] d_scalar_raw, d_scalar_rep;
+  always_comb begin
+    if (d_funct3 == 3'b011) begin
+      if (d_uimm) d_scalar_raw = 64'({d_imm6 ? i_insn[26] : 1'b0, i_insn[19:15]});
+      else d_scalar_raw = {{59{i_insn[19]}}, i_insn[19:15]};
+    end else begin
+      d_scalar_raw = i_rs1;
+    end
+    d_scalar_rep = replicate(d_scalar_raw, i_vsew[1:0]);
+  end
+
+  // Active register-group range for [i_vstart, i_vl), precomputed for seq_accept.
+  logic [1:0] d_lane_sew;
+  logic [3:0] d_groups, d_eff_last_g, d_first_vd, d_last_vd;
+  logic [2:0] d_epr_shift;
+  logic [15:0] d_first_g_raw, d_last_g_raw;
+  logic [4:0] d_vs2_init, d_vs1_init;
+  logic d_no_body;
+  // Legality excludes mixed-width e64 and m8. A fractional group fits
+  // in one wide word. vl bounds the used fraction of that word.
+  assign d_lane_sew = i_vsew[1:0] + 2'(d_mixed);
+  assign d_groups = i_vlmul[2] ? 4'd1 : ((d_mixed ? 4'd2 : 4'd1) << i_vlmul[1:0]);
+  assign d_epr_shift = 3'(ByteBits) - {1'b0, d_lane_sew};
+  assign d_first_g_raw = i_vstart >> d_epr_shift;
+  assign d_last_g_raw = (i_vl - 16'd1) >> d_epr_shift;
+  // For a whole move every register through nr is full. The ordinary
+  // prestart byte enables apply in the first register, even with vl = 0.
+  assign d_no_body = d_whole ? (d_first_g_raw > 16'(d_vs1)) :
+      (i_vl == 16'd0) || (i_vstart >= i_vl) || (d_first_g_raw >= {12'd0, d_groups});
+  assign d_eff_last_g = d_whole ? d_vs1[3:0] :
+      (d_last_g_raw >= {12'd0, d_groups}) ? (d_groups - 4'd1) : d_last_g_raw[3:0];
+  assign d_vs2_init = d_vs2 + 5'(d_first_g_raw[3:0] >> d_width.expand_a);
+  assign d_vs1_init = d_vs1 + 5'(d_first_g_raw[3:0] >> d_width.expand_b);
+  assign d_first_vd = d_first_g_raw[3:0] >> d_width.narrow;
+  assign d_last_vd = d_eff_last_g >> d_width.narrow;
+
+  // Registered write mask of pipeline tail stages (E0, E1, E2, W and compare
+  // MWR), updated each cycle from the previous stages' flops so RAW hazard
+  // checks only combine this registered mask with stage R1. Because vec_vrf
+  // reads return pre-edge data, a register stays hazardous through stage W.
+  logic [31:0] pipe_tail_wr_mask_d, pipe_tail_wr_mask_q, pipe_wr_mask;
+  always_comb begin
+    pipe_tail_wr_mask_d = 32'd0;
+    if (r1_valid_q && !r1_mask_dest_q) pipe_tail_wr_mask_d[r1_vd_reg_q] = 1'b1;
+    if (e0_valid_q && !e0_mask_dest_q) pipe_tail_wr_mask_d[e0_vd_reg_q] = 1'b1;
+    if (e1_valid_q && !e1_mask_dest_q) pipe_tail_wr_mask_d[e1_vd_reg_q] = 1'b1;
+    if (e2_valid_q && !e2_mask_dest_q) pipe_tail_wr_mask_d[e2_vd_reg_q] = 1'b1;
+    if (w_valid_q && w_mask_dest_q && w_last_q) pipe_tail_wr_mask_d[w_vd_reg_q] = 1'b1;
+  end
+  always_comb begin
+    pipe_wr_mask = pipe_tail_wr_mask_q;
+    if (r1_valid_q && !r1_mask_dest_q) pipe_wr_mask[r1_vd_reg_q] = 1'b1;
+  end
+
+  // Exported write mask includes in-flight compares (whose stages are excluded
+  // from internal pipe_wr_mask) and the sequencer's destination range.
+  logic [31:0] cmp_wr_mask, seq_wr_mask;
+  logic [7:0] d_wr_mask;
+  always_comb begin
+    cmp_wr_mask = 32'd0;
+    if (r1_valid_q && r1_mask_dest_q) cmp_wr_mask[r1_vd_reg_q] = 1'b1;
+    if (e0_valid_q && e0_mask_dest_q) cmp_wr_mask[e0_vd_reg_q] = 1'b1;
+    if (e1_valid_q && e1_mask_dest_q) cmp_wr_mask[e1_vd_reg_q] = 1'b1;
+    if (e2_valid_q && e2_mask_dest_q) cmp_wr_mask[e2_vd_reg_q] = 1'b1;
+    if (w_valid_q && w_mask_dest_q) cmp_wr_mask[w_vd_reg_q] = 1'b1;
+  end
+  // Register up to eight offsets from vd. Decode the absolute registers
+  // after acceptance so the EEW and restart calculations do not feed a
+  // 32-way destination decoder on the queue-to-sequencer path.
+  always_comb begin
+    for (int i = 0; i < 8; i++) begin
+      d_wr_mask[i] = d_mask_dest ? (i == 0) : (4'(i) >= d_first_vd && 4'(i) <= d_last_vd);
+    end
+  end
+  always_comb begin
+    seq_wr_mask = 32'd0;
+    for (int i = 0; i < 8; i++) seq_wr_mask[5'(seq_vd_q+5'(i))] = seq_wr_mask_q[i];
+  end
+  assign o_wr_mask = pipe_wr_mask | cmp_wr_mask | fp_wr_mask |
+      ((seq_valid_q && seq_ok_q && !seq_no_body_q) ? seq_wr_mask : 32'd0);
+  // Every group-ALU source, v0 and old-destination read happens in stage R
+  // while the sequencer holds the instruction; the edge that retires its last
+  // group samples the last read address, so that reservation ends with
+  // seq_valid_q. Live FP contexts export their union read/write masks through
+  // fp_rw_mask until each context drains.
+  assign o_rd_mask = fp_rw_mask | (seq_valid_q ? seq_rd_mask_q : 32'd0);
+
+  // Registered source read addresses for the current sequencer group.
+  assign int_raddr[0] = r_vs2_addr_q;
+  assign int_raddr[1] = r_vs1_addr_q;
+  assign int_raddr[2] = seq_vd_q;
+  assign int_raddr[3] = 5'd0;
+
+  // Check the registered tail mask and the R1 tag in parallel. Only a
+  // compare also reads the old destination to merge its result bits.
+  logic r1_writes, source_raw_hazard, raw_hazard;
+  assign r1_writes = r1_valid_q && !r1_mask_dest_q;
+  assign source_raw_hazard = (seq_need_vs2_q && pipe_tail_wr_mask_q[r_vs2_addr_q]) ||
+      (seq_need_vs1_q && pipe_tail_wr_mask_q[r_vs1_addr_q]) ||
+      (seq_need_v0_q && pipe_tail_wr_mask_q[0]) ||
+      (r1_writes && ((seq_need_vs2_q && r1_vd_reg_q == r_vs2_addr_q) ||
+                     (seq_need_vs1_q && r1_vd_reg_q == r_vs1_addr_q) ||
+                     (seq_need_v0_q && r1_vd_reg_q == 5'd0)));
+  assign raw_hazard = source_raw_hazard || (seq_mask_dest_q &&
+      (pipe_tail_wr_mask_q[seq_vd_q] || (r1_writes && r1_vd_reg_q == seq_vd_q)));
+
+  logic grp_pipe_busy, cmp_in_flight, seq_has_body, seq_issue_fire, seq_accept;
+  assign grp_pipe_busy = r1_valid_q || e0_valid_q || e1_valid_q || e2_valid_q ||
+      w_valid_q || mwr_pending_q;
+  // Allow the next setup during the final mask accumulation and MWR.
+  // On the next R edge the registered tail mask includes the MWR tag,
+  // so a reader of v0 or old vd waits for the pre-edge VRF data to clear.
+  // No new result can reach W before the accumulator has been written.
+  assign cmp_in_flight = (seq_valid_q && seq_mask_dest_q) || (r1_valid_q && r1_mask_dest_q) ||
+      (e0_valid_q && e0_mask_dest_q) || (e1_valid_q && e1_mask_dest_q) ||
+      (e2_valid_q && e2_mask_dest_q) || (w_valid_q && w_mask_dest_q && !w_last_q);
+  assign seq_has_body = seq_valid_q && seq_ok_q && !seq_no_body_q;
+  assign seq_issue_fire = seq_has_body && !raw_hazard;
+
+  assign o_fp_ready = !seq_valid_q && !grp_pipe_busy && aux_idle && crypto_idle && fp_ready;
+  assign o_idle = !seq_valid_q && !grp_pipe_busy && aux_idle && fp_idle && crypto_idle;
+  // A valid compare already blocks replacement via cmp_in_flight. Check
+  // just the last group's sources here, independently of the R1 data enable.
+  assign o_grp_ready = aux_idle && fp_idle && crypto_idle && !cmp_in_flight &&
+      (!seq_has_body || (seq_on_last_q && !source_raw_hazard));
+  assign seq_accept = SPLIT_ISSUE ? i_valid :
+      (i_valid && o_grp_ready && !d_extra && !d_fp && !d_crypto);
+
+  // --------------------------------------------------------------------------
+  // Stage E0 -> gold_vec_int_lane instances -> Stage W
+  // --------------------------------------------------------------------------
+  // Expand 32 contiguous input bits per lane before the lane's input
+  // register. The existing adder and shifter then operate at 2*SEW, so
+  // their carry boundaries and shift-amount masks are the wide ones.
+  function automatic logic [63:0] expand_half(input logic [31:0] x, input logic [1:0] width,
+                                              input logic sign_ext);
+    case (width)
+      2'd1:
+      for (int i = 0; i < 4; i++) expand_half[16*i+:16] = {{8{sign_ext && x[8*i+7]}}, x[8*i+:8]};
+      2'd2:
+      for (int i = 0; i < 2; i++)
+      expand_half[32*i+:32] = {{16{sign_ext && x[16*i+15]}}, x[16*i+:16]};
+      default: expand_half = {{32{sign_ext && x[31]}}, x};
+    endcase
+  endfunction
+
+  logic [VLEN/2-1:0] half_a, half_b, packed_shift;
+  assign half_a = e0_high_q ? rf_rdata_q[0][VLEN-1:VLEN/2] : rf_rdata_q[0][VLEN/2-1:0];
+  assign half_b = e0_high_q ? rf_rdata_q[1][VLEN-1:VLEN/2] : rf_rdata_q[1][VLEN/2-1:0];
+  logic [Lanes-1:0] lane_ovalid;
+  logic [Lanes-1:0][63:0] lane_a, lane_b, lane_res;
+  logic [Lanes-1:0][7:0] lane_min, lane_mout;
+  logic [VLEN-1:0] e0_gmask_full;
+  assign e0_gmask_full = rf_rdata_q[3] >> e0_gbase_q;
+
+  always_comb begin
+    for (int l = 0; l < Lanes; l++) begin
+      lane_a[l] = e0_width_q.expand_a ?
+          expand_half(half_a[32*l+:32], e0_sew_q, e0_width_q.sign_ext) : rf_rdata_q[0][64*l+:64];
+      lane_b[l] = e0_use_scalar_q ? e0_scalar_q : rf_rdata_q[1][64*l+:64];
+      if (e0_width_q.expand_b)
+        lane_b[l] = expand_half(
+          e0_use_scalar_q ? e0_scalar_q[31:0] : half_b[32*l+:32], e0_sew_q, e0_width_q.sign_ext
+        );
+      unique case (e0_sew_q)
+        2'd0: lane_min[l] = e0_gmask_full[8*l+:8];
+        2'd1: lane_min[l] = 8'(e0_gmask_full[4*l+:4]);
+        2'd2: lane_min[l] = 8'(e0_gmask_full[2*l+:2]);
+        default: lane_min[l] = 8'(e0_gmask_full[l]);
+      endcase
+    end
+  end
+
+  for (genvar l = 0; l < Lanes; l++) begin : gen_lanes
+    gold_vec_int_lane u_lane (
+        .i_clk   (i_clk),
+        .i_rst   (i_rst),
+        .i_valid (e0_valid_q),
+        .i_op    (e0_op_q),
+        .i_sew   (vec_pkg::sew_e'(e0_sew_q)),
+        .i_a     (lane_a[l]),
+        .i_b     (lane_b[l]),
+        .i_mask  (lane_min[l]),
+        .o_valid (lane_ovalid[l]),
+        .o_result(lane_res[l]),
+        .o_narrow(packed_shift[32*l+:32]),
+        .o_mask  (lane_mout[l])
+    );
+  end
+
+  // Active body elements computed in E1 -> registered into E2.
+  logic [Bytes-1:0] e2_act_d;
+  always_comb begin
+    for (int k = 0; k < Bytes; k++) begin
+      logic [15:0] e;
+      e = e1_gbase_q + 16'(k);
+      e2_act_d[k] = (16'(k) < (16'(Bytes) >> e1_sew_q)) && (e < e1_vl_q) && (e >= e1_vstart_q) &&
+          (!e1_masked_q || e1_gmask_q[k]);
+    end
+  end
+
+  // Per-byte write enables and shifted compare mask computed in E2 -> W.
+  logic [Bytes-1:0] w_wbe_d, wide_be;
+  logic [VLEN-1:0] w_act_sh_d;
+  always_comb begin
+    for (int b = 0; b < Bytes; b++) wide_be[b] = e2_act_q[ByteBits'(b>>e2_sew_q)];
+    // Every pair of wide bytes maps to one packed byte. The other
+    // destination half is undisturbed, including on an in-place shift.
+    w_wbe_d = wide_be;
+    if (e2_narrow_q) begin
+      for (int b = 0; b < Bytes / 2; b++) begin
+        w_wbe_d[b] = !e2_high_q && wide_be[2*b];
+        w_wbe_d[b+Bytes/2] = e2_high_q && wide_be[2*b];
+      end
+    end
+    w_act_sh_d = VLEN'(e2_act_q) << e2_gbase_q;
+  end
+
+  // Compare results of group g in Stage W, element k at bit k.
+  logic [VLEN-1:0] gcmp, lane_res_vec;
+  always_comb begin
+    gcmp = '0;
+    for (int l = 0; l < Lanes; l++) begin
+      lane_res_vec[64*l+:64] = lane_res[l];
+      unique case (w_sew_q)
+        2'd0: gcmp[8*l+:8] = lane_mout[l];
+        2'd1: gcmp[4*l+:4] = lane_mout[l][3:0];
+        2'd2: gcmp[2*l+:2] = lane_mout[l][1:0];
+        default: gcmp[l] = lane_mout[l][0];
+      endcase
+    end
+  end
+
+  // Control pipeline valid flags (reset-bearing flops only).
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      seq_valid_q         <= 1'b0;
+      seq_started_q       <= 1'b0;
+      r1_valid_q          <= 1'b0;
+      e0_valid_q          <= 1'b0;
+      e1_valid_q          <= 1'b0;
+      e2_valid_q          <= 1'b0;
+      w_valid_q           <= 1'b0;
+      mwr_pending_q       <= 1'b0;
+      pipe_tail_wr_mask_q <= 32'd0;
+      o_unsupported       <= 1'b0;
+    end else begin
+      o_unsupported       <= seq_valid_q && !seq_ok_q;
+      pipe_tail_wr_mask_q <= pipe_tail_wr_mask_d;
+
+      // Sequencer control (Stage R)
+      if (seq_accept) begin
+        seq_valid_q   <= 1'b1;
+        seq_started_q <= 1'b0;
+      end else if (seq_valid_q) begin
+        if (!seq_ok_q || seq_no_body_q) begin
+          seq_valid_q   <= 1'b0;
+          seq_started_q <= 1'b0;
+        end else if (seq_issue_fire) begin
+          if (seq_on_last_q) begin
+            seq_valid_q   <= 1'b0;
+            seq_started_q <= 1'b0;
+          end else begin
+            seq_started_q <= 1'b1;
+          end
+        end
+      end
+
+      r1_valid_q <= seq_issue_fire;
+      e0_valid_q <= r1_valid_q;
+      e1_valid_q <= e0_valid_q;
+      e2_valid_q <= e1_valid_q;
+      w_valid_q  <= e2_valid_q;
+
+      if (mwr_pending_q) mwr_pending_q <= 1'b0;
+      if (w_valid_q && w_mask_dest_q && w_last_q) mwr_pending_q <= 1'b1;
+    end
+  end
+
+  // Reset-free pipeline and sequencer datapath latches (CE-only, no i_rst).
+  always_ff @(posedge i_clk) begin
+    if (seq_accept) begin
+      seq_ok_q         <= d_ok;
+      seq_no_body_q    <= d_no_body;
+      seq_mask_dest_q  <= d_mask_dest;
+      seq_unary_q      <= d_unary;
+      seq_use_scalar_q <= d_use_scalar;
+      seq_masked_q     <= d_masked;
+      seq_need_vs2_q   <= (d_op != vec_pkg::VI_MV);
+      seq_need_vs1_q   <= !d_use_scalar && !d_unary;
+      seq_need_v0_q    <= d_masked || d_merge;
+      seq_op_q         <= d_op;
+      seq_vd_q         <= d_vd;
+      seq_sew_q        <= d_lane_sew;
+      seq_width_q      <= d_width;
+      seq_epr_shift_q  <= d_epr_shift;
+      seq_last_g_q     <= d_eff_last_g;
+      seq_vl_q         <= d_whole ? ((16'(d_vs1) + 16'd1) << d_epr_shift) : i_vl;
+      seq_vstart_q     <= i_vstart;
+      seq_scalar_q     <= d_scalar_rep;
+      seq_wr_mask_q    <= d_wr_mask;
+      seq_rd_mask_q    <= i_rd_mask;
+      seq_g_q          <= d_first_g_raw[3:0];
+      seq_on_last_q    <= (d_first_g_raw[3:0] == d_eff_last_g);
+      r_vs2_addr_q     <= (d_op == vec_pkg::VI_MV) ? d_vs2 : d_vs2_init;
+      // VI_MV copies lane B. Feed vs2 through that port and its RAW check.
+      r_vs1_addr_q     <= d_whole ? d_vs2_init : d_unary ? d_vs2 : d_vs1_init;
+    end else if (seq_issue_fire) begin
+      seq_g_q       <= seq_g_q + 4'd1;
+      seq_on_last_q <= ((seq_g_q + 4'd1) == seq_last_g_q);
+      if (seq_need_vs2_q && (!seq_width_q.expand_a || seq_g_q[0]))
+        r_vs2_addr_q <= r_vs2_addr_q + 5'd1;
+      if (!seq_unary_q && (!seq_width_q.expand_b || seq_g_q[0]))
+        r_vs1_addr_q <= r_vs1_addr_q + 5'd1;
+    end
+
+    // Stage R -> R1
+    if (seq_issue_fire) begin
+      r1_op_q <= seq_op_q;
+      r1_sew_q <= seq_sew_q;
+      r1_mask_dest_q <= seq_mask_dest_q;
+      r1_masked_q <= seq_masked_q;
+      r1_use_scalar_q <= seq_use_scalar_q;
+      r1_first_q <= !seq_started_q;
+      r1_last_q <= seq_on_last_q;
+      r1_width_q <= seq_width_q;
+      r1_high_q <= seq_g_q[0];
+      r1_vd_reg_q <= seq_mask_dest_q ? seq_vd_q : (seq_vd_q + 5'(seq_g_q >> seq_width_q.narrow));
+      r1_gbase_q <= {12'd0, seq_g_q} << seq_epr_shift_q;
+      r1_vl_q <= seq_vl_q;
+      r1_vstart_q <= seq_vstart_q;
+      r1_scalar_q <= seq_scalar_q;
+    end
+
+    // Stage R1 -> E0
+    if (r1_valid_q) begin
+      e0_width_q      <= r1_width_q;
+      e0_high_q       <= r1_high_q;
+      e0_op_q         <= r1_op_q;
+      e0_sew_q        <= r1_sew_q;
+      e0_mask_dest_q  <= r1_mask_dest_q;
+      e0_masked_q     <= r1_masked_q;
+      e0_use_scalar_q <= r1_use_scalar_q;
+      e0_first_q      <= r1_first_q;
+      e0_last_q       <= r1_last_q;
+      e0_vd_reg_q     <= r1_vd_reg_q;
+      e0_gbase_q      <= r1_gbase_q;
+      e0_vl_q         <= r1_vl_q;
+      e0_vstart_q     <= r1_vstart_q;
+      e0_scalar_q     <= r1_scalar_q;
+    end
+
+    // Stage E0 -> E1 (aligned with gold_vec_int_lane s0)
+    if (e0_valid_q) begin
+      e1_narrow_q    <= e0_width_q.narrow;
+      e1_high_q      <= e0_high_q;
+      e1_sew_q       <= e0_sew_q;
+      e1_mask_dest_q <= e0_mask_dest_q;
+      e1_masked_q    <= e0_masked_q;
+      e1_last_q      <= e0_last_q;
+      e1_vd_reg_q    <= e0_vd_reg_q;
+      e1_gbase_q     <= e0_gbase_q;
+      e1_vl_q        <= e0_vl_q;
+      e1_vstart_q    <= e0_vstart_q;
+      e1_gmask_q     <= e0_gmask_full[Bytes-1:0];
+      if (e0_mask_dest_q && e0_first_q) mres_q <= rf_rdata_q[2];
+    end
+
+    // Stage E1 -> E2 (aligned with gold_vec_int_lane s1)
+    if (e1_valid_q) begin
+      e2_narrow_q    <= e1_narrow_q;
+      e2_high_q      <= e1_high_q;
+      e2_sew_q       <= e1_sew_q;
+      e2_mask_dest_q <= e1_mask_dest_q;
+      e2_last_q      <= e1_last_q;
+      e2_vd_reg_q    <= e1_vd_reg_q;
+      e2_gbase_q     <= e1_gbase_q;
+      e2_act_q       <= e2_act_d;
+    end
+
+    // Stage E2 -> W (aligned with gold_vec_int_lane o_valid)
+    if (e2_valid_q) begin
+      w_narrow_q    <= e2_narrow_q;
+      w_sew_q       <= e2_sew_q;
+      w_mask_dest_q <= e2_mask_dest_q;
+      w_last_q      <= e2_last_q;
+      w_vd_reg_q    <= e2_vd_reg_q;
+      w_gbase_q     <= e2_gbase_q;
+      w_wbe_q       <= w_wbe_d;
+      w_act_sh_q    <= w_act_sh_d;
+    end
+
+    // Stage W -> compare mask accumulate and MWR
+    if (w_valid_q && w_mask_dest_q) begin
+      mres_q <= (mres_q & ~w_act_sh_q) | ((gcmp << w_gbase_q) & w_act_sh_q);
+      if (w_last_q) mwr_vd_q <= w_vd_reg_q;
+    end
+  end
+
+  // Group-ALU VRF writes, driven directly from registered lane/mask outputs.
+  always_comb begin
+    int_we = 1'b0;
+    int_waddr = w_vd_reg_q;
+    int_wdata = w_narrow_q ? {2{packed_shift}} : lane_res_vec;
+    int_wbe = w_wbe_q;
+    if (mwr_pending_q) begin
+      int_we    = 1'b1;
+      int_waddr = mwr_vd_q;
+      int_wdata = mres_q;
+      int_wbe   = '1;
+    end else if (w_valid_q && !w_mask_dest_q) begin
+      int_we = 1'b1;
+    end
+  end
+
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  // Register file port 0 and the read ports belong to whichever executor is
+  // busy, so at most one may be.
+  logic [31:0] exp_tail_wr_mask;
+  always_comb begin
+    exp_tail_wr_mask = 32'd0;
+    if (e0_valid_q && !e0_mask_dest_q) exp_tail_wr_mask[e0_vd_reg_q] = 1'b1;
+    if (e1_valid_q && !e1_mask_dest_q) exp_tail_wr_mask[e1_vd_reg_q] = 1'b1;
+    if (e2_valid_q && !e2_mask_dest_q) exp_tail_wr_mask[e2_vd_reg_q] = 1'b1;
+    if (w_valid_q && !w_mask_dest_q) exp_tail_wr_mask[w_vd_reg_q] = 1'b1;
+    if (mwr_pending_q) exp_tail_wr_mask[mwr_vd_q] = 1'b1;
+  end
+  logic eng_reset_seen_q = 1'b0;
+  always @(posedge i_clk) begin
+    if (i_rst) eng_reset_seen_q <= 1'b1;
+    if (eng_reset_seen_q && !i_rst) begin
+      assert ($onehot0({seq_valid_q || grp_pipe_busy, !aux_idle, !fp_idle, !crypto_idle}))
+      else
+        $error(
+            "vec_engine: executors busy at once: group %0b, integer %0b, FP %0b, crypto %0b",
+            seq_valid_q || grp_pipe_busy,
+            !aux_idle,
+            !fp_idle,
+            !crypto_idle
+        );
+      assert (w_valid_q == lane_ovalid[0])
+      else $error("vec_engine: stage W valid %0b != lane o_valid %0b", w_valid_q, lane_ovalid[0]);
+      assert (!(mwr_pending_q && w_valid_q))
+      else $error("vec_engine: compare MWR collided with Stage W");
+      assert (pipe_tail_wr_mask_q == exp_tail_wr_mask)
+      else
+        $error(
+            "vec_engine: pipe_tail_wr_mask_q %08x != expected %08x",
+            pipe_tail_wr_mask_q,
+            exp_tail_wr_mask
+        );
+      // A caller that reserves registers (vec_unit) names every register a
+      // group actually reads in stage R.
+      assert (!seq_issue_fire || (seq_rd_mask_q == 32'd0) ||
+              ((!seq_need_vs2_q || seq_rd_mask_q[r_vs2_addr_q]) &&
+               (!seq_need_vs1_q || seq_rd_mask_q[r_vs1_addr_q]) &&
+               (!seq_need_v0_q || seq_rd_mask_q[0]) &&
+               (!seq_mask_dest_q || seq_rd_mask_q[seq_vd_q])))
+      else
+        $error(
+            "vec_engine: group read outside its reservation %08x (vs2 %0d, vs1 %0d, vd %0d)",
+            seq_rd_mask_q,
+            r_vs2_addr_q,
+            r_vs1_addr_q,
+            seq_vd_q
+        );
+      assert (!seq_valid_q || !seq_ok_q || seq_no_body_q ||
+              (seq_on_last_q == (seq_g_q == seq_last_g_q)))
+      else
+        $error(
+            "vec_engine: seq_on_last_q %0b disagreed with seq_g_q %0d / seq_last_g_q %0d",
+            seq_on_last_q,
+            seq_g_q,
+            seq_last_g_q
+        );
+    end
+  end
+`endif
+`endif
+
+endmodule

@@ -1837,7 +1837,10 @@ every operation and operand, as Zvkt requires. A 72-bit adder with a
 separator bit after each byte serves every element width: a separator inside
 an element propagates the carry, one at an element boundary stops it and
 yields the element's carry out, which the compares and minimum and maximum
-use. Compares write one bit per element to `o_mask`.
+use. Compares write one bit per element to `o_mask`. Two segmented barrels
+share constant taps across widths. The narrow port packs the shift result
+on every operation, including a rotate right for non-shift operations.
+Byte counts combine into wider leading, trailing and population counts.
 `vec_mul_lane` forms each element's full product with the signedness the
 operation selects and returns the low or high half, or an accumulate; its full
 products feed the widening multiplies. The
@@ -1846,7 +1849,10 @@ this lane for two 32-bit accumulations per beat. `vec_mask_unit` runs the mask-r
 logical operations, `vcpop.m`, `vfirst.m`, `vmsbf.m`, `vmsif.m`, `vmsof.m`,
 `viota.m` and `vid.v` as a series of one-cycle steps, 64 mask bits or one
 64-bit word of elements each, keeping the running count, the first-bit flag and
-the element index from one step of an instruction to the next.
+the element index from one step of an instruction to the next. This general
+unit remains the standalone reference. The integer executor uses `vec_mask_bit`
+for one mask bit per launch on scans, iota and ID. Packed logic still writes
+from both snapshots. The vector unit handles scalar count and first separately.
 `vec_red_unit` runs the integer reductions and the widening sums the same way,
 one 64-bit word of elements per step: per-node active flags skip inactive
 elements without widening them to 64-bit identities, lower tree levels carry
@@ -1858,9 +1864,11 @@ takes any input byte or zero, for the gathers, slides and compress that the
 sequencer turns into byte indices, and a rotator for slides by whole bytes and
 the alignment of unit-stride data to and from memory.
 `vec_clmul_lane` is one 64-bit carry-less multiply lane for `vclmul` and
-`vclmulh`. `vec_ghash_group` builds `vghsh.vv` and `vgmul.vv` from four of these
-lanes: they form the partial products of the 128-bit operands, and one cycle
-folds the 256-bit product back modulo the GCM polynomial.
+`vclmulh`. Each registered byte product uses 71 bits before alignment.
+`vec_ghash_shared` combines three lanes with Karatsuba multiplication and
+folds the 256-bit product modulo the GCM polynomial for `vghsh.vv` and
+`vgmul.vv`. Raw carry operations use the low product without byte reversal.
+`vec_ghash_group` wraps the same implementation for standalone group users.
 `vec_aes_group` runs the Zvkned operations on one 128-bit element group: the
 encryption and decryption rounds, round zero, and both key-schedule steps,
 with S-box lookups, ShiftRows and the round key, and MixColumns or
@@ -1874,8 +1882,8 @@ element for carry-less multiplication. It captures the first scalar AES key
 group once, including after a restart. Each read carries its destination and
 slice through operand extraction, the arithmetic pipeline and byte-enabled
 writeback. Including the arithmetic input registers, SHA-2 and GHASH take
-five stages, AES four and carry-less multiply three. The shorter pipelines
-delay their results so all writes return in order. Two adjacent instructions
+five stages. Carry-less multiply shares GHASH's prep and output registers.
+AES takes four stages plus one delay register to align all four results. Two adjacent instructions
 can share the [crypto pipeline](vector/README.md#crypto-groups) when the
 issue queue checks their layout and dependencies. SHA-512 at VLEN 128
 captures both source halves before writing either destination register.
@@ -1900,7 +1908,7 @@ comparisons behind `vmfeq`, `vmflt` and `vmfle` (with `vmfne`, `vmfgt` and
 injections and `vfclass`, with the fflags each raises. Its latency is one
 cycle.
 
-The conversions are three blocks, each parameterized by its source and
+The standalone conversion references are parameterized by their source and
 destination widths so one source serves every same-width, widening and
 narrowing form: `vec_f2i` converts a format to signed or unsigned integers of
 a given width with the RISC-V saturating results, `vec_i2f` converts integers
@@ -1908,7 +1916,7 @@ to a format, and `vec_f2f` converts between two formats, exactly when
 widening and with rounding (including round to odd for `vfncvt.rod.f.f`) when
 narrowing. Their latencies are five, seven and eight cycles.
 
-`vec_fdivsqrt` is one iterative unit per format shared by `vfdiv`, `vfrdiv`
+`vec_fdivsqrt` is the standalone per-format reference for `vfdiv`, `vfrdiv`
 and `vfsqrt`: after normalizing subnormal operands it runs a restoring digit
 recurrence through one subtractor, one result bit per cycle, and rounds like
 the other blocks. It takes one operation at a time, signals when it is free,
@@ -2016,12 +2024,15 @@ prepends exact conversion. See [ordered accumulation](vector/README.md).
 Each `vec_fp_lane` shares one
 seven-stage scalar `fp_fma_pipe` between FP32 and FP64 through `vec_fd_fma`,
 which boxes raw FP32 inputs and strips result boxing. FP16 retains `vec_fma`.
-Each format has its own `vec_fp_misc`, `vec_fdivsqrt` and `vec_fp_estimate`,
-with a conversion block for each same-width, widening and narrowing pair
-of widths. A widening operation converts its narrow operands exactly before
-the wider operation; the two narrow operands convert in parallel, with
-their flags carried alongside the arithmetic result. Divide and estimates
-reserve the input register while an accepted element enters the iterative unit.
+Each physical lane has one `vec_fp_misc_multi`, `vec_fdivsqrt_multi`,
+`vec_fp_estimate_multi`, `vec_f2i_multi` and `vec_i2f_multi`. Each fixed
+pipeline accepts a new format every cycle and returns its registered format.
+Divide and estimates run exclusively for the original number of steps for
+that format. Probes for other formats retain their independent ready bits.
+The `vec_f2f` pairs still do exact widening in parallel and rounded narrowing.
+A widening operation carries conversion invalid through the seven F/D stages.
+Only the executor specialization can omit the already-wide B bypass. Widening
+reductions use the ordered adder. The standalone lane keeps both bypasses.
 The standalone broadcast cursor assumes `vstart << log2(EEW/8)` fits in 16 bits.
 The CPU's `vstart` CSR stores only `clog2(VLEN)` bits (at most nine), and dispatch
 rejects nonzero `vstart` for `vfmv.v.f`. Thus the standalone overflow values
@@ -2030,11 +2041,11 @@ the CPU. `vec_fp_test` checks CSR truncation and broadcast restart traps at all
 three VLENs, including preserved destinations and flags.
 Both sum reductions use the ordered evaluation, which the unordered form
 permits; the widening reductions accumulate at twice SEW. Compares merge their
-result bit into the destination mask. `vec_fp_estimate` computes `vfrec7` and
+result bit into the destination mask. `vec_fp_estimate_multi` computes `vfrec7` and
 `vfrsqrt7` from the specification's 128-entry tables after normalizing
 subnormal inputs with a fixed number of steps. Inactive elements raise no
-flags. The FP16 arithmetic, estimate and FP16/integer conversion instances
-exist only with `riscv_pkg::VectorZvfh`, which also makes SEW=16 FP arithmetic
+flags. Only `riscv_pkg::VectorZvfh` enables half arithmetic, estimates
+and half/integer conversions. It also makes SEW=16 FP arithmetic
 legal; the FP16/FP32 conversions of Zvfhmin are always present.
 
 Group ALU instructions, including whole moves and mixed-width add, subtract

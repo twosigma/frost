@@ -95,6 +95,7 @@ COVERAGE: dict[str, dict[str, tuple[str, ...] | None]] = {
     "csr_file_twin.sby": {CPU + "csr/csr_file.sv": None},
     "dmmu_twin.sby": {CPU + "mmu/dmmu.sv": None},
     "immu_twin.sby": {CPU + "mmu/immu.sv": None},
+    # The same normalizer is live with ENABLE_FMA_DIV set to either value.
     "fp_engine_twin.sby": {CPU + "ex_stage/fpu/fp_engine.sv": None},
     "store_queue_twin.sby": {CPU + "tomasulo/store_queue/store_queue.sv": None},
     "coherent_store_pma_twin.sby": {
