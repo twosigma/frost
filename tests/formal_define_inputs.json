@@ -1725,6 +1725,8 @@
   "sdp_dist_ram:ram_xlen_prove": [],
   "sector_mask:mask_ff_bmc": ["design 0 read 2: read -formal -DVEC_SECTOR_PROOF -sv vec_head_mmu.sv vec_vmu.sv"],
   "sector_mask:mask_stride_bmc": ["design 0 read 2: read -formal -DVEC_SECTOR_PROOF -DVEC_SECTOR_STRIDE -sv vec_head_mmu.sv vec_vmu.sv"],
+  "soc_fabric_reset:cover": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL ddr_axi_isolation.sv soc_fabric_reset_formal.sv"],
+  "soc_fabric_reset:prove": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL ddr_axi_isolation.sv soc_fabric_reset_formal.sv"],
   "sq_committed_empty:bmc": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DSQ_COMMITTED_EMPTY_LOCAL_PROOF -sv store_queue.sv"],
   "sq_early_sq_copy:cover": ["design 0 read 2: read -sv -DSYNTHESIS -DSQ_EARLY_SQ_COPY_PROOF -DSQ_EARLY_SQ_COPY_COVER sq_early_addr_pipeline.sv"],
   "sq_early_sq_copy:prove": ["design 0 read 2: read -sv -DSYNTHESIS -DSQ_EARLY_SQ_COPY_PROOF sq_early_addr_pipeline.sv"],

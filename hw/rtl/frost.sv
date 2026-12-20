@@ -197,8 +197,9 @@ module frost #(
     // addresses. Quiescent when USE_BEHAVIORAL_DDR=1 or the cached tier is
     // disabled; hardware boards wire it to the DDR controller.
     // i_ddr_axi_rst_n (active low, asynchronous) is the reset of the
-    // interconnect behind these ports: while it is low the bridge drives every
-    // VALID low. Unused with the behavioral memory.
+    // interconnect behind these ports. It immediately masks all three
+    // VALIDs and both READYs. The interconnect must discard outstanding
+    // transfers and replies before reopening. Unused with behavioral DDR.
     input  logic                                 i_ddr_axi_rst_n = 1'b1,
     output logic                                 o_ddr_axi_awvalid,
     input  logic                                 i_ddr_axi_awready,
@@ -388,18 +389,27 @@ module frost #(
   always_ff @(posedge i_clk)
     reset_synchronized <= reset_synchronizer_shift_register[NumResetSyncStages-1];
 
-  // Asynchronous assertion drops bridge VALIDs even if i_clk stops.
-  // Release is synchronized to i_clk.
-  (* ASYNC_REG = "TRUE" *)
-  logic [NumResetSyncStages-1:0] ddr_axi_reset_synchronizer_n;
-  always_ff @(posedge i_clk or negedge i_ddr_axi_rst_n)
-    if (!i_ddr_axi_rst_n) ddr_axi_reset_synchronizer_n <= '0;
-    else
-      ddr_axi_reset_synchronizer_n <= {ddr_axi_reset_synchronizer_n[NumResetSyncStages-2:0], 1'b1};
-  (* MAX_FANOUT = 256 *) logic ddr_axi_reset;
-  always_ff @(posedge i_clk or negedge i_ddr_axi_rst_n)
-    if (!i_ddr_axi_rst_n) ddr_axi_reset <= 1'b1;
-    else ddr_axi_reset <= !ddr_axi_reset_synchronizer_n[NumResetSyncStages-1];
+  // Only the terminal AXI controls see asynchronous isolation. Keep
+  // payload, incoming handshakes and local ownership on the platform side.
+  logic [4:0] ddr_controls;
+  logic ddr_transport_reset;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic ddr_axi_reset;  // raw mask, also observed by reset regressions
+  /* verilator lint_on UNUSEDSIGNAL */
+  (* KEEP_HIERARCHY = "yes" *)
+  ddr_axi_isolation #(
+      .BEHAVIORAL(USE_BEHAVIORAL_DDR != 0),
+      .SPLIT(ASYNC_CPU_CLOCK)
+  ) ddr_boundary (
+      .i_clk,
+      .i_reset_n(i_ddr_axi_rst_n),
+      .i_controls(ddr_controls),
+      .o_mask(ddr_axi_reset),
+      .o_transport_reset(ddr_transport_reset),
+      .o_controls({
+        o_ddr_axi_awvalid, o_ddr_axi_wvalid, o_ddr_axi_arvalid, o_ddr_axi_bready, o_ddr_axi_rready
+      })
+  );
 
   // Reset synchronization for divided clock domain (JTAG/UART clock)
   (* ASYNC_REG = "TRUE" *)
@@ -553,24 +563,24 @@ module frost #(
 `endif
       .i_clk_div4,
       .i_rst((ASYNC_CPU_CLOCK ? async_soc_reset : reset_synchronized)),
-      .i_ddr_axi_rst(ddr_axi_reset),
-      .o_ddr_axi_awvalid,
+      .i_ddr_axi_rst(ddr_transport_reset),
+      .o_ddr_axi_awvalid(ddr_controls[4]),
       .i_ddr_axi_awready,
       .o_ddr_axi_awid,
       .o_ddr_axi_awaddr,
       .o_ddr_axi_awlen,
       .o_ddr_axi_awsize,
       .o_ddr_axi_awburst,
-      .o_ddr_axi_wvalid,
+      .o_ddr_axi_wvalid(ddr_controls[3]),
       .i_ddr_axi_wready,
       .o_ddr_axi_wdata,
       .o_ddr_axi_wstrb,
       .o_ddr_axi_wlast,
       .i_ddr_axi_bvalid,
-      .o_ddr_axi_bready,
+      .o_ddr_axi_bready(ddr_controls[1]),
       .i_ddr_axi_bid,
       .i_ddr_axi_bresp,
-      .o_ddr_axi_arvalid,
+      .o_ddr_axi_arvalid(ddr_controls[2]),
       .i_ddr_axi_arready,
       .o_ddr_axi_arid,
       .o_ddr_axi_araddr,
@@ -578,7 +588,7 @@ module frost #(
       .o_ddr_axi_arsize,
       .o_ddr_axi_arburst,
       .i_ddr_axi_rvalid,
-      .o_ddr_axi_rready,
+      .o_ddr_axi_rready(ddr_controls[0]),
       .i_ddr_axi_rid,
       .i_ddr_axi_rdata,
       .i_ddr_axi_rresp,

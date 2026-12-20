@@ -5450,11 +5450,11 @@ compilation took 134 seconds for X3 and 91 seconds for VCU118. Run them with
 `ddr_reset_distribution` and `ddr_reset_distribution_async` check the external
 DDR reset with common and independent CPU clocks. Both entries enable RTL
 assertions. They pulse fabric reset with the SoC clock stopped and repeat
-the request during release. With a common clock, fabric reset asserts
-immediately, the CPU reset register holds its value until the first resumed
-edge, and the cycle counter clears on the next edge. The fourth resumed
-edge releases fabric reset, the fifth releases bridge reset and the sixth
-releases CPU reset. The cycle counter starts on the seventh edge.
+the request during release. With a common clock the five output
+controls isolate immediately. The bench scores both sampler stages and
+distribution on each returning edge. For a single settled pulse the raw
+mask drops after edge 5, distribution after edge 8, the bridge after
+edge 9 and the CPU after edge 10.
 
 `platform_dma_reset` and `platform_dma_reset_async` run a DMA copy from
 BRAM firmware with the external DDR transport active. Each interrupts a
@@ -5503,7 +5503,7 @@ reset pulse entirely inside a clock stop and checks the first resumed edges.
 It also stalls a DDR read until the decoder buffers the address, then
 holds ARREADY high across the clock stop. The external DDR request VALIDs
 and response READYs must drop before any clock edge and remain low on the
-first resumed edge. Restarted firmware must copy a fresh byte.
+first resumed edge through the sampled transport reset. Restarted firmware must copy a fresh byte.
 
 `./scripts/frost.py cocotb memory_cdc_late_alias_core_reset` tests
 `platform_top` with a 1.3 ns CPU clock, a 3 ns SoC clock and external DDR.

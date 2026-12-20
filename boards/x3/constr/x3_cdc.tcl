@@ -90,6 +90,8 @@ proc x3_check_nic {cpu_clk_div} {
 # The same clear pins also see controller_hold_q[15] on CPU/4. Keep that
 # recovery check and all fifteen release shifts timed. The block design's
 # UI pin is available here after the DDR netlist has been linked.
+# fpga/build/ddr_isolation.tcl checks both delays on the related paths
+# again after this exception and checks the five CPU-side terminal gates.
 proc x3_ddr_reset {} {
   set ui [get_pins ddr_subsystem/ddr_subsys_i/ui_reset]
   set div [get_clocks -of_objects [get_nets divided_clock_by_4]]

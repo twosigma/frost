@@ -111,6 +111,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("if_direction_payload", "cover"): 90,
     ("x3_ecc_consumer", "prove"): 120,
     ("x3_ecc_consumer", "cover"): 120,
+    ("soc_fabric_reset", "prove"): 120,
+    ("soc_fabric_reset", "cover"): 120,
     ("x3_nic_gty_supervisor", "prove"): 120,
     ("x3_nic_gty_supervisor", "cover"): 120,
     ("vcu118_nic_gty_supervisor", "prove"): 120,
@@ -4281,6 +4283,11 @@ FORMAL_TARGETS = [
     FormalTarget(
         "x3_ecc_consumer.sby",
         "ECC poll conservation across consumer resets, maintenance and AXI-Lite errors.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "soc_fabric_reset.sby",
+        "Immediate DDR pin isolation and sampled transport reset across clock stops.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -11035,6 +11042,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "decode_targets": ["prove", "cover"],
         "if_direction_payload": ["bmc", "prove", "cover"],
         "x3_ecc_consumer": ["prove", "cover"],
+        "soc_fabric_reset": ["prove", "cover"],
         "x3_nic_gty_supervisor": ["prove", "cover"],
         "vcu118_nic_gty_supervisor": ["prove", "cover"],
         "cache_walk_order": ["prove", "cover"],
@@ -11350,6 +11358,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "nic_tx_beat_merge",
         "nic_reset_split_equiv",
         "x3_ecc_consumer",
+        "soc_fabric_reset",
         "x3_nic_gty_supervisor",
         "vcu118_nic_gty_supervisor",
         "nic_tx_hold",

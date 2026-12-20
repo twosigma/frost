@@ -522,22 +522,24 @@ For OpenOCD, GDB, and VS Code use, see the
 
 ## Build and Simulation
 
-The `frost` DDR interconnect reset asserts asynchronously. Its three-stage
-release synchronizer feeds a separate register for reset distribution. That
-register also asserts asynchronously and releases one clock edge after the
-synchronizer. A stopped SoC clock keeps the reset asserted. CPU owners and
-the fabric share this reset; CPU-only reset leaves presented AXI requests
-to drain through the fabric.
+The hardware DDR reset at `frost` masks AWVALID, WVALID, ARVALID,
+BREADY and RREADY asynchronously, even with the SoC clock parked. In
+common-clock mode a four-stage release chain feeds the raw mask flop.
+Two clock-only samples and a distribution register drive the platform
+transport reset. Starting live, with a caught pulse over before edge 1,
+the distribution register asserts after edge 3 (4 for a late sample).
+Transport samples reset on edge 4 (5 for a late sample) with the mask
+still asserted. Owners sample it one edge later. The raw mask falls after
+edge 5 and distribution after edge 8, so edge 9 is the first possible
+live transport sample. With no other request the bridge and CPU resets
+drop after edges 9 and 10 respectively. Clock stops suspend this sequence.
 
-With a common CPU and SoC clock, a core or DDR transport reset request
-sampled on one rising edge asserts both the DMA bridge and CPU reset pins.
-The CPU pin stays high for one more edge after the bridge reset drops, giving
-the CPU and its coherent ingress two reset edges. With the clock stopped, the CPU reset pin
-holds its value. An external DDR reset pulse during the stop holds fabric
-reset high until the clock resumes. The first rising edge asserts the
-registered resets. The next edge discards the CPU and DMA owners together.
-After the fabric reset clears, the bridge reset drops on the next edge
-and the CPU reset drops on the following edge if all requests are clear.
+Interconnect reset cancels old traffic, including any apparent progress
+inside the platform during detection. The peer must discard pending
+halves and replies before reuse. Reused IDs cannot distinguish a late
+old reply. A CPU-only reset leaves presented AXI requests live to drain.
+Split-clock hardware keeps its three-stage release and paired catchers.
+Behavioral memory uses system reset.
 
 Reset belongs at the flop, as `if (rst) ... else ...`. Combinational outputs
 can stay live in a first reset cycle, when every receiver on the same reset
