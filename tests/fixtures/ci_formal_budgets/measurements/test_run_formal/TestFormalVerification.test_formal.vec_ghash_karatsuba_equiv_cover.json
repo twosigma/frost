@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_ghash_karatsuba_equiv_cover]": {
+    "seconds": 30.093,
+    "source": "local-fp-area-b5b259d6c5f2"
+  }
+}
