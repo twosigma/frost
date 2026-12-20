@@ -32,6 +32,7 @@ module vec_crypto_exec #(
     input logic [15:0] i_vl,
     i_vstart,
     input logic [63:0] i_scalar,
+    output logic o_pmu_crypto,
     output logic o_idle,
     output logic o_stream_ready,
     output logic o_final_read,
@@ -336,6 +337,7 @@ module vec_crypto_exec #(
   logic [1:0] split_q;
   logic [4:0] split_addr_q, split_delay_addr_q;
   assign result = sv ? sr : gv ? 256'(gr) : aes_valid_q ? 256'(aes_q) : 256'(cr);
+  assign o_pmu_crypto = valid_q[0] && active_q[0];
   assign split_high = VLEN == 128 && split_q[1];
   assign o_we = write_valid_q;
   assign o_waddr = write_q.addr;

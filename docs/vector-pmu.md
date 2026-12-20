@@ -1,0 +1,72 @@
+# Vector HPM events
+
+With `VECTOR=1`, write a selector below to bits 55:0 of any
+`mhpmevent3..10`. No profiling counter bank is required. With `VECTOR=0`
+these selectors read back as zero and disable counting. Bits 63:60 retain
+the ordinary Sscofpmf overflow and privilege controls. A high bit anywhere
+in 55:6 cannot alias this range. At reset no event is selected.
+
+Each event adds **at most one per cycle**. All values in the first column
+are hexadecimal. The Linux [raw event mapping](../linux/README.md#vector-events-through-perf)
+uses the same numbers.
+
+| Code | Event | One count |
+| --- | --- | --- |
+| 020 | VEC_ACTIVE_CYC | Non-idle arithmetic backend (including queue, push or issue), memory descriptor or busy VMU, active memory head, head check or off-head operation |
+| 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active 64-bit reduction input, 64-bit mask logic write or enabled serial element launch |
+| 022 | VEC_USEFUL_MUL_BEAT | First product stage with any active element, including packed dots and widening products |
+| 023 | VEC_USEFUL_DOT4_BEAT | Subset of 022 with a packed dot tag and an active e32 accumulator |
+| 024 | VEC_USEFUL_FP_BEAT | Active stream return, active serial launch, active ordered feedback launch or granted register broadcast |
+| 025 | VEC_USEFUL_CRYPTO_BEAT | Active first-stage element group (one carry-less multiply, AES, GHASH or SHA-2 input) |
+| 026 | VEC_USEFUL_VMU_LD_BEAT | Enabled VMU write to the VRF with at least one byte enabled |
+| 027 | VEC_USEFUL_VMU_ST_BEAT | Accepted coherent store sector at the line client, regardless of response time |
+| 028 | VEC_STALL_ISSUE_FE | Queue pressure holding commit, head X_WAIT, or an empty queue with a previously live arithmetic ROB head and no pending push |
+| 029 | VEC_STALL_RAW_DEP | Stalled arithmetic queue with blocked group read, uncleared eligible integer or crypto stream, or conflicting FP owner |
+| 02a | VEC_STALL_W0_PORT_CONFLICT | Stalled queue with a different class occupying the engine, a compare blocking a group, a non-group issue interlock, or a denied port 4 request (even without a queued instruction) |
+| 02b | VEC_STALL_MEM_HAZARD_DESC | Stalled queue with a VMU register conflict or a waiting descriptor without a group bypass |
+| 02c | VEC_STALL_MEM_STARVE_VMU | Outstanding load sector without a writeback candidate, head waiting for span admission, or page 0/1 walk request or wait |
+| 02d | VEC_STALL_EXEC_REFILL_ITER | Streaming FP address/read/capture/extract, estimate normalization, integer serial loop (ADDRESS through ADVANCE) or head memory HM_RUN state |
+| 02e | VEC_VRF_W0_W1_CONCURRENT | Both VRF write strobes on the same edge |
+| 02f | VEC_VS_CFG_OR_TRAP_EVENT | Configuration commit, explicit vstart write, VS Off to Initial or transition into Dirty, or M/S illegal instruction trap with OP-V, OP-VE or vector memory encoding in tval |
+
+A stalled queue is nonempty with no dequeue on that edge. Within 029–02b
+the priority is memory, port, then dependency. These are observed conditions.
+For example a denied early reservation need not delay a read. They are
+neither exhaustive nor exclusive of other events. An older instruction can
+be producing results while a younger one waits. 02e measures actual writes
+and generally occurs at a different stage from the useful pulses. Do not
+subtract it from the sum of the issue and return events. Multiple reasons
+for 02f on the same edge produce one pulse.
+
+## Sampling and utilization
+
+The observer samples at edge e, registers the event vector at e+1 and
+crosses to the CPU transport register at e+2. The CSR file generates 02f
+locally on the same schedule. It qualifies the pulse at e+3 with the
+privilege sampled at e and the selector and inhibit controls in force at
+qualification. The ordinary staged increment adds at e+4. A counter write
+discards a pending increment. The observer has no output to the scheduler,
+VRF or memory controls. The counter width, adders and overflow path are
+unchanged.
+
+Program selectors with counting inhibited. Drain before opening a window and
+before inhibiting it again. A zero-vl vector load followed by a memory fence
+orders older vector work. Allow at least four further edges after the last
+observation and one after inhibiting before reading. Use counter 9 selector
+9 for elapsed cycles and 020 for active cycles. These denominators answer
+different questions.
+
+For a full homogeneous train, each useful beat occupies K slots. At VLEN 256
+the group rate is 32/16/8/4 elements per cycle for e8/16/32/64, using the
+wider width for mixed-width groups. Multiply and reduction process 8/4/2/1
+input elements, dot processes eight byte products, FP streams process two
+elements, serial and ordered operations one, crypto one group, and aligned
+full memory sectors 32 bytes. Mask logic processes 64 bits per cycle.
+
+Report 100 × useful slots / (K × elapsed cycles). Test 80% with integer
+cross multiplication. For a known mask or tail, weight beats by the actual
+active slots. For arbitrary mixtures the events measure beat duty only.
+An all-inactive beat contributes zero. The bus provides no per-element
+population count, uncached head traffic count or committed-instruction
+attribution. Off-head work and canceled memory operations can contribute
+activity. Profile one instruction class at a time for attribution.

@@ -403,6 +403,11 @@ def gen_dts(
         if board == "vcu118"
         else ""
     )
+    vector_pmu = (
+        "\t\t\t\t        <0x0 0x20 0xffffffff 0xfffffff0 0x7f8>,\n"
+        if has_vector
+        else ""
+    )
     return f"""/dts-v1/;
 
 / {{
@@ -517,7 +522,7 @@ def gen_dts(
 \t\t\t\t        <0x0 0x13 0xffffffff 0xffffffff 0x08>,
 \t\t\t\t        <0x0 0x14 0xffffffff 0xffffffff 0x40>,
 \t\t\t\t        <0x0 0x15 0xffffffff 0xffffffff 0x20>,
-\t\t\t\t        <0x0 0x100 0xffffffff 0xffffff00 0x7f8>;
+{vector_pmu}\t\t\t\t        <0x0 0x100 0xffffffff 0xffffff00 0x7f8>;
 \t}};
 
 \tsoc@0 {{

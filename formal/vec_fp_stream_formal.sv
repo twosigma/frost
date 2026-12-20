@@ -40,6 +40,7 @@ module vec_fp_lane #(parameter bit EXECUTOR_ONLY = 1'b0) (
     input logic [63:0] i_a,
     i_b,
     i_c,
+    output logic o_pmu_normalize,
     output logic o_ready,
     o_ready_next,
     o_valid,
@@ -51,6 +52,7 @@ module vec_fp_lane #(parameter bit EXECUTOR_ONLY = 1'b0) (
   (* anyseq *)logic [ 4:0] latency;
   (* anyseq *)logic [63:0] value;
   (* anyseq *)logic [ 4:0] flags;
+  assign o_pmu_normalize = 1'b0;
   assign o_ready = ready;
   assign o_ready_next = ready_next;
   assign o_valid = respond;

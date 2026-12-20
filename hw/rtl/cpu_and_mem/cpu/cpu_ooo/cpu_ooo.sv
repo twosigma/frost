@@ -5250,8 +5250,10 @@ module cpu_ooo #(
   // Cache refill events for the HPM counters, registered here so that the
   // route from the L1I and the home to the counters ends at a flop. csr_file
   // inhibits counting until a selector write, so the flops need no reset.
+  logic [15:0] vec_pmu_pulse_q, hpm_vec_pmu_q;
   logic hpm_l1i_refill_q, hpm_l2_demand_miss_q, hpm_l2_prefetch_miss_q;
   always_ff @(posedge i_clk) begin
+    hpm_vec_pmu_q <= rst_leaf[RstLeafCsrFile] ? 16'd0 : vec_pmu_pulse_q;
     hpm_l1i_refill_q <= i_cache_perf_events.hierarchy.l1i.fill;
     hpm_l2_demand_miss_q <= i_cache_perf_events.hierarchy.l2.fill;
     hpm_l2_prefetch_miss_q <= i_cache_perf_events.hierarchy.l2.fill_prefetch;
@@ -5286,6 +5288,7 @@ module cpu_ooo #(
       .i_l1i_refill(hpm_l1i_refill_q),
       .i_l2_demand_miss(hpm_l2_demand_miss_q),
       .i_l2_prefetch_miss(hpm_l2_prefetch_miss_q),
+      .i_vec_pmu_pulse(hpm_vec_pmu_q),
       .i_hpm_perf_event(hpm_perf_event_q),
       .o_hpm_perf_event_select(hpm_perf_event_select),
       .i_l1d_miss(i_cache_perf_events.hierarchy.l1d.miss),
@@ -7318,6 +7321,7 @@ module cpu_ooo #(
         .o_vmu_fatal_addr(vec_vmu_fatal_addr),
         .o_commit_hold(vec_queue_commit_hold),
         .o_csr_pending(vec_csr_pending),
+        .o_vec_pmu_pulse_q(vec_pmu_pulse_q),
         .o_idle(vec_idle)
     );
     // A vector load or store takes a VMT entry when it dispatches (slot 1
@@ -7607,6 +7611,7 @@ module cpu_ooo #(
     assign vec_vmu_fatal = 1'b0;
     assign vec_vmu_fatal_addr = '0;
     assign vec_queue_commit_hold = 1'b0;
+    assign vec_pmu_pulse_q = '0;
     assign vec_idle = 1'b1;
     assign vec_csr_pending = '0;
     assign vec_vstart_nonzero = 1'b0;
