@@ -561,6 +561,25 @@ if {$step eq "synth"} {
     if {$current_verilog_defines eq ""} {
         set current_verilog_defines [list]
     }
+    # The vector FP read schedule is a numeric option. An explicit empty
+    # setting must fail before the Verilog preprocessor runs.
+    set rolling 0
+    if {[info exists ::env(FROST_VEC_FP_ROLLING)]} {
+        set rolling $::env(FROST_VEC_FP_ROLLING)
+    }
+    if {$rolling ni {0 1}} {
+        error "FROST_VEC_FP_ROLLING requires an explicit 0 or 1"
+    }
+    set rolling_define FROST_VEC_FP_ROLLING=$rolling
+    foreach existing_define $current_verilog_defines {
+        if {[regexp {^FROST_VEC_FP_ROLLING($|=)} $existing_define] &&
+            $existing_define ne $rolling_define} {
+            error "Conflicting or invalid FROST_VEC_FP_ROLLING definition"
+        }
+    }
+    if {[lsearch -exact $current_verilog_defines $rolling_define] < 0} {
+        lappend current_verilog_defines $rolling_define
+    }
     foreach define_name {FROST_XILINX_PRIMS FROST_VIVADO_SYNTH} {
         if {[lsearch -exact $current_verilog_defines $define_name] < 0} {
             lappend current_verilog_defines $define_name

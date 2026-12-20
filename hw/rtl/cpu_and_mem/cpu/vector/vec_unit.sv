@@ -41,6 +41,7 @@ module vec_unit #(
     parameter  bit          CACHED_TIER_EN = 1'b1,
     // 0 keeps one command in vec_vmu at a time (comparison configuration)
     parameter  bit          VMU_CONCURRENT = 1'b1,
+    parameter  bit          FP_ROLLING     = vec_pkg::FpRolling,
     localparam int unsigned XLEN           = riscv_pkg::XLEN,
     localparam int unsigned TagW           = riscv_pkg::ReorderBufferTagWidth,
     localparam int unsigned VmtIdxW        = $clog2(riscv_pkg::VmtDepth),
@@ -1106,6 +1107,7 @@ module vec_unit #(
   end
 
   vec_engine #(
+      .FP_ROLLING           (FP_ROLLING && VLEN == 256),
       .VLEN                 (VLEN),
       .SPLIT_ISSUE          (1'b1),
       .FP_PREDECODED_OVERLAP(1'b1),
