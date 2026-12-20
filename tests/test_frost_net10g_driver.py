@@ -516,6 +516,142 @@ def _run_driver_function(
     assert ran.returncode == 0, ran.stderr
 
 
+def test_driver_programs_tick_from_clock_frequency(tmp_path: Path) -> None:
+    """Program cycles per microsecond after reset, keeping the default for old DTs."""
+    pkg = (REPO_ROOT / "hw/rtl/peripherals/nic/nic_pkg.sv").read_text()
+    assert int(_define("NET10G_TICK"), 16) == int(
+        _group(r"TickOffset = 12'h([0-9A-Fa-f]+);", pkg), 16
+    )
+    source = DRIVER_SOURCE.read_text()
+    probe = _group(r"(?s)(static int frost_probe\(.*?\n\})", source)
+    assert 'of_property_read_u32(dev->of_node, "clock-frequency", &clk_hz)' in probe
+    assert "priv->tick = frost_tick(clk_hz);" in probe
+    up = _group(r"(?s)(static int frost_up\(.*?\n\})", source)
+    assert (
+        up.index("NET10G_STATUS_RESET_BUSY")
+        < up.index("if (priv->tick)")
+        < up.index("writel(priv->tick, priv->base + NET10G_TICK)")
+        < up.index("NET10G_RX_COALESCE")
+        < up.index("NET10G_TX_COALESCE")
+    )
+    _run_driver_function(
+        tmp_path,
+        r"""
+#include <assert.h>
+#include <stdint.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define USEC_PER_SEC 1000000L
+#define DIV_ROUND_CLOSEST(n, d) (((n) + (d) / 2) / (d))
+#define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+""",
+        "frost_tick",
+        r"""
+int main(void)
+{
+    assert(frost_tick(322265625) == 322);
+    assert(frost_tick(200000000) == 200);
+    assert(frost_tick(162500000) == 163);
+    assert(frost_tick(80566406) == 81);
+    assert(frost_tick(UINT32_MAX) == 4295);
+    assert(frost_tick(100000) == 1);
+    assert(frost_tick(0) == 0);
+    return 0;
+}
+""",
+    )
+
+
+def _tx_definitions() -> str:
+    """Use the driver's descriptor encodings and stop/wake thresholds."""
+    source = DRIVER_SOURCE.read_text()
+    flags = source[
+        source.index("#define NET10G_DESC_TX_FIRST") : source.index(
+            "#define NET10G_DESC_CSUM_VALID"
+        )
+    ]
+    thresholds = source[
+        source.index("#define FROST_TX_DESC_MAX") : source.index(
+            "/* One ring descriptor"
+        )
+    ]
+    return flags + thresholds + f"#define FROST_RING_MIN {_define('FROST_RING_MIN')}\n"
+
+
+def test_tx_reap_wakes_at_descriptor_threshold(tmp_path: Path) -> None:
+    """Reap on the smallest ring, checking both sides of the wake threshold."""
+    _run_driver_function(
+        tmp_path,
+        _tx_definitions()
+        + r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef uint32_t u32;
+#define BIT(n) (1u << (n))
+#define MAX_SKB_FRAGS 17
+#define GSO_LEGACY_MAX_SIZE 65536
+#define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
+struct sk_buff { unsigned int len, gso_segs; };
+struct netdev_queue { bool stopped; };
+struct net_device { struct netdev_queue txq; bool running; };
+struct frost_desc { u32 status; };
+struct frost_buf { struct sk_buff *skb; unsigned int len; };
+struct frost_priv {
+    struct net_device *ndev;
+    struct frost_desc tx_ring[FROST_RING_MIN];
+    struct frost_buf tx_bufs[FROST_RING_MIN];
+    u32 tx_clean, tx_head, tx_mask;
+    bool tx_frame_err;
+    unsigned int tx_packets, tx_bytes, tx_errors;
+};
+#define netdev_get_tx_queue(d, q) (&(d)->txq)
+#define __netif_tx_lock(q, cpu) ((void)0)
+#define __netif_tx_unlock(q) ((void)0)
+#define frost_desc_status(p, d) ((d)->status)
+#define frost_tx_unmap(p, b) ((void)0)
+#define skb_is_gso(s) ((s)->gso_segs > 1)
+#define skb_shinfo(s) (s)
+#define napi_consume_skb(s, b) ((void)0)
+#define u64_stats_update_begin(p) ((void)0)
+#define u64_stats_update_end(p) ((void)0)
+#define u64_stats_add(p, n) (*(p) += (n))
+#define netif_running(d) ((d)->running)
+static void __netif_txq_completed_wake(struct netdev_queue *q, unsigned int pkts,
+                                       unsigned int bytes, unsigned int available,
+                                       unsigned int threshold, bool down)
+{
+    assert(threshold == FROST_TX_WAKE_DESCS);
+    if (pkts && !down && available >= threshold)
+        q->stopped = false;
+}
+""",
+        ("frost_tx_free", "frost_tx_reap"),
+        r"""
+int main(void)
+{
+    struct net_device ndev = { .txq.stopped = true, .running = true };
+    struct frost_priv priv = { .ndev = &ndev, .tx_mask = FROST_RING_MIN - 1, .tx_head = 40 };
+    assert(FROST_TX_WAKE_DESCS == 56 && frost_tx_free(&priv) < FROST_TX_STOP_DESCS);
+    for (int i = 0; i < 32; i++)
+        priv.tx_ring[i].status = NET10G_DESC_DONE;
+    frost_tx_reap(&priv, 64);
+    assert(frost_tx_free(&priv) == 55 && ndev.txq.stopped);
+    priv.tx_ring[32].status = NET10G_DESC_DONE;
+    frost_tx_reap(&priv, 64);
+    assert(frost_tx_free(&priv) == 56 && !ndev.txq.stopped);
+    ndev.running = false;
+    ndev.txq.stopped = true;
+    priv.tx_ring[33].status = NET10G_DESC_DONE;
+    frost_tx_reap(&priv, 64);
+    assert(frost_tx_free(&priv) == 57 && ndev.txq.stopped);
+    return 0;
+}
+""",
+    )
+
+
 def test_tx_unmap_matches_mapping_kind_and_skips_unmapped_descriptors(
     tmp_path: Path,
 ) -> None:
@@ -634,6 +770,148 @@ int main(void)
     skb.l4 = skb.l3 + 16;
     skb.hdr = skb.l4 + 20;
     assert(frost_features_check(&skb, 0, 7) == 4);
+    return 0;
+}
+""",
+    )
+
+
+def test_tso_xmit_ensures_writable_tcp_header(tmp_path: Path) -> None:
+    """A cloned TCP header can move on pull. Only the private copy may change."""
+    _run_driver_function(
+        tmp_path,
+        _tx_definitions()
+        + r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint32_t u32;
+typedef uint64_t dma_addr_t;
+typedef unsigned int skb_frag_t;
+typedef int netdev_tx_t;
+#define NETDEV_TX_OK 0
+#define NETDEV_TX_BUSY 1
+#define CHECKSUM_PARTIAL 3
+#define MAX_SKB_FRAGS 17
+#define GSO_LEGACY_MAX_SIZE 65536
+#define ETH_HLEN 14
+#define VLAN_HLEN 4
+#define ETH_P_IPV6 0x86dd
+#define htons(x) (x)
+#define BIT(n) (1u << (n))
+#define GENMASK(h, l) ((~0u >> (31 - (h))) & (~0u << (l)))
+#define FIELD_PREP(m, v) (((u32)(v) << __builtin_ctz(m)) & (m))
+#define FIELD_MAX(m) ((m) >> __builtin_ctz(m))
+#define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
+#define min_t(t, x, y) ((t)(x) < (t)(y) ? (t)(x) : (t)(y))
+#define unlikely(x) (x)
+struct tcphdr { uint8_t prefix[16]; uint16_t check, tail; };
+struct sk_buff {
+    struct tcphdr *data;
+    unsigned int len, headlen, l4, protocol, ip_summed, csum_offset, gso_size, nr_frags;
+    skb_frag_t frags[1];
+    bool fail, freed;
+};
+struct frost_desc { u32 param0, param1; };
+struct frost_buf { struct sk_buff *skb; dma_addr_t dma; u32 len; bool page_mapping; };
+struct frost_priv {
+    u32 tx_head, tx_clean, tx_mask, tx_desc_max, tx_dropped;
+    bool csum_abi;
+    struct frost_desc tx_ring[3];
+    struct frost_buf tx_bufs[3];
+};
+struct netdev_queue { unsigned int bytes; };
+struct net_device { struct frost_priv priv; struct netdev_queue txq; };
+static struct tcphdr shared, private_copy;
+static unsigned int writable, calls, doorbell;
+
+static int skb_ensure_writable(struct sk_buff *skb, unsigned int len)
+{
+    assert(len == skb->l4 + sizeof(struct tcphdr) && skb->data == &shared);
+    calls++;
+    if (skb->fail)
+        return -ENOMEM;
+    if (len > skb->headlen) {
+        skb->frags[0] -= len - skb->headlen;
+        skb->headlen = len;
+    }
+    writable = len;
+    private_copy = shared;
+    skb->data = &private_copy;
+    return 0;
+}
+static struct tcphdr *tcp_hdr(struct sk_buff *skb)
+{
+    assert(writable == skb->l4 + sizeof(struct tcphdr) && skb->data == &private_copy);
+    return skb->data;
+}
+static unsigned int tcp_hdrlen(struct sk_buff *skb)
+{
+    return (tcp_hdr(skb)->prefix[12] >> 4) * 4;
+}
+static uint16_t pseudo_sum(bool ipv6) { return ipv6 ? 0xaabb : 0x1234; }
+#define csum_ipv6_magic(...) pseudo_sum(true)
+#define csum_tcpudp_magic(...) pseudo_sum(false)
+#define netdev_priv(d) (&(d)->priv)
+#define netdev_get_tx_queue(d, q) (&(d)->txq)
+#define skb_is_gso(s) ((s)->gso_size != 0)
+#define skb_shinfo(s) (s)
+#define skb_transport_offset(s) ((s)->l4)
+#define skb_network_offset(s) ETH_HLEN
+#define vlan_get_protocol(s) ((s)->protocol)
+#define skb_headlen(s) ((s)->headlen)
+#define skb_frag_size(f) (*(f))
+#define skb_checksum_start_offset(s) 0
+#define skb_checksum_help(s) 1
+#define dev_kfree_skb_any(s) ((s)->freed = true)
+#define u64_stats_update_begin(p) ((void)0)
+#define u64_stats_inc(p) (++*(p))
+#define u64_stats_update_end(p) ((void)0)
+#define netif_stop_subqueue(d, q) assert(0)
+#define dma_map_single(dev, ptr, size, dir) (assert((ptr) == &private_copy), (size))
+#define skb_frag_dma_map(dev, f, off, size, dir) (size)
+#define dma_mapping_error(dev, addr) (!(addr))
+#define dma_unmap_single(...) ((void)0)
+#define dma_unmap_page(...) ((void)0)
+#define frost_param_post(p, d, a, b) (*(d) = (struct frost_desc){(a), (b)})
+#define frost_desc_post(p, d, a, b) ((void)(d), (void)(a), (void)(b))
+#define netdev_tx_sent_queue(q, n) ((q)->bytes += (n))
+#define dma_wmb() ((void)0)
+#define writel(v, addr) (doorbell = (v))
+#define netif_subqueue_maybe_stop(d, q, free, stop, wake) assert((free) >= (stop))
+""",
+        ("frost_tx_free", "frost_start_xmit"),
+        r"""
+int main(void)
+{
+    const struct tcphdr original = { .prefix[12] = 5 << 4, .check = 0xbeef };
+    shared = original;
+    for (int i = 0; i < 3; i++) {
+        struct net_device dev = { .priv = { .tx_mask = 63, .tx_desc_max = 9216 } };
+        /* A linear IPv4 head, a split IPv6 fixed header, then a failed copy. */
+        struct sk_buff skb = { .data = &shared, .l4 = i ? 54 : 34, .len = 3000,
+                               .protocol = i ? ETH_P_IPV6 : 0x0800, .gso_size = 1440,
+                               .headlen = i ? 66 : 54, .nr_frags = 1, .fail = i == 2 };
+        skb.frags[0] = skb.len - skb.headlen;
+        writable = calls = doorbell = 0;
+        assert(frost_start_xmit(&skb, &dev) == NETDEV_TX_OK);
+        assert(calls == 1 && !memcmp(&shared, &original, sizeof(shared)));
+        if (skb.fail) {
+            assert(skb.freed && dev.priv.tx_dropped == 1);
+            assert(!doorbell && !dev.priv.tx_head && !dev.txq.bytes);
+            continue;
+        }
+        assert(!skb.freed && !dev.priv.tx_dropped && doorbell == 3);
+        assert(private_copy.check == (i ? 0x5544 : 0xedcb));
+        assert(dev.priv.tx_bufs[1].len == skb.l4 + 20);
+        assert(dev.priv.tx_bufs[2].len == skb.len - skb.l4 - 20);
+        assert(dev.priv.tx_bufs[2].skb == &skb && dev.txq.bytes == skb.len);
+        assert((dev.priv.tx_ring[0].param0 >> 16) == skb.len - skb.l4 - 20);
+        assert(!!(dev.priv.tx_ring[0].param1 & NET10G_PARAM_IP6) == !!i);
+    }
     return 0;
 }
 """,
