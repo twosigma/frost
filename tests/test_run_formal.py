@@ -5681,7 +5681,10 @@ SBY_TASKS = [
     ),
     ("match_prove", "Registered read/store matches remain exact outside reset."),
     ("array_prove", "Array and controller phases remain consistent for line grants."),
-    ("records_prove", "Store records and twin pairs preserve endpoint ownership."),
+    (
+        "records_prove",
+        "Store records and twin pairs preserve ownership through overlapped read handoffs.",
+    ),
     (
         "match_prove_32",
         "Registered read/store matches remain exact with 32-byte home lines.",
@@ -9837,7 +9840,13 @@ def engine_checking_gaps(
                 if (
                     kind == "smtbmc"
                     and cfg.options.get("mode") == "prove"
-                    and arguments in (["-t", "0:3:3"], ["-t", "0:5:5"])
+                    and arguments
+                    in (
+                        ["-t", "0:5:5"],
+                        ["--noincr", "-t", "0:3:3"],
+                        ["--noincr", "-t", "0:5:5"],
+                        ["--noincr", "-t", "0:8:8"],
+                    )
                 ):
                     # Batch every base frame, with zero skipped frames. SBY's
                     # later -t supplies the depth and preserves this batch size.
@@ -10024,6 +10033,9 @@ def test_engine_guard_rejects_checking_shortcuts(layout: str) -> None:
             ("smtbmc boolector -- -t 1:3:3", "prove", "-t"),
             ("smtbmc boolector -- -t 0:3:2", "prove", "-t"),
             ("smtbmc boolector -- -t 0:3:3", "cover", "-t"),
+            ("smtbmc boolector -- --noincr -t 1:8:8", "prove", "-t"),
+            ("smtbmc boolector -- --noincr -t 0:8:7", "prove", "-t"),
+            ("smtbmc boolector -- --noincr -t 0:8:8", "cover", "-t"),
         ]
     )
     texts = {
@@ -10084,26 +10096,31 @@ def test_engine_guard_allows_complete_checking_options() -> None:
 
 
 @pytest.mark.parametrize(
-    "frames,bad_frame",
-    [(frames, bad) for frames in (3, 5) for bad in (None, *range(frames + 1))],
+    "noincr,frames,bad_frame",
+    [
+        (noincr, frames, bad)
+        for noincr, frames in ((False, 5), (True, 3), (True, 5), (True, 8))
+        for bad in (None, *range(frames + 1))
+    ],
 )
 def test_smtbmc_complete_batch_checks_every_base_frame(
-    tmp_path: Path, frames: int, bad_frame: int | None
+    tmp_path: Path, noincr: bool, frames: int, bad_frame: int | None
 ) -> None:
     """Keep every base check and require induction beyond the reset window."""
     if shutil.which("sby") is None or shutil.which("boolector") is None:
         pytest.skip("SymbiYosys and Boolector are required")
-    prop = "counter <= 3'd7" if bad_frame is None else f"counter != 3'd{bad_frame}"
+    flags = "--noincr " if noincr else ""
+    prop = "counter <= 4'd15" if bad_frame is None else f"counter != 4'd{bad_frame}"
     (tmp_path / "top.sv").write_text(
         "module top(input logic i_clk);\n"
-        "logic [2:0] counter = 0;\n"
-        "always_ff @(posedge i_clk) counter <= counter + 3'd1;\n"
+        "logic [3:0] counter = 0;\n"
+        "always_ff @(posedge i_clk) counter <= counter + 4'd1;\n"
         f"always_comb assert ({prop});\n"
         "endmodule\n"
     )
     (tmp_path / "batch.sby").write_text(
         f"[options]\nmode prove\ndepth {frames}\ntimeout 30\n"
-        f"[engines]\nsmtbmc boolector -- -t 0:{frames}:{frames}\n"
+        f"[engines]\nsmtbmc boolector -- {flags}-t 0:{frames}:{frames}\n"
         "[script]\nread -formal -sv top.sv\nprep -top top\n"
         "[files]\ntop.sv\n"
     )
@@ -20667,13 +20684,15 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         return result
 
     records_define = " -D GRANT_LINE_RECORDS_PROOF"
-    remove_outputs = "delete -output w:*"
+    owned_define = " -D GRANT_LINE_OWNED_PROOF"
+    pruned = {"records_prove", "owned_prove", "owned_prove_32", "snapshot_prove_32"}
+    pruning = ["delete -output w:*", "setattr -unset keep", "opt_clean -purge"]
 
     def model(lines: list[str]) -> list[str]:
         return [
-            line.replace(records_define, "")
+            line.replace(records_define, "").replace(owned_define, "")
             for line in lines
-            if not assertion_command(line) and line != remove_outputs
+            if not assertion_command(line)
         ]
 
     reference = model(configs["prove" + suffix]["[script]"])
@@ -20694,15 +20713,23 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         l1d_read = next(line for line in script if line.endswith("coherence_l1d.sv"))
         assert "-D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF" in l1d_read
         assert (records_define in l1d_read) == (task == "records_prove")
+        assert (owned_define in l1d_read) == (task == "owned_prove" + suffix)
         assert all("COVER" not in line for line in script if line.startswith("read"))
         if task in proofs:
-            # One model with every input free. The records define adds only
-            # the read-acquisition assertions. Unused outputs can be pruned.
-            assert model(script) == reference, task
+            # The task-local defines add assertions to the common model.
+            # Pruning may start only after selection, before mapping memories.
+            expected_model = reference.copy()
+            if task in pruned:
+                index = expected_model.index("memory_map -keepdc")
+                expected_model[index:index] = pruning
+                assert script.index(pruning[0]) > max(
+                    i for i, line in enumerate(script) if assertion_command(line)
+                )
+            assert model(script) == expected_model, task
             edits = [
                 line for line in script if line.startswith(("connect ", "delete "))
             ]
-            assert edits == ([remove_outputs] if task == "records_prove" else [])
+            assert edits == ([pruning[0]] if task in pruned else [])
         else:
             # A cover narrows only its witness search: it removes the
             # assertions and ties public inputs to constants.
@@ -20724,7 +20751,7 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         if token.startswith("c:")
     }
     stages = {
-        "owned_prove": ("8", 56, []),
+        "owned_prove": ("8", 58 if suffix else 93, []),
         "match_prove": ("2", 1, []),
         "snapshot_prove": (
             "5",
@@ -20735,7 +20762,7 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
     }
     if not suffix:
         stages["array_prove"] = ("5", 14, ["owned", "match"])
-        stages["records_prove"] = ("3", 45, ["owned", "match", "array"])
+        stages["records_prove"] = ("3", 46, ["owned", "match", "array"])
     array_facts = {
         "c:p_snap_active_sticky",
         "c:p_snap_ep_meta_3",
@@ -20791,7 +20818,9 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         options = dict(line.split(maxsplit=1) for line in config["[options]"])
         assert options["mode"] == "prove" and options["depth"] == depth
         engine = "smtbmc boolector"
-        if task in ("snapshot_prove" + suffix, "array_prove", "records_prove"):
+        if task in pruned:
+            engine += f" -- --noincr -t 0:{depth}:{depth}"
+        elif task in ("snapshot_prove", "array_prove"):
             engine += f" -- -t 0:{depth}:{depth}"
         assert config["[engines]"] == [engine]
         assert f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in script
@@ -20804,9 +20833,8 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
             for line in assumed
         )
         if assumed_stages:
-            # The first stage's facts are the scalar ownership facts plus the
-            # twin facts, whose names fall under c:p_owned_*. Active-state
-            # stickiness is proved with the array facts instead.
+            # Downstream tasks use only the original ownership facts.
+            # All helpers for grant retirement stay local to the first stage.
             assert set(assumed[0].split()[2:]) == owned_kept - {
                 "c:p_snap_active_sticky"
             }
@@ -20816,7 +20844,7 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
             assert set(assumed[2].split()[2:]) == array_facts
         if "records" in assumed_stages:
             assert set(assumed[3].split()[2:]) == records_facts
-        if task in ("array_prove", "records_prove"):
+        if task in ("owned_prove" + suffix, "array_prove", "records_prove"):
             kept = {
                 token
                 for line in script
@@ -20824,11 +20852,39 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
                 for token in line.split()
                 if token.startswith("c:")
             }
-            expected = owned_kept | {"c:p_snap_line_read_match"} | array_facts
+            if task == "owned_prove_32":
+                expected = (owned_kept - {"c:p_snap_active_sticky"}) | {
+                    "c:*p_gl_single_*"
+                }
+            elif task == "owned_prove":
+                expected = owned_kept | {
+                    "c:*p_gl_pair_*",
+                    *(f"c:p_snap_store_distinct_{n}" for n in (0, 1, 2, 3, 4, 5, 7)),
+                    *(f"c:p_snap_local_cons_{n}" for n in range(3)),
+                    *(f"c:p_snap_ep_meta_{n}" for n in (0, 1, 3, 5, 6)),
+                    "c:p_snap_line_grant_held",
+                    "c:p_gl_freeze_op",
+                    "c:p_snap_line_look",
+                    "c:p_snap_line_look_twin",
+                    "c:p_snap_line_lower",
+                    "c:p_snap_line_twin",
+                    *(f"c:p_snap_store_buf_{n}" for n in (0, 1, 2, 4)),
+                    "c:p_snap_line_class",
+                    "c:p_snap_line_cache",
+                    "c:p_snap_line_last_scalar",
+                    "c:p_snap_line_twin_pending",
+                    "c:p_snap_line_acquire_zero",
+                    "c:p_snap_line_acquire_pair",
+                    "c:p_snap_line_upper",
+                    "c:p_snap_line_shape",
+                }
+            else:
+                expected = owned_kept | {"c:p_snap_line_read_match"} | array_facts
             if task == "records_prove":
                 expected |= records_facts | {
                     "c:p_gl_amo_latched_kind",
                     "c:p_gl_read_acquire_atomic_kind",
+                    "c:p_gl_next_read_clear",
                 }
             assert kept == expected
         if "snapshot" in assumed_stages:
