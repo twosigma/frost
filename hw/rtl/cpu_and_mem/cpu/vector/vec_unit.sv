@@ -930,6 +930,8 @@ module vec_unit #(
   // every draining destination against all other clients.
   // Aligned groups of equal LMUL either share their base or are
   // disjoint. Keep the producer's base and remaining hazard time.
+  // Only streamable producers need this history. Empty bodies never
+  // write, and other nonstreaming instructions drain before replacement.
   // A broadcast key has a separate full-register check below.
   // issued_non_grp_q leaves at least two clocks between issues, so
   // at most four producers can be live in the eight-clock window.
@@ -958,7 +960,7 @@ module vec_unit #(
       for (int i = 0; i < 4; i++) begin
         if (pop_crypto_exec && crypto_slot_q == 2'(i)) begin
           crypto_vd_q[i]   <= e_insn[11:7];
-          crypto_left_q[i] <= 4'd8;
+          crypto_left_q[i] <= crypto_next.valid ? 4'd8 : 4'd0;
         end else if (crypto_left_q[i] != 0) crypto_left_q[i] <= crypto_left_q[i] - 1'b1;
       end
     end

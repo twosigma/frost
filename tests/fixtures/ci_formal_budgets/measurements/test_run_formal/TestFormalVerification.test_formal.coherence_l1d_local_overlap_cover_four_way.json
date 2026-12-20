@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_local_overlap_cover_four_way]": {
+    "seconds": 54.67,
+    "peak_bytes": 921227264,
+    "source": "local-l1d-retirement"
+  }
+}
