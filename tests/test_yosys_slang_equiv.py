@@ -444,6 +444,11 @@ def test_synthesis_views_follow_the_production_top_parameters() -> None:
     config = (ROOT / "asic/config.mk").read_text()
     params = " ".join(f"{name} {value}" for name, value in VIEWS["asic"].parameters)
     assert f"export VERILOG_TOP_PARAMS = {params}\n" in config
+    assert {
+        "MEM_SIZE_BYTES": "262144",
+        "MAC_CLOCKS_SHARED": "0",
+        "RAW_LOOPBACK": "0",
+    }.items() <= dict(VIEWS["asic"].parameters).items()
     assert dict(VIEWS["vector"].parameters) == {"VECTOR": "1", "VLEN": "256"}
     assert VIEWS["pa37"].defines == ("-DFROST_DDR_CAPACITY_LOG2_BYTES=37",)
 
