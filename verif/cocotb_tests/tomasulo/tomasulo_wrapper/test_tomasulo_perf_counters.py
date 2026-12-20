@@ -18,7 +18,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, Timer
+from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import pack_fu_complete
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import FuComplete
@@ -47,7 +47,7 @@ async def test_event_deltas(dut: Any) -> None:
     for pin in dut:
         if pin._name.startswith("i_") and pin._name != "i_clk":
             pin.value = 0
-    Clock(dut.i_clk, 10, unit="ns").start()
+    Clock(dut.i_clk, 10, unit="ns").start(start_high=False)
     total = [0] * 64
     snapshot = total.copy()
     pending: list[int] | None = None
@@ -74,6 +74,8 @@ async def test_event_deltas(dut: Any) -> None:
         for name in previous | pins.keys() | IDLE.keys():
             getattr(dut, f"i_{name}").value = pins.get(name, IDLE.get(name, 0))
         previous = set(pins)
+        # A randomized clock can fall at startup before reset has been sampled.
+        await RisingEdge(dut.i_clk)
         await FallingEdge(dut.i_clk)
 
         delta = [0] * 64

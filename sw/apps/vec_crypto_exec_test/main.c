@@ -844,7 +844,7 @@ static void unsupported_sm_encodings(void)
     ILLEGAL(OPG(0x29, 8, 0x10, 16));
     expect_destination_unchanged();
 
-    vt_trap_clear();
+    begin_case();
     setvl(8, VT_E32M2);
     EMIT(OPG(0x29, 8, 7, 16)); /* vaesz.vs */
     VT_EQ(vt_trap_count, 0, "vaesz.vs retires at e32,m2,vl=8");
@@ -952,6 +952,60 @@ static void back_to_back_cases(void)
     X(OPG(0x2c, 8, 8, 16), OPG(0x2c, 24, 28, 20), 16, 8, 8)
 #define VADD_VI_V4 OPV(0x00, 1, 4, 1, 3, 4)
 
+/* Each register repeats one 128-bit group. The scalar AES and GCM models in
+ * test_vec_aes_group.py and test_vec_ghash_group.py give these low/high words
+ * for v16 and v17, in OVERLAP_CASES order. On FROST special_cases replaced
+ * v8, v16 and v17 for restart testing. Spike retains the original pattern. */
+static const uint64_t overlap_expected[][2][2] = {
+#ifdef VT_SPIKE
+    {{0xba9f0b6839f8b819ull, 0xba9f0b6839f8b819ull},
+     {0xe76a1c382b7cb3c0ull, 0xe76a1c382b7cb3c0ull}},
+    {{0x43937ee819015820ull, 0x43937ee819015820ull},
+     {0xebc259d9c2f61202ull, 0xebc259d9c2f61202ull}},
+    {{0xf88dcc3621390f7aull, 0xf88dcc3621390f7aull},
+     {0x54be9afe5e0de7f1ull, 0x54be9afe5e0de7f1ull}},
+    {{0x44917d2734725873ull, 0x44917d2734725873ull},
+     {0xdc6f1528f9014af7ull, 0xdc6f1528f9014af7ull}},
+    {{0x8d365eaddb783999ull, 0x857006f5d35f48daull},
+     {0x8ab25f79a5fc1063ull, 0x82f40721ccdb494eull}},
+    {{0x67c5b702f647c466ull, 0x4381138ed20360eaull},
+     {0x690b401ffb88347aull, 0x4d4fec93dfcc98f6ull}},
+    {{0x67c5b702f647c466ull, 0x4381138ed20360eaull},
+     {0x690b401ffb88347aull, 0x4d4fec93dfcc98f6ull}},
+    {{0xd90396fafbcb354cull, 0x421ab21a942fd651ull},
+     {0x1b61f08fc3537095ull, 0x3ee6e5c099e3863cull}},
+    {{0x0000000000000000ull, 0x0000000000000000ull},
+     {0x0000000000000000ull, 0x0000000000000000ull}},
+    {{0x0000000000000000ull, 0x0000000000000000ull},
+     {0x0000000000000000ull, 0x0000000000000000ull}},
+    {{0x3c0223e51eca544cull, 0xa71b0764712e2356ull},
+     {0xfe604590a2531195ull, 0xdbe750be7ce2733bull}},
+#else
+    {{0x188f03e60c7f6564ull, 0x188f03e60c7f6564ull},
+     {0x188f03e60c7f6564ull, 0x188f03e60c7f6564ull}},
+    {{0x8dc87245aeeb2314ull, 0x8dc87245aeeb2314ull},
+     {0x8dc87245aeeb2314ull, 0x8dc87245aeeb2314ull}},
+    {{0x741f6ccb769ea286ull, 0x741f6ccb769ea286ull},
+     {0x741f6ccb769ea286ull, 0x741f6ccb769ea286ull}},
+    {{0xe1067a516087371cull, 0xe1067a516087371cull},
+     {0xe1067a516087371cull, 0xe1067a516087371cull}},
+    {{0x393939bdbcbc9c64ull, 0x777777f3f2f2f226ull},
+     {0x393939bdbcbc9c64ull, 0x777777f3f2f2f226ull}},
+    {{0x8ccaca8d26607136ull, 0xeaacaceb40061750ull},
+     {0x8ccaca8d26607136ull, 0xeaacaceb40061750ull}},
+    {{0x8ccaca8d26607136ull, 0xeaacaceb40061750ull},
+     {0x8ccaca8d26607136ull, 0xeaacaceb40061750ull}},
+    {{0x32aeaa766a76327cull, 0x50acbc0008745418ull},
+     {0x00bb07c4713e481aull, 0x9d43d546200a5654ull}},
+    {{0x0000000000000000ull, 0x0000000000000000ull},
+     {0x0000000000000000ull, 0x0000000000000000ull}},
+    {{0x0000000000000000ull, 0x0000000000000000ull},
+     {0x0000000000000000ull, 0x0000000000000000ull}},
+    {{0x9804008c8e92fee6ull, 0xa25e4ee2ec90b0acull},
+     {0x5631d41f097ea51dull, 0x8dc110eafb22183bull}},
+#endif
+};
+
 static void overlap_cases(void)
 {
     static const unsigned images_of[][3] = {
@@ -959,12 +1013,20 @@ static void overlap_cases(void)
         OVERLAP_CASES(IMAGES)
 #undef IMAGES
     };
+    _Static_assert(sizeof overlap_expected / sizeof overlap_expected[0] ==
+                       sizeof images_of / sizeof images_of[0],
+                   "each overlap needs its own image");
     for (unsigned k = 0; k < sizeof(images_of) / sizeof(images_of[0]); k++) {
         setvl(~0ul, 24);
         load_sources();
         LOAD2(20, images->source[images_of[k][0]]);
         LOAD2(24, images->source[images_of[k][1]]);
         LOAD2(28, images->source[images_of[k][2]]);
+        for (unsigned r = 0; r < 2; r++)
+            for (unsigned w = 0; w < VEC_VLEN / 64; w++) {
+                images->result[r][w] = ~overlap_expected[k][r][w % 2];
+                images->reference[r][w] = ~overlap_expected[k][r][w % 2];
+            }
         setvl(~0ul, VT_E32M2);
         begin_case();
         unsigned n = 0;
@@ -985,6 +1047,7 @@ static void overlap_cases(void)
         for (unsigned r = 0; r < 2; r++)
             for (unsigned w = 0; w < VEC_VLEN / 64; w++) {
                 VT_EQ(images->result[r][w], images->reference[r][w], "aliased group result");
+                VT_EQ(images->result[r][w], overlap_expected[k][r][w % 2], "overlap known answer");
                 changed += images->result[r][w] != images->source[16 + r][w];
             }
         VT_TRUE(changed != 0, "aliased group writes its destination");

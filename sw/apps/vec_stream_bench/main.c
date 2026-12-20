@@ -20,9 +20,9 @@
  * Copies of 256 and 4096 bytes at m1 (one register, and two registers per
  * iteration), m4 and m8, and i32 add strips (two loads, an add and a store)
  * of 64 and 1024 elements, each against a scalar loop, in cached DDR. Each
- * kernel runs once to warm the cache and is then timed. Every destination
- * byte is checked afterwards with scalar loads, which wait for the last
- * vector store to finish.
+ * kernel runs once to warm the cache and is then timed. Check both results
+ * with scalar loads and reset the destination between calls. The UART
+ * observer verifies the selected width and all fourteen timing records.
  */
 
 #include "vec_test.h"
@@ -79,31 +79,41 @@ typedef void (*copy_fn)(void *, const void *, size_t);
 static void time_copy(const char *name, copy_fn fn, size_t n)
 {
     for (size_t i = 0; i < n; i++)
-        copy_dst[i] = 0;
+        copy_dst[i] = (uint8_t) ~copy_src[i];
     fn(copy_dst, copy_src, n);
+    VT_EQ(memcmp(copy_dst, copy_src, n), 0, "warm copy");
     for (size_t i = 0; i < n; i++)
         copy_dst[i] = (uint8_t) ~copy_src[i];
     uint64_t c0 = rdcycle();
     fn(copy_dst, copy_src, n);
     uint64_t c1 = rdcycle();
+    VT_TRUE(c1 > c0, "positive copy cycles");
     VT_EQ(memcmp(copy_dst, copy_src, n), 0, name);
     report(name, n, c1 - c0, n / 16, "16B");
 }
 
 typedef void (*add_fn)(int32_t *, const int32_t *, const int32_t *, size_t);
 
+static int32_t expected_sum(size_t i)
+{
+    return (int32_t) ((uint32_t) add_a[i] + (uint32_t) add_b[i]);
+}
+
 static void time_add(const char *name, add_fn fn, size_t n)
 {
     for (size_t i = 0; i < n; i++)
-        add_c[i] = 0;
+        add_c[i] = ~expected_sum(i);
     fn(add_c, add_a, add_b, n);
-    for (size_t i = 0; i < n; i++)
-        add_c[i] = -1;
+    for (size_t i = 0; i < n; i++) {
+        VT_EQ(add_c[i], expected_sum(i), "warm add");
+        add_c[i] = ~expected_sum(i);
+    }
     uint64_t c0 = rdcycle();
     fn(add_c, add_a, add_b, n);
     uint64_t c1 = rdcycle();
+    VT_TRUE(c1 > c0, "positive add cycles");
     for (size_t i = 0; i < n; i++)
-        VT_EQ(add_c[i], (int32_t) ((uint32_t) add_a[i] + (uint32_t) add_b[i]), name);
+        VT_EQ(add_c[i], expected_sum(i), name);
     report(name, n, c1 - c0, n, "elem");
 }
 
@@ -141,5 +151,6 @@ int main(void)
         time_add("add_i32_rvv", add_i32_rvv, n);
     }
 
+    VT_EQ(vt_trap_count, 0, "unexpected stream trap");
     return vt_finish("vec_stream_bench");
 }

@@ -232,8 +232,9 @@ static void test_memmove(void)
             /* Reference through a temporary. */
             memcpy(b_, s, n);
             memcpy(ref + 100 + delta, b_, n);
-            memmove_rvv(d, s, n);
-            VT_EQ(memcmp(a_, ref, MEMORY_CHECK_BYTES), 0, "memmove overlap");
+            void *result = memmove_rvv(d, s, n);
+            int mismatch = memcmp(a_, ref, MEMORY_CHECK_BYTES);
+            VT_TRUE(result == d && mismatch == 0, "memmove overlap and return");
         }
     }
 }
@@ -343,7 +344,6 @@ static void test_strings(void)
 static void test_page_end(void)
 {
     uint8_t *end = (uint8_t *) VT_FF_END;
-    vt_trap_clear();
     for (unsigned len = 0; len <= 200; len += LSTEP) {
         if (!selected_length(len))
             continue;
@@ -353,8 +353,9 @@ static void test_page_end(void)
         VT_EQ(strlen_rvv((char *) s), len, "strlen at the page end");
         VT_EQ(strchr_rvv((char *) s, 0), s + len, "strchr NUL at the page end");
         memset(b_, 0x33, sizeof b_);
-        strcpy_rvv((char *) b_ + 8, (char *) s);
-        VT_EQ(memcmp(b_ + 8, s, len + 1), 0, "strcpy at the page end");
+        char *result = strcpy_rvv((char *) b_ + 8, (char *) s);
+        int mismatch = memcmp(b_ + 8, s, len + 1);
+        VT_TRUE(result == (char *) b_ + 8 && mismatch == 0, "strcpy at the page end and return");
         VT_EQ(b_[8 + len + 1], 0x33, "strcpy guard at the page end");
     }
     VT_EQ(vt_trap_count, 0, "no trap from string over-reads");
@@ -366,7 +367,6 @@ static void test_page_end(void)
 static void test_prefix_boundaries(void)
 {
     uint8_t *end = (uint8_t *) VT_FF_END;
-    vt_trap_clear();
     if (selected_length(0) && (VEC_STRING_PREFIX_SOURCES & 1) && VEC_STRING_ALIGN_FIRST == 0) {
         if (VEC_STRING_PREFIX_OPS & 2) {
             string_case(8, 0, 56);
@@ -464,7 +464,6 @@ static void test_prefix_boundaries(void)
 static void test_page_crossing_destinations(void)
 {
     uint8_t *end = (uint8_t *) VT_FF_END;
-    vt_trap_clear();
     for (unsigned off = 0; off < 8; off++) {
         for (unsigned len = 0; len <= 80; len++) {
             if (!selected_length(len))
@@ -573,7 +572,6 @@ static void test_main_dispatch_edges(void)
 static void test_main_page_end(void)
 {
     uint8_t *end = (uint8_t *) VT_FF_END;
-    vt_trap_clear();
     for (unsigned len = 0; len <= 200; len += LSTEP) {
         if (!selected_length(len))
             continue;
@@ -583,8 +581,9 @@ static void test_main_page_end(void)
         VT_EQ(strlen_rvv((char *) s), len, "strlen at the page end");
         VT_EQ(strchr_rvv((char *) s, 0), s + len, "strchr NUL at the page end");
         memset(b_, 0x33, sizeof b_);
-        strcpy_rvv((char *) b_ + 8, (char *) s);
-        VT_EQ(memcmp(b_ + 8, s, len + 1), 0, "strcpy at the page end");
+        char *result = strcpy_rvv((char *) b_ + 8, (char *) s);
+        int mismatch = memcmp(b_ + 8, s, len + 1);
+        VT_TRUE(result == (char *) b_ + 8 && mismatch == 0, "strcpy at the page end and return");
         VT_EQ(b_[8 + len + 1], 0x33, "strcpy guard at the page end");
     }
     static const unsigned counts[] = {
@@ -632,5 +631,7 @@ int main(void)
     if (VEC_STRING_SECTION == 0 || VEC_STRING_SECTION == 10)
         run_section("dispatch", test_main_directed);
 
+    /* All sections are legal. Keep the count across section boundaries. */
+    VT_EQ(vt_trap_count, 0, "unexpected string trap");
     return vt_finish("vec_string_sweep");
 }

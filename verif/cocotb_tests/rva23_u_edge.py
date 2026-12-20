@@ -332,10 +332,7 @@ def check(t: Trial) -> None:
         equal(key + " config", w[5:8], (start, vl, 1 << 63 if key == "303/8" else 16))
     equal(key + " final", w[23:28], (mask, a, b, vl, start))
     equal(key + " checkpoint", t.data[224:320], snapshot(g, p, False, k))
-    after = snapshot(g, p, True, k)
-    if key == "302/3":
-        after = after[:12] + t.data[332:352] + after[32:]
-    equal(key + " final image", t.data[320:], after)
+    equal(key + " final image", t.data[320:], snapshot(g, p, True, k))
 
 
 def challenge(t: Trial) -> None:
@@ -357,6 +354,10 @@ def challenge(t: Trial) -> None:
         )
     if t.key == "300/7":
         reject(module, t, flip(t, 25, 8))
+    if t.key == "302/3":
+        # FROST preserves the seeded tail of v8 when vle32ff.v trims vl to 3.
+        for lane in range(3, 8):
+            reject(module, t, flip(t, 320 + 4 * lane), "final image")
     if t.key == "302/5":
         reject(module, t, flip(t, 7, 128))
         reject(
