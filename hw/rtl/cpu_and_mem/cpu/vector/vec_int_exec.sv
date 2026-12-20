@@ -151,11 +151,14 @@ module vec_int_exec #(
   // for mask destinations, which are tail-agnostic regardless of vta.
   logic [LaneBits-1:0] ml_beat_q, ml_first_beat_q, ml_last_beat_q;
   logic [5:0] ml_last_bit_q;
+  logic ml_same_src_q;
   logic [63:0] ml_a, ml_b, ml_old, ml_logic, ml_active, ml_merged;
   logic [15:0] ml_last;
   assign ml_last = vl_q - 16'd1;
   assign ml_a = mask2_q[64*int'(ml_beat_q)+:64];
-  assign ml_b = mask1_q[64*int'(ml_beat_q)+:64];
+  // Unwritten VRF copies can differ. Equal source addresses name one
+  // operand, so vmset and vmclr must use the same snapshot twice.
+  assign ml_b = ml_same_src_q ? ml_a : mask1_q[64*int'(ml_beat_q)+:64];
   assign ml_old = regs_q[2][64*int'(ml_beat_q)+:64];
   always_comb begin
     case (insn_q[28:26])
@@ -790,6 +793,7 @@ module vec_int_exec #(
         ml_first_beat_q <= LaneBits'(vstart_q >> 6);
         ml_last_beat_q  <= LaneBits'(ml_last >> 6);
         ml_last_bit_q   <= ml_last[5:0];
+        ml_same_src_q   <= vs1 == vs2;
         if (grp_mul_op && offset_start) begin
           rd_beat_q  <= 7'(first_g_raw) << LaneBits;
           raddr_q[0] <= vs2 + 5'(first_g_raw);

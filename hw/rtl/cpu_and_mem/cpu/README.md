@@ -1961,6 +1961,9 @@ through `vmxnor.mm` and their `vmmv`, `vmclr`, `vmset` and `vmnot` aliases) on
 64 packed mask bits per beat, and executes one element at a time for divide,
 carry and borrow, extension, fixed point,
 the mask scans (`vmsbf`, `vmsif`, `vmsof`, `viota` and `vid`) and permutations.
+When both mask sources name one register, the packed logic uses the
+`vs2` snapshot for both operands. This makes `vmset` and `vmclr` independent
+of the initial contents of the register file's read-port copies.
 The VLEN-128 `vec_int_exec_mask` formal target compares the packed mask path
 with per-bit truth tables, checking restart and tail preservation, empty
 bodies and source/destination overlap; its covers require every logical

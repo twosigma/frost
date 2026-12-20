@@ -444,6 +444,11 @@ def test_synthesis_views_follow_the_production_top_parameters() -> None:
     config = (ROOT / "asic/config.mk").read_text()
     params = " ".join(f"{name} {value}" for name, value in VIEWS["asic"].parameters)
     assert f"export VERILOG_TOP_PARAMS = {params}\n" in config
+    assert {
+        "MEM_SIZE_BYTES": "262144",
+        "MAC_CLOCKS_SHARED": "0",
+        "RAW_LOOPBACK": "0",
+    }.items() <= dict(VIEWS["asic"].parameters).items()
     assert dict(VIEWS["vector"].parameters) == {"VECTOR": "1", "VLEN": "256"}
     assert VIEWS["pa37"].defines == ("-DFROST_DDR_CAPACITY_LOG2_BYTES=37",)
 
@@ -788,7 +793,7 @@ def test_weekly_pass_has_an_independent_non_replacing_queue() -> None:
 
 
 def test_frontend_process_limits_have_measured_margin() -> None:
-    """Keep at least 2.2 times each completed representative stage measurement."""
+    """Guard hosted receipts and margins for stages without a fallback."""
     fixture = json.loads(
         (ROOT / "tests/fixtures/ci_yosys_slang_equiv_budgets.json").read_text()
     )
@@ -821,11 +826,33 @@ def test_frontend_process_limits_have_measured_margin() -> None:
         "executor_transition_sat",
         "largest_second_stage",
     } <= measurements.keys()
+    hosted_phases = {
+        "hosted_nic_conversion": "elaboration",
+        "hosted_sram_interfaces": "elaboration",
+        "hosted_native_elaboration": "elaboration",
+        "hosted_slang_elaboration": "elaboration",
+        "hosted_largest_extraction": "lowering",
+        "hosted_native_lowering": "lowering",
+        "hosted_slang_lowering": "lowering",
+        "hosted_memory_lowering": "lowering",
+        "hosted_equivalence": "equivalence",
+        "hosted_unproven_equivalence": "equivalence",
+        "hosted_word_level_sat": "proof",
+        "hosted_longest_second_stage": "second_stage",
+        "hosted_peak_memory": "second_stage",
+    }
+    for name, phase in hosted_phases.items():
+        assert name in measurements, name
+        assert measurements[name]["source"] == "complete_hosted", name
+        assert measurements[name]["phase"] == phase, name
     for name, record in measurements.items():
         seconds = record["seconds"]
         assert math.isfinite(seconds) and seconds > 0, name
         assert record["source"] in fixture["sources"], name
-        assert limits[record["phase"]] * 5 >= seconds * 11, name
+        limit = limits[record["phase"]]
+        # Both preliminary attempts pass unfinished work to the next proof on timeout.
+        if record["phase"] not in {"equivalence", "proof"}:
+            assert limit * 5 >= seconds * 11, name
         if peak := record.get("yosys_peak_mb"):
             assert peak * 1024**2 < MEMORY_LIMIT_BYTES, name
         source_meta = fixture["sources"][record["source"]]

@@ -155,6 +155,8 @@ The issue queue can replace the instruction on its last address or as its
 writes drain. Both streams must be unmasked, nonempty, start at zero and
 match in LMUL and transfer size. Aligned overlapping groups then visit
 the same slices at the same relative cycles, even if their lengths differ.
+The queue starts a dependency counter only for a streamable instruction.
+An empty body (`vstart >= vl`) leaves no pending write to delay a later stream.
 For 128-bit groups the queue requires at least seven cycles between issues
 with a dependency. The executor compares each read against the write on
 that edge and the following two writes. At extraction those values are in
