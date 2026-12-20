@@ -50,9 +50,11 @@ RV64 share, which the suite keeps under rv32i_m. The pytest entry point
 FROST_ARCH_MEM_CONFIG.
 
 The pinned CMO and A suites exercise cbo.zero and AMOs. For the separate
-cached DDR profile checks run ./scripts/frost.py cocotb rva23_cached_memory
-or append --testcase zic64b, ziccif, ziccrse, ziccamoa or za64rs to select
-one. These FROST companions do not contribute to ACT signature counts.
+cached DDR profile checks run ./scripts/frost.py cocotb rva23_cached_memory,
+which runs seven tests, or append --testcase zic64b, ziccif, ziccrse, ziccamoa
+or za64rs to select one extension matrix. Append --testcase 'test_byte_.*' for
+the two byte matrices. These FROST companions do not contribute to ACT
+signature counts.
 
 The opt-in X3 DDR privilege companion uses the rva23_priv_test cocotb
 entry point documented in sw/apps/rva23_priv_test/README.md. Its Fast
@@ -68,6 +70,7 @@ Select `vec_arch_test_v256` or `vec_arch_test_v128` in the cocotb runner.
 """
 
 import argparse
+import ast
 import importlib.util
 import json
 import os
@@ -2248,6 +2251,40 @@ def test_cached_memory_selection(cached_memory: Any) -> None:
             == len(rows)
             == suite["cases"][extension]["scenarios"]
             == count
+        )
+    # The unfiltered run is seven tests: the five matrices above and two byte
+    # matrices. The five-key cases map stays as it was; the byte matrices are
+    # recorded and counted separately.
+    byte_tests = {"test_byte_reservation_reuse": 720, "test_byte_amo_relations": 189}
+    assert suite["byte_matrices"].keys() == byte_tests.keys()
+    assert (
+        set(entry.required_cases) == {m.lower() for m in matrices} | byte_tests.keys()
+    )
+    assert len(entry.required_cases) == 7 and "seven tests" in suite["selection"]
+    assert "--testcase 'test_byte_.*'" in suite["selection"]
+    tree = ast.parse(Path(bench.__file__).read_text())
+    functions = {
+        node.name: node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)
+    }
+    for name, count in byte_tests.items():
+        test = getattr(bench, name)
+        assert test.name == name and test.module == bench.__name__
+        assert not test.skip and not test.expect_fail and not test.expect_error
+        finishes = [
+            call.args[0].value
+            for call in ast.walk(functions[name])
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "finish"
+            and call.args
+            and isinstance(call.args[0], ast.Constant)
+        ]
+        assert finishes == [count] == [suite["byte_matrices"][name]["scenarios"]]
+        assert (
+            suite["source"]
+            in requirements["Ziccrse" if "reservation" in name else "Ziccamoa"][
+                "existing"
+            ]
         )
 
 

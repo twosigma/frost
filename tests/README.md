@@ -226,7 +226,8 @@ control checks the same retirement boundary.
 ## Fast checks
 
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test`,
-`rva23_vm_test` and the [userspace programs](#rva23u64-userspace-execution)
+`rva23_vm_test`, the [userspace programs](#rva23u64-userspace-execution)
+and [`parcel_publish_16_32`](#rva23s64-system-publication)
 in both memory tiers with the declared non-H architectural
 parameters. Their exact outcomes and coverage routes are recorded in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json).
@@ -346,12 +347,13 @@ Its input word `0x9bfee1c4` must produce `0xffffffff9bfee1c4` in an XLEN consume
 | rva23_u_state | 19 | 24,632 | 600,000 | 8 |
 | rva23_u_mem | 52 | 22,504 | 800,000 | 28 |
 | rva23_u_edge | 31 | 13,432 | 1,000,000 | 9 |
+| parcel_publish_16_32 | 34 | 20,168 | 650,000 | 0 |
 
 `rva23_u_exec` checks RV64I and the 33 mandatory extensions with
 `VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, `MISALIGNED_HW=1` and
 `ENABLE_CACHED_TIER=1`. Each run uses the 64 MiB default DDR backing.
 The BRAM image boots twice across reset and DDR boots once. The watchdog
-allows 500,000 cycles per boot. The sole `FROST_RVA23_SLICE` value is
+allows 500,000 cycles per boot. Its sole `FROST_RVA23_SLICE` value is
 `0` (default). It selects all families and their protection controls.
 
 ```bash
@@ -451,6 +453,127 @@ It requires 34 unique rows and a C checksum per compiler, optimization
 and link form. Missing advertisement, denied access,
 unexpected signals or missing loader evidence leave Linux qualification
 open. Bare-metal success alone cannot establish Linux process behavior.
+
+### RVA23S64 system publication
+
+`parcel_publish_16_32` runs in the same CI selection, memory tiers, reset
+schedule and 64 MiB default DDR backing as the userspace programs, and its
+signature is in the table above. Its machine-mode driver enters S and U
+probes and records one trap-log entry per phase.
+[`rva23_publish.py`](../verif/cocotb_tests/rva23_publish.py) derives every
+result word and the retirement order without using the program's own count.
+There are no Spike rows for this program; the independent checker is its
+only reference.
+Zifencei and Svpbmt are its primary requirements. Ziccif, Zic64b, Zicbom,
+Zicboz and Zicbop keep their earlier evidence and gain only the intersecting
+publication and no-side-effect witnesses. The `system_companions` entry in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) records
+the routes, roles, slices, negative controls and remaining gaps.
+
+Slice 0 covers:
+
+- An aligned halfword at offsets 30 and 4094 and an aligned word at offsets 32
+  and 4092 of the last page of the backing and of an interior page. Each site
+  is called three times. One aligned store through a writable alias, then a
+  fence and a local `FENCE.I`, replaces the code before the second call. A
+  coherent DMA copy from an aligned staging line replaces it before the
+  third. Every call must land on its own pad exactly once, and the link
+  register, the replaced block, its guard block and the staged image must
+  match the host model.
+- A two-parcel instruction across two pages. With execute permission removed
+  from the second page the fetch must page-fault with the trap value at the
+  second parcel and the exception PC on the first page. After the permission
+  is restored the retry must succeed once.
+- Clean, flush, invalidate and zero on a page-end block and an interior
+  block. The hart's readback, the coherent copy, a read through a
+  non-cacheable alias and both neighbouring blocks are compared against the
+  dirty and baseline patterns. The alias read enters through the coherent
+  ingress, so it agrees with the coherent views after every operation,
+  including the zeros after `CBO.ZERO`. Raw write-back to the backing memory is
+  checked by `rva23_parcel_edges`, whose block operations compare that memory
+  byte for byte.
+- One translated address changed from PMA through NC and IO and back, and
+  through IO and NC and back, on a 4 KiB leaf, with each view compared with
+  a host byte model and the physical copy. A load with PBMT disabled, a
+  reserved PBMT value, an AMO on NC memory and an LR on IO memory must trap
+  with causes 13, 13, 7 and 5 and leave memory unchanged.
+- A U-mode doorbell in coherent RAM. Eight payload stores precede
+  `fence o,o` and the flag store with `FIOM` set in `senvcfg` only, in
+  neither CSR and in `menvcfg` only. The hart's view and the coherent DMA
+  copy must never show a new flag with an old payload.
+- PREFETCH.I, PREFETCH.R and PREFETCH.W on valid and revoked mappings, and
+  PREFETCH.W on a dirty block, must retire without a trap.
+
+`FROST_RVA23_SLICE` selects the program's slice when the image is built and
+when the log is parsed. CI uses only slice 0, and no registry entry or
+workflow sets another value. Slices 1 to 3 are manual runs on the DDR tier
+(`FROST_RVA23_SLICE=n` with `FROST_COCOTB_MEM_CONFIG=ddr`) that need their own
+images and are not budgeted in CI.
+
+- Slice 1 runs clean, flush, invalidate and zero at block offsets 0, 31, 32
+  and 63 from U mode and from S mode with `SUM` set (32 trials). Nine more
+  trials clear CBZE, CBCFE and CBIE one at a time in three settings: in
+  `senvcfg` for U mode while `menvcfg` grants, in `menvcfg` for S mode, and in
+  `menvcfg` for U mode while `senvcfg` still grants. Each must raise an illegal
+  instruction at the operation, with the instruction word as the trap value, and
+  leave the dirty block unchanged (41 trials in all).
+- Slice 2 runs the PMA, NC, IO, PMA, PMA, IO, NC, PMA cycle on a 2 MiB leaf at
+  the middle level and on a 1 GiB leaf at the root (16 trials). A warm
+  permission change is not covered.
+- Slice 3 starts the DMA engine from S mode (group 430) and again from U mode
+  (group 431) behind `fence w,o` and `fence i,r` with both FIOM bits clear,
+  behind `fence w,w` and `fence r,r` with `menvcfg.FIOM` set, behind the same
+  memory-only fences with only `senvcfg.FIOM` set, and behind `fence iorw,iorw`
+  on both sides (4 variants in each mode, 8 trials). Only U mode applies
+  `senvcfg.FIOM`, so from S mode that variant acts as a control. The copy must
+  equal the dirty block and the completion fence must retire after the engine
+  reports done. Memory-only fences with both FIOM bits clear are not exercised.
+
+```bash
+./scripts/frost.py cocotb parcel_publish_16_32
+FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb parcel_publish_16_32
+FROST_RVA23_SLICE=1 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb parcel_publish_16_32
+./scripts/frost.py run python3 -m pytest tests/test_rva23_publish.py tests/test_rva23_events.py
+```
+
+Two benches stay outside ordinary CI and each runs one named test:
+
+- `./scripts/frost.py cocotb rva23_parcel_edges` runs on `cpu_top` with the
+  integration bench's sparse AXI memory. It replaces parcels and operates on
+  cache blocks from M mode at the first and last bytes of the 1 GiB cached
+  aperture and compares the backing memory byte for byte after each block
+  operation: clean and flush write back, while invalidate and zero leave the old
+  bytes until a later write-back. It also checks a coherent RAM peer for the
+  doorbell order. The default selection is bounded.
+  `FROST_RVA23_EDGES_FULL=1` selects 38 pages with 988 parcel races and 50
+  blocks with 800 block operations. Races in which the writer missed the fetch
+  window are binned and reported separately.
+- `./scripts/frost.py cocotb rva23_alias_device` runs one S-mode program on
+  `platform_top` with external DDR. A dirty cached store followed by an NC
+  alias read of the same line must return the stored doubleword. Two cold alias
+  reads, one NC and one IO, are held at the DDR slave while a machine timer
+  interrupt fires. Each read must retire once, the IO read must reach DDR once,
+  and the summary line states whether the interrupt landed before the request,
+  inside the window or after the response. The DMA engine then copies the dirtied
+  line while its START store waits behind the held IO read. START must be
+  written once, after the response, only the polled status may move from BUSY to
+  DONE, and the copied bytes must equal the ordered memory image.
+
+These checks sample the physical aperture. They do not cover multi-hart
+ordering, Linux or firmware publication, an unbounded fair-service proof, a
+warm permission change on large leaves or alias-window devices beyond the one
+DMA leg. This core drains its fences strongly, so the tests show that nothing
+breaks, not that a fence was needed. It stores FIOM without using it, so only
+the stored value and the ordering safety are checked. The program observes
+coherent views only. Raw DDR write-back by clean and flush, and the old bytes
+that `CBO.ZERO` leaves in the backing memory until write-back (implementation
+behavior), are seen only by `rva23_parcel_edges`, from M mode. The DMA start and
+the FIOM doorbell checks observe the completed producer, not store visibility at
+the moment of the start or of the flag. IO and NC scalar accesses are not told
+apart by their words alone; the alias bench checks that the IO read reaches DDR
+once. Publication always drains with a full fence before `FENCE.I`, so there is
+no `FENCE.I`-only variant, and a split instruction is not replaced after it has
+already executed. Spike has no model of the DMA engine or PBMT aliases.
 
 ### Strict SystemVerilog elaboration
 

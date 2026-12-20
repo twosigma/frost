@@ -6654,7 +6654,7 @@ async def test_real_program(dut: Any) -> None:
         image = rva23_common.Image(program_elf_path(app_name))
         suite_id = rva23_common.SUITES[app_name]
         suite = rva23_common.program(app_name)
-        image.check_map(suite_id)
+        image.check_map(suite_id, int(os.getenv("FROST_RVA23_SLICE", "0")))
         rva23_order.check_boot(image, app_name, tier)
         assert image.pc["u_begin"] == _load_symbol_address("u_begin", app_name)
         suite.audit(image)
@@ -6949,7 +6949,7 @@ async def test_real_program(dut: Any) -> None:
                             await profile_watch.join()
                     await RisingEdge(dut.i_clk)
             if profile_watch is not None:
-                context = f"boot={run_number} slice=0 seed={os.getenv('FROST_RANDOM_START_SEED')} DDR={os.getenv('FROST_DDR_MODEL_SEED')}"
+                context = f"boot={run_number} slice={os.getenv('FROST_RVA23_SLICE', '0')} seed={os.getenv('FROST_RANDOM_START_SEED')} DDR={os.getenv('FROST_DDR_MODEL_SEED')}"
                 try:
                     if isinstance(profile_watch, rva23_order.OrderedMonitor):
                         summary = profile_watch.verify()

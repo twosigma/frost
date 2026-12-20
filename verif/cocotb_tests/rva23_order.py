@@ -58,7 +58,7 @@ def provenance(suite: Any) -> dict[str, Any]:
     from importlib.metadata import version
     from .rva23_plan import selection
 
-    name = suite.__name__.split(".")[-1]
+    name = getattr(suite, "APP", suite.__name__.split(".")[-1])
     root = Path(__file__).resolve().parents[2]
     apps_dir = root / "sw" / "apps"
     common = apps_dir / "rva23_u_exec"
@@ -77,7 +77,7 @@ def provenance(suite: Any) -> dict[str, Any]:
     files.update(
         Path(__file__).with_name(n + ".py")
         for n in (
-            name,
+            suite.__name__.split(".")[-1],
             "rva23_common",
             "rva23_order",
             "rva23_plan",
@@ -432,7 +432,7 @@ def verify(
     challenge: bool = True,
 ) -> dict[str, bytes]:
     """Cross-check a boot, challenge raw ordering and revalidate untouched records."""
-    payloads = parse(raw, suite.NUMBER, 0, suite.LAYOUT)
+    payloads = parse(raw, suite.NUMBER, getattr(suite, "SLICE", 0), suite.LAYOUT)
     trials = decode(rows, pc, suite.LAYOUT, payloads, soc)
     for t in trials:
         try:
@@ -608,7 +608,7 @@ class OrderedMonitor(Monitor):
                     .split(b"\0")
                 ],
                 suite=self.suite.NUMBER,
-                slice=0,
+                slice=getattr(self.suite, "SLICE", 0),
                 run=run,
                 tier=self.tier,
                 boot=self.boot,

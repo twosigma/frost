@@ -75,7 +75,7 @@ def linked(suite: Any, tmp_path: Path) -> None:
     """Audit both complete linked layouts with the pinned compiler."""
     if not shutil.which("riscv64-linux-gcc") and not os.environ.get("CI"):
         pytest.skip("requires the pinned cross compiler")
-    name = suite.__name__.split(".")[-1]
+    name = getattr(suite, "APP", suite.__name__.split(".")[-1])
     for folder in ("common", "lib"):
         (tmp_path / folder).symlink_to(ref.ROOT / "sw" / folder)
     for key in wire.SUITES:

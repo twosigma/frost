@@ -403,6 +403,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | rva23_u_edge/ | Trap and restart checks bind original parcels, split fetch, vector page repair, fault-only-first and a partial strided-load timer retry. |
 | rva23_u_mem/ | Split scalar and vector accesses, atomic ordering, cache policy, coherent COPY and FILL and two fenced code publications use one ordered trap log. |
 | rva23_u_state/ | Three U contexts must preserve register files across traps, with exact FS, VS and tagged-address controls. |
+| parcel_publish_16_32/ | Aligned halfword and word code publication at page ends, same-address PBMT PMA, NC and IO changes, cache-block ownership and a fenced RAM doorbell use one ordered trap log. `FROST_RVA23_SLICE` selects slice 0 (default, used by CI) or the manual DDR-only slices 1 to 3. The [cocotb checker](../verif/cocotb_tests/rva23_publish.py) verifies the per-boot signature. |
 | `rva23_vm_test/` | RVA23 Svade A/D matrix for S/U loads, stores and fetches, exact Sstvala page faults, and Ssccptr/Svinval ordered data/instruction remaps at all three Sv39 levels |
 | `vm_retry_test/` | X3 DDR Svade repair and retry, coherent walks, scoped Svinval, Svvptc, Svpbmt aliases and S/U pointer masking with vector restart. The [cocotb signature check](../verif/cocotb_tests/vm_signature.py) is required for a verdict. |
 | `amo_irq_torture/` | Checks every cached-DDR AMO counter and padding word under timer interrupts. Cocotb checks each returned value and requires a timer trap deferred by an unfinished AMO |
