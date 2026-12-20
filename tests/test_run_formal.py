@@ -5673,7 +5673,7 @@ SBY_TASKS = [
     ("install_bmc", "Returned and installed bytes for load, LR, AMO and SC witnesses."),
     (
         "owned_prove",
-        "Unbounded read, local and owed-twin ownership on the combined grant model.",
+        "Prove read, local and owed-twin ownership through write retirement.",
     ),
     (
         "snapshot_prove",
@@ -20712,7 +20712,9 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         assert not any(line.startswith("cutpoint ") for line in script), task
         l1d_read = next(line for line in script if line.endswith("coherence_l1d.sv"))
         assert "-D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF" in l1d_read
-        assert (records_define in l1d_read) == (task == "records_prove")
+        assert (records_define in l1d_read) == (
+            task in {"records_prove", "owned_prove"}
+        )
         assert (owned_define in l1d_read) == (task == "owned_prove" + suffix)
         assert all("COVER" not in line for line in script if line.startswith("read"))
         if task in proofs:
@@ -20751,7 +20753,7 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         if token.startswith("c:")
     }
     stages = {
-        "owned_prove": ("8", 58 if suffix else 93, []),
+        "owned_prove": ("8", 58 if suffix else 91, []),
         "match_prove": ("2", 1, []),
         "snapshot_prove": (
             "5",
@@ -20859,10 +20861,12 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
             elif task == "owned_prove":
                 expected = owned_kept | {
                     "c:*p_gl_pair_*",
+                    "c:p_gl_amo_latched_kind",
+                    "c:p_gl_read_acquire_atomic_kind",
                     *(f"c:p_snap_store_distinct_{n}" for n in (0, 1, 2, 3, 4, 5, 7)),
                     *(f"c:p_snap_local_cons_{n}" for n in range(3)),
-                    *(f"c:p_snap_ep_meta_{n}" for n in (0, 1, 3, 5, 6)),
-                    "c:p_snap_line_grant_held",
+                    "c:p_snap_ep_meta_0",
+                    "c:p_snap_ep_meta_3",
                     "c:p_gl_freeze_op",
                     "c:p_snap_line_look",
                     "c:p_snap_line_look_twin",
