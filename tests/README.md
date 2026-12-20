@@ -1163,6 +1163,12 @@ configurations also return two grants back to back. They check a different-set
 lookup during write retirement, same-set blocking, reset on the commit edge
 and exactly one response per surviving read while C and U are delayed.
 
+The local `coherence_l1d_overlap_races` bench uses four endpoints and
+`WRITE_OVERLAP=1`. It checks load ordering across a store, dirty probe replies
+at three write stages, grant errors and write-back credit, hit-port and
+`cbo.zero` interlocks, and reset during a read or store handoff. Run it with
+`./scripts/frost.py cocotb coherence_l1d_overlap_races`.
+
 `perf_csr_half` drives dispatch independently of CSR commit to check HPM3
 when it switches from disabled or dispatch to L1I access. With L1I idle,
 both the early and later counter reads must stay at zero. The control
@@ -2230,6 +2236,14 @@ and responses land before, on, and after invalidation across 4 KiB pages, 2 MiB
 superpages, and page-crossing instruction fetches whose second page changes,
 while plain branch recovery with no mapping change retains its clean fill.
 
+Unit Tests H runs `cpu_top_misaligned_no_assist` and
+`cpu_top_misaligned_assist` with hardware assistance disabled and enabled,
+respectively. Each checks `mcause`, `mepc` and `mtval` for misaligned
+`lw`, `sw`, `lr.w`, `sc.w` and `amoswap.w`. An unmapped physical address
+raises an access fault in Bare mode and through a read-write Sv39 mapping.
+An execute-only Sv39 mapping must raise a page fault first. The bench
+also checks that no transaction reaches the unmapped address.
+
 Run the standalone Sv39 physical address map checks with
 `./scripts/frost.py run bash -ec 'cd tests && make clean && pytest -v test_pmap.py'`.
 This opt-in matrix runs `cpu_top_pmap_32`, `cpu_top_pmap_55` and
@@ -3015,7 +3029,9 @@ one-beat returns, mask and seed dependencies and a flush while retired
 writes drain. Crypto programs compare issue and write cycles for two operand
 sets, exercising independent and dependent streams, all three vector source
 ports, a scalar key inside an earlier destination, memory and integer
-dependencies, and flush during writeback.
+dependencies, and flush during writeback. A carry-less multiply stream
+checks that an empty body at zero length or at `vstart == vl` leaves no
+dependency while a real producer enforces the ten-cycle separation.
 An older load feeding a multiply retains its base across a
 younger branch redirect but reads it again on a configuration change.
 
@@ -3894,6 +3910,12 @@ operands. For nonempty bodies, completion cycles must equal the number of
 body beats plus a fixed overhead. Bits before `vstart` and tail bits are
 retained. Keeping tail bits is permitted under the mask destination's
 always-tail-agnostic policy, regardless of `vta`.
+
+`first_mask_logic` runs before any register initialization. It checks
+the active byte of `vmset.m v0` and full-length equal-source operations
+on separate unwritten registers. Each must finish in four cycles plus one
+cycle per 64-bit beat. To replay with a fixed power-up state,
+run `FROST_RANDOM_START_SEED=12345 ./scripts/frost.py cocotb vec_integer_exec_v256 --testcase first_mask_logic`.
 
 `vec_mask_unit` and `vec_red_unit` compare running results with scalar
 models. `mask_unit_reset_midstream` and `red_unit_reset_midstream` insert
@@ -4995,8 +5017,9 @@ registered PC outputs. The PD comparison reads those same packet and restore
 assertions from `predictor_fetch_contract.sv` and uses them as input assumptions.
 The `vec_int_exec_mask` target checks the production executor's packed mask
 logical instructions at VLEN 128 against independent bit truth tables. Its
-depth-12 BMC includes restart and empty-body cases, tail preservation and
-arbitrary register overlap; 24 covers require all eight operations and four
+depth-12 BMC includes restart and empty-body cases, tail preservation,
+arbitrary register overlap and independent read copies for equal sources.
+The 24 covers require all eight operations and four
 aliases, a positive restart and a partial beat to complete. Both tasks run in
 the `test-formal` matrix of `.github/workflows/ci.yml`, with allowances and
 parallel budgets checked against `tests/fixtures/ci_formal_budgets/` (see the
@@ -5014,7 +5037,10 @@ Each CI target and task pair is a separate pytest case. Select
 `LOCAL_FORMAL_TARGETS` or a CI target's extra `local_tasks` with `--target`.
 For example, `./scripts/frost.py formal --target coherence_l1d_overlap`
 runs all six tasks. CI runs only `overlap_array_prove` and `overlap_l1d_prove`
-on Coherence L1D stream proofs. Fast checks compare all tasks with the SBY files.
+on Coherence L1D stream proofs. That job also runs both proofs and both covers
+for `coherence_l1d_local_overlap`, which checks write completion and owner
+handoffs with independent update readiness in one-way and four-way caches.
+Fast checks compare all tasks with the SBY files.
 Selecting no matching task is an error.
 Fast checks require disjoint, exhaustive placement of CI cases across the `test-formal`
 matrix in `.github/workflows/ci.yml` and enforce at least 2.2 times the
@@ -6348,8 +6374,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 559 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 12 in F, six in G and 38 in H. A includes `debug_conformance`,
+The eight jobs run 561 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G and 40 in H. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6387,17 +6413,19 @@ Clean standard and full coverage runs of `uart_rx_backpressure` took
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
 The plan for A totals 9,785 seconds.
 
-Unit Tests H runs 38 benches with three workers. The 11.5 GB memory
-budget schedules the 10 GB vector store bench alone. The lighter direct
-cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
-each total 4,925 seconds including setup and coverage uploads. The table
-shows clean BRAM measurements and allowances. The new direct case
-allowances round up 2.2 times the longer of the standard and full
-coverage runs.
+Unit Tests H runs 40 benches with three workers. The 11.5 GB memory
+budget schedules the 10 GB vector store bench alone and prevents the two
+misaligned access benches from running together. The ordinary and toggle
+plans each total 7,053 seconds including setup and coverage uploads.
+The table shows clean BRAM measurements. Allowances round up 2.2 times
+the longest measured run for each bench. The two misaligned access
+benches use full coverage measurements only.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `cpu_top_vector_store_routes` | 279.12 | 1,046.36 | 8.37 | 2,302 | 10.0 |
+| `cpu_top_misaligned_no_assist` | — | 508.98 | 8.26 | 1,120 | 8.5 |
+| `cpu_top_misaligned_assist` | — | 554.62 | 7.95 | 1,221 | 8.1 |
 | `coherence_home_store_progress` | 88.71 | 223.59 | 2.87 | 492 | 3.5 |
 | `cache_dma_peer` | 36.07 | 58.69 | 1.16 | 130 | 1.6 |
 | `frost_cache_sequences_32` | 43.65 | 85.06 | 1.52 | 188 | 1.6 |

@@ -47,10 +47,6 @@ LOCAL = {
         "cpu_top_pmap_56",
         "platform_fetch_tier_span",
     ],
-    "Misaligned exception priority with and without hardware assistance": [
-        "cpu_top_misaligned_assist",
-        "cpu_top_misaligned_no_assist",
-    ],
     "Full-visibility fetch probes at intermediate DDR capacities": [
         "fetch_prefetch_physical_limit_carry",
         "fetch_prefetch_physical_limit_carry_4g",
@@ -59,6 +55,9 @@ LOCAL = {
         "vcu118_boot_chain",
         "vcu118_boot_sram",
         "vcu118_boot_sram_async",
+    ],
+    "Directed L1D write overlap and cancellation races": [
+        "coherence_l1d_overlap_races",
     ],
     "Directed X3 cached-memory profile checks with coherent DMA": [
         "rva23_cached_memory"
@@ -237,6 +236,23 @@ def test_debug_program_buffer_uses_one_job_local_model(toggle: bool) -> None:
     assert config_for(TEST_REGISTRY["debug_test"], {}) == config_for(
         TEST_REGISTRY["debug_fence_test"], {}
     )
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_misaligned_exception_owners(toggle: bool) -> None:
+    """Exercise both hardware assist settings once in the covered BRAM job."""
+    cases = {"cpu_top_misaligned_no_assist": 0, "cpu_top_misaligned_assist": 1}
+    owners = [
+        (name, row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        for name in registry_tests(row)
+        if name in cases
+    ]
+    assert sorted(owners) == [
+        (name, "bram", "Unit Tests H", ["bram"]) for name in sorted(cases)
+    ]
+    for name, assist in cases.items():
+        assert f"-GMISALIGNED_HW={assist}" in TEST_REGISTRY[name].verilator_extra_args
 
 
 @pytest.mark.parametrize("toggle", [False, True])

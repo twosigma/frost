@@ -419,6 +419,53 @@ async def reset_engine(dut: Any, cycles: int = 3) -> None:
     dut.i_rst.value = 0
 
 
+# Engine reset leaves the VRF intact. Run before any test loads registers.
+@cocotb.test(stage=-1)
+async def first_mask_logic(dut: Any) -> None:
+    """Check mask operations whose result is constant for equal sources."""
+    vlen = len(dut.i_xw_data)
+    await reset_engine(dut)
+    dut.i_vstart.value = 0
+    # Use a fresh source each time. Only the active byte of vmset is defined.
+    for name, f6, vd, vs, ones in (
+        ("vmset", 0x1F, 0, 0, True),
+        ("vmclr", 0x1B, 1, 1, False),
+        ("vmandn", 0x18, 2, 3, False),
+        ("vmorn", 0x1C, 4, 5, True),
+        ("vmxnor", 0x1F, 6, 7, True),
+        ("vmxor", 0x1B, 8, 9, False),
+    ):
+        # e32,m1 for vmset (m2 at VLEN 128). Exercise every beat at e8,m8.
+        if name == "vmset":
+            sew, lmul, vl = 2, int(vlen == 128), 8
+        else:
+            sew, lmul, vl = 0, 3, vlen
+        dut.i_vsew.value = sew
+        dut.i_vlmul.value = lmul
+        dut.i_vl.value = vl
+        dut.i_insn.value = (
+            f6 << 26 | 1 << 25 | vs << 20 | vs << 15 | 2 << 12 | vd << 7 | 0x57
+        )
+        dut.i_xr_addr.value = vd
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        # Four setup and drain cycles plus one cycle per mask beat.
+        for _ in range(4 + (vl + 63) // 64):
+            assert not dut.o_idle.value and not dut.o_unsupported.value, name
+            await FallingEdge(dut.i_clk)
+        assert dut.o_idle.value, name
+        # The registered read port sees the last write on the following edge.
+        await FallingEdge(dut.i_clk)
+        active = (1 << vl) - 1
+        got = int(dut.o_xr_data.value) & active
+        expected = active if ones else 0
+        assert got == expected, (
+            f"{name} v{vd} from v{vs} vl={vl} got {got:#x} expected {expected:#x} "
+            f"FROST_RANDOM_START_SEED={os.getenv('FROST_RANDOM_START_SEED')}"
+        )
+
+
 @cocotb.test()
 async def whole_register_bursts(dut: Any) -> None:
     """Check the effective length, first byte, reservations and consecutive writes."""

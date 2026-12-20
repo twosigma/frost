@@ -5237,7 +5237,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_engine",
             description=(
                 "Integer, fixed-point ties and saturation, masked register aliases, permutation results, packed mask logic "
-                "with overlap and vstart boundaries, whole-register bursts, mixed-width groups "
+                "with first reads, overlap and vstart boundaries, whole-register bursts, mixed-width groups "
                 "and continuous multiply, MAC, packed dot and reduction beats with byte enables "
                 "and Zvkt operand-independent latency"
             ),
@@ -5413,7 +5413,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
                 f"reordered line-client responses, whole moves, mixed-width chains, "
-                f"continuous integer issue, short reductions, crypto forwarding and key dependencies, retired writes across flush, "
+                f"continuous integer issue, short reductions, crypto forwarding, "
+                f"empty crypto instructions, key dependencies, retired writes across flush, "
                 f"load preparation across a younger redirect, "
                 f"masked reductions and viota beside memory, "
                 f"FP CSR ownership across posted stores "
@@ -6135,6 +6136,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_coherence_read_stream",
         hdl_toplevel_module="coherence_read_stream",
         description="Three-miss stream confirmation, isolated record pairs, bounded look-ahead and cancellation at page replacement",
+    ),
+    "coherence_l1d_overlap_races": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_BYTES=512",
+            "-GMISSES=4",
+            "-GSTREAM_PREFETCH=1",
+            "-GWRITE_OVERLAP=1",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_overlap_races",
+        hdl_toplevel_module="coherence_l1d",
+        include_in_pytest=False,
+        description="L1D write retirement races with reads, probes, grants, cbo.zero, backpressure and reset",
     ),
     "coherence_l1d_grant_pressure": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GCACHE_BYTES=4096", "-GMISSES=4"),
@@ -8137,7 +8151,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.integration.test_cpu_top_misaligned_causes",
         hdl_toplevel_module="cpu_top",
         description="Bare and Sv39 misaligned exception causes without hardware assist",
-        include_in_pytest=False,
+        include_in_pytest=True,
+        unit_shard="h",
         verilator_extra_args=(
             "--assert",
             "-GMISALIGNED_HW=0",
@@ -8152,7 +8167,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.integration.test_cpu_top_misaligned_causes",
         hdl_toplevel_module="cpu_top",
         description="Bare and Sv39 misaligned exception causes with hardware assist",
-        include_in_pytest=False,
+        include_in_pytest=True,
+        unit_shard="h",
         verilator_extra_args=(
             "--assert",
             "-GMISALIGNED_HW=1",
