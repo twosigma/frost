@@ -3258,6 +3258,10 @@ static void special_cases(void)
     VT_CSR_WRITE(vstart, 1);
     ILLEGAL(OPV(0, 1, 8, 24, 5, 16));
     VT_EQ(vt_trap_vstart, 1, "scalar FP arithmetic nonzero vstart is reserved");
+    /* The rounding probes reuse v8. Distinguish the signaling NaN at
+     * element zero from +1.0f at the incoming restart index. */
+    setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+    splat(8, 0x3f8000007f800001ull);
     setvl(0, 16);
     VT_CSR_WRITE(vstart, 1);
     __asm__ volatile(".word %1\nfmv.x.d %0,f11"
