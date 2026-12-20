@@ -19,7 +19,7 @@ import json
 import math
 from pathlib import Path
 import re
-from typing import TypedDict
+from typing import Any, TypedDict
 
 X3_NETLIST_CONFIG_NAME = "netlist_config.json"
 X3_BASE_CLOCK = 322265625
@@ -132,22 +132,45 @@ def timing_met(summary: TimingSummary) -> bool:
     )
 
 
-def is_reference_x3_netlist(main_work: Path) -> bool:
-    """Return whether the options recorded at synthesis describe a full-rate X3 build.
+def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
+    """Validate synthesis settings and fill optional defaults in memory only."""
+    config = json.loads((main_work / X3_NETLIST_CONFIG_NAME).read_text())
+    if not isinstance(config, dict):
+        raise ValueError(f"{X3_NETLIST_CONFIG_NAME} must be a JSON object")
+    if config.get("schema") != "x3_netlist_config_v5":
+        raise ValueError("unsupported X3 netlist configuration schema")
+    config.setdefault("normal_fetch_lines", 256)
+    config.setdefault("perf_counters", 0)
+    config.setdefault("debug_ila", False)
+    for key in (
+        "cpu_base_clock_hz",
+        "cpu_clock_div",
+        "ddr_capacity_log2_bytes",
+        "normal_fetch_lines",
+        "perf_counters",
+    ):
+        if type(config.get(key)) is not int:
+            raise ValueError(f"X3 netlist configuration requires an integer {key}")
+    if config["perf_counters"] not in (0, 1):
+        raise ValueError("X3 perf_counters must be 0 or 1")
+    if not isinstance(config["debug_ila"], bool):
+        raise ValueError("X3 debug_ila must be a boolean")
+    return config
 
-    Resumed runs rely on this record rather than on their own default options.
-    """
+
+def is_reference_x3_netlist(main_work: Path) -> bool:
+    """Only a default X3 build without probes or counters is a reference."""
     try:
-        config = json.loads((main_work / X3_NETLIST_CONFIG_NAME).read_text())
+        config = read_x3_netlist_config(main_work)
     except (OSError, ValueError):
         return False
     return (
-        isinstance(config, dict)
-        and config.get("schema") == "x3_netlist_config_v5"
-        and config.get("cpu_base_clock_hz") == X3_BASE_CLOCK
-        and config.get("cpu_clock_div") == 1
-        and config.get("ddr_capacity_log2_bytes") == 30
-        and config.get("normal_fetch_lines", 256) == 256
+        config["cpu_base_clock_hz"] == X3_BASE_CLOCK
+        and config["cpu_clock_div"] == 1
+        and config["ddr_capacity_log2_bytes"] == 30
+        and config["normal_fetch_lines"] == 256
+        and config["perf_counters"] == 0
+        and not config["debug_ila"]
     )
 
 
