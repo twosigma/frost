@@ -157,14 +157,16 @@ In the FROST image, run
 kernel on QEMU with a test module. It maps a valid RAM request to an
 unbacked physical page to fault the actual AMO, checks the worker's next
 request and the debugfs error, and races successful scrubs with a writer.
-QEMU exercises the access fault common to both DDR error responses.
+The test also issues `cbo.clean` on an unmapped virtual address to exercise
+its exception table entry. QEMU checks translation for this instruction
+without requiring a bus transaction.
 
 The simulation program `sw/apps/ecc_scrub_test` runs from BRAM and tests the
 writeback mechanism. The DDR model returns SLVERR on writes of its test line,
 `AXI_WR_ERRS` counts those writes, and a failed writeback stops the CPU. A
 clean read followed by eviction produces no write. Eight AMO no-ops preserve
-the data and produce exactly one write after `fence.i` and L2 eviction, which
-the bench checks at the fatal stop. Run it with
+the data and leave the line dirty. The following `cbo.clean` forces exactly
+one write without eviction, which the bench checks at the fatal stop. Run it with
 `./scripts/frost.py cocotb ecc_scrub_test`.
 
 ## In the FROST test initramfs and the hardware regression

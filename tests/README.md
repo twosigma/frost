@@ -5656,8 +5656,9 @@ requires a separate savable build and an extra live CoreMark run. The native
 CI job checks the portable runner with `--ci`. The
 [Linux stress suite](test_linux_stress.py) boots one-hart QEMU guests from
 a locally built Buildroot image to check perf counters and vector context.
-`test_scrub_recovers_from_amo_access_fault` builds the scrub test module
-and boots the pinned RISC-V kernel under QEMU.
+`test_scrub_recovers_from_amo_access_fault` boots the pinned RISC-V kernel
+under QEMU with Zicbom and checks AMO access faults, a cache-clean page
+fault and concurrent scrubbing.
 
 The Physical address aperture jobs in regular CI exercise 1, 64 and
 128 GiB. Enable `pa_width_sweep` when dispatching regular CI to add ten

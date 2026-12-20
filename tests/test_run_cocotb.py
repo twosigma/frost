@@ -3239,8 +3239,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ecc_scrub_test",
         nic_mac_clocks=False,
         description=(
-            "Eight AMO no-ops preserve a line and cause exactly one DDR writeback; "
-            "a clean read causes none"
+            "Eight AMO no-ops preserve a line, then cbo.clean forces exactly "
+            "one DDR writeback without eviction"
         ),
         extra_env=(("COCOTB_PLUSARGS", "+axi_error_check=0 +axi_wr_error_addr=0"),),
     ),

@@ -432,7 +432,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `dma_torture/` | DMA test engine against the CPU caches, including visibility, overlapping copy order, atomics and evictions racing engine writes, completion interrupts, restart without ACK, abort and reuse |
 | `drain_trapframe_test/` | Trap-frame stores to DDR must survive the L1D evicting their line during a timer interrupt |
 | `dram_timing/` | DDR pointer chases, row hits and conflicts, per-hop timing samples and bank parallelism. |
-| `ecc_scrub_test/` | In simulation, eight atomic no-op writes preserve a patterned line and cause exactly one DDR writeback after eviction; a clean read causes none |
+| `ecc_scrub_test/` | In simulation, eight atomic no-op writes preserve a patterned line. A subsequent `cbo.clean` forces one DDR writeback without eviction. Evicting a clean line writes nothing. |
 | `fencei_bench/` | `fence.i` and refetch cost for JIT-style code generation in cached DDR |
 | `fencei_jit_bench/` | `fence.i` and refetch cost in a JIT-style write, `fence.i` and call loop: patch size sweep, straight-line and one-line-per-hop layouts, and a small patch inside a hot unmodified region |
 | `fetch_align_probe/` | Cycles of an 8 KiB straight-line stream of independent 32-bit operations from cached DDR and the executable text region (low BRAM in the default link), entered at word 0, word 1, word 7 and halfwords 28 and 30 of a 32-byte line. Both runs check four sums, retired instructions and minimum cycles. With `-DFETCH_ALIGN_LIMITS` (in CI) each cached entry must run within 1/16 + 48 cycles of the even entry |
