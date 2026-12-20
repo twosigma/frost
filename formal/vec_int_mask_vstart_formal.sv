@@ -17,10 +17,14 @@
 // Two mask instructions with no reset in between. The scan and ID cases
 // prime their own state. The other cases prime iota with two set bits.
 module vec_int_mask_vstart_formal (
-    input logic clk
+    input logic clk,
+    input logic [2:0] variant
 );
-  (* anyconst *) logic [2:0] variant;
   logic [7:0] cycle = 0;
+  // Hold the symbolic transaction across all phases, including retirement.
+  // read_slang leaves undriven anyconst wires free to change each cycle.
+  always @(posedge clk) if (cycle != 0) assume ($stable(variant));
+
   logic [1:0] completed;
   logic running;
   logic [3:0] writes, returns;

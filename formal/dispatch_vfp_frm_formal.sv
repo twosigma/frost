@@ -22,16 +22,23 @@ module dispatch_vfp_frm_formal #(
     parameter bit Queued = 1,
     parameter bit Registered = 1
 ) (
-    input logic clk
+    input logic clk,
+    input logic [31:0] bits,
+    input logic [2:0] frm,
+    input logic [1:0] width,
+    input logic [3:0] test_id,
+    input logic [7:0] restart,
+    input logic scalar_mode,
+    dyn
 );
   import riscv_pkg::*;
-  (* anyconst *)logic [31:0] bits;
-  (* anyconst *)logic [ 2:0] frm;
-  (* anyconst *)logic [ 1:0] width;
-  (* anyconst *)logic [ 3:0] test_id;
-  (* anyconst *)logic [ 7:0] restart;
-  (* anyconst *) logic scalar_mode, dyn;
   logic [3:0] cycle = 0;
+  // Hold the symbolic transaction across all phases, including retirement.
+  // read_slang leaves undriven anyconst wires free to change each cycle.
+  always @(posedge clk)
+    if (cycle != 0)
+      assume ($stable({bits, frm, width, test_id, restart, scalar_mode, dyn}));
+
   wire rst = cycle == 0;
   wire issue = cycle == 2;
   wire scalar = Rounding && scalar_mode;

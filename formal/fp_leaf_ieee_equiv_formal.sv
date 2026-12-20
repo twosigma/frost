@@ -23,7 +23,12 @@ module fp_leaf_ieee_equiv_formal #(
     parameter int IW = 32,
     parameter int DW = 64
 ) (
-    input logic clk
+    input logic clk,
+    input logic [63:0] x,
+    y,
+    input logic signed_int,
+    root,
+    input logic [2:0] rm
 );
   localparam int E = W == 16 ? 5 : W == 32 ? 8 : 11;
   localparam int F = W - 1 - E, B = (1 << (E - 1)) - 1;
@@ -46,10 +51,11 @@ module fp_leaf_ieee_equiv_formal #(
     224'h0004082040c18408143060e1c409122850b183068e1c3c8102248993,
     224'h2854b172e60c9a3670e9e3c7d021448d2264ea14aa56b172f60c99b4
   };
-  (* anyconst *) logic [63:0] x, y;
-  (* anyconst *) logic signed_int, root;
-  (* anyconst *) logic [2:0] rm;
   logic [6:0] cycle = 0;
+  // Hold the symbolic transaction across all phases, including retirement.
+  // read_slang leaves undriven anyconst wires free to change each cycle.
+  always @(posedge clk) if (cycle != 0) assume ($stable({x, y, signed_int, root, rm}));
+
   wire rst = cycle == 0, go = cycle == 1;
   logic valid, seen;
   logic [ 4:0] flags;

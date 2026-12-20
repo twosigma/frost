@@ -21,17 +21,26 @@
 module vec_crypto_bypass_formal #(
     parameter int VLEN = 128
 ) (
-    input logic clk
+    input logic clk,
+    input logic [1:0] lmul,
+    input logic [2:0] kind,
+    input logic [4:0] gap,
+    input logic [15:0] vl,
+    input logic [63:0] key,
+    input logic [31:0][VLEN-1:0] seed,
+    input logic reverse,
+    masked,
+    high,
+    input logic [1:0] dependency
 );
   localparam int Bytes = VLEN / 8;
-  (* anyconst *) logic [1:0] lmul;
-  (* anyconst *) logic [2:0] kind;
-  (* anyconst *) logic [4:0] gap;
-  (* anyconst *) logic [15:0] vl;
-  (* anyconst *) logic [63:0] key;
-  (* anyconst *) logic [31:0][VLEN-1:0] seed;
-  (* anyconst *) logic reverse, masked, high;
   logic [7:0] cycle = 0;
+  // Hold the symbolic transaction across all phases, including retirement.
+  // read_slang leaves undriven anyconst wires free to change each cycle.
+  always @(posedge clk)
+    if (cycle != 0)
+      assume ($stable({lmul, kind, gap, vl, key, reverse, masked, high, dependency}));
+
   wire rst = cycle == 0;
   wire carry = kind == 2;
   wire sha = kind == 3;
@@ -39,7 +48,6 @@ module vec_crypto_bypass_formal #(
   wire wide = sha || carry;
   wire split = sha && VLEN == 128;
   wire [8:0] vt = {4'b0, wide ? 2'd3 : 2'd2, 1'b0, lmul};
-  (* anyconst *) logic [1:0] dependency;
   logic [1:0] issued;
   wire [31:0] word = carry ? {5'b00110,high,!masked,5'd8,5'd24,reverse ? 3'd6 : 3'd2,5'd16,7'h57} :
                      sha ? 32'hb68c2877 : kind==1 ? 32'hb28c2877 :

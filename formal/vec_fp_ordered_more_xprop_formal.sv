@@ -17,10 +17,14 @@
 // First work after reset, interrupted work and immediate reuse. The second
 // reduction crosses v16/v17 and skips element one.
 module vec_fp_ordered_more_xprop_formal (
-    input logic clk
+    input logic clk,
+    input logic interrupt
 );
   logic [7:0] cycle = 0;
-  (* anyconst *) logic interrupt;
+  // Hold the symbolic transaction across all phases, including retirement.
+  // read_slang leaves undriven anyconst wires free to change each cycle.
+  always @(posedge clk) if (cycle != 0) assume ($stable(interrupt));
+
   logic [1:0] accepted, retired;
   logic fresh, first_wait, wrote, replay;
   logic [3:0][4:0] addr;

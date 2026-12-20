@@ -19,13 +19,17 @@
 module vec_fixed_mul_div_equiv_formal #(
     parameter int W = 32
 ) (
-    input logic clk
+    input logic clk,
+    input logic [5:0] f,
+    input logic vx,
+    active,
+    integer_form,
+    input logic [1:0] rm,
+    input logic [127:0] a,
+    b,
+    c
 );
   localparam int S = $clog2(W / 8);
-  (* anyconst *) logic [5:0] f;
-  (* anyconst *) logic vx, active, integer_form;
-  (* anyconst *) logic [1:0] rm;
-  (* anyconst *) logic [127:0] a, b, c;
   wire [2:0] form = {vx, !integer_form, 1'b0};
   wire [31:0] word = {f, 1'b0, 5'd8, 5'd24, form, 5'd16, 7'h57};
   wire dot = f >= 40 && f <= 46 && !integer_form;
@@ -40,6 +44,12 @@ module vec_fixed_mul_div_equiv_formal #(
   logic [  4:0] wa;
   logic we, idle, sat, sticky, done;
   logic [7:0] cycle = 0;
+  // Hold the symbolic transaction across all phases, including retirement.
+  // read_slang leaves undriven anyconst wires free to change each cycle.
+  always @(posedge clk)
+    if (cycle != 0)
+      assume ($stable({f, vx, active, integer_form, rm, a, b, c}));
+
   logic [31:0] written;
   wire rst = cycle == 0;
   vec_int_exec #(

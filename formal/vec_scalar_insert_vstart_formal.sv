@@ -20,11 +20,16 @@ module vec_scalar_insert_vstart_formal #(
     parameter bit FP = 0,
     parameter bit Witness = 0
 ) (
-    input logic clk
+    input logic clk,
+    input logic [1:0] sew,
+    input logic [15:0] start,
+    vl
 );
-  (* anyconst *) logic [1:0] sew;
-  (* anyconst *) logic [15:0] start, vl;
   logic [5:0] cycle = 0;
+  // Hold the symbolic transaction across all phases, including retirement.
+  // read_slang leaves undriven anyconst wires free to change each cycle.
+  always @(posedge clk) if (cycle != 0) assume ($stable({sew, start, vl}));
+
   wire rst = cycle == 0;
   wire issue = cycle == 1;
   wire insert = start == 0 && vl != 0;

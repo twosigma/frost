@@ -17,13 +17,23 @@
 // A legal group reaches the head with either an older retiring arithmetic
 // instruction or pending CSR updates. Record the generation across retries.
 module vec_opve_head_bounds_formal (
-    input logic clk
+    input logic clk,
+    input logic [15:0] vl,
+    start,
+    input logic fast,
+    retry,
+    abandon,
+    prior_fault
 );
   localparam int T = riscv_pkg::ReorderBufferTagWidth;
-  (* anyconst *) logic [15:0] vl, start;
-  (* anyconst *) logic fast, retry, abandon, prior_fault;
   (* anyseq *) logic grant;
   logic [5:0] cycle = 0;
+  // Hold the symbolic transaction across all phases, including retirement.
+  // read_slang leaves undriven anyconst wires free to change each cycle.
+  always @(posedge clk)
+    if (cycle != 0)
+      assume ($stable({vl, start, fast, retry, abandon, prior_fault}));
+
   wire rst = cycle == 0;
   wire flush = retry && cycle == 6;
   wire [T-1:0] head = T'(retry && cycle > 6 ? 4 : 2);
