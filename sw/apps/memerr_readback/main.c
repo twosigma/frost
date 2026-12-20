@@ -34,7 +34,8 @@
 #define DDR_BYTES (4ul << 20)
 #endif
 #define DDR_BUFFER 0x81000000ul
-/* The X3 reader waits 262,144 main-clock cycles between polls. */
+/* The normal wait is 262,144 main-clock cycles. Reset can prompt an
+ * immediate poll or deliver a held error, so this check needs clean DDR. */
 #define POLLS_TO_SEE 3u
 #define WAIT_LOOPS 20000000
 

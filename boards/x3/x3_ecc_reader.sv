@@ -23,9 +23,12 @@
  *
  * Once i_enable is set (DDR calibrated and initialized), the reader reads
  * ECC_ON_OFF, sets o_active if checking is on, and then polls every
- * POLL_CYCLES cycles:
+ * POLL_CYCLES cycles while the consumer is live, even with checking off.
+ * Only fabric reset cancels a poll. Consumer reset gates delivery, re-arms
+ * sticky UE reporting and requests an immediate poll on return. A poll in
+ * progress finishes its reads and maintenance without waiting for the sink.
  *   - It reads ECC_STATUS, then CE_CNT, and reports CE_CNT's increase since
- *     the previous poll as soon as it reads it. The controller counts one per
+ *     the previous sample at delivery. The controller counts one per
  *     read burst with a corrected error and stops at 255, so when CE_CNT
  *     reaches 128 the reader writes it back to 1, never 0, so the closing
  *     check still sees the run's errors. A corrected error from that read
@@ -33,8 +36,8 @@
  *   - If ECC_STATUS's CE bit is set, it reads CE_FFA, the controller's capture
  *     of the first corrected error since the bit was cleared, and reports its
  *     address, then clears the bit, which lets the controller capture the next
- *     one. So every poll interval with a corrected error reports one address.
- *   - If ECC_STATUS's UE bit has risen since the previous poll, it reads
+ *     one. Address validity is independent of the count increase.
+ *   - On the first UE high per consumer boot or after a low sample, it reads
  *     UE_FFA and reports the error and its address. It never clears the UE
  *     bit, as nothing else would record the error for the closing check: the
  *     controller has no UE counter. Each uncorrectable read also returns
@@ -44,10 +47,10 @@
  * address only if both reads of each half match. A JTAG clear between the
  * reads, then the delayed clear and a new capture, change the register at
  * most twice, and then matching pairs are one capture's (or zero); a JTAG
- * clear takes far longer than the four reads, so two cannot interleave. A response other than OKAY
- * clears o_active and stops the reader, after reporting an uncorrectable
- * error it has seen but not reported, without its address. A reader that
- * stops for any reason stops pulsing o_poll.
+ * clear takes far longer than the four reads, so two cannot interleave.
+ * A non-OKAY response drops o_active. Deliver any evidence acquired in
+ * this poll without a success pulse, then stop until fabric reset. A slave
+ * that never responds can prevent delivery indefinitely.
  *
  * The controller's register bank gives a register write priority over its
  * own update in the same cycle, and a write that leaves a status bit clear
@@ -82,6 +85,7 @@ module x3_ecc_reader #(
     input logic i_clk,
     input logic i_rst,
     input logic i_enable,
+    input logic i_consumer_rst, // synchronous reset sampled by memory_error_unit
 
     output logic        o_awvalid,
     input  logic        i_awready,
@@ -144,6 +148,7 @@ module x3_ecc_reader #(
     S_UE_LO2,
     S_COUNT_RESET,
     S_REPORT,
+    S_FAILED,
     S_STOPPED
   } state_e;
 
@@ -151,6 +156,7 @@ module x3_ecc_reader #(
   logic addr_done_q, data_done_q;  // the transaction's AW or AR, and W, taken
   logic [TimerBits-1:0] timer_q;
   logic ce_set_q, ue_rose_q, ue_now_q, prev_ue_q;
+  logic ce_addr_valid_q, ue_addr_valid_q, repoll_q;
   logic [7:0] count_q, last_count_q;
   logic [31:0] ffa_hi_q, ffa_lo_q, ffa_hi2_q;
 
@@ -242,6 +248,18 @@ module x3_ecc_reader #(
   assign ffa = {ffa_hi2_q, i_rdata};
   assign ffa_valid = (ffa_hi2_q == ffa_hi_q) && (i_rdata == ffa_lo_q) && ffa_captured(ffa);
 
+  // One retained record. Use the reset seen on the very same edge by
+  // memory_error_unit. Registering these strobes would lose a report if
+  // the consumer entered reset between launch and acceptance.
+  logic take;
+  assign take = (state_q == S_REPORT || state_q == S_FAILED) && !i_consumer_rst;
+  assign o_poll = take && state_q == S_REPORT;
+  assign o_ce_valid = take && o_ce_count != 0;
+  assign o_ce_addr_valid = take && ce_addr_valid_q;
+  // A failed poll cannot retry a suppressed high across a consumer reset.
+  assign o_ue_valid = take && (ue_rose_q || (state_q == S_FAILED && ue_now_q && !prev_ue_q));
+  assign o_ue_addr_valid = o_ue_valid && ue_addr_valid_q;
+
   // The state and accepted halves drive VALID. Clear them with the
   // interconnect even without a clock. The board releases reset on i_clk.
   always_ff @(posedge i_clk or posedge i_rst) begin
@@ -260,20 +278,18 @@ module x3_ecc_reader #(
       ffa_hi_q        <= '0;
       ffa_hi2_q       <= '0;
       o_active        <= 1'b0;
-      o_poll          <= 1'b0;
-      o_ce_valid      <= 1'b0;
+      repoll_q        <= 1'b0;
       o_ce_count      <= '0;
-      o_ce_addr_valid <= 1'b0;
+      ce_addr_valid_q <= 1'b0;
       o_ce_addr       <= '0;
-      o_ue_valid      <= 1'b0;
-      o_ue_addr_valid <= 1'b0;
+      ue_addr_valid_q <= 1'b0;
       o_ue_addr       <= '0;
     end else begin
-      o_poll          <= 1'b0;
-      o_ce_valid      <= 1'b0;
-      o_ce_addr_valid <= 1'b0;
-      o_ue_valid      <= 1'b0;
-      o_ue_addr_valid <= 1'b0;
+      if (i_consumer_rst) begin
+        prev_ue_q <= 1'b0;
+        timer_q   <= '0;
+        repoll_q  <= 1'b1;
+      end
 
       if (o_awvalid && i_awready) addr_done_q <= 1'b1;
       if (o_arvalid && i_arready) addr_done_q <= 1'b1;
@@ -283,9 +299,8 @@ module x3_ecc_reader #(
         addr_done_q <= 1'b0;
         data_done_q <= 1'b0;
         if (!response_ok) begin
-          o_active   <= 1'b0;
-          o_ue_valid <= ue_rose_q;
-          state_q    <= S_STOPPED;
+          o_active <= 1'b0;
+          state_q  <= S_FAILED;
         end else begin
           unique case (state_q)
             S_ON_OFF: begin
@@ -294,27 +309,24 @@ module x3_ecc_reader #(
             end
             S_STATUS: begin
               ce_set_q  <= i_rdata[StatusCe];
-              ue_rose_q <= i_rdata[StatusUe] && !prev_ue_q;
+              ue_rose_q <= i_rdata[StatusUe] && (!prev_ue_q || i_consumer_rst);
               ue_now_q  <= i_rdata[StatusUe];
             end
             S_COUNT: begin
               count_q      <= i_rdata[7:0];
               last_count_q <= i_rdata[7:0];
-              o_ce_valid   <= (ce_increase != 8'd0);
               o_ce_count   <= ce_increase;
             end
             S_CE_HI, S_UE_HI:   ffa_hi_q <= i_rdata;
             S_CE_LO, S_UE_LO:   ffa_lo_q <= i_rdata;
             S_CE_HI2, S_UE_HI2: ffa_hi2_q <= i_rdata;
             S_CE_LO2: begin
-              o_ce_addr_valid <= ffa_valid;
+              ce_addr_valid_q <= ffa_valid;
               o_ce_addr       <= ffa_to_phys(ffa);
             end
             S_UE_LO2: begin
-              o_ue_valid      <= 1'b1;
-              o_ue_addr_valid <= ffa_valid;
+              ue_addr_valid_q <= ffa_valid;
               o_ue_addr       <= ffa_to_phys(ffa);
-              ue_rose_q       <= 1'b0;
             end
             S_COUNT_RESET:      last_count_q <= CountAfterReset;
             default:            ;
@@ -324,18 +336,31 @@ module x3_ecc_reader #(
       end
 
       unique case (state_q)
-        S_IDLE:  if (i_enable) state_q <= S_ON_OFF;
-        S_WAIT: begin
-          if (timer_q == '0) state_q <= S_STATUS;
-          else timer_q <= timer_q - 1'b1;
+        S_IDLE:   if (i_enable) state_q <= S_ON_OFF;
+        S_WAIT:
+        if (!i_consumer_rst) begin
+          if (timer_q == '0) begin
+            // An early error may retire only fields from this poll.
+            ce_set_q        <= 1'b0;
+            ue_now_q        <= 1'b0;
+            ue_rose_q       <= 1'b0;
+            ce_addr_valid_q <= 1'b0;
+            ue_addr_valid_q <= 1'b0;
+            o_ce_count      <= '0;
+            repoll_q        <= 1'b0;
+            state_q         <= S_STATUS;
+          end else timer_q <= timer_q - 1'b1;
         end
-        S_REPORT: begin
-          o_poll    <= 1'b1;
-          prev_ue_q <= ue_now_q;
-          timer_q   <= TimerBits'(POLL_CYCLES - 1);
+        S_REPORT:
+        if (take) begin
+          // A suppressed high sampled before reset must not prevent the
+          // immediate follow-up poll from reporting it in the new boot.
+          prev_ue_q <= ue_now_q && (prev_ue_q || ue_rose_q);
+          timer_q   <= repoll_q ? '0 : TimerBits'(POLL_CYCLES - 1);
           state_q   <= S_WAIT;
         end
-        default: ;
+        S_FAILED: if (take) state_q <= S_STOPPED;
+        default:  ;
       endcase
     end
   end

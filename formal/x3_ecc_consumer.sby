@@ -1,0 +1,32 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 8
+prove: aigsmt boolector
+cover: mode cover
+cover: depth 64
+cover: vcd_sim on
+timeout 120
+
+[engines]
+prove: abc pdr
+cover: btor btormc
+
+[script]
+read_slang --top x3_ecc_consumer_formal --single-unit --no-synthesis-define -DFORMAL x3_ecc_reader.sv memory_error_unit.sv x3_ecc_consumer.sv x3_ecc_consumer_formal.sv
+hierarchy -check -top x3_ecc_consumer_formal
+script free_undefined.ys
+prep -top x3_ecc_consumer_formal -flatten
+select -assert-count 17 t:$check r:FLAVOR=assert %i
+select -assert-count 7 t:$check r:FLAVOR=cover %i
+select -assert-none t:$check r:FLAVOR=assume %i
+
+[files]
+../boards/x3/x3_ecc_reader.sv
+../hw/rtl/cpu_and_mem/memory_error_unit.sv
+../verif/cocotb_tests/x3_ecc_consumer.sv
+x3_ecc_consumer_formal.sv
+free_undefined.ys

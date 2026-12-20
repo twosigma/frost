@@ -78,8 +78,15 @@ AXI reset restarts polling at ECC_ON_OFF after the new sweep. Check for
 ECC errors with
 `fpga/ddr_ecc/ddr_ecc_status.py`.
 
-Once initialization is done, `x3_ecc_reader` polls the ECC registers.
-It waits 262,144 CPU clocks between polls, so the wait length follows the
+Once initialization is done, `x3_ecc_reader` checks ECC_ON_OFF even while
+the memory error unit is in reset. STATUS polling starts on release even
+if checking is off. A consumer reset lets an in-flight poll finish, holds
+the result through reset and requests an immediate follow-up. Each boot
+can see a persistent UE once. The CE baseline survives consumer reset,
+including the sentinel after a successful count write. An AXI-Lite error
+drops active, delivers the fields already acquired without a poll pulse
+and stops the reader until fabric reset. A missing response can stall it.
+The normal wait is 262,144 CPU clocks between polls, so it follows the
 CPU divider. It reports corrected and uncorrectable errors to FROST's
 memory error unit (`hw/rtl/cpu_and_mem/memory_error_unit.sv`), with the CPU
 physical address of the 64-byte line the controller captured. It translates

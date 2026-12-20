@@ -110,15 +110,16 @@ module xilinx_frost_subsystem #(
 
     // DDR ECC reports for the memory error unit (frost.sv), from the board's
     // reader (x3/x3_ecc_reader.sv), in the i_clk domain.
-    input logic        i_ecc_present,
-    input logic        i_ecc_poll,
-    input logic        i_ecc_ce_valid,
-    input logic [ 7:0] i_ecc_ce_count,
-    input logic        i_ecc_ce_addr_valid,
-    input logic [63:0] i_ecc_ce_addr,
-    input logic        i_ecc_ue_valid,
-    input logic        i_ecc_ue_addr_valid,
-    input logic [63:0] i_ecc_ue_addr,
+    output logic        o_ecc_consumer_rst,
+    input  logic        i_ecc_present,
+    input  logic        i_ecc_poll,
+    input  logic        i_ecc_ce_valid,
+    input  logic [ 7:0] i_ecc_ce_count,
+    input  logic        i_ecc_ce_addr_valid,
+    input  logic [63:0] i_ecc_ce_addr,
+    input  logic        i_ecc_ue_valid,
+    input  logic        i_ecc_ue_addr_valid,
+    input  logic [63:0] i_ecc_ue_addr,
 
     // NIC: the TX and RX MAC clocks and their presence levels, the
     // raw PMA interface, the PHY lines and the PCS block lock (frost.sv).
@@ -478,7 +479,7 @@ module xilinx_frost_subsystem #(
       .o_spi_mosi(o_spi_mosi),
       .i_spi_miso(i_spi_miso),
       .i_ddr_status(i_ddr_status),
-      .o_soc_rst(),
+      .o_soc_rst(o_ecc_consumer_rst),
       .o_ext_dma_awready(),
       .o_ext_dma_wready(),
       .o_ext_dma_bvalid(),
@@ -522,4 +523,12 @@ module xilinx_frost_subsystem #(
       .o_ext_axil_rready()
   );
 
+`ifndef SYNTHESIS
+  // Check the complete wrapper path on every consumer edge, including
+  // programming, image loading and software or debug resets.
+  always @(posedge i_clk) begin
+    assert (o_ecc_consumer_rst ===
+            frost_processor.cpu_and_memory_subsystem.soc.memory_errors.i_rst);
+  end
+`endif
 endmodule : xilinx_frost_subsystem

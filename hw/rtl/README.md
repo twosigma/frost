@@ -287,7 +287,10 @@ for the kinds `IRQ_EN` enables. The unit records an AXI error when the bridge
 accepts the DDR error response. A failed fill leaves the line out of the
 cache and a waiting demand load takes a precise load access fault (cause 5). A failed dirty
 writeback stops the hart. On X3, `boards/x3/x3_ecc_reader.sv` reports the DDR4
-controller's ECC status and waits 262,144 CPU clocks between polls. With
+controller's ECC status, normally waiting 262,144 CPU clocks between polls.
+Consumer reset holds an outstanding report, preserves the CE baseline and
+re-arms sticky UE reporting. Polling resumes immediately. A terminal bus
+error delivers any sampled fields without incrementing `ECC_POLLS`. With
 no ECC reader, `CAPS` bit 0 reads zero and only AXI error responses count.
 
 If these addresses change, update `soc_top/soc_top.sv`, the device-window pages

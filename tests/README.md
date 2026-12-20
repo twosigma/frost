@@ -5380,6 +5380,11 @@ clock, CPU state through the fabric and core releases, and power-on reset
 with a stopped SoC clock. Both targets check that
 cold reset waits for a delayed CPU clock while programming clocks continue.
 
+`x3_ecc_consumer` connects the poller to the real MMIO unit. It samples
+reports on the consumer edge and checks sticky UE across boots, split
+maintenance writes, delayed errors, interrupt enable and simultaneous
+STATUS clear. The board peer permits only ECC_ON_OFF before core release.
+
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
 and lock loss and sweeps calibration bounces around the release threshold
@@ -6286,10 +6291,10 @@ Clean standard and full coverage runs of `uart_rx_backpressure` took
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
 The plan for A totals 9,785 seconds.
 
-Unit Tests H runs 38 benches with three workers. The 11.5 GB memory
+Unit Tests H runs 39 benches with three workers. The 11.5 GB memory
 budget schedules the 10 GB vector store bench alone. The lighter direct
 cases in the table reserve at least 1.6 GB. The ordinary and toggle plans
-each total 4,925 seconds including setup and coverage uploads. The table
+each total 4,936 seconds including setup and coverage uploads. The table
 shows clean BRAM measurements and allowances. The new direct case
 allowances round up 2.2 times the longer of the standard and full
 coverage runs.
@@ -6334,6 +6339,7 @@ coverage runs.
 | `sdp_dist_ram_init` | 11.97 | 14.49 | 0.64 | 32 | 1.6 |
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
+| `x3_ecc_consumer` | 13.65 | 12.66 | 1.60 | 31 | 1.7 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

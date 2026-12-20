@@ -109,6 +109,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("decode_targets", "prove"): 90,
     ("decode_targets", "cover"): 90,
     ("if_direction_payload", "cover"): 90,
+    ("x3_ecc_consumer", "prove"): 120,
+    ("x3_ecc_consumer", "cover"): 120,
     ("x3_nic_gty_supervisor", "prove"): 120,
     ("x3_nic_gty_supervisor", "cover"): 120,
     ("vcu118_nic_gty_supervisor", "prove"): 120,
@@ -4275,6 +4277,11 @@ FORMAL_TARGETS = [
         "nic_dma_front.sby",
         "NIC DMA front-end: aperture filter, unique IDs, side caps and same-line RW exclusion.",
         tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "x3_ecc_consumer.sby",
+        "ECC poll conservation across consumer resets, maintenance and AXI-Lite errors.",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "x3_nic_gty_supervisor.sby",
@@ -11027,6 +11034,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "issue_lane_tag_bit": ["prove", "cover"],
         "decode_targets": ["prove", "cover"],
         "if_direction_payload": ["bmc", "prove", "cover"],
+        "x3_ecc_consumer": ["prove", "cover"],
         "x3_nic_gty_supervisor": ["prove", "cover"],
         "vcu118_nic_gty_supervisor": ["prove", "cover"],
         "cache_walk_order": ["prove", "cover"],
@@ -11341,6 +11349,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for pair in (
         "nic_tx_beat_merge",
         "nic_reset_split_equiv",
+        "x3_ecc_consumer",
         "x3_nic_gty_supervisor",
         "vcu118_nic_gty_supervisor",
         "nic_tx_hold",

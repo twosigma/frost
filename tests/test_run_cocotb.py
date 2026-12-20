@@ -8591,6 +8591,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("DDR_INIT_MAX_OUTSTANDING", "16"),
         ),
     ),
+    "x3_ecc_consumer": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_x3_ecc_consumer",
+        hdl_toplevel_module="x3_ecc_consumer",
+        unit_shard="h",
+        description="ECC evidence through consumer resets, split maintenance writes and late errors",
+    ),
     "x3_ecc_reader": CocotbRunConfig(
         python_test_module="cocotb_tests.test_x3_ecc_reader",
         hdl_toplevel_module="x3_ecc_reader",

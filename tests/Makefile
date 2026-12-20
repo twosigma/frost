@@ -788,6 +788,12 @@ VERILOG_SOURCES += $(ROOT)/tests/fixtures/x3/BUFGCE_DIV.sv \
     $(ROOT)/verif/cocotb_tests/MMCME4_ADV.sv \
     $(ROOT)/boards/vcu118/vcu118_clock.sv
 endif
+else ifeq ($(TOPLEVEL),x3_ecc_consumer)
+COMPILE_ARGS := \
+	$(ROOT)/boards/x3/x3_ecc_reader.sv \
+	$(ROOT)/hw/rtl/cpu_and_mem/memory_error_unit.sv \
+	$(ROOT)/verif/cocotb_tests/x3_ecc_consumer.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),x3_ecc_reader)
 # X3 DDR4 ECC register poller unit bench (AXI4-Lite master only)
 COMPILE_ARGS := \
