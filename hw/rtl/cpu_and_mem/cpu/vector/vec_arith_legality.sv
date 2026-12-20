@@ -17,11 +17,12 @@
 
 /*
   Legality of a vector arithmetic instruction under one vtype. o_illegal
-  equals riscv_pkg::vector_arith_illegal(i_vtype, i_insn, VLEN, 0, 0) for every input
+  equals riscv_pkg::vector_arith_illegal for every input with group
+  alignment deferred to the ROB head
   (formal/vec_lmul_legality_equiv.sby). vec_dispatch_legality evaluates it
   for the instruction at the decoded queue's head and registers the result.
 
-  The form has no adder and no magnitude compare, so its depth is fixed. The
+  With vl clamped by configuration, the check uses only bit tests. The
   vtype enters through small tables of the 3-bit LMUL code, the 2-bit SEW
   code and the 2-bit extension factor: the size of a register group as a
   2-bit log2 code (a fractional group is one register; a group larger than
@@ -42,6 +43,8 @@ module vec_arith_legality #(
 ) (
     input  logic [ 8:0] i_vtype,   // {vill, vma, vta, vsew[2:0], vlmul[2:0]}
     input  logic [31:0] i_insn,
+    input  logic [15:0] i_vl,
+    input  logic [15:0] i_vstart,
     output logic        o_illegal
 );
 
@@ -292,6 +295,23 @@ module vec_arith_legality #(
       (((gather && ivv) || compress) && eq_db[p0]) || (ei16 && eq_db[p16]);
 
   logic arith_bad, whole_bad;
+  // Dot products can resume at any element in the group. Check the
+  // index bits above the last element of each e32 LMUL. Architectural
+  // vl cannot exceed VLMAX, but the standalone interface checks both.
+  localparam int First = $clog2(VLEN / 64);
+  logic dot_bad, dot_bounds_bad;
+  always_comb begin
+    case (lmul)
+      3'd0: dot_bounds_bad = |i_vstart[15:First+1] || 32'(i_vl) > VLEN / 32;
+      3'd1: dot_bounds_bad = |i_vstart[15:First+2] || 32'(i_vl) > VLEN / 16;
+      3'd2: dot_bounds_bad = |i_vstart[15:First+3] || 32'(i_vl) > VLEN / 8;
+      3'd3: dot_bounds_bad = |i_vstart[15:First+4] || 32'(i_vl) > VLEN / 4;
+      default: dot_bounds_bad = |i_vstart[15:First] || 32'(i_vl) > VLEN / 64;
+    endcase
+  end
+  assign dot_bad = riscv_pkg::vector_dot4(
+      i_insn
+  ) && (!riscv_pkg::VectorDot4 || (sew != 2'd2) || dot_bounds_bad);
   assign arith_bad = vtype_bad || range_bad || align_bad || v0_bad || src_bad || wmacc_bad ||
       low_bad || high_bad || ban_bad;
   // Whole-register moves: nr = vs1 + 1 in 1, 2, 4, 8, both groups aligned to
@@ -450,8 +470,8 @@ module vec_arith_legality #(
   )) || (clmul && !vm && ((vd == 0) || (vs2 == 0) || (mvv && (vs1 == 0)))) ||
       ((scalar_key || sha) && eq_da[p0]) || (sha && eq_db[p0]);
 
-  assign o_illegal = (group_op || clmul) ? crypto_bad :
-      fp_ok ? fp_bad : whole ? whole_bad : arith_bad;
+  assign o_illegal = dot_bad || ((group_op || clmul) ? crypto_bad :
+      fp_ok ? fp_bad : whole ? whole_bad : arith_bad);
 
   logic unused;
   assign unused = &{1'b0, i_vtype[7:6]};

@@ -42,17 +42,21 @@ select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:
 select -assert-count 4 a:init
 select -assert-none i:* o:* %i
 single: select -assert-count 674 t:$dff
-multi: select -assert-count 714 t:$dff
-stream: select -assert-count 841 t:$dff
-line32: select -assert-count 831 t:$dff
+multi: select -assert-count 730 t:$dff
+stream: select -assert-count 856 t:$dff
+line32: select -assert-count 846 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 607 t:$anyseq
-multi: select -assert-count 620 t:$anyseq
-stream: select -assert-count 676 t:$anyseq
-line32: select -assert-count 676 t:$anyseq
+single: select -assert-count 609 t:$anyseq
+multi: select -assert-count 623 t:$anyseq
+stream: select -assert-count 679 t:$anyseq
+line32: select -assert-count 679 t:$anyseq
 autoname t:$anyseq
+# Name the combinational read-flag terms after pairing the free cells.
+select -assert-min 1 w:$*coherence_read_flags.sv*
+select -assert-none n:$*coherence_read_flags.sv* t:$anyseq %i
+autoname n:$*coherence_read_flags.sv*
 rename -top gold
 design -stash gold
 design -reset
@@ -84,17 +88,21 @@ select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:
 select -assert-count 4 a:init
 select -assert-none i:* o:* %i
 single: select -assert-count 674 t:$dff
-multi: select -assert-count 714 t:$dff
-stream: select -assert-count 841 t:$dff
-line32: select -assert-count 831 t:$dff
+multi: select -assert-count 730 t:$dff
+stream: select -assert-count 856 t:$dff
+line32: select -assert-count 846 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 705 t:$anyseq
-multi: select -assert-count 718 t:$anyseq
-stream: select -assert-count 774 t:$anyseq
-line32: select -assert-count 774 t:$anyseq
+single: select -assert-count 710 t:$anyseq
+multi: select -assert-count 725 t:$anyseq
+stream: select -assert-count 781 t:$anyseq
+line32: select -assert-count 781 t:$anyseq
 autoname t:$anyseq
+# Name the combinational read-flag terms after pairing the free cells.
+select -assert-min 1 w:$*coherence_read_flags.sv*
+select -assert-none n:$*coherence_read_flags.sv* t:$anyseq %i
+autoname n:$*coherence_read_flags.sv*
 rename -top gate
 design -stash gate
 design -reset
@@ -109,28 +117,28 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-single: select -assert-count 822 t:$anyseq
+single: select -assert-count 827 t:$anyseq
 single: select -assert-count 57 t:$anyseq n:*_gold %i
-single: select -assert-count 155 t:$anyseq n:*_gate %i
-multi: select -assert-count 819 t:$anyseq
-multi: select -assert-count 53 t:$anyseq n:*_gold %i
-multi: select -assert-count 151 t:$anyseq n:*_gate %i
-stream: select -assert-count 837 t:$anyseq
-stream: select -assert-count 56 t:$anyseq n:*_gold %i
-stream: select -assert-count 154 t:$anyseq n:*_gate %i
-line32: select -assert-count 837 t:$anyseq
-line32: select -assert-count 56 t:$anyseq n:*_gold %i
-line32: select -assert-count 154 t:$anyseq n:*_gate %i
+single: select -assert-count 158 t:$anyseq n:*_gate %i
+multi: select -assert-count 828 t:$anyseq
+multi: select -assert-count 55 t:$anyseq n:*_gold %i
+multi: select -assert-count 157 t:$anyseq n:*_gate %i
+stream: select -assert-count 846 t:$anyseq
+stream: select -assert-count 58 t:$anyseq n:*_gold %i
+stream: select -assert-count 160 t:$anyseq n:*_gate %i
+line32: select -assert-count 846 t:$anyseq
+line32: select -assert-count 58 t:$anyseq n:*_gold %i
+line32: select -assert-count 160 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 l1d_twin_single: select -assert-min 238 @blk
-l1d_twin_multi: select -assert-min 241 @blk
-l1d_twin_stream: select -assert-min 243 @blk
-l1d_twin_line32: select -assert-min 243 @blk
-l1d_twin_single: select -assert-min 34174 t:$equiv
-l1d_twin_multi: select -assert-min 44042 t:$equiv
-l1d_twin_stream: select -assert-min 68420 t:$equiv
-l1d_twin_line32: select -assert-min 68374 t:$equiv
+l1d_twin_multi: select -assert-min 242 @blk
+l1d_twin_stream: select -assert-min 244 @blk
+l1d_twin_line32: select -assert-min 244 @blk
+l1d_twin_single: select -assert-min 34680 t:$equiv
+l1d_twin_multi: select -assert-min 44534 t:$equiv
+l1d_twin_stream: select -assert-min 68913 t:$equiv
+l1d_twin_line32: select -assert-min 68867 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

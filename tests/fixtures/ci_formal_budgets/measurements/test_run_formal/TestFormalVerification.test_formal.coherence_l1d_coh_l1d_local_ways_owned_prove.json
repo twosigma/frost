@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_local_ways_owned_prove]": {
-    "seconds": 212.0,
-    "peak_bytes": 1601232896,
-    "source": "local-eight-record-peak-refresh"
+    "seconds": 331.837,
+    "peak_bytes": 1707143168,
+    "source": "local-l1d-owned-writes",
+    "observations": [
+      {
+        "seconds": 212.0,
+        "peak_bytes": 1601232896,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

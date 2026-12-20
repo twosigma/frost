@@ -4084,7 +4084,7 @@ module cpu_ooo #(
   logic csr_wb_arm;
   assign csr_wb_arm = csr_commit_fire && rob_commit.dest_valid;
 
-  logic imsic_irq_update_q;
+  logic csr_irq_extra_sample_q;
   // Register the dispatch hold on the CSR write edge. A younger atomic
   // could otherwise acquire its shield during the refresh, before the
   // interrupt commit hold arrives. Keep live interrupt lines off dispatch.
@@ -4102,11 +4102,11 @@ module cpu_ooo #(
   // final gate into csr_irq_dispatch_hold_q.
   (* keep = "true" *) logic csr_irq_hold_set;
   (* keep = "true" *) logic csr_irq_hold_extend;
-  // IMSIC file writes and claims need one more priority sample.
+  // Keep the dispatch reservation through the extra IMSIC or stimecmp sample.
   assign csr_irq_hold_set = csr_commit_fire ? (interrupt_pending || csr_irq_possible) :
-      (imsic_irq_update_q && (csr_irq_dispatch_hold_q || interrupt_pending));
+      (csr_irq_extra_sample_q && (csr_irq_dispatch_hold_q || interrupt_pending));
   // Only the trap unit can extend the hold through arming and store drain.
-  assign csr_irq_hold_extend = !csr_commit_fire && !imsic_irq_update_q &&
+  assign csr_irq_hold_extend = !csr_commit_fire && !csr_irq_extra_sample_q &&
       (csr_irq_update_q || csr_irq_dispatch_hold_q);
 
   always_ff @(posedge i_clk) begin
@@ -5150,16 +5150,19 @@ module cpu_ooo #(
   assign file_seip = imsic_eip[1];
 
   // The trap unit samples the old priority on the CSR storage edge. Hold
-  // M/S takes through the next sample. For writes and claims in either
-  // IMSIC file, hold through one more sample: the file registers its line
-  // from the updated state one clock later. Keep the take guard registered.
+  // M/S takes through the next sample. IMSIC writes and claims and stimecmp
+  // writes change a registered interrupt line one clock later, so wait for
+  // one more sample. Pure reads have csr_op[1:0] clear.
+  logic stimecmp_write;
+  assign stimecmp_write = csr_commit_fire && (|rob_commit.csr_op[1:0]) &&
+      (rob_commit.csr_addr == riscv_pkg::CsrStimecmp);
   always_ff @(posedge i_clk) begin
     if (rst_self) begin
-      imsic_irq_update_q <= 1'b0;
-      csr_irq_update_q   <= 1'b0;
+      csr_irq_extra_sample_q <= 1'b0;
+      csr_irq_update_q <= 1'b0;
     end else begin
-      imsic_irq_update_q <= |{imsic_we, imsic_claim};
-      csr_irq_update_q   <= csr_commit_fire || imsic_irq_update_q;
+      csr_irq_extra_sample_q <= |{imsic_we, imsic_claim, stimecmp_write};
+      csr_irq_update_q <= csr_commit_fire || csr_irq_extra_sample_q;
     end
   end
 
@@ -7171,7 +7174,11 @@ module cpu_ooo #(
     );
     // Arithmetic legality of the queue head under the tracked vtype, from
     // registers to a register; vector arithmetic waits one cycle at the
-    // head for it
+    // head for it.
+    // The tracker predicts only clears. Until a clear, the CSR holds the
+    // restart index installed by the last trap or serializing CSR write.
+    logic [15:0] vec_start_spec;
+    assign vec_start_spec = vec_vstart_nonzero ? csr_vec_vstart : 16'd0;
     vec_dispatch_legality #(
         .VLEN(VLEN)
     ) u_dispatch_legality (
@@ -7180,6 +7187,7 @@ module cpu_ooo #(
         .i_head_valid (decoded_queue_valid),
         .i_head_insn  (32'(from_id_to_ex.instruction)),
         .i_vtype      (vec_vtype_spec),
+        .i_vstart     (vec_start_spec),
         .i_vtype_valid(vec_tracker_valid),
         .i_pop        (rob_alloc_req.alloc_valid),
         .i_flush      (flush_pipeline),
@@ -7403,7 +7411,8 @@ module cpu_ooo #(
           p_vec_arith_alloc_ready : assert (vec_arith_ready && vec_tracker_valid);
           p_vec_arith_legality_registered :
           assert (vec_arith_illegal == riscv_pkg::vector_arith_illegal(
-              vec_vtype_spec, 32'(from_id_to_ex.instruction), VLEN, 0, 0
+              vec_vtype_spec, 32'(from_id_to_ex.instruction), VLEN, 0,
+              riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0
           ));
         end
       end
@@ -7455,7 +7464,8 @@ module cpu_ooo #(
         fv80_insn[31:25] == 7'b1100001 && fv80_insn[19:0] ==
         {5'd12,3'b010,5'd8,7'h57};
     wire fv80_arith = riscv_pkg::vector_arith_illegal(
-        vec_vtype_spec,32'(from_id_to_ex.instruction),VLEN,0,0);
+        vec_vtype_spec,32'(from_id_to_ex.instruction),VLEN,0,
+        riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0);
     wire fv80_bad = (fv80_cls[0] && vec_vtype_spec[8]) ||
         (fv80_cls[1] && fv80_arith) || (fv80_cls[2] && vec_vstart_nonzero);
     wire fv80_head = decoded_queue_valid && (vec_alloc_is_varith || vec_alloc_is_vtox);

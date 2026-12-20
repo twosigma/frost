@@ -804,7 +804,7 @@ module vec_unit #(
 
   // Predecode a possible stream successor at VIQ insertion. Explicit
   // sources include the scalar seed of a reduction and v0 when masked.
-  // Only MACs also consume the old destination. Ordered byte writes alone
+  // Only MACs (including packed dots) consume the old destination. Ordered byte writes alone
   // need no WAW stall.
   typedef struct packed {
     logic valid, mul, mac, wide, long_run, single;
@@ -827,8 +827,8 @@ module vec_unit #(
     {insn, unused_scalar, vl, vtype, start, unused_rounding} = cpush_entry_q;
     f6 = insn[31:26];
     f3 = insn[14:12];
-    mul = (f3 == 2 || f3 == 6) && (f6[5:2] == 4'b1001 ||
-        (f6[5:3] == 3'b101 && f6[0]) || f6[5:3] == 3'b111);
+    // All admitted OPM 101xxx forms read old vd, including packed dots.
+    mul = (f3 == 2 || f3 == 6) && (f6[5:2] == 4'b1001 || f6[5:3] == 3'b101 || f6[5:3] == 3'b111);
     red = (f3 == 2 && f6 < 8) || (f3 == 0 && f6[5:1] == 5'b11000);
     beats_m1 = (vl - 16'd1) >> (3'd3 - {1'b0, vtype[4:3]});
     push_stream.valid = push_class[0] && (mul || red) && start == 0 && vl != 0;

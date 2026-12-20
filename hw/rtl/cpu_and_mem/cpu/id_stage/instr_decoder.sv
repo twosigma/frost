@@ -19,7 +19,7 @@
   Zicsr, Zicboz, Zicbom, Zimop, and M/S/U-mode privileged instructions. Compressed instructions arrive
   already expanded. o_instr_op selects the operation; o_illegal flags any
   encoding not decoded here, including reserved FP rounding modes. VECTOR adds
-  the vector floating-point forms, Zfa FLI.H (with VectorZvfh), and the strided,
+  the vector floating-point and optional packed dot-product forms, Zfa FLI.H (with VectorZvfh), and the strided,
   indexed, segment and fault-only-first loads and stores; without it they are
   illegal here.
  */
@@ -541,7 +541,9 @@ module instr_decoder #(
                 i_instr.source_reg_2
             ) || riscv_pkg::vector_int_extra_ok(
                 32'(i_instr)
-            ) || (VECTOR && riscv_pkg::vector_crypto_ok(
+            ) || (VECTOR && riscv_pkg::VectorDot4 && riscv_pkg::vector_dot4(
+                32'(i_instr)
+            )) || (VECTOR && riscv_pkg::vector_crypto_ok(
                 32'(i_instr)
             )))
           o_instr_op = ((i_instr.funct3 == 3'b100) || (i_instr.funct3 == 3'b110)) ?

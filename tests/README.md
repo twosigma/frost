@@ -640,6 +640,12 @@ that enabling delivery, lowering the threshold, enabling an identity or
 setting its pending bit gives the external interrupt priority. With delivery
 off, clearing or claiming the identity must leave the timer eligible.
 
+The same bench aligns an HPM counter overflow with a `stimecmp` commit in
+M and S mode. It checks when the registered comparison raises STIP, then
+checks the saved cause, return PC and vectored target. STIP wins with STIE
+set and LCOFI wins with STIE clear. A `stimecmp` read, an STCE change and
+an `mscratch` write each keep the single-cycle interrupt refresh.
+
 The [raytrace test](raytrace_uart.py) checks CPU UART writes on every run.
 It expects the selected dimensions (24x12 by default or 76x44 for the full
 picture), then the numbered preview and final rows in order. Each group of
@@ -1149,7 +1155,10 @@ even when the CPU reuses each read ID immediately after its response.
 `coherence_l1d_stream_3`, `coherence_l1d_stream_4` and `coherence_l1d_stream_8`
 also check miss accounting when loads attach to a fill at acquisition or
 in stage 1. Both benches repeat the bursts with idle gaps and compare the
-drained hit and miss totals with the requests issued.
+drained hit and miss totals with the requests issued. The three multi-load
+configurations also return two grants back to back. They check a different-set
+lookup during write retirement, same-set blocking, reset on the commit edge
+and exactly one response per surviving read while C and U are delayed.
 
 `perf_csr_half` drives dispatch independently of CSR commit to check HPM3
 when it switches from disabled or dispatch to L1I access. With L1I idle,
@@ -1193,9 +1202,9 @@ cached line. The stores and ECALL share one instruction-cache line.
 The program checks the stored word after trap return. Its CPU monitor
 requires accepted stores during the ECALL and FENCE.I waits. It follows
 each committed cached store through the store queue, write buffer and
-L1D records, checks the bytes installed in the array and verifies that
-trap entry, fence retirement and atomic admission wait for the last
-installation.
+L1D records. It checks the bytes at array acceptance and requires the
+write completion pulse when the record retires two edges later. Trap
+entry, fence retirement and atomic admission wait for the last installation.
 
 `irq_take_latency` measures delegated STI, LCOFI, SEI and nested STI from
 23 supervisor instruction mixes. Every trial must take its interrupt.
@@ -1607,6 +1616,18 @@ with stale probe data, then holds a drain response across fences, atomics,
 Zicbom, CBO.ZERO and MMIO stores. The wrapper checks the store port's address,
 width, byte lanes and tag, and checks the full AMOADD.W write payload before
 acknowledging it.
+
+`l1d_lookup_cpu` also races plain cached stores that update or allocate L0
+dwords with coherent DMA writes to their 32-byte sector, started at a range
+of cycle offsets from the store's retirement, some behind two cold-line
+stores. Loads while the hart waits for the DMA see each byte change at most
+once, from the old or stored value to the DMA's; loads after it must match
+a coherent DMA readback. Its controls check that the stored dwords lose to a later DMA
+write, also after `cbo.clean` or `cbo.flush`, and to `cbo.zero`, that an AMO
+reads the stored value, and that an SC passes no L0 strobes. The CLI-only
+`l0_cached_store_race` runs every offset with and without the DMA strobe
+covering the store's bytes, and `l0_cached_store_vector` orders the same
+stores with vector stores and loads to the sector at VLEN 256.
 
 `cpu_uncached_adapter` replaces a store in a full queue on the oldest
 store's response edge. It checks the next request under backpressure and
@@ -3809,6 +3830,20 @@ instructions each. The engine must be idle before each offer and return
 to idle within 500 clocks. The bench then compares all 32 vector registers
 with the reference model.
 
+The CLI-only `vec_dot4_v256` test keeps the whole register images in
+cached DDR for the full policy sweep. It checks all seven draft packed byte dot
+encodings, both source orders for mixed-sign vv, all e32 groups,
+mask and tail policies, wraparound, `vstart` and precise illegal traps.
+`vec_dot4_disabled_v256` uses BRAM with `FROST_VECTOR_DOT4=0` and checks that
+all seven encodings trap. Both reject the reserved unsigned/signed vv
+word. With VS enabled and `VECTOR=0`, `id_stage` rejects these words
+in both slots with either mask setting. `vec_mul_lane` checks fixed
+latency and all 65,536 byte pairs for
+each sign combination. `vec_operand_widths` covers every vtype and lengths
+outside the range that vector configuration can produce. The
+`vec_unit_memorder_v*` tests include dependent dot accumulations and a
+flush while committed work drains.
+
 The `vec_integer_test_v128`, `vec_integer_test_v256` and
 `vec_integer_test_v512` entries exercise 149 integer, fixed-point, mask and
 permutation instruction forms without vector memory, reading register images
@@ -3855,7 +3890,7 @@ and unsigned clip limits and the saturation contribution to `vxsat` for every
 `vxrm`. A one-bit shift admits only remainders zero and one. Saturating
 addition and subtraction cover both sides of the limit through SEW 64,
 including the width that cannot be a narrowing destination.
-For all 39 multiply, MAC and reduction forms,
+For all 46 multiply, MAC, packed dot and reduction forms,
 they check consecutive lane launches, tagged write addresses and byte
 enables, including fractional groups, restart boundaries and legal overlap.
 The `vec_engine_split_v*` tests overlap the next instruction's setup with
@@ -4979,16 +5014,18 @@ parallel budgets checked against `tests/fixtures/ci_formal_budgets/` (see the
 formal guide).
 
 ```bash
-./scripts/frost.py formal                          # every task of every CI target
+./scripts/frost.py formal                          # every CI task
 ./scripts/frost.py formal --list-targets           # targets and their tasks
 ./scripts/frost.py formal --target reorder_buffer  # one target
 ./scripts/frost.py formal --target pd_backing_redirect --task prove_indirect  # both indirect slots
 ./scripts/frost.py formal --task bmc               # one task on every CI target that declares it
 ```
 
-Each CI target and task is a separate pytest case. The CLI also lists
-opt-in diagnostics in `LOCAL_FORMAL_TARGETS`. Select one explicitly with
-`--target`. Fast checks compare registered task lists with the SBY files.
+Each CI target and task pair is a separate pytest case. Select
+`LOCAL_FORMAL_TARGETS` or a CI target's extra `local_tasks` with `--target`.
+For example, `./scripts/frost.py formal --target coherence_l1d_overlap`
+runs all six tasks. CI runs only `overlap_array_prove` and `overlap_l1d_prove`
+on Coherence L1D stream proofs. Fast checks compare all tasks with the SBY files.
 Selecting no matching task is an error.
 Fast checks require disjoint, exhaustive placement of CI cases across the `test-formal`
 matrix in `.github/workflows/ci.yml` and enforce at least 2.2 times the
@@ -6446,7 +6483,7 @@ cases allow 600 seconds each based on `frost_reset_release`. The three
 memory-region cases allow 560 seconds each based on the platform reset
 builds. The PMU accounting case allows 840 seconds based on
 `cpu_top_writethrough`. Pending hosted measurements, `l1d_lookup_cpu` allows
-850 seconds and the AXI4-Lite checker allows 40 seconds. The table shows
+892 seconds and the AXI4-Lite checker allows 40 seconds. The table shows
 earlier shard plans. Find the current plan in `shard_planned_seconds` in
 [`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json).
 

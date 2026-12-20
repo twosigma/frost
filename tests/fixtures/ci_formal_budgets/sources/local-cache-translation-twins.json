@@ -1,0 +1,5 @@
+{
+  "local-cache-translation-twins": {
+    "description": "Commit 5d26eb3e251117a80deeb72acd1b060efc118d47, frost image-0ec448bc3ce33132f11a9e344232e158602e1968c05b132a91e868a08daac812. The L1D checks with read flag comparison points and the DMMU check with the revised MMIO logic each ran alone in a fresh container. Seconds cover the complete pytest -q -m formal -rA invocation for the record's full node ID, measured with monotonic_ns inside the container and rounded up to milliseconds."
+  }
+}

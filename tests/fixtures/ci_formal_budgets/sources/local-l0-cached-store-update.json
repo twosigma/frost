@@ -1,0 +1,5 @@
+{
+  "local-l0-cached-store-update": {
+    "description": "Wall seconds per task from individual sby -f runs of lq_l0_store_update.sby and tomasulo_wbuf.sby wbuf_bmc on 2026-12-18. The pinned frost image ran with two CPU cores and a 32 GiB memory limit per container and no reuse. Other jobs ran concurrently."
+  }
+}
