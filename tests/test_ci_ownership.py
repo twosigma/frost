@@ -60,6 +60,9 @@ LOCAL = {
         "vcu118_boot_sram",
         "vcu118_boot_sram_async",
     ],
+    "Directed L1D write overlap and cancellation races": [
+        "coherence_l1d_overlap_races",
+    ],
     "Directed X3 cached-memory profile checks with coherent DMA": [
         "rva23_cached_memory"
     ],

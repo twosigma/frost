@@ -6132,6 +6132,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_read_stream",
         description="Three-miss stream confirmation, isolated record pairs, bounded look-ahead and cancellation at page replacement",
     ),
+    "coherence_l1d_overlap_races": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_BYTES=512",
+            "-GMISSES=4",
+            "-GSTREAM_PREFETCH=1",
+            "-GWRITE_OVERLAP=1",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_overlap_races",
+        hdl_toplevel_module="coherence_l1d",
+        include_in_pytest=False,
+        description="L1D write retirement races with reads, probes, grants, cbo.zero, backpressure and reset",
+    ),
     "coherence_l1d_grant_pressure": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GCACHE_BYTES=4096", "-GMISSES=4"),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
