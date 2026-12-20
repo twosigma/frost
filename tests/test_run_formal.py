@@ -978,8 +978,11 @@ LOCAL_FORMAL_TARGETS: list["FormalTarget"] = []
 
 
 def all_formal_targets() -> list["FormalTarget"]:
-    """Return both the CI targets and the opt-in local diagnostics."""
-    return FORMAL_TARGETS + LOCAL_FORMAL_TARGETS
+    """Expand every file once for explicit selection and full input audits."""
+    return [
+        replace(t, tasks=t.tasks + t.local_tasks, local_tasks=()) if t.local_tasks else t
+        for t in FORMAL_TARGETS
+    ] + LOCAL_FORMAL_TARGETS
 
 
 @dataclass(frozen=True)
@@ -988,7 +991,8 @@ class FormalTarget:
 
     sby_file: str  # Filename of the .sby file (e.g., "trap_unit.sby")
     description: str  # Human-readable description
-    tasks: tuple[str, ...] = ("bmc", "cover")  # Tasks this target supports
+    tasks: tuple[str, ...] = ("bmc", "cover")  # Default tasks for this registry
+    local_tasks: tuple[str, ...] = ()  # Additional tasks only with --target
 
     @property
     def name(self) -> str:
@@ -1002,18 +1006,6 @@ LOCAL_FORMAL_TARGETS.extend(
         FormalTarget(
             "store_wbuf_responses.sby",
             "Delayed zero and serial pass-through responses, errors and high address aliases",
-        ),
-        FormalTarget(
-            "coherence_l1d_overlap.sby",
-            "Masked L1D write retirement, set exclusion and independent lookup dispatch",
-            tasks=(
-                "overlap_array_prove",
-                "overlap_array_cover",
-                "overlap_bytes_bmc",
-                "overlap_l1d_prove",
-                "overlap_l1d_cover",
-                "overlap_trace_bmc",
-            ),
         ),
         FormalTarget(
             "coherence_l1d_boundary.sby",
@@ -1067,6 +1059,17 @@ LOCAL_FORMAL_TARGETS.extend(
 # Registry of formal verification targets.
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
+    FormalTarget(
+        "coherence_l1d_overlap.sby",
+        "Masked L1D write retirement, set exclusion and independent lookup dispatch",
+        tasks=("overlap_array_prove", "overlap_l1d_prove"),
+        local_tasks=(
+            "overlap_array_cover",
+            "overlap_bytes_bmc",
+            "overlap_l1d_cover",
+            "overlap_trace_bmc",
+        ),
+    ),
     FormalTarget(
         "coherence_grant_timing.sby",
         "L1D sector installation and readback across grant timings, requests and cache geometries",
@@ -10893,6 +10896,31 @@ def test_local_diagnostics_require_explicit_target(
         assert error.value.code == 2
 
 
+def test_overlap_task_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run only safety proofs by default and keep all six explicit tasks."""
+    name = "coherence_l1d_overlap"
+    proofs = ("overlap_array_prove", "overlap_l1d_prove")
+    local = (
+        "overlap_array_cover",
+        "overlap_bytes_bmc",
+        "overlap_l1d_cover",
+        "overlap_trace_bmc",
+    )
+    target = next(t for t in FORMAL_TARGETS if t.name == name)
+    assert target.tasks == proofs and target.local_tasks == local
+    assert [t.tasks for t in all_formal_targets() if t.name == name] == [proofs + local]
+
+    def unexpected_tool(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Local overlap checks require an explicit target")
+
+    monkeypatch.setattr(subprocess, "run", unexpected_tool)
+    for task in local:
+        monkeypatch.setattr(sys, "argv", ["test_run_formal.py", "--task", task])
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2
+
+
 def test_formal_cli_rejects_empty_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     """A valid global task that a target does not declare cannot pass zero jobs."""
     monkeypatch.setattr(
@@ -10988,6 +11016,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "coherence_l1d_overlap": ["overlap_array_prove", "overlap_l1d_prove"],
         "lq_units": ["prove", "cover", "load_lanes_cover"],
         "load_queue": [
             "bmc_core_config_amo",
@@ -11351,6 +11380,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for node in selected_by_shard["Load queue"]
         ), task
     for target_name, owner in (
+        ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
         ("lq_state_pins", "Load queue"),
         ("if_direction_payload", "Other tasks"),
     ):
@@ -26047,7 +26077,7 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s                           # Run every CI target's declared tasks
+  %(prog)s                           # Run the CI tasks only
   %(prog)s --target trap_unit        # Run one target
   %(prog)s --task bmc                # Run only the bmc task
   %(prog)s --verbose                 # Show full sby output
@@ -26114,6 +26144,9 @@ With pytest:
                 f"  {target.name:20} tasks={','.join(target.tasks):15} - {target.description}"
             )
         print("\nLocal diagnostics (explicit --target only):")
+        for target in FORMAL_TARGETS:
+            if target.local_tasks:
+                print(f"  {target.name} tasks={','.join(target.local_tasks)}")
         for target in LOCAL_FORMAL_TARGETS:
             print(
                 f"  {target.name} tasks={','.join(target.tasks)} - {target.description}"

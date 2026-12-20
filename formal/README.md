@@ -7,9 +7,9 @@ units, the MMU and caches, clock-domain crossings and distributed-RAM
 structures, the NIC's clock-crossing FIFO, TX stream, DMA front end, and
 interrupt controller, the APLIC, and the IMSIC. In
 `tests/test_run_formal.py`, `FORMAL_TARGETS` lists the targets checked in
-CI. The runner also lists opt-in diagnostics in `LOCAL_FORMAL_TARGETS`.
-Only an explicit `--target` selects one of these local jobs. CI schedules
-every task of each CI target. A CI job
+CI. CI schedules each entry's `tasks`. An explicit `--target` also selects
+that entry's `local_tasks` and can select a target from
+`LOCAL_FORMAL_TARGETS`. A CI job
 skips a task whose inputs are unchanged since a run in which
 it passed ([reuse in CI](../tests/README.md#reusing-formal-and-synthesis-results)).
 Most properties live in the RTL module they check, under
@@ -202,6 +202,17 @@ Run through the pinned Docker image:
 | `cover` | Every cover statement is reachable |
 | `prove` | Every assertion holds in all reachable states (k-induction or ABC PDR) |
 
+### Overlapping L1D writes
+
+The Coherence L1D stream proofs job runs `overlap_array_prove` and
+`overlap_l1d_prove` for `coherence_l1d_overlap`. They check write retirement,
+physical BRAM row exclusion and reader ownership. Select the target explicitly
+to include `overlap_array_cover`, `overlap_bytes_bmc`, `overlap_l1d_cover`
+and `overlap_trace_bmc`. The diagnostics exercise different-set lookup and
+same-set blocking with stalled completions. Add `--task` to run just one.
+The job budgets ten cases on one worker with 600 seconds for setup and a
+90-minute timeout. Its estimate uses the complete measured invocations.
+
 ### Local reachability diagnostics
 
 Select one of the following targets explicitly, for example
@@ -220,7 +231,6 @@ in verbose output. A timeout alone says nothing about reachability.
 | `mul_adapter_grant_reach` | The arbiter supplies grants in competition. Modular tag distances feed a precomputed adapter beside the internally comparing one. A second ALU adapter uses separate early and late selectors modeled on the wrapper. |
 | `l2tlb_reach` | A fill, hit, matching flush and first retry with no intervening fill, plus two hit responses and a pending walk discard. Both geometries use page + ASID invalidation. The 16-frame cover includes a full ASID-only scan at two sets. Production checks safety through the global retry at step 13 (14 frames). |
 | `ptw_reach` | Each discard can change the watched line. A pending read retains its issue-time bytes. Check a changed pointer at the same PTE address and a late old reply before a change of root, with two, one and zero entries per walk cache. |
-| `coherence_l1d_overlap` | Check one retiring write, physical BRAM row exclusion and reader ownership. Drive two grants into separate endpoints and cover different-set lookup and same-set blocking with completions stalled. |
 | `coherent_local_owners_reach` | A directed L1D and home run tracks a failed SC by tag, stalls its result until a DMA probe is pending, checks exclusion and the unchanged data, then attempts a successful SC with different data. `bmc_raw` leaves the local-image observer index as imported. `bmc` and `cover` hold that one index constant as intended by its `anyconst` declaration. |
 | `axi_mux_reach` | All three geometries allow requests at the old response limit. A saturated counter permits arbitrary further responses until reset. The witnesses exercise exact debt before saturation, counting downstream responses as they enter the response skids. |
 | `axi_coherent_bridge_reach` | A control sequence pairs two reads of one byte with a write, reversed line responses and a stalled R channel. Additional goals ask for different bytes and error codes under the original constant-image assumption. |

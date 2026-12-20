@@ -2574,7 +2574,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 90
-            pytest_filter: "test_coherence_l1d_lemma_mutations or test_formal[coherence_l1d_coh_l1d_buffer_lemma_prove] or test_formal[coherence_l1d_coh_l1d_buffer_lemma_stream_prove] or test_formal[coherence_l1d_coh_l1d_buffer_lemma_withdraw_prove] or test_formal[coherence_l1d_coh_l1d_stream_data_prove] or test_formal[coherence_l1d_coh_l1d_stream_store_prove]"
+            pytest_filter: "test_coherence_l1d_lemma_mutations or test_formal[coherence_l1d_coh_l1d_buffer_lemma_prove] or test_formal[coherence_l1d_coh_l1d_buffer_lemma_stream_prove] or test_formal[coherence_l1d_coh_l1d_buffer_lemma_withdraw_prove] or test_formal[coherence_l1d_coh_l1d_stream_data_prove] or test_formal[coherence_l1d_coh_l1d_stream_store_prove] or test_formal[coherence_l1d_overlap_overlap_array_prove] or test_formal[coherence_l1d_overlap_overlap_l1d_prove]"
           - shard: Coherence store and links streaming 1
             memory_index: 111
             workers: 2

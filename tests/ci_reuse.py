@@ -264,9 +264,14 @@ class FormalRegistry:
         registered = {name for name, _ in module.literal("SBY_TASKS")}
 
         def target_entry(
-            sby_file: str, description: str, tasks: tuple[str, ...] = ("bmc", "cover")
+            sby_file: str,
+            description: str,
+            tasks: tuple[str, ...] = ("bmc", "cover"),
+            local_tasks: tuple[str, ...] = (),
         ) -> tuple[str, tuple[str, ...]]:
-            """Mirror FormalTarget's fields."""
+            """Read only the CI tasks of a mixed target for marker reuse."""
+            if set(tasks).intersection(local_tasks):
+                raise ReuseKeyError(f"{sby_file}: local task also selected in CI")
             return sby_file, tuple(tasks)
 
         targets = module.literal("FORMAL_TARGETS", {"FormalTarget": target_entry})
