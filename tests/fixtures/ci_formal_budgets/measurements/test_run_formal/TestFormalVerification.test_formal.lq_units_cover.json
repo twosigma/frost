@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_units_cover]": {
+    "seconds": 18,
+    "source": "local-lq-units"
+  }
+}

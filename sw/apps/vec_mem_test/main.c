@@ -33,7 +33,7 @@
  *   - At VLEN 256, Bare zero stride, narrow index extension and segment faults
  *     at the end of low BRAM.
  *   - Speculative wrong-path squashes, misaligned scalar interleaving, and
- *     CLINT timer interrupts at varying phases.
+ *     CLINT timer interrupts with register snapshots during vector traffic.
  */
 
 #include <stdint.h>
@@ -41,6 +41,8 @@
 #include "csr.h"
 #include "trap.h"
 #include "uart.h"
+
+#include "timer_probe.h"
 
 /* Cached DDR scratch regions (offset across cache sets to avoid set-aliasing). */
 #define DDR_BUF 0x83000000ul
@@ -104,7 +106,6 @@ static volatile unsigned long g_cause;
 static volatile unsigned long g_epc;
 static volatile unsigned long g_tval;
 static volatile unsigned long g_vstart_trap;
-static volatile uint32_t g_irq;
 
 static void
 check(int cond, const char *what, unsigned long ctx, unsigned long got, unsigned long want)
@@ -670,6 +671,7 @@ static void test_mask_vstart_and_vs(void)
 #define RUN_TRAP_INSN(asm_body, ptr)                                                               \
     ({                                                                                             \
         unsigned long exp_epc__;                                                                   \
+        g_epc = g_vstart_trap = ~0ul;                                                              \
         g_cause = ~0ul;                                                                            \
         g_tval = ~0ul;                                                                             \
         __asm__ volatile("la t0, 2f\n csrw mscratch, t0\n"                                         \
@@ -679,6 +681,8 @@ static void test_mask_vstart_and_vs(void)
                          : "=&r"(exp_epc__)                                                        \
                          : "r"(ptr)                                                                \
                          : "t0", "t1", "memory");                                                  \
+        if (g_cause != ~0ul)                                                                       \
+            check(g_epc == exp_epc__, "trap instruction", g_cause, g_epc, exp_epc__);              \
         exp_epc__;                                                                                 \
     })
 
@@ -1077,14 +1081,40 @@ static void test_pma_and_sv39(void)
         /* Aligned MMIO read of MTIME succeeds; misaligned MMIO raises cause 4. */
         wr_vstart(0);
         setvl(2, 0x10ul);
+        seed_v8_group(0xb7);
+        for (unsigned long i = 0; i < g_vlenb; i++)
+            dump[i] = 0xcc;
+        uint64_t before = rdmtime();
         RUN_TRAP_INSN(".insn r 0x07, 6, 0x01, x8, %1, x0", (void *) 0x40000010ul);
+        uint64_t after = rdmtime();
+        store_v8_group(dump);
+        uint64_t loaded = *(volatile uint64_t *) dump;
+        check(before <= loaded && loaded <= after,
+              "vector MTIME in scalar interval",
+              before,
+              loaded,
+              after);
+        for (unsigned long i = 8; i < g_vlenb; i++)
+            check(dump[i] == seed_byte_for(0xb7, i),
+                  "MTIME tail",
+                  i,
+                  dump[i],
+                  seed_byte_for(0xb7, i));
         check(g_cause == ~0ul, "MMIO MTIME vle32 succeeds", 0, g_cause, ~0ul);
         RUN_TRAP_INSN(".insn r 0x07, 6, 0x01, x8, %1, x0", (void *) 0x40000012ul);
-        check(g_cause == CAUSE_LOAD_MISALIGN && g_tval == 0x40000012ul,
+        check(g_cause == CAUSE_LOAD_MISALIGN && g_tval == 0x40000012ul && g_vstart_trap == 0,
               "MMIO misaligned vle32 raises cause 4",
               g_tval,
               g_cause,
               CAUSE_LOAD_MISALIGN);
+        wr_vstart(0);
+        for (unsigned long i = 0; i < g_vlenb; i++)
+            dump[i] = 0xcc;
+        store_v8_group(dump);
+        for (unsigned long i = 0; i < g_vlenb; i++) {
+            uint8_t want = i < 8 ? (uint8_t) (loaded >> (8 * i)) : seed_byte_for(0xb7, i);
+            check(dump[i] == want, "misaligned MTIME preserves v8", i, dump[i], want);
+        }
         /* Unmapped physical addresses past low BRAM and MMIO raise access faults (5/7). */
         setvl(4, 0x10ul);
         wr_vstart(2);
@@ -1407,24 +1437,6 @@ static void test_pma_and_sv39(void)
 /* ========================================================================== */
 /* 7. Speculation, misaligned scalar interleaving, and timer interrupts       */
 /* ========================================================================== */
-__attribute__((naked, aligned(4))) static void timer_handler(void)
-{
-    __asm__ volatile("addi sp, sp, -16\n"
-                     "sd   t0, 0(sp)\n"
-                     "sd   t1, 8(sp)\n"
-                     "la   t0, g_irq\n"
-                     "lw   t1, 0(t0)\n"
-                     "addi t1, t1, 1\n"
-                     "sw   t1, 0(t0)\n"
-                     "li   t0, 0x4000001c\n" /* MTIMECMP_HI = ~0u: disarm until next iter */
-                     "li   t1, -1\n"
-                     "sw   t1, 0(t0)\n"
-                     "ld   t0, 0(sp)\n"
-                     "ld   t1, 8(sp)\n"
-                     "addi sp, sp, 16\n"
-                     "mret\n");
-}
-
 static void test_speculation_misaligned_and_irqs(void)
 {
     volatile uint8_t *dump = vrf_io + 1024;
@@ -1533,25 +1545,28 @@ static void test_speculation_misaligned_and_irqs(void)
     /* 7c. Multi-sector VLOAD/VSTORE + vector arithmetic + misaligned scalar under CLINT timer IRQs
      */
     set_trap_handler(&timer_handler);
-    g_irq = 0;
+    unsigned deliveries = 0, during = 0;
     MTIMECMP_HI = 0xFFFFFFFFu;
     enable_timer_interrupt();
-    enable_interrupts();
 
     setvl(~0ul, 0x03ul); /* e8, m8 */
+    seed_v8_group(0x91u);
+    unsigned long prev_src = 0;
     for (unsigned long iter = 0; iter < 48; iter++) {
         unsigned long src_off = 0x200ul + (iter * 43ul) % 0x700ul;
         unsigned long dst_off = 0x1300ul + (iter * 53ul) % 0x900ul;
         volatile uint8_t *sp = buf + src_off;
         volatile uint8_t *dp = buf + dst_off;
-        MTIMECMP_HI = 0xFFFFFFFFu;
+        prepare_timer(vrf_io + 2048, g_vlenb);
         MTIMECMP_LO = MTIME_LO + 8u + (uint32_t) (iter * 5ul);
         MTIMECMP_HI = 0u;
         /* vle8.v v8, (sp); vadd.vi v8, v8, 3; vse8.v v8, (dp); plus misaligned scalar load check */
-        __asm__ volatile(".insn r 0x07, 0, 0x01, x8, %0, x0\n"
+        unsigned long pc;
+        __asm__ volatile("1: .insn r 0x07, 0, 0x01, x8, %1, x0\n"
                          ".word " S(OPV(0x00, 1, 8, 3, 3, 8)) "\n"
-                                                              ".insn r 0x27, 0, 0x01, x8, %1, x0\n"
-                         :
+                                                              ".insn r 0x27, 0, 0x01, x8, %2, x0\n"
+                                                              "lla %0, 1b"
+                         : "=r"(pc)
                          : "r"(sp), "r"(dp)
                          : "memory");
         for (unsigned long b = 0; b < 8u * g_vlenb; b++)
@@ -1560,6 +1575,46 @@ static void test_speculation_misaligned_and_irqs(void)
         __asm__ volatile("lwu %0, 3(%1)" : "=r"(got_w) : "r"(dp) : "memory");
         for (int b = 0; b < 4; b++)
             want_w |= (uint32_t) ref[dst_off + 3u + b] << (8 * b);
+        stop_timer();
+        deliveries += timer_event.count;
+        /* The three adjacent 32-bit instructions delimit the vector traffic.
+         * A cached span can yield at an instruction boundary (vstart=0). */
+        if (timer_event.count &&
+            (timer_event.epc == pc || timer_event.epc == pc + 4 || timer_event.epc == pc + 8)) {
+            /* At the load PC, zero could be delivery before any traffic.
+             * At add/store, at least the load has already committed. */
+            during += timer_event.epc != pc || timer_event.vstart != 0;
+            check(timer_event.vstart < 8u * g_vlenb,
+                  "VMEM interrupt vstart",
+                  iter,
+                  timer_event.vstart,
+                  8u * g_vlenb);
+            for (unsigned long i = 0; i < 8u * g_vlenb; i++) {
+                uint8_t want = ref[src_off + i];
+                if (timer_event.epc == pc && i >= timer_event.vstart)
+                    want = iter ? (uint8_t) (ref[prev_src + i] + 3u) : seed_byte_for(0x91u, i);
+                else if (timer_event.epc == pc + 8)
+                    want = (uint8_t) (want + 3u);
+                if (dp[i] != ref[dst_off + i]) {
+                    check(0, "resumed store byte", (iter << 16) | i, dp[i], ref[dst_off + i]);
+                    break;
+                }
+                if (timer_event.snapshot[i] != want) {
+                    check(0,
+                          "MTI vector register image",
+                          (iter << 16) | i,
+                          timer_event.snapshot[i],
+                          want);
+                    break;
+                }
+            }
+        } else if (timer_event.count)
+            check(timer_event.vstart == 0,
+                  "MTI outside vector sequence",
+                  iter,
+                  timer_event.vstart,
+                  0);
+        prev_src = src_off;
         if (got_w != want_w) {
             check(0, "vmem+irq lwu mismatch", iter, got_w, want_w);
             break;
@@ -1570,7 +1625,8 @@ static void test_speculation_misaligned_and_irqs(void)
     disable_timer_interrupt();
     set_trap_handler(&bounce_handler);
 
-    check(g_irq >= 8u, "timer interrupts fired during VMEM", 0, g_irq, 8u);
+    check(deliveries >= 8u, "timer interrupts fired during VMEM", 0, deliveries, 8u);
+    check(during > 0, "MTI in load/add/store sequence", 0, during, 1);
     const volatile uint64_t *buf64 = (const volatile uint64_t *) buf;
     const uint64_t *ref64 = (const uint64_t *) ref;
     for (unsigned long w = 0; w < BUF_BYTES / 8ul; w++) {

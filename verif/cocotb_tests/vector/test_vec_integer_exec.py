@@ -22,6 +22,8 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge
 
+from cocotb_tests.boundary import Bins, masks
+
 from .test_vec_engine import OPS, UNARY, Model, signed, check_reads
 
 # Mnemonic, funct6, operand class, unary selector (when present).
@@ -1271,3 +1273,220 @@ async def packed_mask_logic(dut: Any) -> None:
     dut._log.info(
         "Packed mask cases VLEN=%d: %s; cycle overhead=%s", vlen, counts, overheads
     )
+
+
+def fixed_inputs(name: str, sew: int, count: int) -> list[int]:
+    """Construct representable remainders and both sides of the clip limits."""
+    narrow = name.startswith("nclip")
+    width = 2 * sew if narrow else sew
+    shift = count % width
+    sign = name in ("ssra", "nclip")
+    # At shift w-1 only two quotients fit, -1 and 0 for signed inputs.
+    kept = {-1 if sign else 1, 0}
+    if not shift:
+        # Distinguish no shift from any nonzero arithmetic right shift.
+        kept = {-4, -3} if sign else {2, 3}
+    if narrow and shift <= 2:
+        high = (1 << (sew - int(sign))) - 1
+        limits = (high, -high - 1) if sign else (high,)
+        kept.update(limit + delta for limit in limits for delta in (-1, 0, 1))
+    # At shift one, half + 1 carries into the quotient. Exercise the
+    # three distinct remainders at shift two and at the maximum shift.
+    remainders = [0]
+    if shift:
+        half = 1 << (shift - 1)
+        remainders = [half - 1, half] + ([half + 1] if shift > 1 else [])
+    values = [(q << shift) + r for q in sorted(kept) for r in remainders]
+    assert all(-(1 << (width - 1)) <= x < 1 << (width - int(sign)) for x in values)
+    return [x % (1 << width) for x in values]
+
+
+async def start_integer(dut: Any) -> None:
+    """Reset the serial engine and enable full register initialization."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    dut.i_rst.value = 1
+    dut.i_valid.value = dut.i_xw_en.value = 0
+    dut.i_xw_be.value = (1 << (len(dut.i_xw_data) // 8)) - 1
+    for _ in range(3):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+
+
+async def check_boundary(
+    dut: Any,
+    model: Model,
+    bins: Bins,
+    key: tuple,
+    name: str,
+    f6: int,
+    f3: int,
+    sew: int,
+    lm: int,
+    start: int,
+    vl: int,
+    vd: int,
+    vm: int,
+    count: int,
+    rm: int,
+) -> bool:
+    """Check acceptance, byte enables, saturation and register readback."""
+    vs2, vs1 = 8, 24
+    size = sew // 8
+    regbytes = model.vlen // 8
+    wide = name.startswith("nclip")
+    dest = range(vd, vd + lm)
+    regs = {0, *dest, *range(vs2, vs2 + lm * (2 if wide else 1))}
+    if f3 == 0:
+        regs.add(vs1)
+    dut.i_xw_en.value = 1
+    for reg in sorted(regs):
+        dut.i_xw_addr.value = reg
+        dut.i_xw_data.value = model.regs[reg]
+        await FallingEdge(dut.i_clk)
+    dut.i_xw_en.value = 0
+    writes = [
+        (vd + i * size // regbytes, ((1 << size) - 1) << (i * size % regbytes))
+        for i in range(start, vl)
+        if vm or (model.regs[0] >> i) & 1
+    ]
+    sat = execute(model, name, sew, lm, vl, vm, vd, vs1, vs2, count, f3 != 0, rm, start)
+    field = count if f3 == 3 else vs1
+    dut.i_insn.value = (
+        f6 << 26 | vm << 25 | vs2 << 20 | field << 15 | f3 << 12 | vd << 7 | 0x57
+    )
+    dut.i_vsew.value = sew.bit_length() - 4
+    dut.i_vlmul.value = lm.bit_length() - 1
+    dut.i_vl.value = vl
+    dut.i_vstart.value = start
+    dut.i_rs1.value = count if f3 == 4 else bins.rng.getrandbits(64)
+    dut.i_vxrm.value = rm
+    assert dut.o_idle.value
+    dut.i_valid.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_valid.value = 0
+    assert not dut.o_idle.value, key
+    bins.accept(key)
+    seen = []
+    got_sat = False
+    for _ in range(16 + 32 * (vl - start)):
+        assert not dut.o_unsupported.value, key
+        got_sat |= bool(dut.o_sat.value)
+        if dut.aux_we.value:
+            seen.append((int(dut.aux_waddr.value), int(dut.aux_wbe.value)))
+        if dut.o_idle.value:
+            break
+        await FallingEdge(dut.i_clk)
+    else:
+        raise AssertionError(key)
+    assert seen == writes, (key, seen, writes)
+    for reg in sorted(regs):
+        dut.i_xr_addr.value = reg
+        await FallingEdge(dut.i_clk)
+        assert int(dut.o_xr_data.value) == model.regs[reg], (key, reg)
+    bins.check(key, int(got_sat), int(sat))
+    return sat
+
+
+@cocotb.test()
+async def fixed_point_boundaries(dut: Any) -> None:
+    """Isolate one restarted lane and repeat each operand with that lane disabled."""
+    vlen = len(dut.i_xw_data)
+    model = Model(vlen)
+    cases = []
+    for name, f6, f3, _ in SPECS:
+        if f3 == 0 and name in ("sadd", "saddu", "ssub", "ssubu"):
+            # ELEN 64 precludes narrowing to 64. Exercise vxsat at every
+            # destination width with a sum or difference one unit from clip.
+            for sew in (8, 16, 32, 64):
+                signed_op = name in ("sadd", "ssub")
+                top = 1 << (sew - int(signed_op))
+                low = -top if signed_op else 0
+                base = low + 1 if name.startswith("ssub") else top - 2
+                for operand in (0, 1, 2):
+                    for rm in range(4):
+                        cases.append(
+                            (name, f6, f3, sew, operand, base % (1 << sew), rm)
+                        )
+        if name not in ("ssrl", "ssra", "nclipu", "nclip"):
+            continue
+        narrow = name.startswith("nclip")
+        for sew in (8, 16, 32) if narrow else (8, 16, 32, 64):
+            w = sew * (2 if narrow else 1)
+            for count in (0, 1, 2, w - 1, w, w + 1, 2 * w - 1):
+                if f3 == 3 and count >= 32:
+                    continue
+                for x in fixed_inputs(name, sew, count):
+                    for rm in range(4):
+                        cases.append((name, f6, f3, sew, count, x, rm))
+    bins = Bins("fixed", ((*case, vm) for case in cases for vm in (0, 1)))
+    bins.rng.shuffle(cases)
+    await start_integer(dut)
+    saturated = set()
+    for case in cases:
+        name, f6, f3, sew, count, x, rm = case
+        width = sew * (2 if name.startswith("nclip") else 1)
+        lane = vlen // sew - 1
+        for r in (8, 9, 16, 24):
+            model.regs[r] = bins.rng.getrandbits(vlen)
+        model.regs[0] = 0
+        model.set_elem(8, lane, width, x)
+        model.set_elem(24, lane, sew, count)
+        for vm in (0, 1):
+            sat = await check_boundary(
+                dut,
+                model,
+                bins,
+                (*case, vm),
+                name,
+                f6,
+                f3,
+                sew,
+                1,
+                lane,
+                lane + 1,
+                16,
+                vm,
+                count,
+                rm,
+            )
+            if sat:
+                assert vm
+                saturated.add((name, sew, rm))
+    assert saturated == {
+        (name, sew, rm)
+        for name in ("nclip", "nclipu", "sadd", "saddu", "ssub", "ssubu")
+        for sew in (8, 16, 32, 64)
+        if sew < 64 or not name.startswith("nclip")
+        for rm in range(4)
+    }
+    bins.report()
+
+
+@cocotb.test()
+async def mask_alias_boundaries(dut: Any) -> None:
+    """Replay byte masks with vd=vs2 across the 64-bit beat and register ends."""
+    vlen = len(dut.i_xw_data)
+    model = Model(vlen)
+    row = vlen // 8
+    cases = [
+        (edge, delta, pattern, vd)
+        for edge in (8, row, 2 * row)
+        for delta in (-1, 0, 1)
+        for pattern in masks(edge + delta - 1)
+        for vd in (16, 8)
+    ]
+    bins = Bins("alias", cases)
+    await start_integer(dut)
+    for key in cases:
+        edge, delta, pattern, vd = key
+        vl = edge + delta
+        if vd == 16:
+            for r in range(8, 12):
+                model.regs[r] = bins.rng.getrandbits(vlen)
+                model.regs[r + 8] = model.regs[r]
+        # Skip byte zero and enable the entire tail to expose stray writes.
+        model.regs[0] = (masks(vl - 1)[pattern] << 1) | 1 | ((1 << vlen) - (1 << vl))
+        await check_boundary(
+            dut, model, bins, key, "saddu", 0x20, 4, 8, 4, 1, vl, vd, 0, 1, 0
+        )
+    bins.report()

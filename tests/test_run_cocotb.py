@@ -330,6 +330,9 @@ _FULL_LINE_PRESSURE_DIRECT_LINK_SUFFIX = (
     " and a queued upper-sector DMA reader on direct links"
 )
 
+# Read-only vector memory and uncached adapter signals for the program observers.
+VECTOR_ACCESS_VLT = str(REPOSITORY_ROOT / "verif/cocotb_tests/vector/access.vlt")
+
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
@@ -1323,7 +1326,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="ptw_coherence_test",
         nic_mac_clocks=False,
-        description="Sv39 walks see dirty L1D page tables, with 32-byte L2 lines",
+        description="Check PMD and dirty child reads on each final Sv39 walk with 32-byte L2 lines",
         verilator_extra_args=("-GL2_LINE_BYTES=32",),
         extra_env=(("COCOTB_MAX_CYCLES", "1000000"),),
     ),
@@ -1426,14 +1429,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="pma_fault_test",
         description=(
-            "Physical-memory access faults with precise trap state and fault priority"
+            "Physical-memory faults with exact instruction PCs, trap values and fault priority"
         ),
     ),
     "pma_fault_test_128g": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
         app_name="pma_fault_test",
-        description="Out-of-range traps beyond the 128 GiB DDR aperture",
+        description="Check fault PCs and addresses beyond the 128 GiB DDR aperture",
         include_in_pytest=False,
         extra_env=(("EXTRA_CFLAGS", "-DFROST_DDR_CAPACITY_LOG2_BYTES=37"),),
         verilator_extra_args=(
@@ -1446,7 +1449,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",
             app_name="pma_fault_test",
-            description=f"Out-of-range traps beyond the {1 << (bits - 30)} GiB DDR aperture",
+            description=f"Check fault PCs and addresses beyond the {1 << (bits - 30)} GiB DDR aperture",
             include_in_pytest=False,
             extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
             verilator_extra_args=(
@@ -1465,7 +1468,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Misaligned loads and stores of every size and form across a doubleword, "
             "sector, line and page in cached DDR, under Sv39 through MPRV and in S and "
             "U modes (with non-adjacent physical frames in S/U and lower/upper/both-page "
-            "faults), under timer interrupts, and the exception low BRAM keeps"
+            "faults), with verified timer samples in the loop and precise low BRAM traps"
         ),
     ),
     "fs_off_test": CocotbRunConfig(
@@ -2044,12 +2047,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Translated strided, indexed and segment runs reusing page translations at "
                 f"VLEN {vlen}: page patterns, a 2 MiB leaf, an invalid-to-valid PTE retry, a "
-                "lost write permission, NC fallback and the canonical boundary, then timing"
+                "lost write permission, NC fallback, the canonical boundary, per-page walk counts and 16 timing rows"
                 + (" and Sv39 S-mode address edges" if vlen == 256 else "; CLI-only")
             ),
-            verilator_extra_args=("--assert", "-GVECTOR=1", f"-GVLEN={vlen}"),
+            verilator_extra_args=(
+                "--assert",
+                "-GVECTOR=1",
+                f"-GVLEN={vlen}",
+                VECTOR_ACCESS_VLT,
+            ),
             rerun_after_reset=False,
-            extra_env=(("COCOTB_MAX_CYCLES", "4000000"),),
+            extra_env=(
+                ("FROST_ACCESS_VLEN", str(vlen)),
+                ("COCOTB_MAX_CYCLES", "4000000"),
+            ),
             include_in_pytest=(vlen == 256),
         )
         for vlen in (128, 256, 512)
@@ -2079,7 +2090,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Unit-stride, whole-register and mask vector loads and stores at VLEN 256: "
-            "geometry, masking, ordering, Zicbom/Zicboz, Sv39, timer interrupts and Bare address edges"
+            "geometry, masking, ordering, Zicbom/Zicboz, Sv39, bracketed MTIME, MTI in vector traffic and Bare address edges"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
     ),
@@ -2108,7 +2119,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Indexed vector loads and stores at VLEN 256: geometry, masks, register overlap, "
-            "precise faults and resumption, scalar ordering, pointer masking and timer interrupts"
+            "precise faults and resumption, scalar ordering, pointer masking and mid-gather timer interrupts"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
@@ -2172,7 +2183,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Segment vector loads and stores at VLEN 256: unit-stride, strided and indexed "
-            "addressing, field layout, masks, precise faults and resumption, legality"
+            "addressing, field layout, masks, precise faults and resumption, overlapping store bytes and guards"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
@@ -2207,7 +2218,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Strided vector loads and stores at VLEN 256: geometry, masks, precise faults and "
-            "resumption, scalar ordering, pointer masking and timer interrupts"
+            "resumption, scalar ordering, pointer masking and mid-load timer interrupts"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
@@ -2249,7 +2260,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_vstart_reload_test",
         nic_mac_clocks=False,
-        description="Memory clears vstart before arithmetic across configuration/CSR reload; VLEN 128",
+        description="Memory clears vstart before all 16 arithmetic lanes across configuration/CSR reload; VLEN 128",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=128"),),
         include_in_pytest=False,
@@ -2259,7 +2270,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_vstart_reload_test",
         nic_mac_clocks=False,
-        description="Memory clears vstart before arithmetic across configuration/CSR reload; VLEN 256",
+        description="Memory clears vstart before all 16 arithmetic lanes across configuration/CSR reload; VLEN 256",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=256"),),
         include_in_pytest=True,
@@ -2269,7 +2280,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_vstart_reload_test",
         nic_mac_clocks=False,
-        description="Memory clears vstart before arithmetic across configuration/CSR reload; VLEN 512",
+        description="Memory clears vstart before all 16 arithmetic lanes across configuration/CSR reload; VLEN 512",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
         include_in_pytest=False,
@@ -2282,7 +2293,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "M-mode and S-mode interrupts mid-run on strided, indexed, segment and "
             "fault-only-first vector loads and stores: vstart, prestart preservation, "
-            "bounded latency, resumption and fault agreement; VLEN 256"
+            "bounded latency on every delivery, three-interrupt restart and fault agreement; VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
@@ -2353,12 +2364,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Buffered scalar low-BRAM stores immediately before uncached vector "
-            "loads and stores across forms and widths, exercising the registered "
+            "loads and stores across forms and widths, checking drain and one transfer per beat after the registered "
             "uncached-port grant; VLEN 256"
         ),
-        verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
+        verilator_extra_args=(
+            "--assert",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            VECTOR_ACCESS_VLT,
+        ),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
+        extra_env=(
+            ("FROST_ACCESS_VLEN", "256"),
+            ("COCOTB_MAX_CYCLES", "2000000"),
+        ),
     ),
     "vec_uncached_grant_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -2366,9 +2385,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_uncached_grant_test",
         nic_mac_clocks=False,
         description="Buffered scalar store before uncached vector accesses at VLEN 128; CLI-only",
-        verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=128"),
+        verilator_extra_args=(
+            "--assert",
+            "-GVECTOR=1",
+            "-GVLEN=128",
+            VECTOR_ACCESS_VLT,
+        ),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
+        extra_env=(
+            ("FROST_ACCESS_VLEN", "128"),
+            ("COCOTB_MAX_CYCLES", "2000000"),
+        ),
         include_in_pytest=False,
     ),
     "vec_uncached_grant_test_v512": CocotbRunConfig(
@@ -2377,9 +2404,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_uncached_grant_test",
         nic_mac_clocks=False,
         description="Buffered scalar store before uncached vector accesses at VLEN 512; CLI-only",
-        verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=512"),
+        verilator_extra_args=(
+            "--assert",
+            "-GVECTOR=1",
+            "-GVLEN=512",
+            VECTOR_ACCESS_VLT,
+        ),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
+        extra_env=(
+            ("FROST_ACCESS_VLEN", "512"),
+            ("COCOTB_MAX_CYCLES", "2000000"),
+        ),
         include_in_pytest=False,
     ),
     **{
@@ -2504,10 +2539,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_mem_source_eew_test",
         nic_mac_clocks=False,
         description=(
-            "Vector loads and stores reading one register at two widths trap as illegal; "
+            "Mixed-width vector memory source traps, DDR lanes and accepted MTIME reads; "
             "VLEN 128"
         ),
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=128", VECTOR_ACCESS_VLT),
+        extra_env=(("FROST_ACCESS_VLEN", "128"),),
         include_in_pytest=False,
     ),
     "vec_mem_source_eew_test_v256": CocotbRunConfig(
@@ -2516,10 +2552,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_mem_source_eew_test",
         nic_mac_clocks=False,
         description=(
-            "Vector loads and stores reading one register at two widths trap as illegal; "
+            "Mixed-width vector memory source traps, DDR lanes and accepted MTIME reads; "
             "VLEN 256"
         ),
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256", VECTOR_ACCESS_VLT),
+        extra_env=(("FROST_ACCESS_VLEN", "256"),),
         include_in_pytest=True,
     ),
     "vec_mem_source_eew_test_v512": CocotbRunConfig(
@@ -2528,10 +2565,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_mem_source_eew_test",
         nic_mac_clocks=False,
         description=(
-            "Vector loads and stores reading one register at two widths trap as illegal; "
+            "Mixed-width vector memory source traps, DDR lanes and accepted MTIME reads; "
             "VLEN 512"
         ),
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=512", VECTOR_ACCESS_VLT),
+        extra_env=(("FROST_ACCESS_VLEN", "512"),),
         include_in_pytest=False,
     ),
     "cbo_zero_test": CocotbRunConfig(
@@ -3005,7 +3043,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="satp_drain_test",
         nic_mac_clocks=False,
         description=(
-            "Committed DDR stores drain before satp and mstatus writes retire"
+            "Check DDR installation before CSR retirement, SUM flushes and Bare-to-Bare satp flushes"
         ),
     ),
     "sum_toggle_test": CocotbRunConfig(
@@ -3103,8 +3141,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ptw_recovery_test",
         nic_mac_clocks=False,
         description=(
-            "Wrong-path translation faults drain through branch and SFENCE recovery; "
-            "replacement loads preserve their data"
+            "Observe wrong-path walk replies after branch kills and discarded reads at SFENCE. "
+            "Check independent and branch-dependent replacement loads"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "12000000"),),
     ),
@@ -3114,8 +3152,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ptw_bus_fault_test",
         nic_mac_clocks=False,
         description=(
-            "Shared-fill read errors and interior PTE faults preserve cause, VA and PC; "
-            "repaired walks succeed"
+            "Trace both failed sectors through release and check precise interior PTE faults. "
+            "Require successful repaired walks"
         ),
         extra_env=(
             (
@@ -3175,7 +3213,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="memerr_test",
         nic_mac_clocks=False,
         description=(
-            "Precise DDR read fault, ECC/APLIC reporting, and fatal cached writeback error"
+            "Repeated precise DDR read faults, ECC/APLIC reporting, and fatal cached writeback error"
         ),
         extra_env=(
             (
@@ -3291,8 +3329,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ad_fault_test",
         nic_mac_clocks=False,
         description=(
-            "Sv39 faults after PTE accessed/dirty bits are cleared, and demand-page "
-            "copying"
+            "Sv39 accessed/dirty faults preserve frame and PTE before repair, retry and copy"
         ),
     ),
     "smode_test": CocotbRunConfig(
@@ -3824,7 +3861,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         include_in_pytest=False,
-        description="Sv39 TLB capacity, walk depth, and address space switch timing",
+        description="Check every Sv39 timing row, TLB pressure and address space switch costs",
         extra_env=(("COCOTB_MAX_CYCLES", "4000000"),),
     ),
     "mmu_resident": CocotbRunConfig(
@@ -3835,8 +3872,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         include_in_pytest=False,
         description=(
-            "Sv39 timing of a 32 KiB chase and a patrol-style superpage scan after "
-            "superpage traffic pushes their 4 KiB pages out of the DTLB"
+            "Check timed chase indices and scan work with and without 16 superpage walks"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
     ),
@@ -3887,7 +3923,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ptw_coherence_test",
         nic_mac_clocks=False,
         description=(
-            "Sv39 walks see dirty L1D page tables without an intervening sfence.vma"
+            "Check final Sv39 misses, PMD reads and dirty child data without a publication fence"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "1000000"),),
     ),
@@ -4375,7 +4411,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.reservation_station.test_reservation_station",
         hdl_toplevel_module="reservation_station",
         description=(
-            "Eight-entry INT reservation station dispatch, wakeup and issue packets "
+            "Eight-entry INT reservation station dispatch, rejection at capacity, "
+            "refill, wakeup and issue packets "
             "across full and partial flushes and sustained low-entry reuse"
         ),
         verilator_extra_args=(
@@ -4479,9 +4516,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
         description=(
-            "Load-queue request ownership, completion, fault progress during cached replies, "
-            "atomic ordering, flush and slot reuse, store-word overlap, stale-fill exclusion "
-            "and older-vector NC/IO alias holds"
+            "Load-queue rejection at capacity and refill, request ownership, "
+            "completion, fault progress during cached replies, "
+            "atomic ordering, flush on all capture copies, late replies after slot release "
+            "and reuse, store-word overlap, stale-fill exclusion "
+            "and older-vector NC/IO alias holds, plus every integer load lane through misses, hits and stalls"
         ),
     ),
     "load_queue_no_prepare_busy": CocotbRunConfig(
@@ -4500,7 +4539,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "load_queue_sq_forward": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
-        description="Load-queue behavior with store-to-load forwarding enabled",
+        description="Load-queue behavior with store-to-load forwarding enabled for every integer size, lane and extension",
         verilator_extra_args=("-GENABLE_SQ_FORWARD_FAST_PATH=1",),
         extra_env=(("FROST_TEST_SQ_FORWARD_FAST_PATH", "1"),),
     ),
@@ -4585,7 +4624,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_queue": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
-        description="Store-queue allocation, concurrent address updates, forwarding, "
+        description="Store-queue allocation, rejection at capacity and refill with "
+        "byte checks, concurrent address updates, forwarding, "
         "tag reuse, pipelined committed writes, drain, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),
@@ -4594,7 +4634,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="store_wbuf",
         description="Post-commit write buffer byte reuse, merging, overlapping and delayed "
         "drains, aged drain under load pressure, SQ cursor priority, forwarding and "
-        "per-byte order against a byte model",
+        "per-byte order against a byte model, including overlapping hot beats through refill",
         verilator_extra_args=("--assert",),
     ),
     "store_queue_axi": CocotbRunConfig(
@@ -4626,7 +4666,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_crypto_exec_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_crypto_exec",
             hdl_toplevel_module="vec_crypto_exec",
-            description=f"Zvbc, AES, SHA-2 and GHASH results, restart, key broadcast and exact pipeline latency at VLEN {vlen}",
+            description=f"Zvbc, AES, SHA-2 and GHASH structured groups, results, restart, key broadcast and exact pipeline latency at VLEN {vlen}",
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
         for vlen in (128, 256, 512)
@@ -4636,7 +4676,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_crypto_exec",
             hdl_toplevel_module="vec_crypto_exec",
             description=(
-                f"Zvbc, AES, SHA-2 and GHASH results, key broadcast and pipeline latency with VRF_REG_DATA=1 at VLEN {vlen}"
+                f"Zvbc, AES, SHA-2 and GHASH structured groups, results, key broadcast and pipeline latency with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
@@ -4671,7 +4711,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"Independent and rounded dependent FP chains, prepared operands, register "
-                f"hazards, mixed returns, exclusive sums, flags and reset at VLEN {vlen}"
+                f"hazards, mixed returns, exclusive sums, first/last beat flags, masks and reset at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
@@ -4683,7 +4723,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"Registered-hazard (REGISTERED_HAZARD=1, PREDECODED_OVERLAP=1) FP "
-                f"forwarding, fast admissions, multi-producer hazards and reset at VLEN {vlen}"
+                f"forwarding, fast admissions, multi-producer hazards, first/last beat flags, masks and reset at VLEN {vlen}"
             ),
             verilator_extra_args=(
                 "--assert",
@@ -4742,7 +4782,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_mask_unit",
         description=(
             "Vector mask unit: mask logical operations, vcpop, vfirst, vmsbf/vmsif/vmsof, "
-            "viota and vid over multi-step instructions against a Python model"
+            "viota and vid against a Python model, including count 512 and first index 511"
         ),
     ),
     "vec_red_unit": CocotbRunConfig(
@@ -4802,13 +4842,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_vrf": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vrf",
         hdl_toplevel_module="vec_vrf",
-        description="Vector register file, 32 entries of 256 bits, 4 read and 2 write ports",
+        description="Vector register file, 32 entries of 256 bits, 4 read and 2 write ports with same-row byte conflicts",
         verilator_extra_args=("-GDEPTH=32", "-GWIDTH=256", "-GNR=4", "-GNW=2"),
     ),
     "vec_vrf_3w": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vrf",
         hdl_toplevel_module="vec_vrf",
-        description="Vector register file, 64 entries of 128 bits, 3 read and 3 write ports",
+        description="Vector register file, 64 entries of 128 bits, 3 read and 3 write ports with same-row byte conflicts",
         verilator_extra_args=("-GDEPTH=64", "-GWIDTH=128", "-GNR=3", "-GNW=3"),
     ),
     **{
@@ -4845,7 +4885,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_fp_lane",
         hdl_toplevel_module="vec_fp_lane",
         verilator_extra_args=("--assert",),
-        description="Mixed FP lane units, formats, return latencies, widening reentry and reset",
+        description=(
+            "Mixed FP lane units, formats, return latencies, widening reentry, reset, "
+            "fused ties, conversion cuts, divide/sqrt residuals and NaN payloads"
+        ),
     ),
     "vec_fd_fma": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fd_fma",
@@ -4862,7 +4905,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         hdl_toplevel_module="vec_fma",
         description=(
-            "Vector FP16 FMA including subnormal addends against SoftFloat, plus vfmacc results "
+            "Vector FP16 FMA ties, clamps and NaN precedence against SoftFloat, plus vfmacc results "
             "and flags in every rounding mode against an exact rational reference"
         ),
         verilator_extra_args=("-GEXP=5", "-GFRAC=10"),
@@ -4870,13 +4913,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_fma32": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fma",
         hdl_toplevel_module="vec_fma",
-        description="Standalone FP32 FMA including subnormal addends against Berkeley SoftFloat",
+        description="Standalone FP32 FMA ties, subnormal addends, clamps and NaN precedence against SoftFloat",
         verilator_extra_args=("-GEXP=8", "-GFRAC=23"),
     ),
     "vec_fma64": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fma",
         hdl_toplevel_module="vec_fma",
-        description="Standalone FP64 FMA including subnormal addends against Berkeley SoftFloat",
+        description="Standalone FP64 FMA ties, subnormal addends, clamps and NaN precedence against SoftFloat",
         verilator_extra_args=("-GEXP=11", "-GFRAC=52"),
     ),
     "vec_fp_misc16": CocotbRunConfig(
@@ -5025,7 +5068,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_integer_exec",
             hdl_toplevel_module="vec_engine",
             description=(
-                "Integer, fixed-point, mask and permutation results, packed mask logic "
+                "Integer, fixed-point ties and saturation, masked register aliases, permutation results, packed mask logic "
                 "with overlap and vstart boundaries, whole-register bursts, mixed-width groups "
                 "and continuous multiply, MAC and reduction beats with byte enables "
                 "and Zvkt operand-independent latency"
@@ -5087,7 +5130,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_vmu",
         description=(
             "VMU sector ordering, per-command masks and data, stalled slots, writeback "
-            "under slot reuse, two-context programs and copies whose stores read partly "
+            "under slot reuse, overlapping split loads, restart and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 128"
         ),
@@ -5098,7 +5141,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_vmu",
         description=(
             "VMU sector ordering, per-command masks and data, stalled slots, writeback "
-            "under slot reuse, two-context programs and copies whose stores read partly "
+            "under slot reuse, overlapping split loads, restart and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 256"
         ),
@@ -5109,7 +5152,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_vmu",
         description=(
             "VMU sector ordering, per-command masks and data, stalled slots, writeback "
-            "under slot reuse, two-context programs and copies whose stores read partly "
+            "under slot reuse, overlapping split loads, restart and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 512"
         ),
@@ -5227,7 +5270,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="int_muldiv_shim",
         description=(
             "Integer and carry-less multiplication, tiled reduction timing, "
-            "division, scheduling, and recovery"
+            "exceptional division, simultaneous results, backpressure and recovery"
         ),
     ),
     "int_muldiv_shim_direct": CocotbRunConfig(
@@ -5246,7 +5289,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "int_muldiv_shim_full_width": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.fu_shims.test_int_muldiv_shim",
         hdl_toplevel_module="int_muldiv_shim",
-        description="Integer MUL/DIV and tiled reduction timing with full-width MULW",
+        description="Integer MUL/DIV completion races and tiled reduction timing with full-width MULW",
         verilator_extra_args=("-GSHORT_WORD_OPS=0",),
         extra_env=(("FROST_TEST_SHORT_WORD_OPS", "0"),),
     ),
@@ -5269,7 +5312,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fp_engine_equiv_harness",
         description=(
             "F/D, Zfhmin and Zfa results and flags against their references, "
-            "including cancellation, multiply/divide boundaries, latency limits "
+            "including cancellation, fused ties, conversion cuts, divide/sqrt residuals, latency limits "
             "and request tracking across kill, reset and replay"
         ),
     ),
@@ -5278,7 +5321,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fp_engine_equiv_harness",
         description=(
             "fp_engine with FDIV on the radix-16 divider matches Berkeley SoftFloat, "
-            "including kill, reset and replay"
+            "including exact boundary cases, kill, reset and replay"
         ),
         verilator_extra_args=("-GDIV_UNIT=1",),
     ),
@@ -5287,7 +5330,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fp_fma_pipe_equiv_harness",
         description=(
             "Pipelined FP add, multiply and FMA match Berkeley SoftFloat bit for "
-            "bit at one operation per cycle, including subnormal FMA addends"
+            "bit at one operation per cycle, including subnormal addends, alignment limits and NaN boxing"
         ),
     ),
     "dispatch": CocotbRunConfig(
@@ -5506,7 +5549,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         name: CocotbRunConfig(
             python_test_module="cocotb_tests.test_sram_macros",
             hdl_toplevel_module=toplevel,
-            description=f"{memory} from the ASIC flow's SRAM macros",
+            description=f"{memory} from the ASIC flow's SRAM macros, including tile endpoints and write enables",
             verilator_extra_args=("+define+FROST_SRAM_MACROS", *parameters),
             extra_env=(("SRAM_MACRO_GRID", grid),),
         )
@@ -5712,7 +5755,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "X3 cached DDR profile companions for Zic64b, Ziccif, Ziccrse, "
-            "Ziccamoa and Za64rs with coherent DMA (CLI only)"
+            "Ziccamoa and Za64rs with coherent DMA, LR/SC reuse and contended AMO operand pairs (CLI only)"
         ),
         include_in_pytest=False,
         verilator_extra_args=(
@@ -5850,7 +5893,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GADDR_WIDTH=56"),
         python_test_module="cocotb_tests.cache.test_coherence_read_stream",
         hdl_toplevel_module="coherence_read_stream",
-        description="Three-miss stream confirmation, isolated record pairs, bounded look-ahead and cancellation",
+        description="Three-miss stream confirmation, isolated record pairs, bounded look-ahead and cancellation at page replacement",
     ),
     "coherence_l1d_grant_pressure": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GCACHE_BYTES=4096", "-GMISSES=4"),
@@ -6645,7 +6688,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Independent completions, parallel way reads, dispatch-cycle lookup "
             "offers, dirty recalls across hashed collisions, way pins, victim locks, "
             "prefetches, grants forwarded from fills, CMO ordering between DMA "
-            "readers, and streaming placement under overlapping sector pins"
+            "readers, streaming placement under overlapping sector pins and mixed-ID byte visibility"
         ),
         verilator_extra_args=(
             "--assert",
@@ -6761,9 +6804,54 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Overlapping cache requests with out-of-order DDR responses",
         verilator_extra_args=("-GMEM_REORDER=1",),
     ),
-    # DMA coherence: the fourth (DMA) upstream port through the coherence
-    # sequencer, with the bench playing the load queue's admit/inval/release
-    # handshake. In-order and out-of-order DDR completion.
+    # Both L2 widths share the component fixture. Two prefetch IDs compete
+    # with DMA while L1D, L1I and walker requests are outstanding.
+    **{
+        f"frost_cache_sequences_{width}": CocotbRunConfig(
+            python_test_module="cocotb_tests.cache.test_frost_cache_sequences",
+            hdl_toplevel_module="frost_cache_test_harness",
+            description=(
+                f"Probe arbitration, line holds, prefetch and reordered fills with {width}-byte L2 lines"
+            ),
+            unit_shard="h",
+            verilator_extra_args=(
+                "--assert",
+                f"-GL2_LINE_BYTES={width}",
+                "-GL1D_WAYS=1",
+                "-GUP_ID_BITS=4",
+                "-GL2_NUM_MSHR=8",
+                "-GL2_NUM_WAITERS=2",
+                "-GL2_PREFETCH=1",
+                "-GL2_PREFETCH_DISTANCE=2",
+                "-GL2_PREFETCH_INFLIGHT=2",
+                "-GMEM_LATENCY=32",
+                "-GMEM_LATENCY_JITTER=47",
+                "-GMEM_REORDER=1",
+            ),
+            extra_env=(("FROST_DDR_MODEL_SEED", "3731"),),
+            required_cases=(
+                "test_cluster_prefetch_reorder",
+                "test_maintenance_last_fill",
+                "test_hart_dirty_eviction",
+                "test_dma_line_hold",
+            ),
+        )
+        for width in (32, 64)
+    },
+    "cache_dma_peer": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_cache_dma_peer",
+        hdl_toplevel_module="cache_dma_peer",
+        description="DMA admission, replay and reservation cancellation with the LQ and SC unit",
+        unit_shard="h",
+        verilator_extra_args=("--assert",),
+        required_cases=(
+            "test_dma_admit_inval_release_same_line",
+            "test_dma_atomic_windows",
+            "test_dma_late_reply",
+        ),
+    ),
+    # The component DMA suites model per-line LQ admission, invalidation
+    # and release at the boundary of the real cache hierarchy.
     "frost_cache_dma": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache_dma",
         hdl_toplevel_module="frost_cache_test_harness",
@@ -7041,6 +7129,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         required_cases=("test_l2_slot_parallelism",),
     ),
     # Debug transport and debug module.
+    "jtag_tap": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_jtag_tap",
+        hdl_toplevel_module="jtag_tap",
+        description="TAP transitions, five-high reset, IR and DR scans, bypass and falling-edge TDO",
+        required_cases=("tap_scans",),
+        unit_shard="h",
+    ),
     "dtm_core": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_dtm_core",
         hdl_toplevel_module="dtm_core",
@@ -7057,7 +7152,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "debug_slice_writer": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_slice_writer",
         hdl_toplevel_module="debug_slice_writer",
-        description="Mirror capture, loader collisions, queued writes and reset during drain",
+        description="Mirror capture, loader collisions, FIFO wrap, completion crossing and reset during drain",
         verilator_extra_args=("--assert",),
     ),
     "debug_module": CocotbRunConfig(
@@ -7169,19 +7264,32 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.lib.test_async_fifo",
         hdl_toplevel_module="async_fifo",
         description=(
-            "FIFO data order and flow control across unrelated clocks and reset"
+            "FIFO control and data bits across unrelated clocks, pointer wrap, full drain and reset"
         ),
     ),
     "dc_fifo": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_dc_fifo",
         hdl_toplevel_module="dc_fifo",
-        description=("UART transmit FIFO burst handling and status across two clocks"),
+        description=(
+            "UART transmit FIFO bursts, pointer wrap, full drain, reset and status across two clocks"
+        ),
         verilator_extra_args=("-GDEPTH=128", "-GALMOST_FULL_MARGIN=64"),
     ),
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.test_uart_tx",
+            hdl_toplevel_module="uart_tx",
+            description=f"UART TX pin timing, adjacent bytes and reset at {hz // 115200} clocks per bit",
+            verilator_extra_args=(f"-GCLK_FREQ_HZ={hz}",),
+            required_cases=("transmit_frames",),
+            unit_shard="h",
+        )
+        for name, hz in (("uart_tx_min", 115200), ("uart_tx", 322265625 // 4))
+    },
     "uart_rx_backpressure": CocotbRunConfig(
         python_test_module="cocotb_tests.test_uart_rx_backpressure",
         hdl_toplevel_module="uart_rx",
-        description="UART RX backpressure, break duration, clear and recovery",
+        description="UART RX phase and baud offsets, framing, backpressure, break duration, clear and recovery",
         unit_shard="g",
         verilator_extra_args=("-GCLK_FREQ_HZ=1843200",),
     ),
@@ -7236,14 +7344,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.nic.test_nic_rx_engine",
         hdl_toplevel_module="nic_rx_engine",
         description=(
-            "NIC RX data and status byte masks, ring order through wrap and verified payload rates"
+            "NIC RX data and status byte masks, short page splits, DONE reuse, ring wrap and verified payload rates"
         ),
     ),
     "nic_tx_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_tx_engine",
         hdl_toplevel_module="nic_tx_engine",
         description=(
-            "NIC TX frame bytes, completions, verified payload rates and stalled offers across rejection and reset"
+            "NIC TX frame bytes, short page splits, DONE reuse, completions, verified payload rates and stalled offers across rejection and reset"
         ),
     ),
     "nic_tx_segment": CocotbRunConfig(
@@ -7362,6 +7470,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GADDR_WIDTH=37",
             '"-GAPERTURE_BYTES=64\'h1000000000"',
         ),
+    ),
+    "dma_test_engine_axi": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_dma_test_engine_axi",
+        hdl_toplevel_module="dma_test_engine_axi",
+        description="DMA AXI line and burst byte lanes, independent channel stalls and R/B errors",
+        required_cases=("dma_axi_transfers",),
+        verilator_extra_args=("--assert", "+define+FROST_SIM_ASSERTIONS"),
+        unit_shard="h",
     ),
     "dma_test_engine_wide": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_dma_test_engine_wide",
@@ -7552,12 +7668,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "cpu_top_vec_ff_irq": CocotbRunConfig(
-        python_test_module="cocotb_tests.integration.test_cpu_top_vec_ff_irq",
+        python_test_module=(
+            "cocotb_tests.integration.test_cpu_top_vec_ff_irq,"
+            "cocotb_tests.integration.test_cpu_top_irq_boundaries"
+        ),
         unit_shard="d",
         hdl_toplevel_module="cpu_top",
         description=(
-            "Masked fault-only-first load trims on a checked DDR sector error "
-            "before taking a pending timer interrupt at VLEN 256"
+            "VLEN 256 masked fault-only-first trim on a DDR sector error with MTIP "
+            "pending, single-step vector store drain before uncached AMO issue, "
+            "halt and timer priority, delegated interrupts during fetch stalls, "
+            "full L1D store buffer drain and WFI wake before AMO"
         ),
         verilator_extra_args=(
             "--assert",
@@ -7810,7 +7931,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Misaligned-access engine against a reference: traps and failing sector addresses, "
             "split sector requests and backpressure, terminal ordering, writebacks, stored bytes "
-            "and concurrent hart stop with write failure"
+            "and concurrent hart stop with write failure, plus every sector, line and page split distance"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -7825,7 +7946,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ptw",
         description=(
             "Walk-cache hits, discards and Svvptc-permitted page-table changes "
-            "against a reference Sv39 walk, including Svnapot and Svpbmt encodings"
+            "against a reference Sv39 walk, including endpoint PTEs, Svnapot and Svpbmt encodings"
         ),
     ),
     "l2tlb": CocotbRunConfig(
@@ -7833,7 +7954,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="l2tlb",
         description=(
             "Second-level TLB: ASID and global entries, superpages, every SFENCE.VMA "
-            "form, 512-page and 32-superpage residency and a random run against a reference"
+            "form, 512-page and 32-superpage residency, a random run against a reference and high-PPN endpoint retries"
         ),
     ),
     "soc_vcu118": CocotbRunConfig(
@@ -7978,6 +8099,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Production frost_cluster_memory fast D path, late write data across "
             "hart/DMA/line-client transitions, alias drain, DMA at fatal stop, G/U routing, "
+            "four-source C arbitration and payloads, "
             "prefetcher training, split Device writes with delayed responses, and streaming DMA progress under rotating way-zero hits"
         ),
     ),
@@ -8095,7 +8217,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="axi_coherent_bridge",
             description=(
                 f"AXI4 bursts of every type, size and alignment become coherent line "
-                f"requests{note} with exact segment order, active bytes, allocation hints, errors and reset"
+                f"requests{note} with exact segment order, active bytes, allocation hints, errors, reset and same-ID page-end recovery"
             ),
             verilator_extra_args=args,
         )
@@ -8112,7 +8234,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "cocotb_tests.axi.test_coherent_axi_ingress"
             ),
             hdl_toplevel_module="coherent_axi_test_harness",
-            description=f"AXI bursts through {slots} coherent credits, ordered segments, held offers, response deadlines, release before B and reset",
+            description=f"AXI bursts through {slots} coherent credits, ordered segments, held offers, response deadlines, release before B, reset and same-ID page-end recovery",
             extra_env=(
                 ("FROST_INGRESS_SLOTS", str(slots)),
                 ("FROST_AXI_LINE_IDS", str(slots)),
@@ -8214,6 +8336,51 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("DDR_INIT_MAX_OUTSTANDING", "4"),
         ),
     ),
+    # Keep the DDR benches' direct clock control. These builds move the
+    # stimulus back to the board references and the generated wizard.
+    **{
+        f"vcu118_clock_{hz}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_vcu118_clock",
+            hdl_toplevel_module="vcu118_frost",
+            description=f"VCU118 {hz} Hz CPU, CPU/4 and free-running clocks, lock loss and restart",
+            verilator_extra_args=(
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+                "-DFROST_BOARD_CLOCKS",
+                "--assert",
+                "--timing",
+                f"-GCPU_CLK_HZ={hz}",
+            ),
+            extra_env=(("VCU118_EXPECTED_HZ", str(hz)),),
+            required_cases=("reference_loss_and_reset",),
+            unit_shard="h",
+        )
+        for hz in (
+            100_000_000,
+            162_500_000,
+            200_000_000,
+            240_000_000,
+            250_000_000,
+            280_000_000,
+        )
+    },
+    **{
+        f"x3_cpu_clock_gty_div{div}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_x3_cpu_clock_gty",
+            hdl_toplevel_module="x3_frost",
+            description=f"X3 GTY divider {div} calibration timeout, reset retries and synchronized lock",
+            verilator_extra_args=(
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+                "-DFROST_BOARD_CLOCKS",
+                "--assert",
+                "--timing",
+                f"-GCPU_CLK_DIV={div}",
+            ),
+            extra_env=(("X3_EXPECTED_DIV", str(div)),),
+            required_cases=("timeout_and_run_loss",),
+            unit_shard="h",
+        )
+        for div in (1, 2)
+    },
     **{
         ("x3_frost_reset" if div == 1 else f"x3_frost_reset_div{div}"): CocotbRunConfig(
             python_test_module="cocotb_tests.test_x3_frost_reset",
@@ -8292,6 +8459,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for harts in range(1, 5)
     },
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.imsic.test_decode",
+            hdl_toplevel_module="imsic_decode",
+            description=f"Registered MSI delivery, byte orders and rejections at {harts} harts and {ids} IDs",
+            verilator_extra_args=(f"-GNUM_HARTS={harts}", f"-GNUM_IDS={ids}"),
+            required_cases=("registered_stores",),
+            unit_shard="h",
+        )
+        for name, harts, ids in (
+            ("imsic_decode", 3, 191),
+            ("imsic_decode_limits", 4, 2047),
+        )
+    },
     "imsic_predecode_alignment": CocotbRunConfig(
         python_test_module="cocotb_tests.imsic.test_predecode",
         hdl_toplevel_module="imsic_predecode_harness",
@@ -8300,7 +8481,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "interrupt_boundaries": CocotbRunConfig(
         python_test_module="cocotb_tests.test_interrupt_boundaries",
         hdl_toplevel_module="frost",
-        description="RV64 IMSIC pages, claims, indirect selectors, predecode and machine timer edges",
+        description="RV64 IMSIC pages, subword and misaligned stores, claims, indirect selectors, predecode and machine timer edges",
     ),
     "timer_compare_steps_3": CocotbRunConfig(
         python_test_module="cocotb_tests.test_interrupt_boundaries",
@@ -8329,18 +8510,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         for name, description, shape in (
             (
                 "imsic",
-                "IMSIC registers, MSIs in both byte orders, claims under fixed priority, races and "
+                "IMSIC registers, MSIs in both byte orders, claims under fixed priority, winner contention and "
                 "delivery with two harts and 191 identities",
                 (("NUM_HARTS", 2), ("NUM_IDS", 191), ("APLIC_DELIVERY", 1)),
             ),
             (
                 "imsic_default",
-                "IMSIC behavior with the module defaults: one hart, 63 identities",
+                "IMSIC registers and winner contention with one hart and 63 identities",
                 (("NUM_HARTS", 1), ("NUM_IDS", 63), ("APLIC_DELIVERY", 1)),
             ),
             (
                 "imsic_limits",
-                "IMSIC behavior with three harts, 2047 identities and no APLIC "
+                "IMSIC registers and winner contention with three harts, 2047 identities and no APLIC "
                 "delivery",
                 (
                     ("NUM_HARTS", 3),
@@ -8559,7 +8740,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="perf_csr_half_test_harness",
         description=(
             "Performance CSR half reads and misa.X, HPM cache selector changes and "
-            "inhibition, Sscofpmf overflow/filtering, SRET attribution and privilege masks"
+            "inhibition, Sscofpmf overflow/filtering, SRET attribution, privilege masks, "
+            "snapshot carries and CSR writeback around retiring FP flags"
         ),
     ),
     "perf_held_jalr_link": CocotbRunConfig(
@@ -8629,6 +8811,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Backing BTB with four ways",
         verilator_extra_args=("-GWAYS=4",),
     ),
+    "fetch_dir_4b": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.branch_prediction.test_fetch_dir_4b",
+        hdl_toplevel_module="fetch_dir_4b",
+        description="Bimodal counter training, read/write aliases and four-lane window order",
+        verilator_extra_args=("--assert",),
+        required_cases=("test_banked_predictions",),
+        unit_shard="h",
+    ),
     "tage_predictor": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_tage_predictor",
         hdl_toplevel_module="tage_predictor",
@@ -8689,7 +8879,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="if_stage",
         description=(
             "Instruction-fetch integration with protected entries and certified predicted windows, "
-            "short sequential windows, boundary faults and RAS recovery"
+            "short sequential windows, queued direction bits, boundary faults and RAS recovery"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -8715,13 +8905,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
         hdl_toplevel_module="pd_stage",
-        description="Instruction predecode, illegal flags, redirects and ITTAGE call "
-        "links in both slots for native and compressed code",
+        description="Instruction predecode, illegal flags, spanning redirects, "
+        "backing and ITTAGE call links in both slots for native and compressed code",
+    ),
+    "instruction_type_decoder": CocotbRunConfig(
+        python_test_module="cocotb_tests.id_stage.test_instruction_type_decoder",
+        hdl_toplevel_module="instruction_type_decoder",
+        description="Raw load, CSR, atomic, privileged, jump and RAS flags across all opcode/funct3/funct5 combinations",
+        verilator_extra_args=("--assert",),
+        required_cases=("test_decode_table",),
+        unit_shard="h",
     ),
     "id_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.id_stage.test_id_stage",
         hdl_toplevel_module="id_stage",
-        description="Instruction decoding and metadata propagation",
+        description="Instruction decoding, integer load widths, legality and metadata propagation",
     ),
     **{
         name: CocotbRunConfig(
@@ -8851,7 +9049,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Back-to-back issue of ALU operations, loads, stores and multiplies "
             "on INT_RS's two ALU stage-2 lanes, with held producers, partial flushes, "
             "CDB fallback and live wakeup as FP and memory contention returns, "
-            "and index-order memory issue under SQ pressure"
+            "tag reuse across recovery and index-order memory issue under SQ pressure"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
@@ -8931,7 +9129,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_tb",
         description=(
             "Directed and random compressed instructions with ordered pair "
-            "retirement in cpu_tb"
+            "retirement, unchanged and restoring writes, hints and CSR consumers in cpu_tb"
         ),
         include_in_pytest=False,
     ),
@@ -9186,7 +9384,7 @@ VECTOR_BRING_UP_PROGRAMS = {
         "-DVEC_VLEN={vlen}",
     ),
     "vec_ldst": (
-        "vector loads and stores, segments, fault-only-first, faults",
+        "vector loads and stores, segments, fault-only-first, precise fault PCs and full register images",
         50_000_000,
         "",
     ),
@@ -10932,6 +11130,84 @@ def test_mret_programs_reject_false_pass(
                 dut, uart, bench.PASS_MARKER, None, True, 1, 1, app_name=config.app_name
             )
         )
+
+
+@pytest.mark.parametrize(
+    ("module", "parameters", "error"),
+    [
+        ("vcu118_clock", ".CPU_CLK_HZ(200000000)", ""),
+        ("vcu118_clock", ".CPU_CLK_HZ(199999999)", "unsupported CPU_CLK_HZ"),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(1), .PULSE_CYCLES(1)", ""),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(4), .PULSE_CYCLES(24)", ""),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(0)", "CPU_CLK_DIV must be 1..4"),
+        ("x3_cpu_clock_gty", ".CPU_CLK_DIV(5)", "CPU_CLK_DIV must be 1..4"),
+        ("x3_cpu_clock_gty", ".PULSE_CYCLES(0)", "PULSE_CYCLES out of range"),
+        ("x3_cpu_clock_gty", ".PULSE_CYCLES(25)", "PULSE_CYCLES out of range"),
+    ],
+)
+def test_board_clock_guard(
+    tmp_path: Path, module: str, parameters: str, error: str
+) -> None:
+    """Run each time-zero parameter check separately from functional cocotb."""
+    fixtures = REPOSITORY_ROOT / "verif/cocotb_tests"
+    if module == "vcu118_clock":
+        sources = [
+            REPOSITORY_ROOT / "boards/vcu118/vcu118_clock.sv",
+            REPOSITORY_ROOT / "tests/fixtures/x3/BUFGCE_DIV.sv",
+            fixtures / "MMCME4_ADV.sv",
+        ]
+    else:
+        parameters += ", .MS_CYCLES(8), .START_TIMEOUT_MS(3)"
+        sources = [
+            REPOSITORY_ROOT / "boards/x3/x3_cpu_clock_gty.sv",
+            REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_sync.sv",
+            REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_reset_sync.sv",
+            fixtures / "x3_cpu_clock_gty_wiz.sv",
+        ]
+    # Leave the clock inputs idle. A legal instance must reach time one.
+    (tmp_path / "probe.sv").write_text(
+        f"module probe; {module} #({parameters}) dut ();\n"
+        'initial begin #1; $display("configuration accepted"); $finish; end\n'
+        "endmodule\n"
+    )
+    subprocess.run(
+        [
+            "verilator",
+            "--binary",
+            "--assert",
+            "--timing",
+            "--timescale",
+            "1ns/1ps",
+            "--top-module",
+            "probe",
+            "-Wno-PINMISSING",
+            "-j",
+            "2",
+            "probe.sv",
+            *sources,
+        ],
+        cwd=tmp_path,
+        check=True,
+        timeout=180,
+    )
+    result = subprocess.run(
+        ["obj_dir/Vprobe"], cwd=tmp_path, text=True, capture_output=True, timeout=10
+    )
+    output = result.stdout + result.stderr
+    if error:
+        assert result.returncode != 0 and "configuration accepted" not in output, output
+        first = next(
+            (
+                line
+                for line in output.splitlines()
+                if "%Fatal:" in line or "%Error:" in line
+            ),
+            "",
+        )
+        assert f"{module}.sv:" in first and f"{module}: {error}" in first, output
+        print(first)
+    else:
+        assert result.returncode == 0 and "configuration accepted" in output, output
 
 
 @pytest.mark.cocotb

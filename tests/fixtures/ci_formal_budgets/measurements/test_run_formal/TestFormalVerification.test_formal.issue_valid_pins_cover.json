@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[issue_valid_pins_cover]": {
+    "seconds": 11,
+    "source": "local-primitive-pins"
+  }
+}

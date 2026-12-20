@@ -131,10 +131,10 @@ OPERAND = 0x3123_5716_712D_A29E
 COMPETITOR = 0x9342_E1D0_9155_673B
 
 
-def amo_result(op: str, width: int, old: int) -> int:
+def amo_result(op: str, width: int, old: int, operand: int = OPERAND) -> int:
     """Compute the value to install using width-limited integer arithmetic."""
     modulus = 1 << (width * 8)
-    arg = OPERAND % modulus
+    arg = operand % modulus
     # Compare signed operands by flipping the sign bit of their order key.
     sign = modulus // 2
     return {

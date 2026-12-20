@@ -1,0 +1,19 @@
+{
+  "local-imsic-priority": {
+    "description": "Two complete pinned-image runs of imsic_priority with 12 assertions and 18 covers. SBY clock times use Boolector induction and BTORMC reachability. The cost of each task includes the largest observed container and runner overhead rounded up to whole seconds.",
+    "sby_elapsed_seconds": {
+      "prove": [
+        33,
+        31
+      ],
+      "cover": [
+        25,
+        25
+      ]
+    },
+    "target_wall_seconds": [
+      60.02,
+      58.87
+    ]
+  }
+}
