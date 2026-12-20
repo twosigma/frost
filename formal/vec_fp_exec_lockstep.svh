@@ -1,0 +1,956 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+// verilog_syntax: parse-as-module-body
+
+// Lockstep induction relation for gold_vec_fp_exec vs vec_fp_exec.
+// vec_fp_lane_dead_ff_equiv_specialized_prove discharges payload equality
+// of gold_vec_fp_lane vs vec_fp_lane(.EXECUTOR_ONLY(1)) under the launch
+// domain checked here. u_ordered_sum is identical on both sides. Keep all
+// FSMs, context/forward/tag queues, hazard checks, ready prediction and
+// every lane and ordered-sum valid/ready/latency state machine concrete.
+// Share only completed payloads when return strobes match, after asserting
+// identical launch pins and domain legality.
+wire lane0_ret_eq = gold.lane_returns[0] && dut.lane_returns[0];
+wire lane1_ret_eq = gold.lane_returns[1] && dut.lane_returns[1];
+wire ord_ret_eq = gold.ordered_valid && dut.ordered_valid;
+(* keep *) wire [68:0] lane0_gold = cv_value[0];
+(* keep *) wire [68:0] lane0_dut = lane0_ret_eq ? cv_value[0] : cv_value[1];
+(* keep *) wire [68:0] lane1_gold = cv_value[2];
+(* keep *) wire [68:0] lane1_dut = lane1_ret_eq ? cv_value[2] : cv_value[3];
+(* keep *) wire [68:0] ord_gold = cv_value[4];
+(* keep *) wire [68:0] ord_dut = ord_ret_eq ? cv_value[4] : cv_value[5];
+
+// Structural helper for REGISTERED_HAZARD conflict check.
+function automatic logic ctx_conflicts(input logic [31:0] a_rw, input logic [31:0] a_wr,
+                                       input logic [31:0] b_rw, input logic [31:0] b_wr);
+  ctx_conflicts = |((a_rw & b_wr) | (a_wr & b_rw));
+endfunction
+
+// Active lane-control lockstep for both lanes (u_lane and g_lane[1].u_lane).
+// Reuses the exact control/timing invariants verified in specialized_prove.
+`define LANE_CTRL_LOCKSTEP(G_L, D_L, K_IDX) \
+  always_comb \
+    if (seen) begin \
+      assert (G_L.o_valid == D_L.o_valid); \
+      assert (G_L.o_valid == due[K_IDX][0]); \
+      if (gold.state >= 4) \
+        assert ({G_L.o_ready, G_L.o_ready_next, G_L.o_latency} == \
+                {D_L.o_ready, D_L.o_ready_next, D_L.o_latency}); \
+      assert (G_L.entry_valid_q == D_L.entry_valid_q); \
+      assert (G_L.wide_valid_q == D_L.wide_valid_q); \
+      assert (G_L.select_valid_q == D_L.select_valid_q); \
+      for (int j = 0; j < 16; j++) \
+        if (G_L.select_valid_q[j]) assert (G_L.select_q[j] == D_L.select_q[j]); \
+      assert (remaining[K_IDX] <= 65 && (due[K_IDX] >> (remaining[K_IDX] + 1)) == 0); \
+      assert (due[K_IDX] == 0 ? remaining[K_IDX] == 0 : due[K_IDX][remaining[K_IDX]]); \
+      if (G_L.accept) begin \
+        assert ({G_L.entry_kind_q, G_L.entry_op_q, G_L.entry_aw_q, G_L.entry_bw_q, \
+                 G_L.entry_dw_q, G_L.entry_signed_q, G_L.entry_rm_q} == \
+                {D_L.entry_kind_q, D_L.entry_op_q, D_L.entry_aw_q, D_L.entry_bw_q, \
+                 D_L.entry_dw_q, D_L.entry_signed_q, D_L.entry_rm_q}); \
+        assert (G_L.entry_kind_q < 7); \
+        if (G_L.entry_kind_q == 0) begin \
+          assert (G_L.entry_dw_q != 0); \
+          if (G_L.widening) begin \
+            assert (G_L.entry_dw_q >= 2 && G_L.entry_bw_q + 1 == G_L.entry_dw_q && \
+                    (G_L.entry_aw_q == G_L.entry_dw_q || G_L.entry_aw_q + 1 == G_L.entry_dw_q)); \
+          end \
+        end \
+        if (G_L.entry_kind_q == 1) assert (G_L.entry_dw_q != 0); \
+        if (G_L.entry_kind_q inside {3, 4, 5}) begin \
+          assert (G_L.entry_aw_q + 1 >= G_L.entry_dw_q && G_L.entry_dw_q + 1 >= G_L.entry_aw_q); \
+          if (G_L.entry_kind_q != 4) assert (G_L.entry_aw_q != 0); \
+          if (G_L.entry_kind_q != 3) assert (G_L.entry_dw_q != 0); \
+          if (G_L.entry_kind_q == 5) assert (G_L.entry_dw_q != G_L.entry_aw_q); \
+        end \
+      end \
+      assert (!(exclusive[K_IDX] && iter_out[K_IDX])); \
+      if (iter_ret[K_IDX]) assert (due[K_IDX][0]); \
+      if (exclusive[K_IDX]) begin \
+        assert ($onehot(due[K_IDX][65:1]) && due[K_IDX][remaining[K_IDX]] && \
+                remaining[K_IDX] >= 2); \
+        assert (!G_L.select_valid_q); \
+        if (G_L.accept) begin \
+          assert (G_L.entry_kind_q == 2 || G_L.entry_kind_q == 6); \
+          assert (G_L.entry_dw_q != 0); \
+          if (G_L.entry_kind_q == 2) \
+            assert (remaining[K_IDX] == (G_L.entry_dw_q == 1 ? 23 : G_L.entry_dw_q == 2 ? 36 : 65)); \
+          else \
+            assert (remaining[K_IDX] == (G_L.entry_dw_q == 1 ? 15 : G_L.entry_dw_q == 2 ? 28 : 57)); \
+        end else begin \
+          assert (G_L.kind_q == D_L.kind_q && G_L.dw_q == D_L.dw_q && G_L.dw_q != 0); \
+          assert (G_L.kind_q == 2 || G_L.kind_q == 6); \
+        end \
+      end else if (iter_out[K_IDX]) begin \
+        assert (due[K_IDX][65:2] == 0 && due[K_IDX][1] && remaining[K_IDX] == 1 && !G_L.accept); \
+        assert (!G_L.select_valid_q); \
+        assert (G_L.kind_q == D_L.kind_q && G_L.dw_q == D_L.dw_q && G_L.dw_q != 0); \
+        assert (G_L.kind_q == 2 || G_L.kind_q == 6); \
+      end else begin \
+        assert (remaining[K_IDX] <= 17); \
+        if (G_L.accept) assert (G_L.entry_kind_q != 2 && G_L.entry_kind_q != 6); \
+        assert (due[K_IDX][17:1] == ({1'b0, G_L.select_valid_q} | \
+                (G_L.accept ? (17'd1 << G_L.accept_depth) : 17'd0))); \
+        assert (!({1'b0, G_L.select_valid_q} & \
+                (G_L.accept ? (17'd1 << G_L.accept_depth) : 17'd0))); \
+        if (G_L.accept) assert (G_L.accept_depth > 0 && remaining[K_IDX] == G_L.accept_depth + 1); \
+      end \
+      assert (D_L.u_div.state <= 10 && D_L.u_estimate.state <= 4); \
+      assert ((D_L.u_div.state != 0) == \
+              (exclusive[K_IDX] && !G_L.accept && G_L.kind_q == 2)); \
+      assert ((D_L.u_estimate.state != 0) == \
+              (exclusive[K_IDX] && !G_L.accept && G_L.kind_q == 6)); \
+      assert (D_L.div_v == (iter_out[K_IDX] && G_L.kind_q == 2)); \
+      assert (D_L.estimate_v == (iter_out[K_IDX] && G_L.kind_q == 6)); \
+      if (D_L.u_div.state != 0 || D_L.div_v) assert (D_L.u_div.fmt_q == G_L.dw_q); \
+      if (D_L.u_estimate.state != 0 || D_L.estimate_v) assert (D_L.u_estimate.fmt_q == G_L.dw_q); \
+      assert (G_L.div_ready == D_L.div_ready && G_L.estimate_ready == D_L.estimate_ready); \
+      assert (G_L.div_ready_next == D_L.div_ready_next && \
+              G_L.estimate_ready_next == D_L.estimate_ready_next); \
+      if (!iter_out[K_IDX] && !G_L.select_valid_q[0]) \
+        assert (!G_L.result_valid && !D_L.result_valid); \
+      if (G_L.wide_valid_q[8] && G_L.accept) \
+        assert (G_L.entry_kind_q != 0 || G_L.widening); \
+      for (int w = 1; w <= 3; w++) begin \
+        assert (G_L.div_v[w] == (D_L.div_v && G_L.dw_q == w)); \
+        assert (G_L.estimate_v[w] == (D_L.estimate_v && G_L.dw_q == w)); \
+      end \
+    end
+
+// Generate per-width and per-slot lane control lockstep for both lanes.
+for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
+  if (kl == 0) begin : g_l0
+    `LANE_CTRL_LOCKSTEP(gold.u_lane, dut.u_lane, 0)
+    for (genvar w = 1; w <= 3; w++) begin : g_iw
+      localparam int P = w == 1 ? 11 : w == 2 ? 24 : 53;
+      always_comb
+        if (seen) begin
+          assert (gold.u_lane.g_format[w].g_units.u_div.state ==
+                  (gold.u_lane.dw_q == w ? dut.u_lane.u_div.state : 0));
+          assert (gold.u_lane.g_format[w].g_units.u_estimate.state ==
+                  (gold.u_lane.dw_q == w ? dut.u_lane.u_estimate.state : 0));
+          if (gold.u_lane.dw_q == w && dut.u_lane.u_div.state != 0) begin
+            if (dut.u_lane.u_div.state < 5)
+              assert (remaining[0] == P + 12 - dut.u_lane.u_div.state);
+              else if (dut.u_lane.u_div.state == 5) begin
+                assert (dut.u_lane.u_div.cnt <= P &&
+                      dut.u_lane.u_div.cnt == gold.u_lane.g_format[w].g_units.u_div.cnt);
+                assert (remaining[0] == P + 7 - dut.u_lane.u_div.cnt);
+              end else assert (remaining[0] == 12 - dut.u_lane.u_div.state);
+          end
+          if (gold.u_lane.dw_q == w && dut.u_lane.u_estimate.state != 0) begin
+            if (dut.u_lane.u_estimate.state == 1) begin
+              assert (dut.u_lane.u_estimate.count_q <= P - 2);
+              assert (dut.u_lane.u_estimate.count_q ==
+                      gold.u_lane.g_format[w].g_units.u_estimate.count_q);
+              assert (remaining[0] == P + 3 - dut.u_lane.u_estimate.count_q);
+            end else assert (remaining[0] == 6 - dut.u_lane.u_estimate.state);
+          end
+        end
+    end
+    for (genvar j = 0; j < 16; j++) begin : g_slot
+      wire [6:0] tag = gold.u_lane.select_q[j];
+      wire [2:0] kind = tag[6:4];
+      wire [1:0] aw = tag[3:2];
+      wire [1:0] dw = tag[1:0];
+      wire live = gold.u_lane.select_valid_q[j];
+      wire misc = live && kind == 1;
+      wire to_int = live && kind == 3;
+      wire to_fp = live && kind == 4;
+      wire cv = live && kind == 5;
+      wire half = live && kind == 0 && dw == 1;
+      wire fd = live && kind == 0 && dw >= 2;
+      always_comb
+        if (seen && live) begin
+          assert (misc || to_int || to_fp || cv || half || fd);
+          if (misc) assert (j < 2 && dw > 0);
+          if (to_int) assert (j < 6 && aw > 0 && aw + 1 >= dw && dw + 1 >= aw);
+          if (to_fp) assert (j < 8 && dw > 0 && aw + 1 >= dw && dw + 1 >= aw);
+          if (cv) assert (j < 9 && aw > 0 && dw > 0 && (aw + 1 == dw || aw == dw + 1));
+          if (half) assert (j < 15);
+        end
+      if (j < 2) begin : g_misc
+        wire mv = j == 0 ? dut.u_lane.misc_v : dut.u_lane.u_misc.s0_valid;
+        wire [1:0] mf = j == 0 ? dut.u_lane.misc_fmt : dut.u_lane.u_misc.fmt;
+        always_comb
+          if (seen) begin
+            assert (mv == misc);
+            if (mv) assert (mf == dw);
+          end
+        for (genvar w = 1; w <= 3; w++) begin : g_mw
+          wire ref_mv = j == 0 ? gold.u_lane.misc_v[w] :
+              gold.u_lane.g_format[w].g_units.u_misc.s0_valid;
+          always_comb if (seen) assert (ref_mv == (misc && dw == w));
+        end
+      end
+      if (j < 15) begin : g_half
+        always_comb
+          if (seen) begin
+            assert (gold.u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
+            assert (dut.u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
+          end
+      end
+      if (j < 7) begin : g_fd
+        localparam int A = 6 - j;
+        always_comb
+          if (seen) begin
+            assert (gold.u_lane.u_fd_fma.u_pipe.valid_q[A] == fd);
+            assert (dut.u_lane.u_fd_fma.u_pipe.valid_q[A] == fd);
+            if (fd) begin
+              assert (gold.u_lane.u_fd_fma.double_q[A] == (dw == 3));
+              assert (dut.u_lane.u_fd_fma.double_q[A] == (dw == 3));
+            end
+          end
+      end else begin : g_wide
+        localparam int A = 15 - j;
+        always_comb
+          if (seen) begin
+            assert (gold.u_lane.wide_valid_q[A] == fd);
+            if (fd) begin
+              assert (gold.u_lane.wide_dw_q[A] == dw && gold.u_lane.wide_aw_q[A] == aw);
+              assert (gold.u_lane.wide_b_narrow_q[A]);
+              assert (gold.u_lane.wide_a_narrow_q[A] == (aw != dw));
+              assert (gold.u_lane.wide_a_narrow_q[A] == dut.u_lane.wide_a_narrow_q[A]);
+              assert (gold.u_lane.wide_dw_q[A] == dut.u_lane.wide_dw_q[A]);
+              assert (gold.u_lane.wide_aw_q[A] == dut.u_lane.wide_aw_q[A]);
+            end
+          end
+      end
+      if (j < 6) begin : g_f2i
+        if (j == 0) begin : g_out
+          always_comb
+            if (seen) begin
+              assert (dut.u_lane.f2i_v == to_int);
+              if (to_int) assert (dut.u_lane.f2i_fmt == aw && dut.u_lane.f2i_iw == dw);
+            end
+        end else begin : g_mid
+          localparam int A = 5 - j;
+          always_comb
+            if (seen) begin
+              assert (dut.u_lane.u_f2i.valid_q[A] == to_int);
+              if (to_int)
+                assert (dut.u_lane.u_f2i.fmt_q[A] == aw && dut.u_lane.u_f2i.iw_q[A] == dw);
+            end
+        end
+        for (genvar s = 0; s <= 3; s++)
+        for (genvar d = 0; d <= 3; d++)
+        if (s > 0 && s + 1 >= d && s <= d + 1) begin : g_pair
+          always_comb
+            if (seen)
+              assert (gold.u_lane.g_source[s].g_dest[d].g_f2i.u_convert.v[5-j] ==
+                          (to_int && aw == s && dw == d));
+        end
+      end
+      if (j < 8) begin : g_i2f
+        if (j == 0) begin : g_out
+          always_comb
+            if (seen) begin
+              assert (dut.u_lane.i2f_v == to_fp);
+              if (to_fp) assert (dut.u_lane.i2f_fmt == dw && dut.u_lane.i2f_iw == aw);
+            end
+        end else begin : g_mid
+          localparam int A = 7 - j;
+          always_comb
+            if (seen) begin
+              assert (dut.u_lane.u_i2f.valid_q[A] == to_fp);
+              if (to_fp) assert (dut.u_lane.u_i2f.fmt_q[A] == dw && dut.u_lane.u_i2f.iw_q[A] == aw);
+            end
+        end
+        for (genvar s = 0; s <= 3; s++)
+        for (genvar d = 0; d <= 3; d++)
+        if (d > 0 && s + 1 >= d && s <= d + 1) begin : g_pair
+          always_comb
+            if (seen)
+              assert (gold.u_lane.g_source[s].g_dest[d].g_i2f.u_convert.v[7-j] ==
+                          (to_fp && aw == s && dw == d));
+        end
+      end
+      if (j < 9) begin : g_f2f
+        for (genvar s = 1; s <= 3; s++)
+        for (genvar d = 1; d <= 3; d++)
+        if (s + 1 == d || d + 1 == s) begin : g_d
+          always_comb
+            if (seen && cv && aw == s && dw == d) begin
+              assert (gold.u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
+              assert (dut.u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
+            end
+        end
+      end
+    end
+  end else begin : g_l1
+    `LANE_CTRL_LOCKSTEP(gold.g_lane[1].u_lane, dut.g_lane[1].u_lane, 1)
+    for (genvar w = 1; w <= 3; w++) begin : g_iw
+      localparam int P = w == 1 ? 11 : w == 2 ? 24 : 53;
+      always_comb
+        if (seen) begin
+          assert (gold.g_lane[1].u_lane.g_format[w].g_units.u_div.state ==
+                  (gold.g_lane[1].u_lane.dw_q == w ? dut.g_lane[1].u_lane.u_div.state : 0));
+          assert (gold.g_lane[1].u_lane.g_format[w].g_units.u_estimate.state ==
+                  (gold.g_lane[1].u_lane.dw_q == w ? dut.g_lane[1].u_lane.u_estimate.state : 0));
+          if (gold.g_lane[1].u_lane.dw_q == w && dut.g_lane[1].u_lane.u_div.state != 0) begin
+            if (dut.g_lane[1].u_lane.u_div.state < 5)
+              assert (remaining[1] == P + 12 - dut.g_lane[1].u_lane.u_div.state);
+              else if (dut.g_lane[1].u_lane.u_div.state == 5) begin
+                assert (dut.g_lane[1].u_lane.u_div.cnt <= P &&
+                      dut.g_lane[1].u_lane.u_div.cnt ==
+                      gold.g_lane[1].u_lane.g_format[w].g_units.u_div.cnt);
+                assert (remaining[1] == P + 7 - dut.g_lane[1].u_lane.u_div.cnt);
+              end else assert (remaining[1] == 12 - dut.g_lane[1].u_lane.u_div.state);
+          end
+          if (gold.g_lane[1].u_lane.dw_q == w && dut.g_lane[1].u_lane.u_estimate.state != 0) begin
+            if (dut.g_lane[1].u_lane.u_estimate.state == 1) begin
+              assert (dut.g_lane[1].u_lane.u_estimate.count_q <= P - 2);
+              assert (dut.g_lane[1].u_lane.u_estimate.count_q ==
+                      gold.g_lane[1].u_lane.g_format[w].g_units.u_estimate.count_q);
+              assert (remaining[1] == P + 3 - dut.g_lane[1].u_lane.u_estimate.count_q);
+            end else assert (remaining[1] == 6 - dut.g_lane[1].u_lane.u_estimate.state);
+          end
+        end
+    end
+    for (genvar j = 0; j < 16; j++) begin : g_slot
+      wire [6:0] tag = gold.g_lane[1].u_lane.select_q[j];
+      wire [2:0] kind = tag[6:4];
+      wire [1:0] aw = tag[3:2];
+      wire [1:0] dw = tag[1:0];
+      wire live = gold.g_lane[1].u_lane.select_valid_q[j];
+      wire misc = live && kind == 1;
+      wire to_int = live && kind == 3;
+      wire to_fp = live && kind == 4;
+      wire cv = live && kind == 5;
+      wire half = live && kind == 0 && dw == 1;
+      wire fd = live && kind == 0 && dw >= 2;
+      always_comb
+        if (seen && live) begin
+          assert (misc || to_int || to_fp || cv || half || fd);
+          if (misc) assert (j < 2 && dw > 0);
+          if (to_int) assert (j < 6 && aw > 0 && aw + 1 >= dw && dw + 1 >= aw);
+          if (to_fp) assert (j < 8 && dw > 0 && aw + 1 >= dw && dw + 1 >= aw);
+          if (cv) assert (j < 9 && aw > 0 && dw > 0 && (aw + 1 == dw || aw == dw + 1));
+          if (half) assert (j < 15);
+        end
+      if (j < 2) begin : g_misc
+        wire mv = j == 0 ? dut.g_lane[1].u_lane.misc_v : dut.g_lane[1].u_lane.u_misc.s0_valid;
+        wire [1:0] mf = j == 0 ? dut.g_lane[1].u_lane.misc_fmt : dut.g_lane[1].u_lane.u_misc.fmt;
+        always_comb
+          if (seen) begin
+            assert (mv == misc);
+            if (mv) assert (mf == dw);
+          end
+        for (genvar w = 1; w <= 3; w++) begin : g_mw
+          wire ref_mv = j == 0 ? gold.g_lane[1].u_lane.misc_v[w] :
+              gold.g_lane[1].u_lane.g_format[w].g_units.u_misc.s0_valid;
+          always_comb if (seen) assert (ref_mv == (misc && dw == w));
+        end
+      end
+      if (j < 15) begin : g_half
+        always_comb
+          if (seen) begin
+            assert (gold.g_lane[1].u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
+            assert (dut.g_lane[1].u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
+          end
+      end
+      if (j < 7) begin : g_fd
+        localparam int A = 6 - j;
+        always_comb
+          if (seen) begin
+            assert (gold.g_lane[1].u_lane.u_fd_fma.u_pipe.valid_q[A] == fd);
+            assert (dut.g_lane[1].u_lane.u_fd_fma.u_pipe.valid_q[A] == fd);
+            if (fd) begin
+              assert (gold.g_lane[1].u_lane.u_fd_fma.double_q[A] == (dw == 3));
+              assert (dut.g_lane[1].u_lane.u_fd_fma.double_q[A] == (dw == 3));
+            end
+          end
+      end else begin : g_wide
+        localparam int A = 15 - j;
+        always_comb
+          if (seen) begin
+            assert (gold.g_lane[1].u_lane.wide_valid_q[A] == fd);
+            if (fd) begin
+              assert (gold.g_lane[1].u_lane.wide_dw_q[A] == dw &&
+                      gold.g_lane[1].u_lane.wide_aw_q[A] == aw);
+              assert (gold.g_lane[1].u_lane.wide_b_narrow_q[A]);
+              assert (gold.g_lane[1].u_lane.wide_a_narrow_q[A] == (aw != dw));
+              assert (gold.g_lane[1].u_lane.wide_a_narrow_q[A] ==
+                      dut.g_lane[1].u_lane.wide_a_narrow_q[A]);
+              assert (gold.g_lane[1].u_lane.wide_dw_q[A] == dut.g_lane[1].u_lane.wide_dw_q[A]);
+              assert (gold.g_lane[1].u_lane.wide_aw_q[A] == dut.g_lane[1].u_lane.wide_aw_q[A]);
+            end
+          end
+      end
+      if (j < 6) begin : g_f2i
+        if (j == 0) begin : g_out
+          always_comb
+            if (seen) begin
+              assert (dut.g_lane[1].u_lane.f2i_v == to_int);
+              if (to_int)
+                assert (dut.g_lane[1].u_lane.f2i_fmt == aw && dut.g_lane[1].u_lane.f2i_iw == dw);
+            end
+        end else begin : g_mid
+          localparam int A = 5 - j;
+          always_comb
+            if (seen) begin
+              assert (dut.g_lane[1].u_lane.u_f2i.valid_q[A] == to_int);
+              if (to_int)
+                assert (dut.g_lane[1].u_lane.u_f2i.fmt_q[A] == aw &&
+                        dut.g_lane[1].u_lane.u_f2i.iw_q[A] == dw);
+            end
+        end
+        for (genvar s = 0; s <= 3; s++)
+        for (genvar d = 0; d <= 3; d++)
+        if (s > 0 && s + 1 >= d && s <= d + 1) begin : g_pair
+          always_comb
+            if (seen)
+              assert (gold.g_lane[1].u_lane.g_source[s].g_dest[d].g_f2i.u_convert.v[5-j] ==
+                          (to_int && aw == s && dw == d));
+        end
+      end
+      if (j < 8) begin : g_i2f
+        if (j == 0) begin : g_out
+          always_comb
+            if (seen) begin
+              assert (dut.g_lane[1].u_lane.i2f_v == to_fp);
+              if (to_fp)
+                assert (dut.g_lane[1].u_lane.i2f_fmt == dw && dut.g_lane[1].u_lane.i2f_iw == aw);
+            end
+        end else begin : g_mid
+          localparam int A = 7 - j;
+          always_comb
+            if (seen) begin
+              assert (dut.g_lane[1].u_lane.u_i2f.valid_q[A] == to_fp);
+              if (to_fp)
+                assert (dut.g_lane[1].u_lane.u_i2f.fmt_q[A] == dw &&
+                        dut.g_lane[1].u_lane.u_i2f.iw_q[A] == aw);
+            end
+        end
+        for (genvar s = 0; s <= 3; s++)
+        for (genvar d = 0; d <= 3; d++)
+        if (d > 0 && s + 1 >= d && s <= d + 1) begin : g_pair
+          always_comb
+            if (seen)
+              assert (gold.g_lane[1].u_lane.g_source[s].g_dest[d].g_i2f.u_convert.v[7-j] ==
+                          (to_fp && aw == s && dw == d));
+        end
+      end
+      if (j < 9) begin : g_f2f
+        for (genvar s = 1; s <= 3; s++)
+        for (genvar d = 1; d <= 3; d++)
+        if (s + 1 == d || d + 1 == s) begin : g_d
+          always_comb
+            if (seen && cv && aw == s && dw == d) begin
+              assert (gold.g_lane[1].u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
+              assert (dut.g_lane[1].u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
+            end
+        end
+      end
+    end
+  end
+end
+`undef LANE_CTRL_LOCKSTEP
+
+// Executor-level lockstep, ordered-sum pin/valid lockstep, and tag-to-lane alignment.
+wire [4:0] gst = gold.state;
+wire [65:0] beat_union = due[0] | due[1];
+wire [1:0] iter_busy = exclusive | iter_out | iter_ret;
+wire serial_wait = gst == 11 && !gold.ordered_sum_q && !gold.stream_q;
+wire [6:0] r0_plus = due[0] != 0 ? remaining[0] + 7'd1 : 7'd0;
+wire [6:0] r1_plus = due[1] != 0 ? remaining[1] + 7'd1 : 7'd0;
+wire [6:0] max_plus = r0_plus >= r1_plus ? r0_plus : r1_plus;
+
+// Decode legality helper on the captured instruction so induction keeps
+// the in-flight instruction inside the legal FP domain.
+wire active_fp_ok = gold.insn_q[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(gold.insn_q);
+
+always_comb begin
+  logic act_cvt, act_wide, act_narrow, act_int_src, act_fp_dst;
+  logic [2:0] act_ae, act_de;
+  logic [5:0] wb0, wb1, old_tags, wb_h, wb_n, rank;
+  logic has0, has1, h;
+  act_cvt = 1'b0;
+  act_wide = 1'b0;
+  act_narrow = 1'b0;
+  act_int_src = 1'b0;
+  act_fp_dst = 1'b0;
+  act_ae = 3'd0;
+  act_de = 3'd0;
+  wb0 = 6'd0;
+  wb1 = 6'd0;
+  old_tags = 6'd0;
+  wb_h = 6'd0;
+  wb_n = 6'd0;
+  rank = 6'd0;
+  has0 = 1'b0;
+  has1 = 1'b0;
+  h = 1'b0;
+  if (seen) begin
+    // State bounds and always-live control registers.
+    assert (gst <= 17 && gst != 16);
+    if (!REG_DATA) assert (gst != 2 && gst != 6);
+    assert ({gold.state, gold.tag_count_q, gold.tag_head_q, gold.tag_tail_q,
+             gold.return_valid_q, gold.return_remaining_q, gold.u_contexts.valid_q} ==
+            {dut.state, dut.tag_count_q, dut.tag_head_q, dut.tag_tail_q,
+             dut.return_valid_q, dut.return_remaining_q, dut.u_contexts.valid_q});
+    assert (gold.tag_count_q <= 32 && gold.tag_tail_q == 5'(gold.tag_head_q + gold.tag_count_q));
+    assert ({gold.stream_we_q, gold.broadcast_pending_q, gold.ordered_more_q,
+             gold.feedback_q, gold.feedback_active_q, gold.prefetch_age_q,
+             gold.prepare_forward_q, gold.query_valid_q, gold.prefetch_insn_q,
+             gold.prefetch_rw_q, gold.prepare_wr_q, gold.prepare_sew_q,
+             gold.prepare_vl_q, gold.query_vstart_q, gold.query_overlap_q} ==
+            {dut.stream_we_q, dut.broadcast_pending_q, dut.ordered_more_q,
+             dut.feedback_q, dut.feedback_active_q, dut.prefetch_age_q,
+             dut.prepare_forward_q, dut.query_valid_q, dut.prefetch_insn_q,
+             dut.prefetch_rw_q, dut.prepare_wr_q, dut.prepare_sew_q,
+             dut.prepare_vl_q, dut.query_vstart_q, dut.query_overlap_q});
+    assert (gold.feedback_q == gold.ordered_feedback);
+    assert (gold.feedback_active_q == (gold.ordered_feedback && gold.active_q));
+    if (gst inside {0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 17})
+      assert (!gold.ordered_more_q);
+      else assert (!gold.ordered_more_q || (gold.ordered_sum_q && gold.aw == gold.dw));
+    if (gst >= 4 && gst <= 15) assert (!gold.broadcast_q);
+    if (gst inside {9, 10, 11, 12, 13, 14}) assert (!gold.stream_q);
+    if (gst == 14) assert (!gold.reduce_op);
+    if (gold.query_valid_q)
+      assert (gold.query_overlap_q == vec_pkg::vector_fp_overlap(gold.prefetch_insn_q));
+    if (gold.prepare_forward_q) begin
+      assert (gold.query_valid_q);
+      assert (gold.prepare_sew_q >= 2 && gold.query_vstart_q == 0 &&
+              gold.prepare_vl_q != 0 &&
+              gold.prepare_vl_q <= (16'(Bytes) >> gold.prepare_sew_q) &&
+              gold.prefetch_insn_q[25] &&
+              gold.prepare_wr_q == (32'h1 << gold.prefetch_insn_q[11:7]));
+      assert (gold.prefetch_insn_q[31:26] == 0 || gold.prefetch_insn_q[31:26] == 2 ||
+              gold.prefetch_insn_q[31:26] == 6'h24 || gold.prefetch_insn_q[31:26] == 6'h27 ||
+              (gold.prefetch_insn_q[31:26] >= 6'h28 && gold.prefetch_insn_q[31:26] <= 6'h2f));
+    end
+    if (REG_DATA && !i_rst && (gold.prepare_forward_q || gold.prefetch_age_q != 0)) begin
+      assert (gold.query_valid_q);
+      if (i_prepare || i_valid) assert (gold.query_same);
+    end
+    if (gst == 15) begin
+      assert (gold.lane_ready_q == dut.lane_ready_q);
+      assert (gold.order_ok_q == dut.order_ok_q);
+    end
+
+    // Contexts and forwarding valid bits.
+    assert ({gold.u_contexts.head_q, gold.u_contexts.tail_q,
+             gold.u_contexts.o_done, gold.u_contexts.o_flags_valid} ==
+            {dut.u_contexts.head_q, dut.u_contexts.tail_q,
+             dut.u_contexts.o_done, dut.u_contexts.o_flags_valid});
+    if (gold.u_contexts.o_done) assert (gold.u_contexts.o_done_id == dut.u_contexts.o_done_id);
+    if (gold.u_contexts.o_flags_valid) assert (gold.u_contexts.o_flags == dut.u_contexts.o_flags);
+    if (gold.u_contexts.valid_q == 2'b00) assert (gold.u_contexts.head_q == gold.u_contexts.tail_q);
+    if (gold.u_contexts.valid_q == 2'b01)
+      assert (!gold.u_contexts.head_q && gold.u_contexts.tail_q);
+    if (gold.u_contexts.valid_q == 2'b10)
+      assert (gold.u_contexts.head_q && !gold.u_contexts.tail_q);
+    if (gold.u_contexts.valid_q == 2'b11) assert (gold.u_contexts.head_q == gold.u_contexts.tail_q);
+    if (gst == 0) assert ((gold.u_contexts.valid_q & ~gold.u_contexts.finished_q) == 2'b00);
+    if (|gold.u_contexts.valid_q) begin
+      assert (gold.context_q == dut.context_q && gold.context_q == !gold.u_contexts.tail_q &&
+              gold.u_contexts.valid_q[gold.context_q]);
+      if (gold.forwardable_q[gold.context_q]) assert (gold.vd == dut.vd);
+    end
+    for (int k = 0; k < 2; k++) begin
+      assert (gold.u_forward.valid_q[k] == dut.u_forward.valid_q[k]);
+      if (|gold.u_forward.valid_q[k]) begin
+        assert (gold.forwardable_q[k] == dut.forwardable_q[k] && gold.forwardable_q[k]);
+        assert (gold.forward_vl_q[k] == dut.forward_vl_q[k] &&
+                gold.forward_sew_q[k] == dut.forward_sew_q[k]);
+      end
+      for (int b = 0; b < (VLEN / 64); b++)
+      if (gold.u_forward.valid_q[k][b] && gold.forwardable_q[k])
+        for (int l = 0; l < 2; l++)
+        if ((16'(2 * b + l)) < gold.forward_vl_q[k])
+          assert (gold.u_forward.data_q[k][b][l] == dut.u_forward.data_q[k][b][l]);
+      if (gold.u_contexts.valid_q[k]) begin
+        assert ({gold.u_contexts.finished_q[k], gold.u_contexts.overlap_q[k],
+                 gold.u_contexts.pending_q[k], gold.u_contexts.flags_q[k],
+                 gold.u_contexts.rw_q[k], gold.u_contexts.wr_q[k],
+                 gold.forwardable_q[k], gold.forward_sew_q[k], gold.forward_vl_q[k],
+                 gold.prepare_match_q[k]} ==
+                {dut.u_contexts.finished_q[k], dut.u_contexts.overlap_q[k],
+                 dut.u_contexts.pending_q[k], dut.u_contexts.flags_q[k],
+                 dut.u_contexts.rw_q[k], dut.u_contexts.wr_q[k],
+                 dut.forwardable_q[k], dut.forward_sew_q[k], dut.forward_vl_q[k],
+                 dut.prepare_match_q[k]});
+        if (gold.forwardable_q[k]) begin
+          assert (gold.forward_sew_q[k] >= 2 && gold.forward_vl_q[k] != 0 &&
+                  gold.forward_vl_q[k] <= (16'(Bytes) >> gold.forward_sew_q[k]));
+        end
+        if (gold.prepare_match_q[k]) begin
+          assert (gold.query_valid_q && gold.prepare_forward_q && gold.forwardable_q[k] &&
+                  gold.prepare_sew_q == gold.forward_sew_q[k] &&
+                  gold.prepare_vl_q <= gold.forward_vl_q[k]);
+        end
+        if (REG_DATA) begin
+          assert (gold.u_contexts.conflict_q[k] == dut.u_contexts.conflict_q[k]);
+          if (!i_rst)
+            assert (gold.u_contexts.conflict_q[k] == ctx_conflicts(
+                rw, wr, gold.u_contexts.rw_q[k], gold.u_contexts.wr_q[k]
+            ));
+        end
+      end
+    end
+
+    // Ordered-sum valid pipelines and launch pin equality.
+    assert (gold.u_ordered_sum.g_format[2].u_widen.v == dut.u_ordered_sum.g_format[2].u_widen.v);
+    assert (gold.u_ordered_sum.g_format[2].u_add.valid_q ==
+            dut.u_ordered_sum.g_format[2].u_add.valid_q);
+    assert (gold.u_ordered_sum.g_format[3].u_widen.v == dut.u_ordered_sum.g_format[3].u_widen.v);
+    assert (gold.u_ordered_sum.g_format[3].u_add.valid_q ==
+            dut.u_ordered_sum.g_format[3].u_add.valid_q);
+    assert (gold.ordered_launch == dut.ordered_launch);
+    if (gold.ordered_launch) begin
+      assert ({gold.u_ordered_sum.i_aw, gold.u_ordered_sum.i_dw, gold.u_ordered_sum.i_rm,
+               gold.u_ordered_sum.i_a, gold.u_ordered_sum.i_acc} ==
+              {dut.u_ordered_sum.i_aw, dut.u_ordered_sum.i_dw, dut.u_ordered_sum.i_rm,
+               dut.u_ordered_sum.i_a, dut.u_ordered_sum.i_acc});
+    end
+
+    // Launch pin equality for both lanes (discharging specialized_prove inputs).
+    if (gold.lane_launch[0]) begin
+      assert ({gold.u_lane.i_kind, gold.u_lane.i_op, gold.u_lane.i_aw, gold.u_lane.i_bw,
+               gold.u_lane.i_dw, gold.u_lane.i_rm, gold.u_lane.i_signed,
+               gold.u_lane.i_neg_prod, gold.u_lane.i_neg_add,
+               gold.u_lane.i_a, gold.u_lane.i_b, gold.u_lane.i_c} ==
+              {dut.u_lane.i_kind, dut.u_lane.i_op, dut.u_lane.i_aw, dut.u_lane.i_bw,
+               dut.u_lane.i_dw, dut.u_lane.i_rm, dut.u_lane.i_signed,
+               dut.u_lane.i_neg_prod, dut.u_lane.i_neg_add,
+               dut.u_lane.i_a, dut.u_lane.i_b, dut.u_lane.i_c});
+    end
+    if (gold.lane_launch[1]) begin
+      assert ({gold.g_lane[1].u_lane.i_kind, gold.g_lane[1].u_lane.i_op,
+               gold.g_lane[1].u_lane.i_aw, gold.g_lane[1].u_lane.i_bw,
+               gold.g_lane[1].u_lane.i_dw, gold.g_lane[1].u_lane.i_rm,
+               gold.g_lane[1].u_lane.i_signed, gold.g_lane[1].u_lane.i_neg_prod,
+               gold.g_lane[1].u_lane.i_neg_add, gold.g_lane[1].u_lane.i_a,
+               gold.g_lane[1].u_lane.i_b, gold.g_lane[1].u_lane.i_c} ==
+              {dut.g_lane[1].u_lane.i_kind, dut.g_lane[1].u_lane.i_op,
+               dut.g_lane[1].u_lane.i_aw, dut.g_lane[1].u_lane.i_bw,
+               dut.g_lane[1].u_lane.i_dw, dut.g_lane[1].u_lane.i_rm,
+               dut.g_lane[1].u_lane.i_signed, dut.g_lane[1].u_lane.i_neg_prod,
+               dut.g_lane[1].u_lane.i_neg_add, dut.g_lane[1].u_lane.i_a,
+               dut.g_lane[1].u_lane.i_b, dut.g_lane[1].u_lane.i_c});
+    end
+
+    // Active-instruction registers and legal decode invariants.
+    if (gst != 0) begin
+      act_cvt = gold.insn_q[31:26] == 6'h12;
+      act_wide = gold.insn_q[31:26] >= 6'h30 ||
+          (act_cvt && gold.insn_q[19:15] >= 5'd8 && gold.insn_q[19:15] < 5'd16);
+      act_narrow = act_cvt && gold.insn_q[19:15] >= 5'd16;
+      act_int_src = act_cvt && ((gold.insn_q[17:15] == 3'd2) || (gold.insn_q[17:15] == 3'd3));
+      act_fp_dst = act_cvt && (gold.insn_q[17:15] >= 3'd2 && gold.insn_q[17:15] <= 3'd5);
+      act_de = {1'b0, gold.sew_q} + {2'b0, act_wide};
+      act_ae = {1'b0, gold.sew_q} +
+          {2'b0, act_narrow || gold.insn_q[31:26] == 6'h34 || gold.insn_q[31:26] == 6'h36};
+      assert (gold.u_contexts.valid_q[gold.context_q]);
+      assert (!gold.u_contexts.finished_q[gold.context_q]);
+      assert (active_fp_ok);
+      assert (act_ae <= 3'd3 && act_de <= 3'd3);
+      if (act_cvt) begin
+        if (!act_int_src) assert (act_ae >= 3'd1);
+        if (act_fp_dst) assert (act_de >= 3'd1);
+      end else begin
+        assert (gold.sew_q >= 2'd1);
+      end
+      assert (gold.stream_q == vec_pkg::vector_fp_stream(gold.insn_q));
+      assert (gold.broadcast_q == (gold.insn_q[31:26] == 6'h17 && gold.insn_q[25]));
+      assert (gold.u_contexts.overlap_q[gold.context_q] == vec_pkg::vector_fp_overlap(gold.insn_q));
+      assert ({gold.insn_q, gold.sew_q, gold.rm_q, gold.vl_q, gold.idx_q, gold.limit_q,
+               gold.scalar_q, gold.stream_q, gold.broadcast_q, gold.first_snapshot_q,
+               gold.forward_sources_q, gold.forward_owner_q, gold.acc_flags_q,
+               gold.idx_done_q, gold.raddr_q} ==
+              {dut.insn_q, dut.sew_q, dut.rm_q, dut.vl_q, dut.idx_q, dut.limit_q,
+               dut.scalar_q, dut.stream_q, dut.broadcast_q, dut.first_snapshot_q,
+               dut.forward_sources_q, dut.forward_owner_q, dut.acc_flags_q,
+               dut.idx_done_q, dut.raddr_q});
+      if (gold.reduce_op_d) assert (!gold.stream_q && !gold.broadcast_q);
+      if (gst == 1 && gold.reduce_op_d) assert (gold.idx_q == 0);
+      if (gold.forwardable_q[gold.context_q]) begin
+        assert (gold.vl_q == gold.forward_vl_q[gold.context_q] &&
+                gold.sew_q == gold.forward_sew_q[gold.context_q] &&
+                gold.limit_q == gold.vl_q && gold.insn_q[25] && !gold.idx_q[0]);
+        assert (gold.insn_q[31:26] == 0 || gold.insn_q[31:26] == 2 ||
+                gold.insn_q[31:26] == 6'h24 || gold.insn_q[31:26] == 6'h27 ||
+                (gold.insn_q[31:26] >= 6'h28 && gold.insn_q[31:26] <= 6'h2f));
+        if (gst == 15) begin
+          assert (gold.stream_active_q[0] == (gold.idx_q < gold.limit_q));
+          assert (gold.stream_active_q[1] == ((gold.idx_q + 16'd1) < gold.limit_q));
+        end
+      end
+      if (|gold.forward_sources_q) begin
+        assert (gold.forwardable_q[gold.context_q]);
+        assert (gold.forwardable_q[gold.forward_owner_q]);
+        assert (dut.forwardable_q[gold.forward_owner_q]);
+        assert (gold.forward_vl_q[gold.forward_owner_q] == dut.forward_vl_q[gold.forward_owner_q] &&
+                gold.vl_q <= gold.forward_vl_q[gold.forward_owner_q] &&
+                gold.sew_q == gold.forward_sew_q[gold.forward_owner_q] &&
+                gold.limit_q == gold.vl_q);
+      end
+      if (gst != 1) begin
+        assert ({gold.scalar_form, gold.reduce_op, gold.ordered_sum_q, gold.conversion,
+                 gold.mask_dest, gold.scalar_move, gold.merge_op, gold.slide_op,
+                 gold.aw, gold.bw, gold.dw, gold.group_width, gold.scalar_element_q} ==
+                {dut.scalar_form, dut.reduce_op, dut.ordered_sum_q, dut.conversion,
+                 dut.mask_dest, dut.scalar_move, dut.merge_op, dut.slide_op,
+                 dut.aw, dut.bw, dut.dw, dut.group_width, dut.scalar_element_q});
+        assert (gold.scalar_form == gold.scalar_form_d && gold.reduce_op == gold.reduce_op_d &&
+                gold.conversion == gold.conversion_d && gold.mask_dest == gold.mask_dest_d &&
+                gold.scalar_move == gold.scalar_move_d && gold.merge_op == gold.merge_op_d &&
+                gold.slide_op == gold.slide_op_d && gold.aw == gold.aw_d &&
+                gold.bw == gold.bw_d && gold.dw == gold.dw_d);
+        assert (gold.ordered_sum_q == (gold.reduce_op_d && gold.dw_d >= 2 &&
+                (gold.f6 == 1 || gold.f6 == 3 || gold.f6 == 6'h31 || gold.f6 == 6'h33)));
+        if (gold.reduce_op && gst inside {2, 3}) assert (gold.idx_q == 0);
+        if (gst >= 4 && gold.ordered_sum_q) begin
+          assert (gold.u_ordered_sum.widening == dut.u_ordered_sum.widening);
+          assert (gold.u_ordered_sum.widening == (gold.aw != gold.dw));
+        end
+      end
+      if (gst >= 4) begin
+        assert ({gold.lane_kind_q, gold.lane_op_q, gold.lane_rm_q, gold.lane_signed_q,
+                 gold.lane_neg_prod_q, gold.lane_neg_add_q, gold.swap_ab_q,
+                 gold.dest_a_q, gold.mask_q} ==
+                {dut.lane_kind_q, dut.lane_op_q, dut.lane_rm_q, dut.lane_signed_q,
+                 dut.lane_neg_prod_q, dut.lane_neg_add_q, dut.swap_ab_q,
+                 dut.dest_a_q, dut.mask_q});
+        assert ({gold.lane_kind_q, gold.lane_op_q,
+                 gold.lane_neg_prod_q, gold.lane_neg_add_q, gold.swap_ab_q, gold.dest_a_q} ==
+                {gold.lane_kind, gold.lane_op,
+                 gold.lane_neg_prod, gold.lane_neg_add, gold.swap_ab, gold.dest_a});
+        if (gold.conversion) assert (gold.lane_signed_q == gold.lane_signed);
+        assert (gold.lane_kind_q < 7);
+        if (gold.lane_kind_q == 0 && !gold.ordered_sum_q) begin
+          assert (gold.dw > 0);
+          if (gold.aw != gold.dw || gold.bw != gold.dw) begin
+            assert (gold.dw == gold.sew_q + 2'd1 && gold.dw >= 2 && gold.bw == gold.sew_q &&
+                    (gold.aw == gold.bw || gold.aw == gold.dw));
+          end
+        end
+        if (gold.lane_kind_q inside {3, 4, 5}) begin
+          assert (gold.aw + 1 >= gold.dw && gold.dw + 1 >= gold.aw);
+          if (gold.lane_kind_q != 4) assert (gold.aw != 0);
+          if (gold.lane_kind_q != 3) assert (gold.dw != 0);
+          if (gold.lane_kind_q == 5) assert (gold.aw != gold.dw);
+        end
+        if (gold.lane_kind_q inside {1, 2, 6}) assert (gold.dw != 0);
+        if (gold.lane_kind_q == 2 || gold.lane_kind_q == 6)
+          assert (!gold.u_contexts.overlap_q[gold.context_q]);
+      end
+      if (gst == 17) begin
+        assert (gold.broadcast_q);
+        assert ({gold.broadcast_byte_q, gold.broadcast_limit_q, gold.broadcast_live_q,
+                 gold.broadcast_last_q, gold.broadcast_pattern_q} ==
+                {dut.broadcast_byte_q, dut.broadcast_limit_q, dut.broadcast_live_q,
+                 dut.broadcast_last_q, dut.broadcast_pattern_q});
+      end
+      if (gst inside {5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
+        assert (gold.source_idx_q == dut.source_idx_q);
+      if (gst inside {8, 9, 10, 11, 12, 13, 15}) assert (gold.regs_q == dut.regs_q);
+      if (gst inside {9, 10, 11, 12}) begin
+        assert ({gold.a_q, gold.b_q, gold.c_q, gold.active_q, gold.flags_q} ==
+                {dut.a_q, dut.b_q, dut.c_q, dut.active_q, dut.flags_q});
+      end
+      if (gst != 1 && gold.reduce_op && (gold.idx_q != 0 || (gst inside {9, 10, 11, 12, 13})))
+        assert (gold.acc_q == dut.acc_q);
+      if (gst inside {10, 11, 12, 13}) assert (gold.write_q == dut.write_q);
+      if (gst == 10) assert (gold.take_b_q == dut.take_b_q);
+      if (gold.ordered_more_q)
+        assert ({gold.ordered_next_a_q, gold.ordered_next_active_q} ==
+                {dut.ordered_next_a_q, dut.ordered_next_active_q});
+      if (gst inside {12, 13}) assert (gold.result_q == dut.result_q);
+      if ((gst == 8 || gst == 15) && gold.stream_q)
+        assert (gold.stream_offsets_q == dut.stream_offsets_q);
+      if (gst == 15) begin
+        assert (gold.stream_q && gold.stream_active_q == dut.stream_active_q);
+        for (int l = 0; l < 2; l++)
+        if (gold.stream_active_q[l])
+          assert ({gold.stream_a_q[l], gold.stream_b_q[l], gold.stream_c_q[l]} ==
+                    {dut.stream_a_q[l], dut.stream_b_q[l], dut.stream_c_q[l]});
+      end
+    end
+
+    // Writeback and tag FIFO payload lockstep + exact pending_q conservation.
+    // Older context tags always occupy a contiguous prefix of the tag FIFO.
+    assert (!(gst == 13 && (gold.stream_we_q || gold.broadcast_pending_q)));
+    wb0 = 6'(gold.return_valid_q && !gold.return_context_q) +
+          6'(gold.stream_we_q && !gold.stream_context_q) +
+          6'(gold.broadcast_pending_q && !gold.broadcast_context_q) +
+          6'(gst == 13 && gold.write_q && !gold.context_q);
+    wb1 = 6'(gold.return_valid_q && gold.return_context_q) +
+          6'(gold.stream_we_q && gold.stream_context_q) +
+          6'(gold.broadcast_pending_q && gold.broadcast_context_q) +
+          6'(gst == 13 && gold.write_q && gold.context_q);
+    if (gold.u_contexts.valid_q == 2'b00) begin
+      assert (wb0 == 6'd0 && wb1 == 6'd0 && gold.tag_count_q == 6'd0);
+    end else if (gold.u_contexts.valid_q == 2'b01) begin
+      assert (wb1 == 6'd0 && gold.u_contexts.pending_q[0] == gold.tag_count_q + wb0);
+      for (int k = 0; k < 32; k++)
+      if (5'(k - gold.tag_head_q) < gold.tag_count_q) assert (!gold.tag_context_q[k]);
+    end else if (gold.u_contexts.valid_q == 2'b10) begin
+      assert (wb0 == 6'd0 && gold.u_contexts.pending_q[1] == gold.tag_count_q + wb1);
+      for (int k = 0; k < 32; k++)
+      if (5'(k - gold.tag_head_q) < gold.tag_count_q) assert (gold.tag_context_q[k]);
+    end else begin
+      h = gold.u_contexts.head_q;
+      wb_h = h ? wb1 : wb0;
+      wb_n = h ? wb0 : wb1;
+      assert (gold.u_contexts.finished_q[h]);
+      assert (gold.u_contexts.pending_q[h] >= wb_h);
+      old_tags = gold.u_contexts.pending_q[h] - wb_h;
+      assert (old_tags <= gold.tag_count_q);
+      assert (gold.u_contexts.pending_q[!h] == (gold.tag_count_q - old_tags) + wb_n);
+      for (int k = 0; k < 32; k++)
+      if (5'(k - gold.tag_head_q) < gold.tag_count_q)
+        assert (gold.tag_context_q[k] == ({1'b0, 5'(k - gold.tag_head_q)} < old_tags ? h : !h));
+    end
+    if (gst == 13 || gold.broadcast_pending_q) begin
+      assert ({gold.serial_waddr_q, gold.serial_wdata_q, gold.serial_wbe_q} ==
+              {dut.serial_waddr_q, dut.serial_wdata_q, dut.serial_wbe_q});
+      if (gold.broadcast_pending_q) assert (gold.broadcast_context_q == dut.broadcast_context_q);
+    end
+    if (gold.return_valid_q) begin
+      assert ({gold.return_byte_q, gold.return_context_q, gold.return_vd_q, gold.return_dw_q,
+               gold.return_active_q, gold.return_flags_q} ==
+              {dut.return_byte_q, dut.return_context_q, dut.return_vd_q, dut.return_dw_q,
+               dut.return_active_q, dut.return_flags_q});
+      for (int l = 0; l < 2; l++)
+      if (gold.return_active_q[l]) assert (gold.return_data_q[l] == dut.return_data_q[l]);
+    end
+    if (gold.stream_we_q) begin
+      assert ({gold.stream_context_q, gold.stream_waddr_q, gold.stream_wbe_q} ==
+              {dut.stream_context_q, dut.stream_waddr_q, dut.stream_wbe_q});
+      for (int b = 0; b < Bytes; b++)
+      if (gold.stream_wbe_q[b]) assert (gold.stream_wdata_q[8*b+:8] == dut.stream_wdata_q[8*b+:8]);
+    end
+    for (int k = 0; k < 32; k++)
+    if (5'(k - gold.tag_head_q) < gold.tag_count_q) begin
+      assert ({gold.tags_q[k], gold.tag_active_q[k], gold.tag_context_q[k],
+                 gold.tag_vd_q[k], gold.tag_dw_q[k]} ==
+                {dut.tags_q[k], dut.tag_active_q[k], dut.tag_context_q[k],
+                 dut.tag_vd_q[k], dut.tag_dw_q[k]});
+      assert (|gold.tag_active_q[k]);
+      assert (gold.u_contexts.valid_q[gold.tag_context_q[k]]);
+      if (gold.forwardable_q[gold.tag_context_q[k]]) begin
+        assert (!gold.tags_q[k][0] && gold.tags_q[k] < gold.forward_vl_q[gold.tag_context_q[k]]);
+        assert (gold.tag_active_q[k][0] ==
+                  (gold.tags_q[k] < gold.forward_vl_q[gold.tag_context_q[k]]));
+        assert (gold.tag_active_q[k][1] ==
+                  ((gold.tags_q[k] + 16'd1) < gold.forward_vl_q[gold.tag_context_q[k]]));
+      end
+    end
+
+    // Tag FIFO <-> lane due[] alignment and return_remaining_q exactness.
+    if (serial_wait) begin
+      assert (gold.return_remaining_q == 0);
+      assert (gold.tag_count_q == 0 && due[1] == 0 && !iter_busy[1] && $onehot(due[0]));
+      assert (!gold.return_valid_q && !gold.stream_we_q && !gold.broadcast_pending_q);
+      assert (gold.u_contexts.valid_q == (2'b01 << gold.context_q) &&
+              !gold.u_contexts.overlap_q[gold.context_q]);
+    end else begin
+      if (gst != 0 && !gold.u_contexts.overlap_q[gold.context_q]) begin
+        assert (gold.u_contexts.valid_q == (2'b01 << gold.context_q));
+        if (!gold.stream_q) assert (!iter_busy[0] && !iter_busy[1]);
+        if (!iter_busy[0] && !iter_busy[1]) assert (gold.tag_count_q == 0 && beat_union == 0);
+      end
+      if (gst != 0 && !gold.stream_q && !gold.broadcast_q) begin
+        assert (gold.tag_count_q == 0 && beat_union == 0 && !iter_busy[0] && !iter_busy[1] &&
+                !gold.return_valid_q && !gold.stream_we_q && !gold.broadcast_pending_q);
+        assert (gold.u_contexts.valid_q == (2'b01 << gold.context_q) &&
+                !gold.u_contexts.overlap_q[gold.context_q]);
+      end
+      if (iter_busy[0] || iter_busy[1]) begin
+        has0 = exclusive[0] || iter_out[0];
+        has1 = exclusive[1] || iter_out[1];
+        assert (gold.return_remaining_q == 0);
+        assert (!(gst inside {1, 2, 3}));
+        assert (gold.u_contexts.valid_q == (2'b01 << gold.context_q) &&
+                !gold.u_contexts.overlap_q[gold.context_q]);
+        assert (due[0][0] == iter_ret[0] && due[1][0] == iter_ret[1]);
+        if (!has0) assert (due[0][65:1] == 0);
+        if (!has1) assert (due[1][65:1] == 0);
+        if (gst inside {4, 5, 6, 7, 8, 15}) begin
+          assert (gold.lane_kind_q == 2 || gold.lane_kind_q == 6);
+          if (has0) begin
+            assert (gold.u_lane.accept ?
+                    (gold.u_lane.entry_kind_q == gold.lane_kind_q &&
+                     gold.u_lane.entry_dw_q == gold.dw) :
+                    (gold.u_lane.kind_q == gold.lane_kind_q && gold.u_lane.dw_q == gold.dw));
+          end
+          if (has1) begin
+            assert (gold.g_lane[1].u_lane.accept ?
+                    (gold.g_lane[1].u_lane.entry_kind_q == gold.lane_kind_q &&
+                     gold.g_lane[1].u_lane.entry_dw_q == gold.dw) :
+                    (gold.g_lane[1].u_lane.kind_q == gold.lane_kind_q &&
+                     gold.g_lane[1].u_lane.dw_q == gold.dw));
+          end
+        end
+        rank = 0;
+        if (iter_ret[0] || iter_ret[1]) begin
+          assert (gold.tag_active_q[gold.tag_head_q] == {iter_ret[1], iter_ret[0]});
+          rank = 6'd1;
+        end
+        if (has0 && has1) begin
+          if (remaining[0] == remaining[1]) begin
+            assert (gold.tag_active_q[5'(gold.tag_head_q+rank)] == 2'b11);
+            rank = rank + 6'd1;
+          end else if (remaining[0] < remaining[1]) begin
+            assert (gold.tag_active_q[5'(gold.tag_head_q + rank)] == 2'b01 &&
+                    gold.tag_active_q[5'(gold.tag_head_q + rank + 1)] == 2'b10);
+            rank = rank + 6'd2;
+          end else begin
+            assert (gold.tag_active_q[5'(gold.tag_head_q + rank)] == 2'b10 &&
+                    gold.tag_active_q[5'(gold.tag_head_q + rank + 1)] == 2'b01);
+            rank = rank + 6'd2;
+          end
+        end else if (has0) begin
+          assert (gold.tag_active_q[5'(gold.tag_head_q+rank)] == 2'b01);
+          rank = rank + 6'd1;
+        end else if (has1) begin
+          assert (gold.tag_active_q[5'(gold.tag_head_q+rank)] == 2'b10);
+          rank = rank + 6'd1;
+        end
+        assert (gold.tag_count_q == rank);
+      end else begin
+        assert (beat_union[65:18] == 0);
+        assert (gold.return_remaining_q == max_plus[4:0]);
+        rank = 0;
+        for (int b = 0; b < 18; b++) begin
+          if (beat_union[b]) begin
+            assert (gold.tag_active_q[5'(gold.tag_head_q+rank)] == {due[1][b], due[0][b]});
+            rank = rank + 1'b1;
+          end
+        end
+        assert (gold.tag_count_q == rank);
+        if (gst == 15 && (gold.lane_kind_q == 2 || gold.lane_kind_q == 6)) begin
+          assert (beat_union == 0 && gold.tag_count_q == 0);
+        end
+      end
+    end
+    // Order-check register invariant in STREAM.
+    if (gst == 15 && !gold.order_ok_q) begin
+      assert (gold.lane_latency != 0 && gold.lane_latency < gold.return_remaining_q);
+    end
+    if (gst == 15 && gold.order_ok_q && gold.lane_latency != 0) begin
+      assert (gold.lane_latency >= gold.return_remaining_q);
+    end
+    if (gst == 15) begin
+      assert (gold.lane_ready_q == gold.lane_readies);
+      assert (dut.lane_ready_q == dut.lane_readies);
+    end
+  end
+end

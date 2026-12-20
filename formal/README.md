@@ -3970,9 +3970,18 @@ A multi-cycle symbolic transaction uses top-level inputs and an explicit
 stability condition after its first sample. A grant can still change on every
 cycle. The crypto shadow samples the VRF seed during reset only.
 
-The crypto bypass BMC keeps the data, seed and issue schedule symbolic
-through all 198 frames. The shadow merges byte strobes within the selected
-register and checks the second register of a split SHA write separately.
+The three crypto bypass safety tasks retain their historical `_bmc`
+identifiers and now prove every assertion by unbounded one-frame induction
+with symbolic data, seed, register choice and issue schedule. In safety mode,
+the VRF tracks one universally quantified constant register alongside the
+concrete `v0` mask register, leaving reads of other registers unconstrained;
+any mismatch on any architectural register is preserved when the watched
+register selects it. Each crypto core's valid chain, select and result
+registers stay concrete while completed payloads are shared only after exact
+launch pin checks, and non-crypto VIQ sub-units are proved never issued. The
+shadow merges byte strobes within the selected register and checks the second
+register of a split SHA write separately. The VLEN 128, 256 and 512 safety
+proofs passed in 95.148, 129.874 and 237.618 seconds locally.
 For the 100-frame covers a reset-time selector chooses dependent GHASH,
 AES, broadcast-key, SHA and carry-less operations with zero initial data.
 The GHASH examples exercise all three source ports at issue separations
@@ -3987,12 +3996,39 @@ The ordered-reduction cover runs the interrupted transaction, records
 each of its six events when it occurs, and queries the record at frame 121.
 BMC checks all 122 frames with and without the interrupt.
 
+The five IEEE divide and root tasks retain their historical `_bmc`
+identifiers. They now use two-frame induction on every edge of the
+transaction, including the cycle-70 completion check. For binary division
+and square root, the integer oracle generates the leading significand
+and guard one bit at a time. The exact residual supplies sticky. Each
+root step compares the next pair of radicand bits and the scaled residual
+with the difference between consecutive squares. For scalar division,
+the checker treats each radix-16 digit as a candidate and independently
+checks that subtracting its divisor multiple leaves a residual in
+`[0, divisor)`. This determines the quotient uniquely. Both checks use
+the independent rounding, tininess and special-case oracle at writeback.
+The 64-bit scalar check allows 2,760 seconds, rounding up 2.2 times
+the 1,244.025-second local pass. All five covers retain 72 frames.
+
 Integer writeback covers select dot products, widening forms, minimum
 signed products and exceptional division operands at reset. All completion
 covers wait until after reset. Their predicates persist after retirement,
 so the cover engine retains all 140 frames and queries frame 139. BMC
-checks every frame and leaves the three sources, operation, mask and
-rounding mode symbolic.
+checks every frame for each legal opcode and form. The split instances
+share arbitrary source values, activity and rounding mode, and retain
+both vector and scalar inputs wherever legal. BTORMC checks the
+disjunction of all violations at each frame. The independent quotient
+and remainder check starts at the two input magnitudes and checks every
+one of 64 long-division steps, then the signed result or zero-divisor
+rule. For widening and fractional products a concrete multiplier checks
+the signed partial-product equations. The executor checks the operand
+pins, packing, accumulation, rounding, saturation and byte writes using
+arbitrary partial products. The signed high-half product for SEW 64 is
+bounded by the product of two 32-bit signed magnitudes. Dot products
+keep their actual byte multipliers and independent sum. A widening byte
+index must be unsigned so slots four through seven address the upper
+half of the activity vector. The frozen executor predates this correction.
+Its enabled-byte comparison can fail on masked widening operations.
 
 These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
 
@@ -4033,6 +4069,17 @@ The standalone engine observer treats kill as cancellation only while
 busy. A launch on an idle kill edge still starts an operation. The zero
 FMA product bypass can leave its exponent unwritten. The checker compares
 the result register, zero markers and completed data and flags on that path.
+The standalone and shim miters use two-frame induction. Their invariants
+compare live state and bound the remaining work, including normalization,
+iteration and kill. The serialized engine retains the DSP reduction
+registers. Only identical partial multiplications with equal inputs share
+a symbolic result, with zero and width bounds for the serialized tiles.
+The pipelined shim checks all occupied FMA stages, tags, flush bits and
+live FIFO payloads. Its dividers keep the actual state machines. The
+checker establishes the start, reset, kill and pin conditions for
+`fp_div_unit_opt_equiv` before sharing completed divider payloads.
+Covers use the concrete arithmetic.
+
 The two standalone engine cover tasks issue a sequence of operations
 within 512 frames. They exercise every supported class, normal and
 subnormal roots, negative zero, modular conversion and cancellation
@@ -4045,20 +4092,42 @@ the two sets of counts. The `--write` option updates the matching SBY and
 runner pins together after validating the compiled ports. Then rerun both
 twin tasks. The command never changes the CI guard at proof time.
 
+The carry-less multiplication proof checks each concrete byte row against
+the XOR of shifted multiplicands, then checks registration and selection
+of the result half. Distributivity over XOR gives the middle Karatsuba
+product as the XOR of the four schoolbook products. The group proof
+shares these arbitrary products only after the sampling pins match and
+the lane delay has elapsed. Both folds, owner selection, carry result
+and return delays remain concrete.
+
 The caller comparison uses predecoded overlap and registered hazard checks
 with registered VRF data. It constrains the producer's next masks to the
-subsequent head and holds a prepared head stable until issue or withdrawal.
+subsequent head and holds a prepared head stable through issue or withdrawal.
+FP reductions require zero `vstart`, matching RVV 1.0 and `dispatch`.
 The unregistered case computes hazards locally. The general lane accepts
 either wide operand. Only the specialized lane assumes narrow B on widening
-arithmetic, an assertion at each of the two executor launch ports.
+arithmetic, an assertion at each of the two executor launch ports. Because an
+iterative unit raises `o_ready` one cycle before `vec_fp_lane.o_valid` fires,
+the iterative-overlap domain check inspects `due[65:2] == 0`. The six caller
+proofs use one-frame lockstep induction (`vec_fp_exec_lockstep.svh`), keeping
+all FSMs, context/forward/tag queues, hazard checks and lane/ordered-sum
+latency state machines concrete while sharing completed lane and ordered-sum
+payloads only after exact launch pin checks.
 The six caller covers use a 256-frame sequence of prepared adds, an
 overlapping broadcast and FMA write, all four widening forms, a masked
 beat and a full tag wrap. The three engine covers seed all 32 registers,
 then issue scan, packed mask, narrowing shift, GHASH, carry-less multiply,
 AES and FP operations at idle boundaries. All nine use mapped memories
 and replay at most two witnesses at once. The 164-frame engine cover at
-VLEN 512 allows 2,760 seconds for the measured 1,243.396-second run.
-The caller and engine proofs retain symbolic instructions, data and timing.
+VLEN 512 retains the 2,760-second allowance for its earlier
+1,243.396-second run. A combinational optimization after memory mapping
+preserves undefined bits and removes unused logic before preparation.
+The repeat run reached all eight goals in 660.329 seconds. Yosys
+reported 8,579.88 MiB at elaboration and 2,591.96 MiB during preparation.
+The caller and engine proofs retain symbolic instructions, data and timing;
+the three full-engine equivalence proofs remain blocked because the frozen
+PR-1 `gold_vec_int_exec` predates the unsigned widening byte-index fix and
+diverges from production `vec_int_exec` on masked `vwmulsu.vv` at frame 45.
 Standalone cover runs fill the widening slots, reset, then exercise
 signaling NaNs, a blocked narrow operation and a retry. The general lane
 also sees wide B. The induction tasks retain unrestricted input data.
@@ -4067,7 +4136,10 @@ Run `python3 tests/fp_area_mutations.py` to check the negative control
 inventory. After the positive proofs and covers, run
 `./scripts/frost.py run python3 tests/fp_area_mutations.py --run all --out fp-area-traces`
 in a clean checkout. Each case stages a private copy, requires a passing
-baseline BMC and applies a single mutation. The mutant must fail the named
+baseline BMC and applies a single mutation. Integer replays use the
+single-transaction checker with concrete products. The high-half carry
+replay continues past the first selector mismatch to require the original
+delayed-output failure as well. The mutant must fail the named
 assertion and produce a nonempty Yosys witness. Both runs use the same
 depth, inputs and solver. The short replays include reset, launch and the
 observation edge. The two scalar divider probes check the first digit and

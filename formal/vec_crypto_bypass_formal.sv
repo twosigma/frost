@@ -23,47 +23,91 @@ module vec_crypto_bypass_formal #(
     parameter bit COVER_MODE = 0
 ) (
     input logic clk,
+    input logic [127:0] raw_aes,
+    raw_gh,
+    other_aes,
+    other_gh,
+    input logic [255:0] raw_sha,
+    other_sha,
+    input logic [63:0] raw_cl,
+    other_cl,
     input logic [1:0] raw_lmul,
     input logic [2:0] raw_kind,
     input logic [4:0] raw_gap,
     input logic [15:0] raw_vl,
     input logic [63:0] raw_key,
     input logic [31:0][VLEN-1:0] raw_seed,
+    input logic [4:0] raw_watch_r,
+    input logic [VLEN-1:0] raw_watch_seed,
+    input logic [VLEN/8-1:0] raw_v0_mask,
+    input logic [2:0][VLEN-1:0] raw_free_rd,
     input logic raw_reverse,
     raw_masked,
     raw_high,
     input logic [1:0] raw_dependency
 );
   localparam int Bytes = VLEN / 8;
+  logic [7:0] cycle = 0;
+  // The instruction pair is a single symbolic transaction sampled on
+  // reset. Keep every choice, including the actual scalar key, live.
+  logic [1:0] saved_lmul;
+  wire  [1:0] held_lmul = cycle == 0 ? raw_lmul : saved_lmul;
+  always @(posedge clk) if (cycle == 0) saved_lmul <= raw_lmul;
+  logic [2:0] saved_kind;
+  wire  [2:0] held_kind = cycle == 0 ? raw_kind : saved_kind;
+  always @(posedge clk) if (cycle == 0) saved_kind <= raw_kind;
+  logic [4:0] saved_gap;
+  wire  [4:0] held_gap = cycle == 0 ? raw_gap : saved_gap;
+  always @(posedge clk) if (cycle == 0) saved_gap <= raw_gap;
+  logic [15:0] saved_vl;
+  wire  [15:0] held_vl = cycle == 0 ? raw_vl : saved_vl;
+  always @(posedge clk) if (cycle == 0) saved_vl <= raw_vl;
+  logic [63:0] saved_key;
+  wire  [63:0] held_key = cycle == 0 ? raw_key : saved_key;
+  always @(posedge clk) if (cycle == 0) saved_key <= raw_key;
+  logic saved_reverse;
+  wire  held_reverse = cycle == 0 ? raw_reverse : saved_reverse;
+  always @(posedge clk) if (cycle == 0) saved_reverse <= raw_reverse;
+  logic saved_masked;
+  wire  held_masked = cycle == 0 ? raw_masked : saved_masked;
+  always @(posedge clk) if (cycle == 0) saved_masked <= raw_masked;
+  logic saved_high;
+  wire  held_high = cycle == 0 ? raw_high : saved_high;
+  always @(posedge clk) if (cycle == 0) saved_high <= raw_high;
+  logic [1:0] saved_dependency;
+  wire  [1:0] held_dependency = cycle == 0 ? raw_dependency : saved_dependency;
+  always @(posedge clk) if (cycle == 0) saved_dependency <= raw_dependency;
+  logic [4:0] saved_watch_r;
+  wire  [4:0] watch_r = cycle == 0 ? raw_watch_r : saved_watch_r;
+  always @(posedge clk) if (cycle == 0) saved_watch_r <= raw_watch_r;
   // The cover goals concern issue, bypass selection and retirement.
   // Keep the full seed and scalar input symbolic for the data checks.
-  wire [63:0] key = COVER_MODE ? '0 : raw_key;
+  wire [63:0] key = COVER_MODE ? '0 : held_key;
   wire [31:0][VLEN-1:0] seed = COVER_MODE ? '0 : raw_seed;
-  logic [7:0] cycle = 0;
 
   // Choose one pair of transactions on the reset edge. The GHASH pairs
   // read all three producer ports at issue spacings of seven, eight and
   // nine cycles. AES exercises a late read and a dependent broadcast key.
   logic [3:0] saved;
-  if (COVER_MODE) always @(posedge clk) if (cycle == 0) saved <= raw_gap[3:0];
-  wire [3:0] example = cycle == 0 ? raw_gap[3:0] : saved;
-  wire [2:0] kind = !COVER_MODE ? raw_kind :
+  if (COVER_MODE) always @(posedge clk) if (cycle == 0) saved <= held_gap[3:0];
+  wire [3:0] example = cycle == 0 ? held_gap[3:0] : saved;
+  wire [2:0] kind = !COVER_MODE ? held_kind :
       example <= 2 ? 1 : example <= 4 ? 0 : example == 5 ? 4 : example == 6 ? 3 : 2;
-  wire [1:0] lmul = !COVER_MODE ? raw_lmul :
+  wire [1:0] lmul = !COVER_MODE ? held_lmul :
       example <= 2 ? 2 : example == 4 ? 0 : example <= 6 ? 1 : 3;
-  wire [15:0] vl = !COVER_MODE ? raw_vl :
+  wire [15:0] vl = !COVER_MODE ? held_vl :
       example <= 2 ? 16 : example == 3 ? 8 : example <= 6 ? 4 : 2;
-  wire [4:0] gap = !COVER_MODE ? raw_gap :
+  wire [4:0] gap = !COVER_MODE ? held_gap :
       example == 1 ? 6 : example == 2 ? 7 : example == 3 ? 8 : 0;
-  wire [1:0] dependency = COVER_MODE ? 2'd3 : raw_dependency;
-  wire reverse = COVER_MODE ? example == 8 : raw_reverse;
-  wire masked = COVER_MODE ? example == 7 : raw_masked;
-  wire high = COVER_MODE ? example == 9 : raw_high;
+  wire [1:0] dependency = COVER_MODE ? 2'd3 : held_dependency;
+  wire reverse = COVER_MODE ? example == 8 : held_reverse;
+  wire masked = COVER_MODE ? example == 7 : held_masked;
+  wire high = COVER_MODE ? example == 9 : held_high;
   // Hold the symbolic transaction across all phases, including retirement.
   // read_slang leaves undriven anyconst wires free to change each cycle.
   always @(posedge clk)
     if (cycle != 0)
-      assume ($stable({lmul, kind, gap, vl, key, reverse, masked, high, dependency}));
+      assume ($stable({lmul, kind, gap, vl, key, reverse, masked, high, dependency, watch_r}));
 
   wire rst = cycle == 0;
   wire carry = kind == 2;
@@ -152,9 +196,10 @@ module vec_crypto_bypass_formal #(
       .i_unc_resp_error('0),
       .i_grant(1'b1)
   );
-  logic [31:0][VLEN-1:0] physical, arch;
   logic [3:0][4:0] addr;
   logic [3:0][VLEN-1:0] pipe, rd;
+  logic [VLEN-1:0] watch_phys, watch_arch;
+  logic [VLEN/8-1:0] v0_mask;
   logic we, idle;
   logic [VLEN-1:0] data;
   logic [Bytes-1:0] be;
@@ -186,14 +231,56 @@ module vec_crypto_bypass_formal #(
   wire [4:0] src_b = (issued == 2 && raw_b ? 5'd16 : 5'd24) + offset;
   wire [4:0] dest = (issued == 2 && key_hazard ? 5'd24 : 5'd16) + offset;
   wire [8:0] bitpos = 9'((base << (wide ? 6 : 5)) % VLEN);
-  wire act = !carry || !masked || arch[0][int'(base)];
+  wire [4:0] bcast_r = issued == 2 && raw_a ? 5'd16 : 5'd8;
+  logic act;
+  function automatic logic [255:0] extract_group(
+      input logic [VLEN-1:0] lo_reg, input logic [VLEN-1:0] hi_reg, input logic [8:0] bp,
+      input logic c_split, input logic c_carry, input logic c_wide);
+    if (VLEN == 128) begin
+      if (c_split) extract_group = {hi_reg, lo_reg};
+      else if (c_carry) extract_group = 256'(bp[6] ? lo_reg[127:64] : lo_reg[63:0]);
+      else extract_group = 256'(lo_reg);
+    end else if (VLEN == 256) begin
+      if (c_carry) extract_group = 256'(lo_reg[64*bp[7:6]+:64]);
+      else if (!c_wide) extract_group = 256'(bp[7] ? lo_reg[255:128] : lo_reg[127:0]);
+      else extract_group = 256'(lo_reg);
+    end else begin
+      if (c_carry) extract_group = 256'(lo_reg[64*bp[8:6]+:64]);
+      else if (!c_wide) extract_group = 256'(lo_reg[128*bp[8:7]+:128]);
+      else extract_group = 256'(bp[8] ? lo_reg[511:256] : lo_reg[255:0]);
+    end
+  endfunction
   logic [255:0] a, b, d;
-  always_comb begin
-    a = 256'({arch[src_a+1'b1], arch[src_a]} >> bitpos);
-    b = 256'({arch[src_b+1'b1], arch[src_b]} >> bitpos);
-    d = 256'({arch[dest+1'b1], arch[dest]} >> bitpos);
-    if (broadcast) a = 256'(arch[issued == 2 && raw_a ? 16 : 8][127:0]);
-    if (carry && reverse) b = 256'(key);
+  wire w_a_lo_d = COVER_MODE ? 1'b1 : (watch_r == (broadcast ? bcast_r : src_a));
+  wire w_a_hi_d = COVER_MODE ? 1'b1 : (split && (watch_r == (src_a + 5'd1)));
+  wire w_b_lo_d = COVER_MODE ? 1'b1 : ((carry && reverse) || (watch_r == src_b));
+  wire w_b_hi_d = COVER_MODE ? 1'b1 : (split && (watch_r == (src_b + 5'd1)));
+  wire w_d_lo_d = COVER_MODE ? 1'b1 : (watch_r == dest);
+  wire w_d_hi_d = COVER_MODE ? 1'b1 : (split && (watch_r == (dest + 5'd1)));
+  logic [2:0] w_a_lo, w_a_hi, w_b_lo, w_b_hi, w_d_lo, w_d_hi;
+  // In safety mode (!COVER_MODE), track one universally quantified register
+  // watch_r in 0..31 plus the full v0 mask register. Unwatched reads receive
+  // unconstrained free values; any mismatch on any register r* in the full
+  // 32-register VRF yields a counterexample when watch_r == r*.
+  if (COVER_MODE) begin : g_vrf_full
+    logic [VLEN-1:0] physical[32], arch[32];
+    always_comb begin
+      act = !carry || !masked || arch[0][int'(base)];
+      a   = extract_group(arch[src_a], arch[src_a+5'd1], bitpos, split, carry, wide);
+      b   = extract_group(arch[src_b], arch[src_b+5'd1], bitpos, split, carry, wide);
+      d   = extract_group(arch[dest], arch[dest+5'd1], bitpos, split, carry, wide);
+      if (broadcast) a = 256'(arch[bcast_r][127:0]);
+      if (carry && reverse) b = 256'(key);
+    end
+  end else begin : g_vrf_watch
+    always_comb begin
+      act = !carry || !masked || v0_mask[int'(base)];
+      a   = extract_group(watch_arch, watch_arch, bitpos, split, carry, wide);
+      b   = extract_group(watch_arch, watch_arch, bitpos, split, carry, wide);
+      d   = extract_group(watch_arch, watch_arch, bitpos, split, carry, wide);
+      if (broadcast) a = 256'(watch_arch[127:0]);
+      if (carry && reverse) b = 256'(key);
+    end
   end
   logic [127:0] aes, gh, aq;
   logic [255:0] digest;
@@ -248,6 +335,66 @@ module vec_crypto_bypass_formal #(
   logic [4:0] tag[11];
   logic [8:0] pos[11];
   logic [255:0] result[6], sa[3], sb[3], sd[3];
+  // vec_aes_group_equiv and vec_ghash_karatsuba_equiv prove
+  // unconstrained group/lane results and latency. SHA uses the same
+  // feed-forward five-stage function on each side. Check the physical
+  // pins, including the operation, on the actual launch, three edges
+  // after the architectural read. Only a matched launch can consume
+  // the same arbitrary result. Every other output remains independent.
+  // Also prove the VIQ never issues to the non-crypto executors, VMU
+  // or head MMU, so viq's internal crypto status tracks dut directly.
+  if (!COVER_MODE) begin : g_products
+    wire match_aes = dut.u_aes.i_valid && dut.u_aes.i_op == vec_pkg::VA_EM &&
+        dut.u_aes.i_rnd == 2 && (!w_a_lo[2] || dut.u_aes.i_key == sa[2][127:0]) &&
+        (!w_d_lo[2] || dut.u_aes.i_state == sd[2][127:0]);
+    wire match_gh = dut.u_ghash.i_valid && !dut.u_ghash.i_gmul &&
+        (!w_d_lo[2] || dut.u_ghash.i_vd == sd[2][127:0]) &&
+        (!w_a_lo[2] || dut.u_ghash.i_vs2 == sa[2][127:0]) &&
+        (!w_b_lo[2] || dut.u_ghash.i_vs1 == sb[2][127:0]) && !dut.u_ghash.i_carry;
+    wire match_cl = dut.u_ghash.i_carry && !dut.u_ghash.i_valid &&
+        dut.u_ghash.i_high == high && (!w_a_lo[2] || dut.u_ghash.i_a == sa[2][63:0]) &&
+        (!w_b_lo[2] || dut.u_ghash.i_b == sb[2][63:0]);
+    wire sha_vd_lo = split ? dut.u_sha.i_vd[127:0] == sd[2][127:0] : dut.u_sha.i_vd == sd[2];
+    wire sha_va_lo = split ? dut.u_sha.i_vs2[127:0] == sa[2][127:0] : dut.u_sha.i_vs2 == sa[2];
+    wire sha_vb_lo = split ? dut.u_sha.i_vs1[127:0] == sb[2][127:0] : dut.u_sha.i_vs1 == sb[2];
+    wire match_sha = dut.u_sha.i_valid && dut.u_sha.i_op == vec_pkg::VS_MS && dut.u_sha.i_sew64 &&
+        (!w_d_lo[2] || sha_vd_lo) && (!w_d_hi[2] || dut.u_sha.i_vd[255:128] == sd[2][255:128]) &&
+        (!w_a_lo[2] || sha_va_lo) && (!w_a_hi[2] || dut.u_sha.i_vs2[255:128] == sa[2][255:128]) &&
+        (!w_b_lo[2] || sha_vb_lo) && (!w_b_hi[2] || dut.u_sha.i_vs1[255:128] == sb[2][255:128]);
+    logic [4:0] aligned;
+    logic [127:0] ar_delay[3], gr_delay[3];
+    logic [255:0] sr_delay[3];
+    logic [ 63:0] cr_delay[5];
+    always @(posedge clk) begin
+      aligned <= rst ? 0 : {aligned[3:0], token[2]};
+      if (!rst) begin
+        assert (!viq.pop_grp && !viq.pop_int_exec && !viq.pop_fp_exec && !viq.fp_candidate);
+        assert (!viq.vmu_cmd_valid && !viq.vmem_desc_valid_q && !viq.xw_en);
+        assert (viq.is_vmem_q == '0);
+      end
+      if (!rst && token[2]) begin
+        assert (carry ? match_cl : sha ? match_sha : kind == 1 ? match_gh : match_aes);
+        assert ($onehot(
+            {dut.u_aes.i_valid, dut.u_ghash.i_valid, dut.u_ghash.i_carry, dut.u_sha.i_valid}
+        ));
+      end
+      ar_delay[0] <= raw_aes;
+      gr_delay[0] <= raw_gh;
+      sr_delay[0] <= raw_sha;
+      cr_delay[0] <= raw_cl;
+      for (int i = 1; i < 3; i++) begin
+        ar_delay[i] <= ar_delay[i-1];
+        gr_delay[i] <= gr_delay[i-1];
+        sr_delay[i] <= sr_delay[i-1];
+      end
+      for (int i = 1; i < 5; i++) cr_delay[i] <= cr_delay[i-1];
+    end
+    (* keep *)wire [ 63:0] zero64 = 64'd0;
+    (* keep *)wire [127:0] ar = aligned[3] && (kind == 0 || broadcast) ? ar_delay[2] : other_aes;
+    (* keep *)wire [127:0] gr = aligned[4] && kind == 1 ? gr_delay[2] : other_gh;
+    (* keep *)wire [255:0] sr = aligned[4] && sha ? sr_delay[2] : other_sha;
+    (* keep *)wire [ 63:0] cr = aligned[4] && carry ? cr_delay[4] : other_cl;
+  end
   logic [7:0] first_cycle, separation;
   // Merge one register at a time. An indexed assignment for each byte
   // builds a separate variable shift across the entire packed VRF.
@@ -260,21 +407,72 @@ module vec_crypto_bypass_formal #(
   // Compute the shadow write directly from the reference group width.
   // The upper half of a split SHA group occupies the next register.
   wire [255:0] group_mask = carry ? 256'({64{1'b1}}) : sha ? '1 : 256'({128{1'b1}});
-  wire [VLEN-1:0] shadow_mask = VLEN'(group_mask) << pos[4];
-  wire [VLEN-1:0] shadow_data = VLEN'(value) << pos[4];
+  wire [VLEN-1:0] shadow_mask = VLEN'(group_mask) << {pos[4][8:6], 6'd0};
+  wire [VLEN-1:0] shadow_data = VLEN'(value) << {pos[4][8:6], 6'd0};
   wire upper = split && token[10];
   wire [4:0] expected_addr = upper ? tag[10] + 1 : tag[8];
   wire [Bytes-1:0] enable = split ? '1 :
-      (carry ? Bytes'(8'hff) : sha ? Bytes'(32'hffffffff) : Bytes'(16'hffff)) << (pos[8]/8);
-  wire [VLEN-1:0] expected = upper ? VLEN'(result[5] >> 128) : VLEN'(result[3]) << pos[8];
+      (carry ? Bytes'(8'hff) : sha ? Bytes'(32'hffffffff) : Bytes'(16'hffff)) <<
+      {pos[8][8:6], 3'd0};
+  wire [VLEN-1:0] expected = upper ? VLEN'(result[5] >> 128) :
+      VLEN'(result[3]) << {pos[8][8:6], 6'd0};
+  if (COVER_MODE) begin : g_vrf_full_seq
+    always @(posedge clk) begin
+      for (int p = 0; p < 4; p++) pipe[p] <= g_vrf_full.physical[addr[p]];
+      if (rst) begin
+        for (int r = 0; r < 32; r++) begin
+          g_vrf_full.physical[r] <= seed[r];
+          g_vrf_full.arch[r] <= seed[r];
+        end
+      end else begin
+        if (active[4]) begin
+          for (int r = 0; r < 32; r++) begin
+            if (tag[4] == 5'(r))
+              g_vrf_full.arch[r] <= (g_vrf_full.arch[r] & ~shadow_mask) |
+                  (shadow_data & shadow_mask);
+            else if (split && (tag[4] + 5'd1) == 5'(r)) g_vrf_full.arch[r] <= VLEN'(value >> 128);
+          end
+        end
+        if (we) begin
+          for (int r = 0; r < 32; r++)
+          if (wa == 5'(r)) g_vrf_full.physical[r] <= write_bytes(g_vrf_full.physical[r], data, be);
+        end
+        if (cycle == 196) begin
+          for (int r = 0; r < 32; r++) assert (g_vrf_full.physical[r] == g_vrf_full.arch[r]);
+        end
+      end
+    end
+  end else begin : g_vrf_watch_seq
+    always @(posedge clk) begin
+      for (int p = 0; p < 3; p++) pipe[p] <= (addr[p] == watch_r) ? watch_phys : raw_free_rd[p];
+      pipe[3] <= (addr[3] == 5'd0) ? ((watch_r == 5'd0) ? watch_phys :
+                 {{(VLEN - VLEN / 8) {1'b0}}, v0_mask}) : raw_free_rd[0];
+      if (rst) begin
+        watch_phys <= raw_watch_seed;
+        watch_arch <= raw_watch_seed;
+        v0_mask <= (watch_r == 5'd0) ? raw_watch_seed[VLEN/8-1:0] : raw_v0_mask;
+      end else begin
+        if (active[4]) begin
+          if (tag[4] == watch_r) begin
+            for (int l = 0; l < VLEN / 64; l++)
+            if (shadow_mask[64*l]) watch_arch[64*l+:64] <= shadow_data[64*l+:64];
+          end else if (split && (tag[4] + 5'd1) == watch_r) begin
+            watch_arch <= VLEN'(value >> 128);
+          end
+        end
+        if (we && wa == watch_r) watch_phys <= write_bytes(watch_phys, data, be);
+        if (cycle == 196) assert (watch_phys == watch_arch);
+      end
+    end
+  end
   always @(posedge clk) begin
     assume (kind <= 4 && gap <= 14);
-    assume (vl > 0 && vl <= (VLEN << lmul) / (wide ? 64 : 32));
+    assume (vl > 0 && vl <= ((VLEN << lmul) >> (wide ? 6 : 5)));
     assume (carry || vl[1:0] == 0);
+    if (!rst && read) assert (bitpos[5:0] == 6'd0);
     if (cycle < 200) cycle <= cycle + 1;
     for (int p = 0; p < 4; p++) begin
-      pipe[p] <= physical[addr[p]];
-      rd[p]   <= pipe[p];
+      rd[p] <= pipe[p];
     end
     aq <= aes;
     cl1 <= cl;
@@ -296,12 +494,22 @@ module vec_crypto_bypass_formal #(
       pos[i] <= pos[i-1];
     end
     if (rst) begin
-      physical <= seed;
-      arch <= seed;
-      token <= 0;
+      w_a_lo <= 0;
+      w_a_hi <= 0;
+      w_b_lo <= 0;
+      w_b_hi <= 0;
+      w_d_lo <= 0;
+      w_d_hi <= 0;
+      token  <= 0;
       active <= 0;
       issued <= 0;
     end else begin
+      w_a_lo <= {w_a_lo[1:0], w_a_lo_d};
+      w_a_hi <= {w_a_hi[1:0], w_a_hi_d};
+      w_b_lo <= {w_b_lo[1:0], w_b_lo_d};
+      w_b_hi <= {w_b_hi[1:0], w_b_hi_d};
+      w_d_lo <= {w_d_lo[1:0], w_d_lo_d};
+      w_d_hi <= {w_d_hi[1:0], w_d_hi_d};
       token  <= {token[9:0], read};
       active <= {active[9:0], read && act};
       if (viq.pop_crypto_exec) begin
@@ -324,23 +532,30 @@ module vec_crypto_bypass_formal #(
       assert (dut.valid_q[0] == token[2]);
       if (token[2]) begin
         assert (dut.active_q[0] == active[2]);
-        if (carry)
-          assert (dut.a_q[63:0] == sa[2][63:0] && dut.b_q[63:0] == sb[2][63:0]);
-          else if (sha)
-            assert (dut.a_q == sa[2] && dut.b_q == sb[2] && dut.d_q == sd[2]);
-            else begin
-              assert (dut.a_q[127:0] == sa[2][127:0] && dut.d_q[127:0] == sd[2][127:0]);
-              if (kind == 1) assert (dut.b_q[127:0] == sb[2][127:0]);
-            end
-      end
-      if (dut.launch && !wide) for (int p = 0; p < 3; p++) assert ($onehot0(dut.bypass_q[1][p]));
-      if (active[4]) begin
-        arch[tag[4]] <= (arch[tag[4]] & ~shadow_mask) | (shadow_data & shadow_mask);
-        if (split) begin
-          assert (pos[4] == 0 && tag[4] < 31);
-          arch[tag[4]+1'b1] <= VLEN'(value >> 128);
+        if (carry) begin
+          if (w_a_lo[2]) assert (dut.a_q[63:0] == sa[2][63:0]);
+          if (w_b_lo[2]) assert (dut.b_q[63:0] == sb[2][63:0]);
+        end else if (sha) begin
+          if (split) begin
+            if (w_a_lo[2]) assert (dut.a_q[127:0] == sa[2][127:0]);
+            if (w_a_hi[2]) assert (dut.a_q[255:128] == sa[2][255:128]);
+            if (w_b_lo[2]) assert (dut.b_q[127:0] == sb[2][127:0]);
+            if (w_b_hi[2]) assert (dut.b_q[255:128] == sb[2][255:128]);
+            if (w_d_lo[2]) assert (dut.d_q[127:0] == sd[2][127:0]);
+            if (w_d_hi[2]) assert (dut.d_q[255:128] == sd[2][255:128]);
+          end else begin
+            if (w_a_lo[2]) assert (dut.a_q == sa[2]);
+            if (w_b_lo[2]) assert (dut.b_q == sb[2]);
+            if (w_d_lo[2]) assert (dut.d_q == sd[2]);
+          end
+        end else begin
+          if (w_a_lo[2]) assert (dut.a_q[127:0] == sa[2][127:0]);
+          if (w_d_lo[2]) assert (dut.d_q[127:0] == sd[2][127:0]);
+          if (kind == 1 && w_b_lo[2]) assert (dut.b_q[127:0] == sb[2][127:0]);
         end
       end
+      if (dut.launch && !wide) for (int p = 0; p < 3; p++) assert ($onehot0(dut.bypass_q[1][p]));
+      if (active[4] && split) assert (pos[4] == 0 && tag[4] < 31);
       assert (we == (active[8] || upper));
       if (we) begin
         assert (wa == expected_addr && be == enable);
@@ -348,9 +563,10 @@ module vec_crypto_bypass_formal #(
         if (be[j]) begin
           assert (data[8*j+:8] == expected[8*j+:8]);
         end
-        physical[wa] <= write_bytes(physical[wa], data, be);
       end
-      if (cycle == 196) assert (issued == 2 && idle && physical == arch);
+      if (cycle == 196) begin
+        assert (issued == 2 && idle);
+      end
       cover (carry && !act && read);
       cover (carry && high && !reverse && we);
       cover (carry && !high && reverse && we);
@@ -376,5 +592,8 @@ module vec_crypto_bypass_formal #(
                dut.bypass_q[1][p][j] && separation == 9-j &&
                (p == 2 || (p == 0 && raw_a) || (p == 1 && raw_b)));
     end
+  end
+  if (!COVER_MODE) begin : g_induct
+    `include "vec_crypto_bypass_induct.svh"
   end
 endmodule

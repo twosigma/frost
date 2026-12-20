@@ -89,6 +89,7 @@ L1D_HOME_ZERO_LEMMAS = (
 # those files and document the budgets and depths in formal/README.md.
 # CI reuse reads each registry assignment without importing this module.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("fp_leaf_ieee_equiv", "scalar64_bmc"): 2760,
     ("vec_fp_lane_dead_ff_equiv", "engine512_cover"): 2760,
     ("vec_crypto_bypass", "v128_cover"): 2580,
     ("vec_crypto_bypass", "v256_cover"): 2460,
@@ -4663,7 +4664,7 @@ SBY_TASKS = [
     ("i32f16_cover", "i32f16 cover"),
     ("f16f32_bmc", "f16f32 bmc"),
     ("f16f32_cover", "f16f32 cover"),
-    ("div16_bmc", "div16 bmc"),
+    ("div16_bmc", "div16 integer oracle and digit induction"),
     ("div16_cover", "div16 cover"),
     ("estimate16_bmc", "estimate16 bmc"),
     ("estimate16_cover", "estimate16 cover"),
@@ -4683,11 +4684,11 @@ SBY_TASKS = [
     ("f32f16_cover", "f32f16 cover"),
     ("f32f64_bmc", "f32f64 bmc"),
     ("f32f64_cover", "f32f64 cover"),
-    ("div32_bmc", "div32 bmc"),
+    ("div32_bmc", "div32 integer oracle and digit induction"),
     ("div32_cover", "div32 cover"),
     ("estimate32_bmc", "estimate32 bmc"),
     ("estimate32_cover", "estimate32 cover"),
-    ("scalar32_bmc", "scalar32 bmc"),
+    ("scalar32_bmc", "scalar32 integer oracle and digit induction"),
     ("scalar32_cover", "scalar32 cover"),
     ("f64i32_bmc", "f64i32 bmc"),
     ("f64i32_cover", "f64i32 cover"),
@@ -4699,11 +4700,11 @@ SBY_TASKS = [
     ("i64f64_cover", "i64f64 cover"),
     ("f64f32_bmc", "f64f32 bmc"),
     ("f64f32_cover", "f64f32 cover"),
-    ("div64_bmc", "div64 bmc"),
+    ("div64_bmc", "div64 integer oracle and digit induction"),
     ("div64_cover", "div64 cover"),
     ("estimate64_bmc", "estimate64 bmc"),
     ("estimate64_cover", "estimate64 cover"),
-    ("scalar64_bmc", "scalar64 bmc"),
+    ("scalar64_bmc", "scalar64 integer oracle and digit induction"),
     ("scalar64_cover", "scalar64 cover"),
     ("w8_bmc", "w8 bmc"),
     ("w8_cover", "w8 cover"),
@@ -9351,8 +9352,15 @@ LOCAL_FORMAL_TARGETS.extend(
 )
 
 # Explicit mode assignments for registered task names whose underscore-separated
-# words do not carry a single bmc*, prove*, or cover* token.
+# words do not identify the intended mode unambiguously.
 SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
+    # Preserve CI task names while strengthening the 72-cycle divide
+    # and square-root checks to induction over the digit recurrence.
+    "div16_bmc": "prove",
+    "div32_bmc": "prove",
+    "div64_bmc": "prove",
+    "scalar32_bmc": "prove",
+    "scalar64_bmc": "prove",
     "arbiter_default": "prove",
     "arbiter_idle": "prove",
     "array_bram": "prove",
@@ -9556,8 +9564,22 @@ def _inferred_task_mode(task_name: str) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def registered_task_mode(task_name: str) -> str:
+SBY_TARGET_TASK_MODE_OVERRIDES: dict[tuple[str, str], str] = {
+    # Preserve CI task names while strengthening the 198-cycle crypto bypass
+    # checks to unbounded induction across all VLEN widths.
+    ("vec_crypto_bypass", "v128_bmc"): "prove",
+    ("vec_crypto_bypass", "v256_bmc"): "prove",
+    ("vec_crypto_bypass", "v512_bmc"): "prove",
+}
+
+
+def registered_task_mode(task_name: str, target_name: str | None = None) -> str:
     """Return the required SymbiYosys mode for a registered task name."""
+    if (
+        target_name is not None
+        and (target_name, task_name) in SBY_TARGET_TASK_MODE_OVERRIDES
+    ):
+        return SBY_TARGET_TASK_MODE_OVERRIDES[(target_name, task_name)]
     if task_name in SBY_TASK_MODE_OVERRIDES:
         return SBY_TASK_MODE_OVERRIDES[task_name]
     inferred = _inferred_task_mode(task_name)
@@ -10048,6 +10070,14 @@ def engine_checking_gaps(
                     reject(solver, "unreviewed solver choice")
             elif kind == "btor":
                 reject("<missing solver>", "btor requires btormc")
+            if (
+                kind == "btor"
+                and cfg.options.get("mode") == "bmc"
+                and arguments == ["--checkall"]
+            ):
+                # One disjunction of every bad state at each frame. This
+                # changes the query partition, never the checked interval.
+                continue
             if arguments and arguments[0] == "--":
                 arguments.pop(0)
                 if (
@@ -10801,7 +10831,7 @@ def registered_task_config_gaps(
         return gaps
 
     try:
-        expected_mode = registered_task_mode(task_name)
+        expected_mode = registered_task_mode(task_name, target_name)
     except ValueError as error:
         gaps.append(str(error))
     else:
@@ -24288,7 +24318,7 @@ class FormalRunner:
                 or set(staged_cfg._inline) != set(checkout_cfg._inline)
             ):
                 fail("staged config.sby differs from checkout task")
-            expected_mode = registered_task_mode(task)
+            expected_mode = registered_task_mode(task, target_name)
             if checkout_cfg.options.get("mode") != expected_mode:
                 fail(
                     f"[options] mode {checkout_cfg.options.get('mode')!r} "
@@ -24404,7 +24434,7 @@ class FormalRunner:
         _, entries = check_formal_input_contract(
             target.name, task, sby_path.parent, checkout_cfg, expanded=expanded
         )
-        expected_mode = registered_task_mode(task)
+        expected_mode = registered_task_mode(task, target.name)
         if checkout_cfg.options.get("mode") != expected_mode:
             raise sby_config.ConfigError(
                 f"{target.name}:{task}: mode {checkout_cfg.options.get('mode')!r} "

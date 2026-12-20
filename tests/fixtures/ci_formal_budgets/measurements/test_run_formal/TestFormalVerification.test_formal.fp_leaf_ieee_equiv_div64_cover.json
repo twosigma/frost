@@ -1,6 +1,18 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_leaf_ieee_equiv_div64_cover]": {
-    "seconds": 27.213,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "seconds": 30.49,
+    "source": "local-fp-area-induction",
+    "memory_peak_bytes": 236040192,
+    "observations": [
+      {
+        "seconds": 27.213,
+        "source": "local-fp-area-b5b259d6c5f2"
+      },
+      {
+        "seconds": 30.49,
+        "source": "local-fp-area-induction",
+        "memory_peak_bytes": 236040192
+      }
+    ]
   }
 }

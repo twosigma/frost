@@ -85,8 +85,8 @@ f16f32_bmc: mode bmc
 f16f32_bmc: depth 72
 f16f32_cover: mode cover
 f16f32_cover: depth 72
-div16_bmc: mode bmc
-div16_bmc: depth 72
+div16_bmc: mode prove
+div16_bmc: depth 2
 div16_cover: mode cover
 div16_cover: depth 72
 estimate16_bmc: mode bmc
@@ -125,16 +125,16 @@ f32f64_bmc: mode bmc
 f32f64_bmc: depth 72
 f32f64_cover: mode cover
 f32f64_cover: depth 72
-div32_bmc: mode bmc
-div32_bmc: depth 72
+div32_bmc: mode prove
+div32_bmc: depth 2
 div32_cover: mode cover
 div32_cover: depth 72
 estimate32_bmc: mode bmc
 estimate32_bmc: depth 72
 estimate32_cover: mode cover
 estimate32_cover: depth 72
-scalar32_bmc: mode bmc
-scalar32_bmc: depth 72
+scalar32_bmc: mode prove
+scalar32_bmc: depth 2
 scalar32_cover: mode cover
 scalar32_cover: depth 72
 f64i32_bmc: mode bmc
@@ -157,19 +157,20 @@ f64f32_bmc: mode bmc
 f64f32_bmc: depth 72
 f64f32_cover: mode cover
 f64f32_cover: depth 72
-div64_bmc: mode bmc
-div64_bmc: depth 72
+div64_bmc: mode prove
+div64_bmc: depth 2
 div64_cover: mode cover
 div64_cover: depth 72
 estimate64_bmc: mode bmc
 estimate64_bmc: depth 72
 estimate64_cover: mode cover
 estimate64_cover: depth 72
-scalar64_bmc: mode bmc
-scalar64_bmc: depth 72
+scalar64_bmc: mode prove
+scalar64_bmc: depth 2
 scalar64_cover: mode cover
 scalar64_cover: depth 72
-timeout 2400
+~scalar64_bmc: timeout 2400
+scalar64_bmc: timeout 2760
 
 [engines]
 smtbmc boolector
@@ -211,6 +212,7 @@ select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 
 [files]
+fp_ieee_digits.svh
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv

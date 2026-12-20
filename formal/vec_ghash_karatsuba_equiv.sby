@@ -4,7 +4,7 @@ cover
 
 [options]
 prove: mode prove
-prove: depth 10
+prove: depth 2
 cover: mode cover
 cover: depth 18
 timeout 2400
@@ -17,6 +17,15 @@ prove: read_slang --single-unit --top vec_ghash_karatsuba_equiv_formal -DSYNTHES
 cover: read_slang --single-unit --top vec_ghash_karatsuba_equiv_formal -GCOVER_MODE=1 -DSYNTHESIS vec_clmul_lane.sv vec_ghash_shared.sv vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv vec_ghash_karatsuba_equiv_formal.sv
 hierarchy -top vec_ghash_karatsuba_equiv_formal
 script free_undefined.ys
+# The unrestricted standalone lanes prove the product contract. The
+# group receives four fresh arbitrary schoolbook terms on each edge.
+prove: connect -nomap -set original.p_ll ll
+prove: connect -nomap -set original.p_lh lh
+prove: connect -nomap -set original.p_hl hl
+prove: connect -nomap -set original.p_hh hh
+prove: connect -nomap -set shared.p_ll g_rows.low
+prove: connect -nomap -set shared.p_mid g_rows.mid
+prove: connect -nomap -set shared.p_hh g_rows.upper
 prep -top vec_ghash_karatsuba_equiv_formal -flatten
 select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i

@@ -14,14 +14,23 @@
  *    limitations under the License.
  */
 
-// KIND 0 checks the exact-conversion flag contract, 1 and 2 exercise
+// KIND 0 checks exact conversion and addition, 1 and 2 exercise
 // standalone and specialized lanes, 3 the two-lane producer, 4 the VRF.
 module vec_fp_lane_dead_ff_equiv_formal #(
     parameter int KIND = 0,
     parameter int VLEN = 128,
     parameter bit REG_DATA = 0,
-    parameter bit COVER_MODE = 0
+    parameter bit COVER_MODE = 0,
+    parameter bit CALLER_LOCKSTEP = 0
 ) (
+    input logic [5:0][68:0] cv_value,
+    input logic [68:0] misc_value,
+    div_value,
+    estimate_value,
+    f2i_value,
+    i2f_value,
+    half_value,
+    fd_value,
     input logic i_clk,
     raw_i_rst,
     raw_i_valid,
@@ -82,13 +91,44 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     seen <= 1;
   end
   if (KIND == 0) begin : g_lemma
+    // The general lane also checks the exact sum of two single
+    // precision ones. Exercise the actual seven-stage unit in an
+    // arbitrary stream, including resets, rounding modes and bubbles.
+    logic [6:0] add_due;
+    logic add_valid;
+    logic [63:0] sum;
+    logic [4:0] sum_flags;
+    wire matching = i_valid && i_dw != 3 && i_op[1:0] == 2 && !i_neg_prod &&
+        !i_neg_add && i_a == 32'h3f800000 && i_b == 32'h3f800000 && i_c == 32'h3f800000;
+    vec_fd_fma check_add (
+        .i_clk,
+        .i_rst,
+        .i_valid,
+        .i_double(i_dw == 3),
+        .i_op(i_op[1:0]),
+        .i_neg_prod,
+        .i_neg_add,
+        .i_rm,
+        .i_a,
+        .i_b,
+        .i_c,
+        .o_valid(add_valid),
+        .o_double(),
+        .o_result(sum),
+        .o_flags(sum_flags)
+    );
+    always @(posedge i_clk) begin
+      add_due <= i_rst ? 0 : {add_due[5:0], matching};
+      if (seen && add_due[6]) assert (add_valid && sum == 32'h40000000 && !sum_flags);
+    end
     for (genvar f = 1; f <= 2; f++) begin : g_widen
       localparam int W  = 8 << f;
       localparam int E  = f == 1 ? 5 : 8;
       localparam int DE = f == 1 ? 8 : 11;
       localparam int F  = W - E - 1;
       wire snan = (&i_a[W-2-:E]) && !i_a[F-1] && (|i_a[F-2:0]);
-      logic [8:0] due, invalid;
+      logic [8:0] due, invalid, exact_one;
+      logic [2*W-1:0] converted;
       logic v;
       logic [4:0] fl;
       vec_f2f #(
@@ -103,15 +143,19 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_rm,
           .i_a(i_a[W-1:0]),
           .o_valid(v),
-          .o_result(),
+          .o_result(converted),
           .o_flags(fl)
       );
       always @(posedge i_clk) begin
         due <= i_rst ? 0 : {due[7:0], i_valid};
         invalid <= {invalid[7:0], snan};
+        exact_one <= {exact_one[7:0], i_a[15:0] == 16'h3c00 && i_rm == 0};
         if (seen) begin
           assert (v == due[8]);
           if (v) assert (fl == {invalid[8], 4'b0});
+          // Discharge the only numeric widening value used by the
+          // lane proof, on arbitrary streams including reset and bubbles.
+          if (f == 1 && v && exact_one[8]) assert (converted == 32'h3f800000 && !fl);
           cover (v && fl[4]);
           cover (v && !fl[4]);
         end
@@ -176,7 +220,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
                        i_kind == 6 ? (i_dw == 1 ? 16 : i_dw == 2 ? 29 : 58) : 7'(gl);
     logic [65:0] due;
     logic [6:0] latest;
-    logic exclusive, killed, blocked;
+    logic exclusive, iter_out, killed, blocked;
     logic [17:0] wide_b, add_b, wide_h, wide_s, snan_a, snan_b;
     function automatic logic snan(input logic [1:0] w, input logic [63:0] x);
       return w == 1 ? (&x[14:10] && !x[9] && |x[8:0]) : (&x[30:23] && !x[22] && |x[21:0]);
@@ -186,6 +230,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         due <= 0;
         latest <= 0;
         exclusive <= 0;
+        iter_out <= 0;
         blocked <= 0;
         killed <= seen && |due;
         wide_b <= 0;
@@ -195,12 +240,15 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         snan_a <= 0;
         snan_b <= 0;
       end else begin
-        // Documented lane domain: strictly ordered returns, no iterative overlap.
+        // Documented lane domain: strictly ordered returns, no iterative overlap
+        // while the iterative unit is busy (it returns to IDLE with o_ready high
+        // one cycle before vec_fp_lane.o_valid fires).
         due <= due >> 1;
         if (latest != 0) latest <= latest - 1'b1;
-        if (gv) exclusive <= 0;
+        iter_out <= exclusive && due[2];
+        if (due[2]) exclusive <= 0;
         if (fire) begin
-          assume (i_kind < 7 && !exclusive && (!iterative || due == 0));
+          assume (i_kind < 7 && !exclusive && (!iterative || due[65:2] == 0));
           assume (depth > latest);
           case (i_kind)
             0: begin
@@ -273,6 +321,9 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         for (int k = 0; k < 18; k++) cover (due[k] && i_rst);
       end
     end
+    if (!COVER_MODE) begin : g_contracts
+      `include "vec_fp_lane_lockstep.svh"
+    end
     if (KIND == 1) begin : g_bypass
       always @(posedge i_clk)
         if (seen) begin
@@ -291,10 +342,13 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     wire [15:0] max_vl = lmul[2] ? 16'(Bytes) >> (3'(-lmul) + 4'(i_aw)) :
                          (16'(Bytes) << lmul) >> i_aw;
     wire illegal = riscv_pkg::vector_arith_illegal(vt, word, VLEN, vl, start);
+    wire fp_reduce = fp && word[14:12] == 3'd1 &&
+        (word[31:26] inside {6'h01, 6'h03, 6'h05, 6'h07, 6'h31, 6'h33});
     always @(posedge i_clk)
       if (!i_rst && i_valid) begin
         assume (lmul != 4 && max_vl != 0 && vl <= max_vl && !illegal);
         assume (fp || (KIND == 4 && (crypto || group_shift || integer_op)));
+        if (fp_reduce) assume (start == 0);
         if (fp && riscv_pkg::vector_fp_uses_frm(word)) assume (i_rm <= 4);
       end
     if (KIND == 3) begin : g_caller
@@ -305,7 +359,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       always @(posedge i_clk) begin
         if (REG_DATA && seen && !i_rst && !$past(i_rst)) begin
           assume ({rw, wr} == $past((next_a || next_b) ? {next_rw, next_wr} : {rw, wr}));
-          if (i_prepare && $past(i_prepare && !i_valid))
+          if ((i_prepare || i_valid) && $past(i_prepare && !i_valid))
             assume ({word, i_aw, vl, start, rw, wr} == $past({word, i_aw, vl, start, rw, wr}));
         end
       end
@@ -364,8 +418,8 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_rdata(data)
       );
       logic [1:0][65:0] due;
-      logic [1:0][6:0] remaining;
-      logic [1:0] exclusive;
+      logic [1:0][ 6:0] remaining;
+      logic [1:0] exclusive, iter_out, iter_ret;
       wire [6:0] depth = gold.lane_kind_q == 2 ? (gold.dw == 1 ? 24 : gold.dw == 2 ? 37 : 66) :
                          gold.lane_kind_q == 6 ? (gold.dw == 1 ? 16 : gold.dw == 2 ? 29 : 58) :
                          7'(gold.lane_latency);
@@ -377,13 +431,17 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             remaining[k] <= 0;
             due[k] <= 0;
             exclusive[k] <= 0;
+            iter_out[k] <= 0;
+            iter_ret[k] <= 0;
           end else begin
             due[k] <= due[k] >> 1;
             if (remaining[k] != 0) remaining[k] <= remaining[k] - 1'b1;
-            if (gold.lane_returns[k]) exclusive[k] <= 0;
+            iter_ret[k] <= iter_out[k];
+            iter_out[k] <= exclusive[k] && due[k][2];
+            if (due[k][2]) exclusive[k] <= 0;
             if (gold.lane_launch[k]) begin
               assert (gold.lane_readies[k] && dut.lane_readies[k]);
-              assert (!exclusive[k] && (!iterative || due[k] == 0));
+              assert (!exclusive[k] && (!iterative || due[k][65:2] == 0));
               assert (depth > remaining[k] && depth <= 66);
               if (gold.lane_kind_q == 0 && (gold.aw != gold.dw || gold.bw != gold.dw)) begin
                 assert (gold.dw == gold.sew_q + 1 && gold.dw >= 2 && gold.bw == gold.sew_q);
@@ -449,6 +507,9 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           cover (gold.o_we && !(&gold.o_wbe));
           cover (gold.o_idle && !i_valid);
         end
+      end
+      if (CALLER_LOCKSTEP) begin : g_contracts
+        `include "vec_fp_exec_lockstep.svh"
       end
     end else begin : g_engine
       // Initialize every architectural byte through the external write port.

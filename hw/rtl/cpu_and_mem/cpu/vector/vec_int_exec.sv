@@ -378,8 +378,10 @@ module vec_int_exec #(
   assign first_tag = gm_tag_q[0];
   // Form only the enables for this beat. Expand the eight activity
   // bits one stage later and select the destination slice at writeback.
+  // Keep the three-bit index unsigned so elements 4 through 7 are
+  // in range, including the upper bytes of a widening beat.
   always_comb begin
-    for (int b = 0; b < 16; b++) begin
+    for (int unsigned b = 0; b < 16; b++) begin
       beat_be[b] = act_q[3'(b>>({1'b0, first_tag.sew}+3'(first_tag.wide)))];
     end
   end

@@ -79,7 +79,11 @@ class Mutation:
     def debug_config(self, text: str) -> str:
         """Prepare the selected task for bounded replay and witness capture."""
         prefix = self.task + ": "
-        mode = "prove" if self.task.endswith("prove") else "bmc"
+        mode = (
+            "prove"
+            if (self.task.endswith("prove") or self.target == "vec_crypto_bypass")
+            else "bmc"
+        )
         if text.count(prefix + "mode " + mode) != 1:
             raise ValueError(self.task)
         text = text.replace(prefix + "mode " + mode, prefix + "mode bmc")
@@ -92,8 +96,17 @@ class Mutation:
             "vec_fp_ordered_more_xprop",
         }:
             text = text.replace(prefix + "abc bmc3 -g", prefix + "btor btormc")
+        # Keep looking after helper-invariant failures so the original
+        # assertion is still mandatory and captured in the diagnostic log.
+        if self.name in {"carry-high", "crypto-interlock"}:
+            text = text.replace(
+                "smtbmc --nopresat boolector -- --noincr",
+                "smtbmc --keep-going boolector",
+            )
+            text = text.replace("smtbmc boolector", "smtbmc --keep-going boolector")
         # Witnesses for long arithmetic may exceed a short induction horizon.
-        cover = self.task.removesuffix(mode) + "cover"
+        suffix = "prove" if self.task.endswith("prove") else "bmc"
+        cover = self.task.removesuffix(suffix) + "cover"
         depth = int(text.split(cover + ": depth ", 1)[1].split()[0])
         old = int(text.split(prefix + "depth ", 1)[1].split()[0])
         # These negative controls all have a first-transaction witness.
@@ -119,6 +132,10 @@ class Mutation:
             }[self.name]
         elif self.target == "vec_fp_lane_dead_ff_equiv":
             # Replay the same widening stream as the lane cover task.
+            # The concrete arithmetic and the original result assertions
+            # run on both copies without lane payload substitutions.
+            lane = self.task.removesuffix("_prove")
+            text = text.replace(f"{self.task} {lane} lane\n", f"{self.task} {lane}\n")
             depth = 44
             command = next(
                 line
@@ -129,6 +146,22 @@ class Mutation:
                 command, command.replace("-DSYNTHESIS", "-GCOVER_MODE=1 -DSYNTHESIS")
             )
         elif self.target == "vec_fixed_mul_div_equiv":
+            # Replay a single opcode on the same transaction checker as the
+            # exhaustive partition. Use actual products and identify the
+            # failing assertion individually for the diagnostic trace.
+            width = self.task.split("_")[0]
+            text = text.replace(
+                f"{self.task} {width} split narrow", f"{self.task} {width}"
+            )
+            text = re.sub(rf"(?m)^{prefix}connect -nomap .*\n", "", text)
+            text = text.replace(
+                prefix + "read_slang --single-unit --top vec_fixed_mul_div_cases",
+                prefix
+                + "read_slang --single-unit --top vec_fixed_mul_div_equiv_formal",
+            )
+            text = text.replace(
+                prefix + "btor btormc --checkall", prefix + "btor btormc"
+            )
             # Division takes 64 iterations after issue, including a zero divisor.
             depth = 96 if self.name == "div-zero" else 24
         elif self.target == "vec_crypto_bypass":

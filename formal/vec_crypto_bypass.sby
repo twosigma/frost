@@ -1,23 +1,23 @@
 [tasks]
-v128_bmc v128
+v128_bmc v128 safety
 v128_cover v128
-v256_bmc v256
+v256_bmc v256 safety
 v256_cover v256
-v512_bmc v512
+v512_bmc v512 safety
 v512_cover v512
 
 [options]
 vcd_sim on
-v128_bmc: mode bmc
-v128_bmc: depth 198
+v128_bmc: mode prove
+v128_bmc: depth 1
 v128_cover: mode cover
 v128_cover: depth 100
-v256_bmc: mode bmc
-v256_bmc: depth 198
+v256_bmc: mode prove
+v256_bmc: depth 1
 v256_cover: mode cover
 v256_cover: depth 100
-v512_bmc: mode bmc
-v512_bmc: depth 198
+v512_bmc: mode prove
+v512_bmc: depth 1
 v512_cover: mode cover
 v512_cover: depth 100
 v128_bmc: timeout 2400
@@ -28,11 +28,11 @@ v256_cover: timeout 2460
 v512_cover: timeout 3600
 
 [engines]
-v128_bmc: btor btormc
+v128_bmc: smtbmc --nopresat boolector -- --noincr
 v128_cover: btor btormc
-v256_bmc: btor btormc
+v256_bmc: smtbmc --nopresat boolector -- --noincr
 v256_cover: btor btormc
-v512_bmc: btor btormc
+v512_bmc: smtbmc --nopresat boolector -- --noincr
 v512_cover: btor btormc
 
 [script]
@@ -44,9 +44,77 @@ v512_bmc: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=512 -DS
 v512_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=512 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
 hierarchy -top vec_crypto_bypass_formal
 script free_undefined.ys
+# Every core valid chain, select and result register downstream of the
+# cores stays concrete. Only substitute the result payloads after exact
+# launch pin checks. Non-crypto VIQ sub-units are proved never issued,
+# and viq.u_engine.u_crypto_exec mirrors dut with identical control pins.
+safety: connect -nomap -set aes raw_aes
+safety: connect -nomap -set gh raw_gh
+safety: connect -nomap -set digest raw_sha
+safety: connect -nomap -set cl raw_cl
+safety: connect -nomap -set dut.ar g_products.ar
+safety: connect -nomap -set dut.sr g_products.sr
+safety: connect -nomap -set dut.gr g_products.gr
+safety: connect -nomap -set dut.cr g_products.cr
+safety: connect -nomap -set viq.eng_idle dut.o_idle
+safety: connect -nomap -set viq.eng_crypto_stream_ready dut.o_stream_ready
+safety: connect -nomap -set viq.eng_crypto_final_read dut.o_final_read
+safety: connect -nomap -set viq.eng_grp_ready 1'b1
+safety: connect -nomap -set viq.eng_fp_ready 1'b1
+safety: connect -nomap -set viq.eng_int_stream_ready 1'b0
+safety: connect -nomap -set viq.eng_int_final_read 1'b0
+safety: connect -nomap -set viq.eng_int_finishing 1'b0
+safety: connect -nomap -set viq.eng_wr_mask g_products.zero64[31:0]
+safety: connect -nomap -set viq.eng_rd_mask g_products.zero64[31:0]
+safety: connect -nomap -set viq.vmu_idle 1'b1
+safety: connect -nomap -set viq.vmu_idle_next 1'b1
+safety: connect -nomap -set viq.vmu_load_mask g_products.zero64[31:0]
+safety: connect -nomap -set viq.vmu_store_mask g_products.zero64[31:0]
+safety: connect -nomap -set viq.vmu_ready 1'b1
+safety: connect -nomap -set viq.vmu_done 1'b0
+safety: connect -nomap -set viq.vmu_vmt_done_valid 1'b0
+safety: connect -nomap -set viq.vmu_store_busy 1'b0
+safety: connect -nomap -set viq.vmu_ctx_mask g_products.zero64
+safety: connect -nomap -set viq.vmu_ctx_load_kept g_products.zero64[1:0]
+safety: connect -nomap -set viq.vmu_ctx_store_kept g_products.zero64[1:0]
+safety: connect -nomap -set viq.vmu_xw_en 1'b0
+safety: connect -nomap -set viq.vmu_xr_req 1'b0
+safety: connect -nomap -set viq.vmu_xr_en 1'b0
+safety: connect -nomap -set viq.vmu_xr_addr g_products.zero64[4:0]
+safety: connect -nomap -set viq.o_vmu_fatal 1'b0
+safety: connect -nomap -set viq.vmu_run_error 1'b0
+safety: connect -nomap -set viq.vmu_run_error_upper 1'b0
+safety: connect -nomap -set viq.desc_launch_valid 1'b0
+safety: connect -nomap -set viq.desc_launch_run_element 1'b0
+safety: connect -nomap -set viq.desc_launch_run_sector 1'b0
+safety: connect -nomap -set viq.desc_launch_stride2 1'b0
+safety: connect -nomap -set viq.desc_launch_is_store 1'b0
+safety: connect -nomap -set viq.desc_launch_free_vmt 1'b0
+safety: connect -nomap -set viq.desc_launch_mask g_products.zero64[31:0]
+safety: connect -nomap -set viq.head_desc_reserved 1'b0
+safety: connect -nomap -set viq.vhead_vrf_write_en 1'b0
+safety: connect -nomap -set viq.vhead_vrf_read_req 1'b0
+safety: connect -nomap -set viq.vhead_vrf_read_en 1'b0
+safety: connect -nomap -set viq.vhead_vrf_read_addr g_products.zero64[4:0]
+safety: connect -nomap -set viq.vhead_cdb_done 1'b0
+safety: connect -nomap -set viq.vhead_cdb_done_tag g_products.zero64[4:0]
+safety: connect -nomap -set viq.vhead_retire_vload 1'b0
+safety: connect -nomap -set viq.vhead_retire_vstore 1'b0
+safety: connect -nomap -set viq.zero_vmt_done_valid 1'b0
+safety: connect -nomap -set viq.o_vmem_head_shield 1'b0
+safety: connect -nomap -set viq.o_vmem_head_fault 1'b0
+safety: connect -nomap -set viq.o_vl_trim_valid 1'b0
+safety: connect -nomap -set viq.hmmu_rf_read_en 1'b0
+safety: connect -nomap -set viq.o_vxsat_set 1'b0
+safety: connect -nomap -set viq.o_fp_flags_valid 1'b0
+safety: opt -fast -keepdc -purge
 prep -top vec_crypto_bypass_formal -flatten
+safety: setattr -unset keep
+safety: delete c:* t:$check %ci* %d
 memory_map -keepdc
 opt_clean
+safety: delete c:* t:$check %ci* %d
+safety: opt -fast -keepdc -purge
 select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 
@@ -107,4 +175,5 @@ gold_vec_clmul_lane.sv
 gold_vec_ghash_group.sv
 gold_vec_aes_group.sv
 vec_crypto_bypass_formal.sv
+vec_crypto_bypass_induct.svh
 free_undefined.ys

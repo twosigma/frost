@@ -3,13 +3,13 @@ full_prove full
 full_cover full
 specialized_prove specialized
 specialized_cover specialized
-shim00_prove shim00
+shim00_prove shim00 serial
 shim00_cover shim00
-shim01_prove shim01
+shim01_prove shim01 serial
 shim01_cover shim01
-shim10_prove shim10
+shim10_prove shim10 parallel
 shim10_cover shim10
-shim11_prove shim11
+shim11_prove shim11 parallel
 shim11_cover shim11
 
 [options]
@@ -18,27 +18,27 @@ specialized_cover: vcd_sim on
 shim10_cover: vcd_sim on
 shim11_cover: vcd_sim on
 full_prove: mode prove
-full_prove: depth 28
+full_prove: depth 2
 full_cover: mode cover
 full_cover: depth 512
 specialized_prove: mode prove
-specialized_prove: depth 28
+specialized_prove: depth 2
 specialized_cover: mode cover
 specialized_cover: depth 512
 shim00_prove: mode prove
-shim00_prove: depth 28
+shim00_prove: depth 2
 shim00_cover: mode cover
 shim00_cover: depth 264
 shim01_prove: mode prove
-shim01_prove: depth 28
+shim01_prove: depth 2
 shim01_cover: mode cover
 shim01_cover: depth 264
 shim10_prove: mode prove
-shim10_prove: depth 28
+shim10_prove: depth 2
 shim10_cover: mode cover
 shim10_cover: depth 264
 shim11_prove: mode prove
-shim11_prove: depth 28
+shim11_prove: depth 2
 shim11_cover: mode cover
 shim11_cover: depth 264
 timeout 2400
@@ -62,17 +62,62 @@ full_prove: read_slang --single-unit --top fp_engine_area_equiv_formal -GPIPE=0 
 full_cover: read_slang --single-unit --top fp_engine_area_equiv_formal -GPIPE=0 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
 specialized_prove: read_slang --single-unit --top fp_engine_area_equiv_formal -GPIPE=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
 specialized_cover: read_slang --single-unit --top fp_engine_area_equiv_formal -GPIPE=1 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
-shim00: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=0 -GSQUASH=0 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
-shim01: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=0 -GSQUASH=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
-shim10: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=1 -GSQUASH=0 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
-shim11: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=1 -GSQUASH=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim00_prove: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=0 -GSQUASH=0 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim00_cover: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=0 -GSQUASH=0 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim01_prove: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=0 -GSQUASH=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim01_cover: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=0 -GSQUASH=1 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim10_prove: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=1 -GSQUASH=0 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim10_cover: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=1 -GSQUASH=0 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim11_prove: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=1 -GSQUASH=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
+shim11_cover: read_slang --single-unit --top fp_engine_area_equiv_formal -GSHIM=1 -GPIPE=1 -GSQUASH=1 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_engine.sv fp_div_unit.sv fp_shim.sv gold_fp_engine.sv gold_fp_div_unit.sv gold_fp_shim.sv fp_engine_area_equiv_formal.sv
 hierarchy -top fp_engine_area_equiv_formal
 script free_undefined.ys
+# Keep the unchanged DSP reduction tree. Replace only its pure tile
+# multiplies with the overapproximation in fp_engine_lockstep.svh.
+full_prove: connect -nomap -set \g_engine.gold.u_sig_mul.gen_a_tiles[0].gen_b_tiles[0].tiled_partial_product g_engine.g_invariants.g_product.ref_terms[61:0]
+full_prove: connect -nomap -set \g_engine.gold.u_sig_mul.gen_a_tiles[0].gen_b_tiles[1].tiled_partial_product g_engine.g_invariants.g_product.ref_terms[123:62]
+full_prove: connect -nomap -set \g_engine.gold.u_sig_mul.gen_a_tiles[1].gen_b_tiles[0].tiled_partial_product g_engine.g_invariants.g_product.ref_terms[185:124]
+full_prove: connect -nomap -set \g_engine.gold.u_sig_mul.gen_a_tiles[1].gen_b_tiles[1].tiled_partial_product g_engine.g_invariants.g_product.ref_terms[247:186]
+full_prove: connect -nomap -set \g_engine.dut.g_fma_div.u_sig_mul.gen_a_tiles[0].gen_b_tiles[0].tiled_partial_product g_engine.g_invariants.g_product.imp_terms[61:0]
+full_prove: connect -nomap -set \g_engine.dut.g_fma_div.u_sig_mul.gen_a_tiles[0].gen_b_tiles[1].tiled_partial_product g_engine.g_invariants.g_product.imp_terms[123:62]
+full_prove: connect -nomap -set \g_engine.dut.g_fma_div.u_sig_mul.gen_a_tiles[1].gen_b_tiles[0].tiled_partial_product g_engine.g_invariants.g_product.imp_terms[185:124]
+full_prove: connect -nomap -set \g_engine.dut.g_fma_div.u_sig_mul.gen_a_tiles[1].gen_b_tiles[1].tiled_partial_product g_engine.g_invariants.g_product.imp_terms[247:186]
+serial: connect -nomap -set \g_shim.gold.u_engine.u_sig_mul.gen_a_tiles[0].gen_b_tiles[0].tiled_partial_product g_shim.g_invariants.g_product.ref_terms[61:0]
+serial: connect -nomap -set \g_shim.gold.u_engine.u_sig_mul.gen_a_tiles[0].gen_b_tiles[1].tiled_partial_product g_shim.g_invariants.g_product.ref_terms[123:62]
+serial: connect -nomap -set \g_shim.gold.u_engine.u_sig_mul.gen_a_tiles[1].gen_b_tiles[0].tiled_partial_product g_shim.g_invariants.g_product.ref_terms[185:124]
+serial: connect -nomap -set \g_shim.gold.u_engine.u_sig_mul.gen_a_tiles[1].gen_b_tiles[1].tiled_partial_product g_shim.g_invariants.g_product.ref_terms[247:186]
+serial: connect -nomap -set \g_shim.dut.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[0].gen_b_tiles[0].tiled_partial_product g_shim.g_invariants.g_product.imp_terms[61:0]
+serial: connect -nomap -set \g_shim.dut.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[0].gen_b_tiles[1].tiled_partial_product g_shim.g_invariants.g_product.imp_terms[123:62]
+serial: connect -nomap -set \g_shim.dut.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[1].gen_b_tiles[0].tiled_partial_product g_shim.g_invariants.g_product.imp_terms[185:124]
+serial: connect -nomap -set \g_shim.dut.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[1].gen_b_tiles[1].tiled_partial_product g_shim.g_invariants.g_product.imp_terms[247:186]
+parallel: connect -nomap -set g_shim.gold.g_pipe.u_pipe.x1_t00 raw_terms[61:0]
+parallel: connect -nomap -set g_shim.gold.g_pipe.u_pipe.x1_t01 raw_terms[106:62]
+parallel: connect -nomap -set g_shim.gold.g_pipe.u_pipe.x1_t10 raw_terms[184:124]
+parallel: connect -nomap -set g_shim.gold.g_pipe.u_pipe.x1_t11 raw_terms[229:186]
+parallel: connect -nomap -set g_shim.dut.g_pipe.u_pipe.x1_t00 g_shim.g_invariants.g_parallel.pipe_terms[61:0]
+parallel: connect -nomap -set g_shim.dut.g_pipe.u_pipe.x1_t01 g_shim.g_invariants.g_parallel.pipe_terms[106:62]
+parallel: connect -nomap -set g_shim.dut.g_pipe.u_pipe.x1_t10 g_shim.g_invariants.g_parallel.pipe_terms[184:124]
+parallel: connect -nomap -set g_shim.dut.g_pipe.u_pipe.x1_t11 g_shim.g_invariants.g_parallel.pipe_terms[229:186]
+# The divider equivalence proof discharges the completed payload only.
+parallel: connect -nomap -set g_shim.gold.d_result raw_div[63:0]
+parallel: connect -nomap -set g_shim.gold.d_flags raw_div[68:64]
+parallel: connect -nomap -set g_shim.dut.d_result g_shim.g_invariants.g_parallel.div_result[63:0]
+parallel: connect -nomap -set g_shim.dut.d_flags g_shim.g_invariants.g_parallel.div_result[68:64]
 prep -top fp_engine_area_equiv_formal -flatten
+full_prove: memory_map -keepdc
+specialized_prove: memory_map -keepdc
+shim00_prove: memory_map -keepdc
+shim01_prove: memory_map -keepdc
+shim10_prove: memory_map -keepdc
+shim11_prove: memory_map -keepdc
+opt_clean
 select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 
 [files]
+fp_shim_lockstep.svh
+fp_engine_lockstep.svh
+fp_engine_progress.svh
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/lib/ram/sdp_dist_ram.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv

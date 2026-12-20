@@ -30,6 +30,10 @@ module fp_engine_area_equiv_formal #(
     i_pipe_accepted,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_flush_tag,
     i_rob_head_tag,
+    input logic [68:0] raw_div,
+    other_div,
+    input logic [247:0] raw_terms,
+    other_terms,
     input riscv_pkg::rs_issue_t raw_issue
 );
   import riscv_pkg::*;
@@ -147,6 +151,14 @@ module fp_engine_area_equiv_formal #(
         .o_result(dr),
         .o_flags(df)
     );
+    if (!COVER_MODE) begin : g_invariants
+      `define REF gold
+      `define IMP dut
+      `include "fp_engine_lockstep.svh"
+      `undef REF
+      `undef IMP
+      `include "fp_engine_progress.svh"
+    end
     logic [36:0] kill_states;
     logic reissued;
     always @(posedge i_clk) begin
@@ -280,6 +292,17 @@ module fp_engine_area_equiv_formal #(
         .o_fwd_wake_tag(dt),
         .o_fwd_value(dv)
     );
+    if (!COVER_MODE) begin : g_invariants
+      `define REF gold.u_engine
+      `define IMP dut.u_engine
+      `include "fp_engine_lockstep.svh"
+      `undef REF
+      `undef IMP
+      always @(posedge i_clk) if (seen && !gold.eng_idle) assert (gold.tag_q == dut.tag_q);
+      if (PIPE) begin : g_parallel
+        `include "fp_shim_lockstep.svh"
+      end
+    end
     always @(posedge i_clk) begin
       wake <= i_rst_n && gw;
       if (!i_rst_n) begin

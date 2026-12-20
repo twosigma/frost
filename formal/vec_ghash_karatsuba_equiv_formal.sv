@@ -25,6 +25,13 @@ module vec_ghash_karatsuba_equiv_formal #(
     i_gmul,
     input logic [63:0] i_a,
     i_b,
+    input logic [127:0] ll,
+    lh,
+    hl,
+    hh,
+    other_ll,
+    other_mid,
+    other_hh,
     input logic [127:0] i_vd,
     i_vs1,
     i_vs2
@@ -110,6 +117,98 @@ module vec_ghash_karatsuba_equiv_formal #(
       .o_carry_valid(cv5),
       .o_carry(cr)
   );
+  // Prove both concrete lanes implement the carryless polynomial on
+  // arbitrary inputs, including bubbles. Each byte row accumulates eight
+  // shifted copies. The XOR of all rows is the product. Registration
+  // and the choice of half are checked separately from the group cut.
+  if (!COVER_MODE) begin : g_rows
+    function automatic logic [127:0] row(input logic [63:0] a, input logic [7:0] b,
+                                         input int offset);
+      row = 0;
+      for (int j = 0; j < 8; j++) if (b[j]) row = row ^ (128'(a) << (offset + j));
+    endfunction
+    logic [127:0] product;
+    always_comb begin
+      product = 0;
+      for (int k = 0; k < 8; k++) product = product ^ gold.s1_part[k];
+    end
+    // A product coefficient is an XOR of single-bit products. Check
+    // distributivity for every pair of one-bit terms. XOR over all
+    // offsets and rows gives middle = ll ^ lh ^ hl ^ hh.
+    wire [1:0] u = i_a[1:0];
+    wire [1:0] vbit = i_b[1:0];
+    always @(posedge i_clk) begin
+      assert (((^u) & (^vbit)) == ((u[0]&vbit[0]) ^ (u[0]&vbit[1]) ^
+                                    (u[1]&vbit[0]) ^ (u[1]&vbit[1])));
+      if (seen) begin
+        assert ({gold.s0_a, gold.s0_b, gold.s0_high} == $past({i_a, i_b, i_high}));
+        assert ({dut.s0_a, dut.s0_b, dut.s0_high} == $past({i_a, i_b, i_high}));
+        if (filled[1]) assert (gold.s1_high == $past(gold.s0_high));
+        if (&filled) begin
+          assert (r[127:0] == $past(product));
+          assert (r[191:128] == $past(gold.s1_high ? product[127:64] : product[63:0]));
+        end
+      end
+    end
+    for (genvar g = 0; g < 8; g++) begin : g_byte
+      wire [127:0] ref_part = row(gold.s0_a, gold.s0_b[8*g+:8], 8 * g);
+      always @(posedge i_clk)
+        if (seen && filled[1]) begin
+          assert (gold.s1_part[g] == $past(ref_part));
+          assert (gold.s1_part[g] == (128'(dut.s1_part[g]) << (8 * g)));
+        end
+    end
+    // A three-register lane samples these pins at group age one.
+    // Bind only the product ports at age four. Keep the actual carry
+    // path, including its selection and delay, and both reduction cones.
+    wire [3:0][63:0] a = {
+      original.u_hh.i_a, original.u_hl.i_a, original.u_lh.i_a, original.u_ll.i_a
+    };
+    wire [3:0][63:0] b = {
+      original.u_hh.i_b, original.u_hl.i_b, original.u_lh.i_b, original.u_ll.i_b
+    };
+    wire matched = a[0] == a[1] && a[2] == a[3] && b[0] == b[2] && b[1] == b[3] &&
+        shared.u_mid.i_a == (a[0] ^ a[3]) && shared.u_mid.i_b == (b[0] ^ b[3]) &&
+        {shared.u_ll.i_a,shared.u_ll.i_b} == {a[0],b[0]} &&
+        {shared.u_hh.i_a,shared.u_hh.i_b} == {a[3],b[3]};
+    logic [2:0] aligned;
+    wire [127:0] carry_product = shared.u_ll.product;
+    (* keep *) wire [127:0] low = aligned[2] ? ll : other_ll;
+    (* keep *) wire [127:0] mid = aligned[2] ? ll ^ lh ^ hl ^ hh : other_mid;
+    (* keep *) wire [127:0] upper = aligned[2] ? hh : other_hh;
+    always @(posedge i_clk) begin
+      aligned <= {aligned[1:0], matched};
+      if (seen) begin
+        if (groups[0]) assert (matched);
+        assert ((groups[3:1] & ~aligned) == 0);
+      end
+      if (!seen) assert (filled == 0);
+      if (seen) begin
+        assert (filled[0] && (!filled[2] || filled[1]));
+        assert ((due & ~filled) == 0);
+        assert ({gold.s1_valid, gold.s0_valid} == due[1:0]);
+        assert ({dut.s1_valid, dut.s0_valid} == due[1:0]);
+        assert ({original.lane_valid,original.u_ll.s1_valid,original.u_ll.s0_valid,
+                 original.s0_valid} == groups[3:0]);
+        assert ({eq[0], cv, separate.s1_valid, separate.s0_valid} == carries[3:0]);
+        assert ({gold.s0_a, gold.s0_b, gold.s0_high} == {dut.s0_a, dut.s0_b, dut.s0_high});
+        if (filled[1]) assert (gold.s1_high == dut.s1_high);
+        if (carries[0])
+          assert ({separate.s0_a,separate.s0_b,separate.s0_high} ==
+                  {shared.s0_s[63:0],shared.s0_h[63:0],shared.s0_high});
+        if (carries[1]) assert (separate.s1_high == shared.u_ll.s0_high);
+        if (carries[2])
+          assert (raw == (shared.u_ll.s1_high ? carry_product[127:64] : carry_product[63:0]));
+        if (carries[3]) assert (d1 == shared.selected);
+      end
+    end
+    for (genvar g = 0; g < 8; g++) begin : g_carry
+      always @(posedge i_clk)
+        if (seen && carries[1])
+          assert (separate.s1_part[g] == (128'(shared.u_ll.part[g]) << (8 * g)));
+    end
+  end
+
   always @(posedge i_clk) begin
     eq <= i_rst ? '0 : {eq[0], cv};
     d1 <= raw;

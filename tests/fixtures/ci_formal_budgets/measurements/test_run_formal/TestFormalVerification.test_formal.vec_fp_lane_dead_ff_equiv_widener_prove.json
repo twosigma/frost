@@ -1,6 +1,18 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_widener_prove]": {
-    "seconds": 9.931,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "seconds": 94.875,
+    "source": "local-fp-area-induction",
+    "memory_peak_bytes": 430276608,
+    "observations": [
+      {
+        "seconds": 9.931,
+        "source": "local-fp-area-b5b259d6c5f2"
+      },
+      {
+        "seconds": 94.875,
+        "source": "local-fp-area-induction",
+        "memory_peak_bytes": 430276608
+      }
+    ]
   }
 }

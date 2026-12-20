@@ -198,10 +198,11 @@ module fp_leaf_ieee_equiv_formal #(
     endcase
   endfunction
 
+  `include "fp_ieee_digits.svh"
+
   function automatic logic [68:0] oracle(input logic [63:0] ax, input logic [63:0] bx);
     logic [W-1:0] a, b;
     logic [64:0] av, bv, m, q, limit;
-    logic [131:0] num, trial;
     logic [D-1:0] r;
     logic [ 63:0] z;
     logic [  4:0] fl;
@@ -251,22 +252,12 @@ module fp_leaf_ieee_equiv_formal #(
     fl = 0;
     tail = 0;
     if (K == 3 || K == 5) begin
-      if (K == 3 && root) begin
-        e   = ea >>> 1;
-        num = 132'(av) << (64 + (ea & 1));
-        q   = 0;
-        for (int i = 64; i >= 0; i--) begin
-          trial = q | (132'd1 << i);
-          if (trial * trial <= num) q[i] = 1;
-        end
-        tail = 132'(q) * q != num;
-      end else if (bv != 0) begin
-        neg = neg ^ b[W-1];
-        e = ea - eb - (av < bv);
-        num = 132'(av) << (64 + (av < bv));
-        q = 65'(num / bv);
-        tail = (num % bv) != 0;
-      end else neg = neg ^ b[W-1];
+      ea = exponent(a);
+      eb = exponent(b);
+      e  = K == 3 && root ? (ea >>> 1) : ea - eb - int'(normalized(a) < normalized(b));
+      if (K == 5 || !root) neg = neg ^ b[W-1];
+      q = digits;
+      tail = residue;
     end
     finite = rm == 1 || (rm == 2 && !neg) || (rm == 3 && neg) || rm == 5;
     s = 64 - DF;

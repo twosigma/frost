@@ -16,11 +16,92 @@
 
 // Drive real decoder, registered pre-write reads and byte retirement. All
 // operands, mask bits and the old accumulator are independent.
+module vec_fixed_mul_div_cases #(
+    parameter int W = 32
+) (
+    input logic clk,
+    input logic [263:0] arbitrary_quad,
+    input logic [127:0] arbitrary_bytes,
+    input logic source_vx,
+    source_active,
+    input logic [1:0] source_rm,
+    input logic [127:0] source_a,
+    source_b,
+    source_c
+);
+
+  // In the 64-bit fractional case quadrant 1 multiplies two signed
+  // high halves. Their magnitudes are each <= 2^31. Encode the entire
+  // product interval [-2^62, 2^62], including (-2^31)^2. The other
+  // three quadrants stay arbitrary. Without this bound an impossible
+  // partial product could overflow even the 65-bit rounding accumulator.
+  (* keep *) wire signed [65:0] signed_quad[4];
+  for (genvar k = 0; k < 4; k++) begin : g_quad
+    if (k == 1) begin : g_high
+      assign signed_quad[k] = arbitrary_quad[66*k+63] ? 66'd1 << 62 : 66'($signed(
+          arbitrary_quad[66*k+:63]
+      ));
+    end else begin : g_rest
+      assign signed_quad[k] = arbitrary_quad[66*k+:66];
+    end
+  end
+  // Prove all instruction classes together. Each instance has exactly
+  // the same decoder and scoreboards as the cover and replay tasks.
+  // A constant opcode permits folding the 64-step divide schedule out
+  // of the other cases. All instances share arbitrary data, mask and
+  // rounding inputs. No property or premise relates two instances.
+  for (genvar op = 32; op <= 63; op++) begin : g_op
+    // These are exactly the two domains checked in the transaction below.
+    // In the integer form 46 and 47 are narrowing clips. In the multiply
+    // form 46 and 63 are legal only with a scalar second operand.
+    if (op <= 35 || op == 39 || op == 42 || op == 43 ||
+      (W < 64 && (op == 46 || op == 47))) begin : g_fixed
+      vec_fixed_mul_div_equiv_formal #(
+          .W(W)
+      ) check_op (
+          .clk,
+          .source_integer_form(1'b1),
+          .source_f(6'(op)),
+          .source_vx,
+          .source_active,
+          .source_rm,
+          .source_a,
+          .source_b,
+          .source_c,
+          .arbitrary_quad,
+          .arbitrary_bytes
+      );
+    end
+    if (op <= 35 || (W < 64 && op >= 56 && op != 57) ||
+      (W == 32 && op >= 40 && op <= 46 && !(op % 2))) begin : g_muldiv
+      vec_fixed_mul_div_equiv_formal #(
+          .W(W),
+          .DOT_PARTIALS(W == 32 && op >= 40 && op <= 46)
+      ) check_op (
+          .clk,
+          .source_integer_form(1'b0),
+          .source_f(6'(op)),
+          .source_vx(op == 46 || op == 63 || source_vx),
+          .source_active,
+          .source_rm,
+          .source_a,
+          .source_b,
+          .source_c,
+          .arbitrary_quad,
+          .arbitrary_bytes
+      );
+    end
+  end
+endmodule
+
 module vec_fixed_mul_div_equiv_formal #(
     parameter int W = 32,
+    parameter bit DOT_PARTIALS = 0,
     parameter bit COVER_MODE = 0
 ) (
     input logic clk,
+    input logic [263:0] arbitrary_quad,
+    input logic [127:0] arbitrary_bytes,
     input logic [5:0] source_f,
     input logic source_vx,
     source_active,
@@ -43,14 +124,32 @@ module vec_fixed_mul_div_equiv_formal #(
   wire [5:0] operation = choice == 5 ? 33 : choice == 6 ? 34 : choice == 7 ? 35 :
                          choice == 8 ? 40 : choice == 9 ? 42 : choice == 10 ? 44 :
                          choice == 11 ? 46 : choice == 12 ? 58 : choice == 13 ? 63 : 39;
-  wire [5:0] f = COVER_MODE ? operation : source_f;
-  wire vx = COVER_MODE ? choice == 11 || choice == 13 : source_vx;
-  wire active = COVER_MODE ? choice != 4 : source_active;
-  wire integer_form = COVER_MODE ? choice < 5 : source_integer_form;
-  wire [1:0] rm = COVER_MODE ? choice[1:0] : source_rm;
-  wire [127:0] a = COVER_MODE ? SignBit : source_a;
-  wire [127:0] b = COVER_MODE ? (choice == 5 ? '1 : choice < 5 ? SignBit : '0) : source_b;
-  wire [127:0] c = COVER_MODE ? '0 : source_c;
+  // Sample the unrestricted transaction once. The reference and all
+  // subsequent reads use the same bits, even on the last writeback.
+  logic [5:0] saved_f;
+  logic saved_vx, saved_active, saved_integer;
+  logic [1:0] saved_rm;
+  logic [127:0] saved_a, saved_b, saved_c;
+  always @(posedge clk)
+    if (cycle == 0) begin
+      saved_f <= source_f;
+      saved_vx <= source_vx;
+      saved_active <= source_active;
+      saved_integer <= source_integer_form;
+      saved_rm <= source_rm;
+      saved_a <= source_a;
+      saved_b <= source_b;
+      saved_c <= source_c;
+    end
+  wire [5:0] f = COVER_MODE ? operation : cycle == 0 ? source_f : saved_f;
+  wire vx = COVER_MODE ? choice == 11 || choice == 13 : cycle == 0 ? source_vx : saved_vx;
+  wire active = COVER_MODE ? choice != 4 : cycle == 0 ? source_active : saved_active;
+  wire integer_form = COVER_MODE ? choice < 5 : cycle == 0 ? source_integer_form : saved_integer;
+  wire [1:0] rm = COVER_MODE ? choice[1:0] : cycle == 0 ? source_rm : saved_rm;
+  wire [127:0] a = COVER_MODE ? SignBit : cycle == 0 ? source_a : saved_a;
+  wire [127:0] sample_b = choice == 5 ? '1 : choice < 5 ? SignBit : '0;
+  wire [127:0] b = COVER_MODE ? sample_b : cycle == 0 ? source_b : saved_b;
+  wire [127:0] c = COVER_MODE ? '0 : cycle == 0 ? source_c : saved_c;
   localparam int S = $clog2(W / 8);
   wire [2:0] form = {vx, !integer_form, 1'b0};
   wire [31:0] word = {f, 1'b0, 5'd8, 5'd24, form, 5'd16, 7'h57};
@@ -99,6 +198,11 @@ module vec_fixed_mul_div_equiv_formal #(
     ext = 129'(v) & ((129'd1 << w) - 1);
     if (sg && v[w-1]) ext = ext - (129'd1 << w);
   endfunction
+  function automatic logic signed [17:0] byte_product(input logic signed [8:0] x,
+                                                      input logic signed [8:0] y);
+    return x * y;
+  endfunction
+  `include "vec_fixed_digits.svh"
   function automatic logic [128:0] arithmetic(input int n);
     logic signed [128:0] x, y, z, lo, hi;
     logic [127:0] aa, bb;
@@ -114,19 +218,26 @@ module vec_fixed_mul_div_equiv_formal #(
     if (dot) begin
       z = ext(c, 32, 0);
       for (int j = 0; j < 4; j++)
-      z += ext(a >> (8 * j), 8, f == 42 || f == 44) * ext(b >> (8 * j), 8, f == 44 || f == 46);
+      if (DOT_PARTIALS) z += ext(128'(products >> (16 * j)), 16, f != 40);
+      else
+        z += byte_product(
+            9'(ext(
+                a >> (8 * j), 8, f == 42 || f == 44
+            )),
+            9'(ext(
+                b >> (8 * j), 8, f == 44 || f == 46))
+        );
     end else if (wide) begin
-      z = ext(aa, W, f == 58 || f == 59 || f == 61 || f == 62) *
-          ext(bb, W, f == 59 || f == 61 || f == 63);
+      z = ext(128'(products >> (2 * W * n)), 2 * W, 0);
       if (f >= 60) z += ext(c >> ((n * 2 * W) % 128), 2 * W, 0);
     end else if (divop) begin
       if (!y) z = f[1] ? x : -1;
-      else if (f[1]) z = x % y;
-      else z = x / y;
+      else if (f[1]) z = x < 0 ? -129'(rem_mag) : 129'(rem_mag);
+      else z = (x < 0) != (y < 0) ? -129'(quo_mag) : 129'(quo_mag);
     end else begin
       shift = clip ? int'(y) & (2 * W - 1) : 0;
       if (f == 39) begin
-        z = x * y;
+        z = ext(products[127:0], 2 * W, 1);
         shift = W - 1;
       end else if (f == 42 || f == 43) begin
         z = x;
@@ -160,7 +271,12 @@ module vec_fixed_mul_div_equiv_formal #(
     first = arithmetic(0);
     expected = 0;
     expected[127:0] = first[127:0];
-    if (wide) for (int k = 0; k < 128 / W; k++) expected[2*W*k+:2*W] = (2 * W)'(arithmetic(k));
+    if (wide) begin
+      for (int k = 0; k < 128 / W; k++) begin
+        expected[2*W*k+:2*W] = products[2*W*k+:2*W];
+        if (f >= 60) expected[2*W*k+:2*W] += (2 * W)'(c >> ((k * 2 * W) % 128));
+      end
+    end
     enables = active ? (wide ? '1 : (32'd1 << (W / 8)) - 1) : 0;
   end
   always @(posedge clk) begin
@@ -206,7 +322,10 @@ module vec_fixed_mul_div_equiv_formal #(
           logic signed [128:0] swapped_us;
           swapped_us = ext(c, 32, 0);
           for (int j = 0; j < 4; j++)
-          swapped_us += ext(b >> (8 * j), 8, 0) * ext(a >> (8 * j), 8, 1);
+          // The digit lemma checks the reversed product and signed extension.
+          if (DOT_PARTIALS)
+            swapped_us += ext(128'(products >> (16 * j)), 16, 1);
+          else swapped_us += byte_product(9'(ext(b >> (8 * j), 8, 0)), 9'(ext(a >> (8 * j), 8, 1)));
           assert (dut.mul_result[31:0] == swapped_us[31:0]);
         end
       end
