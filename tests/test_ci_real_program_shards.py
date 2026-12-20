@@ -1333,7 +1333,7 @@ def test_userspace_shard(
     real_program_shards: list[ProgramShard],
     budgets: dict[str, Any],
 ) -> None:
-    """Check collection, job ownership, clocks, reset count and shared model."""
+    """Check ownership, clocks, reset count, shared model and measured headroom."""
     assert (
         program_nodes[key]
         == f"tests/test_run_cocotb.py::TestRealPrograms::test_real_program[{key}]".casefold()
@@ -1355,9 +1355,7 @@ def test_userspace_shard(
         "FROST_RVA23_SUITE": key,
     }
     measurement = next(
-        run
-        for run in reversed(budgets["local_measurements"])
-        if run["program"] == "rva23_u_exec"
+        run for run in reversed(budgets["local_measurements"]) if run["program"] == key
     )
     limit = real_program_cycle_limit(key, dict(entry.extra_env))
     for tier in ("bram", "ddr"):
@@ -1370,14 +1368,12 @@ def test_userspace_shard(
         assert entry.required_cases == ("test_real_program",)
         assert limit == PROFILE_LIMITS[key]
         assert budgets["shard_planned_seconds"][tier][shard.name] < 8000
-        if key != "rva23_u_exec":
-            continue
-        assert (
-            0
-            < measurement["clean_seconds"][tier]
-            <= measurement["measured_seconds"][tier]
-        )
-        assert measurement["clean_peak_bytes"][tier] > 0
-        assert limit >= ceil(
-            measurement["allowance_multiplier"] * measurement["measured_cycles"][tier]
+        seconds = measurement["measured_seconds"][tier]
+        assert 0 < measurement["build_allowance_seconds"] < seconds
+        if key == "rva23_u_exec":
+            assert 0 < measurement["clean_seconds"][tier] <= seconds
+            assert measurement["clean_peak_bytes"][tier] > 0
+        cycles = measurement["measured_cycles"][tier]
+        assert cycles > 0 and limit >= ceil(
+            measurement["allowance_multiplier"] * cycles
         )
