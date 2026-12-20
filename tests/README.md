@@ -3560,8 +3560,12 @@ one illegal-instruction trap, the instruction word in `mtval`, and preserved
 destinations and flags. The unary and scalar-extract cases also run legal
 neighbouring encodings. The common `vfmv.s.f` checks cover nonzero restart traps,
 zero-start insertion, empty bodies and preservation of the entire tail.
-Both programs check the saved restart value. The FP program also compares
-fixed and exact operations under reserved and legal rounding modes.
+Both programs check the saved restart value. On FROST the FP program also
+compares fixed and exact operations under reserved and legal rounding modes.
+The pinned Spike traps on all 17 reserved-mode probes, even moves and fixed
+conversions. The same instructions run on both targets. For every expected
+trap the program checks the saved PC, cause, instruction, restart value,
+unchanged flags and destination.
 Its implementation-specific broadcast cases write the three standalone cursor
 overflow values to `vstart`, verify truncation to `clog2(VLEN)` bits, and check
 that each nonzero stored restart traps before modifying the destination or

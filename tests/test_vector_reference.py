@@ -314,7 +314,7 @@ def test_integer_program_negative_control(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("vlen", (128, 256, 512))
 def test_fp_execution_program(vlen: int, tmp_path: Path) -> None:
-    """FP register images and flags agree with the reference ISA."""
+    """Check FP images, flags and Spike's traps on all reserved-frm probes."""
     build_and_run(
         "vec_fp_test", vlen, vlen, tmp_path, extra_cflags=f"-DVEC_VLEN={vlen}"
     )

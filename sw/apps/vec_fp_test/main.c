@@ -2952,7 +2952,13 @@ static void reserved_vector_rounding_modes(void)
                 uintptr_t pc;
                 uint64_t scalar, flags;
                 uint32_t word;
+                /* Run every encoding on both targets. The pinned Spike checks frm
+                 * even for moves and fixed rounding. FROST checks dynamic users. */
+#ifdef VT_SPIKE
+                int fault = rm != 0;
+#else
                 int fault = rm && (op == add || op == recip);
+#endif
                 setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
                 splat(0, 1);
                 splat(8, inputs[op]);
@@ -2996,21 +3002,23 @@ static void reserved_vector_rounding_modes(void)
                 }
 #undef PROBE
                 check_fp_trap(pc, word, 0, fault);
-                VT_EQ(flags, 8 | (vl && (op == rtz || op == rod)), "frm probe flags");
+                VT_EQ(flags, 8 | (!fault && vl && (op == rtz || op == rod)), "frm probe flags");
                 if (op == scalar_extract)
-                    VT_EQ(scalar, 0xffffffff3f800000ull, "vfmv.f.s boxed element zero");
+                    VT_EQ(scalar, fault ? 0 : 0xffffffff3f800000ull, "vfmv.f.s destination");
                 setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
                 for (unsigned i = 0; i < 2 * IMAGE_WORDS; i++) {
                     uint64_t got = extract(16 + i / IMAGE_WORDS);
                     if (!rm)
                         reference[i] = got;
                     if (fault || !vl)
-                        VT_EQ(got, op == compare && i < IMAGE_WORDS ? ~0ull : old,
+                        VT_EQ(got,
+                              op == compare && i < IMAGE_WORDS ? ~0ull : old,
                               "empty or faulting body");
                     else if (rm)
                         VT_EQ(got, reference[i], "frm independent result and tail");
-                    if (!i && vl && (op == rtz || op == rod))
-                        VT_EQ(got, op == rtz ? 0x100000001ull : 0x3f8000013f800001ull,
+                    if (!i && !fault && vl && (op == rtz || op == rod))
+                        VT_EQ(got,
+                              op == rtz ? 0x100000001ull : 0x3f8000013f800001ull,
                               "RTZ and odd rounding");
                 }
             }
@@ -3282,7 +3290,8 @@ static void special_cases(void)
             VT_EQ(VT_CSR_READ(fflags), 8, "FP insert flags");
             setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
             for (unsigned i = 0; i < IMAGE_WORDS; i++)
-                VT_EQ(extract(8), (7ull << 32) | (!i && !start && vl ? 0x42280000u : 7),
+                VT_EQ(extract(8),
+                      (7ull << 32) | (!i && !start && vl ? 0x42280000u : 7),
                       "FP insert destination and tail");
         }
     }
