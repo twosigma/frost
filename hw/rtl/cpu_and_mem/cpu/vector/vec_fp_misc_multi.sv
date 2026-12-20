@@ -28,20 +28,19 @@ module vec_fp_misc_multi (
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
-  import vec_fp_format_pkg::*;
   logic s0_valid;
   logic [1:0] fmt;
   logic [3:0] op;
   logic [63:0] raw_a, raw_b, mag_a, mag_b, mask, sign_mask, aa, bb;
-  operand_t a, b;
+  vec_fp_format_pkg::operand_t a, b;
   logic mag_lt, mag_eq, eq, lt, unordered, invalid, pick_a;
   logic [9:0] classes;
   logic [63:0] result;
   logic nv;
   always_comb begin
-    a = decode_fp(fmt, raw_a);
-    b = decode_fp(fmt, raw_b);
-    sign_mask = encode_fp(fmt, 1'b1, '0, '0);
+    a = vec_fp_format_pkg::decode_fp(fmt, raw_a);
+    b = vec_fp_format_pkg::decode_fp(fmt, raw_b);
+    sign_mask = vec_fp_format_pkg::encode_fp(fmt, 1'b1, '0, '0);
     mask = sign_mask - 1'b1;
     mag_a = raw_a & mask;
     mag_b = raw_b & mask;
@@ -73,7 +72,7 @@ module vec_fp_misc_multi (
       end
       3, 4: begin
         nv = invalid;
-        if (a.nan && b.nan) result = canonical(fmt);
+        if (a.nan && b.nan) result = vec_fp_format_pkg::canonical(fmt);
         else if (a.nan) result = bb;
         else if (b.nan) result = aa;
         else result = pick_a == (op == 3) ? aa : bb;

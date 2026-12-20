@@ -309,7 +309,7 @@ module vec_fp_lane #(
   end
 
   function automatic logic enabled(input logic [1:0] fmt);
-    return fmt >= 2 || (fmt == 1 && riscv_pkg::VectorZvfh);
+    enabled = fmt >= 2 || (fmt == 1 && riscv_pkg::VectorZvfh);
   endfunction
   wire adjacent = entry_aw_q == entry_dw_q ||
       (entry_aw_q > entry_dw_q ? entry_aw_q - entry_dw_q : entry_dw_q - entry_aw_q) == 2'd1;

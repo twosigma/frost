@@ -30,7 +30,6 @@ module vec_f2i_multi (
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
-  import vec_fp_format_pkg::*;
   // Reject out-of-range exponents while they are still signed and full
   // width. A tiny nonzero operand contributes sticky even when no bits shift.
   logic [4:0] valid_q;
@@ -38,11 +37,11 @@ module vec_f2i_multi (
   logic [2:0] rm_q[3];
   logic [4:0] signed_q;
   logic [63:0] raw;
-  operand_t a;
-  exp_t e, imax;
+  vec_fp_format_pkg::operand_t a;
+  vec_fp_format_pkg::exp_t e, imax;
   logic tiny, big, special;
-  assign a = decode_fp(fmt_q[0], raw);
-  assign e = exponent(a, fmt_q[0]);
+  assign a = vec_fp_format_pkg::decode_fp(fmt_q[0], raw);
+  assign e = vec_fp_format_pkg::exponent(a, fmt_q[0]);
   assign imax = (15'sd8 << iw_q[0]) - 15'sd1;
   assign tiny = e < -15'sd1;
   assign special = a.infinite || a.nan;
@@ -90,7 +89,7 @@ module vec_f2i_multi (
     fixed_q <= discard ? '0 : 117'(sig) << amount;
     sticky_q <= xsticky;
     integer_q <= fixed_q[116:53];
-    inc_q <= increment(rm_q[2], sign_q[2], fixed_q[53], fixed_q[52], sticky);
+    inc_q <= vec_fp_format_pkg::increment(rm_q[2], sign_q[2], fixed_q[53], fixed_q[52], sticky);
     nx_q <= fixed_q[52] || sticky;
     rounded <= {1'b0, integer_q} + 65'(inc_q);
     nx <= nx_q;

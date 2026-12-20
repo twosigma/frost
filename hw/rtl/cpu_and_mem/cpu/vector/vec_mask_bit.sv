@@ -37,7 +37,7 @@ module vec_mask_bit #(
   wire [CountBits-1:0] count_in = s1_first ? '0 : count_q;
   wire [CountBits-1:0] index_in = s1_first ? '0 : index_q;
   wire found_in = !s1_first && found_q;
-  wire scan = s1_op inside {vec_pkg::VK_SBF, vec_pkg::VK_SIF, vec_pkg::VK_SOF};
+  wire scan = s1_op == vec_pkg::VK_SBF || s1_op == vec_pkg::VK_SIF || s1_op == vec_pkg::VK_SOF;
 
   always_ff @(posedge i_clk) begin
     s0_first <= i_first;

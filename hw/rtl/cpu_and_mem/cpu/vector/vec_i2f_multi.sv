@@ -30,7 +30,6 @@ module vec_i2f_multi (
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
-  import vec_fp_format_pkg::*;
   logic [6:0] valid_q;
   logic [1:0] fmt_q[7], iw_q[7];
   logic [2:0] rm_q[7];
@@ -62,8 +61,8 @@ module vec_i2f_multi (
       default: carry = rounded[53];
     endcase
   end
-  wire exp_t unbiased = exp_t'(exp6);
-  wire exp_t max_exp = bias(fmt_q[6]);
+  wire vec_fp_format_pkg::exp_t unbiased = vec_fp_format_pkg::exp_t'(exp6);
+  wire vec_fp_format_pkg::exp_t max_exp = vec_fp_format_pkg::bias(fmt_q[6]);
   always_ff @(posedge i_clk) begin
     valid_q <= i_rst ? '0 : {valid_q[5:0], i_valid};
     o_valid <= !i_rst && valid_q[6];
@@ -83,15 +82,15 @@ module vec_i2f_multi (
     zero_q <= {zero_q[5:1], extended == 0};
     // Unsigned magnitude also represents the most negative signed integer.
     magnitude <= signed_q && extended[63] ? -extended : extended;
-    blocks <= lz_blocks(magnitude);
+    blocks <= vec_fp_format_pkg::lz_blocks(magnitude);
     mag2 <= magnitude;
-    lz <= lz_total(blocks);
+    lz <= vec_fp_format_pkg::lz_total(blocks);
     mag3 <= mag2;
     win <= mag3 << lz;
     e <= 7'd63 - 7'(lz);
     sig5 <= retained;
     exp5 <= e;
-    inc5 <= increment(rm_q[4], sign_q[4], retained[0], guard, sticky);
+    inc5 <= vec_fp_format_pkg::increment(rm_q[4], sign_q[4], retained[0], guard, sticky);
     nx5 <= guard || sticky;
     rounded <= {1'b0, sig5} + 54'(inc5);
     nx6 <= nx5;
@@ -100,11 +99,14 @@ module vec_i2f_multi (
       o_result <= '0;
       o_flags  <= '0;
     end else if (unbiased > max_exp || (unbiased == max_exp && carry)) begin
-      o_result <= overflow_fp(fmt_q[6], sign_q[6], rm_q[6]);
+      o_result <= vec_fp_format_pkg::overflow_fp(fmt_q[6], sign_q[6], rm_q[6]);
       o_flags  <= 5'b00101;
     end else begin
-      o_result <= encode_fp(
-          fmt_q[6], sign_q[6], 11'(unbiased + max_exp + exp_t'(carry)), rounded[51:0]
+      o_result <= vec_fp_format_pkg::encode_fp(
+          fmt_q[6],
+          sign_q[6],
+          11'(unbiased + max_exp + vec_fp_format_pkg::exp_t'(carry)),
+          rounded[51:0]
       );
       o_flags <= 5'(nx6);
     end

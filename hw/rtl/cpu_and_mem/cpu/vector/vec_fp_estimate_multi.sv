@@ -31,16 +31,15 @@ module vec_fp_estimate_multi (
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
-  import vec_fp_format_pkg::*;
   logic [1:0] fmt_q;
   assign o_fmt = fmt_q;
   localparam int FRAC = 52;
   localparam int EW   = 15;
   localparam int CW   = 6;
-  wire exp_t native_bias = bias(fmt_q);
-  wire [5:0] precision_q = precision_bits(fmt_q);
-  operand_t a;
-  assign a = decode_fp(i_fmt, i_a);
+  wire vec_fp_format_pkg::exp_t native_bias = vec_fp_format_pkg::bias(fmt_q);
+  wire [5:0] precision_q = vec_fp_format_pkg::precision_bits(fmt_q);
+  vec_fp_format_pkg::operand_t a;
+  assign a = vec_fp_format_pkg::decode_fp(i_fmt, i_a);
   typedef enum logic [2:0] {
     IDLE,
     NORMALIZE,
@@ -335,17 +334,18 @@ module vec_fp_estimate_multi (
       2: frac = 52'(significand[51:29]);
       default: frac = significand[51:0];
     endcase
-    result_d = encode_fp(fmt_q, sign_q, out_exp_q <= 0 ? '0 : out_exp_q[10:0], frac);
-    flags_d  = '0;
+    result_d =
+        vec_fp_format_pkg::encode_fp(fmt_q, sign_q, out_exp_q <= 0 ? '0 : out_exp_q[10:0], frac);
+    flags_d = '0;
     if (nan_q || (sqrt_q && sign_q && !zero_q)) begin
-      result_d = canonical(fmt_q);
+      result_d = vec_fp_format_pkg::canonical(fmt_q);
       flags_d  = {snan_q || !nan_q, 4'b0};
     end else if (zero_q) begin
-      result_d = encode_fp(fmt_q, sign_q, '1, '0);
+      result_d = vec_fp_format_pkg::encode_fp(fmt_q, sign_q, '1, '0);
       flags_d  = 5'b01000;
-    end else if (inf_q) result_d = encode_fp(fmt_q, sign_q, '0, '0);
+    end else if (inf_q) result_d = vec_fp_format_pkg::encode_fp(fmt_q, sign_q, '0, '0);
     else if (out_exp_q > (native_bias <<< 1)) begin
-      result_d = overflow_fp(fmt_q, sign_q, rm_q);
+      result_d = vec_fp_format_pkg::overflow_fp(fmt_q, sign_q, rm_q);
       flags_d  = 5'b00101;
     end
   end
@@ -374,7 +374,7 @@ module vec_fp_estimate_multi (
           snan_q <= a.snan;
           inf_q <= a.infinite;
           zero_q <= a.zero;
-          exp_q <= a.ef == 0 ? 15'sd1 : exp_t'(a.ef);
+          exp_q <= a.ef == 0 ? 15'sd1 : vec_fp_format_pkg::exp_t'(a.ef);
           sig_q <= a.sig;
           count_q <= '0;
           state <= NORMALIZE;

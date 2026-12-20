@@ -25,11 +25,11 @@ package vec_fp_format_pkg;
   } operand_t;
 
   function automatic exp_t bias(input logic [1:0] fmt);
-    return fmt == 1 ? 15'sd15 : fmt == 2 ? 15'sd127 : 15'sd1023;
+    bias = fmt == 1 ? 15'sd15 : fmt == 2 ? 15'sd127 : 15'sd1023;
   endfunction
 
   function automatic logic [5:0] precision_bits(input logic [1:0] fmt);
-    return fmt == 1 ? 6'd11 : fmt == 2 ? 6'd24 : 6'd53;
+    precision_bits = fmt == 1 ? 6'd11 : fmt == 2 ? 6'd24 : 6'd53;
   endfunction
 
   function automatic operand_t decode_fp(input logic [1:0] fmt, input logic [63:0] bits);
@@ -59,41 +59,41 @@ package vec_fp_format_pkg;
     a.nan = special && |a.sig[51:0];
     a.infinite = special && !a.nan;
     a.snan = a.nan && !a.sig[51];
-    return a;
+    decode_fp = a;
   endfunction
 
   function automatic exp_t exponent(input operand_t a, input logic [1:0] fmt);
-    return (a.ef == 0 ? 15'sd1 : exp_t'(a.ef)) - bias(fmt);
+    exponent = (a.ef == 0 ? 15'sd1 : exp_t'(a.ef)) - bias(fmt);
   endfunction
 
   function automatic logic [63:0] encode_fp(input logic [1:0] fmt, input logic sign,
                                             input logic [10:0] ef, input logic [51:0] frac);
     case (fmt)
-      1: return 64'({sign, ef[4:0], frac[9:0]});
-      2: return 64'({sign, ef[7:0], frac[22:0]});
-      default: return {sign, ef, frac};
+      1: encode_fp = 64'({sign, ef[4:0], frac[9:0]});
+      2: encode_fp = 64'({sign, ef[7:0], frac[22:0]});
+      default: encode_fp = {sign, ef, frac};
     endcase
   endfunction
 
   function automatic logic [63:0] canonical(input logic [1:0] fmt);
-    return fmt == 1 ? 64'h7e00 : fmt == 2 ? 64'h7fc00000 : 64'h7ff8000000000000;
+    canonical = fmt == 1 ? 64'h7e00 : fmt == 2 ? 64'h7fc00000 : 64'h7ff8000000000000;
   endfunction
 
   function automatic logic [63:0] overflow_fp(input logic [1:0] fmt, input logic sign,
                                               input logic [2:0] rm);
     if (rm == 1 || (rm == 2 && !sign) || (rm == 3 && sign))
-      return encode_fp(fmt, sign, 11'h7fe, '1);
-    return encode_fp(fmt, sign, '1, '0);
+      overflow_fp = encode_fp(fmt, sign, 11'h7fe, '1);
+    else overflow_fp = encode_fp(fmt, sign, '1, '0);
   endfunction
 
   function automatic logic increment(input logic [2:0] rm, input logic sign, input logic lsb,
                                      input logic guard, input logic sticky);
     case (rm)
-      0: return guard && (lsb || sticky);
-      2: return sign && (guard || sticky);
-      3: return !sign && (guard || sticky);
-      4: return guard;
-      default: return 1'b0;
+      0: increment = guard && (lsb || sticky);
+      2: increment = sign && (guard || sticky);
+      3: increment = !sign && (guard || sticky);
+      4: increment = guard;
+      default: increment = 1'b0;
     endcase
   endfunction
 
@@ -104,7 +104,7 @@ package vec_fp_format_pkg;
       blocks[5*b+:5] = 5'd16;
       for (int j = 0; j < 16; j++) if (x[16*b+j]) blocks[5*b+:5] = 5'(15 - j);
     end
-    return blocks;
+    lz_blocks = blocks;
   endfunction
 
   function automatic logic [5:0] lz_total(input logic [19:0] blocks);

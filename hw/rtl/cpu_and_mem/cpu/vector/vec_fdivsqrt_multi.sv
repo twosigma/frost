@@ -32,7 +32,6 @@ module vec_fdivsqrt_multi (
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
-  import vec_fp_format_pkg::*;
   logic [1:0] fmt_q;
   assign o_fmt = fmt_q;
   // P sizes the storage. Native precision controls the recurrence and rounding.
@@ -43,9 +42,9 @@ module vec_fdivsqrt_multi (
   localparam int WN = 55;
   localparam int RW = 6;
   localparam int RemW = 57;
-  wire exp_t max_exp = bias(fmt_q);
-  wire exp_t min_exp = 15'sd1 - max_exp;
-  wire [5:0] native_p = precision_bits(fmt_q);
+  wire vec_fp_format_pkg::exp_t max_exp = vec_fp_format_pkg::bias(fmt_q);
+  wire vec_fp_format_pkg::exp_t min_exp = 15'sd1 - max_exp;
+  wire [5:0] native_p = vec_fp_format_pkg::precision_bits(fmt_q);
   wire [5:0] window = native_p + 6'd2;
   typedef enum logic [3:0] {
     IDLE,
@@ -75,9 +74,9 @@ module vec_fdivsqrt_multi (
     // different owner. Only the busy format predicts the last state.
     assign o_ready_next[f] = o_ready[f] ? !(i_valid && i_fmt == f[1:0]) : state == R5;
   end
-  operand_t a, b;
-  assign a = decode_fp(fmt_q, a_q);
-  assign b = decode_fp(fmt_q, b_q);
+  vec_fp_format_pkg::operand_t a, b;
+  assign a = vec_fp_format_pkg::decode_fp(fmt_q, a_q);
+  assign b = vec_fp_format_pkg::decode_fp(fmt_q, b_q);
   wire res_sign = op_sqrt ? a.sign : a.sign ^ b.sign;
   logic spec_hit;
   logic [4:0] spec_flags;
@@ -85,20 +84,21 @@ module vec_fdivsqrt_multi (
   always_comb begin
     spec_hit   = 1'b1;
     spec_flags = '0;
-    spec_val   = canonical(fmt_q);
+    spec_val   = vec_fp_format_pkg::canonical(fmt_q);
     if (op_sqrt) begin
       if (a.nan) spec_flags[4] = a.snan;
-      else if (a.zero) spec_val = encode_fp(fmt_q, a.sign, '0, '0);
+      else if (a.zero) spec_val = vec_fp_format_pkg::encode_fp(fmt_q, a.sign, '0, '0);
       else if (a.sign) spec_flags[4] = 1'b1;
-      else if (a.infinite) spec_val = encode_fp(fmt_q, 1'b0, '1, '0);
+      else if (a.infinite) spec_val = vec_fp_format_pkg::encode_fp(fmt_q, 1'b0, '1, '0);
       else spec_hit = 1'b0;
     end else begin
       if (a.nan || b.nan) spec_flags[4] = a.snan || b.snan;
       else if ((a.infinite && b.infinite) || (a.zero && b.zero)) spec_flags[4] = 1'b1;
       else if (a.infinite || b.zero) begin
-        spec_val = encode_fp(fmt_q, res_sign, '1, '0);
+        spec_val = vec_fp_format_pkg::encode_fp(fmt_q, res_sign, '1, '0);
         spec_flags[3] = b.zero && !a.infinite;
-      end else if (a.zero || b.infinite) spec_val = encode_fp(fmt_q, res_sign, '0, '0);
+      end else if (a.zero || b.infinite)
+        spec_val = vec_fp_format_pkg::encode_fp(fmt_q, res_sign, '0, '0);
       else spec_hit = 1'b0;
     end
   end
@@ -106,7 +106,7 @@ module vec_fdivsqrt_multi (
   logic [ 4:0] spec_flags_q;
   logic [63:0] spec_val_q;
   logic [52:0] sig_a, sig_b;
-  exp_t exp_a, exp_b;
+  vec_fp_format_pkg::exp_t exp_a, exp_b;
   logic [19:0] blz_a, blz_b;
   logic [5:0] lz_a, lz_b;
 
@@ -174,15 +174,15 @@ module vec_fdivsqrt_multi (
           spec_val_q <= spec_val;
           sig_a <= a.sig;
           sig_b <= b.sig;
-          exp_a <= exponent(a, fmt_q);
-          exp_b <= exponent(b, fmt_q);
-          blz_a <= lz_blocks({a.sig, 11'b0});
-          blz_b <= lz_blocks({b.sig, 11'b0});
+          exp_a <= vec_fp_format_pkg::exponent(a, fmt_q);
+          exp_b <= vec_fp_format_pkg::exponent(b, fmt_q);
+          blz_a <= vec_fp_format_pkg::lz_blocks({a.sig, 11'b0});
+          blz_b <= vec_fp_format_pkg::lz_blocks({b.sig, 11'b0});
           state <= LZ2;
         end
         LZ2: begin
-          lz_a  <= lz_total(blz_a);
-          lz_b  <= lz_total(blz_b);
+          lz_a  <= vec_fp_format_pkg::lz_total(blz_a);
+          lz_b  <= vec_fp_format_pkg::lz_total(blz_b);
           state <= NORM;
         end
         NORM: begin
@@ -229,9 +229,9 @@ module vec_fdivsqrt_multi (
           win <= {q, 1'b0};
           xsticky <= rem != '0;
           if (exp_r >= min_exp) rsh <= '0;
-          else if (min_exp - exp_r > exp_t'(window)) rsh <= window;
+          else if (min_exp - exp_r > vec_fp_format_pkg::exp_t'(window)) rsh <= window;
           else rsh <= RW'(min_exp - exp_r);
-          carry_full <= all_ones && increment(rm, sign_q, q[1], q[0], rem != '0);
+          carry_full <= all_ones && vec_fp_format_pkg::increment(rm, sign_q, q[1], q[0], rem != '0);
           state <= R2;
         end
         R2: begin
@@ -242,7 +242,9 @@ module vec_fdivsqrt_multi (
           state <= R3;
         end
         R3: begin
-          up <= increment(rm, sign_q, win[WN-P], win[WN-1-P], (|win[WN-2-P:0]) || xsticky);
+          up <= vec_fp_format_pkg::increment(
+              rm, sign_q, win[WN-P], win[WN-1-P], (|win[WN-2-P:0]) || xsticky
+          );
           inexact <= win[WN-1-P] || (|win[WN-2-P:0]) || xsticky;
           ovf_gt <= exp_n > max_exp;
           ovf_eq <= exp_n == max_exp;
@@ -262,10 +264,12 @@ module vec_fdivsqrt_multi (
             o_flags  <= spec_flags_q;
           end else if (ovf_gt || (ovf_eq && carry)) begin
             o_flags  <= 5'b00101;
-            o_result <= overflow_fp(fmt_q, sign_q, rm);
+            o_result <= vec_fp_format_pkg::overflow_fp(fmt_q, sign_q, rm);
           end else begin
-            o_result <= encode_fp(fmt_q, sign_q, carry ? ef1 : (hidden ? ef0 : '0), sig_r[51:0]);
-            o_flags  <= {3'b000, inexact && tiny, inexact};
+            o_result <= vec_fp_format_pkg::encode_fp(
+                fmt_q, sign_q, carry ? ef1 : (hidden ? ef0 : '0), sig_r[51:0]
+            );
+            o_flags <= {3'b000, inexact && tiny, inexact};
           end
           state <= IDLE;
         end
