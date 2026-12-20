@@ -671,56 +671,6 @@ static NOINLINE void dot_f16_convert_m4_v(void)
     output.f32[0] = dot_f16_convert_m4((const uint16_t *) ah, (const uint16_t *) bh, N);
 }
 
-extern unsigned pair_id __asm__("vperf_pair_id");
-extern unsigned failures __asm__("vperf_failures");
-extern uint8_t reference[4096] __asm__("vperf_reference");
-extern uint64_t measure(bench_fn, unsigned) __asm__("vperf_measure");
-
-void bench_variant(
-    const char *name, bench_fn scalar, bench_fn vector, void *output, size_t bytes, float tolerance)
-{
-    unsigned id = ++pair_id;
-    if (!bytes || bytes > sizeof reference) {
-        failures++;
-        return;
-    }
-    uint64_t sc = measure(scalar, 2 * id);
-    memcpy(reference, output, bytes);
-    /* Poison the destination so a missing vector write is observable. */
-    memset(output, 0xa5, bytes);
-    uint64_t vc = measure(vector, 2 * id + 1);
-    int correct = 1;
-    if (tolerance == 0.0f) {
-        correct = memcmp(output, reference, bytes) == 0;
-    } else {
-        const float *got = output;
-        const float *want = (const float *) reference;
-        for (size_t i = 0; i < bytes / sizeof(float); i++) {
-            float error = __builtin_fabsf(got[i] - want[i]);
-            correct &= error <= tolerance * (1.0f + __builtin_fabsf(want[i]));
-        }
-    }
-    failures += !correct;
-    vt_puts("VARIANT ");
-    vt_puts(name);
-    vt_puts(" vlen=");
-    vt_dec(vt_vlenb() * 8);
-    vt_puts(" scalar=");
-    vt_dec(sc);
-    vt_puts(" vector=");
-    vt_dec(vc);
-    vt_puts(" ratio=");
-    uint64_t milli = (vc * 1000 + sc / 2) / sc;
-    vt_dec(milli / 1000);
-    vt_putc('.');
-    vt_putc((char) ('0' + milli / 100 % 10));
-    vt_putc((char) ('0' + milli / 10 % 10));
-    vt_putc((char) ('0' + milli % 10));
-    vt_puts(" id=");
-    vt_dec(id);
-    vt_puts(correct ? " OK\r\n" : " FAIL\r\n");
-}
-
 static unsigned bench_extra(void)
 {
     bench_variant("add_i32_m2_n64", add_s, add_v_m2, &output, 256, 0);

@@ -1960,7 +1960,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Crypto element groups and carry-less multiplication at VLEN {vlen}, "
                 "including restart, group capacity, reserved geometry, a vl or vstart "
-                "write directly before a group, and aliased source and destination groups"
+                "write directly before a group, and known answers for aliased groups"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
@@ -9715,9 +9715,13 @@ VECTOR_BRING_UP_PROGRAMS = {
         50_000_000,
         "",
     ),
-    "vec_string": ("vector string routines", 180_000_000, "-DVT_QUICK"),
+    "vec_string": (
+        "trap-free vector strings with destination returns",
+        180_000_000,
+        "-DVT_QUICK",
+    ),
     "vec_dot_int": (
-        "integer dots, grouped strips and independent accumulators",
+        "trap-free integer dots, grouped strips and independent accumulators",
         90_000_000,
         "-DVEC_VLEN={vlen}",
     ),
@@ -9727,12 +9731,12 @@ VECTOR_BRING_UP_PROGRAMS = {
         "-DVEC_VLEN={vlen}",
     ),
     "vec_crypto": (
-        "AES, AES-GCM and SHA-256 with the vector crypto extensions",
+        "trap-free AES, AES-GCM and SHA-256 known answers and random cases",
         90_000_000,
         "",
     ),
     "vec_zvbb": (
-        "Zvbb and Zvbc bit manipulation and carry-less multiply",
+        "trap-free Zvbb and Zvbc with poisoned destinations",
         23_000_000,
         "",
     ),
@@ -9766,7 +9770,7 @@ for _part in STRING_SHARDS:
             app_name="vec_string_sweep",
             nic_mac_clocks=False,
             description=(
-                f"String correctness {_part.name}, lengths {_part.first}..{_part.last}, "
+                f"String returns, bytes and case signature for {_part.name}, lengths {_part.first}..{_part.last}, "
                 f"at VLEN {_vlen}"
             ),
             rerun_after_reset=False,
@@ -9774,6 +9778,7 @@ for _part in STRING_SHARDS:
             extra_env=(
                 ("VLEN", str(_vlen)),
                 ("EXTRA_CFLAGS", _part.cflags),
+                ("FROST_STRING_SHARD", _part.name),
                 ("FROST_VERILATOR_THREADS", str(STRING_SIM_THREADS)),
                 ("COCOTB_MAX_CYCLES", str(_part.max_cycles)),
                 ("COCOTB_PROGRESS_INTERVAL", "200000"),
@@ -9818,7 +9823,7 @@ for _vlen in (128, 256, 512):
         nic_mac_clocks=False,
         description=(
             f"Streaming vector memory benchmark at VLEN {_vlen} in cached DDR: copies at "
-            f"m1, two m1 registers, m4 and m8, and the i32 add strip; CLI-only"
+            "m1, two m1 registers, m4 and m8, and the i32 add strip, checked warm-ups and 14 timings; CLI-only"
         ),
         include_in_pytest=False,
         rerun_after_reset=False,
@@ -9835,7 +9840,7 @@ for _vlen in (128, 256, 512):
         app_name="vec_perf_bench",
         nic_mac_clocks=False,
         description=(
-            f"Paired vector/scalar performance ratchet at VLEN {_vlen} in cached DDR"
+            f"Paired vector/scalar performance ratchet with each timed result checked at VLEN {_vlen} in cached DDR"
         ),
         rerun_after_reset=False,
         verilator_extra_args=(
@@ -9865,7 +9870,7 @@ for _vlen in (128, 256, 512):
         _original,
         app_name="vec_perf_bench_shapes",
         description=(
-            f"FP software shapes, strict scalar wins and numerical contracts at VLEN {_vlen}"
+            f"FP software shapes, checked samples, strict scalar wins and numerical contracts at VLEN {_vlen}"
         ),
         extra_env=tuple(
             (key, "12000000" if key == "COCOTB_MAX_CYCLES" else value)
