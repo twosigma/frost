@@ -29,3 +29,6 @@ asic/sram/macros/** linguist-generated
 
 # Unified patch context prefixes a space to OpenSBI's tab indentation.
 linux/opensbi_frost.patch whitespace=-space-before-tab
+
+# Preserve the raw UART line endings used by the Linux console parser tests.
+tests/fixtures/x3_linux_boot_console.log -text whitespace=cr-at-eol

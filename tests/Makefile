@@ -763,7 +763,7 @@ endif
 else ifeq ($(TOPLEVEL),vcu118_frost)
 # Exercise the board itself. Cocotb drives the CPU and DDR IP ports.
 # Select the real Ethernet ports separately from the CPU clock and DDR tests.
-COMPILE_ARGS := -Wno-MODMISSING -Wno-WIDTHTRUNC \
+COMPILE_ARGS := -Wno-MODMISSING \
     $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
     $(ROOT)/boards/vcu118/vcu118_ddr_init.sv \
     $(ROOT)/tests/fixtures/jtag_write_model.sv \

@@ -373,6 +373,9 @@ full sweep or keep both masks `0x038` and `0x1c7`. SM denials leave Zvksg
 partial. Timing and broad vector crosses still require separate evidence.
 
 `rva23_u_edge` compares the first trap and both closers for each phase.
+In `302/3`, `vle32ff.v` loads elements 0–2 and trims `vl` to 3. The checker
+verifies that FROST preserves the seeded values in elements 3–7 of `v8`
+and rejects a bit flip in each of those elements independently.
 An S calibration produces up to 16 distinct timer delays. Only a timer at
 the strided load with a partial prefix, followed by an exact retry through
 poisoned source data, can finish the timed trial. Every boot must have
@@ -1979,6 +1982,9 @@ bytes, and compressed stores preserve their guards in S and U mode. Its
 misaligned accesses to DDR use the misaligned-access engine.
 `opensbi_smoke_no_misaligned_hw` exercises the same checks with the engine
 disabled, so OpenSBI emulates those accesses, as it does for low BRAM.
+The local `./scripts/frost.py cocotb opensbi_smoke_vector_v256` target
+also checks active and masked bytes, store guards, whole-register transfers
+and preservation of `vl` and `vtype` on misaligned low BRAM accesses.
 
 `opensbi_reset_cold` and `opensbi_reset_warm` each have a covered BRAM-only
 CI shard. Run them locally with
@@ -1991,8 +1997,11 @@ fresh BRAM and DDR preload before firmware can run again. It returns directly
 from its final ReadOnly phase without the ordinary application's final-edge
 wrapper.
 
-These tests shorten firmware setup with a tree containing only the boot hart,
-console and SYSRESET, and DDR model latency 1. They use the same firmware
+These tests shorten firmware setup with a tree containing the boot hart,
+DDR, a 256-byte persistent region, console and SYSRESET, and DDR model
+latency 1. The payload dirties four blocks. The bench matches each sentinel
+on the DDR write channels and requires a successful response for each
+before SYSRESET rises. They use the same firmware
 cache, guarded build rule and boot messages as `opensbi_smoke`; changing the
 payload or packer does not bypass the firmware input checks. The reset request
 has a ten-millisecond simulated-time budget.
@@ -5929,8 +5938,9 @@ requires a separate savable build and an extra live CoreMark run. The native
 CI job checks the portable runner with `--ci`. The
 [Linux stress suite](test_linux_stress.py) boots one-hart QEMU guests from
 a locally built Buildroot image to check perf counters and vector context.
-`test_scrub_recovers_from_amo_access_fault` builds the scrub test module
-and boots the pinned RISC-V kernel under QEMU.
+`test_scrub_recovers_from_amo_access_fault` boots the pinned RISC-V kernel
+under QEMU with Zicbom and checks AMO access faults, a cache-clean page
+fault and concurrent scrubbing.
 
 The Physical address aperture jobs in regular CI exercise 1, 64 and
 128 GiB. Enable `pa_width_sweep` when dispatching regular CI to add ten
@@ -6041,21 +6051,27 @@ locally. The native runner checks its source, configuration and executable
 digest before running the selected programs.
 
 The generated vector shards share a DDR seed and use a cold reset.
-The whole-SoC cocotb shards draw DDR model timing and power-up
-state. The workflow sets `FROST_DDR_MODEL_SEED` and
-`FROST_RANDOM_START_SEED` from the run ID, the job, and its matrix index; the
-ordinary Cocotb jobs use the memory tier and the shard name in place of the
-index, so reordering that matrix leaves every job's draws as they were.
+The whole-SoC cocotb shards and Unit Tests A through H randomize power-up
+state and, where applicable, DDR model timing. The workflow sets
+`FROST_DDR_MODEL_SEED` and `FROST_RANDOM_START_SEED` from the run ID, the
+job, and its matrix index. The ordinary Cocotb jobs use the memory tier and
+shard name in place of the index, so reordering the matrix preserves each
+job's draws.
 Registry entries can pin these settings; the vector performance comparisons
 use the archived benchmark configuration described above.
 A failing test's output names both draws, and rerunning the job repeats
 them. To reproduce a job's power-up draw locally, pass both seeds with the
-job's `FROST_VERILATOR_THREADS` and `FROST_COVERAGE` settings and leave
+job's `FROST_VERILATOR_THREADS`, `FROST_COVERAGE`, and
+`FROST_COVERAGE_TOGGLE` settings and leave
 `WAVES=1`, `FROST_HANG_PROBE`, and `FROST_FULL_VISIBILITY=1` unset. These
 checks run in the pull-request and merge jobs. Each program runs
 once per configured reset sequence; random power-up adds no simulation runs.
-Standalone unit jobs use ordinary power-up. Unit benches can select random
-power-up with `FROST_RANDOM_START_SEED`.
+
+Unit Tests A through H use one power-up seed per shard with the startup
+sweep disabled. For example, to replay a Unit Tests A run, set both seeds
+to `<run-id>-test-verilator-bram-Unit Tests A` and set
+`FROST_VERILATOR_THREADS`, `FROST_COVERAGE`, and `FROST_COVERAGE_TOGGLE` to
+`1`. The separate physical address aperture unit checks keep ordinary power-up.
 
 In the BRAM job of the CoreMark shard, the `coremark` test also records a
 calibration trace of CoreMark's timed region and saves the validated UART
