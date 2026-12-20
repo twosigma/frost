@@ -18,7 +18,8 @@ smtbmc boolector
 
 [script]
 # dispatch (VECTOR=1): vec_arith_legality equals riscv_pkg::vector_arith_illegal
-# for every vtype and instruction; given that value for slot 1, dispatch's
+# for every vtype and instruction with group alignment checked at the head.
+# Packed dot products check both bounds. Given slot 1's legality, dispatch's
 # vec_illegal equals the arithmetic, VTOX and nonzero-vstart rules.
 dispatch: read -sv riscv_pkg.sv
 dispatch: read -sv vec_arith_legality.sv
@@ -33,9 +34,9 @@ dispatch: select -assert-none t:$assume a:init
 dispatch: select -assert-count 2 t:$check r:FLAVOR=assume %i
 dispatch: select -assert-count 12 t:$check r:FLAVOR=assert %i
 # stage: vec_dispatch_legality's registered result is the queue head's
-# legality under the current vtype whenever it is ready, given that the
-# queue keeps an unpopped, unflushed head and the tracker keeps a known vtype
-# without an allocation or flush.
+# legality under the current vtype and sampled restart index when ready.
+# The queue holds an unpopped, unflushed head and the tracker keeps a known
+# vtype without an allocation or flush.
 stage: read -sv riscv_pkg.sv
 stage: read -sv vec_arith_legality.sv
 stage: read_verilog -formal -D VEC_DISPATCH_LEGALITY_LOCAL_PROOF -sv vec_dispatch_legality.sv

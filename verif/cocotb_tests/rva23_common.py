@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import struct
 import subprocess
@@ -33,6 +34,15 @@ RECORD = struct.Struct("<4I")
 TRAILER = struct.Struct("<2I")
 
 
+SUITES = {"rva23_u_exec": 0, "rva23_u_state": 1, "rva23_u_mem": 2, "rva23_u_edge": 3}
+
+
+def program(name: str) -> Any:
+    """Resolve a checker only after looking up its fixed suite number."""
+    assert name in SUITES
+    return importlib.import_module(f"cocotb_tests.{name}")
+
+
 def check_profile(args: Sequence[str]) -> None:
     """Reject overrides that change the measured model or omit assertion checks."""
     required = (
@@ -43,9 +53,25 @@ def check_profile(args: Sequence[str]) -> None:
         "-GENABLE_CACHED_TIER=1",
         "--assert",
     )
+    assert not any("FROST_WIDE_DDR_TEST" in a for a in args), "backing"
+    args = [
+        a.replace(
+            "+define+FROST_DDR_CAPACITY_LOG2_BYTES", "-DFROST_DDR_CAPACITY_LOG2_BYTES"
+        )
+        for a in args
+    ]
     effective = {arg.partition("=")[0]: arg for arg in args}
     for arg in required:
         assert effective.get(arg.partition("=")[0]) == arg, f"missing setting {arg}"
+        assert sum(a.partition("=")[0] == arg.partition("=")[0] for a in args) == 1, (
+            f"duplicate {arg}"
+        )
+    for key, value in (
+        ("-DFROST_DDR_CAPACITY_LOG2_BYTES", "30"),
+        ("-GDDR_MODEL_BYTES", "67108864"),
+    ):
+        found = [a for a in args if a.partition("=")[0] == key]
+        assert not found or found == [f"{key}={value}"], "backing"
     assert "--no-assert" not in args and "--noassert" not in args
     assert (
         effective.get("-GDDR_MODEL_BYTES", "-GDDR_MODEL_BYTES=67108864")
@@ -55,8 +81,8 @@ def check_profile(args: Sequence[str]) -> None:
 
 def select_suite(app: str | None, selector: str | None, slice_id: str) -> bool:
     """Reject ambiguous selectors, including one attached to a different ELF."""
-    if app == "rva23_u_exec" or selector is not None:
-        assert selector == app == "rva23_u_exec", f"suite {selector!r}, image {app!r}"
+    if app in SUITES or selector is not None:
+        assert selector == app and app in SUITES, f"suite {selector!r}, image {app!r}"
         assert slice_id == "0", f"unknown {app} slice {slice_id!r}"
         return True
     return False
@@ -121,6 +147,7 @@ class Image:
     def __init__(self, path: Path, prefix: str | None = None) -> None:
         """Check the ABI and load the file-backed executable intervals."""
         prefix = prefix or os.environ.get("RISCV_PREFIX", "riscv64-linux-")
+        self.path = path
         data = path.read_bytes()
         assert (
             data[:6] == b"\x7fELF\x02\x01"
@@ -153,12 +180,30 @@ class Image:
             if kind in "ABDTtR"
         }
 
-    def check_map(self) -> None:
+    def check_map(self, suite: int = 0) -> None:
         """Check boot, load, zero-fill, stack, tables, guards and U text disjointness."""
         for lo, hi in self.regions:
-            assert hi <= BASE or 0x80000000 <= lo <= hi <= 0x81000000, (
-                f"mapping {lo:#x}..{hi:#x}"
-            )
+            assert (
+                hi <= (0x1B000 if suite == 2 else BASE)
+                or 0x80000000 <= lo <= hi <= 0x81000000
+            ), f"mapping {lo:#x}..{hi:#x}"
+        if suite:
+            assert self.pc["rva23_suite"] == suite and self.pc["rva23_slice"] == 0
+            scratch = [
+                0x81000000 + 65536 * j + i * 4096
+                for j in range(3 if suite == 1 else 1)
+                for i in range(5)
+            ]
+            scratch += [
+                0x81100000 + i * 4096 for i in (0, 9, 18, 19, 20, 21, 22, 32, 33)
+            ]
+            scratch += [0x81200000, 0x81210000, 0x81211000, 0x81212000]
+            if suite == 1:
+                scratch += [
+                    pa + j * 0x40000 for j in (1, 2) for pa in (0x81100000, 0x81113000)
+                ]
+            assert len(scratch) == len(set(scratch))
+            assert all(0x81000000 <= pa < 0x84000000 for pa in scratch)
         stack = self.pc["_end_of_stack"]
         assert stack == 0x40000 and BASE + CAPACITY <= stack - 112 * 1024
         begin, end = self.pc["u_begin"], self.pc["u_end"]

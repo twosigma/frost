@@ -1,0 +1,8 @@
+(* blackbox *)
+module BUFGCE_DIV #(
+    parameter int BUFGCE_DIVIDE = 1
+) (
+    input logic I, CE, CLR,
+    output logic O
+);
+endmodule

@@ -108,7 +108,7 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   rising edge 0, clears it after edge 7 and raises `i_rst_n` after edge 19.
   Cocotb drives its own cold reset and loads memory with `sim_load_image`
   and a Python instruction-memory predecode loader.
-- `frost-native` omits `+define+FROST_RUNTIME_DDR`, fixing the behavioral AXI
+- By default `frost-native` omits `+define+FROST_RUNTIME_DDR`, fixing the behavioral AXI
   memory model timing at elaboration (`DDR_MODEL_LATENCY=80`) and using
   deterministic power-up state (matching unseeded local cocotb runs), whereas
   `tests/Makefile` compiles `TOPLEVEL=frost` with `+define+FROST_RUNTIME_DDR`
@@ -117,6 +117,11 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   phases, request stalls and response scheduling. CI cocotb jobs draw
   per-job memory timing and startup seeds from `FROST_DDR_MODEL_SEED` and
   `FROST_RANDOM_START_SEED`.
+  The generated vector runner (`tests/rvv_simulator.py`) adds
+  `+define+FROST_RUNTIME_DDR` to its native build so a shared executable
+  accepts the three timing plusargs at launch. It keeps the native channel
+  defaults and captures UART bytes with `--uart-out`, separate from the
+  memory model's startup messages.
 
 ## Running Applications
 

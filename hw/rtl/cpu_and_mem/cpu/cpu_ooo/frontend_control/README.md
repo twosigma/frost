@@ -89,8 +89,10 @@ slot 1's four vector legality classes (`vec_lmul_legality`), formed in
 `cpu_ooo` from each copy of ID's output, which dispatch uses in builds without
 the vector unit. A simulation assertion checks all four bits against the
 shadow's instruction and decode outcome. With the unit, `vec_dispatch_legality`
-instead registers the head's full arithmetic legality from the shadow's
-instruction, and vector arithmetic waits one cycle at the head for it.
+registers the head's arithmetic legality from the shadow's instruction
+and tracked `vtype`. Packed dots also use the restart index, which the
+tracker predicts as zero after an earlier vector allocation. Vector
+arithmetic waits one cycle at the head for the registered verdict.
 Two instruction-only bits accompany the legality classes. One selects the
 nonzero-`vstart` exception check for slot 1. The other marks a vector
 instruction in slot 2 so dispatch can serialize it. Each producer copy

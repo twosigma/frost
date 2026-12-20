@@ -264,9 +264,14 @@ class FormalRegistry:
         registered = {name for name, _ in module.literal("SBY_TASKS")}
 
         def target_entry(
-            sby_file: str, description: str, tasks: tuple[str, ...] = ("bmc", "cover")
+            sby_file: str,
+            description: str,
+            tasks: tuple[str, ...] = ("bmc", "cover"),
+            local_tasks: tuple[str, ...] = (),
         ) -> tuple[str, tuple[str, ...]]:
-            """Mirror FormalTarget's fields."""
+            """Read only the CI tasks of a mixed target for marker reuse."""
+            if set(tasks).intersection(local_tasks):
+                raise ReuseKeyError(f"{sby_file}: local task also selected in CI")
             return sby_file, tuple(tasks)
 
         targets = module.literal("FORMAL_TARGETS", {"FormalTarget": target_entry})
@@ -715,11 +720,10 @@ FORMAL_NODE = re.compile(
     r"^tests/test_run_formal\.py::TestFormalVerification::test_formal\[(.+)\]$"
 )
 RECORD_NAME = "formal-selection.json"
-# A CI job runs with an empty FROST_REUSE_DIR when the gate could not keep
-# the main-run count; it then neither reads nor writes markers.
+# The gate passes an empty FROST_REUSE_DIR if it cannot track main runs.
 REUSE_OFF = (
-    "Reuse is off: the main-run count was not restored or saved, so every check "
-    "is proved and no marker is read or written."
+    "Reuse is off because the gate could not verify the main-run count. "
+    "Every check is proved and no marker is read or written."
 )
 
 

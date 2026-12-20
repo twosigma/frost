@@ -18,6 +18,7 @@ Machine trap entry writes mepc and mcause, copies mstatus.MIE into MPIE,
 clears MIE, and jumps to mtvec. MRET restores MIE from MPIE, sets MPIE,
 and returns to mepc. The IMSIC tests check external versus timer priority
 at both privilege levels, including delegated interrupts in S-mode.
+The Sstc tests race a timer compare write against HPM counter overflow.
 
 Usage: ``./scripts/frost.py cocotb directed_traps``.
 """
@@ -2269,3 +2270,128 @@ async def test_imsic_file_update_vs_timer(
 ) -> None:
     """Check both interrupt files' threshold, enable, pending and claim operations."""
     await _imsic_vs_timer(dut, supervisor=supervisor, write=write)
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+@cocotb.parametrize(supervisor=[False, True], stie=[True, False])
+async def test_stimecmp_vs_lcofip(dut: Any, supervisor: bool, stie: bool) -> None:
+    """STIP from a stimecmp write outranks a simultaneous LCOFI when STIE is set."""
+    from encoders.instruction_encode import CSRAddress
+
+    bench = WfiBench(dut)
+    core = bench.core
+    csr = core.csr_file_inst
+    trap = core.trap_unit_inst
+    base = 0x400
+    sources = (1 << 5) | (1 << 13)
+    enables = sources if stie else 1 << 13
+
+    async def retire_stimecmp(preload: int) -> int:
+        await bench.reset()
+        await bench.write_csr(
+            CSR_STVEC if supervisor else CSRAddress.MTVEC, 1, base | 1
+        )
+        await bench.write_csr(CSR_MENVCFG, 2, 1 << 63, op="s")  # STCE
+        await bench.write_csr(CSRAddress.MIE, 3, enables)
+        await bench.write_csr(0x329, 4, 9)  # mhpmevent9 counts cycles
+        if supervisor:
+            await bench.write_csr(CSR_MIDELEG, 5, sources)
+            await bench.write_csr(CSRAddress.MEPC, 3, 0x2000)
+            await bench.write_csr(CSRAddress.MSTATUS, 5, (1 << 11) | 2)  # MPP=S, SIE
+        else:
+            await bench.write_csr(CSRAddress.MSTATUS, 5, 8)  # MIE
+        for _ in range(12):
+            await bench.feed(bench.nop)
+        await bench.feed(bench.addi(6, 0, preload))
+        await bench.feed(bench.csrrw(0, 0xB09, 6))  # mhpmcounter9
+        if supervisor:
+            await bench.feed(bench.mret)
+        for _ in range(12):
+            await bench.feed(bench.nop)
+        await bench.feed(bench.csrrw(0, CSR_STIMECMP, 0))  # mtime is zero
+        pc = int(dut.o_pc.value)
+        bench.dut_if.instruction = bench.nop
+        for _ in range(32):
+            await FallingEdge(bench.clk)
+            if core.rob_commit_valid_raw.value and core.dbg_commit_pc.value == pc:
+                return pc
+        raise AssertionError(f"no stimecmp retirement at {pc:#x}")
+
+    # Measure the increments through raw retirement, including any MRET delay.
+    # Replay from reset so counter 9 wraps there and its registered overflow
+    # sets LCOFIP alongside csr_commit_fire. The packed counters start at 3.
+    await retire_stimecmp(0)
+    increments = (int(csr.mhpmcounter.value) >> (XLEN * (9 - 3))) & MASK_XLEN
+    assert 0 < increments <= 2048
+    pc = await retire_stimecmp(-increments)
+    assert not bench.takes and trap.i_priv.value == (1 if supervisor else 3)
+    assert csr.hpm_lcof_request_q.value and not csr.mip_lcofip.value
+    await FallingEdge(bench.clk)
+    assert core.csr_commit_fire.value and csr.i_csr_address.value == CSR_STIMECMP
+    assert csr.stimecmp.value == MASK_XLEN and not csr.stimecmp_pending_q.value
+    assert csr.mip_lcofip.value and trap.i_mie.value == enables
+
+    expected = 5 if stie else 13
+    topi = csr.stopi if supervisor else csr.mtopi
+    for cycle in range(1, 4):
+        await FallingEdge(bench.clk)
+        assert csr.stimecmp.value == 0 and csr.mip_lcofip.value
+        assert csr.stimecmp_pending_q.value == int(cycle >= 2)
+        assert int(topi.value) >> 16 == (13 if cycle == 1 else expected)
+        if trap.o_trap_taken.value:
+            break
+        assert trap.i_csr_irq_update.value and core.csr_irq_dispatch_hold_q.value
+    else:
+        raise AssertionError("no interrupt after the stimecmp refresh")
+
+    assert not trap.i_csr_irq_update.value
+    assert (trap.o_trap_save_s if supervisor else trap.o_trap_save_m).value
+    target = int(trap.o_trap_target.value)
+    await FallingEdge(bench.clk)
+    cause = int((csr.scause if supervisor else csr.mcause).value)
+    epc = int((csr.sepc if supervisor else csr.mepc).value)
+    cocotb.log.info(
+        f"stimecmp+{cycle} cause={cause:#x} target={target:#x} epc={epc:#x}"
+    )
+    assert cause == (1 << 63) | expected, (
+        f"took cause {cause & 63}, expected {expected}"
+    )
+    assert target == base + 4 * expected and epc == pc + 4
+    if stie:
+        assert cycle == 3, "take on the first cycle after sampling the new STIP"
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+async def test_single_cycle_csr_irq_refresh(dut: Any) -> None:
+    """A plain CSR write, stimecmp read or STCE change needs only one sample."""
+    from encoders.instruction_encode import CSRAddress
+
+    bench = WfiBench(dut)
+    await bench.reset()
+    core = bench.core
+    # Reserve dispatch on CSR commits, with no pending interrupt to extend it.
+    await bench.write_csr(CSR_MENVCFG, 1, 1 << 63, op="s")
+    await bench.write_csr(CSRAddress.MIE, 2, 1 << 7)
+    await bench.write_csr(CSRAddress.MSTATUS, 3, 8)
+    for _ in range(12):
+        await bench.feed(bench.nop)
+    for address, encode in (
+        (CSRAddress.MSCRATCH, bench.csrrw),
+        (CSR_STIMECMP, bench.csrrs),
+        (CSR_MENVCFG, bench.csrrw),
+    ):
+        await bench.feed(encode(0, address, 0))
+        bench.dut_if.instruction = bench.nop
+        for _ in range(32):
+            await FallingEdge(bench.clk)
+            if core.csr_commit_fire.value:
+                break
+        else:
+            raise AssertionError(f"no CSR commit for {address:#x}")
+        assert core.csr_file_inst.i_csr_address.value == address
+        await FallingEdge(bench.clk)
+        assert core.csr_irq_update_q.value and core.csr_irq_dispatch_hold_q.value
+        await FallingEdge(bench.clk)
+        assert (
+            not core.csr_irq_update_q.value and not core.csr_irq_dispatch_hold_q.value
+        )

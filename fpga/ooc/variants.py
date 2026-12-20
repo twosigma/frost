@@ -1,0 +1,397 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Coupled OOC cases and the small set of permitted external source edits."""
+
+import re
+from dataclasses import asdict, dataclass, replace
+from itertools import product
+
+TOPS = (
+    "",
+    "h1_fetch",
+    "h2_dispatch",
+    "h3_memory",
+    "h4_cache",
+    "h5_vector_memory",
+    "h6_vector_execute",
+    "h7_bus",
+)
+PERIOD = {1: "3.103030303", 2: "6.206060606"}
+
+
+def require(condition, detail):
+    """Reject a malformed or incomplete record even under python -O."""
+    if not condition:
+        raise ValueError(detail)
+
+
+@dataclass(frozen=True)
+class Features:
+    """Capabilities are properties of the source, independent of the selected cut."""
+
+    has_keys: bool = False
+    has_vector: bool = False
+    has_pairing: bool = False
+    has_filter: bool = False
+    has_overlap: bool = False
+    has_reset_hold: bool = False
+    has_exclusion: bool = False
+
+
+@dataclass(frozen=True)
+class Case:
+    """None requests the source default, distinct from every explicit setting."""
+
+    h: int
+    div: int = 1
+    split: bool = False
+    dual: bool = False
+    por: bool = False
+    ddr: int = 30
+    trap: bool = False
+    strict: bool = False
+    misses: int = 8
+    beat: int = 64
+    width: int = 256
+    cached_tier: int = 1
+    prefetch: int = 3
+    keys: int | None = None
+    fill: int | None = None
+    cross: int | None = None
+    any_free: int | None = None
+    pairing: int | None = None
+    probe: int | None = None
+    overlap: int | None = None
+
+    @property
+    def top(self):
+        """Return the unique shell for this cut."""
+        return TOPS[self.h]
+
+    @property
+    def frequency(self):
+        """Match the board's integer parameter independently of the XDC period."""
+        return 322265625 // self.div
+
+    def validate(self, f: Features):
+        """Fail before producing any files for an illegal or inactive override."""
+        for name, value in asdict(self).items():
+            expected = (
+                bool if name in ("split", "dual", "por", "trap", "strict") else int
+            )
+            if value is None and name in (
+                "keys",
+                "fill",
+                "cross",
+                "any_free",
+                "pairing",
+                "probe",
+                "overlap",
+            ):
+                continue
+            require(type(value) is expected, name)
+        require(all(type(v) is bool for v in asdict(f).values()), "capability")
+        h = self.h
+        require(
+            h in range(1, 8) and self.div in PERIOD and self.ddr in (30, 31), "header"
+        )
+        require(h == 7 or not (self.split or self.dual or self.por), "bus branch")
+        require((h == 1 or not self.trap) and (h == 3 or not self.strict), "fetch cut")
+        require(
+            self.width in (128, 256, 512) and (h != 1 or self.width == 256), "width"
+        )
+        require(
+            self.misses in (1, 2, 3, 4, 8)
+            and self.beat in (32, 64)
+            and (h == 4 or (self.misses, self.beat) == (8, 64)),
+            "cache geometry",
+        )
+        require(
+            self.cached_tier in (0, 1) and (h == 6 or self.cached_tier == 1),
+            "cached tier",
+        )
+        require(self.prefetch == 3, "three data identities")
+        require((self.fill is None) == (self.cross is None), "fill and crossing")
+        for key, supported, choices in (
+            ("keys", f.has_keys and h != 6, (1, 2)),
+            ("fill", f.has_vector and h in (4, 5, 7), (0, 3, 6)),
+            ("cross", f.has_vector and h in (4, 5, 7), (0, 1)),
+            ("any_free", f.has_vector and h != 1, (0, 1)),
+            ("pairing", f.has_pairing, (0, 1)),
+            ("probe", f.has_filter and h in (3, 4, 7), (0, 1, 2)),
+            ("overlap", f.has_overlap and h in (3, 4, 7), (0,)),
+        ):
+            value = getattr(self, key)
+            require(
+                value is None or (supported and value in choices),
+                f"unsupported {key}={value}",
+            )
+
+    def effective(self, f):
+        """Describe the expected active owners, separate from requested overrides."""
+        self.validate(f)
+
+        def option(name, exists, active, default):
+            if not active:
+                return "na"
+            if not exists:
+                return "absent"
+            value = getattr(self, name)
+            return default if value is None else value
+
+        h = self.h
+        cache = h in (3, 4, 7)
+        agent = h in (4, 5, 7)
+        return dict(
+            keys="na" if h == 6 else (self.keys or (2 if f.has_keys else 1)),
+            fill=option("fill", f.has_vector, agent, 6),
+            cross=option("cross", f.has_vector, agent, 1),
+            any_free=option("any_free", f.has_vector, h != 1, 1),
+            sideband=86 if f.has_pairing else 80,
+            pairing=option("pairing", f.has_pairing, h not in (1, 6), 1),
+            probe=option("probe", f.has_filter, cache, 2),
+            overlap=option("overlap", f.has_overlap, cache, 1),
+            reset_hold=int(self.split and f.has_reset_hold) if h == 7 else "na",
+            exclusion=int(f.has_exclusion) if h not in (1, 6) else "na",
+            frequency=self.frequency if h == 7 else "na",
+        )
+
+    def flags(self, f):
+        """Resolve native flags once for both frontends."""
+        eff = self.effective(f)
+        defines = [
+            "FROST_XILINX_PRIMS",
+            "FROST_VIVADO_SYNTH",
+            f"FROST_DDR_CAPACITY_LOG2_BYTES={self.ddr}",
+        ]
+        params = {"KEYS": eff["keys"]} if self.h == 1 else {"V_BITS": self.width}
+        for enabled, flag in (
+            (self.split, "SPLIT_CPU"),
+            (self.dual, "DUAL_NIC"),
+            (self.por, "POR"),
+            (self.trap, "TRAP"),
+            (self.h == 1 and f.has_pairing, "R2"),
+            (self.h == 1 and f.has_keys, "HAS_FETCH_PAGE_KEYS"),
+        ):
+            if enabled:
+                defines.append("OOC_" + flag)
+        if self.h == 3:
+            params["STRICT_NORMAL"] = int(self.strict)
+        if self.h == 4:
+            params.update(N_MISS=self.misses, BEAT=self.beat)
+        if self.h == 6:
+            params["CACHED_TIER"] = self.cached_tier
+        if self.h in (4, 5, 7):
+            params["N_PREFETCH"] = 3
+            if f.has_vector:
+                defines.append("OOC_HAS_VECTOR_PREFETCH")
+                if self.fill is not None:
+                    params.update(V_FILL=self.fill, V_CROSS=self.cross)
+        if self.probe is not None:
+            defines.append(f"FROST_L1D_PROBE_FILTER={self.probe}")
+        return defines, params
+
+    def edit(self, name, text):
+        """Require a unique instance-specific anchor and never edit the checkout."""
+        if name == "riscv_pkg.sv" and self.pairing == 0:
+            anchor = "localparam bit PairBranchFallthrough = 1'b1;"
+            require(text.count(anchor) == 1, "pairing anchor")
+            return text.replace(anchor, anchor.replace("1'b1", "1'b0"))
+        for file, anchor, instance, key, value in (
+            (
+                "if_stage.sv",
+                ".PA_COPY_HOLD(1'b1)",
+                "u_immu",
+                "FETCH_PAGE_KEYS",
+                self.keys,
+            ),
+            (
+                "vec_unit.sv",
+                ".PREDECODED_MASK(1'b1)",
+                "u_vmu",
+                "ANY_FREE",
+                self.any_free,
+            ),
+            (
+                "coherent_hart_cache.sv",
+                ".SIM_FAST_MAINT(SIM_FAST_MAINT)",
+                "l1d",
+                "WRITE_OVERLAP",
+                self.overlap,
+            ),
+        ):
+            if file == name and value is not None:
+                pattern = re.escape(anchor) + r"(?=\s*\)\s*" + instance + r"\s*\()"
+                require(not re.search(r"\." + key + r"\s*\(", text), key)
+                text, n = re.subn(pattern, anchor + f",\n      .{key}({value})", text)
+                require(n == 1, f"{name} {key} edit count {n}")
+        return text
+
+
+def matrix():
+    """Enumerate the matched shapes, functional rate first, then preview."""
+    for div in (2, 1):
+        primary = [Case(h, div) for h in range(1, 8)] + [Case(7, div, split=True)]
+        yield from primary
+        yield Case(1, div, ddr=31)
+        yield Case(3, div, ddr=31)
+        for ddr in (30, 31):
+            yield Case(1, div, ddr=ddr, trap=True)
+        for misses, beat in product((1, 2, 3, 4, 8), (32, 64)):
+            if (misses, beat) != (8, 64):
+                yield Case(4, div, misses=misses, beat=beat)
+        for h, width in product((5, 6), (128, 512)):
+            yield Case(h, div, width=width)
+        for ddr in (30, 31):
+            yield Case(3, div, ddr=ddr, strict=True)
+        for split, dual, por in product((False, True), repeat=3):
+            if dual or por:
+                yield Case(7, div, split=split, dual=dual, por=por)
+
+
+def controls(case, features):
+    """Cross independent controls only where that consumer exists."""
+    axes = {}
+    h = case.h
+    if features.has_keys and h != 6:
+        axes["keys"] = (None, 1, 2)
+    if features.has_vector and h != 1:
+        axes["any_free"] = (None, 0, 1)
+    if features.has_pairing:
+        axes["pairing"] = (0, 1)
+    if features.has_filter and h in (3, 4, 7):
+        axes["probe"] = (None, 0, 1, 2)
+    if features.has_overlap and h in (3, 4, 7):
+        axes["overlap"] = (None, 0)
+    if h == 6:
+        axes["cached_tier"] = (0, 1)
+    budgets = [(None, None)]
+    if features.has_vector and h in (4, 5, 7):
+        budgets.extend(product((0, 3, 6), (0, 1)))
+    for fill, cross in budgets:
+        for values in product(*axes.values()):
+            yield replace(
+                case, fill=fill, cross=cross, **dict(zip(axes, values, strict=True))
+            )
+
+
+def comparisons(case):
+    """Enumerate integration and control edges before experiment-specific trials.
+
+    Roles are externally resolved source identities. Settings describe caller
+    requests, so the implicit mode and its explicit equivalent remain distinct.
+    """
+    cache = case.h in (3, 4, 7)
+    agent = case.h in (4, 5, 7)
+    chain = (
+        "main",
+        "observer",
+        "lookahead",
+        "reset",
+        "exclusion",
+        "translation",
+        "branch",
+    )
+
+    def edge(name, left, right, a=None, b=None):
+        return dict(
+            comparison=name,
+            parent=left,
+            candidate=right,
+            parent_shape=asdict(a or case),
+            shape=asdict(b or case),
+        )
+
+    for left, right in zip(chain, chain[1:], strict=False):
+        yield edge(right, left, right)
+    yield edge("prefix", "observer", "translation")
+    if case.h != 6:
+        one, two = replace(case, keys=1), replace(case, keys=2)
+        yield edge("fixed-one", "exclusion", "translation", case, one)
+        yield edge("fixed-two", "exclusion", "translation", case, two)
+        yield edge("one-two", "translation", "translation", one, two)
+        yield edge("two-default", "translation", "translation", two, case)
+    if case.h != 1:
+        for mode in (0, 1):
+            yield edge(
+                f"allocator-{mode}",
+                "lookahead",
+                "lookahead",
+                case,
+                replace(case, any_free=mode),
+            )
+    if agent:
+        for cross in (0, 1):
+            for fill in (0, 3, 6):
+                selected = replace(case, fill=fill, cross=cross)
+                yield edge(
+                    f"budget-{fill}-{cross}", "observer", "lookahead", case, selected
+                )
+            yield edge(
+                f"room-{cross}",
+                "lookahead",
+                "lookahead",
+                replace(case, fill=3, cross=cross),
+                replace(case, fill=6, cross=cross),
+            )
+    if cache:
+        yield edge("serial", "observer", "observer", case, replace(case, overlap=0))
+    if case.h == 6:
+        yield edge("tier", "recovered", "recovered", case, replace(case, cached_tier=0))
+    yield edge("width", "translation", "branch", case, replace(case, pairing=0))
+    yield edge(
+        "enable", "branch", "branch", replace(case, pairing=0), replace(case, pairing=1)
+    )
+    # Cross both supported package states with every numeric setting and
+    # the untouched default. The plain family has no pairing capability.
+    for prefix, base, states in (
+        ("plain-", "translation", (None,)),
+        ("", "branch", (0, 1)),
+    ):
+        port = prefix + "port"
+        recovered = prefix + "recovered"
+        for pairing in states:
+            start = replace(case, pairing=pairing)
+            tag = prefix + ("" if pairing is None else f"pair{pairing}-")
+            for mode in (0, 1, 2, None) if cache else (None,):
+                trial = replace(start, probe=mode)
+                suffix = "default" if mode is None else str(mode)
+                for label, left, right, a in (
+                    ("port", base, port, start),
+                    ("cost", base, recovered, start),
+                    ("recovery", port, recovered, trial),
+                ):
+                    yield edge(f"{tag}{label}-{suffix}", left, right, a, trial)
+                if pairing == 1:
+                    yield edge(
+                        f"interaction-{suffix}",
+                        "plain-recovered",
+                        "recovered",
+                        replace(case, probe=mode),
+                        trial,
+                    )
+                    yield edge(
+                        f"combined-{suffix}", "translation", "recovered", case, trial
+                    )
+            if cache:
+                for role in (port, recovered):
+                    for a, b in ((0, 1), (0, 2), (1, 2), (2, None)):
+                        yield edge(
+                            f"{tag}{role}-{a}-{b if b is not None else 'default'}",
+                            role,
+                            role,
+                            replace(start, probe=a),
+                            replace(start, probe=b),
+                        )
