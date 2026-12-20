@@ -17,7 +17,8 @@
 // Only one iterative request may be outstanding. Admission uses the
 // reference bank alone. Probe every width on busy, last and idle edges.
 module vec_fdivsqrt_multi_equiv_formal #(
-    parameter int FMT = 0
+    parameter int FMT = 0,
+    parameter bit COVER_MODE = 0
 ) (
     input logic i_clk,
     i_rst,
@@ -98,6 +99,29 @@ module vec_fdivsqrt_multi_equiv_formal #(
     localparam int E = f == 1 ? 5 : f == 2 ? 8 : 11;
     localparam int P = W - E;
     localparam int Bias = (1 << (E - 1)) - 1;
+    // Only the witness search uses this small operand set. Among the
+    // pairs are 2.25 for an exact square root with an odd exponent and
+    // the largest exponent-field-one number divided by two, a tie that
+    // rounds back to the smallest normal. Induction takes arbitrary bits.
+    if (COVER_MODE) begin : g_examples
+      localparam logic [W-1:0] One = W'(Bias) << (P - 1);
+      localparam logic [W-1:0] Two = W'(Bias + 1) << (P - 1);
+      localparam logic [W-1:0] HalfUnit = W'(1) << (P - 2);
+      localparam logic [W-1:0] MaxFinite = (W'(2 * Bias + 1) << (P - 1)) - 1;
+      localparam logic [W-1:0] MinNormal = W'(1) << (P - 1);
+      wire [W-1:0] x = i_a[W-1:0];
+      wire [W-1:0] y = i_b[W-1:0];
+      always @(posedge i_clk)
+        if (!i_rst && i_valid && i_fmt == f) begin
+          assume (i_rm == 0);
+          assume ((x == 0 && y == 0) || (x == One && y == 0) ||
+                  (x == MaxFinite && y == 1) || (x == 1 && y == MaxFinite) ||
+                  (x == One && y == One) || (x == One && y == One + HalfUnit) ||
+                  (x == One + HalfUnit && y == One) ||
+                  (x == Two + (W'(1) << (P - 4)) && y == One) ||
+                  (x == 2 * MinNormal - 1 && y == Two));
+        end
+    end
     logic [W-1:0] data;
     logic [  4:0] fl;
     vec_fdivsqrt #(

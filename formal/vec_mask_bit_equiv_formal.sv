@@ -15,7 +15,8 @@
  */
 
 module vec_mask_bit_equiv_formal #(
-    parameter int VLEN = 128
+    parameter int VLEN = 128,
+    parameter bit COVER_MODE = 0
 ) (
     input logic i_clk,
     i_rst,
@@ -58,6 +59,21 @@ module vec_mask_bit_equiv_formal #(
       .o_valid (v),
       .o_result(y)
   );
+  // Witness both long runs with uninterrupted IOTA or ID. Leave the
+  // first few clocks and the post-run reseed free for the short covers.
+  // The induction task has no such stimulus restrictions.
+  if (COVER_MODE) begin : g_stream
+    int unsigned cycle = 0;
+    always @(posedge i_clk) begin
+      cycle <= cycle + 1;
+      if (cycle >= 5 && cycle < VLEN + 5) begin
+        assume (!i_rst && i_valid && i_act && i_a);
+        assume (i_first == (cycle == 5));
+        assume (i_op == vec_pkg::VK_IOTA || i_op == vec_pkg::VK_ID);
+        if (cycle > 5) assume ($stable(i_op));
+      end
+    end
+  end
   logic full;
   always @(posedge i_clk) begin
     if (i_valid) assume (i_op >= vec_pkg::VK_SBF && i_op <= vec_pkg::VK_ID);

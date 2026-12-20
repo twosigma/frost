@@ -129,7 +129,7 @@ module vec_opve_head_bounds_formal (
   always @(posedge clk) begin
     if (cycle < 32) cycle <= cycle + 1;
     assume (vl <= 8);
-    if (legal_ready) assert (!illegal);
+    if (!rst && legal_ready) assert (!illegal);
     if (rst || flush) begin
       owned <= 0;
       sampled <= 0;

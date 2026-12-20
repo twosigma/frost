@@ -62,8 +62,10 @@ module vec_int_lane_opt_equiv_formal (
       witness[1:0],
       i_valid && i_op == vec_pkg::VI_ADD && i_sew == vec_pkg::SEW16 && i_a == 1 && i_b == 9
     };
+    // Compare the shift stage as soon as its two input stages have
+    // filled, one edge before the corresponding result reaches the port.
+    if (&filled[1:0]) assert (gold.s1_shift == dut.s1_shift);
     if (&filled) begin
-      assert (gold.s1_shift == dut.s1_shift);
       if (witness[2]) assert (y[79:72] == 8'h80);
       cover (witness[2] && v && y[79:72] == 8'h80);
     end

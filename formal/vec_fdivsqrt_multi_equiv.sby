@@ -31,10 +31,14 @@ timeout 2400
 smtbmc boolector
 
 [script]
-mixed: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=0 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
-half: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=1 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
-single: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=2 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
-double: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=3 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
+mixed_prove: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=0 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
+mixed_cover: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=0 -GCOVER_MODE=1 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
+half_prove: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=1 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
+half_cover: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=1 -GCOVER_MODE=1 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
+single_prove: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=2 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
+single_cover: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=2 -GCOVER_MODE=1 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
+double_prove: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=3 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
+double_cover: read_slang --single-unit --top vec_fdivsqrt_multi_equiv_formal -GFMT=3 -GCOVER_MODE=1 -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv
 hierarchy -top vec_fdivsqrt_multi_equiv_formal
 script free_undefined.ys
 prep -top vec_fdivsqrt_multi_equiv_formal -flatten

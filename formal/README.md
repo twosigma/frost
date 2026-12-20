@@ -3963,6 +3963,9 @@ owner, full drain and reset with two owners. Both tasks allow 300 seconds.
 The scalar-insert check treats its single-precision stimulus as an invalid
 NaN box at half precision. The expected half result is the canonical NaN.
 
+The OP-VE checker samples the legality response after reset has initialized
+the dispatcher. Its grant remains independent of the saved head.
+
 A multi-cycle symbolic transaction uses top-level inputs and an explicit
 stability condition after its first sample. A grant can still change on every
 cycle. The crypto shadow samples the VRF seed during reset only.
@@ -3988,6 +3991,13 @@ remainder bound for nonzero divisors. The raw native remainder comparison
 also runs for zero divisors. The estimate proof maps the constant tables
 before induction. Both cover searches retain their 140-frame horizons.
 
+For cover tasks only, the mask checker offers an uninterrupted VLEN-long
+stream of ID or IOTA operations and leaves subsequent reseeding free. The
+divider offers operand pairs covering specials, unequal significands, exact
+and inexact roots, gradual underflow and a tie rounding to the smallest
+normal. Each witness must still traverse the production RTL. Neither
+stimulus restriction applies to the corresponding induction task.
+
 The scalar divider and AES proofs use two induction frames. The divider
 checks the phase-specific age and quotient countdown, all stored multiples,
 the captured exponent and the rounding inputs. AES compares every populated
@@ -4011,8 +4021,12 @@ inventory. After the positive proofs and covers, run
 `./scripts/frost.py run python3 tests/fp_area_mutations.py --run all --out fp-area-traces`
 in a clean checkout. Each case stages a private copy, checks the unchanged
 BMC, applies a single mutation and requires a failed assertion at the
-expected location and a witness file. Review the trace for the intended
-trigger. Use a fresh directory for each run.
+expected location and a witness file. For the integer lane, AES, GHASH,
+estimate and vector divide edits, both private replays cover a transaction
+plus reset, launch and observation. The iterative replays use half precision
+for the shortest witness, including the mixed-format ready check. These
+bounds never change the registered proof or cover tasks. Review the trace
+for the intended trigger. Use a fresh directory for each run.
 
 - `vec_f2i_multi_equiv` — vec_f2i native reference bank, delayed width ownership, mixed formats and all flags.
 - `vec_i2f_multi_equiv` — vec_i2f native reference bank, delayed width ownership, mixed formats and all flags.

@@ -87,11 +87,25 @@ class Mutation:
         cover = self.task.removesuffix(mode) + "cover"
         depth = int(text.split(cover + ": depth ", 1)[1].split()[0])
         old = int(text.split(prefix + "depth ", 1)[1].split()[0])
-        if self.target == "vec_mask_bit_equiv":
+        # These negative controls all have a first-transaction witness.
+        # Include reset, launch and the observation edge. A half operation
+        # also exercises ready prediction on the mixed-format divider.
+        # Only the private BMC copies use these depths. The same assertion
+        # location and a nonempty witness remain mandatory for each edit.
+        latency = {
+            "vec_int_lane_opt_equiv": 3,
+            "vec_aes_group_equiv": 4,
+            "vec_ghash_karatsuba_equiv": 5,
+            "vec_fp_estimate_multi_equiv": 14,
+            "vec_fdivsqrt_multi_equiv": 22,
+        }.get(self.target)
+        if latency is not None:
+            depth = latency + 3
+        elif self.target == "vec_mask_bit_equiv":
             depth = 12
-        return text.replace(
-            prefix + f"depth {old}\n", prefix + f"depth {max(old, depth)}\n"
-        )
+        else:
+            depth = max(old, depth)
+        return text.replace(prefix + f"depth {old}\n", prefix + f"depth {depth}\n")
 
     def inputs(self) -> tuple[Path, list[int]]:
         """Resolve inputs through the selected task, without invoking SBY."""
