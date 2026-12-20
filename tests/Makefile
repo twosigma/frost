@@ -636,7 +636,6 @@ COCOTB_PLUSARGS += +axi_check_drain=1
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_checker.sv
 else ifeq ($(TOPLEVEL),axil_checker)
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axil_checker.sv
-COMPILE_ARGS += --assert
 else ifeq ($(TOPLEVEL),axi_coherent_bridge)
 COCOTB_PLUSARGS += +axi_check_memory=1
 # AXI4 to coherent line-port bridge unit bench
@@ -894,12 +893,15 @@ COMPILE_ARGS += +define+FROST_DDR_PARTIAL
 endif
 endif
 
-# The system bench enables runtime assertions after driving its cold reset.
+# Compile assertions for every bench. Only the system bench starts with
+# assertions disabled and enables them after driving its cold reset.
 # The runtime switch is parsed before the first HDL evaluation.
 ifeq ($(TOPLEVEL),frost)
 VERILOG_SOURCES += $(ROOT)/hw/sim/sim_assertions.cpp
 COMPILE_ARGS += --assert +define+FROST_SIM_ASSERTIONS +define+FROST_RUNTIME_DDR
 COCOTB_PLUSARGS += +verilator+noassert
+else
+COMPILE_ARGS += --assert
 endif
 # Exercise the same runtime parser at the endpoint and in the cache harnesses.
 ifneq ($(filter axi_behavioral_memory frost_cache_test_harness line_port_arbiter_test_harness,$(TOPLEVEL)),)

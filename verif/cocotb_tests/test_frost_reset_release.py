@@ -30,6 +30,10 @@ from cocotb.utils import get_sim_time
 
 from cocotb_tests.bram_programmer import program_bram_image
 from cocotb_tests.cache_init_monitor import CacheInitMonitor
+from cocotb_tests.sim_assertions import (
+    enable_simulation_assertions,
+    simulation_assertions_enabled,
+)
 from encoders.instruction_encode import enc_i, enc_i_load, enc_j, enc_lui, enc_s
 
 EXPECTED_SYNC_STAGES = 3
@@ -74,7 +78,7 @@ async def _check_release(
 
 @cocotb.test(timeout_time=110, timeout_unit="us")
 async def test_frost_reset_release(dut: Any) -> None:
-    """Check release edges, then complete a cached load from BRAM firmware."""
+    """Check reset release and the cached load with RTL assertions armed."""
     stages = int(dut.NumResetSyncStages.value)
     assert stages == EXPECTED_SYNC_STAGES, (
         f"NumResetSyncStages is {stages}, expected {EXPECTED_SYNC_STAGES}"
@@ -95,7 +99,7 @@ async def test_frost_reset_release(dut: Any) -> None:
     await Timer(2, unit="ns")
     Clock(dut.i_clk_div4, 40, unit="ns").start()
     # The L2 reset leaf starts asserted and can briefly drop while the
-    # synchronous wrapper reset fills. Arm before the real reset reaches L2.
+    # synchronous wrapper reset fills. Start the monitor before reset reaches L2.
     if not int(platform.i_rst.value):
         await with_timeout(RisingEdge(platform.i_rst), 40, "ns")
     init = CacheInitMonitor(platform, dut.i_clk)
@@ -144,6 +148,7 @@ async def test_frost_reset_release(dut: Any) -> None:
     await FallingEdge(dut.i_clk_div4)
     await Timer(12, unit="ns")
     assert int(init.array.i_rst.value), "L2 left reset before i_rst_n was released"
+    enable_simulation_assertions()
     dut.i_ddr_axi_rst_n.value = 1
     reset_in_n.value = 1
     await RisingEdge(reset_in_n)
@@ -170,5 +175,6 @@ async def test_frost_reset_release(dut: Any) -> None:
     else:
         raise AssertionError("BRAM firmware did not finish its cached load after reset")
     init.check(1)
+    assert simulation_assertions_enabled(), "RTL assertions disabled after cached load"
     if init.expected_walk > 1:
         assert init.home_offers, "cover: cached demand reached the L2 during its walk"
