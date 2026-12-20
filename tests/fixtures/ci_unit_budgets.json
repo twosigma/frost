@@ -75,6 +75,7 @@
     "cdc_mailbox": 15,
     "cdc_reset_pair": 14,
     "cdc_reset_pair_waves": 16,
+    "cdc_synchronizers": 35,
     "cluster_alias_redirect": 1710,
     "cluster_alias_two_fetch_progress": 208,
     "coherence_array_nru_hit_port": 18,
@@ -219,6 +220,8 @@
     "dmmu_pa56": 34,
     "dtm_core": 15,
     "early_misprediction_recovery": 15,
+    "eth10g_pcs_rx": 31,
+    "eth10g_pcs_tx": 23,
     "ex_comb_synthesizer": 15,
     "fence_i_pair_drain": 20,
     "fence_pair_drain": 500,
@@ -270,6 +273,9 @@
     "frost_reset_release_x3": 600,
     "fu_cdb_adapter": 15,
     "fu_cdb_adapter_payload_no_refill": 14,
+    "generic_regfile": 37,
+    "generic_regfile_fp": 37,
+    "generic_regfile_int": 38,
     "hang_triage": 14,
     "hitpath_probe_order": 16,
     "hitpath_probe_order_probe_launch": 16,
@@ -280,6 +286,7 @@
     "imem_predecode_capacity": 25,
     "imem_predecode_fast_replica": 25,
     "imem_predecode_line": 26,
+    "imem_sideband_scalar_bank": 52,
     "immu": 21,
     "immu_pa56": 30,
     "imsic": 25,
@@ -336,6 +343,7 @@
     "mops": 96,
     "nic_byte_pack": 15,
     "nic_byte_unpack": 15,
+    "nic_desc_fetch": 30,
     "nic_dma_front": 15,
     "nic_engine": 24,
     "nic_irq": 14,
@@ -343,8 +351,10 @@
     "nic_mac_gmii": 39,
     "nic_pause_10g": 48,
     "nic_pause_gmii": 1235,
+    "nic_pause_rx": 27,
     "nic_pause_rx_wire": 16,
-    "nic_pause_tx": 25,
+    "nic_pause_tx": 27,
+    "nic_pause_tx_gmii": 26,
     "nic_reset": 17,
     "nic_rx_engine": 17,
     "nic_rx_fifo_limit": 198,
@@ -395,6 +405,9 @@
     "rvc_decompressor": 20,
     "rvfi_no_cached_tier": 560,
     "rvfi_recorder": 22,
+    "sdp_dist_ram_init": 32,
+    "sdp_dist_ram_init_min": 34,
+    "sdp_dist_ram_init_wide": 34,
     "sfence_operand_store": 40,
     "soc_axi_slave": 16,
     "soc_axil": 57,
@@ -450,9 +463,14 @@
     "vcu118_clock_280000000": 69,
     "vcu118_ddr_init": 15,
     "vcu118_ddr_init_reset": 36,
+    "vcu118_eth1g": 62,
+    "vcu118_nic_gty": 65,
     "vcu118_phy_mdio": 21,
     "vcu118_sgmii_link": 15,
     "vec_aes_group": 22,
+    "vec_cfg_unit_v128": 43,
+    "vec_cfg_unit_v256": 40,
+    "vec_cfg_unit_v512": 41,
     "vec_clmul_lane": 17,
     "vec_crypto_exec_reg_v128": 64,
     "vec_crypto_exec_reg_v256": 117,
@@ -460,6 +478,7 @@
     "vec_crypto_exec_v128": 64,
     "vec_crypto_exec_v256": 97,
     "vec_crypto_exec_v512": 301,
+    "vec_div_lane": 49,
     "vec_engine_split_v128": 72,
     "vec_engine_split_v256": 76,
     "vec_engine_split_v512": 109,
@@ -479,6 +498,7 @@
     "vec_fdivsqrt16": 19,
     "vec_fdivsqrt32": 21,
     "vec_fdivsqrt64": 26,
+    "vec_fixed_lane": 406,
     "vec_fma16": 23,
     "vec_fma32": 23,
     "vec_fma64": 25,
@@ -526,6 +546,7 @@
     "vec_operand_widths": 17,
     "vec_ordered_add32": 60,
     "vec_ordered_add64": 90,
+    "vec_ordered_sum": 51,
     "vec_page_reuse": 60,
     "vec_red_unit": 18,
     "vec_sha2_group": 18,
@@ -557,6 +578,7 @@
     "x3_frost_reset_div2": 40,
     "x3_frost_reset_div3": 40,
     "x3_frost_reset_div4": 40,
+    "x3_nic_gty": 71,
     "load_queue_l0_defer": 35,
     "lq_l0_cache_128_defer": 29,
     "lq_l0_cache_512_defer": 27,
@@ -1057,6 +1079,163 @@
         "uart_rx_backpressure": 612114432
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "58e7dce6b2fde0b900ee3183e0a0cad5d24a6dee",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean vector unit builds in the pinned image with two compiler jobs, one simulation thread, seed 1337 and the compiler cache disabled. Wall times include container startup, make clean, compilation and simulation with up to two containers running. Full coverage uses line, branch, cover-point and toggle coverage. Sampled cgroup memory.peak values fit the leaf estimates.",
+      "measured_seconds": {
+        "vec_cfg_unit_v128": 19.5,
+        "vec_cfg_unit_v256": 17.83,
+        "vec_cfg_unit_v512": 18.42,
+        "vec_div_lane": 22.0,
+        "vec_fixed_lane": 184.18,
+        "vec_ordered_sum": 23.09
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "vec_cfg_unit_v128": 629858304,
+        "vec_cfg_unit_v256": 629428224,
+        "vec_cfg_unit_v512": 641605632,
+        "vec_div_lane": 630149120,
+        "vec_fixed_lane": 632377344,
+        "vec_ordered_sum": 757911552
+      },
+      "standard_measured_seconds": {
+        "vec_cfg_unit_v128": 13.5,
+        "vec_cfg_unit_v256": 12.83,
+        "vec_cfg_unit_v512": 13.03,
+        "vec_div_lane": 16.2,
+        "vec_fixed_lane": 158.93,
+        "vec_ordered_sum": 15.67
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "vec_cfg_unit_v128": 626184192,
+        "vec_cfg_unit_v256": 652320768,
+        "vec_cfg_unit_v512": 650752000,
+        "vec_div_lane": 612564992,
+        "vec_fixed_lane": 640622592,
+        "vec_ordered_sum": 610492416
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "8d5542dd49bc02dbbd76c62d1048ea5f3e13d40d",
+      "description": "Clean BRAM PCS and NIC runs in the pinned image with four compiler jobs, one simulation thread, seed 4901 and the compiler cache disabled. Wall times include container startup, make clean, compilation and simulation. Coverage includes line, branch, cover-point and full toggle instrumentation. Peaks sample cgroup memory.peak at 250 ms intervals. Each case reserves 1.6 GB to keep the 10 GB vector store bench alone.",
+      "measured_seconds": {
+        "eth10g_pcs_rx": 14.02,
+        "eth10g_pcs_tx": 10.28,
+        "nic_desc_fetch": 13.26,
+        "nic_pause_rx": 11.99,
+        "nic_pause_tx": 12.15,
+        "nic_pause_tx_gmii": 11.74
+      },
+      "standard_measured_seconds": {
+        "eth10g_pcs_rx": 11.6,
+        "eth10g_pcs_tx": 9.55,
+        "nic_desc_fetch": 10.06,
+        "nic_pause_rx": 9.18,
+        "nic_pause_tx": 10.2,
+        "nic_pause_tx_gmii": 9.75
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "eth10g_pcs_rx": 1109544960,
+        "eth10g_pcs_tx": 1130852352,
+        "nic_desc_fetch": 1124552704,
+        "nic_pause_rx": 1049210880,
+        "nic_pause_tx": 1131970560,
+        "nic_pause_tx_gmii": 1091125248
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "eth10g_pcs_rx": 977821696,
+        "eth10g_pcs_tx": 966164480,
+        "nic_desc_fetch": 955334656,
+        "nic_pause_rx": 938717184,
+        "nic_pause_tx": 941907968,
+        "nic_pause_tx_gmii": 939810816
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "c7786ae955cdd5edb041eb767ff8b836dda8911e",
+      "description": "Board PHY cases in the pinned image with four compiler jobs, one simulation thread, seed 4901 and no compiler cache. Times include container startup, make clean, compilation and simulation. Coverage includes line, branch, user and full toggle coverage. Cgroup memory.peak was sampled every 250 ms. Each case reserves 1.6 GB so the 10 GB vector store bench runs alone.",
+      "measured_seconds": {
+        "vcu118_eth1g": 27.785,
+        "vcu118_nic_gty": 29.177,
+        "x3_nic_gty": 31.973
+      },
+      "standard_measured_seconds": {
+        "vcu118_eth1g": 16.905,
+        "vcu118_nic_gty": 18.437,
+        "x3_nic_gty": 19.121
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "vcu118_eth1g": 1123332096,
+        "vcu118_nic_gty": 1076162560,
+        "x3_nic_gty": 1091207168
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "vcu118_eth1g": 977346560,
+        "vcu118_nic_gty": 988110848,
+        "x3_nic_gty": 992583680
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "f2973832cf04df2660834bb6a4e5d1d8374e7c21",
+      "description": "Clean BRAM runs in the pinned image with two compiler jobs, one simulation thread, seed 20261219 and the compiler cache disabled. Timings include container startup, make clean, compilation and simulation. Coverage enables line, branch, cover-point and full toggle instrumentation. The allowance uses the slower run for each case. Peaks sample the container cgroup memory.peak. The 1.6 GB reservation keeps the 10 GB vector store bench alone.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/cpu_ooo/register_files/test_generic_regfile.py": "c4a483b72e46a150deeb6fc998414a74c2d361c6a220cb7e559d9bef4dd12e0c",
+        "verif/cocotb_tests/lib/cdc_synchronizers_tb.sv": "39bcf7d5994d4fe14a6399af45836f0ae0c2b8230beba1d0f7e5f27544bddd4f",
+        "verif/cocotb_tests/lib/ram_bit.mem": "9491c17cb4adda6bd98eab40c65dabc38699cf4a1d83538b3341ea34d06299cd",
+        "verif/cocotb_tests/lib/ram_min.mem": "3fe78a4965a71131b8f49db9972b78a12036f1bc0a4644efb70c37b9a017e2e1",
+        "verif/cocotb_tests/lib/ram_wide.mem": "11f092d03cd88e9c7a4570baad1e5c9a57a3bf523c10cd34e74935b42e1b08d1",
+        "verif/cocotb_tests/lib/test_cdc_synchronizers.py": "de0a95fec3cecc29c43298f6fcf2825fbd37ba51373d8cc8421963b3e793bee6",
+        "verif/cocotb_tests/lib/test_sdp_dist_ram_init.py": "0b2ce95234dea1dccff9cac4fe52364108afad35d6bf0ad74d0c8664c4ff31ca",
+        "verif/cocotb_tests/predecode/imem_sideband_scalar_bank_tb.sv": "1c22b537fadc35a7696b657c7e3c7e0c367ba2ffa2b055f0090363d964cdd0b5",
+        "verif/cocotb_tests/predecode/sb.mem": "43de914880e73185e0fb856aed8dadbe8e17a9b3bfb50430e3fac88d226be3d3",
+        "verif/cocotb_tests/predecode/test_imem_sideband_scalar_bank.py": "3e8be5c5d8531ae5e5ea0a519c6e6453c6333a356aa661beb119a1283712fc20"
+      },
+      "measured_seconds": {
+        "cdc_synchronizers": 15.6,
+        "generic_regfile": 16.52,
+        "generic_regfile_fp": 16.78,
+        "generic_regfile_int": 15.32,
+        "imem_sideband_scalar_bank": 23.61,
+        "sdp_dist_ram_init": 14.49,
+        "sdp_dist_ram_init_min": 15.28,
+        "sdp_dist_ram_init_wide": 15.05
+      },
+      "standard_measured_seconds": {
+        "cdc_synchronizers": 12.56,
+        "generic_regfile": 11.16,
+        "generic_regfile_fp": 14.41,
+        "generic_regfile_int": 16.98,
+        "imem_sideband_scalar_bank": 20.98,
+        "sdp_dist_ram_init": 11.97,
+        "sdp_dist_ram_init_min": 13.01,
+        "sdp_dist_ram_init_wide": 11.14
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "cdc_synchronizers": 631595008,
+        "generic_regfile": 632197120,
+        "generic_regfile_fp": 640073728,
+        "generic_regfile_int": 649555968,
+        "imem_sideband_scalar_bank": 759762944,
+        "sdp_dist_ram_init": 640708608,
+        "sdp_dist_ram_init_min": 637779968,
+        "sdp_dist_ram_init_wide": 643477504
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "cdc_synchronizers": 643645440,
+        "generic_regfile": 641110016,
+        "generic_regfile_fp": 648695808,
+        "generic_regfile_int": 654393344,
+        "imem_sideband_scalar_bank": 639299584,
+        "sdp_dist_ram_init": 640331776,
+        "sdp_dist_ram_init_min": 633663488,
+        "sdp_dist_ram_init_wide": 632971264
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1146,14 +1325,14 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9806,
+    "Unit Tests A": 9785,
     "Unit Tests B": 9781,
     "Unit Tests C": 9752,
     "Unit Tests D": 9648,
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 4464
+    "Unit Tests H": 4925
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1202,11 +1381,14 @@
     "vcu118_clock_240000000": 1600000000,
     "vcu118_clock_250000000": 1600000000,
     "vcu118_clock_280000000": 1600000000,
+    "vcu118_eth1g": 1600000000,
+    "vcu118_nic_gty": 1600000000,
     "x3_cpu_clock_gty_div1": 1600000000,
-    "x3_cpu_clock_gty_div2": 1600000000
+    "x3_cpu_clock_gty_div2": 1600000000,
+    "x3_nic_gty": 1600000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, dma_test_engine_axi, fetch_dir_4b, imsic_decode, instruction_type_decoder, jtag_tap and uart_tx, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, dma_test_engine_axi, fetch_dir_4b, imsic_decode, instruction_type_decoder, jtag_tap, uart_tx, eth10g_pcs_rx, eth10g_pcs_tx, nic_desc_fetch, nic_pause_rx, nic_pause_tx, cdc_synchronizers_tb, generic_regfile, imem_sideband_scalar_bank_tb and sdp_dist_ram_init, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1493,6 +1675,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "cdc_synchronizers_tb": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "cluster_alias_read_tb": {
       "bytes": 2900000000,
       "source": "assumed"
@@ -1633,6 +1819,14 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "eth10g_pcs_rx": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
+    "eth10g_pcs_tx": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "ex_comb_synthesizer": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1693,6 +1887,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "generic_regfile": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "hang_triage": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1715,6 +1913,10 @@
     },
     "imem_predecode_line": {
       "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "imem_sideband_scalar_bank_tb": {
+      "bytes": 1600000000,
       "source": "assumed"
     },
     "immu_test_harness": {
@@ -1801,6 +2003,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "nic_desc_fetch": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "nic_dma_front": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1825,12 +2031,16 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "nic_pause_rx": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "nic_pause_rx_wire": {
       "bytes": 1500000000,
       "source": "assumed"
     },
     "nic_pause_tx": {
-      "bytes": 1500000000,
+      "bytes": 1600000000,
       "source": "assumed"
     },
     "nic_reset_test_harness": {
@@ -1921,6 +2131,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "sdp_dist_ram_init": {
+      "bytes": 1600000000,
+      "source": "assumed"
+    },
     "sdp_packed_tag_uram": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -2009,6 +2223,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "vec_cfg_unit": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "vec_clmul_lane": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -2016,6 +2234,10 @@
     "vec_crypto_exec": {
       "bytes": 800000000,
       "source": "measured"
+    },
+    "vec_div_lane": {
+      "bytes": 1500000000,
+      "source": "assumed"
     },
     "vec_engine": {
       "bytes": 1700000000,
@@ -2034,6 +2256,10 @@
       "source": "measured"
     },
     "vec_fdivsqrt": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_fixed_lane": {
       "bytes": 1500000000,
       "source": "assumed"
     },
@@ -2096,6 +2322,10 @@
     "vec_ordered_add_equiv_harness": {
       "bytes": 800000000,
       "source": "measured"
+    },
+    "vec_ordered_sum": {
+      "bytes": 1500000000,
+      "source": "assumed"
     },
     "vec_page_reuse": {
       "bytes": 1500000000,

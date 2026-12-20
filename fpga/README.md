@@ -5,6 +5,10 @@ These tools run natively on the Linux host, not in Docker. They need Vivado
 [RISC-V toolchain](../docs/tooling.md#shared-risc-v-toolchain) on PATH or in
 `linux/build-mmu/host/bin`. The FPGA tools support X3 and VCU118.
 
+The [coupled out-of-context fixtures](ooc/README.md) have a separate source
+manifest, frontend sweep, and native checkpoint workflow. Their templates
+and generated files stay outside the board build.
+
 ## Quick Start
 
 ```bash

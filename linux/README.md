@@ -102,8 +102,28 @@ a 1G NIC and flash boot registers.
 | `[0x4800_0000, +2 MiB)` | IMSIC device window. Machine files start at `0x4800_0000` and supervisor files at `0x4810_0000`, with 4 KiB per hart and 63 identities per file. |
 | `[0x8000_0000, +DDR size)` | Cached DDR. The DTB advertises the board's DDR size: 1 GiB on X3, 2 GiB on VCU118. |
 
-SYSRESET and debug `ndmreset` preserve BRAM and DDR while discarding dirty
-cache lines. The JTAG and simulation shim consumes a word in data BRAM before
+FROST has no physical memory protection (PMP) entries. OpenSBI detects
+`pmp_count = 0`, marks its M-mode RAM as `no-map` in
+`/reserved-memory/mmode_resv*` and disables the machine APLIC and IMSIC
+nodes in the DTB it passes to Linux. Linux honors these reservations, but
+S-mode code can still access firmware memory and write SYSRESET directly.
+Only run trusted kernels and modules.
+
+The [kernel check](#kernel) requires `CONFIG_STRICT_DEVMEM=y` and
+`CONFIG_IO_STRICT_DEVMEM=y`. These settings block access to system RAM
+and busy MMIO ranges through `/dev/mem` even for root. Unclaimed MMIO can
+remain accessible. The filters do not isolate M-mode from the kernel.
+
+SYSRESET and debug `ndmreset` preserve BRAM and DDR but discard dirty L1D
+and L2 lines. Linux requests cold and warm reboots through SBI SRST when
+available. SBI SRST does not guarantee a cache flush. To preserve a DDR buffer
+across reset, reserve it against reuse, stop writes to it, use Zicbom
+`cbo.clean` on every overlapping 64-byte block and issue `fence iorw, iorw`
+before requesting reset. A fence alone does not write dirty data back to DDR.
+There is no shutdown device. SBI shutdown returns unsupported, so Linux
+halts on `poweroff`.
+
+The JTAG and simulation shim consumes a word in data BRAM before
 entering OpenSBI. A reset without a fresh preload returns to that shim,
 which prints `Reload BRAM and DDR` on the native UART and stops. This protects
 against reusing OpenSBI boot state in `.data`. Always reload both images
@@ -113,12 +133,6 @@ address probes, flushes the tagged blocks through to DRAM, and reloads them
 to check for address aliasing. It reloads OpenSBI, the DTB and U-Boot and
 checks each payload's CRC. U-Boot
 then follows its configured boot command.
-Linux uses SBI SRST when it detects this firmware service. Only cold and
-warm reboot are supported; there is no shutdown device.
-Any supervisor-mode code can write SYSRESET directly: the platform has no
-PMP enforcement, and OpenSBI exposes the syscon region with S-mode read/write
-permissions. Root can also reach it through `/dev/mem`. `poweroff` cannot
-remove power: the SBI shutdown request returns unsupported and Linux halts.
 
 The PMA map has five regions: the BRAM, the MMIO register window
 `[0x4000_0000, 0x4003_1000)`, the APLIC window `[0x4400_0000, 0x4440_0000)`,
@@ -424,9 +438,12 @@ payload reports cycle, instruction, time, and IPC deltas for its own workload.
 
 [`debian_kernel.py`](debian_kernel.py) downloads Debian's riscv64 kernel and
 headers from snapshot.debian.org and checks their sizes and SHA-256 sums.
-It also requires built-in APLIC, APLIC MSI and IMSIC drivers and
-`CONFIG_RISCV_ISA_SUPM` in the packaged kernel configuration, including when
-reusing a cached extraction. The pinned release is `7.3.4+deb13-riscv64`
+On both fresh extraction and cache reuse, it checks that all 19 options in
+`REQUIRED_KERNEL_CONFIG` are built in (`=y`). They cover APLIC and IMSIC
+interrupts, RISC-V ISA and SBI PMU support, the serial console, syscon reset,
+networking, debugfs and the [`/dev/mem` restrictions](#memory-map). A failure
+lists every missing, disabled or modular option.
+The pinned release is `7.3.4+deb13-riscv64`
 (`7.3.4-1~bpo13+1` from Debian 13 `trixie-backports`); the snapshot, package
 versions, and checksums are in the script. FROST runs this kernel unmodified,
 with its NIC and memory error drivers built as separate modules.

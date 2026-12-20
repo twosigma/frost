@@ -1,0 +1,36 @@
+[tasks]
+prove check normal
+cover reach normal
+ram_min_prove check minimum
+ram_min_cover reach minimum
+ram_odd_prove check odd
+ram_odd_cover reach odd
+ram_xlen_prove check xlen
+ram_xlen_cover reach xlen
+
+[options]
+check: mode prove
+check: depth 3
+reach: mode cover
+reach: depth 8
+timeout 60
+
+[engines]
+smtbmc boolector
+
+[script]
+normal: read_slang --top sdp_dist_ram_formal --single-unit -GADDR_WIDTH=5 -GDATA_WIDTH=32 sdp_dist_ram.sv sdp_dist_ram_formal.sv
+minimum: read_slang --top sdp_dist_ram_formal --single-unit -GADDR_WIDTH=1 -GDATA_WIDTH=1 sdp_dist_ram.sv sdp_dist_ram_formal.sv
+odd: read_slang --top sdp_dist_ram_formal --single-unit -GADDR_WIDTH=3 -GDATA_WIDTH=9 sdp_dist_ram.sv sdp_dist_ram_formal.sv
+xlen: read_slang --top sdp_dist_ram_formal --single-unit -GADDR_WIDTH=5 -GDATA_WIDTH=64 sdp_dist_ram.sv sdp_dist_ram_formal.sv
+hierarchy -top sdp_dist_ram_formal
+script free_undefined.ys
+prep -top sdp_dist_ram_formal -flatten
+select -assert-count 2 t:$check r:FLAVOR=assert %i
+select -assert-count 3 t:$check r:FLAVOR=cover %i
+select -assert-none t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+sdp_dist_ram_formal.sv
+free_undefined.ys

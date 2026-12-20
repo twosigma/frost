@@ -1,0 +1,759 @@
+module h7_bus #(
+    parameter int unsigned V_BITS = 256,
+`ifdef OOC_HAS_VECTOR_PREFETCH
+    parameter int unsigned V_FILL = 6,
+    parameter bit V_CROSS = 1'b1,
+`endif
+    parameter int unsigned N_PREFETCH = 3
+) (
+`ifdef OOC_SPLIT_CPU
+    input logic i_cpu_clk,
+`endif
+    input logic i_clk,
+    input logic i_dtm_bscan_tck,
+    input logic i_nic_tx_clk,
+    input logic i_nic_rx_clk,
+    input logic i_free_clk,
+`ifdef OOC_POR
+    input logic i_power_on_rst,
+`endif
+`ifdef OOC_DUAL_NIC
+    input logic i_pcs_clk,
+    input logic i_nic_1g_clk_ok,
+    input logic [25:0] i_nic_1g_rx_raw_data,
+    input logic i_nic_1g_rx_raw_valid,
+    input logic i_nic_1g_rx_signal_ok,
+    input logic i_nic_1g_cdr_lock,
+    input logic i_nic_1g_phy_diag_toggle,
+    input logic [15:0] i_nic_1g_phy_diag_data,
+    input logic i_spi_miso,
+    input logic [1:0] i_ddr_status,
+    output logic [63:0] o_nic_1g_tx_raw_data,
+    output logic o_nic_1g_tx_raw_valid,
+    output logic o_nic_1g_phy_diag_ack,
+    output logic [3:1] o_nic_1g_phy_ctrl,
+    output logic o_nic_1g_rx_block_lock,
+    output logic o_spi_cs_n,
+    output logic o_spi_sck,
+    output logic o_spi_mosi,
+`endif
+    input logic i_rst,
+    input logic i_instr_mem_en,
+    input logic [3:0] i_instr_mem_we,
+    input logic [17:0] i_instr_mem_addr,
+    input logic [31:0] i_instr_mem_wrdata,
+    output logic o_uart_wr_en,
+    output logic [7:0] o_uart_wr_data,
+    output logic o_uart_tx_clear,
+    input logic i_uart_tx_ready,
+    input logic i_uart_tx_empty,
+    input logic [7:0] i_uart_rx_data,
+    input logic i_uart_rx_break,
+    input logic i_uart_rx_valid,
+    output logic o_uart_rx_ready,
+    output logic o_uart_rx_clear,
+    output logic o_fifo0_wr_en,
+    output logic [31:0] o_fifo0_wr_data,
+    input logic [31:0] i_fifo0_rd_data,
+    input logic i_fifo0_empty,
+    output logic o_fifo0_rd_en,
+    output logic o_fifo1_wr_en,
+    output logic [31:0] o_fifo1_wr_data,
+    input logic [31:0] i_fifo1_rd_data,
+    input logic i_fifo1_empty,
+    output logic o_fifo1_rd_en,
+    input logic i_ecc_present,
+    input logic i_ecc_poll,
+    input logic i_ecc_ce_valid,
+    input logic [7:0] i_ecc_ce_count,
+    input logic i_ecc_ce_addr_valid,
+    input logic [63:0] i_ecc_ce_addr,
+    input logic i_ecc_ue_valid,
+    input logic i_ecc_ue_addr_valid,
+    input logic [63:0] i_ecc_ue_addr,
+    input logic i_dtm_bscan_tdi,
+    input logic i_dtm_bscan_tlr,
+    input logic i_dtm_bscan_capture,
+    input logic i_dtm_bscan_shift,
+    input logic i_dtm_bscan_update,
+    input logic i_dtm_bscan_sel_dtmcs,
+    input logic i_dtm_bscan_sel_dmi,
+    output logic o_dtm_bscan_tdo_dtmcs,
+    output logic o_dtm_bscan_tdo_dmi,
+    input logic i_ddr_axi_rst,
+    output logic o_ddr_axi_awvalid,
+    input logic i_ddr_axi_awready,
+    output logic [4:0] o_ddr_axi_awid,
+    output logic [riscv_pkg::DdrAxiAddrBits-1:0] o_ddr_axi_awaddr,
+    output logic [7:0] o_ddr_axi_awlen,
+    output logic [2:0] o_ddr_axi_awsize,
+    output logic [1:0] o_ddr_axi_awburst,
+    output logic o_ddr_axi_wvalid,
+    input logic i_ddr_axi_wready,
+    output logic [64*8-1:0] o_ddr_axi_wdata,
+    output logic [64-1:0] o_ddr_axi_wstrb,
+    output logic o_ddr_axi_wlast,
+    input logic i_ddr_axi_bvalid,
+    output logic o_ddr_axi_bready,
+    input logic [4:0] i_ddr_axi_bid,
+    input logic [1:0] i_ddr_axi_bresp,
+    output logic o_ddr_axi_arvalid,
+    input logic i_ddr_axi_arready,
+    output logic [4:0] o_ddr_axi_arid,
+    output logic [riscv_pkg::DdrAxiAddrBits-1:0] o_ddr_axi_araddr,
+    output logic [7:0] o_ddr_axi_arlen,
+    output logic [2:0] o_ddr_axi_arsize,
+    output logic [1:0] o_ddr_axi_arburst,
+    input logic i_ddr_axi_rvalid,
+    output logic o_ddr_axi_rready,
+    input logic [4:0] i_ddr_axi_rid,
+    input logic [64*8-1:0] i_ddr_axi_rdata,
+    input logic [1:0] i_ddr_axi_rresp,
+    input logic i_ddr_axi_rlast,
+    input logic i_nic_tx_clk_ok,
+    input logic i_nic_rx_clk_ok,
+    output logic [63:0] o_nic_tx_raw_data,
+    output logic o_nic_tx_raw_valid,
+    input logic [63:0] i_nic_rx_raw_data,
+    input logic i_nic_rx_raw_valid,
+    input logic i_nic_rx_signal_ok,
+    input logic [2:1] i_nic_phy_status,
+    output logic [3:1] o_nic_phy_ctrl,
+    output logic o_nic_rx_block_lock,
+    output logic o_soc_rst
+);
+
+`ifdef OOC_SPLIT_CPU
+  localparam bit SeparateCpu = 1'b1;
+  wire cpu_clock = i_cpu_clk;
+`else
+  localparam bit SeparateCpu = 1'b0;
+  wire cpu_clock = i_clk;
+`endif
+  wire i_clk_div4;
+  BUFGCE_DIV #(.BUFGCE_DIVIDE(4)) prog_buf (
+      .I(i_clk), .CE(1'b1), .CLR(1'b0), .O(i_clk_div4)
+  );
+
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_rst_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_instr_mem_en_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] i_instr_mem_we_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [17:0] i_instr_mem_addr_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [31:0] i_instr_mem_wrdata_q;
+  logic o_uart_wr_en_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uart_wr_en_q;
+  logic [7:0] o_uart_wr_data_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [7:0] o_uart_wr_data_q;
+  logic o_uart_tx_clear_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uart_tx_clear_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_uart_tx_ready_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_uart_tx_empty_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [7:0] i_uart_rx_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_uart_rx_break_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_uart_rx_valid_q;
+  logic o_uart_rx_ready_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uart_rx_ready_q;
+  logic o_uart_rx_clear_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uart_rx_clear_q;
+  logic o_fifo0_wr_en_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_fifo0_wr_en_q;
+  logic [31:0] o_fifo0_wr_data_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [31:0] o_fifo0_wr_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [31:0] i_fifo0_rd_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fifo0_empty_q;
+  logic o_fifo0_rd_en_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_fifo0_rd_en_q;
+  logic o_fifo1_wr_en_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_fifo1_wr_en_q;
+  logic [31:0] o_fifo1_wr_data_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [31:0] o_fifo1_wr_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [31:0] i_fifo1_rd_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fifo1_empty_q;
+  logic o_fifo1_rd_en_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_fifo1_rd_en_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ecc_present_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ecc_poll_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ecc_ce_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [7:0] i_ecc_ce_count_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ecc_ce_addr_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] i_ecc_ce_addr_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ecc_ue_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ecc_ue_addr_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] i_ecc_ue_addr_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_dtm_bscan_tdi_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_dtm_bscan_tlr_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_dtm_bscan_capture_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_dtm_bscan_shift_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_dtm_bscan_update_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_dtm_bscan_sel_dtmcs_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_dtm_bscan_sel_dmi_q;
+  logic o_dtm_bscan_tdo_dtmcs_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_dtm_bscan_tdo_dtmcs_q;
+  logic o_dtm_bscan_tdo_dmi_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_dtm_bscan_tdo_dmi_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ddr_axi_rst_q;
+  logic o_ddr_axi_awvalid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_ddr_axi_awvalid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ddr_axi_awready_q;
+  logic [4:0] o_ddr_axi_awid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4:0] o_ddr_axi_awid_q;
+  logic [riscv_pkg::DdrAxiAddrBits-1:0] o_ddr_axi_awaddr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::DdrAxiAddrBits-1:0] o_ddr_axi_awaddr_q;
+  logic [7:0] o_ddr_axi_awlen_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [7:0] o_ddr_axi_awlen_q;
+  logic [2:0] o_ddr_axi_awsize_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [2:0] o_ddr_axi_awsize_q;
+  logic [1:0] o_ddr_axi_awburst_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_ddr_axi_awburst_q;
+  logic o_ddr_axi_wvalid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_ddr_axi_wvalid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ddr_axi_wready_q;
+  logic [64*8-1:0] o_ddr_axi_wdata_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [64*8-1:0] o_ddr_axi_wdata_q;
+  logic [64-1:0] o_ddr_axi_wstrb_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [64-1:0] o_ddr_axi_wstrb_q;
+  logic o_ddr_axi_wlast_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_ddr_axi_wlast_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ddr_axi_bvalid_q;
+  logic o_ddr_axi_bready_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_ddr_axi_bready_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4:0] i_ddr_axi_bid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_ddr_axi_bresp_q;
+  logic o_ddr_axi_arvalid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_ddr_axi_arvalid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ddr_axi_arready_q;
+  logic [4:0] o_ddr_axi_arid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4:0] o_ddr_axi_arid_q;
+  logic [riscv_pkg::DdrAxiAddrBits-1:0] o_ddr_axi_araddr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::DdrAxiAddrBits-1:0] o_ddr_axi_araddr_q;
+  logic [7:0] o_ddr_axi_arlen_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [7:0] o_ddr_axi_arlen_q;
+  logic [2:0] o_ddr_axi_arsize_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [2:0] o_ddr_axi_arsize_q;
+  logic [1:0] o_ddr_axi_arburst_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_ddr_axi_arburst_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ddr_axi_rvalid_q;
+  logic o_ddr_axi_rready_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_ddr_axi_rready_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4:0] i_ddr_axi_rid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [64*8-1:0] i_ddr_axi_rdata_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_ddr_axi_rresp_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_ddr_axi_rlast_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_nic_tx_clk_ok_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_nic_rx_clk_ok_q;
+  logic [63:0] o_nic_tx_raw_data_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] o_nic_tx_raw_data_q;
+  logic o_nic_tx_raw_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_nic_tx_raw_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] i_nic_rx_raw_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_nic_rx_raw_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_nic_rx_signal_ok_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [2:1] i_nic_phy_status_q;
+  logic [3:1] o_nic_phy_ctrl_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [3:1] o_nic_phy_ctrl_q;
+  logic o_nic_rx_block_lock_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_nic_rx_block_lock_q;
+  logic o_soc_rst_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_soc_rst_q;
+
+  always_ff @(posedge i_clk) begin
+    i_rst_q <= i_rst;
+    o_uart_wr_en_q <= o_uart_wr_en_d;
+    o_uart_wr_data_q <= o_uart_wr_data_d;
+    o_uart_tx_clear_q <= o_uart_tx_clear_d;
+    i_uart_tx_ready_q <= i_uart_tx_ready;
+    i_uart_tx_empty_q <= i_uart_tx_empty;
+    i_uart_rx_data_q <= i_uart_rx_data;
+    i_uart_rx_break_q <= i_uart_rx_break;
+    i_uart_rx_valid_q <= i_uart_rx_valid;
+    o_uart_rx_ready_q <= o_uart_rx_ready_d;
+    o_uart_rx_clear_q <= o_uart_rx_clear_d;
+    o_fifo0_wr_en_q <= o_fifo0_wr_en_d;
+    o_fifo0_wr_data_q <= o_fifo0_wr_data_d;
+    i_fifo0_rd_data_q <= i_fifo0_rd_data;
+    i_fifo0_empty_q <= i_fifo0_empty;
+    o_fifo0_rd_en_q <= o_fifo0_rd_en_d;
+    o_fifo1_wr_en_q <= o_fifo1_wr_en_d;
+    o_fifo1_wr_data_q <= o_fifo1_wr_data_d;
+    i_fifo1_rd_data_q <= i_fifo1_rd_data;
+    i_fifo1_empty_q <= i_fifo1_empty;
+    o_fifo1_rd_en_q <= o_fifo1_rd_en_d;
+    i_ecc_present_q <= i_ecc_present;
+    i_ecc_poll_q <= i_ecc_poll;
+    i_ecc_ce_valid_q <= i_ecc_ce_valid;
+    i_ecc_ce_count_q <= i_ecc_ce_count;
+    i_ecc_ce_addr_valid_q <= i_ecc_ce_addr_valid;
+    i_ecc_ce_addr_q <= i_ecc_ce_addr;
+    i_ecc_ue_valid_q <= i_ecc_ue_valid;
+    i_ecc_ue_addr_valid_q <= i_ecc_ue_addr_valid;
+    i_ecc_ue_addr_q <= i_ecc_ue_addr;
+    i_ddr_axi_rst_q <= i_ddr_axi_rst;
+    o_ddr_axi_awvalid_q <= o_ddr_axi_awvalid_d;
+    i_ddr_axi_awready_q <= i_ddr_axi_awready;
+    o_ddr_axi_awid_q <= o_ddr_axi_awid_d;
+    o_ddr_axi_awaddr_q <= o_ddr_axi_awaddr_d;
+    o_ddr_axi_awlen_q <= o_ddr_axi_awlen_d;
+    o_ddr_axi_awsize_q <= o_ddr_axi_awsize_d;
+    o_ddr_axi_awburst_q <= o_ddr_axi_awburst_d;
+    o_ddr_axi_wvalid_q <= o_ddr_axi_wvalid_d;
+    i_ddr_axi_wready_q <= i_ddr_axi_wready;
+    o_ddr_axi_wdata_q <= o_ddr_axi_wdata_d;
+    o_ddr_axi_wstrb_q <= o_ddr_axi_wstrb_d;
+    o_ddr_axi_wlast_q <= o_ddr_axi_wlast_d;
+    i_ddr_axi_bvalid_q <= i_ddr_axi_bvalid;
+    o_ddr_axi_bready_q <= o_ddr_axi_bready_d;
+    i_ddr_axi_bid_q <= i_ddr_axi_bid;
+    i_ddr_axi_bresp_q <= i_ddr_axi_bresp;
+    o_ddr_axi_arvalid_q <= o_ddr_axi_arvalid_d;
+    i_ddr_axi_arready_q <= i_ddr_axi_arready;
+    o_ddr_axi_arid_q <= o_ddr_axi_arid_d;
+    o_ddr_axi_araddr_q <= o_ddr_axi_araddr_d;
+    o_ddr_axi_arlen_q <= o_ddr_axi_arlen_d;
+    o_ddr_axi_arsize_q <= o_ddr_axi_arsize_d;
+    o_ddr_axi_arburst_q <= o_ddr_axi_arburst_d;
+    i_ddr_axi_rvalid_q <= i_ddr_axi_rvalid;
+    o_ddr_axi_rready_q <= o_ddr_axi_rready_d;
+    i_ddr_axi_rid_q <= i_ddr_axi_rid;
+    i_ddr_axi_rdata_q <= i_ddr_axi_rdata;
+    i_ddr_axi_rresp_q <= i_ddr_axi_rresp;
+    i_ddr_axi_rlast_q <= i_ddr_axi_rlast;
+    o_nic_phy_ctrl_q <= o_nic_phy_ctrl_d;
+    o_nic_rx_block_lock_q <= o_nic_rx_block_lock_d;
+    o_soc_rst_q <= o_soc_rst_d;
+  end
+
+  always_ff @(posedge i_clk_div4) begin
+    i_instr_mem_en_q <= i_instr_mem_en;
+    i_instr_mem_we_q <= i_instr_mem_we;
+    i_instr_mem_addr_q <= i_instr_mem_addr;
+    i_instr_mem_wrdata_q <= i_instr_mem_wrdata;
+  end
+
+  always_ff @(posedge i_dtm_bscan_tck) begin
+    i_dtm_bscan_tdi_q <= i_dtm_bscan_tdi;
+    i_dtm_bscan_tlr_q <= i_dtm_bscan_tlr;
+    i_dtm_bscan_capture_q <= i_dtm_bscan_capture;
+    i_dtm_bscan_shift_q <= i_dtm_bscan_shift;
+    i_dtm_bscan_update_q <= i_dtm_bscan_update;
+    i_dtm_bscan_sel_dtmcs_q <= i_dtm_bscan_sel_dtmcs;
+    i_dtm_bscan_sel_dmi_q <= i_dtm_bscan_sel_dmi;
+  end
+
+  always_ff @(negedge i_dtm_bscan_tck) begin
+    o_dtm_bscan_tdo_dtmcs_q <= o_dtm_bscan_tdo_dtmcs_d;
+    o_dtm_bscan_tdo_dmi_q <= o_dtm_bscan_tdo_dmi_d;
+  end
+
+  always_ff @(posedge i_free_clk) begin
+    i_nic_tx_clk_ok_q <= i_nic_tx_clk_ok;
+    i_nic_rx_clk_ok_q <= i_nic_rx_clk_ok;
+    i_nic_phy_status_q <= i_nic_phy_status;
+  end
+
+  always_ff @(posedge i_nic_tx_clk) begin
+    o_nic_tx_raw_data_q <= o_nic_tx_raw_data_d;
+    o_nic_tx_raw_valid_q <= o_nic_tx_raw_valid_d;
+  end
+
+  always_ff @(posedge i_nic_rx_clk) begin
+    i_nic_rx_raw_data_q <= i_nic_rx_raw_data;
+    i_nic_rx_raw_valid_q <= i_nic_rx_raw_valid;
+    i_nic_rx_signal_ok_q <= i_nic_rx_signal_ok;
+  end
+
+  assign o_uart_wr_en = o_uart_wr_en_q;
+  assign o_uart_wr_data = o_uart_wr_data_q;
+  assign o_uart_tx_clear = o_uart_tx_clear_q;
+  assign o_uart_rx_ready = o_uart_rx_ready_q;
+  assign o_uart_rx_clear = o_uart_rx_clear_q;
+  assign o_fifo0_wr_en = o_fifo0_wr_en_q;
+  assign o_fifo0_wr_data = o_fifo0_wr_data_q;
+  assign o_fifo0_rd_en = o_fifo0_rd_en_q;
+  assign o_fifo1_wr_en = o_fifo1_wr_en_q;
+  assign o_fifo1_wr_data = o_fifo1_wr_data_q;
+  assign o_fifo1_rd_en = o_fifo1_rd_en_q;
+  assign o_dtm_bscan_tdo_dtmcs = o_dtm_bscan_tdo_dtmcs_q;
+  assign o_dtm_bscan_tdo_dmi = o_dtm_bscan_tdo_dmi_q;
+  assign o_ddr_axi_awvalid = o_ddr_axi_awvalid_q;
+  assign o_ddr_axi_awid = o_ddr_axi_awid_q;
+  assign o_ddr_axi_awaddr = o_ddr_axi_awaddr_q;
+  assign o_ddr_axi_awlen = o_ddr_axi_awlen_q;
+  assign o_ddr_axi_awsize = o_ddr_axi_awsize_q;
+  assign o_ddr_axi_awburst = o_ddr_axi_awburst_q;
+  assign o_ddr_axi_wvalid = o_ddr_axi_wvalid_q;
+  assign o_ddr_axi_wdata = o_ddr_axi_wdata_q;
+  assign o_ddr_axi_wstrb = o_ddr_axi_wstrb_q;
+  assign o_ddr_axi_wlast = o_ddr_axi_wlast_q;
+  assign o_ddr_axi_bready = o_ddr_axi_bready_q;
+  assign o_ddr_axi_arvalid = o_ddr_axi_arvalid_q;
+  assign o_ddr_axi_arid = o_ddr_axi_arid_q;
+  assign o_ddr_axi_araddr = o_ddr_axi_araddr_q;
+  assign o_ddr_axi_arlen = o_ddr_axi_arlen_q;
+  assign o_ddr_axi_arsize = o_ddr_axi_arsize_q;
+  assign o_ddr_axi_arburst = o_ddr_axi_arburst_q;
+  assign o_ddr_axi_rready = o_ddr_axi_rready_q;
+  assign o_nic_tx_raw_data = o_nic_tx_raw_data_q;
+  assign o_nic_tx_raw_valid = o_nic_tx_raw_valid_q;
+  assign o_nic_phy_ctrl = o_nic_phy_ctrl_q;
+  assign o_nic_rx_block_lock = o_nic_rx_block_lock_q;
+  assign o_soc_rst = o_soc_rst_q;
+
+`ifdef OOC_POR
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_power_on_rst_q;
+  always_ff @(posedge i_free_clk) i_power_on_rst_q <= i_power_on_rst;
+`endif
+`ifdef OOC_DUAL_NIC
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_nic_1g_clk_ok_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [25:0] i_nic_1g_rx_raw_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_nic_1g_rx_raw_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_nic_1g_rx_signal_ok_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_nic_1g_cdr_lock_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_nic_1g_phy_diag_toggle_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [15:0] i_nic_1g_phy_diag_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_spi_miso_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_ddr_status_q;
+  logic [63:0] o_nic_1g_tx_raw_data_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] o_nic_1g_tx_raw_data_q;
+  logic o_nic_1g_tx_raw_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_nic_1g_tx_raw_valid_q;
+  logic o_nic_1g_phy_diag_ack_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_nic_1g_phy_diag_ack_q;
+  logic [3:1] o_nic_1g_phy_ctrl_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [3:1] o_nic_1g_phy_ctrl_q;
+  logic o_nic_1g_rx_block_lock_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_nic_1g_rx_block_lock_q;
+  logic o_spi_cs_n_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_spi_cs_n_q;
+  logic o_spi_sck_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_spi_sck_q;
+  logic o_spi_mosi_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_spi_mosi_q;
+  always_ff @(posedge i_pcs_clk) begin
+    i_nic_1g_clk_ok_q <= i_nic_1g_clk_ok;
+    i_nic_1g_rx_raw_data_q <= i_nic_1g_rx_raw_data;
+    i_nic_1g_rx_raw_valid_q <= i_nic_1g_rx_raw_valid;
+    i_nic_1g_rx_signal_ok_q <= i_nic_1g_rx_signal_ok;
+    o_nic_1g_tx_raw_data_q <= o_nic_1g_tx_raw_data_d;
+    o_nic_1g_tx_raw_valid_q <= o_nic_1g_tx_raw_valid_d;
+  end
+  always_ff @(posedge i_free_clk) begin
+    i_nic_1g_cdr_lock_q <= i_nic_1g_cdr_lock;
+  end
+  always_ff @(posedge i_clk_div4) begin
+    i_nic_1g_phy_diag_toggle_q <= i_nic_1g_phy_diag_toggle;
+    i_nic_1g_phy_diag_data_q <= i_nic_1g_phy_diag_data;
+  end
+  always_ff @(posedge i_clk) begin
+    i_spi_miso_q <= i_spi_miso;
+    i_ddr_status_q <= i_ddr_status;
+    o_nic_1g_phy_diag_ack_q <= o_nic_1g_phy_diag_ack_d;
+    o_nic_1g_phy_ctrl_q <= o_nic_1g_phy_ctrl_d;
+    o_nic_1g_rx_block_lock_q <= o_nic_1g_rx_block_lock_d;
+    o_spi_cs_n_q <= o_spi_cs_n_d;
+    o_spi_sck_q <= o_spi_sck_d;
+    o_spi_mosi_q <= o_spi_mosi_d;
+  end
+  assign o_nic_1g_tx_raw_data = o_nic_1g_tx_raw_data_q;
+  assign o_nic_1g_tx_raw_valid = o_nic_1g_tx_raw_valid_q;
+  assign o_nic_1g_phy_diag_ack = o_nic_1g_phy_diag_ack_q;
+  assign o_nic_1g_phy_ctrl = o_nic_1g_phy_ctrl_q;
+  assign o_nic_1g_rx_block_lock = o_nic_1g_rx_block_lock_q;
+  assign o_spi_cs_n = o_spi_cs_n_q;
+  assign o_spi_sck = o_spi_sck_q;
+  assign o_spi_mosi = o_spi_mosi_q;
+`endif
+  platform_top #(
+      .CACHE_NORMAL_MEMORY(1'b1),
+      .NORMAL_FETCH_LINES(256),
+      .ENABLE_CACHED_TIER(1),
+      .L0_CACHE_DEPTH(riscv_pkg::NormalLqL0Depth),
+      .EARLY_LOAD_WAKEUP(riscv_pkg::EarlyLoadWakeup),
+      .PREPARE_LOAD_WHILE_BUSY(riscv_pkg::PrepareLoadWhileBusy),
+      .LQ_PROBE_LAUNCH(1'b1),
+      .INT_RS_DEPTH(riscv_pkg::IntRsDepth),
+      .DECODED_QUEUE_DEPTH(riscv_pkg::DecodedQueueDepth),
+      .L1_CACHE_BYTES(131072),
+      .L1I_CACHE_BYTES(16384),
+      .L1D_WAYS(4),
+      .L1I_WAYS(4),
+      .L1D_NUM_MSHR(8),
+      .L2_CACHE_BYTES(2097152),
+      .L2_WAYS(4),
+      .L2_NUM_MSHR(8),
+      .L2_NUM_WB(2),
+      .L2_NUM_WAITERS(2),
+      .L2_PREFETCH(1),
+      .L2_PREFETCH_DISTANCE(8),
+      .L2_PREFETCH_INFLIGHT(N_PREFETCH),
+`ifdef OOC_HAS_VECTOR_PREFETCH
+      .L2_VECTOR_PREFETCH_INFLIGHT(V_FILL),
+      .L2_VECTOR_CROSS_PAGE(V_CROSS),
+`endif
+      .L2_LINE_BYTES(64),
+      .HOME_FAST_TAG_LAUNCH(1'b1),
+      .SIM_FAST_MAINT(0),
+      .PERF_COUNTERS(0),
+      .VECTOR(1'b1),
+      .VLEN(V_BITS),
+      .VECTOR_ADVERTISE(1'b1),
+      .MISALIGNED_HW(1'b1),
+      .MEMORY_LINK_STAGES(0),
+      .CACHED_BASE(32'h8000_0000),
+      .CACHED_SIZE_BYTES(riscv_pkg::DdrCapacityBytes),
+      .ASYNC_CPU_CLOCK(SeparateCpu),
+      .BOOT_ADDR(64'd0),
+      .MEM_SIZE_BYTES(262144),
+      .SIM_TIMER_SPEEDUP(1),
+      .USE_BEHAVIORAL_DDR(0),
+      .FETCH_VALID_FUZZ(0),
+      .ENABLE_HANG_TRIAGE(0),
+      .DEBUG_JTAG_TAP(0),
+`ifdef OOC_POR
+      .POWER_ON_RESET_ENABLE(1),
+`else
+      .POWER_ON_RESET_ENABLE(0),
+`endif
+      .CLK_FREQ_HZ(@CLK_FREQ_HZ@),
+      .MAC_CLOCKS_SHARED(1'b1),
+      .RAW_LOOPBACK(0),
+`ifdef OOC_DUAL_NIC
+      .ENABLE_1G_ETH(1),
+`else
+      .ENABLE_1G_ETH(0),
+`endif
+      .EXT_DMA_PORTS(0),
+      .EXT_DMA_ID_BITS(3),
+      .EXTERNAL_MAC(0),
+      .EXT_AXIL_WINDOW(0)
+  ) platform (
+      .i_clk(i_clk),
+      .i_cpu_clk(cpu_clock),
+      .i_clk_div4(i_clk_div4),
+      .i_rst(i_rst_q),
+`ifdef OOC_POR
+      .i_power_on_rst(i_power_on_rst_q),
+`else
+      .i_power_on_rst(1'b0),
+`endif
+      .i_instr_mem_en(i_instr_mem_en_q),
+      .i_instr_mem_we(i_instr_mem_we_q),
+      .i_instr_mem_addr({14'd0, i_instr_mem_addr_q}),
+      .i_instr_mem_wrdata(i_instr_mem_wrdata_q),
+      .o_uart_wr_en(o_uart_wr_en_d),
+      .o_uart_wr_data(o_uart_wr_data_d),
+      .o_uart_tx_clear(o_uart_tx_clear_d),
+      .i_uart_tx_ready(i_uart_tx_ready_q),
+      .i_uart_tx_empty(i_uart_tx_empty_q),
+      .i_uart_rx_data(i_uart_rx_data_q),
+      .i_uart_rx_break(i_uart_rx_break_q),
+      .i_uart_rx_valid(i_uart_rx_valid_q),
+      .o_uart_rx_ready(o_uart_rx_ready_d),
+      .o_uart_rx_clear(o_uart_rx_clear_d),
+      .o_fifo0_wr_en(o_fifo0_wr_en_d),
+      .o_fifo0_wr_data(o_fifo0_wr_data_d),
+      .i_fifo0_rd_data(i_fifo0_rd_data_q),
+      .i_fifo0_empty(i_fifo0_empty_q),
+      .o_fifo0_rd_en(o_fifo0_rd_en_d),
+      .o_fifo1_wr_en(o_fifo1_wr_en_d),
+      .o_fifo1_wr_data(o_fifo1_wr_data_d),
+      .i_fifo1_rd_data(i_fifo1_rd_data_q),
+      .i_fifo1_empty(i_fifo1_empty_q),
+      .o_fifo1_rd_en(o_fifo1_rd_en_d),
+      .i_external_interrupt(1'b0),
+      .i_ecc_present(i_ecc_present_q),
+      .i_ecc_poll(i_ecc_poll_q),
+      .i_ecc_ce_valid(i_ecc_ce_valid_q),
+      .i_ecc_ce_count(i_ecc_ce_count_q),
+      .i_ecc_ce_addr_valid(i_ecc_ce_addr_valid_q),
+      .i_ecc_ce_addr(i_ecc_ce_addr_q),
+      .i_ecc_ue_valid(i_ecc_ue_valid_q),
+      .i_ecc_ue_addr_valid(i_ecc_ue_addr_valid_q),
+      .i_ecc_ue_addr(i_ecc_ue_addr_q),
+      .i_jtag_tck(1'b0),
+      .i_jtag_tms(1'b0),
+      .i_jtag_tdi(1'b0),
+      .i_jtag_trst_n(1'b1),
+      .o_jtag_tdo(),
+      .i_dtm_bscan_tck(i_dtm_bscan_tck),
+      .i_dtm_bscan_tdi(i_dtm_bscan_tdi_q),
+      .i_dtm_bscan_tlr(i_dtm_bscan_tlr_q),
+      .i_dtm_bscan_capture(i_dtm_bscan_capture_q),
+      .i_dtm_bscan_shift(i_dtm_bscan_shift_q),
+      .i_dtm_bscan_update(i_dtm_bscan_update_q),
+      .i_dtm_bscan_sel_dtmcs(i_dtm_bscan_sel_dtmcs_q),
+      .i_dtm_bscan_sel_dmi(i_dtm_bscan_sel_dmi_q),
+      .o_dtm_bscan_tdo_dtmcs(o_dtm_bscan_tdo_dtmcs_d),
+      .o_dtm_bscan_tdo_dmi(o_dtm_bscan_tdo_dmi_d),
+      .i_ddr_axi_rst(i_ddr_axi_rst_q),
+      .o_ddr_axi_awvalid(o_ddr_axi_awvalid_d),
+      .i_ddr_axi_awready(i_ddr_axi_awready_q),
+      .o_ddr_axi_awid(o_ddr_axi_awid_d),
+      .o_ddr_axi_awaddr(o_ddr_axi_awaddr_d),
+      .o_ddr_axi_awlen(o_ddr_axi_awlen_d),
+      .o_ddr_axi_awsize(o_ddr_axi_awsize_d),
+      .o_ddr_axi_awburst(o_ddr_axi_awburst_d),
+      .o_ddr_axi_wvalid(o_ddr_axi_wvalid_d),
+      .i_ddr_axi_wready(i_ddr_axi_wready_q),
+      .o_ddr_axi_wdata(o_ddr_axi_wdata_d),
+      .o_ddr_axi_wstrb(o_ddr_axi_wstrb_d),
+      .o_ddr_axi_wlast(o_ddr_axi_wlast_d),
+      .i_ddr_axi_bvalid(i_ddr_axi_bvalid_q),
+      .o_ddr_axi_bready(o_ddr_axi_bready_d),
+      .i_ddr_axi_bid(i_ddr_axi_bid_q),
+      .i_ddr_axi_bresp(i_ddr_axi_bresp_q),
+      .o_ddr_axi_arvalid(o_ddr_axi_arvalid_d),
+      .i_ddr_axi_arready(i_ddr_axi_arready_q),
+      .o_ddr_axi_arid(o_ddr_axi_arid_d),
+      .o_ddr_axi_araddr(o_ddr_axi_araddr_d),
+      .o_ddr_axi_arlen(o_ddr_axi_arlen_d),
+      .o_ddr_axi_arsize(o_ddr_axi_arsize_d),
+      .o_ddr_axi_arburst(o_ddr_axi_arburst_d),
+      .i_ddr_axi_rvalid(i_ddr_axi_rvalid_q),
+      .o_ddr_axi_rready(o_ddr_axi_rready_d),
+      .i_ddr_axi_rid(i_ddr_axi_rid_q),
+      .i_ddr_axi_rdata(i_ddr_axi_rdata_q),
+      .i_ddr_axi_rresp(i_ddr_axi_rresp_q),
+      .i_ddr_axi_rlast(i_ddr_axi_rlast_q),
+      .i_nic_tx_clk(i_nic_tx_clk),
+      .i_nic_rx_clk(i_nic_rx_clk),
+      .i_nic_tx_clk_ok(i_nic_tx_clk_ok_q),
+      .i_nic_rx_clk_ok(i_nic_rx_clk_ok_q),
+      .o_nic_tx_raw_data(o_nic_tx_raw_data_d),
+      .o_nic_tx_raw_valid(o_nic_tx_raw_valid_d),
+      .i_nic_rx_raw_data(i_nic_rx_raw_data_q),
+      .i_nic_rx_raw_valid(i_nic_rx_raw_valid_q),
+      .i_nic_rx_signal_ok(i_nic_rx_signal_ok_q),
+      .i_nic_phy_status({2'b01, i_nic_phy_status_q[2:1], 1'b0}),
+      .o_nic_phy_ctrl(o_nic_phy_ctrl_d),
+      .o_nic_rx_block_lock(o_nic_rx_block_lock_d),
+`ifdef OOC_DUAL_NIC
+      .i_nic_1g_tx_clk(i_pcs_clk),
+      .i_nic_1g_rx_clk(i_pcs_clk),
+      .i_nic_1g_tx_clk_ok(i_nic_1g_clk_ok_q),
+      .i_nic_1g_rx_clk_ok(i_nic_1g_clk_ok_q),
+      .o_nic_1g_tx_raw_data(o_nic_1g_tx_raw_data_d),
+      .o_nic_1g_tx_raw_valid(o_nic_1g_tx_raw_valid_d),
+      .i_nic_1g_rx_raw_data({38'b0, i_nic_1g_rx_raw_data_q}),
+      .i_nic_1g_rx_raw_valid(i_nic_1g_rx_raw_valid_q),
+      .i_nic_1g_rx_signal_ok(i_nic_1g_rx_signal_ok_q),
+      .i_nic_1g_phy_status({!i_nic_1g_rx_raw_data_q[11], 1'b1, i_nic_1g_cdr_lock_q,
+                            i_nic_1g_clk_ok_q, 1'b1}),
+      .i_nic_1g_phy_diag({i_nic_1g_phy_diag_toggle_q, 16'b0, i_nic_1g_phy_diag_data_q}),
+      .o_nic_1g_phy_diag_ack(o_nic_1g_phy_diag_ack_d),
+      .o_nic_1g_phy_ctrl(o_nic_1g_phy_ctrl_d),
+      .o_nic_1g_rx_block_lock(o_nic_1g_rx_block_lock_d),
+      .o_spi_cs_n(o_spi_cs_n_d),
+      .o_spi_sck(o_spi_sck_d),
+      .o_spi_mosi(o_spi_mosi_d),
+      .i_spi_miso(i_spi_miso_q),
+      .i_ddr_status(i_ddr_status_q),
+`else
+      .i_nic_1g_tx_clk('0),
+      .i_nic_1g_rx_clk('0),
+      .i_nic_1g_tx_clk_ok('0),
+      .i_nic_1g_rx_clk_ok('0),
+      .o_nic_1g_tx_raw_data(),
+      .o_nic_1g_tx_raw_valid(),
+      .i_nic_1g_rx_raw_data('0),
+      .i_nic_1g_rx_raw_valid('0),
+      .i_nic_1g_rx_signal_ok('0),
+      .i_nic_1g_phy_status('0),
+      .i_nic_1g_phy_diag('0),
+      .o_nic_1g_phy_diag_ack(),
+      .o_nic_1g_phy_ctrl(),
+      .o_nic_1g_rx_block_lock(),
+      .o_spi_cs_n(),
+      .o_spi_sck(),
+      .o_spi_mosi(),
+      .i_spi_miso('0),
+      .i_ddr_status(2'b11),
+`endif
+      .o_soc_rst(o_soc_rst_d),
+      .i_ext_dma_awvalid('0),
+      .o_ext_dma_awready(),
+      .i_ext_dma_awid('0),
+      .i_ext_dma_awaddr('0),
+      .i_ext_dma_awlen('0),
+      .i_ext_dma_awsize('0),
+      .i_ext_dma_awburst('0),
+      .i_ext_dma_awlock('0),
+      .i_ext_dma_awcache('0),
+      .i_ext_dma_awprot('0),
+      .i_ext_dma_awqos('0),
+      .i_ext_dma_wvalid('0),
+      .o_ext_dma_wready(),
+      .i_ext_dma_wdata('0),
+      .i_ext_dma_wstrb('0),
+      .i_ext_dma_wlast('0),
+      .o_ext_dma_bvalid(),
+      .i_ext_dma_bready('0),
+      .o_ext_dma_bid(),
+      .o_ext_dma_bresp(),
+      .i_ext_dma_arvalid('0),
+      .o_ext_dma_arready(),
+      .i_ext_dma_arid('0),
+      .i_ext_dma_araddr('0),
+      .i_ext_dma_arlen('0),
+      .i_ext_dma_arsize('0),
+      .i_ext_dma_arburst('0),
+      .i_ext_dma_arlock('0),
+      .i_ext_dma_arcache('0),
+      .i_ext_dma_arprot('0),
+      .i_ext_dma_arqos('0),
+      .o_ext_dma_rvalid(),
+      .i_ext_dma_rready('0),
+      .o_ext_dma_rid(),
+      .o_ext_dma_rdata(),
+      .o_ext_dma_rresp(),
+      .o_ext_dma_rlast(),
+      .o_ext_mac_tx_tvalid(),
+      .i_ext_mac_tx_tready('0),
+      .o_ext_mac_tx_tdata(),
+      .o_ext_mac_tx_tkeep(),
+      .o_ext_mac_tx_tlast(),
+      .o_ext_mac_tx_tuser(),
+      .o_ext_mac_tx_csum(),
+      .i_ext_mac_rx_tvalid('0),
+      .o_ext_mac_rx_tready(),
+      .i_ext_mac_rx_tdata('0),
+      .i_ext_mac_rx_tkeep('0),
+      .i_ext_mac_rx_tlast('0),
+      .o_ext_mac_rst(),
+      .o_ext_mac_soft_rst(),
+      .o_ext_mac_restart(),
+      .i_ext_mac_ready('0),
+      .i_ext_mac_link('0),
+      .i_ext_mac_raw_loopback_en('0),
+      .o_ext_mac_loopback(),
+      .o_ext_mac_station_addr(),
+      .o_ext_mac_pause_ctrl(),
+      .o_ext_mac_pause_high_water(),
+      .o_ext_mac_pause_low_water(),
+      .o_ext_mac_pause_interval(),
+      .o_ext_mac_rx_fifo_limit(),
+      .o_ext_mac_rx_fifo_limit_wr(),
+      .i_ext_mac_rx_fifo_limit_busy('0),
+      .o_ext_mac_rx_desc_starved(),
+      .i_ext_mac_totals('0),
+      .o_ext_axil_awvalid(),
+      .i_ext_axil_awready('0),
+      .o_ext_axil_awaddr(),
+      .o_ext_axil_awprot(),
+      .o_ext_axil_wvalid(),
+      .i_ext_axil_wready('0),
+      .o_ext_axil_wdata(),
+      .o_ext_axil_wstrb(),
+      .i_ext_axil_bvalid('0),
+      .o_ext_axil_bready(),
+      .i_ext_axil_bresp('0),
+      .o_ext_axil_arvalid(),
+      .i_ext_axil_arready('0),
+      .o_ext_axil_araddr(),
+      .o_ext_axil_arprot(),
+      .i_ext_axil_rvalid('0),
+      .o_ext_axil_rready(),
+      .i_ext_axil_rdata('0),
+      .i_ext_axil_rresp('0)
+  );
+
+endmodule

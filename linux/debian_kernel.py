@@ -534,12 +534,38 @@ REQUIRED_IRQCHIP_CONFIG = (
     "CONFIG_RISCV_APLIC_MSI",
     "CONFIG_RISCV_IMSIC",
 )
-REQUIRED_ISA_CONFIG = ("CONFIG_RISCV_ISA_SUPM",)
-REQUIRED_KERNEL_CONFIG = (*REQUIRED_IRQCHIP_CONFIG, *REQUIRED_ISA_CONFIG)
+REQUIRED_ISA_CONFIG = (
+    "CONFIG_RISCV_ISA_SUPM",
+    "CONFIG_RISCV_ISA_V",
+    "CONFIG_RISCV_ISA_SVPBMT",
+    "CONFIG_RISCV_ISA_ZICBOM",
+    "CONFIG_RISCV_ISA_ZICBOZ",
+    "CONFIG_RISCV_ISA_SVNAPOT",
+    "CONFIG_RISCV_MISALIGNED",
+    "CONFIG_RISCV_PMU_SBI",
+)
+REQUIRED_DRIVER_CONFIG = (
+    "CONFIG_SERIAL_8250",
+    "CONFIG_SERIAL_OF_PLATFORM",
+    "CONFIG_POWER_RESET_SYSCON",
+    "CONFIG_PAGE_POOL",
+    "CONFIG_NET_DEVLINK",
+    "CONFIG_DEBUG_FS",
+)
+REQUIRED_SECURITY_CONFIG = (
+    "CONFIG_STRICT_DEVMEM",
+    "CONFIG_IO_STRICT_DEVMEM",
+)
+REQUIRED_KERNEL_CONFIG = (
+    *REQUIRED_IRQCHIP_CONFIG,
+    *REQUIRED_ISA_CONFIG,
+    *REQUIRED_DRIVER_CONFIG,
+    *REQUIRED_SECURITY_CONFIG,
+)
 
 
 def check_interrupt_config(root: Path) -> None:
-    """Require built-in drivers and ISA support expected by FROST's DT."""
+    """Require FROST's interrupt, ISA, driver and /dev/mem options to be built in."""
     config = required_files(root)["config"]
     settings = set(config.read_text().splitlines())
     missing = [name for name in REQUIRED_KERNEL_CONFIG if f"{name}=y" not in settings]

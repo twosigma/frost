@@ -20,7 +20,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import random
 import re
 import shlex
 import shutil
@@ -88,8 +87,6 @@ CACHE_FULL_TREES = ("hw", "asic/sram")
 CACHE_SUFFIX_TREES = ("boards", "verif", "tests/fixtures")
 _CACHE_SKIP_DIRS = frozenset({"sim_build", "__pycache__", ".git"})
 _RVV_DEFAULT_DDR_BYTES = 8 * 1024 * 1024
-_DDR_LATENCY_RANGE = (1, 160)
-_DDR_JITTER_CHOICES = (0, 3, 7, 15, 31)
 
 
 # tests/Makefile turns these environment variables into Verilator arguments:
@@ -192,15 +189,15 @@ def settings(top: str, env: Mapping[str, str]) -> dict[str, str]:
     if top in ("frost", "axi_behavioral_memory"):
         runtime = {arg.split("=")[0] for arg in ddr_timing_args(" ".join(arguments))}
         arguments = [arg for arg in arguments if arg.split("=")[0] not in runtime]
-    if top == "frost":
-        # The Makefile enables assertions for this top.
-        if all(
-            arg.startswith(("-G", "-D", "+define+"))
-            or arg.endswith((".sv", ".v", ".vlt"))
-            or arg == "--assert"
-            for arg in arguments
-        ):
-            arguments = [arg for arg in arguments if arg != "--assert"]
+    # Every top already has --assert. Preserve argument order when other
+    # options could consume a value or override the assertion setting.
+    if all(
+        arg.startswith(("-G", "-D", "+define+"))
+        or arg.endswith((".sv", ".v", ".vlt"))
+        or arg == "--assert"
+        for arg in arguments
+    ):
+        arguments = [arg for arg in arguments if arg != "--assert"]
     config = {
         name: env[name]
         for name in MAKEFILE_BUILD_VARIABLES
@@ -524,16 +521,6 @@ def receive(request: dict) -> None:
     (STORE / "selection.json").write_text(json.dumps(request))
 
 
-def _ddr_timing_for_seed(seed: str) -> dict[str, int]:
-    """Mirror test_run_cocotb.ddr_model_timing using only the standard library."""
-    generator = random.Random(seed)
-    return {
-        "DDR_MODEL_LATENCY": generator.randint(*_DDR_LATENCY_RANGE),
-        "DDR_MODEL_LATENCY_JITTER": generator.choice(_DDR_JITTER_CHOICES),
-        "DDR_MODEL_REORDER": generator.randint(0, 1),
-    }
-
-
 def _compiler_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """Return the C/C++ compiler flags checked by compile_command."""
     env_map = os.environ if env is None else env
@@ -645,8 +632,9 @@ def bundle_cache_key(
     if env_map.get("FROST_VERILATOR_THREADS", "").strip():
         payload["frost_verilator_threads"] = env_map["FROST_VERILATOR_THREADS"].strip()
     if any("vlen" in model for model in normalized):
-        seed = env_map.get("FROST_DDR_MODEL_SEED", "").strip()
-        rvv_env: dict[str, Any] = {
+        # Native RVV passes seeded timing at launch. An explicit latency
+        # still sets the native Makefile's elaboration default.
+        payload["rvv_env"] = {
             key: env_map[key]
             for key in (
                 "SIM_MEM_SIZE_BYTES",
@@ -659,9 +647,6 @@ def bundle_cache_key(
             )
             if key in env_map
         }
-        if seed:
-            rvv_env["ddr_timing"] = _ddr_timing_for_seed(seed)
-        payload["rvv_env"] = rvv_env
     digest = ci_reuse.canonical_digest(payload)
     safe_artifact = re.sub(r"[^A-Za-z0-9_.-]", "_", artifact)
     return f"{CACHE_SCHEMA}-{safe_artifact}-{digest[:32]}"

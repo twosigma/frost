@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[sdp_dist_ram_ram_odd_cover]": {
+    "seconds": 3.96,
+    "source": "local-sdp-dist-ram",
+    "memory_peak_bytes": 279404544
+  }
+}

@@ -540,7 +540,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `packet_parser/` | Parses a FIX message from the MMIO FIFOs, checks all 32 tags in order and the populated fields (including both order IDs, timestamps and prices), and reports parse time in cycles |
 | `pause_test/` | The cocotb entry requires profiling counters and checks zero fence-blocked cycles for `pause` and nonzero cycles for seven FENCE encodings. Standalone builds can skip the drain checks when profiling is disabled |
 | `pde_return_hazard/` | A return value computed from `s1` just before the epilogue restores `s1` (Linux `pde_subdir_find` shape) |
-| `perf_off_test/` | Core built without profiling counters: `mperf*` CSRs read zero and ignore writes, while `cycle` and `instret` count |
+| `perf_off_test/` | With profiling disabled, `misa.X` is clear and all `mperf*` CSRs read zero. `mperfsel` and `mperfctl` ignore writes. Writes to `mperfcount`, `mperfdata` and `mperfdatah` trap with the exact cause, PC and instruction bits. `cycle` and `instret` keep counting. |
 | `ssstateen_test/` | Smstateen/Ssstateen reset and WARL masks, M/S/U access with all CSR write forms, independent state gates, AIA selectors, absent H/high halves and denied-access side effects |
 | `imsic_csr_test/` | Smaia and Ssaia select legality, indirect registers, write-intent claims, virtual pending aliases, major-interrupt priority and per-access S/U privilege checks |
 | `imsic_msi_test/` | MSI stores in both byte orders, repeated claims with a refreshed lower identity, ignored access sizes, translated accesses, delivery masks, thresholds, WFI and trap claims |
