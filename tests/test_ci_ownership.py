@@ -37,6 +37,13 @@ from test_run_cocotb import TEST_REGISTRY
 # Configurations that stay local unless assigned to a dedicated manual job.
 # Enumerate bases and widths so new variants need an explicit owner.
 LOCAL = {
+    "Two explicit vector FP schedule configurations and injected lane/read faults": [
+        "vec_fp_random",
+        "vec_fp_roll_stall",
+        "vec_fp_refill_identity",
+        "vec_fp_roll_unit",
+        "vec_fp_transcript_v256",
+    ],
     "Directed CPU physical address limits and cross-tier fetch": [
         "cpu_top_fetch_dirty_span",
         "cpu_top_pmap_32",
