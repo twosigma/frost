@@ -37,6 +37,9 @@ from test_run_cocotb import TEST_REGISTRY
 # Configurations that stay local unless assigned to a dedicated manual job.
 # Enumerate bases and widths so new variants need an explicit owner.
 LOCAL = {
+    "Vector firmware emulation with a full OpenSBI boot": [
+        "opensbi_smoke_vector_v256",
+    ],
     "Directed CPU physical address limits and cross-tier fetch": [
         "cpu_top_fetch_dirty_span",
         "cpu_top_pmap_32",

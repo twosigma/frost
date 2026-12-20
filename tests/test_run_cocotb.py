@@ -3639,6 +3639,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "20000000"),),
     ),
+    "opensbi_smoke_vector_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="opensbi_smoke",
+        rerun_after_reset=False,
+        include_in_pytest=False,
+        description=(
+            "OpenSBI masked vector loads and stores to misaligned BRAM, "
+            "whole-register data and CSR preservation at VLEN=256"
+        ),
+        extra_env=(("COCOTB_MAX_CYCLES", "20000000"),),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256", "-GVECTOR_ADVERTISE=1"),
+    ),
     "opensbi_reset_cold": CocotbRunConfig(
         python_test_module="cocotb_tests.test_sbi_reset",
         hdl_toplevel_module="frost",
@@ -10420,6 +10433,8 @@ class CocotbRunner:
                 mem_config=self.mem_config,
                 clean_first=True,
                 simulation_memory=memory,
+                opensbi_vector=self.app_name == "opensbi_smoke"
+                and bool(self._expected_misa_v()),
             )
         finally:
             if previous_cflags is None:
