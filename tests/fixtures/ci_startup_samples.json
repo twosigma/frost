@@ -2655,7 +2655,8 @@
     "x3_frost_reset_div2",
     "x3_frost_reset_div3",
     "x3_frost_reset_div4",
-    "x3_nic_gty"
+    "x3_nic_gty",
+    "x3_wave1_combo"
    ],
    "ddr": []
   },
@@ -3223,7 +3224,8 @@
     "x3_frost_reset_div2",
     "x3_frost_reset_div3",
     "x3_frost_reset_div4",
-    "x3_nic_gty"
+    "x3_nic_gty",
+    "x3_wave1_combo"
    ],
    "ddr": []
   }

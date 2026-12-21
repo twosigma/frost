@@ -582,6 +582,7 @@
     "x3_frost_reset_div3": 40,
     "x3_frost_reset_div4": 40,
     "x3_nic_gty": 71,
+    "x3_wave1_combo": 2302,
     "load_queue_l0_defer": 35,
     "lq_l0_cache_128_defer": 29,
     "lq_l0_cache_512_defer": 27,
@@ -1275,6 +1276,33 @@
       },
       "projection_note": "Estimate full coverage using the ratio of covered to standard seconds for cpu_top_vector_store_routes. Round up after applying the allowance multiplier and use that bench's allowance as a minimum. Both reserve 10 GB to run alone.",
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "a3882ff072da3989468d5eb813cfe99085b85ee7",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds with four compiler jobs, one simulation thread and no compiler cache. Wall seconds include make clean, compilation and all three cases. The standard run uses default initialization. The random-start run uses FROST_RANDOM_START_SEED=50661477473-test-verilator-bram-Unit Tests H. Neither run enabled coverage. Reserve at least the covered cpu_top_vector_store_routes allowance for this vector cpu_top build. The container peak is the cumulative cgroup memory.peak. Per-run peaks sample memory.current every 50 ms.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/integration/test_x3_wave1_combo.py": "045e5635d245d9887c0cc5c66cdf51c3c717f31fea5ed25c7032cf37113bfabc"
+      },
+      "measured_seconds": {
+        "x3_wave1_combo": 176.509993
+      },
+      "standard_measured_seconds": {
+        "x3_wave1_combo": 176.509993
+      },
+      "container_memory_peak_bytes": {
+        "x3_wave1_combo": 5609218048
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "x3_wave1_combo": 5358354432
+      },
+      "random_start_measured_seconds": {
+        "x3_wave1_combo": 173.882296
+      },
+      "random_start_cgroup_memory_peak_bytes": {
+        "x3_wave1_combo": 5541359616
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1371,7 +1399,8 @@
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 9355
+    "Unit Tests H": 9355,
+    "Unit Tests I": 2902
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1426,7 +1455,8 @@
     "vcu118_nic_gty": 1600000000,
     "x3_cpu_clock_gty_div1": 1600000000,
     "x3_cpu_clock_gty_div2": 1600000000,
-    "x3_nic_gty": 1600000000
+    "x3_nic_gty": 1600000000,
+    "x3_wave1_combo": 10500000000
   },
   "memory_peak_measurements": {
     "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, dma_test_engine_axi, fetch_dir_4b, imsic_decode, instruction_type_decoder, jtag_tap, uart_tx, eth10g_pcs_rx, eth10g_pcs_tx, nic_desc_fetch, nic_pause_rx, nic_pause_tx, cdc_synchronizers_tb, generic_regfile, imem_sideband_scalar_bank_tb and sdp_dist_ram_init, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",

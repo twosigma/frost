@@ -517,7 +517,7 @@ def test_home_store_progress_has_one_covered_unit_owner(toggle: bool) -> None:
 
 @pytest.mark.parametrize("toggle", [False, True])
 def test_cache_sequence_owners(toggle: bool) -> None:
-    """Require one covered BRAM owner per cache suite in both modes."""
+    """Require one covered BRAM owner per cache integration suite in both modes."""
     hierarchy = (
         "test_cluster_prefetch_reorder",
         "test_maintenance_last_fill",
@@ -525,22 +525,33 @@ def test_cache_sequence_owners(toggle: bool) -> None:
         "test_dma_line_hold",
     )
     suites = {
-        "l0_cached_store_vector": ("cached_store_vector_order",),
-        "frost_cache_sequences_32": hierarchy,
-        "frost_cache_sequences_64": hierarchy,
+        "l0_cached_store_vector": ("Unit Tests H", ("cached_store_vector_order",)),
+        "frost_cache_sequences_32": ("Unit Tests H", hierarchy),
+        "frost_cache_sequences_64": ("Unit Tests H", hierarchy),
+        "x3_wave1_combo": (
+            "Unit Tests I",
+            (
+                "vector_read_l2_prefetch_training_and_age_rearm",
+                "vector_prefetch_ddr_top_aperture_clamp",
+                "combo_prefetch_dma_l0store_write_overlap_race",
+            ),
+        ),
         "cache_dma_peer": (
-            "test_dma_admit_inval_release_same_line",
-            "test_dma_atomic_windows",
-            "test_dma_late_reply",
+            "Unit Tests H",
+            (
+                "test_dma_admit_inval_release_same_line",
+                "test_dma_atomic_windows",
+                "test_dma_late_reply",
+            ),
         ),
     }
-    for name, cases in suites.items():
+    for name, (expected_shard, cases) in suites.items():
         owners = [
             (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
             for row in job_matrix(coverage_only=toggle)["include"]
             if name in registry_tests(row)
         ]
-        assert owners == [("bram", "Unit Tests H", ["bram"])], name
+        assert owners == [("bram", expected_shard, ["bram"])], name
         assert TEST_REGISTRY[name].required_cases == cases
 
 

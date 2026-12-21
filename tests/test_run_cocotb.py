@@ -6140,6 +6140,33 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_PREFETCH=0",
         ),
     ),
+    "x3_wave1_combo": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_x3_wave1_combo",
+        hdl_toplevel_module="cpu_top",
+        unit_shard="i",
+        description=(
+            "VLEN 256 streams train L2 prefetch across pages and up to the DDR limit, "
+            "then race coherent DMA and cache maintenance alongside L0 store updates "
+            "and overlapping L1D writes"
+        ),
+        required_cases=(
+            "vector_read_l2_prefetch_training_and_age_rearm",
+            "vector_prefetch_ddr_top_aperture_clamp",
+            "combo_prefetch_dma_l0store_write_overlap_race",
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GL2_PREFETCH=1",
+            "-GL2_LINE_BYTES=64",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GMISALIGNED_HW=1",
+            "-GSIM_FAST_MAINT=1",
+        ),
+    ),
     "coherent_stream_order": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_coherent_stream_order",
         hdl_toplevel_module="tomasulo_coherent_cut_test_harness",
@@ -10184,7 +10211,7 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in jobs A through H.
+# CI runs the unit benches in jobs A through I.
 # A registry entry can select a job with unit_shard. The sets below assign
 # B through E for other benches, and the remaining benches run in A. The fast
 # shard check uses fixtures/ci_unit_budgets.json to keep each plan below 288
