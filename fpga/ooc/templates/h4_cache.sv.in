@@ -12,7 +12,7 @@ module h4_cache #(
     input logic i_rst,
     input logic i_rst_next,
     input logic i_axi_rst,
-    input riscv_pkg::interrupt_t i_interrupts,
+    input logic [$bits(riscv_pkg::interrupt_t)-1:0] i_interrupts,
     input logic i_seip,
     input logic i_msi_valid,
     input logic i_msi_level,
@@ -99,7 +99,7 @@ module h4_cache #(
   (* dont_touch = "true", shreg_extract = "no" *) logic i_rst_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_rst_next_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_axi_rst_q;
-  (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::interrupt_t i_interrupts_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::interrupt_t)-1:0] i_interrupts_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_seip_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_msi_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_msi_level_q;

@@ -3135,6 +3135,14 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "vec_head_mmu_pm.sby",
+        "Head vector translation under pointer masking with PMLEN 7 and 16, translated and "
+        "Bare: every walk request, reported fault address and uncached request address is the "
+        "pm_tval transform of an element address of a tagged unit-stride, strided or "
+        "fault-only-first load",
+        tasks=("pm_span_bmc", "pm_span_cover"),
+    ),
+    FormalTarget(
         "vec_ordered_add.sby",
         "FP32 and FP64 ordered add results, flags and valid schedule against the reference "
         "vector FMA add operation, with arbitrary operands, legal rounding modes and reset",
@@ -8094,6 +8102,18 @@ SBY_TASKS = [
         "reuse_rules_prove",
         "Head translation reuse rules from arbitrary state: checked takes, both-page restart, "
         "matched fills and invalidation drops, depth 2.",
+    ),
+    (
+        "pm_span_bmc",
+        "Head translation under pointer masking with free interrupt arming and service timing: "
+        "every reported fault address, walk request and uncached address is the pm_tval "
+        "transform of an element address, 20 frames.",
+    ),
+    (
+        "pm_span_cover",
+        "Head translation reachability under pointer masking: first-page and second-page faults "
+        "at each length, a second-page walk, uncached requests with and without translation, "
+        "and run-path faults and uncached requests, 28 frames.",
     ),
     ("mask_ff_bmc", "Fault-only-first with symbolic boundary mask bits."),
     ("mask_stride_bmc", "Stride two with symbolic boundary mask bits."),

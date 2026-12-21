@@ -34,7 +34,7 @@ from ci_required import GROUPS, NEGATIVE_PROBES
 from ci_sim_plan import config_for, plan, registry_tests
 from ci_verilator import job_matrix
 from test_axi_checker_negative import SUITES as AXI_MONITOR_SUITES
-from test_run_cocotb import TEST_REGISTRY
+from test_run_cocotb import TEST_REGISTRY, CocotbRunner
 from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config
 
 
@@ -73,9 +73,12 @@ LOCAL_GROUPS = {
     "Directed X3 cached-memory profile checks with coherent DMA": [
         "rva23_cached_memory"
     ],
-    "Every DMA delay and vector order for L0-updating cached stores": [
+    "Physical-edge code publication, block ownership and the external-DDR alias and DMA engine leg": [
+        "rva23_parcel_edges",
+        "rva23_alias_device",
+    ],
+    "Full DMA delay and byte strobe sweep for L0-updating cached stores": [
         "l0_cached_store_race",
-        "l0_cached_store_vector",
     ],
     "Direct platform benches drive custom DMA and DDR responses outside the firmware checks": [
         "test_x3_ue_each_ddr_read",
@@ -127,11 +130,9 @@ LOCAL_GROUPS = {
             vtype_handoff""".split()
         for width in (128, 512)
     ],
-    "Draft packed dot instructions with default and disabled decode": [
+    "Draft packed dot instructions at VLEN 128 and 512": [
         "vec_dot4_v128",
-        "vec_dot4_v256",
         "vec_dot4_v512",
-        "vec_dot4_disabled_v256",
     ],
     "Vector bring-up, performance and unsplit crypto cases": [
         "vec_crypto_exec_test_v512",
@@ -161,6 +162,9 @@ LOCAL_GROUPS = {
     "CPU vector store retry needs a VLEN 512 build for each memory link depth": [
         "cpu_top_vector_store_retry",
         "cpu_top_vector_store_retry_link1",
+    ],
+    "The pointer-masking program needs a separate VLEN 256 build to run its vector accesses": [
+        "pm_test_v256",
     ],
 }
 LOCAL_ONLY = {key: reason for reason, keys in LOCAL_GROUPS.items() for key in keys}
@@ -446,6 +450,37 @@ def test_debug_program_buffer_uses_one_job_local_model(toggle: bool) -> None:
 
 
 @pytest.mark.parametrize("toggle", [False, True])
+def test_control_hazard_storm_owner(toggle: bool) -> None:
+    """Run all three control hazards together in one covered BRAM job."""
+    name = "control_hazard_storm"
+    owners = [
+        (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        if name in registry_tests(row)
+    ]
+    assert owners == [("bram", "Unit Tests F", ["bram"])]
+    config = TEST_REGISTRY[name]
+    assert config.hdl_toplevel_module == "cpu_top"
+    assert config.required_cases == (
+        "stimecmp_refresh_with_wbuf_lcofi_and_vec_fp_drain",
+        "partial_branch_flush_every_ov_state_q",
+        "ma_engine_s_order_stall_under_irq_and_flush",
+    )
+    assert {
+        "--assert",
+        "-GVECTOR=1",
+        "-GVLEN=256",
+        "-GMISALIGNED_HW=1",
+        "-GENABLE_COHERENCE=1",
+        "-GENABLE_CACHED_TIER=1",
+        "-GCACHE_NORMAL_MEMORY=1",
+        "-GSIM_FAST_MAINT=1",
+        "-GL2_PREFETCH=0",
+        "-GPERF_COUNTERS=1",
+    } <= set(config.verilator_extra_args)
+
+
+@pytest.mark.parametrize("toggle", [False, True])
 def test_misaligned_exception_owners(toggle: bool) -> None:
     """Exercise both hardware assist settings once in the covered BRAM job."""
     cases = {"cpu_top_misaligned_no_assist": 0, "cpu_top_misaligned_assist": 1}
@@ -460,6 +495,48 @@ def test_misaligned_exception_owners(toggle: bool) -> None:
     ]
     for name, assist in cases.items():
         assert f"-GMISALIGNED_HW={assist}" in TEST_REGISTRY[name].verilator_extra_args
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_dot4_program_owners(toggle: bool) -> None:
+    """Run both dot builds once on the BRAM axis, including toggle coverage."""
+    shard = (
+        "Real Programs (Vector programs, arithmetic and crypto)"
+        if toggle
+        else "Real Programs (Vector programs)"
+    )
+    programs = {"vec_dot4_v256", "vec_dot4_disabled_v256"}
+    owners = [
+        (name, row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        for name in registry_tests(row)
+        if name in programs
+    ]
+    assert sorted(owners) == [
+        (name, "bram", shard, ["bram"]) for name in sorted(programs)
+    ]
+
+
+@pytest.mark.parametrize(
+    "name, memory, disabled",
+    [("vec_dot4_v256", "ddr", 0), ("vec_dot4_disabled_v256", "bram", 1)],
+)
+def test_dot4_program_build(
+    monkeypatch: pytest.MonkeyPatch, name: str, memory: str, disabled: int
+) -> None:
+    """Match each program's layout and trap expectations to its simulator."""
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "bram")
+    runner = CocotbRunner.for_test(name)
+    try:
+        assert runner.app_name == "vec_dot4_test"
+        assert runner.mem_config == memory
+        assert os.environ["EXTRA_CFLAGS"] == f"-DDOT_DISABLED={disabled}"
+    finally:
+        runner.restore_environment()
+    expected = config_for(TEST_REGISTRY["vec_arith_test_v256"], {})
+    if disabled:
+        expected["FROST_VERILATOR_EXTRA_ARGS"] += " -DFROST_VECTOR_DOT4=0"
+    assert config_for(TEST_REGISTRY[name], {}) == expected
 
 
 @pytest.mark.parametrize("toggle", [False, True])
@@ -479,7 +556,7 @@ def test_home_store_progress_has_one_covered_unit_owner(toggle: bool) -> None:
 
 @pytest.mark.parametrize("toggle", [False, True])
 def test_cache_sequence_owners(toggle: bool) -> None:
-    """Require one covered BRAM owner per sequencer suite in both modes."""
+    """Require one covered BRAM owner per cache integration suite in both modes."""
     hierarchy = (
         "test_cluster_prefetch_reorder",
         "test_maintenance_last_fill",
@@ -487,21 +564,33 @@ def test_cache_sequence_owners(toggle: bool) -> None:
         "test_dma_line_hold",
     )
     suites = {
-        "frost_cache_sequences_32": hierarchy,
-        "frost_cache_sequences_64": hierarchy,
+        "l0_cached_store_vector": ("Unit Tests H", ("cached_store_vector_order",)),
+        "frost_cache_sequences_32": ("Unit Tests H", hierarchy),
+        "frost_cache_sequences_64": ("Unit Tests H", hierarchy),
+        "x3_wave1_combo": (
+            "Unit Tests I",
+            (
+                "vector_read_l2_prefetch_training_and_age_rearm",
+                "vector_prefetch_ddr_top_aperture_clamp",
+                "combo_prefetch_dma_l0store_write_overlap_race",
+            ),
+        ),
         "cache_dma_peer": (
-            "test_dma_admit_inval_release_same_line",
-            "test_dma_atomic_windows",
-            "test_dma_late_reply",
+            "Unit Tests H",
+            (
+                "test_dma_admit_inval_release_same_line",
+                "test_dma_atomic_windows",
+                "test_dma_late_reply",
+            ),
         ),
     }
-    for name, cases in suites.items():
+    for name, (expected_shard, cases) in suites.items():
         owners = [
             (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
             for row in job_matrix(coverage_only=toggle)["include"]
             if name in registry_tests(row)
         ]
-        assert owners == [("bram", "Unit Tests H", ["bram"])], name
+        assert owners == [("bram", expected_shard, ["bram"])], name
         assert TEST_REGISTRY[name].required_cases == cases
 
 

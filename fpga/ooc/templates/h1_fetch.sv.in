@@ -27,7 +27,7 @@ module h1_fetch #(
     input logic i_active,
     input logic i_priv_u,
     input logic i_tlb_invalidate,
-    input riscv_pkg::tlb_flush_t i_tlb_flush,
+    input logic [$bits(riscv_pkg::tlb_flush_t)-1:0] i_tlb_flush,
     input logic [riscv_pkg::AsidBits-1:0] i_asid,
     input logic i_full_flush,
     output logic o_pa_valid,
@@ -41,7 +41,7 @@ module h1_fetch #(
     input logic i_walk_req_ready,
     output logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn,
     input logic i_walk_resp_valid,
-    input riscv_pkg::ptw_resp_t i_walk_resp,
+    input logic [$bits(riscv_pkg::ptw_resp_t)-1:0] i_walk_resp,
     output logic [7:0] o_u_pc_metadata_by_parity,
     output logic [3:0] o_u_pc_pairability_by_parity,
     output logic [1:0] o_u_slot2_start_valid_lo_by_parity,
@@ -112,7 +112,7 @@ module h1_fetch #(
   (* dont_touch = "true", shreg_extract = "no" *) logic i_active_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_priv_u_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_tlb_invalidate_q;
-  (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::tlb_flush_t i_tlb_flush_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::tlb_flush_t)-1:0] i_tlb_flush_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::AsidBits-1:0] i_asid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_full_flush_q;
   logic o_pa_valid_d;
@@ -135,7 +135,7 @@ module h1_fetch #(
   logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_walk_resp_valid_q;
-  (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::ptw_resp_t i_walk_resp_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::ptw_resp_t)-1:0] i_walk_resp_q;
   logic [7:0] o_u_pc_metadata_by_parity_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [7:0] o_u_pc_metadata_by_parity_q;
   logic [3:0] o_u_pc_pairability_by_parity_d;

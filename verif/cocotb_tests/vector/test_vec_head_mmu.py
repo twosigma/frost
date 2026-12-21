@@ -277,6 +277,7 @@ async def _strided_case(
     mask: int | None = None,
     fault_vpn: int | None = None,
     pm_mode: int = 0,
+    eff_priv_u: int = 0,
     indices: list[int] | None = None,
     ieew_log2: int = 0,
     ordered: int = 0,
@@ -424,7 +425,7 @@ async def _strided_case(
         rf_read_data=0,
         vrf_read_data=((1 << vlen) - 1) if mask is None else mask,
         translate=1,
-        eff_priv_u=0,
+        eff_priv_u=eff_priv_u,
         sum=0,
         mxr=0,
         pm_mode=pm_mode,
@@ -460,7 +461,13 @@ async def _strided_case(
     def leaf(vpn: int) -> dict[str, int]:
         if leaf_of is not None:
             return dict(leaf_of(vpn))
-        return {"ppn": _ppn_of(vpn), "perm_r": 1, "perm_w": 1, "perm_d": 1}
+        return {
+            "ppn": _ppn_of(vpn),
+            "perm_r": 1,
+            "perm_w": 1,
+            "perm_d": 1,
+            "perm_u": eff_priv_u,
+        }
 
     def frame(vpn: int) -> int:
         return _frame(leaf(vpn), vpn)
@@ -640,6 +647,7 @@ async def _strided_case(
                     hex(int(dut.fault_tval_q.value)),
                     hex(fault[1]),
                 )
+                assert pkt["value"] == fault[1], (hex(pkt["value"]), hex(fault[1]))
         if completion is not None and cycle == completion + 3 and fault is None:
             commit_at = cycle + 2
         if int(dut.i_commit_valid.value):
@@ -1196,6 +1204,7 @@ async def _uncached_case(
     eff_priv_u: int = 0,
     sum_enabled: int = 0,
     mxr: int = 0,
+    pm_mode: int = 0,
     bus_err_beat: int | None = None,
     port_ready_mod: int = 1,
     irq_at_beat: int | None = None,
@@ -1247,7 +1256,7 @@ async def _uncached_case(
         eff_priv_u=eff_priv_u,
         sum=sum_enabled,
         mxr=mxr,
-        pm_mode=0,
+        pm_mode=pm_mode,
         tlb_invalidate=0,
         walk_req_ready=1,
         walk_resp_valid=0,
@@ -1267,6 +1276,9 @@ async def _uncached_case(
 
     unc_beats: list[dict[str, int]] = []
     cached_descs: list[dict[str, int]] = []
+    desc_ppn1: list[int] = []
+    vmt_segs: list[tuple[int, int]] = []
+    walks: list[int] = []
     vrf_writes: list[dict[str, int]] = []
     events: list[str] = []
     grant_stalls = 0
@@ -1344,7 +1356,13 @@ async def _uncached_case(
             vpn = walk_resp_at[1]
             info = (page_map or {}).get(
                 vpn,
-                {"ppn": 0x83000 + (vpn & 0xFFF), "perm_r": 1, "perm_w": 1, "perm_d": 1},
+                {
+                    "ppn": 0x83000 + (vpn & 0xFFF),
+                    "perm_r": 1,
+                    "perm_w": 1,
+                    "perm_d": 1,
+                    "perm_u": eff_priv_u,
+                },
             )
             fields = {
                 "vpn": vpn,
@@ -1384,8 +1402,12 @@ async def _uncached_case(
         if int(dut.o_walk_req_valid.value):
             assert walk_resp_at is None
             walk_resp_at = (cycle + 2, int(dut.o_walk_vpn.value))
+            walks.append(int(dut.o_walk_vpn.value))
         if int(dut.o_vmt_range_valid.value):
             vmt_range_writes += 1
+            vmt_segs.append(
+                (int(dut.o_vmt_range_seg0.value), int(dut.o_vmt_range_seg1.value))
+            )
         if int(dut.o_vmem_vs_dirty.value):
             dirty += 1
         shield = bool(int(dut.o_vmem_head_shield.value))
@@ -1412,6 +1434,7 @@ async def _uncached_case(
                     "mask": int(dut.o_desc_active_mask.value),
                 }
             )
+            desc_ppn1.append(int(dut.o_desc_ppn1.value))
             vmu_done_at = cycle + 3
 
         if int(dut.o_unc_req_valid.value):
@@ -1517,6 +1540,9 @@ async def _uncached_case(
     return {
         "unc_beats": unc_beats,
         "cached_descs": cached_descs,
+        "desc_ppn1": desc_ppn1,
+        "vmt_segs": vmt_segs,
+        "walks": walks,
         "vrf_writes": vrf_writes,
         "events": events,
         "grant_stalls": grant_stalls,
@@ -2241,3 +2267,529 @@ async def test_reuse_invalidation_races(dut: Any) -> None:
                 invalidate_when=when,
             )
             assert seen, f"race {name} never occurred"
+
+
+# Ssnpm pointer masking: pm_mode 2 ignores the top 7 address bits (PMLEN 7) and
+# pm_mode 3 the top 16. The bench tags every pointer in those bits, so a head
+# that used an unmasked address would translate, classify or report the tag.
+PM_TAGS = {2: (7, 0x5A), 3: (16, 0xBEEF)}
+M64 = (1 << 64) - 1
+VPN_MASK = (1 << 27) - 1
+VLE32 = (1 << 25) | (10 << 15) | (6 << 12) | (8 << 7) | 0x07
+VSE32 = VLE32 | 0x20
+VLE32FF = VLE32 | (0x10 << 20)
+VLSE32 = VLE32 | (2 << 26) | (11 << 20)
+VLSEG3E32 = VLE32 | (2 << 29)
+
+
+def _tagged(address: int, pm_mode: int) -> int:
+    """Return address with pm_mode's tag in the top PMLEN bits; kept bits stay."""
+    pmlen, tag = PM_TAGS[pm_mode]
+    return (tag << (64 - pmlen)) | (address & ((1 << (64 - pmlen)) - 1))
+
+
+def _seg_fields(dut: Any, seg: int) -> tuple[int, int, int, int]:
+    """Split a packed vmt_seg_t into (valid, ppn, first sector, last sector)."""
+    width = len(dut.o_vmt_range_seg0)
+    return (
+        seg >> (width - 1),
+        (seg >> 14) & ((1 << (width - 15)) - 1),
+        (seg >> 7) & 0x7F,
+        seg & 0x7F,
+    )
+
+
+async def _span_case(
+    dut: Any,
+    name: str,
+    *,
+    pm_mode: int,
+    store: int,
+    translate: int,
+    raw: int,
+    leaves: dict[int, dict[str, int]] | None = None,
+    walks: list[int],
+    exc: tuple[str, int, int] | None,
+    descs: list[tuple[int, int, int, int]],
+    ppn1: int | None = None,
+    segs: list[tuple[int, int | None]],
+) -> None:
+    """Run a tagged vle32.v or vse32.v in U mode and check every translated output.
+
+    raw is the untagged address whose kept bits the tag leaves in place. exc is
+    None or (kind, xtval, vstart) with kind page or access; descs lists the
+    launched (first, last, ppn0, offset); segs lists the VMT ranges written as
+    (segment 0 ppn, segment 1 ppn or None for an unused second segment).
+    """
+    ptr = _tagged(raw, pm_mode)
+    res = await _uncached_case(
+        dut,
+        insn=VSE32 if store else VLE32,
+        base=ptr,
+        vl=4,
+        eew_log2=2,
+        store=store,
+        translate=translate,
+        eff_priv_u=1,
+        pm_mode=pm_mode,
+        page_map=leaves,
+    )
+    where = (name, pm_mode, store, hex(ptr))
+    assert res["walks"] == walks, (where, [hex(w) for w in res["walks"]])
+    if exc is None:
+        assert res["exc"] is None, (where, res["exc"])
+    else:
+        kind, tval, vstart = exc
+        cause = {"page": 13, "access": 5}[kind] + 2 * store
+        assert res["exc"] == (cause, tval, 1, vstart), (
+            where,
+            res["exc"],
+            (cause, hex(tval), 1, vstart),
+        )
+    got = [(d["first"], d["last"], d["ppn0"], d["off"]) for d in res["cached_descs"]]
+    assert got == descs, (where, got, descs)
+    if ppn1 is not None:
+        assert res["desc_ppn1"] == [ppn1], (where, res["desc_ppn1"], ppn1)
+    assert len(res["vmt_segs"]) == len(segs), (where, res["vmt_segs"])
+    for (seg0, seg1), (want0, want1) in zip(res["vmt_segs"], segs, strict=True):
+        f0, f1 = _seg_fields(dut, seg0), _seg_fields(dut, seg1)
+        assert f0[0] == 1 and f0[1] == want0, (where, f0, hex(want0))
+        assert f1[0] == int(want1 is not None), (where, f1)
+        if want1 is not None:
+            assert f1[1] == want1 and f1[2] == 0, (where, f1, hex(want1))
+    assert not res["unc_beats"] and not res["vrf_writes"], where
+
+
+@cocotb.test()
+async def test_unit_stride_pm_span_and_straddle(dut: Any) -> None:
+    """Tagged U-mode unit-stride spans split, translate and fault at masked addresses."""
+    for pm_mode, (pmlen, _) in PM_TAGS.items():
+        sign = 1 << (63 - pmlen)
+        for store in (0, 1):
+            # Sv39, both halves: the kept sign bit extends over the tag, so
+            # the low-half and upper-half pointers reach the same pages.
+            for half, va in (("lo", 0x400000), ("up", 0xFFFFFFFFC0400000)):
+                a = (va >> 12) & VPN_MASK
+                b = (a + 1) & VPN_MASK
+                invalid = {"fault_kind": 2, "perm_u": 1}
+                supervisor = {"ppn": _ppn_of(b), "perm_u": 0}
+                assert _pm_transform(_tagged(va + 0xFF4, pm_mode), pm_mode, 1) == (
+                    va + 0xFF4
+                ), "tag strip"
+                common: dict[str, Any] = {
+                    "pm_mode": pm_mode,
+                    "store": store,
+                    "translate": 1,
+                }
+                # (a) One page: translated through the masked page number.
+                await _span_case(
+                    dut,
+                    f"{half} single page",
+                    **common,
+                    raw=va + 0x100,
+                    walks=[a],
+                    exc=None,
+                    descs=[(0, 3, _ppn_of(a), 0x100)],
+                    segs=[(_ppn_of(a), None)],
+                )
+                # (b) Two pages and both succeed: both frames reach the
+                # descriptor and both VMT segments.
+                await _span_case(
+                    dut,
+                    f"{half} straddle",
+                    **common,
+                    raw=va + 0xFF4,
+                    walks=[a, b],
+                    exc=None,
+                    descs=[(0, 3, _ppn_of(a), 0xFF4)],
+                    ppn1=_ppn_of(b),
+                    segs=[(_ppn_of(a), _ppn_of(b))],
+                )
+                # Page 0 succeeds and page 1 faults on element 3: elements
+                # 0..2 launch alone and xtval is the masked element address.
+                await _span_case(
+                    dut,
+                    f"{half} page 1 invalid",
+                    **common,
+                    raw=va + 0xFF4,
+                    leaves={b: invalid},
+                    walks=[a, b],
+                    exc=("page", va + 0x1000, 3),
+                    descs=[(0, 2, _ppn_of(a), 0xFF4)],
+                    segs=[(_ppn_of(a), None)],
+                )
+                # Element 1 straddles the boundary: xtval is the page base.
+                await _span_case(
+                    dut,
+                    f"{half} page 1 supervisor-only, straddling element",
+                    **common,
+                    raw=va + 0xFFA,
+                    leaves={b: supervisor},
+                    walks=[a, b],
+                    exc=("page", va + 0x1000, 1),
+                    descs=[(0, 0, _ppn_of(a), 0xFFA)],
+                    segs=[(_ppn_of(a), None)],
+                )
+                if store:
+                    continue
+                # No element is wholly on page 0: no partial launch, and
+                # the first page-1 element is the one that straddles.
+                await _span_case(
+                    dut,
+                    f"{half} page 1 invalid, no partial",
+                    **common,
+                    raw=va + 0xFFE,
+                    leaves={b: invalid},
+                    walks=[a, b],
+                    exc=("page", va + 0x1000, 0),
+                    descs=[],
+                    segs=[],
+                )
+                await _span_case(
+                    dut,
+                    f"{half} page 0 invalid",
+                    **common,
+                    raw=va + 0xFF4,
+                    leaves={a: invalid},
+                    walks=[a],
+                    exc=("page", va + 0xFF4, 0),
+                    descs=[],
+                    segs=[],
+                )
+            # (c) Pointers whose unmasked bits are not a canonical Sv39 address
+            # fault with the transformed address, before any walk.
+            nonc = [
+                ("bit 41", 1 << 41),
+                ("kept sign bit", sign),
+                ("bits 47:39", 0x1FF << 39),
+            ]
+            if pm_mode == 2:
+                nonc.append(("bits 56:48", 0x1FF << 48))
+            for label, bits in nonc[:1] if store else nonc:
+                raw = bits | 0x400100
+                want = _pm_transform(_tagged(raw, pm_mode), pm_mode, 1)
+                await _span_case(
+                    dut,
+                    f"non-canonical {label}",
+                    pm_mode=pm_mode,
+                    store=store,
+                    translate=1,
+                    raw=raw,
+                    walks=[],
+                    exc=("page", want, 0),
+                    descs=[],
+                    segs=[],
+                )
+            if store:
+                continue
+            # Bare: no translation; the tag is zero-extended away and the
+            # masked address picks cached DDR or a fault.
+            common = {
+                "pm_mode": pm_mode,
+                "store": store,
+                "translate": 0,
+                "walks": [],
+            }
+            await _span_case(
+                dut,
+                "bare single page",
+                **common,
+                raw=0x83000100,
+                exc=None,
+                descs=[(0, 3, 0x83000, 0x100)],
+                segs=[(0x83000, None)],
+            )
+            await _span_case(
+                dut,
+                "bare straddle",
+                **common,
+                raw=0x83000FF4,
+                exc=None,
+                descs=[(0, 3, 0x83000, 0xFF4)],
+                ppn1=0x83001,
+                segs=[(0x83000, 0x83001)],
+            )
+            await _span_case(
+                dut,
+                "bare page 1 beyond DDR",
+                **common,
+                raw=0xBFFFFFF4,
+                exc=("access", 0xC0000000, 3),
+                descs=[(0, 2, 0xBFFFF, 0xFF4)],
+                segs=[(0xBFFFF, None)],
+            )
+            # The kept top bit is a zero here, not a sign: xtval keeps it
+            # as bit 63-PMLEN with zeros above.
+            await _span_case(
+                dut,
+                "bare zero extension",
+                **common,
+                raw=sign | 0x83000100,
+                exc=("access", sign | 0x83000100, 0),
+                descs=[],
+                segs=[],
+            )
+
+
+@cocotb.test()
+async def test_ff_trim_with_pointer_masking(dut: Any) -> None:
+    """Tagged fault-only-first loads trim vl at, or trap on, the masked address."""
+    for pm_mode, (pmlen, _) in PM_TAGS.items():
+        sign = 1 << (63 - pmlen)
+        for half, va in (("lo", 0x401FF6), ("up", 0xFFFFFFFFC0401FF6)):
+            nxt = ((va >> 12) + 1) & VPN_MASK
+            common: dict[str, Any] = {"store": 0, "eew_log2": 2, "vl": 4, "ff": True}
+            common |= {"pm_mode": pm_mode, "eff_priv_u": 1, "fault_vpn": nxt}
+            # Element 2 straddles into the faulting page: elements 0 and 1
+            # run at their masked addresses and vl becomes 2 without a trap.
+            await _strided_case(dut, base=_tagged(va, pm_mode), **common)
+            # Element 0 faults on its own page: a precise exception whose
+            # xtval is the masked element address (sign-extended in the upper
+            # half), not the tagged pointer.
+            await _strided_case(
+                dut, base=_tagged((va & ~0xFFF) + 0x1010, pm_mode), **common
+            )
+        # Element 2 is the first with a noncanonical masked address: the
+        # trim needs no walker fault.
+        await _strided_case(
+            dut,
+            store=0,
+            eew_log2=2,
+            base=_tagged(0x3FFFFFFFF8, pm_mode),
+            vl=4,
+            ff=True,
+            pm_mode=pm_mode,
+            eff_priv_u=1,
+        )
+        # Bare: elements 0 and 1 are the last words of cached DDR and element
+        # 2 starts beyond it, so the sector launches for 0..1 and vl becomes 2.
+        res = await _uncached_case(
+            dut,
+            insn=VLE32FF,
+            base=_tagged(0xBFFFFFF8, pm_mode),
+            vl=4,
+            eew_log2=2,
+            store=0,
+            eff_priv_u=1,
+            pm_mode=pm_mode,
+        )
+        spans = [(d["first"], d["last"], d["ppn0"]) for d in res["cached_descs"]]
+        assert res["exc"] is None and res["vl_trim"] == 2, (pm_mode, res["exc"])
+        assert spans == [(0, 1, 0xBFFFF)] and not res["unc_beats"], (pm_mode, spans)
+        # Bare element 0: beyond DDR, and a kept top bit that zero-extends.
+        for raw in (0xC0000010, sign | 0x83000100):
+            res = await _uncached_case(
+                dut,
+                insn=VLE32FF,
+                base=_tagged(raw, pm_mode),
+                vl=4,
+                eew_log2=2,
+                store=0,
+                eff_priv_u=1,
+                pm_mode=pm_mode,
+            )
+            assert res["exc"] == (5, raw, 1, 0) and res["vl_trim"] is None, (
+                pm_mode,
+                hex(raw),
+                res["exc"],
+            )
+            assert not res["cached_descs"] and not res["unc_beats"]
+
+
+@cocotb.test()
+async def test_uncached_fallback_with_pointer_masking(dut: Any) -> None:
+    """Tagged U-mode accesses reach uncached pages at the masked, translated address."""
+    pat = int.from_bytes(
+        bytes(range(0x10, 0x10 + len(dut.i_vrf_read_data) // 8)), "little"
+    )
+    for pm_mode in PM_TAGS:
+        common: dict[str, Any] = {
+            "eff_priv_u": 1,
+            "pm_mode": pm_mode,
+            "port_ready_mod": 3,
+        }
+        # Bare unit-stride: low BRAM and MMIO take the span fallback; the tag
+        # is gone before the PMA check and the beats carry the masked address.
+        res = await _uncached_case(
+            dut,
+            insn=VLE32,
+            base=_tagged(0x18000, pm_mode),
+            vl=4,
+            eew_log2=2,
+            store=0,
+            **common,
+        )
+        assert res["exc"] is None and res["freed"] and not res["cached_descs"]
+        assert [b["addr"] for b in res["unc_beats"]] == [
+            0x18000 + 4 * i for i in range(4)
+        ]
+        res = await _uncached_case(
+            dut,
+            insn=VSE32,
+            base=_tagged(0x40000008, pm_mode),
+            vl=3,
+            eew_log2=2,
+            store=1,
+            store_vregs={8: pat},
+            **common,
+        )
+        assert res["exc"] is None and res["freed"]
+        assert [b["addr"] for b in res["unc_beats"]] == [
+            0x40000008 + 4 * i for i in range(3)
+        ]
+        # Bare strided load: element addresses accumulate on the tagged base.
+        res = await _uncached_case(
+            dut,
+            insn=VLSE32,
+            base=_tagged(0x18000, pm_mode),
+            stride=8,
+            vl=4,
+            eew_log2=2,
+            store=0,
+            **common,
+        )
+        assert res["exc"] is None and res["freed"]
+        assert [b["addr"] for b in res["unc_beats"]] == [
+            0x18000 + 8 * i for i in range(4)
+        ]
+        # Bare faults in the run: a misaligned MMIO element, and element 2 one
+        # word past low BRAM. xtval is the masked address and vstart the element.
+        res = await _uncached_case(
+            dut,
+            insn=VLE32,
+            base=_tagged(0x4000000A, pm_mode),
+            vl=4,
+            eew_log2=2,
+            store=0,
+            **common,
+        )
+        assert res["exc"] == (4, 0x4000000A, 1, 0) and not res["unc_beats"], res["exc"]
+        res = await _uncached_case(
+            dut,
+            insn=VLE32,
+            base=_tagged(0x3FFF8, pm_mode),
+            vl=4,
+            eew_log2=2,
+            store=0,
+            **common,
+        )
+        assert res["exc"] == (5, 0x40000, 1, 2), res["exc"]
+        assert [b["addr"] for b in res["unc_beats"]] == [0x3FFF8, 0x3FFFC]
+        assert len(res["vrf_writes"]) == 2
+        # Sv39 Svpbmt NC page: the beats use the leaf's frame and the masked
+        # page offset; page 1 faults at element 2 (the store runs the same way).
+        for half, va in (("lo", 0x400000), ("up", 0xFFFFFFFFC0400000)):
+            a = (va >> 12) & VPN_MASK
+            b = (a + 1) & VPN_MASK
+            nc = {"ppn": 0xC0010, "pbmt": 1, "perm_u": 1}
+            invalid = {"fault_kind": 2, "perm_u": 1}
+            res = await _uncached_case(
+                dut,
+                insn=VLE32,
+                base=_tagged(va + 0x10, pm_mode),
+                vl=4,
+                eew_log2=2,
+                store=0,
+                translate=1,
+                page_map={a: nc},
+                **common,
+            )
+            where = (half, pm_mode)
+            assert res["exc"] is None and res["freed"], (where, res["exc"])
+            assert [b_["addr"] for b_ in res["unc_beats"]] == [
+                0xC0010010 + 4 * i for i in range(4)
+            ], where
+            assert set(res["walks"]) == {a}, (where, res["walks"])
+            for insn, store, cause, extra in (
+                (VLE32, 0, 13, {}),
+                (VSE32, 1, 15, {"store_vregs": {8: pat}}),
+                (VLSE32, 0, 13, {"stride": 0x800}),
+            ):
+                base = va + (0x10 if insn == VLSE32 else 0xFF8)
+                res = await _uncached_case(
+                    dut,
+                    insn=insn,
+                    base=_tagged(base, pm_mode),
+                    vl=4,
+                    eew_log2=2,
+                    store=store,
+                    translate=1,
+                    page_map={a: nc, b: invalid},
+                    **extra,
+                    **common,
+                )
+                first = base + (0x800 if insn == VLSE32 else 4) * 2
+                step = 0x800 if insn == VLSE32 else 4
+                assert res["exc"] == (cause, first, 1, 2), (where, insn, res["exc"])
+                assert [x["addr"] for x in res["unc_beats"]] == [
+                    0xC0010000 + ((base + step * i) & 0xFFF) for i in range(2)
+                ], (where, insn, res["unc_beats"])
+                assert set(res["walks"]) == {a, b}, (where, insn, res["walks"])
+
+
+@cocotb.test()
+async def test_pm_tagged_irq_resume(dut: Any) -> None:
+    """An interrupt between tagged elements restarts at vstart with the same tagged rs1."""
+    for pm_mode in PM_TAGS:
+        for half, va in (("lo", 0x400FFE), ("up", 0xFFFFFFFFC0400FFE)):
+            run: dict[str, Any] = {
+                "store": 0,
+                "eew_log2": 2,
+                "vl": 4,
+                "pm_mode": pm_mode,
+            }
+            run |= {"eff_priv_u": 1, "base": _tagged(va, pm_mode), "stride": 0x800}
+            # Strided: element 0 completes, the armed interrupt stops the run
+            # with vstart 1 and a flush follows. The trap return restarts the
+            # instruction with that vstart and the unchanged tagged base.
+            await _strided_case(dut, irq_at_launch=1, **run)
+            await _strided_case(dut, vstart=1, **run)
+            if half == "lo":
+                # The same stop with the interrupt withdrawn resumes in place.
+                await _strided_case(dut, irq_at_launch=1, irq_withdraw_cycles=20, **run)
+        # Unit-stride segments of three words: the interrupt waits for the
+        # segment, so vstart is the next segment.
+        seg: dict[str, Any] = {
+            "store": 0,
+            "eew_log2": 2,
+            "vl": 4,
+            "pm_mode": pm_mode,
+            "nf": 3,
+        }
+        seg |= {"eff_priv_u": 1, "unit": True, "base": _tagged(0x400FEC, pm_mode)}
+        await _strided_case(dut, irq_at_launch=1, **seg)
+        await _strided_case(dut, vstart=1, **seg)
+        # Unit-stride on uncached pages (the span fallback runs each element):
+        # stop after two beats, restart at vstart 2 with the same pointer, and
+        # withdraw the interrupt instead. Bare MMIO, then an NC page through Sv39.
+        upper = 0xFFFFFFFFC0400000
+        nc = {(upper >> 12) & VPN_MASK: {"ppn": 0xC0010, "pbmt": 1, "perm_u": 1}}
+        pages: list[tuple[int, int, dict[str, Any]]] = [
+            (0x40000008, 0x40000008, {}),
+            (upper, 0xC0010000, {"translate": 1, "page_map": nc}),
+        ]
+        for base, pa, kw in pages:
+            common: dict[str, Any] = {
+                "eff_priv_u": 1,
+                "pm_mode": pm_mode,
+                "insn": VLE32,
+                "vl": 4,
+            }
+            common |= {"eew_log2": 2, "store": 0, "base": _tagged(base, pm_mode)}
+            res = await _uncached_case(
+                dut, irq_at_beat=2, port_ready_mod=3, **kw, **common
+            )
+            where = (pm_mode, hex(base))
+            assert res["irq_boundary_seen"] is not None, where
+            assert [b["addr"] for b in res["unc_beats"]] == [pa, pa + 4], where
+            res = await _uncached_case(dut, vstart=2, **kw, **common)
+            assert res["exc"] is None and res["freed"], (where, res["exc"])
+            assert [b["addr"] for b in res["unc_beats"]] == [pa + 8, pa + 12], where
+            assert len(res["vrf_writes"]) == 2, where
+            res = await _uncached_case(
+                dut, irq_at_beat=2, irq_withdraw_cycles=15, **kw, **common
+            )
+            assert res["exc"] is None and res["freed"], (where, res["exc"])
+            assert [b["addr"] for b in res["unc_beats"]] == [
+                pa + 4 * i for i in range(4)
+            ]

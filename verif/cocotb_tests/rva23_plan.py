@@ -18,6 +18,16 @@ from typing import Any
 
 IRQ = (1 << 63) + 5
 PLANS = {
+    "parcel_publish_16_32": (
+        4,
+        "14567",
+        "Zifencei Svpbmt Ziccif Zic64b Zicbom Zicboz Zicbop",
+        34,
+        20168,
+        0,
+        0,
+        650000,
+    ),
     "rva23_u_edge": (
         3,
         "123678",
@@ -264,6 +274,40 @@ def inputs(number: int) -> list[list[Any]]:
                 word,
                 [8 if p in (0, 1, 7, 9) else 2],
             )
+    if number == 4:
+        # Slice 0, the bounded default. Operands are the physical site address, the grant, the block
+        # offset, the page attribute or the fence selection, written without reference to the program.
+        for p, (page, off) in enumerate(
+            (page, off)
+            for page in (0x81100000, 0x83FFF000)
+            for off in (30, 4094, 32, 4092)
+        ):
+            add(
+                400,
+                p,
+                "pubh" if off in (30, 4094) else "pubw",
+                page + off,
+                [8],
+                size=592,
+            )
+        for p in range(2):
+            add(401, p, "split", p, [12] if p == 0 else [8], size=592)
+        for p in range(8):
+            add(
+                402,
+                p,
+                "cbo." + ("clean", "flush", "inval", "zero")[p & 3],
+                (0x400, 0xFC0)[p >> 2],
+                [8],
+                size=592,
+            )
+        for p, attribute in enumerate((0, 1, 2, 0, 0, 2, 1, 0)):
+            add(403, p, "attr", attribute, [8], size=592)
+        for p, (attribute, cause) in enumerate(((1, 13), (3, 13), (1, 7), (2, 5))):
+            add(404, p, "attr fault", attribute, [cause], size=592)
+        for p, fence in enumerate((2, 0, 1)):
+            add(405, p, "doorbell", fence, [8], size=592)
+        add(406, 0, "prefetch", 0, [8], size=592)
     return rows
 
 

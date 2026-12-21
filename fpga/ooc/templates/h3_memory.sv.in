@@ -4,7 +4,7 @@ module h3_memory #(
 ) (
     input logic i_clk,
     input logic i_rst,
-    input riscv_pkg::interrupt_t i_interrupts,
+    input logic [$bits(riscv_pkg::interrupt_t)-1:0] i_interrupts,
     input logic i_seip,
     input logic i_msi_valid,
     input logic i_msi_level,
@@ -33,10 +33,10 @@ module h3_memory #(
     output logic [riscv_pkg::PhysAddrBits-1:0] o_cache_fatal_addr,
     output logic o_uncached_fatal,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_uncached_fatal_addr,
-    output cache_perf_pkg::cache_instance_perf_events_t o_l1d_perf_events,
-    output cache_perf_pkg::cache_instance_perf_events_t o_l1i_perf_events,
+    output logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_l1d_perf_events,
+    output logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_l1i_perf_events,
     output logic o_l1i_fetch_miss_stall,
-    input cache_perf_pkg::cache_perf_events_t i_cache_perf_events,
+    input logic [$bits(cache_perf_pkg::cache_perf_events_t)-1:0] i_cache_perf_events,
     output logic o_coherent_d_valid,
     input logic i_coherent_d_ready,
     output logic [riscv_pkg::PhysAddrBits+311:0] o_coherent_d,
@@ -95,7 +95,7 @@ module h3_memory #(
 );
 
   (* dont_touch = "true", shreg_extract = "no" *) logic i_rst_q;
-  (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::interrupt_t i_interrupts_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::interrupt_t)-1:0] i_interrupts_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_seip_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_msi_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_msi_level_q;
@@ -141,12 +141,12 @@ module h3_memory #(
   logic [riscv_pkg::PhysAddrBits-1:0] o_uncached_fatal_addr_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_uncached_fatal_addr_q;
   cache_perf_pkg::cache_instance_perf_events_t o_l1d_perf_events_d;
-  (* dont_touch = "true", shreg_extract = "no" *) cache_perf_pkg::cache_instance_perf_events_t o_l1d_perf_events_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_l1d_perf_events_q;
   cache_perf_pkg::cache_instance_perf_events_t o_l1i_perf_events_d;
-  (* dont_touch = "true", shreg_extract = "no" *) cache_perf_pkg::cache_instance_perf_events_t o_l1i_perf_events_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_l1i_perf_events_q;
   logic o_l1i_fetch_miss_stall_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_l1i_fetch_miss_stall_q;
-  (* dont_touch = "true", shreg_extract = "no" *) cache_perf_pkg::cache_perf_events_t i_cache_perf_events_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(cache_perf_pkg::cache_perf_events_t)-1:0] i_cache_perf_events_q;
   logic o_coherent_d_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_d_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_d_ready_q;

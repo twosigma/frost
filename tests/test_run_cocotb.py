@@ -660,7 +660,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "dma_cdc_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_dma_cdc_reset",
         hdl_toplevel_module="soc_top",
-        unit_shard="h",
+        unit_shard="f",
         description="DMA quiescence on the first SoC edge and reset overlap with either clock stopped",
         verilator_extra_args=(
             "--assert",
@@ -1677,9 +1677,29 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "base-offset wrap, split accesses, tagged Svpbmt NC/IO pages, SRET and "
             "mode changes under timer interrupts, including U with stores queued; "
             "delegated stval and permission faults; "
-            "no masking in actual S-mode execution, M, with MXR or for fetch"
+            "no masking in actual S-mode execution, M, with MXR or for fetch; "
+            "the vector accesses of section L are skipped without misa.V"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "6000000"),),
+    ),
+    "pm_test_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="pm_test",
+        nic_mac_clocks=False,
+        description=(
+            "Ssnpm with the vector unit at VLEN 256: vle64.v, vse64.v, vlse64.v, vluxei32.v "
+            "and vle32ff.v through tagged pointers in U and MPRV-U for PMLEN 7 and 16 under "
+            "Sv39 (both halves) and Bare; unit-stride spans within and across a page, the "
+            "same data through two tags, second-page and per-element faults with vstart and "
+            "the transformed mtval, fault-only-first trimming and delegated stval (CLI only)"
+        ),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256", "-GVECTOR_ADVERTISE=1"),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "6000000"),
+            ("EXTRA_CFLAGS", "-DVEC_VLEN=256"),
+        ),
+        include_in_pytest=False,
     ),
     "pm_test_assert": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1835,6 +1855,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         required_cases=("test_real_program",),
     ),
+    "parcel_publish_16_32": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="parcel_publish_16_32",
+        description="Aligned halfword and word code publication at page ends, same-address PBMT PMA, NC and IO changes, cache-block ownership and a fenced RAM doorbell use one ordered trap log.",
+        include_in_pytest=True,
+        rerun_after_reset=True,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "650000"),
+            ("FROST_RVA23_SUITE", "parcel_publish_16_32"),
+        ),
+        required_cases=("test_real_program",),
+    ),
     "rv64ssvnapot_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -1965,7 +2006,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="vec_dot4_test",
             nic_mac_clocks=False,
             description=(
-                "Packed byte dot instructions trap when disabled"
+                "All seven disabled packed byte dot encodings trap in BRAM at VLEN 256"
                 if disabled
                 else f"Packed byte dot vv/vx results, overlaps, masks, timer IRQs, vstart resume and traps at VLEN {vlen}"
             ),
@@ -1981,7 +2022,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 ("FROST_COCOTB_MEM_CONFIG", "bram" if disabled else "ddr"),
                 ("COCOTB_MAX_CYCLES", "5000000"),
             ),
-            include_in_pytest=False,
+            include_in_pytest=vlen == 256,
         )
         for vlen, suffix, disabled in (
             (128, "", 0),
@@ -5329,9 +5370,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
             "mid-run interrupts, uncached runs (all forms, "
-            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
-            "(walks against a table model, superpage frames, canonicality, invalidation races) "
-            "at VLEN 128"
+            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
+            "(walks against a table model, superpage frames, canonicality, invalidation races), "
+            "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
+            "and interrupt resumes) at VLEN 128"
         ),
         verilator_extra_args=("--assert", "-GVLEN=128"),
     ),
@@ -5342,9 +5384,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
             "mid-run interrupts, uncached runs (all forms, "
-            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
-            "(walks against a table model, superpage frames, canonicality, invalidation races) "
-            "at VLEN 256"
+            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
+            "(walks against a table model, superpage frames, canonicality, invalidation races), "
+            "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
+            "and interrupt resumes) at VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVLEN=256"),
     ),
@@ -5355,9 +5398,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
             "mid-run interrupts, uncached runs (all forms, "
-            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
-            "(walks against a table model, superpage frames, canonicality, invalidation races) "
-            "at VLEN 512"
+            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
+            "(walks against a table model, superpage frames, canonicality, invalidation races), "
+            "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
+            "and interrupt resumes) at VLEN 512"
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),
@@ -6049,6 +6093,48 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
     ),
+    "rva23_parcel_edges": CocotbRunConfig(
+        required_cases=("rva23_parcel_edges",),
+        python_test_module="cocotb_tests.integration.test_rva23_parcel_edges",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "Physical-aperture edges for aligned 16- and 32-bit code publication against "
+            "coherent writes, cache-block ownership at the first and last blocks, and a "
+            "coherent RAM peer ordering a doorbell flag and payload (CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+            "-GSIM_FAST_MAINT=1",
+        ),
+    ),
+    "rva23_alias_device": CocotbRunConfig(
+        required_cases=("rva23_alias_device",),
+        python_test_module="cocotb_tests.integration.test_rva23_alias_device",
+        hdl_toplevel_module="platform_top",
+        description=(
+            "External-DDR platform leg: PBMT alias read behind a dirty store, DMA engine "
+            "START and DONE ordering, and a timer interrupt inside the alias window (CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            *PLATFORM_EXTERNAL_DDR_ARGS,
+            "-GASYNC_CPU_CLOCK=0",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+        ),
+        extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
+    ),
     **{
         f"coherent_zero_c0{suffix}": CocotbRunConfig(
             python_test_module="cocotb_tests.integration.test_coherent_zero_c0",
@@ -6143,9 +6229,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "Plain cached stores that update or allocate L0 dwords before and after "
-            "same-sector vector stores and loads, VLEN 256 (CLI only)"
+            "same-sector vector stores and loads, VLEN 256"
         ),
-        include_in_pytest=False,
+        unit_shard="h",
+        required_cases=("cached_store_vector_order",),
         verilator_extra_args=(
             "--assert",
             "-GENABLE_COHERENCE=1",
@@ -6155,6 +6242,33 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GVLEN=256",
             "-GSIM_FAST_MAINT=1",
             "-GL2_PREFETCH=0",
+        ),
+    ),
+    "x3_wave1_combo": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_x3_wave1_combo",
+        hdl_toplevel_module="cpu_top",
+        unit_shard="i",
+        description=(
+            "VLEN 256 streams train L2 prefetch across pages and up to the DDR limit, "
+            "then race coherent DMA and cache maintenance alongside L0 store updates "
+            "and overlapping L1D writes"
+        ),
+        required_cases=(
+            "vector_read_l2_prefetch_training_and_age_rearm",
+            "vector_prefetch_ddr_top_aperture_clamp",
+            "combo_prefetch_dma_l0store_write_overlap_race",
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GL2_PREFETCH=1",
+            "-GL2_LINE_BYTES=64",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GMISALIGNED_HW=1",
+            "-GSIM_FAST_MAINT=1",
         ),
     ),
     "coherent_stream_order": CocotbRunConfig(
@@ -7741,7 +7855,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-GPULSE_CYCLES=2",
                 "--assert",
             ),
-            unit_shard="h",
+            unit_shard="f",
         )
         for board in ("x3", "vcu118")
     },
@@ -7862,7 +7976,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "nic_pause_10g": CocotbRunConfig(
-        unit_shard="h",
+        unit_shard="f",
         python_test_module="cocotb_tests.nic.test_nic_pause",
         hdl_toplevel_module="nic_mac_10g",
         verilator_extra_args=(
@@ -8080,6 +8194,36 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GCACHE_NORMAL_MEMORY=1",
             "-GCACHE_UNCACHED_DATA=0",
             "-GMEM_RESPONSE_ERRORS=1",
+        ),
+    ),
+    "control_hazard_storm": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_control_hazard_storm",
+        hdl_toplevel_module="cpu_top",
+        unit_shard="f",
+        description=(
+            "Supervisor timer and HPM overflow during store and vector drain, "
+            "off-head scalar cancellation and misaligned assists across redirects"
+        ),
+        required_cases=(
+            "stimecmp_refresh_with_wbuf_lcofi_and_vec_fp_drain",
+            "partial_branch_flush_every_ov_state_q",
+            "ma_engine_s_order_stall_under_irq_and_flush",
+        ),
+        verilator_extra_args=(
+            "--assert",
+            str(
+                REPOSITORY_ROOT
+                / "verif/cocotb_tests/integration/control_hazard_storm.vlt"
+            ),
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL2_PREFETCH=0",
+            "-GPERF_COUNTERS=1",
         ),
     ),
     "cpu_top_vector_store_routes": CocotbRunConfig(
@@ -8882,11 +9026,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "x3_ecc_consumer": CocotbRunConfig(
         python_test_module="cocotb_tests.test_x3_ecc_consumer",
         hdl_toplevel_module="x3_ecc_consumer",
-        unit_shard="h",
+        unit_shard="f",
         description="ECC evidence through consumer resets, split maintenance writes and late errors",
     ),
     "x3_ecc_reader": CocotbRunConfig(
-        unit_shard="h",
+        unit_shard="f",
         python_test_module="cocotb_tests.test_x3_ecc_reader",
         hdl_toplevel_module="x3_ecc_reader",
         description=(
@@ -10249,7 +10393,7 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in jobs A through H.
+# CI runs the unit benches in jobs A through I.
 # A registry entry can select a job with unit_shard. The sets below assign
 # B through E for other benches, and the remaining benches run in A. The fast
 # shard check uses fixtures/ci_unit_budgets.json to keep each plan below 288
@@ -10557,6 +10701,7 @@ UNIT_TEST_PARAMS = [
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
 #   - vec_perf_bench and its FP companion: all widths force cached DDR; select once.
 #   - vec_arch_test uses a fixed BRAM signature and cached DDR operands.
+#   - The two packed dot programs select cached DDR and BRAM respectively.
 DDR_TIER_EXCLUDE = {
     name
     for name in REAL_PROGRAM_TESTS
@@ -10573,6 +10718,8 @@ DDR_TIER_EXCLUDE = {
         "hart_mixed_page_word1",
         "hw_debug_check_openocd",
         "presenter_mixed_page_word1",
+        "vec_dot4_v256",
+        "vec_dot4_disabled_v256",
     }
 }
 

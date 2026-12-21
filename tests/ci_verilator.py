@@ -233,7 +233,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "workers": 4,
             "coverage": [],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
-            "pytest_filter": "[rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state] or [rva23_u_mem] or [rva23_u_edge]",
+            "pytest_filter": "[rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state] or [rva23_u_mem] or [rva23_u_edge] or [parcel_publish_16_32]",
         },
         {
             "name": "Real Programs (Privilege and MMU)",
@@ -463,6 +463,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "name": "Real Programs (Vector programs)",
             "workers": 4,
             "coverage": ["bram"],
+            # Keep seven samples per build including the dot-disabled model.
+            "startup_seeds": {"bram": 7},
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "[vec_ and not ([vec_state_test] or [vec_order_test_v256] or "
@@ -549,7 +551,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "coverage": ["bram"],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
-                "not ([rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state] or [rva23_u_mem] or [rva23_u_edge] or "
+                "not ([rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state] or [rva23_u_mem] or [rva23_u_edge] or [parcel_publish_16_32] or "
                 "[coremark] or [coremark_profile] or [amo_irq_torture_sim] or "
                 "[tick_torture_sim] or [drain_trapframe_test] or "
                 "[restore_window_stress] or [mret_drain_deadlock] or "
@@ -979,6 +981,17 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "test_unit",
             },
         },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests I",
+                "workers": 1,
+                "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_i",
+                "pytest_filter": "test_unit",
+            },
+        },
     ],
 }
 
@@ -1030,6 +1043,10 @@ def _toggle_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             planned = int(part["overhead_seconds"]) + exec_s
             child = dict(shard)
             child.pop("pytest_filter_extra", None)
+            # Toggle parts have their own set of simulator builds.
+            child.pop("startup_seeds", None)
+            if "startup_seeds" in part:
+                child["startup_seeds"] = {tier: part["startup_seeds"]}
             child["workers"] = workers
             child["pytest_filter"] = " or ".join(f"[{case}]" for case in cases)
             child["timeout_minutes"] = toggle_job_minutes(planned)

@@ -148,7 +148,7 @@ module h5_vector_memory #(
     input logic i_coh_inval_valid,
     output logic o_coh_inval_done,
     input logic i_coh_release_valid,
-    input cache_perf_pkg::cache_perf_events_t i_cache_perf_events,
+    input logic [$bits(cache_perf_pkg::cache_perf_events_t)-1:0] i_cache_perf_events,
     output logic o_mmio_read_pulse,
     output logic [riscv_pkg::XLEN-1:0] o_mmio_load_addr,
     output logic o_mmio_load_valid,
@@ -158,7 +158,7 @@ module h5_vector_memory #(
     output logic o_rst_done,
     output logic o_vld,
     output logic o_pc_vld,
-    input riscv_pkg::interrupt_t i_interrupts,
+    input logic [$bits(riscv_pkg::interrupt_t)-1:0] i_interrupts,
     input logic [63:0] i_mtime,
     input logic i_seip_line,
     input logic i_msi_valid,
@@ -244,8 +244,8 @@ module h5_vector_memory #(
     output logic o_cm_fetch_resp_error,
     output logic o_cm_cache_fatal,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_cm_cache_fatal_addr,
-    output cache_perf_pkg::cache_instance_perf_events_t o_cm_l2_perf_events,
-    output cache_perf_pkg::cache_write_perf_events_t o_cm_l2_write_perf_events,
+    output logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_cm_l2_perf_events,
+    output logic [$bits(cache_perf_pkg::cache_write_perf_events_t)-1:0] o_cm_l2_write_perf_events,
     output logic o_cm_axi_idle,
     output logic o_cm_axi_awvalid,
     input logic i_cm_axi_awready,
@@ -505,7 +505,7 @@ module h5_vector_memory #(
   logic o_coh_inval_done_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coh_inval_done_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coh_release_valid_q;
-  (* dont_touch = "true", shreg_extract = "no" *) cache_perf_pkg::cache_perf_events_t i_cache_perf_events_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(cache_perf_pkg::cache_perf_events_t)-1:0] i_cache_perf_events_q;
   logic o_mmio_read_pulse_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_mmio_read_pulse_q;
   logic [riscv_pkg::XLEN-1:0] o_mmio_load_addr_d;
@@ -524,7 +524,7 @@ module h5_vector_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic o_vld_q;
   logic o_pc_vld_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_pc_vld_q;
-  (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::interrupt_t i_interrupts_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::interrupt_t)-1:0] i_interrupts_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] i_mtime_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_seip_line_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_msi_valid_q;
@@ -655,9 +655,9 @@ module h5_vector_memory #(
   logic [riscv_pkg::PhysAddrBits-1:0] o_cm_cache_fatal_addr_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_cm_cache_fatal_addr_q;
   cache_perf_pkg::cache_instance_perf_events_t o_cm_l2_perf_events_d;
-  (* dont_touch = "true", shreg_extract = "no" *) cache_perf_pkg::cache_instance_perf_events_t o_cm_l2_perf_events_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_cm_l2_perf_events_q;
   cache_perf_pkg::cache_write_perf_events_t o_cm_l2_write_perf_events_d;
-  (* dont_touch = "true", shreg_extract = "no" *) cache_perf_pkg::cache_write_perf_events_t o_cm_l2_write_perf_events_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(cache_perf_pkg::cache_write_perf_events_t)-1:0] o_cm_l2_write_perf_events_q;
   logic o_cm_axi_idle_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_axi_idle_q;
   logic o_cm_axi_awvalid_d;

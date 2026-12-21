@@ -12,6 +12,68 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
+# Vivado can omit IS_C_INVERTED entirely on an inferred FDRE. Check the
+# effective launch and capture edges on each measured path even in that case.
+proc oq::samplerEdge {name edge inv detail} {
+    if {$inv ne ""} {
+        if {$inv in {1'b0 1'b1}} {set inv [string index $inv end]}
+        if {![string is boolean -strict $inv] || !!$inv != ($edge eq "neg")} {
+            error "edge $name IS_C_INVERTED=$inv"
+        }
+    }
+    set expected [dict get {pos rise neg fall} $edge]
+    if {![regexp {Requirement:\s+\S+\s+\(\S+ (rise|fall)@\S+ - \S+ (rise|fall)@} $detail -> to from] ||
+        $from ne $expected || $to ne $expected} {error "edge $name timing path"}
+}
+
+# Amortize report generation over a bounded group. measure checks every
+# destination. Match its exact launch separately, independent of report order.
+proc oq::ioPaths {dir samples delayLog} {
+    set src {}
+    set dst {}
+    set expected {}
+    foreach sample $samples {
+        lassign $sample p pin c clk edge inv
+        if {$dir eq "input"} {
+            lappend src $p
+            lappend dst $pin
+            dict set expected $pin [list $p $clk $edge $inv]
+        } else {
+            lappend src $c
+            lappend dst $p
+            dict set expected $p [list $c/C $clk $edge $inv]
+        }
+    }
+    foreach mode {min max} {
+        set paths [measure $dir $mode $src {} $dst]
+        foreach path $paths {
+            set end [get_property ENDPOINT_PIN $path]
+            lassign [dict get $expected $end] start clk
+            if {[get_property STARTPOINT_PIN $path] ne $start ||
+                [get_property STARTPOINT_CLOCK $path] ne $clk ||
+                [get_property ENDPOINT_CLOCK $path] ne $clk} {error "delay path $end"}
+            set field [string toupper ${dir}_DELAY]
+            if {[finite $end [get_property $field $path]] != 0} {error "nonzero $mode delay $end"}
+        }
+        set report [report_timing -of_objects $paths -return_string]
+        puts $delayLog $report
+        set pending $expected
+        set sections [split [regsub -all -line {^Slack \(} $report "\x1e"] "\x1e"]
+        foreach detail [lrange $sections 1 end] {
+            if {![regexp {Source:\s+(\S+)} $detail -> from] ||
+                ![regexp {Destination:\s+(\S+)} $detail -> to] ||
+                ![dict exists $pending $to]} {error "unexpected $mode I/O report"}
+            lassign [dict get $pending $to] start clk edge inv
+            if {$from ne $start} {error "wrong launch $from for $to"}
+            samplerEdge $to $edge $inv $detail
+            set pat [format {%s (external )?delay\s+[-+]?0\.0+\s} $dir]
+            if {![regexp -nocase $pat $detail]} {error "missing zero $mode delay $to"}
+            dict unset pending $to
+        }
+        if {[dict size $pending]} {error "missing $mode reports [dict keys $pending]"}
+    }
+}
+
 proc oq::ioCheck {h split clocks} {
     set exempt {i_clk}
     if {$h == 7} {
@@ -28,6 +90,8 @@ proc oq::ioCheck {h split clocks} {
     set delayLog [open io_delays.rpt w]
     set audit [open io_pins.tsv w]
     set rowsSeen {}
+    set samples(input) {}
+    set samples(output) {}
     foreach line [::rows $::root/ports] {
         lassign $line dir base clk edge
         if {[llength $line] != 4 || $base in $rowsSeen || $clk ni $clocks ||
@@ -57,26 +121,17 @@ proc oq::ioCheck {h split clocks} {
                     ![string match "${base}_q_reg*" [get_property NAME $c]]} {error "$n $pin"}
                 seqClock $c $clk
                 set inv [get_property IS_C_INVERTED $c]
-                if {$inv in {1'b0 1'b1}} {set inv [string index $inv end]}
-                if {![string is boolean -strict $inv] || !!$inv != ($edge eq "neg")} {
-                    error "edge $n"
-                }
-                foreach mode {min max} {
-                    if {$dir eq "input"} {
-                        set path [single $n [measure $n $mode $p {} $pin]]
-                    } else {
-                        set path [single $n [measure $n $mode $c {} $p]]
-                    }
-                    if {[get_property STARTPOINT_CLOCK $path] ne $clk ||
-                        [get_property ENDPOINT_CLOCK $path] ne $clk} {error "delay domain $p"}
-                    set detail [report_timing -of_objects $path -input_pins -return_string]
-                    set pat [format {%s (external )?delay\s+[-+]?0\.0+\s} $dir]
-                    if {![regexp -nocase $pat $detail]} {error "missing zero $mode delay $p"}
-                    puts $delayLog $detail
+                lappend samples($dir) [list $p $pin $c $clk $edge $inv]
+                if {[llength $samples($dir)] == 256} {
+                    ioPaths $dir $samples($dir) $delayLog
+                    set samples($dir) {}
                 }
                 puts $audit [join [list $n $dir $clk $edge $pin $c] "\t"]
             }
         }
+    }
+    foreach dir {input output} {
+        if {[llength $samples($dir)]} {ioPaths $dir $samples($dir) $delayLog}
     }
     close $audit
     close $delayLog
@@ -103,7 +158,12 @@ proc oq::checkClocks {spec} {
             }
             on [pin $buffer O] prog
         } else {
-            on [single $source [get_ports -quiet $source]] $clock
+            # Keep the port collection typed through the connectivity queries.
+            set port [countIs $source [get_ports -quiet $source] 1]
+            same "source of $clock" [get_property SOURCE_PINS $c] [list $source]
+            same "clock of $source" [names [get_clocks -quiet -of_objects $port]] [list $clock]
+            set net [countIs "net of $source" [get_nets -quiet -of_objects $port] 1]
+            same "clock net of $source" [names [get_clocks -quiet -of_objects $net]] [list $clock]
         }
         set waveform [countIs $clock [get_property WAVEFORM $c] 2]
         if {abs($period-$expected)>0.0006 || [lindex $waveform 0] != 0 ||
@@ -115,9 +175,11 @@ proc oq::checkClocks {spec} {
 
 proc oq::snapshot {cfg spec} {
     set h [dict get $cfg h]
-    if {[get_property NAME [current_design]] ne [dict get $cfg top] ||
-        [string tolower [get_property PART [current_design]]] ne "xcux35-vsva1365-3-e"} {
-        error "design identity"
+    # NAME identifies the in-memory design or checkpoint, not the RTL top.
+    set top [get_property TOP [current_design]]
+    set part [get_property PART [current_design]]
+    if {$top ne [dict get $cfg top] || $part ne "xcux35-vsva1365-3-e"} {
+        error "design identity top='$top' part='$part'"
     }
     if {[llength [get_cells -quiet -hierarchical -filter {IS_BLACKBOX == 1}]]} {
         error "unresolved logic"

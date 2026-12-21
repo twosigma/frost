@@ -536,6 +536,7 @@ jobs:
           FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
           # Unit benches use the seeded draw without the program startup sweep.
           FROST_STARTUP_SWEEP: ${{ !startsWith(matrix.shard.name, 'Unit Tests') && '1' || '0' }}
+          FROST_STARTUP_SEEDS: ${{ matrix.shard.startup_seeds[matrix.mem_config] || '' }}
           FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
           # A shard's coverage field lists the memory tiers in which it
           # collects line and branch coverage and the cover points. The unit
@@ -2322,7 +2323,7 @@ jobs:
             memory_index: 86
             workers: 1
             budget_convention: measured
-            timeout_minutes: 245
+            timeout_minutes: 270
             pytest_filter: "(vec_head_mmu and not (index_ or uncached_ or reuse_ or page_reuse or lemma_ or run_hold or mutations)) or (vec_head_mmu_index_ and not lemma) or (vec_head_mmu and (reuse_ or page_reuse or lemma_ or run_hold))"
           - shard: Payload twin and retire
             memory_index: 71

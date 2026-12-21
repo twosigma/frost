@@ -18,30 +18,84 @@ proc oq::discover {h} {
     set regs [all_registers]
     set hard [get_cells -quiet -hierarchical -filter \
         {IS_PRIMITIVE == 1 && (REF_NAME =~ RAM* || REF_NAME =~ URAM* || REF_NAME =~ DSP* || REF_NAME =~ SRL*)}]
+    set cells [lsort -unique [concat $regs $hard]]
     set resetModel {}
-    foreach c [lsort -unique [concat $regs $hard]] {
-        set name [get_property NAME $c]
-        set ref [get_property REF_NAME $c]
-        set kind DUT
-        if {$h == 5 && [regexp {^rst_line_q_reg(_rep(__[0-9]+)?)?$} $name]} {
-            lappend resetModel $c
-            puts $f [join [list $name $ref RESET] "\t"]
-            continue
+    if {[llength $cells]} {
+        set cnames [get_property NAME $cells]
+        set crefs [get_property REF_NAME $cells]
+        foreach c $cells name $cnames ref $crefs {
+            set kind DUT
+            if {$h == 5 && [regexp {^rst_line_q_reg(_rep(__[0-9]+)?)?$} $name]} {
+                lappend resetModel $c
+                puts $f [join [list $name $ref RESET] "\t"]
+                continue
+            }
+            if {[regexp {^i_[^/]+_q_reg[^/]*$} $name]} {set kind IN}
+            if {[regexp {^o_[^/]+_q_reg[^/]*$} $name]} {set kind OUT}
+            if {$h == 1 && [regexp {^(pc_|provider|split_retarget|fetch_fatal)[^/]*$} $name]} {
+                set kind MODEL
+            }
+            if {$kind eq "DUT" && [string first / $name] < 0} {set kind UNCLASSIFIED}
+            puts $f [join [list $name $ref $kind] "\t"]
         }
-        if {[regexp {^i_[^/]+_q_reg[^/]*$} $name]} {set kind IN}
-        if {[regexp {^o_[^/]+_q_reg[^/]*$} $name]} {set kind OUT}
-        if {$h == 1 && [regexp {^(pc_|provider|split_retarget|fetch_fatal)[^/]*$} $name]} {
-            set kind MODEL
-        }
-        if {$kind eq "DUT" && [string first / $name] < 0} {set kind UNCLASSIFIED}
-        puts $f [join [list $name $ref $kind] "\t"]
     }
     if {$h == 5} {need resetModel $resetModel}
-    foreach c [lsort -unique [concat $regs $hard]] {
-        foreach p [get_pins -of_objects $c] {
-            set nets [get_nets -quiet -segments -of_objects $p]
-            puts $g [join [list $p [get_property REF_PIN_NAME $p] \
-                [get_property DIRECTION $p] [names $nets]] "\t"]
+    if {[llength $cells]} {
+        set allPins [get_pins -of_objects $cells]
+        if {[llength $allPins]} {
+            set pnames [get_property NAME $allPins]
+            set prefs [get_property REF_PIN_NAME $allPins]
+            set pdirs [get_property DIRECTION $allPins]
+            # Resolve each pin to its single direct net, then map to the canonical
+            # PARENT net in bulk so discovery stays O(N) instead of expanding every
+            # hierarchical net segment on global nets such as clocks and resets.
+            array set pmap {}
+            set unets [get_nets -quiet -of_objects $allPins]
+            if {[llength $unets]} {
+                set unames [get_property NAME $unets]
+                set uparents [get_property PARENT $unets]
+                foreach un $unames up $uparents {
+                    set pmap($un) [expr {$up ne "" ? $up : $un}]
+                }
+                foreach un $unames {
+                    set cur $pmap($un)
+                    set seen [list $un]
+                    while {[info exists pmap($cur)] && $pmap($cur) ne $cur && $cur ni $seen} {
+                        lappend seen $cur
+                        set cur $pmap($cur)
+                    }
+                    set pmap($un) $cur
+                }
+            }
+            set rows {}
+            foreach p $allPins pn $pnames pr $prefs pd $pdirs {
+                set nets [get_nets -quiet -of_objects $p]
+                set ncount [llength $nets]
+                if {$ncount == 0} {
+                    set netName ""
+                } elseif {$ncount == 1} {
+                    set net [lindex $nets 0]
+                    if {[info exists pmap($net)]} {
+                        set netName $pmap($net)
+                    } else {
+                        set parent [get_property PARENT $net]
+                        set netName [expr {$parent ne "" ? $parent : [get_property NAME $net]}]
+                    }
+                } else {
+                    set resolved {}
+                    foreach net $nets {
+                        if {[info exists pmap($net)]} {
+                            lappend resolved $pmap($net)
+                        } else {
+                            set parent [get_property PARENT $net]
+                            lappend resolved [expr {$parent ne "" ? $parent : [get_property NAME $net]}]
+                        }
+                    }
+                    set netName [join [lsort -unique $resolved] " "]
+                }
+                lappend rows "$pn\t$pr\t$pd\t$netName"
+            }
+            puts -nonewline $g "[join [lsort $rows] \n]\n"
         }
     }
     close $g
