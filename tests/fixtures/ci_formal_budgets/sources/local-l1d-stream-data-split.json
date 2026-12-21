@@ -1,0 +1,6 @@
+{
+  "local-l1d-stream-data-split": {
+    "measurement": "Solo pytest call duration in seconds and exact cgroup peak (exact=true) in bytes.",
+    "description": "Successful solo single-worker runs through tests/ci_parallel.py formal --workers 1 --memory-records in the pinned container image on the concrete full-array L1D stream data proof split without reuse."
+  }
+}

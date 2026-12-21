@@ -1444,9 +1444,10 @@ PROFILE_LIMITS = {
     "rva23_u_mem": 800000,
     "rva23_u_edge": 1000000,
     "parcel_publish_16_32": 650000,
+    "rva23_dma_progress": 250000,
 }
 RVA23_SHARD = "RVA23 privilege properties"
-CLI_BENCHES = ("rva23_parcel_edges", "rva23_alias_device")
+CLI_BENCHES = ("rva23_parcel_edges", "rva23_alias_device", "rva23_atomic_edges")
 
 
 @pytest.mark.parametrize("key", PROFILE_LIMITS)
@@ -1555,7 +1556,7 @@ def test_rva23_plan_is_the_scheduler_bound_and_rejects_an_oversized_case(
     budgets: dict[str, Any],
 ) -> None:
     """The recorded plan uses four workers and 1.15 scaling and has real headroom."""
-    key = "parcel_publish_16_32"
+    key = "rva23_dma_progress"
     names = {"rva23_priv_test", "rva23_vm_test", *PROFILE_LIMITS}
     limit = DEFAULT_TIMEOUT_MINUTES * 60 * 5 // 9
 
@@ -1566,7 +1567,7 @@ def test_rva23_plan_is_the_scheduler_bound_and_rejects_an_oversized_case(
 
     for tier in ("bram", "ddr"):
         costs = {n: budgets["case_seconds"][tier][n] for n in sorted(names)}
-        assert len(costs) == 7
+        assert len(costs) == 8
         recorded = budgets["shard_planned_seconds"][tier][RVA23_SHARD]
         assert planned(tier, costs) == recorded < limit
         assert planned(tier, {**costs, key: 7000}) >= limit

@@ -77,6 +77,9 @@ LOCAL_GROUPS = {
         "rva23_parcel_edges",
         "rva23_alias_device",
     ],
+    "Atomic message passing across an alias change at both ends of coherent DDR and a repaired reservation under external conflict": [
+        "rva23_atomic_edges",
+    ],
     "Full DMA delay and byte strobe sweep for L0-updating cached stores": [
         "l0_cached_store_race",
     ],
@@ -594,6 +597,7 @@ def test_cache_sequence_owners(toggle: bool) -> None:
                 "l0_store_vs_ma_engine_same_sector",
                 "l0_store_vs_svpbmt_nc_io_pa_alias",
                 "speculative_l0_hit_probe_inval_branch_flush",
+                "l0_store_drain_during_cut_hold",
             ),
         ),
         "frost_cache_sequences_32": ("Unit Tests H", hierarchy),
