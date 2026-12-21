@@ -24327,14 +24327,15 @@ def _yosys_memid_prep_crash(
     ):
         return False
     # Ignore SBY's timestamp/workdir prefix and setup/file-staging/launch lines
-    # so paths such as /tmp/pytest-of-unknown/ do not trigger false negatives.
+    # so paths such as /tmp/pytest-of-unknown/ (including apostrophes) do not
+    # trigger false negatives.
     verdict_lines = []
     for line in output.splitlines():
         body = re.sub(r"^SBY\s+\d{1,2}:\d{2}:\d{2} (?:\[[^\]]+\] )?", "", line)
         if re.fullmatch(
             r'(?:base|prep): starting process "[^"]*"'
-            r"|(?:Copy|Link) '[^']+' to '[^']+'\."
-            r"|(?:Writing|Removing directory) '[^']+'\.",
+            r"|(?:Copy|Link) '(?:(?!'\.\s).)+' to '(?:(?!'\.\s).)+'\."
+            r"|(?:Writing|Removing directory) '(?:(?!'\.\s).)+'\.",
             body,
         ):
             continue
@@ -25078,9 +25079,11 @@ def test_memid_crash_ignores_unknown_user_path(tmp_path: Path) -> None:
     yosys.chmod(0o755)
     top_sv = stub_dir / "top.sv"
     top_sv.write_text("module top; endmodule\n")
+    top_apos_sv = stub_dir / "top's.sv"
+    top_apos_sv.write_text("module top_apos; endmodule\n")
     (tmp_path / "abort.sby").write_text(
         "[options]\nmode bmc\n[engines]\nabc bmc3 -c\n[script]\nprep -top top\n"
-        f"[files]\n{top_sv}\n[file note.txt]\nok\n"
+        f"[files]\n{top_sv}\n{top_apos_sv}\n[file note's.txt]\nok\n"
     )
     workdir = stub_dir / "abort"
     workdir.mkdir()
@@ -25094,38 +25097,62 @@ def test_memid_crash_ignores_unknown_user_path(tmp_path: Path) -> None:
     for expected in (
         "base: starting process",
         "Copy '",
+        "top's.sv'",
         "Writing '",
+        "note's.txt'",
         "Removing directory '",
         "pytest-of-unknown",
     ):
         assert expected in result.stdout, result
     assert _yosys_memid_prep_crash(result, workdir), result
 
+    lines = result.stdout.splitlines()
+    base_launch_line = next(line for line in lines if "base: starting process" in line)
+    copy_apos_line = next(
+        line for line in lines if "Copy '" in line and "top's.sv'" in line
+    )
+    link_apos_line = copy_apos_line.replace("] Copy '", "] Link '")
+    writing_apos_line = next(
+        line for line in lines if "Writing '" in line and "note's.txt'" in line
+    )
+    removing_line = next(line for line in lines if "Removing directory '" in line)
+    removing_apos_line = removing_line.replace("abort'.", "abort's'.")
+    assert removing_apos_line != removing_line
+
+    linked = result.stdout.replace("] Copy '", "] Link '")
+    assert linked != result.stdout
+    # SBY passes workdir unquoted to bash -c, so exercise apostrophe workdir
+    # names on Removing directory via transcript substitution alongside Link.
+    removed_apos = result.stdout.replace(removing_line, removing_apos_line, 1)
     for ok_output in (
         result.stdout.replace("base: starting process", "prep: starting process"),
-        result.stdout.replace("] Copy '", "] Link '"),
+        linked,
+        removed_apos,
     ):
         ok = subprocess.CompletedProcess(
             result.args, result.returncode, ok_output, result.stderr
         )
         assert _yosys_memid_prep_crash(ok, workdir), ok_output
 
-    linked = result.stdout.replace("] Copy '", "] Link '")
-    for bad_output in (
+    bad_outputs = [
         result.stdout.replace("base: starting process", "engine_0: starting process"),
         result.stdout
         + "SBY  8:23:38 [abort] engine_0: Status returned by engine: UNKNOWN\n",
         result.stdout + "SBY  8:23:38 [abort] DONE (UNKNOWN, rc=4)\n",
-        re.sub(
-            r'(base: starting process "[^"]*")',
-            r"\1 UNKNOWN",
-            result.stdout,
-        ),
-        re.sub(r"(Copy '[^']+' to '[^']+'\.)", r"\1 UNKNOWN", result.stdout),
-        re.sub(r"(Link '[^']+' to '[^']+'\.)", r"\1 UNKNOWN", linked),
-        re.sub(r"(Writing '[^']+'\.)", r"\1 UNKNOWN", result.stdout),
-        re.sub(r"(Removing directory '[^']+'\.)", r"\1 UNKNOWN", result.stdout),
+        result.stdout.replace(base_launch_line, f"{base_launch_line} UNKNOWN", 1),
+    ]
+    for source, target_line in (
+        (result.stdout, copy_apos_line),
+        (linked, link_apos_line),
+        (result.stdout, writing_apos_line),
+        (result.stdout, removing_line),
+        (removed_apos, removing_apos_line),
     ):
+        for suffix in (" UNKNOWN", " 'UNKNOWN'."):
+            mutated = source.replace(target_line, f"{target_line}{suffix}", 1)
+            assert mutated != source, (target_line, suffix)
+            bad_outputs.append(mutated)
+    for bad_output in bad_outputs:
         bad = subprocess.CompletedProcess(
             result.args, result.returncode, bad_output, result.stderr
         )
