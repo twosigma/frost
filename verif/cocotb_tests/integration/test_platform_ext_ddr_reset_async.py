@@ -289,7 +289,7 @@ async def ddr_pulse_overlaps_acked_core_reset_clock_swap(dut: Any) -> None:
     cpu_clock = Clock(dut.i_cpu_clk, CPU_PERIOD_PS, unit="ps")
     await _boot(dut, [enc_j(0, 0)], {}, soc_clock=soc_clock, cpu_clock=cpu_clock)
     soc = dut.soc
-    cycles = dut.cpu.hart.cpu_inst.csr_file_inst.cycle_counter
+    instret = dut.cpu.hart.cpu_inst.csr_file_inst.instret_counter
 
     # 1. Assert core-only i_rst long enough to acknowledge both core holds,
     #    confirming the AXI fabric resets stay low (no extra memory reset).
@@ -354,8 +354,10 @@ async def ddr_pulse_overlaps_acked_core_reset_clock_swap(dut: Any) -> None:
     assert saw_fabric_hold, "Expected fabric_hold_cpu to assert while SoC was parked"
     assert int(soc.o_cpu_axi_rst.value) and int(soc.o_cpu_rst.value)
 
-    # 4. Resume SoC, wait for clean paired release, and verify boot fetch executes.
-    start_cycles = int(cycles.value)
+    # 4. Resume SoC, wait for clean paired release, and require the loaded loop to
+    #    retire. mcycle advances even when the first fetch is lost, so only the
+    #    retirement count shows that the core booted.
+    assert int(instret.value) == 0, "Core reset did not clear the retirement count"
     soc_clock.start(start_high=False)
     for _ in range(40):
         await RisingEdge(dut.i_clk)
@@ -369,9 +371,12 @@ async def ddr_pulse_overlaps_acked_core_reset_clock_swap(dut: Any) -> None:
             break
     else:
         raise AssertionError("Resets did not release after SoC clock resumed")
-    for _ in range(80):
+    for boot_cycles in range(1, 401):
         await RisingEdge(dut.i_cpu_clk)
-        if int(cycles.value) > start_cycles:
+        if int(instret.value) > 0:
             break
     else:
-        raise AssertionError("CPU stalled after resumption (lost boot fetch)")
+        raise AssertionError(
+            "No instruction retired after resumption (lost boot fetch)"
+        )
+    dut._log.info("First retirement %d CPU cycles after release", boot_cycles)

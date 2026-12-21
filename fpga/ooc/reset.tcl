@@ -38,6 +38,36 @@ proc oq::chain {base clk n} {
     same $base [names $regs] [names [bank $base/chain_q]]
     return [list $regs $presets]
 }
+# A cdc_reset_hold synchronizer is one packed two-flop vector declared in the
+# hold itself, so it has no cdc_sync stage_q hierarchy for level to descend.
+proc oq::holdSync {base a b lim} {
+    variable install
+    set regs [vectorFD $base 2]
+    asyncFF $regs $b
+    lassign $regs first second
+    set d [single "$base first" [pin $first D]]
+    set next [single "$base second" [pin $second D]]
+    direct $first $next
+    set loads [get_pins -quiet -leaf -of_objects \
+        [get_nets -segments -of_objects [pin $first Q]] -filter {DIRECTION == IN}]
+    same "$base successor" [names $loads] [names $next]
+    need "$base local use" [all_fanout -flat -endpoints_only -from [pin $second Q]]
+    if {!$install} {
+        timed $base.first [K $a] $d $a $b $lim
+        timed $base.local $first $next $b $b -
+    }
+    return $d
+}
+proc oq::resetHolds {gen lim} {
+    foreach {h a b} {
+        fabric_hold_a sys core core_hold_soc sys core
+        fabric_hold_b core sys core_hold_cpu core sys
+    } {
+        holdSync ${gen}${h}/observe_q $a $b $lim
+        holdSync ${gen}${h}/req_sync_q $a $b $lim
+        holdSync ${gen}${h}/ack_sync_q $b $a $lim
+    }
+}
 proc oq::resetChains {cfg} {
     variable install
     variable mac
@@ -74,18 +104,7 @@ proc oq::resetChains {cfg} {
         countIs pairs $actual 0
         return
     }
-    if {[dict get $cfg has_reset_hold]} {
-        foreach h {fabric_hold_a core_hold_soc} {
-            level ${gen}${h}/observe 0 1 sys core $::oq::cpuLimit
-            level ${gen}${h}/req_sync 0 1 sys core $::oq::cpuLimit
-            level ${gen}${h}/ack_sync 0 1 core sys $::oq::cpuLimit
-        }
-        foreach h {fabric_hold_b core_hold_cpu} {
-            level ${gen}${h}/observe 0 1 core sys $::oq::cpuLimit
-            level ${gen}${h}/req_sync 0 1 core sys $::oq::cpuLimit
-            level ${gen}${h}/ack_sync 0 1 sys core $::oq::cpuLimit
-        }
-    }
+    if {[dict get $cfg has_reset_hold]} {resetHolds $gen $::oq::cpuLimit}
     set all {}
     set shifts 0
     foreach pair {fabric_reset debug_reset sysreset_reset ndmreset_reset} {
@@ -137,7 +156,7 @@ proc oq::powerOn {cfg} {
     }
     if {[dict get $cfg has_reset_hold]} {
         lassign [chain [format {%s/gen_soc_power_on[./]preset} $soc] sys 2] regs pins
-        dict set sinks sys $pins
+        dict lappend sinks sys {*}$pins
         if {[dict get $cfg split]} {
             lassign [chain [format {%s/gen_cpu_power_on[./]preset} $soc] core 2] regs pins
             dict lappend sinks core {*}$pins

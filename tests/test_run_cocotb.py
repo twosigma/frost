@@ -684,7 +684,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="hello_world",
         include_in_pytest=False,
-        description="Power-on reset, stopped peers and staged fabric and CPU release",
+        description="Power-on reset, stopped peers and registered CPU reset edges",
         extra_env=(("FROST_CPU_PERIOD_PS", "7000"),),
         verilator_extra_args=("-GENABLE_CACHED_TIER=0", "-GMISALIGNED_HW=0"),
     ),

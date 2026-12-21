@@ -369,8 +369,9 @@ async def _stopped_soc(dut: Any) -> None:
     await Timer(1, unit="ns")
     dut.i_rst_n.value = 0
     await Timer(1, unit="ns")
-    assert int(platform.soc.gen_clock_resets.debug_reset.o_b_rst.value)
-    assert int(platform.soc.gen_clock_resets.debug_reset.o_a_rst.value)
+    # The reset pair asserts every stage of both peer chains without a clock.
+    assert int(platform.soc.gen_clock_resets.debug_reset.peer_a.chain_q.value) == 0x1F
+    assert int(platform.soc.gen_clock_resets.debug_reset.peer_b.chain_q.value) == 0x1F
     soc = platform.soc
     dut.i_power_on_rst.value = 1
     await Timer(35, unit="ns")
@@ -402,21 +403,34 @@ async def _stopped_soc(dut: Any) -> None:
     await Timer(1, unit="ns")
     dut.i_rst_n.value = 0
     await Timer(1, unit="ns")
-    assert int(soc.gen_clock_resets.debug_reset.o_b_rst.value)
-    assert int(soc.gen_clock_resets.debug_reset.o_a_rst.value)
+    assert int(soc.gen_clock_resets.debug_reset.peer_a.chain_q.value) == 0x1F
+    assert int(soc.gen_clock_resets.debug_reset.peer_b.chain_q.value) == 0x1F
     dut.i_rst_n.value = 1
     await Timer(100, unit="ns")
-    assert int(soc.gen_clock_resets.debug_reset.o_b_rst.value)
+    # Neither side can release while the CPU has yet to clock its chains.
+    assert int(soc.gen_clock_resets.debug_reset.peer_a.chain_q.value) == 0x1F
+    assert int(soc.gen_clock_resets.debug_reset.peer_b.chain_q.value) == 0x1F
     cycles = platform.cpu.hart.cpu_inst.csr_file_inst.cycle_counter
+    running = int(cycles.value)
     # In the behavioral DDR build system reset also resets the fabric.
-    # Let the SoC clock its five-stage chains after deassertion, then step the
-    # CPU through five pair edges, two sampler edges and the registered output.
-    for edge in range(1, 10):
+    # The SoC has drained its five-stage chains, so only the parked CPU still
+    # holds the pairs. Its core kept running until the clock stopped: two
+    # sampler edges and the output register raise both CPU resets on edge 3.
+    # The pairs drop on edge 5, the samplers drain on edge 7 and both outputs
+    # drop on edge 8. The longer gap after edge 5 lets the SoC acknowledge the
+    # CPU resets in time. The cycle counter samples its own reset copy, so it
+    # clears one edge after assertion and counts again one edge after release.
+    for edge in range(1, 13):
         dut.i_cpu_clk.value = 1
         await Timer(1, unit="ps")
-        assert int(cycles.value) == 0
-        assert int(platform.cpu.i_axi_rst.value) == int(edge < 8)
-        assert int(platform.cpu.i_rst.value) == int(edge < 8)
+        held = int(3 <= edge < 8)
+        assert int(platform.cpu.i_axi_rst.value) == held, edge
+        assert int(platform.cpu.i_rst.value) == held, edge
+        if edge <= 3:
+            expected = running + edge
+        else:
+            expected = max(edge - 8, 0)
+        assert int(cycles.value) == expected, edge
         dut.i_cpu_clk.value = 0
         await Timer(14 if edge == 5 else 7, unit="ns")
     Clock(dut.i_cpu_clk, 7, unit="ns").start()

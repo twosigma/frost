@@ -27,6 +27,10 @@ module axi_cdc_chan_check #(
     input logic w_sync_is_11,
     input logic r_sync_is_11,
     input logic rst_pair_active,
+    // Overlap retained for the current reset window of the two FIFO pins.
+    input logic window_overlapped,
+    // The read side acknowledged the write side's current reset assertion.
+    input logic w_acked,
     input logic wclk,
     input logic wrst,
     input logic w_cleared_phase,
@@ -63,7 +67,7 @@ module axi_cdc_chan_check #(
     input logic [WIDTH-1:0] fifo_ram3
 );
   localparam int unsigned AddrBits = $clog2(DEPTH);
-  localparam int unsigned PtrBits = AddrBits + 1;
+  localparam int unsigned PtrBits  = AddrBits + 1;
 
   function automatic logic [PtrBits-1:0] bin2gray(input logic [PtrBits-1:0] b);
     bin2gray = b ^ (b >> 1);
@@ -228,6 +232,48 @@ module axi_cdc_chan_check #(
             (!f_watch_gen || ((f_watch_slot < f_wr_ptr) && (ram_at_watch == f_watch_data))) &&
             (wrst || w_sync_is_11 || ((fifo_rptr_sync0 == '0) && (fifo_wptr_bin == '0) &&
                                       (f_wr_ptr == '0) && !f_watch_gen)));
+      end
+
+      // The acknowledging read edge samples both resets high, so it clears the
+      // read side, and the write side then holds a zero pointer until it releases.
+      if (w_acked) begin
+        p_win_ack_clears_r :
+        assert ((fifo_rptr_bin == '0) && (fifo_rptr_gray == '0) &&
+                (fifo_wptr_sync0 == '0) && (fifo_wptr_sync1 == '0) &&
+                !fifo_rd_issued && (fifo_skid_valid == '0) &&
+                (f_rd_ptr == '0) && !f_watch_ack);
+      end
+      if (window_overlapped) begin
+        // No beat leaves the FIFO while either side is held. Pushes accepted
+        // before a repeated request reaches the write pin stay in the RAM.
+        if (wrst || rrst) begin
+          p_win_reset_frame :
+          assert ((fifo_rptr_bin == '0) && (fifo_rptr_gray == '0) &&
+                  !fifo_rd_issued && (fifo_skid_valid == '0) &&
+                  (f_rd_ptr == '0) && !f_watch_ack &&
+                  (fifo_rptr_sync0 == '0) && (fifo_rptr_sync1 == '0) &&
+                  (fifo_rptr_bin_w == '0) && (fifo_wptr_bin == f_wr_ptr) &&
+                  (fifo_wptr_gray == bin2gray(
+              fifo_wptr_bin
+          )) && (f_wr_ptr <= PtrBits'(DEPTH)) &&
+              (!f_watch_gen || ((f_watch_slot < f_wr_ptr) && (ram_at_watch == f_watch_data))));
+        end
+        // The full pointer order holds for all traffic of a live write side,
+        // including beats accepted after a new request and before the pin rises.
+        if (!wrst) begin
+          p_win_ptr_chain :
+          assert ((age_w1 <= age_w2) && (age_w2 <= age_r0) && (age_r0 <= age_r1) &&
+                  (age_r1 <= age_r2) && (age_r2 <= age_rw));
+        end
+        // A read side that dips low can capture a pointer the write side is
+        // about to clear, but it is held again before that pointer is usable.
+        if (wrst && !rrst) begin
+          p_win_r_dip_sync :
+          assert ((fifo_wptr_sync1 == '0) && (r_sync_is_11 || (fifo_wptr_sync0 == '0)));
+        end
+        if (!wrst && rrst) begin
+          p_win_r_held_sync : assert ((fifo_wptr_sync0 == '0) && (fifo_wptr_sync1 == '0));
+        end
       end
 
       if (domain_active) begin
@@ -530,8 +576,8 @@ module axi_cdc_formal #(
 
   wire src_rst_event = i_arst || (use_dma_src_skew && i_por);
   wire dst_rst_event = i_arst || (use_dma_src_skew && i_por);
-  // Real reset-window monitor tied strictly to the two FIFO reset pins.
-  // History is preserved across release dips until a fresh reset event.
+  // Overlap of the two FIFO reset pins sampled since the last reset request.
+  // It shows that each request is followed by a fresh overlap before release.
   logic src_cleared_q, dst_cleared_q, win_src_seen, win_dst_seen;
   // Separate inductive helpers tracking overlap observed after the local pair drained.
   logic ind_src_quiet_seen, ind_dst_quiet_seen;
@@ -557,15 +603,44 @@ module axi_cdc_formal #(
       if (src_rst && dst_rst && (!use_dma_src_skew || !pair_b_rst)) ind_dst_quiet_seen <= 1'b1;
     end
   end
-  // Functional checker enable depends only on the real FIFO-pin monitor.
+  // A registered reset pin follows a new request by up to three local edges.
+  // A release already under way still completes in that time: the pins fall,
+  // can accept beats, and rise again. Those beats belong to the previous
+  // window, so its overlap must survive the request. pin_*_seen therefore
+  // clears only when a pin rises with neither pin held, which opens a new
+  // window, or on a power-on preset, which reaches both pins at once.
+  // Direct pair outputs rise with the request, so there both monitors agree.
+  wire pin_window_opens = !prev_src_rst && !prev_dst_rst && (src_rst || dst_rst);
+  wire pin_window_event = use_dma_src_skew ? (i_por || pin_window_opens) : i_arst;
+  logic pin_src_seen, pin_dst_seen;
+  // The latest local edge sampled its own FIFO reset high.
+  logic src_pin_cleared_q = 1'b0;
+  logic dst_pin_cleared_q = 1'b0;
+  always_ff @(posedge i_src_clk or posedge pin_window_event) begin
+    if (pin_window_event) pin_src_seen <= 1'b0;
+    else if (src_rst && dst_rst) pin_src_seen <= 1'b1;
+  end
+  always_ff @(posedge i_dst_clk or posedge pin_window_event) begin
+    if (pin_window_event) pin_dst_seen <= 1'b0;
+    else if (src_rst && dst_rst) pin_dst_seen <= 1'b1;
+  end
+  always_ff @(posedge i_src_clk) src_pin_cleared_q <= src_rst;
+  always_ff @(posedge i_dst_clk) dst_pin_cleared_q <= dst_rst;
+  wire pin_window_overlapped = use_dma_src_skew && pin_src_seen && pin_dst_seen;
+  wire src_rst_acked = use_dma_src_skew && rst_core_q && core_hold_soc.src_rst_prev_q &&
+      (core_hold_soc.req_toggle_q == core_hold_soc.ack_toggle_q);
+  wire dst_rst_acked = use_dma_src_skew && cpu_rst_q && core_hold_cpu.src_rst_prev_q &&
+      (core_hold_cpu.req_toggle_q == core_hold_cpu.ack_toggle_q);
+  // Functional checker enable depends only on the FIFO-pin monitors. Either
+  // overlap enables it: one sampled since the last request, or the one that
+  // the current pin window retains through a repeated request.
   wire domain_active = f_init_done && (!src_rst || !dst_rst) &&
-      (!use_dma_src_skew || (win_src_seen && win_dst_seen));
+      (!use_dma_src_skew || (win_src_seen && win_dst_seen) || pin_window_overlapped);
   wire src_in_dip = use_dma_src_skew && pair_a_rst && win_src_seen && !ind_src_quiet_seen;
   wire dst_in_dip = use_dma_src_skew && pair_b_rst && win_dst_seen && !ind_dst_quiet_seen;
-  wire src_cleared_phase = src_cleared_q &&
-      (src_rst || (use_dma_src_skew && win_src_seen && pair_a_rst));
-  wire dst_cleared_phase = dst_cleared_q &&
-      (dst_rst || (use_dma_src_skew && win_dst_seen && pair_b_rst));
+  // A FIFO side stays cleared from an edge in reset until its next edge.
+  wire src_cleared_phase = src_pin_cleared_q;
+  wire dst_cleared_phase = dst_pin_cleared_q;
 
   logic o_src_awready;
   logic o_src_wready;
@@ -850,14 +925,39 @@ module axi_cdc_formal #(
               p_dst_sync1_pair : assert (dst_sync_q[1]);
             if (!u_reset_pair.reset_b.chain_q[2] && pair_b_rst) p_dst_reg_pair : assert (cpu_rst_q);
           end
-          // Functional liveness invariant: whenever both FIFO sides are live
-          // after reset completes, the functional checker must be enabled.
-          if (!src_rst && !dst_rst &&
-              (!use_dma_src_skew ||
-               (!pair_a_rst && !pair_b_rst && (src_sync_q == 2'b00) && (dst_sync_q == 2'b00) &&
-                !preset_src && !preset_dst)))
+          // Whenever both FIFO sides are live the functional checker must be
+          // enabled, including after a new request that has yet to reach the
+          // pins. With registered resets the pin window alone provides that.
+          if (!src_rst && !dst_rst) begin
             p_both_live_implies_active :
-            assert (domain_active && !(use_dma_src_skew && (pair_a_rst || pair_b_rst)));
+            assert (domain_active && (!use_dma_src_skew || pin_window_overlapped));
+          end
+          // The latest edge in reset covers the edges counted since a request.
+          if (src_cleared_q) p_src_cleared_covers : assert (src_pin_cleared_q);
+          if (dst_cleared_q) p_dst_cleared_covers : assert (dst_pin_cleared_q);
+          // Pin-window invariants. One observation alone leaves its own side
+          // held and cleared. An acknowledged request implies the peer's
+          // observation. A side that is held again before its next edge still
+          // has its pair asserted, so a peer dipping low is about to be held.
+          if (use_dma_src_skew) begin
+            if (pin_src_seen && !pin_dst_seen)
+              p_pin_src_first : assert (src_rst && src_pin_cleared_q);
+            if (pin_dst_seen && !pin_src_seen)
+              p_pin_dst_first : assert (dst_rst && dst_pin_cleared_q);
+            if (src_rst_acked) p_pin_src_acked : assert (pin_dst_seen && src_pin_cleared_q);
+            if (dst_rst_acked) p_pin_dst_acked : assert (pin_src_seen && dst_pin_cleared_q);
+            if (core_hold_soc.src_rst_prev_q) p_pin_src_prev : assert (src_pin_cleared_q);
+            if (core_hold_cpu.src_rst_prev_q) p_pin_dst_prev : assert (dst_pin_cleared_q);
+            if (pin_src_seen && preset_src) p_pin_src_por : assert (src_pin_cleared_q);
+            if (pin_dst_seen && preset_dst) p_pin_dst_por : assert (dst_pin_cleared_q);
+            if (pin_window_overlapped && src_rst && !dst_rst && !src_pin_cleared_q)
+              p_pin_dst_dip : assert (dst_sync_q[0] && pair_b_rst);
+            if (pin_window_overlapped && dst_rst && !src_rst && !dst_pin_cleared_q)
+              p_pin_src_dip : assert (src_sync_q[0] && pair_a_rst);
+          end else begin
+            p_direct_monitors_agree :
+            assert ((pin_src_seen == win_src_seen) && (pin_dst_seen == win_dst_seen));
+          end
           // Wait for overlap before releasing once the pair/sampler/POR pipeline drains.
           if (use_dma_src_skew) begin
             if (!win_src_seen && !pair_a_rst && (src_sync_q == 2'b00) && !preset_src)
@@ -941,13 +1041,16 @@ module axi_cdc_formal #(
         prev_pair_b_rst      <= pair_b_rst;
       end
       always_comb begin
-        // Once the pair, sampler, and POR pipeline have finished asserting a reset,
-        // neither reset pin may release until both clocks have sampled overlap.
+        // No reset pin may fall before both clocks have sampled both pins high in
+        // the same window, whether or not a new request is already pending.
         if (f_init_done && ((prev_src_rst && !src_rst) || (prev_dst_rst && !dst_rst))) begin
+          p_overlap_before_release : assert (pin_src_seen && pin_dst_seen);
+          // With no request pending in the pair, sampler or power-on pipeline,
+          // that overlap must also be newer than the last request.
           if (!use_dma_src_skew ||
               (!pair_a_rst && !pair_b_rst && (src_sync_q == 2'b00) && (dst_sync_q == 2'b00) &&
                !preset_src && !preset_dst)) begin
-            p_overlap_before_release : assert (win_src_seen && win_dst_seen);
+            p_fresh_overlap_before_release : assert (win_src_seen && win_dst_seen);
           end
         end
         if (f_init_done && !i_arst) begin
@@ -1049,6 +1152,8 @@ module axi_cdc_formal #(
             .r_sync_is_11(dst_sync_q == 2'b11),
             .rst_pair_active(use_dma_src_skew &&
                              ((pair_a_rst && !src_rst) || (pair_b_rst && !dst_rst))),
+            .window_overlapped(pin_window_overlapped),
+            .w_acked(src_rst_acked),
             .wclk(i_src_clk),
             .wrst(src_rst),
             .w_cleared_phase(src_cleared_phase),
@@ -1099,6 +1204,8 @@ module axi_cdc_formal #(
             .r_sync_is_11(dst_sync_q == 2'b11),
             .rst_pair_active(use_dma_src_skew &&
                              ((pair_a_rst && !src_rst) || (pair_b_rst && !dst_rst))),
+            .window_overlapped(pin_window_overlapped),
+            .w_acked(src_rst_acked),
             .wclk(i_src_clk),
             .wrst(src_rst),
             .w_cleared_phase(src_cleared_phase),
@@ -1149,6 +1256,8 @@ module axi_cdc_formal #(
             .r_sync_is_11(src_sync_q == 2'b11),
             .rst_pair_active(use_dma_src_skew &&
                              ((pair_a_rst && !src_rst) || (pair_b_rst && !dst_rst))),
+            .window_overlapped(pin_window_overlapped),
+            .w_acked(dst_rst_acked),
             .wclk(i_dst_clk),
             .wrst(dst_rst),
             .w_cleared_phase(dst_cleared_phase),
@@ -1199,6 +1308,8 @@ module axi_cdc_formal #(
             .r_sync_is_11(dst_sync_q == 2'b11),
             .rst_pair_active(use_dma_src_skew &&
                              ((pair_a_rst && !src_rst) || (pair_b_rst && !dst_rst))),
+            .window_overlapped(pin_window_overlapped),
+            .w_acked(src_rst_acked),
             .wclk(i_src_clk),
             .wrst(src_rst),
             .w_cleared_phase(src_cleared_phase),
@@ -1249,6 +1360,8 @@ module axi_cdc_formal #(
             .r_sync_is_11(src_sync_q == 2'b11),
             .rst_pair_active(use_dma_src_skew &&
                              ((pair_a_rst && !src_rst) || (pair_b_rst && !dst_rst))),
+            .window_overlapped(pin_window_overlapped),
+            .w_acked(dst_rst_acked),
             .wclk(i_dst_clk),
             .wrst(dst_rst),
             .w_cleared_phase(dst_cleared_phase),
@@ -1303,6 +1416,8 @@ module axi_cdc_formal #(
       logic saw_dma_hold = 1'b0;
       logic saw_asym_src_released_dst_paused = 1'b0;
       logic saw_por_outlived_arst = 1'b0;
+      logic pins_fell_in_request = 1'b0;
+      logic push_in_request_dip = 1'b0;
       logic [2:0] dst_stopped_in_rst_ticks = '0;
 
       always_ff @(posedge i_src_clk) begin
@@ -1349,9 +1464,19 @@ module axi_cdc_formal #(
         end
       end
 
+      // The checker is enabled for an address accepted while both registered
+      // pins complete a release after a new request has already arrived.
+      always_ff @(posedge i_src_clk) begin
+        if (pins_fell_in_request && !src_rst && !dst_rst && i_arst && domain_active &&
+            i_src_awvalid && o_src_awready)
+          push_in_request_dip <= 1'b1;
+      end
+
       always_ff @(posedge gclk) begin
         prev_dst_awvalid <= o_dst_awvalid;
         if (f_init_done) begin
+          pins_fell_in_request <= use_dma_src_skew && i_arst && !src_rst && !dst_rst &&
+              (pins_fell_in_request || (prev_src_rst && prev_dst_rst));
           if (use_dma_src_skew && prev_dst_awvalid && i_arst && !src_rst && pair_b_rst) begin
             saw_dma_skew_midflight_rst <= 1'b1;
           end
@@ -1411,6 +1536,10 @@ module axi_cdc_formal #(
           c_post_traffic_dma_skew_reset_recovery :
           cover (!use_div && saw_dma_skew_both_asserted && !src_rst && !dst_rst &&
                  aw_delivered_post_skew);
+
+          // Reach a request that arrives just before both registered pins fall.
+          // They accept an address while low, then rise for the new request.
+          c_request_during_release : cover (!use_div && push_in_request_dip && src_rst && dst_rst);
 
           // The source pair has released with the destination parked.
           // Resume both clocks and deliver another address.

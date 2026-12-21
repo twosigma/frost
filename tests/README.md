@@ -6188,8 +6188,8 @@ debug write address while the second mirror word is stalled. After a reset
 cancels that word, the bench checks the error response and watches through
 a fresh mirror to ensure the cancelled word never reaches instruction memory.
 `frost_async_reset` checks paired system reset with a stopped CPU or SoC
-clock, CPU state through the fabric and core releases, and power-on reset
-with a stopped SoC clock. Both targets check that
+clock, the CPU edges on which the registered fabric and core resets assert
+and release, and power-on reset with a stopped SoC clock. Both targets check that
 cold reset waits for a delayed CPU clock while programming clocks continue.
 
 `dma_cdc_reset` starts with a pending alias read and checks the first SoC
