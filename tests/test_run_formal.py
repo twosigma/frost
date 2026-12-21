@@ -24839,6 +24839,7 @@ def test_stream_prove_partitions_complete() -> None:
     assert ctrl[2:] == [
         "select -assert-count 138 t:$check r:FLAVOR=assert %i c:p_stream_ctrl_* %d",
         "select -assert-count 17 t:$check r:FLAVOR=assert %i c:p_stream_ctrl_* %i",
+        "select -assert-count 155 t:$check r:FLAVOR=assert %i",
     ]
 
     expected_timeouts = {
