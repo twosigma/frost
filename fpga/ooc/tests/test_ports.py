@@ -578,3 +578,168 @@ puts [join $msg_ids \n]
         "[Synth 8-605]",
         "[Synth 8-324]",
     ]
+
+
+def test_discover_primitive_pins(tmp_path):
+    """Resolve canonical O(N) parent nets deterministically without -segments."""
+    text = (mf.HERE / "partition.tcl").read_text()
+    discover = text.split("proc oq::discover {h} {", 1)[1].split("\nproc oq::", 1)[0]
+    code_lines = [
+        line for line in discover.splitlines() if not line.lstrip().startswith("#")
+    ]
+    assert "-segments" not in "\n".join(code_lines)
+    script = r"""
+source $here/queries.tcl
+source $here/partition.tcl
+array set cell_ref {
+    i_rst_q_reg FDRE
+    o_val_q_reg FDRE
+    pc_q_reg FDRE
+    sub/leaf/data_q_reg[0] FDRE
+    sub/ram_reg RAM64M8
+}
+array set cell_pins {
+    i_rst_q_reg {i_rst_q_reg/C i_rst_q_reg/Q}
+    o_val_q_reg {o_val_q_reg/C o_val_q_reg/D}
+    pc_q_reg {pc_q_reg/C pc_q_reg/CE}
+    sub/leaf/data_q_reg[0] {sub/leaf/data_q_reg[0]/C sub/leaf/data_q_reg[0]/D sub/leaf/data_q_reg[0]/R}
+    sub/ram_reg {sub/ram_reg/CLK sub/ram_reg/DOH}
+}
+array set pin_meta {
+    i_rst_q_reg/C {C IN}
+    i_rst_q_reg/Q {Q OUT}
+    o_val_q_reg/C {C IN}
+    o_val_q_reg/D {D IN}
+    pc_q_reg/C {C IN}
+    pc_q_reg/CE {CE IN}
+    sub/leaf/data_q_reg[0]/C {C IN}
+    sub/leaf/data_q_reg[0]/D {D IN}
+    sub/leaf/data_q_reg[0]/R {R IN}
+    sub/ram_reg/CLK {CLK IN}
+    sub/ram_reg/DOH {DOH OUT}
+}
+array set pin_net {
+    i_rst_q_reg/C i_clk
+    i_rst_q_reg/Q i_rst_q
+    o_val_q_reg/C i_clk
+    o_val_q_reg/D src/bus[0]
+    pc_q_reg/C i_clk
+    pc_q_reg/CE <const1>
+    sub/leaf/data_q_reg[0]/C sub/leaf/i_clk
+    sub/leaf/data_q_reg[0]/D sub/leaf/bus[0]
+    sub/leaf/data_q_reg[0]/R sub/leaf/<const0>
+    sub/ram_reg/CLK sub/i_clk
+    sub/ram_reg/DOH {}
+}
+array set net_parent {
+    i_clk i_clk
+    sub/i_clk i_clk
+    sub/leaf/i_clk sub/i_clk
+    i_rst_q i_rst_q
+    src/bus[0] src/bus[0]
+    sub/leaf/bus[0] src/bus[0]
+    <const1> <const1>
+    sub/leaf/<const0> sub/leaf/<const0>
+}
+proc all_registers {} {return $::reg_order}
+proc get_cells {args} {return $::hard_order}
+proc get_pins {args} {
+    set out {}
+    foreach c [lindex $args end] {
+        lappend out {*}$::cell_pins($c)
+    }
+    return [expr {$::rev_pins ? [lreverse $out] : $out}]
+}
+proc get_nets {args} {
+    if {"-segments" in $args} {error "forbidden -segments option"}
+    set out {}
+    foreach p [lindex $args end] {
+        set n $::pin_net($p)
+        if {$n ne "" && $n ni $out} {lappend out $n}
+    }
+    return $out
+}
+proc get_property {prop objs} {
+    set out {}
+    foreach o $objs {
+        switch -- $prop {
+            NAME {lappend out $o}
+            REF_NAME {lappend out $::cell_ref($o)}
+            REF_PIN_NAME {lappend out [lindex $::pin_meta($o) 0]}
+            DIRECTION {lappend out [lindex $::pin_meta($o) 1]}
+            PARENT {lappend out $::net_parent($o)}
+            default {error "unexpected property $prop"}
+        }
+    }
+    return $out
+}
+set outputs {}
+foreach {dir rev reg_order hard_order} {
+    run1 0 {pc_q_reg i_rst_q_reg {sub/leaf/data_q_reg[0]} o_val_q_reg} {sub/ram_reg}
+    run2 1 {o_val_q_reg {sub/leaf/data_q_reg[0]} i_rst_q_reg pc_q_reg} {sub/ram_reg}
+} {
+    file mkdir $dir
+    cd $dir
+    set ::rev_pins $rev
+    oq::discover 1
+    cd ..
+}
+set f1 [open run1/primitive_pins.tsv r]
+set f2 [open run2/primitive_pins.tsv r]
+set t1 [read $f1]
+set t2 [read $f2]
+close $f1
+close $f2
+if {$t1 ne $t2} {error "non-deterministic primitive_pins.tsv"}
+set c1 [open run1/cells.tsv r]
+set c2 [open run2/cells.tsv r]
+set ct1 [read $c1]
+set ct2 [read $c2]
+close $c1
+close $c2
+if {$ct1 ne $ct2} {error "non-deterministic cells.tsv"}
+puts -nonewline $t1
+puts "---"
+puts -nonewline $ct1
+# Verify empty design returns empty files cleanly.
+file mkdir empty
+cd empty
+set ::reg_order {}
+set ::hard_order {}
+oq::discover 1
+cd ..
+if {[file size empty/primitive_pins.tsv] != 0 || [file size empty/cells.tsv] != 0} {
+    error "expected empty outputs"
+}
+# Verify h == 5 still requires resetModel.
+file mkdir h5fail
+cd h5fail
+set ::reg_order {pc_q_reg}
+set ::hard_order {}
+if {![catch {oq::discover 5} err] || ![string match "missing resetModel*" $err]} {
+    error "expected missing resetModel, got: $err"
+}
+cd ..
+"""
+    output = run_tcl(tmp_path, script)
+    pins_text, cells_text = output.split("---\n", 1)
+    assert pins_text.splitlines() == [
+        "i_rst_q_reg/C\tC\tIN\ti_clk",
+        "i_rst_q_reg/Q\tQ\tOUT\ti_rst_q",
+        "o_val_q_reg/C\tC\tIN\ti_clk",
+        "o_val_q_reg/D\tD\tIN\tsrc/bus[0]",
+        "pc_q_reg/C\tC\tIN\ti_clk",
+        "pc_q_reg/CE\tCE\tIN\t<const1>",
+        "sub/leaf/data_q_reg[0]/C\tC\tIN\ti_clk",
+        "sub/leaf/data_q_reg[0]/D\tD\tIN\tsrc/bus[0]",
+        "sub/leaf/data_q_reg[0]/R\tR\tIN\tsub/leaf/<const0>",
+        "sub/ram_reg/CLK\tCLK\tIN\ti_clk",
+        "sub/ram_reg/DOH\tDOH\tOUT\t",
+    ]
+    assert cells_text.splitlines() == [
+        "i_rst_q_reg\tFDRE\tIN",
+        "o_val_q_reg\tFDRE\tOUT",
+        "pc_q_reg\tFDRE\tMODEL",
+        "sub/leaf/data_q_reg[0]\tFDRE\tDUT",
+        "sub/ram_reg\tRAM64M8\tDUT",
+    ]
