@@ -2275,9 +2275,15 @@ Unit Tests I also runs `cpu_top_mov_load_steer`, which builds `cpu_top` with
 `MOV_LOAD_STEER` on. It checks which `mv` and `ld` pairs read the move's source
 as the load's base, in 32-bit and compressed form, and every value they retire.
 Eleven other pairs each fail one condition of the match, and their second
-instruction must keep its own base register. A coherent DMA write restarts a
-completed steered load that has not retired, and a one-cycle reset clears the
-read index of a stalled pair.
+instruction must keep its own base register. Three programs run once as a
+steered pair and once with a NOP splitting the pair. In the first, the load
+takes the bytes of an `sd` held in the write buffer. In the second, a younger
+`sb` replaces one of those bytes, and the load waits while the `sb` is in the
+store queue, in every cycle of the hand-over to the buffer, and until the buffer
+drains. In the third, the `sd` is below DDR and passes the buffer by, so the
+store queue forwards it. A coherent DMA write restarts a completed steered load
+that has not retired, and a one-cycle reset clears the read index of a stalled
+pair.
 
 `cpu_uncached_adapter` replaces a store in a full queue on the oldest
 store's response edge. It checks the next request under backpressure and
@@ -7588,13 +7594,15 @@ full coverage run replaces it. The ordinary and toggle plans each total
 8,474 seconds including setup and coverage uploads. The five probe page
 filter benches share this job. Each reserves 2 GB, so up to three of them
 can run together after the larger builds. `cpu_top_mov_load_steer` reserves
-the 8.1 GB `cpu_top` estimate, so one filter bench can run beside it.
+the 8.1 GB `cpu_top` estimate, so one filter bench can run beside it. Its
+1,347-second allowance is 2.2 times its clean full coverage run.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `x3_wave1_combo` | 176.51 | — | 5.61 | 2,302 | 10.5 |
 | `cpu_top_debug_vector` | 212.86 | — | 9.16 | 469 | 10.0 |
 | `l0_cached_store_aliases` | 308.00 | — | 5.17 | 2,302 | 10.0 |
+| `cpu_top_mov_load_steer` | 236.35 | 612.18 | — | 1,347 | 8.1 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

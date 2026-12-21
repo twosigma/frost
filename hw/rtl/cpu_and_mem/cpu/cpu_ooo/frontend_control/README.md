@@ -147,7 +147,11 @@ pulses reset for one cycle with a stalled ADDI/LD pair in ID. It checks
 the announced and bypass shadows against ID on the first cycle after reset.
 The `cpu_top_mov_load_steer` target builds with `MOV_LOAD_STEER` on. It repeats
 that check for a steered pair, and checks which pairs steer, the values they
-retire, and a steered load restarted by a DMA write.
+retire, and a steered load restarted by a DMA write. It also checks that a
+steered load takes its bytes from a store held in the write buffer, waits when a
+younger partial store overlaps that dword, also while that store moves from the
+store queue to the buffer, and takes a store below DDR from the store queue.
+Each of these runs beside the same program with the pair split.
 The `decoded_exception_classes` target checks the queued restart check against
 the full output packet through twelve cycles of arbitrary stalls, pops,
 flushes and producer data, with the vector unit off and on. It assumes only

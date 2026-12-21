@@ -19,6 +19,14 @@ LD rs as its read index, so it does not wait for the move. These programs run
 from cached DDR on the coherent hart and check which pairs dispatch steered,
 where the LD's base comes from, and every retired value.
 
+The write buffer must answer a steered LD as it answers an unsteered one: it
+forwards a buffered SD, and a younger partial store blocks that hit in the SQ,
+in the buffer and in every cycle of the hand-over between them. Stores to cold
+lines whose reads are held fill the L1D's store records, so the next stores stay
+in the buffer with no signal forced. A store below DDR passes the buffer by, and
+the SQ forwards it. Each program runs once as a steered pair and once with a NOP
+splitting the pair.
+
 A DMA write must also restart a completed steered LD through its entry in the
 observation table. The L1D's cut hold stops new observations before the
 invalidation compares them, so the port's one-cycle pending observation is
@@ -32,11 +40,12 @@ from typing import Any, NamedTuple
 import cocotb
 
 from cocotb_tests.integration.test_coherent_cpu_faults import System, literal
-from cocotb_tests.integration.test_cpu_top import addi, load
+from cocotb_tests.integration.test_cpu_top import addi, load, store
 from cocotb_tests.integration.test_cpu_top_writethrough import reset_stalled_pair
 from cocotb_tests.integration.test_rva23_memory import BOOT, Machine
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import unpack_cdb_broadcast
 from cocotb_tests.tomasulo.dispatch.dispatch_interface import unpack_rob_alloc_req
+from cocotb_tests.tomasulo.store_queue.sq_interface import unpack_sq_forward
 from encoders.instruction_encode import enc_i, enc_r
 
 SECTOR = 0x8200_0040
@@ -44,7 +53,11 @@ HELD_LINE = SECTOR + 0x3000
 NOP = 0x00000013
 VALUE = 0x8877665544332211
 NEVER = 10**9
+STORED = 0x0123456789ABCDEF
+BYTE = 0x6B  # The younger SB's value, at byte 5.
 LOW = 0x408  # Write-through memory below DDR, within an LD's reach of x0.
+# One cold line for each of the L1D's eight store records.
+PRESSURE = tuple(HELD_LINE + 64 * line for line in range(8))
 
 
 def move(rd: int, rs: int) -> int:
@@ -198,6 +211,161 @@ async def steered_base_and_refusals(dut: Any) -> None:
     assert not s.pairs[own].ready
     # Both kinds of base occurred: already available, and still pending.
     assert {s.pairs[pc].ready for pc in steered if pc != own} == {0, 1}
+
+
+class Verdict(NamedTuple):
+    """One store-to-load answer for the LD's dword."""
+
+    sq_match: bool
+    sq_can_forward: bool
+    buffer_match: bool
+    buffer_can_forward: bool
+    forwarded: int
+
+
+def watch_checks(s: Steered, address: int) -> tuple[list[int], dict[int, Verdict]]:
+    """Record the cycles of the buffer's absorbs and of the answers for address."""
+    wrapper = s.wrapper
+    buffer = wrapper.gen_store_wbuf.u_wbuf
+    absorbs: list[int] = []
+    verdicts: dict[int, Verdict] = {}
+
+    def watch() -> None:
+        if int(buffer.absorb.value):
+            absorbs.append(s.cycle)
+        if (
+            int(wrapper.sq_check_valid.value)
+            and int(wrapper.sq_check_result_ready.value)
+            and int(wrapper.sq_check_addr.value) == address
+        ):
+            sq = unpack_sq_forward(int(wrapper.sq_forward_sq.value))
+            held = unpack_sq_forward(int(wrapper.wbuf_forward.value))
+            verdicts[s.cycle] = Verdict(
+                sq.match,
+                sq.can_forward,
+                held.match,
+                held.can_forward,
+                int(wrapper.u_lq.sq_do_forward.value),
+            )
+
+    s.extra = watch
+    return absorbs, verdicts
+
+
+def move_and_load(body: list[int], *, steered: bool) -> int:
+    """Append MV x11,x10 / LD x12,0(x11) and return the LD's PC.
+
+    A NOP splits the pair unless it is to be steered.
+    """
+    if steered:
+        return add_pair(body, move(11, 10), load(12, 11, 0, 3))
+    align(body)
+    body += [move(11, 10), NOP, load(12, 11, 0, 3)]
+    return BOOT + 4 * (len(body) - 1)
+
+
+async def load_beside_write_buffer(dut: Any, *, steered: bool, partial: bool) -> None:
+    """Keep an SD in the write buffer, then load its dword through MV/LD.
+
+    A divide chain follows the SD. partial adds an SB behind the chain, so the
+    LD checks while the SB is in the SQ and again after the buffer takes it.
+    Without the SB the chain supplies the LD's base.
+    """
+    s = Steered(dut)
+    buffer = s.wrapper.gen_store_wbuf.u_wbuf
+    s.seed(SECTOR, VALUE.to_bytes(8, "little"))
+    s.held_lines = set(PRESSURE)
+    body = literal(14, HELD_LINE) + literal(13, SECTOR) + literal(5, STORED)
+    body += literal(17, VALUE) + [addi(18, 0, 3), addi(6, 0, BYTE)]
+    if partial:
+        body += literal(10, SECTOR)
+    body += [store(5, 14, 64 * line, 3) for line in range(len(PRESSURE))]
+    body += [store(5, 13, 0, 3)]  # No record is free for this one.
+    body += [enc_r(1, 18, 17, 5, 17)] * 6  # DIVU x17,x17,x18
+    if partial:
+        body += [store(6, 13, 5, 0)]
+    else:  # x10 = SECTOR, after the chain.
+        body += [enc_r(0, 0, 17, 7, 19), enc_r(0, 19, 13, 0, 10)]
+    pc = move_and_load(body, steered=steered)
+    body += [addi(13, 12, 0)]
+    stores = len(PRESSURE) + 1 + partial
+    absorbs, verdicts = watch_checks(s, SECTOR)
+    await s.start(body)
+    await s.wait_for(lambda: len(absorbs) == stores)
+    if partial:
+        for _ in range(40):
+            await s.step()
+        assert not any(v.forwarded for v in verdicts.values()), verdicts
+        # In the SQ, the SB hides the buffer's full hit.
+        taken = absorbs[-1]
+        held = verdicts[taken]
+        assert held.sq_match and not held.sq_can_forward and held.buffer_can_forward
+        # The LD is checked in every cycle of the hand-over. The SQ keeps the SB
+        # until its buffer entry is valid, and then that entry blocks the LD.
+        after = [verdicts[taken + n] for n in range(1, 30)]
+        assert all(v.buffer_match and not v.buffer_can_forward for v in after), after
+        assert after[0].sq_match and not after[-1].sq_match, after
+        assert not s.retired[pc] and int(buffer.o_count.value) == 2
+        expected = STORED & ~(0xFF << 40) | BYTE << 40
+    else:
+        await s.wait_for(lambda: bool(s.retired[pc]))
+        # Memory holds VALUE: these bytes can only come from the buffer.
+        assert int(buffer.o_count.value) == 1
+        assert any(
+            not v.sq_match and v.buffer_can_forward and v.forwarded
+            for v in verdicts.values()
+        ), verdicts
+        expected = STORED
+    assert (pc in s.pairs) == steered, [hex(key) for key in s.pairs]
+    if steered:
+        seen = s.pairs[pc]
+        assert seen.base == 10 and (seen.ready or seen.tag != seen.move_tag)
+    dut._log.info(
+        "steered %d partial %d: absorb %s, %d checks, %s",
+        steered,
+        partial,
+        absorbs,
+        len(verdicts),
+        sorted(set(verdicts.values())),
+    )
+    s.release_reads(*PRESSURE)
+    await s.finish()
+    assert s.result(pc, 12) == expected and s.result(pc + 4, 13) == expected
+    assert len(absorbs) == stores and not s.replays
+
+
+@cocotb.test()
+async def write_buffer_forwards_to_steered_load(dut: Any) -> None:
+    """Give a steered LD a buffered SD's bytes, as an unsteered LD gets them."""
+    for steered in (False, True):
+        await load_beside_write_buffer(dut, steered=steered, partial=False)
+
+
+@cocotb.test()
+async def partial_store_blocks_steered_load(dut: Any) -> None:
+    """Block a steered LD on a younger SB although the buffer could supply it."""
+    for steered in (False, True):
+        await load_beside_write_buffer(dut, steered=steered, partial=True)
+
+
+@cocotb.test()
+async def low_store_forwards_to_steered_load(dut: Any) -> None:
+    """Give a steered LD an SD's bytes from the SQ when the buffer takes no copy."""
+    for steered in (False, True):
+        s = Steered(dut)
+        s.seed(LOW, VALUE.to_bytes(8, "little"))
+        body = literal(10, LOW) + literal(5, STORED) + [store(5, 10, 0, 3)]
+        pc = move_and_load(body, steered=steered)
+        absorbs, verdicts = watch_checks(s, LOW)
+        await s.start(body)
+        await s.finish()
+        assert (pc in s.pairs) == steered, [hex(key) for key in s.pairs]
+        assert not absorbs and not any(v.buffer_match for v in verdicts.values())
+        assert any(v.sq_can_forward and v.forwarded for v in verdicts.values()), (
+            verdicts
+        )
+        assert [value for _, pa, value in s.effects if pa == LOW] == [STORED]
+        assert s.result(pc, 12) == STORED and not s.replays
 
 
 @cocotb.test()

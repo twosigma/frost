@@ -1492,6 +1492,24 @@
         "coherence_l1d_probe_filter_saturation": 61.3
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "459237ace0298a3bc17f71124f880498e46aa004",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds of cpu_top_mov_load_steer on the base_commit tree plus the MOV_LOAD_STEER option, in the pinned image with four compiler jobs, one simulation thread and the compiler cache disabled. Wall seconds include make clean, compilation and all six cases. The coverage run collects line, branch, cover-point and toggle coverage, and its time sets the allowance. The standard run uses default initialization and the random-start run sets FROST_RANDOM_START_SEED. Other builds shared the host during all three runs. The summed process resident set of the coverage run peaked at 7.78 GB. No per-run container peak was taken.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/integration/test_cpu_top_mov_load_steer.py": "5b878e6ec5a9e12108593d7144aaa7b987c002cd15c4deba30db9d471b32762d"
+      },
+      "measured_seconds": {
+        "cpu_top_mov_load_steer": 612.18
+      },
+      "standard_measured_seconds": {
+        "cpu_top_mov_load_steer": 236.35
+      },
+      "random_start_measured_seconds": {
+        "cpu_top_mov_load_steer": 235.49
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
