@@ -19,6 +19,7 @@ from typing import Any
 IRQ = (1 << 63) + 5
 IRQ_SEI = (1 << 63) + 9
 IRQ_LCOFI = (1 << 63) + 13
+LCOFI = (1 << 63) + 13
 PLANS = {
     "rva23_dma_progress": (
         5,
@@ -29,6 +30,16 @@ PLANS = {
         0,
         0,
         250000,
+    ),
+    "operand_retirement": (
+        7,
+        "68",
+        "Sscounterenw Sscofpmf Zicsr Zicntr Zihpm",
+        19,
+        7848,
+        0,
+        0,
+        300000,
     ),
     "parcel_publish_16_32": (
         4,
@@ -368,6 +379,47 @@ def inputs(number: int) -> list[list[Any]]:
                     "same PC",
                     size=688,
                 )
+    if number == 7:
+        # Slice 0, the bounded default. Operands are the overflow mask, the seed distance or the
+        # counter CSR read, written without reference to the program. The launcher records end in
+        # their own environment calls, so no supervisor return follows them.
+        def launched(
+            group: int,
+            p: int,
+            op: str,
+            operand: int,
+            causes: list[int],
+            size: int,
+            recovery: str = "terminal",
+        ) -> None:
+            rows.append([group, p, op, operand, causes, list(causes), size, recovery])
+
+        launched(720, 0, "enable writes", 0x7FF, [9, 2], 448)
+        launched(700, 0, "wrap in S", 0x408, [9] * 12, 1680)
+        launched(700, 1, "wrap in U", 0x408, [8, 2, 2, 2, 2] + [8] * 7, 1680)
+        launched(
+            701, 0, "overflow interrupt", 5, [LCOFI, 9, 9, LCOFI, 9], 400, "same PC"
+        )
+        for p, (op, operand, cause) in enumerate(
+            (
+                ("U read", 0xC03, 8),
+                ("U read", 0xC0A, 2),
+                ("U read", 0xC0A, 2),
+                ("U read", 0xC0A, 8),
+                ("U read", 0xC03, 2),
+                ("U read", 0xC0B, 2),
+                ("U read", 0xDA0, 2),
+                ("S read", 0xC03, 3),
+                ("S read", 0xC0A, 2),
+                ("S read", 0xC0A, 3),
+                ("S read", 0xC0B, 2),
+                ("S read", 0xDA0, 3),
+                ("S read", 0xDA0, 3),
+                ("S read", 0xDA0, 3),
+                ("S read", 0xDA0, 3),
+            )
+        ):
+            add(710, p, op, operand, [cause], size=240)
     return rows
 
 

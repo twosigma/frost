@@ -512,7 +512,8 @@
           "verif/cocotb_tests/rva23_u_exec.py",
           "verif/cocotb_tests/rva23_u_state.py",
           "verif/cocotb_tests/rva23_u_edge.py",
-          "verif/cocotb_tests/rva23_walk_epoch.py"
+          "verif/cocotb_tests/rva23_walk_epoch.py",
+          "verif/cocotb_tests/rva23_retirement.py"
         ],
         "routes": [
           "T6"
@@ -552,7 +553,8 @@
           "verif/testrig/traces/hpm_counters.S",
           "sw/apps/zihpm_test/main.c",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_retirement.py"
         ],
         "routes": [
           "T8"
@@ -595,7 +597,8 @@
           "verif/cocotb_tests/counter_traps.py",
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
-          "verif/cocotb_tests/rva23_dma_progress.py"
+          "verif/cocotb_tests/rva23_dma_progress.py",
+          "verif/cocotb_tests/rva23_retirement.py"
         ],
         "routes": [
           "T8"
@@ -2020,7 +2023,8 @@
           "verif/testrig/traces/hpm_counters.S",
           "sw/apps/rva23_priv_test/main.c",
           "sw/apps/rva23_priv_test/counter_traps.c",
-          "verif/cocotb_tests/counter_traps.py"
+          "verif/cocotb_tests/counter_traps.py",
+          "verif/cocotb_tests/rva23_retirement.py"
         ],
         "routes": [
           "T8"
@@ -2226,7 +2230,8 @@
           "sw/apps/sscofpmf_test/main.c",
           "verif/testrig/sscofpmf/controls.S",
           "sw/apps/rva23_priv_test/counter_traps.c",
-          "verif/cocotb_tests/counter_traps.py"
+          "verif/cocotb_tests/counter_traps.py",
+          "verif/cocotb_tests/rva23_retirement.py"
         ],
         "routes": [
           "T8"

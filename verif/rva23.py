@@ -51,6 +51,7 @@ PROFILE_INVENTORY = {
 SYSTEM_PROGRAMS = {
     "parcel_publish_16_32": "rva23_publish",
     "rva23_dma_progress": "rva23_dma_progress",
+    "operand_retirement": "rva23_retirement",
 }
 # Primary owner of each mandatory supervisor requirement. Together the rows
 # partition the 16 names left after the excluded hypervisor row Sha.

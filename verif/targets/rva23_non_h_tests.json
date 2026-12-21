@@ -2579,6 +2579,450 @@
         "The interrupt rendezvous observes one hart with fixed priorities; wider priority and threshold combinations are not swept",
         "Spike has no model of the DMA engine, APLIC or IMSIC, so there are no Spike rows"
       ]
+    },
+    "operand_retirement": {
+      "source": "sw/apps/operand_retirement/main.c",
+      "assembly": "sw/apps/operand_retirement/probes.S",
+      "checker": "verif/cocotb_tests/rva23_retirement.py",
+      "fast_test": "tests/test_rva23_retirement.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T6",
+        "T8"
+      ],
+      "requirements": [
+        "Sscounterenw",
+        "Sscofpmf",
+        "Zicsr",
+        "Zicntr",
+        "Zihpm"
+      ],
+      "roles": {
+        "primary": [
+          "Sscounterenw",
+          "Sscofpmf"
+        ],
+        "inherited": [
+          "Zicsr",
+          "Zicntr",
+          "Zihpm"
+        ],
+        "support": [
+          "Svbare",
+          "Sv39"
+        ]
+      },
+      "slices": {
+        "0": "Bounded selection used by ordinary CI, 19 records and 29 launched bodies. Case 720: scounteren and mcounteren written one HPM bit at a time from M and read back, all-ones and zero masks, scounteren 2 and mcountinhibit all-ones (reads 0x7fd); then S writes scounteren from an isolated body and U attempts the same write. Case 700, in S (phase 0) and in U (phase 1): thirteen rounds of a three-branch, seven-instruction body on retired-branch counter 3 and retired-instruction counter 10, seeded 3 and 7 below the wrap with MINH set so that only the body counts: a double wrap setting both OF bits and LCOFIP; scountovf read under three mcounteren masks; LCOFIP cleared through sip; a wrap with OF still set; a rewritten event word re-arming one counter; single-counter wraps; both OF bits cleared by event rewrites while LCOFIP stays pending; counter 3 filtered in the mode of the body, and counter 3 inhibited by mcountinhibit while selected and seeded. Case 701: S enables SIE after a sixteen-NOP sled and takes the delegated overflow interrupt, reads scause, sepc, sip and scountovf, clears LCOFIP through sip and returns; a wrap with OF set is silent; clearing OF re-arms and the interrupt is taken again. Case 710: hpmcounter3, hpmcounter10, hpmcounter11 and scountovf read from U (7 trials) and from S (8 trials) under mcounteren and scounteren pairs, with both counters frozen and both OF bits set."
+      },
+      "selection": {
+        "suite": 7,
+        "slice": 0,
+        "records": 19,
+        "bytes": 7848,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 300000,
+        "spike_rows": 0,
+        "htif_bytes": 0,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [
+            720,
+            0,
+            "enable writes",
+            2047,
+            [
+              9,
+              2
+            ],
+            [
+              9,
+              2
+            ],
+            448,
+            "terminal"
+          ],
+          [
+            700,
+            0,
+            "wrap in S",
+            1032,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            1680,
+            "terminal"
+          ],
+          [
+            700,
+            1,
+            "wrap in U",
+            1032,
+            [
+              8,
+              2,
+              2,
+              2,
+              2,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8
+            ],
+            [
+              8,
+              2,
+              2,
+              2,
+              2,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8
+            ],
+            1680,
+            "terminal"
+          ],
+          [
+            701,
+            0,
+            "overflow interrupt",
+            5,
+            [
+              9223372036854775821,
+              9,
+              9,
+              9223372036854775821,
+              9
+            ],
+            [
+              9223372036854775821,
+              9,
+              9,
+              9223372036854775821,
+              9
+            ],
+            400,
+            "same PC"
+          ],
+          [
+            710,
+            0,
+            "U read",
+            3075,
+            [
+              8,
+              9
+            ],
+            [
+              8,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            1,
+            "U read",
+            3082,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            2,
+            "U read",
+            3082,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            3,
+            "U read",
+            3082,
+            [
+              8,
+              9
+            ],
+            [
+              8,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            4,
+            "U read",
+            3075,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            5,
+            "U read",
+            3083,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            6,
+            "U read",
+            3488,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            7,
+            "S read",
+            3075,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            8,
+            "S read",
+            3082,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            9,
+            "S read",
+            3082,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            10,
+            "S read",
+            3083,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            11,
+            "S read",
+            3488,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            12,
+            "S read",
+            3488,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            13,
+            "S read",
+            3488,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            14,
+            "S read",
+            3488,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ]
+        ]
+      },
+      "expected_outcomes": "Each counter wraps exactly as the retirements of the isolated body say: the body's three branches and seven instructions bring a counter seeded 3 or 7 below the top to zero with OF set and one pending request, while the ECALL or the denied instruction, every machine-mode instruction and every instruction of a filtered mode are not counted. A wrap with OF already set raises no request, an event-word rewrite re-arms the counter, a pending request survives an OF clear and is cleared through sip, and scountovf shows the OF bits at their counter positions, masked by mcounteren from S and illegal from U. The delegated interrupt is taken at the first instruction after SIE is enabled with sepc there, the handler's instructions are counted in S, and a silent wrap takes none. Counter reads from U need both mcounteren and scounteren, reads from S need mcounteren, and hpmcounter11 traps below M. All records, trap frames and the retirement order of the bodies match one ordered trap log.",
+      "negative_controls": {
+        "counting": [
+          "an ECALL or a denied instruction counted as retired",
+          "a machine-mode instruction counted, or a filtered mode counted",
+          "an extra or missing retirement of the body, or a counter off by one"
+        ],
+        "overflow": [
+          "a second request while OF is set, or no request after the event word is rewritten",
+          "a pending bit cleared by an OF clear, or left set after sip is cleared",
+          "scountovf not masked by mcounteren from S, or readable from U",
+          "the interrupt taken twice, taken with SIE clear, or reported with a wrong sepc"
+        ],
+        "enables": [
+          "an enable bit that cannot be set or reads back wrong, or an unimplemented inhibit bit",
+          "scounteren written from U"
+        ],
+        "reads": [
+          "a counter read allowed with mcounteren or scounteren clear",
+          "hpmcounter11 readable below M"
+        ]
+      },
+      "local_only": {},
+      "remaining_gaps": [
+        "Matched-timing twin chains for Zkt and Zvkt (XOR then ADD, MUL then XOR, VADD then VXOR, VMXOR.MM, VMV.X.S then ADD with equal and different operands) are not part of this program",
+        "The IMSIC and APLIC revoke and re-enable checks are not part of this program",
+        "Only counters 3 and 10 with the retired-branch and retired-instruction events are driven; counters 4 to 9, the cycle counter and other event selections are not",
+        "The overflow interrupt is delivered to S after a sled; delivery from a user body, with SIE already set, or with two counters overflowing in the same cycle is not observed",
+        "A counter overflow in machine mode and a counter write racing with a retirement are not observed",
+        "Spike has no model of these events, so there are no Spike rows"
+      ]
     }
   }
 }
