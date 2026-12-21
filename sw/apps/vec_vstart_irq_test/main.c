@@ -906,30 +906,29 @@ static void run_irq_case(struct case_ctx *c,
     else
         t_full = exec_m_trampoline(insn, va_base, c->stride, mprv_bit, 0ull);
 
-    /* Short FF runs need the fixed trampoline and timer-arming work separated
-     * from the vector work. Otherwise a quarter of the total can expire before
-     * the first element, which does not exercise partial restart. An empty run
-     * of the same instruction measures that work without a memory access.
-     * Capture completion before the return path, especially the S-mode ECALL. */
-    uint64_t operation_cycles = t_full;
-    uint64_t empty_cycles = 0;
-    if (c->is_fof && c->nf == 1u) {
-        operation_cycles = g_vector_done_delay;
-        wr_vstart(0);
-        unsigned long empty_vl = setvl(0, vtype);
-        check(empty_vl == 0ul, c->name, 0x101, empty_vl, 0ul);
-        if (c->is_smode)
-            (void) exec_s_trampoline(insn, va_base, c->stride, 1ull << 32);
-        else
-            (void) exec_m_trampoline(insn, va_base, c->stride, mprv_bit, 1ull << 32);
-        empty_cycles = g_vector_done_delay;
-        check(empty_cycles < operation_cycles, c->name, 0x102, empty_cycles, operation_cycles);
-    }
+    /* Separate the fixed trampoline and timer-arming work from the vector
+     * work for every case. Otherwise short runs (including cached or
+     * prefetched gathers and fault-only-first loads) can expire before the
+     * first element completes, which does not exercise partial restart. An
+     * empty run of the same instruction measures that overhead without a
+     * memory access. Capture completion before the return path, especially
+     * the S-mode ECALL. */
+    uint64_t operation_cycles = g_vector_done_delay;
+    wr_vstart(0);
+    unsigned long empty_vl = setvl(0, vtype);
+    check(empty_vl == 0ul, c->name, 0x101, empty_vl, 0ul);
+    if (c->is_smode)
+        (void) exec_s_trampoline(insn, va_base, c->stride, 1ull << 32);
+    else
+        (void) exec_m_trampoline(insn, va_base, c->stride, mprv_bit, 1ull << 32);
+    uint64_t empty_cycles = g_vector_done_delay;
+    check(empty_cycles < operation_cycles, c->name, 0x102, empty_cycles, operation_cycles);
 
     check(c->irq_count == 0 && c->fault_count == 0, c->name, 0x103, c->irq_count, 0);
 
     /* Step 2: interrupt after the setup work and part of the vector operation.
-     * FF uses half of its short body so mask setup can finish before expiry. */
+     * Short single-interrupt bodies use half of the measured vector time so
+     * setup and the first cold miss can finish before expiry. */
     c->irq_count = 0;
     c->fault_count = 0;
     c->poisoned_upto = 0;
@@ -949,7 +948,7 @@ static void run_irq_case(struct case_ctx *c,
     set_vs(VS_CLEAN);
 
     uint64_t body_cycles = operation_cycles > empty_cycles ? operation_cycles - empty_cycles : 0ull;
-    uint64_t body_fraction = (c->is_fof && c->nf == 1u) ? 2ull : 4ull;
+    uint64_t body_fraction = body_cycles < 4000ull ? 2ull : 4ull;
     uint64_t delay = empty_cycles + body_cycles / body_fraction;
     if (delay < 40ull)
         delay = 40ull;

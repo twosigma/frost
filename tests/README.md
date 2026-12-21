@@ -3525,9 +3525,11 @@ loads and stores. The handlers verify `mepc`/`sepc`, `0 < vstart < vl`,
 `mstatus.VS` Dirty, latency below half the uninterrupted run, completion of elements below
 `vstart`, poisoning of prestart locations so resumption cannot rewrite them,
 fault-only-first trimming after resumption, and agreement with synchronous page
-faults on the same instruction. The interrupt program measures an empty FF
-instruction to separate trampoline and timer-arming work from the shorter
-cached run, recording completion before the return from S-mode.
+faults on the same instruction. The interrupt program measures an empty
+instruction (`vl = 0`) to separate trampoline and timer-arming work from the
+vector body, recording completion before the return from S-mode. Short
+single-interrupt bodies arm at half of the measured vector body instead of a
+quarter.
 `vec_debug_partial` also asserts JTAG `haltreq`
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
