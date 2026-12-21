@@ -1906,7 +1906,7 @@ The bench checks scalar loads before and after a fence, the copy, coherent DMA
 readback and L0 update and invalidation events.
 
 Unit Tests I runs `l0_cached_store_aliases` at VLEN 256 with the misaligned
-engine enabled. It has three cases. Each compares every load and a coherent DMA
+engine enabled. It has four cases. Each compares every load and a coherent DMA
 readback of the sector with a byte-exact sequential model.
 `l0_store_vs_ma_engine_same_sector` follows a plain cached `sd` or `sb` that
 updates L0 dword 0 with a misaligned `ld` or `sd` across dwords 0 and 1 on the
@@ -1937,6 +1937,12 @@ before a flush and invalidate that share a cycle, and a hit and flush followed
 by the invalidate. The wrong path must never retire and every correct-path load
 must return the DMA data. The case ends with the queued variants of the
 `l1d_lookup_cpu` store and DMA race.
+`l0_store_drain_during_cut_hold` holds a device read ahead of a plain cached
+`sd` or `sb` to a warm L0 dword, then starts a coherent DMA write to the
+neighbouring byte right after returning that read so the store's write-buffer
+drain lands inside the active coherent cut hold. It verifies that the drain
+clears its warm L0 dword instead of updating it, refills the combined bytes on
+reload, and matches the sequential byte model and coherent DMA readback.
 
 `cpu_uncached_adapter` replaces a store in a full queue on the oldest
 store's response edge. It checks the next request under backpressure and

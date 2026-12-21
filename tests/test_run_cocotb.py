@@ -6292,14 +6292,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         unit_shard="i",
         description=(
-            "Plain cached stores that update L0 dwords against the misaligned "
-            "engine's coherent cuts, Svpbmt NC and IO aliases of the same sector, "
-            "and a speculative L0 hit racing a DMA probe and a branch flush, VLEN 256"
+            "L0 cached stores against misaligned accesses and Svpbmt NC and IO "
+            "aliases, a speculative L0 hit racing a DMA probe and a branch flush, "
+            "and a plain store draining during a DMA cut hold, VLEN 256"
         ),
         required_cases=(
             "l0_store_vs_ma_engine_same_sector",
             "l0_store_vs_svpbmt_nc_io_pa_alias",
             "speculative_l0_hit_probe_inval_branch_flush",
+            "l0_store_drain_during_cut_hold",
         ),
         verilator_extra_args=(
             "--assert",
