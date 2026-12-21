@@ -2201,7 +2201,9 @@ finishes first and both must retire together in program order. The tests
 check that the ROB and stations are empty before the final flush.
 
 `cpu_top_boundary` checks a [backing-BTB call](../verif/cocotb_tests/integration/test_cpu_top.py)
-on the wrong path of an older branch. Early and commit recovery coincide
+on the wrong path of an older branch. The test holds the bimodal direction low
+and masks tagged predictor hits so the conditional branch predicts not taken
+even under random-start table initialization. Early and commit recovery coincide
 with PD release, follow it by one cycle, or release PD after a stall. The
 bench delays a fetch reply for the sequential PC or the call target and
 checks PC selection, exactly one retirement at the correct successor and
@@ -2212,7 +2214,9 @@ once and the call must retire.
 [fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
 of `cpu_top` with Normal read caching enabled. They return a second-page
 fetch error before the first page completes and compare a short MRET window
-with a full window after a mispredicted branch. Both paths must save an
+with a full window after a mispredicted branch. In the branch case, the test
+holds the bimodal direction low and masks tagged predictor hits until execute
+recovery redirects to the split fetch PC. Both paths must save an
 instruction access fault with the split PC in `mepc` and the second parcel
 address in `mtval` before any retry. The short window checks that the
 provider retains the error while the next translation is pending. With an
@@ -2769,7 +2773,9 @@ A partial flush overlaps a killed S1 resolution with an older bypass.
 `ptw_leaf_change` builds `cpu_top` with `PTW` and small L1/L2 caches and checks
 Sv39 wrong-path page walks whose leaf PTE is overwritten by `sd` and
 invalidated by a targeted `sfence.vma va, asid` before an architectural
-reload. It sweeps memory-controller and PTW response latency so old acceptance
+reload. Each sub-run disables branch prediction and holds the bimodal direction
+low while masking tagged predictor hits so the forward branch recovers at
+execute even under random-start table initialization. It sweeps memory-controller and PTW response latency so old acceptance
 and responses land before, on, and after invalidation across 4 KiB pages, 2 MiB
 superpages, and page-crossing instruction fetches whose second page changes,
 while plain branch recovery with no mapping change retains its clean fill.
@@ -4459,8 +4465,8 @@ The `vec_integer_test_v128`, `vec_integer_test_v256` and
 permutation instruction forms without vector memory, reading register images
 through scalar moves, and reserved forms, one of them right behind a legal
 form so that dispatch judges it on its own registered legality. Each
-reserved form must trap at its own PC. On FROST, `vmv.s.x` at `vstart=vl`
-must leave the element unchanged, clear `vstart` and raise no trap.
+reserved form must trap at its own PC. The common `vmv.s.x` cases require a precise
+trap on any nonzero restart and check every destination word.
 `test_vector_reference.py` checks the expected images on Spike at all three
 lengths. At VLEN 128 it also flips one expected bit and requires the program
 to fail. Both the integer and FP programs retain their original images and add
@@ -4597,18 +4603,26 @@ Both VLEN 256 executor runs require the reference register values and flags.
 The named `vec_fma16` case checks the same input and the exact result cycle.
 
 The core program also checks OPFVF traps for FS Off, VS Off and nonzero
-`vstart`. At both zero and positive `vl`, each of `frm` 5, 6 and 7 traps on
-`vfadd.vv`, `vfcvt.rtz.x.f.v`, `vfsgnj.vv`, `vfmv.v.f` and `vmfeq.vv`.
-These cases and the reserved unary and scalar-extract encoding cases check
+`vstart`. At both zero and positive `vl`, reserved `frm` values 5 through 7
+trap on `vfadd.vv` and `vfrec7.v`. Static conversions, exact widening,
+moves, slides, compares, sign injection, min reduction, class and rsqrt7
+run with the same results and flags as under RNE.
+The dynamic cases and the reserved unary and scalar-extract encoding cases check
 one illegal-instruction trap, the instruction word in `mtval`, and preserved
 destinations and flags. The unary and scalar-extract cases also run legal
-neighbouring encodings. At `vl=2`, `vfmv.s.f` at `vstart` 0, 1 and 2 checks
-the element-zero result, the rest of the register and cleared `vstart`.
+neighbouring encodings. The common `vfmv.s.f` checks cover nonzero restart traps,
+zero-start insertion, empty bodies and preservation of the entire tail.
+Both programs check the saved restart value. On FROST the FP program also
+compares fixed and exact operations under reserved and legal rounding modes.
+The pinned Spike traps on all 17 reserved-mode probes, even moves and fixed
+conversions. The same instructions run on both targets. For every expected
+trap the program checks the saved PC, cause, instruction, restart value,
+unchanged flags and destination.
 Its implementation-specific broadcast cases write the three standalone cursor
 overflow values to `vstart`, verify truncation to `clog2(VLEN)` bits, and check
 that each nonzero stored restart traps before modifying the destination or
 flags. These cases run at VLEN 128, 256 and 512. Spike omits the FROST-specific
-reserved rounding matrix, mask tail, CSR truncation and restart checks.
+mask tail, CSR truncation and arithmetic restart checks.
 `vec_ordered_add32` and `vec_ordered_add64` compare the dedicated add pipeline
 and the standalone reference FMA add operation against SoftFloat. Directed signed special
 values, all five rounding modes, every relevant alignment distance, rounding
@@ -4866,7 +4880,7 @@ EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7 ./scripts/frost.py cocotb vec_device_shield_te
 ```
 
 `vec_csr_order_test_v*` checks results after queued saturation,
-FP divide by zero, restart-capable scalar insertion and configuration.
+FP divide by zero, a restarted whole-register move and configuration.
 It covers `vxsat`, `vcsr`, `fflags`, `fcsr`, `mstatus` and `sstatus` FS/VS/SD,
 `vstart`, `vl`, `vtype`, `vxrm` and `frm`, including independent CSR accesses
 across vector completion, write-after-write clears, fractional multiply and
@@ -6760,7 +6774,7 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Jobs group independent tasks, sometimes across subsystems, and appear longest first by estimated duration. The 122 jobs use 101 single-worker, 20 two-worker and one three-worker queue. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks, sometimes across subsystems, and appear longest first by estimated duration. The 150 jobs use 129 single-worker, 20 two-worker and one three-worker queue. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 44 jobs into a report |

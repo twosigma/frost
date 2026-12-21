@@ -1,0 +1,104 @@
+[tasks]
+w8_bmc w8 split narrow
+w8_cover w8
+w16_bmc w16 split narrow
+w16_cover w16
+w32_bmc w32 split narrow
+w32_cover w32
+w64_bmc w64 split
+w64_cover w64
+
+[options]
+w8_cover: skip 139
+w16_cover: skip 139
+w32_cover: skip 139
+w64_cover: skip 139
+vcd_sim on
+w8_bmc: mode bmc
+w8_bmc: depth 140
+w8_cover: mode cover
+w8_cover: depth 140
+w16_bmc: mode bmc
+w16_bmc: depth 140
+w16_cover: mode cover
+w16_cover: depth 140
+w32_bmc: mode bmc
+w32_bmc: depth 140
+w32_cover: mode cover
+w32_cover: depth 140
+w64_bmc: mode bmc
+w64_bmc: depth 140
+w64_cover: mode cover
+w64_cover: depth 140
+timeout 2400
+
+[engines]
+w8_bmc: btor btormc --checkall
+w8_cover: btor btormc
+w16_bmc: btor btormc --checkall
+w16_cover: btor btormc
+w32_bmc: btor btormc --checkall
+w32_cover: btor btormc
+w64_bmc: btor btormc --checkall
+w64_cover: btor btormc
+
+[script]
+w8_bmc: read_slang --single-unit --top vec_fixed_mul_div_cases -GW=8 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+w8_cover: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GW=8 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+w16_bmc: read_slang --single-unit --top vec_fixed_mul_div_cases -GW=16 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+w16_cover: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GW=16 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+w32_bmc: read_slang --single-unit --top vec_fixed_mul_div_cases -GW=32 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+w32_cover: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GW=32 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+w64_bmc: read_slang --single-unit --top vec_fixed_mul_div_cases -GW=64 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+w64_cover: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GW=64 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+split: hierarchy -top vec_fixed_mul_div_cases
+~split: hierarchy -top vec_fixed_mul_div_equiv_formal
+script free_undefined.ys
+# The independent instance in vec_fixed_digits checks both product equations.
+w32_bmc: connect -nomap -set \g_op[40].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+w32_bmc: connect -nomap -set \g_op[42].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+w32_bmc: connect -nomap -set \g_op[44].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+w32_bmc: connect -nomap -set \g_op[46].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[39].g_fixed.check_op.dut.u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[39].g_fixed.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[56].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[56].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[58].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[58].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[59].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[59].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[60].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[60].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[61].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[61].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[62].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[62].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[63].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[63].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+w64_bmc: connect -nomap -set \g_op[39].g_fixed.check_op.dut.u_mul.m_comb signed_quad
+w64_bmc: connect -nomap -set \g_op[39].g_fixed.check_op.dut.u_mul.p8_comb arbitrary_bytes
+split: opt -fast -noff -keepdc -purge
+split: prep -top vec_fixed_mul_div_cases -flatten
+~split: prep -top vec_fixed_mul_div_equiv_formal -flatten
+memory_map -keepdc
+opt_clean
+opt -fast -noff -keepdc -purge
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+
+[files]
+vec_fixed_digits.svh
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mul_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_red_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_bit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
+vec_fixed_mul_div_equiv_formal.sv
+free_undefined.ys

@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_leaf_ieee_equiv_scalar64_bmc]": {
+    "seconds": 1244.025,
+    "source": "local-fp-area-induction",
+    "memory_peak_bytes": 265191424
+  }
+}

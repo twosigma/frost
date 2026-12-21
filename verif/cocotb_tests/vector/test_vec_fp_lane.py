@@ -102,6 +102,12 @@ async def mixed_returns(dut: Any) -> None:
         "cvt19",
         "cvt20",
         "cvt21",
+        "cvt6",
+        "cvt7",
+        "cvt14",
+        "cvt15",
+        "cvt22",
+        "cvt23",
     ]
     iterative_cases = [
         (name, sew)
@@ -122,12 +128,13 @@ async def mixed_returns(dut: Any) -> None:
     peak = 0
     longest = streak = 0
     widening: set[tuple[str, int, int]] = set()
+    rtz = {"cvt6", "cvt7", "cvt14", "cvt15", "cvt22", "cvt23"}
     required = {
         (name, w, rm)
         for name in names
         for w in (8, 16, 32, 64)
         if allowed(name, w)
-        for rm in ((5,) if name == "cvt21" else range(5))
+        for rm in ((5,) if name == "cvt21" else (1,) if name in rtz else range(5))
     }
     directed = sorted(required)
     rng.shuffle(directed)
@@ -170,7 +177,7 @@ async def mixed_returns(dut: Any) -> None:
             sub = code & 7
             kind = 5 if sub in (4, 5) else 4 if sub in (2, 3) else 3
             sign = sub & 1
-            rm = 5 if code == 21 else rm
+            rm = 5 if code == 21 else 1 if name in rtz else rm
         elif name in {"min", "max", "sgnj", "sgnjn", "sgnjx", "class"}:
             kind = 1
             op = {"min": 3, "max": 4, "sgnj": 5, "sgnjn": 6, "sgnjx": 7, "class": 8}[
@@ -307,6 +314,81 @@ async def mixed_returns(dut: Any) -> None:
         guard_waits,
         len(iterative_forms),
     )
+
+
+@cocotb.test()
+async def test_mixed_formats(dut: Any) -> None:
+    """Check independent wide bypasses, invalid ownership and conversion boundaries."""
+    await reset_lane(dut)
+    # kind, aw, bw, dw, rm, a, b, expected, flags
+    vectors = [
+        (0, 1, 2, 2, 0, 0x3C00, 0x3F800000, 0x40000000, 0),
+        (0, 2, 1, 2, 0, 0x3F800000, 0x3C00, 0x40000000, 0),
+        (0, 1, 2, 2, 0, 0, 0x3F807C01, 0x3F807C01, 0),
+        (0, 2, 1, 2, 0, 0x3F807C01, 0, 0x3F807C01, 0),
+        (0, 1, 1, 2, 0, 0x7C01, 0x3C00, 0x7FC00000, 16),
+        (0, 1, 1, 2, 0, 0x3C00, 0x7C01, 0x7FC00000, 16),
+        (0, 1, 1, 2, 0, 0x7C01, 0x7C01, 0x7FC00000, 16),
+        (0, 2, 2, 3, 0, 0x7F800001, 0, 0x7FF8000000000000, 16),
+        (0, 1, 1, 1, 0, 0x3C00, 0, 0x3C00, 0),
+        (3, 3, 2, 2, 0, 0x37F0000000000000, 0, 0, 1),
+        (3, 3, 2, 2, 3, 0x37F0000000000000, 0, 1, 1),
+        (3, 3, 2, 2, 2, 0xB7F0000000000000, 0, 0xFFFFFFFF, 1),
+        (4, 2, 1, 1, 0, 65504, 0, 0x7BFF, 0),
+        (4, 2, 1, 1, 0, 65520, 0, 0x7C00, 5),
+        (4, 3, 3, 3, 0, (1 << 53) + 1, 0, 0x4340000000000000, 1),
+        (4, 3, 3, 3, 0, 1 << 63, 0, 0xC3E0000000000000, 0),
+    ]
+    pending: dict[int, tuple[int, int]] = {}
+    cycle = 0
+    for kind, aw, bw, dw, rm, a, b, expected, flags in vectors:
+        for pin, value in {
+            "i_kind": kind,
+            "i_aw": aw,
+            "i_bw": bw,
+            "i_dw": dw,
+            "i_rm": rm,
+            "i_a": a,
+            "i_b": b,
+            "i_c": 0,
+            "i_op": 2,
+            "i_signed": 1,
+            "i_neg_prod": 0,
+            "i_neg_add": 0,
+        }.items():
+            getattr(dut, pin).value = value
+        delay = {3: 7, 4: 9}.get(kind, 16 if dw == 1 else 17)
+        for _ in range(24):
+            await Timer(1, unit="ns")
+            due = cycle + delay
+            launch = bool(dut.o_ready.value) and due > max(pending, default=-1)
+            dut.i_valid.value = launch
+            if launch:
+                pending[due] = (expected, flags)
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            assert int(dut.o_valid.value) == int(cycle in pending)
+            if cycle in pending:
+                assert (int(dut.o_result.value), int(dut.o_flags.value)) == pending.pop(
+                    cycle
+                )
+            await FallingEdge(dut.i_clk)
+            cycle += 1
+            if launch:
+                break
+        else:
+            raise AssertionError(f"failed to issue at {cycle}")
+    dut.i_valid.value = 0
+    while pending:
+        await RisingEdge(dut.i_clk)
+        await ReadOnly()
+        assert int(dut.o_valid.value) == int(cycle in pending)
+        if cycle in pending:
+            assert (int(dut.o_result.value), int(dut.o_flags.value)) == pending.pop(
+                cycle
+            )
+        await FallingEdge(dut.i_clk)
+        cycle += 1
 
 
 def lane_request(case: Case) -> tuple[dict[str, int], int, tuple[int, int]]:

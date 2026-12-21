@@ -1,0 +1,28 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 5
+cover: mode cover
+cover: depth 8
+timeout 2400
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --single-unit --top vec_fp_misc_multi_equiv_formal -DSYNTHESIS vec_fp_misc.sv vec_fp_format_pkg.sv vec_fp_misc_multi.sv vec_fp_misc_multi_equiv_formal.sv
+hierarchy -top vec_fp_misc_multi_equiv_formal
+script free_undefined.ys
+prep -top vec_fp_misc_multi_equiv_formal -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_format_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
+vec_fp_misc_multi_equiv_formal.sv
+free_undefined.ys

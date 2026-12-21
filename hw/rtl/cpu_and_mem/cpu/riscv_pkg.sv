@@ -2594,9 +2594,8 @@ package riscv_pkg;
         (arithmetic && !(vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_C) ||
           vector_dot4(d.insn_bits) ||
         ((d.insn_bits[31:27] == 5'b00110) && (d.insn_bits[13:12] == 2'b10)))) &&
-        !((d.insn_bits[14:12] == 3'b011 && d.insn_bits[31:26] == 6'h27) ||
-          ((d.insn_bits[14:12] == 3'b110 || (vector_enabled && d.insn_bits[14:12] == 3'b101)) &&
-           d.insn_bits[31:26] == 6'h10))) || (extract_int && d.insn_bits[19:15] != 0);
+        !(d.insn_bits[14:12] == 3'b011 && d.insn_bits[31:26] == 6'h27)) ||
+        (extract_int && d.insn_bits[19:15] != 0);
     vector_exception_checks = {
       restart_forbidden, arithmetic || extract_fp, arithmetic || extract_int || extract_fp
     } & {3{!d.is_fetch_fault && !d.is_illegal_instruction}};
@@ -3640,8 +3639,7 @@ package riscv_pkg;
     f = insn[31:26];
     form_code = insn[14:12];
     vector_restart_ok[0] = vector_dot4(insn) || ((f[5:1] == 5'b00110) && (form_code[1:0] == 2)) ||
-        ((f == 6'h27) && (form_code == 3)) ||
-        ((f == 6'h10) && ((form_code == 6) || (form_code == 5)));
+        ((f == 6'h27) && (form_code == 3));
     vector_restart_ok[1] = insn[19:15] == 0;
   endfunction
 
@@ -3723,6 +3721,25 @@ package riscv_pkg;
         (vf && f6 == 6'h17 && (!vm || insn[24:20] == 0)) ||
         (vv && f6 == 6'h12 && ConversionOps[sub]) ||
         (vv && f6 == 6'h13 && (sub == 0 || sub == 4 || sub == 5 || sub == 16));
+  endfunction
+
+  // Rounding policy for admitted OPFVV/OPFVF encodings. Legality, including
+  // the available precisions, is checked separately. Exact widenings can
+  // still signal invalid. Reciprocal estimate needs frm on overflow.
+  function automatic logic vector_fp_uses_frm(input logic [31:0] insn);
+    case (insn[31:26])
+      6'h04, 6'h05, 6'h06, 6'h07, 6'h08, 6'h09, 6'h0a, 6'h0e, 6'h0f, 6'h10,
+      6'h17, 6'h18, 6'h19, 6'h1a, 6'h1b, 6'h1c, 6'h1d, 6'h1e, 6'h1f:
+      vector_fp_uses_frm = 1'b0;
+      6'h13: vector_fp_uses_frm = insn[19:15] == 0 || insn[19:15] == 5;
+      6'h12: begin
+        case (insn[19:15])
+          6, 7, 10, 11, 12, 14, 15, 21, 22, 23: vector_fp_uses_frm = 1'b0;
+          default: vector_fp_uses_frm = 1'b1;
+        endcase
+      end
+      default: vector_fp_uses_frm = 1'b1;
+    endcase
   endfunction
 
   // Geometry of an accepted FP instruction: FP element widths of 16 to 64

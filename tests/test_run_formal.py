@@ -89,6 +89,17 @@ L1D_HOME_ZERO_LEMMAS = (
 # those files and document the budgets and depths in formal/README.md.
 # CI reuse reads each registry assignment without importing this module.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("fp_leaf_ieee_equiv", "scalar64_bmc"): 2760,
+    ("vec_fp_lane_dead_ff_equiv", "int_exec128_prove"): 600,
+    ("vec_fp_lane_dead_ff_equiv", "crypto_exec128_prove"): 600,
+    ("vec_fp_lane_dead_ff_equiv", "int_exec256_prove"): 600,
+    ("vec_fp_lane_dead_ff_equiv", "crypto_exec256_prove"): 600,
+    ("vec_fp_lane_dead_ff_equiv", "int_exec512_prove"): 600,
+    ("vec_fp_lane_dead_ff_equiv", "crypto_exec512_prove"): 600,
+    ("vec_fp_lane_dead_ff_equiv", "engine512_cover"): 2760,
+    ("vec_crypto_bypass", "v128_cover"): 2580,
+    ("vec_crypto_bypass", "v256_cover"): 2460,
+    ("vec_crypto_bypass", "v512_cover"): 3600,
     ("coherence_l1d_return", "prove"): 180,
     ("coherence_l1d_return", "prove_serial"): 180,
     ("coherence_l1d_return", "consumer_prove"): 180,
@@ -603,6 +614,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file_twin", "csr_twin"): 60,
     ("csr_file_twin", "csr_twin_vector"): 60,
     ("fp_engine_twin", "fp_engine_twin"): 60,
+    ("fp_engine_twin", "fp_engine_slim_twin"): 60,
     ("vec_fp_stream", "prove"): 240,
     ("vec_fp_stream", "cover"): 120,
     ("vec_fp_stream", "prove_reg"): 240,
@@ -4353,9 +4365,277 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "vec_scalar_insert_vstart.sby",
+        "Check both scalar inserts from acceptance to idle, including empty and restarted bodies.",
+        tasks=(
+            "insert_fp_bmc",
+            "insert_fp_cover",
+            "insert_int_bmc",
+            "insert_int_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_fp_ordered_more_xprop.sby",
+        "Check first WAIT_RESULT feedback after reset and accept, masked continuation, boundary, reset and replay.",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "vec_int_mask_vstart.sby",
+        "Check fresh mask suffix state on iota, scan, ID, inactive starts, empty bodies and register crossings.",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "restart_pkg.sby",
+        "Check insert restart classification and independent fetch and illegal overrides.",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "dispatch_vfp_frm.sby",
+        "Check admitted vector and scalar rounding at allocation and retirement for every frm.",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "restart_dispatch.sby",
+        "Check actual local, registered and queued restart faults through the ROB.",
+        tasks=(
+            "q0r0_bmc",
+            "q0r0_cover",
+            "q0r1_bmc",
+            "q0r1_cover",
+            "q1r0_bmc",
+            "q1r0_cover",
+            "q1r1_bmc",
+            "q1r1_cover",
+            "integer_bmc",
+            "integer_cover",
+        ),
+    ),
+    FormalTarget(
+        "fp_leaf_ieee_equiv.sby",
+        "Independent normalized integer, ratio, root bracket and midpoint table checks for all production formats.",
+        tasks=(
+            "f16i8_bmc",
+            "f16i8_cover",
+            "f16i16_bmc",
+            "f16i16_cover",
+            "f16i32_bmc",
+            "f16i32_cover",
+            "i8f16_bmc",
+            "i8f16_cover",
+            "i16f16_bmc",
+            "i16f16_cover",
+            "i32f16_bmc",
+            "i32f16_cover",
+            "f16f32_bmc",
+            "f16f32_cover",
+            "div16_bmc",
+            "div16_cover",
+            "estimate16_bmc",
+            "estimate16_cover",
+            "f32i16_bmc",
+            "f32i16_cover",
+            "f32i32_bmc",
+            "f32i32_cover",
+            "f32i64_bmc",
+            "f32i64_cover",
+            "i16f32_bmc",
+            "i16f32_cover",
+            "i32f32_bmc",
+            "i32f32_cover",
+            "i64f32_bmc",
+            "i64f32_cover",
+            "f32f16_bmc",
+            "f32f16_cover",
+            "f32f64_bmc",
+            "f32f64_cover",
+            "div32_bmc",
+            "div32_cover",
+            "estimate32_bmc",
+            "estimate32_cover",
+            "scalar32_bmc",
+            "scalar32_cover",
+            "f64i32_bmc",
+            "f64i32_cover",
+            "f64i64_bmc",
+            "f64i64_cover",
+            "i32f64_bmc",
+            "i32f64_cover",
+            "i64f64_bmc",
+            "i64f64_cover",
+            "f64f32_bmc",
+            "f64f32_cover",
+            "div64_bmc",
+            "div64_cover",
+            "estimate64_bmc",
+            "estimate64_cover",
+            "scalar64_bmc",
+            "scalar64_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_opve_head_bounds.sby",
+        "Check OP-VE fast and waited bounds against the saved head, including stalls, flushes and retries.",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "vec_fixed_mul_div_equiv.sby",
+        "Check byte dot signedness, widening products, division, rounding and sticky saturation through integer writeback.",
+        tasks=(
+            "w8_bmc",
+            "w8_cover",
+            "w16_bmc",
+            "w16_cover",
+            "w32_bmc",
+            "w32_cover",
+            "w64_bmc",
+            "w64_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_crypto_bypass.sby",
+        "Check dependent crypto issue timing, registered sources and architectural byte retirement through drain.",
+        tasks=(
+            "v128_bmc",
+            "v128_cover",
+            "v256_bmc",
+            "v256_cover",
+            "v512_bmc",
+            "v512_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_f2i_multi_equiv.sby",
+        "vec_f2i native reference bank, delayed width ownership, mixed formats and all flags.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_i2f_multi_equiv.sby",
+        "vec_i2f native reference bank, delayed width ownership, mixed formats and all flags.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fp_misc_multi_equiv.sby",
+        "vec_fp_misc native reference bank, delayed width ownership, mixed formats and all flags.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fdivsqrt_multi_equiv.sby",
+        "vec_fdivsqrt phase, recurrence, result and per-format ready prediction.",
+        tasks=(
+            "mixed_prove",
+            "mixed_cover",
+            "half_prove",
+            "half_cover",
+            "single_prove",
+            "single_cover",
+            "double_prove",
+            "double_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_fp_estimate_multi_equiv.sby",
+        "vec_fp_estimate phase, recurrence, result and per-format ready prediction.",
+        tasks=(
+            "mixed_prove",
+            "mixed_cover",
+            "half_prove",
+            "half_cover",
+            "single_prove",
+            "single_cover",
+            "double_prove",
+            "double_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_int_lane_opt_equiv.sby",
+        "All three integer lane output ports after fill, including default rotate and narrow packing.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_mask_bit_equiv.sby",
+        "One-bit scans, iota and ID versus the general SEW64 mask unit, including reseed and full length.",
+        tasks=(
+            "v128_prove",
+            "v128_cover",
+            "v256_prove",
+            "v256_cover",
+            "v512_prove",
+            "v512_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_aes_group_equiv.sby",
+        "AES substitution, schedule, column transforms and four-stage ownership for every round encoding.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_ghash_karatsuba_equiv.sby",
+        "Full carry-less products, Karatsuba before folding and both five-stage return streams.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "fp_div_unit_opt_equiv.sby",
+        "Scalar radix-16 divider digit zero, exponent capture, kills and completed results.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "fp_engine_area_equiv.sby",
+        "Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO.",
+        tasks=(
+            "full_prove",
+            "full_cover",
+            "specialized_prove",
+            "specialized_cover",
+            "shim00_prove",
+            "shim00_cover",
+            "shim01_prove",
+            "shim01_cover",
+            "shim10_prove",
+            "shim10_cover",
+            "shim11_prove",
+            "shim11_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_fp_lane_dead_ff_equiv.sby",
+        "Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.",
+        tasks=(
+            "widener_prove",
+            "widener_cover",
+            "general_prove",
+            "general_cover",
+            "specialized_prove",
+            "specialized_cover",
+            "caller128_r0_prove",
+            "caller128_r0_cover",
+            "caller128_r1_prove",
+            "caller128_r1_cover",
+            "int_exec128_prove",
+            "crypto_exec128_prove",
+            "engine128_prove",
+            "engine128_cover",
+            "caller256_r0_prove",
+            "caller256_r0_cover",
+            "caller256_r1_prove",
+            "caller256_r1_cover",
+            "int_exec256_prove",
+            "crypto_exec256_prove",
+            "engine256_prove",
+            "engine256_cover",
+            "caller512_r0_prove",
+            "caller512_r0_cover",
+            "caller512_r1_prove",
+            "caller512_r1_cover",
+            "int_exec512_prove",
+            "crypto_exec512_prove",
+            "engine512_prove",
+            "engine512_cover",
+        ),
+    ),
+    FormalTarget(
         "fp_engine_twin.sby",
         "FP engine: primitive and portable forms are equivalent.",
-        tasks=("fp_engine_twin",),
+        tasks=("fp_engine_twin", "fp_engine_slim_twin"),
     ),
     FormalTarget(
         "data_mem_request_router_twin.sby",
@@ -4633,6 +4913,139 @@ LOCAL_FORMAL_TARGETS.extend(
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("mixed_prove", "mixed prove"),
+    ("mixed_cover", "mixed cover"),
+    ("half_prove", "half prove"),
+    ("half_cover", "half cover"),
+    ("single_prove", "single prove"),
+    ("single_cover", "single cover"),
+    ("double_prove", "double prove"),
+    ("double_cover", "double cover"),
+    ("v128_prove", "v128 prove"),
+    ("v256_prove", "v256 prove"),
+    ("v512_prove", "v512 prove"),
+    ("full_prove", "full prove"),
+    ("full_cover", "full cover"),
+    ("specialized_prove", "specialized prove"),
+    ("specialized_cover", "specialized cover"),
+    ("shim00_prove", "shim00 prove"),
+    ("shim00_cover", "shim00 cover"),
+    ("shim01_prove", "shim01 prove"),
+    ("shim01_cover", "shim01 cover"),
+    ("shim10_prove", "shim10 prove"),
+    ("shim10_cover", "shim10 cover"),
+    ("shim11_prove", "shim11 prove"),
+    ("shim11_cover", "shim11 cover"),
+    ("widener_prove", "widener prove"),
+    ("widener_cover", "widener cover"),
+    ("general_prove", "general prove"),
+    ("general_cover", "general cover"),
+    ("caller128_r0_prove", "caller128 r0 prove"),
+    ("caller128_r0_cover", "caller128 r0 cover"),
+    ("caller128_r1_prove", "caller128 r1 prove"),
+    ("caller128_r1_cover", "caller128 r1 cover"),
+    ("int_exec128_prove", "int_exec128 prove"),
+    ("crypto_exec128_prove", "crypto_exec128 prove"),
+    ("engine128_prove", "engine128 prove"),
+    ("engine128_cover", "engine128 cover"),
+    ("caller256_r0_prove", "caller256 r0 prove"),
+    ("caller256_r0_cover", "caller256 r0 cover"),
+    ("caller256_r1_prove", "caller256 r1 prove"),
+    ("caller256_r1_cover", "caller256 r1 cover"),
+    ("int_exec256_prove", "int_exec256 prove"),
+    ("crypto_exec256_prove", "crypto_exec256 prove"),
+    ("engine256_prove", "engine256 prove"),
+    ("engine256_cover", "engine256 cover"),
+    ("caller512_r0_prove", "caller512 r0 prove"),
+    ("caller512_r0_cover", "caller512 r0 cover"),
+    ("caller512_r1_prove", "caller512 r1 prove"),
+    ("caller512_r1_cover", "caller512 r1 cover"),
+    ("int_exec512_prove", "int_exec512 prove"),
+    ("crypto_exec512_prove", "crypto_exec512 prove"),
+    ("engine512_prove", "engine512 prove"),
+    ("engine512_cover", "engine512 cover"),
+    ("insert_fp_bmc", "insert fp bmc"),
+    ("insert_fp_cover", "insert fp cover"),
+    ("insert_int_bmc", "insert int bmc"),
+    ("insert_int_cover", "insert int cover"),
+    ("q0r0_bmc", "q0r0 bmc"),
+    ("q0r0_cover", "q0r0 cover"),
+    ("q0r1_bmc", "q0r1 bmc"),
+    ("q0r1_cover", "q0r1 cover"),
+    ("q1r0_bmc", "q1r0 bmc"),
+    ("q1r0_cover", "q1r0 cover"),
+    ("q1r1_bmc", "q1r1 bmc"),
+    ("q1r1_cover", "q1r1 cover"),
+    ("integer_bmc", "integer bmc"),
+    ("integer_cover", "integer cover"),
+    ("f16i8_bmc", "f16i8 bmc"),
+    ("f16i8_cover", "f16i8 cover"),
+    ("f16i16_bmc", "f16i16 bmc"),
+    ("f16i16_cover", "f16i16 cover"),
+    ("f16i32_bmc", "f16i32 bmc"),
+    ("f16i32_cover", "f16i32 cover"),
+    ("i8f16_bmc", "i8f16 bmc"),
+    ("i8f16_cover", "i8f16 cover"),
+    ("i16f16_bmc", "i16f16 bmc"),
+    ("i16f16_cover", "i16f16 cover"),
+    ("i32f16_bmc", "i32f16 bmc"),
+    ("i32f16_cover", "i32f16 cover"),
+    ("f16f32_bmc", "f16f32 bmc"),
+    ("f16f32_cover", "f16f32 cover"),
+    ("div16_bmc", "div16 integer oracle and digit induction"),
+    ("div16_cover", "div16 cover"),
+    ("estimate16_bmc", "estimate16 bmc"),
+    ("estimate16_cover", "estimate16 cover"),
+    ("f32i16_bmc", "f32i16 bmc"),
+    ("f32i16_cover", "f32i16 cover"),
+    ("f32i32_bmc", "f32i32 bmc"),
+    ("f32i32_cover", "f32i32 cover"),
+    ("f32i64_bmc", "f32i64 bmc"),
+    ("f32i64_cover", "f32i64 cover"),
+    ("i16f32_bmc", "i16f32 bmc"),
+    ("i16f32_cover", "i16f32 cover"),
+    ("i32f32_bmc", "i32f32 bmc"),
+    ("i32f32_cover", "i32f32 cover"),
+    ("i64f32_bmc", "i64f32 bmc"),
+    ("i64f32_cover", "i64f32 cover"),
+    ("f32f16_bmc", "f32f16 bmc"),
+    ("f32f16_cover", "f32f16 cover"),
+    ("f32f64_bmc", "f32f64 bmc"),
+    ("f32f64_cover", "f32f64 cover"),
+    ("div32_bmc", "div32 integer oracle and digit induction"),
+    ("div32_cover", "div32 cover"),
+    ("estimate32_bmc", "estimate32 bmc"),
+    ("estimate32_cover", "estimate32 cover"),
+    ("scalar32_bmc", "scalar32 integer oracle and digit induction"),
+    ("scalar32_cover", "scalar32 cover"),
+    ("f64i32_bmc", "f64i32 bmc"),
+    ("f64i32_cover", "f64i32 cover"),
+    ("f64i64_bmc", "f64i64 bmc"),
+    ("f64i64_cover", "f64i64 cover"),
+    ("i32f64_bmc", "i32f64 bmc"),
+    ("i32f64_cover", "i32f64 cover"),
+    ("i64f64_bmc", "i64f64 bmc"),
+    ("i64f64_cover", "i64f64 cover"),
+    ("f64f32_bmc", "f64f32 bmc"),
+    ("f64f32_cover", "f64f32 cover"),
+    ("div64_bmc", "div64 integer oracle and digit induction"),
+    ("div64_cover", "div64 cover"),
+    ("estimate64_bmc", "estimate64 bmc"),
+    ("estimate64_cover", "estimate64 cover"),
+    ("scalar64_bmc", "scalar64 integer oracle and digit induction"),
+    ("scalar64_cover", "scalar64 cover"),
+    ("w8_bmc", "w8 bmc"),
+    ("w8_cover", "w8 cover"),
+    ("w16_bmc", "w16 bmc"),
+    ("w16_cover", "w16 cover"),
+    ("w32_bmc", "w32 bmc"),
+    ("w32_cover", "w32 cover"),
+    ("w64_bmc", "w64 bmc"),
+    ("w64_cover", "w64 cover"),
+    ("v128_bmc", "v128 bmc"),
+    ("v128_cover", "v128 cover"),
+    ("v256_bmc", "v256 bmc"),
+    ("v256_cover", "v256 cover"),
     (
         "successor_bmc",
         "Check wrapped tag reuse and twelve successors after early recovery",
@@ -8790,7 +9203,11 @@ SBY_TASKS = [
     ),
     (
         "fp_engine_twin",
-        "FP engine primitive form equals its portable form.",
+        "Full FP engine primitive form equals its portable form.",
+    ),
+    (
+        "fp_engine_slim_twin",
+        "Pipelined shim FP engine primitive form equals its portable form.",
     ),
     (
         "router_twin",
@@ -9367,8 +9784,15 @@ LOCAL_FORMAL_TARGETS.extend(
 )
 
 # Explicit mode assignments for registered task names whose underscore-separated
-# words do not carry a single bmc*, prove*, or cover* token.
+# words do not identify the intended mode unambiguously.
 SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
+    # Preserve CI task names while strengthening the 72-cycle divide
+    # and square-root checks to induction over the digit recurrence.
+    "div16_bmc": "prove",
+    "div32_bmc": "prove",
+    "div64_bmc": "prove",
+    "scalar32_bmc": "prove",
+    "scalar64_bmc": "prove",
     "arbiter_default": "prove",
     "arbiter_idle": "prove",
     "array_bram": "prove",
@@ -9397,6 +9821,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "endpoint32": "prove",
     "endpoint56": "prove",
     "fp_engine_twin": "bmc",
+    "fp_engine_slim_twin": "bmc",
     "generic32": "bmc",
     "generic64": "bmc",
     "home_default": "prove",
@@ -9451,6 +9876,14 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
+    # The six reduction events are latched over the entire replay.
+    ("vec_fp_ordered_more_xprop", "cover"): 121,
+    # All integer completion predicates hold through the final frame.
+    # Keep every transition, including reset, and query the covers there.
+    ("vec_fixed_mul_div_equiv", "w8_cover"): 139,
+    ("vec_fixed_mul_div_equiv", "w16_cover"): 139,
+    ("vec_fixed_mul_div_equiv", "w32_cover"): 139,
+    ("vec_fixed_mul_div_equiv", "w64_cover"): 139,
     ("nic_dma_hold", "hold_cover"): 75,
     ("coherence_l1d_progress", "progress_cover"): 112,
     ("coherence_l1d_arbitration", "cover"): 158,
@@ -9567,8 +10000,22 @@ def _inferred_task_mode(task_name: str) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def registered_task_mode(task_name: str) -> str:
+SBY_TARGET_TASK_MODE_OVERRIDES: dict[tuple[str, str], str] = {
+    # Preserve CI task names while strengthening the 198-cycle crypto bypass
+    # checks to unbounded induction across all VLEN widths.
+    ("vec_crypto_bypass", "v128_bmc"): "prove",
+    ("vec_crypto_bypass", "v256_bmc"): "prove",
+    ("vec_crypto_bypass", "v512_bmc"): "prove",
+}
+
+
+def registered_task_mode(task_name: str, target_name: str | None = None) -> str:
     """Return the required SymbiYosys mode for a registered task name."""
+    if (
+        target_name is not None
+        and (target_name, task_name) in SBY_TARGET_TASK_MODE_OVERRIDES
+    ):
+        return SBY_TARGET_TASK_MODE_OVERRIDES[(target_name, task_name)]
     if task_name in SBY_TASK_MODE_OVERRIDES:
         return SBY_TASK_MODE_OVERRIDES[task_name]
     inferred = _inferred_task_mode(task_name)
@@ -10059,6 +10506,14 @@ def engine_checking_gaps(
                     reject(solver, "unreviewed solver choice")
             elif kind == "btor":
                 reject("<missing solver>", "btor requires btormc")
+            if (
+                kind == "btor"
+                and cfg.options.get("mode") == "bmc"
+                and arguments == ["--checkall"]
+            ):
+                # One disjunction of every bad state at each frame. This
+                # changes the query partition, never the checked interval.
+                continue
             if arguments and arguments[0] == "--":
                 arguments.pop(0)
                 if (
@@ -10826,7 +11281,7 @@ def registered_task_config_gaps(
         return gaps
 
     try:
-        expected_mode = registered_task_mode(task_name)
+        expected_mode = registered_task_mode(task_name, target_name)
     except ValueError as error:
         gaps.append(str(error))
     else:
@@ -12749,7 +13204,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "fp_engine_twin": (
         "equiv_simple reads undefined bits as zero, so every comparison point is opened first",
         {
-            "fp_engine_twin": ["equiv_simple"],
+            "fp_engine_twin fp_engine_slim_twin": ["equiv_simple"],
         },
     ),
     "id_stage_kill_equiv": (
@@ -13788,20 +14243,42 @@ TWIN_COMPARISONS = {
     ),
     ("fp_engine_twin", "fp_engine_twin"): TwinComparison(
         primitive_points=43,
-        all_points=7930,
+        all_points=7779,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "chparam -set ENABLE_FMA_DIV 1 fp_engine",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv "
             "dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "chparam -set ENABLE_FMA_DIV 1 fp_engine",
         ),
-        registers=63,
+        registers=60,
         clock="i_clk",
-        gold_only_free=680,
-        gate_only_free=680,
+        gold_only_free=766,
+        gate_only_free=766,
+        hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
+    ),
+    ("fp_engine_twin", "fp_engine_slim_twin"): TwinComparison(
+        primitive_points=43,
+        all_points=4058,
+        top="fp_engine",
+        gold_inputs=(
+            "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "chparam -set ENABLE_FMA_DIV 0 fp_engine",
+        ),
+        gate_inputs=(
+            "read_verilog -formal +/xilinx/cells_sim.v",
+            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv "
+            "dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "chparam -set ENABLE_FMA_DIV 0 fp_engine",
+        ),
+        registers=42,
+        clock="i_clk",
+        gold_only_free=449,
+        gate_only_free=449,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("store_queue_twin", "sq_twin"): TwinComparison(
@@ -25160,9 +25637,9 @@ def _yosys_memid_prep_crash(
         re.M,
     ):
         return False
-    # Ignore SBY's timestamp/workdir prefix and setup/file-staging/launch lines
-    # so paths such as /tmp/pytest-of-unknown/ (including apostrophes) do not
-    # trigger false negatives.
+    # Exclude paths in SBY prefixes and complete staging/launch messages from
+    # both verdict and error-count scans. Reserve quote-period-whitespace as
+    # a staging delimiter so trailing diagnostics stay visible.
     verdict_lines = []
     for line in output.splitlines():
         body = re.sub(r"^SBY\s+\d{1,2}:\d{2}:\d{2} (?:\[[^\]]+\] )?", "", line)
@@ -25177,7 +25654,7 @@ def _yosys_memid_prep_crash(
     verdict_output = "\n".join(verdict_lines)
 
     return (
-        output.lower().count("error:") == 1
+        verdict_output.lower().count("error:") == 1
         and re.findall(r"DONE \([^)]+\)", output) == ["DONE (ERROR, rc=16)"]
         and re.search(r"summary: engine_0 \([^)]+\) did not return a status", output)
         is not None
@@ -25554,7 +26031,7 @@ class FormalRunner:
                 or set(staged_cfg._inline) != set(checkout_cfg._inline)
             ):
                 fail("staged config.sby differs from checkout task")
-            expected_mode = registered_task_mode(task)
+            expected_mode = registered_task_mode(task, target_name)
             if checkout_cfg.options.get("mode") != expected_mode:
                 fail(
                     f"[options] mode {checkout_cfg.options.get('mode')!r} "
@@ -25670,7 +26147,7 @@ class FormalRunner:
         _, entries = check_formal_input_contract(
             target.name, task, sby_path.parent, checkout_cfg, expanded=expanded
         )
-        expected_mode = registered_task_mode(task)
+        expected_mode = registered_task_mode(task, target.name)
         if checkout_cfg.options.get("mode") != expected_mode:
             raise sby_config.ConfigError(
                 f"{target.name}:{task}: mode {checkout_cfg.options.get('mode')!r} "
@@ -25688,6 +26165,15 @@ class FormalRunner:
                 uses_slang=any(cmd.form.id == "read_slang" for cmd in expanded),
                 source_projection=sby_config.store_completion_cone_helper(sby_path),
             )
+            # Both checks emit many wide witnesses in adjacent frames.
+            # Bound the number of concurrent Yosys replay processes.
+            limit_replays = expected_mode == "cover" and (
+                target.name == "vec_crypto_bypass"
+                or (
+                    target.name == "vec_fp_lane_dead_ff_equiv"
+                    and task.startswith(("caller", "engine"))
+                )
+            )
 
             def run_sby(
                 directory: Path, budget: float
@@ -25695,6 +26181,7 @@ class FormalRunner:
                 return subprocess.run(
                     [
                         "sby",
+                        *(["-j", "2"] if limit_replays else []),
                         "-f",
                         "-d",
                         str(directory),
@@ -25991,6 +26478,85 @@ def test_memid_crash_ignores_unknown_user_path(tmp_path: Path) -> None:
             result.args, result.returncode, bad_output, result.stderr
         )
         assert not _yosys_memid_prep_crash(bad, workdir), bad_output
+
+
+@pytest.mark.parametrize("capture_output", (True, False), ids=("captured", "logfile"))
+@pytest.mark.parametrize(
+    "workdir,setup_messages",
+    (
+        ("/tmp/error:repro/t", ()),
+        (
+            "t",
+            (
+                'base: starting process "cd /tmp/error:repro/t/src; '
+                '/tmp/error:repro/yosys_wrapper.py -ql ../model/design.log ../model/design.ys"',
+            ),
+        ),
+        (
+            "t",
+            (
+                'prep: starting process "cd /tmp/ERROR:repro/t/model; '
+                '/tmp/ERROR:repro/yosys_wrapper.py -ql design_prep.log design_prep.ys"',
+            ),
+        ),
+        ("t", ("Copy '/src/error:top.sv' to '/tmp/t/src/error:top.sv'.",)),
+        ("t", ("Link '/src/top.sv' to '/tmp/error:repro/t/src/top.sv'.",)),
+        ("t", ("Writing '/tmp/error:repro/t/src/init.ys'.",)),
+        ("t", ("Removing directory '/tmp/error:repro/t'.",)),
+        (
+            "/tmp/error:repro/frost-sby-example/coherence_store_boundary_bmc_amo_same_owner",
+            (
+                "Copy '/workspace/formal/../hw/rtl/lib/cache/coherence_l2_index.svh' to "
+                "'{workdir}/src/coherence_l2_index.svh'.",
+                'base: starting process "cd {workdir}/src; '
+                "/tmp/error:repro/frost-sby-example/yosys_wrapper.py "
+                '-ql ../model/design.log ../model/design.ys"',
+            ),
+        ),
+    ),
+    ids=(
+        "workdir-prefix",
+        "base-launch",
+        "prep-launch",
+        "copy",
+        "link",
+        "writing",
+        "removing-directory",
+        "registered-target",
+    ),
+)
+def test_memid_crash_ignores_error_user_path(
+    tmp_path: Path,
+    workdir: str,
+    setup_messages: tuple[str, ...],
+    capture_output: bool,
+) -> None:
+    """Count diagnostics independently of paths in complete SBY setup messages."""
+    setup_lines = [
+        f"SBY 16:53:38 [{workdir}] {body.format(workdir=workdir)}"
+        for body in setup_messages
+    ]
+    output = "".join(f"{line}\n" for line in setup_lines) + MEMID_BASE_ERROR.replace(
+        "[t]", f"[{workdir}]"
+    )
+
+    def classify(stdout: str, stderr: str = "") -> bool:
+        if capture_output:
+            result = subprocess.CompletedProcess(["sby"], 16, stdout, stderr)
+        else:
+            (tmp_path / "logfile.txt").write_text(stdout)
+            result = subprocess.CompletedProcess(["sby"], 16)
+        return _yosys_memid_prep_crash(result, tmp_path)
+
+    assert classify(output), output
+    extra_error = f"SBY 16:53:39 [{workdir}] base: ERROR: syntax error\n"
+    assert not classify(output + extra_error), output + extra_error
+    if capture_output:
+        assert not classify(output, "ERROR: syntax error"), output
+    for line in setup_lines:
+        for suffix in (" ERROR: syntax error", " 'ERROR: syntax error'."):
+            bad_output = output.replace(f"{line}\n", f"{line}{suffix}\n", 1)
+            assert not classify(bad_output), bad_output
 
 
 @pytest.mark.parametrize("stage,capture_output", (("base", True), ("prep", False)))

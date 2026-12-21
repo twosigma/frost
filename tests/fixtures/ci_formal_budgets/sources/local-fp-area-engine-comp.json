@@ -1,0 +1,5 @@
+{
+  "local-fp-area-engine-comp": {
+    "description": "Single-worker pytest call times in the pinned frost image for the compositional engine and standalone integer/crypto executor equivalence proofs based on 7337b1ed0bc14bc5b8004bd72938bad0f2bcb6f3. Runs executed sequentially in one four-CPU container via ci_parallel.py formal. Times exclude setup and teardown. Peak bytes use the larger of cgroup peak and sampled process-tree RSS."
+  }
+}
