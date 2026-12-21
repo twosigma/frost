@@ -9545,9 +9545,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("FROST_FULL_VISIBILITY", "1"),),
     ),
     "pmu_accounting": CocotbRunConfig(
-        python_test_module="cocotb_tests.cpu_ooo.perf.test_pmu_accounting",
+        python_test_module=(
+            "cocotb_tests.cpu_ooo.perf.test_pmu_accounting,"
+            "cocotb_tests.integration.test_cpu_top_pred_fence"
+        ),
         hdl_toplevel_module="cpu_top",
-        description="PMU selector changes, cache maintenance and two-edge reset snapshots",
+        description=(
+            "PMU selector changes, cache maintenance, two-edge reset snapshots and "
+            "indirect-jump counting for reserved and legal C.JR"
+        ),
         verilator_extra_args=(
             "--assert",
             "-GPERF_COUNTERS=1",

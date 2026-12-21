@@ -1655,6 +1655,15 @@ when it switches from disabled or dispatch to L1I access. With L1I idle,
 both the early and later counter reads must stay at zero. The control
 inhibits HPM3 across the switch and checks that the next L1I access counts.
 
+`pmu_accounting` also runs the
+[compressed indirect-jump checks](../verif/cocotb_tests/integration/test_cpu_top_pred_fence.py)
+from executable memory. After two aligned C.NOPs, slot 1 sees reserved
+`0x8002`. The test checks the illegal-instruction trap, the serialization
+request and the live `PRED_FENCE_INDIRECT` counter. Only the counter change
+is an expected failure. The counter measures cycles, so the legal C.JR control
+puts an untaken branch in ID while C.JR is in PD. ID has priority, leaving
+one cycle to count C.JR before the target reports success.
+
 `coherence_l1d` holds a probe reply across a grant and checks single grant
 application, ordered read errors and installation of the following store.
 Its probe service case supplies P after the home bytes are ready. It checks
