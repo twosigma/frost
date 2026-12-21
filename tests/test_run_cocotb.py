@@ -1862,6 +1862,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         required_cases=("test_real_program",),
     ),
+    "walk_epoch_cross": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="walk_epoch_cross",
+        description="Sv39 root and ASID changes, satp MODE 9 and 10 writes, a 64 KiB Svnapot group through an L0 rollover, Svade repair, an older load fault with a younger illegal instruction between nested supervisor and machine traps, and the privilege-stack status words use one ordered trap log.",
+        include_in_pytest=True,
+        rerun_after_reset=True,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "450000"),
+            ("FROST_RVA23_SUITE", "walk_epoch_cross"),
+        ),
+        required_cases=("test_real_program",),
+    ),
     "parcel_publish_16_32": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -6184,6 +6205,29 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
         ),
         extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
+    ),
+    "rva23_walk_edges": CocotbRunConfig(
+        required_cases=("rva23_walk_edges",),
+        python_test_module="cocotb_tests.integration.test_rva23_walk_edges",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "Sv39 table entries at the first and last doubleword of coherent DDR for L2, L1 and "
+            "L0: a dirty entry store published to the instruction, scalar and vector clients, and "
+            "an old wrong-path instruction walk whose held reply is discarded by a root change "
+            "(CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+            "-GSIM_FAST_MAINT=1",
+        ),
     ),
     **{
         f"coherent_zero_c0{suffix}": CocotbRunConfig(

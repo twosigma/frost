@@ -426,7 +426,8 @@
           "verif/cocotb_tests/if_stage/test_rvc_decompressor.py",
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
-          "verif/cocotb_tests/rva23_u_edge.py"
+          "verif/cocotb_tests/rva23_u_edge.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T1",
@@ -510,7 +511,8 @@
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
           "verif/cocotb_tests/rva23_u_state.py",
-          "verif/cocotb_tests/rva23_u_edge.py"
+          "verif/cocotb_tests/rva23_u_edge.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T6"
@@ -1168,7 +1170,8 @@
           "verif/cocotb_tests/rva23_u_exec.py",
           "verif/cocotb_tests/rva23_u_state.py",
           "verif/cocotb_tests/rva23_u_mem.py",
-          "verif/cocotb_tests/rva23_u_edge.py"
+          "verif/cocotb_tests/rva23_u_edge.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T3",
@@ -1638,7 +1641,8 @@
           "verif/cocotb_tests/vm_signature.py",
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
-          "verif/cocotb_tests/rva23_u_state.py"
+          "verif/cocotb_tests/rva23_u_state.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T9"
@@ -1724,7 +1728,8 @@
           "verif/cocotb_tests/control/test_trap_unit.py",
           "verif/cocotb_tests/test_directed_traps.py",
           "sw/apps/rva23_priv_test/counter_traps.c",
-          "verif/cocotb_tests/counter_traps.py"
+          "verif/cocotb_tests/counter_traps.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T6",
@@ -1761,7 +1766,8 @@
           "sw/apps/vm_test/main.c",
           "sw/apps/satp_drain_test/main.c",
           "sw/apps/rva23_priv_test/priv_state.c",
-          "verif/cocotb_tests/priv_state.py"
+          "verif/cocotb_tests/priv_state.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T7"
@@ -1801,7 +1807,10 @@
           "verif/cocotb_tests/mmu/test_ptw_errors.py",
           "verif/cocotb_tests/mmu/test_l2tlb.py",
           "tests/test_arch_compliance.py",
-          "sw/apps/arch_test/target_reference.py"
+          "sw/apps/arch_test/target_reference.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py",
+          "verif/cocotb_tests/integration/test_rva23_walk_edges.py",
+          "verif/cocotb_tests/integration/rva23_walk_events.py"
         ],
         "routes": [
           "T7"
@@ -1840,7 +1849,10 @@
           "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
           "sw/apps/rva23_vm_test/main.c",
           "sw/apps/vm_retry_test/main.S",
-          "verif/cocotb_tests/vm_signature.py"
+          "verif/cocotb_tests/vm_signature.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py",
+          "verif/cocotb_tests/integration/test_rva23_walk_edges.py",
+          "verif/cocotb_tests/integration/rva23_walk_events.py"
         ],
         "routes": [
           "T7"
@@ -1882,7 +1894,8 @@
           "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
           "sw/apps/rva23_vm_test/main.c",
           "sw/apps/vm_retry_test/main.S",
-          "verif/cocotb_tests/vm_signature.py"
+          "verif/cocotb_tests/vm_signature.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T7",
@@ -1922,7 +1935,8 @@
           "verif/cocotb_tests/control/test_trap_unit.py",
           "sw/apps/rva23_priv_test/main.c",
           "sw/apps/rva23_priv_test/counter_traps.c",
-          "verif/cocotb_tests/counter_traps.py"
+          "verif/cocotb_tests/counter_traps.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T6"
@@ -1964,7 +1978,8 @@
           "sw/apps/rva23_priv_test/main.c",
           "sw/apps/rva23_vm_test/main.c",
           "sw/apps/rva23_priv_test/counter_traps.c",
-          "verif/cocotb_tests/counter_traps.py"
+          "verif/cocotb_tests/counter_traps.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T6",
@@ -2093,7 +2108,8 @@
           "verif/testrig/traces/svinval_sstc.S",
           "sw/apps/rva23_vm_test/main.c",
           "sw/apps/vm_retry_test/main.S",
-          "verif/cocotb_tests/vm_signature.py"
+          "verif/cocotb_tests/vm_signature.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T7"
@@ -2132,7 +2148,8 @@
           "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
           "verif/testrig/traces/svnapot_leaf.S",
           "sw/apps/riscv_tests/napot_ddr.S",
-          "verif/cocotb_tests/vm_signature.py"
+          "verif/cocotb_tests/vm_signature.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T7"
@@ -2248,7 +2265,8 @@
           "sw/apps/pm_test/main.c",
           "verif/testrig/traces/ssnpm_pmm.S",
           "sw/apps/vm_retry_test/main.S",
-          "verif/cocotb_tests/vm_signature.py"
+          "verif/cocotb_tests/vm_signature.py",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T9"
@@ -2287,7 +2305,8 @@
         "existing": [
           "verif/testrig/traces/ssu64xl_uxl.S",
           "sw/apps/umode_test/main.c",
-          "sw/apps/rva23_priv_test/main.c"
+          "sw/apps/rva23_priv_test/main.c",
+          "verif/cocotb_tests/rva23_walk_epoch.py"
         ],
         "routes": [
           "T6"
