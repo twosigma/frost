@@ -5591,6 +5591,8 @@ a recorded peak or with a peak above the budget run alone.
 Parallel shards require a recorded peak for every task and enough time
 for both task and job margins after adjusting for contention. Each job
 allows at least 2.2 times its planned wall time within the 360-minute cap.
+Coherence L1D jobs with multiple tasks have a 330-minute cap. The store
+acquisition BMC runs alone in `Coherence L1D streaming 1` with a 360-minute limit.
 The depth-20 store-buffer task runs alone.
 
 The load-queue jobs use three single-worker shards. `Load queue configurations`
@@ -5627,10 +5629,15 @@ Recorded peaks let the scheduler run tasks in parallel. The
 waited that long for a slot fail instead of polling forever; the parallel-runner
 tests set it. Every collected case needs a measurement record, including cases in jobs
 that sum allowances, with at least a 2.2x per-task and per-job margin under
-parallel load (direct 4-CPU parallel measurements set `"parallel_workers": 4`;
-serial-only records are scaled by the empirical 4-CPU contention factors in
-`tests/ci_formal.py`). The load-queue core-configuration and busy-port-disabled
-BMCs, L1D control proofs and other-sector probe proofs use independent assertion
+parallel load. For a hosted duration measured with overlapping tasks, record
+the observed `max_overlap` as `parallel_workers`. For example,
+`coh_l1d_multi_data2_bmc` has `"parallel_workers": 2` in a two-worker job.
+Its duration already includes contention. The planner in `tests/ci_formal.py`
+scales serial measurements by the empirical 4-CPU contention factors when
+the tasks can run concurrently.
+
+The load-queue core-configuration and busy-port-disabled BMCs, L1D control
+proofs and other-sector probe proofs use independent assertion
 groups at their original depths. `test_formal_control_partitions.py`
 checks their actual elaborated assertion unions against the original models,
 including identical assumptions and covers. See the formal guide for the
