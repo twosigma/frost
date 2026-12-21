@@ -5469,7 +5469,15 @@ LR.W, a load ahead of queued AMO or maintenance, and each credit stall.
 The [formal guide](../formal/README.md#ci-task-budgets) describes the
 assumptions and witness traffic.
 
-Fast checks compare all tasks with the SBY files.
+The Vector 1d job runs the 25-frame `vec_dot_exec` BMC and cover for
+packed byte dot products at VLEN 256. Tomasulo and ROB 2 runs both
+`rob_wrap` pairs. The 34-frame pair checks two reclaimed tags. The
+45-frame `successor_bmc` and `successor_cover` pair follows twelve
+redirected instructions through CDB completion and retirement, including
+stale writes on the reallocation edge.
+
+Fast checks compare all tasks with the SBY files and match the dot and
+wrap witnesses to their safety models and bounds.
 For `lq_l0_store_update` and the local `store_wbuf_responses` diagnostic,
 they compare the resolved model commands, staged files, property counts
 and depths for each BMC and cover pair. For both `vec_sector` modes,

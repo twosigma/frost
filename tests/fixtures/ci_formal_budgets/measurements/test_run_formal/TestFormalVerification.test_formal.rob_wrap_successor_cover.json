@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_wrap_successor_cover]": {
+    "seconds": 13.592523,
+    "source": "local-dot-rob",
+    "memory_peak_bytes": 477044736
+  }
+}
