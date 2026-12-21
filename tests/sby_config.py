@@ -760,6 +760,18 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         log_kind="none",
     ),
     CommandForm(
+        "rename_return_mux",
+        "rename",
+        required_flags=frozenset({"-enumerate"}),
+        opt_args=(("-pattern", (re.compile(r"return_(?:data|error)_%"),)),),
+        required_opts=frozenset({"-pattern"}),
+        pos_arity="1",
+        pos_pattern=re.compile(r"@(?:data|error)_reset"),
+        safe_reason="names the selected reset mux without changing its connections or values",
+        transition="act",
+        log_kind="none",
+    ),
+    CommandForm(
         "rename_hide",
         "rename",
         required_flags=frozenset({"-hide"}),
