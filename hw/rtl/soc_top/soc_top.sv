@@ -576,12 +576,16 @@ module soc_top #(
         .i_por_dst(power_on_rst_soc),
         .o_hold(reset_hold_cpu)
     );
+    // Include the local fabric reset's full next-state (including fabric_hold_*)
+    // so an overlapping DDR pulse can never let owner resets release while the
+    // AXI fabric remains held in reset.
     assign reset_request_soc =
-        dbg_soc_sync_q[1] || fab_soc_sync_q[1] || sys_soc_sync_q[1] || ndm_soc_sync_q[1];
+        dbg_soc_sync_q[1] || fab_soc_sync_q[1] || fabric_hold_soc ||
+        sys_soc_sync_q[1] || ndm_soc_sync_q[1];
     logic cpu_rst_req_next;
     assign cpu_rst_req_next =
-        dbg_cpu_sync_q[1] || fab_cpu_sync_q[1] || sys_cpu_sync_q[1] || ndm_cpu_sync_q[1] ||
-        reset_hold_cpu;
+        dbg_cpu_sync_q[1] || fab_cpu_sync_q[1] || fabric_hold_cpu ||
+        sys_cpu_sync_q[1] || ndm_cpu_sync_q[1] || reset_hold_cpu;
     always_ff @(posedge core_clk or posedge power_on_rst_cpu) begin
       if (power_on_rst_cpu) cpu_rst_q <= 1'b1;
       else cpu_rst_q <= cpu_rst_req_next;

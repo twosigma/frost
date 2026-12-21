@@ -157,7 +157,7 @@ programming port and UART use `i_clk_div4`, derived from `i_clk`.
 | Debug slice programming | A held request handshake acknowledged after the slice writer completes its BRAM writes |
 | Debug-Mode BRAM stores | A mailbox returns the store beat and byte enables to the CPU-clocked Debug Module for program-buffer readback |
 | Retirement diagnostics | Coherent snapshots of the latest PCs, IRQ status and accumulated retirement activity |
-| System and fabric reset | Asynchronous assertion and release only after both domains clock their reset chains |
+| System and fabric reset | Asynchronous pair assertion into two-stage samplers and registered domain resets, releasing only after both domains clock their reset chains and overlap handshakes |
 
 The CPU time CSR observes a delayed snapshot of the SoC timer. A snapshot
 contains one complete timer value, including software writes. MTIP uses the
@@ -185,9 +185,11 @@ When `POWER_ON_RESET_ENABLE` is nonzero, `gen_soc_power_on` (in both
 common-clock and split-clock builds) and `gen_cpu_power_on` (in split-clock
 builds) preset these reset registers and the pair samplers before the first
 clock edge and clear the `cdc_reset_hold` stages asynchronously so four-state
-simulation never propagates `X`. Runtime requests still assert on the next
-local clock edge. FPGA synthesis initializes `rst_core` and the NIC reset
-copies to `1` even when `POWER_ON_RESET_ENABLE` is zero.
+simulation never propagates `X`. Runtime requests assert asynchronously in
+the five-stage pairs and reach the registered domain resets after two-stage
+synchronization (normally the third local clock edge). FPGA synthesis
+initializes `rst_core` and the NIC reset copies to `1` even when
+`POWER_ON_RESET_ENABLE` is zero.
 
 Symmetric `cdc_reset_hold` instances (`core_hold_soc`/`core_hold_cpu` and
 `fabric_hold_a`/`fabric_hold_b`) extend each registered reset until the peer

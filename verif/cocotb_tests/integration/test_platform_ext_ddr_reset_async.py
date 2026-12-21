@@ -253,16 +253,21 @@ async def imsic_store_during_soc_cpu_rst_release(dut: Any) -> None:
             break
     else:
         raise AssertionError("soc_cpu_rst did not assert after i_ddr_axi_rst")
-    # Seed a stale IMSIC window select and word write enable while soc_cpu_rst is high;
-    # on the next edge imsic_sel_q must clear cleanly to 0 before release.
+    # Present a real matching IMSIC address (0x4800_0000) through the registered
+    # local lane plus word write enable while soc_cpu_rst is asserted; imsic_sel_q
+    # must stay 0 across the sampling edge (removing the guard latches 1).
     await FallingEdge(dut.i_clk)
-    soc.imsic_sel_q.value = 1
+    soc.local_state_q.value = 1
+    soc.local_addr.value = 0x48000000
+    soc.local_dword_q.value = 0
     soc.data_memory_byte_write_enable_registered.value = 0x0F
     await RisingEdge(dut.i_clk)
+    assert int(soc.soc_cpu_rst.value) == 1
+    assert int(soc.data_memory_address.value) == 0x48000000
     await FallingEdge(dut.i_clk)
     assert int(soc.soc_cpu_rst.value) == 1
     assert int(soc.imsic_sel_q.value) == 0, (
-        "imsic_sel_q stayed set while soc_cpu_rst was asserted"
+        "imsic_sel_q latched 0x4800_0000 while soc_cpu_rst was asserted"
     )
     assert int(soc.imsic_cpu_write.value) == 0, (
         "imsic_cpu_write fired while soc_cpu_rst was asserted"
@@ -275,3 +280,98 @@ async def imsic_store_during_soc_cpu_rst_release(dut: Any) -> None:
     else:
         raise AssertionError("soc_cpu_rst did not release after i_ddr_axi_rst cleared")
     await ClockCycles(dut.i_clk, 6)
+
+
+@cocotb.test(timeout_time=30, timeout_unit="us")
+async def ddr_pulse_overlaps_acked_core_reset_clock_swap(dut: Any) -> None:
+    """Hold CPU owner reset whenever CPU AXI reset is held during a clock swap."""
+    soc_clock = Clock(dut.i_clk, 10, unit="ns")
+    cpu_clock = Clock(dut.i_cpu_clk, CPU_PERIOD_PS, unit="ps")
+    await _boot(dut, [enc_j(0, 0)], {}, soc_clock=soc_clock, cpu_clock=cpu_clock)
+    soc = dut.soc
+    cycles = dut.cpu.hart.cpu_inst.csr_file_inst.cycle_counter
+
+    # 1. Assert core-only i_rst long enough to acknowledge both core holds,
+    #    confirming the AXI fabric resets stay low (no extra memory reset).
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 1
+    for _ in range(30):
+        await RisingEdge(dut.i_clk)
+        if (
+            int(soc.rst_core.value)
+            and int(soc.o_cpu_rst.value)
+            and not int(soc.reset_hold_soc.value)
+            and not int(soc.gen_clock_resets.reset_hold_cpu.value)
+            and int(soc.gen_clock_resets.core_hold_soc.src_rst_prev_q.value)
+            and int(soc.gen_clock_resets.core_hold_cpu.src_rst_prev_q.value)
+        ):
+            break
+    else:
+        raise AssertionError("Core-only reset holds did not finish acknowledging")
+    assert not int(soc.soc_axi_rst.value) and not int(soc.o_cpu_axi_rst.value), (
+        "Core-only reset must not assert AXI fabric resets"
+    )
+
+    # 2. Park CPU, pulse independent DDR transport reset, drop both inputs,
+    #    and clock SoC until both local chains drain and SoC fabric hold engages.
+    await FallingEdge(dut.i_cpu_clk)
+    cpu_clock.stop()
+    await FallingEdge(dut.i_clk)
+    dut.i_ddr_axi_rst.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_ddr_axi_rst.value = 0
+    dut.i_rst.value = 0
+    for _ in range(16):
+        await RisingEdge(dut.i_clk)
+        assert not int(soc.soc_axi_rst.value) or int(soc.rst_core.value)
+    assert int(soc.soc_axi_rst.value) and int(soc.rst_core.value)
+
+    # 3. Park SoC and resume CPU past edge C8: o_cpu_axi_rst => o_cpu_rst must
+    #    hold on every single edge (including o_cpu_rst_next) while SoC is parked.
+    await FallingEdge(dut.i_clk)
+    soc_clock.stop()
+    cpu_clock.start(start_high=False)
+    saw_fabric_hold = False
+    for edge in range(1, 18):
+        await RisingEdge(dut.i_cpu_clk)
+        dut._log.info(
+            "C%d axi=%d cpu=%d next=%d fhold=%d fab_sync=%d",
+            edge,
+            int(soc.o_cpu_axi_rst.value),
+            int(soc.o_cpu_rst.value),
+            int(soc.o_cpu_rst_next.value),
+            int(soc.gen_clock_resets.fabric_hold_cpu.value),
+            int(soc.gen_clock_resets.fab_cpu_sync_q.value),
+        )
+        assert not int(soc.o_cpu_axi_rst.value) or int(soc.o_cpu_rst.value), (
+            f"o_cpu_rst dropped while o_cpu_axi_rst held at CPU edge {edge}"
+        )
+        assert not int(soc.o_cpu_axi_rst.value) or int(soc.o_cpu_rst_next.value), (
+            f"o_cpu_rst_next dropped while o_cpu_axi_rst held at CPU edge {edge}"
+        )
+        if int(soc.gen_clock_resets.fabric_hold_cpu.value):
+            saw_fabric_hold = True
+    assert saw_fabric_hold, "Expected fabric_hold_cpu to assert while SoC was parked"
+    assert int(soc.o_cpu_axi_rst.value) and int(soc.o_cpu_rst.value)
+
+    # 4. Resume SoC, wait for clean paired release, and verify boot fetch executes.
+    start_cycles = int(cycles.value)
+    soc_clock.start(start_high=False)
+    for _ in range(40):
+        await RisingEdge(dut.i_clk)
+        assert not int(soc.soc_axi_rst.value) or int(soc.rst_core.value)
+        if (
+            not int(soc.soc_axi_rst.value)
+            and not int(soc.o_cpu_axi_rst.value)
+            and not int(soc.rst_core.value)
+            and not int(soc.o_cpu_rst.value)
+        ):
+            break
+    else:
+        raise AssertionError("Resets did not release after SoC clock resumed")
+    for _ in range(80):
+        await RisingEdge(dut.i_cpu_clk)
+        if int(cycles.value) > start_cycles:
+            break
+    else:
+        raise AssertionError("CPU stalled after resumption (lost boot fetch)")

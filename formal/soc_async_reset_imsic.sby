@@ -12,9 +12,10 @@ cover: depth 30
 smtbmc boolector
 
 [script]
-bmc: read_slang --top soc_async_reset_imsic_formal --single-unit cdc_sync.sv sdp_block_ram_dc.sv async_fifo.sv soc_async_reset_imsic_formal.sv
-cover: read_slang --top soc_async_reset_imsic_formal --single-unit cdc_sync.sv sdp_block_ram_dc.sv async_fifo.sv soc_async_reset_imsic_formal.sv
+bmc: read_slang --top soc_async_reset_imsic_formal --single-unit riscv_pkg.sv cdc_sync.sv sdp_block_ram_dc.sv async_fifo.sv soc_async_reset_imsic_formal.sv
+cover: read_slang --top soc_async_reset_imsic_formal --single-unit riscv_pkg.sv cdc_sync.sv sdp_block_ram_dc.sv async_fifo.sv soc_async_reset_imsic_formal.sv
 hierarchy -check -top soc_async_reset_imsic_formal
+script free_undefined.ys
 prep -top soc_async_reset_imsic_formal -flatten
 bmc: chformal -cover -remove
 cover: chformal -assert -remove
@@ -23,7 +24,9 @@ bmc: select -assert-count 3 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 
 [files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/lib/cdc/cdc_sync.sv
 ../hw/rtl/lib/ram/sdp_block_ram_dc.sv
 ../hw/rtl/lib/fifo/async_fifo.sv
 soc_async_reset_imsic_formal.sv
+free_undefined.ys

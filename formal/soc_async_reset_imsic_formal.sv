@@ -33,8 +33,13 @@ module soc_async_reset_imsic_formal (
     input logic [55:0] i_aplic_msi_addr,
     input logic [31:0] i_aplic_msi_data
 );
-  localparam logic [10:0] ImsicWindowSel = 11'h120;
+  // Must match soc_top.sv's ImsicWindowSel (0x4800_0000..0x481F_FFFF).
+  localparam logic [10:0] ImsicWindowSel = 11'h240;
   localparam bit AsyncCpuClock = 1'b1;
+  if (({ImsicWindowSel, 21'b0} != {riscv_pkg::ImsicFirstPage, 12'b0}) ||
+      ({ImsicWindowSel, 21'h1F_FFFF} != {riscv_pkg::ImsicLastPage, 12'hFFF})) begin : g_chk_win
+    $error("soc_async_reset_imsic_formal: ImsicWindowSel differs from riscv_pkg");
+  end
 
   logic f_init_done = 1'b0;
   logic prev_soc_cpu_rst = 1'b1;
@@ -63,7 +68,9 @@ module soc_async_reset_imsic_formal (
   end
 
   wire local_imsic_pending = (i_local_state == 3'd4) && i_local_write && !i_local_pbmt_alias &&
-      (i_local_addr[31:21] == ImsicWindowSel);
+      riscv_pkg::pma_device_quadrant(
+      riscv_pkg::XLEN'(i_local_addr)
+  ) && (i_local_addr[31:21] == ImsicWindowSel);
 
   logic msi_ready;
   // Mirror soc_top.sv's local_fire FSM and acceptance guard for pending IMSIC stores.
@@ -91,7 +98,8 @@ module soc_async_reset_imsic_formal (
     if (AsyncCpuClock && i_soc_cpu_rst) begin
       imsic_sel_q <= 1'b0;
     end else begin
-      imsic_sel_q <= (i_local_addr[31:21] == ImsicWindowSel);
+      imsic_sel_q <= riscv_pkg::pma_device_quadrant(riscv_pkg::XLEN'(i_local_addr)) &&
+          (i_local_addr[31:21] == ImsicWindowSel);
     end
     data_addr_q  <= i_local_addr;
     data_we_q    <= i_rst_core ? 8'h00 : i_data_we;
@@ -136,7 +144,9 @@ module soc_async_reset_imsic_formal (
       saw_ext_fire_full <= 1'b0;
     end else if (i_soc_cpu_rst && !i_rst_core && i_local_fire && local_imsic_pending &&
                  !msi_ready && ((i_data_we == 8'h0F) || (i_data_we == 8'hF0)) &&
-                 (i_local_addr[31:21] == ImsicWindowSel)) begin
+                 riscv_pkg::pma_device_quadrant(
+            riscv_pkg::XLEN'(i_local_addr)
+        ) && (i_local_addr[31:21] == ImsicWindowSel)) begin
       saw_ext_fire_full <= 1'b1;
     end
   end
@@ -148,7 +158,7 @@ module soc_async_reset_imsic_formal (
       p_no_stale_imsic_cpu_write_after_reset : assert (!prev_soc_cpu_rst || !imsic_cpu_write);
       c_ext_reset_fire_then_release :
       cover (saw_ext_fire_full && !i_soc_cpu_rst && !imsic_cpu_write);
-      c_post_reset_imsic_write : cover (!i_soc_cpu_rst && imsic_write && msi_ready);
+      c_post_reset_imsic_write : cover (!i_soc_cpu_rst && imsic_cpu_write && msi_ready);
     end
   end
 endmodule : soc_async_reset_imsic_formal

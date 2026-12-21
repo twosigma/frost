@@ -22,6 +22,11 @@ module axi_cdc_chan_check #(
     input logic gclk,
     input logic f_init_done,
     input logic domain_active,
+    input logic w_in_dip,
+    input logic r_in_dip,
+    input logic w_sync_is_11,
+    input logic r_sync_is_11,
+    input logic rst_pair_active,
     input logic wclk,
     input logic wrst,
     input logic w_cleared_phase,
@@ -109,6 +114,7 @@ module axi_cdc_chan_check #(
   end
 
   logic             prev_domain_active = 1'b0;
+  logic             prev_rst_pair_active = 1'b0;
   logic             prev_rvalid = 1'b0;
   logic             prev_rready = 1'b0;
   logic [WIDTH-1:0] prev_rdata = '0;
@@ -117,13 +123,14 @@ module axi_cdc_chan_check #(
   logic [WIDTH-1:0] prev_watch_data = '0;
 
   always_ff @(posedge gclk) begin
-    prev_domain_active <= domain_active;
-    prev_rvalid        <= rvalid;
-    prev_rready        <= rready;
-    prev_rdata         <= rdata;
-    prev_watching      <= f_watching;
-    prev_match_head    <= (f_rd_ptr == f_watch_slot);
-    prev_watch_data    <= f_watch_data;
+    prev_domain_active   <= domain_active;
+    prev_rst_pair_active <= rst_pair_active;
+    prev_rvalid          <= rvalid;
+    prev_rready          <= rready;
+    prev_rdata           <= rdata;
+    prev_watching        <= f_watching;
+    prev_match_head      <= (f_rd_ptr == f_watch_slot);
+    prev_watch_data      <= f_watch_data;
   end
 
   wire [PtrBits-1:0] f_inflight = f_wr_ptr - f_rd_ptr;
@@ -142,8 +149,8 @@ module axi_cdc_chan_check #(
 
       // Every popped beat consumed on a ready read-clock edge emerges in FIFO
       // order with intact payload.
-      if (prev_domain_active && !rrst && rclk_rose && prev_rvalid && prev_rready &&
-          prev_watching && prev_match_head) begin
+      if (prev_domain_active && !rrst && rclk_rose &&
+          prev_rvalid && prev_rready && prev_watching && prev_match_head) begin
         p_pop_order_and_data : assert (prev_rdata == prev_watch_data);
       end
     end
@@ -203,9 +210,28 @@ module axi_cdc_chan_check #(
                 !fifo_rd_issued && (fifo_skid_valid == '0) &&
                 (f_rd_ptr == '0) && !f_watch_ack);
       end
+      if (r_in_dip) begin
+        p_inv_r_dip_idle :
+        assert ((fifo_rptr_bin == '0) && (fifo_rptr_gray == '0) &&
+                (rrst || (fifo_wptr_sync1 == '0)) &&
+                !fifo_rd_issued && (fifo_skid_valid == '0) &&
+                (f_rd_ptr == '0) && !f_watch_ack &&
+                (rrst || r_sync_is_11 || (fifo_wptr_sync0 == '0)));
+      end
+      if (w_in_dip) begin
+        p_inv_w_dip_idle :
+        assert ((wrst || (fifo_rptr_sync1 == '0)) && (fifo_rptr_bin_w == '0) &&
+                (fifo_wptr_bin == f_wr_ptr) &&
+                (fifo_wptr_gray == bin2gray(
+            fifo_wptr_bin
+        )) && (f_wr_ptr <= (wrst ? PtrBits'(2) : PtrBits'(1))) &&
+            (!f_watch_gen || ((f_watch_slot < f_wr_ptr) && (ram_at_watch == f_watch_data))) &&
+            (wrst || w_sync_is_11 || ((fifo_rptr_sync0 == '0) && (fifo_wptr_bin == '0) &&
+                                      (f_wr_ptr == '0) && !f_watch_gen)));
+      end
 
       if (domain_active) begin
-        if (wrst) begin
+        if (wrst && !rst_pair_active && !r_in_dip) begin
           p_inv_w_rst_holds_r_idle :
           assert ((fifo_rptr_bin == '0) && (fifo_rptr_gray == '0) &&
                   (fifo_wptr_sync0 == '0) && (fifo_wptr_sync1 == '0) &&
@@ -218,9 +244,13 @@ module axi_cdc_chan_check #(
         p_inv_pipe_bound : assert (({1'b0, skid_cnt} + {2'b0, fifo_rd_issued}) <= 3'd2);
         p_inv_wr_ptr_eq : assert (fifo_wptr_bin == f_wr_ptr);
         p_inv_rd_ptr_eq : assert (fifo_rptr_bin == (f_rd_ptr + PtrBits'(pipe_cnt)));
-        p_inv_ptr_chain :
-        assert ((age_w1 <= age_w2) && (age_w2 <= age_r0) && (age_r0 <= age_r1) &&
-                (age_r1 <= age_r2) && (age_r2 <= age_rw) && (age_rw <= PtrBits'(DEPTH)));
+        p_inv_ptr_tail : assert (age_rw <= PtrBits'(DEPTH));
+        if (!w_in_dip) begin
+          p_inv_ptr_mid : assert ((age_r0 <= age_r1) && (age_r1 <= age_r2) && (age_r2 <= age_rw));
+        end
+        if (!rst_pair_active && !w_in_dip && !r_in_dip) begin
+          p_inv_ptr_chain : assert ((age_w1 <= age_w2) && (age_w2 <= age_r0));
+        end
         p_inv_rd_age_eq : assert (age_rd == (age_r0 + PtrBits'(pipe_cnt)));
 
         if (f_watching) begin
@@ -246,8 +276,9 @@ module axi_cdc_chan_check #(
   end
 endmodule
 
-// Check axi_cdc both with the paired resets and with the DMA source
-// register, its power-on preset and the return acknowledgement.
+// Check axi_cdc both with paired five-stage resets and with registered
+// domain resets, two-stage ASYNC_REG samplers, power-on presets and
+// symmetric two-phase toggle cdc_reset_hold handshakes.
 // In safety proofs (COVER_MODE=0), proves all five asynchronous AXI4 channels
 // (AW, W, B, AR, R) unbounded by k-induction at READY_MARGIN=0 with zero AXI
 // input assumptions under genuinely free clocks (arbitrary phase, ratio, and
@@ -332,11 +363,11 @@ module axi_cdc_formal #(
   localparam int unsigned BWidth = ID_WIDTH + 2 + USER_WIDTH;
   localparam int unsigned RWidth = ID_WIDTH + DATA_WIDTH + 2 + 1 + USER_WIDTH;
 
-  // The symbolic selector chooses pair_a_rst or its copy registered on
-  // i_src_clk. The destination takes pair_b_rst. In soc_top, dma_cdc takes
-  // rst_core (the registered SoC-side core reset) and o_cpu_rst (the CPU
-  // peer-chain output of the core reset pair). The fabric pair can hold
-  // the SoC core reset request asserted through o_cpu_axi_rst.
+  // The symbolic selector chooses direct five-stage pair outputs or
+  // registered domain resets fed by two-stage ASYNC_REG samplers and
+  // symmetric two-phase toggle cdc_reset_hold handshakes. In soc_top,
+  // dma_cdc takes rst_core (SoC-side core reset) and o_cpu_rst (CPU-side
+  // core reset), each of which includes the local fabric reset next-state.
   wire use_dma_src_skew = i_use_dma_src_skew;
 
   logic f_init_done = 1'b0;
@@ -499,36 +530,42 @@ module axi_cdc_formal #(
 
   wire src_rst_event = i_arst || (use_dma_src_skew && i_por);
   wire dst_rst_event = i_arst || (use_dma_src_skew && i_por);
-  logic src_cleared_q, dst_cleared_q, src_seen, dst_seen, src_seen_raw, dst_seen_raw;
+  // Real reset-window monitor tied strictly to the two FIFO reset pins.
+  // History is preserved across release dips until a fresh reset event.
+  logic src_cleared_q, dst_cleared_q, win_src_seen, win_dst_seen;
+  // Separate inductive helpers tracking overlap observed after the local pair drained.
+  logic ind_src_quiet_seen, ind_dst_quiet_seen;
   always_ff @(posedge i_src_clk or posedge src_rst_event) begin
     if (src_rst_event) begin
-      src_cleared_q <= 1'b0;
-      src_seen      <= 1'b0;
-      src_seen_raw  <= 1'b0;
+      src_cleared_q      <= 1'b0;
+      win_src_seen       <= 1'b0;
+      ind_src_quiet_seen <= 1'b0;
     end else begin
       src_cleared_q <= src_rst;
-      if (src_rst && dst_rst) src_seen_raw <= 1'b1;
-      if (src_rst && dst_rst && (!use_dma_src_skew || !pair_a_rst)) src_seen <= 1'b1;
+      if (src_rst && dst_rst) win_src_seen <= 1'b1;
+      if (src_rst && dst_rst && (!use_dma_src_skew || !pair_a_rst)) ind_src_quiet_seen <= 1'b1;
     end
   end
   always_ff @(posedge i_dst_clk or posedge dst_rst_event) begin
     if (dst_rst_event) begin
-      dst_cleared_q <= 1'b0;
-      dst_seen      <= 1'b0;
-      dst_seen_raw  <= 1'b0;
+      dst_cleared_q      <= 1'b0;
+      win_dst_seen       <= 1'b0;
+      ind_dst_quiet_seen <= 1'b0;
     end else begin
       dst_cleared_q <= dst_rst;
-      if (src_rst && dst_rst) dst_seen_raw <= 1'b1;
-      if (src_rst && dst_rst && (!use_dma_src_skew || !pair_b_rst)) dst_seen <= 1'b1;
+      if (src_rst && dst_rst) win_dst_seen <= 1'b1;
+      if (src_rst && dst_rst && (!use_dma_src_skew || !pair_b_rst)) ind_dst_quiet_seen <= 1'b1;
     end
   end
-  // In skew mode, both resets are synchronous and may assert on different
-  // edges; check post-reset AXI invariants once both clocks have sampled
-  // overlap in the current reset window.
+  // Functional checker enable depends only on the real FIFO-pin monitor.
   wire domain_active = f_init_done && (!src_rst || !dst_rst) &&
-      (!use_dma_src_skew || (src_seen && dst_seen));
-  wire src_cleared_phase = src_cleared_q && src_rst;
-  wire dst_cleared_phase = dst_cleared_q && dst_rst;
+      (!use_dma_src_skew || (win_src_seen && win_dst_seen));
+  wire src_in_dip = use_dma_src_skew && pair_a_rst && win_src_seen && !ind_src_quiet_seen;
+  wire dst_in_dip = use_dma_src_skew && pair_b_rst && win_dst_seen && !ind_dst_quiet_seen;
+  wire src_cleared_phase = src_cleared_q &&
+      (src_rst || (use_dma_src_skew && win_src_seen && pair_a_rst));
+  wire dst_cleared_phase = dst_cleared_q &&
+      (dst_rst || (use_dma_src_skew && win_dst_seen && pair_b_rst));
 
   logic o_src_awready;
   logic o_src_wready;
@@ -813,32 +850,40 @@ module axi_cdc_formal #(
               p_dst_sync1_pair : assert (dst_sync_q[1]);
             if (!u_reset_pair.reset_b.chain_q[2] && pair_b_rst) p_dst_reg_pair : assert (cpu_rst_q);
           end
+          // Functional liveness invariant: whenever both FIFO sides are live
+          // after reset completes, the functional checker must be enabled.
+          if (!src_rst && !dst_rst &&
+              (!use_dma_src_skew ||
+               (!pair_a_rst && !pair_b_rst && (src_sync_q == 2'b00) && (dst_sync_q == 2'b00) &&
+                !preset_src && !preset_dst)))
+            p_both_live_implies_active :
+            assert (domain_active && !(use_dma_src_skew && (pair_a_rst || pair_b_rst)));
           // Wait for overlap before releasing once the pair/sampler/POR pipeline drains.
           if (use_dma_src_skew) begin
-            if (!src_seen_raw && !pair_a_rst && (src_sync_q == 2'b00) && !preset_src)
+            if (!win_src_seen && !pair_a_rst && (src_sync_q == 2'b00) && !preset_src)
               p_soc_held_before_src_seen : assert (rst_core_q);
-            if (!dst_seen_raw && !pair_b_rst && (dst_sync_q == 2'b00) && !preset_dst)
+            if (!win_dst_seen && !pair_b_rst && (dst_sync_q == 2'b00) && !preset_dst)
               p_cpu_held_before_dst_seen : assert (cpu_rst_q);
             if (rst_core_q && core_hold_soc.src_rst_prev_q &&
                 (core_hold_soc.req_toggle_q == core_hold_soc.ack_toggle_q) &&
                 !u_reset_pair.reset_b.chain_q[PairStages-1])
-              p_soc_ack_implies_dst_seen : assert (dst_seen_raw);
+              p_soc_ack_implies_dst_seen : assert (win_dst_seen);
             if (cpu_rst_q && core_hold_cpu.src_rst_prev_q &&
                 (core_hold_cpu.req_toggle_q == core_hold_cpu.ack_toggle_q) &&
                 !u_reset_pair.reset_a.chain_q[PairStages-1])
-              p_cpu_ack_implies_src_seen : assert (src_seen_raw);
+              p_cpu_ack_implies_src_seen : assert (win_src_seen);
             if (!src_rst && !pair_a_rst && (src_sync_q == 2'b00) && !preset_src)
-              p_src_rel_has_overlap : assert (src_seen_raw && dst_seen_raw);
+              p_src_rel_has_overlap : assert (win_src_seen && win_dst_seen);
             if (!dst_rst && !pair_b_rst && (dst_sync_q == 2'b00) && !preset_dst)
-              p_dst_rel_has_overlap : assert (src_seen_raw && dst_seen_raw);
-            if (!dst_seen_raw && !pair_a_rst && (src_sync_q == 2'b00) && !preset_src)
+              p_dst_rel_has_overlap : assert (win_src_seen && win_dst_seen);
+            if (!win_dst_seen && !pair_a_rst && (src_sync_q == 2'b00) && !preset_src)
               p_soc_held_before_dst_seen : assert (rst_core_q);
-            if (!src_seen_raw && !pair_b_rst && (dst_sync_q == 2'b00) && !preset_dst)
+            if (!win_src_seen && !pair_b_rst && (dst_sync_q == 2'b00) && !preset_dst)
               p_cpu_held_before_src_seen : assert (cpu_rst_q);
           end else begin
-            if (!src_seen) p_direct_src_progress : assert (u_reset_pair.reset_a.chain_q[1]);
-            if (!dst_seen) p_direct_dst_progress : assert (u_reset_pair.reset_b.chain_q[1]);
-            if (!src_seen || !dst_seen) begin
+            if (!win_src_seen) p_direct_src_progress : assert (u_reset_pair.reset_a.chain_q[1]);
+            if (!win_dst_seen) p_direct_dst_progress : assert (u_reset_pair.reset_b.chain_q[1]);
+            if (!win_src_seen || !win_dst_seen) begin
               p_direct_dst_held : assert (dst_rst);
               p_direct_src_held : assert (src_rst);
             end
@@ -883,21 +928,33 @@ module axi_cdc_formal #(
 
       // A reset copy sets immediately on assertion. Otherwise it holds
       // between edges and samples the early tap on each local edge.
+      // Check in always_comb against gclk-registered prev_* values so
+      // formalff -clk2ff cannot gate these checks off.
+      logic prev_pair_a_rst_next = 1'b1;
+      logic prev_pair_b_rst_next = 1'b1;
+      logic prev_pair_a_rst = 1'b1;
+      logic prev_pair_b_rst = 1'b1;
       always_ff @(posedge gclk) begin
+        prev_pair_a_rst_next <= pair_a_rst_next;
+        prev_pair_b_rst_next <= pair_b_rst_next;
+        prev_pair_a_rst      <= pair_a_rst;
+        prev_pair_b_rst      <= pair_b_rst;
+      end
+      always_comb begin
         // Once the pair, sampler, and POR pipeline have finished asserting a reset,
         // neither reset pin may release until both clocks have sampled overlap.
         if (f_init_done && ((prev_src_rst && !src_rst) || (prev_dst_rst && !dst_rst))) begin
           if (!use_dma_src_skew ||
               (!pair_a_rst && !pair_b_rst && (src_sync_q == 2'b00) && (dst_sync_q == 2'b00) &&
                !preset_src && !preset_dst)) begin
-            p_overlap_before_release : assert ($past(src_seen && dst_seen));
+            p_overlap_before_release : assert (win_src_seen && win_dst_seen);
           end
         end
         if (f_init_done && !i_arst) begin
           p_a_copy_lockstep :
-          assert (pair_a_rst == (src_clk_rose ? $past(pair_a_rst_next) : $past(pair_a_rst)));
+          assert (pair_a_rst == (src_clk_rose ? prev_pair_a_rst_next : prev_pair_a_rst));
           p_b_copy_lockstep :
-          assert (pair_b_rst == (dst_clk_rose ? $past(pair_b_rst_next) : $past(pair_b_rst)));
+          assert (pair_b_rst == (dst_clk_rose ? prev_pair_b_rst_next : prev_pair_b_rst));
         end
       end
       always_comb begin
@@ -946,14 +1003,22 @@ module axi_cdc_formal #(
             p_inv_dst_sync1_rst : assert (cpu_rst_q);
           // Overlap observation implies the local FIFO reset edge already happened;
           // once released after overlap, no new request can be pending without clearing seen.
-          if (src_seen && src_rst) p_src_seen_implies_cleared : assert (src_cleared_q);
-          if (dst_seen && dst_rst) p_dst_seen_implies_cleared : assert (dst_cleared_q);
-          if (use_dma_src_skew && src_seen) p_src_seen_no_pair : assert (!pair_a_rst);
-          if (use_dma_src_skew && dst_seen) p_dst_seen_no_pair : assert (!pair_b_rst);
-          if (use_dma_src_skew && src_seen && !src_rst)
+          if (ind_src_quiet_seen && src_rst) p_src_seen_implies_cleared : assert (src_cleared_q);
+          if (ind_dst_quiet_seen && dst_rst) p_dst_seen_implies_cleared : assert (dst_cleared_q);
+          if (use_dma_src_skew && win_src_seen && src_rst && (src_sync_q != 2'b11 || preset_src))
+            p_win_src_por_cleared : assert (src_cleared_q && (!preset_dst || dst_rst));
+          if (use_dma_src_skew && win_dst_seen && dst_rst && (dst_sync_q != 2'b11 || preset_dst))
+            p_win_dst_por_cleared : assert (dst_cleared_q && (!preset_src || src_rst));
+          if (use_dma_src_skew && win_src_seen && pair_a_rst)
+            p_win_src_pair_sync_nz : assert (src_sync_q != 2'b00);
+          if (use_dma_src_skew && win_dst_seen && pair_b_rst)
+            p_win_dst_pair_sync_nz : assert (dst_sync_q != 2'b00);
+          if (use_dma_src_skew && ind_src_quiet_seen) p_src_seen_no_pair : assert (!pair_a_rst);
+          if (use_dma_src_skew && ind_dst_quiet_seen) p_dst_seen_no_pair : assert (!pair_b_rst);
+          if (use_dma_src_skew && ind_src_quiet_seen && !src_rst)
             p_src_post_release_quiet :
             assert (!pair_a_rst && (src_sync_q == 2'b00) && !preset_src && !hold_soc);
-          if (use_dma_src_skew && dst_seen && !dst_rst)
+          if (use_dma_src_skew && ind_dst_quiet_seen && !dst_rst)
             p_dst_post_release_quiet :
             assert (!pair_b_rst && (dst_sync_q == 2'b00) && !preset_dst && !hold_cpu);
           // Pair assertion propagates through the 2-stage sampler into the reset flop.
@@ -961,9 +1026,11 @@ module axi_cdc_formal #(
             p_inv_dma_skew_caught_up : assert (rst_core_q);
           if (!u_reset_pair.reset_b.chain_q[3] && pair_b_rst)
             p_inv_cpu_skew_caught_up : assert (cpu_rst_q);
-          if (use_dma_src_skew && !src_rst && dst_rst && (src_seen && dst_seen))
+          if (use_dma_src_skew && !src_rst && dst_rst && !pair_a_rst && !pair_b_rst &&
+              (win_src_seen && win_dst_seen))
             p_inv_src_rel_dst_cleared : assert (dst_cleared_q);
-          if (use_dma_src_skew && src_rst && !dst_rst && (src_seen && dst_seen))
+          if (use_dma_src_skew && src_rst && !dst_rst && !pair_a_rst && !pair_b_rst &&
+              (win_src_seen && win_dst_seen))
             p_inv_dst_rel_src_cleared : assert (src_cleared_q);
         end
       end
@@ -973,42 +1040,48 @@ module axi_cdc_formal #(
             .WIDTH(AwWidth),
             .DEPTH(DEPTH)
         ) u_chk (
-            .gclk           (gclk),
-            .f_init_done    (f_init_done),
-            .domain_active  (domain_active),
-            .wclk           (i_src_clk),
-            .wrst           (src_rst),
+            .gclk(gclk),
+            .f_init_done(f_init_done),
+            .domain_active(domain_active),
+            .w_in_dip(src_in_dip),
+            .r_in_dip(dst_in_dip),
+            .w_sync_is_11(src_sync_q == 2'b11),
+            .r_sync_is_11(dst_sync_q == 2'b11),
+            .rst_pair_active(use_dma_src_skew &&
+                             ((pair_a_rst && !src_rst) || (pair_b_rst && !dst_rst))),
+            .wclk(i_src_clk),
+            .wrst(src_rst),
             .w_cleared_phase(src_cleared_phase),
-            .wvalid         (i_src_awvalid),
-            .wready         (o_src_awready),
-            .wdata          (src_aw_pack),
-            .sample_push    (i_sample_push),
-            .rclk           (i_dst_clk),
-            .rclk_rose      (dst_clk_rose),
-            .rrst           (dst_rst),
-            .prev_rrst      (prev_dst_rst),
+            .wvalid(i_src_awvalid),
+            .wready(o_src_awready),
+            .wdata(src_aw_pack),
+            .sample_push(i_sample_push),
+            .rclk(i_dst_clk),
+            .rclk_rose(dst_clk_rose),
+            .rrst(dst_rst),
+            .prev_rrst(prev_dst_rst),
             .r_cleared_phase(dst_cleared_phase),
-            .rvalid         (o_dst_awvalid),
-            .rready         (i_dst_awready),
-            .rdata          (dst_aw_pack),
-            .fifo_wptr_bin  (dut.aw_fifo.wptr_bin_q),
-            .fifo_wptr_gray (dut.aw_fifo.wptr_gray_q),
+            .rvalid(o_dst_awvalid),
+            .rready(i_dst_awready),
+            .rdata(dst_aw_pack),
+            .fifo_wptr_bin(dut.aw_fifo.wptr_bin_q),
+            .fifo_wptr_gray(dut.aw_fifo.wptr_gray_q),
             .fifo_rptr_sync0(dut.aw_fifo.sync_rptr.stage_q[0]),
             .fifo_rptr_sync1(dut.aw_fifo.sync_rptr.stage_q[1]),
             .fifo_rptr_bin_w(dut.aw_fifo.rptr_bin_w),
-            .fifo_rptr_bin  (dut.aw_fifo.rptr_bin_q),
-            .fifo_rptr_gray (dut.aw_fifo.rptr_gray_q),
+            .fifo_rptr_bin(dut.aw_fifo.rptr_bin_q),
+            .fifo_rptr_gray(dut.aw_fifo.rptr_gray_q),
             .fifo_wptr_sync0(dut.aw_fifo.sync_wptr.stage_q[0]),
             .fifo_wptr_sync1(dut.aw_fifo.sync_wptr.stage_q[1]),
-            .fifo_rd_issued (dut.aw_fifo.rd_issued_q),
+            .fifo_rd_issued(dut.aw_fifo.rd_issued_q),
             .fifo_skid_valid(dut.aw_fifo.skid_valid_q),
             .fifo_skid_data0(dut.aw_fifo.skid_data_q[0]),
             .fifo_skid_data1(dut.aw_fifo.skid_data_q[1]),
-            .fifo_ram_rdata (dut.aw_fifo.ram_rdata),
-            .fifo_ram0      (dut.aw_fifo.storage.ram[0]),
-            .fifo_ram1      (dut.aw_fifo.storage.ram[1]),
-            .fifo_ram2      (dut.aw_fifo.storage.ram[2]),
-            .fifo_ram3      (dut.aw_fifo.storage.ram[3])
+            .fifo_ram_rdata(dut.aw_fifo.ram_rdata),
+            .fifo_ram0(dut.aw_fifo.storage.ram[0]),
+            .fifo_ram1(dut.aw_fifo.storage.ram[1]),
+            .fifo_ram2(dut.aw_fifo.storage.ram[2]),
+            .fifo_ram3(dut.aw_fifo.storage.ram[3])
         );
       end
 
@@ -1017,42 +1090,48 @@ module axi_cdc_formal #(
             .WIDTH(WWidth),
             .DEPTH(DEPTH)
         ) u_chk (
-            .gclk           (gclk),
-            .f_init_done    (f_init_done),
-            .domain_active  (domain_active),
-            .wclk           (i_src_clk),
-            .wrst           (src_rst),
+            .gclk(gclk),
+            .f_init_done(f_init_done),
+            .domain_active(domain_active),
+            .w_in_dip(src_in_dip),
+            .r_in_dip(dst_in_dip),
+            .w_sync_is_11(src_sync_q == 2'b11),
+            .r_sync_is_11(dst_sync_q == 2'b11),
+            .rst_pair_active(use_dma_src_skew &&
+                             ((pair_a_rst && !src_rst) || (pair_b_rst && !dst_rst))),
+            .wclk(i_src_clk),
+            .wrst(src_rst),
             .w_cleared_phase(src_cleared_phase),
-            .wvalid         (i_src_wvalid),
-            .wready         (o_src_wready),
-            .wdata          (src_w_pack),
-            .sample_push    (i_sample_push),
-            .rclk           (i_dst_clk),
-            .rclk_rose      (dst_clk_rose),
-            .rrst           (dst_rst),
-            .prev_rrst      (prev_dst_rst),
+            .wvalid(i_src_wvalid),
+            .wready(o_src_wready),
+            .wdata(src_w_pack),
+            .sample_push(i_sample_push),
+            .rclk(i_dst_clk),
+            .rclk_rose(dst_clk_rose),
+            .rrst(dst_rst),
+            .prev_rrst(prev_dst_rst),
             .r_cleared_phase(dst_cleared_phase),
-            .rvalid         (o_dst_wvalid),
-            .rready         (i_dst_wready),
-            .rdata          (dst_w_pack),
-            .fifo_wptr_bin  (dut.w_fifo.wptr_bin_q),
-            .fifo_wptr_gray (dut.w_fifo.wptr_gray_q),
+            .rvalid(o_dst_wvalid),
+            .rready(i_dst_wready),
+            .rdata(dst_w_pack),
+            .fifo_wptr_bin(dut.w_fifo.wptr_bin_q),
+            .fifo_wptr_gray(dut.w_fifo.wptr_gray_q),
             .fifo_rptr_sync0(dut.w_fifo.sync_rptr.stage_q[0]),
             .fifo_rptr_sync1(dut.w_fifo.sync_rptr.stage_q[1]),
             .fifo_rptr_bin_w(dut.w_fifo.rptr_bin_w),
-            .fifo_rptr_bin  (dut.w_fifo.rptr_bin_q),
-            .fifo_rptr_gray (dut.w_fifo.rptr_gray_q),
+            .fifo_rptr_bin(dut.w_fifo.rptr_bin_q),
+            .fifo_rptr_gray(dut.w_fifo.rptr_gray_q),
             .fifo_wptr_sync0(dut.w_fifo.sync_wptr.stage_q[0]),
             .fifo_wptr_sync1(dut.w_fifo.sync_wptr.stage_q[1]),
-            .fifo_rd_issued (dut.w_fifo.rd_issued_q),
+            .fifo_rd_issued(dut.w_fifo.rd_issued_q),
             .fifo_skid_valid(dut.w_fifo.skid_valid_q),
             .fifo_skid_data0(dut.w_fifo.skid_data_q[0]),
             .fifo_skid_data1(dut.w_fifo.skid_data_q[1]),
-            .fifo_ram_rdata (dut.w_fifo.ram_rdata),
-            .fifo_ram0      (dut.w_fifo.storage.ram[0]),
-            .fifo_ram1      (dut.w_fifo.storage.ram[1]),
-            .fifo_ram2      (dut.w_fifo.storage.ram[2]),
-            .fifo_ram3      (dut.w_fifo.storage.ram[3])
+            .fifo_ram_rdata(dut.w_fifo.ram_rdata),
+            .fifo_ram0(dut.w_fifo.storage.ram[0]),
+            .fifo_ram1(dut.w_fifo.storage.ram[1]),
+            .fifo_ram2(dut.w_fifo.storage.ram[2]),
+            .fifo_ram3(dut.w_fifo.storage.ram[3])
         );
       end
 
@@ -1061,42 +1140,48 @@ module axi_cdc_formal #(
             .WIDTH(BWidth),
             .DEPTH(DEPTH)
         ) u_chk (
-            .gclk           (gclk),
-            .f_init_done    (f_init_done),
-            .domain_active  (domain_active),
-            .wclk           (i_dst_clk),
-            .wrst           (dst_rst),
+            .gclk(gclk),
+            .f_init_done(f_init_done),
+            .domain_active(domain_active),
+            .w_in_dip(dst_in_dip),
+            .r_in_dip(src_in_dip),
+            .w_sync_is_11(dst_sync_q == 2'b11),
+            .r_sync_is_11(src_sync_q == 2'b11),
+            .rst_pair_active(use_dma_src_skew &&
+                             ((pair_a_rst && !src_rst) || (pair_b_rst && !dst_rst))),
+            .wclk(i_dst_clk),
+            .wrst(dst_rst),
             .w_cleared_phase(dst_cleared_phase),
-            .wvalid         (i_dst_bvalid),
-            .wready         (o_dst_bready),
-            .wdata          (dst_b_pack),
-            .sample_push    (i_sample_push),
-            .rclk           (i_src_clk),
-            .rclk_rose      (src_clk_rose),
-            .rrst           (src_rst),
-            .prev_rrst      (prev_src_rst),
+            .wvalid(i_dst_bvalid),
+            .wready(o_dst_bready),
+            .wdata(dst_b_pack),
+            .sample_push(i_sample_push),
+            .rclk(i_src_clk),
+            .rclk_rose(src_clk_rose),
+            .rrst(src_rst),
+            .prev_rrst(prev_src_rst),
             .r_cleared_phase(src_cleared_phase),
-            .rvalid         (o_src_bvalid),
-            .rready         (i_src_bready),
-            .rdata          (src_b_pack),
-            .fifo_wptr_bin  (dut.b_fifo.wptr_bin_q),
-            .fifo_wptr_gray (dut.b_fifo.wptr_gray_q),
+            .rvalid(o_src_bvalid),
+            .rready(i_src_bready),
+            .rdata(src_b_pack),
+            .fifo_wptr_bin(dut.b_fifo.wptr_bin_q),
+            .fifo_wptr_gray(dut.b_fifo.wptr_gray_q),
             .fifo_rptr_sync0(dut.b_fifo.sync_rptr.stage_q[0]),
             .fifo_rptr_sync1(dut.b_fifo.sync_rptr.stage_q[1]),
             .fifo_rptr_bin_w(dut.b_fifo.rptr_bin_w),
-            .fifo_rptr_bin  (dut.b_fifo.rptr_bin_q),
-            .fifo_rptr_gray (dut.b_fifo.rptr_gray_q),
+            .fifo_rptr_bin(dut.b_fifo.rptr_bin_q),
+            .fifo_rptr_gray(dut.b_fifo.rptr_gray_q),
             .fifo_wptr_sync0(dut.b_fifo.sync_wptr.stage_q[0]),
             .fifo_wptr_sync1(dut.b_fifo.sync_wptr.stage_q[1]),
-            .fifo_rd_issued (dut.b_fifo.rd_issued_q),
+            .fifo_rd_issued(dut.b_fifo.rd_issued_q),
             .fifo_skid_valid(dut.b_fifo.skid_valid_q),
             .fifo_skid_data0(dut.b_fifo.skid_data_q[0]),
             .fifo_skid_data1(dut.b_fifo.skid_data_q[1]),
-            .fifo_ram_rdata (dut.b_fifo.ram_rdata),
-            .fifo_ram0      (dut.b_fifo.storage.ram[0]),
-            .fifo_ram1      (dut.b_fifo.storage.ram[1]),
-            .fifo_ram2      (dut.b_fifo.storage.ram[2]),
-            .fifo_ram3      (dut.b_fifo.storage.ram[3])
+            .fifo_ram_rdata(dut.b_fifo.ram_rdata),
+            .fifo_ram0(dut.b_fifo.storage.ram[0]),
+            .fifo_ram1(dut.b_fifo.storage.ram[1]),
+            .fifo_ram2(dut.b_fifo.storage.ram[2]),
+            .fifo_ram3(dut.b_fifo.storage.ram[3])
         );
       end
 
@@ -1105,42 +1190,48 @@ module axi_cdc_formal #(
             .WIDTH(AwWidth),
             .DEPTH(DEPTH)
         ) u_chk (
-            .gclk           (gclk),
-            .f_init_done    (f_init_done),
-            .domain_active  (domain_active),
-            .wclk           (i_src_clk),
-            .wrst           (src_rst),
+            .gclk(gclk),
+            .f_init_done(f_init_done),
+            .domain_active(domain_active),
+            .w_in_dip(src_in_dip),
+            .r_in_dip(dst_in_dip),
+            .w_sync_is_11(src_sync_q == 2'b11),
+            .r_sync_is_11(dst_sync_q == 2'b11),
+            .rst_pair_active(use_dma_src_skew &&
+                             ((pair_a_rst && !src_rst) || (pair_b_rst && !dst_rst))),
+            .wclk(i_src_clk),
+            .wrst(src_rst),
             .w_cleared_phase(src_cleared_phase),
-            .wvalid         (i_src_arvalid),
-            .wready         (o_src_arready),
-            .wdata          (src_ar_pack),
-            .sample_push    (i_sample_push),
-            .rclk           (i_dst_clk),
-            .rclk_rose      (dst_clk_rose),
-            .rrst           (dst_rst),
-            .prev_rrst      (prev_dst_rst),
+            .wvalid(i_src_arvalid),
+            .wready(o_src_arready),
+            .wdata(src_ar_pack),
+            .sample_push(i_sample_push),
+            .rclk(i_dst_clk),
+            .rclk_rose(dst_clk_rose),
+            .rrst(dst_rst),
+            .prev_rrst(prev_dst_rst),
             .r_cleared_phase(dst_cleared_phase),
-            .rvalid         (o_dst_arvalid),
-            .rready         (i_dst_arready),
-            .rdata          (dst_ar_pack),
-            .fifo_wptr_bin  (dut.ar_fifo.wptr_bin_q),
-            .fifo_wptr_gray (dut.ar_fifo.wptr_gray_q),
+            .rvalid(o_dst_arvalid),
+            .rready(i_dst_arready),
+            .rdata(dst_ar_pack),
+            .fifo_wptr_bin(dut.ar_fifo.wptr_bin_q),
+            .fifo_wptr_gray(dut.ar_fifo.wptr_gray_q),
             .fifo_rptr_sync0(dut.ar_fifo.sync_rptr.stage_q[0]),
             .fifo_rptr_sync1(dut.ar_fifo.sync_rptr.stage_q[1]),
             .fifo_rptr_bin_w(dut.ar_fifo.rptr_bin_w),
-            .fifo_rptr_bin  (dut.ar_fifo.rptr_bin_q),
-            .fifo_rptr_gray (dut.ar_fifo.rptr_gray_q),
+            .fifo_rptr_bin(dut.ar_fifo.rptr_bin_q),
+            .fifo_rptr_gray(dut.ar_fifo.rptr_gray_q),
             .fifo_wptr_sync0(dut.ar_fifo.sync_wptr.stage_q[0]),
             .fifo_wptr_sync1(dut.ar_fifo.sync_wptr.stage_q[1]),
-            .fifo_rd_issued (dut.ar_fifo.rd_issued_q),
+            .fifo_rd_issued(dut.ar_fifo.rd_issued_q),
             .fifo_skid_valid(dut.ar_fifo.skid_valid_q),
             .fifo_skid_data0(dut.ar_fifo.skid_data_q[0]),
             .fifo_skid_data1(dut.ar_fifo.skid_data_q[1]),
-            .fifo_ram_rdata (dut.ar_fifo.ram_rdata),
-            .fifo_ram0      (dut.ar_fifo.storage.ram[0]),
-            .fifo_ram1      (dut.ar_fifo.storage.ram[1]),
-            .fifo_ram2      (dut.ar_fifo.storage.ram[2]),
-            .fifo_ram3      (dut.ar_fifo.storage.ram[3])
+            .fifo_ram_rdata(dut.ar_fifo.ram_rdata),
+            .fifo_ram0(dut.ar_fifo.storage.ram[0]),
+            .fifo_ram1(dut.ar_fifo.storage.ram[1]),
+            .fifo_ram2(dut.ar_fifo.storage.ram[2]),
+            .fifo_ram3(dut.ar_fifo.storage.ram[3])
         );
       end
 
@@ -1149,42 +1240,48 @@ module axi_cdc_formal #(
             .WIDTH(RWidth),
             .DEPTH(DEPTH)
         ) u_chk (
-            .gclk           (gclk),
-            .f_init_done    (f_init_done),
-            .domain_active  (domain_active),
-            .wclk           (i_dst_clk),
-            .wrst           (dst_rst),
+            .gclk(gclk),
+            .f_init_done(f_init_done),
+            .domain_active(domain_active),
+            .w_in_dip(dst_in_dip),
+            .r_in_dip(src_in_dip),
+            .w_sync_is_11(dst_sync_q == 2'b11),
+            .r_sync_is_11(src_sync_q == 2'b11),
+            .rst_pair_active(use_dma_src_skew &&
+                             ((pair_a_rst && !src_rst) || (pair_b_rst && !dst_rst))),
+            .wclk(i_dst_clk),
+            .wrst(dst_rst),
             .w_cleared_phase(dst_cleared_phase),
-            .wvalid         (i_dst_rvalid),
-            .wready         (o_dst_rready),
-            .wdata          (dst_r_pack),
-            .sample_push    (i_sample_push),
-            .rclk           (i_src_clk),
-            .rclk_rose      (src_clk_rose),
-            .rrst           (src_rst),
-            .prev_rrst      (prev_src_rst),
+            .wvalid(i_dst_rvalid),
+            .wready(o_dst_rready),
+            .wdata(dst_r_pack),
+            .sample_push(i_sample_push),
+            .rclk(i_src_clk),
+            .rclk_rose(src_clk_rose),
+            .rrst(src_rst),
+            .prev_rrst(prev_src_rst),
             .r_cleared_phase(src_cleared_phase),
-            .rvalid         (o_src_rvalid),
-            .rready         (i_src_rready),
-            .rdata          (src_r_pack),
-            .fifo_wptr_bin  (dut.r_fifo.wptr_bin_q),
-            .fifo_wptr_gray (dut.r_fifo.wptr_gray_q),
+            .rvalid(o_src_rvalid),
+            .rready(i_src_rready),
+            .rdata(src_r_pack),
+            .fifo_wptr_bin(dut.r_fifo.wptr_bin_q),
+            .fifo_wptr_gray(dut.r_fifo.wptr_gray_q),
             .fifo_rptr_sync0(dut.r_fifo.sync_rptr.stage_q[0]),
             .fifo_rptr_sync1(dut.r_fifo.sync_rptr.stage_q[1]),
             .fifo_rptr_bin_w(dut.r_fifo.rptr_bin_w),
-            .fifo_rptr_bin  (dut.r_fifo.rptr_bin_q),
-            .fifo_rptr_gray (dut.r_fifo.rptr_gray_q),
+            .fifo_rptr_bin(dut.r_fifo.rptr_bin_q),
+            .fifo_rptr_gray(dut.r_fifo.rptr_gray_q),
             .fifo_wptr_sync0(dut.r_fifo.sync_wptr.stage_q[0]),
             .fifo_wptr_sync1(dut.r_fifo.sync_wptr.stage_q[1]),
-            .fifo_rd_issued (dut.r_fifo.rd_issued_q),
+            .fifo_rd_issued(dut.r_fifo.rd_issued_q),
             .fifo_skid_valid(dut.r_fifo.skid_valid_q),
             .fifo_skid_data0(dut.r_fifo.skid_data_q[0]),
             .fifo_skid_data1(dut.r_fifo.skid_data_q[1]),
-            .fifo_ram_rdata (dut.r_fifo.ram_rdata),
-            .fifo_ram0      (dut.r_fifo.storage.ram[0]),
-            .fifo_ram1      (dut.r_fifo.storage.ram[1]),
-            .fifo_ram2      (dut.r_fifo.storage.ram[2]),
-            .fifo_ram3      (dut.r_fifo.storage.ram[3])
+            .fifo_ram_rdata(dut.r_fifo.ram_rdata),
+            .fifo_ram0(dut.r_fifo.storage.ram[0]),
+            .fifo_ram1(dut.r_fifo.storage.ram[1]),
+            .fifo_ram2(dut.r_fifo.storage.ram[2]),
+            .fifo_ram3(dut.r_fifo.storage.ram[3])
         );
       end
     end
@@ -1199,6 +1296,9 @@ module axi_cdc_formal #(
       logic ar_delivered = 1'b0, r_delivered = 1'b0;
       logic prev_dst_awvalid = 1'b0;
       logic saw_dma_skew_midflight_rst = 1'b0;
+      logic saw_dma_skew_both_asserted = 1'b0;
+      logic src_pushed_post_skew = 1'b0;
+      logic aw_delivered_post_skew = 1'b0;
       logic saw_stopped_clock_in_rst = 1'b0;
       logic saw_dma_hold = 1'b0;
       logic saw_asym_src_released_dst_paused = 1'b0;
@@ -1207,13 +1307,17 @@ module axi_cdc_formal #(
 
       always_ff @(posedge i_src_clk) begin
         if (src_rst) begin
-          sat_aw_pushes <= '0;
-          sat_r_pops    <= '0;
-          b_delivered   <= 1'b0;
-          r_delivered   <= 1'b0;
+          sat_aw_pushes        <= '0;
+          sat_r_pops           <= '0;
+          b_delivered          <= 1'b0;
+          r_delivered          <= 1'b0;
+          src_pushed_post_skew <= 1'b0;
         end else begin
-          if (i_src_awvalid && o_src_awready && (sat_aw_pushes != {CountBits{1'b1}})) begin
-            sat_aw_pushes <= sat_aw_pushes + CountBits'(1);
+          if (i_src_awvalid && o_src_awready) begin
+            if (sat_aw_pushes != {CountBits{1'b1}}) begin
+              sat_aw_pushes <= sat_aw_pushes + CountBits'(1);
+            end
+            if (saw_dma_skew_both_asserted) src_pushed_post_skew <= 1'b1;
           end
           if (o_src_bvalid && i_src_bready) b_delivered <= 1'b1;
           if (o_src_rvalid && i_src_rready) begin
@@ -1225,14 +1329,20 @@ module axi_cdc_formal #(
 
       always_ff @(posedge i_dst_clk) begin
         if (dst_rst) begin
-          sat_aw_pops  <= '0;
-          aw_delivered <= 1'b0;
-          w_delivered  <= 1'b0;
-          ar_delivered <= 1'b0;
+          sat_aw_pops            <= '0;
+          aw_delivered           <= 1'b0;
+          aw_delivered_post_skew <= 1'b0;
+          w_delivered            <= 1'b0;
+          ar_delivered           <= 1'b0;
         end else begin
           if (o_dst_awvalid && i_dst_awready) begin
             aw_delivered <= 1'b1;
-            if (sat_aw_pops != {CountBits{1'b1}}) sat_aw_pops <= sat_aw_pops + CountBits'(1);
+            if (saw_dma_skew_both_asserted && src_pushed_post_skew) begin
+              aw_delivered_post_skew <= 1'b1;
+            end
+            if (sat_aw_pops != {CountBits{1'b1}}) begin
+              sat_aw_pops <= sat_aw_pops + CountBits'(1);
+            end
           end
           if (o_dst_wvalid && i_dst_wready) w_delivered <= 1'b1;
           if (o_dst_arvalid && i_dst_arready) ar_delivered <= 1'b1;
@@ -1245,8 +1355,12 @@ module axi_cdc_formal #(
           if (use_dma_src_skew && prev_dst_awvalid && i_arst && !src_rst && pair_b_rst) begin
             saw_dma_skew_midflight_rst <= 1'b1;
           end
-          if (use_dma_src_skew && saw_dma_skew_midflight_rst && !pair_a_rst &&
-              hold_soc && src_rst && dst_rst && dst_stopped_in_rst_ticks >= 3'd6)
+          if (use_dma_src_skew && saw_dma_skew_midflight_rst && src_rst && dst_rst) begin
+            saw_dma_skew_both_asserted <= 1'b1;
+          end
+          if (use_dma_src_skew && saw_dma_skew_both_asserted && !pair_a_rst &&
+              (src_sync_q == 2'b00) && hold_soc && src_rst && dst_rst &&
+              dst_stopped_in_rst_ticks >= 3'd6)
             saw_dma_hold <= 1'b1;
           if (use_dma_src_skew && prev_src_rst && !src_rst && dst_rst && !dst_clk_rose)
             saw_asym_src_released_dst_paused <= 1'b1;
@@ -1292,9 +1406,11 @@ module axi_cdc_formal #(
           c_staggered_reset_crossing :
           cover (!use_div && !src_rst && dst_rst && (sat_aw_pushes != '0));
 
-          // Reach mid-traffic runtime reset with dma_cdc 1-cycle skew followed by post-reset delivery.
+          // Reach mid-traffic runtime reset with registered domain resets both
+          // asserting, followed by a fresh post-release push and delivery.
           c_post_traffic_dma_skew_reset_recovery :
-          cover (!use_div && saw_dma_skew_midflight_rst && !src_rst && !dst_rst && aw_delivered);
+          cover (!use_div && saw_dma_skew_both_asserted && !src_rst && !dst_rst &&
+                 aw_delivered_post_skew);
 
           // The source pair has released with the destination parked.
           // Resume both clocks and deliver another address.

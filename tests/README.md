@@ -6195,7 +6195,7 @@ cold reset waits for a delayed CPU clock while programming clocks continue.
 `dma_cdc_reset` starts with a pending alias read and checks the first SoC
 edge, all five FIFO reset pairs and both sides of each channel. It also
 stops the SoC clock during `ndmreset` with a partial write and a stalled
-read. The CPU stops after two or three release edges. Both clocks must
+read. The CPU stops after four or five release edges. Both clocks must
 sample both pins high before either releases. Reusing the IDs must return
 only fresh data and responses. `dma_cdc_reset_seeded` runs the first-edge
 case with random startup state and no deposits. The bench parks the

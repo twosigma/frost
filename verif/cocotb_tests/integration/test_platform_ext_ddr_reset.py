@@ -32,6 +32,7 @@ async def _boot(
     words: list[int],
     initial: dict[int, int],
     *,
+    soc_clock: Clock | None = None,
     cpu_clock: Clock | None = None,
     ddr_line_bytes: int = 64,
 ) -> AxiSlaveMemory:
@@ -55,6 +56,7 @@ async def _boot(
     ram = await _start_dma(
         dut,
         dut.i_cpu_clk,
+        clock=soc_clock,
         cpu_clock=cpu_clock,
         image=image,
         reset_ddr=True,

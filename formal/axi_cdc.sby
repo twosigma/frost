@@ -33,7 +33,7 @@ cover: chformal -assert -remove
 memory_map
 opt -full
 opt_clean -purge
-prf: select -assert-count 88 t:$check r:FLAVOR=assert %i
+prf: select -assert-count 97 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 12 t:$check r:FLAVOR=cover %i
 
 [files]
