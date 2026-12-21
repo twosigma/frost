@@ -162,6 +162,9 @@ LOCAL_GROUPS = {
         "cpu_top_vector_store_retry",
         "cpu_top_vector_store_retry_link1",
     ],
+    "The pointer-masking program needs a separate VLEN 256 build to run its vector accesses": [
+        "pm_test_v256",
+    ],
 }
 LOCAL_ONLY = {key: reason for reason, keys in LOCAL_GROUPS.items() for key in keys}
 

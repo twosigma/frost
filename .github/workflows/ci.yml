@@ -2323,7 +2323,7 @@ jobs:
             memory_index: 86
             workers: 1
             budget_convention: measured
-            timeout_minutes: 245
+            timeout_minutes: 270
             pytest_filter: "(vec_head_mmu and not (index_ or uncached_ or reuse_ or page_reuse or lemma_ or run_hold or mutations)) or (vec_head_mmu_index_ and not lemma) or (vec_head_mmu and (reuse_ or page_reuse or lemma_ or run_hold))"
           - shard: Payload twin and retire
             memory_index: 71

@@ -655,6 +655,18 @@
       "rerun_seconds": 6.49
     },
     {
+      "target": "vec_head_mmu_pm",
+      "task": "pm_span_bmc",
+      "seconds": 456,
+      "source": "local-pointer-masking"
+    },
+    {
+      "target": "vec_head_mmu_pm",
+      "task": "pm_span_cover",
+      "seconds": 218,
+      "source": "local-pointer-masking"
+    },
+    {
       "target": "vec_head_prepare",
       "task": "prepare_bmc",
       "seconds": 1560.0,

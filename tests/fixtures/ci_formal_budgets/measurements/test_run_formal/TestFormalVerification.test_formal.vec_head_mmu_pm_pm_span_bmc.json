@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_pm_pm_span_bmc]": {
+    "seconds": 456.0,
+    "source": "local-pointer-masking"
+  }
+}
