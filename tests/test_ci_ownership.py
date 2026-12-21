@@ -446,6 +446,37 @@ def test_debug_program_buffer_uses_one_job_local_model(toggle: bool) -> None:
 
 
 @pytest.mark.parametrize("toggle", [False, True])
+def test_control_hazard_storm_owner(toggle: bool) -> None:
+    """Run all three control hazards together in one covered BRAM job."""
+    name = "control_hazard_storm"
+    owners = [
+        (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        if name in registry_tests(row)
+    ]
+    assert owners == [("bram", "Unit Tests F", ["bram"])]
+    config = TEST_REGISTRY[name]
+    assert config.hdl_toplevel_module == "cpu_top"
+    assert config.required_cases == (
+        "stimecmp_refresh_with_wbuf_lcofi_and_vec_fp_drain",
+        "partial_branch_flush_every_ov_state_q",
+        "ma_engine_s_order_stall_under_irq_and_flush",
+    )
+    assert {
+        "--assert",
+        "-GVECTOR=1",
+        "-GVLEN=256",
+        "-GMISALIGNED_HW=1",
+        "-GENABLE_COHERENCE=1",
+        "-GENABLE_CACHED_TIER=1",
+        "-GCACHE_NORMAL_MEMORY=1",
+        "-GSIM_FAST_MAINT=1",
+        "-GL2_PREFETCH=0",
+        "-GPERF_COUNTERS=1",
+    } <= set(config.verilator_extra_args)
+
+
+@pytest.mark.parametrize("toggle", [False, True])
 def test_misaligned_exception_owners(toggle: bool) -> None:
     """Exercise both hardware assist settings once in the covered BRAM job."""
     cases = {"cpu_top_misaligned_no_assist": 0, "cpu_top_misaligned_assist": 1}

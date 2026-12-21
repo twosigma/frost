@@ -8134,6 +8134,36 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GMEM_RESPONSE_ERRORS=1",
         ),
     ),
+    "control_hazard_storm": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_control_hazard_storm",
+        hdl_toplevel_module="cpu_top",
+        unit_shard="f",
+        description=(
+            "Supervisor timer and HPM overflow during store and vector drain, "
+            "off-head scalar cancellation and misaligned assists across redirects"
+        ),
+        required_cases=(
+            "stimecmp_refresh_with_wbuf_lcofi_and_vec_fp_drain",
+            "partial_branch_flush_every_ov_state_q",
+            "ma_engine_s_order_stall_under_irq_and_flush",
+        ),
+        verilator_extra_args=(
+            "--assert",
+            str(
+                REPOSITORY_ROOT
+                / "verif/cocotb_tests/integration/control_hazard_storm.vlt"
+            ),
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL2_PREFETCH=0",
+            "-GPERF_COUNTERS=1",
+        ),
+    ),
     "cpu_top_vector_store_routes": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_vector_store_routes",
         hdl_toplevel_module="cpu_top",

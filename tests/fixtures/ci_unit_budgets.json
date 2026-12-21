@@ -177,6 +177,7 @@
     "coherent_zero_c0": 1662,
     "coherent_zero_c0_link1": 1714,
     "commit_actions": 15,
+    "control_hazard_storm": 464,
     "cpu_axi_master": 15,
     "cpu_cdb_progress": 379,
     "cpu_debug_slice_cross_page": 45,
@@ -1303,6 +1304,31 @@
         "x3_wave1_combo": 5541359616
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "32d0d9c34144cd1fc90be0aef436fea7f5f3ae12",
+      "description": "Clean BRAM runs with four compiler jobs, one simulation thread and compiler caching disabled. Wall times include container startup, make clean, compilation and all three cases. Neither run includes coverage. The allowance uses the slower run. A 10.5 GB reservation keeps this VLEN 256 build alone in Unit Tests F.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/integration/test_control_hazard_storm.py": "fb76e2a7002c52e484ae2c02590ddfa3c9aebb86e22716b872b80c02d90fec35",
+        "verif/cocotb_tests/integration/control_hazard_storm.vlt": "73c0bc12fe1b99e32169e3d99f135879b63626f4ce5b7709020aa1c843540366"
+      },
+      "measured_seconds": {
+        "control_hazard_storm": 210.75
+      },
+      "standard_measured_seconds": {
+        "control_hazard_storm": 210.75
+      },
+      "random_start_measured_seconds": {
+        "control_hazard_storm": 205.44
+      },
+      "random_start_seed": "control-hazard-storm-1099",
+      "standard_cgroup_memory_peak_bytes": {
+        "control_hazard_storm": 5202833408
+      },
+      "random_start_cgroup_memory_peak_bytes": {
+        "control_hazard_storm": 5164363776
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1397,7 +1423,7 @@
     "Unit Tests C": 9794,
     "Unit Tests D": 9648,
     "Unit Tests E": 9796,
-    "Unit Tests F": 8897,
+    "Unit Tests F": 9361,
     "Unit Tests G": 9574,
     "Unit Tests H": 9355,
     "Unit Tests I": 2902
@@ -1434,6 +1460,7 @@
   "case_memory_peak_bytes": {
     "cluster_alias_redirect": 8500000000,
     "coherence_home_store_progress": 3500000000,
+    "control_hazard_storm": 10500000000,
     "cpu_top_memory_errors": 9000000000,
     "cpu_top_misaligned_no_assist": 8500000000,
     "cpu_top_vec_ff_irq": 9000000000,
