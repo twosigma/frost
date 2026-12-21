@@ -155,7 +155,7 @@ async def _push(b: Races, address: int) -> None:
 
 @cocotb.test()
 async def overlap_read_meets_store_push_and_younger_read(dut: Any) -> None:
-    """Keep a younger read out of both a hit merge and a miss attachment."""
+    """Check read cancellation and prevent a younger read from merging or attaching."""
     for hit, edge in product((True, False), ("update", "window", "commit")):
         b = Races(dut)
         g = b.get
@@ -164,10 +164,9 @@ async def overlap_read_meets_store_push_and_younger_read(dut: Any) -> None:
         assert g("o_store_ready")
         await b.tick()
         b.check_update(STORE)
-        # On commit R1 has the lookup, so overwrite its exact word. Earlier
-        # pushes can defer R1 behind the store. Use the adjacent word then
-        # so R1 has one expected value in either order, while a stale merge
-        # or attachment would give R2 the old bytes of that same sector.
+        # At commit R1 already owns the lookup, so overwrite its exact word.
+        # A push at Update or UpdateWait must defer R1 behind the store.
+        # Write the adjacent word then so only R2 should see the new bytes.
         address = B if edge == "commit" else B + 8
         before = b.image(B, 8)
         if edge == "update":
@@ -181,6 +180,7 @@ async def overlap_read_meets_store_push_and_younger_read(dut: Any) -> None:
             b.check_read_window()
         if edge == "window":
             await _push(b, address)
+            assert not g("overlap_read"), "UpdateWait store push failed to cancel R1"
         launched = g("overlap_read")
         assert g("o_store_ready")
         await b.tick()
