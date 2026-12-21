@@ -16,7 +16,8 @@ induct: depth 4
 induct: timeout 300
 bmc: mode bmc
 bit: aigsmt boolector
-bit: depth 80
+control: depth 80
+value: depth 90
 control: mode prove
 control: timeout 2400
 value: timeout 300
