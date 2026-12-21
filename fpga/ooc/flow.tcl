@@ -84,7 +84,7 @@ proc main {approval} {
     }
     if {[dict get $cfg action] eq "discover"} {
         foreach id {8-11241 8-6901 8-605 8-324} {
-            set_msg_config -id "Synth $id" -new_severity ERROR
+            set_msg_config -id "\[Synth $id\]" -new_severity ERROR
         }
         set part xcux35-vsva1365-3-e
         create_project -in_memory -part $part
