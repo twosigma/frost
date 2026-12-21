@@ -1216,7 +1216,9 @@ reset and mux traffic reproducibly. Leaving it unset keeps the per-test seeds.
 The connected and standalone `axi_coherent_bridge` tests predict each
 ordered line segment from accepted AXI inputs. They check the exact mask
 and enabled bytes, snapshot reads in line acceptance order, and check every
-B and R offer against earlier handshakes. The bridge's handling of stray
+B and R offer outside reset against earlier handshakes. During reset the
+master discards held responses and continues drawing BREADY and RREADY
+so the seeded traffic schedule stays the same. The bridge's handling of stray
 strobes has a separate malformed-input test. `axi_mux` checks the granted
 port, ID prefix, W stream and full byte image. Its direct peer tests also
 exercise W before AW, simultaneous AW/W and next-cycle responses.
@@ -4554,9 +4556,13 @@ the smallest normal. Random inputs vary the subnormal factor's leading
 zeros and compensate with the other factor's exponent to keep the product
 near the normal boundary while the addend remains subnormal.
 
-`vec_fp_contexts`
-checks register hazards, qualified forwarding, pending writes, owner reuse on
-the final write, and ordered per-instruction completion against a queue model.
+The `vec_fp_contexts` and `vec_fp_vmu_v*` benches drive the clock low and
+assert synchronous reset before the first HDL evaluation. This keeps a
+random initial clock edge from triggering assertions on uninitialized FP state.
+
+`vec_fp_contexts` checks register hazards, qualified forwarding, pending
+writes, owner reuse on the final write, and ordered per-instruction completion
+against a queue model.
 The `vec_fp_overlap_v*` and `vec_fp_overlap_reg_v*` benches exercise two live
 owners, RAW/WAW/WAR stalls,
 masked and widened register groups, mixed return latencies, competing broadcast

@@ -121,9 +121,10 @@ also requires a prior cut strictly younger than the watched fence.
 
 `w3_fence_min_frame:cover` keeps just `c_fire` from that same model and
 starts at step zero. The first hit is at solver step 10, sampling retirement
-at step 9. The older `tomasulo_memory_boundary` fence search uses different
-input restrictions and skips the first ten steps. Its minimum cannot be
-inferred from this result.
+at step 9. The separate [memory boundary check](../README.md#first-legal-buffered-fence)
+also starts at step zero. It requires first-slot allocation and a matching
+FENCE retirement with an empty buffer. Its first legal hit is at step 12
+under the buffer cover's input restrictions.
 
 ## Standalone safety and reachability
 

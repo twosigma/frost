@@ -86,9 +86,10 @@ class Bench:
 
     async def reset(self) -> None:
         """Reset both the subsystem and CPU-facing AXI bus."""
+        reset_inputs = {"i_rst", "i_ddr_axi_rst", "i_power_on_rst"}
         for signal in self.dut:
             if signal._name.startswith("i_"):
-                signal.value = Immediate(0)
+                signal.value = Immediate(int(signal._name in reset_inputs))
         await ReadWrite()
         if self.cpu_period:
             Clock(self.dut.i_clk, self.soc_period, unit="ps").start()

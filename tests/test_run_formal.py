@@ -1091,6 +1091,7 @@ LOCAL_FORMAL_TARGETS.extend(
             tasks=(
                 "bmc",
                 "bmc_integrated",
+                "bmc_fence_prefix",
                 "cover_wbuf",
                 "cover_wbuf_fence",
                 "cover_recovery",
@@ -5019,10 +5020,11 @@ SBY_TASKS = [
     ),
     (
         "bmc_integrated",
-        "Write buffer, cache boundary and index checks over frames 0-8",
+        "18 integrated write buffer, cache boundary and index checks",
     ),
+    ("bmc_fence_prefix", "No watched fence retirement before the legal witness"),
     ("cover_wbuf", "Younger SQ overlap, buffer forwarding and delayed zero"),
-    ("cover_wbuf_fence", "Fence retirement after the buffer drains an absorbed store"),
+    ("cover_wbuf_fence", "Plain FENCE retirement after a buffered CBO.ZERO"),
     ("cover_recovery", "Owned replies on recovery and translated reissue"),
     ("cover_l0", "Cut, fill, drain, AMO and colliding tags on registered indices"),
     (
@@ -9402,8 +9404,6 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_sc_wa_overlap", "cover"): 70,
     # Preserve every transition from reset and query the final cover frame.
     ("tomasulo_wrapper", "cover_b2b_reopen"): 23,
-    # No earlier frame holds the fence trace; keep every transition from reset.
-    ("tomasulo_memory_boundary", "cover_wbuf_fence"): 10,
     ("coherence_l1d_link", "s1_line_cover"): 320,
     ("coherence_l1d_link", "s1_error_cover"): 400,
     ("coherence_l1d_link", "s2_line_cover"): 320,
@@ -11317,6 +11317,22 @@ def test_scan_witness_geometry() -> None:
     assert {"-GSETS=512", "-GWAYS=4", "-GSP_ENTRIES=32"} <= set(read)
     read[read.index("-GSETS=512")] = "-GSETS=8"
     assert reach.commands(directory) == expected
+
+
+def test_tomasulo_memory_boundary_fence_bounds() -> None:
+    """Exclude every earlier frame under the same buffer ties as the witness."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / "tomasulo_memory_boundary.sby")
+    prefix = source.task("bmc_fence_prefix")
+    pair = source.task("cover_wbuf_fence")
+    assert "skip" not in prefix.options and "skip" not in pair.options
+    assert int(prefix.options["depth"]) + 1 == int(pair.options["depth"])
+    ties = [cmd for cmd in pair.commands(directory) if cmd[0] == "connect"]
+    assert ties and ties == [
+        cmd for cmd in prefix.commands(directory) if cmd[0] == "connect"
+    ]
+    for task in ("bmc", "bmc_integrated"):
+        assert all(cmd[0] != "connect" for cmd in source.task(task).commands(directory))
 
 
 def test_recovery_diagnostic_pairs() -> None:
