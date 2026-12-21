@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_put_cover]": {
+    "seconds": 89.513,
+    "peak_bytes": 1985503232,
+    "source": "local-l1d-put"
+  }
+}

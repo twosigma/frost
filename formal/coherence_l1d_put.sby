@@ -1,0 +1,84 @@
+[tasks]
+prove safety
+prove_withdraw safety
+prove_serial_keep safety
+prove_serial_withdraw safety
+cover reach
+cover_withdraw reach
+
+[options]
+safety: mode prove
+safety: depth 2
+safety: timeout 300
+reach: mode cover
+reach: depth 180
+reach: timeout 720
+reach: vcd_sim on
+
+[engines]
+safety: smtbmc boolector
+reach: btor btormc
+
+[script]
+prove: read_slang --top coherence_l1d_put_formal --single-unit -DSYNTHESIS -DSTORE_BANK_PROOF -GOVERLAP=1 -GWITHDRAW=0 -GWITNESS=0 cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_put_formal.sv
+prove_withdraw: read_slang --top coherence_l1d_put_formal --single-unit -DSYNTHESIS -DSTORE_BANK_PROOF -GOVERLAP=1 -GWITHDRAW=1 -GWITNESS=0 cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_put_formal.sv
+prove_serial_keep: read_slang --top coherence_l1d_put_formal --single-unit -DSYNTHESIS -DSTORE_BANK_PROOF -GOVERLAP=0 -GWITHDRAW=0 -GWITNESS=0 cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_put_formal.sv
+prove_serial_withdraw: read_slang --top coherence_l1d_put_formal --single-unit -DSYNTHESIS -DSTORE_BANK_PROOF -GOVERLAP=0 -GWITHDRAW=1 -GWITNESS=0 cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_put_formal.sv
+cover: read_slang --top coherence_l1d_put_formal --single-unit -DSYNTHESIS -DSTORE_BANK_PROOF -GOVERLAP=1 -GWITHDRAW=0 -GWITNESS=1 cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_put_formal.sv
+cover_withdraw: read_slang --top coherence_l1d_put_formal --single-unit -DSYNTHESIS -DSTORE_BANK_PROOF -GOVERLAP=1 -GWITHDRAW=1 -GWITNESS=1 cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_put_formal.sv
+hierarchy -top coherence_l1d_put_formal
+script free_undefined.ys
+prep -flatten -top coherence_l1d_put_formal
+# Follow each Q to its own reset mux. The packed Put reset vectors have
+# zero header and maintenance fields around the 256 independent data bits.
+select -set freeze_reset w:dut.freeze_data_q %a %ci3 t:$mux %i w:dut.i_rst %a %co1:+[S] %i
+select -assert-count 1 @freeze_reset
+select -assert-count 1 @freeze_reset r:WIDTH=256 %i
+select -set put0_reset w:dut.gen_put[0].put.frozen_q %a %ci3 t:$mux %i w:dut.i_rst %a %co1:+[S] %i
+select -assert-count 1 @put0_reset
+select -assert-count 1 @put0_reset r:WIDTH=292 %i
+select -set put1_reset w:dut.gen_put[1].put.frozen_q %a %ci3 t:$mux %i w:dut.i_rst %a %co1:+[S] %i
+select -assert-count 1 @put1_reset
+select -assert-count 1 @put1_reset r:WIDTH=292 %i
+select -assert-count 3 @freeze_reset @put0_reset @put1_reset
+rename -enumerate -pattern victim_freeze_% @freeze_reset
+rename -enumerate -pattern victim_put0_% @put0_reset
+rename -enumerate -pattern victim_put1_% @put1_reset
+connect -port victim_freeze_0 \B \reset_freeze
+connect -port victim_put0_0 \B \reset_packet0
+connect -port victim_put1_0 \B \reset_packet1
+setattr -unset keep
+opt_clean -purge
+memory_map -keepdc
+opt -keepdc
+setundef -anyseq
+opt_clean
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-count 3 c:*p_store_taint_*_freeze t:$check %i r:FLAVOR=assert %i
+select -assert-count 61 t:$check r:FLAVOR=assert %i
+reach: select -assert-count 16 t:$check r:FLAVOR=cover %i
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys
+coherence_l1d_put_formal.sv
+coherence_l1d_put_cover.svh
