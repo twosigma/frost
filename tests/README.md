@@ -1120,11 +1120,14 @@ coherent ingress. The slave must accept one or two fetches before a
 cold fill reaches DDR. A warm read with two fetches requires no
 further fill. All replies must match and the fabric must drain.
 
-`cluster_alias_redirect` runs a hart on `platform_top`. With 2, 4, 6,
-8, 10 or 12 dependent adds before a taken branch, both fetches reach the
-slave before the fill. With 14 or 16 adds the fill precedes the second
-fetch. Both fetches must queue while the alias owns the local port. The
-fill, load, fetch lines and UART byte must match the programmed images.
+`cluster_alias_redirect` runs a hart on `platform_top`. The bench forces the
+cold conditional branch to predict not taken by holding the bimodal direction
+low and masking tagged predictor hits. It releases both controls when the
+execute redirect reaches the target. With 2, 4, 6, 8, 10 or 12 dependent adds
+before the taken branch, both fetches reach the slave before the fill. With
+14 or 16 adds the fill precedes the second fetch. Both fetches must queue
+while the alias owns the local port. The fill, load, fetch lines and UART
+byte must match the programmed images.
 Run either target by name with `./scripts/frost.py cocotb`.
 
 The `soc_axi_slave` unit bench tries all 24 address orders with local
@@ -1230,6 +1233,9 @@ backpressure, and masked CPU and DMA writes. They check that every DMA read
 matches an installed record boundary in the CPU store stream, using the
 probe snapshot when present. They check each buffered record and CPU
 loads, store acknowledgements, contributor counts and final sector data.
+The cluster stress and home store progress benches ignore acknowledgements,
+read replies and coverage events during reset. Outputs can retain their
+initial values until the first synchronous reset edge.
 A hart load can see a DMA write's merged bytes from write acceptance onward.
 A load issued after the write's grant must include that write, subject to
 later overlapping writes. The array update occurs between acceptance and
@@ -1908,7 +1914,7 @@ The bench checks scalar loads before and after a fence, the copy, coherent DMA
 readback and L0 update and invalidation events.
 
 Unit Tests I runs `l0_cached_store_aliases` at VLEN 256 with the misaligned
-engine enabled. It has three cases. Each compares every load and a coherent DMA
+engine enabled. It has four cases. Each compares every load and a coherent DMA
 readback of the sector with a byte-exact sequential model.
 `l0_store_vs_ma_engine_same_sector` follows a plain cached `sd` or `sb` that
 updates L0 dword 0 with a misaligned `ld` or `sd` across dwords 0 and 1 on the
@@ -1939,6 +1945,12 @@ before a flush and invalidate that share a cycle, and a hit and flush followed
 by the invalidate. The wrong path must never retire and every correct-path load
 must return the DMA data. The case ends with the queued variants of the
 `l1d_lookup_cpu` store and DMA race.
+`l0_store_drain_during_cut_hold` holds a device read ahead of a plain cached
+`sd` or `sb` to a warm L0 dword, then starts a coherent DMA write to the
+neighbouring byte right after returning that read so the store's write-buffer
+drain lands inside the active coherent cut hold. It verifies that the drain
+clears its warm L0 dword instead of updating it, refills the combined bytes on
+reload, and matches the sequential byte model and coherent DMA readback.
 
 `cpu_uncached_adapter` replaces a store in a full queue on the oldest
 store's response edge. It checks the next request under backpressure and

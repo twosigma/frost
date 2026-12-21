@@ -60,13 +60,12 @@ class X3Board:
             self.source = dut.gen_gty_cpu_clock.cpu_clock_source
             self.clk = self.source.o_clk
             self.lock = self.source.o_locked
-            self.phase = 0
         else:
             gen = dut.gen_mmcm_cpu_clock
             self.source = gen.mixed_mode_clock_manager
             self.clk = self.source.oscillator
             self.lock = self.source.lock
-            self.phase = int(gen.divided_clock_buffer.gen_divide.phase.value)
+        self.phase = 0
         self.lock_delay = 0
         self.stall: set[str] = set()
         self.addresses: list[int] = []
@@ -329,6 +328,15 @@ class X3Board:
         Clock(self.dut.i_sysclk_p, 3334, unit="ps").start()
         await self.calibration(False)
         await self.supervisor(False)
+        if not GTY:
+            # Flush once after t=0 settles so BUFGCE_DIV.O matches phase.
+            self.clk.value = 1
+            await Timer(1, unit="ps")
+            self.clk.value = 0
+            await Timer(1, unit="ps")
+            self.phase = int(
+                self.dut.gen_mmcm_cpu_clock.divided_clock_buffer.gen_divide.phase.value
+            )
         await self.advance(12)
         await self.supervisor(True)
         # The controller must leave system reset while its UI still holds
