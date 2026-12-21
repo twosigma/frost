@@ -24326,12 +24326,17 @@ def _yosys_memid_prep_crash(
         re.M,
     ):
         return False
-    # Ignore SBY's timestamp/workdir prefix and base/prep launch commands so
-    # paths such as /tmp/pytest-of-unknown/ do not trigger false negatives.
+    # Ignore SBY's timestamp/workdir prefix and setup/file-staging/launch lines
+    # so paths such as /tmp/pytest-of-unknown/ do not trigger false negatives.
     verdict_lines = []
     for line in output.splitlines():
         body = re.sub(r"^SBY\s+\d{1,2}:\d{2}:\d{2} (?:\[[^\]]+\] )?", "", line)
-        if re.fullmatch(r'(?:base|prep): starting process "[^"]*"', body):
+        if re.fullmatch(
+            r'(?:base|prep): starting process "[^"]*"'
+            r"|(?:Copy|Link) '[^']+' to '[^']+'\."
+            r"|(?:Writing|Removing directory) '[^']+'\.",
+            body,
+        ):
             continue
         verdict_lines.append(body)
     verdict_output = "\n".join(verdict_lines)
@@ -25065,35 +25070,47 @@ def test_memid_crash_matches_sby_log(tmp_path: Path) -> None:
 
 
 def test_memid_crash_ignores_unknown_user_path(tmp_path: Path) -> None:
-    """Path tokens in SBY's workdir prefix or prep launch line must not mask a crash."""
+    """Path tokens in SBY's prefix, staging, or prep launch lines must not mask a crash."""
     stub_dir = tmp_path / "pytest-of-unknown"
     stub_dir.mkdir()
     yosys = stub_dir / "yosys"
     yosys.write_text(f"#!/usr/bin/env python3\nraise SystemExit({MEMID_ASSERTION!r})\n")
     yosys.chmod(0o755)
+    top_sv = stub_dir / "top.sv"
+    top_sv.write_text("module top; endmodule\n")
     (tmp_path / "abort.sby").write_text(
         "[options]\nmode bmc\n[engines]\nabc bmc3 -c\n[script]\nprep -top top\n"
+        f"[files]\n{top_sv}\n[file note.txt]\nok\n"
     )
     workdir = stub_dir / "abort"
+    workdir.mkdir()
     result = subprocess.run(
-        ["sby", "-d", str(workdir), "--yosys", str(yosys), "abort.sby"],
+        ["sby", "-f", "-d", str(workdir), "--yosys", str(yosys), "abort.sby"],
         cwd=tmp_path,
         text=True,
         capture_output=True,
         timeout=10,
     )
-    assert "base: starting process" in result.stdout, result
-    assert "pytest-of-unknown" in result.stdout, result
+    for expected in (
+        "base: starting process",
+        "Copy '",
+        "Writing '",
+        "Removing directory '",
+        "pytest-of-unknown",
+    ):
+        assert expected in result.stdout, result
     assert _yosys_memid_prep_crash(result, workdir), result
 
-    prep_launch = subprocess.CompletedProcess(
-        result.args,
-        result.returncode,
+    for ok_output in (
         result.stdout.replace("base: starting process", "prep: starting process"),
-        result.stderr,
-    )
-    assert _yosys_memid_prep_crash(prep_launch, workdir), prep_launch
+        result.stdout.replace("] Copy '", "] Link '"),
+    ):
+        ok = subprocess.CompletedProcess(
+            result.args, result.returncode, ok_output, result.stderr
+        )
+        assert _yosys_memid_prep_crash(ok, workdir), ok_output
 
+    linked = result.stdout.replace("] Copy '", "] Link '")
     for bad_output in (
         result.stdout.replace("base: starting process", "engine_0: starting process"),
         result.stdout
@@ -25104,6 +25121,10 @@ def test_memid_crash_ignores_unknown_user_path(tmp_path: Path) -> None:
             r"\1 UNKNOWN",
             result.stdout,
         ),
+        re.sub(r"(Copy '[^']+' to '[^']+'\.)", r"\1 UNKNOWN", result.stdout),
+        re.sub(r"(Link '[^']+' to '[^']+'\.)", r"\1 UNKNOWN", linked),
+        re.sub(r"(Writing '[^']+'\.)", r"\1 UNKNOWN", result.stdout),
+        re.sub(r"(Removing directory '[^']+'\.)", r"\1 UNKNOWN", result.stdout),
     ):
         bad = subprocess.CompletedProcess(
             result.args, result.returncode, bad_output, result.stderr
