@@ -1840,6 +1840,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         required_cases=("test_real_program",),
     ),
+    "parcel_publish_16_32": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="parcel_publish_16_32",
+        description="Aligned halfword and word code publication at page ends, same-address PBMT PMA, NC and IO changes, cache-block ownership and a fenced RAM doorbell use one ordered trap log.",
+        include_in_pytest=True,
+        rerun_after_reset=True,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "650000"),
+            ("FROST_RVA23_SUITE", "parcel_publish_16_32"),
+        ),
+        required_cases=("test_real_program",),
+    ),
     "rv64ssvnapot_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -6054,6 +6075,48 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
     ),
+    "rva23_parcel_edges": CocotbRunConfig(
+        required_cases=("rva23_parcel_edges",),
+        python_test_module="cocotb_tests.integration.test_rva23_parcel_edges",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "Physical-aperture edges for aligned 16- and 32-bit code publication against "
+            "coherent writes, cache-block ownership at the first and last blocks, and a "
+            "coherent RAM peer ordering a doorbell flag and payload (CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+            "-GSIM_FAST_MAINT=1",
+        ),
+    ),
+    "rva23_alias_device": CocotbRunConfig(
+        required_cases=("rva23_alias_device",),
+        python_test_module="cocotb_tests.integration.test_rva23_alias_device",
+        hdl_toplevel_module="platform_top",
+        description=(
+            "External-DDR platform leg: PBMT alias read behind a dirty store, DMA engine "
+            "START and DONE ordering, and a timer interrupt inside the alias window (CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            *PLATFORM_EXTERNAL_DDR_ARGS,
+            "-GASYNC_CPU_CLOCK=0",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+        ),
+        extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
+    ),
     **{
         f"coherent_zero_c0{suffix}": CocotbRunConfig(
             python_test_module="cocotb_tests.integration.test_coherent_zero_c0",
@@ -6161,6 +6224,33 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GVLEN=256",
             "-GSIM_FAST_MAINT=1",
             "-GL2_PREFETCH=0",
+        ),
+    ),
+    "x3_wave1_combo": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_x3_wave1_combo",
+        hdl_toplevel_module="cpu_top",
+        unit_shard="i",
+        description=(
+            "VLEN 256 streams train L2 prefetch across pages and up to the DDR limit, "
+            "then race coherent DMA and cache maintenance alongside L0 store updates "
+            "and overlapping L1D writes"
+        ),
+        required_cases=(
+            "vector_read_l2_prefetch_training_and_age_rearm",
+            "vector_prefetch_ddr_top_aperture_clamp",
+            "combo_prefetch_dma_l0store_write_overlap_race",
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GL2_PREFETCH=1",
+            "-GL2_LINE_BYTES=64",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GMISALIGNED_HW=1",
+            "-GSIM_FAST_MAINT=1",
         ),
     ),
     "coherent_stream_order": CocotbRunConfig(
@@ -8065,6 +8155,36 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GCACHE_NORMAL_MEMORY=1",
             "-GCACHE_UNCACHED_DATA=0",
             "-GMEM_RESPONSE_ERRORS=1",
+        ),
+    ),
+    "control_hazard_storm": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_control_hazard_storm",
+        hdl_toplevel_module="cpu_top",
+        unit_shard="f",
+        description=(
+            "Supervisor timer and HPM overflow during store and vector drain, "
+            "off-head scalar cancellation and misaligned assists across redirects"
+        ),
+        required_cases=(
+            "stimecmp_refresh_with_wbuf_lcofi_and_vec_fp_drain",
+            "partial_branch_flush_every_ov_state_q",
+            "ma_engine_s_order_stall_under_irq_and_flush",
+        ),
+        verilator_extra_args=(
+            "--assert",
+            str(
+                REPOSITORY_ROOT
+                / "verif/cocotb_tests/integration/control_hazard_storm.vlt"
+            ),
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL2_PREFETCH=0",
+            "-GPERF_COUNTERS=1",
         ),
     ),
     "cpu_top_vector_store_routes": CocotbRunConfig(
@@ -10207,7 +10327,7 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in jobs A through H.
+# CI runs the unit benches in jobs A through I.
 # A registry entry can select a job with unit_shard. The sets below assign
 # B through E for other benches, and the remaining benches run in A. The fast
 # shard check uses fixtures/ci_unit_budgets.json to keep each plan below 288

@@ -14,6 +14,7 @@
 
 """Keep every collected program and unit bench in one suitably sized CI shard."""
 
+import copy
 import json
 import re
 import subprocess
@@ -943,6 +944,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests F",
         "Unit Tests G",
         "Unit Tests H",
+        "Unit Tests I",
     ]
     assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
     assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
@@ -1048,6 +1050,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests F",
         "Unit Tests G",
         "Unit Tests H",
+        "Unit Tests I",
     }
     for job in jobs:
         cases = [name for name, matches in selected.items() if matches == [job["name"]]]
@@ -1098,6 +1101,26 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         assert 5 * timeout >= 11 * planned, (job["name"], planned, timeout)
         # Unit coverage is identical in regular and manual toggle runs.
         assert toggle_budgets[job["name"]]["observed_seconds"] == planned
+
+
+def test_control_hazard_storm_budget() -> None:
+    """Cover the slower startup mode and both cold memory peaks."""
+    case = "control_hazard_storm"
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    measurement = next(
+        record
+        for record in reversed(budgets["local_measurements"])
+        if case in record["measured_seconds"]
+    )
+    reserved = budgets["case_memory_peak_bytes"][case]
+    times = []
+    for mode in ("standard", "random_start"):
+        seconds = Decimal(str(measurement[f"{mode}_measured_seconds"][case]))
+        assert seconds > 0
+        times.append(seconds)
+        peak = measurement[f"{mode}_cgroup_memory_peak_bytes"][case]
+        assert 0 < peak <= reserved
+    assert budgets["case_seconds"][case] == ceil(Decimal("2.2") * max(times))
 
 
 def test_cached_store_vector_budget() -> None:
@@ -1366,7 +1389,10 @@ PROFILE_LIMITS = {
     "rva23_u_state": 600000,
     "rva23_u_mem": 800000,
     "rva23_u_edge": 1000000,
+    "parcel_publish_16_32": 650000,
 }
+RVA23_SHARD = "RVA23 privilege properties"
+CLI_BENCHES = ("rva23_parcel_edges", "rva23_alias_device")
 
 
 @pytest.mark.parametrize("key", PROFILE_LIMITS)
@@ -1398,8 +1424,14 @@ def test_userspace_shard(
         "FROST_RVA23_SUITE": key,
     }
     measurement = next(
-        run for run in reversed(budgets["local_measurements"]) if run["program"] == key
+        (
+            run
+            for run in reversed(budgets["local_measurements"])
+            if run["program"] == key
+        ),
+        None,
     )
+    assert measurement is not None, f"record local_measurements for {key}"
     limit = real_program_cycle_limit(key, dict(entry.extra_env))
     for tier in ("bram", "ddr"):
         (shard,) = (
@@ -1420,3 +1452,110 @@ def test_userspace_shard(
         assert cycles > 0 and limit >= ceil(
             measurement["allowance_multiplier"] * cycles
         )
+
+
+def _owners(shards: list[ProgramShard], tier: str, key: str) -> list[str]:
+    """Name every job of one tier that executes ``key``."""
+    return sorted(s.name for s in shards if s.tier == tier and key in s.cases)
+
+
+@pytest.mark.parametrize("key", PROFILE_LIMITS)
+def test_profile_program_exclusion_and_inclusion_are_both_required(
+    key: str, program_nodes: dict[str, str]
+) -> None:
+    """A missing complement exclusion runs a program twice and a missing inclusion never."""
+    rows = copy.deepcopy(job_matrix(coverage_only=False)["include"])
+    for tier in ("bram", "ddr"):
+        assert _owners(_program_shards(rows, program_nodes), tier, key) == [RVA23_SHARD]
+    term = f"[{key}] or "
+    # Both tiers share one shard definition; edit each definition once.
+    complement = {
+        id(row["shard"]): row["shard"]
+        for row in rows
+        if row["shard"]["name"].endswith(f"{COMPLEMENT})")
+    }
+    assert complement
+    for shard in complement.values():
+        assert term in shard["pytest_filter"]
+        shard["pytest_filter"] = shard["pytest_filter"].replace(term, "")
+    for tier in ("bram", "ddr"):
+        assert _owners(_program_shards(rows, program_nodes), tier, key) == sorted(
+            [RVA23_SHARD, COMPLEMENT]
+        )
+    rows = copy.deepcopy(job_matrix(coverage_only=False)["include"])
+    profile = {
+        id(row["shard"]): row["shard"]
+        for row in rows
+        if row["shard"]["name"].endswith(f"{RVA23_SHARD})")
+    }
+    assert profile
+    for shard in profile.values():
+        assert f" or [{key}]" in shard["pytest_filter"]
+        shard["pytest_filter"] = shard["pytest_filter"].replace(f" or [{key}]", "")
+    # The complement still excludes the key, so no job would run it.
+    for tier in ("bram", "ddr"):
+        assert _owners(_program_shards(rows, program_nodes), tier, key) == []
+
+
+def test_rva23_plan_is_the_scheduler_bound_and_rejects_an_oversized_case(
+    budgets: dict[str, Any],
+) -> None:
+    """The recorded plan uses four workers and 1.15 scaling and has real headroom."""
+    key = "parcel_publish_16_32"
+    names = {"rva23_priv_test", "rva23_vm_test", *PROFILE_LIMITS}
+    limit = DEFAULT_TIMEOUT_MINUTES * 60 * 5 // 9
+
+    def planned(tier: str, costs: dict[str, int]) -> int:
+        scaled = [Decimal(c) * REAL_PROGRAM_PARALLEL_FACTOR for c in costs.values()]
+        overhead = budgets["job_overhead_seconds"][tier][RVA23_SHARD]
+        return overhead + int(parallel_plan_seconds(scaled, 4))
+
+    for tier in ("bram", "ddr"):
+        costs = {n: budgets["case_seconds"][tier][n] for n in sorted(names)}
+        assert len(costs) == 7
+        recorded = budgets["shard_planned_seconds"][tier][RVA23_SHARD]
+        assert planned(tier, costs) == recorded < limit
+        assert planned(tier, {**costs, key: 7000}) >= limit
+        shrunk = {n: c for n, c in costs.items() if n != key}
+        assert planned(tier, shrunk) < recorded
+
+
+@pytest.mark.parametrize("key", CLI_BENCHES)
+def test_cli_benches_are_never_collected_by_ordinary_ci(
+    key: str,
+    tmp_path: Path,
+    program_nodes: dict[str, str],
+    real_program_shards: list[ProgramShard],
+) -> None:
+    """A CLI bench has no ordinary node, app, unit assignment or shard, and one XML case."""
+    from test_run_cocotb import check_simulation_report
+
+    entry = TEST_REGISTRY[key]
+    assert not entry.include_in_pytest
+    assert entry.app_name is None and entry.unit_shard is None
+    assert entry.required_cases == (key,)
+    assert entry.python_test_module == f"cocotb_tests.integration.test_{key}"
+    assert key not in program_nodes and key not in REAL_PROGRAM_TESTS
+    assert key not in UNIT_TESTS and key not in UNIT_TEST_PARAMS
+    assert not any(key in s.selected for s in real_program_shards)
+    assert not any(f"[{key}]" in node for node in program_nodes.values())
+    path = tmp_path / "results.xml"
+    ok = f'<testcase name="{key}"/>'
+    path.write_text(f"<testsuite>{ok}</testsuite>")
+    check_simulation_report(path, entry.required_cases)
+    for body in (
+        "",
+        ok * 2,
+        ok + '<testcase name="extra"/>',
+        ok.replace("/>", "><skipped/></testcase>"),
+        ok.replace("/>", "><failure/></testcase>"),
+        '<testcase name="test_real_program"/>',
+    ):
+        path.write_text(f"<testsuite>{body}</testsuite>")
+        with pytest.raises(RuntimeError):
+            check_simulation_report(path, entry.required_cases)
+    # A skipped extra case is not an executed case, so the one required case still decides.
+    path.write_text(
+        f'<testsuite>{ok}<testcase name="extra"><skipped/></testcase></testsuite>'
+    )
+    check_simulation_report(path, entry.required_cases)

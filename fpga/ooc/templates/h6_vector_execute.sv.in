@@ -56,7 +56,7 @@ module h6_vector_execute #(
     input logic i_walk_req_ready,
     output logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn,
     input logic i_walk_resp_valid,
-    input riscv_pkg::ptw_resp_t i_walk_resp,
+    input logic [$bits(riscv_pkg::ptw_resp_t)-1:0] i_walk_resp,
     output logic o_vmt_range_valid,
     output logic [$clog2(riscv_pkg::VmtDepth)-1:0] o_vmt_range_idx,
     output logic [(1+riscv_pkg::VmtPpnBits+14)-1:0] o_vmt_range_seg0,
@@ -85,7 +85,7 @@ module h6_vector_execute #(
     input logic [riscv_pkg::MemDataBits-1:0] i_unc_resp_data,
     input logic i_unc_resp_error,
     input logic i_grant,
-    output riscv_pkg::fu_complete_t o_vtox_complete,
+    output logic [$bits(riscv_pkg::fu_complete_t)-1:0] o_vtox_complete,
     output logic o_varith_commit,
     output logic o_vstore_commit,
     output logic o_vmem_fault_vstart_valid,
@@ -163,7 +163,7 @@ module h6_vector_execute #(
   logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_walk_resp_valid_q;
-  (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::ptw_resp_t i_walk_resp_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::ptw_resp_t)-1:0] i_walk_resp_q;
   logic o_vmt_range_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_vmt_range_valid_q;
   logic [$clog2(riscv_pkg::VmtDepth)-1:0] o_vmt_range_idx_d;
@@ -211,7 +211,7 @@ module h6_vector_execute #(
   (* dont_touch = "true", shreg_extract = "no" *) logic i_unc_resp_error_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_grant_q;
   riscv_pkg::fu_complete_t o_vtox_complete_d;
-  (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::fu_complete_t o_vtox_complete_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::fu_complete_t)-1:0] o_vtox_complete_q;
   logic o_varith_commit_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_varith_commit_q;
   logic o_vstore_commit_d;
