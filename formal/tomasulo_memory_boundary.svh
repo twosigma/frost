@@ -163,3 +163,87 @@ always_ff @(posedge i_clk) begin
                                     !i_csr_translation_flush_req && o_mem_rs_issue.valid);
   end
 end
+
+`ifdef WBUF_FENCE_PAIR
+// Single-bus dispatch, with arbitrary gaps. The wrapper already requires
+// the RS tag to equal the allocated ROB tag. With no flush or second lane,
+// tags 0 and 1 select CBO.ZERO (x1) and FENCE rw,rw, respectively.
+// Start with zeroed packets so neither op can carry unrelated classes.
+riscv_pkg::reorder_buffer_alloc_req_t f_pair_alloc;
+riscv_pkg::rs_dispatch_t f_pair_rs;
+always_comb begin
+  f_pair_alloc = '0;
+  f_pair_rs = '0;
+  if (i_alloc_req.alloc_valid) begin
+    assume (i_rst_n && o_alloc_resp.alloc_ready);
+    f_pair_alloc.alloc_valid = 1;
+    f_pair_alloc.rs_type = riscv_pkg::RS_MEM;
+    f_pair_alloc.is_store = !i_alloc_req.is_fence;
+    f_pair_alloc.is_fence = i_alloc_req.is_fence;
+    f_pair_alloc.insn_bits = i_alloc_req.is_fence ? 32'h0330_000f : 32'h0040_a00f;
+    f_pair_alloc.pc = riscv_pkg::DdrBase + (i_alloc_req.is_fence ? 4 : 0);
+    f_pair_alloc.link_addr = f_pair_alloc.pc + 4;
+    f_pair_rs.valid = 1;
+    f_pair_rs.rs_type = riscv_pkg::RS_MEM;
+    f_pair_rs.rob_tag = riscv_pkg::ReorderBufferTagWidth'(i_alloc_req.is_fence);
+    f_pair_rs.pc = f_pair_alloc.pc;
+    f_pair_rs.link_addr = f_pair_alloc.link_addr;
+    f_pair_rs.src1_ready = 1;
+    f_pair_rs.src2_ready = 1;
+    f_pair_rs.src3_ready = 1;
+    if (i_alloc_req.is_fence) begin
+      f_pair_rs.op = riscv_pkg::FENCE;
+      f_pair_rs.mem_size = riscv_pkg::MEM_SIZE_WORD;
+    end else begin
+      f_pair_rs.op = riscv_pkg::CBO_ZERO;
+      f_pair_rs.src1_value = riscv_pkg::DdrBase + 4096;
+      f_pair_rs.mem_needs_sq = 1;
+      f_pair_rs.mem_size = riscv_pkg::MEM_SIZE_BYTE;
+    end
+  end
+  a_pair_alloc : assume (i_alloc_req == f_pair_alloc && i_alloc_req_2 == '0);
+  a_pair_rs : assume (i_rs_dispatch == f_pair_rs);
+
+  // Keep unrelated requests and completions idle. Neither dispatch time
+  // nor the cycle of the owned write reply is prescribed.
+  assume (!i_alloc_has_dest && !i_alloc_has_dest_2 && !i_backend_recovery_hold);
+  assume (!i_checkpoint_save && !i_checkpoint_restore && !i_rob_checkpoint_valid);
+  assume (!i_checkpoint_free && !i_checkpoint_free_2 && !i_commit_hold);
+  assume (!i_trap_taken && !i_mret_done && !i_csr_done && !i_fence_i_sync_done);
+  assume (!i_branch_update.valid && !i_walk_resp_valid && !i_lq_mem_read_valid);
+  assume (!i_coh_admit_valid && !i_coh_inval_valid && !i_coh_release_valid);
+  assume (!i_coherent_cut_hold && !i_coherent_store_pending && !i_coherent_sc_pending);
+  assume (!i_coherent_sc_result_valid && !i_coherent_sc_write_done && !i_amo_mem_write_done);
+  assume (!i_cmo_done && !i_coherent_store_push && !i_vec_inval_valid);
+  assume (i_mem_rs_fu_ready && i_coherent_store_ready && i_vmem_quiet);
+  if (!i_rst_n) assume (!i_sq_mem_write_done);
+  assume (!i_sq_mem_write_error && i_mmu_pm_mode == riscv_pkg::EnvcfgPmmOff);
+end
+`endif
+
+`ifdef WBUF_FENCE_PREFIX
+// Overapproximate legal dispatch for the lower bound. Neither store lane
+// can also be a jump or a serializing instruction (in particular, a JAL
+// would be done at allocation). branch_resolution only updates the tag of
+// a branch issuing from INT. A free update could mark a store done instead.
+function automatic logic f_store_class_ok(input riscv_pkg::reorder_buffer_alloc_req_t req);
+  f_store_class_ok = !req.alloc_valid || !(req.is_store || req.is_fp_store || req.is_sc) ||
+      !(req.is_branch || req.is_jal || req.is_jalr || req.is_csr || req.is_wfi ||
+        req.is_fence || req.is_fence_i || req.is_mret);
+endfunction
+always_comb begin
+  a_first_store_class : assume (f_store_class_ok(i_alloc_req));
+  a_second_store_class : assume (f_store_class_ok(i_alloc_req_2));
+  if (i_branch_update.valid)
+    a_branch_source :
+    assume (o_rs_issue.valid && o_rs_issue.is_branch_class &&
+            i_branch_update.tag == o_rs_issue.rob_tag);
+end
+
+// Exclude any first-lane retirement of the watched tag, even without
+// testing the retiring class or the buffer count required by c_wbuf_fence.
+always_ff @(posedge i_clk) begin
+  if (i_rst_n && f_fence_q && o_commit_comb.valid)
+    p_fence_prefix : assert (o_commit_comb.tag != f_fence_tag_q);
+end
+`endif

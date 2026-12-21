@@ -1,38 +1,47 @@
 [tasks]
 bmc
-bmc_integrated
-cover_wbuf witness buffer
-cover_wbuf_fence witness buffer
-cover_recovery witness
-cover_l0 witness
+bmc_integrated prune
+bmc_fence_prefix prune buffer
+cover_wbuf witness prune buffer
+cover_wbuf_fence witness prune buffer
+cover_recovery witness prune
+cover_l0 witness prune
 
 [options]
 # The BMC covers frames 0-4 for every assertion. The next frame does not
 # finish within the task budget; the commit-bus target proves the commit-bus
 # properties deeper. The integrated BMC keeps only the checks that belong to
-# this boundary. Frames 0-10 include the completion check at frame 9 and
-# retirement of a plain FENCE behind a buffered store at frame 10.
+# this boundary. Frames 0-10 keep the bound where the unconstrained
+# full-flush environment passes all 18 checks, including the frame-9
+# single-completion check. Frame 11 also passes; frame 12 fails
+# p_wbuf_one_completion on a full flush during a committed uncached launch.
 bmc: mode bmc
 bmc: depth 5
 bmc_integrated: mode bmc
 bmc_integrated: depth 11
 bmc_integrated: aigsmt boolector
+# Exclude earlier retirements with both allocation lanes open, then
+# reach the first possible step with a concrete instruction pair.
+bmc_fence_prefix: mode bmc
+bmc_fence_prefix: depth 12
 witness: mode cover
-witness: vcd off
 cover_wbuf: depth 24
-cover_wbuf_fence: depth 14
-cover_wbuf_fence: skip 10
+cover_wbuf: vcd off
+cover_wbuf_fence: depth 13
 cover_recovery: depth 24
+cover_recovery: vcd off
 cover_l0: depth 24
+cover_l0: vcd off
 timeout 2100
 
 [engines]
-# The BMC omits the per-frame assumption query, which costs more than the
-# assertion query at this size. The covers exercise the same assumptions.
+# The SMT safety checks omit the costly per-frame assumption query.
+# The cover engine retains it.
 bmc: smtbmc --nopresat boolector
 # The integrated BMC unrolls the flattened model into a SAT instance, and a
 # counterexample replays through boolector.
 bmc_integrated: abc bmc3 -g
+bmc_fence_prefix: smtbmc --nopresat boolector
 witness: smtbmc boolector
 
 [script]
@@ -87,6 +96,8 @@ read -sv fp_engine.sv
 read -formal -D FP_FMA_PIPE_ABSTRACT -sv fp_pipe_lzc.sv fp_fma_pipe.sv
 read -sv fp_div_unit.sv
 read -sv fp_shim.sv
+bmc_fence_prefix: verilog_defines -D WBUF_FENCE_PREFIX
+cover_wbuf_fence: verilog_defines -D WBUF_FENCE_PAIR
 read -formal -sv -D WRAPPER_MEMORY_BOUNDARY tomasulo_wrapper.sv
 # Use the coherent core's memory options with the original concrete
 # wrapper's dispatch and arithmetic choices.
@@ -94,9 +105,8 @@ chparam -set CACHE_NORMAL_MEMORY 1 -set CMO_HOME 1 -set STORE_WBUF 1 -set L0_CAC
 hierarchy -top tomasulo_wrapper
 script free_undefined.ys
 setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
-# The buffer covers need no translation, recovery, interrupt or external FU
-# completion. Tying them off keeps those paths out of the search, and a
-# witness without them is also one for the free environment.
+# The prefix check and buffer covers share these input ties. The
+# integrated BMC leaves all these inputs free.
 buffer: cd tomasulo_wrapper
 buffer: connect -nomap -set i_translation_active 1'b0
 buffer: connect -nomap -set i_csr_translation_flush_req 1'b0
@@ -129,10 +139,8 @@ select -assert-count 1 c:*p_store_index_lo_exact
 select -assert-count 1 c:*p_amo_index_lo_exact
 select -assert-count 1 c:*p_fill_index_lo_exact
 select -assert-count 1 c:*p_registered_native_fence_implies_flush
-# The fence cover needs the longest trace: a store absorbed by the buffer, the
-# fence allocated behind it, the drain and the retirement. No earlier frame
-# holds it, so its own task skips them. Every transition from reset and every
-# assumption still applies, and only the last four frames are queried.
+# Only the fence cover requires the matching ROB and station packets
+# for CBO.ZERO followed by a plain FENCE. All searches start at reset.
 cover_wbuf: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_wbuf_* %d
 cover_wbuf: chformal -cover -remove c:c_wbuf_fence
 cover_wbuf_fence: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_wbuf_fence %d
@@ -142,37 +150,28 @@ cover_wbuf: select -assert-count 4 t:$check r:FLAVOR=cover %i
 cover_wbuf_fence: select -assert-count 1 t:$check r:FLAVOR=cover %i
 cover_recovery: select -assert-count 4 t:$check r:FLAVOR=cover %i
 cover_l0: select -assert-count 5 t:$check r:FLAVOR=cover %i
-# A cover search needs only the cone of the goals and assumptions. Drop the
-# assertions and the output roots, and flatten so cleanup crosses modules.
+# Keep only the prefix assertion or the selected cover goals.
+bmc_fence_prefix: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_fence_prefix %d
 witness: chformal -assert -remove
-witness: delete -output tomasulo_wrapper/w:o_*
-witness: setattr -mod -unset keep_hierarchy *
-witness: setattr -unset keep_hierarchy */c:*
-witness: flatten
-witness: hierarchy -top tomasulo_wrapper
-witness: setattr -unset keep */w:* */c:*
-witness: opt_clean -purge
-witness: memory_map -keepdc
-witness: opt -fast -keepdc
-# The integrated BMC keeps the buffer checks and the cache-boundary and
-# index checks. The concrete units prove their own assertions, and dropping
-# them with the output roots narrows the unrolled cone to what these checks
-# read. Every assumption stays. A guard checks the kept count again after
-# flattening, because a selection that matches nothing removes every check.
+# The integrated BMC keeps the buffer, cache-boundary and index checks.
+# The concrete units prove their own assertions. Keep all assumptions
+# and guard the assertion counts on both sides of flattening.
 bmc_integrated: select -set integrated_checks c:*p_wbuf_* c:*p_fill_write_matches_fill_valid c:*p_free_after_write c:*p_recovery_no_wakeup c:*p_boundary_fill c:*p_boundary_lookup c:*p_store_index_lo_exact c:*p_amo_index_lo_exact c:*p_fill_index_lo_exact
 bmc_integrated: select -assert-count 18 @integrated_checks
 bmc_integrated: chformal -assert -remove t:$check r:FLAVOR=assert %i @integrated_checks %d
 bmc_integrated: select -assert-count 18 t:$check r:FLAVOR=assert %i
-bmc_integrated: delete -output tomasulo_wrapper/w:o_*
-bmc_integrated: setattr -mod -unset keep_hierarchy *
-bmc_integrated: setattr -unset keep_hierarchy */c:*
-bmc_integrated: flatten
-bmc_integrated: hierarchy -top tomasulo_wrapper
-bmc_integrated: setattr -unset keep */w:* */c:*
-bmc_integrated: opt_clean -purge
+# Drop the output roots and flatten so cleanup crosses modules.
+prune: delete -output tomasulo_wrapper/w:o_*
+prune: setattr -mod -unset keep_hierarchy *
+prune: setattr -unset keep_hierarchy */c:*
+prune: flatten
+prune: hierarchy -top tomasulo_wrapper
+prune: setattr -unset keep */w:* */c:*
+prune: opt_clean -purge
 bmc_integrated: select -assert-count 18 t:$check r:FLAVOR=assert %i
-bmc_integrated: memory_map -keepdc
-bmc_integrated: opt -fast -keepdc
+prune: memory_map -keepdc
+prune: opt -fast -keepdc
+bmc_fence_prefix: select -assert-count 1 t:$check r:FLAVOR=assert %i
 bmc_integrated: techmap
 bmc_integrated: opt -fast -keepdc
 bmc_integrated: setundef -anyseq
