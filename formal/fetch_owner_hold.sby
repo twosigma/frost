@@ -16,6 +16,8 @@ smtbmc boolector
 
 [script]
 read_verilog -formal -sv frost_fetch_owner.sv fetch_owner_hold_formal.sv
+hierarchy -top fetch_owner_hold_formal
+script free_undefined.ys
 prep -top fetch_owner_hold_formal
 select -assert-count 8 t:$check r:FLAVOR=assert %i
 select -assert-count 5 t:$check r:FLAVOR=cover %i
@@ -23,3 +25,4 @@ select -assert-count 5 t:$check r:FLAVOR=cover %i
 [files]
 ../hw/rtl/cpu_top/frost_fetch_owner.sv
 fetch_owner_hold_formal.sv
+free_undefined.ys
