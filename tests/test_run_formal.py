@@ -89,6 +89,11 @@ L1D_HOME_ZERO_LEMMAS = (
 # those files and document the budgets and depths in formal/README.md.
 # CI reuse reads each registry assignment without importing this module.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("coherence_l1d_return", "prove"): 180,
+    ("coherence_l1d_return", "prove_serial"): 180,
+    ("coherence_l1d_return", "consumer_prove"): 180,
+    ("coherence_l1d_return", "cover"): 600,
+    ("coherence_l1d_return", "cover_serial"): 600,
     ("sdp_dist_ram", "prove"): 60,
     ("sdp_dist_ram", "cover"): 60,
     ("sdp_dist_ram", "ram_min_prove"): 60,
@@ -676,6 +681,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "vector_presat_bmc"): 600,
     ("csr_file", "vector_rmw_prove"): 600,
     ("store_wbuf", "bmc_deep"): 15600,
+    ("store_wbuf_claim", "claim_bmc_d8"): 120,
+    ("store_wbuf_claim", "claim_cover_d8"): 90,
+    ("vec_hold_reuse", "vhold_sq_bmc_d11"): 360,
+    ("vec_hold_reuse", "vhold_sq_cursor_bmc_d11"): 360,
+    ("vec_hold_reuse", "vhold_sq_cover_d11"): 90,
+    ("vec_hold_reuse", "vhold_sq_cursor_cover_d11"): 90,
     ("tomasulo_wbuf", "wbuf_bmc"): 6000,
     ("tomasulo_wbuf", "wbuf_cover"): 3600,
     ("tomasulo_wbuf", "wbuf_cover_l0"): 3300,
@@ -758,8 +769,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_free_store_acq_bmc"): 12600,
     ("coherence_l1d", "coh_l1d_stream_free_grant_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_data_bmc"): 9600,
+    ("coherence_l1d", "coh_l1d_stream_path_slots_prove"): 300,
+    ("coherence_l1d", "coh_l1d_stream_read_status_prove"): 540,
+    ("coherence_l1d", "coh_l1d_stream_snapshot_hold_prove"): 300,
     ("coherence_l1d", "coh_l1d_stream_store_prove"): 660,
-    ("coherence_l1d", "coh_l1d_stream_data_prove"): 2340,
+    ("coherence_l1d", "coh_l1d_stream_data_prove"): 600,
     ("coherence_array_equiv", "coh_array_equiv4_bimodal_bmc"): 1800,
     ("coherence_array_equiv", "coh_array_equiv4_bimodal_promote_bmc"): 2460,
     ("coherence_array_equiv", "coh_array_equiv4_bimodal_promote_cover"): 1800,
@@ -1089,6 +1103,11 @@ LOCAL_FORMAL_TARGETS.extend(
 # Registry of formal verification targets.
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
+    FormalTarget(
+        "coherence_l1d_return.sby",
+        "L1D read returns with arbitrary reset payloads and qualified router and load queue uses",
+        tasks=("prove", "prove_serial", "cover", "cover_serial", "consumer_prove"),
+    ),
     FormalTarget(
         "coherence_l1d_local_overlap.sby",
         "L1D write completion and owner handoff with arbitrary update readiness",
@@ -2121,6 +2140,9 @@ FORMAL_TARGETS = [
             "coh_l1d_stream_owned_cover",
             "coh_l1d_stream_prefetch_cover",
             "coh_l1d_stream_snapshot_prove",
+            "coh_l1d_stream_path_slots_prove",
+            "coh_l1d_stream_read_status_prove",
+            "coh_l1d_stream_snapshot_hold_prove",
             "coh_l1d_stream_store_limit_prove",
             "coh_l1d_stream_prove",
             "coh_l1d_stream_store_prove",
@@ -2603,7 +2625,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_wbuf_claim.sby",
         "Write-buffer merge credit identifies a nonzeroing drain to the same sector",
-        tasks=("claim_cover",),
+        tasks=("claim_bmc_d8", "claim_cover_d8", "claim_cover"),
     ),
     FormalTarget(
         "store_wbuf.sby",
@@ -3166,7 +3188,15 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_hold_reuse.sby",
         "Vector holds through delayed cleanup and a different published range in the same slot",
-        tasks=("vhold_lq_cover", "vhold_sq_cover", "vhold_sq_cursor_cover"),
+        tasks=(
+            "vhold_sq_bmc_d11",
+            "vhold_sq_cursor_bmc_d11",
+            "vhold_sq_cover_d11",
+            "vhold_sq_cursor_cover_d11",
+            "vhold_lq_cover",
+            "vhold_sq_cover",
+            "vhold_sq_cursor_cover",
+        ),
     ),
     FormalTarget(
         "vec_hold_rows.sby",
@@ -5930,6 +5960,18 @@ SBY_TASKS = [
         "Unbounded: absorbed-PutM ownership disjointness with eight endpoints, by induction.",
     ),
     (
+        "coh_l1d_stream_path_slots_prove",
+        "Unbounded: hit-path slot unownedness and exclusion lemmas with eight endpoints over cutpointed array and hit-path responses, by induction.",
+    ),
+    (
+        "coh_l1d_stream_read_status_prove",
+        "Unbounded: read-status, read-turn, grant-attribute, snapshot-owner and atomic-identity checks with eight endpoints, by induction.",
+    ),
+    (
+        "coh_l1d_stream_snapshot_hold_prove",
+        "Unbounded: snapshot probe-reply image and hold checks with eight endpoints and no lemma assumptions.",
+    ),
+    (
         "coh_l1d_stream_store_limit_prove",
         "Unbounded: borrowed-store and uninstalled-store count limits with eight endpoints, by induction.",
     ),
@@ -5943,7 +5985,7 @@ SBY_TASKS = [
     ),
     (
         "coh_l1d_stream_data_prove",
-        "Unbounded: grant, read, probe, snapshot, insert-lookup, atomic and local stability checks with eight endpoints.",
+        "Unbounded: array data, shadow-tag and insert-lookup checks with eight endpoints.",
     ),
     (
         "coh_l1d_stream_outlier_prove",
@@ -8312,6 +8354,12 @@ SBY_TASKS = [
         "Reach SQ pass-through, an empty buffer and drains at both the four- and five-cycle deadlines",
     ),
     ("prove", "Prove safety assertions without a depth bound"),
+    ("prove_serial", "Prove L1D return capture and hold with serial writes."),
+    ("cover_serial", "Witness L1D returns and serial write retirement."),
+    (
+        "consumer_prove",
+        "Check router and load queue response effects for arbitrary idle payloads.",
+    ),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
     (
@@ -8400,11 +8448,20 @@ SBY_TASKS = [
     ),
     ("cover_wide", "Svpbmt alias and no-alias reachability with the 64 GiB DDR map"),
     ("ma_request_cover", "Misaligned upper request held through refusal and accepted"),
+    (
+        "claim_bmc_d8",
+        "Check write-buffer safety and same-sector credit for eight frames",
+    ),
+    ("claim_cover_d8", "Reach all write-buffer claim covers within eight frames"),
     ("claim_cover", "Reach a credit gap and consecutive drains to different sectors"),
     (
         "equal_cover",
         "Reach equal descriptor keys with distinct responses and a later TX hold",
     ),
+    ("vhold_sq_bmc_d11", "Check direct store-queue holds through eleven frames"),
+    ("vhold_sq_cursor_bmc_d11", "Check store-queue cursor holds through eleven frames"),
+    ("vhold_sq_cover_d11", "Reach all direct store-queue holds within eleven frames"),
+    ("vhold_sq_cursor_cover_d11", "Reach all cursor hold cases within eleven frames"),
     ("vhold_sq_cover", "Reach direct store-queue release after a different-page reuse"),
     (
         "fv118_cover",
@@ -11083,6 +11140,11 @@ def test_local_safety_companions() -> None:
             index = next(i for i, cmd in enumerate(commands) if cmd[0] == "prep") + 1
             commands[index:index] = [["memory_map", "-keepdc"], ["opt", "-keepdc"]]
         assert witness.commands(witness_dir) == commands, task
+        if task in {"claim", "vhold_sq", "vhold_sq_cursor"}:
+            check = "claim_bmc_d8" if task == "claim" else f"{task}_bmc_d11"
+            bounded = sby_config.source(directory / f"{target}.sby").task(check)
+            assert bounded.files == witness.files
+            assert bounded.commands(directory) == commands
         if task == "fv118":
             assert witness.options["vcd_sim"] == "on"
 
@@ -11139,6 +11201,9 @@ def test_dma_hold_diagnostic() -> None:
     ("name", "check", "witness", "depth"),
     [
         ("trap_unit", "bmc", "cover_d20", 20),
+        ("store_wbuf_claim", "claim_bmc_d8", "claim_cover_d8", 8),
+        ("vec_hold_reuse", "vhold_sq_bmc_d11", "vhold_sq_cover_d11", 11),
+        ("vec_hold_reuse", "vhold_sq_cursor_bmc_d11", "vhold_sq_cursor_cover_d11", 11),
         ("dmmu_bypass", "bmc", "cover", 8),
         ("rob_wrap", "bmc", "cover", 34),
         ("rob_wrap", "successor_bmc", "successor_cover", 45),
@@ -11522,6 +11587,13 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "coherence_l1d_return": [
+            "prove",
+            "prove_serial",
+            "cover",
+            "cover_serial",
+            "consumer_prove",
+        ],
         "coherence_l1d_local_overlap": [
             "prove",
             "cover",
@@ -11714,6 +11786,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "coh_l1d_stream_owned_cover",
             "coh_l1d_stream_prefetch_cover",
             "coh_l1d_stream_snapshot_prove",
+            "coh_l1d_stream_path_slots_prove",
+            "coh_l1d_stream_read_status_prove",
+            "coh_l1d_stream_snapshot_hold_prove",
             "coh_l1d_stream_store_limit_prove",
             "coh_l1d_stream_prove",
             "coh_l1d_stream_store_prove",
@@ -11963,6 +12038,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for node in selected_by_shard["Load queue"]
         ), task
     for target_name, owner in (
+        ("coherence_l1d_return", "Coherence L1D 4b"),
         ("coherence_l1d_local_overlap", "Coherence L1D stream proofs"),
         ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
         ("rob_wrap", "Tomasulo and ROB 2"),
@@ -11982,12 +12058,17 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 node.endswith(f"[{target_name}_{name}]")
                 for node in selected_by_shard[owner]
             ), (target_name, name)
-    # Pin the existing reachability cases and their neighboring safety job.
-    # A blanket exclusion for BMC names would lose the VMT wrap check.
+    # Keep the bounded safety checks on the same shard as their witnesses.
     for case in (
+        "store_wbuf_claim_claim_bmc_d8",
+        "store_wbuf_claim_claim_cover_d8",
         "store_wbuf_claim_claim_cover",
         "vec_int_exec_mask_pair_pair_cover",
         "vec_hold_reuse_vhold_lq_cover",
+        "vec_hold_reuse_vhold_sq_bmc_d11",
+        "vec_hold_reuse_vhold_sq_cursor_bmc_d11",
+        "vec_hold_reuse_vhold_sq_cover_d11",
+        "vec_hold_reuse_vhold_sq_cursor_cover_d11",
         "vec_hold_reuse_vhold_sq_cover",
         "vec_hold_reuse_vhold_sq_cursor_cover",
         "fv118_fv118_cover",
@@ -23215,6 +23296,46 @@ def test_local_sector_lemma_models_match() -> None:
                 validate(*altered)
 
 
+def test_coherence_l1d_return_models() -> None:
+    """Keep both schedules on the same DUT and free only the two reset arms."""
+    target = "coherence_l1d_return"
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / f"{target}.sby")
+    for task in source.tasks:
+        cfg = source.task(task)
+        script = cfg.sections(directory)["[script]"]
+        assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
+        assert not any(line.startswith(("chformal ", "delete ")) for line in script)
+        edits = [
+            line
+            for line in script
+            if line.startswith(("connect ", "cutpoint ", "rename "))
+        ]
+        if task == "consumer_prove":
+            assert edits == [
+                "cutpoint t:$dff t:$dffe t:$adff t:$adffe t:$sdff t:$sdffe t:$ff"
+            ]
+            assert "select -assert-none t:*ff* t:*FF* t:*latch*" in script
+            assert "select -assert-count 14 t:$check r:FLAVOR=assert %i" in script
+            continue
+        witness = task.startswith("cover")
+        overlap = not task.endswith("_serial")
+        assert cfg.options["depth"] == ("48" if witness else "4")
+        assert [word for word in script[0].split() if word.startswith("-G")] == [
+            f"-GOVERLAP={int(overlap)}",
+            f"-GWITNESS={int(witness)}",
+        ]
+        assert "../hw/rtl/lib/cache/coherence_l1d.sv" in cfg.files.values()
+        assert edits == [
+            "rename -enumerate -pattern return_data_% @data_reset",
+            "rename -enumerate -pattern return_error_% @error_reset",
+            r"connect -port return_data_0 \B \reset_data",
+            r"connect -port return_error_0 \B \reset_error",
+        ]
+        flavor = "cover" if witness else "assert"
+        assert f"select -assert-count 19 t:$check r:FLAVOR={flavor} %i" in script
+
+
 @pytest.mark.parametrize("geometry,suffix", [("multi", ""), ("ways", "_four_way")])
 def test_coherence_l1d_local_overlap_models(geometry: str, suffix: str) -> None:
     """Keep completion connected and witness the same model that proves retirement."""
@@ -23474,14 +23595,17 @@ def test_stream_owned_lemma_model_matches() -> None:
 
 
 def test_stream_prove_partitions_complete() -> None:
-    """Check the disjoint union of the PDR partitions and their shared lemmas."""
+    """Check the disjoint union of the unbounded stream partitions and their acyclic lemmas."""
     ctrl_name = "coh_l1d_stream_prove"
-    kept_names = (
+    pdr_kept_names = (
         "coh_l1d_stream_store_prove",
         "coh_l1d_stream_data_prove",
     )
-    names = (ctrl_name, *kept_names)
-    configs = {name: l1d_task_config(name) for name in names}
+    pdr_names = (ctrl_name, *pdr_kept_names)
+    configs = {name: l1d_task_config(name) for name in pdr_names}
+    path_slots = l1d_task_config("coh_l1d_stream_path_slots_prove")
+    read_status = l1d_task_config("coh_l1d_stream_read_status_prove")
+    snap_hold = l1d_task_config("coh_l1d_stream_snapshot_hold_prove")
     total = "select -assert-count 161 t:$check r:FLAVOR=assert %i"
     keep_prefix = "chformal -assert -remove t:$check r:FLAVOR=assert %i "
 
@@ -23496,9 +23620,9 @@ def test_stream_prove_partitions_complete() -> None:
     def checks(line: str) -> list[str]:
         return [word[2:] for word in line.split() if word.startswith("c:")]
 
-    parts = {name: tail_after_total(configs[name]["[script]"]) for name in names}
+    parts = {name: tail_after_total(configs[name]["[script]"]) for name in pdr_names}
     kept: list[str] = []
-    for name in kept_names:
+    for name in pdr_kept_names:
         lines = parts[name]
         assert lines[0] == total
         assert lines[1].startswith("select -assert-count ")
@@ -23512,25 +23636,50 @@ def test_stream_prove_partitions_complete() -> None:
         assert len(lines) == 4
         kept += own
 
-    assert len(kept) == len(set(kept)) == 23
+    # Verify the two companion partitions cover the remaining 13 of the 23
+    # non-control assertions without circular assumptions.
+    rd_keep = [
+        line
+        for line in read_status["[script]"]
+        if line.startswith(keep_prefix) and line.endswith(" %d")
+    ]
+    assert len(rd_keep) == 1
+    rd_own = checks(rd_keep[0])
+    assert len(rd_own) == 11
+    assert (
+        "select -assert-count 11 t:$check r:FLAVOR=assert %i" in read_status["[script]"]
+    )
+
+    sh_keep = [
+        line
+        for line in snap_hold["[script]"]
+        if line.startswith(keep_prefix) and line.endswith(" %d")
+    ]
+    assert len(sh_keep) == 1
+    sh_own = checks(sh_keep[0])
+    assert sh_own == ["p_snapshot_credit_image", "p_snapshot_hold"]
+    assert "select -assert-count 2 t:$check r:FLAVOR=assert %i" in snap_hold["[script]"]
+
+    all_kept = kept + rd_own + sh_own
+    assert len(all_kept) == len(set(all_kept)) == 23
     ctrl = parts[ctrl_name]
     assert ctrl[0] == total
     assert ctrl[1].startswith("chformal -assert -remove c:")
-    assert sorted(checks(ctrl[1])) == sorted(kept)
+    assert sorted(checks(ctrl[1])) == sorted(all_kept)
     assert ctrl[2] == "select -assert-count 138 t:$check r:FLAVOR=assert %i"
     assert len(ctrl) == 3
 
     expected_timeouts = {
         "coh_l1d_stream_prove": "3960",
         "coh_l1d_stream_store_prove": "660",
-        "coh_l1d_stream_data_prove": "2340",
+        "coh_l1d_stream_data_prove": "600",
     }
     models = [
         [line for line in configs[name]["[script]"] if line not in parts[name][1:]]
-        for name in names
+        for name in pdr_names
     ]
     assert all(model == models[0] for model in models)
-    for name in names:
+    for name in pdr_names:
         assumes = [
             line
             for line in configs[name]["[script]"]
@@ -23550,6 +23699,136 @@ def test_stream_prove_partitions_complete() -> None:
         opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
         assert opts["mode"] == "prove"
         assert opts["timeout"] == expected_timeouts[name]
+
+    # Verify acyclicity and exact concrete full-array model match of the helper
+    # path-slots lemma and the two companion partitions against owned_prove.
+    owned = l1d_task_config("coh_l1d_stream_owned_prove")
+    owned_model = [line for line in owned["[script]"] if not assertion_command(line)]
+    keepdc_subs = {
+        "memory_map": "memory_map -keepdc",
+        "opt": "opt -keepdc",
+        "opt -fast": "opt -fast -keepdc",
+    }
+    expected_word_model = [
+        keepdc_subs.get(
+            line.replace(
+                "-D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv",
+                "-D SNAPSHOT_OWNER_PROOF -D PATH_SLOTS_PROOF coherence_read_payload.sv",
+            ),
+            line.replace(
+                "-D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv",
+                "-D SNAPSHOT_OWNER_PROOF -D PATH_SLOTS_PROOF coherence_read_payload.sv",
+            ),
+        )
+        for line in owned_model
+        if line != "techmap"
+    ]
+    expected_snap_hold_model = [
+        keepdc_subs.get(
+            line.replace(
+                "read -formal -sv coherence_request_endpoint.sv",
+                "read -sv coherence_request_endpoint.sv",
+            )
+            .replace(
+                " -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF "
+                "-D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF",
+                "",
+            )
+            .replace(" -D SNAPSHOT_OWNER_PROOF", ""),
+            line.replace(
+                "read -formal -sv coherence_request_endpoint.sv",
+                "read -sv coherence_request_endpoint.sv",
+            )
+            .replace(
+                " -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF "
+                "-D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF",
+                "",
+            )
+            .replace(" -D SNAPSHOT_OWNER_PROOF", ""),
+        )
+        for line in owned_model
+    ]
+
+    for extra_task, expected_model in (
+        (path_slots, expected_word_model),
+        (read_status, expected_word_model),
+        (snap_hold, expected_snap_hold_model),
+    ):
+        assert extra_task.keys() == owned.keys()
+        for section in owned.keys() - {"[options]", "[engines]", "[script]"}:
+            assert extra_task[section] == owned[section]
+        assert [
+            line for line in extra_task["[script]"] if not assertion_command(line)
+        ] == expected_model
+        assert not any(line.startswith("cutpoint ") for line in extra_task["[script]"])
+
+    local_lemmas = (
+        "c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op "
+        "c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase "
+        "c:p_local_granted c:p_local_acquired_sc c:p_local_active "
+        "c:p_local_service c:p_local_failure c:p_local_addr_stable "
+        "c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable "
+        "c:p_local_read_stable"
+    )
+    assert [
+        line
+        for line in path_slots["[script]"]
+        if line.startswith("chformal -assert2assume")
+    ] == [
+        "chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadowed",
+        f"chformal -assert2assume {local_lemmas}",
+    ]
+    assert (
+        "select -assert-count 22 t:$check r:FLAVOR=assert %i" in path_slots["[script]"]
+    )
+    assert path_slots["[engines]"] == ["smtbmc boolector"]
+    ps_opts = dict(line.split(maxsplit=1) for line in path_slots["[options]"])
+    ps_opts.setdefault("expect", "PASS")
+    assert ps_opts == {
+        "mode": "prove",
+        "depth": "4",
+        "timeout": "300",
+        "aigsmt": "boolector",
+        "expect": "PASS",
+    }
+
+    assert [
+        line
+        for line in read_status["[script]"]
+        if line.startswith("chformal -assert2assume")
+    ] == [
+        "chformal -assert2assume c:p_prefetch_conflict_split",
+        "chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadowed",
+        f"chformal -assert2assume {local_lemmas}",
+        "chformal -assert2assume c:p_read_array_*",
+        "chformal -assert2assume c:p_read_path_*",
+        "chformal -assert2assume c:p_snapshot_absorbed_clean c:p_snap_*",
+        "chformal -assert2assume c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_ps_*",
+    ]
+    assert read_status["[engines]"] == ["smtbmc boolector"]
+    rs_opts = dict(line.split(maxsplit=1) for line in read_status["[options]"])
+    rs_opts.setdefault("expect", "PASS")
+    assert rs_opts == {
+        "mode": "prove",
+        "depth": "3",
+        "timeout": "540",
+        "aigsmt": "boolector",
+        "expect": "PASS",
+    }
+
+    assert not any(
+        line.startswith("chformal -assert2assume") for line in snap_hold["[script]"]
+    )
+    assert snap_hold["[engines]"] == ["abc pdr"]
+    sh_opts = dict(line.split(maxsplit=1) for line in snap_hold["[options]"])
+    sh_opts.setdefault("expect", "PASS")
+    assert sh_opts == {
+        "mode": "prove",
+        "depth": "40",
+        "timeout": "300",
+        "aigsmt": "boolector",
+        "expect": "PASS",
+    }
 
 
 @pytest.mark.parametrize(
@@ -26227,7 +26506,10 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc", 3600),
         ("coherence_l1d", "coh_l1d_stream_prove", 3960),
         ("coherence_l1d", "coh_l1d_stream_store_prove", 660),
-        ("coherence_l1d", "coh_l1d_stream_data_prove", 2340),
+        ("coherence_l1d", "coh_l1d_stream_data_prove", 600),
+        ("coherence_l1d", "coh_l1d_stream_path_slots_prove", 300),
+        ("coherence_l1d", "coh_l1d_stream_read_status_prove", 540),
+        ("coherence_l1d", "coh_l1d_stream_snapshot_hold_prove", 300),
         ("coherence_l1d", "coh_l1d_stream_outlier_prove", 2400),
         ("coherence_l1d", "coh_l1d_stream_hold_bmc", 3600),
         ("coherence_l1d", "coh_l1d_stream_free_nostore_hold_bmc", 3600),
