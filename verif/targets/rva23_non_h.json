@@ -295,7 +295,9 @@
           "verif/cocotb_tests/cache/test_coherence_cluster.py",
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
-          "verif/cocotb_tests/rva23_u_mem.py"
+          "verif/cocotb_tests/rva23_u_mem.py",
+          "verif/cocotb_tests/integration/test_rva23_atomic_edges.py",
+          "verif/cocotb_tests/rva23_dma_progress.py"
         ],
         "routes": [
           "T1",
@@ -590,7 +592,8 @@
           "sw/apps/rva23_priv_test/counter_traps.c",
           "verif/cocotb_tests/counter_traps.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/cocotb_tests/rva23_dma_progress.py"
         ],
         "routes": [
           "T8"
@@ -680,7 +683,9 @@
           "verif/cocotb_tests/integration/test_rva23_memory.py",
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
-          "verif/cocotb_tests/rva23_u_mem.py"
+          "verif/cocotb_tests/rva23_u_mem.py",
+          "verif/cocotb_tests/integration/test_rva23_atomic_edges.py",
+          "verif/cocotb_tests/rva23_dma_progress.py"
         ],
         "routes": [
           "T4"
@@ -724,7 +729,9 @@
           "verif/cocotb_tests/integration/test_rva23_memory.py",
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
-          "verif/cocotb_tests/rva23_u_mem.py"
+          "verif/cocotb_tests/rva23_u_mem.py",
+          "verif/cocotb_tests/integration/test_rva23_atomic_edges.py",
+          "verif/cocotb_tests/rva23_dma_progress.py"
         ],
         "routes": [
           "T4"
@@ -2163,7 +2170,8 @@
           "sw/apps/sstc_test/main.c",
           "verif/testrig/traces/svinval_sstc.S",
           "sw/apps/rva23_priv_test/counter_traps.c",
-          "verif/cocotb_tests/counter_traps.py"
+          "verif/cocotb_tests/counter_traps.py",
+          "verif/cocotb_tests/rva23_dma_progress.py"
         ],
         "routes": [
           "T8"

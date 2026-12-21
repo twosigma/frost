@@ -1,0 +1,9 @@
+{
+  "local-l1d-sc-acquire": {
+    "description": "Each task ran alone in a fresh pinned container with proof reuse disabled. Seconds measure the complete pytest invocation with a monotonic clock. The peak is the container cgroup memory.peak in bytes after pytest exits.",
+    "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "sby_sha256": {
+      "coherence_l1d_sc_acquire": "8308b2a1d418a1bd1719fe19369b6982cf5717113a55cf8ad1680528fd263f65"
+    }
+  }
+}

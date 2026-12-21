@@ -2064,6 +2064,127 @@
         "Spike has no model of the DMA engine or PBMT aliases, so there are no Spike rows",
         "Alias-window device behavior beyond the one external-DDR platform leg"
       ]
+    },
+    "rva23_dma_progress": {
+      "source": "sw/apps/rva23_dma_progress/main.c",
+      "assembly": "sw/apps/rva23_dma_progress/probes.S",
+      "checker": "verif/cocotb_tests/rva23_dma_progress.py",
+      "fast_test": "tests/test_rva23_dma_progress.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T1",
+        "T4",
+        "T6",
+        "T8"
+      ],
+      "requirements": [
+        "Sstc",
+        "A",
+        "Ziccamoa",
+        "Ziccrse",
+        "Zihpm"
+      ],
+      "roles": {
+        "primary": [
+          "Sstc"
+        ],
+        "inherited": [
+          "A",
+          "Ziccamoa",
+          "Ziccrse",
+          "Zihpm"
+        ],
+        "support": [
+          "Sv39",
+          "Sscofpmf"
+        ]
+      },
+      "slices": {
+        "0": "Bounded selection used by ordinary CI. A supervisor DMA fill with a trailing status word completes into a flag that the hart polls with AMOOR.W.AQ through a virtual alias retargeted from a poisoned page, at word offsets 0 and 4 of one doubleword, with the payload read by ordinary loads and the engine started once; a translated LR.W and LR.D that take a load page fault on an invalid leaf, are repaired to another physical page and restart at the same LR; and, in two rearmed rounds each, one delegated rendezvous of a real HPM3 overflow, a past STIMECMP and an engine interrupt through APLIC and IMSIC, held pending with SIE clear and then taken in priority order at the SRET, once with a direct stvec returning to S and once with a vectored stvec returning to U.",
+        "1": "Group 510 (4 trials), DDR-only manual run. The handoff again with the engine in burst mode and AMOOR.W.AQ polling at both lane offsets, and with single-beat transfers and a relaxed LW poll followed by FENCE R,R at both lane offsets.",
+        "2": "Groups 520 and 521 (2 trials each), DDR-only manual run. The restarted LR.W and LR.D with a supervisor timer interrupt taken between the fault and the successful attempt, and with an address- and ASID-specific SFENCE.VMA for the repair.",
+        "3": "Groups 530 (3 trials) and 531 (1 trial), DDR-only manual run. The rendezvous with IMSIC delivery enabled late, with the timer armed late and with a user continuation, and the direct APLIC twin in which the supervisor domain delivers by CLAIMI with an empty IMSIC file."
+      },
+      "selection": {
+        "suite": 5,
+        "slice": 0,
+        "records": 8,
+        "bytes": 5544,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 250000,
+        "spike_rows": 0,
+        "htif_bytes": 0,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [500, 0, "handoff", 0, [3, 9], [3, 9], 688, "terminal"],
+          [500, 1, "handoff", 4, [3, 9], [3, 9], 688, "terminal"],
+          [501, 0, "lr.w", 0, [13, 3, 9], [13, 3, 9], 688, "same PC"],
+          [501, 1, "lr.d", 1, [13, 3, 9], [13, 3, 9], 688, "same PC"],
+          [502, 0, "rendezvous", 0, [9223372036854775817, 9223372036854775813, 9223372036854775821, 3, 9], [9223372036854775817, 9223372036854775813, 9223372036854775821, 3, 9], 688, "same PC"],
+          [502, 1, "rendezvous", 0, [9223372036854775817, 9223372036854775813, 9223372036854775821, 3, 9], [9223372036854775817, 9223372036854775813, 9223372036854775821, 3, 9], 688, "same PC"],
+          [503, 0, "rendezvous", 1, [9223372036854775817, 9223372036854775813, 9223372036854775821, 8, 9], [9223372036854775817, 9223372036854775813, 9223372036854775821, 8, 9], 688, "same PC"],
+          [503, 1, "rendezvous", 1, [9223372036854775817, 9223372036854775813, 9223372036854775821, 8, 9], [9223372036854775817, 9223372036854775813, 9223372036854775821, 8, 9], 688, "same PC"]
+        ]
+      },
+      "expected_outcomes": "A flag is never observed new with a stale payload: the AMOOR.W.AQ that returns the status word is followed by sixteen payload words equal to the fill pattern, an untouched neighbour doubleword, an unchanged old page and exactly one status write after the data responses. A repaired LR restarts once with the new page's value and its SC succeeds once. All three interrupt sources are pending before any is taken, are delivered as SEI, STI and LCOFI, are serviced once, and the engine acknowledge, claim and deassertion are observed. All records, trap frames and the retirement order match one ordered trap log.",
+      "negative_controls": {
+        "handoff": [
+          "a flag observed before the engine accepted the status write, or a payload load before the observation",
+          "a stale payload word beside a fresh flag, a clobbered neighbour or a changed old page",
+          "a second status write, a status write with the wrong strobe, or a status write before the data",
+          "an acknowledge before the engine reports completion"
+        ],
+        "restart": [
+          "an LR that retires before the repair or twice, a wrong fault address, a wrong repaired value or a failed SC"
+        ],
+        "rendezvous": [
+          "delivery before the SRET, interrupts in the wrong order, or taken before the engine finished",
+          "an acknowledge outside the SEI handler, a continuation marker retired twice or never, or a take at a position that moves backwards"
+        ],
+        "device": [
+          "a dropped, duplicated or altered register, request, response or status event",
+          "stray device traffic in a probe that must not start the engine"
+        ],
+        "local_only": [
+          "a new flag followed by an old payload in any message-passing cell",
+          "a reservation that survives an overlapping external byte write, or an SC that installs after the conflict",
+          "a retry that does not finish within the recorded progress bound"
+        ]
+      },
+      "local_only": {
+        "rva23_atomic_edges": {
+          "test": "rva23_atomic_edges",
+          "source": "verif/cocotb_tests/integration/test_rva23_atomic_edges.py",
+          "toplevel": "cpu_top",
+          "required_cases": [
+            "rva23_atomic_edges"
+          ],
+          "minimum_witnesses": "Every message-passing cell must observe a legal history, and at least one cell in each direction must observe the new flag; the repaired reservation must lose to the external byte write and the progress run must finish within the recorded bound.",
+          "covers": "Message passing through W and D AMO flags after an Sv39 alias change at the first and last aligned doubleword of coherent DDR, in both directions and with the peer racing the request and following completion, against Python-enumerated legal histories; and a reservation on a repaired translation that an overlapping external byte write cancels before the first SC, with the retry's progress bounded. The default selection is bounded and the log ends with the exact counts executed. Run it by key, outside ordinary CI."
+        }
+      },
+      "remaining_gaps": [
+        "Multi-hart ordering and fairness proofs; one hart and one DMA engine are checked",
+        "The DMA flag handoff uses one status word and one fill size; other engine modes and lengths are not swept",
+        "The page-fault repair is exercised only by the real program, and the external-conflict bench starts from an already repaired translation",
+        "Slices 1 to 3 are DDR-only manual runs and are not part of ordinary CI",
+        "The interrupt rendezvous observes one hart with fixed priorities; wider priority and threshold combinations are not swept",
+        "Spike has no model of the DMA engine, APLIC or IMSIC, so there are no Spike rows"
+      ]
     }
   }
 }

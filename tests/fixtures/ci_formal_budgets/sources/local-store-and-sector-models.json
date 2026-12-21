@@ -1,0 +1,5 @@
+{
+  "local-store-and-sector-models": {
+    "description": "Each task ran alone with four build jobs in a fresh frost container (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78). Monotonic wall seconds cover the full tests/test_run_formal.py --target TARGET --task TASK --verbose invocation. The peak is the container's cgroup v2 memory.peak in bytes immediately after exit. Larger historical costs remain in effect."
+  }
+}

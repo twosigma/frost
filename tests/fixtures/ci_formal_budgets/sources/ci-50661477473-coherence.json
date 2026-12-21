@@ -1,0 +1,7 @@
+{
+  "ci-50661477473-coherence": {
+    "measurement": "Wall seconds for passing L1D and store-boundary tasks in the formal-memory artifacts.",
+    "url": "https://github.com/twosigma/frost/actions/runs/50661477473",
+    "description": "At 1ed4acec5, coh_l1d_multi_data2_bmc in formal-memory-15 recorded max_overlap=2. The measurements from formal-memory-2, 21, 102, 108 and 116 recorded max_overlap=1."
+  }
+}

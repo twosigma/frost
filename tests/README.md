@@ -250,7 +250,8 @@ control checks the same retirement boundary.
 
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test`,
 `rva23_vm_test`, the [userspace programs](#rva23u64-userspace-execution)
-and [`parcel_publish_16_32`](#rva23s64-system-publication)
+[`parcel_publish_16_32`](#rva23s64-system-publication) and
+[`rva23_dma_progress`](#rva23s64-dma-progress)
 in both memory tiers with the declared non-H architectural
 parameters. Their exact outcomes and coverage routes are recorded in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json).
@@ -371,6 +372,7 @@ Its input word `0x9bfee1c4` must produce `0xffffffff9bfee1c4` in an XLEN consume
 | rva23_u_mem | 52 | 22,504 | 800,000 | 28 |
 | rva23_u_edge | 31 | 13,432 | 1,000,000 | 9 |
 | parcel_publish_16_32 | 34 | 20,168 | 650,000 | 0 |
+| rva23_dma_progress | 8 | 5,544 | 250,000 | 0 |
 
 `rva23_u_exec` checks RV64I and the 33 mandatory extensions with
 `VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, `MISALIGNED_HW=1` and
@@ -597,6 +599,90 @@ apart by their words alone; the alias bench checks that the IO read reaches DDR
 once. Publication always drains with a full fence before `FENCE.I`, so there is
 no `FENCE.I`-only variant, and a split instruction is not replaced after it has
 already executed. Spike has no model of the DMA engine or PBMT aliases.
+
+### RVA23S64 DMA progress
+
+`rva23_dma_progress` runs in the same CI selection, memory tiers, reset
+schedule and 64 MiB default DDR backing as the other ordered programs, and its
+signature is in the table above. Its machine-mode driver enters S probes and
+records one trap-log entry per phase. [`rva23_dma_progress.py`](../verif/cocotb_tests/rva23_dma_progress.py)
+derives every result word, the device event order and the retirement order
+without using the program's own count. There are no Spike rows. Sstc is its
+primary requirement; the atomic, reservation and counter rows keep their earlier
+evidence. The `system_companions` entry in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) records the
+routes, roles, slices, negative controls and remaining gaps.
+
+Slice 0 covers:
+
+- A DMA handoff. A flag word is polled through a virtual alias that the hart
+  retargets from a poisoned page to a new page, then fenced, and a
+  neighbouring doubleword in the flag's sector is dirtied. The engine fills 64
+  bytes with an incrementing pattern and writes one status word into the
+  polled word, once at word offset 0 and once at offset 4 of an aligned
+  doubleword. The hart polls with `AMOOR.W.AQ` and, when the status appears,
+  reads the 16 payload words with ordinary loads that do not depend on the flag. The
+  payload must be new, the neighbour and the old page unchanged, and the
+  engine must write the status once, after all data responses, with the strobe of
+  its lane.
+- A restarted LR. A translated `LR.W.AQ` or `LR.D.AQ` on an invalid leaf takes a
+  load page fault. The handler maps another page and the same LR restarts and
+  retires once with the new page's value. The following `SC.RL` succeeds, the
+  old page and the guard page stay unchanged and the fault never retires the LR.
+- An interrupt rendezvous, in two rearmed rounds for each continuation.
+  The program delegates the supervisor timer, external and counter-overflow
+  interrupts, wraps HPM3 with a counted supervisor loop, starts a DMA fill whose
+  completion raises the engine interrupt through APLIC and IMSIC, puts `stimecmp`
+  in the past and holds all three pending with `SIE` clear. `SRET` then enters a
+  marked continuation, once from a direct `stvec` that returns to S and once from a
+  vectored `stvec` that returns to U. The three interrupts must arrive in
+  priority order and only after the `SRET`. Each handler claims the IMSIC
+  identity once, acknowledges the engine and sees the request fall, writes
+  `stimecmp` to all ones, or clears `sip` bit 13 while the overflow bit stays set.
+  The continuation markers retire once each and a take never moves backwards.
+
+`FROST_RVA23_SLICE` selects the program's slice when the image is built and
+when the log is parsed. CI uses only slice 0. Slices 1 to 3 are manual runs on the
+DDR tier that need their own images and are not budgeted in CI. The trailer poison
+check runs when the first probe instruction retires at either alias, so slices 1
+and 2, which run no user-mode probe, are checked like the others.
+
+- Slice 1 repeats the handoff with the engine in burst mode, and with
+  single-beat transfers and a relaxed `LW` poll followed by `FENCE R,R` (4 trials).
+- Slice 2 restarts the LR with a supervisor timer interrupt between the fault and
+  the successful attempt, and with an address- and ASID-specific `SFENCE.VMA`
+  for the repair (4 trials).
+- Slice 3 delays IMSIC delivery, delays the timer, uses a user continuation, and
+  runs a direct APLIC twin that delivers by `CLAIMI` with an empty IMSIC file
+  (4 trials).
+
+```bash
+./scripts/frost.py cocotb rva23_dma_progress
+FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_dma_progress
+FROST_RVA23_SLICE=1 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_dma_progress
+./scripts/frost.py run python3 -m pytest tests/test_rva23_dma_progress.py
+./scripts/frost.py cocotb rva23_atomic_edges
+```
+
+`rva23_atomic_edges` stays outside ordinary CI and runs one named test on
+`cpu_top` with the integration bench's sparse AXI memory. After an Sv39 alias
+change it passes a payload and a flag between the hart and a coherent peer in
+both directions at the first and last aligned doubleword of coherent DDR. The flag
+is the low word, the high word or the whole doubleword, the hart releases it with
+`AMOXOR.RL` or reads it with `AMOOR.AQ`, the peer races the hart or follows
+its completion, and every observed pair must be in a Python-enumerated set of
+legal histories. It also runs `LR.W` and `LR.D` through a repaired alias, holds back
+the line that contains the `SC`, writes one overlapping byte from the peer
+before the first `SC`, and requires a lost first attempt, a new byte on retry, one
+success and a bounded retry. The default selection is bounded and
+`FROST_RVA23_EDGES_FULL=1` adds a staggered peer start; the log ends with the exact
+counts executed.
+
+These checks cover one hart and one DMA engine. They do not cover multi-hart
+ordering or fairness, other engine modes or lengths, or wider interrupt priority and
+threshold combinations. The page-fault repair is exercised only by the program; the
+bench starts from a repaired translation. Spike has no model of the DMA engine,
+APLIC or IMSIC.
 
 ### Strict SystemVerilog elaboration
 
@@ -1032,11 +1118,14 @@ coherent ingress. The slave must accept one or two fetches before a
 cold fill reaches DDR. A warm read with two fetches requires no
 further fill. All replies must match and the fabric must drain.
 
-`cluster_alias_redirect` runs a hart on `platform_top`. With 2, 4, 6,
-8, 10 or 12 dependent adds before a taken branch, both fetches reach the
-slave before the fill. With 14 or 16 adds the fill precedes the second
-fetch. Both fetches must queue while the alias owns the local port. The
-fill, load, fetch lines and UART byte must match the programmed images.
+`cluster_alias_redirect` runs a hart on `platform_top`. The bench forces the
+cold conditional branch to predict not taken by holding the bimodal direction
+low and masking tagged predictor hits. It releases both controls when the
+execute redirect reaches the target. With 2, 4, 6, 8, 10 or 12 dependent adds
+before the taken branch, both fetches reach the slave before the fill. With
+14 or 16 adds the fill precedes the second fetch. Both fetches must queue
+while the alias owns the local port. The fill, load, fetch lines and UART
+byte must match the programmed images.
 Run either target by name with `./scripts/frost.py cocotb`.
 
 The `soc_axi_slave` unit bench tries all 24 address orders with local
@@ -1142,6 +1231,9 @@ backpressure, and masked CPU and DMA writes. They check that every DMA read
 matches an installed record boundary in the CPU store stream, using the
 probe snapshot when present. They check each buffered record and CPU
 loads, store acknowledgements, contributor counts and final sector data.
+The cluster stress and home store progress benches ignore acknowledgements,
+read replies and coverage events during reset. Outputs can retain their
+initial values until the first synchronous reset edge.
 A hart load can see a DMA write's merged bytes from write acceptance onward.
 A load issued after the write's grant must include that write, subject to
 later overlapping writes. The array update occurs between acceptance and
@@ -1326,7 +1418,9 @@ lookup during write retirement, same-set blocking, reset on the commit edge
 and exactly one response per surviving read while C and U are delayed.
 
 The local `coherence_l1d_overlap_races` bench uses four endpoints and
-`WRITE_OVERLAP=1`. It checks load ordering across a store, dirty probe replies
+`WRITE_OVERLAP=1`. For hits and misses, a store push at `Update` or in the
+first `UpdateWait` cycle must block the read launch. A push at commit
+comes too late to cancel it. The bench also checks dirty probe replies
 at three write stages, grant errors and write-back credit, hit-port and
 `cbo.zero` interlocks, and reset during a read or store handoff. Run it with
 `./scripts/frost.py cocotb coherence_l1d_overlap_races`.
@@ -1808,12 +1902,53 @@ reads the stored value, and that an SC passes no L0 strobes. The CLI-only
 `l0_cached_store_race` runs every offset with and without the DMA strobe
 covering the store's bytes.
 
-Unit Tests H runs `l0_cached_store_vector` at VLEN 256. It checks 48
-combinations of four scalar store cases, three access orders and gaps of
-0, 1, 3 or 6 instructions. A vector store precedes or follows the scalar
-store, or a vector load copies the sector after the scalar store. The bench
-checks scalar loads before and after a fence, the copy, coherent DMA
+Unit Tests H runs `l0_cached_store_vector` at VLEN 256. It checks 72
+combinations of six scalar store cases, three access orders and gaps of
+0, 1, 3 or 6 instructions. Two of the cases queue the scalar store behind two
+older stores to a cold line, so that its write waits on the L1D while the
+vector store's coherent write cuts the line. A vector store precedes or follows
+the scalar store, or a vector load copies the sector after the scalar store.
+The bench checks scalar loads before and after a fence, the copy, coherent DMA
 readback and L0 update and invalidation events.
+
+Unit Tests I runs `l0_cached_store_aliases` at VLEN 256 with the misaligned
+engine enabled. It has four cases. Each compares every load and a coherent DMA
+readback of the sector with a byte-exact sequential model.
+`l0_store_vs_ma_engine_same_sector` follows a plain cached `sd` or `sb` that
+updates L0 dword 0 with a misaligned `ld` or `sd` across dwords 0 and 1 on the
+misaligned engine, at gaps of 0, 1, 2 and 4 instructions. It also runs a
+misaligned `sd` ahead of aligned loads of both dwords, and vector stores with a
+misaligned load or store ahead of or behind them. Each trial reads all four
+dwords before and after a fence and reads the sector back through coherent DMA.
+Every cycle it checks that no write on the router port gets the L0 store
+permission under a coherent cut hold.
+`l0_store_vs_svpbmt_nc_io_pa_alias` enables Sv39 and `menvcfg.PBMTE` and maps
+one physical sector as cached, NC and IO. The bench stands in for the SoC's
+alias bridge: it turns each alias AXI transfer into a coherent DMA transfer of
+the real address. NC and IO stores must never get the L0 store permission.
+Reads through the mapping that stored, and reads after a fence or around
+`cbo.clean` and `cbo.inval`, return exactly the newest bytes. An unfenced read
+through the other mapping may return the old or the new dword, as the ISA does
+not order them.
+`speculative_l0_hit_probe_inval_branch_flush` runs a slow `div` and a
+mispredicted `bne`, each trial at a new branch address because the predictor
+keeps what it learned across the reset. On the wrong path are a store to the
+sector and two loads of L0 dword 0 whose address depends on the divide: they
+hit the L0 and wait until the flush kills them. A measuring run finds the flush
+cycle, and a coherent DMA write to dword 0 starts at offsets around the one
+that puts its line invalidate on that cycle. The L0 suppresses a lookup hit in
+the cycle a line invalidate names its line, so a hit, the invalidate and the
+flush never share a cycle. The case asserts that, and counts a hit one cycle
+before a flush and invalidate that share a cycle, and a hit and flush followed
+by the invalidate. The wrong path must never retire and every correct-path load
+must return the DMA data. The case ends with the queued variants of the
+`l1d_lookup_cpu` store and DMA race.
+`l0_store_drain_during_cut_hold` holds a device read ahead of a plain cached
+`sd` or `sb` to a warm L0 dword, then starts a coherent DMA write to the
+neighbouring byte right after returning that read so the store's write-buffer
+drain lands inside the active coherent cut hold. It verifies that the drain
+clears its warm L0 dword instead of updating it, refills the combined bytes on
+reload, and matches the sequential byte model and coherent DMA readback.
 
 `cpu_uncached_adapter` replaces a store in a full queue on the oldest
 store's response edge. It checks the next request under backpressure and
@@ -5337,7 +5472,31 @@ runs all six tasks. The Coherence L1D stream proofs job runs
 That job also runs both proofs and both covers for
 `coherence_l1d_local_overlap`, which checks write completion and owner
 handoffs with independent update readiness in one-way and four-way caches.
-Fast checks compare all tasks with the SBY files.
+
+`./scripts/frost.py formal --target coherence_l1d_sc_acquire` runs the
+single-endpoint read checks in the Coherence L1D 2a job. `prove` and
+`prove_prims` check the portable and Xilinx LUT phase decoders by induction.
+`cover` and `cover_prims` exercise the SC.D collision and retry for LW and
+LR.W, a load ahead of queued AMO or maintenance, and each credit stall.
+The [formal guide](../formal/README.md#ci-task-budgets) describes the
+assumptions and witness traffic.
+
+The Vector 1d job runs the 25-frame `vec_dot_exec` BMC and cover for
+packed byte dot products at VLEN 256. Tomasulo and ROB 2 runs both
+`rob_wrap` pairs. The 34-frame pair checks two reclaimed tags. The
+45-frame `successor_bmc` and `successor_cover` pair follows twelve
+redirected instructions through CDB completion and retirement, including
+stale writes on the reallocation edge.
+
+Fast checks compare all tasks with the SBY files and match the dot and
+wrap witnesses to their safety models and bounds.
+For `lq_l0_store_update` and the local `store_wbuf_responses` diagnostic,
+they compare the resolved model commands, staged files, property counts
+and depths for each BMC and cover pair. For both `vec_sector` modes,
+they check the 90-frame bound and the exact assumptions that restrict
+the directed covers relative to the byte-value BMC. For the combinational
+`data_mem_response_mux`, they require one frame, one assertion and no state
+or assumptions in each portable and Xilinx width variant.
 Selecting no matching task is an error.
 Fast checks require disjoint, exhaustive placement of CI cases across the `test-formal`
 matrix in `.github/workflows/ci.yml` and enforce at least 2.2 times the
@@ -5547,6 +5706,8 @@ a recorded peak or with a peak above the budget run alone.
 Parallel shards require a recorded peak for every task and enough time
 for both task and job margins after adjusting for contention. Each job
 allows at least 2.2 times its planned wall time within the 360-minute cap.
+Coherence L1D jobs with multiple tasks have a 330-minute cap. The store
+acquisition BMC runs alone in `Coherence L1D streaming 1` with a 360-minute limit.
 The depth-20 store-buffer task runs alone.
 
 The load-queue jobs use three single-worker shards. `Load queue configurations`
@@ -5583,10 +5744,15 @@ Recorded peaks let the scheduler run tasks in parallel. The
 waited that long for a slot fail instead of polling forever; the parallel-runner
 tests set it. Every collected case needs a measurement record, including cases in jobs
 that sum allowances, with at least a 2.2x per-task and per-job margin under
-parallel load (direct 4-CPU parallel measurements set `"parallel_workers": 4`;
-serial-only records are scaled by the empirical 4-CPU contention factors in
-`tests/ci_formal.py`). The load-queue core-configuration and busy-port-disabled
-BMCs, L1D control proofs and other-sector probe proofs use independent assertion
+parallel load. For a hosted duration measured with overlapping tasks, record
+the observed `max_overlap` as `parallel_workers`. For example,
+`coh_l1d_multi_data2_bmc` has `"parallel_workers": 2` in a two-worker job.
+Its duration already includes contention. The planner in `tests/ci_formal.py`
+scales serial measurements by the empirical 4-CPU contention factors when
+the tasks can run concurrently.
+
+The load-queue core-configuration and busy-port-disabled BMCs, L1D control
+proofs and other-sector probe proofs use independent assertion
 groups at their original depths. `test_formal_control_partitions.py`
 checks their actual elaborated assertion unions against the original models,
 including identical assumptions and covers. See the formal guide for the
@@ -6753,8 +6919,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 570 benches, with 245 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 20 in F, six in G, 41 in H and two in I. A includes `debug_conformance`,
+The nine jobs run 571 benches, with 245 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 20 in F, six in G, 41 in H and three in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6826,7 +6992,7 @@ full coverage measurements only.
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `cpu_top_vector_store_routes` | 279.12 | 1,046.36 | 8.37 | 2,302 | 10.0 |
-| `l0_cached_store_vector` | 233.13 | — | 5.19 | 2,302 | 10.0 |
+| `l0_cached_store_vector` | 226.00 | — | 5.17 | 2,302 | 10.0 |
 | `cpu_top_misaligned_no_assist` | — | 508.98 | 8.26 | 1,120 | 8.5 |
 | `cpu_top_misaligned_assist` | — | 554.62 | 7.95 | 1,221 | 8.1 |
 | `coherence_home_store_progress` | 88.71 | 223.59 | 2.87 | 492 | 3.5 |
@@ -6867,22 +7033,26 @@ full coverage measurements only.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
-Unit Tests I runs `x3_wave1_combo` and `cpu_top_debug_vector` with two workers.
-Under the 11.5 GB memory budget, each reserves 10.5 GB or 10.0 GB and runs
-alone. For `x3_wave1_combo`, clean BRAM runs without coverage took 176.51
-seconds with default initialization and 173.88 seconds with random start,
-peaking at 5.61 GB of cgroup memory; its 2,302-second allowance uses the
-measured full coverage cost of `cpu_top_vector_store_routes` as a floor.
-`cpu_top_debug_vector` has clean standard runs only (its peak is the sampled
-container cgroup `memory.current`, which includes page cache), so its
-469-second allowance stays provisional until a full coverage run replaces it.
-The ordinary and toggle plans each total 3,371 seconds including setup and
-coverage uploads.
+Unit Tests I runs `x3_wave1_combo`, `cpu_top_debug_vector` and
+`l0_cached_store_aliases` with three workers. Under the 11.5 GB memory budget,
+each reserves 10.5 GB or 10.0 GB and runs alone. For `x3_wave1_combo`, clean
+BRAM runs without coverage took 176.51 seconds with default initialization and
+173.88 seconds with random start, peaking at 5.61 GB of cgroup memory; its
+2,302-second allowance uses the measured full coverage cost of
+`cpu_top_vector_store_routes` as a floor. The same runs of
+`l0_cached_store_aliases` took 308.00 seconds with default initialization and
+300.00 seconds with random start, peaking at 5.17 GB; its 2,302-second
+allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
+only (its peak is the sampled container cgroup `memory.current`, which
+includes page cache), so its 469-second allowance stays provisional until a
+full coverage run replaces it. The ordinary and toggle plans each total
+5,673 seconds including setup and coverage uploads.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `x3_wave1_combo` | 176.51 | — | 5.61 | 2,302 | 10.5 |
 | `cpu_top_debug_vector` | 212.86 | — | 9.16 | 469 | 10.0 |
+| `l0_cached_store_aliases` | 308.00 | — | 5.17 | 2,302 | 10.0 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

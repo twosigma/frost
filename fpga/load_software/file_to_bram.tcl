@@ -14,6 +14,15 @@
 
 # Load one 32-bit hex word per line into BRAM through JTAG AXI4-Lite.
 
+# The reset write and the BRAM transfer must agree on the word at address zero.
+proc read_bram_word {channel} {
+    while {[gets $channel line] >= 0} {
+        set word [string trim $line]
+        if {$word ne ""} {return $word}
+    }
+    return ""
+}
+
 proc _file2bram_rearm_image_load_reset {axi_interface_name base_memory_address rearm_word} {
     set old_txn [get_hw_axi_txns -quiet bramrstkeep]
     if {[llength $old_txn] > 0} {
@@ -36,11 +45,7 @@ proc file2bram {base_memory_address firmware_filename {axi_interface_name hw_axi
 
     # Bounded batches keep the image reset from expiring inside one run_hw_axi
     # call; after each full batch, rewriting the first word re-arms it.
-    while {[gets $file_descriptor word_hex_value] >= 0} {
-        set word_hex_value [string trim $word_hex_value]
-        if {$word_hex_value eq ""} {
-            continue
-        }
+    while {[set word_hex_value [read_bram_word $file_descriptor]] ne ""} {
         if {$first_word eq ""} {
             set first_word $word_hex_value
         }
