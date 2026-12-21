@@ -540,7 +540,11 @@ module fp16_fma_fold_equiv_formal #(
           if (age == 0) assume (!i_half);
           if (age == 0) live <= i_valid && !i_rst;
           else if (i_rst) live <= 1'b0;
-          if (age != 0 && age <= Depth) half_after[age] <= i_half;
+          // A trailing FP16 operation is a valid one without i_double. The scalar
+          // pipeline has no i_double and ignores i_half, so there these samples
+          // only record changing inputs.
+          if (age != 0 && age <= Depth)
+            half_after[age] <= i_half && (KIND != 1 || (i_valid && !i_double));
           if (age == Depth) begin
             assert (gold_valid == live && dut_valid == live);
             cover (live && dut_flags == 5'b00001 && half_after[1]);

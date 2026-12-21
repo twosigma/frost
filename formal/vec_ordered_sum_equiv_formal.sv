@@ -19,10 +19,12 @@
 //
 // Every register starts in an arbitrary state. The run follows the request of
 // its first cycle to its result. As the executor does, it holds the widths from
-// the cycle before a request, starts a request only when no other is in flight,
-// except for a result returning in that cycle, and holds a widening request
-// until it returns. vec_fp_lane_dead_ff_equiv proves these of the executor. The
-// inputs around a same-width request stay free.
+// the cycle before a request through its result. It starts a request only when
+// no other is in flight, except that a same-width result may start the next one,
+// and holds a widening request's operands and rounding mode through the cycle
+// that returns its result. vec_fp_lane_dead_ff_equiv checks the start and hold
+// rules of the executor, whose widths change only between instructions. The
+// operands around a same-width request stay free.
 //
 // The adders are the same on both sides, so each run compares their launches
 // and replaces their results by one arbitrary value for both. The adder run

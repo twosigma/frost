@@ -658,10 +658,17 @@ always_comb begin
       assert (dut.u_ordered_sum.widen_valid_q == 0 &&
               gold.u_ordered_sum.g_format[2].u_add.valid_q[2:0] == 0 &&
               gold.u_ordered_sum.g_format[3].u_add.valid_q[3:0] == 0);
-    // A widening request reads its operands and rounding mode until its addition
-    // starts, so they hold their values from the request on.
-    if (dut.u_ordered_sum.widen_valid_q != 0) begin
+    // A widening request holds its operands and rounding mode from the request
+    // through the cycle that returns its result, and no request starts in that
+    // time. It is in the conversion until its addition starts and in an adder
+    // from then on; the adder's valid bits include the returning one. Widths are
+    // fixed while a request is in flight, so they tell a widening addition from
+    // a same-width one.
+    if (dut.u_ordered_sum.widen_valid_q != 0 || (gold.aw != gold.dw &&
+        (dut.u_ordered_sum.g_format[2].u_add.valid_q != 0 ||
+         dut.u_ordered_sum.g_format[3].u_add.valid_q != 0))) begin
       assert (gold.aw != gold.dw && !dut.feedback_q && !dut.feedback_active_q);
+      assert (!gold.ordered_launch);
       assert (ordered_pins == ordered_pins_q);
     end
     assert (gold.ordered_launch == dut.ordered_launch);

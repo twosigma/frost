@@ -5030,7 +5030,8 @@ bound to the design's shared pipeline once the operands, the operation and the
 rounding mode entering that pipeline equal those the reference took eight cycles
 earlier. Each widened operand is bound in the same way, one edge after the
 design's. The caller proofs rely on the third: they check that a widening ordered
-sum holds its operands and rounding mode until it returns.
+sum holds its operands and rounding mode through the cycle that returns its
+result, and that no other request starts in that time.
 
 `fp16_fma_fold_equiv` has four parts. `half` follows one FP16 operation of any
 kind, rounding mode and operands through both units. It replaces the significand

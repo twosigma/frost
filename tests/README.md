@@ -4852,7 +4852,8 @@ The VLEN 256 seed exercises a half-precision rounding boundary in
 `vfmacc.vf`. Element 10 of v8 evaluates `0x0001 * 0xf003 + 0x0001`. With RNE
 the exact value is −8215 × 2⁻²⁴ and the nearest result is `0x9003` with NX.
 Both VLEN 256 executor runs require the reference register values and flags.
-The named `vec_fma16` case checks the same input and the exact result cycle.
+The named `vec_fma16` case checks the same input and the exact result cycle in
+the standalone FP16 core.
 
 The core program also checks OPFVF traps for FS Off, VS Off and nonzero
 `vstart`. At both zero and positive `vl`, reserved `frm` values 5 through 7
@@ -4905,8 +4906,10 @@ iterative return. All nine widening operations draw their inputs and accumulator
 at the actual operand widths, and each launches at both source widths and every
 rounding mode. The conversion sweep includes 8-bit integer operands and results.
 `vec_fma16`, `vec_fma32` and `vec_fma64` each run 60,000 general SoftFloat
-comparisons. The vector lane instantiates the FP16 core. The standalone
-FP32 and FP64 cores also serve as references for ordered addition.
+comparisons. All three cores are standalone references: no vector lane
+instantiates them, since each lane computes FP16, FP32 and FP64 in
+`vec_fd_fma`. The FP32 and FP64 cores also serve as references for ordered
+addition.
 The 15 individually named FP16 `vfmacc` cases check the result and all five
 flags against one rounding of the exact rational sum in every rounding mode.
 
@@ -5605,7 +5608,7 @@ and proof evidence retain their existing seven-day policy.
 | Widest synthesis aperture | Generic view with `FROST_DDR_CAPACITY_LOG2_BYTES=37`, matching the PA-width synthesis job |
 | Xilinx synthesis | `SYNTHESIS`, `FROST_XILINX_PRIMS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0` |
 | ASIC synthesis | `SYNTHESIS`, `FROST_SRAM_MACROS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0`, `L2_CACHE_BYTES=262144`, `MEM_SIZE_BYTES=262144`, `MAC_CLOCKS_SHARED=0`, `RAW_LOOPBACK=0` |
-| Vector synthesis | `SYNTHESIS`, `VECTOR=1`, `VLEN=256`; includes FP16, FP32 and FP64 FMA instances |
+| Vector synthesis | `SYNTHESIS`, `VECTOR=1`, `VLEN=256`; includes one shared FP16, FP32 and FP64 multiply-add pipeline (`vec_fd_fma`) per vector lane |
 
 Both readers see `YOSYS`, as native `read_verilog` defines it implicitly.
 The native path uses the production sv2v conversion for the NIC and MAC;

@@ -18,9 +18,9 @@
 // or FP64 and i_aw is either i_dw or one size smaller. Widths remain fixed
 // from the cycle before a request until its result returns, so their
 // comparison is registered. A widening request also holds its operands and
-// rounding mode until its result returns. Its addition starts nine cycles
-// after the request, once the element is exactly converted, and the
-// conversion's signaling-NaN flag joins the addition's flags. A same-width
+// rounding mode through the cycle that returns its result. Its addition starts
+// nine cycles after the request, once the element is exactly converted, and
+// the conversion's signaling-NaN flag joins the addition's flags. A same-width
 // request adds at once and needs its operands for that cycle only.
 module vec_ordered_sum (
     input logic i_clk,
@@ -96,14 +96,19 @@ module vec_ordered_sum (
   assign o_flags  = i_dw == 3 ? flags[1] : flags[0];
 `ifndef SYNTHESIS
   // From the first reset (registers start arbitrary in random-start simulation).
+  // A widening request is in flight from the cycle after it through the cycle
+  // that returns its result.
   logic sim_reset_seen_q = 1'b0;
+  logic sim_widening_q;
   logic [134:0] held_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) sim_reset_seen_q <= 1'b1;
+    if (!i_rst && i_valid && widening) sim_widening_q <= 1'b1;
+    else if (i_rst || o_valid) sim_widening_q <= 1'b0;
     held_q <= {i_aw, i_dw, i_rm, i_a, i_acc};
     if (sim_reset_seen_q && !i_rst) begin
       if (i_valid) assert (widening == (i_aw != i_dw));
-      if (|widen_valid_q) begin
+      if (sim_widening_q) begin
         assert (!i_valid);
         assert ({i_aw, i_dw, i_rm, i_a, i_acc} == held_q);
       end
