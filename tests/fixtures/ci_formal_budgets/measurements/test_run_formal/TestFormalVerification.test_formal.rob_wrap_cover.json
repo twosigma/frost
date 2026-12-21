@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_wrap_cover]": {
+    "seconds": 29.738,
+    "source": "local-coverage-witnesses",
+    "memory_peak_bytes": 498688000
+  }
+}

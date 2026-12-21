@@ -7,7 +7,7 @@ cover replay
 prove: mode prove
 prove: depth 3
 bmc: mode bmc
-bmc: depth 7
+bmc: depth 8
 cover: mode cover
 cover: depth 8
 
