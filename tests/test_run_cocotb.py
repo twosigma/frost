@@ -8369,12 +8369,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "cpu_top_vector_store_routes": CocotbRunConfig(
-        python_test_module="cocotb_tests.integration.test_vector_store_routes",
+        python_test_module=(
+            "cocotb_tests.integration.test_vector_store_routes,"
+            "cocotb_tests.integration.test_cpu_top_pma_vector"
+        ),
         hdl_toplevel_module="cpu_top",
         unit_shard="h",
         description=(
-            "Vector store admission, the older scalar store's drain before it, and "
-            "scalar readback across direct and buffered cached store drains"
+            "Vector store admission, the older scalar store's drain before it, "
+            "scalar readback across direct and buffered cached store drains, vector "
+            "faults at the end of low BRAM and vector Svpbmt BRAM bus attributes"
         ),
         verilator_extra_args=(
             "--assert",
@@ -8453,11 +8457,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.integration.test_cpu_top_store_amo,"
             "cocotb_tests.integration.test_cpu_top_writethrough,"
             "cocotb_tests.integration.test_cpu_top_wbuf,"
+            "cocotb_tests.integration.test_cpu_top_pma_boundaries,"
             "cocotb_tests.test_real_program"
         ),
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
         "buffered stores, fences, reset, precise atomic and debug-slice errors, "
+        "fetch and data faults at the low-BRAM boundaries, Svpbmt BRAM bus attributes, "
         "Sv39 alias forwarding, Svpbmt BRAM reads and late store errors, "
         "deterministic timer arrivals across ROB heads and store "
         "buffer occupancies, interrupt entry around WFI and atomics, split fetch faults, "
