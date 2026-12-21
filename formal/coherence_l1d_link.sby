@@ -168,16 +168,32 @@ s3_routing_prove: timeout 4500
 s3_wcontrol_prove: timeout 1920
 
 [engines]
-~retain:
-~covers: smtbmc --nopresat boolector -- --noincr
---
+env: smtbmc --nopresat boolector -- --noincr
+metadata: smtbmc --nopresat boolector -- --noincr
+owned: smtbmc boolector -- --noincr -t 0:8:8
+request: smtbmc --nopresat boolector -- --noincr
+ring: smtbmc --nopresat boolector -- --noincr
+channel: smtbmc --nopresat boolector -- --noincr
+routing: smtbmc --nopresat boolector -- --noincr
+history: smtbmc --nopresat boolector -- --noincr
+probe: smtbmc --nopresat boolector -- --noincr
+path: smtbmc --nopresat boolector -- --noincr
+controller: smtbmc --nopresat boolector -- --noincr
+mirror: smtbmc --nopresat boolector -- --noincr
+wcontrol: smtbmc --nopresat boolector -- --noincr
+writeback: smtbmc --nopresat boolector -- --noincr
+phase: smtbmc --nopresat boolector -- --noincr
+classes: smtbmc --nopresat boolector -- --noincr
+queue: smtbmc --nopresat boolector -- --noincr
+proof: smtbmc boolector -- --noincr -t 0:3:3
+theorem: smtbmc --nopresat boolector -- --noincr
 covers: btor btormc
 retain: smtbmc boolector
 
 [script]
 s1_env: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
 s1_metadata: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
-s1_owned: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
+s1_owned: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DGRANT_LINE_OWNED_PROOF -DGRANT_LINE_RECORDS_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
 s1_request: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
 s1_ring: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
 s1_routing: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
@@ -190,7 +206,7 @@ s1_mirror: read_slang --top coherence_l1d_link_formal --single-unit --no-synthes
 s1_phase: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
 s1_classes: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
 s1_queue: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
-s1_proof: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
+s1_proof: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DGRANT_LINE_RECORDS_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
 s1_theorem: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
 s1_atomic_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 -GCOVER_PROFILE=0 coherence_l1d_link_cover_unit.sv
 s1_ordinary_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 -GCOVER_PROFILE=1 coherence_l1d_link_cover_unit.sv
@@ -204,7 +220,7 @@ s1_hit_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synth
 s1_retain: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
 s2_env: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_metadata: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
-s2_owned: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
+s2_owned: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DGRANT_LINE_OWNED_PROOF -DGRANT_LINE_RECORDS_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_request: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_ring: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_channel: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
@@ -218,7 +234,7 @@ s2_mirror: read_slang --top coherence_l1d_link_formal --single-unit --no-synthes
 s2_phase: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_classes: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_queue: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
-s2_proof: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
+s2_proof: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DGRANT_LINE_RECORDS_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_theorem: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_atomic_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 -GCOVER_PROFILE=0 coherence_l1d_link_cover_unit.sv
 s2_ordinary_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 -GCOVER_PROFILE=1 coherence_l1d_link_cover_unit.sv
@@ -232,7 +248,7 @@ s2_hit_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synth
 s2_retain: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s3_env: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_metadata: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
-s3_owned: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
+s3_owned: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DGRANT_LINE_OWNED_PROOF -DGRANT_LINE_RECORDS_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_request: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_ring: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_channel: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
@@ -247,7 +263,7 @@ s3_mirror: read_slang --top coherence_l1d_link_formal --single-unit --no-synthes
 s3_phase: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_classes: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_queue: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
-s3_proof: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
+s3_proof: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DGRANT_LINE_RECORDS_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_theorem: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_atomic_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 -GCOVER_PROFILE=0 coherence_l1d_link_cover_unit.sv
 s3_ordinary_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 -GCOVER_PROFILE=1 coherence_l1d_link_cover_unit.sv
@@ -280,13 +296,16 @@ metadata: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_route_home_ar
 s1_metadata: select -assert-count 21 t:$check r:FLAVOR=assert %i
 s2_metadata: select -assert-count 23 t:$check r:FLAVOR=assert %i
 s3_metadata: select -assert-count 25 t:$check r:FLAVOR=assert %i
-owned: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
-owned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
-owned: select -assert-count 50 t:$check r:FLAVOR=assert %i
 request: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
-request: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
-request: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode %u %u %u %u %d
-request: select -assert-count 31 t:$check r:FLAVOR=assert %i
+request: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode c:hart.p_owned_phase %u %u %u %u %u %d
+request: select -assert-count 32 t:$check r:FLAVOR=assert %i
+owned: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
+owned: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
+owned: chformal -assert2assume c:gen_sc_endpoint*.p_route_grant_class c:gen_route_return*.p_route_captured_class
+owned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable c:hart.p_read_array_* c:hart.p_read_path_* c:hart.p_snap_active_sticky c:hart.p_snap_store_buf_0 c:hart.p_snap_store_buf_1 c:hart.p_snap_store_buf_2 c:hart.p_snap_store_buf_4 c:hart.p_snap_line_class c:hart.p_snap_ep_meta_0 c:hart.p_snap_line_cache c:hart.p_snap_line_last_scalar c:hart.p_snap_line_twin_pending c:hart.p_snap_line_acquire_zero c:hart.p_snap_line_acquire_pair c:hart.p_snap_line_upper c:hart.p_snap_line_shape c:hart.p_snap_line_look c:hart.p_snap_line_look_twin c:hart.p_snap_line_lower c:hart.p_snap_line_twin c:hart.p_snap_store_distinct_0 c:hart.p_snap_store_distinct_1 c:hart.p_snap_store_distinct_2 c:hart.p_snap_store_distinct_3 c:hart.p_snap_store_distinct_4 c:hart.p_snap_store_distinct_5 c:hart.p_snap_store_distinct_7 c:hart.p_snap_local_cons_0 c:hart.p_snap_local_cons_1 c:hart.p_snap_local_cons_2 c:hart.p_snap_ep_meta_3 c:hart.p_gl_freeze_op c:hart.*p_gl_pair_* c:hart.p_gl_amo_latched_kind c:hart.p_gl_read_acquire_atomic_kind %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+owned: select -assert-count 3 c:hart.*p_gl_pair_* t:$check %i r:FLAVOR=assert %i
+owned: select -assert-count 2 c:hart.p_read_path_* t:$check %i r:FLAVOR=assert %i
+owned: select -assert-count 91 t:$check r:FLAVOR=assert %i
 # Queue and metadata checks use only the completed preceding stages.
 # Array/controller register consistency precedes queue metadata.
 phase: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
@@ -310,7 +329,7 @@ queue: select -assert-count 70 t:$check r:FLAVOR=assert %i
 queue: select -assert-count 51 c:hart.p_snap_* c:hart.p_store_head_address c:hart.p_block_zero_exact %u %u t:$check %i r:FLAVOR=assert %i
 proof: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
 proof: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
-proof: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable c:hart.p_snapshot_absorbed_clean c:hart.p_snapshot_put_owner c:hart.p_snap_* c:hart.p_store_head_address c:hart.p_block_zero_exact %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u c:*p_route_* c:*p_sc_* c:hart.p_atomic_no_load_endpoint c:hart.p_bounded_pending_atomic c:hart.p_atomic_store_exclusive c:hart.p_acquire_read_role %u %u %u %u %u %u a:src=coherence_d_arbiter.sv:* %u a:src=coherence_link.sv:* %u %d
+proof: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable c:hart.p_snapshot_absorbed_clean c:hart.p_snapshot_put_owner c:hart.p_snap_* c:hart.p_store_head_address c:hart.p_block_zero_exact %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u c:*p_route_* c:*p_sc_* c:hart.p_atomic_no_load_endpoint c:hart.p_bounded_pending_atomic c:hart.p_atomic_store_exclusive c:hart.p_acquire_read_role %u %u %u %u %u %u a:src=coherence_d_arbiter.sv:* %u a:src=coherence_link.sv:* %u c:hart.p_gl_next_read_clear %u %d
 proof: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:*p_sc_released_not_live c:*p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header c:p_route_home_probe_format c:*p_route_p_format c:*p_route_r_header
 proof: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
 proof: chformal -assert2assume c:p_route_dma_* c:p_route_darb_* c:p_route_carb_* c:gen_sc_home_owner* c:gen_sc_endpoint*.p_route_grant_class c:gen_route_return* c:gen_route_links.p_route_d_* c:gen_route_links.p_route_c_* c:gen_route_links.p_route_local_* c:gen_route_links.p_route_merged_* c:gen_route_links.gen_request_pipe* c:gen_route_links.gen_request_buffer* c:gen_route_links.gen_endpoint* c:gen_route_links.gen_pipe*.p_route_g_* c:gen_route_links.gen_pipe*.p_route_u_packet c:link_d.* c:link_c.* c:link_g.* c:link_u.* c:l1d_demands.* c:l1d_completions.* c:d_arbiter.* c:c_arbiter.*
@@ -319,7 +338,8 @@ proof: chformal -assert2assume c:p_route_run_active c:p_route_reply_format c:p_r
 proof: chformal -assert2assume c:gen_route_writeback.* c:gen_sc_linked_put.gen_reply_pipe* c:gen_sc_linked_put.gen_stopped_reply* c:gen_sc_linked_put.gen_sc_put_owner*.p_sc_put_id c:gen_sc_linked_put.gen_sc_put_owner*.p_sc_link_absorbed_unique c:gen_sc_linked_put.gen_sc_put_owner*.p_sc_link_absorbed_owner c:gen_sc_linked_put.gen_sc_put_owner*.p_sc_absorbed_not_sent c:gen_sc_linked_put.gen_sc_put_owner*.p_sc_link_home_put_owner c:gen_sc_linked_put.gen_sc_put_owner*.p_sc_link_accepted_put_owner c:gen_sc_linked_put.gen_sc_put_owner*.p_sc_absorbed_reply_owner c:gen_sc_linked_put.gen_sc_put_owner*.gen_engine*.p_sc_engine_ack_owner c:gen_sc_linked_put.gen_sc_put_owner*.gen_fill*.p_sc_fill_ack_owner c:gen_sc_linked_put.p_sc_ack_taken c:gen_route_links.gen_wb*.gen_ack*.p_sc_wa_owner c:gen_route_links.gen_wb*.p_sc_wa_unique c:p_sc_probe_reply_fields c:p_route_ack_error c:p_route_wb_not_fatal c:link_w.* c:link_wa.*
 proof: chformal -assert2assume c:p_route_written_granted c:p_route_atomic_request c:p_route_checked_owner c:p_route_install_grant c:p_route_amo_acquire_address c:p_route_sc_acquire_address c:p_route_path_request c:gen_route_read_kind* c:p_route_failed_read_flag c:p_route_array_count c:p_route_read_acquire_exclusive c:hart.p_atomic_store_exclusive c:hart.p_acquire_read_role c:gen_route_sc_probe_kind* c:p_route_sc_operation_owner c:p_route_sc_operation_free c:p_route_speculative_atomic_idle
 proof: chformal -assert2assume c:hart.p_atomic_no_load_endpoint c:hart.p_bounded_pending_atomic c:hart.p_snap_acq_cons c:hart.p_snap_arr_cons_0 c:hart.p_snap_arr_cons_1 c:hart.p_snap_arr_cons_10 c:hart.p_snap_arr_cons_11 c:hart.p_snap_arr_cons_2 c:hart.p_snap_arr_cons_3 c:hart.p_snap_arr_cons_4 c:hart.p_snap_arr_cons_5 c:hart.p_snap_arr_cons_6 c:hart.p_snap_arr_cons_7 c:hart.p_snap_arr_cons_8 c:hart.p_snap_arr_cons_9 c:hart.p_snap_ep_meta_0 c:hart.p_snap_ep_meta_1 c:hart.p_snap_ep_meta_2 c:hart.p_snap_ep_meta_3 c:hart.p_snap_ep_meta_4 c:hart.p_snap_ep_meta_5 c:hart.p_snap_ep_meta_6 c:hart.p_snap_freeze_cons c:hart.p_snap_line_acquire_pair c:hart.p_snap_line_acquire_zero c:hart.p_snap_line_class c:hart.p_snap_line_grant_held c:hart.p_snap_line_grant_pair c:hart.p_snap_line_grant_sector c:hart.p_snap_line_last_scalar c:hart.p_snap_line_look c:hart.p_snap_line_look_twin c:hart.p_snap_line_lower c:hart.p_snap_line_records c:hart.p_snap_line_selected_record c:hart.p_snap_line_shape c:hart.p_snap_line_twin c:hart.p_snap_line_twin_owed c:hart.p_snap_line_twin_pending c:hart.p_snap_line_upper c:hart.p_snap_local_cons_0 c:hart.p_snap_local_cons_1 c:hart.p_snap_local_cons_2 c:hart.p_snap_local_cons_3 c:hart.p_snap_local_cons_5 c:hart.p_snap_store_buf_0 c:hart.p_snap_store_buf_1 c:hart.p_snap_store_buf_2 c:hart.p_snap_store_buf_3 c:hart.p_snap_store_buf_4 c:hart.p_snap_store_distinct_0 c:hart.p_snap_store_distinct_1 c:hart.p_snap_store_distinct_2 c:hart.p_snap_store_distinct_3 c:hart.p_snap_store_distinct_4 c:hart.p_snap_store_distinct_5 c:hart.p_snap_store_distinct_6 c:hart.p_snap_store_distinct_7 c:p_route_atomic_endpoint c:p_route_atomic_grant c:p_route_owner_meta c:p_sc_acquire_drain c:p_sc_pop_twin_ready c:p_sc_store_ring c:p_sc_twin_pending_count c:gen_sc_store_valid*.p_sc_store_valid %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u c:hart.p_snap_local_cons_4 %u c:hart.p_store_head_address c:hart.p_block_zero_exact %u %u c:p_route_private_way_bounds %u c:p_route_twin_lookup_address %u c:hart.p_snap_line_twin_lookup %u c:p_route_twin_record_free %u c:hart.p_snap_line_cache %u
-proof: select -assert-min 91 t:$check r:FLAVOR=assert %i
+proof: select -assert-min 92 t:$check r:FLAVOR=assert %i
+proof: select -assert-count 1 c:hart.p_gl_next_read_clear t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 20 c:hart.p_snapshot_absorbed_clean c:hart.p_snapshot_put_owner c:hart.p_snap_* c:hart.p_store_head_address c:hart.p_block_zero_exact %u %u %u %u t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 1 c:p_route_owner_meta t:$check %i r:FLAVOR=assume %i
 proof: select -assert-count 2 c:*p_sc_grant_wb t:$check %i r:FLAVOR=assert %i
@@ -331,11 +351,11 @@ s1_proof: select -assert-count 4 c:*p_sc_r_wb t:$check %i r:FLAVOR=assert %i
 s2_proof: select -assert-count 8 c:*p_sc_r_wb t:$check %i r:FLAVOR=assert %i
 s3_proof: select -assert-count 12 c:*p_sc_r_wb t:$check %i r:FLAVOR=assert %i
 routing: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
-routing: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
+routing: chformal -assert2assume c:hart.p_owned_phase
 routing: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:*p_sc_released_not_live c:*p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header c:p_route_home_probe_format c:*p_route_p_format c:*p_route_r_header
 routing: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
 channel: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
-channel: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
+channel: chformal -assert2assume c:hart.p_owned_phase
 channel: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:*p_sc_released_not_live c:*p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header c:p_route_home_probe_format c:*p_route_p_format c:*p_route_r_header
 channel: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
 channel: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_route_dma_* c:p_route_darb_* c:p_route_carb_* c:gen_route_links.p_route_d_reset c:gen_route_links.p_route_c_reset c:gen_route_links.p_route_d_ring c:gen_route_links.p_route_c_ring c:gen_route_links.p_route_local_* c:gen_route_links.p_route_merged_* c:gen_route_links.gen_request_pipe* c:gen_route_links.gen_request_buffer* c:gen_sc_home_owner*.p_route_home_class c:gen_route_links.gen_pipe*.p_route_g_opcode c:gen_route_links.gen_pipe*.p_route_g_packet c:link_d.* c:link_c.* c:l1d_demands.* c:l1d_completions.* c:d_arbiter.* c:c_arbiter.* c:gen_route_links.gen_endpoint*.gen_completion_key.* %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
@@ -479,9 +499,9 @@ setundef -undriven -anyseq
 setundef -anyseq
 opt_clean -purge
 # Exact counts retain every joint assertion after optimization.
-s1_proof: select -assert-count 91 t:$check r:FLAVOR=assert %i
-s2_proof: select -assert-count 99 t:$check r:FLAVOR=assert %i
-s3_proof: select -assert-count 107 t:$check r:FLAVOR=assert %i
+s1_proof: select -assert-count 92 t:$check r:FLAVOR=assert %i
+s2_proof: select -assert-count 100 t:$check r:FLAVOR=assert %i
+s3_proof: select -assert-count 108 t:$check r:FLAVOR=assert %i
 # At one stage, prep can keep different names for equivalent constant-true
 # checks. Count assertions with a wire on the predicate port A and check the
 # named ownership and sequence properties after optimization.
