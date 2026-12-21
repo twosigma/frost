@@ -17,7 +17,19 @@
 from typing import Any
 
 IRQ = (1 << 63) + 5
+IRQ_SEI = (1 << 63) + 9
+IRQ_LCOFI = (1 << 63) + 13
 PLANS = {
+    "rva23_dma_progress": (
+        5,
+        "1468",
+        "Sstc A Ziccamoa Ziccrse Zihpm",
+        8,
+        5544,
+        0,
+        0,
+        250000,
+    ),
     "parcel_publish_16_32": (
         4,
         "14567",
@@ -308,6 +320,22 @@ def inputs(number: int) -> list[list[Any]]:
         for p, fence in enumerate((2, 0, 1)):
             add(405, p, "doorbell", fence, [8], size=592)
         add(406, 0, "prefetch", 0, [8], size=592)
+    if number == 5:
+        for p in range(2):
+            add(500, p, "handoff", 4 * p, [3], size=688)
+        for p, op in enumerate(("lr.w", "lr.d")):
+            add(501, p, op, p, [13, 3], "same PC", size=688)
+        for group, user in ((502, 0), (503, 1)):
+            for p in range(2):
+                add(
+                    group,
+                    p,
+                    "rendezvous",
+                    user,
+                    [IRQ_SEI, IRQ, IRQ_LCOFI, 8 if user else 3],
+                    "same PC",
+                    size=688,
+                )
     return rows
 
 

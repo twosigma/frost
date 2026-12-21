@@ -249,7 +249,8 @@ control checks the same retirement boundary.
 
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test`,
 `rva23_vm_test`, the [userspace programs](#rva23u64-userspace-execution)
-and [`parcel_publish_16_32`](#rva23s64-system-publication)
+[`parcel_publish_16_32`](#rva23s64-system-publication) and
+[`rva23_dma_progress`](#rva23s64-dma-progress)
 in both memory tiers with the declared non-H architectural
 parameters. Their exact outcomes and coverage routes are recorded in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json).
@@ -370,6 +371,7 @@ Its input word `0x9bfee1c4` must produce `0xffffffff9bfee1c4` in an XLEN consume
 | rva23_u_mem | 52 | 22,504 | 800,000 | 28 |
 | rva23_u_edge | 31 | 13,432 | 1,000,000 | 9 |
 | parcel_publish_16_32 | 34 | 20,168 | 650,000 | 0 |
+| rva23_dma_progress | 8 | 5,544 | 250,000 | 0 |
 
 `rva23_u_exec` checks RV64I and the 33 mandatory extensions with
 `VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, `MISALIGNED_HW=1` and
@@ -596,6 +598,90 @@ apart by their words alone; the alias bench checks that the IO read reaches DDR
 once. Publication always drains with a full fence before `FENCE.I`, so there is
 no `FENCE.I`-only variant, and a split instruction is not replaced after it has
 already executed. Spike has no model of the DMA engine or PBMT aliases.
+
+### RVA23S64 DMA progress
+
+`rva23_dma_progress` runs in the same CI selection, memory tiers, reset
+schedule and 64 MiB default DDR backing as the other ordered programs, and its
+signature is in the table above. Its machine-mode driver enters S probes and
+records one trap-log entry per phase. [`rva23_dma_progress.py`](../verif/cocotb_tests/rva23_dma_progress.py)
+derives every result word, the device event order and the retirement order
+without using the program's own count. There are no Spike rows. Sstc is its
+primary requirement; the atomic, reservation and counter rows keep their earlier
+evidence. The `system_companions` entry in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) records the
+routes, roles, slices, negative controls and remaining gaps.
+
+Slice 0 covers:
+
+- A DMA handoff. A flag word is polled through a virtual alias that the hart
+  retargets from a poisoned page to a new page, then fenced, and a
+  neighbouring doubleword in the flag's sector is dirtied. The engine fills 64
+  bytes with an incrementing pattern and writes one status word into the
+  polled word, once at word offset 0 and once at offset 4 of an aligned
+  doubleword. The hart polls with `AMOOR.W.AQ` and, when the status appears,
+  reads the 16 payload words with ordinary loads that do not depend on the flag. The
+  payload must be new, the neighbour and the old page unchanged, and the
+  engine must write the status once, after all data responses, with the strobe of
+  its lane.
+- A restarted LR. A translated `LR.W.AQ` or `LR.D.AQ` on an invalid leaf takes a
+  load page fault. The handler maps another page and the same LR restarts and
+  retires once with the new page's value. The following `SC.RL` succeeds, the
+  old page and the guard page stay unchanged and the fault never retires the LR.
+- An interrupt rendezvous, in two rearmed rounds for each continuation.
+  The program delegates the supervisor timer, external and counter-overflow
+  interrupts, wraps HPM3 with a counted supervisor loop, starts a DMA fill whose
+  completion raises the engine interrupt through APLIC and IMSIC, puts `stimecmp`
+  in the past and holds all three pending with `SIE` clear. `SRET` then enters a
+  marked continuation, once from a direct `stvec` that returns to S and once from a
+  vectored `stvec` that returns to U. The three interrupts must arrive in
+  priority order and only after the `SRET`. Each handler claims the IMSIC
+  identity once, acknowledges the engine and sees the request fall, writes
+  `stimecmp` to all ones, or clears `sip` bit 13 while the overflow bit stays set.
+  The continuation markers retire once each and a take never moves backwards.
+
+`FROST_RVA23_SLICE` selects the program's slice when the image is built and
+when the log is parsed. CI uses only slice 0. Slices 1 to 3 are manual runs on the
+DDR tier that need their own images and are not budgeted in CI. The trailer poison
+check runs when the first probe instruction retires at either alias, so slices 1
+and 2, which run no user-mode probe, are checked like the others.
+
+- Slice 1 repeats the handoff with the engine in burst mode, and with
+  single-beat transfers and a relaxed `LW` poll followed by `FENCE R,R` (4 trials).
+- Slice 2 restarts the LR with a supervisor timer interrupt between the fault and
+  the successful attempt, and with an address- and ASID-specific `SFENCE.VMA`
+  for the repair (4 trials).
+- Slice 3 delays IMSIC delivery, delays the timer, uses a user continuation, and
+  runs a direct APLIC twin that delivers by `CLAIMI` with an empty IMSIC file
+  (4 trials).
+
+```bash
+./scripts/frost.py cocotb rva23_dma_progress
+FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_dma_progress
+FROST_RVA23_SLICE=1 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_dma_progress
+./scripts/frost.py run python3 -m pytest tests/test_rva23_dma_progress.py
+./scripts/frost.py cocotb rva23_atomic_edges
+```
+
+`rva23_atomic_edges` stays outside ordinary CI and runs one named test on
+`cpu_top` with the integration bench's sparse AXI memory. After an Sv39 alias
+change it passes a payload and a flag between the hart and a coherent peer in
+both directions at the first and last aligned doubleword of coherent DDR. The flag
+is the low word, the high word or the whole doubleword, the hart releases it with
+`AMOXOR.RL` or reads it with `AMOOR.AQ`, the peer races the hart or follows
+its completion, and every observed pair must be in a Python-enumerated set of
+legal histories. It also runs `LR.W` and `LR.D` through a repaired alias, holds back
+the line that contains the `SC`, writes one overlapping byte from the peer
+before the first `SC`, and requires a lost first attempt, a new byte on retry, one
+success and a bounded retry. The default selection is bounded and
+`FROST_RVA23_EDGES_FULL=1` adds a staggered peer start; the log ends with the exact
+counts executed.
+
+These checks cover one hart and one DMA engine. They do not cover multi-hart
+ordering or fairness, other engine modes or lengths, or wider interrupt priority and
+threshold combinations. The page-fault repair is exercised only by the program; the
+bench starts from a repaired translation. Spike has no model of the DMA engine,
+APLIC or IMSIC.
 
 ### Strict SystemVerilog elaboration
 
