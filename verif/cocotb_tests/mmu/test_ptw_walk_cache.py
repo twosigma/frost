@@ -27,7 +27,8 @@ it set, PBMT 3 and a nonzero non-leaf PBMT fault, and an NC or IO leaf over DDR 
 the uncached alias's PPN (riscv_pkg "Svpbmt": bit 30 for the 1 GiB DDR the
 default build uses) and the field. A leaf that names the alias window itself is
 outside the physical map and should be an access fault. The walker accepts it today,
-so those cases are expected failures, and the reference does not model them.
+so those cases are expected failures. The reference has no rule for the window: it
+gives the walker's present answer, which each case checks in full before failing.
 
 And Svnapot: N (bit 63) is legal only in a level-0 leaf with PPN[3:0] = 1000
 (a 64 KiB range), which answers PPN[3:0] = VPN[3:0]; any other PTE with N set
@@ -709,6 +710,10 @@ async def pbmt_leaf_naming_alias_window_faults(dut: Any, pbmt: int, level: int) 
     got = await b.walk(vpn)
     assert (got["vpn"], got["pbmt"], got["ppn"]) == (vpn, pbmt, ppn), got
     if got["fault"] == DFAULT_NONE:
+        # The reference does not model the window, so it expects today's answer
+        # here. Require all of it, level and permissions included, before
+        # calling the response the known failure.
+        b.check(got, vpn)
         raise AliasWindowLeafError(f"level={level} pbmt={pbmt} ppn={ppn:#x}: {got}")
     assert got["fault"] == DFAULT_ACCESS, got
 

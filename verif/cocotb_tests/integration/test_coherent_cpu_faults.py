@@ -1277,7 +1277,8 @@ async def pbmt_alias_window_leaf_store_faults(dut: Any) -> None:
     through {NC, RW, PPN 0xC0000} must take a store access fault (cause 7, mtval
     the VA) and leave DDR alone. Today it retires and issues a Device write to
     0xC0000000. cpu_top has no alias decode: the SoC sends a transfer in the
-    window to DDR with bit 30 cleared, and the bench applies that here.
+    window to DDR with bit 30 cleared, and the bench applies that here. Either
+    outcome has to account for every write of the run.
     """
     root, level1 = 0x80002000, 0x80003000
     ddr, alias, va = 0x80000000, 0xC0000000, 0x200000
@@ -1310,32 +1311,47 @@ async def pbmt_alias_window_leaf_store_faults(dut: Any) -> None:
             break
     else:
         raise AssertionError(f"No store result: {s.transactions[-12:]} {s.effects}")
+    for _ in range(500):  # Give any further write time to appear.
+        await s.step()
 
-    effects = {address: value for _, address, value in s.effects}
-    traffic = [
-        (kind, address, size, cache)
+    # Every write of the run at any address, in order and with repeats.
+    writes = [
+        (address, size, cache)
         for _, kind, address, size, cache, _ in s.transactions
-        if alias <= address < alias + 64
+        if kind == "write"
     ]
-    if alias in effects:
-        word(ddr, effects[alias])  # The SoC's alias routing.
-    ddr_word = int.from_bytes(bytes(s.memory[ddr + i] for i in range(8)), "little")
+    stored = [(address, value) for _, address, value in s.effects]
+    window_reads = [
+        address
+        for _, kind, address, *_ in s.transactions
+        if kind == "read" and alias <= address < alias + (1 << 30)
+    ]
+
+    def ddr_word() -> int:
+        return int.from_bytes(bytes(s.memory[ddr + i] for i in range(8)), "little")
+
     dut._log.info(
-        "alias-window store: effects=%s traffic=%s DDR[%#x]=%#x",
-        {hex(a): hex(v) for a, v in effects.items()},
-        traffic,
+        "alias-window store: writes=%s data=%s window reads=%s DDR[%#x]=%#x",
+        [(hex(a), size, cache) for a, size, cache in writes],
+        [(hex(a), hex(v)) for a, v in stored],
+        window_reads,
         ddr,
-        ddr_word,
+        ddr_word(),
     )
-    if 0x40000028 in effects:
-        # No trap: exactly one doubleword Device write left for the window.
-        assert 0x40000010 not in effects, effects
-        assert traffic == [("write", alias, 3, 0)], traffic
-        assert ddr_word == new, hex(ddr_word)
-        raise AliasWindowStoreError(f"DDR[{ddr:#x}] {old:#x} -> {ddr_word:#x}")
-    assert (effects[0x40000010], effects[0x40000018]) == (7, store_pc), effects
-    assert effects[0x40000020] == va, effects
-    assert not traffic and ddr_word == old, (traffic, hex(ddr_word))
+    # Checked before the bench routes anything, so a direct write is not hidden.
+    assert ddr_word() == old, hex(ddr_word())
+    assert not window_reads, window_reads
+    if any(address == 0x40000028 for address, _ in stored):
+        # No trap: one doubleword Device write to the window, then the marker
+        # that says the store retired, and nothing else.
+        assert stored == [(alias, new), (0x40000028, new)], stored
+        assert writes == [(alias, 3, 0), (0x40000028, 3, 0)], writes
+        word(ddr, stored[0][1])  # The SoC's alias routing.
+        raise AliasWindowStoreError(f"DDR[{ddr:#x}] {old:#x} -> {ddr_word():#x}")
+    # The trap handler reports cause, PC and VA, and nothing else is written.
+    reports = [0x40000010, 0x40000018, 0x40000020]
+    assert stored == list(zip(reports, (7, store_pc, va))), stored
+    assert writes == [(address, 3, 0) for address in reports], writes
 
 
 async def _amo_mp_dma(
