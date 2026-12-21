@@ -1867,24 +1867,6 @@ jobs:
       max-parallel: 20
       matrix:
         include:
-          - shard: Vector FP area 10
-            memory_index: 147
-            workers: 1
-            budget_convention: allowances
-            timeout_minutes: 360
-            pytest_filter: "test_formal[vec_fp_lane_dead_ff_equiv_caller128_r0_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller128_r0_cover] or test_formal[vec_fp_lane_dead_ff_equiv_caller128_r1_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller128_r1_cover] or test_formal[vec_fp_lane_dead_ff_equiv_engine128_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine128_cover]"
-          - shard: Vector FP area 11
-            memory_index: 148
-            workers: 1
-            budget_convention: allowances
-            timeout_minutes: 360
-            pytest_filter: "test_formal[vec_fp_lane_dead_ff_equiv_caller256_r0_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller256_r0_cover] or test_formal[vec_fp_lane_dead_ff_equiv_caller256_r1_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller256_r1_cover] or test_formal[vec_fp_lane_dead_ff_equiv_engine256_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine256_cover]"
-          - shard: Vector FP area 12
-            memory_index: 149
-            workers: 1
-            budget_convention: allowances
-            timeout_minutes: 360
-            pytest_filter: "test_formal[vec_fp_lane_dead_ff_equiv_caller512_r0_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r0_cover] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r1_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r1_cover] or test_formal[vec_fp_lane_dead_ff_equiv_engine512_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine512_cover]"
           - shard: Coherence harts 1
             memory_index: 33
             workers: 1
@@ -2326,6 +2308,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 160
             pytest_filter: "tomasulo_wbuf and wbuf_cover"
+          - shard: Vector FP area 12
+            memory_index: 149
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[vec_fp_lane_dead_ff_equiv_caller512_r0_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r0_cover] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r1_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r1_cover] or test_formal[vec_fp_lane_dead_ff_equiv_int_exec512_prove] or test_formal[vec_fp_lane_dead_ff_equiv_crypto_exec512_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine512_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine512_cover]"
           - shard: Core blocks and equivalence 1 overflow
             memory_index: 39
             workers: 1
@@ -2572,6 +2560,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 320
             pytest_filter: "(coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))"
+          - shard: Vector FP area 11
+            memory_index: 148
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[vec_fp_lane_dead_ff_equiv_caller256_r0_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller256_r0_cover] or test_formal[vec_fp_lane_dead_ff_equiv_caller256_r1_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller256_r1_cover] or test_formal[vec_fp_lane_dead_ff_equiv_int_exec256_prove] or test_formal[vec_fp_lane_dead_ff_equiv_crypto_exec256_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine256_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine256_cover]"
           - shard: Line client links
             memory_index: 83
             workers: 1
@@ -2596,6 +2590,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 180
             pytest_filter: "(vec_head_mmu_uncached_)"
+          - shard: Vector FP area 10
+            memory_index: 147
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[vec_fp_lane_dead_ff_equiv_caller128_r0_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller128_r0_cover] or test_formal[vec_fp_lane_dead_ff_equiv_caller128_r1_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller128_r1_cover] or test_formal[vec_fp_lane_dead_ff_equiv_int_exec128_prove] or test_formal[vec_fp_lane_dead_ff_equiv_crypto_exec128_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine128_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine128_cover]"
           - shard: Coherence store and links streaming 1
             memory_index: 111
             workers: 1

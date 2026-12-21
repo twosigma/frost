@@ -15,13 +15,16 @@
  */
 
 // KIND 0 checks exact conversion and addition, 1 and 2 exercise
-// standalone and specialized lanes, 3 the two-lane producer, 4 the VRF.
+// standalone and specialized lanes, 3 the two-lane FP executor, 4 the
+// full engine with VRF, 5 the standalone integer executor, and 6 the
+// standalone crypto executor.
 module vec_fp_lane_dead_ff_equiv_formal #(
     parameter int KIND = 0,
     parameter int VLEN = 128,
     parameter bit REG_DATA = 0,
     parameter bit COVER_MODE = 0,
-    parameter bit CALLER_LOCKSTEP = 0
+    parameter bit CALLER_LOCKSTEP = 0,
+    parameter bit ENGINE_LOCKSTEP = 0
 ) (
     input logic [5:0][68:0] cv_value,
     input logic [68:0] misc_value,
@@ -31,6 +34,78 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     i2f_value,
     half_value,
     fd_value,
+    input logic [191:0] eng_mul_val,
+    eng_mul_other,
+    input logic [63:0] eng_div_other,
+    eng_cl_val,
+    eng_cl_other,
+    input logic [127:0] eng_aes_val,
+    eng_aes_other,
+    eng_gh_val,
+    eng_gh_other,
+    input logic [255:0] eng_sha_val,
+    eng_sha_other,
+    input logic [831:0] eng_lane_val,
+    eng_lane_other,
+    input logic eng_fp_done,
+    eng_fp_ready,
+    eng_fp_flags_valid,
+    eng_fp_we,
+    input logic [31:0] eng_fp_wr_mask,
+    eng_fp_rw_mask,
+    input logic [4:0] eng_fp_flags,
+    eng_fp_flags_other,
+    eng_fp_waddr,
+    eng_fp_waddr_other,
+    input logic [3:0][4:0] eng_fp_raddr,
+    eng_fp_raddr_other,
+    input logic [VLEN-1:0] eng_fp_wdata,
+    eng_fp_wdata_other,
+    input logic [VLEN/8-1:0] eng_fp_wbe,
+    eng_fp_wbe_other,
+    input logic eng_int_done,
+    eng_int_stream_ready,
+    eng_int_final_read,
+    eng_int_finishing,
+    eng_int_sat,
+    eng_int_we,
+    input logic [4:0] eng_int_waddr,
+    eng_int_waddr_other,
+    input logic [3:0][4:0] eng_int_raddr,
+    eng_int_raddr_other,
+    input logic [VLEN-1:0] eng_int_wdata,
+    eng_int_wdata_other,
+    input logic [VLEN/8-1:0] eng_int_wbe,
+    eng_int_wbe_other,
+    input logic eng_cr_start,
+    eng_cr_done,
+    eng_cr_stream_ready,
+    eng_cr_final_read,
+    eng_cr_we,
+    input logic [4:0] eng_cr_waddr,
+    eng_cr_waddr_other,
+    input logic [3:0][4:0] eng_cr_raddr,
+    eng_cr_raddr_other,
+    input logic [VLEN-1:0] eng_cr_wdata,
+    eng_cr_wdata_other,
+    input logic [VLEN/8-1:0] eng_cr_wbe,
+    eng_cr_wbe_other,
+    input logic [3:0][VLEN-1:0] eng_vrf_val,
+    eng_vrf_other,
+    input logic [VLEN-1:0] eng_vrf_xr_g,
+    eng_vrf_xr_d,
+    input logic [2:0][63:0] eng_ml_val,
+    eng_ml_other,
+    eng_beat_val,
+    eng_beat_other,
+    input logic [127:0] eng_wadd_val,
+    eng_wadd_other,
+    input logic [VLEN-1:0] eng_e0_mask_val,
+    eng_e0_mask_other,
+    eng_mres_g,
+    eng_mres_d,
+    input logic [2:0][127:0] eng_cr_grp_val,
+    eng_cr_grp_other,
     input logic i_clk,
     raw_i_rst,
     raw_i_valid,
@@ -347,7 +422,10 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     always @(posedge i_clk)
       if (!i_rst && i_valid) begin
         assume (lmul != 4 && max_vl != 0 && vl <= max_vl && !illegal);
-        assume (fp || (KIND == 4 && (crypto || group_shift || integer_op)));
+        assume ((KIND == 3 && fp) ||
+                (KIND == 4 && (fp || crypto || group_shift || integer_op)) ||
+                (KIND == 5 && integer_op) ||
+                (KIND == 6 && crypto));
         if (fp_reduce) assume (start == 0);
         if (fp && riscv_pkg::vector_fp_uses_frm(word)) assume (i_rm <= 4);
       end
@@ -511,22 +589,13 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       if (CALLER_LOCKSTEP) begin : g_contracts
         `include "vec_fp_exec_lockstep.svh"
       end
-    end else begin : g_engine
+    end else if (KIND == 4) begin : g_engine
       // Initialize every architectural byte through the external write port.
       // The memories, their selectors and the unowned pipeline data start free.
       logic [5:0] init;
       wire loading = init < 32;
-      logic [31:0][VLEN-1:0] shadow;
       logic [VLEN-1:0] observed;
       logic observe, issued, wrote;
-      // Update just the selected register once. Avoid a full packed VRF
-      // shift for every enabled byte of the architectural shadow.
-      logic [VLEN-1:0] merged;
-      always_comb begin
-        merged = shadow[gold.rf_waddr[0]];
-        for (int b = 0; b < Bytes; b++)
-        if (gold.rf_wbe[0][b]) merged[8*b+:8] = gold.rf_wdata[0][8*b+:8];
-      end
       gold_vec_engine #(
           .VLEN(VLEN)
       ) gold (
@@ -567,6 +636,32 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_xw_be('1),
           .i_xw_data(data[0])
       );
+      if (!ENGINE_LOCKSTEP) begin : g_shadow
+        logic [31:0][VLEN-1:0] shadow;
+        // Update just the selected register once. Avoid a full packed VRF
+        // shift for every enabled byte of the architectural shadow.
+        logic [VLEN-1:0] merged;
+        always_comb begin
+          merged = shadow[gold.rf_waddr[0]];
+          for (int b = 0; b < Bytes; b++)
+          if (gold.rf_wbe[0][b]) merged[8*b+:8] = gold.rf_wdata[0][8*b+:8];
+        end
+        always @(posedge i_clk) begin
+          if (!i_rst) begin
+            if (loading) shadow[init[4:0]] <= data[0];
+            else begin
+              observed <= shadow[i_b[4:0]];
+              if (gold.rf_we[0]) shadow[gold.rf_waddr[0]] <= merged;
+            end
+          end
+        end
+      end else begin : g_symbolic_obs
+        // Under ENGINE_LOCKSTEP, both unmodified vec_vrf instances receive
+        // checked-equal initialization and writes plus the same port-4 read
+        // address i_b[4:0], so port-4 readback shares one symbolic word
+        // without elaborating the 32xVLEN architectural shadow array.
+        assign observed = data[1];
+      end
       always @(posedge i_clk) begin
         if (i_rst) begin
           init <= 0;
@@ -575,7 +670,6 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           wrote <= 0;
         end else if (loading) begin
           assume (!i_valid);
-          shadow[init[4:0]] <= data[0];
           init <= init + 1'b1;
         end else begin
           if (i_valid) begin
@@ -583,8 +677,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             issued <= 1;
             wrote  <= 0;
           end
-          observe  <= 1;
-          observed <= shadow[i_b[4:0]];
+          observe <= 1;
           if (observe) assert (gold.o_xr_data == observed && dut.o_xr_data == observed);
           if (gold.rf_we[0]) begin
             wrote <= 1;
@@ -593,28 +686,29 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             if (gold.rf_wbe[0][b]) begin
               assert (gold.rf_wdata[0][8*b+:8] == dut.rf_wdata[0][8*b+:8]);
             end
-            shadow[gold.rf_waddr[0]] <= merged;
           end
-          if (gold.u_int_exec.u_mask.i_valid) begin
-            assert (gold.u_int_exec.mask_scan || gold.u_int_exec.iota || gold.u_int_exec.id_op);
-            assert (gold.u_int_exec.u_mask.i_sew == vec_pkg::SEW64);
-            assert (gold.u_int_exec.u_mask.i_act[63:1] == 0 &&
-                    gold.u_int_exec.u_mask.i_a[63:1] == 0 &&
-                    gold.u_int_exec.u_mask.i_b[63:1] == 0);
-            assert (dut.u_int_exec.u_mask.i_valid);
+          if (!ENGINE_LOCKSTEP) begin
+            if (gold.u_int_exec.u_mask.i_valid) begin
+              assert (gold.u_int_exec.mask_scan || gold.u_int_exec.iota || gold.u_int_exec.id_op);
+              assert (gold.u_int_exec.u_mask.i_sew == vec_pkg::SEW64);
+              assert (gold.u_int_exec.u_mask.i_act[63:1] == 0 &&
+                      gold.u_int_exec.u_mask.i_a[63:1] == 0 &&
+                      gold.u_int_exec.u_mask.i_b[63:1] == 0);
+              assert (dut.u_int_exec.u_mask.i_valid);
+            end
+            if (gold.u_crypto_exec.valid_q[0])
+              assert (!(gold.u_crypto_exec.op_q.dest.carry && gold.u_crypto_exec.op_q.ghash));
+            assert (gold.u_crypto_exec.valid_q == dut.u_crypto_exec.valid_q);
+            assert (gold.u_crypto_exec.aes_valid_q == dut.u_crypto_exec.aes_valid_q);
+            assert (gold.u_crypto_exec.carry_delay_valid_q == dut.u_crypto_exec.cv5);
+            if (gold.u_crypto_exec.read_fire) assert (gold.rf_raddr == dut.rf_raddr);
+            cover (gold.u_int_exec.u_mask.i_valid);
+            cover (gold.u_int_exec.state == 29 && gold.rf_we[0]);
+            cover (gold.u_crypto_exec.gv);
+            cover (dut.u_crypto_exec.cv5);
+            cover (gold.u_crypto_exec.aes_valid_q);
           end
-          if (gold.u_crypto_exec.valid_q[0])
-            assert (!(gold.u_crypto_exec.op_q.dest.carry && gold.u_crypto_exec.op_q.ghash));
-          assert (gold.u_crypto_exec.valid_q == dut.u_crypto_exec.valid_q);
-          assert (gold.u_crypto_exec.aes_valid_q == dut.u_crypto_exec.aes_valid_q);
-          assert (gold.u_crypto_exec.carry_delay_valid_q == dut.u_crypto_exec.cv5);
-          if (gold.u_crypto_exec.read_fire) assert (gold.rf_raddr == dut.rf_raddr);
           cover (issued && wrote && gold.o_idle);
-          cover (gold.u_int_exec.u_mask.i_valid);
-          cover (gold.u_int_exec.state == 29 && gold.rf_we[0]);
-          cover (gold.u_crypto_exec.gv);
-          cover (dut.u_crypto_exec.cv5);
-          cover (gold.u_crypto_exec.aes_valid_q);
           cover (gold.o_flags_valid);
           cover (gold.int_we);
         end
@@ -629,6 +723,109 @@ module vec_fp_lane_dead_ff_equiv_formal #(
                    dut.o_crypto_stream_ready, dut.o_crypto_final_read});
           if (gold.o_flags_valid) assert (gold.o_flags == dut.o_flags);
         end
+      end
+      if (ENGINE_LOCKSTEP) begin : g_contracts
+        `include "vec_engine_lockstep.svh"
+      end
+    end else if (KIND == 5) begin : g_int_exec
+      logic [1:0] int_age_q;
+      wire [3:0][VLEN-1:0] dut_rdata = (!gold.o_idle && int_age_q == 2'd2) ? data : eng_vrf_other;
+      gold_vec_int_exec #(
+          .VLEN(VLEN),
+          .STREAM_ISSUE(1'b0)
+      ) gold (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_insn(word),
+          .i_sew(i_aw),
+          .i_lmul(lmul),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_scalar(i_a),
+          .i_vxrm(i_op[1:0]),
+          .i_rdata(data)
+      );
+      vec_int_exec #(
+          .VLEN(VLEN),
+          .STREAM_ISSUE(1'b0)
+      ) dut (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_insn(word),
+          .i_sew(i_aw),
+          .i_lmul(lmul),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_scalar(i_a),
+          .i_vxrm(i_op[1:0]),
+          .i_rdata(dut_rdata)
+      );
+      always @(posedge i_clk) begin
+        if (i_rst) begin
+          int_age_q <= 2'd0;
+        end else begin
+          if (i_valid) assume (gold.o_idle);
+          if (gold.o_idle) int_age_q <= 2'd0;
+          else if (int_age_q != 2'd2) int_age_q <= int_age_q + 2'd1;
+        end
+        if (seen) begin
+          cover (gold.u_mask.i_valid);
+          cover (gold.state == 5'd29 && gold.o_we);
+        end
+      end
+      if (ENGINE_LOCKSTEP) begin : g_contracts
+        `include "vec_int_exec_lockstep.svh"
+      end
+    end else begin : g_crypto_exec
+      logic [1:0] crypto_age_q;
+      wire [3:0][VLEN-1:0] dut_rdata =
+          (!gold.o_idle && crypto_age_q == 2'd2) ? data : eng_vrf_other;
+      gold_vec_crypto_exec #(
+          .VLEN(VLEN),
+          .VRF_REG_DATA(1'b1)
+      ) gold (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_insn(word),
+          .i_sew(i_aw),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_scalar(i_a),
+          .i_rdata(data)
+      );
+      vec_crypto_exec #(
+          .VLEN(VLEN),
+          .VRF_REG_DATA(1'b1)
+      ) dut (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_insn(word),
+          .i_sew(i_aw),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_scalar(i_a),
+          .i_rdata(dut_rdata)
+      );
+      always @(posedge i_clk) begin
+        if (i_rst) begin
+          crypto_age_q <= 2'd0;
+        end else begin
+          if (i_valid) assume (gold.o_idle);
+          if (gold.o_idle) crypto_age_q <= 2'd0;
+          else if (crypto_age_q != 2'd2) crypto_age_q <= crypto_age_q + 2'd1;
+        end
+        if (seen) begin
+          cover (gold.gv);
+          cover (dut.cv5);
+          cover (gold.aes_valid_q);
+        end
+      end
+      if (ENGINE_LOCKSTEP) begin : g_contracts
+        `include "vec_crypto_exec_lockstep.svh"
       end
     end
   end

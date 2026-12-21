@@ -9,19 +9,25 @@ caller128_r0_prove caller128_r0 caller_prove
 caller128_r0_cover caller128_r0 caller_example directed
 caller128_r1_prove caller128_r1 caller_prove
 caller128_r1_cover caller128_r1 caller_example directed
-engine128_prove engine128
+int_exec128_prove int_exec128 int_exec_prove exec_prove t600
+crypto_exec128_prove crypto_exec128 crypto_exec_prove exec_prove t600
+engine128_prove engine128 engine_prove exec_prove eng_l2
 engine128_cover engine128 engine_example directed
 caller256_r0_prove caller256_r0 caller_prove
 caller256_r0_cover caller256_r0 caller_example directed
 caller256_r1_prove caller256_r1 caller_prove
 caller256_r1_cover caller256_r1 caller_example directed
-engine256_prove engine256
+int_exec256_prove int_exec256 int_exec_prove exec_prove t600
+crypto_exec256_prove crypto_exec256 crypto_exec_prove exec_prove t600
+engine256_prove engine256 engine_prove exec_prove eng_l2 eng_l4
 engine256_cover engine256 engine_example directed
 caller512_r0_prove caller512_r0 caller_prove
 caller512_r0_cover caller512_r0 caller_example directed
 caller512_r1_prove caller512_r1 caller_prove
 caller512_r1_cover caller512_r1 caller_example directed
-engine512_prove engine512
+int_exec512_prove int_exec512 int_exec_prove exec_prove t600
+crypto_exec512_prove crypto_exec512 crypto_exec_prove exec_prove t600
+engine512_prove engine512 engine_prove exec_prove eng_l2 eng_l4 eng_l8
 engine512_cover engine512 engine_example directed
 
 [options]
@@ -47,7 +53,7 @@ caller128_r1_prove: depth 1
 caller128_r1_cover: mode cover
 caller128_r1_cover: depth 256
 engine128_prove: mode prove
-engine128_prove: depth 26
+engine128_prove: depth 1
 engine128_cover: mode cover
 engine128_cover: depth 164
 caller256_r0_prove: mode prove
@@ -59,7 +65,7 @@ caller256_r1_prove: depth 1
 caller256_r1_cover: mode cover
 caller256_r1_cover: depth 256
 engine256_prove: mode prove
-engine256_prove: depth 26
+engine256_prove: depth 1
 engine256_cover: mode cover
 engine256_cover: depth 164
 caller512_r0_prove: mode prove
@@ -71,10 +77,22 @@ caller512_r1_prove: depth 1
 caller512_r1_cover: mode cover
 caller512_r1_cover: depth 256
 engine512_prove: mode prove
-engine512_prove: depth 26
+engine512_prove: depth 1
 engine512_cover: mode cover
 engine512_cover: depth 164
-~engine512_cover: timeout 2400
+int_exec_prove: mode prove
+int_exec_prove: depth 1
+crypto_exec_prove: mode prove
+crypto_exec_prove: depth 1
+widener: timeout 2400
+general: timeout 2400
+specialized: timeout 2400
+caller_prove: timeout 2400
+caller_example: timeout 2400
+engine_prove: timeout 2400
+engine128_cover: timeout 2400
+engine256_cover: timeout 2400
+t600: timeout 600
 engine512_cover: timeout 2760
 
 [engines]
@@ -83,9 +101,7 @@ caller_prove: smtbmc --nopresat boolector -- --noincr
 widener: smtbmc boolector
 general: smtbmc boolector
 specialized: smtbmc boolector
-engine128_prove: smtbmc boolector
-engine256_prove: smtbmc boolector
-engine512_prove: smtbmc boolector
+exec_prove: smtbmc --nopresat boolector -- --noincr
 
 [script]
 widener: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=0 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
@@ -97,20 +113,26 @@ caller128_r0_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_for
 caller128_r0_cover: read_slang --single-unit --top vec_fp_exec_cover -GVLEN=128 -GREG_DATA=0 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv vec_fp_exec_cover.sv
 caller128_r1_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=3 -GVLEN=128 -GREG_DATA=1 -GCALLER_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
 caller128_r1_cover: read_slang --single-unit --top vec_fp_exec_cover -GVLEN=128 -GREG_DATA=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv vec_fp_exec_cover.sv
-engine128_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=4 -GVLEN=128 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
+engine128_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=4 -GVLEN=128 -GENGINE_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
 engine128_cover: read_slang --single-unit --top vec_fp_engine_cover -GVLEN=128 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv vec_fp_engine_cover.sv
 caller256_r0_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=3 -GVLEN=256 -GREG_DATA=0 -GCALLER_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
 caller256_r0_cover: read_slang --single-unit --top vec_fp_exec_cover -GVLEN=256 -GREG_DATA=0 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv vec_fp_exec_cover.sv
 caller256_r1_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=3 -GVLEN=256 -GREG_DATA=1 -GCALLER_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
 caller256_r1_cover: read_slang --single-unit --top vec_fp_exec_cover -GVLEN=256 -GREG_DATA=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv vec_fp_exec_cover.sv
-engine256_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=4 -GVLEN=256 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
+engine256_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=4 -GVLEN=256 -GENGINE_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
 engine256_cover: read_slang --single-unit --top vec_fp_engine_cover -GVLEN=256 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv vec_fp_engine_cover.sv
 caller512_r0_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=3 -GVLEN=512 -GREG_DATA=0 -GCALLER_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
 caller512_r0_cover: read_slang --single-unit --top vec_fp_exec_cover -GVLEN=512 -GREG_DATA=0 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv vec_fp_exec_cover.sv
 caller512_r1_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=3 -GVLEN=512 -GREG_DATA=1 -GCALLER_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
 caller512_r1_cover: read_slang --single-unit --top vec_fp_exec_cover -GVLEN=512 -GREG_DATA=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv vec_fp_exec_cover.sv
-engine512_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=4 -GVLEN=512 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
+engine512_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=4 -GVLEN=512 -GENGINE_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
 engine512_cover: read_slang --single-unit --top vec_fp_engine_cover -GVLEN=512 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv vec_fp_engine_cover.sv
+int_exec128_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=5 -GVLEN=128 -GENGINE_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
+int_exec256_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=5 -GVLEN=256 -GENGINE_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
+int_exec512_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=5 -GVLEN=512 -GENGINE_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
+crypto_exec128_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=6 -GVLEN=128 -GENGINE_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
+crypto_exec256_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=6 -GVLEN=256 -GENGINE_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
+crypto_exec512_prove: read_slang --single-unit --top vec_fp_lane_dead_ff_equiv_formal -GKIND=6 -GVLEN=512 -GENGINE_LOCKSTEP=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_crypto_exec.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_vrf.sv vec_engine.sv gold_vec_fp_lane.sv gold_vec_fp_exec.sv gold_vec_int_lane.sv gold_vec_int_exec.sv gold_vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_crypto_exec.sv gold_vec_aes_group.sv gold_vec_engine.sv vec_fp_lane_dead_ff_equiv_formal.sv
 ~directed: hierarchy -top vec_fp_lane_dead_ff_equiv_formal
 caller_example: hierarchy -top vec_fp_exec_cover
 engine_example: hierarchy -top vec_fp_engine_cover
@@ -224,6 +246,173 @@ caller_prove: connect -nomap -set g_integration.g_caller.gold.u_ordered_sum.o_re
 caller_prove: connect -nomap -set g_integration.g_caller.gold.u_ordered_sum.o_flags g_integration.g_caller.g_contracts.ord_gold[68:64]
 caller_prove: connect -nomap -set g_integration.g_caller.dut.u_ordered_sum.o_result g_integration.g_caller.g_contracts.ord_dut[63:0]
 caller_prove: connect -nomap -set g_integration.g_caller.dut.u_ordered_sum.o_flags g_integration.g_caller.g_contracts.ord_dut[68:64]
+# For engine_prove, keep all vec_engine control, mutual exclusion, VRF
+# address/write routing, fabric read register, and group-ALU pipeline
+# state machines concrete; share unmodified u_vrf read outputs and the
+# exact executor/lane boundaries discharged by caller*_r1_prove,
+# int_exec*_prove, crypto_exec*_prove, and vec_int_lane_opt_equiv_prove.
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_vrf.o_rdata g_integration.g_engine.g_contracts.vrf_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_vrf.o_rdata g_integration.g_engine.g_contracts.vrf_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_ready g_integration.g_engine.g_contracts.fp_ready_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_fp_exec.o_ready g_integration.g_engine.g_contracts.fp_ready_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_idle g_integration.g_engine.g_contracts.fp_idle_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_fp_exec.o_idle g_integration.g_engine.g_contracts.fp_idle_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_wr_mask g_integration.g_engine.g_contracts.fp_wr_mask_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_fp_exec.o_wr_mask g_integration.g_engine.g_contracts.fp_wr_mask_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_rw_mask g_integration.g_engine.g_contracts.fp_rw_mask_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_fp_exec.o_rw_mask g_integration.g_engine.g_contracts.fp_rw_mask_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_flags_valid g_integration.g_engine.g_contracts.fp_flags_valid_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_fp_exec.o_flags_valid g_integration.g_engine.g_contracts.fp_flags_valid_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_flags g_integration.g_engine.g_contracts.fp_flags_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_fp_exec.o_flags g_integration.g_engine.g_contracts.fp_flags_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_raddr g_integration.g_engine.g_contracts.fp_raddr_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_fp_exec.o_raddr g_integration.g_engine.g_contracts.fp_raddr_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_we g_integration.g_engine.g_contracts.fp_we_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_fp_exec.o_we g_integration.g_engine.g_contracts.fp_we_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_waddr g_integration.g_engine.g_contracts.fp_waddr_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_fp_exec.o_waddr g_integration.g_engine.g_contracts.fp_waddr_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_wdata g_integration.g_engine.g_contracts.fp_wdata_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_fp_exec.o_wdata g_integration.g_engine.g_contracts.fp_wdata_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_wbe g_integration.g_engine.g_contracts.fp_wbe_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_fp_exec.o_wbe g_integration.g_engine.g_contracts.fp_wbe_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_int_exec.o_idle g_integration.g_engine.g_contracts.int_idle_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_int_exec.o_idle g_integration.g_engine.g_contracts.int_idle_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_int_exec.o_stream_ready g_integration.g_engine.g_contracts.int_stream_ready_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_int_exec.o_stream_ready g_integration.g_engine.g_contracts.int_stream_ready_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_int_exec.o_final_read g_integration.g_engine.g_contracts.int_final_read_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_int_exec.o_final_read g_integration.g_engine.g_contracts.int_final_read_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_int_exec.o_finishing g_integration.g_engine.g_contracts.int_finishing_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_int_exec.o_finishing g_integration.g_engine.g_contracts.int_finishing_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_int_exec.o_sat g_integration.g_engine.g_contracts.int_sat_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_int_exec.o_sat g_integration.g_engine.g_contracts.int_sat_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_int_exec.o_raddr g_integration.g_engine.g_contracts.int_raddr_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_int_exec.o_raddr g_integration.g_engine.g_contracts.int_raddr_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_int_exec.o_we g_integration.g_engine.g_contracts.int_we_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_int_exec.o_we g_integration.g_engine.g_contracts.int_we_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_int_exec.o_waddr g_integration.g_engine.g_contracts.int_waddr_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_int_exec.o_waddr g_integration.g_engine.g_contracts.int_waddr_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_int_exec.o_wdata g_integration.g_engine.g_contracts.int_wdata_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_int_exec.o_wdata g_integration.g_engine.g_contracts.int_wdata_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_int_exec.o_wbe g_integration.g_engine.g_contracts.int_wbe_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_int_exec.o_wbe g_integration.g_engine.g_contracts.int_wbe_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_crypto_exec.o_idle g_integration.g_engine.g_contracts.cr_idle_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_crypto_exec.o_idle g_integration.g_engine.g_contracts.cr_idle_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_crypto_exec.o_stream_ready g_integration.g_engine.g_contracts.cr_stream_ready_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_crypto_exec.o_stream_ready g_integration.g_engine.g_contracts.cr_stream_ready_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_crypto_exec.o_final_read g_integration.g_engine.g_contracts.cr_final_read_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_crypto_exec.o_final_read g_integration.g_engine.g_contracts.cr_final_read_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_crypto_exec.o_raddr g_integration.g_engine.g_contracts.cr_raddr_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_crypto_exec.o_raddr g_integration.g_engine.g_contracts.cr_raddr_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_crypto_exec.o_we g_integration.g_engine.g_contracts.cr_we_val
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_crypto_exec.o_we g_integration.g_engine.g_contracts.cr_we_val
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_crypto_exec.o_waddr g_integration.g_engine.g_contracts.cr_waddr_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_crypto_exec.o_waddr g_integration.g_engine.g_contracts.cr_waddr_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_crypto_exec.o_wdata g_integration.g_engine.g_contracts.cr_wdata_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_crypto_exec.o_wdata g_integration.g_engine.g_contracts.cr_wdata_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.u_crypto_exec.o_wbe g_integration.g_engine.g_contracts.cr_wbe_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.u_crypto_exec.o_wbe g_integration.g_engine.g_contracts.cr_wbe_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.e0_gmask_full g_integration.g_engine.g_contracts.eng_e0_mask_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.e0_gmask_full g_integration.g_engine.g_contracts.eng_e0_mask_dut
+engine_prove: connect -nomap -set g_integration.g_engine.gold.mres_q g_integration.g_engine.g_contracts.mres_gold
+engine_prove: connect -nomap -set g_integration.g_engine.dut.mres_q g_integration.g_engine.g_contracts.mres_dut
+# Standalone u_int_exec equivalence obligations (see vec_int_exec_lockstep.svh).
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul_gold[63:0]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul_gold[191:64]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul_dut[63:0]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul_dut[191:64]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mask.o_result g_integration.g_int_exec.g_contracts.int_mask_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_mask.o_result g_integration.g_int_exec.g_contracts.int_mask_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_red.o_acc g_integration.g_int_exec.g_contracts.int_red_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_red.o_acc g_integration.g_int_exec.g_contracts.int_red_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_fixed.o_result g_integration.g_int_exec.g_contracts.int_fix_gold[63:0]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_fixed.o_sat g_integration.g_int_exec.g_contracts.int_fix_gold[64]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_fixed.o_result g_integration.g_int_exec.g_contracts.int_fix_dut[63:0]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_fixed.o_sat g_integration.g_int_exec.g_contracts.int_fix_dut[64]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_div.o_result g_integration.g_int_exec.g_contracts.int_div_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_div.o_result g_integration.g_int_exec.g_contracts.int_div_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.ml_merged g_integration.g_int_exec.g_contracts.int_ml_merged_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.ml_merged g_integration.g_int_exec.g_contracts.int_ml_merged_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.beat_a g_integration.g_int_exec.g_contracts.int_beat_gold[63:0]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.beat_b g_integration.g_int_exec.g_contracts.int_beat_gold[127:64]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.beat_c g_integration.g_int_exec.g_contracts.int_beat_gold[191:128]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.beat_a g_integration.g_int_exec.g_contracts.int_beat_dut[63:0]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.beat_b g_integration.g_int_exec.g_contracts.int_beat_dut[127:64]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.beat_c g_integration.g_int_exec.g_contracts.int_beat_dut[191:128]
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.wide_addend g_integration.g_int_exec.g_contracts.int_wadd_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.wide_addend g_integration.g_int_exec.g_contracts.int_wadd_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.red_act_in g_integration.g_int_exec.g_contracts.int_ract_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.red_act_in g_integration.g_int_exec.g_contracts.int_ract_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.beat_be g_integration.g_int_exec.g_contracts.int_bbe_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.beat_be g_integration.g_int_exec.g_contracts.int_bbe_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.gm_wdata_next g_integration.g_int_exec.g_contracts.int_gmwdata_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.gm_wdata_next g_integration.g_int_exec.g_contracts.int_gmwdata_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.gm_wbe_next g_integration.g_int_exec.g_contracts.int_gmwbe_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.gm_wbe_next g_integration.g_int_exec.g_contracts.int_gmwbe_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.abyte g_integration.g_int_exec.g_contracts.int_abyte_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.abyte g_integration.g_int_exec.g_contracts.int_abyte_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.bbyte g_integration.g_int_exec.g_contracts.int_bbyte_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.bbyte g_integration.g_int_exec.g_contracts.int_bbyte_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.dbyte g_integration.g_int_exec.g_contracts.int_dbyte_gold
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.dbyte g_integration.g_int_exec.g_contracts.int_dbyte_dut
+# Standalone u_crypto_exec equivalence obligations (see vec_crypto_exec_lockstep.svh).
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.group_data g_integration.g_crypto_exec.g_contracts.cr_grp_gold
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.group_data g_integration.g_crypto_exec.g_contracts.cr_grp_dut
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.u_aes.o_result g_integration.g_crypto_exec.g_contracts.cr_aes_gold
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.u_aes.o_result g_integration.g_crypto_exec.g_contracts.cr_aes_dut
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.u_sha.o_result g_integration.g_crypto_exec.g_contracts.cr_sha_gold
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.u_sha.o_result g_integration.g_crypto_exec.g_contracts.cr_sha_dut
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.u_ghash.o_result g_integration.g_crypto_exec.g_contracts.cr_gh_gold
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.u_ghash.o_result g_integration.g_crypto_exec.g_contracts.cr_gh_dut
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.carry_delay_q g_integration.g_crypto_exec.g_contracts.cr_cl_gold
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.u_ghash.o_carry g_integration.g_crypto_exec.g_contracts.cr_cl_dut
+eng_l2: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[0].u_lane.o_result g_integration.g_engine.g_contracts.gl_gold[63:0]
+eng_l2: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[0].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_gold[95:64]
+eng_l2: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[0].u_lane.o_mask g_integration.g_engine.g_contracts.gl_gold[103:96]
+eng_l2: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[0].u_lane.o_result g_integration.g_engine.g_contracts.gl_dut[63:0]
+eng_l2: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[0].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_dut[95:64]
+eng_l2: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[0].u_lane.o_mask g_integration.g_engine.g_contracts.gl_dut[103:96]
+eng_l2: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[1].u_lane.o_result g_integration.g_engine.g_contracts.gl_gold[167:104]
+eng_l2: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[1].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_gold[199:168]
+eng_l2: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[1].u_lane.o_mask g_integration.g_engine.g_contracts.gl_gold[207:200]
+eng_l2: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[1].u_lane.o_result g_integration.g_engine.g_contracts.gl_dut[167:104]
+eng_l2: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[1].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_dut[199:168]
+eng_l2: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[1].u_lane.o_mask g_integration.g_engine.g_contracts.gl_dut[207:200]
+eng_l4: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[2].u_lane.o_result g_integration.g_engine.g_contracts.gl_gold[271:208]
+eng_l4: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[2].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_gold[303:272]
+eng_l4: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[2].u_lane.o_mask g_integration.g_engine.g_contracts.gl_gold[311:304]
+eng_l4: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[2].u_lane.o_result g_integration.g_engine.g_contracts.gl_dut[271:208]
+eng_l4: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[2].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_dut[303:272]
+eng_l4: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[2].u_lane.o_mask g_integration.g_engine.g_contracts.gl_dut[311:304]
+eng_l4: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[3].u_lane.o_result g_integration.g_engine.g_contracts.gl_gold[375:312]
+eng_l4: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[3].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_gold[407:376]
+eng_l4: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[3].u_lane.o_mask g_integration.g_engine.g_contracts.gl_gold[415:408]
+eng_l4: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[3].u_lane.o_result g_integration.g_engine.g_contracts.gl_dut[375:312]
+eng_l4: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[3].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_dut[407:376]
+eng_l4: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[3].u_lane.o_mask g_integration.g_engine.g_contracts.gl_dut[415:408]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[4].u_lane.o_result g_integration.g_engine.g_contracts.gl_gold[479:416]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[4].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_gold[511:480]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[4].u_lane.o_mask g_integration.g_engine.g_contracts.gl_gold[519:512]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[4].u_lane.o_result g_integration.g_engine.g_contracts.gl_dut[479:416]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[4].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_dut[511:480]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[4].u_lane.o_mask g_integration.g_engine.g_contracts.gl_dut[519:512]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[5].u_lane.o_result g_integration.g_engine.g_contracts.gl_gold[583:520]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[5].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_gold[615:584]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[5].u_lane.o_mask g_integration.g_engine.g_contracts.gl_gold[623:616]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[5].u_lane.o_result g_integration.g_engine.g_contracts.gl_dut[583:520]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[5].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_dut[615:584]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[5].u_lane.o_mask g_integration.g_engine.g_contracts.gl_dut[623:616]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[6].u_lane.o_result g_integration.g_engine.g_contracts.gl_gold[687:624]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[6].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_gold[719:688]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[6].u_lane.o_mask g_integration.g_engine.g_contracts.gl_gold[727:720]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[6].u_lane.o_result g_integration.g_engine.g_contracts.gl_dut[687:624]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[6].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_dut[719:688]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[6].u_lane.o_mask g_integration.g_engine.g_contracts.gl_dut[727:720]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[7].u_lane.o_result g_integration.g_engine.g_contracts.gl_gold[791:728]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[7].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_gold[823:792]
+eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[7].u_lane.o_mask g_integration.g_engine.g_contracts.gl_gold[831:824]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[7].u_lane.o_result g_integration.g_engine.g_contracts.gl_dut[791:728]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[7].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_dut[823:792]
+eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[7].u_lane.o_mask g_integration.g_engine.g_contracts.gl_dut[831:824]
 ~directed: prep -top vec_fp_lane_dead_ff_equiv_formal -flatten
 caller_example: prep -top vec_fp_exec_cover -flatten
 engine_example: prep -top vec_fp_engine_cover -flatten
@@ -234,6 +423,12 @@ caller_prove: opt -fast -keepdc -purge
 caller_prove: setattr -unset keep
 caller_prove: delete c:* t:$check %ci* %d
 caller_prove: opt_clean -purge
+exec_prove: memory_map -keepdc
+exec_prove: setattr -unset keep
+exec_prove: delete c:* t:$check %ci* %d
+exec_prove: opt -fast -keepdc -purge
+exec_prove: delete c:* t:$check %ci* %d
+exec_prove: opt_clean -purge
 directed: memory_map -keepdc
 directed: opt_clean
 # Prune unused mapped read and write logic before SBY builds the
@@ -243,8 +438,11 @@ select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 
 [files]
+vec_crypto_exec_lockstep.svh
+vec_engine_lockstep.svh
 vec_fp_exec_lockstep.svh
 vec_fp_lane_lockstep.svh
+vec_int_exec_lockstep.svh
 vec_fp_engine_cover.sv
 vec_fp_exec_cover.sv
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

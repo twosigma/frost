@@ -4124,10 +4124,24 @@ VLEN 512 retains the 2,760-second allowance for its earlier
 preserves undefined bits and removes unused logic before preparation.
 The repeat run reached all eight goals in 660.329 seconds. Yosys
 reported 8,579.88 MiB at elaboration and 2,591.96 MiB during preparation.
-The caller and engine proofs retain symbolic instructions, data and timing;
-the three full-engine equivalence proofs remain blocked because the frozen
-PR-1 `gold_vec_int_exec` predates the unsigned widening byte-index fix and
-diverges from production `vec_int_exec` on masked `vwmulsu.vv` at frame 45.
+The caller and engine proofs retain symbolic instructions, data and timing.
+The three full-engine proofs (`engine{128,256,512}_prove`, 2,400-second
+allowance) use compositional one-frame lockstep induction
+(`vec_engine_lockstep.svh`), keeping all `vec_engine` control, mutual
+exclusion, VRF routing, registered read data and group-ALU pipeline state
+machines concrete while abstracting unmodified `u_vrf` and the four
+independently proved child boundaries after exact input-port and launch
+precondition checks: `u_fp_exec` (`caller{128,256,512}_r1_prove`),
+`u_int_exec` (`int_exec{128,256,512}_prove`, 600-second allowance,
+`vec_int_exec_lockstep.svh`, discharging `u_mask` via
+`vec_mask_bit_equiv`), `u_crypto_exec` (`crypto_exec{128,256,512}_prove`,
+600-second allowance, `vec_crypto_exec_lockstep.svh`, discharging `u_aes`
+and `u_ghash`/`u_clmul` via `vec_aes_group_equiv` and
+`vec_ghash_karatsuba_equiv`), and `gen_lanes[*].u_lane`
+(`vec_int_lane_opt_equiv`). Both standalone executor proofs drive
+independent `i_rdata` before age 2 to prove registered VRF data is never
+sampled early. Unreachable compare-mask accumulator `mres_q` takes
+independent unconstrained inputs on gold and DUT.
 Standalone cover runs fill the widening slots, reset, then exercise
 signaling NaNs, a blocked narrow operation and a retry. The general lane
 also sees wide B. The induction tasks retain unrestricted input data.
