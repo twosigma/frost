@@ -1265,6 +1265,79 @@ async def pbmt_alias_control_entry(dut: Any) -> None:
             )
 
 
+class AliasWindowStoreError(AssertionError):
+    """A store through a leaf that names the DDR alias window reached DDR."""
+
+
+@cocotb.test(expect_error=AliasWindowStoreError)
+async def pbmt_alias_window_leaf_store_faults(dut: Any) -> None:
+    """Expect a failure while an NC leaf may name the DDR alias window itself.
+
+    PPN 0xC0000 is in the window, not in the physical map, so an S-mode store
+    through {NC, RW, PPN 0xC0000} must take a store access fault (cause 7, mtval
+    the VA) and leave DDR alone. Today it retires and issues a Device write to
+    0xC0000000. cpu_top has no alias decode: the SoC sends a transfer in the
+    window to DDR with bit 30 cleared, and the bench applies that here.
+    """
+    root, level1 = 0x80002000, 0x80003000
+    ddr, alias, va = 0x80000000, 0xC0000000, 0x200000
+    old, new = 0x1122334455667788, 0x0123456789ABCDEF
+    s = System(dut)
+
+    def word(address: int, value: int) -> None:
+        s.memory.update(enumerate(value.to_bytes(8, "little"), address))
+
+    word(root, ((level1 >> 12) << 10) | 1)
+    word(root + 8, ((0x40000000 >> 12) << 10) | 0xC7)
+    word(level1, 0xCF)  # Ordinary executable low memory for S-mode code.
+    word(level1 + 8, ((alias >> 12) << 10) | 0xC7 | (1 << 61))  # NC, RW
+    word(ddr, old)
+    boot = literal(2, 1 << 62) + [csr(0, 2, 0x30A)]  # menvcfg.PBMTE
+    boot += literal(2, (8 << 60) | (root >> 12))
+    boot += [csr(0, 2, 0x180), 0x12000073]  # satp, sfence.vma
+    boot += literal(2, 1 << 11) + [csr(0, 2, 0x300)]  # mstatus.MPP = S
+    boot += literal(2, 0x1200) + [csr(0, 2, 0x341), 0x30200073]  # mepc, mret
+    trap_program(s, boot)
+    body = literal(4, va) + literal(3, new)
+    store_pc = 0x1200 + 4 * len(body)
+    # sd, fence iorw,iorw, then report that the store retired.
+    body += [store(3, 4, 0, 3), 0x0FF0000F, store(3, 1, 0x28, 3), 0x0000006F]
+    s.program(body, 0x1200)
+    await s.reset()
+    for _ in range(20000):
+        await s.step()
+        if any(a in (0x40000020, 0x40000028) for _, a, _ in s.effects):
+            break
+    else:
+        raise AssertionError(f"No store result: {s.transactions[-12:]} {s.effects}")
+
+    effects = {address: value for _, address, value in s.effects}
+    traffic = [
+        (kind, address, size, cache)
+        for _, kind, address, size, cache, _ in s.transactions
+        if alias <= address < alias + 64
+    ]
+    if alias in effects:
+        word(ddr, effects[alias])  # The SoC's alias routing.
+    ddr_word = int.from_bytes(bytes(s.memory[ddr + i] for i in range(8)), "little")
+    dut._log.info(
+        "alias-window store: effects=%s traffic=%s DDR[%#x]=%#x",
+        {hex(a): hex(v) for a, v in effects.items()},
+        traffic,
+        ddr,
+        ddr_word,
+    )
+    if 0x40000028 in effects:
+        # No trap: exactly one doubleword Device write left for the window.
+        assert 0x40000010 not in effects, effects
+        assert traffic == [("write", alias, 3, 0)], traffic
+        assert ddr_word == new, hex(ddr_word)
+        raise AliasWindowStoreError(f"DDR[{ddr:#x}] {old:#x} -> {ddr_word:#x}")
+    assert (effects[0x40000010], effects[0x40000018]) == (7, store_pc), effects
+    assert effects[0x40000020] == va, effects
+    assert not traffic and ddr_word == old, (traffic, hex(ddr_word))
+
+
 async def _amo_mp_dma(
     dut: Any,
     size: int,

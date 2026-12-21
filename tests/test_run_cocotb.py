@@ -1507,7 +1507,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="pma_fault_test",
         description=(
-            "Physical-memory faults with exact instruction PCs, trap values and fault priority"
+            "Physical-memory faults with exact instruction PCs, trap values and fault "
+            "priority, and reserved device-window offsets that read zero and drop stores"
         ),
     ),
     "pma_fault_test_128g": CocotbRunConfig(
@@ -6289,7 +6290,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.integration.test_coherent_cpu_faults",
         hdl_toplevel_module="cpu_top",
         description="Coherent atomic faults, exactly-once IO loads and replayable NC memory "
-        "loads across interrupts and debug entry, parked-hart DMA service and reset.",
+        "loads across interrupts and debug entry, parked-hart DMA service and reset, and an "
+        "expected failure for a store through an NC leaf in the DDR alias window.",
         verilator_extra_args=(
             "--assert",
             "-GENABLE_COHERENCE=1",
@@ -8707,7 +8709,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ptw",
         description=(
             "Walk-cache hits, discards and Svvptc-permitted page-table changes "
-            "against a reference Sv39 walk, including endpoint PTEs, Svnapot and Svpbmt encodings"
+            "against a reference Sv39 walk, including endpoint PTEs, Svnapot and Svpbmt "
+            "encodings; NC and IO leaves in the DDR alias window are expected failures"
         ),
     ),
     "l2tlb": CocotbRunConfig(
