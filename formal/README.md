@@ -2215,17 +2215,31 @@ The untied task deliberately violates that input contract. The tied
 The two original fetch error BMCs retain their free inputs. The base trace
 moves backward from offset 28 to offset 0 of the same line. The IMMU in
 `if_stage` supplies the PC offset and the following aligned word, including
-across a page boundary. This rules out that pair. The direct trace changes
-the PC without acceptance or replay consumption. The provider treats that
-as a retarget even with `i_retarget` low. Keeping the physical line fixed
-does not preserve the old request's fault.
+across a page boundary. This rules out that pair.
+
+In `fetch_accepted_fetch_error_ownership_direct_bmc`, the step-11 failure
+follows a PC change after an unaccepted fetch with `i_retarget` and
+`i_fetch_replay_consume` low. The provider sets `retarget_now` and expires
+the borrowed fault. The checker expects it to persist because the physical
+line matches. This PC change violates the caller's contract. While the
+selected cached provider has no valid window, `fetch_pc_decoupled` holds
+the PC or signals a redirect alongside the changed PC. The decoupled
+front end ties replay consumption low.
+
+The registered `fetch_accepted_fetch_error_ownership_direct_cover` reaches
+`c_prefetch_retry` at step 15. The xRET target borrows the opposite fill
+engine. Its fault survives the unrelated prefetch reply. After a redirect
+away and back to the same physical line, a fresh read succeeds. The
+`held` flag tracks a stable, line-aligned PC separately on each visit
+without constraining the inputs. This is one witness in the bounded
+provider model. Its `aligned_demand` requires `i_need_word1` at the start
+of a line, while `if_stage` can assert it only at the last word.
 
 The `fetch_window_*` companions apply the same IMMU wiring as
-`FETCH_PAIR_PROOF` and leave PC changes free. On an unrelated clean return
-they check expiry across a retarget and retention during a held request.
-The direct cover requires both a PC change that expires the fault and a
-held xRET borrow followed by a fresh retry. The original direct cover in
-CI still includes the held-request witness.
+`FETCH_PAIR_PROOF` and leave PC changes free. The direct monitor checks
+expiry on a retarget before or during the unrelated clean return and
+retention during a held request. `fetch_window_direct_cover` requires
+both `c_moved_pc_expires` and `c_prefetch_retry`.
 
 In the directed pending zero-store history (`HISTORY=6`), the full
 lower-sector grant replaces a dirty victim in the one-way L1D. All three
