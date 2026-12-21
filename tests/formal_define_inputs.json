@@ -1918,6 +1918,8 @@
   "vec_head_mmu:uncached_seg_irq_bmc": ["design 0 read 3: read -formal -DVEC_HEAD_MMU_UNCACHED_PROOF -DVEC_HEAD_MMU_UNCACHED_SEG_PROOF -DVEC_HEAD_MMU_UNCACHED_IRQ_PROOF -sv vec_head_mmu.sv"],
   "vec_head_mmu_pm:pm_span_bmc": [],
   "vec_head_mmu_pm:pm_span_cover": [],
+  "vec_head_mmu_pm:pm_unaligned_fault_bmc": ["design 0 read 4: read -formal -sv -DPM_UNALIGNED_FAULT vec_head_mmu_pm_formal.sv"],
+  "vec_head_mmu_pm:pm_unaligned_fault_cover": ["design 0 read 4: read -formal -sv -DPM_UNALIGNED_FAULT vec_head_mmu_pm_formal.sv"],
   "vec_head_prepare:bounds_cover_v128": ["design 0 read 2: read -formal -DVEC_HEAD_MMU_BOUNDS_PROOF -sv vec_head_mmu.sv"],
   "vec_head_prepare:bounds_cover_v256": ["design 0 read 2: read -formal -DVEC_HEAD_MMU_BOUNDS_PROOF -sv vec_head_mmu.sv"],
   "vec_head_prepare:bounds_cover_v512": ["design 0 read 2: read -formal -DVEC_HEAD_MMU_BOUNDS_PROOF -sv vec_head_mmu.sv"],

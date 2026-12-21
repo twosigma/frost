@@ -2338,7 +2338,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 270
-            pytest_filter: "(vec_head_mmu and not (index_ or uncached_ or reuse_ or page_reuse or lemma_ or run_hold or mutations)) or (vec_head_mmu_index_ and not lemma) or (vec_head_mmu and (reuse_ or page_reuse or lemma_ or run_hold))"
+            pytest_filter: "(vec_head_mmu and not (index_ or uncached_ or reuse_ or page_reuse or lemma_ or run_hold or mutations or vec_head_mmu_pm_pm_unaligned_fault_)) or (vec_head_mmu_index_ and not lemma) or (vec_head_mmu and (reuse_ or page_reuse or lemma_ or run_hold))"
           - shard: Payload twin and retire
             memory_index: 71
             workers: 1
@@ -2628,7 +2628,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 305
-            pytest_filter: "((csr_file_vector_bmc or csr_file_vector_rmw_prove or csr_file_vector_presat_bmc)) or (test_formal[vec_unit_csr_memory_csr_memory_bmc] or test_formal[vec_int_exec_mask_bmc] or vec_dot_lane_ or vec_dot_exec_)"
+            pytest_filter: "((csr_file_vector_bmc or csr_file_vector_rmw_prove or csr_file_vector_presat_bmc)) or (test_formal[vec_unit_csr_memory_csr_memory_bmc] or test_formal[vec_int_exec_mask_bmc] or vec_dot_lane_ or vec_dot_exec_ or vec_head_mmu_pm_pm_unaligned_fault_)"
           - shard: Store boundary 1c
             memory_index: 18
             workers: 1
