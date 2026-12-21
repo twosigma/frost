@@ -89,6 +89,11 @@ L1D_HOME_ZERO_LEMMAS = (
 # those files and document the budgets and depths in formal/README.md.
 # CI reuse reads each registry assignment without importing this module.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("coherence_l1d_return", "prove"): 180,
+    ("coherence_l1d_return", "prove_serial"): 180,
+    ("coherence_l1d_return", "consumer_prove"): 180,
+    ("coherence_l1d_return", "cover"): 600,
+    ("coherence_l1d_return", "cover_serial"): 600,
     ("sdp_dist_ram", "prove"): 60,
     ("sdp_dist_ram", "cover"): 60,
     ("sdp_dist_ram", "ram_min_prove"): 60,
@@ -1089,6 +1094,11 @@ LOCAL_FORMAL_TARGETS.extend(
 # Registry of formal verification targets.
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
+    FormalTarget(
+        "coherence_l1d_return.sby",
+        "L1D read returns with arbitrary reset payloads and qualified router and load queue uses",
+        tasks=("prove", "prove_serial", "cover", "cover_serial", "consumer_prove"),
+    ),
     FormalTarget(
         "coherence_l1d_local_overlap.sby",
         "L1D write completion and owner handoff with arbitrary update readiness",
@@ -8304,6 +8314,12 @@ SBY_TASKS = [
         "Reach SQ pass-through, an empty buffer and drains at both the four- and five-cycle deadlines",
     ),
     ("prove", "Prove safety assertions without a depth bound"),
+    ("prove_serial", "Prove L1D return capture and hold with serial writes."),
+    ("cover_serial", "Witness L1D returns and serial write retirement."),
+    (
+        "consumer_prove",
+        "Check router and load queue response effects for arbitrary idle payloads.",
+    ),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
     (
@@ -11493,6 +11509,13 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "coherence_l1d_return": [
+            "prove",
+            "prove_serial",
+            "cover",
+            "cover_serial",
+            "consumer_prove",
+        ],
         "coherence_l1d_local_overlap": [
             "prove",
             "cover",
@@ -11933,6 +11956,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for node in selected_by_shard["Load queue"]
         ), task
     for target_name, owner in (
+        ("coherence_l1d_return", "Coherence L1D 4b"),
         ("coherence_l1d_local_overlap", "Coherence L1D stream proofs"),
         ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
         ("rob_wrap", "Tomasulo and ROB 2"),
@@ -23182,6 +23206,46 @@ def test_local_sector_lemma_models_match() -> None:
             altered[side].setdefault(section, []).append(line)
             with pytest.raises(AssertionError):
                 validate(*altered)
+
+
+def test_coherence_l1d_return_models() -> None:
+    """Keep both schedules on the same DUT and free only the two reset arms."""
+    target = "coherence_l1d_return"
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / f"{target}.sby")
+    for task in source.tasks:
+        cfg = source.task(task)
+        script = cfg.sections(directory)["[script]"]
+        assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
+        assert not any(line.startswith(("chformal ", "delete ")) for line in script)
+        edits = [
+            line
+            for line in script
+            if line.startswith(("connect ", "cutpoint ", "rename "))
+        ]
+        if task == "consumer_prove":
+            assert edits == [
+                "cutpoint t:$dff t:$dffe t:$adff t:$adffe t:$sdff t:$sdffe t:$ff"
+            ]
+            assert "select -assert-none t:*ff* t:*FF* t:*latch*" in script
+            assert "select -assert-count 14 t:$check r:FLAVOR=assert %i" in script
+            continue
+        witness = task.startswith("cover")
+        overlap = not task.endswith("_serial")
+        assert cfg.options["depth"] == ("48" if witness else "4")
+        assert [word for word in script[0].split() if word.startswith("-G")] == [
+            f"-GOVERLAP={int(overlap)}",
+            f"-GWITNESS={int(witness)}",
+        ]
+        assert "../hw/rtl/lib/cache/coherence_l1d.sv" in cfg.files.values()
+        assert edits == [
+            "rename -enumerate -pattern return_data_% @data_reset",
+            "rename -enumerate -pattern return_error_% @error_reset",
+            r"connect -port return_data_0 \B \reset_data",
+            r"connect -port return_error_0 \B \reset_error",
+        ]
+        flavor = "cover" if witness else "assert"
+        assert f"select -assert-count 19 t:$check r:FLAVOR={flavor} %i" in script
 
 
 @pytest.mark.parametrize("geometry,suffix", [("multi", ""), ("ways", "_four_way")])
