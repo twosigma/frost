@@ -1326,7 +1326,9 @@ lookup during write retirement, same-set blocking, reset on the commit edge
 and exactly one response per surviving read while C and U are delayed.
 
 The local `coherence_l1d_overlap_races` bench uses four endpoints and
-`WRITE_OVERLAP=1`. It checks load ordering across a store, dirty probe replies
+`WRITE_OVERLAP=1`. For hits and misses, a store push at `Update` or in the
+first `UpdateWait` cycle must block the read launch. A push at commit
+comes too late to cancel it. The bench also checks dirty probe replies
 at three write stages, grant errors and write-back credit, hit-port and
 `cbo.zero` interlocks, and reset during a read or store handoff. Run it with
 `./scripts/frost.py cocotb coherence_l1d_overlap_races`.
