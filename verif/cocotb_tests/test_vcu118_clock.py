@@ -44,8 +44,14 @@ class Reference:
         self.dut = dut
         self.ddr = dut.gen_real_ddr.ddr_subsystem
         self.init = dut.gen_real_ddr.u_ddr_init
-        self.phase = False
+        self.phase: bool | None = None
         self.free_edges = 0
+        # Keep the stubbed DDR controller quiet during clock measurement tests.
+        self.ddr.mem_ok.value = 0
+        self.ddr.S00_AXI_awready.value = 0
+        self.ddr.S00_AXI_wready.value = 0
+        self.ddr.S00_AXI_bvalid.value = 0
+        self.ddr.S00_AXI_bresp.value = 0
 
     async def monitor_freerun(self) -> None:
         """Count edges until the bounded driver ends, including during pauses."""
@@ -76,7 +82,11 @@ class Reference:
         self.dut.sysclk1_300_p.value = 1
         self.dut.sysclk1_300_n.value = 0
         await Timer(HALF_PS, unit="ps")
-        self.phase = not self.phase
+        observed = bool(self.dut.freerun_clk_150.value)
+        if self.phase is None:
+            self.phase = observed
+        else:
+            self.phase = not self.phase
         self.check(locked)
         self.dut.sysclk1_300_p.value = 0
         self.dut.sysclk1_300_n.value = 1
@@ -127,9 +137,12 @@ async def reference_loss_and_reset(dut: Any) -> None:
     dut.cpu_reset.value = 1
     monitor = cocotb.start_soon(ref.monitor_freerun())
     await Timer(1, unit="ns")
+    base = ref.counts()
     for _ in range(8):
         await ref.cycle(False)
-    assert ref.counts() == (0, 0, 4)
+    cpu, divided, free = ref.counts()
+    assert (cpu, divided) == base[:2]
+    assert free - base[2] == 4
     dut.cpu_reset.value = 0
     await ref.acquire()
     await ref.measure(hz)

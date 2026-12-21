@@ -145,6 +145,14 @@ async def bootstrap_and_traffic(dut: Any) -> None:
     management = Clock(clk.o_clk_div4, DIV_NS, "ns", impl="gpi", set_action=Immediate)
     management.start(start_high=False)
     await ClockCycles(clk.o_clk_div4, 6)
+    # Synchronously clear vcu118_sgmii_link.o_ready and flush u_loop_125_sync
+    # after u_ctrl_div4_sync settles so time-0 --x-initial-edge cannot leave
+    # randomized PCS state latched while rst_125_out was low before Port init.
+    for _ in range(2):
+        await Timer(1, unit="ns")
+        p.clk125_out.value = 1
+        await Timer(1, unit="ns")
+        p.clk125_out.value = 0
     await FallingEdge(clk.o_clk_div4)
     assert not dut.o_phy_rst_n.value and p.reset.value
     resets: list[tuple[int, int]] = []
