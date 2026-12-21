@@ -57,19 +57,30 @@ always_ff @(posedge i_clk)
         p_env_array_idle_relation :
         assert (
             (hart.array.phase_q == 0 || hart.array.phase_q == 1 ||
-             hart.array.phase_q == 5) && !hart.array_valid);
+             hart.array.phase_q == 5) && !hart.array_valid && !hart.next_lookup);
       if (hart.phase_q == L1dLookupWait && !hart.prefetch_fast &&
           !(hart.o_fatal && hart.operation_q == L1dAtomicWriteOp))
-        p_env_array_lookup_relation : assert (hart.array.phase_q >= 2 && hart.array.phase_q <= 4);
+        p_env_array_lookup_relation :
+        assert (hart.array.phase_q >= 2 && hart.array.phase_q <= 4 && !hart.next_lookup);
       if (hart.phase_q == L1dUpdateWait)
         p_env_array_update_relation :
-        assert ((hart.array.phase_q == 1 || hart.array.phase_q == 5) && !hart.array_valid);
+        assert ((hart.next_grant_q ? hart.array.phase_q == 2 :
+            (hart.array.phase_q == 1 || hart.array.phase_q == 5)) &&
+            !hart.array_valid &&
+            (!hart.Overlap || hart.operation_q == L1dMaintOp || hart.update_done ||
+             (hart.array.phase_q == 1 && !hart.update_ready)) &&
+            (!hart.next_lookup ||
+             (hart.update_done &&
+              $onehot(
+            {hart.next_grant_q, hart.next_store_q, hart.next_read_q}
+        ))));
       if (hart.phase_q == L1dFreeze || hart.phase_q == L1dUpdate ||
           hart.phase_q == L1dLocalCheck || hart.phase_q == L1dLocalReadReady ||
           hart.phase_q == L1dLocalWaitWrite || hart.phase_q == L1dLocalMerge ||
           hart.phase_q == L1dLocalFail || hart.phase_q == L1dLocalRelease ||
           hart.phase_q == L1dProbeAbsorb)
-        p_env_array_local_relation : assert (hart.array.phase_q == 1 && !hart.array_valid);
+        p_env_array_local_relation :
+        assert (hart.array.phase_q == 1 && !hart.array_valid && !hart.next_lookup);
     end
   end
 

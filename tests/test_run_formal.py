@@ -21696,14 +21696,29 @@ def test_l1d_home_composition_contract() -> None:
     core_read = next(
         line for line in scripts["prove"] if line.startswith("read_slang ")
     )
+    owned_read = core_read.replace(
+        "-DL1D_HOME_PROOF",
+        "-DL1D_HOME_PROOF -DGRANT_LINE_OWNED_PROOF -DGRANT_LINE_RECORDS_PROOF",
+    )
+    pair_read = core_read.replace(
+        "-DL1D_HOME_PROOF", "-DL1D_HOME_PROOF -DGRANT_LINE_RECORDS_PROOF"
+    )
     lookup_read = core_read.replace(
         "-DL1D_HOME_PROOF", "-DL1D_HOME_PROOF -DL1D_HOME_ZERO_AUX"
     )
     lookup_tasks = {"store_lookup_prove", *L1D_HOME_ZERO_LEMMAS}
     for task, script in scripts.items():
-        assert next(line for line in script if line.startswith("read_slang ")) == (
-            lookup_read if task in lookup_tasks else core_read
-        )
+        expected_read = core_read
+        if task == "owned_prove":
+            expected_read = owned_read
+        elif task == "store_pair_prove":
+            expected_read = pair_read
+        elif task in lookup_tasks:
+            expected_read = lookup_read
+        assert (
+            next(line for line in script if line.startswith("read_slang "))
+            == expected_read
+        ), task
     assert scripts["prove"].index("setattr -set keep 1 c:*p_valid_select") < scripts[
         "prove"
     ].index("prep -flatten -top coherence_l1d_home_formal")
@@ -21712,13 +21727,23 @@ def test_l1d_home_composition_contract() -> None:
         for task, script in scripts.items()
     }
     assert conversions["env_prove"] == []
-    assert len(conversions["owned_prove"]) == 1
-    assert conversions["prove"][0:1] == conversions["owned_prove"]
-    assert conversions["metadata_prove"] == conversions["owned_prove"]
-    assert len(conversions["routing_prove"]) == 5
-    assert conversions["match_prove"] == conversions["routing_prove"]
+    assert conversions["metadata_prove"] == conversions["prove"][0:1]
+    assert conversions["request_prove"] == conversions["prove"][0:1]
+    assert conversions["routing_prove"] == [
+        conversions["prove"][0],
+        "chformal -assert2assume c:hart.p_owned_phase",
+        conversions["prove"][3],
+        conversions["prove"][4],
+    ]
+    assert conversions["owned_prove"] == [
+        conversions["prove"][0],
+        conversions["prove"][4],
+        "chformal -assert2assume c:gen_sc_endpoint*.p_route_grant_class c:gen_route_return*.p_route_captured_class",
+    ]
+    assert len(conversions["match_prove"]) == 5
+    assert conversions["match_prove"] == conversions["prove"][:5]
     assert conversions["probe_prove"] == [
-        *conversions["routing_prove"],
+        *conversions["match_prove"],
         "chformal -assert2assume @routing_checks",
     ]
     for task in (*L1D_HOME_PARTITIONS, *L1D_HOME_ZERO_LEMMAS):
@@ -21730,7 +21755,6 @@ def test_l1d_home_composition_contract() -> None:
         if task == "store_lookup_prove":
             expected.append("chformal -assert2assume @lookup_facts")
         assert conversions[task] == [*expected, "chformal -assert2assume @prior_checks"]
-    assert conversions["request_prove"] == conversions["prove"][:2]
     # The hit-path request stage proves its read-slot facts from the joint
     # stage's own premises; the joint stage assumes them before its targets.
     assert conversions["path_prove"] == [conversions["prove"][i] for i in (0, 1, 3, 4)]
@@ -21756,8 +21780,34 @@ def test_l1d_home_composition_contract() -> None:
         for line in scripts["owned_prove"]
         if line.startswith("chformal -assert -remove")
     )
-    assert set(conversions["prove"][1].split()[2:]) == {
-        token for token in owned.split() if token.startswith("c:")
+    owned_tokens = {token for token in owned.split() if token.startswith("c:")}
+    assert set(conversions["prove"][1].split()[2:]).issubset(owned_tokens)
+    # Downstream tasks still consume only the original 50 ownership facts.
+    assert owned_tokens - set(conversions["prove"][1].split()[2:]) == {
+        "c:hart.p_read_array_*",
+        "c:hart.p_read_path_*",
+        "c:hart.p_snap_active_sticky",
+        *(f"c:hart.p_snap_store_buf_{n}" for n in (0, 1, 2, 4)),
+        "c:hart.p_snap_line_class",
+        "c:hart.p_snap_ep_meta_0",
+        "c:hart.p_snap_ep_meta_3",
+        "c:hart.p_snap_line_cache",
+        "c:hart.p_snap_line_last_scalar",
+        "c:hart.p_snap_line_twin_pending",
+        "c:hart.p_snap_line_acquire_zero",
+        "c:hart.p_snap_line_acquire_pair",
+        "c:hart.p_snap_line_upper",
+        "c:hart.p_snap_line_shape",
+        "c:hart.p_snap_line_look",
+        "c:hart.p_snap_line_look_twin",
+        "c:hart.p_snap_line_lower",
+        "c:hart.p_snap_line_twin",
+        *(f"c:hart.p_snap_store_distinct_{n}" for n in (0, 1, 2, 3, 4, 5, 7)),
+        *(f"c:hart.p_snap_local_cons_{n}" for n in range(3)),
+        "c:hart.p_gl_freeze_op",
+        "c:hart.*p_gl_pair_*",
+        "c:hart.p_gl_amo_latched_kind",
+        "c:hart.p_gl_read_acquire_atomic_kind",
     }
     metadata = next(
         line
@@ -21775,8 +21825,11 @@ def test_l1d_home_composition_contract() -> None:
         if line.startswith("chformal -assert -remove")
     )
     assert set(conversions["prove"][4].split()[2:]) == {
-        token for token in requests.split() if token.startswith("c:")
+        token
+        for token in requests.split()
+        if token.startswith("c:") and token != "c:hart.p_owned_phase"
     }
+    assert "c:hart.p_owned_phase" in requests
     for conversion in conversions["prove"]:
         assert "p_snap_" not in conversion
         for target in (
@@ -21805,8 +21858,8 @@ def test_l1d_home_composition_contract() -> None:
     for task, count in (
         ("env_prove", 22),
         ("metadata_prove", 18),
-        ("owned_prove", 50),
-        ("request_prove", 31),
+        ("owned_prove", 91),
+        ("request_prove", 32),
         ("path_prove", 32),
         ("routing_prove", 106),
         ("match_prove", 1),
@@ -21815,6 +21868,15 @@ def test_l1d_home_composition_contract() -> None:
         assert (
             f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in scripts[task]
         )
+    assert (
+        "select -assert-count 3 c:hart.*p_gl_pair_* t:$check %i r:FLAVOR=assert %i"
+        in scripts["owned_prove"]
+    )
+    assert (
+        "select -assert-count 2 c:hart.p_read_path_* t:$check %i r:FLAVOR=assert %i"
+        in scripts["owned_prove"]
+    )
+    assert "select -assert-count 1 @pair_aux" in scripts["store_pair_prove"]
     for task in (
         "routing_prove",
         "match_prove",
@@ -21823,10 +21885,11 @@ def test_l1d_home_composition_contract() -> None:
         *L1D_HOME_ZERO_LEMMAS,
     ):
         assert "depth 3" in configs[task]["[options]"]
-        assert (
-            "select -assert-count 327 t:$check r:FLAVOR=assert %i @lookup_facts %d"
-            in scripts[task]
-        )
+        if task != "routing_prove":
+            assert (
+                "select -assert-count 327 t:$check r:FLAVOR=assert %i @lookup_facts %d @pair_aux %d"
+                in scripts[task]
+            )
         assert "select -assert-count 106 @routing_checks" in scripts[task]
         assert "select -assert-count 1 @match_check" in scripts[task]
         assert "select -assert-count 16 @probe_checks" in scripts[task]
@@ -21849,10 +21912,15 @@ def test_l1d_home_composition_contract() -> None:
     for task, count in L1D_HOME_PARTITIONS.items():
         script = scripts[task]
         group = "proof" if task == "prove" else task.removesuffix("_prove")
-        assert f"select -set goals @{group}_checks" in script
+        if task == "store_pair_prove":
+            assert "select -set goals @store_pair_checks @pair_aux %u" in script
+            assert "select -assert-count 7 t:$assert" in script
+        else:
+            assert f"select -set goals @{group}_checks" in script
+            assert f"select -assert-count {count} t:$assert" in script
         assert f"select -assert-count {count} @{group}_checks" in script
         assert (
-            f"select -assert-count {total} t:$check r:FLAVOR=assert %i @lookup_facts %d"
+            f"select -assert-count {total} t:$check r:FLAVOR=assert %i @lookup_facts %d @pair_aux %d"
             in script
         )
         timeout = formal_task_timeout_s("coherence_l1d_home", task)
@@ -22133,18 +22201,25 @@ def test_l1d_link_composition_contract() -> None:
             + (("channel",) if depth > 1 else ())
             + (("wcontrol",) if depth == 3 else ())
         }
-        assert (
-            len(
-                {
-                    next(line for line in script if line.startswith("read_slang "))
-                    for script in scripts.values()
-                }
-            )
-            == 1
+        base_read = next(
+            line for line in scripts["env"] if line.startswith("read_slang ")
         )
-        for script in scripts.values():
+        owned_read = base_read.replace(
+            "-DL1D_HOME_PROOF",
+            "-DL1D_HOME_PROOF -DGRANT_LINE_OWNED_PROOF -DGRANT_LINE_RECORDS_PROOF",
+        )
+        proof_read = base_read.replace(
+            "-DL1D_HOME_PROOF", "-DL1D_HOME_PROOF -DGRANT_LINE_RECORDS_PROOF"
+        )
+        for stage, script in scripts.items():
             assert "select -assert-count 23 t:$check r:FLAVOR=assume %i" in script
             read = next(line for line in script if line.startswith("read_slang "))
+            expected_read = base_read
+            if stage == "owned":
+                expected_read = owned_read
+            elif stage == "":
+                expected_read = proof_read
+            assert read == expected_read, (depth, stage)
             assert f"-GLINK_STAGES={depth}" in read and "-DL1D_HOME_PROOF" in read
             assert not any(
                 line.startswith(("connect ", "cutpoint ", "delete -input"))
@@ -22169,8 +22244,13 @@ def test_l1d_link_composition_contract() -> None:
             )
         assert "chformal -assume -remove" in scripts["ring"]
         assert "select -assert-count 0 t:$check r:FLAVOR=assume %i" in scripts["ring"]
-        assert len(conversions["owned"]) == 1
-        assert conversions["metadata"] == conversions["owned"]
+        assert conversions["metadata"] == conversions[""][:1]
+        assert conversions["request"] == conversions[""][:1]
+        assert conversions["owned"] == [
+            conversions[""][0],
+            conversions[""][3],
+            "chformal -assert2assume c:gen_sc_endpoint*.p_route_grant_class c:gen_route_return*.p_route_captured_class",
+        ]
         assert len(conversions[""]) == 10
         assert conversions["phase"] == [conversions[""][1], conversions[""][6]]
         assert conversions["classes"] == conversions[""][1:5]
@@ -22325,11 +22405,17 @@ def test_l1d_link_composition_contract() -> None:
         assert conversions[""][5] == (
             "chformal -assert2assume c:p_route_put_selection_ready c:p_route_put_selection_history"
         )
+        routing_premises = [
+            conversions[""][0],
+            "chformal -assert2assume c:hart.p_owned_phase",
+            conversions[""][2],
+            conversions[""][3],
+        ]
         if depth == 1:
-            assert conversions["routing"] == conversions[""][:4]
+            assert conversions["routing"] == routing_premises
         else:
-            assert conversions["channel"] == conversions[""][:4]
-            assert conversions["routing"][:4] == conversions[""][:4]
+            assert conversions["channel"] == routing_premises
+            assert conversions["routing"][:4] == routing_premises
             assert len(conversions["routing"]) == 5
             selected = next(
                 line
@@ -22357,9 +22443,42 @@ def test_l1d_link_composition_contract() -> None:
                     "c:gen_route_links.gen_endpoint*.gen_completion_key.*",
                 }
             )
-        assert conversions[""][:1] == conversions["owned"]
-        assert conversions["request"] == conversions[""][:2]
-        for stage, index in (("owned", 1), ("metadata", 2), ("request", 3)):
+        owned_removal = next(
+            line
+            for line in scripts["owned"]
+            if line.startswith("chformal -assert -remove")
+        )
+        owned_tokens = {
+            token for token in owned_removal.split() if token.startswith("c:")
+        }
+        assert set(conversions[""][1].split()[2:]).issubset(owned_tokens)
+        assert owned_tokens - set(conversions[""][1].split()[2:]) == {
+            "c:hart.p_read_array_*",
+            "c:hart.p_read_path_*",
+            "c:hart.p_snap_active_sticky",
+            *(f"c:hart.p_snap_store_buf_{n}" for n in (0, 1, 2, 4)),
+            "c:hart.p_snap_line_class",
+            "c:hart.p_snap_ep_meta_0",
+            "c:hart.p_snap_ep_meta_3",
+            "c:hart.p_snap_line_cache",
+            "c:hart.p_snap_line_last_scalar",
+            "c:hart.p_snap_line_twin_pending",
+            "c:hart.p_snap_line_acquire_zero",
+            "c:hart.p_snap_line_acquire_pair",
+            "c:hart.p_snap_line_upper",
+            "c:hart.p_snap_line_shape",
+            "c:hart.p_snap_line_look",
+            "c:hart.p_snap_line_look_twin",
+            "c:hart.p_snap_line_lower",
+            "c:hart.p_snap_line_twin",
+            *(f"c:hart.p_snap_store_distinct_{n}" for n in (0, 1, 2, 3, 4, 5, 7)),
+            *(f"c:hart.p_snap_local_cons_{n}" for n in range(3)),
+            "c:hart.p_gl_freeze_op",
+            "c:hart.*p_gl_pair_*",
+            "c:hart.p_gl_amo_latched_kind",
+            "c:hart.p_gl_read_acquire_atomic_kind",
+        }
+        for stage, index in (("metadata", 2), ("request", 3)):
             removal = next(
                 line
                 for line in scripts[stage]
@@ -22368,6 +22487,8 @@ def test_l1d_link_composition_contract() -> None:
             expected = {token for token in removal.split() if token.startswith("c:")}
             if stage == "metadata":
                 expected.remove("c:p_route_probe_format")
+            elif stage == "request":
+                expected.remove("c:hart.p_owned_phase")
             assert set(conversions[""][index].split()[2:]) == expected
         # Acquisition metadata is established with the queue snapshots first.
         assert "c:p_route_owner_meta" in conversions[""][9]
@@ -22382,8 +22503,12 @@ def test_l1d_link_composition_contract() -> None:
         assert (
             "select -assert-min 300 t:$check r:FLAVOR=assert %i" in scripts["routing"]
         )
-        assert "select -assert-min 91 t:$check r:FLAVOR=assert %i" in scripts[""]
-        joint_count = {1: 91, 2: 99, 3: 107}[depth]
+        assert "select -assert-min 92 t:$check r:FLAVOR=assert %i" in scripts[""]
+        assert (
+            "select -assert-count 1 c:hart.p_gl_next_read_clear "
+            "t:$check %i r:FLAVOR=assert %i" in scripts[""]
+        )
+        joint_count = {1: 92, 2: 100, 3: 108}[depth]
         assert (
             f"select -assert-count {joint_count} t:$check r:FLAVOR=assert %i"
             in scripts[""]
@@ -22419,13 +22544,21 @@ def test_l1d_link_composition_contract() -> None:
             ("probe", 21 + 4 * depth),
             ("metadata", 19 + 2 * depth),
             ("ring", 2 + 2 * depth),
-            ("owned", 50),
-            ("request", 31),
+            ("owned", 91),
+            ("request", 32),
         ):
             assert (
                 f"select -assert-count {count} t:$check r:FLAVOR=assert %i"
                 in scripts[stage]
             )
+        assert (
+            "select -assert-count 3 c:hart.*p_gl_pair_* "
+            "t:$check %i r:FLAVOR=assert %i" in scripts["owned"]
+        )
+        assert (
+            "select -assert-count 2 c:hart.p_read_path_* "
+            "t:$check %i r:FLAVOR=assert %i" in scripts["owned"]
+        )
         if depth == 1:
             one_stage_guards = {
                 "routing": (

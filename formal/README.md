@@ -1068,15 +1068,27 @@ input contracts become assertions. Each stage consumes only earlier results:
 
 - `env_prove` (4 steps) checks those four contracts, five supporting facts and
   thirteen array/controller phase, countdown, response-valid and probe-mask
-  facts. These twenty-two assertions are proved without consuming any other stage.
+  facts (including the overlapped grant's array lookup and completion token in
+  `UpdateWait`). These twenty-two assertions are proved without consuming any
+  other stage.
 - `metadata_prove` (4 steps) checks 18 packet and controller facts using the
   home results and the established input contracts. For a selected PutM,
   `p_sc_put_busy_exact` checks the live sector matches and the issued subset
   that masks W against direct comparisons.
-- `owned_prove` (8 steps) rechecks the 50 read/local ownership facts under that
-  same environment, without standalone L1D home premises.
-- `request_prove` (4 steps) uses the ownership result to check 31 request
-  identities and opcode classifications.
+- `request_prove` (4 steps) uses only the home results and input contracts to
+  check the 31 request identities and opcode classifications alongside the
+  one-hot endpoint phase check (`hart.p_owned_phase`, 32 assertions total).
+- `routing_prove` (3 steps) checks 106 assertions for D/C arbitration, DMA
+  packet routing, home completion ownership and return routing to each L1D
+  endpoint, including the grant-class assertions, using only the home results,
+  input contracts, metadata, request facts and `hart.p_owned_phase`.
+- `owned_prove` (8 steps, batched with a fresh solver) checks the 50 original
+  read/local ownership facts alongside 41 local helper assertions (the six
+  array/hit-path checks, 30 store/endpoint/atomic facts, three pair-record
+  helpers and two read-kind helpers), assuming the home results, input
+  contracts, request facts and proved grant classes (`p_route_grant_class` and
+  `p_route_captured_class`). Only the original 50 ownership facts pass to later
+  stages.
 - `path_prove` (3 steps) proves the 32 hit-path request facts of
   `coherence_l1d_path_facts.svh`, `p_route_path_request` and the eight
   read-kind bounds among them, from the joint stage's own premises: the home
@@ -1084,19 +1096,17 @@ input contracts become assertions. Each stage consumes only earlier results:
   A load whose hit-path offer is refused stays requested while a non-read
   lookup waits; without these facts the joint stage's three-step induction
   fails on `p_route_path_request`, as the link stages' did at four steps.
-- `routing_prove` (3 steps) checks 106 assertions for D/C arbitration, DMA
-  packet routing, home completion ownership and return routing to each L1D
-  endpoint. It uses the original joint premises, including the read-slot facts.
 - `match_prove` (3 steps) independently checks that the registered read/store
-  sector match tracks the store ring under those same premises.
+  sector match tracks the store ring under the original joint premises.
 - `probe_prove` (3 steps) uses the routing result to check 16 probe and reply
   packet, ownership and controller facts.
 - Eleven three-step proofs use these results to check the other 204 assertions.
   `prove` checks the sixteen home premises and the nine hit-path request and
   read-kind assertions. The other tasks cover the store ring, store-pair
-  ownership, store-record shape, store lookup and acquisition, grant and twin
-  installation, look-ahead samples, PutM ownership, writeback, array state and
-  controller state.
+  ownership (batched with the local `p_gl_next_read_clear` handoff helper, 7
+  assertions total), store-record shape, store lookup and acquisition, grant
+  and twin installation, look-ahead samples, PutM ownership, writeback, array
+  state and controller state.
 - `store_zero_shape_prove` checks the record fields needed by a GetMZero
   acquisition. Eight `store_zero_conflict_*_prove` tasks check the upper-sector
   conflict condition, one for each possible selected store record. All nine
@@ -1239,9 +1249,10 @@ separate one-step `ring_prove` at each link depth proves these choices equal the
 original modulo arithmetic for every encoding, including unused heads, with zero
 assumptions. This changes only observer arithmetic.
 
-At each link depth, matched environment, metadata, ownership, request and
-routing stages precede the joint proof. They read the same source and
-parameters. Their induction depths are 4, 4, 8, 4 and 4 respectively. A separate
+At each link depth, matched environment, metadata, request, routing and
+ownership stages precede the joint proof. They read the same source and
+parameters (with local helper defines on `owned_prove` and the joint `prove`
+stage). Their induction depths are 4, 4, 4, 4 and 8 respectively. A separate
 three-step `history_prove` checks two reset and put-selection history facts
 without assuming any earlier result. These activate the home blocking checks
 from the first state of the joint induction, excluding an arbitrary selected put
@@ -1252,12 +1263,21 @@ R register preserves the source's clear error bit and aligned address. This
 stage retains 25, 29 or 33 checks for one, two or three registers respectively.
 The metadata stage has 21, 23 or 25 checks according to the link depth.
 Each depth checks both PutM masks as in the direct composition.
-Environment, ownership and request retain 9, 50 and 31 assertions respectively.
-At two and three registers, an additional four-step `channel_prove` first proves
-FIFO positions, credits, packet headers and shared arbiter state. The routing
-stage consumes those facts only after their producer passes; the one-register
-routing stage proves them in its own induction. The routing stage proves request
-and completion ownership through D, G, C and U, including the shared arbiters.
+Environment retains 9 assertions; `request_prove` checks the 31 request
+classifications alongside `hart.p_owned_phase` (32 assertions) without assuming
+ownership. At two and three registers, `channel_prove` (4 steps) first proves
+FIFO positions, credits, packet headers and shared arbiter state from metadata,
+request facts and `hart.p_owned_phase`. The routing stage consumes those facts
+only after their producer passes; the one-register routing stage proves them in
+its own induction. The routing stage proves request and completion ownership
+through D, G, C and U, including the shared arbiters and grant classes.
+`owned_prove` (8 steps, batched with a fresh solver) then consumes the home
+results, input contracts, request facts and proved grant classes
+(`p_route_grant_class` and `p_route_captured_class`) to prove the 50 original
+read/local ownership facts alongside 41 local helper assertions (the six
+array/hit-path checks, 30 store/endpoint/atomic facts, three pair-record
+helpers and two read-kind helpers, 91 assertions total), passing only the
+original 50 ownership facts to later stages.
 
 A separate four-step `writeback_prove` checks mirrored W returns, frozen-put
 ownership, absorbed replies and keyed WA acknowledgements before the joint
@@ -1297,8 +1317,9 @@ consume home-engine assertions. The twin lookup snapshot relates its address to
 the pending store head and requires a free victim slot. A further queue check
 proves that an owed twin has no acquired store record using its endpoint. The
 same-sector twin/writeback exclusion remains a joint assertion. The three-step
-joint proof retains 91, 99, 107 assertions for one, two and three stages
-respectively, including the remaining 20 snapshot facts together with the
+joint proof (batched with a fresh solver) retains 92, 100, 108 assertions for
+one, two and three stages respectively, including the remaining 20 snapshot
+facts, the local `p_gl_next_read_clear` overlapped-read handoff helper, the
 sixteen original interface premises and the remaining link receiver and credit
 checks. Other link checks are established by the earlier transport stages. The
 joint proof consumes only the earlier home and matched private-stage results and
