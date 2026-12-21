@@ -19,7 +19,7 @@ from typing import Any
 import cocotb
 from cocotb.triggers import FallingEdge, RisingEdge
 
-from cocotb_tests.axi.axi_models import AxiMaster, INCR, OKAY
+from cocotb_tests.axi.axi_models import INCR, OKAY
 from cocotb_tests.axi.coherent_axi_home import CoherentHome
 from cocotb_tests.axi.test_axi_coherent_bridge import REGION_BASE, _start, _wait
 
@@ -94,9 +94,7 @@ async def reset_cancels_each_coherent_stage(dut: Any) -> None:
         for _ in range(3):
             await RisingEdge(dut.i_clk)
         await FallingEdge(dut.i_clk)
-        b.master = AxiMaster(
-            dut, dut.i_clk, "i_axi_", "o_axi_", b.bus, b.master_rng, 0.5
-        )
+        b.start_master(0.5)
         b.ingress.pause = None
         dut.i_rst.value = 0
         b.ref.clear()

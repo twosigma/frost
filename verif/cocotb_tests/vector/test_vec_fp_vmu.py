@@ -17,8 +17,8 @@
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 
+from .test_vec_engine import start_clock_in_reset
 from .test_vec_fp_overlap import Instruction
 from .test_vec_unit_offhead import (
     VecUnitBench,
@@ -84,7 +84,7 @@ def enc_vfmin_vv(vd: int, vs2: int, vs1: int) -> int:
 @cocotb.test()
 async def memory_hazards(dut: Any) -> None:
     """Hold memory replies while independent FP runs and conflicting FP waits."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     b = VecUnitBench(dut)
     for load, relation in (
         (True, "disjoint"),
@@ -204,7 +204,7 @@ async def memory_hazards(dut: Any) -> None:
 @cocotb.test()
 async def pending_fp_scalar_read(dut: Any) -> None:
     """Release a scalar read after its owner writes while another FP owner drains."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     b = VecUnitBench(dut)
     await b.reset()
     for reg, value in (
@@ -262,7 +262,7 @@ async def pending_fp_scalar_read(dut: Any) -> None:
 @cocotb.test()
 async def overlapping_fp_csr_pending(dut: Any) -> None:
     """Keep retired effects pending across two owners and their ordered flags."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     b = VecUnitBench(dut)
     await b.reset()
     for reg, value in (
@@ -341,7 +341,7 @@ async def overlapping_fp_csr_pending(dut: Any) -> None:
 @cocotb.test()
 async def overlapping_fp_load_war(dut: Any) -> None:
     """Keep WAR read reservations for both live FP contexts against overlapping loads."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     b = VecUnitBench(dut)
     f64_one = 0x3FF0000000000000
     f64_two = 0x4000000000000000
@@ -598,7 +598,7 @@ async def overlapping_fp_load_war(dut: Any) -> None:
 @cocotb.test()
 async def overlapping_fp_load_war_data_hazard(dut: Any) -> None:
     """Delay younger FP source reads past an overlapping load so a missing WAR hold corrupts data."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     b = VecUnitBench(dut)
     f32_one = 0x3F800000
     f32_two = 0x40000000
