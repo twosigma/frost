@@ -245,6 +245,8 @@
       "vec_crypto_exec_test_v256": 48,
       "vec_debug_partial": 1400,
       "vec_device_shield_test_v256": 80,
+      "vec_dot4_disabled_v256": 544,
+      "vec_dot4_v256": 1246,
       "vec_ff_test_v256": 187,
       "vec_fp_test_v256": 395,
       "vec_index_test_v256": 731,
@@ -286,6 +288,11 @@
       "zihpm_test": 108,
       "vec_alloc_fault_test_v256": 800,
       "rva23_priv_test": 3000,
+      "rva23_u_exec": 1300,
+      "rva23_u_edge": 1700,
+      "rva23_u_mem": 1500,
+      "rva23_u_state": 1400,
+      "parcel_publish_16_32": 1500,
       "rva23_vm_test": 3000,
       "vec_csr_order_test_v256": 2400,
       "vec_arch_test_v128": 6500,
@@ -1864,6 +1871,11 @@
       "zihpm_test": 36,
       "vec_alloc_fault_test_v256": 650,
       "rva23_priv_test": 3000,
+      "rva23_u_exec": 1200,
+      "rva23_u_edge": 1600,
+      "rva23_u_mem": 1400,
+      "rva23_u_state": 1300,
+      "parcel_publish_16_32": 1400,
       "rva23_vm_test": 3000,
       "vec_csr_order_test_v256": 1800,
       "vec_crypto_irq_test_v128_sha512": 1405,
@@ -1920,7 +1932,7 @@
       "Store-stream benchmark": 144,
       "Vector crypto interrupts": 2452,
       "Vector profile checks": 2000,
-      "Vector programs": 142,
+      "Vector programs": 1411,
       "Vector programs, CSR ordering": 142,
       "Vector programs, FP software shapes VLEN128": 500,
       "Vector programs, FP software shapes VLEN256": 500,
@@ -1942,41 +1954,6 @@
       "Vector strings 013": 600,
       "Vector strings 014": 600,
       "Vector strings 015": 600,
-      "Vector strings 016": 600,
-      "Vector strings 017": 600,
-      "Vector strings 018": 600,
-      "Vector strings 019": 600,
-      "Vector strings 020": 600,
-      "Vector strings 021": 600,
-      "Vector strings 022": 600,
-      "Vector strings 023": 600,
-      "Vector strings 024": 600,
-      "Vector strings 025": 600,
-      "Vector strings 026": 600,
-      "Vector strings 027": 600,
-      "Vector strings 028": 600,
-      "Vector strings 029": 600,
-      "Vector strings 030": 600,
-      "Vector strings 031": 600,
-      "Vector strings 032": 600,
-      "Vector strings 033": 600,
-      "Vector strings 034": 600,
-      "Vector strings 035": 600,
-      "Vector strings 036": 600,
-      "Vector strings 037": 600,
-      "Vector strings 038": 600,
-      "Vector strings 039": 600,
-      "Vector strings 040": 600,
-      "Vector strings 041": 600,
-      "Vector strings 042": 600,
-      "Vector strings 043": 600,
-      "Vector strings 044": 600,
-      "Vector strings 045": 600,
-      "Vector strings 046": 600,
-      "Vector strings 047": 600,
-      "Vector strings 048": 600,
-      "Vector strings 049": 600,
-      "Vector strings 050": 600,
       "Zicboz": 221,
       "Zicboz clearing benchmark": 110,
       "Zicboz eviction": 136,
@@ -2195,6 +2172,159 @@
         "bram": 2168684
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "c2f321e03a247da8253319d74c0399c0eaa91930",
+      "test_source_sha256": {
+        "sw/apps/rva23_u_exec/Makefile": "0f30f85a2332437a37fb2c425357c96ba9f4f8b04987065b55e3d08cf8c480b7",
+        "sw/apps/rva23_u_exec/main.c": "8ab0042104468202f329012e8d93f6977f37ba44b9f282eb81f960e6a2b13f03",
+        "sw/apps/rva23_u_exec/ops.inc": "441bdf77e5b60b12e61519f05f323edd02bab4a10b6e6903dd31f6c83f34cfa0",
+        "sw/apps/rva23_u_exec/probes.S": "e00db48fbe05ca7f28a9146bdb83cfec562abac085bc4f1814ef350d4c0df849",
+        "sw/apps/rva23_u_exec/record.h": "4f2bd7546dc09a2f03d117d9ac371a0b12b0ff962c351d170666a6f4ad410503",
+        "sw/apps/rva23_u_exec/trap.S": "9a0abded1fe25cc588685700a4551d8bf70568803cb13f92a51c9bb094a35cb0",
+        "verif/cocotb_tests/rva23_common.py": "72e26fd1fdb889c2e28eb84b60b7333d221249df016ddb06edde622a1f7a81cc",
+        "verif/cocotb_tests/rva23_u_exec.py": "50ade098e51bd0e8ea5c481726ac38c108007901e197e5d5a4a28fa5d5773335",
+        "verif/cocotb_tests/test_real_program.py": "f94e5042c9bd7f4cf98e39aede4291d558cddc4f4527897da914244749874f65"
+      },
+      "description": "Serial runs on four CPUs with a 15 GiB memory limit. BRAM boots twice and DDR once. Charge the larger clean wall time outside cocotb execution, rounded up, plus the longest complete run with a reused simulator in each tier. Includes latencies 38, 40, 44, 80 and 160 with jitter 31 and reordering, the ordinary job seed and an independent second DDR seed.",
+      "program": "rva23_u_exec",
+      "parallel_workers": 1,
+      "measured_seconds": {
+        "bram": 358,
+        "ddr": 278
+      },
+      "measured_cycles": {
+        "bram": 162971,
+        "ddr": 135197
+      },
+      "clean_seconds": {
+        "bram": 338.456536,
+        "ddr": 266.99929
+      },
+      "clean_peak_bytes": {
+        "bram": 4659441664,
+        "ddr": 4878376960
+      },
+      "allowance_multiplier": 2.2,
+      "build_allowance_seconds": 213
+    },
+    {
+      "base_commit": "84bfa694ad54da8fa66853c6577adf8ce25ac0fa",
+      "test_source_sha256": {
+        "sw/apps/rva23_u_state/main.c": "bcf9fd0e1e88b59d08ec27b78c5218c1d29578368cb2aedcd191f36264bbdbac",
+        "verif/cocotb_tests/rva23_order.py": "5a8d7b1b9dac646f5589e46bad35ae7f23a18c300626f8fd5eed00696a6d6869",
+        "verif/cocotb_tests/rva23_u_state.py": "8d0bf646a2f6cc1dbb4b0c3f005b4acbbe986d25cdfc82ade949f644b0e3260e"
+      },
+      "description": "Per-case charge including the shared model build. BRAM boots twice and DDR once. Cycles count the longest individual boot.",
+      "program": "rva23_u_state",
+      "measured_seconds": {
+        "bram": 492,
+        "ddr": 362
+      },
+      "measured_cycles": {
+        "bram": 227851,
+        "ddr": 222397
+      },
+      "allowance_multiplier": 2.2,
+      "build_allowance_seconds": 234
+    },
+    {
+      "base_commit": "84bfa694ad54da8fa66853c6577adf8ce25ac0fa",
+      "test_source_sha256": {
+        "sw/apps/rva23_u_mem/main.c": "e1b3bd9ce257f98bdf43e60842d56732583424b5b5737f9f9bb0369df6b38295",
+        "verif/cocotb_tests/rva23_order.py": "5a8d7b1b9dac646f5589e46bad35ae7f23a18c300626f8fd5eed00696a6d6869",
+        "verif/cocotb_tests/rva23_u_mem.py": "4d8e80d96ebee8db714d0616990afbb594945614018135cf9a8f2174a26d7dbe"
+      },
+      "description": "Per-case charge including the shared model build. BRAM boots twice and DDR once. Cycles count the longest individual boot.",
+      "program": "rva23_u_mem",
+      "measured_seconds": {
+        "bram": 472,
+        "ddr": 361
+      },
+      "measured_cycles": {
+        "bram": 209982,
+        "ddr": 205959
+      },
+      "allowance_multiplier": 2.2,
+      "build_allowance_seconds": 234
+    },
+    {
+      "base_commit": "84bfa694ad54da8fa66853c6577adf8ce25ac0fa",
+      "test_source_sha256": {
+        "sw/apps/rva23_u_edge/main.c": "cff5142d1f17a5fdc0108e8ba5471fe9f92deba762998c7faf727b8b477669a3",
+        "verif/cocotb_tests/rva23_order.py": "5a8d7b1b9dac646f5589e46bad35ae7f23a18c300626f8fd5eed00696a6d6869",
+        "verif/cocotb_tests/rva23_u_edge.py": "1bb86351e4d7f058da64cf0254696740965d5af1103f0f5862b2b915480e820c"
+      },
+      "description": "Per-case charge including the shared model build. BRAM boots twice and DDR once. Cycles count the longest individual boot.",
+      "program": "rva23_u_edge",
+      "measured_seconds": {
+        "bram": 474,
+        "ddr": 364
+      },
+      "measured_cycles": {
+        "bram": 233445,
+        "ddr": 238207
+      },
+      "allowance_multiplier": 2.2,
+      "build_allowance_seconds": 234
+    },
+    {
+      "base_commit": "1ed4acec5d91f3232cf98dd7a8b0e7dbec83d2ef",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "test_source_sha256": {
+        "sw/apps/vec_dot4_test/main.c": "b9047c52df5f290a579123f55d060a53b422c0ffe71752acb7fa01a43cd0e7c9"
+      },
+      "description": "Two BRAM boots with DOT_DISABLED=1 and FROST_VECTOR_DOT4=0. The BRAM key identifies the matrix axis. The clean build and run used four compiler jobs, one simulation thread and seed 1337, with coverage and compiler caching disabled. Peak bytes are the maximum of cgroup memory.current sampled every 100 ms. Cycles count the longest boot.",
+      "program": "vec_dot4_disabled_v256",
+      "measured_seconds": {
+        "bram": 247.196
+      },
+      "measured_cycles": {
+        "bram": 4730
+      },
+      "clean_peak_bytes": {
+        "bram": 4613021696
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "1ed4acec5d91f3232cf98dd7a8b0e7dbec83d2ef",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "test_source_sha256": {
+        "sw/apps/vec_dot4_test/main.c": "b9047c52df5f290a579123f55d060a53b422c0ffe71752acb7fa01a43cd0e7c9"
+      },
+      "description": "One cached DDR boot with DOT_DISABLED=0. The BRAM key identifies the matrix axis. The clean build and run used four compiler jobs, one simulation thread and seed 1337, with coverage and compiler caching disabled. Peak bytes are the maximum of cgroup memory.current sampled every 100 ms. Cycles count the longest boot.",
+      "program": "vec_dot4_v256",
+      "measured_seconds": {
+        "bram": 565.924
+      },
+      "measured_cycles": {
+        "bram": 769031
+      },
+      "clean_peak_bytes": {
+        "bram": 4559032320
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "709efa26c89a35465738ed42096e60979b9aa274",
+      "test_source_sha256": {
+        "sw/apps/parcel_publish_16_32/main.c": "f07bcdf93b93db0887138b8849df4ba21e3e52302ab2a804bba00f70c7aa2099",
+        "verif/cocotb_tests/rva23_order.py": "ed53bc506f6037fdaa10801beb86b2165893e551a26a55408034294eefa6f1f1",
+        "verif/cocotb_tests/rva23_publish.py": "fb3bf09a9490deb8b6daedcaf531343fa86962f044de231c70f01fdcf9039da4"
+      },
+      "description": "Per-case charge including the shared model build. BRAM boots twice and DDR once. Cycles count the longest individual boot.",
+      "program": "parcel_publish_16_32",
+      "measured_seconds": {
+        "bram": 393,
+        "ddr": 300
+      },
+      "measured_cycles": {
+        "bram": 207176,
+        "ddr": 196864
+      },
+      "allowance_multiplier": 2.2,
+      "build_allowance_seconds": 234
     }
   ],
   "fetch_bram_call_seconds": {
@@ -2224,8 +2354,9 @@
     "vec_perf_bench": "The dedicated comparison shard runs all 81 pairs without coverage collection (workers: 1, 4-thread Verilator, BRAM axis, forced cached DDR). In CI, build-sim-models compiles or restores each width's 4-thread model once (shared with the matching vec_perf_bench_shapes shard) and this shard downloads all three instead of building locally. Fresh fixed-start container runs including simulator builds measured 886, 1066, and 1208 seconds; per-width planned seconds (1980, 2346, and 2700) reserve at least 2.2 times those fresh-build runs, and 500 seconds of job overhead is separate (7526 seconds total).",
     "vec_perf_bench_shapes": "Two-method FP companion at VLEN128/256/512, with 1025 numerical checks per run. measured_vector_seconds records fresh-build container runs. Each width has a separate 240-minute BRAM-axis job (workers: 1, 4-thread Verilator), forced into cached DDR with coverage off, downloading its shared 4-thread model built once by build-sim-models with Vector programs, scalar comparisons. Case allowances are at least 2.2 times their observed samples, rounded up to a minute. Each job includes 500 seconds overhead; allowance plus overhead plus 600 seconds remains below 80% of its timeout.",
     "ssstateen_test": "Reserve 900 seconds for BRAM and 1200 for DDR for the state-enable CSR matrix. These are conservative planning estimates; replace them with hosted measurements.",
-    "RVA23 privilege properties": "Both programs use unpinned job-seeded DDR settings in ordinary CI. Each per-program/tier allowance is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs.",
+    "RVA23 privilege properties": "The programs use job-seeded DDR settings in ordinary CI. The rva23_u_exec allowances retain at least 2.2 times the largest measured build and run costs, including signature and retirement checks. Each 3000-second allowance for the privilege and VM programs is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs. Four workers, 1.15 serial scaling and 600 seconds setup project 5746 BRAM and 5516 DDR seconds. For rva23_u_state, rva23_u_mem and rva23_u_edge, charge 234 seconds of cold build and setup from the DDR state run plus the slowest rounded-up run with a reused simulator per tier. For parcel_publish_16_32, local_measurements records the cold-build wall times (393 seconds in BRAM and 300 seconds in DDR) alongside the 234-second build allowance. The serial baseline and four-worker sweeps cover three job seeds and latencies 38, 40, 44, 80 and 160 with jitter 31 and reordering. Both wall and per-boot cycle limits retain at least 2.2 times these measurements.",
     "Vector crypto interrupts": "Split across VLEN=128/256 and disjoint SHA-512 (0x038) vs AES+SHA-256 (0x1c7) case masks so four workers execute all four slices concurrently on one 4-vCPU runner (peak cgroup RAM 7.51 GiB). Local Verilator builds for the two VLEN configurations are serialized across workers using all four cores and charged in job_overhead_seconds (2452s BRAM with coverage, 1230s DDR without coverage); per-case seconds retain 2.2x the measured 4-worker simulation wall time.",
+    "Vector programs": "The BRAM row charges 2.2 times each complete local dot run. The enabled case shares the VLEN 256 model. Reserve another 1226 seconds for the serialized coverage build with dot instructions disabled, half the two-build vector crypto allowance, plus 43 seconds for seven startup seeds and three controls.",
     "parallel_execution": "Multi-case real-program shards run up to four workers concurrently via tests/ci_parallel.py. Cases not directly measured under 4-worker load are scaled by 1.15x (calibrated from the 0.864x pure-simulation ratio measured on four concurrent Verilator processes in a 4-CPU/15 GiB container). OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode main() accounts for 97.0% of total simulation time (744.8s of 767.7s; all eight test sections combined take 22.9s)."
   },
   "measured_vector_seconds": {
@@ -2304,7 +2435,7 @@
       "OpenSBI smoke, no misaligned hardware": 10058,
       "OpenSBI warm reset": 1953,
       "Privilege and MMU": 2318,
-      "RVA23 privilege properties": 4050,
+      "RVA23 privilege properties": 5746,
       "Runtime and other": 3084,
       "Runtime benchmarks": 1052,
       "SRAM macros": 1554,
@@ -2312,63 +2443,28 @@
       "Store-stream benchmark": 3949,
       "Vector crypto interrupts": 9654,
       "Vector profile checks": 9475,
-      "Vector programs": 2544,
+      "Vector programs": 4526,
       "Vector programs, CSR ordering": 2542,
       "Vector programs, FP software shapes VLEN128": 3200,
       "Vector programs, FP software shapes VLEN256": 3260,
       "Vector programs, FP software shapes VLEN512": 3740,
       "Vector programs, memory and strides": 3040,
       "Vector programs, scalar comparisons": 7526,
-      "Vector strings 001": 9690,
-      "Vector strings 002": 9870,
-      "Vector strings 003": 9870,
-      "Vector strings 004": 9870,
-      "Vector strings 005": 9870,
-      "Vector strings 006": 9690,
-      "Vector strings 007": 9870,
-      "Vector strings 008": 9870,
-      "Vector strings 009": 9870,
-      "Vector strings 010": 9870,
-      "Vector strings 011": 9870,
-      "Vector strings 012": 9870,
-      "Vector strings 013": 9870,
-      "Vector strings 014": 9870,
-      "Vector strings 015": 9870,
-      "Vector strings 016": 9870,
-      "Vector strings 017": 9870,
-      "Vector strings 018": 9870,
-      "Vector strings 019": 9780,
-      "Vector strings 020": 9870,
-      "Vector strings 021": 9870,
-      "Vector strings 022": 9870,
-      "Vector strings 023": 9870,
-      "Vector strings 024": 9870,
-      "Vector strings 025": 9870,
-      "Vector strings 026": 9870,
-      "Vector strings 027": 9870,
-      "Vector strings 028": 9870,
-      "Vector strings 029": 9870,
-      "Vector strings 030": 9870,
-      "Vector strings 031": 9870,
-      "Vector strings 032": 9600,
-      "Vector strings 033": 9600,
-      "Vector strings 034": 9600,
-      "Vector strings 035": 9870,
-      "Vector strings 036": 9870,
-      "Vector strings 037": 9870,
-      "Vector strings 038": 9870,
-      "Vector strings 039": 9870,
-      "Vector strings 040": 9870,
-      "Vector strings 041": 9870,
-      "Vector strings 042": 9870,
-      "Vector strings 043": 9870,
-      "Vector strings 044": 9600,
-      "Vector strings 045": 9780,
-      "Vector strings 046": 9780,
-      "Vector strings 047": 9600,
-      "Vector strings 048": 9600,
-      "Vector strings 049": 9690,
-      "Vector strings 050": 3480,
+      "Vector strings 001": 9889,
+      "Vector strings 002": 9889,
+      "Vector strings 003": 9889,
+      "Vector strings 004": 9889,
+      "Vector strings 005": 9889,
+      "Vector strings 006": 9889,
+      "Vector strings 007": 9889,
+      "Vector strings 008": 9889,
+      "Vector strings 009": 9889,
+      "Vector strings 010": 9889,
+      "Vector strings 011": 9889,
+      "Vector strings 012": 9811,
+      "Vector strings 013": 9889,
+      "Vector strings 014": 9889,
+      "Vector strings 015": 9164,
       "Zicboz": 828,
       "Zicboz clearing benchmark": 6409,
       "Zicboz eviction": 2442,
@@ -2403,7 +2499,7 @@
       "NIC stress": 851,
       "Node reuse": 1585,
       "Privilege and MMU": 2858,
-      "RVA23 privilege properties": 4050,
+      "RVA23 privilege properties": 5516,
       "Runtime and other": 973,
       "Runtime benchmarks": 403,
       "Self-modifying code and fence.i": 2496,

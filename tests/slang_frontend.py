@@ -162,6 +162,7 @@ def vector_cases(root: Path = ROOT) -> list[SlangCase]:
     common = (("VECTOR", "1"), ("ENABLE_CACHED_TIER", "1"), ("MISALIGNED_HW", "1"))
     board_parameters = common + (
         ("VLEN", "256"),
+        ("VECTOR_ADVERTISE", "1"),
         ("USE_BEHAVIORAL_DDR", "0"),
         ("DEBUG_JTAG_TAP", "0"),
         ("RAW_LOOPBACK", "0"),
@@ -191,7 +192,6 @@ def vector_cases(root: Path = ROOT) -> list[SlangCase]:
                 ("L1I_CACHE_BYTES", "32768"),
                 ("L2_CACHE_BYTES", "4194304"),
                 ("ENABLE_1G_ETH", "1"),
-                ("VECTOR_ADVERTISE", "1"),
             ),
         ),
         *(

@@ -21,10 +21,9 @@ from functools import cache
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
-from .test_vec_engine import Model, signed, check_reads
+from .test_vec_engine import Model, signed, check_reads, start_clock_in_reset
 from .test_vec_fcvt import FLAGS, FTYPE, LIB, ROUNDING, TININESS, fp_value
 
 SPECS: list[tuple[str, int, int, int | None]] = []
@@ -406,8 +405,7 @@ async def floating_point_families(dut: Any) -> None:
             else:
                 dut.i_rdata.value = reads
 
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_rst.value = 1
+    start_clock_in_reset(dut, 10)
     dut.i_valid.value = 0
     dut.i_prepare.value = 0
     dut.i_rw_mask.value = 0xFFFFFFFF

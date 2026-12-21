@@ -292,11 +292,13 @@ which stores count. Device loads, LRs and AMOs never forward.
 
 An empty SQ and write buffer at capture let a load skip the probe. With no
 write buffer, this check uses the SQ alone. A second case applies to
-naturally aligned LB/LBU, LH/LHU, LW/LWU and LD in private Normal memory
-(`CACHE_NORMAL_MEMORY` and `pma_writethrough_ok`). It requires an empty
-write buffer, translation off and no address fault. Each load fits in one
-eight-byte beat. Every potentially older store must have a known, disjoint
-beat. A store to different bytes of the same beat still forces a probe.
+naturally aligned LB/LBU, LH/LHU, LW/LWU and LD with `CACHE_NORMAL_MEMORY`.
+The physical address must be eligible for private write-through caching
+or lie in the enabled cached DDR range with cached PMA permission.
+The check requires an empty write buffer at address delivery and capture,
+no address fault and no MMIO classification, including Svpbmt NC and IO.
+Each load fits in one eight-byte beat. Every potentially older store must
+have a known, disjoint beat. Different bytes of the same beat force a probe.
 
 Each LQ row starts with all SQ slots possible. On the first live cycle,
 this includes every older store still pending, even a paired store, a
@@ -309,6 +311,9 @@ partial flush.
 
 One cycle before address delivery, `lq_sq_exclusion` registers two sets
 of absent store address values per load, for bits `[6:3]` and `{[8:7],[5:4]}`.
+Both queues supply physical addresses, with or without Sv39. All six
+key bits lie in the page offset. Two virtual aliases of the same beat
+therefore match both sets, regardless of their page numbers.
 These registers have no reset. The LQ clears its address pre-match on reset
 and full flush so `i_match` is zero on the following cycle.
 An unknown address, a block operation, SC, MMIO or a misaligned store

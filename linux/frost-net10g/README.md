@@ -74,7 +74,15 @@ Scatter-gather is offered only when `ABI_CTRL` bit 6 identifies hardware that ac
 chains; older hardware receives linear packets. TX completion and reset release each mapping
 at its final descriptor piece, using the matching single-buffer or page DMA unmap operation.
 TCP segmentation also requires bits 3 and 4. IPv6 packets with extension headers use software
-segmentation so routing headers retain their final-destination checksum seed.
+segmentation so routing headers retain their final-destination checksum seed. The driver
+requires the full IP and TCP headers in the linear part of the skb and sends short,
+malformed or split headers to software segmentation. It makes the fixed TCP header
+writable before changing the checksum seed.
+
+On each open the driver programs `TICK` from the NIC node's `clock-frequency` before
+setting the interrupt moderation delays. It rounds to the nearest whole number of
+cycles per microsecond, with a minimum of one. A missing or zero frequency produces
+a warning and leaves the hardware default in place.
 
 The checksum features appear when `ABI_CTRL` bit 3 (checksum offload supported) reads one,
 and the driver sets bit 2 at each open so the NIC reports the RX checksum. `ethtool -K
@@ -93,6 +101,9 @@ The default RX descriptor ring occupies 64 KiB (4096 entries of 16 bytes), with
 4095 descriptors available for posting. At MTU 1500 with 4 KiB pages, its
 posted buffers occupy 8 MiB, plus descriptor and page-pool bookkeeping.
 The TX descriptor ring occupies 8 KiB at its default 512 entries.
+With the Debian kernel's 17-fragment limit, the driver stops TX below 28 free
+descriptors and wakes it when completions bring the free count to 56. Even
+the minimum 64-entry ring has 63 usable slots.
 
 RX buffers come from a DMA-mapped page pool. At MTU 1500, two buffers share
 one page; smaller MTUs can fit more. Buffers too large to share use a whole
@@ -218,13 +229,17 @@ update-initramfs -u -k all
 
 ## Changing the driver
 
-- Keep one source that builds for every Debian kernel you deploy. Guard newer
-  kernel APIs with `LINUX_VERSION_CODE`, and test against each target
+- Keep one source that builds for every Debian kernel you deploy. The driver
+  selects the `get` and `validate` callbacks independently from their types in
+  `struct devlink_param` so it also handles backports. Test against each target
   kernel's headers with `dkms build`. CI covers only the pinned kernel.
 - Bump `MODULE_VERSION` in `frost_net10g.c` and `PACKAGE_VERSION` in
   `dkms.conf` together whenever the driver changes.
   `tests/test_frost_net10g_driver.py` checks that they match and that the
   driver, its DKMS packaging, and the module build agree.
+- Update the `FROST_DRIVER_VERSION` result in the
+  [Linux console fixture](../../tests/fixtures/x3_linux_boot_console.log) to
+  match the driver. Preserve the terminal escapes and CRLF line endings.
 - Follow the kernel's coding style: run the kernel's
   `scripts/checkpatch.pl --no-tree -f` on changed files. The repository's C
   formatter and license-header hooks skip this directory.

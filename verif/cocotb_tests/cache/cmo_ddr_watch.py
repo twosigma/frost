@@ -19,6 +19,8 @@ sscratch carries 0xCB0C in bits 63:48, sequence in 47:40, expectation in
 these against the program fixture. Observe the operation on the CPU clock
 and each independent AW, W and B transfer on the DDR clock. Require the
 last successful B before CMO done and before the fenced window closes.
+With CBO_PAGES_CHECK_DDR the separate 0xCB0D marker follows the round's
+extra eviction reads. Check every final write in that round's physical pages.
 """
 
 from collections import deque
@@ -36,6 +38,7 @@ from cocotb_tests.cache.test_coherence_home import unpack
 from cocotb_tests.cache.l2_index import l2_alias
 
 MARKER = 0xCB0C
+IMAGE_MARKER = 0xCB0D
 DDR_BASE = 0x80000000
 MASK64 = (1 << 64) - 1
 
@@ -89,8 +92,8 @@ def svpbmt_windows(inval_flushes: bool) -> list[Window]:
     return operations + victims
 
 
-def page_windows() -> list[Window]:
-    """Predict group zero's PA and post-clear freelist pointers for both passes."""
+def page_rounds() -> list[dict[int, bytes]]:
+    """Predict every page's PA and post-clear image independently of the hart."""
     flags = {}
     for arg in shlex.split(os.environ.get("EXTRA_CFLAGS", "")):
         if arg.startswith("-DCBO_PAGES_"):
@@ -102,18 +105,33 @@ def page_windows() -> list[Window]:
     size = int(flags.get("CBO_PAGES_OBJ", "256").rstrip("ulUL"), 0)
     capacity = int(os.environ.get("FROST_L2_CACHE_BYTES", 2 << 20))
     views = (0xFFFFFFD800000000, 0xFFFFFFC000000000, 0xFFFFFFE000000000)
-    windows = []
+    images = []
     for sweep in range(int(flags.get("CBO_PAGES_PASSES", "2"))):
-        group = aliases - 1 if sweep % 2 else 0
         for n in range(rounds):
             page = (n + 5 * (sweep % 2)) % rounds
             base = 0x82000000 + page * 4096
-            pa = l2_alias(base, base + (group << 20), capacity)
-            va = pa if physical else views[(n + sweep) % 3] + pa - DDR_BASE
-            words = [0] * 8
-            for offset in range(0, 64, size):
-                words[offset // 8] = va + offset + size
-            windows.append(Window(pa, None, _image(words), 3))
+            image = {}
+            for i in range(aliases):
+                group = aliases - 1 - i if sweep % 2 else i
+                pa = l2_alias(base, base + (group << 20), capacity)
+                va = pa if physical else views[(n + i + sweep) % 3] + pa - DDR_BASE
+                data = bytearray(4096)
+                for offset in range(0, 4096, size):
+                    data[offset : offset + 8] = (va + offset + size).to_bytes(
+                        8, "little"
+                    )
+                assert pa not in image
+                image[pa] = bytes(data)
+            images.append(image)
+    return images
+
+
+def page_windows(images: list[dict[int, bytes]] | None = None) -> list[Window]:
+    """Require the first group to evict before the extra reads or flushes."""
+    windows = []
+    for image in images if images is not None else page_rounds():
+        pa = next(iter(image))
+        windows.append(Window(pa, None, image[pa][:64], 3))
     return windows
 
 
@@ -154,11 +172,17 @@ class CmoDdrWatch:
         self.dut = dut
         args = shlex.split(os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""))
         self.width = 32 if "-GL2_LINE_BYTES=32" in args else 64
+        self.images: list[dict[int, bytes]] = []
         if app_name == "svpbmt_cmo_test":
             self.plan = svpbmt_windows("-DFROST_CBO_INVAL_AS_FLUSH=1" in args)
         else:
             assert app_name == "cbo_zero_pages", f"No CMO fixture for {app_name}"
-            self.plan = page_windows()
+            images = page_rounds()
+            self.plan = page_windows(images)
+            if "-DCBO_PAGES_CHECK_DDR" in shlex.split(
+                os.environ.get("EXTRA_CFLAGS", "")
+            ):
+                self.images = images
         self.min_windows = int(os.environ.get("FROST_CMO_DDR_MIN_WINDOWS", "1"))
         self.min_evictions = int(os.environ.get("FROST_CMO_DDR_MIN_EVICTIONS", "0"))
         self.clear()
@@ -168,6 +192,9 @@ class CmoDdrWatch:
         self.pairs = WritePairs()
         self.pending: dict[int, tuple[int, int | None]] = {}  # ID -> (PA, window)
         self.current: Window | None = None
+        self.pages: dict[int, bytes] = {}
+        self.final_writes: dict[int, tuple[int, int]] = {}
+        self.checked_images = 0
         self.marker = self.count = self.evictions = self.writes = 0
         self.started: dict[int, int] = {}
         self.issued: set[int] = set()
@@ -192,6 +219,10 @@ class CmoDdrWatch:
 
     def mark(self, value: int, now: int) -> None:
         """Close on the program fence and validate the next marker against the plan."""
+        if value >> 48 == IMAGE_MARKER:
+            self.check_image(value)
+            self.marker = value
+            return
         if self.current is not None:
             self._check_complete(now)
             assert self.current.kind is None or self.done, "missing CMO done"
@@ -209,6 +240,10 @@ class CmoDdrWatch:
                 | op.line
             )
             assert value == expected, f"marker {value:#x}, expected {expected:#x}"
+            if self.images:
+                assert self.count == self.checked_images, "missing fenced page image"
+                self.pages = self.images[self.count]
+                self.final_writes.clear()
             self.current = op
             self.started.clear()
             self.issued.clear()
@@ -217,6 +252,30 @@ class CmoDdrWatch:
             self.home_request = None
             self.home_grant = False
             self.done = False
+
+    def check_image(self, value: int) -> None:
+        """Require the last full write of each block and a successful B for each."""
+        assert self.pages and self.current is None, "unexpected page image"
+        assert value == (IMAGE_MARKER << 48) | self.checked_images
+        assert self.count == self.checked_images + 1, "missing eviction window"
+        for addr, _ in self.pending.values():
+            assert (addr & ~4095) not in self.pages, f"missing B at {addr:#x}"
+        for _, offset, _ in self.pairs.aw:
+            assert ((DDR_BASE + offset) & ~4095) not in self.pages, "unpaired page AW"
+        for pa, image in self.pages.items():
+            for offset in range(0, 4096, self.width):
+                addr = pa + offset
+                assert addr in self.final_writes, f"missing page write at {addr:#x}"
+                data, strobes = self.final_writes[addr]
+                assert strobes == (1 << self.width) - 1, (
+                    f"partial page write at {addr:#x}"
+                )
+                want = int.from_bytes(image[offset : offset + self.width], "little")
+                assert data == want, (
+                    f"page write {addr:#x}: got {data:#x}, expected {want:#x}"
+                )
+        self.pages = {}
+        self.checked_images += 1
 
     def request(self, addr: int, kind: int, now: int) -> None:
         """Check a marked hart request, including true invalidate versus flush."""
@@ -247,6 +306,10 @@ class CmoDdrWatch:
         """Book every write by ID, checking the bytes of the marked block."""
         addr = DDR_BASE + offset
         assert wid not in self.pending, f"live DDR write ID {wid} reused"
+        if self.pages and (addr & ~4095) in self.pages:
+            # A poisoned block may be evicted before it is cleared. Keep
+            # only the last pair. response() checks every B, including these.
+            self.final_writes[addr] = data, strobes
         op = self.current
         if op is None or (addr & ~63) != op.line:
             self.pending[wid] = (addr, None)
@@ -392,6 +455,7 @@ class CmoDdrWatch:
 
     def verify(self) -> None:
         """Require every programmed window and empty AW, W and B queues."""
+        assert self.checked_images == len(self.images), "missing fenced page image"
         assert self.current is None, "unclosed CMO window"
         assert not (self.pairs.aw or self.pairs.w or self.pending), (
             f"undrained DDR writes: {self.pairs.aw}, {self.pairs.w}, {self.pending}"
@@ -407,5 +471,6 @@ class CmoDdrWatch:
         )
         cocotb.log.info(
             f"cmo_ddr_watch: {self.count} windows, {self.evictions} evictions, "
-            f"{self.writes} checked write-backs through B"
+            f"{self.writes} checked write-backs through B, "
+            f"{self.checked_images} complete DDR page images"
         )

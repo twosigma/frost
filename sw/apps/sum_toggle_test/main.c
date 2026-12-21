@@ -29,8 +29,8 @@
  *     (HPM DTLB and ITLB walk counters), and SFENCE.VMA still invalidates.
  * It also reports the cycle cost of a SUM toggle pair against the same loop
  * with sstatus writes that leave SUM unchanged. Faults trap to M (medeleg=0),
- * which counts them and resumes at the next instruction; the test's S code
- * is uncompressed, so the next instruction is mepc + 4.
+ * which records each cause, faulting PC and virtual address before skipping
+ * the fault. The S code is uncompressed, so the next instruction is mepc + 4.
  */
 
 #include <stdint.h>
@@ -68,6 +68,8 @@
 volatile unsigned long g_res[20];
 volatile unsigned long g_faults;
 volatile unsigned long g_last_cause;
+volatile unsigned long g_last_epc, g_last_tval;
+volatile unsigned long g_fault_cause[16], g_fault_epc[16], g_fault_tval[16];
 volatile unsigned long g_bad_cause;
 volatile unsigned long g_msave[14];
 
@@ -75,7 +77,7 @@ void sum_trap_handler(void);
 void sum_s_body(void);
 void run_s_body(void);
 
-/* M-mode handler. A load or store page fault from the S body is counted and
+/* M-mode handler. A load or store page fault from the S body is logged and
  * skipped (MPP is S from the trap). The body's closing ecall, or any other
  * cause, returns to the M continuation in mscratch. Clobbers t0-t2 only. */
 __asm__(".section .text\n"
@@ -96,9 +98,28 @@ __asm__(".section .text\n"
         "    ld   t2, 0(t1)\n"
         "    addi t2, t2, 1\n"
         "    sd   t2, 0(t1)\n"
+        /* Ring index from the pre-increment count. Keep the full count so
+         * extra faults always fail, even if the index wraps. */
+        "    addi t2, t2, -1\n"
+        "    andi t2, t2, 15\n"
+        "    slli t2, t2, 3\n"
         "    la   t1, g_last_cause\n"
         "    sd   t0, 0(t1)\n"
+        "    la   t1, g_fault_cause\n"
+        "    add  t1, t1, t2\n"
+        "    sd   t0, 0(t1)\n"
+        "    csrr t0, mtval\n"
+        "    la   t1, g_last_tval\n"
+        "    sd   t0, 0(t1)\n"
+        "    la   t1, g_fault_tval\n"
+        "    add  t1, t1, t2\n"
+        "    sd   t0, 0(t1)\n"
         "    csrr t0, mepc\n"
+        "    la   t1, g_last_epc\n"
+        "    sd   t0, 0(t1)\n"
+        "    la   t1, g_fault_epc\n"
+        "    add  t1, t1, t2\n"
+        "    sd   t0, 0(t1)\n"
         "    addi t0, t0, 4\n"
         "    csrw mepc, t0\n"
         "    mret\n"
@@ -173,12 +194,17 @@ __asm__(".section .text\n"
     "    ld   a2, 0(a6)\n    add  a6, a6, a7\n"                                                    \
     "    ld   a2, 0(a6)\n"
 
+extern const char sum_first[], sum_resident[], sum_offset[], sum_store[];
+extern const char mxr_first[], mxr_again[], sum_loop[];
+
 /* The S-mode body. s0 = U page, s1 = results, s2 = execute-only S page,
  * s3 = first S page, s6 = &g_faults, s9 = &g_last_cause. Results are stored
  * at s1 + 8 * index; the comments name the expected value. */
 __asm__(".section .text\n"
         ".balign 4\n"
         ".global sum_s_body\n"
+        ".global sum_first, sum_resident, sum_offset, sum_store\n"
+        ".global mxr_first, mxr_again, sum_loop\n"
         ".option push\n"
         ".option norvc\n"
         "sum_s_body:\n"
@@ -188,7 +214,7 @@ __asm__(".section .text\n"
         "    csrc sstatus, s4\n"
         "    csrc sstatus, s5\n"
         /* 0: SUM=0, a U page from S faults. */
-        "    ld   a0, 0(s0)\n"
+        "sum_first:    ld   a0, 0(s0)\n"
         "    ld   a1, 0(s6)\n    sd   a1, 0(s1)\n" /* [0] 1 */
         /* 1: SUM=1, the same page loads. */
         "    csrs sstatus, s4\n"
@@ -196,12 +222,12 @@ __asm__(".section .text\n"
         "    ld   a1, 0(s6)\n    sd   a1, 16(s1)\n" /* [2] 1 */
         /* 2: SUM=0 again with the entry resident: both loads fault. */
         "    csrc sstatus, s4\n"
-        "    ld   a2, 0(s0)\n"
+        "sum_resident:    ld   a2, 0(s0)\n"
         "    ld   a1, 0(s6)\n    sd   a1, 24(s1)\n" /* [3] 2 */
-        "    ld   a2, 8(s0)\n"
+        "sum_offset:    ld   a2, 8(s0)\n"
         "    ld   a1, 0(s6)\n    sd   a1, 32(s1)\n" /* [4] 3 */
         /* 3: a store with SUM=0 faults (store page fault). */
-        "    sd   a0, 0(s0)\n"
+        "sum_store:    sd   a0, 0(s0)\n"
         "    ld   a1, 0(s6)\n    sd   a1, 40(s1)\n" /* [5] 4 */
         "    ld   a1, 0(s9)\n    sd   a1, 48(s1)\n" /* [6] 15 */
         /* 4: SUM=1, store and load back. */
@@ -211,17 +237,17 @@ __asm__(".section .text\n"
         "    ld   a3, 0(s0)\n    sd   a3, 56(s1)\n" /* [7] 0x77 */
         "    ld   a1, 0(s6)\n    sd   a1, 64(s1)\n" /* [8] 4 */
         /* 5: an execute-only S page loads only with MXR=1. */
-        "    ld   a4, 0(s2)\n"
+        "mxr_first:    ld   a4, 0(s2)\n"
         "    csrs sstatus, s5\n"
         "    ld   a4, 0(s2)\n    sd   a4, 72(s1)\n" /* [9] XO seed */
         "    csrc sstatus, s5\n"
-        "    ld   a4, 0(s2)\n"
+        "mxr_again:    ld   a4, 0(s2)\n"
         "    ld   a1, 0(s6)\n    sd   a1, 80(s1)\n" /* [10] 6 */
         /* 6: eight toggles against the resident U entry. */
         "    li   s7, 8\n"
         "    li   a5, 0\n"
         "1:  csrc sstatus, s4\n"
-        "    ld   a2, 0(s0)\n"
+        "sum_loop:    ld   a2, 0(s0)\n"
         "    csrs sstatus, s4\n"
         "    ld   a2, 0(s0)\n"
         "    add  a5, a5, a2\n"
@@ -275,6 +301,45 @@ static int check(const char *name, unsigned long got, unsigned long want)
     return ok;
 }
 
+static int check_faults(void)
+{
+    static const struct {
+        const char *pc;
+        unsigned long va;
+        unsigned long cause;
+    } first[] = {
+        {sum_first, VA_U, 13},
+        {sum_resident, VA_U, 13},
+        {sum_offset, VA_U + 8, 13},
+        {sum_store, VA_U, 15},
+        {mxr_first, VA_XO, 13},
+        {mxr_again, VA_XO, 13},
+    };
+    const unsigned n = sizeof(first) / sizeof(first[0]);
+    if (!check("total page faults", g_faults, n + 8))
+        return 0;
+    int ok = 1;
+    for (unsigned i = 0; i < n + 8; i++) {
+        uintptr_t pc = (uintptr_t) (i < n ? first[i].pc : sum_loop);
+        unsigned long va = i < n ? first[i].va : VA_U;
+        unsigned long cause = i < n ? first[i].cause : 13;
+        if (g_fault_epc[i] != pc || g_fault_tval[i] != va || g_fault_cause[i] != cause) {
+            uart_printf("[FAIL] fault %u mepc=%lx mtval=%lx mcause=%lu want %lx/%lx/%lu\n",
+                        i,
+                        g_fault_epc[i],
+                        g_fault_tval[i],
+                        g_fault_cause[i],
+                        pc,
+                        va,
+                        cause);
+            ok = 0;
+        }
+    }
+    ok &= check("last fault PC", g_last_epc, (uintptr_t) sum_loop);
+    ok &= check("last fault VA", g_last_tval, VA_U);
+    return ok;
+}
+
 int main(void)
 {
     volatile unsigned long *root = (volatile unsigned long *) PT_ROOT;
@@ -325,6 +390,7 @@ int main(void)
     csr_write(satp, 0);
 
     ok &= check("unexpected-trap", g_bad_cause, 0);
+    ok &= check_faults();
     ok &= check("0 sum0-load-faults", g_res[0], 1);
     ok &= check("1 sum1-load-value", g_res[1], U_SEED);
     ok &= check("2 sum1-load-no-fault", g_res[2], 1);

@@ -53,9 +53,9 @@ reach: chformal -assert -remove
 overlap_array_prove: select -assert-count 10 t:$check r:FLAVOR=assert %i
 overlap_array_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
 bytes: select -assert-count 32 t:$check r:FLAVOR=assert %i
-overlap_l1d_prove: select -assert-count 13 t:$check r:FLAVOR=assert %i
-trace: select -assert-count 13 t:$check r:FLAVOR=assert %i
-overlap_l1d_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+overlap_l1d_prove: select -assert-count 15 t:$check r:FLAVOR=assert %i
+trace: select -assert-count 15 t:$check r:FLAVOR=assert %i
+overlap_l1d_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 memory_map -keepdc
 opt -keepdc
 overlap_array_prove: techmap

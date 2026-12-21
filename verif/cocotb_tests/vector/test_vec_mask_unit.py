@@ -17,6 +17,7 @@
 Random instructions of one to eight steps run in bursts with bubbles, so the state that
 spans the steps of one instruction restarts on every first step. Each step's
 mask result and scalar are compared two cycles after the cycle that takes it.
+Directed eight-word runs reach the largest count and first-set index.
 """
 
 import random
@@ -25,6 +26,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+from cocotb_tests.boundary import Bins, masks
 
 from .pipeline import issue_slots
 
@@ -237,3 +240,60 @@ async def mask_unit_reset_midstream(dut: Any) -> None:
     await step(count=1)
     await step(count=3)
     await step()
+
+
+@cocotb.test()
+async def mask_word_boundaries(dut: Any) -> None:
+    """Run eight words through vcpop, vfirst and the three prefix operations."""
+    patterns = masks(512)
+    for bit in (63, 64, 127, 128, 255, 256, 447, 448):
+        patterns[f"bit{bit}"] = 1 << bit
+    cases = [
+        (op, pattern, masked)
+        for op in ("CPOP", "FIRST", "SBF", "SIF", "SOF")
+        for pattern in patterns
+        for masked in (False, True)
+    ]
+    bins = Bins("mask", ((*case, i) for case in cases for i in range(8)))
+    bins.rng.shuffle(cases)
+    Clock(dut.i_clk, 2, unit="ns").start()
+    dut.i_rst.value = 1
+    dut.i_valid.value = 0
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    for case in cases:
+        op, pattern, masked = case
+        bits = patterns[pattern]
+        words = [(bits >> (64 * i)) & M64 for i in range(8)]
+        steps = [
+            (M64 if masked else word, bins.rng.getrandbits(64), word if masked else M64)
+            for word in words
+        ]
+        expected = run_instruction(op, 0, steps)
+        if op == "CPOP" and pattern == "on":
+            assert expected[-1][1] == 512
+        if op == "FIRST" and pattern == "last":
+            assert expected[-1][1] == 511
+        for cycle in range(8 + LATENCY + 1):
+            dut.i_valid.value = int(cycle < 8)
+            dut.i_first.value = int(cycle == 0)
+            dut.i_op.value = OPS[op]
+            dut.i_sew.value = 0
+            if cycle < 8:
+                dut.i_a.value, dut.i_b.value, dut.i_act.value = steps[cycle]
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            if cycle < 8:
+                bins.accept((*case, cycle))
+            index = cycle - LATENCY
+            assert int(dut.o_valid.value) == int(0 <= index < 8)
+            if 0 <= index < 8:
+                result, scalar = expected[index]
+                got = int(dut.o_result.value)
+                if op in ("CPOP", "FIRST"):
+                    assert got == result
+                    bins.check((*case, index), int(dut.o_scalar.value), scalar)
+                else:
+                    bins.check((*case, index), got, result)
+            await FallingEdge(dut.i_clk)
+    bins.report()

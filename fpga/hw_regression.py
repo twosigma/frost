@@ -1234,37 +1234,39 @@ def install_root_programs(repo: Path, export: Path, cross: str) -> str:
 def install_root_module(
     export: Path, cross: str, environment: Mapping[str, str] = os.environ
 ) -> str:
-    """Install the memory error module beside the programs and return a note.
+    """Install the memory error module at the guest's insmod path and return a note.
 
     Build it for the pinned kernel with linux/debian_kernel.py unless the
-    environment names a prebuilt one (``FROST_MEMERR_MODULE``). Stage it beside
-    its target and rename it, as install_root_programs() does.
+    environment names a prebuilt one (``FROST_MEMERR_MODULE``). In either case,
+    atomically replace ``LINUX_MEMERR_MODULE`` in the export.
     """
-    target = export / LINUX_ROOT_BIN.lstrip("/")
+    destination = export / LINUX_MEMERR_MODULE.lstrip("/")
     named = environment.get(MEMERR.env)
     try:
         module = Path(named) if named else build_module(None, cross, MEMERR)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as failure:
         raise LinuxEnvironmentError(
-            f"{ENV_NOT_READY}: building {MEMERR.name}.ko for {KERNEL_RELEASE} "
+            f"{ENV_NOT_READY}: building {destination.name} for {KERNEL_RELEASE} "
             f"failed: {failure}"
         ) from failure
     if not module.is_file():
         raise LinuxEnvironmentError(
             f"{ENV_NOT_READY}: {MEMERR.env}={module} is not a file"
         )
-    handle, staged_name = tempfile.mkstemp(dir=target, prefix=f".{MEMERR.name}.")
+    handle, staged_name = tempfile.mkstemp(
+        dir=destination.parent, prefix=f".{MEMERR.name}."
+    )
     os.close(handle)
     staged = Path(staged_name)
     try:
         shutil.copyfile(module, staged)
         staged.chmod(0o644)
-        staged.replace(target / module.name)
+        staged.replace(destination)
     except OSError:
         staged.unlink(missing_ok=True)
         raise
-    origin = f"{MEMERR.env}" if named else f"built for {KERNEL_RELEASE}"
-    return f"installed {module.name} in {target} ({origin})"
+    origin = MEMERR.env if named else f"built for {KERNEL_RELEASE}"
+    return f"installed {destination.name} in {destination.parent} ({origin})"
 
 
 def memerr_values(serial_buf: str) -> dict[str, int] | None:
@@ -2137,6 +2139,15 @@ LINUX_ISA_EXIT_RE = re.compile(
     re.MULTILINE,
 )
 _ZVL_EXT_RE = re.compile(r"^zvl(\d+)b$")
+
+
+def default_linux_isa_expect(
+    board: str, *, vector: bool = False, vlen: int | None = None
+) -> str:
+    """Choose the CLI probe mode for the selected target and vector options."""
+    if vlen == 0:
+        return "absent"
+    return "present" if board == "x3" or vector else "absent"
 
 
 def _is_supported_vlenb(vlenb: int) -> bool:
@@ -4011,10 +4022,11 @@ def _main() -> int:
     parser.add_argument(
         "--linux-isa-expect",
         choices=LINUX_ISA_EXPECT_CHOICES,
-        default=LINUX_ISA_EXPECT_DEFAULT,
+        default=None,
         help=(
-            "Expected ISA extension probe mode during linux_boot "
-            f"(default: {LINUX_ISA_EXPECT_DEFAULT})"
+            "Expected ISA extension probe mode during linux_boot. Defaults to "
+            "present on x3 and vcu118 --vector, absent on scalar vcu118 "
+            "or with --vlen 0"
         ),
     )
     parser.add_argument(
@@ -4281,6 +4293,11 @@ def _main() -> int:
                 loader_env = None
                 if stage_name == LINUX_STAGE:
                     assert linux_root is not None
+                    isa_expect = args.linux_isa_expect
+                    if isa_expect is None:
+                        isa_expect = default_linux_isa_expect(
+                            board, vector=vcu118_vector, vlen=args.vlen
+                        )
                     if linux_root.dtb is not None:
                         expected_linux_vector = True if board == "x3" else vcu118_vector
                         if not expected_linux_vector:
@@ -4306,7 +4323,7 @@ def _main() -> int:
                         net_poke_s,
                         driver_version=source_driver_version(args.repo),
                         board=board,
-                        isa_expect=args.linux_isa_expect,
+                        isa_expect=isa_expect,
                         isa_vlenb=resolve_isa_vlenb(
                             args.repo,
                             board,

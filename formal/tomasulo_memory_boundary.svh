@@ -16,6 +16,64 @@
 
 // verilog_syntax: parse-as-module-body
 
+// ID supplies at most one serializing class per instruction, and a branch or
+// jump has none. SFENCE.VMA is a FENCE.I subtype and SRET/DRET are MRET
+// subtypes, so their qualifier bits sit outside this rule. The ROB takes the
+// same contract at its interface. Without it a WFI that also carries the
+// FENCE.I bit retires through the WFI path, and the commit bus shows FENCE.I
+// without the flush that a FENCE.I retirement raises.
+always_comb begin
+  assume (!i_alloc_req.alloc_valid || $onehot0(
+      {i_alloc_req.is_wfi, i_alloc_req.is_csr, i_alloc_req.is_fence,
+                    i_alloc_req.is_fence_i, i_alloc_req.is_mret}
+  ));
+  assume (!i_alloc_req_2.alloc_valid || $onehot0(
+      {i_alloc_req_2.is_wfi, i_alloc_req_2.is_csr, i_alloc_req_2.is_fence,
+                    i_alloc_req_2.is_fence_i, i_alloc_req_2.is_mret}
+  ));
+  assume (!(i_alloc_req.alloc_valid && i_alloc_req.is_branch &&
+            (i_alloc_req.is_wfi || i_alloc_req.is_csr || i_alloc_req.is_fence ||
+             i_alloc_req.is_fence_i || i_alloc_req.is_mret)));
+  assume (!(i_alloc_req_2.alloc_valid && i_alloc_req_2.is_branch &&
+            (i_alloc_req_2.is_wfi || i_alloc_req_2.is_csr || i_alloc_req_2.is_fence ||
+             i_alloc_req_2.is_fence_i || i_alloc_req_2.is_mret)));
+end
+
+// The controller raises a commit-time recovery for one cycle, the cycle after
+// a mispredicted branch retires, together with the partial flush. A full flush
+// or reset clears it. The ROB takes the same contract at its interface. Without
+// it a recovery that flushes a WFI from the head leaves the serializer in
+// WFI_WAIT, and a FENCE that reaches the head retires on the interrupt wake
+// without the store drain.
+logic f_recovery_branch_q;
+always_ff @(posedge i_clk) begin
+  if (!i_rst_n || i_flush_all) f_recovery_branch_q <= 0;
+  else f_recovery_branch_q <= o_commit_misprediction_raw;
+end
+always_comb begin
+  assume (!i_flush_after_head_commit || f_recovery_branch_q);
+  assume (!i_flush_after_head_commit || i_flush_en || i_flush_all);
+end
+
+// The PTW aliases a non-PMA leaf that overlaps cached DDR or returns an
+// access fault. The DTLB can install a successful response without a matching
+// issue, and a later lookup can use any address in the leaf.
+logic [riscv_pkg::XLEN-1:0] f_walk_mask, f_walk_first, f_walk_last;
+always_comb begin
+  case (i_walk_resp.level)
+    2'd2: f_walk_mask = riscv_pkg::XLEN'(64'h3fff_ffff);
+    2'd1: f_walk_mask = riscv_pkg::XLEN'(64'h001f_ffff);
+    default: f_walk_mask = riscv_pkg::XLEN'(64'h0000_0fff);
+  endcase
+  f_walk_first = riscv_pkg::XLEN'({i_walk_resp.ppn, 12'b0}) & ~f_walk_mask;
+  f_walk_last  = f_walk_first | f_walk_mask;
+  if (i_walk_resp_valid &&
+      i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE &&
+      i_walk_resp.pbmt != riscv_pkg::PbmtPma)
+    a_ptw_non_pma_disjoint :
+    assume (f_walk_first >= riscv_pkg::DdrLimit || f_walk_last < riscv_pkg::DdrBase);
+end
+
 // Model responses from registered router launches, never from SQ absorb
 // pulses. A cached scalar returns on the following cycle. The source may
 // delay a zero until the L1D has a slot for its twin, including across flush.

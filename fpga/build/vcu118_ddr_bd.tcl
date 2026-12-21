@@ -60,6 +60,10 @@ proc create_vcu118_ddr_bd {} {
     CONFIG.HAS_BRESP {1} \
     CONFIG.HAS_RRESP {1} \
     CONFIG.MAX_BURST_LENGTH {1} \
+    CONFIG.NUM_READ_OUTSTANDING {16} \
+    CONFIG.NUM_WRITE_OUTSTANDING {8} \
+    CONFIG.NUM_READ_THREADS {16} \
+    CONFIG.NUM_WRITE_THREADS {8} \
   ] $s00
 
   set_property CONFIG.ASSOCIATED_BUSIF {S00_AXI} [get_bd_ports cpu_clk]
@@ -133,5 +137,29 @@ proc create_vcu118_ddr_bd {} {
       [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP_CTRL/C0_REG]
 
   validate_bd_design
+
+  # Check both ends after propagation. A missing interface or property
+  # must stop generation before the wrapper can use reduced concurrency.
+  foreach {name intf} [list \
+      S00_AXI [get_bd_intf_ports -quiet S00_AXI] \
+      ddr_smc/S00_AXI [get_bd_intf_pins -quiet ddr_smc/S00_AXI]] {
+    if {[llength $intf] != 1} {
+      error "Expected one $name interface, found [llength $intf]"
+    }
+    foreach {prop want} {
+      CONFIG.NUM_READ_OUTSTANDING  16
+      CONFIG.NUM_WRITE_OUTSTANDING  8
+      CONFIG.NUM_READ_THREADS      16
+      CONFIG.NUM_WRITE_THREADS      8
+    } {
+      if {[catch {get_property $prop $intf} got]} {
+        error "Cannot read $prop on $name ($got)"
+      }
+      if {![string is integer -strict $got] || $got != $want} {
+        error "Expected $prop=$want on $name, got '$got'"
+      }
+      puts "DDR AXI $name $prop=$got"
+    }
+  }
   save_bd_design
 }

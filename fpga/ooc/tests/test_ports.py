@@ -1,0 +1,745 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Check shell boundaries, domain-specific clocks, reset and CDC selectors."""
+
+import subprocess
+from collections import Counter
+from dataclasses import replace
+
+import pytest
+
+from fpga.ooc import manifest as mf
+from fpga.ooc.variants import Case, Features, matrix
+
+
+def run_tcl(tmp_path, source):
+    """Use a script file so Tcl propagates uncaught errors to the test."""
+    path = tmp_path / "test.tcl"
+    path.write_text(f"set here {{{mf.HERE}}}\nsource $here/flow.tcl\n" + source)
+    return subprocess.run(
+        ["tclsh", path], cwd=tmp_path, check=True, text=True, capture_output=True
+    ).stdout
+
+
+@pytest.fixture(scope="module")
+def receiver():
+    """Load the independent declarations once for the shell matrix."""
+    return mf.check_lock(mf.HERE.parents[1], mf.HERE / "interfaces.lock")[:2]
+
+
+def test_primary_shells(receiver):
+    """All eleven production associations remain in declared order."""
+    f, modules = receiver
+    ports = overrides = instances = 0
+    for h in range(1, 8):
+        _, _, ledger, _, _ = mf.render(Case(h), f, modules)
+        for inst in ledger.values():
+            ports += len(inst["ports"])
+            overrides += len(inst["parameters"])
+            instances += 1
+    assert (ports, instances) == (1133 + 4 * int(f.has_keys), 11)
+    assert overrides == 216 + int(f.has_keys) + 6 * int(f.has_vector)
+
+
+def test_packed_samplers(receiver):
+    """Expose all struct bits to the anchored XDC patterns without field aliases."""
+    f, modules = receiver
+    types = {
+        "i_tlb_flush": ("riscv_pkg::tlb_flush_t", (1,)),
+        "i_walk_resp": ("riscv_pkg::ptw_resp_t", (1, 6)),
+        "i_interrupts": ("riscv_pkg::interrupt_t", (2, 3, 4, 5)),
+        "i_cache_perf_events": ("cache_perf_pkg::cache_perf_events_t", (2, 3, 5)),
+        "o_l1d_perf_events": ("cache_perf_pkg::cache_instance_perf_events_t", (3,)),
+        "o_l1i_perf_events": ("cache_perf_pkg::cache_instance_perf_events_t", (3,)),
+        "o_cm_l2_perf_events": ("cache_perf_pkg::cache_instance_perf_events_t", (5,)),
+        "o_cm_l2_write_perf_events": (
+            "cache_perf_pkg::cache_write_perf_events_t",
+            (5,),
+        ),
+        "o_vtox_complete": ("riscv_pkg::fu_complete_t", (6,)),
+    }
+    for h in range(1, 7):
+        raw, banks, _, _, _ = mf.render(Case(h), f, modules)
+        for name, (typ, views) in types.items():
+            if h not in views:
+                continue
+            direction = "input" if name.startswith("i_") else "output"
+            vector = f"logic [$bits({typ})-1:0]"
+            assert banks[name] == (direction, "sys", "pos", vector)
+            if direction == "input":
+                assert f".{name}({name}_q)" in raw
+            else:
+                assert f"{typ} {name}_d;" in raw
+                assert f".{name.replace('o_cm_', 'o_')}({name}_d)" in raw
+
+
+def test_snapshot_identity(tmp_path):
+    """Both project and checkpoint handles must resolve to the right top and part."""
+    run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/audit.tcl
+proc current_design {} {return $::handle}
+proc get_property {key obj} {
+    return [dict get [dict create NAME $obj TOP $::top PART $::part] $key]
+}
+proc get_cells {args} {error reached_blackbox_check}
+set device xcux35-vsva1365-3-e
+foreach handle {design_1 checkpoint_mapped h1_fetch} {
+    foreach {top part ok} [list h1_fetch $device 1 wrong $device 0 {} $device 0 \
+            h1_fetch xcux35-vsva1365-2-e 0 h1_fetch {} 0] {
+        catch {oq::snapshot {h 1 top h1_fetch} {}} reason
+        if {$ok && $reason ne "reached_blackbox_check"} {error $reason}
+        if {!$ok && ![string match "design identity*" $reason]} {error $reason}
+    }
+}
+""",
+    )
+
+
+def test_clock_connectivity(tmp_path):
+    """Exercise the source, direct port, net and divider as independent witnesses."""
+    run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/audit.tcl
+set spec {sys {i_clk 3.103030303} prog {prog_buf/O generated}}
+set props {
+    sys {PERIOD 3.103 WAVEFORM {0.000 1.551} SOURCE_PINS i_clk}
+    prog {PERIOD 12.412 WAVEFORM {0.000 6.206} MASTER_CLOCK sys}
+    prog_buf {REF_NAME BUFGCE_DIV BUFGCE_DIVIDE 4}
+    CE {REF_NAME VCC} CLR {REF_NAME GND}
+}
+set clocks {all {sys prog} port sys net sys I sys O prog}
+proc get_property {key obj} {
+    if {$key eq "NAME"} {return $obj}
+    return [dict get $::props $obj $key]
+}
+proc get_clocks {args} {
+    if {![llength $args]} {return [dict get $::clocks all]}
+    if {"-of_objects" in $args} {return [dict get $::clocks [lindex $args end]]}
+    return [lindex $args end]
+}
+proc get_ports {args} {
+    if {[lindex $args end] ne "i_clk"} {error "wrong source"}
+    return port
+}
+proc get_nets {args} {
+    if {[lindex $args end] ne "port"} {error "untyped port"}
+    return net
+}
+proc oq::C {name} {return $name}
+proc oq::pin {cell ref} {return $ref}
+proc oq::driver {pin} {return $pin}
+proc get_cells {args} {return [lindex $args end]}
+oq::checkClocks $spec
+foreach {key value} {all prog port {} port prog net {} net {sys prog} I prog O sys} {
+    set old $clocks
+    dict set clocks $key $value
+    if {![catch {oq::checkClocks $spec}]} {error "accepted $key $value"}
+    set clocks $old
+}
+foreach {obj key value} {
+    sys SOURCE_PINS {} sys SOURCE_PINS other sys PERIOD 6.206 sys WAVEFORM {0 1.8}
+    prog MASTER_CLOCK other prog PERIOD 12.410 prog_buf BUFGCE_DIVIDE 2
+} {
+    set old $props
+    dict set props $obj $key $value
+    if {![catch {oq::checkClocks $spec}]} {error "accepted $obj $key $value"}
+    set props $old
+}
+""",
+    )
+
+
+def test_sampler_edges(tmp_path):
+    """Require path evidence even when Vivado omits the primitive inversion flag."""
+    run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/audit.tcl
+set rise {Requirement: 3.103ns  (sys rise@3.103ns - sys rise@0.000ns)}
+set fall {Requirement: 0.000ns  (tck fall@25.000ns - tck fall@25.000ns)}
+set mixed {Requirement: 1.551ns  (sys fall@1.551ns - sys rise@0.000ns)}
+foreach {edge good bad valid invalid} [list pos $rise $fall {0 false 1'b0} {1 true 1'b1} \
+                                          neg $fall $rise {1 true 1'b1} {0 false 1'b0}] {
+    foreach inv [linsert $valid 0 {}] {
+        oq::samplerEdge sample $edge $inv $good
+        foreach detail [list $bad $mixed {}] {
+            if {![catch {oq::samplerEdge sample $edge $inv $detail}]} {error $detail}
+        }
+    }
+    foreach inv [concat $invalid {1'bx 2 unknown}] {
+        if {![catch {oq::samplerEdge sample $edge $inv $good}]} {error $inv}
+    }
+}
+""",
+    )
+
+
+def test_io_path_groups(tmp_path):
+    """A reordered report must still prove both delays on every sampler path."""
+    subprocess.run(["tclsh", mf.HERE / "tests/io_paths.tcl"], cwd=tmp_path, check=True)
+
+
+def test_short_observations(receiver):
+    """Swap, current-valid, enable and wrong-edge substitutions must fail."""
+    _, modules = receiver
+    f = Features()
+    for trap in (True, False):
+        for pairing in (None, 0, 1):
+            c = Case(1, trap=trap, pairing=pairing)
+            caps = replace(f, has_pairing=pairing is not None)
+            raw, ports, ledger, defines, _ = mf.render(c, caps, modules)
+            text = mf.preprocess(raw, defines)
+            assert len(ports) == 71
+            for prefix in ("u", "c"):
+                assert ports[f"o_{prefix}_instr_valid_next"] == (
+                    "output",
+                    "sys",
+                    "pos",
+                    "logic",
+                )
+            assert ("o_pa_valid_copy" in ledger["u_immu"]["opens"]) == trap
+            assert mf.expected_counts(c, caps) == (
+                31 + trap,
+                40 - trap,
+                735 + trap,
+                1033 - 4 * trap + 12 * caps.has_pairing,
+            )
+            for old, new in (
+                ("o_instr_valid_next(o_u_", "o_instr_valid_next(o_c_"),
+                ("<= o_c_instr_valid_next_d;", "<= o_instruction_valid_d;"),
+                ("o_u_instr_valid_next_q <=", "if (enable) o_u_instr_valid_next_q <="),
+                ("posedge i_clk", "negedge i_clk"),
+            ):
+                with pytest.raises(ValueError):
+                    mf.ports(c, caps, text.replace(old, new, 1))
+
+
+def test_bus_banks(receiver, tmp_path):
+    """Render every clock branch without running a vendor command."""
+    f, modules = receiver
+    for c in (c for c in matrix() if c.h == 7):
+        raw, banks, _, defs, _ = mf.render(c, f, modules)
+        assert f".CLK_FREQ_HZ({c.frequency})" in raw
+        counts = Counter((clk, edge) for _, clk, edge, _ in banks.values())
+        assert counts == Counter(
+            {
+                ("sys", "pos"): 63 + 8 * c.dual,
+                ("prog", "pos"): 4 + 2 * c.dual,
+                ("free", "pos"): 3 + c.por + c.dual,
+                ("tck", "pos"): 7,
+                ("tck", "neg"): 2,
+                ("tx", "pos"): 2,
+                ("rx", "pos"): 3,
+                ("pcs", "pos"): 6 * c.dual,
+            }
+        )
+        text = mf.preprocess(raw, defs)
+        with pytest.raises(ValueError):
+            mf.ports(
+                c, f, text.replace("negedge i_dtm_bscan_tck", "posedge i_dtm_bscan_tck")
+            )
+        (tmp_path / "ports").write_bytes(
+            mf.lines([f"{d} {n} {clk} {e}" for n, (d, clk, e, _) in banks.items()])
+        )
+        run_tcl(
+            tmp_path,
+            f"""
+set spec [clock_spec {{h 7 div {c.div} dual {int(c.dual)} split {int(c.split)}}}]
+proc read_xdc {{path}} {{return}}
+cd $here
+set body [read [open clock.tcl]]
+cd {{{tmp_path}}}
+eval [string map [list "source io.tcl" "source $here/io.tcl"] $body]
+""",
+        )
+        path = tmp_path / "shell.xdc"
+        xdc = path.read_text()
+        assert xdc.count("create_clock -name") == 5 + c.split + c.dual
+        assert xdc.count("-clock_fall") == 4
+        assert xdc.count(" -min ") == xdc.count(" -max ") == len(banks)
+        assert xdc.count(" -divide_by 4 ") == 1
+        assert ("-name core " in xdc) == c.split and ("-name pcs " in xdc) == c.dual
+        assert f"-name sys -period {mf.PERIOD[c.div]}" in xdc
+        path.unlink()
+
+
+def test_tcl_libraries_and_clock_headers(tmp_path):
+    """Check all libraries for Tcl syntax, anchored roots and malformed projections."""
+    text = run_tcl(
+        tmp_path,
+        r"""
+foreach lib {scan queries boundary gray levels reset bus fetch dispatch memory cache vector_memory vrf execute partition audit calibration} {
+    source $here/$lib.tcl
+}
+foreach path {platform/soc/gen_memory_cdc.memory_cdc platform/soc/gen_memory_cdc/memory_cdc} {
+    if {![regexp [format {^%s(/|$)} [oq::rootOf MEM]] $path]} {error $path}
+}
+foreach path {platform/soc/gen_memory_cdc_bypass platform/soc/gen_memory_cdc.memory_cdc_bypass} {
+    if {[regexp [format {^%s(/|$)} [oq::rootOf MEM]] $path]} {error $path}
+}
+if {[regexp [format {^%s(/|$)} [oq::rootOf DMA]] platform/soc/gen_dma_cdc.dma_cdc]} {error "missing tier"}
+foreach row {{2 7 h7_bus 0 1 1 0} {2 7 h7_bus 0 x 0 1 1} {2 7 h7_bus 0 0 0 3 0} {2 4 h4_cache 1 0 0 1 0}} {
+    if {![catch {validate_case_projection $row x} message] ||
+        $message ni {{settings length} {non-binary setting} {case header} {h7 branch on other top}}} {error $message}
+}
+set f [open bad w]
+puts $f "1\n2\n"
+close $f
+if {[llength [rows bad]]!=3} {error "trailing record lost"}
+puts [oq::quote {gen_x[4].thing}]
+""",
+    )
+    assert r"gen_x\[4\]\.thing" in text
+
+
+@pytest.mark.parametrize(
+    "split,dual,groups,bits",
+    [(0, 0, 16, 140), (1, 0, 38, 208), (0, 1, 40, 344), (1, 1, 62, 412)],
+)
+def test_gray_inventory(tmp_path, split, dual, groups, bits):
+    """Execute the real expansion with a synthetic exact first-stage pin set."""
+    script = r"""
+source $here/queries.tcl
+source $here/boundary.tcl
+source $here/gray.tcl
+set oq::install 0
+proc oq::names {items} {return [lsort -unique $items]}
+proc oq::P {re} {return $::oq::grayPins}
+proc oq::gray {parent role width a b nic} {
+    variable grayCount
+    variable grayPins
+    incr grayCount
+    for {set i 0} {$i<$width} {incr i} {lappend grayPins $parent/$role/$i}
+}
+oq::grayInventory SPLIT DUAL
+puts "$oq::grayCount [llength $oq::grayPins]"
+proc oq::P {re} {return [lrange $::oq::grayPins 1 end]}
+if {![catch {oq::grayInventory SPLIT DUAL} problem] || ![string match "gray membership*" $problem]} {error "lost Gray bit"}
+"""
+    assert (
+        run_tcl(
+            tmp_path, script.replace("SPLIT", str(split)).replace("DUAL", str(dual))
+        ).strip()
+        == f"{groups} {bits}"
+    )
+
+
+def test_level_depth_and_lock(tmp_path):
+    """Bind the two two-stage selectors and only the three-stage reply."""
+    output = run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/boundary.tcl
+source $here/gray.tcl
+source $here/levels.tcl
+set oq::grayPins {}
+proc oq::level {path first n a b limit {depth 2}} {
+    puts "$path $first $n $a $b $limit $depth"
+    return {}
+}
+proc oq::mail {args} {return {}}
+proc oq::P {re} {return {}}
+proc oq::reg {args} {return cell}
+proc oq::direct {args} {}
+oq::levels 0 1
+""",
+    )
+    for key in (
+        "fault_sync 0 2 rx tx 3.0 2",
+        "startup_request 0 1 tx rx 3.0 2",
+        "startup_reply 0 1 rx tx 3.0 3",
+        "nic_1g/u_phy_status_sync 2 1 free sys 3.0 2",
+    ):
+        assert key in output
+
+
+def test_restricted_queries(tmp_path):
+    """Reject empty selectors and duplicates even when the endpoint count agrees."""
+    run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+proc get_property {key list} {
+    if {$key in {NAME ENDPOINT_PIN}} {return $list}
+    if {$key eq "REQUIREMENT"} {return 3.103}
+    return -0.125
+}
+proc get_timing_paths {args} {
+    set n [llength [lindex $args end]]
+    if {[lindex $args [expr {[lsearch -exact $args -max_paths]+1}]] != $n+1 ||
+        [lindex $args [expr {[lsearch -exact $args -nworst]+1}]] != 1 ||
+        "-no_report_unconstrained" ni $args} {error "limits"}
+    return $::paths
+}
+set paths {X Y}
+foreach kind {max min} {
+    oq::measure live $kind src {I O} {X Y}
+    foreach paths {{X Y extra} {X Y2} {X X} {Y} {}} {
+        if {![catch {oq::measure live $kind src {I O} {X Y}} err] ||
+            ![regexp {membership|saturated} $err]} {error "unexpected $err"}
+    }
+    set paths {X Y}
+    foreach {src via} {{} {I O} src {I {} O}} {
+        if {![catch {oq::measure live $kind $src $via {X Y}} err] ||
+            ![string match "missing *" $err]} {error $err}
+    }
+    oq::measure live $kind src {I O} {X Y}
+}
+oq::ordered arm {C Q I O CE} {C Q I O CE}
+if {![catch {oq::ordered arm {C Q O I CE} {C Q I O CE}} err] ||
+    ![string match "WRONG_ORDERED_ARC*" $err]} {error $err}
+""",
+    )
+
+
+def test_independent_reopen(tmp_path):
+    """Verification must visit both untouched checkpoints without installing constraints."""
+    for phase in ("synth", "mapped"):
+        folder = tmp_path / "maps" / phase
+        folder.mkdir(parents=True)
+        (folder / "history.tsv").write_text(phase)
+    result = run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+set cfg {action verify h 7 div 2 split 1 dual 1 por 1 effective_keys 2 width 256 misses 8 beat 64 trap 0}
+set root [pwd]
+set spec [clock_spec $cfg]
+proc open_checkpoint {name} {set ::phase [file rootname $name]; puts $name}
+proc close_project {} {puts closed}
+proc oq::snapshot {cfg spec} {
+    variable phase
+    if {$phase ne $::phase || $phase ne [read [open history.tsv]] ||
+        $phase ne [file tail [pwd]] || ![dict exists $spec pcs]} {error mismatch}
+}
+proc oq::discover {h} {if {$h!=7} {error $h}}
+proc oq::verify {h split clocks args} {puts [join $clocks ,]}
+source $here/run.tcl
+if {![file exists COMPLETE] || [file exists DISCOVERED]} {error marker}
+""",
+    )
+    clocks = "sys,prog,tck,tx,rx,free,core,pcs"
+    assert result.splitlines() == [
+        "synth.dcp",
+        clocks,
+        "closed",
+        "mapped.dcp",
+        clocks,
+        "closed",
+    ]
+
+
+def test_ram_ports_and_clocks(tmp_path):
+    """Resolve actual primitive ports and preserve programming and runtime clocks."""
+    output = run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/bus.tcl
+proc get_cells {args} {return ram}
+proc get_property {key obj} {
+    if {$key eq "REF_NAME"} {return RAMB36E2}
+    return $obj
+}
+proc oq::pin {cell clock} {return $clock}
+proc oq::clockOf {pin} {return [dict get $::assignment $pin]}
+set assignment {CLKARDCLK prog CLKBWRCLK sys}
+foreach pins {{{WEA[0]} {WEBWE[7]}} {{WEBWE[0]} {WEA[1]}}} {
+    set clocks {}
+    foreach pin $pins {lappend clocks [oq::ramClock $pin]}
+    puts $clocks
+}
+if {![catch {oq::ramClock ENARDEN} error] || ![string match "write pin*" $error]} {error $error}
+""",
+    )
+    assert output.splitlines() == ["prog sys", "sys prog"]
+
+
+def test_dtm_bounds(tmp_path):
+    """Keep short toggle constraints distinct from bundled request and reply data."""
+    run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/boundary.tcl
+set oq::install 1
+proc oq::reg {name} {return $name}
+proc oq::seqClock {args} {}
+proc oq::direct {args} {}
+proc oq::asyncFF {args} {}
+proc oq::pin {cell pin} {return $cell/$pin}
+proc oq::fast {a b} {return $::period}
+proc oq::K {name} {return $name}
+proc oq::vectorFD {name width} {return [lrepeat $width $name]}
+proc oq::find {args} {return {}}
+proc oq::limit {src dst value} {lappend ::bounds $value}
+proc oq::holdCut {a b} {if {$a ne "tck" || $b ni {core sys}} {error $a}}
+foreach period {3.103030303 6.206060606} {
+    foreach cpu {sys core} {
+        set bounds {}
+        oq::dtm $cpu
+        if {[llength $bounds]!=6} {error $bounds}
+        foreach limit $bounds factor {0.8 0.8 0.8 0.8 1.5 1.5} {
+            if {abs($limit-$factor*$period)>1e-9} {error $bounds}
+        }
+    }
+}
+""",
+    )
+
+
+def test_skew_identity(tmp_path):
+    """Require a measured result for each independent skew ID."""
+    (tmp_path / "skew_groups.tsv").write_text(
+        "one\t0\ttx\tsys\ta\tfirst/D\t3\t3\ntwo\t0\trx\tsys\tb\tsecond/D\t3\t3\n"
+    )
+    run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/gray.tcl
+proc require_skew_coverage {args} {}
+set first "Id: 1\nset_bus_skew -from a -to first 3.000\nSlack (MET) : 0.012ns"
+set second "Id: 2\nset_bus_skew -from b -to second 3.000\nSlack (MET) : 0.010ns"
+proc check {body} {
+    set f [open skew.rpt w]
+    puts $f $body
+    close $f
+    oq::auditSkew
+}
+check "$first\n$second"
+foreach bad [list $first "$first\n$first" "$first\n[string map {MET VIOLATED} $second]" \
+        "$first\n[string map {second first} $second]" "$first\n[string map {3.000 3.005} $second]"] {
+    if {![catch {check $bad}]} {error "lost skew ID"}
+}
+check "$first\n$second"
+""",
+    )
+
+
+def test_msg_config_exact_ids(tmp_path):
+    """Promote only exact bracketed Synth message IDs so longer IDs stay unchanged."""
+    output = run_tcl(
+        tmp_path,
+        r"""
+proc validate_case_projection {fields approval} {
+    return {action discover h 4 top h4_cache split 0 dual 0 por 0 div 2 has_reset_hold 0}
+}
+proc rows {path} {return {2 4 h4_cache 0 0 0 2 0}}
+proc version {args} {
+    if {$args eq "-short"} {return "2025.2"}
+    return "Vivado v2025.2 (64-bit)\nSW Build 6299465"
+}
+proc set_param {args} {}
+proc source {args} {}
+proc set_msg_config {args} {
+    if {[llength $args] != 4 || [lindex $args 0] ne "-id" ||
+        [lindex $args 2] ne "-new_severity" || [lindex $args 3] ne "ERROR"} {
+        error "unexpected set_msg_config args: $args"
+    }
+    set pat [lindex $args 1]
+    foreach other {[Synth 8-6057] [Synth 8-3240] [Synth 8-3249]} {
+        if {[string first $pat $other] != -1} {
+            error "message ID $pat matches $other"
+        }
+    }
+    lappend ::msg_ids $pat
+}
+proc create_project {args} {error reached_create_project}
+set msg_ids {}
+if {![catch {main [string repeat 0 64]} reason] || $reason ne "reached_create_project"} {
+    error "unexpected stop: $reason"
+}
+puts [join $msg_ids \n]
+""",
+    )
+    assert output.splitlines() == [
+        "[Synth 8-11241]",
+        "[Synth 8-6901]",
+        "[Synth 8-605]",
+        "[Synth 8-324]",
+    ]
+
+
+def test_discover_primitive_pins(tmp_path):
+    """Resolve canonical O(N) parent nets deterministically without -segments."""
+    text = (mf.HERE / "partition.tcl").read_text()
+    discover = text.split("proc oq::discover {h} {", 1)[1].split("\nproc oq::", 1)[0]
+    code_lines = [
+        line for line in discover.splitlines() if not line.lstrip().startswith("#")
+    ]
+    assert "-segments" not in "\n".join(code_lines)
+    script = r"""
+source $here/queries.tcl
+source $here/partition.tcl
+array set cell_ref {
+    i_rst_q_reg FDRE
+    o_val_q_reg FDRE
+    pc_q_reg FDRE
+    sub/leaf/data_q_reg[0] FDRE
+    sub/ram_reg RAM64M8
+}
+array set cell_pins {
+    i_rst_q_reg {i_rst_q_reg/C i_rst_q_reg/Q}
+    o_val_q_reg {o_val_q_reg/C o_val_q_reg/D}
+    pc_q_reg {pc_q_reg/C pc_q_reg/CE}
+    sub/leaf/data_q_reg[0] {sub/leaf/data_q_reg[0]/C sub/leaf/data_q_reg[0]/D sub/leaf/data_q_reg[0]/R}
+    sub/ram_reg {sub/ram_reg/CLK sub/ram_reg/DOH}
+}
+array set pin_meta {
+    i_rst_q_reg/C {C IN}
+    i_rst_q_reg/Q {Q OUT}
+    o_val_q_reg/C {C IN}
+    o_val_q_reg/D {D IN}
+    pc_q_reg/C {C IN}
+    pc_q_reg/CE {CE IN}
+    sub/leaf/data_q_reg[0]/C {C IN}
+    sub/leaf/data_q_reg[0]/D {D IN}
+    sub/leaf/data_q_reg[0]/R {R IN}
+    sub/ram_reg/CLK {CLK IN}
+    sub/ram_reg/DOH {DOH OUT}
+}
+array set pin_net {
+    i_rst_q_reg/C i_clk
+    i_rst_q_reg/Q i_rst_q
+    o_val_q_reg/C i_clk
+    o_val_q_reg/D src/bus[0]
+    pc_q_reg/C i_clk
+    pc_q_reg/CE <const1>
+    sub/leaf/data_q_reg[0]/C sub/leaf/i_clk
+    sub/leaf/data_q_reg[0]/D sub/leaf/bus[0]
+    sub/leaf/data_q_reg[0]/R sub/leaf/<const0>
+    sub/ram_reg/CLK sub/i_clk
+    sub/ram_reg/DOH {}
+}
+array set net_parent {
+    i_clk i_clk
+    sub/i_clk i_clk
+    sub/leaf/i_clk sub/i_clk
+    i_rst_q i_rst_q
+    src/bus[0] src/bus[0]
+    sub/leaf/bus[0] src/bus[0]
+    <const1> <const1>
+    sub/leaf/<const0> sub/leaf/<const0>
+}
+proc all_registers {} {return $::reg_order}
+proc get_cells {args} {return $::hard_order}
+proc get_pins {args} {
+    set out {}
+    foreach c [lindex $args end] {
+        lappend out {*}$::cell_pins($c)
+    }
+    return [expr {$::rev_pins ? [lreverse $out] : $out}]
+}
+proc get_nets {args} {
+    if {"-segments" in $args} {error "forbidden -segments option"}
+    set out {}
+    foreach p [lindex $args end] {
+        set n $::pin_net($p)
+        if {$n ne "" && $n ni $out} {lappend out $n}
+    }
+    return $out
+}
+proc get_property {prop objs} {
+    set out {}
+    foreach o $objs {
+        switch -- $prop {
+            NAME {lappend out $o}
+            REF_NAME {lappend out $::cell_ref($o)}
+            REF_PIN_NAME {lappend out [lindex $::pin_meta($o) 0]}
+            DIRECTION {lappend out [lindex $::pin_meta($o) 1]}
+            PARENT {lappend out $::net_parent($o)}
+            default {error "unexpected property $prop"}
+        }
+    }
+    return $out
+}
+set outputs {}
+foreach {dir rev reg_order hard_order} {
+    run1 0 {pc_q_reg i_rst_q_reg {sub/leaf/data_q_reg[0]} o_val_q_reg} {sub/ram_reg}
+    run2 1 {o_val_q_reg {sub/leaf/data_q_reg[0]} i_rst_q_reg pc_q_reg} {sub/ram_reg}
+} {
+    file mkdir $dir
+    cd $dir
+    set ::rev_pins $rev
+    oq::discover 1
+    cd ..
+}
+set f1 [open run1/primitive_pins.tsv r]
+set f2 [open run2/primitive_pins.tsv r]
+set t1 [read $f1]
+set t2 [read $f2]
+close $f1
+close $f2
+if {$t1 ne $t2} {error "non-deterministic primitive_pins.tsv"}
+set c1 [open run1/cells.tsv r]
+set c2 [open run2/cells.tsv r]
+set ct1 [read $c1]
+set ct2 [read $c2]
+close $c1
+close $c2
+if {$ct1 ne $ct2} {error "non-deterministic cells.tsv"}
+puts -nonewline $t1
+puts "---"
+puts -nonewline $ct1
+# Verify empty design returns empty files cleanly.
+file mkdir empty
+cd empty
+set ::reg_order {}
+set ::hard_order {}
+oq::discover 1
+cd ..
+if {[file size empty/primitive_pins.tsv] != 0 || [file size empty/cells.tsv] != 0} {
+    error "expected empty outputs"
+}
+# Verify h == 5 still requires resetModel.
+file mkdir h5fail
+cd h5fail
+set ::reg_order {pc_q_reg}
+set ::hard_order {}
+if {![catch {oq::discover 5} err] || ![string match "missing resetModel*" $err]} {
+    error "expected missing resetModel, got: $err"
+}
+cd ..
+"""
+    output = run_tcl(tmp_path, script)
+    pins_text, cells_text = output.split("---\n", 1)
+    assert pins_text.splitlines() == [
+        "i_rst_q_reg/C\tC\tIN\ti_clk",
+        "i_rst_q_reg/Q\tQ\tOUT\ti_rst_q",
+        "o_val_q_reg/C\tC\tIN\ti_clk",
+        "o_val_q_reg/D\tD\tIN\tsrc/bus[0]",
+        "pc_q_reg/C\tC\tIN\ti_clk",
+        "pc_q_reg/CE\tCE\tIN\t<const1>",
+        "sub/leaf/data_q_reg[0]/C\tC\tIN\ti_clk",
+        "sub/leaf/data_q_reg[0]/D\tD\tIN\tsrc/bus[0]",
+        "sub/leaf/data_q_reg[0]/R\tR\tIN\tsub/leaf/<const0>",
+        "sub/ram_reg/CLK\tCLK\tIN\ti_clk",
+        "sub/ram_reg/DOH\tDOH\tOUT\t",
+    ]
+    assert cells_text.splitlines() == [
+        "i_rst_q_reg\tFDRE\tIN",
+        "o_val_q_reg\tFDRE\tOUT",
+        "pc_q_reg\tFDRE\tMODEL",
+        "sub/leaf/data_q_reg[0]\tFDRE\tDUT",
+        "sub/ram_reg\tRAM64M8\tDUT",
+    ]

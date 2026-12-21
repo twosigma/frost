@@ -1,8 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_no_prepare_busy_queue]": {
-    "seconds": 904.02,
-    "source": "local-load-queue-busy-review",
+    "seconds": 609.0,
+    "peak_bytes": 1465061376,
+    "source": "local-lq-busy-queue-cadical",
     "observations": [
+      {
+        "seconds": 904.02,
+        "source": "local-load-queue-busy-review"
+      },
       {
         "seconds": 833.6,
         "source": "local-load-queue-busy-review"

@@ -1,0 +1,126 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+# The caller supplies an independently approved manifest digest as the sole argument.
+proc rows {path} {
+    set ch [open $path r]
+    try {set text [read $ch]} finally {close $ch}
+    if {$text eq ""} {return {}}
+    if {[string index $text end] ne "\n"} {error "unterminated record $path"}
+    return [lrange [split $text "\n"] 0 end-1]
+}
+
+proc clock_spec {cfg} {
+    set period [dict get {1 3.103030303 2 6.206060606} [dict get $cfg div]]
+    set spec [dict create sys [list i_clk $period]]
+    if {[dict get $cfg h] == 7} {
+        dict set spec prog {prog_buf/O generated}
+        dict set spec tck {i_dtm_bscan_tck 50.000}
+        dict set spec tx {i_nic_tx_clk 6.206060606}
+        dict set spec rx {i_nic_rx_clk 6.206060606}
+        dict set spec free {i_free_clk 6.666666667}
+        if {[dict get $cfg split]} {dict set spec core [list i_cpu_clk $period]}
+        if {[dict get $cfg dual]} {dict set spec pcs {i_pcs_clk 8.000}}
+    }
+    return $spec
+}
+
+proc validate_case_projection {fields approval} {
+    if {[llength $fields] != 8} {error "settings length"}
+    lassign $fields fmt h top split dual por div has_reset_hold
+    if {$fmt ne "2" || $h ni {1 2 3 4 5 6 7} || $div ni {1 2}} {error "case header"}
+    set tops {1 h1_fetch 2 h2_dispatch 3 h3_memory 4 h4_cache 5 h5_vector_memory 6 h6_vector_execute 7 h7_bus}
+    if {$top ne [dict get $tops $h]} {error "top"}
+    foreach b [list $split $dual $por $has_reset_hold] {
+        if {$b ni {0 1}} {error "non-binary setting"}
+    }
+    if {$h != 7 && ($split || $dual || $por)} {error "h7 branch on other top"}
+    set actions [rows action]
+    if {[llength $actions] != 1 || [lindex $actions 0] ni {discover verify}} {error "action"}
+    if {![regexp {^[0-9a-f]{64}$} $approval]} {error "approval digest"}
+    # Compare every scalar, script, staged byte, port and selected define with
+    # the typed manifest. Nothing from a data file is evaluated as Tcl.
+    exec python3 -B fpga/ooc/views.py inventory --out [pwd] --approved $approval
+    set cfg [dict create action [lindex $actions 0] top $top]
+    foreach line [rows variant] {
+        if {![regexp {^([a-z_]+) ([0-9a-z.]+)$} $line -> k v] || [dict exists $cfg $k]} {error $line}
+        dict set cfg $k $v
+    }
+    foreach k {h split dual por div has_reset_hold} {
+        if {[dict get $cfg $k] ne [set $k]} {error "inconsistent $k"}
+    }
+    foreach flag {OOC_SPLIT_CPU OOC_DUAL_NIC OOC_POR} bit [list $split $dual $por] {
+        if {[llength [lsearch -all -exact [rows defines] $flag]] != $bit} {error $flag}
+    }
+    return $cfg
+}
+
+proc main {approval} {
+    global cfg spec root
+    set root [pwd]
+    set cfg [validate_case_projection [rows settings] $approval]
+    set spec [clock_spec $cfg]
+    if {![regexp {^2025\.2($|[ .])} [version -short]] ||
+        ![regexp {SW Build 6299465\M} [version]]} {error "Vivado build"}
+    set f [open version.txt w]
+    puts $f [version]
+    close $f
+    close [open STARTED {WRONLY CREAT EXCL}]
+    set_param general.maxThreads 2
+    foreach script {timing_checks scan queries boundary gray levels reset bus fetch dispatch
+                    memory cache vector_memory vrf execute partition audit} {
+        uplevel #0 [list source $script.tcl]
+    }
+    if {[dict get $cfg action] eq "discover"} {
+        foreach id {8-11241 8-6901 8-605 8-324} {
+            set_msg_config -id "\[Synth $id\]" -new_severity ERROR
+        }
+        set part xcux35-vsva1365-3-e
+        create_project -in_memory -part $part
+        set defs [rows defines]
+        if {[llength [rows incdirs]]} {set_property include_dirs [rows incdirs] [current_fileset]}
+        set_property verilog_define $defs [current_fileset]
+        if {[lsort [get_property verilog_define [current_fileset]]] ne [lsort $defs]} {
+            error "actual defines"
+        }
+        read_verilog -sv [rows sources]
+        if {[dict get $cfg h] == 7} {
+            set log [open memory.tsv {WRONLY CREAT EXCL}]
+            foreach m [rows images] {
+                set path [file normalize $m]
+                read_mem $path
+                set opened [get_files -quiet $path]
+                if {[llength $opened]!=1 || [file normalize [get_property NAME $opened]] ne $path} {
+                    error "memory file $path"
+                }
+                puts $log [join [list $m $path [lindex [exec sha256sum $path] 0]] "\t"]
+            }
+            close $log
+        }
+        source clock.tcl
+        set a [list -mode out_of_context -top [dict get $cfg top] -part $part \
+            -flatten_hierarchy rebuilt -directive AlternateRoutability]
+        foreach kv [rows generics] {lappend a -generic $kv}
+        synth_design {*}$a
+    }
+    uplevel #0 {source run.tcl}
+}
+
+if {[file tail [info script]] eq [file tail $argv0] || [llength [info commands version]]} {
+    if {[catch {main {*}$argv} reason info]} {
+        puts stderr [dict get $info -errorinfo]
+        exit 1
+    }
+    exit 0
+}

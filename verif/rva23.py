@@ -46,6 +46,18 @@ PROFILE_INVENTORY = {
     "u-expansion": "Zfh Zbc Zicfilp Zicfiss Zvfh Zfbfmin Zvfbfmin Zvfbfwma",
     "s-expansion": "Sv48 Sv57 Zkr Svadu Sdtrig Ssstrict Svvptc Sspm",
 }
+# Ordered programs that run supervisor probes. They share the userspace trial
+# log but are registered under system_companions, with the checker module name.
+SYSTEM_PROGRAMS = {"parcel_publish_16_32": "rva23_publish"}
+# Primary owner of each mandatory supervisor requirement. Together the rows
+# partition the 16 names left after the excluded hypervisor row Sha.
+S_ITEM_OWNERS = {
+    "parcel_publish_16_32": "Zifencei Svpbmt",
+    "rva23_dma_progress": "Sstc",
+    "walk_epoch_cross": "Ss1p13 Svbare Sv39 Svade Ssccptr Sstvecd Sstvala Svinval "
+    "Svnapot Ssnpm Ssu64xl",
+    "operand_retirement": "Sscounterenw Sscofpmf",
+}
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -203,7 +215,157 @@ def check(root: Path = ROOT) -> list[str]:
         selection["simulator"]["backing_defines"],
         ["FROST_WIDE_DDR_TEST"],
     )
+    companion = selection["userspace_companions"]["rva23_u_exec"]
+    equal(
+        "userspace inventory",
+        sorted(companion["requirements"]),
+        sorted(["RV64I", *PROFILE_INVENTORY["u-mandatory"].split()]),
+    )
+    equal("userspace tiers", companion["memory_configs"], ["bram", "ddr"])
+    equal("userspace backing", companion["selection"]["backing_bytes"], 1 << 26)
+    equal(
+        "userspace routes",
+        companion["routes"],
+        [f"T{i}" for i in (1, 2, 3, 4, 5, 6, 8, 9, 10)],
+    )
+    for key in ("source", "assembly", "checker"):
+        if not (root / companion[key]).is_file():
+            errors.append(f"missing userspace {key}")
+    from cocotb_tests.rva23_plan import PLANS, selection as user_selection
+
+    users = selection["userspace_companions"]
+    systems = selection["system_companions"]
+    equal("system programs", sorted(systems), sorted(SYSTEM_PROGRAMS))
+    equal(
+        "ordered system programs",
+        sorted(name for name in PLANS if name in SYSTEM_PROGRAMS),
+        sorted(SYSTEM_PROGRAMS),
+    )
+    equal(
+        "userspace programs",
+        sorted(users),
+        sorted(["rva23_u_exec", *(n for n in PLANS if n not in SYSTEM_PROGRAMS)]),
+    )
+    for name, (_, routes, requirements, *_) in PLANS.items():
+        system = name in SYSTEM_PROGRAMS
+        user = (systems if system else users).get(name, {})
+        stem = SYSTEM_PROGRAMS.get(name, name)
+        equal(f"{name} routes", user.get("routes"), ["T" + i for i in routes])
+        equal(f"{name} requirements", user.get("requirements"), requirements.split())
+        equal(f"{name} tiers", user.get("memory_configs"), ["bram", "ddr"])
+        equal(f"{name} inputs", user.get("selection"), user_selection(name))
+        for key, path in (
+            ("source", f"sw/apps/{name}/main.c"),
+            ("assembly", f"sw/apps/{name}/probes.S"),
+            ("checker", f"verif/cocotb_tests/{stem}.py"),
+            *((("fast_test", f"tests/test_{stem}.py"),) if system else ()),
+        ):
+            if user.get(key) != path or not (root / path).is_file():
+                errors.append(f"{name} missing {key}")
+        for key in ("negative_controls", "expected_outcomes", "remaining_gaps"):
+            if not user.get(key):
+                errors.append(f"{name} missing {key}")
+        for entry in manifest["extensions"]:
+            if (
+                entry["name"] in requirements.split()
+                and user.get("checker") not in entry["tests"]["existing"]
+            ):
+                errors.append(f"{name} missing binding {entry['name']}")
+    s_items = set(PROFILE_INVENTORY["s-mandatory"].split()) - {"Sha"}
+    base = {"RV64I", *PROFILE_INVENTORY["u-mandatory"].split()}
+    for name, system in systems.items():
+        roles = system.get("roles", {})
+        primary, inherited = roles.get("primary", []), roles.get("inherited", [])
+        equal(f"{name} primary roles", primary, S_ITEM_OWNERS.get(name, "").split())
+        if not set(primary) <= s_items:
+            errors.append(f"{name} primary role outside the supervisor inventory")
+        if not inherited or not set(inherited) <= base:
+            errors.append(f"{name} inherited role outside the user inventory")
+        equal(f"{name} role union", primary + inherited, system.get("requirements"))
+        if set(roles.get("support", [])) & set(system.get("requirements", [])):
+            errors.append(f"{name} support row used as a requirement")
+        bound = {
+            path
+            for entry in manifest["extensions"]
+            if entry["name"] in system.get("requirements", [])
+            for path in entry["tests"]["existing"]
+        }
+        for key, local in system.get("local_only", {}).items():
+            if (
+                local.get("test") != key
+                or local.get("required_cases") != [key]
+                or not (root / local.get("source", "")).is_file()
+                or local["source"] not in bound
+            ):
+                errors.append(f"{name} incomplete local-only key {key}")
+        for key in (
+            "negative_controls",
+            "expected_outcomes",
+            "remaining_gaps",
+            "slices",
+        ):
+            if not system.get(key):
+                errors.append(f"{name} missing {key}")
+    bindings = users.get("rva23_u_edge", {}).get("bindings", {})
+    components = {word for name in bindings for word in name.split()}
+    expected_bindings = set(PROFILE_INVENTORY["u-mandatory"].split()) - {"B", "C"}
+    expected_bindings.update(
+        "RV64I Zba Zbb Zbs Zca Zcd Zvkb Zvbc Zvkn Zvknc Zvkng Zvksg".split()
+    )
+    equal(
+        "userspace bindings",
+        sorted(word for word in components if word[0].isupper()),
+        sorted(expected_bindings),
+    )
+    equal(
+        "vector bindings",
+        sorted(name[2:] for name in bindings if name.startswith("V ")),
+        ["arithmetic", "configuration", "legality", "memory", "restart"],
+    )
+    # riscv-tests is a separate checkout. Validate its selected cases against
+    # the pinned inventory even when the ISA sources are absent.
+    isa = load_json(root / "tests/architecture_manifest.json")["riscv-tests"]
+    isa_sources = {
+        source
+        for group in isa["groups"]
+        if group["outcome"] == "PASS"
+        for source in group["sources"]
+    }
+    isa_families = {source.split("/")[0] for source in isa_sources}
+    for family, binding in bindings.items():
+        names = binding.get("companions", [])
+        if (
+            not names
+            or len(names) != len(set(names))
+            or not all(binding.get(k) for k in ("sites", "required"))
+        ):
+            errors.append(f"{family} incomplete companion binding")
+        for extra in binding.get("additional", []):
+            if extra.startswith("rv64"):
+                if extra not in (isa_sources if "/" in extra else isa_families):
+                    errors.append(f"{family} missing riscv-tests companion {extra}")
+                continue
+            if extra.endswith(".S"):
+                folder = (
+                    "verif/testrig"
+                    if extra.startswith("vector_")
+                    else "verif/testrig/traces"
+                )
+            elif extra.endswith(".py"):
+                folder = "tests"
+            else:
+                if extra not in selection["arch_test"]["suites"]:
+                    errors.append(f"{family} missing ACT group {extra}")
+                continue
+            if not (root / folder / extra).is_file():
+                errors.append(f"{family} missing companion {extra}")
+    equal("SM status", bindings.get("Zvksg", {}).get("sites"), "partial, unadvertised")
     entries = {entry["name"]: entry for entry in manifest["extensions"]}
+    equal(
+        "B subset tokens",
+        entries.get("B", {}).get("advertisement", {}).get("isa_tokens"),
+        ["zba", "zbb", "zbs"],
+    )
     equal("unique extension names", len(entries), len(manifest["extensions"]))
     for category, names in PROFILE_INVENTORY.items():
         equal(

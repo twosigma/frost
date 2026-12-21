@@ -18,6 +18,7 @@ import random
 from typing import Any
 
 import cocotb
+from cocotb_tests.boundary import Bins
 from cocotb_tests.vector.memory_service import Command, Service
 import pytest
 from cocotb.triggers import Timer
@@ -302,10 +303,16 @@ def seg_bits(ppnbits: int, ppn: int, lo: int, hi: int) -> int:
 
 
 def command(
-    regbytes: int, ppnbits: int, store: int, vd: int, nregs: int, offset: int, page: int
+    unit_bytes: int,
+    ppnbits: int,
+    store: int,
+    vd: int,
+    count: int,
+    offset: int,
+    page: int,
 ) -> dict[str, int]:
-    """Describe a byte-element command and its VMT segments."""
-    nbytes = nregs * regbytes
+    """Describe a span in register or element units and its VMT segments."""
+    nbytes = count * unit_bytes
     ppn0, ppn1 = 0x83000 + page, 0x83100 + page
     last = offset + nbytes - 1
     if last < 4096:
@@ -337,8 +344,17 @@ def pa_of(cmd: dict[str, int], b: int) -> int:
     return (page << 12) | (linear & 4095)
 
 
+# Command generations in split_context_boundaries, in program order.
+PREFIX, OLDER, YOUNGER, OVERWRITE, RELOAD = range(5)
+
+
 async def run_program(
-    dut: Any, rng: random.Random, cmds: list[dict[str, int]], spans: list[int]
+    dut: Any,
+    rng: random.Random,
+    cmds: list[dict[str, int]],
+    spans: list[int],
+    *,
+    split: tuple[Bins, tuple] | None = None,
 ) -> dict[str, int]:
     """Run commands through the unit against an in-order byte model."""
     vlen = len(dut.i_active_mask)
@@ -348,6 +364,15 @@ async def run_program(
     for c in cmds:
         for b in range(c["nbytes"]):
             mem.setdefault(pa_of(c, b), rng.randrange(256))
+    if split:
+        # Distinct generations for the two overlapping loads and the store.
+        # Store bytes come from an independent register group.
+        store = cmds[OVERWRITE]
+        for b in range(store["nbytes"]):
+            vb = b + (store["first"] << store["eew"])
+            regs[store["vd"] + vb // regbytes][vb % regbytes] = (
+                mem[pa_of(store, b)] ^ 0x55
+            )
     # The architectural result: every command in order.
     want_regs = [bytearray(r) for r in regs]
     want_mem = dict(mem)
@@ -356,8 +381,17 @@ async def run_program(
     for gen, c in enumerate(cmds):
         cmd = Command(gen, bool(c["store"]), bool(spans[gen]))
         commands.append(cmd)
+        if split and gen == YOUNGER:
+            # An external writer flips the span between the two snapshots.
+            for sector, lanes in commands[OLDER].sectors.items():
+                for lane in lanes:
+                    want_mem[sector + lane] ^= 0xFF
+        eew = c.get("eew", 0)
         for b in range(c["nbytes"]):
-            reg, off = c["vd"] + b // regbytes, b % regbytes
+            vb = (c.get("first", 0) << eew) + b
+            if not (c.get("active", -1) >> (vb >> eew)) & 1:
+                continue
+            reg, off = c["vd"] + vb // regbytes, vb % regbytes
             if c["store"]:
                 want_mem[pa_of(c, b)] = want_regs[reg][off]
             else:
@@ -404,6 +438,8 @@ async def run_program(
     cur_vmt: int | None = None
     xr = 0
     drained = False
+    overlapping: set[int] = set()
+    blocked: set[int] = set()
     for cycle in range(20000):
         inputs: dict[str, int] = {
             "lc_req_ready": int(rng.random() < 0.7),
@@ -420,7 +456,10 @@ async def run_program(
                 ppn0=c["ppn0"],
                 ppn1=c["ppn1"],
                 page_offset=c["offset"],
-                last_elem=c["nbytes"] - 1,
+                first_elem=c.get("first", 0),
+                last_elem=c.get("first", 0) + (c["nbytes"] >> c.get("eew", 0)) - 1,
+                eew_log2=c.get("eew", 0),
+                active_mask=c.get("active", (1 << vlen) - 1),
                 is_store=c["store"],
                 vd_vs3=c["vd"],
                 vmt_idx=cur_vmt,
@@ -449,6 +488,15 @@ async def run_program(
             idx = int(dut.o_vmt_done_idx.value)
             assert idx in live and free == bool(spans[live[idx]])
             assert service.done(idx, free) is commands[live.pop(idx)]
+        if split and inputs["cmd_valid"] and nxt in (OVERWRITE, RELOAD):
+            # A store cannot meet either live load, nor a reload a live store.
+            conflicts = (OLDER, YOUNGER) if nxt == OVERWRITE else (OVERWRITE,)
+            if any(
+                owner.generation in conflicts
+                for owner, _ in service.outstanding.values()
+            ):
+                assert not dut.o_ready.value
+                blocked.add(nxt)
         if inputs["cmd_valid"] and int(dut.o_ready.value):
             c = cmds[nxt]
             if live:
@@ -472,6 +520,8 @@ async def run_program(
                 assert not live, "a serial command started beside another"
             assert cur_vmt is not None and cur_vmt not in live
             service.start(commands[nxt], cur_vmt)
+            if split:
+                split[0].accept((*split[1], nxt))
             live[cur_vmt] = nxt
             cur_vmt = None
             nxt += 1
@@ -498,6 +548,20 @@ async def run_program(
                     bytes(mem.get(addr + b, 0) for b in range(32)), "little"
                 )
             delay = rng.choice([1, 3, 8, 17, 30])
+            if split:
+                owner, _ = service.outstanding[rid]
+                if owner.generation == OLDER:
+                    # The line client took a snapshot. Change the live bytes
+                    # now, while the older reply is still held by the peer.
+                    for lane in owner.sectors[addr]:
+                        mem[addr + lane] ^= 0xFF
+                    delay = 80
+                elif owner.generation == YOUNGER:
+                    assert (commands[OLDER], addr) in service.outstanding.values()
+                    overlapping.add(addr)
+                    delay = 2
+                elif owner.generation == OVERWRITE:
+                    delay = 40
             pending.append({"id": rid, "data": payload, "due": cycle + delay})
         # Stage occupancy and streaming stats.
         if int(dut.l_stream_rd_fire.value):
@@ -586,6 +650,17 @@ async def run_program(
     assert regs == want_regs, "register contents differ from in-order execution"
     for addr, value in want_mem.items():
         assert mem[addr] == value, f"memory byte {addr:#x} differs"
+    if split:
+        assert overlapping == commands[OLDER].sectors.keys()
+        assert blocked == {OVERWRITE, RELOAD}, blocked
+        for sector in overlapping:
+            assert (
+                commands[YOUNGER].returned[sector] != commands[OLDER].returned[sector]
+            )
+        for cmd in commands:
+            split[0].check(
+                (*split[1], cmd.generation), len(cmd.returned), len(cmd.sectors)
+            )
     return stats
 
 
@@ -1440,8 +1515,11 @@ async def test_split_run_responses(dut: Any, offset: int) -> None:
 
 
 @cocotb.test()
-async def test_last_slot_writeback_under_lower_id_reuse(dut: Any) -> None:
-    """Fill six slots, return ID 7 during writeback, and recycle the lower IDs."""
+@cocotb.parametrize(hold_first=[False, True])
+async def test_last_slot_writeback_under_lower_id_reuse(
+    dut: Any, hold_first: bool
+) -> None:
+    """Recycle lower IDs during writeback, including with the first ID held."""
     vlen = len(dut.i_active_mask)
     regbytes = vlen // 8
     # Two disjoint five-sector loads. At VLEN 128 each inner sector
@@ -1498,9 +1576,12 @@ async def test_last_slot_writeback_under_lower_id_reuse(dut: Any) -> None:
                 seg0=cmd["seg0"],
                 seg1=cmd["seg1"],
             )
-        if pending and issued >= 6:
-            rid = min(pending)
-            if 7 in pending and dut.wb_state_q.value:
+        # In the second run keep the oldest identity until every later
+        # sector has issued. Waiting for it in ring order would deadlock.
+        eligible = pending.keys() - ({2} if hold_first and issued < 10 else set())
+        if eligible and issued >= 6:
+            rid = min(eligible)
+            if 7 in eligible and dut.wb_state_q.value:
                 rid = 7
                 ready = cycle + 1
             pa = pending.pop(rid)
@@ -1517,7 +1598,11 @@ async def test_last_slot_writeback_under_lower_id_reuse(dut: Any) -> None:
             accepted += 1
         if dut.o_lc_req_valid.value:
             rid = int(dut.o_lc_req_id.value)
-            assert rid == 2 + issued % 6 and rid not in pending
+            assert 2 <= rid <= 7 and rid not in pending
+            if issued < 6:
+                assert rid == 2 + issued
+            elif hold_first:
+                assert 2 in pending and rid != 2
             assert int(dut.o_lc_req_addr.value) == sectors[issued]
             pending[rid] = sectors[issued]
             if issued >= 6 and picked < 0:
@@ -1551,3 +1636,43 @@ async def test_last_slot_writeback_under_lower_id_reuse(dut: Any) -> None:
     dut._log.info("ID 7 ready=%d pick=%d lower ID reuses=%d", ready, picked, reused)
     assert ready >= 0 and 0 < picked - ready <= 40
     assert 0 < reused <= 5
+
+
+@cocotb.test()
+async def split_context_boundaries(dut: Any) -> None:
+    """Clip or mask a suffix, restart, and overlap two loads of changing bytes."""
+    ppnbits = len(dut.i_seg0) - 15
+    cases = [
+        (edge, eew, distance, active, clipped)
+        for edge in (32, 64, 4096)
+        for eew in range(4)
+        # Zero starts on the far side. A whole element ends exactly at
+        # the boundary. The interior offsets split a single wide element.
+        for distance in range((1 << eew) + 1)
+        for active in (0b0010, 0b1000, 0b1010, 0b1110)
+        for clipped in (False, True)
+    ]
+    bins = Bins("split", ((*case, gen) for case in cases for gen in range(5)))
+    bins.rng.shuffle(cases)
+    for key in cases:
+        edge, eew, distance, active, clipped = key
+        size = 1 << eew
+        # Put the last-only lane itself across the cut, rather than
+        # splitting an inactive element two lanes before it.
+        start = edge - distance - (2 * size if active == 0b1000 else 0)
+        # For a faulting suffix the head supplies a clipped descriptor.
+        # Its masked counterpart leaves the suffix in range but disabled.
+        prefix = command(size, ppnbits, 0, 8, 1 if clipped else 4, start - size, 0)
+        prefix.update(eew=eew, active=15 if clipped else 1)
+        if edge == 4096:
+            # No translation for the faulting page before restart.
+            prefix.update(seg1=0, ppn1=0)
+        cmds = [prefix]
+        for store, vd in ((0, 8), (0, 12), (1, 16), (0, 20)):
+            span = command(size, ppnbits, store, vd, 3, start % 4096, 0)
+            if start == 4096:
+                span.update(ppn0=0x83100, seg0=seg_bits(ppnbits, 0x83100, 0, 0))
+            span.update(eew=eew, first=1, active=active)
+            cmds.append(span)
+        await run_program(dut, bins.rng, cmds, [0, 1, 1, 1, 1], split=(bins, key))
+    bins.report()

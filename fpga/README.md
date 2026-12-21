@@ -5,6 +5,10 @@ These tools run natively on the Linux host, not in Docker. They need Vivado
 [RISC-V toolchain](../docs/tooling.md#shared-risc-v-toolchain) on PATH or in
 `linux/build-mmu/host/bin`. The FPGA tools support X3 and VCU118.
 
+The [coupled out-of-context fixtures](ooc/README.md) have a separate source
+manifest, frontend sweep, and native checkpoint workflow. Their templates
+and generated files stay outside the board build.
+
 ## Quick Start
 
 ```bash
@@ -286,8 +290,10 @@ checks the NFS setup and any supplied DTB's header and size. A preflight failure
 exits with status 1. With `--keep-going`, other stages run and `linux_boot`
 reports `ENV_FAIL`. A supplied DTB's vector settings are checked when the
 runner reaches `linux_boot`. A mismatch stops the run there. The runner also
-builds the memory error driver (`linux/frost-memerr`) for the pinned kernel and
-installs it in that `usr/local/bin`. After login it loads the driver and
+builds the memory error driver (`linux/frost-memerr`) for the pinned kernel
+unless `FROST_MEMERR_MODULE` names a prebuilt module. It installs either
+module as `/usr/local/bin/frost_memerr.ko` in the export, regardless of the
+source filename. After login it loads the driver and
 requires zero memory error counts. On X3 it requires an active ECC reader
 with an advancing, unsaturated poll count. A saturated count leaves reader
 liveness unknown. On VCU118 it expects zero CPU-visible ECC polls because
@@ -295,7 +301,6 @@ the controller's ECC registers are accessed through JTAG. The stage runs the
 debugfs scrub self-test and requires its pass line and counters. With
 `patrol_seconds=10`, it requires patrol progress and a full pass within 150
 one-second waits, then reloads the module at the daily default.
-`FROST_MEMERR_MODULE` names a prebuilt module instead.
 
 The `debug_port` stage, which follows `hello_world`, checks the debug
 transport through OpenOCD (`debug/hw_debug_check.tcl`): it reads `dtmcs` over

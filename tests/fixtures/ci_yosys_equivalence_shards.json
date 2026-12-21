@@ -1,6 +1,6 @@
 {
   "base": "031f7b69883582cfe860b608914e8b7cdcf2c377",
-  "description": "Per-module elapsed times and Yosys peaks from complete proof artifacts, weighted by the mean proof-step time of two hosted runs when module selections match; changed selections retain their own measurements. Local measurements include the worker process tree and container page cache.",
+  "description": "The 4,833-case reference uses the selection matrix and five design inventories from run 48935664500 on 2026-12-12. Its single-comparison shards 0-25 supply 26 missing times from passing results.json rows with matching worker receipts. Earlier cases retain times weighted by the mean proof-step time of the first two runs for matching selections and their own measurements for changed selections.",
   "local_image": "frost:toolchain-linux",
   "local_image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
   "local_measurements": [
@@ -77,7 +77,7 @@
       "view": "xilinx"
     }
   ],
-  "memory_method": "Local samples: 50 ms sum of /proc/*/statm RSS in a fresh single-comparison container, plus cgroup v2 memory.peak including page cache; historical Yosys MEM peak in MiB. A sample is complete only if every logged tool exit includes a peak; incomplete samples run alone with the entire container budget. Packing reserves max(measured peaks) * 1.5 + 512 MiB per worker and 256 MiB for the supervisor.",
+  "memory_method": "Earlier Yosys logs need a MEM peak in MiB for every tool exit. Local samples sum /proc/*/statm RSS every 50 ms in a fresh single-comparison container and record cgroup v2 memory.peak including page cache. For shards 0-25 of run 48935664500, peak_bytes is the one-worker cgroup peak from resources.json, at least the tool peak from the receipt. The 16 cases without a cutoff have complete evidence. The five store_wbuf and five tomasulo_wrapper cases hit the previous limits and need new peaks under the raised limits. Incomplete samples reserve the whole container for one worker. Otherwise packing reserves max(measured peaks) * 1.5 + 512 MiB per worker and 256 MiB for the supervisor.",
   "profiles": {
     "asic": "ci_yosys_equivalence_shards/asic.json",
     "generic": "ci_yosys_equivalence_shards/generic.json",
@@ -87,7 +87,7 @@
   },
   "setup_median_seconds": 99.0,
   "setup_seconds": 113.841,
-  "source_commit_note": "commit identifies the checked-out CI commit; workflow_head_sha is the workflow run API metadata and can name a later main commit.",
+  "source_commit_note": "Where present, commit identifies the checked-out CI commit. The workflow_head_sha can name a later main commit. The archived artifacts for run 48935664500 do not confirm the checkout.",
   "sources": [
     {
       "commit": "25d866d1789b4daa400111606fdda7e7d8eac7a2",
@@ -100,6 +100,11 @@
       "run_id": 48620883036,
       "url": "https://github.com/twosigma/frost/actions/runs/48620883036",
       "workflow_head_sha": "b2147ad5ae64821cffd245314296075f89370038"
+    },
+    {
+      "run_id": 48935664500,
+      "url": "https://github.com/twosigma/frost/actions/runs/48935664500",
+      "workflow_head_sha": "564fa66c4fb050d775ef8ced665c6373cfb15104"
     }
   ]
 }

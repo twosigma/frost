@@ -1376,6 +1376,75 @@ async def _backing_redirect(dut: Any) -> tuple[bool, bool, int, bool]:
 
 
 @cocotb.test()
+async def test_spanning_branch_redirects_at_address_wrap(dut: Any) -> None:
+    """Compare full-width sums with registered taken and veto targets in either slot."""
+    await _setup_test(dut)
+    for pc, offset in ((MASK_XLEN - 1, 4094), (2, -4096)):
+        branch = _pack_b(imm=offset, rs2=2, rs1=1, funct3=1, opcode=OPC_BRANCH)
+        target = (pc + offset) & MASK_XLEN
+        for slot2 in (False, True):
+            for veto in (False, True):
+                # The branch starts in the upper halfword. With a native
+                # predecessor at -2, slot 2's PC wraps before adding B.
+                if slot2:
+                    _drive_if_packet(dut, _packet((pc - 4) & MASK_XLEN, NOP_INSTR))
+                _drive_if_packet(
+                    dut,
+                    _packet(
+                        pc,
+                        branch,
+                        btb_predicted_taken=veto,
+                        btb_predicted_target=target if veto else 0,
+                        tage_valid=True,
+                        tage_taken=not veto,
+                    ),
+                    slot2=slot2,
+                )
+                redirect, taken, actual, second = await _backing_redirect(dut)
+                assert redirect and second == slot2 and taken != veto
+                assert actual == ((pc + 4) & MASK_XLEN if veto else target)
+
+
+@cocotb.test()
+async def test_slot2_backing_call_target_and_link_across_carry(dut: Any) -> None:
+    """Hold a slot-2 prediction while live inputs change, then consume it once."""
+    await _setup_test(dut)
+    # Place the call at the end of an 8 KiB region and at the top of
+    # address space. The backing entry and both PCs share one 4 GiB region.
+    for pc, offset in ((0x1234_5678_0000_1FFE, 4094), (MASK_XLEN - 1, -4096)):
+        target = (pc + offset) & MASK_XLEN
+        for first_size in (2, 4):
+            first = _packet(pc - first_size, NOP_INSTR)
+            if first_size == 2:
+                first.update(raw_parcel=0x0001, sel_compressed=True)
+            for rd in (0, 1, 5):
+                _drive_if_packet(dut, first)
+                _drive_if_packet(
+                    dut, _packet(pc, _pack_jal(imm=offset, rd=rd)), slot2=True
+                )
+                _drive_backing(dut, 1, target=target, size_select=first_size == 2)
+                await _advance_cycle(dut)
+                _clear_inputs(dut)
+                _drive_pipeline_ctrl(dut, {"stall": True})
+                _drive_backing(dut, 0, target=target ^ 0x200)
+                await _advance_cycle(dut)
+                _clear_inputs(dut)
+                await _settle()
+                assert dut.o_pd_redirect.value and dut.o_pd_redirect_slot2.value
+                assert dut.o_pd_redirect_taken.value and dut.o_pd_backing_refresh.value
+                assert int(dut.o_pd_backing_refresh_pc.value) == pc
+                assert int(dut.o_pd_redirect_target.value) == target
+                assert not dut.o_pd_redirect_ras_pop.value
+                assert bool(dut.o_pd_redirect_ras_push.value) == (rd != 0)
+                if rd:
+                    assert int(dut.o_pd_redirect_ras_link.value) == (pc + 4) & MASK_XLEN
+                await _advance_cycle(dut)
+                assert (
+                    not dut.o_pd_redirect.value and not dut.o_pd_redirect_ras_push.value
+                )
+
+
+@cocotb.test()
 async def test_backing_btb_redirects_unpredicted_jumps(dut: Any) -> None:
     """A slot-1 JAL or JALR with a backing hit redirects to its target."""
     await _setup_test(dut)

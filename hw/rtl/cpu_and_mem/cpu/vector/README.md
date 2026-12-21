@@ -105,6 +105,17 @@ exceptional FMA in sequence with two live owners. `vec_csr_pending` composes
 the production retired queue and effect tracking with `vec_fp_contexts` and
 proves pending coverage through overlap, final flags, drain and reset.
 
+# Vector memory identities
+
+`vec_vmu` has six sector slots for line-client IDs 2 through 7. With
+`ANY_FREE=1` the registered allocator prefers the following ID in rotation
+and skips busy IDs. If all six are occupied, it checks for a free slot
+each cycle. A store gather keeps its choice until the last capture, and
+a simultaneous hand-off needs a second free slot. The two-entry queue
+keeps request order. Responses select the saved destination, byte mask
+and context by ID, including when a later sector finishes first. Clearing
+`ANY_FREE` selects strict rotation.
+
 # Vector register file read port 4
 
 `vec_vrf_read_arbiter` registers the highest request on each edge without
@@ -177,6 +188,8 @@ The issue queue can replace the instruction on its last address or as its
 writes drain. Both streams must be unmasked, nonempty, start at zero and
 match in LMUL and transfer size. Aligned overlapping groups then visit
 the same slices at the same relative cycles, even if their lengths differ.
+The queue starts a dependency counter only for a streamable instruction.
+An empty body (`vstart >= vl`) leaves no pending write to delay a later stream.
 For 128-bit groups the queue requires at least seven cycles between issues
 with a dependency. The executor compares each read against the write on
 that edge and the following two writes. At extraction those values are in

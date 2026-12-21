@@ -1,0 +1,15 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vcu118_nic_gty_supervisor_prove]": {
+    "seconds": 6.601,
+    "source": "local-x3-nic-gty-supervisor",
+    "memory_peak_bytes": 278708224,
+    "memory_source": "local-x3-nic-gty-supervisor",
+    "observations": [
+      {
+        "seconds": 2,
+        "source": "local-nic-gty-supervisors",
+        "superseded": "Earlier RTL and verification scope."
+      }
+    ]
+  }
+}

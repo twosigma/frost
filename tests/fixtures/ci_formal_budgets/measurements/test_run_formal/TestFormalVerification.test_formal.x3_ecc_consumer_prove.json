@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[x3_ecc_consumer_prove]": {
+    "seconds": 15.124,
+    "source": "local-x3-ecc-consumer",
+    "memory_peak_bytes": 279003136,
+    "memory_source": "local-x3-ecc-consumer"
+  }
+}

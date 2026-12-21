@@ -22,12 +22,12 @@
  *      ordered, masked, and in-place vd == vs2), segment (unit-stride,
  *      strided, indexed, nf = 2 and nf = 4), and fault-only-first loads and
  *      stores.
- *   2. Handler checks mepc == insn_pc, 0 < vstart < vl, mstatus.VS == Dirty
- *      (even when entered with VS == Clean), interrupt latency bounded by one
- *      element rather than the full instruction, elements < vstart complete,
- *      elements >= vstart untouched, poisons prestart memory to prove resume
- *      never rewrites/re-reads prestart elements, runs scratch vector
- *      arithmetic, restores vl/vtype/vstart, and returns with mret.
+ *   2. Check each timer cause, PC, VL, Dirty VS and increasing vstart in
+ *      (0, vl). Each entry must be at or after its deadline and less than
+ *      half an uninterrupted run late. Both multi-interrupt cases require
+ *      three deliveries. The handler checks completed and preserved bytes,
+ *      poisons prestart memory, runs scratch vector arithmetic, restores
+ *      vl/vtype/vstart and returns with mret.
  *   3. Fault-only-first mid-run interrupt followed by Sv39 fault trimming at
  *      k > vstart, trimming immediately at k == vstart > 0 (page unmapped in
  *      handler), and masked-off faulting elements preserving vl.
@@ -295,7 +295,8 @@ struct case_ctx {
     unsigned long irq_vstart[4];
     unsigned long irq_vl[4];
     unsigned long irq_vs[4];
-    uint64_t irq_lat[4];
+    uint64_t irq_deadline[4];
+    uint64_t irq_entry[4];
     unsigned long fault_epc;
     unsigned long fault_cause;
     unsigned long fault_tval;
@@ -408,29 +409,41 @@ static void handler_scratch_vec_work(void)
                          : "memory");
 }
 
-static void inspect_and_poison(struct case_ctx *c, unsigned vs, unsigned prev_vs)
+/* Every trap must preserve the entire destination or store source, including
+ * previously inspected elements, masked lanes and each field's tail. */
+static void check_registers(struct case_ctx *c, unsigned completed)
 {
     volatile uint8_t *snap = (volatile uint8_t *) DDR_SNAP;
-    if (!c->is_store) {
-        store_v8_group(snap);
-        for (unsigned i = prev_vs; i < c->vl; i++) {
-            for (unsigned f = 0; f < c->nf; f++) {
-                uint32_t got = read_snap_elem(snap, c->field_regs, f, i, c->eew_bytes);
-                uint32_t want;
-                if (i < vs && elem_active(c, i))
-                    want = c->expect_val[f][i];
-                else
-                    want = c->init_reg[f][i];
-                if (got != want && !c->snap_bad) {
-                    c->snap_bad = 1;
-                    check(0,
-                          c->name,
-                          ((unsigned long) vs << 16) | ((unsigned long) f << 8) | i,
-                          got,
-                          want);
-                }
+    unsigned long span = c->field_regs * g_vlenb;
+    for (unsigned long b = 0; b < 8ul * g_vlenb; b++)
+        snap[b] = 0xcc;
+    store_v8_group(snap);
+    for (unsigned f = 0; f < c->nf; f++) {
+        for (unsigned i = 0; i < c->vl; i++) {
+            uint32_t got = read_snap_elem(snap, c->field_regs, f, i, c->eew_bytes);
+            uint32_t want = !c->is_store && i < completed && elem_active(c, i) ? c->expect_val[f][i]
+                                                                               : c->init_reg[f][i];
+            if (got != want) {
+                c->snap_bad = 1;
+                check(0, c->name, ((unsigned long) completed << 16) | (f << 8) | i, got, want);
+                return;
             }
         }
+        for (unsigned long b = c->vl * c->eew_bytes; b < span; b++) {
+            uint8_t got = snap[f * span + b];
+            if (got != 0x33u) {
+                c->snap_bad = 1;
+                check(0, c->name, 0x80000ul | (f * span + b), got, 0x33);
+                return;
+            }
+        }
+    }
+}
+
+static void inspect_and_poison(struct case_ctx *c, unsigned vs, unsigned prev_vs)
+{
+    check_registers(c, vs);
+    if (!c->is_store) {
         /* Poison source memory for newly completed prestart elements [prev_vs..vs-1].
          * Skip poisoning when stride == 0 (all elements alias the same address). */
         if (!(c->addr_mode == ADDR_STRIDED && c->stride == 0)) {
@@ -444,7 +457,7 @@ static void inspect_and_poison(struct case_ctx *c, unsigned vs, unsigned prev_vs
             }
         }
     } else {
-        for (unsigned i = prev_vs; i < c->vl; i++) {
+        for (unsigned i = 0; i < c->vl; i++) {
             /* For stride == 0, every element shares one memory cell; only verify
              * non-aliasing addresses or wait until completion. */
             if (c->addr_mode == ADDR_STRIDED && c->stride == 0)
@@ -453,7 +466,9 @@ static void inspect_and_poison(struct case_ctx *c, unsigned vs, unsigned prev_vs
                 unsigned long pa = elem_phys_addr(c, i, f);
                 uint32_t got = read_phys_elem(pa, c->eew_bytes);
                 uint32_t want;
-                if (i < vs && elem_active(c, i))
+                if (i < prev_vs && elem_active(c, i))
+                    want = poison_val(c->eew_bytes, f, i);
+                else if (i < vs && elem_active(c, i))
                     want = c->expect_val[f][i];
                 else
                     want = c->init_mem[f][i];
@@ -509,7 +524,8 @@ static void handle_common_trap(int is_smode,
             c->irq_vstart[idx] = saved_vstart;
             c->irq_vl[idx] = saved_vl;
             c->irq_vs[idx] = (status & MSTATUS_VS) >> 9;
-            c->irq_lat[idx] = t_entry >= c->arm_time ? (t_entry - c->arm_time) : 0ull;
+            c->irq_deadline[idx] = c->arm_time;
+            c->irq_entry[idx] = t_entry;
         }
         c->irq_count++;
 
@@ -530,6 +546,15 @@ static void handle_common_trap(int is_smode,
         /* Re-arm for multi-interrupt tests if more mid-run interrupts are wanted. */
         if (!is_smode && c->multi_irq_target > 1 && (int) c->irq_count < c->multi_irq_target &&
             epc == (unsigned long) (uintptr_t) &g_code[1] && saved_vstart < c->vl) {
+            /* The multi-store uses one cold line per element. Inspection
+             * fetched the untouched suffix into cache. Restore the same
+             * cold condition as the calibration before starting the next
+             * timer interval, leaving the completed lines poisoned. */
+            if (c->is_store) {
+                for (unsigned i = (unsigned) saved_vstart; i < c->vl; i++)
+                    cbo_flush_line(elem_phys_addr(c, i, 0));
+                __asm__ volatile("fence rw, rw" ::: "memory");
+            }
             uint64_t next_t = rdtime64() + c->multi_irq_step;
             c->arm_time = next_t;
             set_timer_cmp(next_t);
@@ -538,7 +563,7 @@ static void handle_common_trap(int is_smode,
     }
 
     /* Synchronous exception */
-    if (!is_smode && cause == CAUSE_ECALL_S) {
+    if (!is_smode && c->is_smode && cause == CAUSE_ECALL_S && epc == (uintptr_t) &g_code[5]) {
         /* Return from S-mode trial back to M-mode caller. */
         csr_write(mepc, g_s_return_pc);
         csr_set(mstatus, 0x1800ul); /* MPP = M */
@@ -547,6 +572,9 @@ static void handle_common_trap(int is_smode,
 
     if (!is_smode && c->expect_page_fault &&
         (cause == CAUSE_LOAD_PAGE || cause == CAUSE_STORE_PAGE)) {
+        check(c->irq_count == 1 && !c->fault_count, c->name, 0x215, c->irq_count, 1);
+        check(saved_vl == c->vl, c->name, 0x216, saved_vl, c->vl);
+        check((status & MSTATUS_VS) == VS_DIRTY, c->name, 0x217, status & MSTATUS_VS, VS_DIRTY);
         c->fault_count++;
         c->fault_epc = epc;
         c->fault_cause = cause;
@@ -824,6 +852,35 @@ static void prep_vrf_and_mem(struct case_ctx *c, int in_place_idx, int cold_flus
     }
 }
 
+/* Both multi-interrupt sweeps request three deliveries. Keep every arm
+ * and entry paired, including the run followed by a synchronous fault. */
+static void check_interrupts(const struct case_ctx *c, uint64_t t_full)
+{
+    unsigned requested = c->multi_irq_target > 1 ? (unsigned) c->multi_irq_target : 1u;
+    unsigned long cause = c->is_smode ? CAUSE_STI : CAUSE_MTI;
+    unsigned long pc = (uintptr_t) &g_code[1];
+    unsigned long prev = 0;
+    check(c->irq_count == requested, c->name, 0x200, c->irq_count, requested);
+    for (unsigned k = 0; k < c->irq_count && k < 4; k++) {
+        unsigned long tag = 0x200 + 0x20 * k;
+        uint64_t deadline = c->irq_deadline[k], entry = c->irq_entry[k];
+        check(c->irq_cause[k] == cause, c->name, tag + 1, c->irq_cause[k], cause);
+        check(c->irq_epc[k] == pc, c->name, tag + 2, c->irq_epc[k], pc);
+        check(c->irq_vstart[k] > prev && c->irq_vstart[k] < c->vl,
+              c->name,
+              tag + 3,
+              c->irq_vstart[k],
+              prev);
+        check(c->irq_vl[k] == c->vl, c->name, tag + 4, c->irq_vl[k], c->vl);
+        check(c->irq_vs[k] == 3ul, c->name, tag + 5, c->irq_vs[k], 3);
+        uint64_t prior_entry = k ? c->irq_entry[k - 1] : 0;
+        check(deadline > prior_entry, c->name, tag + 6, deadline, prior_entry);
+        check(entry >= deadline, c->name, tag + 7, entry, deadline);
+        check(entry - deadline < t_full / 2, c->name, tag + 8, entry - deadline, t_full / 2);
+        prev = c->irq_vstart[k];
+    }
+}
+
 static void run_irq_case(struct case_ctx *c,
                          uint32_t insn,
                          unsigned long vtype,
@@ -849,28 +906,29 @@ static void run_irq_case(struct case_ctx *c,
     else
         t_full = exec_m_trampoline(insn, va_base, c->stride, mprv_bit, 0ull);
 
-    /* Short FF runs need the fixed trampoline and timer-arming work separated
-     * from the vector work. Otherwise a quarter of the total can expire before
-     * the first element, which does not exercise partial restart. An empty run
-     * of the same instruction measures that work without a memory access.
-     * Capture completion before the return path, especially the S-mode ECALL. */
-    uint64_t operation_cycles = t_full;
-    uint64_t empty_cycles = 0;
-    if (c->is_fof && c->nf == 1u) {
-        operation_cycles = g_vector_done_delay;
-        wr_vstart(0);
-        unsigned long empty_vl = setvl(0, vtype);
-        check(empty_vl == 0ul, c->name, 0x101, empty_vl, 0ul);
-        if (c->is_smode)
-            (void) exec_s_trampoline(insn, va_base, c->stride, 1ull << 32);
-        else
-            (void) exec_m_trampoline(insn, va_base, c->stride, mprv_bit, 1ull << 32);
-        empty_cycles = g_vector_done_delay;
-        check(empty_cycles < operation_cycles, c->name, 0x102, empty_cycles, operation_cycles);
-    }
+    /* Separate the fixed trampoline and timer-arming work from the vector
+     * work for every case. Otherwise short runs (including cached or
+     * prefetched gathers and fault-only-first loads) can expire before the
+     * first element completes, which does not exercise partial restart. An
+     * empty run of the same instruction measures that overhead without a
+     * memory access. Capture completion before the return path, especially
+     * the S-mode ECALL. */
+    uint64_t operation_cycles = g_vector_done_delay;
+    wr_vstart(0);
+    unsigned long empty_vl = setvl(0, vtype);
+    check(empty_vl == 0ul, c->name, 0x101, empty_vl, 0ul);
+    if (c->is_smode)
+        (void) exec_s_trampoline(insn, va_base, c->stride, 1ull << 32);
+    else
+        (void) exec_m_trampoline(insn, va_base, c->stride, mprv_bit, 1ull << 32);
+    uint64_t empty_cycles = g_vector_done_delay;
+    check(empty_cycles < operation_cycles, c->name, 0x102, empty_cycles, operation_cycles);
+
+    check(c->irq_count == 0 && c->fault_count == 0, c->name, 0x103, c->irq_count, 0);
 
     /* Step 2: interrupt after the setup work and part of the vector operation.
-     * FF uses half of its short body so mask setup can finish before expiry. */
+     * Short single-interrupt bodies use half of the measured vector time so
+     * setup and the first cold miss can finish before expiry. */
     c->irq_count = 0;
     c->fault_count = 0;
     c->poisoned_upto = 0;
@@ -881,7 +939,8 @@ static void run_irq_case(struct case_ctx *c,
         c->irq_vstart[k] = ~0ul;
         c->irq_vl[k] = ~0ul;
         c->irq_vs[k] = 0;
-        c->irq_lat[k] = 0;
+        c->irq_deadline[k] = 0;
+        c->irq_entry[k] = 0;
     }
     wr_vstart(0);
     prep_vrf_and_mem(c, in_place_idx, cold_flush);
@@ -889,7 +948,7 @@ static void run_irq_case(struct case_ctx *c,
     set_vs(VS_CLEAN);
 
     uint64_t body_cycles = operation_cycles > empty_cycles ? operation_cycles - empty_cycles : 0ull;
-    uint64_t body_fraction = (c->is_fof && c->nf == 1u) ? 2ull : 4ull;
+    uint64_t body_fraction = body_cycles < 4000ull ? 2ull : 4ull;
     uint64_t delay = empty_cycles + body_cycles / body_fraction;
     if (delay < 40ull)
         delay = 40ull;
@@ -909,56 +968,19 @@ static void run_irq_case(struct case_ctx *c,
 
     unsigned long final_vl = rd_vl();
     unsigned long final_vstart = rd_vstart();
-    unsigned long want_cause = c->is_smode ? CAUSE_STI : CAUSE_MTI;
     unsigned long insn_pc = (unsigned long) (uintptr_t) &g_code[1];
 
     uart_printf("LAT %s full=%lu irq=%u lat=%lu vstart=%lu/%u body=%lu empty=%lu\n",
                 c->name,
                 (unsigned long) t_full,
                 c->irq_count,
-                (unsigned long) c->irq_lat[0],
+                (unsigned long) (c->irq_entry[0] - c->irq_deadline[0]),
                 c->irq_vstart[0],
                 c->vl,
                 (unsigned long) operation_cycles,
                 (unsigned long) empty_cycles);
 
-    /* Verify interrupt stopped cleanly mid-instruction. */
-    check(c->irq_count >= 1u, c->name, 0x200, c->irq_count, 1u);
-    check(c->irq_cause[0] == want_cause, c->name, 0x201, c->irq_cause[0], want_cause);
-    check(c->irq_epc[0] == insn_pc, c->name, 0x202, c->irq_epc[0], insn_pc);
-    check(c->irq_vstart[0] > 0ul && c->irq_vstart[0] < c->vl,
-          c->name,
-          0x203,
-          c->irq_vstart[0],
-          c->vl);
-    check(c->irq_vl[0] == c->vl, c->name, 0x204, c->irq_vl[0], c->vl);
-    check(c->irq_vs[0] == 3ul, c->name, 0x205, c->irq_vs[0], 3ul);
-
-    /* An element or cached sector group must yield well before the full run.
-     * Keep the original bound below half of the uninterrupted duration. */
-    uint64_t lat_limit = t_full / 2ull;
-    check(c->irq_lat[0] < lat_limit,
-          c->name,
-          0x206,
-          (unsigned long) c->irq_lat[0],
-          (unsigned long) lat_limit);
-
-    if (c->multi_irq_target > 1) {
-        check(c->irq_count >= 2u, c->name, 0x207, c->irq_count, 2u);
-        if (c->irq_count >= 2u) {
-            check(c->irq_epc[1] == insn_pc, c->name, 0x208, c->irq_epc[1], insn_pc);
-            check(c->irq_vstart[1] > c->irq_vstart[0] && c->irq_vstart[1] < c->vl,
-                  c->name,
-                  0x209,
-                  c->irq_vstart[1],
-                  c->irq_vstart[0]);
-            check(c->irq_lat[1] < lat_limit,
-                  c->name,
-                  0x20A,
-                  (unsigned long) c->irq_lat[1],
-                  (unsigned long) lat_limit);
-        }
-    }
+    check_interrupts(c, t_full);
 
     if (c->expect_page_fault) {
         check(c->fault_count == 1u, c->name, 0x210, c->fault_count, 1u);
@@ -978,6 +1000,7 @@ static void run_irq_case(struct case_ctx *c,
     unsigned want_vl = c->unmap_vstart_page ? (unsigned) c->irq_vstart[0] : expect_final_vl;
     check(final_vl == want_vl, c->name, 0x300, final_vl, want_vl);
     check(final_vstart == 0ul, c->name, 0x301, final_vstart, 0ul);
+    check_registers(c, want_vl);
 
     if (!c->is_store) {
         volatile uint8_t *out = (volatile uint8_t *) DDR_VRF;
@@ -1118,7 +1141,7 @@ static void test_strided_cases(void)
     run_irq_case(
         &g_ctx, vmem_insn(0, 1u, 2, 1, 5, 11u), VT_VTYPE(VT_E16, lmul16), DDR_SRC, 0ul, 0, 0, 64u);
 
-    /* 5. Multiple interrupts during a single strided load and store. */
+    /* 5. Three interrupts each during a single strided load and store. */
     zero_ctx(&g_ctx);
     g_ctx.name = "strided_ld_multi";
     g_ctx.addr_mode = ADDR_STRIDED;
@@ -1471,6 +1494,8 @@ static void test_fof_and_fault_agreement(void)
         uint32_t insn = vmem_insn(is_store, 1u, 2, 1, 6, 11u);
         uint64_t t_full = exec_m_trampoline(insn, VA_BASE, 512, MSTATUS_MPRV, 0ull);
 
+        check(
+            g_ctx.irq_count == 0 && g_ctx.fault_count == 0, g_ctx.name, 0x608, g_ctx.irq_count, 0);
         /* Interrupted + page-faulting run: unmap page 3 before running. */
         g_ctx.irq_count = 0;
         g_ctx.fault_count = 0;
@@ -1495,20 +1520,17 @@ static void test_fof_and_fault_agreement(void)
                     g_ctx.name,
                     (unsigned long) t_full,
                     g_ctx.irq_count,
-                    (unsigned long) g_ctx.irq_lat[0],
+                    (unsigned long) (g_ctx.irq_entry[0] - g_ctx.irq_deadline[0]),
                     g_ctx.irq_vstart[0],
                     g_ctx.fault_vstart);
-        check(g_ctx.irq_count == 1u, g_ctx.name, 0x600, g_ctx.irq_count, 1u);
+        check_interrupts(&g_ctx, t_full);
         check(g_ctx.irq_vstart[0] > 0ul && g_ctx.irq_vstart[0] < 24ul,
               g_ctx.name,
               0x601,
               g_ctx.irq_vstart[0],
               24ul);
-        check(g_ctx.irq_lat[0] < t_full / 2ull,
-              g_ctx.name,
-              0x602,
-              (unsigned long) g_ctx.irq_lat[0],
-              (unsigned long) (t_full / 2ull));
+        unsigned long cause = is_store ? CAUSE_STORE_PAGE : CAUSE_LOAD_PAGE;
+        check(g_ctx.fault_cause == cause, g_ctx.name, 0x602, g_ctx.fault_cause, cause);
         check(g_ctx.fault_count == 1u, g_ctx.name, 0x603, g_ctx.fault_count, 1u);
         check(g_ctx.fault_epc == insn_pc, g_ctx.name, 0x604, g_ctx.fault_epc, insn_pc);
         check(g_ctx.fault_vstart == 24ul, g_ctx.name, 0x605, g_ctx.fault_vstart, 24ul);
@@ -1518,6 +1540,8 @@ static void test_fof_and_fault_agreement(void)
               g_ctx.fault_tval,
               VA_BASE + 3ul * 4096ul);
         check(rd_vstart() == 0ul, g_ctx.name, 0x607, rd_vstart(), 0ul);
+        check(rd_vl() == g_ctx.vl, g_ctx.name, 0x609, rd_vl(), g_ctx.vl);
+        check_registers(&g_ctx, g_ctx.vl);
 
         if (!is_store) {
             volatile uint8_t *out = (volatile uint8_t *) DDR_VRF;

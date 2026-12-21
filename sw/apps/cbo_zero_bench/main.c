@@ -17,11 +17,11 @@
 /*
  * Clear-memory benchmark: cycles to zero 64 KiB and 1 MiB of cached DDR with
  * an unrolled sd loop (eight sd per 64-byte block) and with one cbo.zero per
- * block, each on a region not touched since reset (cold) and again on the
- * same region (warm). Each timed clear ends with a fence, so the count
- * includes draining the store queue into the L1D. The program checks that
- * each cleared region reads back as zero (every dword of its first and last
- * 4 KiB and three dwords of every block).
+ * block. Before each timed clear, write and check all ones in every dword.
+ * Flush the region from both caches for the cold pass. The warm pass leaves
+ * the dirty data in cache. Each timed clear ends with a fence, so the count
+ * includes draining the store queue into the L1D. Check every dword for
+ * zero after stopping the timer.
  *
  * Output lines: "FROST_CBO_BENCH <method> <size> <cold|warm> cycles=<n>".
  * The regions sit above the program image in DDR; set CBO_BENCH_BASE to
@@ -50,7 +50,7 @@
 static inline unsigned long rdcycle_now(void)
 {
     unsigned long c;
-    __asm__ volatile("rdcycle %0" : "=r"(c));
+    __asm__ volatile("rdcycle %0" : "=r"(c) : : "memory");
     return c;
 }
 
@@ -87,23 +87,20 @@ static void clear_cbo(unsigned long base, unsigned long bytes)
                      : "memory");
 }
 
-/* One nonzero dword per block makes every line dirty again. */
-static void fill_pattern(unsigned long base, unsigned long bytes)
+static int check_region(unsigned long base, unsigned long bytes, uint64_t want)
 {
-    for (unsigned long a = base; a < base + bytes; a += BLOCK)
-        *(volatile uint64_t *) (a + 24) = a ^ 0x5A5A5A5A5A5A5A5Aul;
+    uint64_t diff = 0;
+    for (unsigned long a = base; a < base + bytes; a += 8)
+        diff |= *(volatile uint64_t *) a ^ want;
+    return diff == 0;
 }
 
-/* Every dword of the first and last 4 KiB, and three dwords of every block. */
-static int check_zero(unsigned long base, unsigned long bytes)
+static void flush_region(unsigned long base, unsigned long bytes)
 {
-    uint64_t any = 0;
-    for (unsigned long a = base; a < base + 4096; a += 8)
-        any |= *(volatile uint64_t *) a | *(volatile uint64_t *) (a + bytes - 4096);
+    __asm__ volatile("fence rw, rw" ::: "memory");
     for (unsigned long a = base; a < base + bytes; a += BLOCK)
-        any |= *(volatile uint64_t *) a | *(volatile uint64_t *) (a + 24) |
-               *(volatile uint64_t *) (a + 56);
-    return any == 0;
+        __asm__ volatile(".insn i 0x0F, 2, x0, %0, 2" : : "r"(a) : "memory"); /* cbo.flush */
+    __asm__ volatile("fence rw, rw" ::: "memory");
 }
 
 static int run(const char *method,
@@ -113,12 +110,17 @@ static int run(const char *method,
 {
     int ok = 1;
     for (int pass = 0; pass < 2; pass++) {
-        if (pass == 1)
-            fill_pattern(base, bytes);
+        for (unsigned long a = base; a < base + bytes; a += 8)
+            *(volatile uint64_t *) a = UINT64_MAX;
+        ok &= check_region(base, bytes, UINT64_MAX);
+        if (!pass)
+            flush_region(base, bytes);
+        else
+            __asm__ volatile("fence rw, rw" ::: "memory");
         unsigned long start = rdcycle_now();
         clear(base, bytes);
         unsigned long cycles = rdcycle_now() - start;
-        int zero = check_zero(base, bytes);
+        int zero = check_region(base, bytes, 0);
         ok &= zero;
         uart_printf("FROST_CBO_BENCH %s %lu %s cycles=%lu%s\r\n",
                     method,
@@ -136,9 +138,7 @@ int main(void)
     unsigned long base = CBO_BENCH_BASE;
 
     uart_puts("\r\n=== cbo.zero clear benchmark ===\r\n");
-    /* Each method and size gets its own never-touched region, so the cold
-     * pass misses in the L1D and L2 and uses DDR's existing contents. The
-     * warm pass first writes a nonzero dword to every block. */
+    /* Each method and size gets its own region for both passes. */
     static const unsigned long sizes[2] = {CBO_BENCH_SMALL, CBO_BENCH_LARGE};
     for (int size = 0; size < 2; size++) {
         for (int order = 0; order < 2; order++) {

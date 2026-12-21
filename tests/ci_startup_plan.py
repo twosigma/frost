@@ -45,6 +45,7 @@ TOGGLE_TIMEOUT_SECONDS = "2400"
 PINNED_EXPRESSIONS = {
     "FROST_COCOTB_MEM_CONFIG": "${{ matrix.mem_config }}",
     "FROST_STARTUP_SWEEP": "${{ !startsWith(matrix.shard.name, 'Unit Tests') && '1' || '0' }}",
+    "FROST_STARTUP_SEEDS": "${{ matrix.shard.startup_seeds[matrix.mem_config] || '' }}",
     "FROST_COVERAGE": "${{ contains(matrix.shard.coverage, matrix.mem_config) && '1' || '0' }}",
     "FROST_COVERAGE_TOGGLE": (
         "${{ (startsWith(matrix.shard.name, 'Unit Tests') || "
@@ -108,6 +109,7 @@ def effective_environment(
     resolved = {
         "FROST_COCOTB_MEM_CONFIG": tier,
         "FROST_STARTUP_SWEEP": "0" if unit else "1",
+        "FROST_STARTUP_SEEDS": str(shard.get("startup_seeds", {}).get(tier, "")),
         "FROST_COVERAGE": "1" if covered else "0",
         "FROST_COVERAGE_TOGGLE": "1" if unit or toggle else "0",
         "FROST_STARTUP_TIMEOUT_SEC": TOGGLE_TIMEOUT_SECONDS

@@ -32,6 +32,7 @@ from ci_formal import (
     memory_parallel_plan_seconds,
     parallel_plan_seconds,
     recorded_memory_peak_bytes,
+    shard_rosters,
     worst_case_concurrent_memory_bytes,
 )
 
@@ -163,6 +164,27 @@ def test_formal_budget_rejects_incomplete_or_unsafe_plan(
         selected["New job"].append("proof")
     with pytest.raises(AssertionError, match=reason):
         check_formal_shard_budgets(shards, selected, limits, fixture)
+
+
+@pytest.mark.parametrize("fault", ["drop", "duplicate", "replace"])
+def test_formal_shards_reject_bad_multiplicity(fault: str) -> None:
+    """Reject a missing or repeated case even when the total count matches."""
+    prefix = "tests/test_run_formal.py::TestFormalVerification::"
+    proof = "test_formal[alpha_prove]"
+    cover = "test_formal[alpha_cover]"
+    other = "test_formal[beta_bmc]"
+    nodes = [prefix + case for case in (proof, cover, other)]
+    rows: list[dict[str, Any]] = [
+        {"shard": "A", "pytest_filter": f"{proof} or {cover}"},
+        {"shard": "B", "pytest_filter": other},
+    ]
+    assert set(shard_rosters(rows, nodes)) == {"A", "B"}
+    if fault in ("drop", "replace"):
+        rows[0]["pytest_filter"] = proof
+    if fault in ("duplicate", "replace"):
+        rows[1]["pytest_filter"] = f"{other} or {proof}"
+    with pytest.raises(ValueError, match="do not partition the budgeted nodes"):
+        shard_rosters(rows, nodes)
 
 
 def test_formal_budget_checks_recorded_margin_for_allowance_jobs() -> None:

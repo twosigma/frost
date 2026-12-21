@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[mmio_read_pins_prove]": {
+    "seconds": 1,
+    "source": "local-primitive-pins"
+  }
+}

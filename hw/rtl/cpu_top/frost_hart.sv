@@ -232,6 +232,7 @@ module frost_hart #(
   logic [riscv_pkg::ImemFetchSidebandWidth-1:0] instruction_sideband;
   logic [7:0] instruction_pc_metadata;
   logic instruction_bank_sel_r, instruction_valid;
+  logic instruction_f1_bypass, f1_owner_wait;
   logic [riscv_pkg::XLEN-3:0] instruction_served_word_low, instruction_served_last_word_low;
   logic [riscv_pkg::XLEN-3:0] instruction_served_prev_word_low;
   logic instruction_served_prev_word_valid_low;
@@ -417,7 +418,8 @@ module frost_hart #(
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .LQ_PROBE_LAUNCH(LQ_PROBE_LAUNCH),
       .INT_RS_DEPTH(INT_RS_DEPTH),
-      .DECODED_QUEUE_DEPTH(DECODED_QUEUE_DEPTH)
+      .DECODED_QUEUE_DEPTH(DECODED_QUEUE_DEPTH),
+      .F1_OWNER_BYPASS(1'b1)
   ) cpu_inst (
       .i_coherent_store_pending(coherent_store_pending),
       .i_coherent_store_ready(coherent_store_ready),
@@ -484,6 +486,7 @@ module frost_hart #(
       .i_served_prev_word_high(instruction_served_prev_word_high),
       .i_served_prev_word_valid_high(instruction_served_prev_word_valid_high),
       .i_instr_valid(instruction_valid),
+      .i_instr_f1_bypass(instruction_f1_bypass),
       .i_instr_word1_ready(fetch_word1_ready[provider_q[1]]),
       .i_instr_fault0(instruction_fault0),
       .i_instr_fault0_page(instruction_fault0_page),
@@ -492,6 +495,7 @@ module frost_hart #(
       .i_served_high(instruction_served_high),
       .o_fetch_replay_consume(fetch_replay_consume),
       .o_fetch_live_claim(fetch_live_claim),
+      .o_f1_owner_wait(f1_owner_wait),
       .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(fetch_pa0),
       .o_fetch_pa1(fetch_pa1),
@@ -637,35 +641,32 @@ module frost_hart #(
   end
   logic [1:0][riscv_pkg::XLEN-3:0] served_word, served_last, served_prev;
   logic [1:0] served_prev_valid, served_fault0, served_fault1, served_page0, served_page1;
-  // Independent select copies keep drain and BTB validation input muxes local.
-  (* max_fanout = 16, keep = "true" *) logic [1:0] provider_ctl_q;
-  (* max_fanout = 16, keep = "true" *) logic [1:0] provider_btb_q;
   // Register the exact owner change for the reload. Distinct split words
-  // with the same owners are on different pages. The IMMU drops PA validity
-  // on such a page change, collapsing provider_sel to a single owner before
-  // the next split. Bare has at most one boundary per direction.
+  // with the same owners are on different pages. Only the IMMU primary is
+  // ever split, so changing windows passes through a single owner. Bare has
+  // at most one boundary per direction. Stop F0 on the transition itself
+  // (instruction_valid needs the live owner); otherwise the registered
+  // reload would sample the following PC and discard the request F0 just
+  // launched. During the reload, suppress any held response from the
+  // previous ask. An F1 window owed by a single provider keeps that owner
+  // and retires on its reply (instruction_f1_bypass); see frost_fetch_owner.
+  logic [1:0] provider_ctl_q, provider_btb_q;
   logic split_retarget_q;
-  always_ff @(posedge i_clk) begin
-    if (rst_self) begin
-      split_retarget_q <= 1'b0;
-      provider_q <= '0;
-      provider_ctl_q <= '0;
-      provider_btb_q <= '0;
-    end else begin
-      split_retarget_q <= (provider_q != provider_sel) && ((^provider_q) || (^provider_sel));
-      provider_q <= provider_sel;
-      provider_ctl_q <= provider_sel;
-      provider_btb_q <= provider_sel;
-    end
-  end
-  // Stop F0 on the transition itself, even on an intra-page jump with
-  // uninterrupted PA validity. Otherwise the registered reload would
-  // sample the following PC and discard the request F0 just launched.
-  // During the reload, suppress any held response from the previous ask.
-  wire response_ready = fetch_valid[provider_q[0]] && fetch_valid[provider_q[1]];
-  assign instruction_valid = (provider_q[0] == fetch_pa0_is_cached) &&
-      ((^provider_q) == fetch_split_hint) && response_ready &&
-      !split_retarget_q && !fetch_fatal_q[0];
+  frost_fetch_owner u_fetch_owner (
+      .i_clk,
+      .i_rst(rst_self),
+      .i_provider_sel(provider_sel),
+      .i_split_hint(fetch_split_hint),
+      .i_fetch_valid(fetch_valid),
+      .i_fatal(fetch_fatal_q[0]),
+      .i_f1_owner_wait(f1_owner_wait),
+      .o_provider_q(provider_q),
+      .o_provider_ctl_q(provider_ctl_q),
+      .o_provider_btb_q(provider_btb_q),
+      .o_split_retarget_q(split_retarget_q),
+      .o_instruction_valid(instruction_valid),
+      .o_f1_bypass(instruction_f1_bypass)
+  );
   for (genvar bit_index = 0; bit_index < 64; bit_index++) begin : gen_instruction_select
     localparam int Word = bit_index / 32;
     if ((bit_index % 16) < 2) begin : gen_length
@@ -1197,6 +1198,31 @@ module frost_hart #(
       p_split_window_aligned :
       assert (served_word[0] == served_word[1] && fetch_word1_ready[provider_q[1]]);
     end
+    if (check_reset_seen_q && !i_rst && instruction_f1_bypass) begin
+      p_f1_bypass_single_owner : assert (!(^provider_q) && !instruction_valid);
+    end
   end
+`ifndef FORMAL
+  // An F1 window owed by a single provider keeps that provider as the owner
+  // until it replies or a redirect cancels the window. The provider keeps
+  // its owed request meanwhile, so the wait is bounded by the memory
+  // latency; count it so a lost request fails at once instead of stalling.
+  localparam int unsigned FetchOwnerWaitLimit = 1 << 16;
+  int unsigned sim_owner_wait_q;
+  always_ff @(posedge i_clk) begin
+    if (rst_self) sim_owner_wait_q <= 0;
+    else if (!f1_owner_wait || (^provider_q) || fetch_fatal_q[0] || instruction_valid ||
+             instruction_f1_bypass)
+      sim_owner_wait_q <= 0;
+    else if (sim_owner_wait_q < FetchOwnerWaitLimit) sim_owner_wait_q <= sim_owner_wait_q + 1;
+  end
+  always @(posedge i_clk) begin
+    if (check_reset_seen_q && !rst_self) begin
+      p_f1_owner_wait_bounded :
+      assert (sim_owner_wait_q < FetchOwnerWaitLimit)
+      else $error("frost_hart: an owed single-provider fetch window got no reply");
+    end
+  end
+`endif
 `endif
 endmodule

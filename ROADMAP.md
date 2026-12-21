@@ -337,9 +337,10 @@ load-queue capture ABC pass after cutting its flops, the result-valid ABC
 mapping, the AXI bridge assertion mapping, and the L1D conflict proofs'
 optimization and SAT after cutting their flops.
 
-Open: a few primitive blocks in the load queue, the Tomasulo wrapper, and the
-SoC top have no [equivalence comparison](formal/README.md#primitive-twins)
-yet; `NOT_COVERED` in `tests/test_prim_twins.py` gives the reason for each.
+Every RTL block that instantiates Xilinx primitives under
+`FROST_XILINX_PRIMS` now has a registered
+[comparison](formal/README.md#primitive-twins). Keep the registry in
+`tests/test_prim_twins.py` current when adding a primitive block.
 
 ## ASIC-ready RTL
 

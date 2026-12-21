@@ -28,6 +28,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge
+from cocotb_tests.lib.fifo_boundaries import check_wrap
 
 DEPTH = 128
 MARGIN = 64
@@ -214,3 +215,10 @@ async def test_bursts_at_the_warning_level_lose_nothing(dut: Any) -> None:
         f"{len(sent)} sent, {len(reader.out)} received; first difference at "
         f"{next((i for i, (a, b) in enumerate(zip(sent, reader.out)) if a != b), None)}"
     )
+
+
+@cocotb.test()
+async def dc_fifo_boundaries(dut: Any) -> None:
+    """Repeat and invert bytes across write and read pointer wrap."""
+    await _setup(dut)
+    await check_wrap(dut, DEPTH)

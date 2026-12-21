@@ -11,3 +11,4 @@ $(ROOT)/hw/rtl/lib/cdc/cdc_gray_count.sv
 
 $(ROOT)/hw/rtl/lib/cdc/cdc_mailbox.sv
 $(ROOT)/hw/rtl/lib/cdc/cdc_reset_pair.sv
+$(ROOT)/hw/rtl/lib/cdc/cdc_reset_hold.sv

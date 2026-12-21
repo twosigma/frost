@@ -40,7 +40,8 @@ int main(void)
     for (int i = 0; i < N / 2; i++) {
         ddr_slots[2 * i] = 0xA5A5000000000000ULL + (uint64_t) (2 * i);
         ddr_slots[2 * i + 1] = 0xA5A5000000000000ULL + (uint64_t) (2 * i + 1);
-        csr_write(satp, 0); /* Bare->Bare: still a full flush */
+        /* Expose each write PC to the observer without adding instructions. */
+        __asm__ volatile("drain_satp: csrw satp, zero" ::: "memory");
         for (int k = 2 * i; k <= 2 * i + 1; k++) {
             uint64_t got = ddr_slots[k];
             if (got != 0xA5A5000000000000ULL + (uint64_t) k) {
@@ -55,12 +56,12 @@ int main(void)
         ddr_slots[2 * i + 1] = 0x5A5A000000000000ULL + (uint64_t) (2 * i + 1);
         uint64_t ms = csr_read(mstatus);
         uint64_t toggled_ms = ms ^ (1ULL << 18);
-        csr_write(mstatus, toggled_ms); /* SUM value change -> flush */
+        __asm__ volatile("drain_toggle: csrw mstatus, %0" : : "r"(toggled_ms) : "memory");
         if ((csr_read(mstatus) ^ toggled_ms) & (1ULL << 18)) {
             fail++;
             uart_puts("mstatus SUM toggle did not survive recovery\n");
         }
-        csr_write(mstatus, ms); /* restore (a second flush) */
+        __asm__ volatile("drain_restore: csrw mstatus, %0" : : "r"(ms) : "memory");
         if ((csr_read(mstatus) ^ ms) & (1ULL << 18)) {
             fail++;
             uart_puts("mstatus SUM restore did not survive recovery\n");

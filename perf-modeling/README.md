@@ -434,6 +434,10 @@ assumptions expressed in core cycles.
 
 `cpu_top` passes eight L2 fills (`L2_NUM_MSHR`), as does the model, and a 512-entry L0 with Normal read caching; the model keeps 256 L0 entries, and a configuration file states the RTL's values, as the board data set does for its fills.
 
+The coherent RTL defaults to four L2 writeback slots and throttles new
+prefetches on both fill and writeback occupancy. The model retains two
+writeback slots and samples only fill occupancy for its prefetch room hint.
+
 `configs/vcu118_l2_4mib.json` selects the VCU118's 4 MiB L2 through
 `--config-file`. It overrides capacity only; the remaining settings retain
 the model defaults and do not calibrate the VCU118's memory latency.

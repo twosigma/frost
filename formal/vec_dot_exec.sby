@@ -1,0 +1,34 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+cover: mode cover
+depth 25
+vcd_sim on
+
+[engines]
+btor btormc
+
+[script]
+read_slang --top vec_dot_exec_formal --single-unit -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_dot_exec_formal.sv
+hierarchy -top vec_dot_exec_formal
+script free_undefined.ys
+prep -top vec_dot_exec_formal -flatten
+memory_map -keepdc
+opt -keepdc
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-count 7 t:$check r:FLAVOR=assert %i
+select -assert-count 11 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mul_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_red_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
+vec_dot_exec_formal.sv
+free_undefined.ys

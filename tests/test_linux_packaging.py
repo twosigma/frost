@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -538,6 +539,14 @@ def test_reset_tree_resolves_the_production_syscon(tmp_path: Path) -> None:
     assert cells(node + "/reboot", "regmap") == cells(node, "phandle")
     assert cells(node + "/reboot", "offset") == [0]
     assert cells(node + "/reboot", "value") == [packer.SYSRESET_VALUE]
+    assert cells("/memory@80000000", "reg") == [packer.DDR_BASE, 0x4000000]
+    assert cells("/cpus/cpu@0", "riscv,cbom-block-size") == [64]
+    for prop in ("#address-cells", "#size-cells"):
+        assert cells("/reserved-memory", prop) == [1]
+    assert cells("/reserved-memory", "ranges") == []
+    persist = "/reserved-memory/persist@803ff000"
+    assert cells(persist, "reg") == [0x803FF000, 0x100]
+    assert cells(persist, "frost,persist-on-reset") == []
 
 
 def test_vcu118_device_tree_isa_matches_the_boot_packer() -> None:
@@ -674,6 +683,102 @@ def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
         assert re.search(r"\.VLEN\s*\(\s*VLEN\s*\)", top)
     subsystem = (REPO_ROOT / "boards/xilinx_frost_subsystem.sv").read_text()
     assert ".VECTOR_ADVERTISE(VECTOR_ADVERTISE)" in subsystem
+
+
+@pytest.mark.parametrize("board,vlen", [("x3", 256), ("vcu118", 128), ("vcu118", 512)])
+def test_dot4_device_tree_is_opt_in(tmp_path: Path, board: str, vlen: int) -> None:
+    """Opting in inserts one token in both ISA properties and preserves Zvl*b."""
+    packer = _load_module(SBI_PACKER)
+
+    def extensions(enabled: bool) -> list[str]:
+        dts = packer.gen_dts(
+            clk_hz=1,
+            initrd_range=None,
+            bootargs="",
+            model="t",
+            board=board,
+            vector=True,
+            vlen=vlen,
+            zvdot4a8i=enabled,
+        )
+        dtb = packer.compile_dtb(dts, tmp_path, "dtc")
+        cpu = packer.fdt_nodes(dtb)[("", "cpus", "cpu@0")]
+        isa = cpu["riscv,isa"].decode().rstrip("\0")
+        tokens: list[str] = (
+            cpu["riscv,isa-extensions"].decode().rstrip("\0").split("\0")
+        )
+        assert isa == "rv64imafdcv_" + "_".join(tokens[7:])
+        return tokens
+
+    default = extensions(False)
+    assert "zvdot4a8i" not in default
+    assert f"zvl{vlen}b" in default
+    default.insert(default.index("zvbc") + 1, "zvdot4a8i")
+    assert extensions(True) == default
+
+
+@pytest.mark.parametrize("board", ["x3", "vcu118"])
+def test_dot4_requires_vector(board: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """Reject a dot product claim on a scalar target at both entry points."""
+    packer = _load_module(SBI_PACKER)
+    error = "--zvdot4a8i requires a vector device tree"
+    with pytest.raises(ValueError, match=error):
+        packer.gen_dts(
+            clk_hz=1,
+            initrd_range=None,
+            bootargs="",
+            model="t",
+            board=board,
+            vector=False,
+            zvdot4a8i=True,
+        )
+    args = ["--board", board, "--zvdot4a8i"]
+    if board == "x3":
+        args.append("--no-vector")
+    with pytest.raises(SystemExit) as stopped:
+        packer.parse_args(["--firmware", "fw", "--payload", "img", *args])
+    assert stopped.value.code == 2
+    assert error in capsys.readouterr().err
+
+
+def test_packer_dot4_flags_with_supplied_dtb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only an explicit flag constrains the supplied hart 0 ISA properties."""
+    packer = _load_module(SBI_PACKER)
+    fw = tmp_path / "fw"
+    image = tmp_path / "Image"
+    fw.write_bytes(b"fw")
+    image.write_bytes(_linux_image(packer, 0x400000))
+    common = ["--firmware", str(fw), "--payload", str(image)]
+    # Exercise the packer through DTB validation without writing dense DDR files.
+    monkeypatch.setattr(packer, "write_images", lambda *args: 0)
+
+    def pack(name: str, *args: str) -> Path:
+        out = tmp_path / name
+        assert packer.main([*common, "--out", str(out), *args]) == 0
+        return out / "frost.dtb"
+
+    plain = pack("default")
+    assert b"zvdot4a8i" not in plain.read_bytes()
+    assert pack("off", "--no-zvdot4a8i").read_bytes() == plain.read_bytes()
+    enabled = pack("on", "--zvdot4a8i")
+    assert b"zvdot4a8i\0" in enabled.read_bytes()
+    assert pack("auto", "--dtb", str(enabled)).read_bytes() == enabled.read_bytes()
+    assert (
+        pack("match", "--dtb", str(enabled), "--zvdot4a8i").read_bytes()
+        == enabled.read_bytes()
+    )
+    with pytest.raises(ValueError, match="does not match --no-zvdot4a8i"):
+        pack("wrong-off", "--dtb", str(enabled), "--no-zvdot4a8i")
+    with pytest.raises(ValueError, match="does not match --zvdot4a8i"):
+        pack("wrong-on", "--dtb", str(plain), "--zvdot4a8i")
+
+    # A claim in riscv,isa must not hide an omission in riscv,isa-extensions.
+    dts = enabled.with_suffix(".dts").read_text().replace('"zvdot4a8i"', '"other"')
+    packer.compile_dtb(dts, tmp_path, "dtc")
+    with pytest.raises(ValueError, match="riscv,isa-extensions does not match"):
+        pack("mixed", "--dtb", str(tmp_path / "frost.dtb"), "--zvdot4a8i")
 
 
 @pytest.mark.parametrize("vlen", [128, 256, 512])
@@ -2234,6 +2339,13 @@ LINUX_BOOT_OUTPUTS = (
 NFS_EXPORT = "192.0.2.1:/srv/nfs/debian"
 
 
+def _synthetic_kernel_config(helper: ModuleType) -> str:
+    """Use the same built-ins for the cached boot tree and the Debian package."""
+    return "# CONFIG_MODVERSIONS is not set\n" + "".join(
+        f"{name}=y\n" for name in helper.REQUIRED_KERNEL_CONFIG
+    )
+
+
 def _linux_boot_tree(tmp_path: Path) -> Path:
     """Build a temporary linux_boot tree and return its app directory.
 
@@ -2280,9 +2392,7 @@ def _linux_boot_tree(tmp_path: Path) -> Path:
             if name == "image"
             else f"# synthetic {name}\n".encode()
         )
-    helper.required_files(root)["config"].write_text(
-        "".join(f"{name}=y\n" for name in helper.REQUIRED_IRQCHIP_CONFIG)
-    )
+    helper.required_files(root)["config"].write_text(_synthetic_kernel_config(helper))
     helper.write_manifest(root)
     (tmp_path / "frost_net10g.ko").write_bytes(bytes(range(97)) * 5)
     (tmp_path / "frost_memerr.ko").write_bytes(bytes(range(89)) * 3)
@@ -2339,6 +2449,34 @@ def _output_digests(app: Path) -> dict[str, str]:
         name: hashlib.sha256((app / name).read_bytes()).hexdigest()
         for name in LINUX_BOOT_OUTPUTS
     }
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["empty", "stale"])
+def test_install_root_module_uses_the_guest_filename(
+    tmp_path: Path, stale: bool
+) -> None:
+    """Install a versioned prebuilt module at the path the guest loads."""
+    hw = _load_script("hw_regression", REPO_ROOT / "fpga" / "hw_regression.py")
+    module = tmp_path / "frost_memerr-1.4-7.3.4.ko"
+    module.write_bytes(b"prebuilt module")
+    module.chmod(0o600)
+    export = tmp_path / "export"
+    target = export / "usr/local/bin"
+    target.mkdir(parents=True)
+    installed = target / "frost_memerr.ko"
+    if stale:
+        installed.write_bytes(b"stale module")
+        # A second link detects an in-place overwrite of the stale module.
+        (tmp_path / "old.ko").hardlink_to(installed)
+
+    note = hw.install_root_module(export, "", {"FROST_MEMERR_MODULE": str(module)})
+
+    assert installed.read_bytes() == b"prebuilt module"
+    assert stat.S_IMODE(installed.stat().st_mode) == 0o644
+    assert list(target.iterdir()) == [installed]
+    assert note == f"installed frost_memerr.ko in {target} (FROST_MEMERR_MODULE)"
+    if stale:
+        assert (tmp_path / "old.ko").read_bytes() == b"stale module"
 
 
 def test_uboot_ramdisk_wraps_the_composed_modules(tmp_path: Path) -> None:
@@ -2847,13 +2985,7 @@ def _synthetic_packages(helper: ModuleType) -> dict[str, bytes]:
             (
                 "file",
                 f"usr/lib/modules/{release}/config",
-                (
-                    b"# CONFIG_MODVERSIONS is not set\n"
-                    b"CONFIG_RISCV_APLIC=y\n"
-                    b"CONFIG_RISCV_APLIC_MSI=y\n"
-                    b"CONFIG_RISCV_IMSIC=y\n"
-                    b"CONFIG_RISCV_ISA_SUPM=y\n"
-                ),
+                _synthetic_kernel_config(helper).encode(),
             ),
             ("file", f"usr/lib/modules/{release}/System.map", b"0 T _start\n"),
         ],
@@ -3547,20 +3679,12 @@ def test_linux_boot_make_passes_br2_external_to_every_buildroot_call() -> None:
         assert 'BR2_EXTERNAL="$(BR2_EXTERNAL)"' in call, call
 
 
-@pytest.mark.parametrize(
-    "missing",
-    [
-        "CONFIG_RISCV_APLIC",
-        "CONFIG_RISCV_APLIC_MSI",
-        "CONFIG_RISCV_IMSIC",
-        "CONFIG_RISCV_ISA_SUPM",
-    ],
-)
+@pytest.mark.parametrize("missing", _load_module(DEBIAN_KERNEL).REQUIRED_KERNEL_CONFIG)
 @pytest.mark.parametrize("value", ["m", "n"])
-def test_debian_kernel_rejects_missing_builtin_irqchips(
+def test_debian_kernel_rejects_missing_builtin_irqchips_and_platform_options(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str, value: str
 ) -> None:
-    """A valid cached extraction must support the advertised MSI topology and Supm."""
+    """Even a cache entry with a valid manifest must have each option built in."""
     helper = _load_module(DEBIAN_KERNEL)
     fetched = _offline_download(helper, monkeypatch)
     root = helper.fetch(tmp_path)
@@ -3569,9 +3693,31 @@ def test_debian_kernel_rejects_missing_builtin_irqchips(
     config.write_text(config.read_text().replace(f"{missing}=y", f"{missing}={value}"))
     helper.write_manifest(root)
     assert helper.manifest_holds(root)
-    with pytest.raises(RuntimeError, match=missing):
+    with pytest.raises(
+        RuntimeError, match=f"missing required built-in kernel options: {missing}$"
+    ):
         helper.fetch(tmp_path)
     assert len(fetched) == len(helper.PACKAGES)
+
+
+def test_debian_kernel_reports_all_missing_options(tmp_path: Path) -> None:
+    """Report absent, modular and disabled options together by name."""
+    helper = _load_module(DEBIAN_KERNEL)
+    config = helper.required_files(tmp_path)["config"]
+    config.parent.mkdir(parents=True)
+    settings = _synthetic_kernel_config(helper)
+    settings = settings.replace("CONFIG_RISCV_ISA_ZICBOM=y\n", "")
+    settings = settings.replace("CONFIG_NET_DEVLINK=y", "CONFIG_NET_DEVLINK=m")
+    settings = settings.replace(
+        "CONFIG_STRICT_DEVMEM=y", "# CONFIG_STRICT_DEVMEM is not set"
+    )
+    config.write_text(settings)
+    with pytest.raises(RuntimeError) as error:
+        helper.check_interrupt_config(tmp_path)
+    assert str(error.value) == (
+        f"{config}: missing required built-in kernel options: "
+        "CONFIG_RISCV_ISA_ZICBOM, CONFIG_NET_DEVLINK, CONFIG_STRICT_DEVMEM"
+    )
 
 
 @pytest.mark.parametrize("board", ["x3", "vcu118"])

@@ -803,8 +803,17 @@ def run_cocotb_names_parallel(
     report_json: str | None = None,
 ) -> int:
     """Run named test_run_cocotb.py tests concurrently across isolated workers."""
-    if not test_names:
-        return 0
+    from test_run_cocotb import TEST_REGISTRY
+
+    requested = Counter(test_names)
+    repeated = [name for name, count in requested.items() if count > 1]
+    unknown = sorted(requested.keys() - TEST_REGISTRY.keys())
+    if not requested or repeated or unknown:
+        print(
+            f"Expected nonempty, unique registry names, repeated {repeated}, unknown {unknown}",
+            file=sys.stderr,
+        )
+        return 2
     workers = max(1, workers)
     env = os.environ.copy()
     existing_pp = env.get("PYTHONPATH", "")
@@ -927,15 +936,22 @@ def run_cocotb_names_parallel(
             thread.join()
 
         wall_s = time.monotonic() - started
-        seen = {r["nodeid"] for r in records}
-        missing = [t for t in ordered if t not in seen]
+        completed = Counter(r["nodeid"] for r in records)
+        missing = list((requested - completed).elements())
+        extra = list((completed - requested).elements())
         _print_summary("cocotb-names", active_workers, wall_s, records, missing)
         _write_report(
-            report_json, "cocotb-names", active_workers, wall_s, records, missing
+            report_json,
+            "cocotb-names",
+            active_workers,
+            wall_s,
+            records,
+            missing,
+            {"extra": extra},
         )
-        if missing:
+        if missing or extra:
             print(
-                f"ERROR: {len(missing)} test(s) did not report completion: {missing[:10]}",
+                f"ERROR: Cocotb completions missing {missing}, extra {extra}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -946,7 +962,7 @@ def run_cocotb_names_parallel(
                 flush=True,
             )
         failed = [r for r in records if r["outcome"] != "passed"]
-        return 1 if (failed or missing or worker_errors) else 0
+        return 1 if (failed or missing or extra or worker_errors) else 0
     finally:
         for path in cleanup_paths:
             shutil.rmtree(path, ignore_errors=True)

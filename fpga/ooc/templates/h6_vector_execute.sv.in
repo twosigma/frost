@@ -1,0 +1,492 @@
+module h6_vector_execute #(
+    parameter int unsigned V_BITS = 256,
+    parameter bit CACHED_TIER = 1'b1
+) (
+    input logic i_clk,
+    input logic i_rst,
+    input logic i_fatal_stop,
+    input logic i_alloc,
+    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_alloc_tag,
+    input logic i_alloc_is_varith,
+    input logic i_alloc_fault,
+    input logic i_alloc_is_vtox,
+    input logic i_alloc_is_vmem,
+    input logic i_alloc_is_vload,
+    input logic i_alloc_is_vcfg,
+    input logic [8:0] i_alloc_vtype,
+    input logic [$clog2(riscv_pkg::VmtDepth)-1:0] i_alloc_vmt_idx,
+    input logic [31:0] i_alloc_insn,
+    input logic i_alloc_2,
+    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_alloc_tag_2,
+    input logic i_commit_valid,
+    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_commit_tag,
+    input logic i_commit_exception,
+    input logic [63:0] i_commit_value,
+    input logic i_vcfg_commit_valid,
+    input logic [15:0] i_vl,
+    input logic [8:0] i_vtype,
+    input logic [15:0] i_vstart,
+    input logic [1:0] i_vxrm,
+    output logic o_vxsat_set,
+    output logic o_vtox_commit,
+    input logic [2:0] i_frm,
+    output logic o_fp_flags_valid,
+    output logic [4:0] o_fp_flags,
+    input logic [63:0] i_fp_read_data,
+    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_head_tag,
+    input logic i_rob_empty,
+    input logic i_head_safe,
+    input logic i_flush_all,
+    input logic i_flush_spec,
+    input logic i_flush_en,
+    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_flush_tag,
+    input logic i_csr_wb_pending,
+    input logic i_sq_committed_empty,
+    input logic i_int_take_armed,
+    output logic o_rf_read_en,
+    output logic [4:0] o_rf_read_addr,
+    input logic [riscv_pkg::XLEN-1:0] i_rf_read_data,
+    input logic i_translate,
+    input logic i_eff_priv_u,
+    input logic i_sum,
+    input logic i_mxr,
+    input riscv_pkg::pm_mode_t i_pm_mode,
+    input logic i_tlb_invalidate,
+    output logic o_walk_req_valid,
+    input logic i_walk_req_ready,
+    output logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn,
+    input logic i_walk_resp_valid,
+    input logic [$bits(riscv_pkg::ptw_resp_t)-1:0] i_walk_resp,
+    output logic o_vmt_range_valid,
+    output logic [$clog2(riscv_pkg::VmtDepth)-1:0] o_vmt_range_idx,
+    output logic [(1+riscv_pkg::VmtPpnBits+14)-1:0] o_vmt_range_seg0,
+    output logic [(1+riscv_pkg::VmtPpnBits+14)-1:0] o_vmt_range_seg1,
+    output logic [riscv_pkg::VmtDepth-1:0] o_vmt_done_mask,
+    output logic o_lc_req_valid,
+    input logic i_lc_req_ready,
+    output logic o_lc_req_write,
+    output logic [riscv_pkg::PhysAddrBits-1:0] o_lc_req_addr,
+    output logic [255:0] o_lc_req_data,
+    output logic [31:0] o_lc_req_mask,
+    output logic [3:0] o_lc_req_id,
+    input logic i_lc_resp_valid,
+    input logic [3:0] i_lc_resp_id,
+    input logic [255:0] i_lc_resp_data,
+    input logic i_lc_resp_error,
+    input logic i_unc_port_ready,
+    output logic o_unc_bus_hold,
+    output logic o_unc_req_valid,
+    output logic o_unc_req_write,
+    output logic [riscv_pkg::PhysAddrBits-1:0] o_unc_req_addr,
+    output riscv_pkg::mem_size_e o_unc_req_size,
+    output logic [riscv_pkg::MemDataBits-1:0] o_unc_req_wdata,
+    output logic [riscv_pkg::MemStrbBits-1:0] o_unc_req_wstrb,
+    input logic i_unc_resp_valid,
+    input logic [riscv_pkg::MemDataBits-1:0] i_unc_resp_data,
+    input logic i_unc_resp_error,
+    input logic i_grant,
+    output logic [$bits(riscv_pkg::fu_complete_t)-1:0] o_vtox_complete,
+    output logic o_varith_commit,
+    output logic o_vstore_commit,
+    output logic o_vmem_fault_vstart_valid,
+    output logic [15:0] o_vmem_fault_vstart,
+    output logic o_vmem_vs_dirty,
+    output logic o_vl_trim_valid,
+    output logic [15:0] o_vl_trim,
+    output logic o_vmem_head_shield,
+    output logic o_vmem_head_fault,
+    output logic o_vmu_fatal,
+    output logic [riscv_pkg::PhysAddrBits-1:0] o_vmu_fatal_addr,
+    output logic o_commit_hold,
+    output logic [1:0] o_csr_pending,
+    output logic o_idle
+);
+
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_rst_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fatal_stop_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_alloc_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_alloc_tag_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_alloc_is_varith_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_alloc_fault_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_alloc_is_vtox_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_alloc_is_vmem_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_alloc_is_vload_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_alloc_is_vcfg_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [8:0] i_alloc_vtype_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$clog2(riscv_pkg::VmtDepth)-1:0] i_alloc_vmt_idx_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [31:0] i_alloc_insn_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_alloc_2_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_alloc_tag_2_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_commit_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_commit_tag_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_commit_exception_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] i_commit_value_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_vcfg_commit_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [15:0] i_vl_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [8:0] i_vtype_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [15:0] i_vstart_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_vxrm_q;
+  logic o_vxsat_set_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_vxsat_set_q;
+  logic o_vtox_commit_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_vtox_commit_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [2:0] i_frm_q;
+  logic o_fp_flags_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_fp_flags_valid_q;
+  logic [4:0] o_fp_flags_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4:0] o_fp_flags_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] i_fp_read_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_head_tag_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_rob_empty_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_head_safe_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_flush_all_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_flush_spec_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_flush_en_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_flush_tag_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_csr_wb_pending_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_sq_committed_empty_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_int_take_armed_q;
+  logic o_rf_read_en_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_rf_read_en_q;
+  logic [4:0] o_rf_read_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4:0] o_rf_read_addr_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_rf_read_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_translate_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_eff_priv_u_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_sum_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_mxr_q;
+  (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::pm_mode_t i_pm_mode_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_tlb_invalidate_q;
+  logic o_walk_req_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_walk_req_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_walk_req_ready_q;
+  logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_walk_resp_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::ptw_resp_t)-1:0] i_walk_resp_q;
+  logic o_vmt_range_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_vmt_range_valid_q;
+  logic [$clog2(riscv_pkg::VmtDepth)-1:0] o_vmt_range_idx_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$clog2(riscv_pkg::VmtDepth)-1:0] o_vmt_range_idx_q;
+  logic [(1+riscv_pkg::VmtPpnBits+14)-1:0] o_vmt_range_seg0_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(1+riscv_pkg::VmtPpnBits+14)-1:0] o_vmt_range_seg0_q;
+  logic [(1+riscv_pkg::VmtPpnBits+14)-1:0] o_vmt_range_seg1_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(1+riscv_pkg::VmtPpnBits+14)-1:0] o_vmt_range_seg1_q;
+  logic [riscv_pkg::VmtDepth-1:0] o_vmt_done_mask_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::VmtDepth-1:0] o_vmt_done_mask_q;
+  logic o_lc_req_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_lc_req_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_lc_req_ready_q;
+  logic o_lc_req_write_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_lc_req_write_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] o_lc_req_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_lc_req_addr_q;
+  logic [255:0] o_lc_req_data_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [255:0] o_lc_req_data_q;
+  logic [31:0] o_lc_req_mask_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [31:0] o_lc_req_mask_q;
+  logic [3:0] o_lc_req_id_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_lc_req_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_lc_resp_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] i_lc_resp_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [255:0] i_lc_resp_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_lc_resp_error_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_unc_port_ready_q;
+  logic o_unc_bus_hold_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_unc_bus_hold_q;
+  logic o_unc_req_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_unc_req_valid_q;
+  logic o_unc_req_write_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_unc_req_write_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] o_unc_req_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_unc_req_addr_q;
+  riscv_pkg::mem_size_e o_unc_req_size_d;
+  (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::mem_size_e o_unc_req_size_q;
+  logic [riscv_pkg::MemDataBits-1:0] o_unc_req_wdata_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemDataBits-1:0] o_unc_req_wdata_q;
+  logic [riscv_pkg::MemStrbBits-1:0] o_unc_req_wstrb_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemStrbBits-1:0] o_unc_req_wstrb_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_unc_resp_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemDataBits-1:0] i_unc_resp_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_unc_resp_error_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_grant_q;
+  riscv_pkg::fu_complete_t o_vtox_complete_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::fu_complete_t)-1:0] o_vtox_complete_q;
+  logic o_varith_commit_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_varith_commit_q;
+  logic o_vstore_commit_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_vstore_commit_q;
+  logic o_vmem_fault_vstart_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_vmem_fault_vstart_valid_q;
+  logic [15:0] o_vmem_fault_vstart_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [15:0] o_vmem_fault_vstart_q;
+  logic o_vmem_vs_dirty_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_vmem_vs_dirty_q;
+  logic o_vl_trim_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_vl_trim_valid_q;
+  logic [15:0] o_vl_trim_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [15:0] o_vl_trim_q;
+  logic o_vmem_head_shield_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_vmem_head_shield_q;
+  logic o_vmem_head_fault_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_vmem_head_fault_q;
+  logic o_vmu_fatal_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_vmu_fatal_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] o_vmu_fatal_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_vmu_fatal_addr_q;
+  logic o_commit_hold_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_commit_hold_q;
+  logic [1:0] o_csr_pending_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_csr_pending_q;
+  logic o_idle_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_idle_q;
+
+  always_ff @(posedge i_clk) begin
+    i_rst_q <= i_rst;
+    i_fatal_stop_q <= i_fatal_stop;
+    i_alloc_q <= i_alloc;
+    i_alloc_tag_q <= i_alloc_tag;
+    i_alloc_is_varith_q <= i_alloc_is_varith;
+    i_alloc_fault_q <= i_alloc_fault;
+    i_alloc_is_vtox_q <= i_alloc_is_vtox;
+    i_alloc_is_vmem_q <= i_alloc_is_vmem;
+    i_alloc_is_vload_q <= i_alloc_is_vload;
+    i_alloc_is_vcfg_q <= i_alloc_is_vcfg;
+    i_alloc_vtype_q <= i_alloc_vtype;
+    i_alloc_vmt_idx_q <= i_alloc_vmt_idx;
+    i_alloc_insn_q <= i_alloc_insn;
+    i_alloc_2_q <= i_alloc_2;
+    i_alloc_tag_2_q <= i_alloc_tag_2;
+    i_commit_valid_q <= i_commit_valid;
+    i_commit_tag_q <= i_commit_tag;
+    i_commit_exception_q <= i_commit_exception;
+    i_commit_value_q <= i_commit_value;
+    i_vcfg_commit_valid_q <= i_vcfg_commit_valid;
+    i_vl_q <= i_vl;
+    i_vtype_q <= i_vtype;
+    i_vstart_q <= i_vstart;
+    i_vxrm_q <= i_vxrm;
+    o_vxsat_set_q <= o_vxsat_set_d;
+    o_vtox_commit_q <= o_vtox_commit_d;
+    i_frm_q <= i_frm;
+    o_fp_flags_valid_q <= o_fp_flags_valid_d;
+    o_fp_flags_q <= o_fp_flags_d;
+    i_fp_read_data_q <= i_fp_read_data;
+    i_head_tag_q <= i_head_tag;
+    i_rob_empty_q <= i_rob_empty;
+    i_head_safe_q <= i_head_safe;
+    i_flush_all_q <= i_flush_all;
+    i_flush_spec_q <= i_flush_spec;
+    i_flush_en_q <= i_flush_en;
+    i_flush_tag_q <= i_flush_tag;
+    i_csr_wb_pending_q <= i_csr_wb_pending;
+    i_sq_committed_empty_q <= i_sq_committed_empty;
+    i_int_take_armed_q <= i_int_take_armed;
+    o_rf_read_en_q <= o_rf_read_en_d;
+    o_rf_read_addr_q <= o_rf_read_addr_d;
+    i_rf_read_data_q <= i_rf_read_data;
+    i_translate_q <= i_translate;
+    i_eff_priv_u_q <= i_eff_priv_u;
+    i_sum_q <= i_sum;
+    i_mxr_q <= i_mxr;
+    i_pm_mode_q <= i_pm_mode;
+    i_tlb_invalidate_q <= i_tlb_invalidate;
+    o_walk_req_valid_q <= o_walk_req_valid_d;
+    i_walk_req_ready_q <= i_walk_req_ready;
+    o_walk_vpn_q <= o_walk_vpn_d;
+    i_walk_resp_valid_q <= i_walk_resp_valid;
+    i_walk_resp_q <= i_walk_resp;
+    o_vmt_range_valid_q <= o_vmt_range_valid_d;
+    o_vmt_range_idx_q <= o_vmt_range_idx_d;
+    o_vmt_range_seg0_q <= o_vmt_range_seg0_d;
+    o_vmt_range_seg1_q <= o_vmt_range_seg1_d;
+    o_vmt_done_mask_q <= o_vmt_done_mask_d;
+    o_lc_req_valid_q <= o_lc_req_valid_d;
+    i_lc_req_ready_q <= i_lc_req_ready;
+    o_lc_req_write_q <= o_lc_req_write_d;
+    o_lc_req_addr_q <= o_lc_req_addr_d;
+    o_lc_req_data_q <= o_lc_req_data_d;
+    o_lc_req_mask_q <= o_lc_req_mask_d;
+    o_lc_req_id_q <= o_lc_req_id_d;
+    i_lc_resp_valid_q <= i_lc_resp_valid;
+    i_lc_resp_id_q <= i_lc_resp_id;
+    i_lc_resp_data_q <= i_lc_resp_data;
+    i_lc_resp_error_q <= i_lc_resp_error;
+    i_unc_port_ready_q <= i_unc_port_ready;
+    o_unc_bus_hold_q <= o_unc_bus_hold_d;
+    o_unc_req_valid_q <= o_unc_req_valid_d;
+    o_unc_req_write_q <= o_unc_req_write_d;
+    o_unc_req_addr_q <= o_unc_req_addr_d;
+    o_unc_req_size_q <= o_unc_req_size_d;
+    o_unc_req_wdata_q <= o_unc_req_wdata_d;
+    o_unc_req_wstrb_q <= o_unc_req_wstrb_d;
+    i_unc_resp_valid_q <= i_unc_resp_valid;
+    i_unc_resp_data_q <= i_unc_resp_data;
+    i_unc_resp_error_q <= i_unc_resp_error;
+    i_grant_q <= i_grant;
+    o_vtox_complete_q <= o_vtox_complete_d;
+    o_varith_commit_q <= o_varith_commit_d;
+    o_vstore_commit_q <= o_vstore_commit_d;
+    o_vmem_fault_vstart_valid_q <= o_vmem_fault_vstart_valid_d;
+    o_vmem_fault_vstart_q <= o_vmem_fault_vstart_d;
+    o_vmem_vs_dirty_q <= o_vmem_vs_dirty_d;
+    o_vl_trim_valid_q <= o_vl_trim_valid_d;
+    o_vl_trim_q <= o_vl_trim_d;
+    o_vmem_head_shield_q <= o_vmem_head_shield_d;
+    o_vmem_head_fault_q <= o_vmem_head_fault_d;
+    o_vmu_fatal_q <= o_vmu_fatal_d;
+    o_vmu_fatal_addr_q <= o_vmu_fatal_addr_d;
+    o_commit_hold_q <= o_commit_hold_d;
+    o_csr_pending_q <= o_csr_pending_d;
+    o_idle_q <= o_idle_d;
+  end
+
+  assign o_vxsat_set = o_vxsat_set_q;
+  assign o_vtox_commit = o_vtox_commit_q;
+  assign o_fp_flags_valid = o_fp_flags_valid_q;
+  assign o_fp_flags = o_fp_flags_q;
+  assign o_rf_read_en = o_rf_read_en_q;
+  assign o_rf_read_addr = o_rf_read_addr_q;
+  assign o_walk_req_valid = o_walk_req_valid_q;
+  assign o_walk_vpn = o_walk_vpn_q;
+  assign o_vmt_range_valid = o_vmt_range_valid_q;
+  assign o_vmt_range_idx = o_vmt_range_idx_q;
+  assign o_vmt_range_seg0 = o_vmt_range_seg0_q;
+  assign o_vmt_range_seg1 = o_vmt_range_seg1_q;
+  assign o_vmt_done_mask = o_vmt_done_mask_q;
+  assign o_lc_req_valid = o_lc_req_valid_q;
+  assign o_lc_req_write = o_lc_req_write_q;
+  assign o_lc_req_addr = o_lc_req_addr_q;
+  assign o_lc_req_data = o_lc_req_data_q;
+  assign o_lc_req_mask = o_lc_req_mask_q;
+  assign o_lc_req_id = o_lc_req_id_q;
+  assign o_unc_bus_hold = o_unc_bus_hold_q;
+  assign o_unc_req_valid = o_unc_req_valid_q;
+  assign o_unc_req_write = o_unc_req_write_q;
+  assign o_unc_req_addr = o_unc_req_addr_q;
+  assign o_unc_req_size = o_unc_req_size_q;
+  assign o_unc_req_wdata = o_unc_req_wdata_q;
+  assign o_unc_req_wstrb = o_unc_req_wstrb_q;
+  assign o_vtox_complete = o_vtox_complete_q;
+  assign o_varith_commit = o_varith_commit_q;
+  assign o_vstore_commit = o_vstore_commit_q;
+  assign o_vmem_fault_vstart_valid = o_vmem_fault_vstart_valid_q;
+  assign o_vmem_fault_vstart = o_vmem_fault_vstart_q;
+  assign o_vmem_vs_dirty = o_vmem_vs_dirty_q;
+  assign o_vl_trim_valid = o_vl_trim_valid_q;
+  assign o_vl_trim = o_vl_trim_q;
+  assign o_vmem_head_shield = o_vmem_head_shield_q;
+  assign o_vmem_head_fault = o_vmem_head_fault_q;
+  assign o_vmu_fatal = o_vmu_fatal_q;
+  assign o_vmu_fatal_addr = o_vmu_fatal_addr_q;
+  assign o_commit_hold = o_commit_hold_q;
+  assign o_csr_pending = o_csr_pending_q;
+  assign o_idle = o_idle_q;
+
+  vec_unit #(
+      .VLEN(V_BITS),
+      .CACHED_TIER_EN(CACHED_TIER),
+      .VMU_CONCURRENT(1'b1)
+  ) u_vec_unit (
+      .i_clk(i_clk),
+      .i_rst(i_rst_q),
+      .i_fatal_stop(i_fatal_stop_q),
+      .i_alloc(i_alloc_q),
+      .i_alloc_tag(i_alloc_tag_q),
+      .i_alloc_is_varith(i_alloc_is_varith_q),
+      .i_alloc_fault(i_alloc_fault_q),
+      .i_alloc_is_vtox(i_alloc_is_vtox_q),
+      .i_alloc_is_vmem(i_alloc_is_vmem_q),
+      .i_alloc_is_vload(i_alloc_is_vload_q),
+      .i_alloc_is_vcfg(i_alloc_is_vcfg_q),
+      .i_alloc_vtype(i_alloc_vtype_q),
+      .i_alloc_vmt_idx(i_alloc_vmt_idx_q),
+      .i_alloc_insn(i_alloc_insn_q),
+      .i_alloc_2(i_alloc_2_q),
+      .i_alloc_tag_2(i_alloc_tag_2_q),
+      .i_commit_valid(i_commit_valid_q),
+      .i_commit_tag(i_commit_tag_q),
+      .i_commit_exception(i_commit_exception_q),
+      .i_commit_value(i_commit_value_q),
+      .i_vcfg_commit_valid(i_vcfg_commit_valid_q),
+      .i_vl(i_vl_q),
+      .i_vtype(i_vtype_q),
+      .i_vstart(i_vstart_q),
+      .i_vxrm(i_vxrm_q),
+      .o_vxsat_set(o_vxsat_set_d),
+      .o_vtox_commit(o_vtox_commit_d),
+      .i_frm(i_frm_q),
+      .o_fp_flags_valid(o_fp_flags_valid_d),
+      .o_fp_flags(o_fp_flags_d),
+      .i_alloc_is_vfscalar(1'b0),
+      .i_fp_read_data(i_fp_read_data_q),
+      .i_head_tag(i_head_tag_q),
+      .i_rob_empty(i_rob_empty_q),
+      .i_head_safe(i_head_safe_q),
+      .i_flush_all(i_flush_all_q),
+      .i_flush_spec(i_flush_spec_q),
+      .i_flush_en(i_flush_en_q),
+      .i_flush_tag(i_flush_tag_q),
+      .i_csr_wb_pending(i_csr_wb_pending_q),
+      .i_sq_committed_empty(i_sq_committed_empty_q),
+      .i_int_take_armed(i_int_take_armed_q),
+      .o_rf_read_en(o_rf_read_en_d),
+      .o_rf_read_addr(o_rf_read_addr_d),
+      .i_rf_read_data(i_rf_read_data_q),
+      .i_translate(i_translate_q),
+      .i_eff_priv_u(i_eff_priv_u_q),
+      .i_sum(i_sum_q),
+      .i_mxr(i_mxr_q),
+      .i_pm_mode(i_pm_mode_q),
+      .i_tlb_invalidate(i_tlb_invalidate_q),
+      .o_walk_req_valid(o_walk_req_valid_d),
+      .i_walk_req_ready(i_walk_req_ready_q),
+      .o_walk_vpn(o_walk_vpn_d),
+      .i_walk_resp_valid(i_walk_resp_valid_q),
+      .i_walk_resp(i_walk_resp_q),
+      .o_vmt_range_valid(o_vmt_range_valid_d),
+      .o_vmt_range_idx(o_vmt_range_idx_d),
+      .o_vmt_range_seg0(o_vmt_range_seg0_d),
+      .o_vmt_range_seg1(o_vmt_range_seg1_d),
+      .o_vmt_done_mask(o_vmt_done_mask_d),
+      .o_lc_req_valid(o_lc_req_valid_d),
+      .i_lc_req_ready(i_lc_req_ready_q),
+      .o_lc_req_write(o_lc_req_write_d),
+      .o_lc_req_addr(o_lc_req_addr_d),
+      .o_lc_req_data(o_lc_req_data_d),
+      .o_lc_req_mask(o_lc_req_mask_d),
+      .o_lc_req_id(o_lc_req_id_d),
+      .i_lc_resp_valid(i_lc_resp_valid_q),
+      .i_lc_resp_id(i_lc_resp_id_q),
+      .i_lc_resp_data(i_lc_resp_data_q),
+      .i_lc_resp_error(i_lc_resp_error_q),
+      .i_unc_port_ready(i_unc_port_ready_q),
+      .o_unc_bus_hold(o_unc_bus_hold_d),
+      .o_unc_req_valid(o_unc_req_valid_d),
+      .o_unc_req_write(o_unc_req_write_d),
+      .o_unc_req_addr(o_unc_req_addr_d),
+      .o_unc_req_size(o_unc_req_size_d),
+      .o_unc_req_wdata(o_unc_req_wdata_d),
+      .o_unc_req_wstrb(o_unc_req_wstrb_d),
+      .i_unc_resp_valid(i_unc_resp_valid_q),
+      .i_unc_resp_data(i_unc_resp_data_q),
+      .i_unc_resp_error(i_unc_resp_error_q),
+      .i_grant(i_grant_q),
+      .o_vtox_complete(o_vtox_complete_d),
+      .o_varith_commit(o_varith_commit_d),
+      .o_vstore_commit(o_vstore_commit_d),
+      .o_vmem_fault_vstart_valid(o_vmem_fault_vstart_valid_d),
+      .o_vmem_fault_vstart(o_vmem_fault_vstart_d),
+      .o_vmem_vs_dirty(o_vmem_vs_dirty_d),
+      .o_vl_trim_valid(o_vl_trim_valid_d),
+      .o_vl_trim(o_vl_trim_d),
+      .o_vmem_head_shield(o_vmem_head_shield_d),
+      .o_vmem_head_fault(o_vmem_head_fault_d),
+      .o_vmu_fatal(o_vmu_fatal_d),
+      .o_vmu_fatal_addr(o_vmu_fatal_addr_d),
+      .o_commit_hold(o_commit_hold_d),
+      .o_csr_pending(o_csr_pending_d),
+      .o_idle(o_idle_d)
+  );
+
+endmodule

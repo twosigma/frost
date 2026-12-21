@@ -346,6 +346,51 @@ async def imsic_page_access_filter(dut: Any) -> None:
 
 
 @cocotb.test()
+async def imsic_store_lanes(dut: Any) -> None:
+    """Check the size and alignment filters upstream of imsic_decode.
+
+    The decoder sees qualified word writes only. Check every byte and
+    halfword lane, every misaligned word offset and a valid store to each
+    register. Trace.sample checks the SoC qualifier before ID rejection.
+    """
+    body = ""
+    expected = []
+    for (enter, sel, reg, _), page in zip(FILES, PAGES):
+        body += f"""
+            {enter}
+            li a0, {page}
+            write_csr {sel}, 0x80
+            li a1, 1
+        """
+        for size, op in enumerate(("sb", "sh")):
+            for offset in range(0, 8, 1 << size):
+                body += f"{op} a1, {offset}(a0)\n"
+                expected.append((page + offset, size, 1))
+        for offset in (1, 2, 3, 5, 6, 7):
+            body += f"fault 6, sw a1, {offset}(a0)\n"
+        body += f"""
+            fence iorw, iorw
+            read_csr {reg}
+            li a2, 0x02000000
+            sw a1, 0(a0)
+            sw a2, 4(a0)
+            fence iorw, iorw
+            read_csr {reg}
+        """
+        expected.extend(((page, 2, 1), (page + 4, 2, 1)))
+    trace = await run(dut, body)
+    cover(trace.mmio == expected, f"store lanes {trace.mmio}")
+    assert trace.traps == [(3, 6)] * 6 + [(1, 6)] * 6
+    assert trace.reports == [0, 6, 0, 6]
+    assert [(level, i) for _, level, i in trace.msis] == [
+        (0, 1),
+        (0, 2),
+        (1, 1),
+        (1, 2),
+    ]
+
+
+@cocotb.test()
 async def imsic_page_read_zero(dut: Any) -> None:
     """Read both files and unused pages with both pending words nonempty."""
     body = """

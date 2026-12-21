@@ -28,6 +28,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import Timer
 from config import MASK_XLEN
 
+from ..capacity import capacity_offers, check_capacity
 from .sq_interface import SQInterface, pack_sq_addr_update, pack_sq_data_update
 from .sq_model import (
     SQModel,
@@ -1865,7 +1866,7 @@ async def test_forward_lb_at_fsd_base(dut: Any) -> None:
 
 
 # ============================================================================
-# Constrained random
+# Store drain scoreboards
 # ============================================================================
 def store_beat(data: int, size: int) -> int:
     """Return the drain beat of a store: sub-dword data replicated across 64 bits."""
@@ -1882,6 +1883,19 @@ def store_strobe(address: int, size: int) -> int:
     """Return the 8-lane byte strobe of a naturally aligned store."""
     width = 1 << size
     return ((1 << width) - 1) << (address & 0x7)
+
+
+def record_store(image: dict[int, int], address: int, data: int, size: int) -> None:
+    """Apply the instruction's bytes at its effective address."""
+    for byte in range(1 << size):
+        image[address + byte] = (data >> (8 * byte)) & 255
+
+
+def record_write(image: dict[int, int], write: MemWriteReq) -> None:
+    """Apply only the enabled lanes of an observed bus beat."""
+    for lane in range(8):
+        if write.byte_en & (1 << lane):
+            image[(write.addr & ~7) + lane] = (write.data >> (lane * 8)) & 255
 
 
 @dataclass
@@ -1911,6 +1925,105 @@ def check_drain(dut: Any, model: SQModel, *, cached_strobe: bool = False) -> Non
             model.downstream,
             model.selected_sc,
         )
+
+
+@cocotb.test()
+async def test_capacity_rejection_and_recovery(dut: Any) -> None:
+    """Drain only admitted stores, including refills across the ring wrap."""
+    port, model = await setup(dut)
+    architectural: dict[int, int] = {}
+    written: dict[int, int] = {}
+    pending: list[int] = []
+
+    async def step(*, launch: bool = False, done: bool = False) -> None:
+        # Sample every bus cycle, including allocation and head advancement.
+        assert port.read_mem_write().en == launch
+        model.advance_edge()
+        if done:
+            port.drive_mem_write_done()
+            model.mem_write_done()
+        await port.step()
+        port.clear_mem_write_done()
+        check_capacity(
+            port,
+            model.entries,
+            dut.sq_valid,
+            dut.sq_rob_tag,
+            window=model.window_occupancy,
+        )
+        check_drain(dut, model)
+
+    async def drain_one() -> None:
+        tag = pending.pop(0)
+        port.drive_rob_head_tag(tag)
+        port.drive_commit(tag)
+        model.commit(tag)
+        await step()
+        port.clear_commit()
+        for _ in range(8):
+            req = port.read_mem_write()
+            if req.en:
+                break
+            await step()
+        else:
+            raise AssertionError(f"missing write for tag {tag}")
+
+        owner = model.mem_write_initiate()
+        assert int(dut.o_coherent_write_tag.value) == owner.rob_tag == tag
+        assert int(dut.o_mem_write_size.value) == owner.size
+        assert req == MemWriteReq(
+            True,
+            owner.address,
+            store_beat(owner.data, owner.size),
+            store_strobe(owner.address, owner.size),
+        )
+        record_write(written, req)
+        await step(launch=True)
+        await step(done=True)
+        # The freed row still consumes capacity until the head moves.
+        await step()
+
+    for offer in capacity_offers(SQ_DEPTH):
+        for _ in range(offer.release):
+            await drain_one()
+        updates: list[tuple[int, int]] = []
+        for tag, drive in (
+            (offer.first, port.drive_alloc),
+            (offer.second, port.drive_alloc_2),
+        ):
+            if tag is None:
+                continue
+            size = tag % 4
+            address = 0x8000_2000 + 8 * tag + ((tag * 3) & (8 - (1 << size)))
+            drive(tag, size=size, addr_valid=True, address=address)
+            accepted = model.alloc(tag, False, size, addr_valid=True, address=address)
+            assert accepted == (tag in offer.admitted)
+            if accepted:
+                data = 0xFEDC_BA98_7654_3210 ^ (tag * 0x0101_0101_0101_0101)
+                record_store(architectural, address, data, size)
+                updates.append((tag, data))
+        await Timer(1, unit="ns")
+        offer.check_inputs(
+            dut.i_alloc, dut.i_alloc_2, dut.slot1_alloc_en, dut.slot2_alloc_en
+        )
+        await step()
+        port.clear_alloc()
+        port.clear_alloc_2()
+        assert bool(dut.o_dispatch_full.value) == port.full
+        assert bool(dut.o_dispatch_full_for_2.value) == port.full_for_2
+        pending.extend(offer.admitted)
+        for tag, data in updates:
+            port.drive_data_update(tag, data)
+            model.data_update(tag, data)
+            await step()
+            port.clear_data_update()
+
+    while pending:
+        await drain_one()
+    for _ in range(3):
+        await step()
+    assert port.empty and port.committed_empty and not model.inflight
+    assert written == architectural
 
 
 @cocotb.test()
@@ -1983,11 +2096,7 @@ async def test_adjacent_commits_and_delayed_installation(dut: Any) -> None:
             _, sequence = installations.pop(0)
             model.install(sequence)
             write = launches[sequence]
-            for lane in range(8):
-                if write.byte_en & (1 << lane):
-                    installed[(write.addr & ~7) + lane] = (
-                        write.data >> (lane * 8)
-                    ) & 255
+            record_write(installed, write)
         if done:
             _, sequence = acknowledgments.pop(0)
             assert model.mem_write_done(transfer=True).sequence == sequence
@@ -2018,8 +2127,7 @@ async def test_adjacent_commits_and_delayed_installation(dut: Any) -> None:
         )
         for op in registered_pair:
             model.commit(op.tag)
-            for byte in range(1 << op.size):
-                architectural[op.address + byte] = (op.data >> (8 * byte)) & 255
+            record_store(architectural, op.address, op.data, op.size)
         registered_pair = retire or []
         if update:
             model.addr_update(update.tag, update.address)

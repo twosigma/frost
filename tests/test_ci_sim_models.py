@@ -39,12 +39,14 @@ from ci_sim_plan import (
     plan,
     registry_tests,
 )
+from ci_startup_plan import workflow_environment
 from ci_verilator import aperture_matrix, job_matrix
 from rvv_ci import matrix
 from test_native_sim import UNSEEDED_COCOTB_STRIP_ENV
 from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig
 from test_rvv_ci import job_condition
 from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config, wfi
+from vector_string_shards import STRING_CI_NAMES
 
 WORKFLOW = models.ROOT / ".github/workflows/ci.yml"
 CONSUMER_JOBS = (
@@ -102,6 +104,21 @@ def test_shared_models_match_the_consumers() -> None:
     assert consumers["test-riscv-tests"]["0"]["shared"] == covered
     assert consumers["test-riscv-benchmarks"]["0"]["shared"] == plain
     assert consumers["test-rvv"]["512"]["shared"] == ["rvv-512"]
+    # Each string job uses the same three single-threaded random-start models.
+    string_models = {
+        models.group(
+            {
+                "TOPLEVEL": "frost",
+                "FROST_RANDOM_START": "1",
+                "FROST_VERILATOR_EXTRA_ARGS": f"-GVECTOR=1 -GVLEN={width}",
+            }
+        )
+        for width in (128, 256, 512)
+    }
+    for name in STRING_CI_NAMES:
+        selection = consumers["test-verilator"][f"bram/Real Programs ({name})"]
+        assert set(selection["shared"]) == string_models
+        assert not selection["local"]
     assert len(consumers["test-testrig"]["1"]["shared"]) == 1
     assert len(consumers["test-testrig"]["1"]["local"]) == 1
     assert (
@@ -173,24 +190,53 @@ def test_every_full_push_cocotb_execution_is_assigned_once() -> None:
 
 
 def test_aperture_sweep_shards_share_one_model_per_capacity() -> None:
-    """The two shards at each capacity receive the same sparse DDR model."""
+    """Three program jobs share the sparse model. Each DMA engine builds locally."""
     producers, consumers = plan(
         True, [], event="workflow_dispatch", pa_width_sweep=True
     )
     built = _assert_plan_consistent(producers, consumers)
     ordinary = aperture_matrix()["include"]
+    programs: Counter[int] = Counter()
+    engines: Counter[int] = Counter()
     models_by_capacity: dict[int, set[str]] = {}
     for row in aperture_matrix(sweep=True)["include"][len(ordinary) :]:
         capacity = row["capacity_gib"]
         selection = consumers["test-pa-width"][f"{capacity}/{row['shard']['name']}"]
+        if row["shard"]["name"] == "Unit boundaries":
+            engines[capacity] += 1
+            (name,) = row["tests"]
+            cfg = TEST_REGISTRY[name]
+            size = capacity << 30
+            assert cfg.hdl_toplevel_module == "dma_test_engine"
+            assert cfg.verilator_extra_args == (
+                f"-GADDR_WIDTH={(0x80000000 + size - 1).bit_length()}",
+                f'"-GAPERTURE_BYTES=64\'h{size:x}"',
+            )
+            assert selection == {
+                "local": [models.group(config_for(cfg, {}))],
+                "shared": [],
+            }
+            continue
+        programs[capacity] += 1
         assert not selection["local"]
         (key,) = selection["shared"]
         (artifact,) = selection["artifacts"]
         assert built[artifact] == [key]
         models_by_capacity.setdefault(capacity, set()).add(key)
-    assert models_by_capacity.keys() == {2, 4, 8, 16, 32}
+    assert engines == Counter([2, 4, 8, 16, 32])
+    assert programs == Counter({size: 3 for size in engines})
     assert all(len(keys) == 1 for keys in models_by_capacity.values())
     assert len(set().union(*models_by_capacity.values())) == len(models_by_capacity)
+    (boundary,) = (
+        r
+        for r in ordinary
+        if r["capacity_gib"] == 64 and r["shard"]["name"] == "Unit boundaries"
+    )
+    aliases = boundary["tests"][-2:]
+    assert aliases == ["dma_test_engine_wide_64g", "dma_test_engine_wide"]
+    assert (
+        len({models.group(config_for(TEST_REGISTRY[key], {})) for key in aliases}) == 1
+    )
 
 
 @pytest.mark.parametrize(
@@ -260,12 +306,19 @@ def test_planner_cli_outputs_valid_github_step_outputs(
     )
     outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
     assert set(outputs) == {"pa_width_matrix", "sim_matrix", "sim_consumers"}
-    assert json.loads(outputs["pa_width_matrix"]) == aperture_matrix(
+    pa_matrix = json.loads(outputs["pa_width_matrix"])
+    assert pa_matrix == aperture_matrix(
         sweep=full == "true"
         and toggle == "false"
         and event == "workflow_dispatch"
         and pa_width_sweep
     )
+    pa_consumers = json.loads(outputs["sim_consumers"]).get("test-pa-width", {})
+    assert set(pa_consumers) == {
+        f"{row['capacity_gib']}/{row['shard']['name']}"
+        for row in pa_matrix["include"]
+        if full == "true"
+    }
     assert len(outputs["sim_matrix"]) < 1_000_000
     assert len(outputs["sim_consumers"]) < 1_000_000
     sim_matrix = json.loads(outputs["sim_matrix"])
@@ -375,6 +428,16 @@ def test_runtime_inputs_and_build_modes(monkeypatch: pytest.MonkeyPatch) -> None
         )
         == unit_base
     )
+
+
+@pytest.mark.parametrize(("available_cpus", "expected_threads"), [(1, 1), (2, 2)])
+def test_verilator_threads_cap_at_available_cpu_count(
+    monkeypatch: pytest.MonkeyPatch, available_cpus: int, expected_threads: int
+) -> None:
+    """Clamp the Verilator thread request to the available CPU count."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: available_cpus, raising=False)
+    env = {"NUMBER_OF_CPU_CORES": "4", "FROST_VERILATOR_THREADS": "4"}
+    assert models.effective_verilator_threads("frost", env) == expected_threads
 
 
 def test_named_parameter_order_matches_at_planning_and_restore() -> None:
@@ -825,25 +888,35 @@ def _workflow_job_threads(job: dict) -> str:
     return values[0]
 
 
+def test_verilator_random_start_includes_unit_shards() -> None:
+    """Every shard needs a power-up seed, even when its startup sweep is off."""
+    env = workflow_environment(yaml.safe_load(WORKFLOW.read_text()))
+    assert env["FROST_RANDOM_START"] == "1"
+    assert env["FROST_RANDOM_START_SEED"] == (
+        "${{ github.run_id }}-${{ github.job }}-"
+        "${{ matrix.mem_config }}-${{ matrix.shard.name }}"
+    )
+
+
 def _workflow_runtime_cases(
     jobs: dict, *, full: bool, toggle: bool, event: str, pa_width_sweep: bool
 ) -> Iterator[tuple[str, str, list[tuple[CocotbRunConfig, dict[str, str]]]]]:
     """Build each CI job's actual runtime environment from .github/workflows/ci.yml."""
     if full or toggle:
         threads = _workflow_job_threads(jobs["test-verilator"])
-        for index, row in enumerate(expand_matrix(job_matrix(coverage_only=toggle))):
+        for row in expand_matrix(job_matrix(coverage_only=toggle)):
             tier, shard = row["mem_config"], row["shard"]
+            seed = f"999-test-verilator-{tier}-{shard['name']}"
             unit = shard["name"].startswith("Unit Tests")
             covered = tier in shard["coverage"]
             env = {
                 "FROST_COCOTB_MEM_CONFIG": tier,
                 "FROST_REQUIRE_OPENOCD": "1",
-                "FROST_DDR_MODEL_SEED": f"999-test-verilator-{index}",
+                "FROST_DDR_MODEL_SEED": seed,
                 "FROST_STARTUP_SWEEP": "0" if unit else "1",
-                "FROST_STARTUP_SEED_BASE": f"999-test-verilator-{index}",
-                "FROST_RANDOM_START_SEED": ""
-                if unit
-                else f"999-test-verilator-{index}",
+                "FROST_STARTUP_SEED_BASE": seed,
+                "FROST_RANDOM_START": "1",
+                "FROST_RANDOM_START_SEED": seed,
                 "FROST_COVERAGE": str(int(covered)),
                 "FROST_COVERAGE_TOGGLE": str(int(unit or (toggle and covered))),
                 "FROST_VERILATOR_THREADS": threads,
@@ -979,7 +1052,9 @@ def _workflow_runtime_cases(
         (True, False, "push", False),
         (True, False, "pull_request", False),
         (True, False, "workflow_dispatch", True),
+        (True, False, "workflow_dispatch", False),
         (False, True, "workflow_dispatch", False),
+        (False, False, "workflow_dispatch", False),
     ],
 )
 def test_plan_and_job_keys_match_for_every_ci_job(
@@ -1019,7 +1094,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
         plan_keys = planned[(job, label)]
         job_keys = [models.group(config_for(test, env)) for test, env in runtime_cases]
         assert set(job_keys) == set(plan_keys), (job, label, job_keys, plan_keys)
-        if len(job_keys) == len(plan_keys):
+        if job == "test-pa-width" or len(job_keys) == len(plan_keys):
             assert job_keys == plan_keys, (job, label)
         for test, env in runtime_cases:
             run_env = {**env, **dict(test.extra_env)}
@@ -1038,7 +1113,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
                 assert "FROST_SIM_IMPORT" not in run_env
             checked_cases += 1
     assert seen == set(planned)
-    assert checked_cases > 0
+    assert bool(checked_cases) == (full or toggle)
 
     # Non-default visibility, retire-trace, hang-probe, or thread overrides
     # on a selective frost job must fail visibly as unplanned configurations.
@@ -1140,7 +1215,9 @@ def _verilator_stub_args(tmp_path: Path) -> list[str]:
     return [f"VERILATOR_BIN_DIR={stub_dir}"]
 
 
-def _makefile_compile_command(tmp_path: Path, env_overrides: dict[str, str]) -> dict:
+def _makefile_compile_command(
+    tmp_path: Path, env_overrides: dict[str, str], *, top: str = "frost"
+) -> dict:
     """Return models.compile_command() for the Verilator line tests/Makefile emits."""
     build = tmp_path / "sim_build"
     build.mkdir(exist_ok=True)
@@ -1173,7 +1250,7 @@ def _makefile_compile_command(tmp_path: Path, env_overrides: dict[str, str]) -> 
             "-f",
             str(models.TESTS / "Makefile"),
             f"ROOT={models.ROOT}",
-            "TOPLEVEL=frost",
+            f"TOPLEVEL={top}",
             f"SIM_BUILD={build}",
             *_verilator_stub_args(tmp_path),
             f"{build}/Vtop.mk",
@@ -1188,6 +1265,26 @@ def _makefile_compile_command(tmp_path: Path, env_overrides: dict[str, str]) -> 
     assert result.returncode == 0, result.stdout + result.stderr
     line = next(raw for raw in result.stdout.splitlines() if " -cc --exe " in raw)
     return models.compile_command(shlex.split(line), "")
+
+
+@pytest.mark.parametrize("top", ["cdb_arbiter", "axil_checker", "frost"])
+def test_makefile_assertions_match_model_settings(tmp_path: Path, top: str) -> None:
+    """An explicit registry --assert must reuse the default assertion build."""
+    if shutil.which("cocotb-config") is None:
+        pytest.skip("cocotb-config is not on PATH")
+    explicit = {"FROST_VERILATOR_EXTRA_ARGS": "--assert"}
+    default = _makefile_compile_command(tmp_path, {}, top=top)
+    assert "--assert" in default["verilator"]
+    assert ("+define+FROST_SIM_ASSERTIONS" in default["verilator"]) == (top == "frost")
+    assert _makefile_compile_command(tmp_path, explicit, top=top) == default
+    assert models.settings(top, explicit) == models.settings(top, {})
+
+
+def test_model_settings_preserve_assertion_overrides() -> None:
+    """An explicit assertion override makes the order of the flags significant."""
+    for args in ("--no-assert --assert", "--assert --no-assert"):
+        env = {"FROST_VERILATOR_EXTRA_ARGS": args}
+        assert models.settings("cdb_arbiter", env)["FROST_VERILATOR_EXTRA_ARGS"] == args
 
 
 def _assert_makefile_frost_vars_covered() -> None:
@@ -1233,28 +1330,38 @@ def _assert_knob_tracked_by_settings(
     ), f"{name} changes the Verilator build but not ci_sim_models.settings()"
 
 
+def _available_cpu_count() -> int:
+    """Read Python's available CPU count, including PYTHON_CPU_COUNT overrides."""
+    process_cpus = getattr(os, "process_cpu_count", None)
+    return (
+        process_cpus() if process_cpus is not None else len(os.sched_getaffinity(0))
+    ) or 1
+
+
 def test_makefile_build_variables_cover_every_verilator_build_knob(
     tmp_path: Path,
 ) -> None:
-    """Every tests/Makefile Verilator build knob is in MAKEFILE_BUILD_VARIABLES and changes the key."""
+    """Verify command and model key consistency for every Makefile build knob."""
     _assert_makefile_frost_vars_covered()
     assert {name for name, _, _ in _MAKEFILE_BUILD_KNOB_PROBES} == set(
         models.MAKEFILE_BUILD_VARIABLES
     )
     if shutil.which("cocotb-config") is None:
         pytest.skip("cocotb-config is not on PATH")
-    process_cpus = getattr(os, "process_cpu_count", None)
-    available_cpus = (
-        process_cpus() if process_cpus is not None else len(os.sched_getaffinity(0))
-    ) or 1
+    available_cpus = _available_cpu_count()
     for name, base_env, toggled_env in _MAKEFILE_BUILD_KNOB_PROBES:
-        if name == "FROST_VERILATOR_THREADS" and available_cpus < 2:
-            continue
         base_cmd = _makefile_compile_command(tmp_path, base_env)
         toggled_cmd = _makefile_compile_command(tmp_path, toggled_env)
-        _assert_knob_tracked_by_settings(
-            name, base_env, toggled_env, base_cmd, toggled_cmd
-        )
+        if name == "FROST_VERILATOR_THREADS" and available_cpus == 1:
+            assert "--threads" not in toggled_cmd["verilator"]
+            assert toggled_cmd == base_cmd
+            assert models.group(models.settings("frost", toggled_env)) == models.group(
+                models.settings("frost", base_env)
+            )
+        else:
+            _assert_knob_tracked_by_settings(
+                name, base_env, toggled_env, base_cmd, toggled_cmd
+            )
 
 
 @pytest.mark.parametrize(
@@ -1273,19 +1380,17 @@ def test_missing_build_variable_fails_makefile_consistency_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, omitted: str
 ) -> None:
     """Dropping any build variable from MAKEFILE_BUILD_VARIABLES fails the consistency check."""
-    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     _, base_env, toggled_env = next(
         probe for probe in _MAKEFILE_BUILD_KNOB_PROBES if probe[0] == omitted
     )
-    if shutil.which("cocotb-config") is not None:
-        # Note: make runs in a subprocess using real host affinity, not monkeypatched os.
-        real_cpus = len(os.sched_getaffinity(0)) or 1
-        if omitted == "FROST_VERILATOR_THREADS" and real_cpus < 2:
-            base_cmd = {"verilator": ["verilator", "-cc"]}
-            toggled_cmd = {"verilator": ["verilator", "-cc", "--threads", "2"]}
-        else:
-            base_cmd = _makefile_compile_command(tmp_path, base_env)
-            toggled_cmd = _makefile_compile_command(tmp_path, toggled_env)
+    if omitted == "FROST_VERILATOR_THREADS" and _available_cpu_count() == 1:
+        # A two-thread command fixture exercises omission under a one-CPU cap.
+        monkeypatch.setattr(os, "process_cpu_count", lambda: 2, raising=False)
+        base_cmd = {"verilator": ["verilator", "-cc"]}
+        toggled_cmd = {"verilator": ["verilator", "-cc", "--threads", "2"]}
+    elif shutil.which("cocotb-config") is not None:
+        base_cmd = _makefile_compile_command(tmp_path, base_env)
+        toggled_cmd = _makefile_compile_command(tmp_path, toggled_env)
     else:
         base_cmd = {"verilator": ["verilator", "-cc"]}
         toggled_cmd = {"verilator": ["verilator", "-cc", f"--probe-{omitted}"]}
@@ -1312,15 +1417,6 @@ def test_missing_build_variable_fails_makefile_consistency_check(
     if omitted.startswith("FROST_"):
         with pytest.raises(AssertionError, match=omitted):
             _assert_makefile_frost_vars_covered()
-
-
-def test_cache_ddr_timing_helper_matches_cocotb_runner() -> None:
-    """Stdlib DDR draw helper in ci_sim_models matches test_run_cocotb exactly."""
-    from test_run_cocotb import ddr_model_timing
-
-    for idx in range(50):
-        seed = f"rvv-{idx}"
-        assert models._ddr_timing_for_seed(seed) == ddr_model_timing(seed)
 
 
 def _make_mini_repo(tmp_path: Path) -> Path:
@@ -1442,26 +1538,21 @@ def test_bundle_cache_key_changes_on_every_verilator_build_input(
     assert changed_key != base_key, change
 
 
-def test_bundle_cache_key_tracks_rvv_ddr_timing(tmp_path: Path) -> None:
-    """Native rvv bundles incorporate drawn DDR timing because it is compiled in."""
+def test_bundle_cache_key_tracks_native_rvv_latency(tmp_path: Path) -> None:
+    """The explicit latency is a native build input. The campaign seed is not."""
     repo = _make_mini_repo(tmp_path)
     rvv_bundle = [{"key": "rvv-256", "vlen": 256}]
     tools_id = "image-" + "1" * 64
-    key_a = models.bundle_cache_key(
-        "sim-rvv-256",
-        rvv_bundle,
-        tools_id,
-        env={"VERILATOR_VERSION": "5.054", "FROST_DDR_MODEL_SEED": "rvv-1"},
-        root=repo,
+
+    def key(**env: str) -> str:
+        return models.bundle_cache_key(
+            "sim-rvv-256", rvv_bundle, tools_id, env=env, root=repo
+        )
+
+    assert (
+        key() == key(FROST_DDR_MODEL_SEED="rvv-1") == key(FROST_DDR_MODEL_SEED="rvv-2")
     )
-    key_b = models.bundle_cache_key(
-        "sim-rvv-256",
-        rvv_bundle,
-        tools_id,
-        env={"VERILATOR_VERSION": "5.054", "FROST_DDR_MODEL_SEED": "rvv-2"},
-        root=repo,
-    )
-    assert key_a != key_b
+    assert key(DDR_MODEL_LATENCY="40") != key(DDR_MODEL_LATENCY="80")
 
 
 @pytest.mark.parametrize(
@@ -1546,6 +1637,8 @@ def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
     producer = workflow["jobs"]["build-sim-models"]
     assert producer["permissions"] == {"contents": "read", "actions": "read"}
     steps = producer["steps"]
+    assert "FROST_DDR_MODEL_SEED" not in producer.get("env", {})
+    assert all("FROST_DDR_MODEL_SEED" not in step.get("env", {}) for step in steps)
     assert any(s.get("run") == "python3 tests/ci_transfers.py image" for s in steps)
     assert any(
         "zstd -dc /tmp/frost-dev.tar.zst | docker load" in str(s.get("run", ""))

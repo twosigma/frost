@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[nic_rx_progress_prove]": {
+    "seconds": 14.431,
+    "source": "local-nic-rx-progress",
+    "memory_peak_bytes": 303878144,
+    "memory_source": "local-nic-rx-progress"
+  }
+}

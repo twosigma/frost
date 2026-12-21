@@ -169,12 +169,12 @@
     "test": "rva23_cached_memory",
     "source": "verif/cocotb_tests/integration/test_rva23_memory.py",
     "memory_config": "ddr",
-    "selection": "./scripts/frost.py cocotb rva23_cached_memory runs all five tests. Append --testcase followed by the lowercase extension name to select one.",
+    "selection": "./scripts/frost.py cocotb rva23_cached_memory runs seven tests: the five extension tests listed under cases and the two byte matrices listed under byte_matrices. Append --testcase followed by the lowercase extension name to select one extension test, or --testcase 'test_byte_.*' to select both byte matrices. An unfiltered rerun must report all seven case names and their counts.",
     "evidence": "Opt-in FROST cpu_top tests with the X3 architectural parameters, production fetch and PMAs, sparse AXI memory and coherent DMA. Counts are directed scenarios per test. These are separate from the pinned ACT and riscv-tests suites and the CI privilege matrix.",
     "cases": {
       "Zic64b": {
         "scenarios": 16,
-        "expect": "ZERO, CLEAN, FLUSH and INVAL at bytes 0, 31, 32 and 63. Compare the whole block and two guard blocks through CPU loads, coherent DMA and AXI memory. Distinguish clean and invalidate probes on both sectors."
+        "expect": "ZERO, CLEAN, FLUSH and INVAL at bytes 0, 31, 32 and 63. Compare the whole block and two guard blocks through CPU loads, coherent DMA and AXI memory. Distinguish clean and invalidate probes on both sectors. Reject reversed dirty writeback evidence for FLUSH and INVAL."
       },
       "Ziccif": {
         "scenarios": 4,
@@ -190,7 +190,17 @@
       },
       "Za64rs": {
         "scenarios": 12,
-        "expect": "Observe the load queue reservation before and after one-byte DMA writes at offsets 0, 8, 31, 32, 63 and 64 for both LR sizes. Require cancellation only within the first 32-byte sector and retention across the 64-byte boundary."
+        "expect": "Observe the load queue reservation before and after one-byte DMA writes at offsets 0, 8, 31, 32, 63 and 64 for both LR sizes. Require cancellation only within the first 32-byte sector and retention across the 64-byte boundary. Reject reversed evidence at offsets 31 and 64."
+      }
+    },
+    "byte_matrices": {
+      "test_byte_reservation_reuse": {
+        "scenarios": 720,
+        "expect": "Cross every LR and SC aq/rl combination for W lanes 0 and 4 and D lane 0 with SC address deltas of 0, 4, 8, 32 and 64 bytes and four events: none, an own store, a coherent DMA snoop and (at delta 0) a sibling-sector write. Check the first SC outcome, the installed bytes and that neither a success nor a failure leaves the original reservation usable."
+      },
+      "test_byte_amo_relations": {
+        "scenarios": 189,
+        "expect": "Nine W/D AMOs on W lanes 0 and 4 and D lane 0 with seven operand relations (equal, less, greater, plus, minus, maximum and minimum). Start coherent DMA after the AMO owns the sector and before it presents a write while a dependent read is held. Check the returned old value, the installed bytes and the final coherent readback."
       }
     }
   },
@@ -995,5 +1005,1065 @@
         "ci_allowance_seconds": 3000
       }
     ]
+  },
+  "userspace_companions": {
+    "rva23_u_exec": {
+      "source": "sw/apps/rva23_u_exec/main.c",
+      "assembly": "sw/apps/rva23_u_exec/probes.S",
+      "checker": "verif/cocotb_tests/rva23_u_exec.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "T5",
+        "T6",
+        "T8",
+        "T9",
+        "T10"
+      ],
+      "requirements": [
+        "RV64I",
+        "M",
+        "A",
+        "F",
+        "D",
+        "C",
+        "B",
+        "Zicsr",
+        "Zicntr",
+        "Zihpm",
+        "Ziccif",
+        "Ziccrse",
+        "Ziccamoa",
+        "Zicclsm",
+        "Za64rs",
+        "Zihintpause",
+        "Zic64b",
+        "Zicbom",
+        "Zicbop",
+        "Zicboz",
+        "Zfhmin",
+        "Zkt",
+        "V",
+        "Zvfhmin",
+        "Zvbb",
+        "Zvkt",
+        "Zihintntl",
+        "Zicond",
+        "Zimop",
+        "Zcmop",
+        "Zcb",
+        "Zfa",
+        "Zawrs",
+        "Supm"
+      ],
+      "expected_outcomes": {
+        "execution": "Exact U results, protected bytes, both retirement slots, privilege and trap frames on every boot. T10 covers paired functional results only.",
+        "external": "Require cached_memory_companion separately for DMA reservation cancellation, coherent publication, cache maintenance and AMO writer order.",
+        "linux": "Require both compilers, a matching loader, discovery and 272 U results per libc separately."
+      },
+      "selection": {
+        "slice": 0,
+        "records": 80,
+        "bytes": 22472,
+        "backing_bytes": 67108864,
+        "columns": [
+          "id",
+          "phase",
+          "op",
+          "arg",
+          "other",
+          "cause",
+          "record_bytes"
+        ],
+        "ordered_inputs": [
+          [0, 0, 0, 0, 0, 8, 360],
+          [1, 0, 1, 0, 0, 8, 184],
+          [2, 0, 2, 0, 0, 8, 376],
+          [3, 0, 3, 0, 0, 8, 176],
+          [4, 0, 4, 0, 0, 8, 176],
+          [5, 0, 5, 0, 0, 8, 168],
+          [6, 0, 6, 0, 0, 8, 184],
+          [7, 0, 7, 0, 0, 8, 200],
+          [8, 0, 8, 0, 0, 8, 184],
+          [8, 1, 8, 0, 0, 8, 184],
+          [8, 2, 35, 0, 0, 2, 168],
+          [8, 3, 35, 0, 0, 2, 168],
+          [8, 4, 35, 0, 0, 2, 168],
+          [8, 5, 35, 0, 0, 3, 168],
+          [8, 6, 36, 0, 0, 2, 168],
+          [8, 7, 36, 0, 0, 2, 168],
+          [8, 8, 36, 0, 0, 2, 168],
+          [8, 9, 36, 0, 0, 3, 168],
+          [8, 10, 37, 0, 0, 2, 168],
+          [8, 11, 37, 0, 0, 2, 168],
+          [8, 12, 37, 0, 0, 2, 168],
+          [8, 13, 37, 0, 0, 3, 168],
+          [9, 0, 9, 0, 0, 8, 176],
+          [9, 1, 9, 0, 0, 8, 176],
+          [9, 2, 9, 0, 0, 8, 176],
+          [9, 3, 38, 0, 0, 2, 168],
+          [9, 4, 38, 0, 0, 2, 168],
+          [9, 5, 38, 0, 0, 2, 168],
+          [9, 6, 38, 0, 0, 3, 168],
+          [10, 0, 10, 1073750016, 0, 8, 176],
+          [11, 0, 11, 0, 0, 8, 368],
+          [12, 0, 12, 0, 0, 8, 368],
+          [13, 0, 13, 0, 0, 8, 368],
+          [14, 0, 14, 0, 0, 8, 368],
+          [15, 0, 15, 0, 0, 8, 368],
+          [16, 0, 16, 0, 0, 8, 352],
+          [17, 0, 17, 0, 0, 8, 360],
+          [17, 1, 39, 0, 0, 2, 352],
+          [17, 2, 39, 0, 0, 2, 352],
+          [17, 3, 40, 0, 0, 2, 352],
+          [17, 4, 40, 0, 0, 2, 352],
+          [17, 5, 41, 0, 0, 2, 352],
+          [17, 6, 41, 0, 0, 2, 352],
+          [17, 7, 41, 0, 0, 8, 352],
+          [17, 8, 41, 0, 0, 8, 352],
+          [17, 9, 41, 0, 0, 8, 352],
+          [18, 0, 18, 1073754112, 0, 8, 352],
+          [19, 0, 19, 0, 0, 8, 352],
+          [19, 1, 19, 31, 0, 8, 352],
+          [19, 2, 19, 32, 0, 8, 352],
+          [19, 3, 19, 63, 0, 8, 352],
+          [19, 4, 42, 0, 0, 2, 352],
+          [19, 5, 42, 0, 0, 2, 352],
+          [20, 0, 20, 0, 0, 8, 368],
+          [21, 0, 21, 4660, 0, 8, 168],
+          [21, 1, 21, 18446744073709546955, 0, 8, 168],
+          [22, 0, 22, 0, 0, 8, 208],
+          [23, 0, 23, 0, 0, 8, 368],
+          [24, 0, 24, 0, 0, 8, 168],
+          [25, 0, 25, 4660, 0, 8, 200],
+          [25, 1, 25, 18446744073709546955, 0, 8, 200],
+          [26, 0, 26, 0, 0, 8, 192],
+          [27, 0, 27, 0, 0, 8, 208],
+          [28, 0, 28, 0, 0, 8, 1184],
+          [29, 0, 29, 0, 0, 8, 224],
+          [29, 1, 34, 0, 0, 2, 160],
+          [30, 0, 30, 0, 0, 8, 384],
+          [31, 0, 31, 0, 0, 8, 200],
+          [32, 0, 32, 0, 0, 8, 352],
+          [32, 1, 43, 0, 0, 8, 352],
+          [32, 2, 44, 0, 0, 8, 352],
+          [32, 3, 43, 0, 0, 2, 352],
+          [32, 4, 44, 0, 0, 8, 352],
+          [32, 5, 45, 0, 0, 8, 352],
+          [32, 6, 46, 0, 0, 2, 352],
+          [33, 0, 33, 9223372036854775808, 4611686018427387904, 8, 360],
+          [33, 1, 33, 9223372036854775808, 0, 15, 360],
+          [33, 2, 33, 9223372036854775808, 1125899906842624, 13, 360],
+          [33, 3, 33, 9223372036854775808, 1125899906842624, 8, 360],
+          [33, 4, 33, 0, 0, 8, 360]
+        ]
+      },
+      "negative_controls": {
+        "0": "zero-extended ADDW",
+        "1": "low product",
+        "2": "AMO returns new",
+        "3": "unboxed F",
+        "4": "D bit 0",
+        "5": "consumer at +4",
+        "6": "BSET bit 31",
+        "7": "lost x0 CSR write",
+        "8": "admitted gated read",
+        "9": "zero HPM",
+        "10": "stale instruction",
+        "11": "failed SC",
+        "12": "unsigned minimum",
+        "13": "lost second sector",
+        "14": "double increment",
+        "15": "missing PAUSE",
+        "16": "half clear",
+        "17": "lost dirty sector",
+        "18": "prefetch writes",
+        "19": "next block cleared",
+        "20": "unboxed H",
+        "21": "wrong XOR chain",
+        "22": "vl=4",
+        "23": "swapped lanes",
+        "24": "whole word reverse",
+        "25": "lost high lane",
+        "26": "NTL changed source",
+        "27": "32-bit condition",
+        "28": "old rd",
+        "29": "changed x1",
+        "30": "signed byte",
+        "31": "spurious NX",
+        "32": "missing NTO trap",
+        "33": "bit 50 ignored"
+      },
+      "remaining_gaps": [
+        "Linux execution and policy per root",
+        "Broad publication, progress and PMA coverage",
+        "Controlled operand-dependent latency",
+        "Complete profile qualification"
+      ]
+    },
+    "rva23_u_state": {
+      "source": "sw/apps/rva23_u_state/main.c",
+      "assembly": "sw/apps/rva23_u_state/probes.S",
+      "checker": "verif/cocotb_tests/rva23_u_state.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T2",
+        "T3",
+        "T6",
+        "T8",
+        "T9"
+      ],
+      "requirements": [
+        "RV64I",
+        "F",
+        "D",
+        "Zicsr",
+        "V",
+        "Supm"
+      ],
+      "selection": {
+        "suite": 1,
+        "slice": 0,
+        "records": 19,
+        "bytes": 24632,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 600000,
+        "spike_rows": 8,
+        "htif_bytes": 16128,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [100, 0, "rotate", 0, [8, 8, 8, 8, 9], [8, 8, 8, 8, 9], 6832, "+4"],
+          [100, 1, "rotate", 1, [9223372036854775813, 9223372036854775813, 9223372036854775813, 8, 9], [9223372036854775813, 9223372036854775813, 9223372036854775813, 8, 9], 6832, "same PC"],
+          [100, 2, "rotate", 2, [9223372036854775813, 9223372036854775813, 9223372036854775813, 8, 9], [9223372036854775813, 9223372036854775813, 9223372036854775813, 8, 9], 6832, "same PC"],
+          [101, 0, "vsetivli", 1073741952, [2, 9], [2, 9], 272, "terminal"],
+          [101, 1, "vlenb", 1073741952, [2, 9], [2, 9], 272, "terminal"],
+          [101, 2, "vle32", 1073741952, [2, 9], [2, 9], 272, "terminal"],
+          [101, 3, "vadd", 1073741952, [8, 9], [8, 9], 272, "terminal"],
+          [101, 4, "vfadd", 1073741952, [2, 9], [2, 9], 272, "terminal"],
+          [101, 5, "fadd", 1073741952, [2, 9], [2, 9], 272, "terminal"],
+          [101, 6, "fadd", 1073741952, [8, 9], [8, 9], 272, "terminal"],
+          [101, 7, "vfadd", 1073741952, [8, 8, 9], [8, 8, 9], 272, "+4"],
+          [102, 0, "U LD", 1073741888, [8, 9], [8, 9], 240, "terminal"],
+          [102, 1, "U LD", 9223372037928517696, [13, 9], [13, 9], 240, "terminal"],
+          [102, 2, "U LD", 9223372037928517696, [8, 9], [8, 9], 240, "terminal"],
+          [102, 3, "U LD", 9224497937835360320, [13, 9], [13, 9], 240, "terminal"],
+          [102, 4, "U LD", 9224497937835360320, [8, 9], [8, 9], 240, "terminal"],
+          [102, 5, "U LD", 140738562097216, [13, 9], [13, 9], 240, "terminal"],
+          [102, 6, "U LD", 9223372037928558656, [13, 9], [13, 9], 240, "terminal"],
+          [102, 7, "S LD", 9223372037928558656, [13, 9], [13, 9], 240, "terminal"]
+        ]
+      },
+      "negative_controls": [
+        "v31 corruption",
+        "f17 clobber",
+        "cleared vstart",
+        "wrong root",
+        "timer PC",
+        "raw or CSR IRQ bit",
+        "stale mask",
+        "gated write",
+        "SD",
+        "stripped bit 50"
+      ],
+      "expected_outcomes": "Three U contexts must preserve register files across traps, with exact FS, VS and tagged-address controls.",
+      "remaining_gaps": [
+        "deployed Linux roots and asynchronous schedules"
+      ]
+    },
+    "rva23_u_mem": {
+      "source": "sw/apps/rva23_u_mem/main.c",
+      "assembly": "sw/apps/rva23_u_mem/probes.S",
+      "checker": "verif/cocotb_tests/rva23_u_mem.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T3",
+        "T4",
+        "T5",
+        "T6"
+      ],
+      "requirements": [
+        "RV64I",
+        "A",
+        "F",
+        "V",
+        "Ziccif",
+        "Zicclsm",
+        "Ziccrse",
+        "Ziccamoa",
+        "Za64rs",
+        "Zic64b",
+        "Zicbom",
+        "Zicbop",
+        "Zicboz",
+        "Zawrs"
+      ],
+      "selection": {
+        "suite": 2,
+        "slice": 0,
+        "records": 52,
+        "bytes": 22504,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 800000,
+        "spike_rows": 28,
+        "htif_bytes": 5984,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [200, 0, "LHU/SH", 1073741953, [4, 6, 8, 9], [8, 9], 432, "assisted successors"],
+          [200, 1, "LW/SW", 1073741981, [4, 6, 8, 9], [8, 9], 432, "assisted successors"],
+          [200, 2, "LD/SD", 1073742013, [4, 6, 8, 9], [8, 9], 432, "assisted successors"],
+          [200, 3, "LD/SD", 1073745917, [4, 6, 8, 9], [8, 9], 432, "assisted successors"],
+          [200, 4, "FLW/FSW", 1073741953, [4, 6, 8, 9], [8, 9], 432, "assisted successors"],
+          [200, 5, "VLE32", 1073741981, [8, 9], [8, 9], 432, "terminal"],
+          [200, 6, "VSE32", 1073741981, [8, 9], [8, 9], 432, "terminal"],
+          [200, 7, "LD", 1073766401, [4, 4, 9], [4, 9], 432, "terminal"],
+          [200, 8, "SD", 1073766401, [6, 6, 9], [6, 9], 432, "terminal"],
+          [200, 9, "SD", 1073745917, [6, 15, 9], [15, 9], 432, "terminal"],
+          [201, 0, "AMOSWAP.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 1, "AMOSWAP.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 2, "AMOADD.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 3, "AMOADD.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 4, "AMOXOR.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 5, "AMOXOR.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 6, "AMOAND.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 7, "AMOAND.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 8, "AMOOR.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 9, "AMOOR.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 10, "AMOMIN.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 11, "AMOMIN.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 12, "AMOMAX.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 13, "AMOMAX.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 14, "AMOMINU.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 15, "AMOMINU.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 16, "AMOMAXU.W", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [201, 17, "AMOMAXU.D", 2147483647, [8, 9], [8, 9], 432, "terminal"],
+          [202, 0, "LR/SC.W", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [202, 1, "LR/SC.D", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [202, 2, "SC.D-twice", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [202, 3, "LR.D", 1073741953, [4, 9], [4, 9], 432, "terminal"],
+          [202, 4, "SC.D", 1073741953, [6, 9], [6, 9], 432, "terminal"],
+          [202, 5, "AMOADD.D", 1073741953, [6, 9], [6, 9], 432, "terminal"],
+          [202, 6, "WRS.NTO", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [202, 7, "alias", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 0, "ZERO", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 1, "ZERO", 1073741983, [8, 9], [8, 9], 432, "terminal"],
+          [203, 2, "ZERO", 1073741984, [8, 9], [8, 9], 432, "terminal"],
+          [203, 3, "ZERO", 1073742015, [8, 9], [8, 9], 432, "terminal"],
+          [203, 4, "CLEAN", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 5, "FLUSH", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 6, "INVAL", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 7, "INVAL", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [203, 8, "ZERO", 1073741952, [2, 9], [2, 9], 432, "terminal"],
+          [203, 9, "FLUSH", 1073741952, [2, 9], [2, 9], 432, "terminal"],
+          [203, 10, "INVAL", 1073741952, [2, 9], [2, 9], 432, "terminal"],
+          [203, 11, "PREFETCH", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [204, 0, "release/acquire", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [204, 1, "COPY", 2165440512, [8, 9], [8, 9], 432, "M readback and ACK"],
+          [204, 2, "FILL", 2165444608, [8, 9], [8, 9], 432, "terminal"],
+          [204, 3, "publish twice", 1073750016, [8, 9], [8, 9], 432, "terminal"]
+        ]
+      },
+      "negative_controls": [
+        "assist order",
+        "unsigned LW",
+        "disabled lane",
+        "partial store",
+        "AMO guard",
+        "second SC",
+        "CBIE inversion",
+        "missing DMA response",
+        "stale fetch"
+      ],
+      "expected_outcomes": "Split scalar and vector accesses, atomic ordering, cache policy, coherent COPY and FILL and two fenced code publications use one ordered trap log.",
+      "remaining_gaps": [
+        "multi-hart ordering and aperture-wide stress"
+      ]
+    },
+    "rva23_u_edge": {
+      "bindings": {
+        "RV64I M": {
+          "sites": "0,1",
+          "companions": [
+            "int_muldiv_shim"
+          ],
+          "required": "XLEN boundaries, divide by zero and signed overflow",
+          "additional": [
+            "I",
+            "M",
+            "rv64ui",
+            "rv64um"
+          ]
+        },
+        "A Ziccrse Ziccamoa Za64rs": {
+          "sites": "2,11,12,14,201,202,204/0",
+          "companions": [
+            "rv64_amo_test",
+            "misaligned_test",
+            "rva23_cached_memory"
+          ],
+          "required": "Constrained success, reservation extent, reuse, interfering writers and AMO pairs",
+          "additional": [
+            "A"
+          ]
+        },
+        "Zicsr Zicntr Zihpm": {
+          "sites": "7-9,100,300/4",
+          "companions": [
+            "rva23_priv_test",
+            "zihpm_test",
+            "instret_test"
+          ],
+          "required": "Counter gating, selectors, inhibit, movement and exact trap PC",
+          "additional": [
+            "hpm_counters.S"
+          ]
+        },
+        "Ziccif Zicclsm": {
+          "sites": "10,13,200,204/3,300/8",
+          "companions": [
+            "smc_fencei_test",
+            "misaligned_test",
+            "rva23_cached_memory",
+            "vec_mem_test_v256",
+            "vec_stride_test_v256"
+          ],
+          "required": "Split frames, local publication and separate DMA refill race",
+          "additional": [
+            "vector_misaligned_ddr.S"
+          ]
+        },
+        "Supm": {
+          "sites": "33,100,102",
+          "companions": [
+            "pm_test",
+            "vm_retry_test"
+          ],
+          "required": "PMLEN transforms, permission denial, Sv39 and Bare restart",
+          "additional": [
+            "ssnpm_pmm.S"
+          ]
+        },
+        "Zba": {
+          "sites": "6 SH1ADD",
+          "companions": [
+            "int_alu_shim"
+          ],
+          "required": "SH1/2/3ADD and .UW, ADD.UW, SLLI.UW with bit 31 and nonzero upper bits",
+          "additional": [
+            "B",
+            "rv64uzba"
+          ]
+        },
+        "Zbb": {
+          "sites": "6 CLZ",
+          "companions": [
+            "int_alu_shim",
+            "int_alu_shim_shift_hint"
+          ],
+          "required": "Logical, count, min/max, extension, rotate and byte shuffle forms plus reserved word immediate",
+          "additional": [
+            "B",
+            "rv64uzbb"
+          ]
+        },
+        "Zbs": {
+          "sites": "6 BSET",
+          "companions": [
+            "int_alu_shim"
+          ],
+          "required": "Register and immediate BSET/BCLR/BINV/BEXT at 0/31/32/63 and wrapped index",
+          "additional": [
+            "B",
+            "rv64uzbs"
+          ]
+        },
+        "Zicond": {
+          "sites": "27",
+          "companions": [
+            "int_alu_shim"
+          ],
+          "required": "Both CZERO forms, full-width condition, zero, alias and dependent consumer",
+          "additional": [
+            "Zicond"
+          ]
+        },
+        "Zca": {
+          "sites": "5,300/1-3,300/7,303/1",
+          "companions": [
+            "rvc_decompressor",
+            "compressed",
+            "c_ext_test",
+            "mops",
+            "directed_traps"
+          ],
+          "required": "65536 expansions and distinct paired retirements, original illegal parcel, mixed-width links",
+          "additional": [
+            "C",
+            "rv64uc"
+          ]
+        },
+        "Zcd": {
+          "sites": "companion only",
+          "companions": [
+            "cf_ext_test",
+            "fs_off_test"
+          ],
+          "required": "C.FLD/C.FSD including SP forms, raw bits, adjacent bytes and FS Off trap",
+          "additional": [
+            "D_Zcd"
+          ]
+        },
+        "Zcb": {
+          "sites": "30",
+          "companions": [
+            "rvc_decompressor",
+            "compressed",
+            "mops"
+          ],
+          "required": "C.LHU, C.ZEXT.B/H, C.SEXT.B/H, C.NOT, guards and reserved 8c40/9000/9c79/9c7d",
+          "additional": [
+            "C",
+            "zcb_zimop_zcmop_ntl.S"
+          ]
+        },
+        "Zihintpause": {
+          "sites": "15",
+          "companions": [
+            "pause_test"
+          ],
+          "required": "Retire, progress, unchanged state without a fixed latency",
+          "additional": [
+            "hints"
+          ]
+        },
+        "Zihintntl": {
+          "sites": "26",
+          "companions": [
+            "mops",
+            "rvc_decompressor"
+          ],
+          "required": "Eight aliases across privilege modes and parcel positions with no state change",
+          "additional": [
+            "zcb_zimop_zcmop_ntl.S"
+          ]
+        },
+        "Zimop Zcmop": {
+          "sites": "28,29,303/0",
+          "companions": [
+            "mops",
+            "rvc_decompressor"
+          ],
+          "required": "128 dependent reads, x0, alias, no write, reserved 6201/6801 cause 2 with original PC and tval",
+          "additional": [
+            "Zimop",
+            "zcb_zimop_zcmop_ntl.S"
+          ]
+        },
+        "Zicbop": {
+          "sites": "18,203/11",
+          "companions": [
+            "zicbop_test"
+          ],
+          "required": "I/R/W at unmapped and protected addresses without fault or write"
+        },
+        "Zicbom": {
+          "sites": "17,203/4-7,203/9-10",
+          "companions": [
+            "cbo_mgmt_test",
+            "cbo_mgmt_test_assert",
+            "svpbmt_cmo_test",
+            "rva23_cached_memory"
+          ],
+          "required": "Both levels of CBCFE/CBIE, forced flush, external writeback vs true discard and both sectors"
+        },
+        "Zicboz Zic64b": {
+          "sites": "16,19,203/0-3,203/8",
+          "companions": [
+            "cbo_zero_test",
+            "cbo_zero_test_assert",
+            "rva23_cached_memory"
+          ],
+          "required": "CBZE gates, both sectors and guards at 0/31/32/63, CPU, DMA and backing bytes",
+          "additional": [
+            "CMO"
+          ]
+        },
+        "Zawrs": {
+          "sites": "32,202/6",
+          "companions": [
+            "zawrs_test"
+          ],
+          "required": "NTO/STO, LR/no LR, bounded progress, TW denial and retained reservation",
+          "additional": [
+            "zawrs_ops.S"
+          ]
+        },
+        "F D": {
+          "sites": "3,4,100,101,200/4,303/2-7",
+          "companions": [
+            "fs_off_test",
+            "fp_dyn_rm_test",
+            "fp_engine_equiv"
+          ],
+          "required": "Five rounding modes, ties, special values, boxing, sticky flags and reserved modes",
+          "additional": [
+            "F",
+            "D",
+            "rv64uf",
+            "rv64ud"
+          ]
+        },
+        "Zfhmin": {
+          "sites": "20",
+          "companions": [
+            "fs_off_test",
+            "fp_engine_equiv"
+          ],
+          "required": "Raw moves, boxing, H/D, sNaN flags and FS-enabled FADD.H/FCLASS.H denials",
+          "additional": [
+            "Zfh",
+            "rv64uzfh/ldst.S"
+          ]
+        },
+        "Zfa": {
+          "sites": "31",
+          "companions": [
+            "fs_off_test",
+            "fp_engine_equiv",
+            "vec_fp_test_v256"
+          ],
+          "required": "32 FLI values, round/NX, min/max and quiet comparisons, FCVTMOD.W.D RTZ vs rm=5, gated FLI.H",
+          "additional": [
+            "F_Zfa",
+            "D_Zfa",
+            "Zfa_H"
+          ]
+        },
+        "Zvfhmin": {
+          "sites": "23",
+          "companions": [
+            "vec_fp_test_v256",
+            "vec_fp_exec_v256"
+          ],
+          "required": "e16/e32 conversions, groups, masks, tails, rounding, flags and FS/VS gates",
+          "additional": [
+            "vector_zvfhmin.S"
+          ]
+        },
+        "V configuration": {
+          "sites": "22,100,101,303/8-10",
+          "companions": [
+            "vec_state_test_v256",
+            "vec_vsetvl_test_v256",
+            "vec_vtype_handoff_test_v256",
+            "vec_csr_order_test_v256",
+            "vec_alloc_fault_test_v256"
+          ],
+          "required": "All vset forms, equal-capacity keep, four policies, vill vs cause 2 and VS"
+        },
+        "V arithmetic": {
+          "sites": "22,25,101,303/10",
+          "companions": [
+            "vec_arith_test_v256",
+            "vec_integer_test_v256",
+            "vec_integer_exec_v256",
+            "vec_fp_test_v256",
+            "vec_fp_exec_v256"
+          ],
+          "required": "Mask, reduction, permutation, widening, narrowing, vxrm, vxsat, flags and dependent reads",
+          "additional": [
+            "test_riscv_vector_tests.py"
+          ]
+        },
+        "V memory": {
+          "sites": "100,200/5-6,301,302",
+          "companions": [
+            "vec_mem_test_v256",
+            "vec_stride_test_v256",
+            "vec_index_test_v256",
+            "vec_segment_test_v256",
+            "vec_order_test_v256"
+          ],
+          "required": "Signed and zero stride, index order, fields, mask bytes, whole registers under vill, fences and guards"
+        },
+        "V legality": {
+          "sites": "101,303/8-10",
+          "companions": [
+            "vec_source_eew_test_v256",
+            "vec_mem_source_eew_test_v256",
+            "vec_mem_reserved_forms_test_v256",
+            "vec_operand_widths"
+          ],
+          "required": "Per-operand EMUL, segment footprint, alignment, overlap, v0 and mixed EEW denials",
+          "additional": [
+            "test_vector_legality_reference.py"
+          ]
+        },
+        "V restart": {
+          "sites": "300/8,301,302",
+          "companions": [
+            "vec_vstart_irq_test_v256",
+            "vec_vstart_reload_test_v256",
+            "vec_ff_test_v256",
+            "vec_index_test_v256",
+            "vec_segment_test_v256",
+            "vm_retry_test"
+          ],
+          "required": "Fault VA, original PC, prestart bytes, first vs later FOF fault, repair and retry"
+        },
+        "Zvbb Zvkb": {
+          "sites": "24",
+          "companions": [
+            "vec_integer_test_v256",
+            "vec_integer_exec_v256",
+            "vec_int_lane"
+          ],
+          "required": "VANDN, VBREV/8, VREV8, VCLZ/VCTZ/VCPOP, rotates including immediate bit 5 and VWSLL with e64 denial",
+          "additional": [
+            "vector_zvbb.S"
+          ]
+        },
+        "Zvbc": {
+          "sites": "companion only",
+          "companions": [
+            "vec_arch_test_v256",
+            "vec_crypto_exec_test_v256",
+            "vec_crypto_exec_v256"
+          ],
+          "required": "e64 VV/VX low and high, restart, e32 and masked v0 denial. IRQ only for VCLMUL.VV",
+          "additional": [
+            "vector_zvbc_zvkned_zvkg.S"
+          ]
+        },
+        "Zvkn Zvknc Zvkng": {
+          "sites": "companion only",
+          "companions": [
+            "vec_arch_test_v256",
+            "vec_crypto_exec_test_v256",
+            "vec_crypto_exec_v256",
+            "vec_crypto_irq_test_v256"
+          ],
+          "required": "AES, SHA-256/512, Zvkb, CLMUL/H and GHASH/GMUL, group restart, width, alignment, mask, overlap and VS denials",
+          "additional": [
+            "vector_zvbc_zvkned_zvkg.S",
+            "vector_zvknhb.S"
+          ]
+        },
+        "Zvksg": {
+          "sites": "partial, unadvertised",
+          "companions": [
+            "vec_crypto_exec_test_v256"
+          ],
+          "required": "Target only at e32,m2,vl=8. Five SM3/SM4 denials with preserved groups and adjacent VAESZ.VS XOR"
+        },
+        "Zkt Zvkt": {
+          "sites": "21,25 functional only",
+          "companions": [
+            "int_muldiv_shim",
+            "vec_integer_exec_v256",
+            "vec_crypto_exec_v256"
+          ],
+          "required": "Timing requires separate operand-dependent input sweeps and latency observations",
+          "additional": [
+            "test_zvkt_vtox_projection.py"
+          ]
+        }
+      },
+      "source": "sw/apps/rva23_u_edge/main.c",
+      "assembly": "sw/apps/rva23_u_edge/probes.S",
+      "checker": "verif/cocotb_tests/rva23_u_edge.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T1",
+        "T2",
+        "T3",
+        "T6",
+        "T7",
+        "T8"
+      ],
+      "requirements": [
+        "RV64I",
+        "C",
+        "F",
+        "Zicsr",
+        "V",
+        "Zcmop"
+      ],
+      "selection": {
+        "suite": 3,
+        "slice": 0,
+        "records": 31,
+        "bytes": 13432,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 1000000,
+        "spike_rows": 9,
+        "htif_bytes": 704,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [300, 0, "ECALL", 0, [8, 9], [8, 9], 432, "terminal"],
+          [300, 1, "C.EBREAK", 36866, [3, 8, 9], [3, 8, 9], 432, "+2"],
+          [300, 2, "illegal", 0, [2, 8, 9], [2, 8, 9], 432, "+2"],
+          [300, 3, "reserved", 4, [2, 8, 9], [2, 8, 9], 432, "+2"],
+          [300, 4, "sstatus", 268444403, [2, 8, 9], [2, 8, 9], 432, "+4"],
+          [300, 5, "LD", 1073782848, [13, 9], [13, 9], 432, "terminal"],
+          [300, 6, "SD", 1073745920, [15, 9], [15, 9], 432, "terminal"],
+          [300, 7, "M-illegal", 0, [2, 8, 9], [2, 8, 9], 432, "+2"],
+          [300, 8, "split", 1073762302, [12, 8, 9], [12, 8, 9], 432, "repair RX"],
+          [300, 9, "S-EBREAK", 1048691, [3, 9], [3, 9], 432, "terminal"],
+          [301, 0, "VLE32", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [301, 1, "VSE32", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [301, 2, "VLE32", 1073741952, [8, 9], [8, 9], 432, "terminal"],
+          [301, 3, "VLE32", 1073766400, [8, 9], [8, 9], 432, "terminal"],
+          [302, 0, "VLE32", 1073745908, [13, 8, 9], [13, 8, 9], 432, "same PC"],
+          [302, 1, "VSE32", 1073745908, [15, 8, 9], [15, 8, 9], 432, "same PC"],
+          [302, 2, "masked", 1073745908, [8, 9], [8, 9], 432, "terminal"],
+          [302, 3, "FOF", 1073745908, [8, 9], [8, 9], 432, "terminal"],
+          [302, 4, "FOF", 1073745920, [13, 9], [13, 9], 432, "terminal"],
+          [302, 5, "VLSE32", 1073741824, [9223372036854775813, 8, 9], [9223372036854775813, 8, 9], 432, "1..16 IRQs, partial retry"],
+          [303, 0, "C.MOP.1", 24705, [8, 9], [8, 9], 432, "terminal"],
+          [303, 1, "C.ADDI", 645, [8, 9], [8, 9], 432, "terminal"],
+          [303, 2, "rm5", 2150483, [2, 9], [2, 9], 432, "terminal"],
+          [303, 3, "rm6", 2154579, [2, 9], [2, 9], 432, "terminal"],
+          [303, 4, "frm5", 2158675, [2, 9], [2, 9], 432, "terminal"],
+          [303, 5, "frm6", 2158675, [2, 9], [2, 9], 432, "terminal"],
+          [303, 6, "frm7", 2158675, [2, 9], [2, 9], 432, "terminal"],
+          [303, 7, "frm0", 2158675, [8, 9], [8, 9], 432, "terminal"],
+          [303, 8, "vill", 272, [2, 9], [2, 9], 432, "terminal"],
+          [303, 9, "e32", 16, [8, 9], [8, 9], 432, "terminal"],
+          [303, 10, "vstart1", 36831575, [2, 9], [2, 9], 432, "terminal"]
+        ]
+      },
+      "negative_controls": [
+        "wrong recovery",
+        "MPP",
+        "split tval",
+        "prestart overwrite",
+        "poisoned prefix",
+        "stale vl",
+        "missing timer IRQ bit",
+        "illegal retirement",
+        "lost legal twin"
+      ],
+      "expected_outcomes": "Trap and restart checks bind original parcels, split fetch, vector page repair, fault-only-first and a partial strided-load timer retry.",
+      "remaining_gaps": [
+        "broader FP and vector operand crosses and independent timing evidence"
+      ]
+    }
+  },
+  "system_companions": {
+    "parcel_publish_16_32": {
+      "source": "sw/apps/parcel_publish_16_32/main.c",
+      "assembly": "sw/apps/parcel_publish_16_32/probes.S",
+      "checker": "verif/cocotb_tests/rva23_publish.py",
+      "fast_test": "tests/test_rva23_publish.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T1",
+        "T4",
+        "T5",
+        "T6",
+        "T7"
+      ],
+      "requirements": [
+        "Zifencei",
+        "Svpbmt",
+        "Ziccif",
+        "Zic64b",
+        "Zicbom",
+        "Zicboz",
+        "Zicbop"
+      ],
+      "roles": {
+        "primary": [
+          "Zifencei",
+          "Svpbmt"
+        ],
+        "inherited": [
+          "Ziccif",
+          "Zic64b",
+          "Zicbom",
+          "Zicboz",
+          "Zicbop"
+        ],
+        "support": [
+          "Sv39"
+        ]
+      },
+      "slices": {
+        "0": "Bounded selection used by ordinary CI. Aligned halfword and word code replacement at page ends by a store and by a DMA copy; a two-parcel instruction split across two pages; clean, flush, invalidate and zero on a page-end and an interior block, each also read through a non-cacheable alias that enters through the coherent ingress and agrees with the coherent views; one 4 KiB leaf changed through PMA, NC and IO in both orders; four PBMT fault cases; a U-mode RAM doorbell under three FIOM settings; and prefetch hints through valid, revoked and dirty mappings.",
+        "1": "Group 410 (32 trials) and group 411 (9 trials), 41 trials in all, DDR-only manual run. Clean, flush, invalidate and zero at block offsets 0, 31, 32 and 63 from U and from S (SUM set), and nine denied-grant trials in three settings, each clearing CBZE, CBCFE or CBIE: U mode with senvcfg cleared while menvcfg grants, S mode with menvcfg cleared, and U mode with menvcfg cleared while senvcfg still grants. Each raises an illegal instruction at the operation with the instruction word as the trap value and leaves the dirty block unchanged.",
+        "2": "Group 420 (16 trials), DDR-only manual run. The PMA, NC, IO, PMA, PMA, IO, NC, PMA cycle on a 2 MiB leaf (mid-level) and on a 1 GiB leaf (root level). A warm permission change is not covered.",
+        "3": "Group 430 (S mode, 4 trials) and group 431 (U mode, the same 4 variants), 8 DMA-start trials, DDR-only manual run. DMA start with FENCE W,O and FENCE I,R (both FIOM bits clear); FENCE W,W and FENCE R,R with menvcfg.FIOM set; the same memory-only fences with only senvcfg.FIOM set (a control from S mode, which ignores that bit; U mode applies it); and FENCE IORW,IORW on both sides. Memory-only fences with both FIOM bits clear are not exercised."
+      },
+      "selection": {
+        "suite": 4,
+        "slice": 0,
+        "records": 34,
+        "bytes": 20168,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 650000,
+        "spike_rows": 0,
+        "htif_bytes": 0,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [400, 0, "pubh", 2165309470, [8, 9], [8, 9], 592, "terminal"],
+          [400, 1, "pubh", 2165313534, [8, 9], [8, 9], 592, "terminal"],
+          [400, 2, "pubw", 2165309472, [8, 9], [8, 9], 592, "terminal"],
+          [400, 3, "pubw", 2165313532, [8, 9], [8, 9], 592, "terminal"],
+          [400, 4, "pubh", 2214588446, [8, 9], [8, 9], 592, "terminal"],
+          [400, 5, "pubh", 2214592510, [8, 9], [8, 9], 592, "terminal"],
+          [400, 6, "pubw", 2214588448, [8, 9], [8, 9], 592, "terminal"],
+          [400, 7, "pubw", 2214592508, [8, 9], [8, 9], 592, "terminal"],
+          [401, 0, "split", 0, [12, 9], [12, 9], 592, "terminal"],
+          [401, 1, "split", 1, [8, 9], [8, 9], 592, "terminal"],
+          [402, 0, "cbo.clean", 1024, [8, 9], [8, 9], 592, "terminal"],
+          [402, 1, "cbo.flush", 1024, [8, 9], [8, 9], 592, "terminal"],
+          [402, 2, "cbo.inval", 1024, [8, 9], [8, 9], 592, "terminal"],
+          [402, 3, "cbo.zero", 1024, [8, 9], [8, 9], 592, "terminal"],
+          [402, 4, "cbo.clean", 4032, [8, 9], [8, 9], 592, "terminal"],
+          [402, 5, "cbo.flush", 4032, [8, 9], [8, 9], 592, "terminal"],
+          [402, 6, "cbo.inval", 4032, [8, 9], [8, 9], 592, "terminal"],
+          [402, 7, "cbo.zero", 4032, [8, 9], [8, 9], 592, "terminal"],
+          [403, 0, "attr", 0, [8, 9], [8, 9], 592, "terminal"],
+          [403, 1, "attr", 1, [8, 9], [8, 9], 592, "terminal"],
+          [403, 2, "attr", 2, [8, 9], [8, 9], 592, "terminal"],
+          [403, 3, "attr", 0, [8, 9], [8, 9], 592, "terminal"],
+          [403, 4, "attr", 0, [8, 9], [8, 9], 592, "terminal"],
+          [403, 5, "attr", 2, [8, 9], [8, 9], 592, "terminal"],
+          [403, 6, "attr", 1, [8, 9], [8, 9], 592, "terminal"],
+          [403, 7, "attr", 0, [8, 9], [8, 9], 592, "terminal"],
+          [404, 0, "attr fault", 1, [13, 9], [13, 9], 592, "terminal"],
+          [404, 1, "attr fault", 3, [13, 9], [13, 9], 592, "terminal"],
+          [404, 2, "attr fault", 1, [7, 9], [7, 9], 592, "terminal"],
+          [404, 3, "attr fault", 2, [5, 9], [5, 9], 592, "terminal"],
+          [405, 0, "doorbell", 2, [8, 9], [8, 9], 592, "terminal"],
+          [405, 1, "doorbell", 0, [8, 9], [8, 9], 592, "terminal"],
+          [405, 2, "doorbell", 1, [8, 9], [8, 9], 592, "terminal"],
+          [406, 0, "prefetch", 0, [8, 9], [8, 9], 592, "terminal"]
+        ]
+      },
+      "expected_outcomes": "Each published parcel is fetched only in its new form after the producer, an ordering fence and a local FENCE.I. Each attribute change gives the new view the host byte model and leaves the physical copy, the CSR and the leaf as the model expects. Cache-management operations leave neighbouring blocks intact and are also read through a non-cacheable alias, which enters through the coherent ingress and agrees with the coherent views; raw write-back to the backing memory is checked only by rva23_parcel_edges. Denied grants raise an illegal instruction and prefetch hints retire without a trap. A doorbell flag is never seen new with a stale payload. All records, trap frames and the retirement order match one ordered trap log.",
+      "negative_controls": {
+        "publication": [
+          "a dropped, duplicated or altered retirement event",
+          "a flipped result or frame word",
+          "a stale landing: the third call using the old pad, or retiring before the engine completed"
+        ],
+        "split_fetch": [
+          "a wrong trap value for the second parcel",
+          "a retry without the retirement of the straddling instruction"
+        ],
+        "device": [
+          "a dropped, duplicated or altered device event",
+          "stray device traffic in a probe that must not start the engine",
+          "an early acknowledgement"
+        ],
+        "local_only": [
+          "a hybrid parcel, or a stale or early fetch after completion and FENCE.I",
+          "a strobe that wrapped, widened or slid in the final sector",
+          "masked or empty race witnesses",
+          "a wrong block window or a wrapped neighbouring block",
+          "a new flag followed by an old payload",
+          "a second IO alias read or START, engine data or status out of order, or a miscounted timer interrupt"
+        ]
+      },
+      "local_only": {
+        "rva23_parcel_edges": {
+          "test": "rva23_parcel_edges",
+          "source": "verif/cocotb_tests/integration/test_rva23_parcel_edges.py",
+          "toplevel": "cpu_top",
+          "required_cases": [
+            "rva23_parcel_edges"
+          ],
+          "minimum_witnesses": "At least one race with IF accept <= writer accept < fill for every page and parcel width; any other race is binned as a miss and reported.",
+          "covers": "Aligned 16- and 32-bit parcel replacements against coherent writes, cache-block operations from M mode at the first and last blocks of the 1 GiB aperture, with the sparse backing memory compared byte for byte (clean and flush write back; invalidate and zero leave the backing at its old bytes until a later write-back), and a coherent RAM peer for the doorbell order. The default selection is bounded and FROST_RVA23_EDGES_FULL=1 selects the full sweep. Run it by key, outside ordinary CI."
+        },
+        "rva23_alias_device": {
+          "test": "rva23_alias_device",
+          "source": "verif/cocotb_tests/integration/test_rva23_alias_device.py",
+          "toplevel": "platform_top",
+          "required_cases": [
+            "rva23_alias_device"
+          ],
+          "covers": "External-DDR platform leg: a PBMT alias read behind a dirty store, DMA engine START and DONE ordering, and a timer interrupt inside the alias window. Run it by key, outside ordinary CI."
+        }
+      },
+      "remaining_gaps": [
+        "Multi-hart ordering and aperture-wide stress; physical coverage is sampled",
+        "Linux and firmware publication behavior, and unbounded fair-service or all-schedule publication proofs",
+        "A warm permission change on 2 MiB and 1 GiB leaves",
+        "Ordering fences drain strongly in this core, so the tests show that nothing breaks, not that a fence was needed",
+        "FIOM is stored only in this core, so only the stored value and ordering safety are checked",
+        "Raw DDR contents after a cache-block operation are observed only by rva23_parcel_edges, from M mode; in parcel_publish_16_32 the non-cacheable alias read is coherent. CBO.ZERO memory visibility is implementation behavior: the backing keeps the old bytes until write-back",
+        "DMA START and the FIOM doorbell checks observe the completed producer, not store visibility at the moment of START or of the flag",
+        "IO and NC scalar accesses are not told apart by words alone; the alias bench checks that the IO read reaches DDR once",
+        "Publication always drains with a full fence before FENCE.I, so there is no FENCE.I-only variant",
+        "A split instruction is not replaced after it has already executed",
+        "Slices 1 to 3 are DDR-only manual runs and are not part of ordinary CI",
+        "Spike has no model of the DMA engine or PBMT aliases, so there are no Spike rows",
+        "Alias-window device behavior beyond the one external-DDR platform leg"
+      ]
+    }
   }
 }

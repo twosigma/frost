@@ -208,7 +208,7 @@ async def lrsc_install_vs_done_edge(dut: Any) -> None:
                         grant = True
                     state = _sc_state(t)
                     overlap |= state[-1] == 2
-                    if signals(c, "operation_q phase_q update_ready") == (5, 6, 1):
+                    if signals(c, "operation_q phase_q update_complete") == (5, 6, 1):
                         assert edge is None
                         edge = s.cycle
                     if (t.installs and s.cycle == t.installs[0].cycle) or (

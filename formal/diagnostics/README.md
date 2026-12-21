@@ -57,3 +57,103 @@ the local files and tasks. They share the runner's define checks and artifact
 validation with [the main suite](../README.md). They are excluded from
 pytest parametrization, CI result reuse, the default CLI run and a bare
 `--task` filter. Use `--list-targets` to see both lists.
+
+## Recovery and fetch
+
+Run each side explicitly, for example
+`./scripts/frost.py formal --target w3_flush_contract --task prove`
+and `./scripts/frost.py formal --target w3_flush_contract --task cover`.
+The observers bind to production instances. All searches start at reset.
+The controller uses depth six for induction and reachability.
+
+| Target | Tasks | What the checks establish |
+| --- | --- | --- |
+| `w3_flush_contract` | `prove`, `cover` | Check the four native capture properties, priority, registered copies, issued tags, checkpoint restore, free IDs and masks. The leaf assumes reset and six input relations. Its simultaneous pending case uses different tags to distinguish the early and retiring paths. |
+| `w3_flush_parent` | `bmc`, `cover` | Check those six relations as assertions at the controller in the CPU. Check the ROB's actual cut, tag and after-head inputs. A launch can race retirement on the prior edge. An already active early redirect excludes raw misprediction retirement. |
+| `w3_branch_ram` | `bmc`, `cover` | Compare the direct prediction bit with the actual immediate and predicted target at issue. Check the JALR link against both the immediate and the row PC plus instruction length. Exercise matches, mismatches, both lengths, killed issues and both update outcomes. |
+| `w3_fetch_contract` | `bmc`, `cover` | Check illegal compressed allocations in either slot, JAL launch and checkpoint save qualification, live restore and matching owner. Follow a legal slot-2 JAL through a matching restore. |
+
+The branch pair searches eight frames. It exposes just the two fetch BTB
+valid rows as arbitrary inputs, so both direct prediction outcomes are
+possible without training the table first. Lookup data, both ID lanes,
+dispatch, the integer reservation station, its side RAM and branch
+resolution stay connected. This checks the consumer for arbitrary valid
+rows. A hit makes no claim about predictor training from a cold reset.
+The seven covers passed locally with a container peak of 13,287,067,648
+bytes. This exceeds the 12,000,000,000-byte CI scheduling budget.
+
+The CPU jobs inherit the initial reset, response ownership and stalled
+response stability rules of `fvtri_cpu`. The recovery parent uses 12 frames
+and the fetch check uses nine. Only the parent and fetch checks
+also require each accepted 64-bit instruction window to carry the sideband
+generated from its two words. This covers normal and collapsed IF accepts.
+`rvc_predecode:bmc` checks the generator. Delivery from each memory provider
+through selection, banking and stalls remains a separate obligation.
+An illegal compressed parcel can still reach ID. In particular, `16'h8002`
+can keep a raw JALR bit while the branch class is killed. `c_reserved`
+observes this distinction. The unconstrained `fv080_bmc` case remains
+available to reproduce inconsistent input metadata.
+
+## Buffered fence retirement
+
+`w3_fence:bmc` and `w3_fence:cover` use the same 14 frames, ROB,
+serializer, store queue and write buffer. The named black boxes leave
+unrelated results free. The model assumes the reset sequence, legal
+serializing classes, a live partial cut or recovery after a mispredicted
+head, and router acknowledgement, credit and error rules. Translation,
+flushes, interrupts and external completions have no witness-only ties.
+
+A reset-sampled tag watches an accepted fence in either allocation slot
+behind a nonempty buffer. A partial cut preserves the cut itself and older
+entries by modular age. Full flush and recovery after head retirement drop
+the watch. A matching first-lane retirement must identify a fence and find
+an empty buffer. A watched fence cannot retire in the second lane.
+`c_fire` asks only for the watched tag to retire in lane one. `c_survivor`
+also requires a prior cut strictly younger than the watched fence.
+
+`w3_fence_min_frame:cover` keeps just `c_fire` from that same model and
+starts at step zero. The first hit is at solver step 10, sampling retirement
+at step 9. The older `tomasulo_memory_boundary` fence search uses different
+input restrictions and skips the first ten steps. Its minimum cannot be
+inferred from this result.
+
+## Standalone safety and reachability
+
+Run the safety files from `formal/` in the image, for example
+`sby -f -d /tmp/claim standalone/store_wbuf_claim.sby claim_bmc`.
+For the witness column use `./scripts/frost.py formal --target <target>
+--task <task>` from the repository root. The two `_free` targets require
+explicit selection. Timeouts leave the corresponding question open.
+
+| Standalone file | Safety task | Witness target and task | Depth |
+| --- | --- | --- | ---: |
+| `store_wbuf_claim` | `claim_bmc` | `store_wbuf_claim:claim_cover` | 24 |
+| `vec_int_exec_mask_pair` | `pair_bmc` | `vec_int_exec_mask_pair:pair_cover` | 24 |
+| `vec_hold_reuse` | `vhold_lq_bmc` | `vec_hold_reuse:vhold_lq_cover` | 16 |
+| `vec_hold_reuse` | `vhold_sq_bmc` | `vec_hold_reuse:vhold_sq_cover` | 16 |
+| `vec_hold_reuse` | `vhold_sq_cursor_bmc` | `vec_hold_reuse:vhold_sq_cursor_cover` | 16 |
+| `fv118` | `fv118_bmc` | `fv118_free:fv118_free_cover` | 320 |
+| `nic_dma_equal` | `equal_bmc` | `nic_dma_equal_free:equal_free_cover` | 96 |
+
+The first five searches share the safety inputs. The mask-pair witness
+also maps RAM for replay. The last two preserve the standalone reads and
+assumption counts, leaving rollback and reply timing or DMA traffic free.
+The original `fv118_cover` and `equal_cover` jobs retain their directed
+schedules. A hit on either schedule cannot establish bounded safety.
+
+### DMA peer backpressure
+
+`./scripts/frost.py formal --target nic_dma_hold --task hold_cover` checks
+two stronger goals in the 96-frame free-input DMA model. A passive observer
+waits for the equal-descriptor reply sequence to finish. It requires 64
+consecutive cycles of an exact conflict with no intervening offers or
+replies, then a blocked request from the other engine. That engine has
+room below its cap, an empty buffer and no pending error. Neither stop
+signal is active. Each hit implies the corresponding long-hold goal in
+`nic_dma_equal_free`.
+
+The search keeps every transition from reset and begins querying at
+step 75. It selects only the two observer covers and retains the 19
+assertions and three assumptions. A hit supplies a witness for one
+direction of backpressure. It gives neither a minimum step nor a safety
+verdict for the full DMA model.

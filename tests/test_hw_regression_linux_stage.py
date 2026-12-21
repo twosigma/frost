@@ -2030,7 +2030,8 @@ def test_the_regression_does_not_touch_the_board_when_the_root_is_unset(
 # Composite X3 UART fixture. The boot and stage output come from one
 # recording with the regression's typed-input notes removed. The ISA probe
 # command echo, four case verdicts, summary and exit come from a separate
-# Linux console capture. Both excerpts preserve CRs and escapes.
+# Linux console capture. The driver version tracks the source module.
+# Both excerpts preserve CRs and escapes.
 # Bash disables bracketed paste before each command's first output:
 # ESC[?2004l CR <output>. Anchored patterns must handle that prefix.
 BOARD_CONSOLE = REPO_ROOT / "tests/fixtures/x3_linux_boot_console.log"
@@ -5937,8 +5938,9 @@ def test_linux_dtb_option_env_preflight_and_cli_dispatch(
     prepared: tuple[Any, dict[str, str]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """--linux-dtb and FROST_LINUX_DTB validate the DTB and forward it to the loader."""
+    """Check DTB validation, loader forwarding and the CLI's ISA probe selection."""
     root, environment = prepared
     dtb = tmp_path / "custom.dtb"
     dtb.write_bytes(_build_fdt_with_cpu_isa("rv64imafdcv_zvl256b", ("v", "zvl256b")))
@@ -5990,7 +5992,7 @@ def test_linux_dtb_option_env_preflight_and_cli_dispatch(
     real_linux_stage = hw.linux_stage
 
     def capture_stage(*args: Any, **kwargs: Any) -> Any:
-        seen_expect.append(kwargs.get("isa_expect", hw.LINUX_ISA_EXPECT_DEFAULT))
+        seen_expect.append(kwargs["isa_expect"])
         return real_linux_stage(*args, **kwargs)
 
     monkeypatch.setattr(hw, "linux_stage", capture_stage)
@@ -6014,6 +6016,39 @@ def test_linux_dtb_option_env_preflight_and_cli_dispatch(
     assert hw.main() == 0
     assert seen[hw.LINUX_STAGE]["env"][hw.LINUX_DTB_ENV] == str(dtb.resolve())
     assert seen_expect == ["present"]
+
+    # Use a temporary repo so local VCU118 build metadata cannot select a mode.
+    monkeypatch.setattr(hw, "source_driver_version", lambda repo: "1.0")
+    for options, expected in (
+        (["--board", "x3"], "present"),
+        (["--board", "x3", "--vlen", "0"], "absent"),
+        (["--board", "x3", "--linux-isa-expect", "absent"], "absent"),
+        (["--board", "vcu118"], "absent"),
+        (["--board", "vcu118", "--vector"], "present"),
+        (["--board", "vcu118", "--linux-isa-expect", "present"], "present"),
+    ):
+        seen_expect.clear()
+        monkeypatch.setattr(
+            hw.sys, "argv", ["runner", "--repo", str(tmp_path), *options, "linux_boot"]
+        )
+        assert hw.main() == 0, options
+        assert seen_expect == [expected], options
+
+    # Reject a scalar DTB before starting the default X3 probe.
+    dtb.write_bytes(
+        _build_fdt_with_cpu_isa("rv64imafdc", ("i", "m", "a", "f", "d", "c"))
+    )
+    seen_expect.clear()
+    monkeypatch.setattr(
+        hw.sys,
+        "argv",
+        ["runner", "--board", "x3", "--linux-dtb", str(dtb), "linux_boot"],
+    )
+    with pytest.raises(SystemExit) as stopped:
+        hw.main()
+    assert stopped.value.code == 2
+    assert "requires 'v'" in capsys.readouterr().err
+    assert not seen_expect
 
 
 def _build_fdt_with_cpu_isa(isa_str: str, ext_list: tuple[str, ...]) -> bytes:
@@ -6228,8 +6263,38 @@ def test_preflight_scalar_binary_scan_fails_closed_and_scopes_leaf_exception(
     assert hw.linux_root_preflight(root, REPO_ROOT, environment)
 
 
+def test_frost_isa_probe_dot4_encoding(tmp_path: Path) -> None:
+    """Check the signed, unmasked vdot4a.vv v24, v8, v16 at the SIGILL label."""
+    cross = "riscv64-linux-"
+    if not shutil.which(cross + "gcc"):
+        pytest.skip("requires the RISC-V Linux toolchain")
+    binary = tmp_path / "frost_isa_probe"
+    hw.subprocess.run(
+        [
+            cross + "gcc",
+            *hw.ROOT_PROGRAM_CFLAGS,
+            *hw.ROOT_PROGRAM_EXTRA_CFLAGS[binary.name],
+            "-Wall",
+            "-Werror",
+            "-o",
+            binary,
+            ISA_PROBE_SOURCE,
+            ISA_PROBE_ASM,
+        ],
+        check=True,
+        timeout=60,
+    )
+    hw._check_scalar_static_binary(cross, binary, binary.name)
+    code = hw.subprocess.check_output(
+        [cross + "objdump", "-d", "--disassemble=isa_probe_dot4_vdot4a_vv", binary],
+        text=True,
+        timeout=10,
+    )
+    assert re.search(r"<isa_probe_dot4_insn>:\s+[0-9a-f]+:\s+b2882c57\b", code), code
+
+
 def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
-    """Build frost_isa_probe's parser self-test natively and run it."""
+    """Build and run the parser and dot product verdict checks on the host."""
     assert ISA_PROBE_SOURCE.is_file() and ISA_PROBE_ASM.is_file()
     compiler = next(
         (hw.shutil.which(name) for name in ("cc", "gcc") if hw.shutil.which(name)), None
@@ -6263,6 +6328,7 @@ def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
         "sha256",
         "isa-parser",
         "dt-parser",
+        "dot4",
         "core-valid",
         "core-scalar",
         "core-owner",

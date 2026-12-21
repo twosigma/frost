@@ -16,6 +16,15 @@
 
 from typing import Any
 import cocotb
+from cocotb_tests.integration.memory_order import SPIN, word
+from cocotb_tests.integration.pbmt import (
+    FENCE_IORW,
+    S_PC,
+    enter_supervisor,
+    map_page,
+    put64,
+    retired_pcs,
+)
 from cocotb_tests.integration.test_coherent_cpu_faults import literal
 from cocotb_tests.integration.test_cpu_top import (
     System,
@@ -98,20 +107,9 @@ def atomic(funct5: int, rd: int, address_reg: int, value_reg: int = 0) -> int:
     )
 
 
-def _write_u64(memory: dict[int, int], address: int, value: int) -> None:
-    """Write one 64-bit little-endian word into byte-addressed backing memory."""
-    for byte_index in range(8):
-        memory[address + byte_index] = (value >> (8 * byte_index)) & 0xFF
-
-
-def _build_sv39_io_order_program(
-    *,
-    warm_ddr_store_hit: bool,
-    overlap_load: bool,
-) -> list[int]:
-    """Assemble M-mode Sv39+PBMTE setup plus S-mode cached/IO store-load test."""
-    t0, t1, t2 = 5, 6, 7
-    s0, s1, a0, a1, a2 = 8, 9, 10, 11, 12
+def _sv39_prologue() -> list[int]:
+    """Enable PBMTE and enter S mode with the root table at 0x80002000."""
+    t1, t2 = 6, 7
     prologue = [
         addi(t1, 0, 1),
         enc_i(62, t1, 1, t1),  # menvcfg.PBMTE (bit 62)
@@ -139,6 +137,105 @@ def _build_sv39_io_order_program(
             0x30200073,  # mret
         ]
     )
+    return prologue
+
+
+@cocotb.test()
+async def sv39_cached_alias_forward_and_disjoint_hit(dut: Any) -> None:
+    """Check forwarding across aliases and an immediate disjoint L0 hit."""
+    s = System(dut)
+    page = 0x80011000
+    root, middle, leaves = 0x80002000, 0x80003000, 0x80004000
+    put64(s.memory, root, (middle >> 2) | 1)
+    put64(s.memory, root + 8, (0x40000000 >> 2) | 0xC7)  # Device
+    put64(s.memory, middle, 0xCF)  # Identity map code
+    put64(s.memory, middle + 8, (leaves >> 2) | 1)
+    for slot in (1, 2):
+        put64(s.memory, leaves + 8 * slot, (page >> 2) | 0xC7)
+    put64(s.memory, page + 0x200, 0xBAD)
+    put64(s.memory, page + 0x240, 0x1234)
+    # An independent cold read holds retirement so the store remains in
+    # the SQ through both checks. Warm the translations and both L0 beats.
+    s.read_latency[page + 0x400] = 300
+    va1, va2, port, data, alias, other = 10, 11, 12, 13, 14, 15
+    s.program(
+        _sv39_prologue()
+        + [
+            enc_lui(va1, 0x201),
+            enc_lui(va2, 0x202),
+            enc_lui(port, 0x40000),
+            addi(data, 0, 0x5A),
+            load(5, va1, 0x200, 3),
+            load(6, va2, 0x240, 3),
+            # Serialize after both fills. A read fence would invalidate L0.
+            csr(0, 0, 0x100, 2),  # csrr x0, sstatus
+            load(7, va1, 0x400, 3),
+            store(data, va1, 0x200, 3),
+            load(alias, va2, 0x200, 3),
+            # Use the forwarded value to form the disjoint load address.
+            enc_r(0, alias, va2, 0, 16),
+            load(other, 16, 0x240 - 0x5A, 3),
+            *([addi(0, 0, 0)] * 8),
+            store(alias, port, 8, 3),
+            store(other, port, 16, 3),
+            enc_j(0, 0),
+        ]
+    )
+    await s.reset()
+    backend = dut.hart.cpu_inst.u_tomasulo
+    lq = backend.u_lq
+    probes, forwards, skips, hits = [], [], [], []
+    after_warmup = False
+
+    def observe() -> None:
+        nonlocal after_warmup
+        assert not dut.hart.cpu_inst.trap_taken.value
+        # The younger store may already occupy the SQ when the warmup
+        # loads issue. Start sampling at the independent miss.
+        if not after_warmup:
+            after_warmup = bool(lq.sq_check_payload_en.value) and (
+                int(lq.issue_mem_addr.value) == page + 0x400
+            )
+            return
+        if not backend.i_translation_active.value or backend.o_sq_empty.value:
+            return
+        if lq.sq_check_payload_en.value:
+            addr = int(lq.issue_mem_addr.value)
+            if addr == page + 0x200:
+                assert not lq.sq_exclude_hit.value
+            if addr == page + 0x240 and lq.sq_exclude_hit.value:
+                skips.append(s.cycle)
+        if int(lq.sq_check_addr_q.value) == page + 0x200:
+            if lq.o_sq_check_valid.value:
+                probes.append(s.cycle)
+            if lq.sq_do_forward.value:
+                forwards.append(s.cycle)
+        if int(lq.sq_check_addr_q.value) == page + 0x240 and lq.o_l0_hit.value:
+            hits.append(s.cycle)
+
+    s.before_edge = observe
+    assert await s.until_write(0x40000010) == 0x1234
+    assert [v for _, a, v in s.effects if a == 0x40000008] == [0x5A]
+    assert probes and forwards and probes[0] < forwards[0], (probes, forwards)
+    assert skips and hits == [skips[0] + 1], (skips, hits)
+    dut._log.info(
+        "Alias probe %s, forward %s, disjoint capture %s, hit %s",
+        probes,
+        forwards,
+        skips,
+        hits,
+    )
+
+
+def _build_sv39_io_order_program(
+    *,
+    warm_ddr_store_hit: bool,
+    overlap_load: bool,
+) -> list[int]:
+    """Assemble M-mode Sv39+PBMTE setup plus S-mode cached/IO store-load test."""
+    t0, t2 = 5, 7
+    s0, s1, a0, a1, a2 = 8, 9, 10, 11, 12
+    prologue = _sv39_prologue()
     body = [
         enc_lui(a0, 0x200),  # VA 0x0020_0000 -> PA 0x0002_0000 (PBMT=IO)
         enc_lui(a1, 0x201),
@@ -209,17 +306,17 @@ async def _run_svpbmt_io_store_load_order(
     # - 0x4000_0000..0x7FFF_FFFF: 1 GiB RWAD identity leaf for done reporting
     # - 0x0020_0000: 4 KiB supervisor RWAD PBMT=IO -> PA 0x0002_0000 (a0)
     # - 0x0020_1000: 4 KiB supervisor RWAD PBMT=0  -> PA 0x8001_1000 (a1)
-    _write_u64(s.memory, root_pt + 0, ((l1_pt >> 12) << 10) | 0x01)
-    _write_u64(s.memory, root_pt + 8, ((0x4000_0000 >> 12) << 10) | 0xC7)
-    _write_u64(s.memory, l1_pt + 0, ((0x0000_0000 >> 12) << 10) | 0xCF)
-    _write_u64(s.memory, l1_pt + 8, ((l0_pt >> 12) << 10) | 0x01)
-    _write_u64(s.memory, l0_pt + 0, (2 << 61) | ((io_pa >> 12) << 10) | 0xC7)
-    _write_u64(s.memory, l0_pt + 8, ((0x8001_1000 >> 12) << 10) | 0xC7)
-    _write_u64(s.memory, io_pa, io_old_low)
-    _write_u64(s.memory, io_pa + 8, io_old_high)
-    _write_u64(s.memory, io_pa + 0x100, 0x1111_2222_3333_4444)
-    _write_u64(s.memory, 0x8001_1700, 0x5555_6666_7777_8888)
-    _write_u64(s.memory, ddr_pa, 0x9999_AAAA_BBBB_CCCC)
+    put64(s.memory, root_pt + 0, ((l1_pt >> 12) << 10) | 0x01)
+    put64(s.memory, root_pt + 8, ((0x4000_0000 >> 12) << 10) | 0xC7)
+    put64(s.memory, l1_pt + 0, ((0x0000_0000 >> 12) << 10) | 0xCF)
+    put64(s.memory, l1_pt + 8, ((l0_pt >> 12) << 10) | 0x01)
+    put64(s.memory, l0_pt + 0, (2 << 61) | ((io_pa >> 12) << 10) | 0xC7)
+    put64(s.memory, l0_pt + 8, ((0x8001_1000 >> 12) << 10) | 0xC7)
+    put64(s.memory, io_pa, io_old_low)
+    put64(s.memory, io_pa + 8, io_old_high)
+    put64(s.memory, io_pa + 0x100, 0x1111_2222_3333_4444)
+    put64(s.memory, 0x8001_1700, 0x5555_6666_7777_8888)
+    put64(s.memory, ddr_pa, 0x9999_AAAA_BBBB_CCCC)
 
     await s.reset()
     hart = dut.hart
@@ -409,8 +506,7 @@ def _bram_mapping(s: System, pbmt: int) -> list[int]:
         (l1 + 8, (l0 >> 2) | 1),
         (l0, (pbmt << 61) | (0x18 << 10) | 0xC7),  # D, A, W, R, V
     ):
-        for offset, byte in enumerate(pte.to_bytes(8, "little")):
-            s.memory[addr + offset] = byte
+        put64(s.memory, addr, pte)
     return [
         *literal(11, 1 << 62),
         csr(0, 11, 0x30A),  # menvcfg.PBMTE
@@ -472,6 +568,67 @@ async def retired_pbmt_store_error(dut: Any, pbmt: int) -> None:
     assert [(pa, value) for _, pa, value in s.effects] == [(addr, 0x5A)]
     writes = [(pa, size) for _, kind, pa, size, *_ in s.transactions if kind == "write"]
     assert writes == [(addr, 2)]
+
+
+@cocotb.test()
+@cocotb.parametrize(attribute=["NC", "IO"], response=["SLVERR", "DECERR"])
+async def rejected_pbmt_store_is_reported(
+    dut: Any, attribute: str, response: str
+) -> None:
+    """Require a rejected S-mode SD to stop the hart before FENCE and LD retire."""
+    s = System(dut)
+    s.allow_fatal = True
+    pa, old, new = 0x20000, 0x39, 0x5A
+    map_page(s.memory, pa, attribute)
+    put64(s.memory, pa, old)
+    s.error_writes.add(pa)
+    s.error_status = {"SLVERR": 2, "DECERR": 3}[response]
+    s.program([addi(5, 0, new), *enter_supervisor()])
+    s.program([store(5, 10, 0, 3), FENCE_IORW, load(6, 10, 0, 3), SPIN], S_PC)
+    await s.reset()
+
+    adapter = dut.hart.uncached_adapter
+    buffered: list[int] = []
+    commits: list[tuple[int, int]] = []
+
+    def observe() -> None:
+        if commits:
+            assert not dut.o_debug_commit_valid.value
+        commits.extend((s.cycle, pc) for pc in retired_pcs(dut))
+        if adapter.i_write_enable.value and adapter.o_write_ready.value:
+            assert adapter.i_write_addr.value == pa
+            buffered.append(int(adapter.i_write_buffered.value))
+        if s.b and dut.o_axi_bready.value:
+            assert dut.i_axi_bresp.value == s.error_status
+        assert not adapter.o_write_done.value
+
+    s.before_edge = observe
+    for _ in range(4000):
+        await s.step()
+        if dut.o_fatal_error.value:
+            break
+    else:
+        raise AssertionError(f"No fatal stop after {response}: {commits=} {s.effects=}")
+
+    [(rejected, addr)] = s.completed_writes
+    assert addr == pa and dut.o_fatal_addr.value == pa
+    assert [pc for _, pc in commits] == [S_PC] and commits[0][0] < rejected
+    dut._log.info(
+        f"{attribute} SD PA={pa:#x} retired={commits[0][0]} {buffered=} "
+        f"{response}={rejected} fatal={s.cycle}"
+    )
+    for _ in range(200):
+        await s.step()
+        assert dut.o_fatal_error.value and dut.o_fatal_addr.value == pa
+        assert not dut.o_debug_commit_valid.value
+    assert buffered == [1]
+    assert [(a, v) for _, a, v in s.effects] == [(pa, new)]
+    assert s.write_masks == [0xFF] and word(s, pa) == old
+    assert [
+        (kind, addr, size)
+        for _, kind, addr, size, *_ in s.transactions
+        if kind == "write" or addr == pa
+    ] == [("write", pa, 3)]
 
 
 @cocotb.test()

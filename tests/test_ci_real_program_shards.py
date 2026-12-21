@@ -14,6 +14,7 @@
 
 """Keep every collected program and unit bench in one suitably sized CI shard."""
 
+import copy
 import json
 import re
 import subprocess
@@ -44,7 +45,6 @@ from ci_sim_plan import plan, registry_tests
 from ci_verilator import (
     FETCH_BRAM,
     HOSTED_SECONDS_FILE,
-    REAL_PROGRAM_PARALLEL_FACTOR,
     TOGGLE_BUDGET_FILE,
     UNIT_MEMORY_BUDGET_BYTES,
     UNIT_PARALLEL_FACTOR,
@@ -53,7 +53,11 @@ from ci_verilator import (
     job_matrix,
     toggle_job_minutes,
 )
-from real_program_limits import real_program_cycle_limit, real_program_runs
+from real_program_limits import (
+    REAL_PROGRAM_PARALLEL_FACTOR,
+    real_program_cycle_limit,
+    real_program_runs,
+)
 from rvv_ci import matrix
 from test_run_cocotb import (
     COREMARK_PRO_TESTS,
@@ -67,7 +71,7 @@ from test_run_cocotb import (
     UNIT_TESTS_IN_JOB_D,
     UNIT_TESTS_IN_JOB_E,
 )
-from vector_string_shards import STRING_CI_NAMES, STRING_SHARDS, STRING_SIM_THREADS
+from vector_string_shards import STRING_CI_NAMES, STRING_SHARDS
 
 
 VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
@@ -293,18 +297,25 @@ def test_string_correctness_runs_every_piece_at_every_width(
     expected = {
         part.test_name(width) for part in STRING_SHARDS for width in (128, 256, 512)
     }
+    assert len(expected) == 1338
+    assert len(STRING_CI_NAMES) == 15
     actual: Counter[str] = Counter()
     for shard in real_program_shards:
         if shard.name not in STRING_CI_NAMES:
             assert not (shard.cases & expected)
             continue
         assert shard.tier == "bram" and not shard.coverage
+        assert shard.workers == 4 and shard.timeout_minutes == 300
         assert shard.cases and shard.cases <= expected
         actual.update(shard.cases)
         overhead = budgets["job_overhead_seconds"]["bram"][shard.name]
         assert overhead == 600
-        allowance = sum(budgets["case_seconds"]["bram"][name] for name in shard.cases)
-        assert allowance + overhead < shard.timeout_minutes * 60 * 80 // 100
+        costs = [
+            Decimal(budgets["case_seconds"]["bram"][name])
+            * REAL_PROGRAM_PARALLEL_FACTOR
+            for name in shard.cases
+        ]
+        assert parallel_plan_seconds(costs, shard.workers) <= 9300
     assert actual == Counter(dict.fromkeys(expected, 1))
     for part in STRING_SHARDS:
         for width in (128, 256, 512):
@@ -313,7 +324,7 @@ def test_string_correctness_runs_every_piece_at_every_width(
             assert config.app_name == "vec_string_sweep" and config.include_in_pytest
             env = dict(config.extra_env)
             assert env["EXTRA_CFLAGS"] == part.cflags
-            assert env["FROST_VERILATOR_THREADS"] == str(STRING_SIM_THREADS)
+            assert env["FROST_VERILATOR_THREADS"] == "1"
             assert real_program_cycle_limit("vec_string_sweep", env) == part.max_cycles
             assert budgets["case_seconds"]["bram"][name] == part.allowance_seconds
 
@@ -455,6 +466,8 @@ def test_registered_programs_have_one_ci_shard(
         "cbo_zero_bench",
         "vec_arch_test_v128",
         "vec_arch_test_v256",
+        "vec_dot4_v256",
+        "vec_dot4_disabled_v256",
         # These two keys explicitly select their respective memory layouts.
         "cbo_zero_pages_board",
         "cbo_zero_pages_board_ddr",
@@ -911,6 +924,8 @@ def test_local_program_measurements_keep_allowance(budgets: dict[str, Any]) -> N
             measured_tiers.setdefault(program, set()).add(tier)
     for program in ("vec_csr_order_test_v256", "vec_alloc_fault_test_v256"):
         assert measured_tiers.get(program) == {"bram", "ddr"}, program
+    for program in ("vec_dot4_v256", "vec_dot4_disabled_v256"):
+        assert measured_tiers.get(program) == {"bram"}, program
 
 
 def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
@@ -929,6 +944,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests F",
         "Unit Tests G",
         "Unit Tests H",
+        "Unit Tests I",
     ]
     assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
     assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
@@ -1034,6 +1050,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests F",
         "Unit Tests G",
         "Unit Tests H",
+        "Unit Tests I",
     }
     for job in jobs:
         cases = [name for name, matches in selected.items() if matches == [job["name"]]]
@@ -1086,6 +1103,55 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         assert toggle_budgets[job["name"]]["observed_seconds"] == planned
 
 
+def test_control_hazard_storm_budget() -> None:
+    """Cover the slower startup mode and both cold memory peaks."""
+    case = "control_hazard_storm"
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    measurement = next(
+        record
+        for record in reversed(budgets["local_measurements"])
+        if case in record["measured_seconds"]
+    )
+    reserved = budgets["case_memory_peak_bytes"][case]
+    times = []
+    for mode in ("standard", "random_start"):
+        seconds = Decimal(str(measurement[f"{mode}_measured_seconds"][case]))
+        assert seconds > 0
+        times.append(seconds)
+        peak = measurement[f"{mode}_cgroup_memory_peak_bytes"][case]
+        assert 0 < peak <= reserved
+    assert budgets["case_seconds"][case] == ceil(Decimal("2.2") * max(times))
+
+
+def test_cached_store_vector_budget() -> None:
+    """Cover the cold run and reserve the worker pool for the vector build."""
+    case = "l0_cached_store_vector"
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    measurement = next(
+        record
+        for record in reversed(budgets["local_measurements"])
+        if case in record["measured_seconds"]
+    )
+    seconds = Decimal(str(measurement["measured_seconds"][case]))
+    assert seconds > 0
+    assert budgets["case_seconds"][case] >= ceil(Decimal("2.2") * seconds)
+    (row,) = (
+        row
+        for row in VERILATOR_MATRIX["include"]
+        if row["shard"]["name"] == "Unit Tests H"
+    )
+    nodes = {
+        name: f"tests/test_run_cocotb.py::TestUnitTests::test_unit[{name}]"
+        for name in registry_tests(row)
+    }
+    peaks = _cocotb_memory_peaks(list(nodes.values()))
+    reserved = peaks.pop(nodes[case])
+    assert reserved is not None
+    assert 0 < measurement["container_memory_peak_bytes"][case] <= reserved
+    for node, peak in peaks.items():
+        assert peak is not None and reserved + peak > UNIT_MEMORY_BUDGET_BYTES, node
+
+
 def test_physical_map_unit_allowances_cover_measured_time_and_memory() -> None:
     """Budget the PA56 and relocated-DDR benches from cold coverage runs."""
     cases = {"dmmu_pa56", "immu_pa56", "ptw_pa56", "ptw_relocated_ddr"}
@@ -1111,20 +1177,28 @@ def test_physical_map_unit_allowances_cover_measured_time_and_memory() -> None:
         assert peak is not None and 0 < observed_peak <= peak, case
 
 
-def test_directed_unit_regressions_keep_coverage_and_measured_allowances() -> None:
+@pytest.mark.parametrize(
+    "cases",
+    [
+        {
+            "cluster_alias_redirect",
+            "cluster_alias_two_fetch_progress",
+            "coherence_home_progress_cpu",
+            "cpu_top_memory_errors",
+            "memory_cdc_late_alias_core_reset",
+            "rs_reserve_one",
+            "tomasulo_issue_default",
+            "tomasulo_issue_split",
+            "uart_mmio_repro",
+            "uart_rx_backpressure",
+        },
+        {"dma_cdc_reset", "dma_cdc_reset_seeded"},
+    ],
+)
+def test_directed_unit_regressions_keep_coverage_and_measured_allowances(
+    cases: set[str],
+) -> None:
     """Keep the promoted benches in covered unit jobs and budget both build modes."""
-    cases = {
-        "cluster_alias_redirect",
-        "cluster_alias_two_fetch_progress",
-        "coherence_home_progress_cpu",
-        "cpu_top_memory_errors",
-        "memory_cdc_late_alias_core_reset",
-        "rs_reserve_one",
-        "tomasulo_issue_default",
-        "tomasulo_issue_split",
-        "uart_mmio_repro",
-        "uart_rx_backpressure",
-    }
     for toggle in (False, True):
         selected = Counter(
             case
@@ -1161,6 +1235,37 @@ def test_directed_unit_regressions_keep_coverage_and_measured_allowances() -> No
         for mode in ("coverage", "standard"):
             observed_peak = measurement[f"{mode}_peak_anon_bytes"][case]
             assert peak is not None and 0 < observed_peak <= peak, (mode, case)
+
+
+@pytest.mark.parametrize("case", ["coherent_zero_c0", "coherent_zero_c0_link1"])
+def test_c0_unit_allowance_matches_latest_measurements(case: str) -> None:
+    """Budget each four-way C0 bench from its latest run in both build modes."""
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    scaled_seconds = []
+    for mode, field in (
+        ("standard", "standard_measured_seconds"),
+        ("coverage", "measured_seconds"),
+    ):
+        measurement = next(
+            (
+                record
+                for record in reversed(budgets["local_measurements"])
+                if case in record.get(field, {})
+            ),
+            None,
+        )
+        assert measurement is not None, f"{case} is missing a {mode} measurement"
+        seconds = Decimal(str(measurement[field][case]))
+        multiplier = Decimal(str(measurement["allowance_multiplier"]))
+        assert seconds > 0, (case, mode, seconds)
+        assert multiplier >= Decimal("2.2"), (case, mode, multiplier)
+        scaled_seconds.append(multiplier * seconds)
+
+    expected = ceil(max(scaled_seconds))
+    allowance = budgets["case_seconds"][case]
+    assert allowance == expected, (
+        f"{case} has a {allowance}s allowance, expected {expected}s"
+    )
 
 
 def test_store_buffer_unit_configurations() -> None:
@@ -1285,3 +1390,180 @@ def test_real_program_boot_count() -> None:
             real_program_runs(count)
         with pytest.raises(ValueError, match="at least one boot"):
             real_program_runs(2, irq_cases=count)
+
+
+PROFILE_LIMITS = {
+    "rva23_u_exec": 500000,
+    "rva23_u_state": 600000,
+    "rva23_u_mem": 800000,
+    "rva23_u_edge": 1000000,
+    "parcel_publish_16_32": 650000,
+}
+RVA23_SHARD = "RVA23 privilege properties"
+CLI_BENCHES = ("rva23_parcel_edges", "rva23_alias_device")
+
+
+@pytest.mark.parametrize("key", PROFILE_LIMITS)
+def test_userspace_shard(
+    key: str,
+    program_nodes: dict[str, str],
+    real_program_shards: list[ProgramShard],
+    budgets: dict[str, Any],
+) -> None:
+    """Check ownership, clocks, reset count, shared model and measured headroom."""
+    assert (
+        program_nodes[key]
+        == f"tests/test_run_cocotb.py::TestRealPrograms::test_real_program[{key}]".casefold()
+    )
+    assert key not in UNIT_TESTS and "[vec_" not in program_nodes[key]
+    entry = TEST_REGISTRY[key]
+    assert (
+        entry.unit_shard is None
+        and not entry.nic_mac_clocks
+        and entry.rerun_after_reset
+    )
+    assert (
+        entry.verilator_extra_args
+        == TEST_REGISTRY["rva23_vm_test"].verilator_extra_args
+    )
+    assert entry.verilator_extra_args.count("--assert") == 1
+    assert dict(entry.extra_env) == {
+        "COCOTB_MAX_CYCLES": str(PROFILE_LIMITS[key]),
+        "FROST_RVA23_SUITE": key,
+    }
+    measurement = next(
+        (
+            run
+            for run in reversed(budgets["local_measurements"])
+            if run["program"] == key
+        ),
+        None,
+    )
+    assert measurement is not None, f"record local_measurements for {key}"
+    limit = real_program_cycle_limit(key, dict(entry.extra_env))
+    for tier in ("bram", "ddr"):
+        (shard,) = (
+            s for s in real_program_shards if s.tier == tier and key in s.selected
+        )
+        assert shard.name == "RVA23 privilege properties" and not shard.coverage
+        assert shard.workers == 4 and shard.timeout_minutes == 240
+        assert shard.cases == {"rva23_priv_test", "rva23_vm_test", *PROFILE_LIMITS}
+        assert entry.required_cases == ("test_real_program",)
+        assert limit == PROFILE_LIMITS[key]
+        assert budgets["shard_planned_seconds"][tier][shard.name] < 8000
+        seconds = measurement["measured_seconds"][tier]
+        assert 0 < measurement["build_allowance_seconds"] < seconds
+        if key == "rva23_u_exec":
+            assert 0 < measurement["clean_seconds"][tier] <= seconds
+            assert measurement["clean_peak_bytes"][tier] > 0
+        cycles = measurement["measured_cycles"][tier]
+        assert cycles > 0 and limit >= ceil(
+            measurement["allowance_multiplier"] * cycles
+        )
+
+
+def _owners(shards: list[ProgramShard], tier: str, key: str) -> list[str]:
+    """Name every job of one tier that executes ``key``."""
+    return sorted(s.name for s in shards if s.tier == tier and key in s.cases)
+
+
+@pytest.mark.parametrize("key", PROFILE_LIMITS)
+def test_profile_program_exclusion_and_inclusion_are_both_required(
+    key: str, program_nodes: dict[str, str]
+) -> None:
+    """A missing complement exclusion runs a program twice and a missing inclusion never."""
+    rows = copy.deepcopy(job_matrix(coverage_only=False)["include"])
+    for tier in ("bram", "ddr"):
+        assert _owners(_program_shards(rows, program_nodes), tier, key) == [RVA23_SHARD]
+    term = f"[{key}] or "
+    # Both tiers share one shard definition; edit each definition once.
+    complement = {
+        id(row["shard"]): row["shard"]
+        for row in rows
+        if row["shard"]["name"].endswith(f"{COMPLEMENT})")
+    }
+    assert complement
+    for shard in complement.values():
+        assert term in shard["pytest_filter"]
+        shard["pytest_filter"] = shard["pytest_filter"].replace(term, "")
+    for tier in ("bram", "ddr"):
+        assert _owners(_program_shards(rows, program_nodes), tier, key) == sorted(
+            [RVA23_SHARD, COMPLEMENT]
+        )
+    rows = copy.deepcopy(job_matrix(coverage_only=False)["include"])
+    profile = {
+        id(row["shard"]): row["shard"]
+        for row in rows
+        if row["shard"]["name"].endswith(f"{RVA23_SHARD})")
+    }
+    assert profile
+    for shard in profile.values():
+        assert f" or [{key}]" in shard["pytest_filter"]
+        shard["pytest_filter"] = shard["pytest_filter"].replace(f" or [{key}]", "")
+    # The complement still excludes the key, so no job would run it.
+    for tier in ("bram", "ddr"):
+        assert _owners(_program_shards(rows, program_nodes), tier, key) == []
+
+
+def test_rva23_plan_is_the_scheduler_bound_and_rejects_an_oversized_case(
+    budgets: dict[str, Any],
+) -> None:
+    """The recorded plan uses four workers and 1.15 scaling and has real headroom."""
+    key = "parcel_publish_16_32"
+    names = {"rva23_priv_test", "rva23_vm_test", *PROFILE_LIMITS}
+    limit = DEFAULT_TIMEOUT_MINUTES * 60 * 5 // 9
+
+    def planned(tier: str, costs: dict[str, int]) -> int:
+        scaled = [Decimal(c) * REAL_PROGRAM_PARALLEL_FACTOR for c in costs.values()]
+        overhead = budgets["job_overhead_seconds"][tier][RVA23_SHARD]
+        return overhead + int(parallel_plan_seconds(scaled, 4))
+
+    for tier in ("bram", "ddr"):
+        costs = {n: budgets["case_seconds"][tier][n] for n in sorted(names)}
+        assert len(costs) == 7
+        recorded = budgets["shard_planned_seconds"][tier][RVA23_SHARD]
+        assert planned(tier, costs) == recorded < limit
+        assert planned(tier, {**costs, key: 7000}) >= limit
+        shrunk = {n: c for n, c in costs.items() if n != key}
+        assert planned(tier, shrunk) < recorded
+
+
+@pytest.mark.parametrize("key", CLI_BENCHES)
+def test_cli_benches_are_never_collected_by_ordinary_ci(
+    key: str,
+    tmp_path: Path,
+    program_nodes: dict[str, str],
+    real_program_shards: list[ProgramShard],
+) -> None:
+    """A CLI bench has no ordinary node, app, unit assignment or shard, and one XML case."""
+    from test_run_cocotb import check_simulation_report
+
+    entry = TEST_REGISTRY[key]
+    assert not entry.include_in_pytest
+    assert entry.app_name is None and entry.unit_shard is None
+    assert entry.required_cases == (key,)
+    assert entry.python_test_module == f"cocotb_tests.integration.test_{key}"
+    assert key not in program_nodes and key not in REAL_PROGRAM_TESTS
+    assert key not in UNIT_TESTS and key not in UNIT_TEST_PARAMS
+    assert not any(key in s.selected for s in real_program_shards)
+    assert not any(f"[{key}]" in node for node in program_nodes.values())
+    path = tmp_path / "results.xml"
+    ok = f'<testcase name="{key}"/>'
+    path.write_text(f"<testsuite>{ok}</testsuite>")
+    check_simulation_report(path, entry.required_cases)
+    for body in (
+        "",
+        ok * 2,
+        ok + '<testcase name="extra"/>',
+        ok.replace("/>", "><skipped/></testcase>"),
+        ok.replace("/>", "><failure/></testcase>"),
+        '<testcase name="test_real_program"/>',
+    ):
+        path.write_text(f"<testsuite>{body}</testsuite>")
+        with pytest.raises(RuntimeError):
+            check_simulation_report(path, entry.required_cases)
+    # A skipped extra case is not an executed case, so the one required case still decides.
+    path.write_text(
+        f'<testsuite>{ok}<testcase name="extra"><skipped/></testcase></testsuite>'
+    )
+    check_simulation_report(path, entry.required_cases)

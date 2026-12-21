@@ -1,0 +1,38 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 8
+prove: aigsmt boolector
+cover: mode cover
+cover: depth 880
+cover: vcd_sim on
+multiclock on
+prove: timeout 300
+cover: timeout 120
+
+[engines]
+prove: abc pdr
+cover: btor btormc
+
+[script]
+prove: read_slang --top eth10g_stop_fault_formal --single-unit --no-synthesis-define -DFORMAL cdc_sync.sv eth10g_clock_watch.sv eth10g_rx_recovery.sv eth10g_tx_reconcile.sv eth10g_stop_fault_formal.sv
+cover: read_slang --top eth10g_stop_fault_formal --single-unit -GCOVER_MODE=1 --no-synthesis-define -DFORMAL cdc_sync.sv eth10g_clock_watch.sv eth10g_rx_recovery.sv eth10g_tx_reconcile.sv eth10g_stop_fault_formal.sv
+hierarchy -check -top eth10g_stop_fault_formal
+script free_undefined.ys
+prep -top eth10g_stop_fault_formal -flatten
+dffunmap w:gclk %co
+formalff -clk2ff w:gclk %co
+select -assert-count 15 t:$check r:FLAVOR=assert %i
+select -assert-count 3 t:$check r:FLAVOR=cover %i
+select -assert-none t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/lib/cdc/cdc_sync.sv
+../hw/rtl/net10g/eth10g_clock_watch.sv
+../hw/rtl/net10g/eth10g_rx_recovery.sv
+../hw/rtl/net10g/eth10g_tx_reconcile.sv
+eth10g_stop_fault_formal.sv
+free_undefined.ys

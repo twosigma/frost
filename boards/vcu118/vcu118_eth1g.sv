@@ -100,9 +100,18 @@ module vcu118_eth1g (
   // 1. Clause-22 MDIO Master & TI DP83867 Bootstrap Sequencer (i_clk_div4)
   // ---------------------------------------------------------------------------
   logic mdio_i_raw, mdio_o_w, mdio_t_w, phy_init_done_q;
+  // SW5 or loss of lock may start and finish with CPU/4 parked. Catch
+  // assertion even then and give the sequencer two reset edges on return.
+  logic management_reset;
+  cdc_reset_sync u_boot_reset (
+      .i_clk(i_clk_div4),
+      .i_arst(i_rst),
+      .o_rst(management_reset),
+      .o_rst_next()
+  );
   vcu118_phy_mdio u_mdio (
       .i_clk          (i_clk_div4),
-      .i_rst          (i_rst),
+      .i_rst          (management_reset),
       .o_phy_rst_n    (o_phy_rst_n),
       .o_phy_mdc      (o_phy_mdc),
       .o_mdio_o       (mdio_o_w),
@@ -123,7 +132,7 @@ module vcu118_eth1g (
   // ---------------------------------------------------------------------------
   // 2. Xilinx 1G/2.5G Ethernet PCS/PMA (SGMII over LVDS in Bank 64)
   // ---------------------------------------------------------------------------
-  logic clk125_out;
+  logic clk125_out, pma_loopback_125;
   logic rst_125_out;
   logic sgmii_clk_en_0;
   logic tx_locked, rx_locked;
@@ -205,13 +214,12 @@ module vcu118_eth1g (
       .status_vector_0       (status_vector_0),
       .reset                 (!phy_init_done_q || phy_reset_div4),
       .signal_detect_0       (1'b1),
-      .configuration_vector_0({1'b1, 2'b00, pma_loopback_div4, 1'b0})
+      .configuration_vector_0({1'b1, 2'b00, pma_loopback_125, 1'b0})
   );
 
   // ---------------------------------------------------------------------------
   // 3. NIC Interface Signals (clk125_out and status levels)
   // ---------------------------------------------------------------------------
-  logic pma_loopback_125;
   cdc_sync u_loop_125_sync (
       .i_clk  (clk125_out),
       .i_rst  (1'b0),

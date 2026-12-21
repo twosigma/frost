@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_dot_lane_cover]": {
+    "seconds": 7.211,
+    "source": "local-coverage-witnesses",
+    "memory_peak_bytes": 327102464,
+    "observations": [
+      {
+        "seconds": 6.127,
+        "source": "local-coverage-witnesses",
+        "peak_bytes": 330113024
+      }
+    ]
+  }
+}

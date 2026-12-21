@@ -1,0 +1,497 @@
+module h3_memory #(
+    parameter int unsigned V_BITS = 256,
+    parameter bit STRICT_NORMAL = 1'b0
+) (
+    input logic i_clk,
+    input logic i_rst,
+    input logic [$bits(riscv_pkg::interrupt_t)-1:0] i_interrupts,
+    input logic i_seip,
+    input logic i_msi_valid,
+    input logic i_msi_level,
+    input logic [10:0] i_msi_id,
+    input logic [63:0] i_mtime,
+    input logic i_imem_sync_done,
+    input logic i_dbg_haltreq,
+    input logic i_dbg_go,
+    input logic [31:0] i_dbg_go_addr,
+    input logic [63:0] i_dbg_data,
+    output logic o_dbg_data_we,
+    output logic [63:0] o_dbg_data_wdata,
+    output logic o_debug_mode,
+    output logic o_dbg_parked,
+    output logic o_dbg_cmd_err,
+    output logic o_dbg_go_taken,
+    output logic o_rst_done,
+    output logic o_commit_valid,
+    output logic [5:0] o_debug_irq_status,
+    output logic [riscv_pkg::XLEN-1:0] o_debug_commit_pc,
+    output logic [riscv_pkg::XLEN-1:0] o_debug_commit_2_pc,
+    output logic [1:0] o_debug_commit_valid,
+    input logic i_fatal_error,
+    input logic i_fatal_stop,
+    output logic o_cache_fatal,
+    output logic [riscv_pkg::PhysAddrBits-1:0] o_cache_fatal_addr,
+    output logic o_uncached_fatal,
+    output logic [riscv_pkg::PhysAddrBits-1:0] o_uncached_fatal_addr,
+    output logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_l1d_perf_events,
+    output logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_l1i_perf_events,
+    output logic o_l1i_fetch_miss_stall,
+    input logic [$bits(cache_perf_pkg::cache_perf_events_t)-1:0] i_cache_perf_events,
+    output logic o_coherent_d_valid,
+    input logic i_coherent_d_ready,
+    output logic [riscv_pkg::PhysAddrBits+311:0] o_coherent_d,
+    input logic i_coherent_p_valid,
+    output logic o_coherent_p_ready,
+    input logic [riscv_pkg::PhysAddrBits+29:0] i_coherent_p,
+    output logic o_coherent_r_valid,
+    input logic i_coherent_r_ready,
+    output logic [riscv_pkg::PhysAddrBits+274:0] o_coherent_r,
+    output logic o_coherent_w_valid,
+    input logic i_coherent_w_ready,
+    output logic [riscv_pkg::PhysAddrBits+259:0] o_coherent_w,
+    input logic i_coherent_wa_valid,
+    output logic o_coherent_wa_ready,
+    input logic [riscv_pkg::PhysAddrBits+10:0] i_coherent_wa,
+    input logic i_coherent_g_valid,
+    output logic o_coherent_g_ready,
+    input logic [riscv_pkg::PhysAddrBits+274:0] i_coherent_g,
+    output logic o_coherent_c_valid,
+    input logic i_coherent_c_ready,
+    output logic [riscv_pkg::PhysAddrBits+17:0] o_coherent_c,
+    input logic i_coherent_u_valid,
+    output logic o_coherent_u_ready,
+    input logic [riscv_pkg::PhysAddrBits+14:0] i_coherent_u,
+    output logic o_line_d_valid,
+    input logic i_line_d_ready,
+    output logic [riscv_pkg::PhysAddrBits+311:0] o_line_d,
+    input logic i_line_g_valid,
+    input logic [riscv_pkg::PhysAddrBits+274:0] i_line_g,
+    output logic o_line_c_valid,
+    input logic i_line_c_ready,
+    output logic [riscv_pkg::PhysAddrBits+17:0] o_line_c,
+    input logic i_line_u_valid,
+    input logic [riscv_pkg::PhysAddrBits+14:0] i_line_u,
+    output logic o_data_req_valid,
+    input logic i_data_req_ready,
+    output logic o_data_req_write,
+    output logic [riscv_pkg::PhysAddrBits-1:0] o_data_req_addr,
+    output logic [2:0] o_data_req_size,
+    output logic [3:0] o_data_req_cache,
+    output logic [2:0] o_data_req_prot,
+    output logic [64*8-1:0] o_data_req_wdata,
+    output logic [64-1:0] o_data_req_wstrb,
+    input logic i_data_resp_valid,
+    input logic [64*8-1:0] i_data_resp_data,
+    input logic [1:0] i_data_resp_status,
+    input logic i_data_resp_ok,
+    output logic o_fetch_req_valid,
+    input logic i_fetch_req_ready,
+    output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_req_addr,
+    output logic o_fetch_req_id,
+    input logic i_fetch_resp_valid,
+    input logic i_fetch_resp_id,
+    input logic [(STRICT_NORMAL ? 64 : 256)-1:0] i_fetch_resp_data,
+    input logic i_fetch_resp_error
+);
+
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_rst_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::interrupt_t)-1:0] i_interrupts_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_seip_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_msi_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_msi_level_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [10:0] i_msi_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] i_mtime_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_imem_sync_done_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_dbg_haltreq_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_dbg_go_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [31:0] i_dbg_go_addr_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] i_dbg_data_q;
+  logic o_dbg_data_we_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_dbg_data_we_q;
+  logic [63:0] o_dbg_data_wdata_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] o_dbg_data_wdata_q;
+  logic o_debug_mode_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_debug_mode_q;
+  logic o_dbg_parked_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_dbg_parked_q;
+  logic o_dbg_cmd_err_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_dbg_cmd_err_q;
+  logic o_dbg_go_taken_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_dbg_go_taken_q;
+  logic o_rst_done_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_rst_done_q;
+  logic o_commit_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_commit_valid_q;
+  logic [5:0] o_debug_irq_status_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [5:0] o_debug_irq_status_q;
+  logic [riscv_pkg::XLEN-1:0] o_debug_commit_pc_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] o_debug_commit_pc_q;
+  logic [riscv_pkg::XLEN-1:0] o_debug_commit_2_pc_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] o_debug_commit_2_pc_q;
+  logic [1:0] o_debug_commit_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_debug_commit_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fatal_error_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fatal_stop_q;
+  logic o_cache_fatal_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_cache_fatal_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] o_cache_fatal_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_cache_fatal_addr_q;
+  logic o_uncached_fatal_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uncached_fatal_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] o_uncached_fatal_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_uncached_fatal_addr_q;
+  cache_perf_pkg::cache_instance_perf_events_t o_l1d_perf_events_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_l1d_perf_events_q;
+  cache_perf_pkg::cache_instance_perf_events_t o_l1i_perf_events_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_l1i_perf_events_q;
+  logic o_l1i_fetch_miss_stall_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_l1i_fetch_miss_stall_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(cache_perf_pkg::cache_perf_events_t)-1:0] i_cache_perf_events_q;
+  logic o_coherent_d_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_d_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_d_ready_q;
+  logic [riscv_pkg::PhysAddrBits+311:0] o_coherent_d_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+311:0] o_coherent_d_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_p_valid_q;
+  logic o_coherent_p_ready_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_p_ready_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+29:0] i_coherent_p_q;
+  logic o_coherent_r_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_r_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_r_ready_q;
+  logic [riscv_pkg::PhysAddrBits+274:0] o_coherent_r_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+274:0] o_coherent_r_q;
+  logic o_coherent_w_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_w_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_w_ready_q;
+  logic [riscv_pkg::PhysAddrBits+259:0] o_coherent_w_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+259:0] o_coherent_w_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_wa_valid_q;
+  logic o_coherent_wa_ready_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_wa_ready_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+10:0] i_coherent_wa_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_g_valid_q;
+  logic o_coherent_g_ready_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_g_ready_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+274:0] i_coherent_g_q;
+  logic o_coherent_c_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_c_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_c_ready_q;
+  logic [riscv_pkg::PhysAddrBits+17:0] o_coherent_c_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+17:0] o_coherent_c_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_u_valid_q;
+  logic o_coherent_u_ready_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_u_ready_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+14:0] i_coherent_u_q;
+  logic o_line_d_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_line_d_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_line_d_ready_q;
+  logic [riscv_pkg::PhysAddrBits+311:0] o_line_d_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+311:0] o_line_d_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_line_g_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+274:0] i_line_g_q;
+  logic o_line_c_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_line_c_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_line_c_ready_q;
+  logic [riscv_pkg::PhysAddrBits+17:0] o_line_c_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+17:0] o_line_c_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_line_u_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+14:0] i_line_u_q;
+  logic o_data_req_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_data_req_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_data_req_ready_q;
+  logic o_data_req_write_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_data_req_write_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] o_data_req_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_data_req_addr_q;
+  logic [2:0] o_data_req_size_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [2:0] o_data_req_size_q;
+  logic [3:0] o_data_req_cache_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_data_req_cache_q;
+  logic [2:0] o_data_req_prot_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [2:0] o_data_req_prot_q;
+  logic [64*8-1:0] o_data_req_wdata_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [64*8-1:0] o_data_req_wdata_q;
+  logic [64-1:0] o_data_req_wstrb_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [64-1:0] o_data_req_wstrb_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_data_resp_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [64*8-1:0] i_data_resp_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_data_resp_status_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_data_resp_ok_q;
+  logic o_fetch_req_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_fetch_req_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_req_ready_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_req_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_req_addr_q;
+  logic o_fetch_req_id_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_fetch_req_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_resp_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_resp_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(STRICT_NORMAL ? 64 : 256)-1:0] i_fetch_resp_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_resp_error_q;
+
+  always_ff @(posedge i_clk) begin
+    i_rst_q <= i_rst;
+    i_interrupts_q <= i_interrupts;
+    i_seip_q <= i_seip;
+    i_msi_valid_q <= i_msi_valid;
+    i_msi_level_q <= i_msi_level;
+    i_msi_id_q <= i_msi_id;
+    i_mtime_q <= i_mtime;
+    i_imem_sync_done_q <= i_imem_sync_done;
+    i_dbg_haltreq_q <= i_dbg_haltreq;
+    i_dbg_go_q <= i_dbg_go;
+    i_dbg_go_addr_q <= i_dbg_go_addr;
+    i_dbg_data_q <= i_dbg_data;
+    o_dbg_data_we_q <= o_dbg_data_we_d;
+    o_dbg_data_wdata_q <= o_dbg_data_wdata_d;
+    o_debug_mode_q <= o_debug_mode_d;
+    o_dbg_parked_q <= o_dbg_parked_d;
+    o_dbg_cmd_err_q <= o_dbg_cmd_err_d;
+    o_dbg_go_taken_q <= o_dbg_go_taken_d;
+    o_rst_done_q <= o_rst_done_d;
+    o_commit_valid_q <= o_commit_valid_d;
+    o_debug_irq_status_q <= o_debug_irq_status_d;
+    o_debug_commit_pc_q <= o_debug_commit_pc_d;
+    o_debug_commit_2_pc_q <= o_debug_commit_2_pc_d;
+    o_debug_commit_valid_q <= o_debug_commit_valid_d;
+    i_fatal_error_q <= i_fatal_error;
+    i_fatal_stop_q <= i_fatal_stop;
+    o_cache_fatal_q <= o_cache_fatal_d;
+    o_cache_fatal_addr_q <= o_cache_fatal_addr_d;
+    o_uncached_fatal_q <= o_uncached_fatal_d;
+    o_uncached_fatal_addr_q <= o_uncached_fatal_addr_d;
+    o_l1d_perf_events_q <= o_l1d_perf_events_d;
+    o_l1i_perf_events_q <= o_l1i_perf_events_d;
+    o_l1i_fetch_miss_stall_q <= o_l1i_fetch_miss_stall_d;
+    i_cache_perf_events_q <= i_cache_perf_events;
+    o_coherent_d_valid_q <= o_coherent_d_valid_d;
+    i_coherent_d_ready_q <= i_coherent_d_ready;
+    o_coherent_d_q <= o_coherent_d_d;
+    i_coherent_p_valid_q <= i_coherent_p_valid;
+    o_coherent_p_ready_q <= o_coherent_p_ready_d;
+    i_coherent_p_q <= i_coherent_p;
+    o_coherent_r_valid_q <= o_coherent_r_valid_d;
+    i_coherent_r_ready_q <= i_coherent_r_ready;
+    o_coherent_r_q <= o_coherent_r_d;
+    o_coherent_w_valid_q <= o_coherent_w_valid_d;
+    i_coherent_w_ready_q <= i_coherent_w_ready;
+    o_coherent_w_q <= o_coherent_w_d;
+    i_coherent_wa_valid_q <= i_coherent_wa_valid;
+    o_coherent_wa_ready_q <= o_coherent_wa_ready_d;
+    i_coherent_wa_q <= i_coherent_wa;
+    i_coherent_g_valid_q <= i_coherent_g_valid;
+    o_coherent_g_ready_q <= o_coherent_g_ready_d;
+    i_coherent_g_q <= i_coherent_g;
+    o_coherent_c_valid_q <= o_coherent_c_valid_d;
+    i_coherent_c_ready_q <= i_coherent_c_ready;
+    o_coherent_c_q <= o_coherent_c_d;
+    i_coherent_u_valid_q <= i_coherent_u_valid;
+    o_coherent_u_ready_q <= o_coherent_u_ready_d;
+    i_coherent_u_q <= i_coherent_u;
+    o_line_d_valid_q <= o_line_d_valid_d;
+    i_line_d_ready_q <= i_line_d_ready;
+    o_line_d_q <= o_line_d_d;
+    i_line_g_valid_q <= i_line_g_valid;
+    i_line_g_q <= i_line_g;
+    o_line_c_valid_q <= o_line_c_valid_d;
+    i_line_c_ready_q <= i_line_c_ready;
+    o_line_c_q <= o_line_c_d;
+    i_line_u_valid_q <= i_line_u_valid;
+    i_line_u_q <= i_line_u;
+    o_data_req_valid_q <= o_data_req_valid_d;
+    i_data_req_ready_q <= i_data_req_ready;
+    o_data_req_write_q <= o_data_req_write_d;
+    o_data_req_addr_q <= o_data_req_addr_d;
+    o_data_req_size_q <= o_data_req_size_d;
+    o_data_req_cache_q <= o_data_req_cache_d;
+    o_data_req_prot_q <= o_data_req_prot_d;
+    o_data_req_wdata_q <= o_data_req_wdata_d;
+    o_data_req_wstrb_q <= o_data_req_wstrb_d;
+    i_data_resp_valid_q <= i_data_resp_valid;
+    i_data_resp_data_q <= i_data_resp_data;
+    i_data_resp_status_q <= i_data_resp_status;
+    i_data_resp_ok_q <= i_data_resp_ok;
+    o_fetch_req_valid_q <= o_fetch_req_valid_d;
+    i_fetch_req_ready_q <= i_fetch_req_ready;
+    o_fetch_req_addr_q <= o_fetch_req_addr_d;
+    o_fetch_req_id_q <= o_fetch_req_id_d;
+    i_fetch_resp_valid_q <= i_fetch_resp_valid;
+    i_fetch_resp_id_q <= i_fetch_resp_id;
+    i_fetch_resp_data_q <= i_fetch_resp_data;
+    i_fetch_resp_error_q <= i_fetch_resp_error;
+  end
+
+  assign o_dbg_data_we = o_dbg_data_we_q;
+  assign o_dbg_data_wdata = o_dbg_data_wdata_q;
+  assign o_debug_mode = o_debug_mode_q;
+  assign o_dbg_parked = o_dbg_parked_q;
+  assign o_dbg_cmd_err = o_dbg_cmd_err_q;
+  assign o_dbg_go_taken = o_dbg_go_taken_q;
+  assign o_rst_done = o_rst_done_q;
+  assign o_commit_valid = o_commit_valid_q;
+  assign o_debug_irq_status = o_debug_irq_status_q;
+  assign o_debug_commit_pc = o_debug_commit_pc_q;
+  assign o_debug_commit_2_pc = o_debug_commit_2_pc_q;
+  assign o_debug_commit_valid = o_debug_commit_valid_q;
+  assign o_cache_fatal = o_cache_fatal_q;
+  assign o_cache_fatal_addr = o_cache_fatal_addr_q;
+  assign o_uncached_fatal = o_uncached_fatal_q;
+  assign o_uncached_fatal_addr = o_uncached_fatal_addr_q;
+  assign o_l1d_perf_events = o_l1d_perf_events_q;
+  assign o_l1i_perf_events = o_l1i_perf_events_q;
+  assign o_l1i_fetch_miss_stall = o_l1i_fetch_miss_stall_q;
+  assign o_coherent_d_valid = o_coherent_d_valid_q;
+  assign o_coherent_d = o_coherent_d_q;
+  assign o_coherent_p_ready = o_coherent_p_ready_q;
+  assign o_coherent_r_valid = o_coherent_r_valid_q;
+  assign o_coherent_r = o_coherent_r_q;
+  assign o_coherent_w_valid = o_coherent_w_valid_q;
+  assign o_coherent_w = o_coherent_w_q;
+  assign o_coherent_wa_ready = o_coherent_wa_ready_q;
+  assign o_coherent_g_ready = o_coherent_g_ready_q;
+  assign o_coherent_c_valid = o_coherent_c_valid_q;
+  assign o_coherent_c = o_coherent_c_q;
+  assign o_coherent_u_ready = o_coherent_u_ready_q;
+  assign o_line_d_valid = o_line_d_valid_q;
+  assign o_line_d = o_line_d_q;
+  assign o_line_c_valid = o_line_c_valid_q;
+  assign o_line_c = o_line_c_q;
+  assign o_data_req_valid = o_data_req_valid_q;
+  assign o_data_req_write = o_data_req_write_q;
+  assign o_data_req_addr = o_data_req_addr_q;
+  assign o_data_req_size = o_data_req_size_q;
+  assign o_data_req_cache = o_data_req_cache_q;
+  assign o_data_req_prot = o_data_req_prot_q;
+  assign o_data_req_wdata = o_data_req_wdata_q;
+  assign o_data_req_wstrb = o_data_req_wstrb_q;
+  assign o_fetch_req_valid = o_fetch_req_valid_q;
+  assign o_fetch_req_addr = o_fetch_req_addr_q;
+  assign o_fetch_req_id = o_fetch_req_id_q;
+
+  frost_hart #(
+      .RESET_LEAVES(1'b1),
+      .RESET_ASYNC_SET(1'b0),
+      .CACHE_NORMAL_MEMORY(!STRICT_NORMAL),
+      .NORMAL_MEMORY_WRITER(1'b0),
+      .NORMAL_FETCH_LINES(256),
+      .ENABLE_CACHED_TIER(1),
+      .L0_CACHE_DEPTH(STRICT_NORMAL ? riscv_pkg::LqL0Depth : riscv_pkg::NormalLqL0Depth),
+      .EARLY_LOAD_WAKEUP(riscv_pkg::EarlyLoadWakeup),
+      .PREPARE_LOAD_WHILE_BUSY(riscv_pkg::PrepareLoadWhileBusy),
+      .LQ_PROBE_LAUNCH(1'b1),
+      .INT_RS_DEPTH(riscv_pkg::IntRsDepth),
+      .DECODED_QUEUE_DEPTH(riscv_pkg::DecodedQueueDepth),
+      .L1_CACHE_BYTES(131072),
+      .L1I_CACHE_BYTES(16384),
+      .L1D_WAYS(4),
+      .L1I_WAYS(4),
+      .L1D_NUM_MSHR(8),
+      .L2_CACHE_BYTES(2097152),
+      .L2_WAYS(4),
+      .SIM_FAST_MAINT(0),
+      .PERF_COUNTERS(0),
+      .VECTOR(1'b1),
+      .VLEN(V_BITS),
+      .VECTOR_ADVERTISE(1'b1),
+      .MISALIGNED_HW(1'b1),
+      .WITHDRAW_ABSORBED_W(1'b0),
+      .DATA_BYTES(64),
+      .DATA_PROT(3'b011),
+      .LINE_CLIENT_IDS(coherence_pkg::HartLineIds)
+  ) hart (
+      .i_clk(i_clk),
+      .i_rst(i_rst_q),
+      .i_boot_addr('0),
+      .i_interrupts(i_interrupts_q),
+      .i_seip(i_seip_q),
+      .i_msi_valid(i_msi_valid_q),
+      .i_msi_level(i_msi_level_q),
+      .i_msi_id(i_msi_id_q),
+      .i_mtime(i_mtime_q),
+      .i_disable_branch_prediction(1'b0),
+      .i_imem_sync_done(i_imem_sync_done_q),
+      .i_dbg_haltreq(i_dbg_haltreq_q),
+      .i_dbg_go(i_dbg_go_q),
+      .i_dbg_go_addr(i_dbg_go_addr_q),
+      .i_dbg_data(i_dbg_data_q),
+      .o_dbg_data_we(o_dbg_data_we_d),
+      .o_dbg_data_wdata(o_dbg_data_wdata_d),
+      .o_debug_mode(o_debug_mode_d),
+      .o_dbg_parked(o_dbg_parked_d),
+      .o_dbg_cmd_err(o_dbg_cmd_err_d),
+      .o_dbg_go_taken(o_dbg_go_taken_d),
+      .o_rst_done(o_rst_done_d),
+      .o_commit_valid(o_commit_valid_d),
+      .o_debug_irq_status(o_debug_irq_status_d),
+      .o_debug_commit_pc(o_debug_commit_pc_d),
+      .o_debug_commit_2_pc(o_debug_commit_2_pc_d),
+      .o_debug_commit_valid(o_debug_commit_valid_d),
+      .i_fatal_error(i_fatal_error_q),
+      .i_fatal_stop(i_fatal_stop_q),
+      .o_cache_fatal(o_cache_fatal_d),
+      .o_cache_fatal_addr(o_cache_fatal_addr_d),
+      .o_uncached_fatal(o_uncached_fatal_d),
+      .o_uncached_fatal_addr(o_uncached_fatal_addr_d),
+      .o_l1d_perf_events(o_l1d_perf_events_d),
+      .o_l1i_perf_events(o_l1i_perf_events_d),
+      .o_l1i_fetch_miss_stall(o_l1i_fetch_miss_stall_d),
+      .i_cache_perf_events(i_cache_perf_events_q),
+      .o_coherent_d_valid(o_coherent_d_valid_d),
+      .i_coherent_d_ready(i_coherent_d_ready_q),
+      .o_coherent_d(o_coherent_d_d),
+      .i_coherent_p_valid(i_coherent_p_valid_q),
+      .o_coherent_p_ready(o_coherent_p_ready_d),
+      .i_coherent_p(i_coherent_p_q),
+      .o_coherent_r_valid(o_coherent_r_valid_d),
+      .i_coherent_r_ready(i_coherent_r_ready_q),
+      .o_coherent_r(o_coherent_r_d),
+      .o_coherent_w_valid(o_coherent_w_valid_d),
+      .i_coherent_w_ready(i_coherent_w_ready_q),
+      .o_coherent_w(o_coherent_w_d),
+      .i_coherent_wa_valid(i_coherent_wa_valid_q),
+      .o_coherent_wa_ready(o_coherent_wa_ready_d),
+      .i_coherent_wa(i_coherent_wa_q),
+      .i_coherent_g_valid(i_coherent_g_valid_q),
+      .o_coherent_g_ready(o_coherent_g_ready_d),
+      .i_coherent_g(i_coherent_g_q),
+      .o_coherent_c_valid(o_coherent_c_valid_d),
+      .i_coherent_c_ready(i_coherent_c_ready_q),
+      .o_coherent_c(o_coherent_c_d),
+      .i_coherent_u_valid(i_coherent_u_valid_q),
+      .o_coherent_u_ready(o_coherent_u_ready_d),
+      .i_coherent_u(i_coherent_u_q),
+      .o_line_d_valid(o_line_d_valid_d),
+      .i_line_d_ready(i_line_d_ready_q),
+      .o_line_d(o_line_d_d),
+      .i_line_g_valid(i_line_g_valid_q),
+      .i_line_g(i_line_g_q),
+      .o_line_c_valid(o_line_c_valid_d),
+      .i_line_c_ready(i_line_c_ready_q),
+      .o_line_c(o_line_c_d),
+      .i_line_u_valid(i_line_u_valid_q),
+      .i_line_u(i_line_u_q),
+      .o_data_req_valid(o_data_req_valid_d),
+      .i_data_req_ready(i_data_req_ready_q),
+      .o_data_req_write(o_data_req_write_d),
+      .o_data_req_addr(o_data_req_addr_d),
+      .o_data_req_size(o_data_req_size_d),
+      .o_data_req_cache(o_data_req_cache_d),
+      .o_data_req_prot(o_data_req_prot_d),
+      .o_data_req_wdata(o_data_req_wdata_d),
+      .o_data_req_wstrb(o_data_req_wstrb_d),
+      .i_data_resp_valid(i_data_resp_valid_q),
+      .i_data_resp_data(i_data_resp_data_q),
+      .i_data_resp_status(i_data_resp_status_q),
+      .i_data_resp_ok(i_data_resp_ok_q),
+      .o_fetch_req_valid(o_fetch_req_valid_d),
+      .i_fetch_req_ready(i_fetch_req_ready_q),
+      .o_fetch_req_addr(o_fetch_req_addr_d),
+      .o_fetch_req_id(o_fetch_req_id_d),
+      .i_fetch_resp_valid(i_fetch_resp_valid_q),
+      .i_fetch_resp_id(i_fetch_resp_id_q),
+      .i_fetch_resp_data(i_fetch_resp_data_q),
+      .i_fetch_resp_error(i_fetch_resp_error_q)
+  );
+
+endmodule

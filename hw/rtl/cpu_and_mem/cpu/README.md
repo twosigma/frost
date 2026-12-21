@@ -232,9 +232,11 @@ sequential arm reaches a page's last word only from the word at offset
 `0xff4`. Reset loads the boot address's bit. The IMMU reads it in place of a test of the
 PC's offset bits for word 1's page, its faults and the split hint.
 
-The IMMU supplies the registered first-word fault and port-change bits to
-F0 in parallel with the translation tag comparison. Bare mode uses the
-live PMA check. F0 computes the sequential PC, both even predictor indices
+The IMMU uses PC bit 12 to select the registered first-word fault and
+port-change bits for F0 while it compares the full page tags. If both
+pages share that bit, a saved hit requires the primary verdicts to agree
+for the live window. Bare mode uses the live PMA check. F0 computes the
+sequential PC, both even predictor indices
 and the required window width before the tag match. A matching translation
 enables launch and request capture. A provider cannot publish an unresolved
 pair. A stalled entry uses the tag-qualified port change to release protection,
@@ -621,9 +623,10 @@ virtual page comparison finishes.
 The hart holds fetch on a change of word-0 owner or split state. On the
 following cycle a registered change involving a split suppresses any held
 reply and reloads both providers at the same PC. Only the full translation
-can authorize reads. A different Sv39 page drops translation validity,
-so even consecutive splits with the same owners pass through a single-owner
-selection. Bare fetch can split only at adjacent executable regions.
+can authorize reads. The IMMU prevents a direct change between split
+windows on different pages. Even two splits with the same owners pass
+through a single-owner selection. Bare fetch can split only at adjacent
+executable regions.
 For a split, the hart waits for both responses and
 selects the bytes, predecode sideband and access fault of each word from its
 owner. Word 0 supplies the virtual window tags. A translation fault needs
@@ -632,6 +635,10 @@ The real-memory RVFI fixture joins the low BRAM and cached responses the
 same way. The directed `hart_mixed_page_word1` and
 `presenter_mixed_page_word1` tests check both directions, including loops
 from a spanning branch at `…ffa` or a compressed branch at `…ffc` back to `…ff4`.
+For the compressed branch, the first fall-through at `…000` needs a new key.
+The next seven reuse that page. The port change still holds instruction
+delivery on every exit. If a speculative backedge reaches `…ffc` again,
+the final redirect to `…ffe` must capture the new starting parcel.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
 boundary (`FETCH_LINE_BYTES`). A provider may fill or prefetch only its
@@ -751,18 +758,39 @@ addresses of the window's two words, with a fault flag for each word. In Bare
 mode and in M-mode, word 0 takes the low `PhysAddrBits` bits of the PC. Word 1
 uses the next aligned word address, wrapping at that same width. Both addresses
 are available combinationally, and the Bare PMA checks use the full XLEN
-address. Under Sv39 the virtual page and privilege tag permit intra-page
-fetches to use the live offset without a bubble. A window crossing a 4 KiB
-boundary also requires an exact PC tag. A page or privilege change costs one
-capture cycle; a crossing can need another cycle for its next-page sample.
-An ITLB miss stalls IF until the walk returns. Each ITLB entry checks fetch
-permissions, PMA and the superpage successor before winner selection. The
+address.
+
+Under Sv39, `FETCH_PAGE_KEYS=2` keeps a primary window and a saved
+window. Both compare the full virtual page and share a privilege and ASID.
+A hit takes the live page offset without a bubble. A window crossing a
+4 KiB boundary also requires the exact starting PC, including the parcel
+offset. A miss takes one capture cycle and can need another for the next-page
+sample. An ITLB miss stalls IF until the walk returns.
+
+The primary tracks the walk. The three low virtual page bits select the
+address payload in parallel with the full tag checks. Two pages whose
+numbers differ by a multiple of eight share a bank. Capturing either one
+replaces the other, even if the displaced page was used last. Otherwise
+the most recently used window survives a miss to a third page.
+Recapturing a crossing replaces the key for its own page. The saved
+window holds the joined physical pages and both fault verdicts. Refused
+walks stay on the primary and fault memo paths. `FETCH_PAGE_KEYS=1` keeps
+just the primary.
+
+A privilege change, deactivation, full flush or translation invalidation
+discards both old results. This includes every satp access and all
+SFENCE.VMA and SINVAL.VMA filters. The ITLB still applies the requested
+ASID, global and address filters. SUM and MXR affect data accesses only.
+Fetch requires execute permission and a matching U bit.
+
+Each ITLB entry checks fetch permissions, PMA and the superpage successor
+before winner selection. The
 instruction-side instance disables unused data permission and PMA verdicts.
 Walk responses supply a separate successor candidate. A window within one page
 uses word 0's physical page and faults for both words.
 The word-1 address uses the sampled next-page VA on a fault from the separate
-page lookup. A captured selector chooses that address. A crossing window's
-word-1 page is captured as the hit's stored PPN bits and its superpage size,
+page lookup. A captured selector chooses that address. The primary
+window's word-1 page is captured as the hit's stored PPN bits and its superpage size,
 and the sampled next-page VA supplies a superpage's low page bits when the
 address is read. The first-word fault is the last verdict the ITLB settles, so
 the registers that take it on a capture (word 1's fault and its cause, the
@@ -944,16 +972,28 @@ NC memory reads can issue immediately and replay on return from a trap or
 debug halt. Both scalar queues hold NC/IO accesses behind every older live vector memory
 owner, including a cached backing range with a different PPN. Younger vector
 entries do not hold an older scalar access.
-Alias stores retire after their bus response; NC/IO low-BRAM stores
-are buffered and can retire before their response. Device registers retain
-the full device mechanism regardless of PBMT. soc_top sends an
-alias access as one single-beat transfer of the real DDR address through the
-coherent DMA port, so the home probes the L1D and merges dirty data first:
-the transfer observes the cacheable copy of the same frame. Switching
+
+Store completion depends on the physical region. DDR alias stores wait for
+the bus response. With `CACHE_NORMAL_MEMORY` enabled, plain scalar NC and IO
+stores to write-through BRAM can retire before the response. A late SLVERR
+or DECERR stops the hart with a sticky fatal error at the physical address.
+The adapter retains the write and a following fence cannot retire. Stores to
+the debug pages and physical devices remain precise regardless of PBMT.
+
+Each DDR alias access bypasses the hart's private data caches. The SoC sends
+a single AXI beat at the real DDR address and original access size through
+the coherent DMA port. The home probes L1D and merges dirty data.
+The bridge translates `AxCACHE=0000` into the `non_alloc` placement hint.
+A streaming miss installs the line in L2 way 0
+unless a new hit pins that way in the same set and a retry uses normal
+replacement. A hit can use any resident way. Two loads separated by
+`fence iorw, iorw` each reach the home, but only the first needs an external
+DDR read if it fills a cold line that stays resident. Switching
 between cacheable and uncached views requires the Svpbmt sequence
 `fence iorw, iorw; cbo.flush; fence iorw, iorw`, with the flush naming that
-location. The
-walk response carries the field (`ptw_resp_t.pbmt`); the second-level TLB
+location.
+
+The walk response carries the field (`ptw_resp_t.pbmt`). The second-level TLB
 (4 KiB array and superpage array), the DTLB and the ITLB store it and return
 it on a hit. Over low BRAM, which has no alias, the DTLB's per-entry checks
 and the walk-response checks apply the field: the page is MMIO and refuses
@@ -1890,9 +1930,17 @@ captures both source halves before writing either destination register.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
 physical one. Every write port has its own storage copy for every read port,
-and a live-value table records per byte which port wrote it last; reads are
-registered and see the file before that edge's writes, and when two ports write
-one byte together the higher-numbered port wins.
+and a live-value table records the last writer of each byte. Reads are
+registered and see the file before that edge's writes. When two ports write
+one byte together the higher-numbered port wins. Ports reading the same
+entry on one edge use the lowest numbered reader's copy, so even unwritten
+bytes agree. If the number of writers is not a power of two, unused table
+codes on unwritten bytes select writer 0.
+
+The engine uses ports 0 and 1 for `vs2` and `vs1`, port 2 for
+the old destination and port 3 for `v0`. These four responses pass through
+one more register before execution. [Port 4](vector/README.md#vector-register-file-read-port-4)
+serves store gather, head memory operations, scalar moves and mask reductions.
 
 `vec_fma` is the vector unit's fused multiply-add for one IEEE 754 format,
 chosen by its exponent and fraction widths (FP16, FP32 or FP64). It computes
@@ -1949,6 +1997,9 @@ through `vmxnor.mm` and their `vmmv`, `vmclr`, `vmset` and `vmnot` aliases) on
 64 packed mask bits per beat, and executes one element at a time for divide,
 carry and borrow, extension, fixed point,
 the mask scans (`vmsbf`, `vmsif`, `vmsof`, `viota` and `vid`) and permutations.
+When both mask sources name one register, the packed logic uses the
+`vs2` snapshot for both operands. This makes `vmset` and `vmclr` independent
+of the initial contents of the register file's read-port copies.
 The VLEN-128 `vec_int_exec_mask` formal target compares the packed mask path
 with per-bit truth tables, checking restart and tail preservation, empty
 bodies and source/destination overlap; its covers require every logical

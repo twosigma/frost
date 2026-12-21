@@ -1,0 +1,5 @@
+{
+  "local-fetch-owner-hold": {
+    "description": "Successful pinned-container pytest JUnit testcase wall seconds, rounded upward to hundredths, for the fetch owner hold proof added with the two-key instruction-MMU tier and ownership fixes (four build jobs, shared host)."
+  }
+}

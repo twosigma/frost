@@ -22,8 +22,8 @@ read -sv -D SYNTHESIS coherence_seat_select.sv coherence_work_select.sv coherenc
 xilinx: read_verilog -formal +/xilinx/cells_sim.v
 xilinx: read -formal -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D HOME_SEAT_NEXT_LOCAL_PROOF coherence_home.sv
 ~xilinx: read -formal -sv -D SYNTHESIS -D HOME_SEAT_NEXT_LOCAL_PROOF coherence_home.sv
-small: chparam -set CACHE_BYTES 128 -set WAYS 1 -set ULTRA 0 -set COMPLETIONS 2 -set RESULTS 2 -set FILLS 2 -set PREFETCH_SLOTS 0 coherence_home
-four: chparam -set CACHE_BYTES 1024 -set WAYS 4 -set ULTRA 1 -set COMPLETIONS 4 -set RESULTS 3 -set FILLS 3 -set PREFETCH_RESERVE 1 -set PREFETCH_SLOTS 0 coherence_home
+small: chparam -set CACHE_BYTES 128 -set WAYS 1 -set ULTRA 0 -set COMPLETIONS 2 -set RESULTS 2 -set FILLS 2 -set PREFETCH_SLOTS 0 -set NUM_WB 2 coherence_home
+four: chparam -set CACHE_BYTES 1024 -set WAYS 4 -set ULTRA 1 -set COMPLETIONS 4 -set RESULTS 3 -set FILLS 3 -set PREFETCH_RESERVE 1 -set PREFETCH_SLOTS 0 -set NUM_WB 2 coherence_home
 hierarchy -top coherence_home
 script free_undefined.ys
 prep -top coherence_home

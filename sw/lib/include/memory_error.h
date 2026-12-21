@@ -26,7 +26,9 @@
  * Writing ones clears STATUS bits. The interrupt (APLIC source 5) is STATUS & IRQ_EN. STATUS also
  * flags a new CE_ADDR or UE_ADDR, so software can tell a report with an address from one without.
  *
- * Counts start at reset. CE_ADDR and UE_ADDR hold the physical address of
+ * Counts start at consumer reset and may include held reports. X3 retains
+ * its CE baseline across a reboot. A failed poll can report fields without
+ * advancing ECC_POLLS. CE_ADDR and UE_ADDR hold the physical address of
  * the 64-byte line of the latest report of each kind that had one. On the X3
  * the controller captures one corrected-error address per poll interval and
  * one uncorrectable-error address until its UE status is cleared over JTAG,
@@ -39,7 +41,7 @@
  * ECC_POLLS stops advancing when the reader stops.
  *
  * The reader reports a UE when a poll finds the bit set after a clear
- * sample (assumed clear at reset). The reader leaves the bit set. If a poll
+ * sample (assumed clear on each boot). The reader leaves the bit set. If a poll
  * saw it set and a JTAG clear and a new UE occur before the next poll,
  * the next poll still sees a set bit and reports no new UE.
  */

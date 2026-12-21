@@ -63,10 +63,8 @@ def test_every_formal_task_has_a_key() -> None:
     }
     assert set(registry.tasks) == expected
     assert set(registry.define_inputs) == {
-        f"{task.target}:{task.task}" for task in registry.tasks.values()
-    } | {
         f"{target.name}:{task}"
-        for target in test_run_formal.LOCAL_FORMAL_TARGETS
+        for target in test_run_formal.all_formal_targets()
         for task in target.tasks
     }
     cache = ci_reuse.FileCache()
@@ -546,6 +544,7 @@ def synthesis_key(
         "timeout",
         "tools",
         "runner",
+        "wrapper",
         "conftest",
         "template_include_shadow",
         "indirect_memory_name",
@@ -595,6 +594,9 @@ def test_synthesis_key_changes_with_each_input(tmp_path: Path, change: str) -> N
             "    def check_for_errors(\n",
             "    # x\n    def check_for_errors(\n",
         )
+    elif change == "wrapper":
+        (root / "scripts").mkdir()
+        (root / "scripts/frost.py").write_text("# wrapper\n")
     else:
         with open(root / "tests/conftest.py", "a") as stream:
             stream.write("# x\n")
@@ -711,6 +713,8 @@ def test_decision_reuses_only_valid_markers(
         ("25", "15", "prove"),  # a count that went back
         ("25", "23", "prove"),  # a count that went back within a block
         ("0", "0", "prove"),  # a count of 0 reuses nothing
+        ("0", "1", "reuse"),  # the first run saved a fresh pass
+        ("0", "1@2", "prove"),  # only the same lifetime can use it
         ("3", "0", "prove"),
         ("20", "20", "prove"),  # a rerun of a block's first run
         ("12", "15@2", "prove"),  # a count that started again, at run 2
@@ -812,9 +816,24 @@ def report_statuses(path: Path) -> list[str]:
     return [json.loads(line)["status"] for line in path.read_text().splitlines()]
 
 
-def test_formal_hook_marks_passes_and_skips_them(formal_env: dict[str, Any]) -> None:
-    """A pass writes a marker; the next run skips; a failure writes none."""
+def set_simulation_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Vary simulator inputs between writing a marker and checking it for reuse."""
+    monkeypatch.setenv("FROST_VERILATOR_ASSERT", "0")
+    monkeypatch.setenv("FROST_RANDOM_START", "1")
+    monkeypatch.setenv("FROST_RANDOM_START_SEED", "another-run")
+    monkeypatch.setenv("FROST_RANDOM_START_VERILATOR_SEED", "17")
+    monkeypatch.setenv("VERILATOR_NUMA_STRATEGY", "default")
+    monkeypatch.setenv("ASSERTIONS", "0")
+    monkeypatch.setenv("CXX_OPT_FAST", "-O2")
+    monkeypatch.setenv("OPT_FAST", "-O2")
+
+
+def test_formal_hook_marks_passes_and_skips_them(
+    formal_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A formal pass survives simulator setting changes. Failures write no marker."""
     assert run_formal_test("trap_unit_bmc") == "passed"
+    set_simulation_environment(monkeypatch)
     assert run_formal_test("trap_unit_bmc") == "skipped"
     assert formal_env["calls"] == 1
     formal_env["returncode"] = 1
@@ -938,7 +957,7 @@ def test_formal_hook_off_without_marker_directory(
 def test_synthesis_hook_marks_passes_and_skips_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A synthesis pass writes a marker and the next run skips Yosys."""
+    """Reuse depends on synthesis parameters and timeout, independent of simulation."""
     monkeypatch.setattr(test_run_yosys.YosysRunner, "setup_sw_mem", lambda self: None)
     monkeypatch.setattr(
         test_run_yosys.YosysRunner,
@@ -957,6 +976,8 @@ def test_synthesis_hook_marks_passes_and_skips_them(
     monkeypatch.setattr(subprocess, "run", yosys)
     monkeypatch.setenv("FROST_REUSE_DIR", str(tmp_path))
     monkeypatch.setenv("FROST_REUSE_TOOLS_ID", TOOLS)
+    monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "30")
+    monkeypatch.setenv("FROST_YOSYS_GENERIC_TIMEOUT_SEC", "900")
     monkeypatch.delenv("FROST_REUSE_FORCE", raising=False)
     monkeypatch.delenv("FROST_REUSE_MAIN_RUN", raising=False)
     monkeypatch.delenv("FROST_REUSE_MAIN_LIFETIME", raising=False)
@@ -985,8 +1006,13 @@ def test_synthesis_hook_marks_passes_and_skips_them(
     monkeypatch.setenv("FROST_REUSE_DIR", str(tmp_path))
     result["complete"] = True
     assert run() == "passed"
+    set_simulation_environment(monkeypatch)
     assert run() == "skipped"
     assert calls["yosys"] == 4
+    monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "36")
+    assert run() == "passed"
+    monkeypatch.setenv("FROST_YOSYS_GENERIC_TIMEOUT_SEC", "901")
+    assert run() == "passed"
     # A forced run that fails drops the marker and says so.
     monkeypatch.setenv("FROST_REUSE_FORCE", "true")
     result["returncode"] = 1
@@ -1002,7 +1028,7 @@ def test_synthesis_hook_marks_passes_and_skips_them(
 
 
 def test_linux_cache_excludes_firmware_outputs() -> None:
-    """Linux cache restore keys can reuse downloads and ccache, never firmware."""
+    """Cache downloads and package objects by build inputs, never firmware."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     steps = workflow["jobs"]["build-frost-linux-mmu"]["steps"]
     caches = [
@@ -1015,6 +1041,15 @@ def test_linux_cache_excludes_firmware_outputs() -> None:
         "linux/ccache",
         "linux/debian-kernel/dl",
     }
+    ccache = next(cache for cache in caches if cache["path"] == "linux/ccache")
+    revision = next(step for step in steps if step.get("id") == "br2-key")
+    assert "HEAD:linux/buildroot" in revision["run"]
+    prefix = "br2-ccache-mmu-${{ steps.br2-key.outputs.revision }}-"
+    assert (
+        ccache["key"]
+        == prefix + "${{ hashFiles('Dockerfile', 'linux/buildroot-external/**') }}"
+    )
+    assert ccache["restore-keys"].splitlines() == [prefix, "br2-ccache-mmu-"]
 
 
 def test_collection_output_is_checked() -> None:
@@ -1109,6 +1144,7 @@ def test_plan_skips_the_image_only_when_every_task_is_reusable(
     store.record_pass(tasks[0], formal_key(root, tasks[0]), {})
     assert plan(root, markers) == "need_image=true"  # one marker missing
     store.record_pass(tasks[1], formal_key(root, tasks[1]), {})
+    set_simulation_environment(monkeypatch)
     assert plan(root, markers) == "need_image=false"
     selection = markers / ci_reuse.RECORD_NAME
     valid = json.loads(selection.read_text())
@@ -1223,12 +1259,11 @@ def test_reuse_off_when_the_count_could_not_be_kept(
     """
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
-    assert "steps.count.outcome" in jobs["gate"]["outputs"]["reuse"]
-    assert (
-        "steps.restore-count.outputs.cache-matched-key"
-        in (jobs["gate"]["outputs"]["reuse"])
-    )
-    assert "steps.check-count.outputs.cache-hit" in jobs["gate"]["outputs"]["reuse"]
+    reuse = jobs["gate"]["outputs"]["reuse"]
+    assert "steps.restore-count.outcome == 'success'" in reuse
+    assert "cache-matched-key" not in reuse  # A successful cold lookup can save passes.
+    assert "steps.count.outcome == 'success'" in reuse
+    assert "steps.check-count.outputs.cache-hit == 'true'" in reuse
     for name in ("test-formal", "test-synthesis", "test-pa-synthesis-width"):
         assert (
             "needs.gate.outputs.reuse == 'true'" in jobs[name]["env"]["FROST_REUSE_DIR"]

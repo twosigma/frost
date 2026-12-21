@@ -50,6 +50,7 @@ from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     VCU118_DEFAULT_VECTOR_VLEN,
+    Vcu118Target,
     read_vcu118_bitstream_metadata,
 )
 from riscv_toolchain import default_riscv_prefix  # noqa: E402
@@ -1294,7 +1295,9 @@ def main() -> None:
     build_mode.add_argument(
         "--build-only",
         action="store_true",
-        help="Compile and validate images, without starting Vivado or accessing JTAG",
+        help="Compile and validate images without JTAG. For VCU118 use "
+        "--target-exact and the same server to read a specific programmed profile. "
+        "Otherwise use the offline record or default work image.",
     )
     build_mode.add_argument(
         "--skip-build",
@@ -1396,7 +1399,8 @@ def main() -> None:
             "Vector length in bits (128, 256, or 512; or 0 for scalar "
             "vec_state_test) for vector-width applications, and for linux_boot "
             "on a vcu118 --vector build made with build.py --vlen "
-            "(default: match the selected board's RTL)"
+            "(default: use the selected VCU118 target's recorded width when "
+            "available, otherwise the RTL default)"
         ),
     )
     parser.add_argument(
@@ -1541,11 +1545,34 @@ def main() -> None:
             f"CoreMark-PRO hardware flow: {coremark_pro_error}."
         )
 
-    vcu118_meta: dict[str, Any] | None = None
-    if args.board == "vcu118":
-        try:
+    def choose_target() -> str:
+        selected = select_target(
+            args.vivado_path,
+            args.remote_host,
+            target_pattern=args.target,
+            board=args.board,
+            **target_options,
+        )
+        if not selected:
+            parser.error("a hardware target is required")
+        return selected
+
+    def read_profile(target: str | None) -> dict[str, Any] | None:
+        if target is None:
             vcu118_meta = read_vcu118_bitstream_metadata(PROJECT_ROOT)
-        except ValueError as error:
+            return vcu118_meta
+        return Vcu118Target(
+            PROJECT_ROOT,
+            target,
+            remote_host=args.remote_host,
+            hw_server_url=args.hw_server_url,
+        ).read()
+
+    def check_vcu118_image(target: str | None) -> int | None:
+        """Check the selected image profile and return its vector width."""
+        try:
+            vcu118_meta = read_profile(target)
+        except (OSError, ValueError) as error:
             parser.error(str(error))
         if vcu118_meta is not None:
             if vcu118_meta["vector"]:
@@ -1554,21 +1581,29 @@ def main() -> None:
                         f"recorded VCU118 bitstream is a vector build "
                         f"(VLEN={vcu118_meta['vlen']}); pass --vector instead of --no-vector"
                     )
-                if args.vector is None and args.software_app is not None:
+                if args.vector is None:
                     parser.error(
                         f"recorded VCU118 bitstream is a vector build "
                         f"(VLEN={vcu118_meta['vlen']}); pass --vector"
                     )
+                return int(vcu118_meta["vlen"])
             elif args.vector is True:
                 parser.error(
                     "recorded VCU118 bitstream is scalar (not built with --vector)"
                 )
+            elif args.vlen and args.software_app in VEC_VLEN_APPS:
+                parser.error("recorded scalar VCU118 image requires --vlen 0")
+        return None
 
-    meta_vlen: int | None = (
-        int(vcu118_meta["vlen"])
-        if (vcu118_meta is not None and vcu118_meta["vector"])
-        else None
-    )
+    # Only a vector build needs the selected cable's width to resolve options.
+    # An exact name also permits a target-specific offline build.
+    selected_target = None
+    meta_vlen = None
+    if args.board == "vcu118" and args.build_only:
+        meta_vlen = check_vcu118_image(args.target_exact)
+    elif vcu118_vector:
+        selected_target = choose_target()
+        meta_vlen = check_vcu118_image(selected_target)
 
     # The firmware payloads use the recorded vector length in their device tree.
     linux_vlen: int | None = None
@@ -1730,6 +1765,13 @@ def main() -> None:
         if not args.skip_build:
             _linux_boot_preflight()
 
+    # Scalar prebuilt checks can complete before discovery.
+    if args.board == "vcu118" and not (
+        vcu118_vector or args.build_only or args.skip_build
+    ):
+        selected_target = choose_target()
+        check_vcu118_image(selected_target)
+
     # Compile before loading so both images match the selected board.
     if not args.skip_build:
         print(f"Compiling {args.software_app} for {args.board} ({clock_freq} Hz)...")
@@ -1856,14 +1898,10 @@ def main() -> None:
         print("FROST_BUILD_COMPLETE")
         return
 
-    # Build and validate before discovery can acquire the cable.
-    selected_target = select_target(
-        args.vivado_path,
-        args.remote_host,
-        target_pattern=args.target,
-        board=args.board,
-        **target_options,
-    )
+    if selected_target is None:
+        selected_target = choose_target()
+        if args.board == "vcu118":
+            check_vcu118_image(selected_target)
 
     # Vivado options must precede -tclargs or Tcl receives them as arguments.
     vivado_command = [

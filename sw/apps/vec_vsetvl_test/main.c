@@ -251,14 +251,26 @@ int main(void)
     check_state("vsetvl from Clean", initial, 3, 0x010);
 
     /* Every vsew/vlmul/vta/vma value, then reserved high bits. */
-    unsigned long checked = 0;
+    unsigned long checked = 0, grants = 0;
     for (unsigned long vt = 0; vt < 0x100; vt++) {
         unsigned long vlmax = ref_vlmax(vt);
-        const unsigned long avls[] = {
-            0, 1, 3, vlmax ? vlmax - 1 : 2, vlmax, vlmax + 1, vlmax * 2 + 5, ~0ul};
-        for (unsigned i = 0; i < sizeof(avls) / sizeof(avls[0]); i++) {
+        const unsigned long avls[] = {0,
+                                      1,
+                                      3,
+                                      vlmax ? vlmax - 1 : 2,
+                                      vlmax,
+                                      vlmax + 1,
+                                      vlmax * 2 + 5,
+                                      ~0ul,
+                                      vlmax ? vlmax * 2 - 1 : 0,
+                                      vlmax * 2};
+        /* Preserve the previous reserved and alternate-width sweeps. */
+        unsigned count = g_vlen == 256 && vlmax ? 10 : 8;
+        for (unsigned i = 0; i < count; i++) {
             write_vstart(1);
             unsigned long rd = do_vsetvl(avls[i], vt);
+            if (g_vlen == 256)
+                grants = (grants * 257 + vt) * 257 + rd;
             if (g_ok && rd != (vlmax ? min_ul(avls[i], vlmax) : 0))
                 uart_printf("  avl %lx\n", avls[i]);
             unsigned long want = min_ul(avls[i], vlmax);
@@ -281,6 +293,8 @@ int main(void)
         checked++;
     }
     uart_printf("vsetvl cases %lu\n", checked);
+    if (g_vlen == 256)
+        uart_printf("vsetvl grants %lx\n", grants);
 
     /* vsetvli e32, m1 (0x010) and e8, mf2 (0x007) with AVL in a register. */
     {
@@ -362,28 +376,23 @@ int main(void)
 
     /* The register fields that are immediates in vsetvli (bits 24:20, part of
      * vtypei) and vsetivli (bits 19:15, the AVL) must not make the instruction
-     * wait for that register. Here they name s3 (x19), written by an instruction
-     * that completes behind a divide at the ROB head and so has broadcast its
-     * result, but not retired, when the vector-config instruction dispatches. */
+     * wait for that register. Here they name s3 (x19). An older divide keeps
+     * the s3 write in the ROB while nine compressed nops give it time to
+     * broadcast its result before the configuration instruction dispatches.
+     * Align each divide to a 32-byte I-cache line so a refill cannot split
+     * the sequence. The consumer starts at byte 24, leaving room for a full
+     * eight-byte fetch in the same line. */
     {
         unsigned long rd, q;
         __asm__ volatile("li t1, 1000000007\n"
                          "li t2, 3\n"
+                         ".balign 32\n"
                          "div %1, t1, t2\n"
                          "vsetvli_producer:\n"
-                         "li s3, 1\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
+                         "c.li s3, 1\n"
+                         ".rept 9\n"
+                         "c.nop\n"
+                         ".endr\n"
                          "vsetvli_consumer:\n"
                          ".insn i 0x57, 7, %0, x0, 0x013\n" /* vsetvli rd, x0, e32 m8 */
                          : "=r"(rd), "=&r"(q)
@@ -393,21 +402,13 @@ int main(void)
             "vsetvli behind a done producer of its vtypei bits", rd, ref_vlmax(0x013), 0x013);
         __asm__ volatile("li t1, 1000000007\n"
                          "li t2, 3\n"
+                         ".balign 32\n"
                          "div %1, t1, t2\n"
                          "vsetivli_producer:\n"
-                         "li s3, 1\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
-                         "nop\n"
+                         "c.li s3, 1\n"
+                         ".rept 9\n"
+                         "c.nop\n"
+                         ".endr\n"
                          "vsetivli_consumer:\n"
                          ".insn i 0x57, 7, %0, x19, %2\n" /* vsetivli rd, 19, e32 m1 */
                          : "=r"(rd), "=&r"(q)

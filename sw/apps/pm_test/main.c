@@ -50,6 +50,15 @@
  *      report permission faults at the transformed VA.
  *   K  A timer interrupt in genuine U mode returns to tagged stores/loads;
  *      the simulation monitor requires stores queued while it is pending.
+ *   L  Vector loads and stores through tagged pointers, run only when misa.V
+ *      is set. vle64.v and vse64.v stay on one page and straddle a page
+ *      boundary; vlse64.v, vluxei32.v and vle32ff.v address each element.
+ *      Under Sv39 (both halves) and Bare, in U and with MPRV: the data is
+ *      correct through two different tags, a fault on the second page or on
+ *      one element reports vstart and the transformed address in mtval (and
+ *      in stval when delegated), and vle32ff.v trims vl at a faulting
+ *      element without a trap. Without misa.V the section is skipped, and a
+ *      build with VEC_VLEN set requires misa.V and that VLEN.
  */
 
 #include <stdint.h>
@@ -104,7 +113,9 @@
 /* Low VA window 0x400000 (root[0] -> l1[2] -> l0) and its upper-half twin
  * 0xFFFFFFFFC0400000 (root[511] -> l1_up[2] -> l0). l0[0..3] map DDR frames
  * 0..3, l0[4] the BRAM page, l0[6] frame 2 with l0[7] unmapped, and
- * l0[8..9] NC/IO aliases of frame 0. */
+ * l0[8..9] NC/IO aliases of frame 0, l0[10..11] read-only and supervisor-only
+ * views of frame 3, and l0[12..13] a writable page (frame 4) followed by a
+ * read-only one (frame 5). */
 #define VA_LO 0x00400000ul
 #define VA_UP 0xFFFFFFFFC0400000ul
 #define PG_BRAM 4
@@ -112,6 +123,8 @@
 #define PG_IO 9
 #define PG_RO 10
 #define PG_S_ONLY 11
+#define PG_W 12
+#define PG_W_RO 13
 
 enum kind {
     K_LD,
@@ -132,27 +145,18 @@ enum kind {
     K_FSD,
     K_CLEAN,
     K_FLUSH,
-    K_INVAL
+    K_INVAL,
+    K_VLE64,
+    K_VSE64,
+    K_VLSE64,
+    K_VLUXEI32,
+    K_VLE32FF
 };
-static const char *const kind_name[] = {"ld",
-                                        "sd",
-                                        "amoadd",
-                                        "lr",
-                                        "sc",
-                                        "cbo.zero",
-                                        "lw",
-                                        "sw",
-                                        "ld+16",
-                                        "ld-16",
-                                        "sd+16",
-                                        "sd-16",
-                                        "c.ld",
-                                        "c.sd",
-                                        "fld",
-                                        "fsd",
-                                        "cbo.clean",
-                                        "cbo.flush",
-                                        "cbo.inval"};
+static const char *const kind_name[] = {
+    "ld",        "sd",      "amoadd",  "lr",       "sc",         "cbo.zero",
+    "lw",        "sw",      "ld+16",   "ld-16",    "sd+16",      "sd-16",
+    "c.ld",      "c.sd",    "fld",     "fsd",      "cbo.clean",  "cbo.flush",
+    "cbo.inval", "vle64.v", "vse64.v", "vlse64.v", "vluxei32.v", "vle32ff.v"};
 
 /* Actual U/S execution, MPRV with MPP = U/S, or plain M execution. */
 enum how { H_U = 0, H_MPRV_U = 1, H_MPRV_S = 2, H_M = 3, H_S = 4 };
@@ -507,6 +511,8 @@ static void build_tables(void)
     l0[PG_IO] = PTE_PPN(FRAME(0)) | URWAD | (2ul << 61);
     l0[PG_RO] = PTE_PPN(FRAME(3)) | (URWAD & ~PTE_W);
     l0[PG_S_ONLY] = PTE_PPN(FRAME(3)) | (URWAD & ~PTE_U);
+    l0[PG_W] = PTE_PPN(FRAME(4)) | URWAD;
+    l0[PG_W_RO] = PTE_PPN(FRAME(5)) | (URWAD & ~PTE_W);
     __asm__ volatile("fence rw, rw" ::: "memory");
 }
 
@@ -1043,6 +1049,501 @@ static void permission_faults(int pmlen)
     }
 }
 
+/*
+ * Section L. The program builds for a scalar -march, so each vector asm block
+ * enables the V extension for itself and restores the build's setting. The
+ * blocks run only after vector_init() has found misa.V set.
+ */
+#ifndef VEC_VLEN
+#define VEC_VLEN 0
+#endif
+#define MISA_V (1ul << 21)
+#define MSTATUS_VS (3ul << 9)
+#define MSTATUS_VS_INITIAL (1ul << 9)
+#define V_WORDS 8
+#define V_SENTINEL 0xDEADBEEFCAFEF00Dul
+
+static unsigned long g_vlenb;
+static unsigned long g_vstart;
+static unsigned long g_vl;
+/* The vector register dump, the store source and the index vector. They sit in
+ * memory M mode and the vector unit both reach without translation. */
+static volatile uint64_t g_vres[V_WORDS] __attribute__((aligned(64)));
+static volatile uint64_t g_vsrc[V_WORDS] __attribute__((aligned(64)));
+static volatile uint32_t g_vidx[V_WORDS] __attribute__((aligned(64)));
+
+/*
+ * One privilege window around a vector memory instruction, like access(). The
+ * element width and length are set in M mode first, and the setup text loads
+ * the store source or index vector there. After the window, back in M mode,
+ * the vstart and vl CSRs are recorded and cleared, and the dump text stores
+ * v8 through res. vstart is nonzero after a fault in the middle of the access.
+ */
+#define V_WINDOW(vtype, setup, insn, dump)                                                         \
+    __asm__ volatile(".option push\n"                                                              \
+                     ".option arch, +v\n"                                                          \
+                     "csrw 0x008, zero\n"                                                          \
+                     "vsetvli zero, %[avl], " vtype "\n" setup "la   t0, 1f\n"                     \
+                     "csrw mscratch, t0\n"                                                         \
+                     "li   t0, 0x1800\n"                                                           \
+                     "csrc mstatus, t0\n"                                                          \
+                     "csrs mstatus, %[mprv]\n"                                                     \
+                     "beqz %[to_lower], 3f\n"                                                      \
+                     "la   t0, 3f\n"                                                               \
+                     "csrw mepc, t0\n"                                                             \
+                     "mret\n"                                                                      \
+                     "3: " insn "\n"                                                               \
+                     "bnez %[to_lower], 6f\n"                                                      \
+                     "1:\n"                                                                        \
+                     "csrc mstatus, %[mprv]\n"                                                     \
+                     "j    7f\n"                                                                   \
+                     "6: ecall\n"                                                                  \
+                     "7: csrr %[vstart], 0x008\n"                                                  \
+                     "csrr %[vl], 0xC20\n"                                                         \
+                     "csrw 0x008, zero\n" dump ".option pop\n"                                     \
+                     : [vstart] "=&r"(vstart), [vl] "=&r"(vl)                                      \
+                     : [va] "r"(va),                                                               \
+                       [arg] "r"(arg),                                                             \
+                       [res] "r"(res),                                                             \
+                       [avl] "r"(avl),                                                             \
+                       [mprv] "r"(mprv),                                                           \
+                       [to_lower] "r"(to_lower)                                                    \
+                     : "t0", "t1", "t2", "t3", "memory")
+
+/*
+ * One vector memory access at va with avl elements. arg is the stride of
+ * vlse64.v, the index table of vluxei32.v or the source of vse64.v. A load
+ * leaves its register in res.
+ */
+static void vaccess(
+    int how, int kind, unsigned long va, unsigned long arg, unsigned long avl, volatile void *res)
+{
+    unsigned long mprv = (how == H_MPRV_U) ? MSTATUS_MPRV : 0ul;
+    unsigned long to_lower = (how == H_U);
+    unsigned long vstart = 0, vl = 0;
+    g_cause = NO_TRAP;
+    g_tval = NO_TRAP;
+    switch (kind) {
+        case K_VLE64:
+            V_WINDOW("e64, m1, tu, mu", "", "vle64.v v8, (%[va])", "vse64.v v8, (%[res])\n");
+            break;
+        case K_VSE64:
+            V_WINDOW("e64, m1, tu, mu", "vle64.v v8, (%[arg])\n", "vse64.v v8, (%[va])", "");
+            break;
+        case K_VLSE64:
+            V_WINDOW(
+                "e64, m1, tu, mu", "", "vlse64.v v8, (%[va]), %[arg]", "vse64.v v8, (%[res])\n");
+            break;
+        case K_VLUXEI32:
+            V_WINDOW("e64, m1, tu, mu",
+                     "vle32.v v16, (%[arg])\n",
+                     "vluxei32.v v8, (%[va]), v16",
+                     "vse64.v v8, (%[res])\n");
+            break;
+        default:
+            V_WINDOW("e32, m1, tu, mu", "", "vle32ff.v v8, (%[va])", "vse32.v v8, (%[res])\n");
+            break;
+    }
+    if (how == H_U && g_cause == CAUSE_ECALL_U) {
+        g_cause = NO_TRAP;
+        g_tval = NO_TRAP;
+    }
+    g_vstart = vstart;
+    g_vl = vl;
+}
+
+static unsigned long vpat(unsigned long salt, unsigned i)
+{
+    return 0x9E3779B97F4A7C15ul * (salt * 16 + i + 1);
+}
+
+/* Physical address of doubleword element i of an access whose first element is at pa. */
+static unsigned long velem(int kind, unsigned long pa, unsigned long stride, unsigned i)
+{
+    if (kind == K_VLSE64)
+        return pa + stride * i;
+    if (kind == K_VLUXEI32)
+        return pa + g_vidx[i];
+    return pa + 8ul * i;
+}
+
+/* A recorded value that does not depend on the access having completed. */
+static void expect_data(
+    const char *name, int how, int kind, unsigned long va, unsigned long got, unsigned long want)
+{
+    int ok = got == want;
+    report(ok, name, how, kind, va);
+    if (!ok)
+        uart_printf("  got 0x%016lx want 0x%016lx\r\n", got, want);
+}
+
+/* A load that must complete. M mode first writes each element's doubleword
+ * through its physical address, unless init is clear. */
+static void vload_ok(const char *name,
+                     int how,
+                     int kind,
+                     unsigned long va,
+                     unsigned long pa,
+                     unsigned long stride,
+                     unsigned n,
+                     unsigned long salt,
+                     int init)
+{
+    if (init) {
+        for (unsigned i = 0; i < n; i++)
+            *(volatile uint64_t *) velem(kind, pa, stride, i) = vpat(salt, i);
+    }
+    for (unsigned i = 0; i < V_WORDS; i++)
+        g_vres[i] = V_SENTINEL;
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    vaccess(how, kind, va, kind == K_VLUXEI32 ? (unsigned long) g_vidx : stride, n, g_vres);
+    for (unsigned i = 0; i < n; i++)
+        expect_value(name, how, kind, va, g_vres[i], vpat(salt, i));
+}
+
+/* A vse64.v that must complete; M mode reads the stored doublewords back. */
+static void vstore_ok(
+    const char *name, int how, unsigned long va, unsigned long pa, unsigned n, unsigned long salt)
+{
+    for (unsigned i = 0; i < n; i++) {
+        g_vsrc[i] = vpat(salt, i);
+        *(volatile uint64_t *) (pa + 8ul * i) = V_SENTINEL;
+    }
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    vaccess(how, K_VSE64, va, (unsigned long) g_vsrc, n, g_vres);
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    for (unsigned i = 0; i < n; i++)
+        expect_value(name, how, K_VSE64, va, *(volatile uint64_t *) (pa + 8ul * i), vpat(salt, i));
+}
+
+/* An access that traps at element elem with cause and xtval = tval. */
+static void vfault(const char *name,
+                   int how,
+                   int kind,
+                   unsigned long va,
+                   unsigned long arg,
+                   unsigned n,
+                   unsigned long cause,
+                   unsigned long tval,
+                   unsigned long elem)
+{
+    vaccess(how, kind, va, arg, kind == K_VLE32FF ? 2ul * n : n, g_vres);
+    expect_trap(name, how, kind, va, cause, tval);
+    expect_data(name, how, kind, va, g_vstart, elem);
+}
+
+/* A vse64.v whose second half faults. The first half is stored, and with
+ * tail set the doublewords behind the fault are written to detect stores. */
+static void vstore_fault(const char *name,
+                         int how,
+                         unsigned long va,
+                         unsigned long pa,
+                         unsigned n,
+                         int tail,
+                         unsigned long cause,
+                         unsigned long tval)
+{
+    unsigned keep = n / 2;
+    for (unsigned i = 0; i < n; i++) {
+        g_vsrc[i] = vpat(5, i);
+        if (i < keep || tail)
+            *(volatile uint64_t *) (pa + 8ul * i) = V_SENTINEL;
+    }
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    vfault(name, how, K_VSE64, va, (unsigned long) g_vsrc, n, cause, tval, keep);
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    for (unsigned i = 0; i < n; i++) {
+        if (i < keep || tail)
+            expect_data(name,
+                        how,
+                        K_VSE64,
+                        va,
+                        *(volatile uint64_t *) (pa + 8ul * i),
+                        i < keep ? vpat(5, i) : V_SENTINEL);
+    }
+}
+
+/* vle32ff.v with n32 elements, of which the first vl are on pages that
+ * translate: the instruction completes with vl trimmed to that count. */
+static void
+vff(const char *name, int how, unsigned long va, unsigned long pa, unsigned n32, unsigned vl)
+{
+    for (unsigned i = 0; i < (vl + 1) / 2; i++)
+        *(volatile uint64_t *) (pa + 8ul * i) = vpat(6, i);
+    for (unsigned i = 0; i < V_WORDS; i++)
+        g_vres[i] = V_SENTINEL;
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    vaccess(how, K_VLE32FF, va, 0, n32, g_vres);
+    expect_trap(name, how, K_VLE32FF, va, NO_TRAP, 0);
+    expect_data(name, how, K_VLE32FF, va, g_vl, vl);
+    for (unsigned i = 0; i < vl; i++)
+        expect_data(name,
+                    how,
+                    K_VLE32FF,
+                    va,
+                    (uint32_t) (g_vres[i / 2] >> (32 * (i & 1))),
+                    (uint32_t) (vpat(6, i / 2) >> (32 * (i & 1))));
+}
+
+static void vector_init(void)
+{
+    if (!(csr_read(misa) & MISA_V)) {
+        if (VEC_VLEN != 0)
+            report(0, "L misa.V advertised", -1, -1, 0);
+        uart_puts("L vector accesses skipped: misa.V clear\r\n");
+        return;
+    }
+    csr_set(mstatus, MSTATUS_VS_INITIAL);
+    __asm__ volatile(".option push\n.option arch, +v\ncsrr %0, 0xC22\n.option pop" : "=r"(g_vlenb));
+    csr_clear(mstatus, MSTATUS_VS);
+    int ok = g_vlenb >= 16 && g_vlenb <= 64 && (g_vlenb & (g_vlenb - 1)) == 0 &&
+             (VEC_VLEN == 0 || g_vlenb == VEC_VLEN / 8ul);
+    report(ok, "L vlenb", -1, -1, g_vlenb);
+    if (!ok)
+        g_vlenb = 0;
+    uart_printf("L vector accesses enabled: vlenb=%lu\r\n", g_vlenb);
+}
+
+/* Delegated vector faults: stval is the transformed address, like mtval. Bare
+ * only, so the S handler and its data need no translation. */
+static void vector_delegated(int pmlen, unsigned n)
+{
+    const unsigned long t = pmlen == 7 ? 0x3Dul : 0x2BCDul;
+    const unsigned half = n / 2;
+    const unsigned long end = 0xC0000000ul;
+    unsigned long old_stvec = csr_read(stvec);
+    csr_write(stvec, (unsigned long) &pm_s_trap_handler);
+    csr_write(medeleg, (1ul << CAUSE_LOAD_ACCESS) | (1ul << CAUSE_STORE_ACCESS));
+    for (int kind = K_VLE64; kind <= K_VLE32FF; kind++) {
+        if (kind == K_VLUXEI32)
+            continue;
+        unsigned long va = tag(end - 8ul * half, pmlen, t);
+        unsigned long arg = 0;
+        unsigned long at = end;
+        unsigned elem = half;
+        if (kind == K_VSE64)
+            arg = (unsigned long) g_vsrc;
+        if (kind == K_VLSE64) {
+            va = tag(end - 0x1000ul, pmlen, t);
+            arg = 0x1000ul;
+            elem = 1;
+        }
+        if (kind == K_VLE32FF) {
+            va = tag(end + 0x10ul, pmlen, t);
+            at = end + 0x10ul;
+            elem = 0;
+        }
+        unsigned long cause = kind == K_VSE64 ? CAUSE_STORE_ACCESS : CAUSE_LOAD_ACCESS;
+        unsigned long want = xform(tag(at, pmlen, t), pmlen, 0);
+        g_scause = g_stval = g_sstatus = NO_TRAP;
+        vaccess(H_U, kind, va, arg, kind == K_VLE32FF ? 2ul * n : n, g_vres);
+        report(g_cause == CAUSE_ECALL_S && g_scause == cause && g_stval == want &&
+                   g_vstart == elem && !(g_sstatus & (1ul << 8)),
+               "L delegated-stval",
+               H_U,
+               kind,
+               va);
+        if (g_scause != cause || g_stval != want || g_vstart != elem)
+            uart_printf("  scause=0x%lx stval=0x%016lx want 0x%lx 0x%016lx vstart=0x%lx\r\n",
+                        g_scause,
+                        g_stval,
+                        cause,
+                        want,
+                        g_vstart);
+    }
+    csr_write(medeleg, 0);
+    csr_write(stvec, old_stvec);
+}
+
+/* Section L for one PMLEN and translation mode. Pages 0 and 1 are frames 0
+ * and 1, which are contiguous. A readable page 6 is followed by an unmapped
+ * page 7, page 10 (read-only) by supervisor-only page 11, and writable
+ * page 12 by read-only page 13. Bare has no pages: DDR ends at 0xC0000000. */
+static void vector_pm(int pmlen, int virt)
+{
+    if (g_vlenb == 0)
+        return;
+    const unsigned n = (unsigned) (g_vlenb / 8);
+    const unsigned half = n / 2;
+    const unsigned long t1 = pmlen == 7 ? 0x5Aul : 0xBEEFul;
+    const unsigned long t2 = pmlen == 7 ? 0x25ul : 0x1234ul;
+    const unsigned long cause_ld = virt ? CAUSE_LOAD_PAGE : CAUSE_LOAD_ACCESS;
+    const unsigned long cause_st = virt ? CAUSE_STORE_PAGE : CAUSE_STORE_ACCESS;
+    const unsigned long stride = (0x1E00ul / (n - 1)) & ~7ul;
+    const unsigned long cross = 0x1000ul - 8ul * half;
+    const int before = g_passes + g_fails;
+    csr_set(mstatus, MSTATUS_VS_INITIAL);
+    for (int how = H_U; how <= H_MPRV_U; how++) {
+        for (int up = 0; up <= (virt ? 1 : 0); up++) {
+            const unsigned long v0 = virt ? (up ? VA_UP : VA_LO) : FRAME(0);
+            const unsigned long ld_end = virt ? v0 + 0x7000ul : 0xC0000000ul;
+            const unsigned long ld_end_pa = virt ? FRAME(2) + 0x1000ul : 0xC0000000ul;
+            const unsigned long st_end = virt ? v0 + 0xD000ul : 0xC0000000ul;
+            const unsigned long st_end_pa = virt ? FRAME(5) : 0xC0000000ul;
+            const unsigned long sup_end = v0 + 0xB000ul;
+
+            /* Unit stride on one page and across two pages that both translate;
+             * the store is read back through a second tag. */
+            vload_ok("L unit-load",
+                     how,
+                     K_VLE64,
+                     tag(v0 + 0x100, pmlen, t1),
+                     FRAME(0) + 0x100,
+                     0,
+                     n,
+                     1,
+                     1);
+            vload_ok("L straddle-load",
+                     how,
+                     K_VLE64,
+                     tag(v0 + cross, pmlen, t1),
+                     FRAME(0) + cross,
+                     0,
+                     n,
+                     2,
+                     1);
+            vstore_ok("L unit-store", how, tag(v0 + 0x200, pmlen, t1), FRAME(0) + 0x200, n, 3);
+            vload_ok("L tag-switch",
+                     how,
+                     K_VLE64,
+                     tag(v0 + 0x200, pmlen, t2),
+                     FRAME(0) + 0x200,
+                     0,
+                     n,
+                     3,
+                     0);
+            vstore_ok("L straddle-store", how, tag(v0 + cross, pmlen, t1), FRAME(0) + cross, n, 4);
+            vload_ok("L tag-switch",
+                     how,
+                     K_VLE64,
+                     tag(v0 + cross, pmlen, t2),
+                     FRAME(0) + cross,
+                     0,
+                     n,
+                     4,
+                     0);
+            /* Per-element addresses: strided, and indexed with scrambled offsets. */
+            vload_ok("L strided",
+                     how,
+                     K_VLSE64,
+                     tag(v0 + 0x100, pmlen, t1),
+                     FRAME(0) + 0x100,
+                     stride,
+                     n,
+                     5,
+                     1);
+            for (unsigned i = 0; i < n; i++)
+                g_vidx[i] = (uint32_t) ((((n - 1 - i) * 0x1F00ul / (n - 1)) & ~7ul) + 0x18ul);
+            vload_ok("L indexed", how, K_VLUXEI32, tag(v0, pmlen, t1), FRAME(0), 0, n, 6, 1);
+            vff("L ff-whole", how, tag(v0 + 0x300, pmlen, t1), FRAME(0) + 0x300, 2 * n, 2 * n);
+
+            /* The second page faults: the first half completes, vstart names
+             * the first element on that page, and xtval is the transformed
+             * address of the page. */
+            vfault("L straddle-load-fault",
+                   how,
+                   K_VLE64,
+                   tag(ld_end - 8ul * half, pmlen, t1),
+                   0,
+                   n,
+                   cause_ld,
+                   xform(tag(ld_end, pmlen, t1), pmlen, virt),
+                   half);
+            vstore_fault("L straddle-store-fault",
+                         how,
+                         tag(st_end - 8ul * half, pmlen, t1),
+                         st_end_pa - 8ul * half,
+                         n,
+                         virt,
+                         cause_st,
+                         xform(tag(st_end, pmlen, t1), pmlen, virt));
+            if (virt)
+                vfault("L straddle-supervisor-fault",
+                       how,
+                       K_VLE64,
+                       tag(sup_end - 8ul * half, pmlen, t1),
+                       0,
+                       n,
+                       cause_ld,
+                       xform(tag(sup_end, pmlen, t1), pmlen, virt),
+                       half);
+            /* One element faults: xtval is that element's address. */
+            vfault("L strided-fault",
+                   how,
+                   K_VLSE64,
+                   tag(ld_end - 0x1000ul, pmlen, t1),
+                   0x1000ul,
+                   n,
+                   cause_ld,
+                   xform(tag(ld_end, pmlen, t1), pmlen, virt),
+                   1);
+            for (unsigned i = 0; i < n; i++)
+                g_vidx[i] = i == half ? 0x1008u : 0x40u + 0x20u * i;
+            vfault("L indexed-fault",
+                   how,
+                   K_VLUXEI32,
+                   tag(ld_end - 0x1000ul, pmlen, t1),
+                   (unsigned long) g_vidx,
+                   n,
+                   cause_ld,
+                   xform(tag(ld_end + 8, pmlen, t1), pmlen, virt),
+                   half);
+            /* Fault-only-first: trimmed at the page, or a trap on element 0. */
+            vff("L ff-trim", how, tag(ld_end - 4ul * n, pmlen, t1), ld_end_pa - 4ul * n, 2 * n, n);
+            vfault("L ff-element0-fault",
+                   how,
+                   K_VLE32FF,
+                   tag(ld_end + 0x10, pmlen, t1),
+                   0,
+                   n,
+                   cause_ld,
+                   xform(tag(ld_end + 0x10, pmlen, t1), pmlen, virt),
+                   0);
+
+            /* Pointers that are not canonical once masked fault before any
+             * element transfers, with the transformed address in xtval. Both
+             * halves flip the kept sign bit, and PMLEN 7 also bits 54:48. */
+            for (int form = 0; form < 2; form++) {
+                if (form == 1 && pmlen != 7)
+                    continue;
+                unsigned long bad =
+                    tag(v0 + 0x100, pmlen, t1) ^ (form ? (0x5Aul << 48) : (1ul << (63 - pmlen)));
+                unsigned long want = xform(bad, pmlen, virt);
+                for (unsigned i = 0; i < n; i++)
+                    g_vidx[i] = 0x40u + 0x20u * i;
+                vfault("L noncanonical-load", how, K_VLE64, bad, 0, n, cause_ld, want, 0);
+                vfault("L noncanonical-store",
+                       how,
+                       K_VSE64,
+                       bad,
+                       (unsigned long) g_vsrc,
+                       n,
+                       cause_st,
+                       want,
+                       0);
+                vfault("L noncanonical-strided", how, K_VLSE64, bad, 8, n, cause_ld, want, 0);
+                vfault("L noncanonical-indexed",
+                       how,
+                       K_VLUXEI32,
+                       bad,
+                       (unsigned long) g_vidx,
+                       n,
+                       cause_ld,
+                       xform(bad + 0x40, pmlen, virt),
+                       0);
+                vfault("L noncanonical-ff", how, K_VLE32FF, bad, 0, n, cause_ld, want, 0);
+            }
+        }
+    }
+    if (!virt)
+        vector_delegated(pmlen, n);
+    csr_clear(mstatus, MSTATUS_VS);
+    uart_printf("L %s PMLEN %d: %d vector checks\r\n",
+                virt ? "Sv39" : "Bare",
+                pmlen,
+                g_passes + g_fails - before);
+}
+
 int main(void)
 {
     /* Grant S access to the extension state exercised below. */
@@ -1082,6 +1583,7 @@ int main(void)
         expect_value("A pmm-00", -1, -1, 0, r0, 0);
     }
 
+    vector_init();
     mode_toggles();
     sret_accesses();
 
@@ -1157,6 +1659,7 @@ int main(void)
                             virt ? CAUSE_FETCH_PAGE : CAUSE_FETCH_ACCESS,
                             pc);
             }
+            vector_pm(pmlen, virt);
             uart_printf("%s PMLEN %d: %d checks passed, %d failed so far\r\n",
                         virt ? "Sv39" : "Bare",
                         pmlen,

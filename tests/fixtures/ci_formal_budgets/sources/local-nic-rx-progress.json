@@ -1,0 +1,21 @@
+{
+  "local-nic-rx-progress": {
+    "description": "Pinned image, one task per container. Elapsed seconds include container and runner startup. Peak bytes are cgroup memory.peak at exit.",
+    "task_wall_seconds": {
+      "nic_rx_progress_prove": 14.431,
+      "nic_rx_progress_cover": 18.696,
+      "eth10g_stop_fault_prove": 112.791,
+      "eth10g_stop_fault_cover": 32.931,
+      "nic_diag_prove": 114.63,
+      "nic_diag_cover": 33.118
+    },
+    "task_memory_peak_bytes": {
+      "nic_rx_progress_prove": 303878144,
+      "nic_rx_progress_cover": 295567360,
+      "eth10g_stop_fault_prove": 929591296,
+      "eth10g_stop_fault_cover": 279142400,
+      "nic_diag_prove": 514359296,
+      "nic_diag_cover": 467243008
+    }
+  }
+}

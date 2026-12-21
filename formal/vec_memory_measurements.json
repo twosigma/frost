@@ -145,41 +145,48 @@
       "task": "prove",
       "seconds": 20.0,
       "reference_seconds": 20.0,
-      "rerun_seconds": 9.54
+      "rerun_seconds": 18.618
     },
     {
       "target": "wfi_commit_guard",
       "task": "cover",
-      "seconds": 40.0,
+      "seconds": 53.148,
       "reference_seconds": 40.0,
-      "rerun_seconds": 32.308
+      "rerun_seconds": 53.148
     },
     {
       "target": "wfi_commit_guard",
       "task": "retirement_prove",
-      "seconds": 15.24,
+      "seconds": 15.419,
       "reference_seconds": 15.24,
-      "rerun_seconds": 10.21
+      "rerun_seconds": 15.419
     },
     {
       "target": "wfi_commit_guard",
       "task": "retirement_cover",
       "seconds": 38.0,
       "reference_seconds": 38.0,
-      "rerun_seconds": 15.55
+      "rerun_seconds": 26.524
     },
     {
       "target": "wfi_commit_guard",
       "task": "armed_prove",
       "seconds": 40,
-      "source": "local-wfi-armed"
+      "source": "local-wfi-armed",
+      "rerun_seconds": 31.133
     },
     {
       "target": "wfi_commit_guard",
       "task": "armed_cover",
       "seconds": 133,
       "source": "local-wfi-armed",
-      "rerun_seconds": 93.365
+      "rerun_seconds": 121.604
+    },
+    {
+      "target": "wfi_commit_guard",
+      "task": "step_issue_prove",
+      "seconds": 14,
+      "source": "local-wfi-step-issue"
     },
     {
       "target": "vec_unit_csr_memory",
@@ -646,6 +653,18 @@
       "seconds": 10.0,
       "reference_seconds": 10.0,
       "rerun_seconds": 6.49
+    },
+    {
+      "target": "vec_head_mmu_pm",
+      "task": "pm_span_bmc",
+      "seconds": 456,
+      "source": "local-pointer-masking"
+    },
+    {
+      "target": "vec_head_mmu_pm",
+      "task": "pm_span_cover",
+      "seconds": 218,
+      "source": "local-pointer-masking"
     },
     {
       "target": "vec_head_prepare",

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[decode_targets_prove]": {
+    "seconds": 2,
+    "source": "local-decode-targets"
+  }
+}

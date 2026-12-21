@@ -6,7 +6,7 @@ cover
 prove: mode prove
 prove: depth 8
 cover: mode cover
-cover: depth 96
+cover: depth 360
 cover: vcd_sim on
 multiclock on
 
@@ -15,8 +15,8 @@ prove: smtbmc boolector
 cover: btor btormc
 
 [script]
-prove: read_slang --top nic_diag_formal --single-unit -DSYNTHESIS nic_pkg.sv eth10g_crc_pkg.sv eth10g_pcs_pkg.sv cdc_sync.sv cdc_reset_sync.sv cdc_mailbox.sv cdc_gray_count.sv sdp_block_ram_dc.sv async_fifo.sv nic_domain_reset.sv nic_mac_reset_ctrl.sv nic_pause_rx.sv nic_pause_rx_wire.sv nic_pause_tx.sv nic_mac_cdc.sv nic_csr.sv nic_diag_formal.sv
-cover: read_slang --top nic_diag_formal --single-unit -DSYNTHESIS -GCOVER_MODE=1 nic_pkg.sv eth10g_crc_pkg.sv eth10g_pcs_pkg.sv cdc_sync.sv cdc_reset_sync.sv cdc_mailbox.sv cdc_gray_count.sv sdp_block_ram_dc.sv async_fifo.sv nic_domain_reset.sv nic_mac_reset_ctrl.sv nic_pause_rx.sv nic_pause_rx_wire.sv nic_pause_tx.sv nic_mac_cdc.sv nic_csr.sv nic_diag_formal.sv
+prove: read_slang --top nic_diag_formal --single-unit -DSYNTHESIS nic_pkg.sv eth10g_crc_pkg.sv eth10g_pcs_pkg.sv cdc_sync.sv cdc_reset_sync.sv cdc_mailbox.sv cdc_gray_count.sv sdp_block_ram_dc.sv async_fifo.sv nic_domain_reset.sv nic_mac_reset_ctrl.sv nic_pause_rx.sv nic_pause_rx_wire.sv nic_pause_tx.sv eth10g_clock_watch.sv nic_pause_endpoint.sv nic_pause_recovery.sv nic_mac_cdc.sv nic_csr.sv nic_diag_formal.sv
+cover: read_slang --top nic_diag_formal --single-unit -DSYNTHESIS -GCOVER_MODE=1 nic_pkg.sv eth10g_crc_pkg.sv eth10g_pcs_pkg.sv cdc_sync.sv cdc_reset_sync.sv cdc_mailbox.sv cdc_gray_count.sv sdp_block_ram_dc.sv async_fifo.sv nic_domain_reset.sv nic_mac_reset_ctrl.sv nic_pause_rx.sv nic_pause_rx_wire.sv nic_pause_tx.sv eth10g_clock_watch.sv nic_pause_endpoint.sv nic_pause_recovery.sv nic_mac_cdc.sv nic_csr.sv nic_diag_formal.sv
 hierarchy -top nic_diag_formal
 script free_undefined.ys
 prep -top nic_diag_formal -flatten
@@ -25,7 +25,7 @@ cover: formalff -clk2ff w:gclk %co
 ~cover: chformal -cover -remove
 opt_clean
 select -assert-count 70 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/peripherals/nic/nic_pkg.sv
@@ -42,6 +42,9 @@ cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
 ../hw/rtl/peripherals/nic/nic_pause_rx.sv
 ../hw/rtl/peripherals/nic/nic_pause_rx_wire.sv
 ../hw/rtl/peripherals/nic/nic_pause_tx.sv
+../hw/rtl/net10g/eth10g_clock_watch.sv
+../hw/rtl/peripherals/nic/nic_pause_endpoint.sv
+../hw/rtl/peripherals/nic/nic_pause_recovery.sv
 ../hw/rtl/peripherals/nic/nic_mac_cdc.sv
 ../hw/rtl/peripherals/nic/nic_csr.sv
 nic_diag_formal.sv

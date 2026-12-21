@@ -49,7 +49,14 @@
     \insn
 .endm
 
-// uint64_t bench_vadd_m1_vl4(unsigned iters, uint64_t *out_elem0)
+// The first eight bytes hold the original scalar result. Save every
+// active destination after the second counter read, starting at byte 8.
+.macro STORE4 reg, ptr=a1
+    addi    \ptr, \ptr, 16
+    vse32.v \reg, (\ptr)
+.endm
+
+// uint64_t bench_vadd_m1_vl4(unsigned iters, struct probe_result *out)
 // Runs 16 * iters dependent vadd.vv at e32, m1, vl=4. Returns elapsed cycles.
     .globl  bench_vadd_m1_vl4
     .type   bench_vadd_m1_vl4, @function
@@ -64,11 +71,13 @@ bench_vadd_m1_vl4:
     csrr    t2, cycle
     vmv.x.s t0, v8
     sd      t0, 0(a1)
+    addi    a1, a1, 8
+    vse32.v v8, (a1)
     sub     a0, t2, t1
     ret
     .size   bench_vadd_m1_vl4, . - bench_vadd_m1_vl4
 
-// uint64_t bench_vadd_m4_vl4(unsigned iters, uint64_t *out_elem0)
+// uint64_t bench_vadd_m4_vl4(unsigned iters, struct probe_result *out)
 // Runs 16 * iters dependent vadd.vv at e32, m4, vl=4. Returns elapsed cycles.
     .globl  bench_vadd_m4_vl4
     .type   bench_vadd_m4_vl4, @function
@@ -83,11 +92,13 @@ bench_vadd_m4_vl4:
     csrr    t2, cycle
     vmv.x.s t0, v8
     sd      t0, 0(a1)
+    addi    a1, a1, 8
+    vse32.v v8, (a1)
     sub     a0, t2, t1
     ret
     .size   bench_vadd_m4_vl4, . - bench_vadd_m4_vl4
 
-// uint64_t bench_vadd_m8_vl4(unsigned iters, uint64_t *out_elem0)
+// uint64_t bench_vadd_m8_vl4(unsigned iters, struct probe_result *out)
 // Runs 16 * iters dependent vadd.vv at e32, m8, vl=4. Returns elapsed cycles.
     .globl  bench_vadd_m8_vl4
     .type   bench_vadd_m8_vl4, @function
@@ -102,11 +113,13 @@ bench_vadd_m8_vl4:
     csrr    t2, cycle
     vmv.x.s t0, v8
     sd      t0, 0(a1)
+    addi    a1, a1, 8
+    vse32.v v8, (a1)
     sub     a0, t2, t1
     ret
     .size   bench_vadd_m8_vl4, . - bench_vadd_m8_vl4
 
-// uint64_t bench_vadd_indep(unsigned iters, uint64_t *out_elem0)
+// uint64_t bench_vadd_indep(unsigned iters, struct probe_result *out)
 // Runs 16 * iters independent vadd.vv at e32, m1, vl=4 across 8 distinct
 // destinations (v1..v8). Returns elapsed cycles.
     .globl  bench_vadd_indep
@@ -115,6 +128,9 @@ bench_vadd_indep:
     vsetivli zero, 4, e32, m1, ta, ma
     vmv.v.i v9, 3
     vmv.v.i v10, 4
+    .irp    reg, v1,v2,v3,v4,v5,v6,v7,v8
+    vmv.v.i \reg, -1
+    .endr
     csrr    t1, cycle
 1:  vadd.vv v1, v9, v10
     vadd.vv v2, v9, v10
@@ -137,11 +153,20 @@ bench_vadd_indep:
     csrr    t2, cycle
     vmv.x.s t0, v8
     sd      t0, 0(a1)
+    addi    a1, a1, 8
+    vse32.v v1, (a1)
+    STORE4  v2
+    STORE4  v3
+    STORE4  v4
+    STORE4  v5
+    STORE4  v6
+    STORE4  v7
+    STORE4  v8
     sub     a0, t2, t1
     ret
     .size   bench_vadd_indep, . - bench_vadd_indep
 
-// uint64_t bench_vadd_dep(unsigned iters, uint64_t *out_elem0)
+// uint64_t bench_vadd_dep(unsigned iters, struct probe_result *out)
 // Runs 16 * iters dependent vadd.vv at e32, m1, vl=4 (RAW chain on v1).
     .globl  bench_vadd_dep
     .type   bench_vadd_dep, @function
@@ -156,11 +181,13 @@ bench_vadd_dep:
     csrr    t2, cycle
     vmv.x.s t0, v1
     sd      t0, 0(a1)
+    addi    a1, a1, 8
+    vse32.v v1, (a1)
     sub     a0, t2, t1
     ret
     .size   bench_vadd_dep, . - bench_vadd_dep
 
-// uint64_t bench_vadd_vmu_overlap(unsigned iters, const int32_t *src, uint64_t *out_elem0)
+// uint64_t bench_vadd_vmu_overlap(unsigned iters, const int32_t *src, struct probe_result *out)
 // Runs iters iterations of: one vle32.v into v0 followed by two independent
 // vadd.vv on v4 and v7 (reading v5, v6). Measures engine+VMU overlap.
     .globl  bench_vadd_vmu_overlap
@@ -171,6 +198,7 @@ bench_vadd_vmu_overlap:
     vmv.v.i v5, 2
     vmv.v.i v6, 3
     vmv.v.i v7, 0
+    vmv.v.i v0, -1
     csrr    t1, cycle
 1:  vle32.v v0, (a1)
     vadd.vv v4, v5, v6
@@ -180,11 +208,15 @@ bench_vadd_vmu_overlap:
     csrr    t2, cycle
     vmv.x.s t0, v4
     sd      t0, 0(a2)
+    addi    a2, a2, 8
+    vse32.v v4, (a2)
+    STORE4  v7, a2
+    STORE4  v0, a2
     sub     a0, t2, t1
     ret
     .size   bench_vadd_vmu_overlap, . - bench_vadd_vmu_overlap
 
-// uint64_t bench_vwmacc_vl4(unsigned iters, uint64_t *out_elem0)
+// uint64_t bench_vwmacc_vl4(unsigned iters, struct probe_result *out)
 // Runs 8 * iters 4-element vwmacc.vv at e32, m1, vl=4 (accumulating into e64 v4..v5).
     .globl  bench_vwmacc_vl4
     .type   bench_vwmacc_vl4, @function
@@ -202,15 +234,19 @@ bench_vwmacc_vl4:
     vsetivli zero, 4, e64, m2, ta, ma
     vmv.x.s t0, v4
     sd      t0, 0(a1)
+    addi    a1, a1, 8
+    vse64.v v4, (a1)
     sub     a0, t2, t1
     ret
     .size   bench_vwmacc_vl4, . - bench_vwmacc_vl4
 
-// uint64_t bench_vwmul_vl4(unsigned iters, uint64_t *out_elem0)
+// uint64_t bench_vwmul_vl4(unsigned iters, struct probe_result *out)
 // Runs 8 * iters 4-element vwmul.vv at e32, m1, vl=4.
     .globl  bench_vwmul_vl4
     .type   bench_vwmul_vl4, @function
 bench_vwmul_vl4:
+    vsetivli zero, 4, e64, m2, ta, ma
+    vmv.v.i v4, -1
     vsetivli zero, 4, e32, m1, ta, ma
     vmv.v.i v1, 3
     vmv.v.i v2, 7
@@ -222,11 +258,13 @@ bench_vwmul_vl4:
     vsetivli zero, 4, e64, m2, ta, ma
     vmv.x.s t0, v4
     sd      t0, 0(a1)
+    addi    a1, a1, 8
+    vse64.v v4, (a1)
     sub     a0, t2, t1
     ret
     .size   bench_vwmul_vl4, . - bench_vwmul_vl4
 
-// uint64_t bench_vmacc_vl4(unsigned iters, uint64_t *out_elem0)
+// uint64_t bench_vmacc_vl4(unsigned iters, struct probe_result *out)
 // Runs 8 * iters 4-element vmacc.vv at e32, m1, vl=4.
     .globl  bench_vmacc_vl4
     .type   bench_vmacc_vl4, @function
@@ -242,11 +280,13 @@ bench_vmacc_vl4:
     csrr    t2, cycle
     vmv.x.s t0, v4
     sd      t0, 0(a1)
+    addi    a1, a1, 8
+    vse32.v v4, (a1)
     sub     a0, t2, t1
     ret
     .size   bench_vmacc_vl4, . - bench_vmacc_vl4
 
-// uint64_t bench_vredsum_vl4(unsigned iters, uint64_t *out_elem0)
+// uint64_t bench_vredsum_vl4(unsigned iters, struct probe_result *out)
 // Runs 8 * iters 4-element vredsum.vs at e32, m1, vl=4.
     .globl  bench_vredsum_vl4
     .type   bench_vredsum_vl4, @function
@@ -265,7 +305,7 @@ bench_vredsum_vl4:
     ret
     .size   bench_vredsum_vl4, . - bench_vredsum_vl4
 
-// uint64_t bench_vredsum_e64_vl4(unsigned iters, uint64_t *out_elem0)
+// uint64_t bench_vredsum_e64_vl4(unsigned iters, struct probe_result *out)
 // Runs 8 * iters 4-element vredsum.vs at e64, m2, vl=4 (the dot_i32 reduction).
     .globl  bench_vredsum_e64_vl4
     .type   bench_vredsum_e64_vl4, @function
@@ -284,7 +324,7 @@ bench_vredsum_e64_vl4:
     ret
     .size   bench_vredsum_e64_vl4, . - bench_vredsum_e64_vl4
 
-// uint64_t bench_vmv_xs_idle(unsigned iters, uint64_t *out_sum)
+// uint64_t bench_vmv_xs_idle(unsigned iters, struct probe_result *out)
 // Runs 8 * iters back-to-back vmv.x.s + dependent scalar add with backend idle.
     .globl  bench_vmv_xs_idle
     .type   bench_vmv_xs_idle, @function
@@ -317,7 +357,7 @@ bench_vmv_xs_idle:
     ret
     .size   bench_vmv_xs_idle, . - bench_vmv_xs_idle
 
-// uint64_t bench_vmv_xs_behind_vec(unsigned iters, uint64_t *out_sum)
+// uint64_t bench_vmv_xs_behind_vec(unsigned iters, struct probe_result *out)
 // Measures vmv.x.s reading independent v1 behind an unrelated multi-group vadd
 // writing v8..v11 (m4, vl=16 at e32), plus scalar work consuming t0.
     .globl  bench_vmv_xs_behind_vec
@@ -337,6 +377,8 @@ bench_vmv_xs_behind_vec:
     bnez    a0, 1b
     csrr    t2, cycle
     sd      t3, 0(a1)
+    addi    a1, a1, 8
+    vse32.v v8, (a1)
     sub     a0, t2, t1
     ret
     .size   bench_vmv_xs_behind_vec, . - bench_vmv_xs_behind_vec
@@ -360,12 +402,12 @@ dot_i32_scalar_asm:
     .size   dot_i32_scalar_asm, . - dot_i32_scalar_asm
 
 // int64_t dot_i32_rvv_vwmacc(const int32_t *a, const int32_t *b, size_t n)
-// Accumulates widening products across strips with vwmacc.vv (tu, ma),
-// then one final e64 vredsum.vs and vmv.x.s.
+// Clear and reduce all e64,m2 lanes regardless of entry VL or final strip
+// length. The e32,m1 MAC leaves earlier partial sums above a short tail intact.
     .globl  dot_i32_rvv_vwmacc
     .type   dot_i32_rvv_vwmacc, @function
 dot_i32_rvv_vwmacc:
-    vsetvli zero, zero, e64, m2, ta, ma
+    vsetvli t0, zero, e64, m2, ta, ma
     vmv.v.i v4, 0
 1:  beqz    a2, 2f
     vsetvli t0, a2, e32, m1, tu, ma
@@ -377,7 +419,7 @@ dot_i32_rvv_vwmacc:
     add     a1, a1, t1
     sub     a2, a2, t0
     j       1b
-2:  vsetvli zero, zero, e64, m2, ta, ma
+2:  vsetvli t0, zero, e64, m2, ta, ma
     vmv.s.x v31, zero
     vredsum.vs v31, v4, v31
     vmv.x.s a0, v31

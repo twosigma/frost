@@ -218,7 +218,7 @@ class DmaPath:
             self.check_ddr_quiet()
             await Timer(30, unit="ns")
             during = self.state()
-            assert during["fabric"] and not during["bridge"] and not during["cpu"]
+            assert not (during["fabric"] or during["bridge"] or during["cpu"])
             for field in ("r_busy", "w_busy", "w_debt", "occupied", "count"):
                 assert during[field] == before[field], field
             pin.value = 1
@@ -230,9 +230,12 @@ class DmaPath:
             )
             self.check_ddr_quiet()
             self.clock.start(start_high=False)
-        fabric_edges = 4 if stop else width + (4 if WRAPPED else 0)
+        # A caught pulse reaches the common transport after three rising
+        # edges. During detection old internal traffic can still advance.
+        detect = 3 if WRAPPED else 0
+        fabric_edges = (0 if stop else width) + (5 if WRAPPED else 0)
         edges = []
-        for n in range(1, fabric_edges + 5):
+        for n in range(1, detect + fabric_edges + 5):
             if not stop and n == width + 1:
                 await FallingEdge(clk)
                 await Timer(1, unit="ps")
@@ -241,7 +244,8 @@ class DmaPath:
                     self.top.i_rst_n.value = 1
             await RisingEdge(clk)
             pre = self.state()
-            if pre["fabric"]:
+            assert pre["fabric"] == int(detect < n <= detect + fabric_edges)
+            if n <= detect or pre["fabric"]:
                 self.check_ddr_quiet()
             if n == 1 and case == "stalled_ddr_ar":
                 assert int(self.top.i_ddr_axi_arready.value)
@@ -264,7 +268,8 @@ class DmaPath:
             edges.append((pre, post))
 
         first = edges[0][0]
-        assert first["fabric"] and not first["cpu"] and not first["bridge"]
+        assert first["fabric"] == int(not WRAPPED)
+        assert not first["cpu"] and not first["bridge"]
         if case == "offer":
             assert first["offer"] and first["ready"] and first["offer_id"] == 8
             assert bool(first["ingress_accept"]) == (LINK_STAGES == 0)
@@ -280,13 +285,13 @@ class DmaPath:
             assert edges[1][0]["ingress_response"]
             assert bool(edges[1][0]["response"]) == (LINK_STAGES == 0)
         assert sum(pre["fabric"] for pre, _ in edges) == fabric_edges
-        assert edges[1][0]["cpu"] and edges[1][0]["bridge"]
+        assert edges[detect + 1][0]["cpu"] and edges[detect + 1][0]["bridge"]
         if not dual or stop:
             assert sum(pre["bridge"] for pre, _ in edges) == fabric_edges
             assert sum(pre["cpu"] for pre, _ in edges) == fabric_edges + 1
         for n, (pre, post) in enumerate(edges, 1):
             assert pre["bridge"] == pre["mux"] == pre["engine"]
-            if n >= 2:
+            if n >= detect + 2:
                 assert not any(
                     post[k]
                     for k in (
@@ -310,7 +315,7 @@ class DmaPath:
         if LINK_STAGES:
             assert edges[-1][1]["credit"] == 2 * LINK_STAGES + 1
         self.top._log.info(
-            "DDR_CANCEL %s old transaction discarded at shared E2", label
+            "DDR_CANCEL %s old transaction discarded by E%d", label, detect + 2
         )
 
 

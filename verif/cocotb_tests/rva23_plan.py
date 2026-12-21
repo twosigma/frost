@@ -1,0 +1,389 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Static route, stimulus and budget contracts for labeled userspace trials."""
+
+from typing import Any
+
+IRQ = (1 << 63) + 5
+PLANS = {
+    "parcel_publish_16_32": (
+        4,
+        "14567",
+        "Zifencei Svpbmt Ziccif Zic64b Zicbom Zicboz Zicbop",
+        34,
+        20168,
+        0,
+        0,
+        650000,
+    ),
+    "rva23_u_edge": (
+        3,
+        "123678",
+        "RV64I C F Zicsr V Zcmop",
+        31,
+        13432,
+        9,
+        704,
+        1000000,
+    ),
+    "rva23_u_mem": (
+        2,
+        "3456",
+        "RV64I A F V Ziccif Zicclsm Ziccrse Ziccamoa Za64rs Zic64b Zicbom Zicbop Zicboz Zawrs",
+        52,
+        22504,
+        28,
+        5984,
+        800000,
+    ),
+    "rva23_u_state": (
+        1,
+        "23689",
+        "RV64I F D Zicsr V Supm",
+        19,
+        24632,
+        8,
+        16128,
+        600000,
+    ),
+}
+
+
+def inputs(number: int) -> list[list[Any]]:
+    """Specify operands, raw causes, privileged captures and recovery independently."""
+    rows: list[list[Any]] = []
+
+    def add(
+        group: int,
+        p: int,
+        op: str,
+        operand: int,
+        causes: list[int],
+        recovery: str = "terminal",
+        assists: int = 0,
+        size: int = 432,
+    ) -> None:
+        rows.append(
+            [
+                group,
+                p,
+                op,
+                operand,
+                causes + [9],
+                causes[assists:] + [9],
+                size,
+                recovery,
+            ]
+        )
+
+    if number == 1:
+        for p in range(3):
+            add(
+                100,
+                p,
+                "rotate",
+                p,
+                [IRQ if p else 8] * 3 + [8],
+                "same PC" if p else "+4",
+                size=6832,
+            )
+        for p, op in enumerate(
+            "vsetivli vlenb vle32 vadd vfadd fadd fadd vfadd".split()
+        ):
+            add(
+                101,
+                p,
+                op,
+                0x40000080,
+                [8, 8] if p == 7 else [8] if p in (3, 6) else [2],
+                "+4" if p == 7 else "terminal",
+                size=272,
+            )
+        for p, tag in enumerate(
+            (
+                0,
+                1 << 63,
+                1 << 63,
+                IRQ - 5 + (1 << 50),
+                IRQ - 5 + (1 << 50),
+                1 << 47,
+                1 << 63,
+                1 << 63,
+            )
+        ):
+            add(
+                102,
+                p,
+                "S LD" if p == 7 else "U LD",
+                tag + (0x40000040 if p < 6 else 0x4000A040),
+                [8 if p in (0, 2, 4) else 13],
+                size=240,
+            )
+    if number == 2:
+        base = 0x40000080
+        addresses = (
+            base + 1,
+            base + 29,
+            base + 61,
+            0x40000FFD,
+            base + 1,
+            base + 29,
+            base + 29,
+            0x40006001,
+            0x40006001,
+            0x40000FFD,
+        )
+        for p, op in enumerate(
+            "LHU/SH LW/SW LD/SD LD/SD FLW/FSW VLE32 VSE32 LD SD SD".split()
+        ):
+            path = (
+                [4, 6, 8] if p < 5 else {7: [4, 4], 8: [6, 6], 9: [6, 15]}.get(p, [8])
+            )
+            add(
+                200,
+                p,
+                op,
+                addresses[p],
+                path,
+                "assisted successors" if p < 5 else "terminal",
+                len(path) - 1,
+            )
+        for p in range(18):
+            add(
+                201,
+                p,
+                "AMO"
+                + "SWAP ADD XOR AND OR MIN MAX MINU MAXU".split()[p // 2]
+                + "."
+                + "WD"[p % 2],
+                0x7FFFFFFF,
+                [8],
+            )
+        for p, op in enumerate(
+            "LR/SC.W LR/SC.D SC.D-twice LR.D SC.D AMOADD.D WRS.NTO alias".split()
+        ):
+            add(202, p, op, base + int(3 <= p <= 5), [{3: 4, 4: 6, 5: 6}.get(p, 8)])
+        for p, op in enumerate(
+            "ZERO ZERO ZERO ZERO CLEAN FLUSH INVAL INVAL ZERO FLUSH INVAL PREFETCH".split()
+        ):
+            add(
+                203,
+                p,
+                op,
+                base + ((0, 31, 32, 63)[p] if p < 4 else 0),
+                [2 if 8 <= p <= 10 else 8],
+            )
+        for p, op in enumerate(("release/acquire", "COPY", "FILL", "publish twice")):
+            add(
+                204,
+                p,
+                op,
+                (base, 0x81120000, 0x81121000, 0x40002000)[p],
+                [8],
+                "M readback and ACK" if p == 1 else "terminal",
+            )
+    if number == 3:
+        for p, op in enumerate(
+            "ECALL C.EBREAK illegal reserved sstatus LD SD M-illegal split S-EBREAK".split()
+        ):
+            cause = (8, 3, 2, 2, 2, 13, 15, 2, 12, 3)[p]
+            operand = (
+                0,
+                0x9002,
+                0,
+                4,
+                0x100022F3,
+                0x4000A040,
+                0x40001000,
+                0,
+                0x40004FFE,
+                0x100073,
+            )[p]
+            add(
+                300,
+                p,
+                op,
+                operand,
+                [cause, 8] if p in (1, 2, 3, 4, 7, 8) else [cause],
+                (
+                    "+2"
+                    if p in (1, 2, 3, 7)
+                    else "+4"
+                    if p == 4
+                    else "repair RX"
+                    if p == 8
+                    else "terminal"
+                ),
+            )
+        for p in range(4):
+            add(
+                301,
+                p,
+                "VSE32" if p == 1 else "VLE32",
+                0x40006000 if p == 3 else 0x40000080,
+                [8],
+            )
+        for p, op in enumerate("VLE32 VSE32 masked FOF FOF VLSE32".split()):
+            add(
+                302,
+                p,
+                op,
+                0x40000000 if p == 5 else 0x40001000 if p == 4 else 0x40000FF4,
+                [[13, 8], [15, 8], [8], [8], [13], [IRQ, 8]][p],
+                "1..16 IRQs, partial retry"
+                if p == 5
+                else "same PC"
+                if p < 2
+                else "terminal",
+            )
+        for p, word in enumerate(
+            (
+                0x6081,
+                0x285,
+                0x20D053,
+                0x20E053,
+                0x20F053,
+                0x20F053,
+                0x20F053,
+                0x20F053,
+                0x110,
+                0x10,
+                0x2320157,
+            )
+        ):
+            add(
+                303,
+                p,
+                (
+                    "C.MOP.1 C.ADDI rm5 rm6 frm5 frm6 frm7 frm0 vill e32 vstart1".split()[
+                        p
+                    ]
+                ),
+                word,
+                [8 if p in (0, 1, 7, 9) else 2],
+            )
+    if number == 4:
+        # Slice 0, the bounded default. Operands are the physical site address, the grant, the block
+        # offset, the page attribute or the fence selection, written without reference to the program.
+        for p, (page, off) in enumerate(
+            (page, off)
+            for page in (0x81100000, 0x83FFF000)
+            for off in (30, 4094, 32, 4092)
+        ):
+            add(
+                400,
+                p,
+                "pubh" if off in (30, 4094) else "pubw",
+                page + off,
+                [8],
+                size=592,
+            )
+        for p in range(2):
+            add(401, p, "split", p, [12] if p == 0 else [8], size=592)
+        for p in range(8):
+            add(
+                402,
+                p,
+                "cbo." + ("clean", "flush", "inval", "zero")[p & 3],
+                (0x400, 0xFC0)[p >> 2],
+                [8],
+                size=592,
+            )
+        for p, attribute in enumerate((0, 1, 2, 0, 0, 2, 1, 0)):
+            add(403, p, "attr", attribute, [8], size=592)
+        for p, (attribute, cause) in enumerate(((1, 13), (3, 13), (1, 7), (2, 5))):
+            add(404, p, "attr fault", attribute, [cause], size=592)
+        for p, fence in enumerate((2, 0, 1)):
+            add(405, p, "doorbell", fence, [8], size=592)
+        add(406, 0, "prefetch", 0, [8], size=592)
+    return rows
+
+
+def selection(key: str) -> dict[str, Any]:
+    """Return a fresh closed selection for comparison with the public inventory."""
+    number, _, _, count, size, spike, htif, limit = PLANS[key]
+    return dict(
+        suite=number,
+        slice=0,
+        records=count,
+        bytes=size,
+        backing_bytes=67108864,
+        vlen=256,
+        elen=64,
+        watchdog=limit,
+        spike_rows=spike,
+        htif_bytes=htif,
+        columns=[
+            "id",
+            "phase",
+            "operation",
+            "operand",
+            "raw",
+            "architectural",
+            "length",
+            "recovery",
+        ],
+        ordered_inputs=inputs(number),
+    )
+
+
+def grants() -> tuple[int, int]:
+    """Predict the companion's ordered rd checksum independently of its C decoder."""
+    # Columns use raw LMUL encodings m1..m8, reserved, mf8, mf4 and mf2.
+    capacity = (
+        (32, 64, 128, 256, 0, 4, 8, 16),
+        (16, 32, 64, 128, 0, 0, 4, 8),
+        (8, 16, 32, 64, 0, 0, 0, 4),
+        (4, 8, 16, 32, 0, 0, 0, 0),
+    )
+    count, checksum = 0, 0
+    for policy in range(4):
+        for sew in range(8):
+            for mul in range(8):
+                vt = (policy << 6) | (sew << 3) | mul
+                top = capacity[sew][mul] if sew < 4 else 0
+                avls = [
+                    0,
+                    1,
+                    3,
+                    top - 1 if top else 2,
+                    top,
+                    top + 1,
+                    2 * top + 5,
+                    (1 << 64) - 1,
+                ]
+                if top:
+                    avls.extend((2 * top - 1, 2 * top))
+                for avl in avls:
+                    checksum = ((checksum * 257 + vt) * 257 + min(avl, top)) % (1 << 64)
+                    count += 1
+    return count + 6, checksum
+
+
+def check_grants(output: str) -> None:
+    """Check only the 256-bit companion and preserve the alternate widths."""
+    import re
+
+    widths = re.findall(r"^VLEN (\d+)\s*$", output, re.M)
+    assert widths in (["128"], ["256"], ["512"]), (
+        "missing or duplicate vector configuration"
+    )
+    if widths == ["256"]:
+        count, checksum = grants()
+        assert re.findall(r"^vsetvl cases (\d+)\s*$", output, re.M) == [str(count)]
+        assert [
+            int(x, 16)
+            for x in re.findall(r"^vsetvl grants ([\da-fA-F]+)\s*$", output, re.M)
+        ] == [checksum]

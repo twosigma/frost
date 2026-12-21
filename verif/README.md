@@ -66,6 +66,39 @@ execution-unit operand-independence proofs, including scalar multiply and
 vector integer, crypto, FP slide-one and off-head VMV.X.S paths. Whole-core dependent-use
 qualification remains a separate part of route T10.
 
+[rva23_u_state](cocotb_tests/rva23_u_state.py) checks 19 records per reset epoch.
+Three U contexts must preserve register files across traps, with exact FS, VS and tagged-address controls.
+Open coverage includes deployed Linux roots and asynchronous schedules.
+
+[rva23_u_mem](cocotb_tests/rva23_u_mem.py) checks 52 records per reset epoch.
+Split scalar and vector accesses, atomic ordering, cache policy, coherent COPY and FILL and two fenced code publications use one ordered trap log.
+Open coverage includes multi-hart ordering and aperture-wide stress.
+
+[rva23_u_edge](cocotb_tests/rva23_u_edge.py) checks 31 records per reset epoch.
+Trap and restart checks bind original parcels, split fetch, vector page repair, fault-only-first and a partial strided-load timer retry.
+Open coverage includes broader FP and vector operand crosses and independent timing evidence.
+
+[parcel_publish_16_32](cocotb_tests/rva23_publish.py) checks 34 records per reset epoch.
+Aligned halfword and word code publication at page ends, same-address PBMT PMA, NC and IO changes, cache-block ownership and a fenced RAM doorbell use one ordered trap log.
+Open coverage includes multi-hart ordering, Linux and firmware publication, a warm permission change on large leaves, alias-window devices beyond one DMA leg, raw DDR write-back by clean and flush (seen only by a local bench, from M mode), store visibility at the moment of a DMA start or doorbell flag, IO against NC scalar accesses by result words alone, a `FENCE.I`-only publication and a split instruction replaced after it has executed.
+
+The `userspace_companions` entry for [`rva23_u_exec`](../tests/README.md#rva23u64-userspace-execution)
+maps RV64I and the 33 mandatory U extensions to ordered trials in the
+"RVA23 privilege properties" job. Both tiers use the same VLEN 256 model
+as the privilege and translation programs. Each boot checks raw ELF sites,
+both commit slots, S and M trap frames, results and memory guards. The
+Zkt and Zvkt pairs compare functions and retired sites only. DMA interference
+and dirty writeback require the separate `rva23_cached_memory` tests. Linux
+discovery, process policy and loader checks use separate opt-in binaries.
+
+The `system_companions` entry for [`parcel_publish_16_32`](../tests/README.md#rva23s64-system-publication)
+maps Zifencei and Svpbmt (primary) and Ziccif, Zic64b, Zicbom, Zicboz and Zicbop
+(inherited) to ordered trials in the same job. It records the slices, negative
+controls, remaining gaps and the two local-only benches, `rva23_parcel_edges` and
+`rva23_alias_device`, which run only by key and add no case to CI. Together with
+the other mandatory supervisor requirements it is checked against the primary
+owner table in [`rva23.py`](rva23.py), which partitions the 16 names left after Sha.
+
 The `directed_profile_tests` records in the test selection describe the
 bare-metal `rva23_priv_test` (T6/T8) and `rva23_vm_test` (T4/T6/T7) cases,
 including their exact expected outcomes and measured allowances. CI's
@@ -115,7 +148,7 @@ FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=3
 ./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test
 ```
 
-Ordinary CI runs both programs with the job's own `FROST_DDR_MODEL_SEED`,
+Ordinary CI runs all three programs with the job's own `FROST_DDR_MODEL_SEED`,
 without the qualification pins. Fast checks verify that the registry keeps
 all three settings available to that job's draw.
 
@@ -139,7 +172,7 @@ flowchart LR
     Sail --> Compare
 ```
 
-Signature suites compare architectural results with Spike references
+The pinned signature suites compare architectural results with Spike references
 committed to the repository, so Spike is needed only to regenerate them. The
 architecture tests of misaligned loads and stores in the DDR tier, where
 FROST performs those accesses in hardware, compare with references from the
@@ -208,7 +241,7 @@ checks compiled random programs against Spike.
 | CPU harness target | Status |
 |--------------------|--------|
 | `directed_traps`, `mops` | Run in CI |
-| `directed_atomics`, `compressed` | Run from the command line only |
+| `directed_atomics`, `compressed` | Run by name in the manual Extended Cocotb job |
 
 The following commands run the two WFI regressions, the `mideleg` write
 followed by LR.D and MRET, interrupt priority after MTIP withdrawal and
@@ -234,6 +267,33 @@ branch, jump and LR/SC tables contain encoders. The directed LR/SC bench
 models reservation and writeback itself. Other suites cover supervisor
 instructions. `TestConfig` in
 `cocotb_tests/test_common.py` supplies the reset, clock, and coverage options.
+
+## Directed timing and operand coverage
+
+The following tests run with their existing suites. For example, run
+`./scripts/frost.py cocotb perf_csr_half --testcase test_fp_csr_flag_edges --random-seed=1729`
+to select one. Omit `--testcase` and its argument to include the other tests
+in the suite. Use the seed from cocotb's “Seeding Python random module”
+message for replay. Each test logs its derived seed and requires the
+accepted and checked counts to match every planned case, including masked
+and killed operations.
+
+| Suite key | Test | Observations |
+|-----------|------|--------------|
+| `perf_csr_half` | `test_fp_csr_flag_edges` | Old value, delayed rd write and FP aliases before, on and after a flag pulse |
+| `perf_csr_half` | `test_counter_edge_carries` | HPM3 overflow, inhibit, selector and flush edges, both half orders across snapshot generations |
+| `compressed` | `test_csr_compressed_consumers` | Zicsr write intent, dependent compressed instructions and architectural readback |
+| `compressed` | `test_unchanged_and_restoring_pairs` | Both retire slots and integer write ports for unchanged results, restoring pairs, hints and shift endpoints |
+| `tomasulo_b2b_wakeup` | `test_wrap_recovery_wakeup` | Both CDB lanes, checkpoint restore, same-register rename at tag wrap and dependent issue |
+| `int_muldiv_shim`, `int_muldiv_shim_full_width` | `test_exceptional_completion_races` | Exceptional and long divides aligned with multiply results, stalls and cancellation |
+| `imsic_default`, `imsic`, `imsic_limits` | `test_winner_contention` | Winning bit across claims, pending writes, timed MSIs and threshold equality in each file |
+
+The CSR harness can inject a vector completion alongside a write to
+`frm` or `mscratch`. For `fflags` and `fcsr` the same-edge test probes
+the scalar bypass at the CSR input. The CPU serializes those operations.
+The counter test preloads the read-only profiling counter's live register
+through the simulator before counting. All captures and half reads use the
+CSR interface.
 
 ## Application bench
 
@@ -307,4 +367,7 @@ environment override starts the MAC clocks in this bench.
 - Reuse CPU port layouts from `cocotb_tests/cpu_structs.py` and serialization
   helpers from `utils/packed_structs.py`; keep stimulus defaults in each bench.
 - Register new benches in `TEST_REGISTRY` as described in the
-  [test guide](../tests/README.md#adding-a-target).
+  [test guide](../tests/README.md#adding-a-target). Give each exact key a
+  [CI owner or a documented local reason](../tests/README.md#cocotb-registry-ownership).
+  Keep the registered memory tier, filters and reset runs. Route expected
+  failures through the diagnostic wrappers in `tests/ci_required.py`.

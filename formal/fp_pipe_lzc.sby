@@ -1,0 +1,27 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+depth 2
+timeout 90
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -sv fp_pipe_lzc.sv fp_pipe_lzc_formal.sv
+hierarchy -check -top fp_pipe_lzc_formal
+script free_undefined.ys
+prep -top fp_pipe_lzc_formal
+select -assert-count 3 t:$check r:FLAVOR=assert %i
+select -assert-count 12 t:$check r:FLAVOR=cover %i
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-none t:$*ff* t:$*latch* t:$mem* a:init
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+fp_pipe_lzc_formal.sv
+free_undefined.ys

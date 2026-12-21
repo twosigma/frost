@@ -278,7 +278,6 @@ def test_startup_budget_counts_effective_threads_and_runtime_ddr_timing(
     for name in (
         "FROST_STARTUP_SEEDS",
         "FROST_VERILATOR_EXTRA_ARGS",
-        "FROST_VERILATOR_THREADS",
         "FROST_DDR_MODEL_SEED",
         "FROST_FULL_VISIBILITY",
         "FROST_HANG_PROBE",
@@ -287,6 +286,10 @@ def test_startup_budget_counts_effective_threads_and_runtime_ddr_timing(
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("FROST_RANDOM_START_SEED", "budget-test")
     monkeypatch.setenv("FROST_COVERAGE", "0")
+    # vsetvl inherits four threads. The string sweep pins one, so the
+    # configurations coincide only when the core limit reduces both to one.
+    monkeypatch.setenv("FROST_VERILATOR_THREADS", "4")
+    monkeypatch.setenv("FROST_STARTUP_SWEEP", "1")
     monkeypatch.setenv("NUMBER_OF_CPU_CORES", str(cores))
     monkeypatch.setattr(sweep.os, "process_cpu_count", lambda: cores, raising=False)
 

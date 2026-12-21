@@ -438,6 +438,19 @@ end
 `endif
 
 `ifdef GRANT_LINE_RECORDS_PROOF
+// An overlapped load skips Lookup. Its address already belongs to the
+// next read while UpdateWait still describes the retiring write. The read
+// selector excluded the pending pair's upper record when it made the pick.
+// Carry that exclusion across the handoff into p_snap_line_path.
+logic [MISSES-1:0] f_gl_next_read_conflict;
+for (genvar ep = 0; ep < MISSES; ep++) begin : gen_gl_next_read
+  assign f_gl_next_read_conflict[ep] = f_gl_pair_pending[ep] &&
+      lookup_addr_q[ADDR_WIDTH-1:5] == {f_gl_sector[ep][ADDR_WIDTH-6:1], 1'b1};
+end
+always_ff @(posedge i_clk)
+  if (!i_rst && active && next_read_q)
+    p_gl_next_read_clear : assert (!(|f_gl_next_read_conflict));
+
 // Lookup latches the selected read kind. LocalCheck carries it into Acquire,
 // where a waiting AMO must keep its latched kind to take the atomic path.
 always_ff @(posedge i_clk)
@@ -451,4 +464,49 @@ always_ff @(posedge i_clk)
 always_ff @(posedge i_clk)
   if (!i_rst && active && phase_q == Acquire && operation_q == ReadOp && atomic_q)
     p_gl_read_acquire_atomic_kind : assert (rd_kind_q[selected_read_q] == ReadAMO);
+`endif
+
+`ifdef GRANT_LINE_OWNED_PROOF
+// A 32-byte grant covers one sector. A queued, successful grant and a
+// store grant being installed can never ask retirement to install a twin.
+if (HOME_LINE_BYTES == 32) begin : gen_gl_single
+  logic [MISSES-1:0] pair_grant;
+  for (genvar ep = 0; ep < MISSES; ep++) begin : gen_ep
+    coh_g_t packet;
+    assign packet = ep_grant[ep];
+    assign pair_grant[ep] = ep_grant_valid[ep] && !packet.error &&
+        packet.opcode == coherence_pkg::GrantMZero;
+  end
+  always_ff @(posedge i_clk)
+    if (!i_rst) begin
+      p_gl_single_queued : assert (!(|pair_grant));
+      if (operation_q == GrantOp && selected_grant_store &&
+          (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
+           phase_q == Update || phase_q == UpdateWait))
+        p_gl_single_install : assert (grant_q.opcode != coherence_pkg::GrantMZero);
+    end
+end else begin : gen_gl_pair
+  // A GetMZero acquires only with its upper record present. The lower
+  // record retains that successor until the grant retires. Once popped,
+  // the upper record occupies the head until the owed twin installs.
+  logic [STORE_RECORDS-1:0] paired, distinct;
+  for (genvar slot = 0; slot < STORE_RECORDS; slot++) begin : gen_slot
+    localparam int unsigned Next = (slot + 1) % STORE_RECORDS;
+    wire acquired = store_valid[slot] && store_acquired[slot];
+    assign paired[slot] = !acquired || !f_gl_zero_request[store_ep[slot]] ||
+        (store_upper[Next] && store_twin[Next]);
+    assign distinct[slot] = !acquired || store_ep[slot] != twin_ep_q;
+  end
+  always_ff @(posedge i_clk)
+    if (!i_rst && active) begin
+      p_gl_pair_records : assert (&paired);
+      if (twin_owed)
+        p_gl_pair_head : assert (pending_q && !store_acquired[store_head_index] && &distinct);
+      if (operation_q == GrantOp && selected_grant_store &&
+          (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
+           phase_q == Update || phase_q == UpdateWait) &&
+          grant_q.opcode == coherence_pkg::GrantMZero)
+        p_gl_pair_install : assert (f_gl_zero_request[grant_ep_q] && grant_twin && tail_q);
+    end
+end
 `endif

@@ -36,6 +36,11 @@ test initramfs.
 
 ## What it does
 
+X3 delivers a pending ECC report after consumer reset and immediately
+polls again. A sticky UE can therefore be reported once in each boot.
+Already reported CE counts stay out of the new total. A failed poll may
+still deliver fields it obtained before stopping.
+
 At probe the driver reports counts since reset and handles pending errors
 before enabling all interrupt sources. Probe and each interrupt read the new
 CE and UE addresses indicated by `STATUS`, clear only the sampled bits by
@@ -56,8 +61,11 @@ ID can already describe a later transaction than the counts in the log.
 Each observed corrected-error address queues a scrub in a work item. The driver
 maps its page with `vmap(..., PAGE_KERNEL)` and performs an `amoadd.d` of zero
 on each of the line's eight words. FROST writes even an unchanged AMO result.
-The caches hold the corrected data until the dirty line reaches DDR and gets
-fresh ECC. Coherent DMA and NIC writes wait for each AMO's atomic window, so
+On Zicbom systems the driver then issues `cbo.clean` for each cache block
+covering the line and an `mb()` before removing the mapping. This writes
+the correction back to DDR for fresh ECC. Without kernel or CPU Zicbom
+support or a reported block size, the AMOs still run and writeback depends
+on cache eviction. Coherent DMA and NIC writes wait for each AMO's atomic window, so
 the scrub cannot overwrite a concurrent device write with an older value.
 The temporary mapping is writable even when the linear-map alias is not.
 Only lines wholly within System RAM with an online `struct page` are touched.
@@ -66,15 +74,15 @@ Other addresses, including reserved firmware outside System RAM, are skipped.
 An OKAY fill can deliver corrected data. A SLVERR or DECERR read fill leaves
 the line out of the cache and raises a precise load access fault (cause 5)
 for a CPU load or a store/AMO access fault for the scrub. When Linux receives the synchronous
-fault, a RISC-V exception table entry on the AMO itself returns `-EFAULT`.
+fault, RISC-V exception table entries on the AMO and `cbo.clean` allow
+either instruction to return `-EFAULT`.
 The driver stops at the first fault, unmaps the page, logs the physical line
 address subject to rate limiting, and counts the request once in
 `scrub_skipped`. The worker continues with the next queued line.
 
-Only a line that completes all eight AMOs counts in `scrubbed_lines`. This
-does not guarantee that the dirty line has reached DDR. A later failed
-dirty writeback can stop the hart without a recoverable exception at the
-AMO. The driver cannot recover from that stop.
+Only a line that completes all eight AMOs and any required cache cleans
+counts in `scrubbed_lines`. A failed dirty writeback can stop the hart
+without a recoverable exception. The driver cannot recover from that stop.
 
 The unit retains only the latest address of each kind. An earlier capture
 can be overwritten before a read, and same-address repeats before W1C can
@@ -107,7 +115,7 @@ read-only attributes:
 | Attribute | Contents |
 |---|---|
 | `ecc_active` | 1 if a board's ECC reader is active (on the X3: polling, with checking on) |
-| `ecc_polls` | Completed ECC polls. The X3 reader waits 262,144 CPU clocks between polls. |
+| `ecc_polls` | Successful ECC polls. The X3 reader normally waits 262,144 CPU clocks between polls. |
 | `ce_count`, `ue_count` | Corrected errors, and uncorrectable errors the reader reported |
 | `axi_read_errors`, `axi_write_errors` | DDR error responses to the cache hierarchy's reads and writes |
 | `ce_addr`, `ue_addr` | The physical address of the 64-byte line of the latest error of each kind with a captured address |
@@ -134,7 +142,7 @@ With debugfs mounted at `/sys/kernel/debug`, the driver provides two files in
 `frost_memerr/`. Root can write a physical address to `scrub`. The driver
 rounds it down to a 64-byte line and scrubs it synchronously. A skipped request
 returns `ENXIO` for an address outside eligible RAM, `ENOMEM` for a failed
-mapping, or `EFAULT` for a synchronous AMO fault. Scrubbing requires an RV64
+mapping, or `EFAULT` for a synchronous AMO or cache-clean fault. Scrubbing requires an RV64
 kernel with an MMU. Other builds return `EOPNOTSUPP` for the atomic operation.
 
 ```bash
@@ -154,14 +162,16 @@ In the FROST image, run
 kernel on QEMU with a test module. It maps a valid RAM request to an
 unbacked physical page to fault the actual AMO, checks the worker's next
 request and the debugfs error, and races successful scrubs with a writer.
-QEMU exercises the access fault common to both DDR error responses.
+The test also issues `cbo.clean` on an unmapped virtual address to exercise
+its exception table entry. QEMU checks translation for this instruction
+without requiring a bus transaction.
 
 The simulation program `sw/apps/ecc_scrub_test` runs from BRAM and tests the
 writeback mechanism. The DDR model returns SLVERR on writes of its test line,
 `AXI_WR_ERRS` counts those writes, and a failed writeback stops the CPU. A
 clean read followed by eviction produces no write. Eight AMO no-ops preserve
-the data and produce exactly one write after `fence.i` and L2 eviction, which
-the bench checks at the fatal stop. Run it with
+the data and leave the line dirty. The following `cbo.clean` forces exactly
+one write without eviction, which the bench checks at the fatal stop. Run it with
 `./scripts/frost.py cocotb ecc_scrub_test`.
 
 ## In the FROST test initramfs and the hardware regression

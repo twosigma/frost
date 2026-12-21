@@ -991,16 +991,36 @@ static void check_sv39_modes(void)
 }
 
 static volatile uint32_t g_irq;
+static volatile uint32_t g_samples;
 
-/* The timer handler preserves t0-t2, counts interrupts, and rearms the timer
- * 300 to 555 cycles ahead. */
+/* Fail on the first unexpected entry, even if retrying would succeed. */
+__attribute__((used, noreturn)) static void bad_trap(unsigned long cause, unsigned long pc)
+{
+    uart_printf("unexpected timer-phase mcause=%lx mepc=%lx\n<<FAIL>>\n", cause, pc);
+    for (;;) {
+    }
+}
+
+/* Preserve t0-t2 and rearm 300 to 555 cycles ahead on every MTI. Count
+ * separately those whose resume PC lies between the loop's SD and LW. */
 __attribute__((naked, aligned(4))) static void timer_handler(void)
 {
     __asm__ volatile("addi sp, sp, -32\n"
                      "sd   t0, 0(sp)\n"
                      "sd   t1, 8(sp)\n"
                      "sd   t2, 16(sp)\n"
-                     "la   t0, g_irq\n"
+                     "csrr t0, mcause\n"
+                     "csrr t1, mepc\n"
+                     "li   t2, 0x8000000000000007\n"
+                     "beq  t0, t2, 1f\n"
+                     "mv   a0, t0\n mv a1, t1\n tail bad_trap\n"
+                     "1: la t0, access_begin\n"
+                     "bltu t1, t0, 2f\n"
+                     "la   t0, access_end\n"
+                     "bgeu t1, t0, 2f\n"
+                     "la   t0, g_samples\n"
+                     "lw   t1, 0(t0)\n addi t1, t1, 1\n sw t1, 0(t0)\n"
+                     "2: la t0, g_irq\n"
                      "lw   t1, 0(t0)\n"
                      "andi t2, t1, 0xff\n"
                      "addi t2, t2, 300\n"
@@ -1033,14 +1053,17 @@ static void check_under_interrupts(void)
         if ((offset & 7u) == 0)
             offset++;
         uint64_t value = 0x9E3779B97F4A7C15ull * (i + 1u);
-        __asm__ volatile("sd %0, 0(%1)" : : "r"(value), "r"(area + offset) : "memory");
+        __asm__ volatile("access_begin: sd %0, 0(%1)"
+                         :
+                         : "r"(value), "r"(area + offset)
+                         : "memory");
         for (unsigned int k = 0; k < 8; k++)
             ref[offset + k] = (uint8_t) (value >> (8u * k));
         uint64_t got;
         int64_t word;
         __asm__ volatile("ld %0, 0(%1)" : "=r"(got) : "r"(area + offset) : "memory");
         check(got == value, "ld under interrupts", offset, got, value);
-        __asm__ volatile("lw %0, 1(%1)" : "=r"(word) : "r"(area + offset) : "memory");
+        __asm__ volatile("lw %0, 1(%1)\n access_end:" : "=r"(word) : "r"(area + offset) : "memory");
         check(word == sext(ref_bytes(offset + 1u, 4), 32),
               "lw under interrupts",
               offset + 1u,
@@ -1050,6 +1073,7 @@ static void check_under_interrupts(void)
     disable_interrupts();
     disable_timer_interrupt();
     check(g_irq >= 20u, "timer interrupts", 0, g_irq, 20u);
+    check(g_samples >= 20u && g_samples <= g_irq, "access loop interrupts", 0, g_samples, 20u);
     for (unsigned long i = 0; i < AREA_BYTES; i++)
         if (area[i] != ref[i]) {
             check(0, "area byte", i, area[i], ref[i]);

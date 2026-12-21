@@ -43,7 +43,7 @@ CLOCK_PERIOD_NS = 10
 # DATA_BITS, and BEATS_PER_BURST. The geometry fallbacks are x3_ddr_init's
 # defaults, the X3's single 512-bit beat per controller word.
 REGION_BYTES = int(os.environ.get("DDR_INIT_REGION_BYTES", "4096"))
-MAX_OUTSTANDING = int(os.environ.get("DDR_INIT_MAX_OUTSTANDING", "4"))
+MAX_OUTSTANDING = int(os.environ.get("DDR_INIT_MAX_OUTSTANDING", "16"))
 DATA_BITS = int(os.environ.get("DDR_INIT_DATA_BITS", "512"))
 BEATS_PER_BURST = int(os.environ.get("DDR_INIT_BEATS_PER_BURST", "1"))
 
@@ -397,6 +397,32 @@ async def test_write_response_limits(dut: Any, lead: str) -> None:
     for _ in range(4):
         await _cycle(dut, sweep, aw=True, w=True)
     assert sweep.done
+
+
+@cocotb.test()
+async def test_write_response_s00_window(dut: Any) -> None:
+    """Backpressure the ECC sweep at eight writes until an older B returns."""
+    await _reset(dut)
+    dut.i_start.value = 1
+    sweep = Sweep()
+    # The board initializers allow 16 writes on ID zero. Exercise a peer
+    # accepting only eight, also respecting smaller unit configurations.
+    window = min(8, OUTSTANDING_CAP)
+    for _ in range(window):
+        await _burst(dut, sweep)
+    for issued in range(window, TOTAL_BURSTS):
+        assert sweep.writes.aw == sweep.writes.wlast == sweep.writes.b + window
+        for _ in range(2):
+            await _cycle(dut, sweep)
+            if window < OUTSTANDING_CAP:
+                assert int(dut.o_awvalid.value) and int(dut.o_wvalid.value)
+                assert int(dut.o_awaddr.value) == issued * BYTES_PER_BURST
+        await _cycle(dut, sweep, b=True)
+        await _burst(dut, sweep)
+    for _ in range(window):
+        await _cycle(dut, sweep, b=True)
+    await _cycle(dut, sweep)
+    assert sweep.done and sweep.writes.b == TOTAL_BURSTS
 
 
 @cocotb.test()

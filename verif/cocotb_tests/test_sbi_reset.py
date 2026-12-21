@@ -17,6 +17,7 @@
 The image uses the smoke test's fixed BRAM shim and DDR firmware layout.
 A minimal DT shortens setup; the reset driver and S-mode ecall path use the
 same guarded OpenSBI firmware build as the smoke test.
+All four reserved DDR blocks must complete writeback before SYSRESET.
 After reset the shim must request a fresh preload before entering firmware.
 The BRAM marker must survive the reset even when DDR contents are stale.
 """
@@ -34,6 +35,7 @@ from cocotb.triggers import (
 )
 from cocotb.utils import get_sim_time
 
+from cocotb_tests.cache.cmo_ddr_watch import WritePairs
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     FAIL_MARKER,
@@ -47,10 +49,34 @@ from cocotb_tests.test_real_program import (
 )
 
 
-async def _wait_for_fail_marker(dut: Any, uart: UartMonitor) -> None:
-    """Return as soon as the payload prints the failure marker."""
+PERSIST = {0x3FF000 + 64 * i: 0x5053544F52453139 + i for i in range(4)}
+
+
+async def _watch_reboot(
+    dut: Any, uart: UartMonitor, completed: dict[int, float]
+) -> None:
+    """Match independent DDR AW/W transfers and successful B handshakes by ID."""
+    ddr = dut.cpu_and_memory_subsystem.soc.gen_behavioral_ddr.ddr_model
+    pairs = WritePairs()
+    pending: dict[int, int] = {}
     while not uart.contains(FAIL_MARKER):
         await RisingEdge(dut.i_clk)
+        if int(ddr.i_rst.value):
+            pending.clear()
+            completed.clear()
+        elif int(ddr.o_axi_bvalid.value) and int(ddr.i_axi_bready.value):
+            addr = pending.pop(int(ddr.o_axi_bid.value))
+            if addr in PERSIST:
+                assert int(ddr.o_axi_bresp.value) == 0, f"DDR error at {addr:#x}"
+                completed[addr] = get_sim_time(unit="ps")
+        pair = pairs.sample(ddr)
+        if pair is None:
+            continue
+        wid, addr, data, strobes, _ = pair
+        assert wid not in pending, f"DDR reused outstanding write ID {wid}"
+        pending[wid] = addr
+        if addr in PERSIST:
+            assert strobes & 0xFF == 0xFF and data & ((1 << 64) - 1) == PERSIST[addr]
 
 
 @cocotb.test()
@@ -72,16 +98,23 @@ async def test_sbi_reset(dut: Any) -> None:
     dut.i_rst_n.value = 1
 
     # End the wait early, with the UART output, if the payload reports failure.
-    failed = cocotb.start_soon(_wait_for_fail_marker(dut, uart))
+    completed: dict[int, float] = {}
+    watch = cocotb.start_soon(_watch_reboot(dut, uart, completed))
     try:
         await with_timeout(
-            First(RisingEdge(soc.sysreset_q), failed.complete), 10_000_000, "ns"
+            First(RisingEdge(soc.sysreset_q), watch.complete), 10_000_000, "ns"
         )
+        if watch.done():
+            watch.result()
     finally:
-        failed.cancel()
+        watch.cancel()
     started = get_sim_time(unit="ps")
     assert "SBI reset: requesting reboot" in uart.get_output(), uart.get_output()
     assert "<<FAIL>>" not in uart.get_output(), uart.get_output()
+    assert completed.keys() == PERSIST.keys(), (
+        f"Missing writebacks {PERSIST.keys() - completed.keys()}"
+    )
+    assert max(completed.values()) < started, "DDR writeback too late for SYSRESET"
     await ClockCycles(dut.i_clk, 8)
     await ReadOnly()
     assert int(soc.o_cpu_rst.value) == 1

@@ -26,7 +26,7 @@ benches compose these modules independently of the CPU hierarchy.
 | `line_port_arbiter.sv` | N:1 tagged arbiter: fixed priority by port index, optional starvation bound, port index prefixed to ids |
 | `dma_coherence_sequencer.sv` | Takes each DMA request through the L1D, and each DMA write through the load queue as well, before it reaches the L2 |
 | `walker_coherence_sequencer.sv` | Probes the L1D before each page-table walk read reaches the L2; one read in flight |
-| `l2_stream_prefetcher.sv` | Watches a stream of misses and reads the lines ahead of ascending streams into the L2, never past the page of the last miss; the component hierarchy's shared level has one, the coherent prefetch agent two |
+| `l2_stream_prefetcher.sv` | Reads ahead of ascending L2 line streams. The component hierarchy has one table and the coherent agent has two. Only confirmed vector streams can cross pages |
 | `coherence_prefetch_agent.sv` | The coherent home's source 3: two stream tables, for the hart's data requests and its instruction refills, choose lines that Prefetch requests read into the L2 through four request endpoints |
 | `coherence_prefetch_pause.sv` | Holds new prefetch requests while DMA is offered or outstanding and for seven idle cycles after |
 | `line_port_axi_bridge.sv` | Line port to single-beat AXI4 master; line ids become AXI ids, and each response carries the error bit of its RRESP or BRESP. The NIC's DMA master is one |
@@ -996,7 +996,8 @@ The L1D has eight read slots and `L1D_NUM_MSHR` request endpoints.
 The home has `L2_NUM_MSHR` fills and `L2_NUM_WB` victim write slots.
 The CPU permits 1 to 16 fills with one or two L1D endpoints, and 2 to 16
 with three or more. `L2_NUM_WAITERS` has no effect on the CPU hierarchy; `L2_PREFETCH`,
-`L2_PREFETCH_DISTANCE` and `L2_PREFETCH_INFLIGHT` configure the home's
+`L2_PREFETCH_DISTANCE`, `L2_PREFETCH_INFLIGHT`, `L2_VECTOR_PREFETCH_INFLIGHT`
+and `L2_VECTOR_CROSS_PAGE` configure the home's
 prefetcher (see The home's prefetcher).
 
 L1D performance events count scalar CPU requests. CPU reads count at their
@@ -1385,8 +1386,8 @@ its line until the destination is installed. Clean S and L0 copies
 may outlive an L2 replacement. Replacement recalls every victim sector
 without a directory hint, merges dirty replies, and freezes the complete
 victim image before reusing its row. A valid victim reserves one of the
-`L2_NUM_WB` (two by default) writeback slots before its first recall. Detached
-writes use memory IDs `16` through `16 + L2_NUM_WB - 1` (16 and 17 by default).
+`L2_NUM_WB` (four by default) writeback slots before its first recall. Detached
+writes use memory IDs `16` through `16 + L2_NUM_WB - 1` (16 through 19 by default).
 The physical address stays locked until
 a successful memory B response. A failed fill cannot expose the detached
 victim tag. Grants pin their destination through C and U. An absorbed PutM
@@ -1550,15 +1551,51 @@ the line client. To limit redundant lookups on hot streams, the agent samples
 eight accepted VMU reads after reset or a registered memory read event
 (`fill` or `fill_prefetch`). A new event restarts sampling, so prefetch
 refills keep a cold stream advancing even when demands hit. A read accepted
-during a restart uses the previous count. Sampling never gates scalar or
-instruction training, or cancels a prediction.
+during a restart uses the previous count. After eight samples an exact
+successor can still advance a confirmed vector entry without creating a
+stream or making new predictions. This keeps the page history through a
+run of hits near a boundary. A sampled advance resumes prediction. Scalar
+and instruction observations have no sample limit.
 
-Each sampled sector counts toward the limit, but a second observation of the
-same L2 line does not advance a stream. Two consecutive L2 lines confirm a
-stream. The table requests up to `L2_PREFETCH_DISTANCE` (8) lines after its
-last line, never past that line's 4 KiB page, each line once while the entry
-holds the stream. The tables load new requests only while the home reports
-room for a prefetch fill.
+Two consecutive L2 lines confirm a stream. A second sector of the same
+line counts as a sample but cannot advance the stream. A vector advance
+makes the entry a vector stream. A scalar observation of the current or
+next line clears vector ownership and page history, as does replacement.
+The table requests up to `L2_PREFETCH_DISTANCE` (8) lines ahead, each line
+once while the entry holds the stream.
+
+With `L2_VECTOR_CROSS_PAGE=1`, a vector stream can read into the next
+physical 4 KiB page after two consecutive page transitions. Each transition
+requires a vector read of the last line followed by one of the first line
+of the next page in that stream. The agent checks the cached DDR range
+`[DdrBase, DdrLimit)` before tracking a vector read. The table requires
+room for the entire next page and can speculate at most eight lines into
+it. A prediction grants no permission to a later load. Scalar, instruction
+and component streams always stop at the page boundary.
+
+The home must report room to load a scalar or instruction prediction.
+This registered hint requires more than `PREFETCH_RESERVE` free fills
+and, when the home has multiple write-back slots, at least two free
+slots on the previous cycle. It can defer hits and cold misses too.
+Loaded offers keep their addresses and identities, and the home checks
+allocation at lookup. A lower count of prefetches declined for
+write-back pressure can therefore reflect fewer offers reaching the home.
+A vector candidate checks `L2_VECTOR_PREFETCH_INFLIGHT` (6). The agent
+counts occupied non-maintenance fills plus predictions in the request
+registers and endpoints still awaiting a grant. A fill and its lookup
+can briefly count together. A demand refill and the next seven cycles
+limit the vector candidate to the ordinary data budget and require room.
+
+In a quiet interval, one returned memory read can start the next vector
+lookup while the home installs the line. The agent spaces vector lookups
+by at least `VECTOR_INTERVAL` cycles (15). A return can advance one
+lookup for `RETURN_WINDOW` cycles (8), at most one interval. This keeps
+a burst from spending its lookahead on lines that would find the fill
+slots full. A lookup never guarantees a fill. The home applies its own
+reserve at the allocation decision. A request identity can return well
+before its fill finishes, so six fills can overlap without increasing
+the number of completions. Setting the vector budget to zero selects the
+ordinary room check without pacing.
 
 The instruction table enables `IGNORE_BACKWARD`. A refill up to
 `2 * L2_PREFETCH_DISTANCE - 1` lines behind an entry's last line in the
@@ -1703,10 +1740,12 @@ output for output on every cycle, a reference array with one data RAM of
 reads beside the lookups. The `coherence_array` target checks the hit port's
 tags and bytes against the values written before its read edge, and that the
 port never reads the banks beside a data-reading lookup or a write to its
-set. The local `coherence_l1d_overlap` target checks write completion,
-physical row exclusion, hit-port draining and symbolic byte preservation.
-Its two real load endpoints return consecutive grants with responses held,
-covering a second tag read during retirement and a same-set conflict.
+set. CI runs the array and controller proofs in `coherence_l1d_overlap`
+to check write completion, physical row exclusion, hit-port draining and
+read ownership. Selecting the target explicitly also checks symbolic
+byte preservation. Two load endpoints return consecutive grants with
+responses held, covering a second tag read during retirement and a same-set
+conflict.
 The `coherence_array_progress` target compares the controllers of two
 arrays with independent load inputs. The `coherence_store_bank` target
 tracks scratch rows through the L1D to masked writes, frozen victims, probe
@@ -2441,9 +2480,9 @@ errors on its instruction cache and propagates coherent data errors.
 The behavioral DDR model accepts `+axi_rd_error_addr=<hex>` and
 `+axi_wr_error_addr=<hex>` for region-relative failed lines. `line_port_axi_bridge`
 also requires `+axi_error_check=0` when such errors are intentional.
-`sw/apps/ecc_scrub_test` observes writebacks with the write form: evicting a
-clean line writes nothing, and evicting a line rewritten with atomic no-ops, as
-the Linux memory error driver scrubs, writes it once, which stops the CPU.
+`sw/apps/ecc_scrub_test` observes writebacks with the write form. Evicting a
+clean line writes nothing. After eight atomic no-ops, `cbo.clean` writes the
+line once without eviction. The injected write error stops the CPU.
 
 The interconnect's own reset is different. While it is in reset, AXI
 requires every VALID low, so the bridge takes that reset as a second input
@@ -2578,11 +2617,11 @@ entries in place. The filter distance is capped at the page's line count
 minus one. This option defaults to zero and is enabled for the prefetch
 agent's instruction table. For each confirmed stream the prefetcher
 reads the lines after its last miss, up to `L2_PREFETCH_DISTANCE` (8) lines
-ahead and never past the 4 KiB page of that miss, so it reads only memory
-that a demand access in the same page showed to exist.
+ahead. The component hierarchy stays in the 4 KiB page of that miss.
+The coherent data table can also follow the vector streams described above.
 Successor matching compares the observed line's registered predecessor
-with the table's last line. Predicted addresses keep that line's page bits
-and add the lookahead within the page.
+with the table's last line. Only an authorized vector prediction can
+carry out of the page offset.
 
 The reads are ordinary line reads on the prefetcher's side of the DMA port,
 at most `L2_PREFETCH_INFLIGHT` outstanding (4 by default).
@@ -2715,7 +2754,7 @@ to answer.
 
 | Target family | Coverage |
 | --- | --- |
-| `coherence_prefetch*` | The prefetch agent against the home at 32- and 64-byte lines: VMU read selection and sampling, page bounds, scalar streams alongside vector reads and DMA, data identities held at C and U, GrantAck at each lookup before the fill's memory response, fills that install on their own, a failed fill, reset and fatal stop, demands joining prefetch fills, dirty replacement, PutM beside live prefetches of its line, marked DMA fills, DMA responses before C and U, progress with every hart and DMA completion slot, every engine's result buffer and both PutM controls full, and instruction and data streams on one line |
+| `coherence_prefetch*` | With 32- and 64-byte lines, the agent and home tests check VMU read selection and sampling, six fills alongside two demands, page transitions and DDR bounds, scalar streams alongside vector reads and DMA, data identities held at C and U, GrantAck at each lookup before the fill's memory response, fills that install on their own, a failed fill, reset and fatal stop, demands joining prefetch fills, dirty replacement, PutM beside live prefetches of its line, marked DMA fills, DMA responses before C and U, progress with every hart and DMA completion slot, every engine's result buffer and both PutM controls full, and instruction and data streams on one line |
 | `coherence_prefetch_contention*` | Demand latency and bandwidth with competing streams, dirty victims and DMA, with and without prefetch |
 | `coherence_cluster_stress*` | Seeded CPU loads and stores with DMA and delayed channels, whole-prefix store visibility, hart load values bounded by DMA write acceptance and grant, hart reads to a DMA-written sector between grant and release, contributor counts, final sector data, and minimum counts for DMA read overlap and store acquisition scenarios |
 | `coherence_cluster_fill_cycle*` | Head store progress with two or four home fills while younger store grants and seated DMA readers hold borrowed fills |
@@ -2734,7 +2773,9 @@ to answer.
 | `frost_cache*` | Tagged data, instruction, and walker traffic, maintenance (also on the fast simulation path), out-of-order memory completion, dirty-L1D walker coherence, and one refill event per allocation that reads a line |
 | `coherence_home*` | Home service and ownership, with each accepted memory line read producing exactly one demand or prefetch refill pulse, including a held read accepted after fatal stop |
 | `frost_cache_concurrency*` | Hits and misses under outstanding misses, merge and waiter paths, a miss waiting for a way of its set, downstream writeback and fill arbitration, and `fence.i`. Continuous read and partial store hits check the generic L1D's four-cycle response and three-cycle installation wait bounds, hit throughput and returned data. |
-| `frost_cache_dma*` | Coherent reads and writes, invalidations, ordering, and concurrent CPU and walker traffic |
+| `frost_cache_dma*` | Coherent reads and writes, line-aware load-queue admission, invalidation and release, ordering, and concurrent CPU and walker traffic |
+| `frost_cache_sequences_32`, `frost_cache_sequences_64` | Concurrent client and prefetch IDs across reordered fills, stalled maintenance, walker and DMA probes during dirty eviction, and same-line atomic exclusion with 32- and 64-byte L2 lines |
+| `cache_dma_peer` | DMA sequencer connected to the load queue, coherence port and SC unit. Checks replay, cancellation of LR, late replies, and atomic exclusion through L2 acceptance |
 | `frost_cache_l2_lines*` | 64-byte L2 lines: both halves of a line sharing one fill and a reader past the waiter seats waiting, write misses that fill and merge in either half, a writeback waiting behind its line's read fill, halves combining in one line, whole-line writebacks, DMA writes changing only their half, L2 ordering across halves, a refill waiting for its line's writeback, `fence.i` into lines the L2 lacks, reset with misses in flight, and every port's misses at once; every AXI transfer checked as one aligned whole-line INCR beat with a unique live ID, paired AW/W and a single successful response. The write-cost events count each write miss that fetches its line once, and no hit, merge, or read miss, and each write held behind a read of its line once, with the cycles from its first decision to the one that completes it, and no merge or waiting read |
 | `*_equal_lines` | The data-integrity, concurrency, and DMA suites with 32-byte L2 lines, equal to the L1s', as a control; also DDR load and store, fetch, atomic, DMA, page-table-walk, and `fence.i` programs on the whole system with 32-byte L2 lines and a 256-bit DDR port |
 | `*_16x4` | The L2-line, concurrency, and DMA suites with 16 L2 miss slots and 4 writeback slots |
