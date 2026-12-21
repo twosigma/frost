@@ -16,6 +16,7 @@
 
 import importlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -71,6 +72,7 @@ def test_directed_profile_cases_use_the_declared_architecture() -> None:
         "rva23_u_state",
         "rva23_u_mem",
         "rva23_u_edge",
+        "parcel_publish_16_32",
     ],
 )
 @pytest.mark.parametrize("seed", ["rva23-profile-job-1", "rva23-profile-job-2"])
@@ -100,7 +102,7 @@ def test_profile_programs_use_the_ci_jobs_ddr_seed(
     case = runner.CocotbRunner.for_test(name)
     try:
         environment = case.setup_environment()
-        if name.startswith("rva23_u_"):
+        if name.startswith("rva23_u_") or name in target.SYSTEM_PROGRAMS:
             from cocotb_tests import rva23_common
 
             args = environment["FROST_VERILATOR_EXTRA_ARGS"].split()
@@ -224,6 +226,61 @@ def test_profile_measurements_cover_the_matrix_and_ci_allowances() -> None:
             "userspace_companions.rva23_u_edge.bindings.Zfhmin.additional.1",
             "rv64uzfh/fadd.S",
             "missing riscv-tests companion",
+        ),
+        (
+            "tests",
+            "system_companions.parcel_publish_16_32.roles.primary.1",
+            "Sstvala",
+            "parcel_publish_16_32 primary roles",
+        ),
+        (
+            "tests",
+            "system_companions.parcel_publish_16_32.roles.primary.0",
+            "Svadu",
+            "primary role outside the supervisor inventory",
+        ),
+        (
+            "tests",
+            "system_companions.parcel_publish_16_32.roles.inherited.0",
+            "H",
+            "inherited role outside the user inventory",
+        ),
+        (
+            "tests",
+            "system_companions.parcel_publish_16_32.requirements.6",
+            "Sv39",
+            "parcel_publish_16_32 requirements",
+        ),
+        (
+            "tests",
+            "system_companions.parcel_publish_16_32.roles.support",
+            ["Svpbmt"],
+            "support row used as a requirement",
+        ),
+        (
+            "tests",
+            "system_companions.parcel_publish_16_32.negative_controls",
+            {},
+            "parcel_publish_16_32 missing negative_controls",
+        ),
+        (
+            "tests",
+            "system_companions.parcel_publish_16_32.checker",
+            "verif/cocotb_tests/rva23_u_mem.py",
+            "parcel_publish_16_32 missing checker",
+        ),
+        (
+            "tests",
+            "system_companions.parcel_publish_16_32.local_only.rva23_alias_device"
+            ".required_cases",
+            ["rva23_parcel_edges"],
+            "incomplete local-only key rva23_alias_device",
+        ),
+        (
+            "tests",
+            "system_companions.parcel_publish_16_32.memory_configs",
+            ["bram"],
+            "parcel_publish_16_32 tiers",
         ),
         ("manifest", "extensions.0.name", "MissingM", "profile inventory"),
         ("manifest", "build.parameters.VLEN", 128, "default X3 VLEN"),
@@ -543,7 +600,14 @@ def test_userspace_selection() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["rva23_u_exec", "rva23_u_state", "rva23_u_mem", "rva23_u_edge"]
+    "name",
+    [
+        "rva23_u_exec",
+        "rva23_u_state",
+        "rva23_u_mem",
+        "rva23_u_edge",
+        "parcel_publish_16_32",
+    ],
 )
 def test_userspace_report_requires_one_event(tmp_path: Path, name: str) -> None:
     """A lost, duplicated, skipped or failing result cannot satisfy this app."""
@@ -570,13 +634,14 @@ def test_ordered_contracts() -> None:
     from cocotb_tests.rva23_plan import PLANS, selection
     from cocotb_tests import rva23_common
 
-    registry = target.load_json(target.ROOT / target.TEST_CONFIG)[
-        "userspace_companions"
-    ]
+    config = target.load_json(target.ROOT / target.TEST_CONFIG)
+    assert not set(config["userspace_companions"]) & set(config["system_companions"])
+    registry = {**config["userspace_companions"], **config["system_companions"]}
     floors = target.load_json(target.ROOT / "tests/fixtures/ci_startup_samples.json")[
         "floors"
     ]["ordinary"]
     assert set(registry) == set(rva23_common.SUITES)
+    assert set(config["system_companions"]) == set(target.SYSTEM_PROGRAMS)
     for name, (number, routes, requirements, *_) in PLANS.items():
         rows = registry[name]
         assert rows["routes"] == ["T" + i for i in routes]
@@ -594,6 +659,245 @@ def test_ordered_contracts() -> None:
     ):
         with pytest.raises(AssertionError):
             rva23_common.check_profile([extra, *args])
+
+
+# Required primary-owner counts for the 16 mandatory supervisor requirements.
+SUPERVISOR_COUNTS = {
+    "parcel_publish_16_32": 2,
+    "rva23_dma_progress": 1,
+    "walk_epoch_cross": 11,
+    "operand_retirement": 2,
+}
+
+
+def supervisor_requirements() -> set[str]:
+    """Derive the mandatory supervisor names from the inventory, without Sha."""
+    manifest = target.load_json(target.ROOT / target.MANIFEST)
+    return {
+        e["name"] for e in manifest["extensions"] if e["category"] == "s-mandatory"
+    } - {"Sha"}
+
+
+def inherited_requirements() -> set[str]:
+    """Derive the base row and mandatory user names that a program may inherit."""
+    manifest = target.load_json(target.ROOT / target.MANIFEST)
+    return {"RV64I"} | {
+        e["name"] for e in manifest["extensions"] if e["category"] == "u-mandatory"
+    }
+
+
+def partition_errors(owners: dict[str, list[str]], universe: set[str]) -> list[str]:
+    """List every way the primary rows fail to partition the requirements."""
+    errors = []
+    claims = [name for row in owners.values() for name in row]
+    for name in sorted(set(claims)):
+        if claims.count(name) > 1:
+            errors.append(f"{name} has more than one primary owner")
+    errors += [f"{n} is not a mandatory item" for n in sorted(set(claims) - universe)]
+    errors += [f"{n} has no primary owner" for n in sorted(universe - set(claims))]
+    for owner, count in SUPERVISOR_COUNTS.items():
+        found = len(owners.get(owner, []))
+        if found != count:
+            errors.append(f"{owner} owns {found} items; expected {count}")
+    return errors
+
+
+def test_supervisor_requirements_have_one_primary_owner() -> None:
+    """Each mandatory supervisor name has one owner; support rows add no credit."""
+    items = supervisor_requirements()
+    assert len(items) == 16
+    assert items == set(target.PROFILE_INVENTORY["s-mandatory"].split()) - {"Sha"}
+    owners = {name: row.split() for name, row in target.S_ITEM_OWNERS.items()}
+    assert partition_errors(owners, items) == []
+    assert {name: len(row) for name, row in owners.items()} == SUPERVISOR_COUNTS
+    config = target.load_json(target.ROOT / target.TEST_CONFIG)
+    systems = config["system_companions"]
+    # Owners whose program has not landed stay named here until it does.
+    pending = {"rva23_dma_progress", "walk_epoch_cross", "operand_retirement"}
+    assert set(owners) - set(systems) == pending
+    inherited = inherited_requirements()
+    assert len(inherited) == 34 and "RV64I" in inherited
+    landed_primary = set()
+    for name, entry in systems.items():
+        roles = entry["roles"]
+        assert roles["primary"] == owners[name]
+        assert entry["requirements"] == roles["primary"] + roles["inherited"]
+        assert set(roles["primary"]) <= items
+        assert set(roles["inherited"]) <= inherited
+        assert len(set(entry["requirements"])) == len(entry["requirements"])
+        assert not set(roles["support"]) & set(entry["requirements"])
+        landed_primary.update(roles["primary"])
+    for name in pending:
+        assert not set(owners[name]) & landed_primary
+
+
+@pytest.mark.parametrize(
+    ("owner", "edit", "diagnostic"),
+    [
+        (
+            "operand_retirement",
+            lambda row: [*row, "Sstvala"],
+            "Sstvala has more than one primary owner",
+        ),
+        (
+            "walk_epoch_cross",
+            lambda row: ["Svadu" if name == "Svade" else name for name in row],
+            "Svadu is not a mandatory item",
+        ),
+        (
+            "walk_epoch_cross",
+            lambda row: ["Svadu" if name == "Svade" else name for name in row],
+            "Svade has no primary owner",
+        ),
+        (
+            "walk_epoch_cross",
+            lambda row: [name for name in row if name != "Ssnpm"],
+            "Ssnpm has no primary owner",
+        ),
+        (
+            "operand_retirement",
+            lambda row: [*row, "Ssstateen"],
+            "Ssstateen is not a mandatory item",
+        ),
+        (
+            "parcel_publish_16_32",
+            lambda row: [*row, "Sv39"],
+            "Sv39 has more than one primary owner",
+        ),
+        (
+            "parcel_publish_16_32",
+            lambda row: [*row, "Sv39"],
+            "parcel_publish_16_32 owns 3 items; expected 2",
+        ),
+        (
+            "rva23_dma_progress",
+            lambda row: [],
+            "rva23_dma_progress owns 0 items; expected 1",
+        ),
+    ],
+)
+def test_supervisor_partition_rejects_a_changed_owner(
+    owner: str, edit: Any, diagnostic: str
+) -> None:
+    """A duplicate, swap, drop, extra name or filled count is reported."""
+    owners = {name: row.split() for name, row in target.S_ITEM_OWNERS.items()}
+    owners[owner] = edit(owners[owner])
+    assert diagnostic in partition_errors(owners, supervisor_requirements())
+
+
+def test_inherited_rows_need_the_base_integer_row() -> None:
+    """Losing RV64I leaves 33 rows and rejects the program that inherits it."""
+    inherited = inherited_requirements()
+    lost = inherited - {"RV64I"}
+    assert len(lost) == 33 and len(inherited) == 34
+    config = target.load_json(target.ROOT / target.TEST_CONFIG)
+    full = config["userspace_companions"]["rva23_u_exec"]["requirements"]
+    assert set(full) == inherited
+    assert not set(full) <= lost
+    for entry in config["system_companions"].values():
+        assert set(entry["roles"]["inherited"]) <= lost
+
+
+def test_system_companions_match_the_runner_registry() -> None:
+    """The ordinary key and the local-only keys keep their separate contracts."""
+    from cocotb_tests import rva23_common
+
+    runner = importlib.import_module("test_run_cocotb")
+    config = target.load_json(target.ROOT / target.TEST_CONFIG)
+    manifest = target.load_json(target.ROOT / target.MANIFEST)
+    for name, entry in config["system_companions"].items():
+        case = runner.TEST_REGISTRY[name]
+        assert set(entry["slices"]) == set(rva23_common.SLICES[name])
+        assert entry["memory_configs"] == ["bram", "ddr"]
+        assert case.include_in_pytest and case.app_name == name
+        assert case.hdl_toplevel_module == "frost"
+        assert case.python_test_module == "cocotb_tests.test_real_program"
+        assert case.required_cases == ("test_real_program",)
+        assert name not in runner.DDR_TIER_EXCLUDE
+        environment = dict(case.extra_env)
+        assert environment["FROST_RVA23_SUITE"] == name
+        assert "FROST_RVA23_SLICE" not in environment
+        for parameter, value in manifest["build"]["parameters"].items():
+            assert f"-G{parameter}={value}" in case.verilator_extra_args
+        assert set(entry["local_only"]) == {"rva23_parcel_edges", "rva23_alias_device"}
+        for key, local in entry["local_only"].items():
+            bench = runner.TEST_REGISTRY[key]
+            assert local["test"] == key and local["required_cases"] == [key]
+            assert (target.ROOT / local["source"]).is_file()
+            assert bench.python_test_module == "cocotb_tests.integration." + (
+                Path(local["source"]).stem
+            )
+            assert bench.hdl_toplevel_module == local["toplevel"]
+            assert bench.required_cases == (key,)
+            assert not bench.include_in_pytest and bench.app_name is None
+            assert "FROST_RVA23_SLICE" not in dict(bench.extra_env)
+
+
+def test_ordinary_ci_never_selects_a_positive_slice() -> None:
+    """Only a manual build or run names a slice; no registry entry or job does."""
+    runner = importlib.import_module("test_run_cocotb")
+    for name, case in runner.TEST_REGISTRY.items():
+        assert "FROST_RVA23_SLICE" not in dict(case.extra_env), name
+    for workflow in (target.ROOT / ".github" / "workflows").glob("*.y*ml"):
+        assert "FROST_RVA23_SLICE" not in workflow.read_text(), workflow.name
+
+
+def test_slice_selection_is_bounded_to_the_system_program() -> None:
+    """Slices 0 to 3 exist for the system program and slice 0 for the others."""
+    from cocotb_tests import rva23_common as common
+
+    key = "parcel_publish_16_32"
+    for slice_id in ("0", "1", "2", "3"):
+        assert common.select_suite(key, key, slice_id)
+    for slice_id in ("4", "-1", "00", "", "x"):
+        with pytest.raises(AssertionError, match="slice"):
+            common.select_suite(key, key, slice_id)
+    for other in ("rva23_u_exec", "rva23_u_state", "rva23_u_mem", "rva23_u_edge"):
+        assert common.select_suite(other, other, "0")
+        with pytest.raises(AssertionError, match="slice"):
+            common.select_suite(other, other, "1")
+    for app, selector in (
+        (key, "rva23_u_edge"),
+        ("rva23_u_edge", key),
+        ("hello_world", key),
+        (None, key),
+    ):
+        with pytest.raises(AssertionError):
+            common.select_suite(app, selector, "0")
+    assert not common.select_suite("hello_world", None, "0")
+
+
+def test_readmes_quote_the_ordered_signatures() -> None:
+    """Documented counts are the independent plans, with no placeholder left."""
+    from cocotb_tests.rva23_plan import PLANS
+
+    tests_readme = (target.ROOT / "tests/README.md").read_text()
+    verif_readme = (target.ROOT / "verif/README.md").read_text()
+    sw_readme = (target.ROOT / "sw/README.md").read_text()
+    for text in (tests_readme, verif_readme, sw_readme):
+        assert "@@" not in text
+    table = tests_readme.split("| Ordered signature |")[1].split("\n\n")[0]
+    rows = {
+        match[1]: tuple(int(value.replace(",", "")) for value in match.groups()[1:])
+        for match in re.finditer(
+            r"^\| (\w+) \| ([\d,]+) \| ([\d,]+) \| ([\d,]+) \| ([\d,]+) \|$",
+            table,
+            re.MULTILINE,
+        )
+    }
+    assert set(rows) == set(PLANS)
+    for name, (_, _, _, records, size, spike, _, watchdog) in PLANS.items():
+        assert rows[name] == (records, size, watchdog, spike), name
+    counts = dict(
+        re.findall(
+            r"\[(\w+)\]\(cocotb_tests/\w+\.py\) checks (\d+) records", verif_readme
+        )
+    )
+    assert {name: int(count) for name, count in counts.items()} == {
+        name: plan[3] for name, plan in PLANS.items()
+    }
+    for name in PLANS:
+        assert f"| {name}/ |" in sw_readme or f"| `{name}/` |" in sw_readme
 
 
 def test_bound_companions() -> None:

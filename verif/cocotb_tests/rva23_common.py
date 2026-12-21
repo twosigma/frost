@@ -29,18 +29,48 @@ BASE = 0x1C000
 CAPACITY = 32768
 ALIAS = 1 << 32
 POISON = 0xA5A5A5A5A5A5A5A5
+# Physical pages the parcel publication suite writes, one entry per page. Table pages first.
+PUBLISH_PAGES = (
+    *(0x81000000 + i * 4096 for i in range(5)),
+    0x81100000,  # interior code page
+    0x83FFF000,  # last page of the 64 MiB backing
+    0x81102000,
+    0x81103000,
+    0x81104000,  # split instruction, first page
+    0x81105000,  # split instruction, second page
+    0x81106000,  # cache blocks
+    0x81107000,  # successor guard of the page-end block
+    0x81108000,  # PBMT page
+    0x81109000,  # doorbell payload
+    0x8110A000,  # doorbell flag
+    0x81113000,  # result page
+    0x81200000,  # staged DMA images
+    0x81201000,  # coherent readback buffer
+    0x81403000,  # data page of the 2 MiB leaf
+    0x81404000,  # data page of the 1 GiB leaf
+)
 HEADER = struct.Struct("<8I")
 RECORD = struct.Struct("<4I")
 TRAILER = struct.Struct("<2I")
 
 
-SUITES = {"rva23_u_exec": 0, "rva23_u_state": 1, "rva23_u_mem": 2, "rva23_u_edge": 3}
+SUITES = {
+    "rva23_u_exec": 0,
+    "rva23_u_state": 1,
+    "rva23_u_mem": 2,
+    "rva23_u_edge": 3,
+    "parcel_publish_16_32": 4,
+}
+# Checker module for a suite whose program directory has a different name.
+MODULES = {"parcel_publish_16_32": "rva23_publish"}
+# Slices a suite defines. Slice 0 is the bounded ordinary-CI selection.
+SLICES = {"parcel_publish_16_32": ("0", "1", "2", "3")}
 
 
 def program(name: str) -> Any:
     """Resolve a checker only after looking up its fixed suite number."""
     assert name in SUITES
-    return importlib.import_module(f"cocotb_tests.{name}")
+    return importlib.import_module(f"cocotb_tests.{MODULES.get(name, name)}")
 
 
 def check_profile(args: Sequence[str]) -> None:
@@ -83,7 +113,7 @@ def select_suite(app: str | None, selector: str | None, slice_id: str) -> bool:
     """Reject ambiguous selectors, including one attached to a different ELF."""
     if app in SUITES or selector is not None:
         assert selector == app and app in SUITES, f"suite {selector!r}, image {app!r}"
-        assert slice_id == "0", f"unknown {app} slice {slice_id!r}"
+        assert slice_id in SLICES.get(app, ("0",)), f"unknown {app} slice {slice_id!r}"
         return True
     return False
 
@@ -180,7 +210,7 @@ class Image:
             if kind in "ABDTtR"
         }
 
-    def check_map(self, suite: int = 0) -> None:
+    def check_map(self, suite: int = 0, slice_id: int = 0) -> None:
         """Check boot, load, zero-fill, stack, tables, guards and U text disjointness."""
         for lo, hi in self.regions:
             assert (
@@ -188,7 +218,9 @@ class Image:
                 or 0x80000000 <= lo <= hi <= 0x81000000
             ), f"mapping {lo:#x}..{hi:#x}"
         if suite:
-            assert self.pc["rva23_suite"] == suite and self.pc["rva23_slice"] == 0
+            assert (
+                self.pc["rva23_suite"] == suite and self.pc["rva23_slice"] == slice_id
+            )
             scratch = [
                 0x81000000 + 65536 * j + i * 4096
                 for j in range(3 if suite == 1 else 1)
@@ -202,6 +234,8 @@ class Image:
                 scratch += [
                     pa + j * 0x40000 for j in (1, 2) for pa in (0x81100000, 0x81113000)
                 ]
+            if suite == 4:
+                scratch = [*PUBLISH_PAGES]
             assert len(scratch) == len(set(scratch))
             assert all(0x81000000 <= pa < 0x84000000 for pa in scratch)
         stack = self.pc["_end_of_stack"]
