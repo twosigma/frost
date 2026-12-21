@@ -1234,37 +1234,39 @@ def install_root_programs(repo: Path, export: Path, cross: str) -> str:
 def install_root_module(
     export: Path, cross: str, environment: Mapping[str, str] = os.environ
 ) -> str:
-    """Install the memory error module beside the programs and return a note.
+    """Install the memory error module at the guest's insmod path and return a note.
 
     Build it for the pinned kernel with linux/debian_kernel.py unless the
-    environment names a prebuilt one (``FROST_MEMERR_MODULE``). Stage it beside
-    its target and rename it, as install_root_programs() does.
+    environment names a prebuilt one (``FROST_MEMERR_MODULE``). In either case,
+    atomically replace ``LINUX_MEMERR_MODULE`` in the export.
     """
-    target = export / LINUX_ROOT_BIN.lstrip("/")
+    destination = export / LINUX_MEMERR_MODULE.lstrip("/")
     named = environment.get(MEMERR.env)
     try:
         module = Path(named) if named else build_module(None, cross, MEMERR)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as failure:
         raise LinuxEnvironmentError(
-            f"{ENV_NOT_READY}: building {MEMERR.name}.ko for {KERNEL_RELEASE} "
+            f"{ENV_NOT_READY}: building {destination.name} for {KERNEL_RELEASE} "
             f"failed: {failure}"
         ) from failure
     if not module.is_file():
         raise LinuxEnvironmentError(
             f"{ENV_NOT_READY}: {MEMERR.env}={module} is not a file"
         )
-    handle, staged_name = tempfile.mkstemp(dir=target, prefix=f".{MEMERR.name}.")
+    handle, staged_name = tempfile.mkstemp(
+        dir=destination.parent, prefix=f".{MEMERR.name}."
+    )
     os.close(handle)
     staged = Path(staged_name)
     try:
         shutil.copyfile(module, staged)
         staged.chmod(0o644)
-        staged.replace(target / module.name)
+        staged.replace(destination)
     except OSError:
         staged.unlink(missing_ok=True)
         raise
-    origin = f"{MEMERR.env}" if named else f"built for {KERNEL_RELEASE}"
-    return f"installed {module.name} in {target} ({origin})"
+    origin = MEMERR.env if named else f"built for {KERNEL_RELEASE}"
+    return f"installed {destination.name} in {destination.parent} ({origin})"
 
 
 def memerr_values(serial_buf: str) -> dict[str, int] | None:
