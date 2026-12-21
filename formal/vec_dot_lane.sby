@@ -1,0 +1,26 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+depth 10
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top vec_dot_lane_formal --single-unit -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_dot_lane_formal.sv
+hierarchy -top vec_dot_lane_formal
+script free_undefined.ys
+prep -top vec_dot_lane_formal -flatten
+select -assert-count 2 t:$check r:FLAVOR=assert %i
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-count 6 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mul_lane.sv
+vec_dot_lane_formal.sv
+free_undefined.ys

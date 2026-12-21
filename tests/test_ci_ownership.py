@@ -15,6 +15,9 @@
 """Check the unfiltered registry and slow pytest collection against CI owners."""
 
 from collections import Counter
+from copy import deepcopy
+from dataclasses import replace
+import json
 import os
 from pathlib import Path
 import re
@@ -29,29 +32,36 @@ from ci_matrix import expand_matrix, workflow_jobs
 from ci_parallel import _collect_pytest_nodes
 from ci_required import GROUPS, NEGATIVE_PROBES
 from ci_sim_plan import config_for, plan, registry_tests
-from ci_verilator import aperture_matrix, job_matrix
+from ci_verilator import job_matrix
 from test_axi_checker_negative import SUITES as AXI_MONITOR_SUITES
 from test_run_cocotb import TEST_REGISTRY
+from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config
 
 
-# Configurations that stay local unless assigned to a dedicated manual job.
-# Enumerate bases and widths so new variants need an explicit owner.
-LOCAL = {
+# Enumerate names and widths independently of the registry and the CI
+# selectors. Adding or dropping a descriptor must never change this list.
+LOCAL_GROUPS = {
     "Vector firmware emulation with a full OpenSBI boot": [
         "opensbi_smoke_vector_v256",
     ],
-    "Directed CPU physical address limits and cross-tier fetch": [
+    "Hardware-scale AMO/IRQ soak, 24,000 bursts of 64 AMOs per boot": [
+        "amo_irq_torture"
+    ],
+    "Full 24,000-burst AMO/IRQ soak with fixed 19-cycle DDR jitter": [
+        "amo_irq_torture_jitter"
+    ],
+    "Hardware timer soak requires at least 589,824 x 8,192 clocks per boot": [
+        "tick_torture"
+    ],
+    "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
-        "cpu_top_pmap_32",
-        "cpu_top_pmap_55",
-        "cpu_top_pmap_56",
         "platform_fetch_tier_span",
     ],
-    "Full-visibility fetch probes at intermediate DDR capacities": [
+    "Full-visibility fetch builds need separate memory and time measurements for each aperture": [
         "fetch_prefetch_physical_limit_carry",
         "fetch_prefetch_physical_limit_carry_4g",
     ],
-    "VCU118 flash boot and SRAM write-order checks": [
+    "Flash programming, bad-image recovery and SRAM clock variants need full cold boot timings": [
         "vcu118_boot_chain",
         "vcu118_boot_sram",
         "vcu118_boot_sram_async",
@@ -66,54 +76,49 @@ LOCAL = {
         "l0_cached_store_race",
         "l0_cached_store_vector",
     ],
-    "Directed X3 DDR translation, retry and pointer masking": [
-        "rv64ssvnapot_ddr",
-        "vm_retry_test",
-    ],
-    "Long board-scale benchmarks and stress sweeps": """
-        amo_irq_torture amo_irq_torture_jitter copy_pair_main_chases
-        copy_pair_main_dma_cont copy_pair_main_dma_periodic copy_pair_main_pairs
-        copy_pair_main_steady copy_pair_main_strides ddr_mlp_test_full_cache
-        dram_timing_main_banks dram_timing_main_chases dram_timing_main_refresh
-        dram_timing_main_rows full_line_test_board l2_capacity_chase
-        mmu_reach mmu_resident node_reuse_dup_test node_reuse_test_board
-        store_fill_bench_board tick_torture
-    """.split(),
-    "Synthetic DDR responses for the ECC demand-read diagnostic": [
+    "Direct platform benches drive custom DMA and DDR responses outside the firmware checks": [
         "test_x3_ue_each_ddr_read",
+        "platform_ext_dma_b_visibility",
     ],
-    "Performance instrumentation, parameter sweeps and debug reproducers": """
-        dma_envelope_lock3 dma_envelope_lock3_big_l2 dma_envelope_lock3_mem30
-        dma_envelope_lock4 dma_envelope_lock6 dma_envelope_lock8 dma_test_engine_wide
-        exec_latency_probe exec_latency_short
-        mem_divergence_probe tomasulo_wrapper_sc_checker window_skip_repro_fetch_fuzz
-    """.split(),
-    "Additional asynchronous debug, reset and clock-ratio experiments": """
-        debug_conformance_async debug_fence_async frost_async_reset soc_async_reset
-        soc_axil_async_1300 soc_axil_async_3000
-    """.split(),
-    "Reset with the full cache initialization walk and external DMA visibility": [
+    "DMA throughput measurements compare lock counts, latency and cache geometry in one sweep": [
+        "dma_envelope_lock3",
+        "dma_envelope_lock4",
+        "dma_envelope_lock6",
+        "dma_envelope_lock8",
+        "dma_envelope_lock3_mem30",
+        "dma_envelope_lock3_big_l2",
+    ],
+    "Large cache measurements need separate timings for eviction, counter and geometry changes": [
+        "ddr_mlp_test_full_cache",
+        "full_line_test_board",
+        "node_reuse_test_board",
+        "store_fill_bench_board",
+        "node_reuse_dup_test",
+        "mem_divergence_probe",
+    ],
+    "The full 4 MiB L2 chase needs all four ring results within the hosted limit": [
+        "l2_capacity_chase"
+    ],
+    "TLB reach and residency measurements need a separate two-boot budget": [
+        "mmu_reach",
+        "mmu_resident",
+    ],
+    "Instrumented timing and fetch reproducers use custom visibility or cycle limits": [
+        "exec_latency_probe",
+        "exec_latency_short",
+        "window_skip_repro_fetch_fuzz",
+    ],
+    "Additional debug, reset and clock ratios need per-clock executed-case and build measurements": [
+        "debug_conformance_async",
+        "debug_fence_async",
+        "frost_async_reset",
+    ],
+    "Full cache initialization needs a reset-walk budget separate from accelerated simulation": [
         "frost_reset_release_hw_init",
         "platform_dma_reset_async_hw_init",
-        "platform_ext_dma_b_visibility",
         "sysreset_test_hw_init",
     ],
-    "Legacy directed benches, covered by ISA and real programs": [
-        "compressed",
-        "directed_atomics",
-    ],
-    "Periodic greeting with a shortened timer interval": ["hello_world_period"],
-    "Intermediate PA capacities between CI boundary points": [
-        f"{base}_{width}g"
-        for base in (
-            "dma_test_engine_wide",
-            "pa_nic_packet_test",
-            "pma_fault_test",
-            "vm_test",
-        )
-        for width in (2, 4, 8, 16, 32)
-    ],
-    "Additional widths of VLEN 256 program checks": [
+    "Additional widths of VLEN 256 checks require separate vector builds and boot timings": [
         f"vec_{base}_test_v{width}"
         for base in """alloc_fault arith csr_order device_shield ff fp index integer
             mem_reserved_forms mem_source_eew mem order page_reuse segment source_eew
@@ -130,13 +135,21 @@ LOCAL = {
     "Vector bring-up, performance and unsplit crypto cases": [
         "vec_crypto_exec_test_v512",
         "vec_crypto_irq_gate_v256",
-        *(
-            f"vec_{base}_v{width}"
-            for base in "crypto_irq_test crypto dot_fp dot_int ldst_ddr ldst smoke stream_bench string zvbb".split()
-            for width in (128, 256, 512)
-        ),
     ],
-    "Directed vector result contention and recovery": [
+    "Additional bring-up widths need independent VLEN builds and cycle measurements": [
+        f"vec_{base}_v{width}" for base in ("smoke", "zvbb") for width in (256, 512)
+    ],
+    "Long whole-image sweeps need cold timings separate from the bounded CI partitions": [
+        f"vec_{base}_v{width}"
+        for base in ("crypto_irq_test", "crypto", "dot_fp", "dot_int", "string")
+        for width in (128, 256, 512)
+    ],
+    "Vector memory workloads need separate BRAM and forced-DDR timings at each width": [
+        f"vec_{base}_v{width}"
+        for base in ("ldst_ddr", "ldst", "stream_bench")
+        for width in (128, 256, 512)
+    ],
+    "Dedicated vector contention, recovery and per-operation grant builds need individual budgets": [
         "vec_cfg_recovery_test",
         *(
             f"vec_crypto_irq_test_v{width}_grant_{op}"
@@ -144,78 +157,271 @@ LOCAL = {
             for op in ("vsha2ms", "vsha2ch", "vsha2cl", "vghsh")
         ),
     ],
-    "Vector store retry with dedicated cache geometries": [
-        "coherence_cluster_vector_retry",
-        "coherence_cluster_vector_retry_link1",
+    "CPU vector store retry needs a VLEN 512 build for each memory link depth": [
         "cpu_top_vector_store_retry",
         "cpu_top_vector_store_retry_link1",
     ],
 }
+LOCAL_ONLY = {key: reason for reason, keys in LOCAL_GROUPS.items() for key in keys}
 
-
-def _assert_registry_owners(jobs: dict[str, Any]) -> None:
-    """Each registry key has a CI owner or an explicit local reason."""
-    ordinary = [
-        name
-        for row in expand_matrix(job_matrix(coverage_only=False))
-        if row["mem_config"] == "bram"
-        for name in registry_tests(row)
-    ]
-    boundary = [
-        name for row in aperture_matrix(sweep=True)["include"] for name in row["tests"]
-    ]
-    overlap = {
-        "frost_cache",
-        "frost_cache_dma",
-        "frost_cache_wide_addr",
-        "line_port_axi_bridge_1g",
-        "line_port_axi_bridge_wide",
-        "line_port_axi_bridge_128g",
-    }
-    assert set(ordinary) & set(boundary) == overlap
-    assert "test-testrig" in jobs
-    capture_job = jobs["test-service-captures"]
-    rows = expand_matrix(capture_job["strategy"]["matrix"])
-    captures = [row["case"] for row in rows]
-    capture_keys = {
-        key
-        for key, config in TEST_REGISTRY.items()
-        if ("FROST_CAPTURE_SERVICE_CHECK", "1") in config.extra_env
-    }
-    local = [
-        key for group in LOCAL.values() for key in group if key not in capture_keys
-    ]
-    assert capture_job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
-    assert all(row["timeout_minutes"] > 0 for row in rows)
-    (capture_step,) = (
-        step
-        for step in capture_job["steps"]
-        if step.get("name") == "Run and validate the capture"
+# The same names also run under ordinary BRAM selectors. Only these exact
+# secondary occurrences may be removed from the primary owner count.
+PA_REPEATS = {
+    (capacity, "Unit boundaries", key)
+    for capacity, keys in (
+        (1, ("frost_cache", "frost_cache_dma", "line_port_axi_bridge_1g")),
+        (64, ("frost_cache_wide_addr", "line_port_axi_bridge_wide")),
+        (128, ("line_port_axi_bridge_128g",)),
     )
-    assert capture_step["env"]["CASE"] == "${{ matrix.case }}"
-    assert 'cocotb "$CASE"' in capture_step["run"]
-    assert '--service-case "$CASE" --check-gates' in capture_step["run"]
-    assert capture_job["strategy"]["max-parallel"] == 2
-    owners = Counter(
+    for key in keys
+}
+
+
+def _run_step(job: dict, name: str, condition: str | None = None) -> dict[str, Any]:
+    (step,) = (step for step in job["steps"] if step.get("name") == name)
+    assert step.get("if") == condition and not step.get("continue-on-error"), name
+    return step
+
+
+def _assert_workflow_routes(jobs: dict[str, Any]) -> None:
+    """Count a producer only when its matrix reaches the intended command."""
+    build = jobs["build-docker"]
+    assert build["needs"] == "gate"
+    assert jobs["gate"]["outputs"]["full"] == "${{ steps.select.outputs.full }}"
+    selectors = {s["id"]: s for s in build["steps"] if "id" in s}
+    full = "needs.gate.outputs.full == 'true'"
+    models = "!cancelled() && needs.build-docker.result == 'success' && "
+    opt_in = "github.event_name == 'workflow_dispatch' && inputs."
+    guards = {
+        "test-verilator": models + f"({full} || inputs.toggle_coverage)",
+        "test-pa-width": models + full,
+        "test-testrig": models + full,
+        "test-cocotb-extended": opt_in + "extended_cocotb && " + full,
+        "test-service-captures": opt_in + "service_captures && " + full,
+        "test-required": full,
+    }
+    for name, condition in guards.items():
+        job = jobs[name]
+        needs = {"build-docker", "gate"}
+        if condition.startswith(models):
+            needs.add("build-sim-models")
+        assert set(job["needs"]) == needs, name
+        assert job["if"] == "${{ " + condition + " }}", name
+        assert not job.get("continue-on-error"), name
+
+    for name, selector, output, field in (
+        ("test-verilator", "verilator", "verilator_matrix", "matrix"),
+        ("test-pa-width", "models", "pa_width_matrix", "pa_width_matrix"),
+        ("test-cocotb-extended", "extended-cocotb", "extended_cocotb_matrix", "matrix"),
+    ):
+        step = selectors[selector]
+        assert not step.get("continue-on-error")
+        assert '>> "$GITHUB_OUTPUT"' in step["run"]
+        assert (
+            build["outputs"][output] == f"${{{{ steps.{selector}.outputs.{field} }}}}"
+        )
+        assert jobs[name]["strategy"]["matrix"] == (
+            f"${{{{ fromJSON(needs.build-docker.outputs.{output}) }}}}"
+        ), name
+    for selector, args in (("verilator", ""), ("extended-cocotb", " --extended")):
+        script = selectors[selector]["run"]
+        assert f"matrix=$(python3 tests/ci_verilator.py{args})" in script.splitlines()
+    assert (
+        selectors["verilator"]["if"]
+        == "${{ needs.gate.outputs.full == 'true' || inputs.toggle_coverage }}"
+    )
+    assert (
+        selectors["verilator"]["env"]["TOGGLE_COVERAGE"]
+        == "${{ inputs.toggle_coverage }}"
+    )
+    assert selectors["extended-cocotb"]["if"] == jobs["test-cocotb-extended"]["if"]
+    planner = selectors["models"]
+    assert "if" not in planner
+    assert planner["env"]["PA_WIDTH_SWEEP"] == (
+        "${{ github.event_name == 'workflow_dispatch' && inputs.pa_width_sweep && needs.gate.outputs.full == 'true' }}"
+    )
+    assert planner["env"]["FULL"] == "${{ needs.gate.outputs.full || 'false' }}"
+    assert planner["env"]["EVENT"] == "${{ github.event_name }}"
+    assert "tests/ci_sim_plan.py --image-root /workspace" in planner["run"]
+    assert '--full "$FULL" --toggle "$TOGGLE" --event "$EVENT"' in planner["run"]
+    assert '--pa-width-sweep "$PA_WIDTH_SWEEP" >> "$GITHUB_OUTPUT"' in planner["run"]
+
+    ordinary = _run_step(
+        jobs["test-verilator"],
+        "Run Cocotb ${{ matrix.shard.name }} with Verilator (${{ matrix.mem_config }})",
+    )
+    assert ordinary["env"]["FROST_COCOTB_MEM_CONFIG"] == "${{ matrix.mem_config }}"
+    assert ordinary["env"]["PYTEST_MARK"] == "${{ matrix.shard.pytest_mark }}"
+    assert " ".join(ordinary["env"]["PYTEST_FILTER"].split()) == (
+        "${{ matrix.shard.pytest_filter_extra[matrix.mem_config] && "
+        "format('({0}) or ({1})', matrix.shard.pytest_filter, matrix.shard.pytest_filter_extra[matrix.mem_config]) || "
+        "matrix.shard.pytest_filter }}"
+    )
+    assert 'tests/ci_parallel.py cocotb --workers "$COCOTB_WORKERS"' in ordinary["run"]
+    assert (
+        'pytest tests/test_run_cocotb.py -m "$PYTEST_MARK" -k "$PYTEST_FILTER"'
+        in ordinary["run"]
+    )
+
+    pa = jobs["test-pa-width"]
+    assert pa["timeout-minutes"] == "${{ matrix.shard.timeout_minutes || 360 }}"
+    run = _run_step(pa, "Run aperture checks")
+    assert run["env"]["FROST_COCOTB_MEM_CONFIG"] == "bram"
+    assert run["env"]["PA_TESTS"] == "${{ join(matrix.tests, ' ') }}"
+    assert run["env"]["PA_WORKERS"] == "${{ matrix.shard.workers || 4 }}"
+    assert (
+        run["env"]["FROST_STARTUP_SWEEP"]
+        == "${{ matrix.shard.name != 'Unit boundaries' && '1' || '0' }}"
+    )
+    assert "tests/ci_parallel.py cocotb-names" in run["run"]
+
+    ext = jobs["test-cocotb-extended"]
+    run = _run_step(ext, "Run the selected Cocotb cases")
+    assert run["env"]["CASES"] == "${{ matrix.cases }}"
+    assert run["env"]["FROST_COCOTB_MEM_CONFIG"] == "${{ matrix.mem_config }}"
+    assert 'cocotb "$key"' in run["run"]
+    capture = jobs["test-service-captures"]
+    run = _run_step(capture, "Run and validate the capture")
+    assert run["env"]["CASE"] == "${{ matrix.case }}"
+    assert "set -o pipefail" in run["run"]
+    assert 'cocotb "$CASE"' in run["run"]
+    assert '--service-case "$CASE" --check-gates' in run["run"]
+
+    scalar = jobs["test-testrig"]
+    assert [r["shard"] for r in expand_matrix(scalar["strategy"]["matrix"])] == [
+        1,
+        2,
+        3,
+        4,
+    ]
+    run = _run_step(
+        scalar,
+        "Compare FROST with Sail on random instruction suites",
+        "${{ !cancelled() }}",
+    )
+    assert "tests/ci_parallel.py commands" in run["run"]
+    assert '"python3 tests/test_testrig.py --tests 100 ' in run["run"]
+    base = TEST_REGISTRY["rvfi_dii"]
+    bits = DEFAULT_DDR_CAPACITY_LOG2_BYTES
+    assert simulator_config(bits, None) == replace(
+        base,
+        verilator_extra_args=(
+            *base.verilator_extra_args,
+            f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+        ),
+    )
+    assert base.python_test_module == "cocotb_tests.test_rvfi_dii"
+
+    required = jobs["test-required"]
+    assert required["strategy"]["matrix"]["group"].count("negative") == 1
+    assert (
+        'ci_required.py "${{ matrix.group }}"'
+        in _run_step(required, "Run required pytest checks")["run"]
+    )
+    assert Counter(GROUPS["negative"]) == Counter(
+        f"tests/test_frost_signal_visibility.py::{case}"
+        for cases in NEGATIVE_PROBES.values()
+        for case in cases
+    )
+    assert len(set(GROUPS["negative"])) == len(GROUPS["negative"]) == 19
+
+
+@pytest.fixture(scope="module")
+def ordinary_owners() -> Counter[str]:
+    """Expand the expensive real pytest selectors once for the ownership controls."""
+    primary: Counter[str] = Counter()
+    for toggle in (False, True):
+        rows = expand_matrix(job_matrix(coverage_only=toggle))
+        labels = [(row["mem_config"], row["shard"]["name"]) for row in rows]
+        assert len(labels) == len(set(labels))
+        for tier in ("bram", "ddr"):
+            selected: Counter[str] = Counter()
+            for row in rows:
+                if row["mem_config"] == tier:
+                    keys = registry_tests(row)
+                    assert keys, row
+                    selected.update(keys)
+            if not toggle and tier == "bram":
+                primary = selected
+            else:
+                assert selected and selected <= primary, selected - primary
+    return primary
+
+
+def _assert_registry_owners(jobs: dict[str, Any], ordinary: Counter[str]) -> None:
+    """Count each reachable primary once, including keys absent from pytest."""
+    _assert_workflow_routes(jobs)
+    pa = Counter(
+        (row["capacity_gib"], row["shard"]["name"], name)
+        for row in ci_verilator.aperture_matrix(sweep=True)["include"]
+        for name in row["tests"]
+    )
+    repeats = Counter(PA_REPEATS)
+    assert repeats <= pa, f"misplaced aperture repeats {dict(repeats - pa)}"
+    assert {name for _, _, name in repeats} <= ordinary.keys()
+    boundary = [name for _, _, name in (pa - repeats).elements()]
+    captures = [
+        row["case"]
+        for row in expand_matrix(jobs["test-service-captures"]["strategy"]["matrix"])
+    ]
+    owners = ordinary + Counter(
         [
-            *ordinary,
             *boundary,
             *captures,
             "rvfi_dii",
             *_extended_cases(),
             *NEGATIVE_PROBES,
-            *local,
         ]
     )
-    expected = Counter(TEST_REGISTRY.keys()) + Counter(overlap)
+    overlap = owners.keys() & LOCAL_ONLY.keys()
+    assert not overlap, f"CI and local owners: {sorted(overlap)}"
+    for key, reason in LOCAL_ONLY.items():
+        assert reason.strip(), f"missing local reason for {key}"
+    owners.update(LOCAL_ONLY.keys())
+    expected = Counter(TEST_REGISTRY.keys())
     assert owners == expected, (
         f"missing {dict(expected - owners)}, extra {dict(owners - expected)}"
     )
+    assert set(captures) == {
+        key
+        for key, config in TEST_REGISTRY.items()
+        if ("FROST_CAPTURE_SERVICE_CHECK", "1") in config.extra_env
+    }
+    assert sum(map(len, LOCAL_GROUPS.values())) == len(LOCAL_ONLY)
+    assert all(not TEST_REGISTRY[name].include_in_pytest for name in LOCAL_ONLY)
 
 
-def test_registry_owners() -> None:
+def test_registry_owners(ordinary_owners: Counter[str]) -> None:
     """Each registry key has a CI owner or an explicit local reason."""
-    _assert_registry_owners(workflow_jobs())
+    _assert_registry_owners(workflow_jobs(), ordinary_owners)
+
+
+@pytest.mark.parametrize("mode", ["regular", "toggle", "extended"])
+def test_matrix_step_output(tmp_path: Path, mode: str) -> None:
+    """Execute the workflow selector and read the matrix as the consumer does."""
+    selector = "extended-cocotb" if mode == "extended" else "verilator"
+    steps = workflow_jobs()["build-docker"]["steps"]
+    (step,) = (s for s in steps if s.get("id") == selector)
+    output = tmp_path / "output"
+    toggle = mode == "toggle"
+    subprocess.run(
+        ["bash", "-ec", step["run"]],
+        env={
+            **os.environ,
+            "GITHUB_OUTPUT": str(output),
+            "TOGGLE_COVERAGE": str(toggle).lower(),
+        },
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+    )
+    (line,) = output.read_text().splitlines()
+    name, _, matrix = line.partition("=")
+    assert name == "matrix"
+    assert json.loads(matrix) == (
+        ci_verilator.extended_job_matrix()
+        if mode == "extended"
+        else job_matrix(coverage_only=toggle)
+    )
 
 
 @pytest.mark.parametrize("toggle", [False, True])
@@ -324,52 +530,35 @@ def test_peripheral_unit_owners(toggle: bool) -> None:
 
 
 def test_aperture_sweep_owners() -> None:
-    """Require each intermediate CPU, fetch, DMA and NIC case exactly once."""
-    job = workflow_jobs()["test-pa-width"]
-    assert job["strategy"]["matrix"] == (
-        "${{ fromJSON(needs.build-docker.outputs.pa_width_matrix) }}"
-    )
-    run = next(
-        step for step in job["steps"] if step.get("name") == "Run aperture checks"
-    )
-    assert run["env"]["FROST_COCOTB_MEM_CONFIG"] == "bram"
-    assert run["env"]["PA_TESTS"] == "${{ join(matrix.tests, ' ') }}"
-    ordinary = aperture_matrix()["include"]
-    opted_in = aperture_matrix(sweep=True)["include"]
-    assert {row["capacity_gib"] for row in ordinary} == {1, 64, 128}
-    assert opted_in[: len(ordinary)] == ordinary  # Coverage indices stay stable.
+    """Preserve regular and opt-in indices, including coverage and startup settings."""
+    ordinary = ci_verilator.aperture_matrix()["include"]
+    opted_in = ci_verilator.aperture_matrix(sweep=True)["include"]
+    assert opted_in[: len(ordinary)] == ordinary
+    assert [(r["capacity_gib"], r["shard"]["name"]) for r in ordinary] == [
+        (gib, shard)
+        for gib in (1, 64, 128)
+        for shard in ("Bare access", "Translation and fetch", "DMA", "NIC")
+    ] + [(gib, "Unit boundaries") for gib in (1, 64, 128)]
     added = opted_in[len(ordinary) :]
-    expected = Counter(
-        f"{program}_{capacity}g"
-        for capacity in (2, 4, 8, 16, 32)
-        for program in (
-            "pa_width_test",
-            "pa_vm_fetch_test",
-            "pa_dma_test",
-            "pa_nic_mmio_test",
+    assert [(r["capacity_gib"], r["shard"]["name"]) for r in added] == [
+        (gib, shard)
+        for pair in (
+            ("Bare access and DMA", "Translated fetch and NIC"),
+            ("Fault, translation and packet", "Unit boundaries"),
         )
-    )
-    actual = Counter(name for row in added for name in row["tests"])
-    assert actual == expected, (
-        f"missing {expected - actual}, unexpected {actual - expected}"
-    )
-    assert not expected.keys() & {name for row in ordinary for name in row["tests"]}
-    assert len(
-        {(row["capacity_gib"], row["shard"]["name"]) for row in opted_in}
-    ) == len(opted_in)
+        for gib in (2, 4, 8, 16, 32)
+        for shard in pair
+    ]
     for row in added:
-        assert len(row["tests"]) == 2
         assert all(name.endswith(f"_{row['capacity_gib']}g") for name in row["tests"])
-        assert (
-            sum(
-                name.startswith(("pa_width_test_", "pa_vm_fetch_test_"))
-                for name in row["tests"]
-            )
-            == 1
-        )
-        assert not row["shard"]["coverage"]
+        assert row["shard"]["coverage"] == []
         assert row["shard"]["workers"] == 1
-        assert row["shard"]["timeout_minutes"] == 45
+    for row in opted_in:
+        for name in row["tests"]:
+            if name.startswith("dma_test_engine_wide"):
+                assert TEST_REGISTRY[name].required_cases == (
+                    "test_wide_copy_status_and_range",
+                )
 
 
 @pytest.mark.parametrize(
@@ -382,6 +571,9 @@ def test_aperture_sweep_owners() -> None:
         ("pa_vm_fetch_test", False, []),
         ("pa_dma_test", False, []),
         ("pa_nic_mmio_test", True, []),
+        ("pma_fault_test", True, []),
+        ("vm_test", False, []),
+        ("pa_nic_packet_test", True, []),
     ],
 )
 def test_aperture_sweep_configuration(
@@ -389,6 +581,7 @@ def test_aperture_sweep_configuration(
 ) -> None:
     """Check the firmware exponent against the sparse DDR elaboration for each app."""
     cfg = TEST_REGISTRY[f"{app}_{capacity}g"]
+    assert not cfg.include_in_pytest
     assert cfg.app_name == app
     assert cfg.required_cases == ("test_real_program",)
     assert cfg.rerun_after_reset
@@ -476,14 +669,14 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_linux_stress.py::test_stress_counters_exec",
         "tests/test_linux_stress.py::test_unavailable_counters",
         "tests/test_linux_stress.py::test_stress_vector_first_use_restore",
-        # Opt-in cpu_top Sv39 physical address map matrix (32-, 55- and 56-bit).
+        # The local pytest wrapper covers the three named manual cpu-pmap builds.
         "tests/test_pmap.py::test_cpu_top_pmap",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
 
 
 @pytest.mark.parametrize("change", ["drop", "double"])
-def test_capture_selection_control(change: str) -> None:
+def test_capture_selection_control(change: str, ordinary_owners: Counter[str]) -> None:
     """Reject a missing or a double-selected capture with its specific key."""
     jobs = workflow_jobs()
     rows = jobs["test-service-captures"]["strategy"]["matrix"]["include"]
@@ -496,7 +689,7 @@ def test_capture_selection_control(change: str) -> None:
         rows.append(row)
         expected = f"missing {{}}, extra {{{key!r}: 1}}"
     with pytest.raises(AssertionError, match=re.escape(expected)):
-        _assert_registry_owners(jobs)
+        _assert_registry_owners(jobs, ordinary_owners)
 
 
 def test_axi_four_state_checks_are_required() -> None:
@@ -573,71 +766,203 @@ def _extended_cases() -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "double",
-    [pytest.param(False, id="dropped"), pytest.param(True, id="doubled")],
+    "shard,key",
+    [
+        ("fence", "fence_speed_slow"),
+        ("vec-bringup-short-v128", "vec_smoke_v128"),
+    ],
 )
+@pytest.mark.parametrize("fault", ["drop", "double", "typo"])
 def test_extended_owner_count_rejects_bad_selection(
-    monkeypatch: pytest.MonkeyPatch, double: bool
+    monkeypatch: pytest.MonkeyPatch,
+    ordinary_owners: Counter[str],
+    shard: str,
+    key: str,
+    fault: str,
 ) -> None:
-    """Dropping or repeating a case must break the ownership audit."""
-    import re
+    """Preserve the real row metadata and another key while corrupting one name."""
+    jobs = workflow_jobs()
+    _assert_registry_owners(jobs, ordinary_owners)
+    matrix = deepcopy(ci_verilator.extended_job_matrix())
+    (row,) = (row for row in matrix["include"] if row["shard"] == shard)
+    names = row["cases"].split()
+    assert len(names) > 1 and names.count(key) == 1
+    names.remove(key)
+    missing = {key: 1}
+    extra: dict[str, int] = {}
+    if fault == "double":
+        names.extend((key, key))
+        missing = {}
+        extra = {key: 1}
+    elif fault == "typo":
+        names.append(f"{key}_typo")
+        extra = {f"{key}_typo": 1}
+    row["cases"] = " ".join(names)
+    monkeypatch.setattr(ci_verilator, "extended_job_matrix", lambda: matrix)
+    with pytest.raises(
+        AssertionError, match=re.escape(f"missing {missing}, extra {extra}")
+    ):
+        _assert_registry_owners(jobs, ordinary_owners)
 
-    keys = _extended_cases()
-    name = "coherence_stale_line_misses8"
-    assert keys.count(name) == 1
-    if double:
-        keys.append(name)
-        expected = f"missing {{}}, extra {{{name!r}: 1}}"
+
+@pytest.mark.parametrize("fault", ["drop", "move"])
+def test_aperture_owner_fault(
+    monkeypatch: pytest.MonkeyPatch, ordinary_owners: Counter[str], fault: str
+) -> None:
+    """Check individual names and the full row identity of intentional repeats."""
+    matrix = deepcopy(ci_verilator.aperture_matrix(sweep=True))
+    key = "pma_fault_test_2g" if fault == "drop" else "frost_cache"
+    (row,) = (row for row in matrix["include"] if key in row["tests"])
+    row["tests"].remove(key)
+    if fault == "move":
+        matrix["include"][0]["tests"].append(key)
+        diagnostic = "misplaced aperture repeats .*frost_cache"
     else:
-        keys.remove(name)
-        expected = f"missing {{{name!r}: 1}}, extra {{}}"
-    monkeypatch.setattr(
-        ci_verilator,
-        "extended_job_matrix",
-        lambda: {"include": [{"cases": " ".join(keys)}]},
+        diagnostic = re.escape(f"missing {{{key!r}: 1}}, extra {{}}")
+    monkeypatch.setattr(ci_verilator, "aperture_matrix", lambda *, sweep: matrix)
+    with pytest.raises(AssertionError, match=diagnostic):
+        _assert_registry_owners(workflow_jobs(), ordinary_owners)
+
+
+def test_local_dispositions(
+    monkeypatch: pytest.MonkeyPatch, ordinary_owners: Counter[str]
+) -> None:
+    """Reject uncollected additions, stale locals, blank reasons and live CI owners."""
+    jobs = workflow_jobs()
+    monkeypatch.setitem(
+        TEST_REGISTRY,
+        "orphan",
+        replace(TEST_REGISTRY["hello_world"], include_in_pytest=False),
     )
-    with pytest.raises(AssertionError, match=re.escape(expected)):
-        _assert_registry_owners(workflow_jobs())
+    with pytest.raises(AssertionError, match="missing .*'orphan': 1"):
+        _assert_registry_owners(jobs, ordinary_owners)
+    monkeypatch.delitem(TEST_REGISTRY, "orphan")
+    with monkeypatch.context() as patch:
+        patch.delitem(TEST_REGISTRY, "tick_torture")
+        with pytest.raises(AssertionError, match="extra .*'tick_torture': 1"):
+            _assert_registry_owners(jobs, ordinary_owners)
+    with monkeypatch.context() as patch:
+        patch.setitem(LOCAL_ONLY, "tick_torture", " ")
+        with pytest.raises(AssertionError, match="missing local reason"):
+            _assert_registry_owners(jobs, ordinary_owners)
+    monkeypatch.setitem(LOCAL_ONLY, "hello_world", "Intentional conflict")
+    with pytest.raises(AssertionError, match="CI and local owners.*hello_world"):
+        _assert_registry_owners(jobs, ordinary_owners)
+
+
+@pytest.mark.parametrize("fault", ["gate", "matrix", "step", "selector"])
+def test_disconnected_consumer(fault: str, ordinary_owners: Counter[str]) -> None:
+    """A matrix with all expected keys still needs an enabled consumer."""
+    jobs = workflow_jobs()
+    job = jobs["test-cocotb-extended"]
+    if fault == "gate":
+        job["if"] = "${{ false }}"
+    elif fault == "matrix":
+        job["strategy"]["matrix"] = (
+            "${{ fromJSON(needs.build-docker.outputs.verilator_matrix) }}"
+        )
+    elif fault == "step":
+        _run_step(job, "Run the selected Cocotb cases")["if"] = "${{ false }}"
+    else:
+        selector = next(
+            s for s in jobs["build-docker"]["steps"] if s.get("id") == "extended-cocotb"
+        )
+        selector["run"] = selector["run"].replace(" --extended", "")
+    with pytest.raises(
+        AssertionError,
+        match="test-cocotb-extended|Run the selected Cocotb cases|--extended",
+    ):
+        _assert_registry_owners(jobs, ordinary_owners)
 
 
 def test_extended_cocotb_job() -> None:
-    """Bind the manual job to the audited BRAM selection and named results."""
-    jobs = workflow_jobs()
-    build = jobs["build-docker"]
-    job = jobs["test-cocotb-extended"]
-    selector = next(s for s in build["steps"] if s.get("id") == "extended-cocotb")
-    assert (
-        job["if"]
-        == selector["if"]
-        == (
-            "${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb && "
-            "needs.gate.outputs.full == 'true' }}"
-        )
+    """Verify the effective memory tier, firmware, filters and XML contracts."""
+    riscv_tests = "sw/apps/riscv_tests/riscv-tests"
+    job = workflow_jobs()["test-cocotb-extended"]
+    assert job["strategy"]["max-parallel"] == 8
+    assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
+    assert job["env"]["FROST_SKIP_SUBMODULE_INIT"] == "1"
+    assert job["env"]["FROST_VERILATOR_THREADS"] == "1"
+    assert job["env"]["FROST_STARTUP_SWEEP"] == job["env"]["FROST_COVERAGE"] == "0"
+    (fetch,) = (
+        s for s in job["steps"] if s.get("uses") == "./.github/actions/submodules"
     )
-    assert "python3 tests/ci_verilator.py --extended" in selector["run"]
-    assert build["outputs"]["extended_cocotb_matrix"] == (
-        "${{ steps.extended-cocotb.outputs.matrix }}"
-    )
-    assert job["strategy"]["matrix"] == (
-        "${{ fromJSON(needs.build-docker.outputs.extended_cocotb_matrix) }}"
-    )
-    assert job["strategy"]["max-parallel"] == 2
-    run = next(
-        s for s in job["steps"] if s.get("name") == "Run the selected Cocotb cases"
-    )
-    assert run["env"]["CASES"] == "${{ matrix.cases }}"
-    assert run["env"]["FROST_COCOTB_MEM_CONFIG"] == "${{ matrix.mem_config }}"
-    assert 'cocotb "$key"' in run["run"]
+    assert fetch["if"] == f"matrix.submodules == '{riscv_tests}'"
+    assert fetch["with"] == {"recursive": riscv_tests}
     rows = ci_verilator.extended_job_matrix()["include"]
-    assert {row["mem_config"] for row in rows} == {"bram"}
     assert len({row["shard"] for row in rows}) == len(rows)
     for row in rows:
-        names = row["cases"].split()
-        assert names
-        for name in names:
-            config = TEST_REGISTRY[name]
-            assert not config.include_in_pytest
-            assert config.required_cases
+        keys = row["cases"].split()
+        assert keys and row["cases"] == " ".join(keys)
+        vm = row["shard"] == "x3-vm-ddr"
+        assert row["submodules"] == (riscv_tests if vm else "")
+        assert row["mem_config"] == ("ddr" if vm else "bram")
+        for key in keys:
+            cfg = TEST_REGISTRY[key]
+            env = dict(cfg.extra_env)
+            assert not cfg.include_in_pytest
+            assert env.get("FROST_COCOTB_MEM_CONFIG", "bram") == row["mem_config"]
+            assert cfg.required_cases and len(set(cfg.required_cases)) == len(
+                cfg.required_cases
+            )
+            if cfg.python_test_module == "cocotb_tests.test_real_program":
+                assert cfg.required_cases == ("test_real_program",)
+                assert "--assert" in cfg.verilator_extra_args
+            if "COCOTB_TEST_FILTER" in env:
+                assert all(
+                    re.search(
+                        env["COCOTB_TEST_FILTER"], f"{cfg.python_test_module}.{case}"
+                    )
+                    for case in cfg.required_cases
+                )
+            if key in ("vec_smoke_v128", "vec_zvbb_v128"):
+                assert env["VLEN"] == "128" and "-GVLEN=128" in cfg.verilator_extra_args
+                assert "-GVECTOR=1" in cfg.verilator_extra_args
+                assert not cfg.rerun_after_reset
+    napot = dict(TEST_REGISTRY["rv64ssvnapot_ddr"].extra_env)
+    assert napot["TEST_SRC"] == "riscv-tests/isa/rv64ssvnapot/napot.S"
+    assert napot["ENV"] == "p" and napot["FROST_VM_SIGNATURE"] == "napot"
+    assert (
+        dict(TEST_REGISTRY["vm_retry_test"].extra_env)["FROST_VM_SIGNATURE"] == "retry"
+    )
+    for width, count in ((32, 18), (55, 4), (56, 3)):
+        cfg = TEST_REGISTRY[f"cpu_top_pmap_{width}"]
+        assert dict(cfg.extra_env)["FROST_TEST_PA_BITS"] == str(width)
+        assert len(cfg.required_cases) == count
+    for period in (1300, 3000):
+        cfg = TEST_REGISTRY[f"soc_axil_async_{period}"]
+        assert dict(cfg.extra_env)["FROST_SOC_AXIL_CPU_PERIOD_PS"] == str(period)
+        assert len(cfg.required_cases) == 21
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "tomasulo_wrapper_sc_checker",
+        "fetch_prefetch_physical_limit_carry",
+        "fetch_prefetch_physical_limit_carry_4g",
+        "test_x3_ue_each_ddr_read",
+    ],
+)
+def test_filtered_xml_selection(key: str) -> None:
+    """A replacement descriptor must not inherit the parent module's XML name."""
+    cfg = TEST_REGISTRY[key]
+    (case,) = cfg.required_cases
+    assert dict(cfg.extra_env)["COCOTB_TEST_FILTER"] == f"{case}$"
+
+
+def test_capture_rows() -> None:
+    """Keep a positive bounded timeout and one artifact per service mask."""
+    job = workflow_jobs()["test-service-captures"]
+    assert job["strategy"]["max-parallel"] == 2
+    assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
+    rows = job["strategy"]["matrix"]["include"]
+    assert len({row["case"] for row in rows}) == len(rows)
+    for row in rows:
+        assert row.keys() == {"case", "timeout_minutes"}
+        minutes = row["timeout_minutes"]
+        assert type(minutes) is int and 0 < minutes <= 360
+        assert TEST_REGISTRY[row["case"]].required_cases == ("test_real_program",)
 
 
 def test_extended_case_rejects_skipped_result(tmp_path: Path) -> None:
@@ -648,6 +973,8 @@ def test_extended_case_rejects_skipped_result(tmp_path: Path) -> None:
     names = ("node_reuse_random", "node_copy_beside_stream", "zero_twin_beside_stream")
     required = TEST_REGISTRY["coherence_stale_line_misses8"].required_cases
     complete = "".join(f'<testcase name="{name}"/>' for name in names[:2])
+    with pytest.raises(RuntimeError, match="valid fresh report"):
+        check_simulation_report(report, required)
     report.write_text(
         f'<testsuite>{complete}<testcase name="{names[-1]}"/></testsuite>'
     )

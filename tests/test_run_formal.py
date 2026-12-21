@@ -1085,9 +1085,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "coherence_l1d_overlap.sby",
         "Masked L1D write retirement, set exclusion and independent lookup dispatch",
-        tasks=("overlap_array_prove", "overlap_l1d_prove"),
+        tasks=("overlap_array_prove", "overlap_l1d_prove", "overlap_array_cover"),
         local_tasks=(
-            "overlap_array_cover",
             "overlap_bytes_bmc",
             "overlap_l1d_cover",
             "overlap_trace_bmc",
@@ -3014,6 +3013,11 @@ FORMAL_TARGETS = [
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
+        "vec_dot_lane.sby",
+        "Packed byte dot products, word accumulation and valid alignment for all four signedness pairs",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "vec_lmul_legality_equiv.sby",
         "Vector arithmetic legality, including FP, cryptographic element groups and "
         "packed dot bounds at each vector length, matches the reference for every "
@@ -3287,7 +3291,7 @@ FORMAL_TARGETS = [
         "Trap-unit exceptions, interrupt withdrawal, priority, vectored offsets, "
         "debug GO, CSR entry enables in every state, and the trap value with its "
         "pointer-masking transform after the register",
-        tasks=("bmc", "cover", "prove"),
+        tasks=("bmc", "cover", "cover_d20", "prove"),
     ),
     FormalTarget(
         "stimecmp_irq_window.sby",
@@ -3320,6 +3324,11 @@ FORMAL_TARGETS = [
         "Registered DTLB entry validity, permissions and whole-leaf PMA verdicts "
         "against the data lookup for an arbitrary access on two DDR maps",
         tasks=("prove", "cover", "prove_256m", "cover_256m"),
+    ),
+    FormalTarget(
+        "l2tlb_scan.sby",
+        "ASID scan progression and overlap at 512 sets with eight-set witnesses",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "l2tlb.sby",
@@ -3366,6 +3375,11 @@ FORMAL_TARGETS = [
             "bmc_external",
             "cover_external",
         ),
+    ),
+    FormalTarget(
+        "rob_wrap.sby",
+        "Early recovery at tag 31 or 0 with two-wide retirement of reused tags",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "reorder_buffer.sby",
@@ -4406,6 +4420,16 @@ LOCAL_FORMAL_TARGETS.extend(
             tasks=("fv118_free_cover",),
         ),
         FormalTarget(
+            "vec_dot_exec.sby",
+            "VLEN 256 packed dot execution with restart, masking and register group crossing",
+            tasks=("bmc", "cover"),
+        ),
+        FormalTarget(
+            "nic_dma_hold.sby",
+            "Late DMA cover queries after a full peer hold with free traffic",
+            tasks=("hold_cover",),
+        ),
+        FormalTarget(
             "diagnostics/nic_dma_equal_free.sby",
             "Equal-address DMA witnesses with the standalone safety inputs",
             tasks=("equal_free_cover",),
@@ -4485,6 +4509,8 @@ LOCAL_FORMAL_TARGETS.extend(
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("cover_d20", "Reach the trap scenarios within the 20-frame safety bound"),
+    ("hold_cover", "Reach DMA peer backpressure after a 64-cycle conflict"),
     ("fv118_free_cover", "Reach VMT reuse and release without the directed schedule"),
     (
         "equal_free_cover",
@@ -9235,6 +9261,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
+    ("nic_dma_hold", "hold_cover"): 75,
     ("coherence_l1d_progress", "progress_cover"): 112,
     ("coherence_l1d_arbitration", "cover"): 158,
     # Query the handoffs at frame 20 with all transitions from reset.
@@ -10986,6 +11013,92 @@ def test_local_safety_companions() -> None:
             assert witness.options["vcd_sim"] == "on"
 
 
+def test_dma_hold_diagnostic() -> None:
+    """Only the goal, query window and replay lowering differ from the free model."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    safety = sby_config.source(directory / "standalone/nic_dma_equal.sby").task(
+        "equal_bmc"
+    )
+    witness = sby_config.source(directory / "nic_dma_hold.sby").task("hold_cover")
+    assert {t.name: t.tasks for t in LOCAL_FORMAL_TARGETS}["nic_dma_hold"] == (
+        "hold_cover",
+    )
+    assert witness.files == {
+        **safety.files,
+        "nic_dma_hold_formal.sv": "nic_dma_hold_formal.sv",
+    }
+    assert witness.options["depth"] == safety.options["depth"] == "96"
+    assert witness.options["mode"] == "cover"
+    assert witness.options["skip"] == "75"
+    expected = safety.commands(directory)
+    expected[0].append("nic_dma_hold_formal.sv")
+    index = expected.index(["prep", "-top", "nic_dma_front_formal", "-flatten"]) + 1
+    expected[index:index] = [["memory_map", "-keepdc"], ["opt", "-fast", "-keepdc"]]
+    assert expected[-1] == [
+        "select",
+        "-assert-count",
+        "9",
+        "t:$check",
+        "r:FLAVOR=cover",
+        "%i",
+    ]
+    expected[-1][2] = "11"
+    expected.extend(
+        [
+            [
+                "chformal",
+                "-cover",
+                "-remove",
+                "t:$check",
+                "r:FLAVOR=cover",
+                "%i",
+                "c:*c_peer_blocked",
+                "%d",
+            ],
+            ["select", "-assert-count", "2", "t:$check", "r:FLAVOR=cover", "%i"],
+        ]
+    )
+    assert witness.commands(directory) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "check", "witness", "depth"),
+    [
+        ("trap_unit", "bmc", "cover_d20", 20),
+        ("dmmu_bypass", "bmc", "cover", 8),
+        ("rob_wrap", "bmc", "cover", 34),
+        ("vec_dot_lane", "prove", "cover", 10),
+        ("vec_dot_exec", "bmc", "cover", 25),
+    ],
+)
+def test_formal_witness_bound(name: str, check: str, witness: str, depth: int) -> None:
+    """Keep each witness on the safety model and inside its checked horizon."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / f"{name}.sby")
+    safety, reach = source.task(check), source.task(witness)
+    assert safety.options["mode"] == check
+    assert reach.options["mode"] == "cover"
+    assert safety.options["depth"] == reach.options["depth"] == str(depth)
+    assert "skip" not in safety.options and "skip" not in reach.options
+    assert safety.files == reach.files
+    assert safety.commands(directory) == reach.commands(directory)
+
+
+def test_scan_witness_geometry() -> None:
+    """Only the number of sets changes for the shorter ASID scan witness."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / "l2tlb_scan.sby")
+    proof, reach = source.task("prove"), source.task("cover")
+    assert proof.files == reach.files
+    assert proof.options["mode"] == "prove" and reach.options["mode"] == "cover"
+    assert reach.options["depth"] == "14" and "skip" not in reach.options
+    expected = proof.commands(directory)
+    read = expected[0]
+    assert {"-GSETS=512", "-GWAYS=4", "-GSP_ENTRIES=32"} <= set(read)
+    read[read.index("-GSETS=512")] = "-GSETS=8"
+    assert reach.commands(directory) == expected
+
+
 def test_recovery_diagnostic_pairs() -> None:
     """A hit must exercise the same checks and premises within the safety bound."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR / "diagnostics"
@@ -11136,18 +11249,17 @@ def test_local_diagnostics_require_explicit_target(
 
 
 def test_overlap_task_selection(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run only safety proofs by default and keep all six explicit tasks."""
+    """Include four-way array reachability and keep the trace tasks local."""
     name = "coherence_l1d_overlap"
-    proofs = ("overlap_array_prove", "overlap_l1d_prove")
+    ci = ("overlap_array_prove", "overlap_l1d_prove", "overlap_array_cover")
     local = (
-        "overlap_array_cover",
         "overlap_bytes_bmc",
         "overlap_l1d_cover",
         "overlap_trace_bmc",
     )
     target = next(t for t in FORMAL_TARGETS if t.name == name)
-    assert target.tasks == proofs and target.local_tasks == local
-    assert [t.tasks for t in all_formal_targets() if t.name == name] == [proofs + local]
+    assert target.tasks == ci and target.local_tasks == local
+    assert [t.tasks for t in all_formal_targets() if t.name == name] == [ci + local]
 
     def unexpected_tool(*args: Any, **kwargs: Any) -> None:
         pytest.fail("Local overlap checks require an explicit target")
@@ -11261,7 +11373,15 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "prove_four_way",
             "cover_four_way",
         ],
-        "coherence_l1d_overlap": ["overlap_array_prove", "overlap_l1d_prove"],
+        "coherence_l1d_overlap": [
+            "overlap_array_prove",
+            "overlap_l1d_prove",
+            "overlap_array_cover",
+        ],
+        "rob_wrap": ["bmc", "cover"],
+        "vec_dot_lane": ["prove", "cover"],
+        "l2tlb_scan": ["prove", "cover"],
+        "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
         "lq_units": ["prove", "cover", "load_lanes_cover"],
         "load_queue": [
             "bmc_core_config_amo",
@@ -11646,6 +11766,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for target_name, owner in (
         ("coherence_l1d_local_overlap", "Coherence L1D stream proofs"),
         ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
+        ("rob_wrap", "Tomasulo and ROB 2"),
+        ("vec_dot_lane", "Vector 1d"),
+        ("l2tlb_scan", "Memory management and interrupts"),
+        ("trap_unit", "Other tasks"),
         ("lq_state_pins", "Load queue"),
         ("stimecmp_irq_window", "Memory management and interrupts"),
         ("if_direction_payload", "Other tasks"),
