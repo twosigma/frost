@@ -11124,6 +11124,8 @@ def test_dma_hold_diagnostic() -> None:
         ("rob_wrap", "bmc", "cover", 34),
         ("vec_dot_lane", "prove", "cover", 10),
         ("vec_dot_exec", "bmc", "cover", 25),
+        ("store_wbuf_responses", "bmc", "cover", 14),
+        ("lq_l0_store_update", "bmc", "cover", 13),
     ],
 )
 def test_formal_witness_bound(name: str, check: str, witness: str, depth: int) -> None:
@@ -11135,8 +11137,66 @@ def test_formal_witness_bound(name: str, check: str, witness: str, depth: int) -
     assert reach.options["mode"] == "cover"
     assert safety.options["depth"] == reach.options["depth"] == str(depth)
     assert "skip" not in safety.options and "skip" not in reach.options
+    assert safety.options.get("multiclock") == reach.options.get("multiclock")
     assert safety.files == reach.files
-    assert safety.commands(directory) == reach.commands(directory)
+    expected = safety.commands(directory)
+    if name == "store_wbuf_responses":
+        assert any(
+            t.name == name and t.tasks == (check, witness) for t in LOCAL_FORMAL_TARGETS
+        )
+        assert expected[-3:] == [
+            ["prep", "-top", "store_wbuf"],
+            "select -assert-count 31 t:$check r:FLAVOR=assert %i".split(),
+            "select -assert-count 16 t:$check r:FLAVOR=cover %i".split(),
+        ]
+    if name == "lq_l0_store_update":
+        # Only the final property selection differs after the shared prep.
+        assert expected[-4:] == [
+            ["prep", "-top", "lq_l0_store_update_formal"],
+            ["chformal", "-cover", "-remove"],
+            "select -assert-count 30 t:$check r:FLAVOR=assert %i".split(),
+            "select -assert-none t:$check r:FLAVOR=cover %i".split(),
+        ]
+        expected[-3:] = [
+            ["chformal", "-assert", "-remove"],
+            "select -assert-count 27 t:$check r:FLAVOR=cover %i".split(),
+            "select -assert-none t:$check r:FLAVOR=assert %i".split(),
+        ]
+    assert reach.commands(directory) == expected
+
+
+def test_data_mem_response_mux_models_match() -> None:
+    """Both implementations check one unconstrained combinational frame per width."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / "data_mem_response_mux.sby")
+    read = "read_verilog -formal -D DATA_MEM_RESPONSE_MUX_LOCAL_PROOF"
+    assert set(source.tasks) == {"generic32", "generic64", "xilinx32", "xilinx64"}
+    for width in (32, 64):
+        for implementation in ("generic", "xilinx"):
+            task = source.task(f"{implementation}{width}")
+            assert task.options == {"mode": "bmc", "depth": "1"}
+            assert task.files == {
+                "data_mem_response_mux.sv": "../hw/rtl/cpu_and_mem/data_mem_response_mux.sv",
+                "free_undefined.ys": "free_undefined.ys",
+            }
+            xilinx = implementation == "xilinx"
+            prims = " -D FROST_XILINX_PRIMS" if xilinx else ""
+            expected = [
+                f"{read}{prims} -sv data_mem_response_mux.sv",
+                f"chparam -set DATA_WIDTH {width} data_mem_response_mux",
+                "hierarchy -top data_mem_response_mux",
+                "script free_undefined.ys",
+                "prep -top data_mem_response_mux -flatten",
+                "select -assert-count 1 t:$check r:FLAVOR=assert %i",
+                "select -assert-none a:init t:$*ff* t:$*latch* t:$mem* t:$assume",
+                "select -assert-none t:$check r:FLAVOR=assume %i",
+                "write_json prepared_model.json",
+            ]
+            if xilinx:
+                expected.insert(0, "read_verilog -formal +/xilinx/cells_sim.v")
+            assert [
+                " ".join(c.args) for c in task.parsed(directory, expand_opening=False)
+            ] == expected
 
 
 def test_scan_witness_geometry() -> None:
@@ -11437,6 +11497,19 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vec_dot_lane": ["prove", "cover"],
         "l2tlb_scan": ["prove", "cover"],
         "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
+        "lq_l0_store_update": ["bmc", "cover"],
+        "data_mem_response_mux": ["generic32", "generic64", "xilinx32", "xilinx64"],
+        "vec_sector": [
+            f"{prefix}_{mode}"
+            for mode in ("ff", "stride")
+            for prefix in (
+                "prove_lemmas",
+                "prove_masks",
+                "prove_control",
+                "bmc_value",
+                "cover",
+            )
+        ],
         "lq_units": ["prove", "cover", "load_lanes_cover"],
         "load_queue": [
             "bmc_core_config_amo",
@@ -11839,6 +11912,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("vec_dot_lane", "Vector 1d"),
         ("l2tlb_scan", "Memory management and interrupts"),
         ("trap_unit", "Other tasks"),
+        ("lq_l0_store_update", "Load queue"),
+        ("data_mem_response_mux", "Other tasks"),
+        ("vec_sector", "Vector sector runs"),
         ("lq_state_pins", "Load queue"),
         ("stimecmp_irq_window", "Memory management and interrupts"),
         ("if_direction_payload", "Other tasks"),
@@ -14275,6 +14351,67 @@ def test_local_formal_targets() -> None:
                 )
                 for line in script
             )
+
+
+@pytest.mark.parametrize(
+    ("target", "task", "premise", "reference", "bmc"),
+    [
+        ("pd_operands", "backing_bmc", "a_slot1_rs2", "pd_backing_redirect", "bmc"),
+        (
+            "pd_operands",
+            "pd_source_bmc",
+            "a_slot2_rs2",
+            "pd_id_slot2_redirect",
+            "pd_id_slot2_bmc",
+        ),
+        (
+            "lq_identity",
+            "bmc",
+            "a_preissue_candidate_tag",
+            "load_queue",
+            "bmc_core_config_amo",
+        ),
+        (
+            "lq_identity",
+            "bmc",
+            "a_preissue_candidate_tag",
+            "load_queue",
+            "bmc_core_config_queue",
+        ),
+    ],
+)
+def test_local_diagnostic_property_counts(
+    target: str, task: str, premise: str, reference: str, bmc: str
+) -> None:
+    """Removing one premise must preserve the full model's assertion and cover counts."""
+    formal = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    local = {t.name: t for t in LOCAL_FORMAL_TARGETS}[target]
+    assert task in local.tasks
+    path = formal / local.sby_file
+    control = sby_config.source(path).task(task)
+    main = sby_config.source(formal / f"{reference}.sby").task(bmc)
+    assert control.options["depth"] == main.options["depth"]
+    for dest, src in main.files.items():
+        assert (path.parent / control.files[dest]).resolve() == (formal / src).resolve()
+
+    # Both load queue partitions count the full model immediately after prep.
+    # The witness define only labels the assumption for removal.
+    script = main.sections(formal)["[script]"]
+    if target == "lq_identity":
+        read = script.index("read -formal -sv load_queue.sv")
+        script[read] = "read -formal -sv -D LQ_IDENTITY_WITNESS load_queue.sv"
+    start = next(i for i, line in enumerate(script) if line.startswith("prep ")) + 1
+    counts = script[start : start + 2]
+    for line, flavor in zip(counts, ("assert", "cover"), strict=True):
+        assert re.fullmatch(
+            rf"select -assert-count [1-9]\d* t:\$check r:FLAVOR={flavor} %i", line
+        )
+    assert control.sections(path.parent)["[script]"] == [
+        *script[:start],
+        f"select -assert-count 1 c:*{premise} t:$check %i r:FLAVOR=assume %i",
+        f"chformal -assume -remove c:*{premise}",
+        *counts,
+    ]
 
 
 def test_diagnostic_task_requires_target(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -27153,7 +27290,7 @@ def test_vector_memory_measured_allowances() -> None:
 
 
 def test_vec_sector_lemma_models_match() -> None:
-    """Require a common model and an exact, acyclic partition of all 18 checks."""
+    """Check the acyclic proof split and the exact directed subset used for cover."""
     root = Path(__file__).resolve().parents[1]
     harness = (root / "formal/vec_sector_formal.sv").read_text()
     properties = re.findall(r"\b(p_\w+)\s*:", harness)
@@ -27235,6 +27372,10 @@ def test_vec_sector_lemma_models_match() -> None:
             "chformal -assert -remove " + " ".join(f"c:{p}" for p in control),
             "select -assert-count 1 t:$check r:FLAVOR=assert %i",
         ],
+        [
+            f"chformal -assert -remove {supporting}",
+            "select -assert-count 18 t:$check r:FLAVOR=assert %i",
+        ],
     ]
     mapping = [
         "opt_clean -purge",
@@ -27244,10 +27385,35 @@ def test_vec_sector_lemma_models_match() -> None:
         "opt -keepdc",
     ]
 
+    # The directed cover read may only narrow inputs. Pin its entire block
+    # so the mask, service and fault assumptions cannot change silently.
+    tokens = harness_tokens(root / "formal/vec_sector_formal.sv")
+    assert tokens.count("VEC_SECTOR_COVER") == 1
+    pos = tokens.index("VEC_SECTOR_COVER")
+    directed = """
+        `ifdef VEC_SECTOR_COVER
+        assume (walk_ready && walk_reply && mem_ready && mem_reply && !abort);
+        assume (mask == 32'hffffffff && !restart && watched_byte == 0);
+        assume (bad_page == 3 || bad_sector == 3);
+        `endif
+    """
+    assert "".join(tokens[pos - 1 : tokens.index("`endif", pos) + 1]) == "".join(
+        directed.split()
+    )
+
+    settings = [
+        ("prove_lemmas", "prove", "4", "300", "smtbmc boolector"),
+        ("prove_masks", "prove", "4", "300", "smtbmc boolector"),
+        ("prove_control", "prove", "80", "2400", "abc pdr"),
+        ("bmc_value", "bmc", "90", "300", "abc bmc3"),
+        ("cover", "cover", "90", "720", "smtbmc boolector"),
+    ]
+
     def validate(tasks: list[dict[str, list[str]]]) -> None:
-        assert len(tasks) == 4
+        assert len(tasks) == len(settings)
         model_scripts = []
         for index, task in enumerate(tasks):
+            _, mode, depth, timeout, engine = settings[index]
             assert task.keys() == tasks[0].keys()
             for section in task.keys() - {"[options]", "[engines]", "[script]"}:
                 assert task[section] == tasks[0][section]
@@ -27261,7 +27427,12 @@ def test_vec_sector_lemma_models_match() -> None:
                 line for line in script if assertion_command(line)
             ] == expected_commands
             model = [line for line in script if not assertion_command(line)]
-            if index >= 2:
+            if mode == "cover":
+                read = "read -formal -D VEC_SECTOR_COVER -sv vec_sector_formal.sv"
+                assert model.count(read) == 1
+                model[model.index(read)] = "read -formal -sv vec_sector_formal.sv"
+                model.append("setundef -undriven -anyseq")
+            if engine.startswith("abc "):
                 start = model.index(mapping[0])
                 assert model[start : start + len(mapping)] == mapping
                 del model[start : start + len(mapping)]
@@ -27269,24 +27440,26 @@ def test_vec_sector_lemma_models_match() -> None:
             options = dict(line.split(maxsplit=1) for line in task["[options]"])
             options.setdefault("expect", "PASS")
             expected = {
-                "mode": "bmc" if index == 3 else "prove",
-                "depth": "80" if index >= 2 else "4",
-                "timeout": "2400" if index == 2 else "300",
+                "mode": mode,
+                "depth": depth,
+                "timeout": timeout,
                 "expect": "PASS",
             }
-            if index >= 2:
+            if engine.startswith("abc "):
                 expected["aigsmt"] = "boolector"
             assert options == expected
-            assert task["[engines]"] == [
-                ["smtbmc boolector", "smtbmc boolector", "abc pdr", "abc bmc3"][index]
-            ]
+            assert task["[engines]"] == [engine]
         assert all(model == model_scripts[0] for model in model_scripts)
 
-    for mode in ("ff", "stride"):
+    for stride, mode in enumerate(("ff", "stride")):
         tasks = [
             formal_task_config("vec_sector", f"{prefix}_{mode}")
-            for prefix in ("prove_lemmas", "prove_masks", "prove_control", "bmc_value")
+            for prefix, *_ in settings
         ]
+        assert "read -formal -sv vec_sector_formal.sv" in tasks[0]["[script]"]
+        assert (
+            f"chparam -set Stride2 {stride} vec_sector_formal" in tasks[0]["[script]"]
+        )
         validate(tasks)
         for side, section, line in (
             (0, "[script]", "chformal -assert2assume c:mem.p_flow_output_data"),
@@ -27294,6 +27467,9 @@ def test_vec_sector_lemma_models_match() -> None:
             (2, "[script]", "chformal -assert -remove c:p_complete_bytes"),
             (2, "[script]", "chparam -set Stride2 0 vec_sector_formal"),
             (3, "[script]", "chformal -assert2assume c:p_write_bounds"),
+            (4, "[script]", "chformal -assume -remove"),
+            (3, "[options]", "depth 80"),
+            (4, "[options]", "depth 91"),
             (2, "[options]", "expect PASS,UNKNOWN,TIMEOUT"),
             (1, "[file narrowed.smtc]", "assume (= mask 0)"),
         ):
