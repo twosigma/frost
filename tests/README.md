@@ -2201,7 +2201,9 @@ finishes first and both must retire together in program order. The tests
 check that the ROB and stations are empty before the final flush.
 
 `cpu_top_boundary` checks a [backing-BTB call](../verif/cocotb_tests/integration/test_cpu_top.py)
-on the wrong path of an older branch. Early and commit recovery coincide
+on the wrong path of an older branch. The test holds the bimodal direction low
+and masks tagged predictor hits so the conditional branch predicts not taken
+even under random-start table initialization. Early and commit recovery coincide
 with PD release, follow it by one cycle, or release PD after a stall. The
 bench delays a fetch reply for the sequential PC or the call target and
 checks PC selection, exactly one retirement at the correct successor and
@@ -2212,7 +2214,9 @@ once and the call must retire.
 [fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
 of `cpu_top` with Normal read caching enabled. They return a second-page
 fetch error before the first page completes and compare a short MRET window
-with a full window after a mispredicted branch. Both paths must save an
+with a full window after a mispredicted branch. In the branch case, the test
+holds the bimodal direction low and masks tagged predictor hits until execute
+recovery redirects to the split fetch PC. Both paths must save an
 instruction access fault with the split PC in `mepc` and the second parcel
 address in `mtval` before any retry. The short window checks that the
 provider retains the error while the next translation is pending. With an
@@ -2769,7 +2773,9 @@ A partial flush overlaps a killed S1 resolution with an older bypass.
 `ptw_leaf_change` builds `cpu_top` with `PTW` and small L1/L2 caches and checks
 Sv39 wrong-path page walks whose leaf PTE is overwritten by `sd` and
 invalidated by a targeted `sfence.vma va, asid` before an architectural
-reload. It sweeps memory-controller and PTW response latency so old acceptance
+reload. Each sub-run disables branch prediction and holds the bimodal direction
+low while masking tagged predictor hits so the forward branch recovers at
+execute even under random-start table initialization. It sweeps memory-controller and PTW response latency so old acceptance
 and responses land before, on, and after invalidation across 4 KiB pages, 2 MiB
 superpages, and page-crossing instruction fetches whose second page changes,
 while plain branch recovery with no mapping change retains its clean fill.
