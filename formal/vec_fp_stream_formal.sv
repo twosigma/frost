@@ -24,7 +24,7 @@
 // Reset cancels pipeline contents. Numerical results are checked against the
 // differential reference separately.
 `ifndef VEC_FP_REAL
-module vec_fp_lane (
+module vec_fp_lane #(parameter bit EXECUTOR_ONLY = 1'b0) (
     input logic i_clk,
     i_rst,
     i_valid,

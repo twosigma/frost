@@ -1972,6 +1972,14 @@ module cpu_ooo #(
       end
 `ifndef SYNTHESIS
       always_ff @(posedge i_clk) begin
+        if (reset_seen_q && !rst_self) begin
+          assert (producer_vec_exc_next == riscv_pkg::vector_restart_forbidden(
+              decoded_packet_next, VECTOR));
+          assert (producer_vec_exc_next_go == riscv_pkg::vector_restart_forbidden(
+              decoded_packet_next_go, VECTOR));
+          assert (producer_vec_exc_next_hold == riscv_pkg::vector_restart_forbidden(
+              decoded_packet_next_hold, VECTOR));
+        end
         if (reset_seen_q && !rst_self && queue_valid) begin
           p_queue_exception_classes_exact :
           assert (queue_vec_exc == riscv_pkg::vector_restart_forbidden(queue_packet, VECTOR));

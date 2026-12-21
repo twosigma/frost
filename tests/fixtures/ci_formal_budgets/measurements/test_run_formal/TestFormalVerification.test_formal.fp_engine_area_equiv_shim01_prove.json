@@ -1,0 +1,19 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_engine_area_equiv_shim01_prove]": {
+    "seconds": 80.581,
+    "source": "local-fp-area-recheck",
+    "memory_peak_bytes": 188932096,
+    "observations": [
+      {
+        "seconds": 43.779,
+        "source": "local-fp-area-induction",
+        "memory_peak_bytes": 188739584
+      },
+      {
+        "seconds": 80.581,
+        "source": "local-fp-area-recheck",
+        "memory_peak_bytes": 188932096
+      }
+    ]
+  }
+}

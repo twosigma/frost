@@ -200,14 +200,14 @@ int main(void)
     STATUS_CASE(mstatus);
     STATUS_CASE(sstatus);
 
-    /* Restart-capable scalar insertion clears vstart when it retires, even
+    /* A whole-register move clears vstart when it retires, even
      * when its engine execution waits behind the divide. */
     __asm__ volatile(
-        LONG_DIV CFG(0) "csrwi vstart, 1\n" WORD(OPV(0x10, 0, 0, 6, 3)) "csrr %0, vstart"
+        LONG_DIV CFG(0) "csrwi vstart, 1\n" WORD(OPV(0x27, 1, 0, 3, 3)) "csrr %0, vstart"
         : "=r"(got)
         :
         : "t0", "memory");
-    check("vstart after queued scalar insertion", got, 0);
+    check("vstart after queued whole move", got, 0);
     __asm__ volatile(LONG_DIV ".insn i 0x57, 7, t0, %1, 0\ncsrr %0, vl"
                      : "=r"(got)
                      : "r"(5ul)

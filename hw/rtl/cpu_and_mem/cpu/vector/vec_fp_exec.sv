@@ -102,6 +102,8 @@ module vec_fp_exec #(
   logic [1:0] sew_q;
   logic [2:0] rm_q;
   logic [15:0] vl_q, idx_q, limit_q, source_idx_q;
+  // SNAP resets the cursor. Decide from the incoming cursor before that edge.
+  wire do_insert = idx_q == 0 && vl_q != 0;
   logic [63:0] scalar_q, a_q, b_q, c_q, acc_q, result_q;
   logic [VLEN-1:0] mask_q;
   logic [2:0][VLEN-1:0] regs_q;
@@ -442,7 +444,7 @@ module vec_fp_exec #(
   // The adder's operand choices, ordered_feedback and ordered_feedback &&
   // active_q, registered a cycle ahead. WAIT_RESULT follows the LAUNCH of a
   // computed element and lasts until a result that does not continue the sum;
-  // ordered_more_q and active_q load only in WAIT_RESULT (and EXTRACT).
+  // continuation clears on reset or accept and loads only in WAIT_RESULT.
   logic ordered_more_d, feedback_d, feedback_q, feedback_active_q;
   assign ordered_more_d = ordered_sum_q && aw == dw && following_idx < limit_q && !group_end;
   always_comb begin
@@ -470,8 +472,9 @@ module vec_fp_exec #(
       .o_flags(ordered_flags)
   );
   always_ff @(posedge i_clk) begin
+    if (i_rst || accept_instruction) ordered_more_q <= 1'b0;
+    else if (state == WAIT_RESULT) ordered_more_q <= ordered_more_d;
     if (state == WAIT_RESULT) begin
-      ordered_more_q <= ordered_more_d;
       ordered_next_a_q <= cut(64'(regs_q[0] >> (8 * int'(ByteBits'(following_idx << aw)))), aw);
       ordered_next_active_q <= insn_q[25] || mask_q[MaskBits'(following_idx)];
     end
@@ -546,7 +549,9 @@ module vec_fp_exec #(
   assign lane_flags = ordered_sum_q ? ordered_flags : lane_exceptions[0];
   assign serial_start = state == LAUNCH && !ordered_sum_q && !scalar_move && !merge_op && !slide_op;
   assign lane_launch[0] = stream_q ? stream_launch && stream_active_q[0] : serial_start;
-  vec_fp_lane u_lane (
+  vec_fp_lane #(
+      .EXECUTOR_ONLY(1'b1)
+  ) u_lane (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(lane_launch[0]),
@@ -571,7 +576,9 @@ module vec_fp_exec #(
   );
   for (genvar l = 1; l < LANES; l++) begin : g_lane
     assign lane_launch[l] = stream_launch && stream_active_q[l];
-    vec_fp_lane u_lane (
+    vec_fp_lane #(
+        .EXECUTOR_ONLY(1'b1)
+    ) u_lane (
         .i_clk(i_clk),
         .i_rst(i_rst),
         .i_valid(lane_launch[l]),
@@ -793,7 +800,7 @@ module vec_fp_exec #(
   // following_idx < limit_q, so its index advance leaves this bit clear.
   always_ff @(posedge i_clk) begin
     if (accept_instruction) idx_done_q <= i_vstart >= i_vl;
-    else if (state == SNAP && scalar_move) idx_done_q <= idx_q >= vl_q;
+    else if (state == SNAP && scalar_move) idx_done_q <= !do_insert;
     else if (stream_step || state == ADVANCE) idx_done_q <= following_idx >= limit_q;
   end
 
@@ -841,7 +848,7 @@ module vec_fp_exec #(
           source_idx_q <= '0;
         end
         if (scalar_move) begin
-          limit_q <= idx_q < vl_q ? 16'd1 : 16'd0;
+          limit_q <= do_insert ? 16'd1 : 16'd0;
           idx_q   <= 0;
         end
       end
@@ -1047,6 +1054,8 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
+      if (|lane_launch && lane_kind_q == 0 && (aw != dw || bw != dw))
+        assert (dw == sew_q + 2'd1 && dw >= 2 && bw == sew_q && (aw == sew_q || aw == dw));
       if (state != IDLE) assert (idx_done_q == (idx_q >= limit_q));
       if (state == READ && stream_q) begin
         assert (raddr_q[0] == vs2 + 5'(abyte_addr >> ByteBits));
