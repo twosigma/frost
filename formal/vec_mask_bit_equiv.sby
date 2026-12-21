@@ -1,0 +1,45 @@
+[tasks]
+v128_prove v128
+v128_cover v128
+v256_prove v256
+v256_cover v256
+v512_prove v512
+v512_cover v512
+
+[options]
+v128_prove: mode prove
+v128_prove: depth 10
+v128_cover: mode cover
+v128_cover: depth 522
+v256_prove: mode prove
+v256_prove: depth 10
+v256_cover: mode cover
+v256_cover: depth 522
+v512_prove: mode prove
+v512_prove: depth 10
+v512_cover: mode cover
+v512_cover: depth 522
+timeout 2400
+
+[engines]
+smtbmc boolector
+
+[script]
+v128_prove: read_slang --single-unit --top vec_mask_bit_equiv_formal -GVLEN=128 -DSYNTHESIS vec_pkg.sv vec_mask_unit.sv vec_mask_bit.sv vec_mask_bit_equiv_formal.sv
+v128_cover: read_slang --single-unit --top vec_mask_bit_equiv_formal -GVLEN=128 -GCOVER_MODE=1 -DSYNTHESIS vec_pkg.sv vec_mask_unit.sv vec_mask_bit.sv vec_mask_bit_equiv_formal.sv
+v256_prove: read_slang --single-unit --top vec_mask_bit_equiv_formal -GVLEN=256 -DSYNTHESIS vec_pkg.sv vec_mask_unit.sv vec_mask_bit.sv vec_mask_bit_equiv_formal.sv
+v256_cover: read_slang --single-unit --top vec_mask_bit_equiv_formal -GVLEN=256 -GCOVER_MODE=1 -DSYNTHESIS vec_pkg.sv vec_mask_unit.sv vec_mask_bit.sv vec_mask_bit_equiv_formal.sv
+v512_prove: read_slang --single-unit --top vec_mask_bit_equiv_formal -GVLEN=512 -DSYNTHESIS vec_pkg.sv vec_mask_unit.sv vec_mask_bit.sv vec_mask_bit_equiv_formal.sv
+v512_cover: read_slang --single-unit --top vec_mask_bit_equiv_formal -GVLEN=512 -GCOVER_MODE=1 -DSYNTHESIS vec_pkg.sv vec_mask_unit.sv vec_mask_bit.sv vec_mask_bit_equiv_formal.sv
+hierarchy -top vec_mask_bit_equiv_formal
+script free_undefined.ys
+prep -top vec_mask_bit_equiv_formal -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_bit.sv
+vec_mask_bit_equiv_formal.sv
+free_undefined.ys

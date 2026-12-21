@@ -247,7 +247,7 @@ int main(void)
 
     set_type(16);
     ILLEGAL(VFADD, 16, 0, 5);
-    ILLEGAL(VFMVF, 16, 0, 5);
+    ILLEGAL(0x4e829857u, 16, 0, 5); /* vfrec7.v v16,v8 uses frm on overflow. */
     VT_CSR_WRITE(frm, 0);
 
     VT_EQ(fault_cases, 16, "all fault cases executed");

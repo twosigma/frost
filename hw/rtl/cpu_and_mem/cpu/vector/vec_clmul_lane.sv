@@ -45,18 +45,18 @@ module vec_clmul_lane (
     s0_b <= i_b;
   end
 
-  // Partial product g: the XOR of a shifted by 8g+j for each set bit j of
-  // byte g of b.
-  logic [127:0] part[8];
+  // Partial product g: the XOR of a shifted by j for each set bit j of
+  // byte g of b. Align after widening so none of the high terms are lost.
+  logic [70:0] part[8];
   always_comb begin
     for (int g = 0; g < 8; g++) begin
       part[g] = '0;
-      for (int j = 0; j < 8; j++) if (s0_b[8*g+j]) part[g] = part[g] ^ (128'(s0_a) << (8 * g + j));
+      for (int j = 0; j < 8; j++) if (s0_b[8*g+j]) part[g] = part[g] ^ (71'(s0_a) << j);
     end
   end
 
   logic s1_valid, s1_high;
-  logic [127:0] s1_part[8];
+  logic [70:0] s1_part[8];
   always_ff @(posedge i_clk) begin
     if (i_rst) s1_valid <= 1'b0;
     else s1_valid <= s0_valid;
@@ -67,7 +67,7 @@ module vec_clmul_lane (
   logic [127:0] product;
   always_comb begin
     product = '0;
-    for (int g = 0; g < 8; g++) product = product ^ s1_part[g];
+    for (int g = 0; g < 8; g++) product = product ^ (128'(s1_part[g]) << (8 * g));
   end
 
   always_ff @(posedge i_clk) begin

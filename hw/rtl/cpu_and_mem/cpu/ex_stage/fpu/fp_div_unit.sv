@@ -137,7 +137,7 @@ module fp_div_unit (
   logic signed [EW-1:0] exp_diff_q, exp_adjust_q;
   logic signed [EW-1:0] eq;
   logic [RW-1:0] rem;
-  logic [RW-1:0] mult[16];  // mult[m] = m * D, D = 2 * Mb
+  logic [RW-1:0] mult[1:15];  // mult[m] = m * D, D = 2 * Mb
   logic [55:0] quo;
   logic [3:0] steps;
   logic sp_nan_q, sp_nv_q, sp_dz_q, sp_inf_q, sp_zero_q;
@@ -147,15 +147,16 @@ module fp_div_unit (
   // ===========================================================================
   logic [RW-1:0] rem16;
   logic [RW:0] trial[16];
-  logic [15:0] nonneg;
+  logic [15:1] nonneg;
   logic [3:0] digit;
   assign rem16 = {rem[RW-5:0], 4'b0};
+  // A zero quotient digit keeps the entire shifted remainder.
+  assign trial[0] = {1'b0, rem16};
+  for (genvar m = 1; m < 16; m++) begin : gen_trial
+    assign trial[m]  = {1'b0, rem16} - {1'b0, mult[m]};
+    assign nonneg[m] = !trial[m][RW];
+  end
   always_comb begin
-    for (int m = 0; m < 16; m++) begin
-      trial[m]  = {1'b0, rem16} - {1'b0, mult[m]};
-      nonneg[m] = !trial[m][RW];
-    end
-    // nonneg is a thermometer code (m = 0 always passes).
     digit = '0;
     for (int m = 1; m < 16; m++) digit = digit + 4'(nonneg[m]);
   end
@@ -345,7 +346,6 @@ module fp_div_unit (
             EW'(lza_q)
         );
         // D = 2 Mb; one level of three-input adds forms every multiple.
-        mult[0] <= '0;
         mult[1] <= d1;
         mult[2] <= d2;
         mult[3] <= d2 + d1;
@@ -366,7 +366,8 @@ module fp_div_unit (
         steps <= is_d ? 4'd14 : 4'd7;
       end
       S_DIV: begin
-        eq    <= exp_diff_q + exp_adjust_q;
+        // SETUP registered the normalization adjustment on the preceding edge.
+        if (steps == (is_d ? 4'd14 : 4'd7)) eq <= exp_diff_q + exp_adjust_q;
         rem   <= trial[digit][RW-1:0];
         quo   <= {quo[51:0], digit};
         steps <= steps - 4'd1;

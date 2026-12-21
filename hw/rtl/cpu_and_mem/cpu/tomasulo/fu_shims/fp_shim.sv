@@ -238,7 +238,8 @@ module fp_shim #(
   assign eng_result = d_done ? d_result : e_result;
   assign eng_flags  = d_done ? d_flags : e_flags;
 
-  fp_engine u_engine (
+  // A pipelined shim routes all adds, products and divides elsewhere.
+  fp_engine #(.ENABLE_FMA_DIV(!PIPELINE)) u_engine (
       .i_clk      (i_clk),
       .i_rst_n    (i_rst_n),
       .i_start    (start && !is_div_op),
