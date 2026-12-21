@@ -183,7 +183,7 @@ These local targets take explicit numeric configurations. Use
 `./scripts/frost.py formal --target vec_fp_refill_identity` to run the
 on and off variants. Unprefixed tasks compile `FROST_VEC_FP_ROLLING=1`.
 Tasks prefixed with `original_` select zero. The targets retain the
-same five-read, two-write register file in either configuration.
+same five-read, two-write register file interface in either configuration.
 
 | Target | Induction, BMC, cover depths | Scope |
 | --- | --- | --- |
@@ -205,11 +205,41 @@ and fixed-service models have symbolic arithmetic results and flags.
 The latter derives return dates from launches for the exercised FMA,
 conversion and sum formats. Numerical validation uses the actual lanes,
 SoftFloat and the separate Spike transcript. A cover task alone establishes
-reachability only. The CPU binding and vector unit use the production
-arithmetic modules. Their explicit local timeouts are separate from the
-measured CI memory jobs. The longer vector-unit tasks keep memories as
-arrays and have a two-hour budget. Cover saves Yosys witnesses with VCD
-output disabled.
+reachability only. The connected tasks have explicit local timeouts
+separate from the measured CI memory jobs. Their cover runs save Yosys
+witnesses with VCD output disabled.
+
+The vector-unit safety tasks retain the production arithmetic modules
+and the bounded check keeps symbolic arrays. For the two unit covers,
+unspecified initial bits and the VRF read data are set to zero. Both unmasked
+widening multiply-accumulates read positive zero and write positive zero,
+so the image is self-consistent across both instructions. Redirects and
+partial flushes are symbolic. The address, issue, write and completion
+checks use the same harness in safety and reachability runs.
+
+The CPU CSR target checks retirement at the boundary of a ready ROB
+head. A symbolic allocation provides the matching instruction, class,
+tag and fault to the vector unit before the head can retire. Tags
+alternate to separate successive commits. The head can represent OP-V,
+OP-VE, a non-translation CSR or a scalar flag source. Covers permit a
+second scalar report beside a scalar head. Safety also permits that report
+beside a vector head. The input stream excludes speculative execution,
+memory operations, vector configuration changes and other serializing
+instructions. The ROB serializer and commit gates, registered commit buses,
+CSR wait and acknowledgement, vector queue, FP control and context
+reports, scalar merge and CSR file remain connected.
+
+The script replaces fetch, prediction, dispatch, scalar execution,
+memory, interrupt and trap producers, VRF data, integer and crypto
+executors, FP lanes and ordered arithmetic with free outputs. It also
+frees unrelated ROB fields, retirement holds and vector configuration.
+Safety varies memory and group hazards independently. Covers retain
+the corresponding arbitration. The first clock resets the design.
+Integer and crypto stream readiness and integer finishing require a
+prior issue on the same client since it was idle. Queue occupancy,
+ownership and CSR exclusion are checked properties. The witnesses show
+reachability under these interfaces and do not certify a complete CPU
+instruction stream or numerical FP results.
 
 ### Local reachability diagnostics
 

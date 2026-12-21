@@ -12224,6 +12224,10 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
             "bmc cover": ["memory_map", "opt -fast"],
         },
     ),
+    "vec_fp_roll_unit": (
+        "Choose one power-up image for the two unmasked widening cover traces.",
+        {"cover original_cover": ["setundef -zero -init"]},
+    ),
 }
 
 

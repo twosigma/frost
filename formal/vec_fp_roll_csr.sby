@@ -17,22 +17,93 @@ original_prove: depth 16
 original_bmc: depth 192
 original_cover: depth 384
 timeout 3600
+cover_mode: vcd off
 
 [engines]
-prove_mode: smtbmc --nopresat boolector -- --noincr
-bmc_mode: smtbmc --nopresat boolector
-cover_mode: smtbmc boolector
+prove_mode: smtbmc boolector
+bmc_mode: abc bmc3
+cover_mode: smtbmc --nopresat boolector
 
 [script]
-rolling: read_slang --single-unit --top cpu_ooo -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -GVECTOR=1 -GVECTOR_ADVERTISE=1 -GVLEN=256 -GRESET_LEAVES=0 -GCACHED_TIER_EN=1 -GCACHE_NORMAL_MEMORY=1 -GMISALIGNED_HW=1 -GVARIABLE_UNCACHED=1 -DFROST_VECTOR_DOT4=1 cache_perf_pkg.sv riscv_pkg.sv ma_pkg.sv rvc_decompressor.sv tage_predictor.sv ittage_predictor.sv backing_btb.sv return_address_stack.sv fetch_btb_2w.sv fetch_dir_4b.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv immu.sv if_stage.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv instr_decoder.sv instr_operand_classifier.sv immediate_decoder.sv instruction_type_decoder.sv branch_target_precompute.sv id_stage.sv generic_regfile.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv rob_link_value_ram.sv register_alias_table.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv divider.sv alu.sv int_alu_shim.sv cl_multiplier.sv int_muldiv_shim.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv lq_coherence_port.sv mem_wakeup_merge.sv coherent_atomic_select.sv tomasulo_wrapper.sv dispatch.sv branch_jump_unit.sv csr_file.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_vtype_tracker.sv vec_lmul_legality.sv vec_arith_legality.sv vec_dispatch_legality.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_unit.sv vec_vmt.sv imsic_priority.sv imsic_file.sv trap_unit.sv ptw.sv l2tlb.sv walk_request_select.sv line_align.sv ma_engine.sv ooo_pipeline_control.sv ooo_register_files.sv data_mem_request_router.sv ex_comb_synthesizer.sv perf_counter_aggregator.sv frontend_validity_tracker.sv decoded_bundle_queue.sv commit_actions.sv branch_resolution.sv early_misprediction_recovery.sv misprediction_flush_controller.sv ras_flush_checkpoint.sv tage_history.sv coherent_atomic_guard.sv cpu_ooo.sv stall_capture_reg.sv sdp_block_ram.sv vec_fp_roll_csr_formal.sv
-original: read_slang --single-unit --top cpu_ooo -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -GVECTOR=1 -GVECTOR_ADVERTISE=1 -GVLEN=256 -GRESET_LEAVES=0 -GCACHED_TIER_EN=1 -GCACHE_NORMAL_MEMORY=1 -GMISALIGNED_HW=1 -GVARIABLE_UNCACHED=1 -DFROST_VECTOR_DOT4=1 cache_perf_pkg.sv riscv_pkg.sv ma_pkg.sv rvc_decompressor.sv tage_predictor.sv ittage_predictor.sv backing_btb.sv return_address_stack.sv fetch_btb_2w.sv fetch_dir_4b.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv immu.sv if_stage.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv instr_decoder.sv instr_operand_classifier.sv immediate_decoder.sv instruction_type_decoder.sv branch_target_precompute.sv id_stage.sv generic_regfile.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv rob_link_value_ram.sv register_alias_table.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv divider.sv alu.sv int_alu_shim.sv cl_multiplier.sv int_muldiv_shim.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv lq_coherence_port.sv mem_wakeup_merge.sv coherent_atomic_select.sv tomasulo_wrapper.sv dispatch.sv branch_jump_unit.sv csr_file.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_vtype_tracker.sv vec_lmul_legality.sv vec_arith_legality.sv vec_dispatch_legality.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_unit.sv vec_vmt.sv imsic_priority.sv imsic_file.sv trap_unit.sv ptw.sv l2tlb.sv walk_request_select.sv line_align.sv ma_engine.sv ooo_pipeline_control.sv ooo_register_files.sv data_mem_request_router.sv ex_comb_synthesizer.sv perf_counter_aggregator.sv frontend_validity_tracker.sv decoded_bundle_queue.sv commit_actions.sv branch_resolution.sv early_misprediction_recovery.sv misprediction_flush_controller.sv ras_flush_checkpoint.sv tage_history.sv coherent_atomic_guard.sv cpu_ooo.sv stall_capture_reg.sv sdp_block_ram.sv vec_fp_roll_csr_formal.sv
+rolling: read_slang --single-unit --top cpu_ooo --blackboxed-module if_stage --blackboxed-module pd_stage --blackboxed-module id_stage --blackboxed-module decoded_bundle_queue --blackboxed-module dispatch --blackboxed-module ooo_register_files --blackboxed-module branch_resolution --blackboxed-module early_misprediction_recovery --blackboxed-module ras_flush_checkpoint --blackboxed-module tage_history --blackboxed-module register_alias_table --blackboxed-module reservation_station --blackboxed-module cdb_arbiter --blackboxed-module int_alu_shim --blackboxed-module int_muldiv_shim --blackboxed-module fp_shim --blackboxed-module load_queue --blackboxed-module store_queue --blackboxed-module lq_coherence_port --blackboxed-module dmmu --blackboxed-module ptw --blackboxed-module l2tlb --blackboxed-module ma_engine --blackboxed-module imsic_file --blackboxed-module trap_unit --blackboxed-module vec_vtype_tracker --blackboxed-module vec_dispatch_legality --blackboxed-module vec_head_mmu --blackboxed-module vec_vmu --blackboxed-module vec_vmt --blackboxed-module vec_int_exec --blackboxed-module vec_crypto_exec --blackboxed-module vec_vrf --blackboxed-module vec_fp_lane --blackboxed-module vec_ordered_sum -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -GVECTOR=1 -GVECTOR_ADVERTISE=1 -GVLEN=256 -GRESET_LEAVES=0 -GCACHED_TIER_EN=1 -GCACHE_NORMAL_MEMORY=1 -GMISALIGNED_HW=1 -GVARIABLE_UNCACHED=1 -DFROST_VECTOR_DOT4=1 cache_perf_pkg.sv riscv_pkg.sv ma_pkg.sv rvc_decompressor.sv tage_predictor.sv ittage_predictor.sv backing_btb.sv return_address_stack.sv fetch_btb_2w.sv fetch_dir_4b.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv immu.sv if_stage.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv instr_decoder.sv instr_operand_classifier.sv immediate_decoder.sv instruction_type_decoder.sv branch_target_precompute.sv id_stage.sv generic_regfile.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv rob_link_value_ram.sv register_alias_table.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv divider.sv alu.sv int_alu_shim.sv cl_multiplier.sv int_muldiv_shim.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv lq_coherence_port.sv mem_wakeup_merge.sv coherent_atomic_select.sv tomasulo_wrapper.sv dispatch.sv branch_jump_unit.sv csr_file.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_vtype_tracker.sv vec_lmul_legality.sv vec_arith_legality.sv vec_dispatch_legality.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_unit.sv vec_vmt.sv imsic_priority.sv imsic_file.sv trap_unit.sv ptw.sv l2tlb.sv walk_request_select.sv line_align.sv ma_engine.sv ooo_pipeline_control.sv ooo_register_files.sv data_mem_request_router.sv ex_comb_synthesizer.sv perf_counter_aggregator.sv frontend_validity_tracker.sv decoded_bundle_queue.sv commit_actions.sv branch_resolution.sv early_misprediction_recovery.sv misprediction_flush_controller.sv ras_flush_checkpoint.sv tage_history.sv coherent_atomic_guard.sv cpu_ooo.sv stall_capture_reg.sv sdp_block_ram.sv vec_fp_roll_csr_formal.sv
+original: read_slang --single-unit --top cpu_ooo --blackboxed-module if_stage --blackboxed-module pd_stage --blackboxed-module id_stage --blackboxed-module decoded_bundle_queue --blackboxed-module dispatch --blackboxed-module ooo_register_files --blackboxed-module branch_resolution --blackboxed-module early_misprediction_recovery --blackboxed-module ras_flush_checkpoint --blackboxed-module tage_history --blackboxed-module register_alias_table --blackboxed-module reservation_station --blackboxed-module cdb_arbiter --blackboxed-module int_alu_shim --blackboxed-module int_muldiv_shim --blackboxed-module fp_shim --blackboxed-module load_queue --blackboxed-module store_queue --blackboxed-module lq_coherence_port --blackboxed-module dmmu --blackboxed-module ptw --blackboxed-module l2tlb --blackboxed-module ma_engine --blackboxed-module imsic_file --blackboxed-module trap_unit --blackboxed-module vec_vtype_tracker --blackboxed-module vec_dispatch_legality --blackboxed-module vec_head_mmu --blackboxed-module vec_vmu --blackboxed-module vec_vmt --blackboxed-module vec_int_exec --blackboxed-module vec_crypto_exec --blackboxed-module vec_vrf --blackboxed-module vec_fp_lane --blackboxed-module vec_ordered_sum -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -GVECTOR=1 -GVECTOR_ADVERTISE=1 -GVLEN=256 -GRESET_LEAVES=0 -GCACHED_TIER_EN=1 -GCACHE_NORMAL_MEMORY=1 -GMISALIGNED_HW=1 -GVARIABLE_UNCACHED=1 -DFROST_VECTOR_DOT4=1 cache_perf_pkg.sv riscv_pkg.sv ma_pkg.sv rvc_decompressor.sv tage_predictor.sv ittage_predictor.sv backing_btb.sv return_address_stack.sv fetch_btb_2w.sv fetch_dir_4b.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv immu.sv if_stage.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv instr_decoder.sv instr_operand_classifier.sv immediate_decoder.sv instruction_type_decoder.sv branch_target_precompute.sv id_stage.sv generic_regfile.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv rob_link_value_ram.sv register_alias_table.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv divider.sv alu.sv int_alu_shim.sv cl_multiplier.sv int_muldiv_shim.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv lq_coherence_port.sv mem_wakeup_merge.sv coherent_atomic_select.sv tomasulo_wrapper.sv dispatch.sv branch_jump_unit.sv csr_file.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_vtype_tracker.sv vec_lmul_legality.sv vec_arith_legality.sv vec_dispatch_legality.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_unit.sv vec_vmt.sv imsic_priority.sv imsic_file.sv trap_unit.sv ptw.sv l2tlb.sv walk_request_select.sv line_align.sv ma_engine.sv ooo_pipeline_control.sv ooo_register_files.sv data_mem_request_router.sv ex_comb_synthesizer.sv perf_counter_aggregator.sv frontend_validity_tracker.sv decoded_bundle_queue.sv commit_actions.sv branch_resolution.sv early_misprediction_recovery.sv misprediction_flush_controller.sv ras_flush_checkpoint.sv tage_history.sv coherent_atomic_guard.sv cpu_ooo.sv stall_capture_reg.sv sdp_block_ram.sv vec_fp_roll_csr_formal.sv
 hierarchy -top cpu_ooo
 script free_undefined.ys
+cutpoint -blackbox
+delete -output w:*
+setattr -unset keep
+
+# Replace the ROB storage reads with one coherent ready head. The
+# serializer, CSR start/done handshake, retirement enable and both
+# registered commit slots are the production logic.
+connect -nomap -set u_tomasulo.u_rob.head_valid source.valid_q
+connect -nomap -set u_tomasulo.u_rob.head_idx source.head_tag
+connect -nomap -set u_tomasulo.u_rob.status_empty_q source.empty
+connect -nomap -set u_tomasulo.u_rob.head_done 1'b1
+connect -nomap -set u_tomasulo.u_rob.head_stored_ready source.ready
+connect -nomap -set u_tomasulo.u_rob.head_bypass_ready 1'b0
+connect -nomap -set u_tomasulo.u_rob.head_exception source.fault_q
+connect -nomap -set u_tomasulo.u_rob.head_f_is_csr source.csr_q
+connect -nomap -set u_tomasulo.u_rob.head_is_csr source.csr_q
+connect -nomap -set u_tomasulo.u_rob.head_f_is_wfi 1'b0
+connect -nomap -set u_tomasulo.u_rob.head_f_is_fence 1'b0
+connect -nomap -set u_tomasulo.u_rob.head_f_is_fence_i 1'b0
+connect -nomap -set u_tomasulo.u_rob.head_f_is_mret 1'b0
+connect -nomap -set u_tomasulo.u_rob.head_f_is_sfence 1'b0
+connect -nomap -set u_tomasulo.u_rob.head_f_csr_may_change_translation 1'b0
+connect -nomap -set u_tomasulo.u_rob.head_insn_bits source.insn_q
+connect -nomap -set u_tomasulo.u_rob.head_csr_addr source.addr
+connect -nomap -set u_tomasulo.u_rob.head_csr_op source.op
+connect -nomap -set u_tomasulo.u_rob.head_value_eff source.operand_q
+connect -nomap -set u_tomasulo.u_rob.head_has_fp_flags source.scalar
+connect -nomap -set u_tomasulo.u_rob.head_fp_flags_eff source.flags
+connect -nomap -set u_tomasulo.u_rob.head_next_valid source.second
+connect -nomap -set u_tomasulo.u_rob.head_next_done 1'b1
+# Safety also allows a scalar report beside a vector retirement.
+# Witnesses use the scalar-only pairing rule for this head stream.
+~cover_mode: connect -nomap -set u_tomasulo.u_rob.head_ok_2wide source.pairable
+cover_mode: connect -nomap -set u_tomasulo.u_rob.head_ok_2wide source.scalar
+connect -nomap -set u_tomasulo.u_rob.head_next_ok_2wide 1'b1
+connect -nomap -set u_tomasulo.u_rob.head_next_has_fp_flags 1'b1
+connect -nomap -set u_tomasulo.u_rob.head_next_fp_flags_eff source.flags2
+
+# Feed the same allocation into the vector metadata tables. No second
+# vector allocation, vector memory operation or scalar move is needed.
+connect -nomap -set gen_vector_unit.u_vec_unit.i_alloc source.allocate
+connect -nomap -set gen_vector_unit.u_vec_unit.i_alloc_tag source.alloc_tag
+connect -nomap -set gen_vector_unit.u_vec_unit.i_alloc_insn source.instruction
+connect -nomap -set gen_vector_unit.u_vec_unit.i_alloc_is_varith source.arithmetic
+connect -nomap -set gen_vector_unit.u_vec_unit.i_alloc_fault source.fault
+connect -nomap -set gen_vector_unit.u_vec_unit.i_alloc_is_vtox 1'b0
+connect -nomap -set gen_vector_unit.u_vec_unit.i_alloc_is_vmem 1'b0
+connect -nomap -set gen_vector_unit.u_vec_unit.i_alloc_is_vload 1'b0
+connect -nomap -set gen_vector_unit.u_vec_unit.i_alloc_is_vcfg 1'b0
+connect -nomap -set gen_vector_unit.u_vec_unit.i_alloc_2 1'b0
+
+# Leave unrelated data from the two ROB read ports and the scalar
+# control signals unconstrained, including independent retirement holds.
+cutpoint w:u_tomasulo.u_rob.head_dest_reg w:u_tomasulo.u_rob.head_next_dest_reg w:u_tomasulo.u_rob.head_checkpoint_id w:u_tomasulo.u_rob.head_next_checkpoint_id w:u_tomasulo.u_rob.head_csr_write_data
+cutpoint w:u_tomasulo.u_rob.head_value w:u_tomasulo.u_rob.head_fallthrough_pc w:u_tomasulo.u_rob.head_next_fallthrough_pc
+cutpoint w:u_tomasulo.u_rob.head_meta_rd_data w:u_tomasulo.u_rob.head_next_meta_rd_data w:u_tomasulo.u_rob.head_exc_cause w:u_tomasulo.u_rob.head_next_value_eff w:u_tomasulo.u_rob.head_branch_target w:u_tomasulo.u_rob.head_next_branch_target
+cutpoint w:u_tomasulo.u_rob.head_pc w:u_tomasulo.u_rob.head_next_pc w:u_tomasulo.u_rob.head_branch_taken w:u_tomasulo.u_rob.head_next_branch_taken w:u_tomasulo.u_rob.head_next_idx w:u_tomasulo.u_rob.head_early_recovered w:u_tomasulo.u_rob.head_next_early_recovered
+cutpoint w:rob_commit_misprediction_raw w:coherent_retire_hold w:trap_mret_commit_hold_q w:csr_vec_vtype w:csr_vec_vl w:csr_vec_vstart
+# Vary unrelated memory and group hazards freely for safety. For
+# witnesses use the actual arbitration, including registered hazards.
+~cover_mode: cutpoint w:gen_vector_unit.u_vec_unit.vmu_hazard_q w:gen_vector_unit.u_vec_unit.vmem_desc_valid_q w:gen_vector_unit.u_vec_unit.stream_clear_q w:gen_vector_unit.u_vec_unit.crypto_clear_q
+~cover_mode: cutpoint w:gen_vector_unit.u_vec_unit.eng_grp_ready w:gen_vector_unit.u_vec_unit.u_engine.grp_pipe_busy w:gen_vector_unit.u_vec_unit.u_engine.seq_valid_q
+setundef -undriven -anyseq
+opt_clean -purge
 prep -top cpu_ooo -flatten
-select -assert-count 1 t:$check r:FLAVOR=assume %i
+select -assert-count 3 t:$check r:FLAVOR=assume %i
 select -assert-count 11 t:$check r:FLAVOR=assert %i
 rolling: select -assert-count 8 t:$check r:FLAVOR=cover %i
 original: select -assert-count 7 t:$check r:FLAVOR=cover %i
+
+memory_map -keepdc
+opt -keepdc -purge
+setundef -undriven -anyseq
+setundef -anyseq
+opt_clean -purge
 
 [files]
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
