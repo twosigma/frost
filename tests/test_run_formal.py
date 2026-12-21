@@ -14277,6 +14277,67 @@ def test_local_formal_targets() -> None:
             )
 
 
+@pytest.mark.parametrize(
+    ("target", "task", "premise", "reference", "bmc"),
+    [
+        ("pd_operands", "backing_bmc", "a_slot1_rs2", "pd_backing_redirect", "bmc"),
+        (
+            "pd_operands",
+            "pd_source_bmc",
+            "a_slot2_rs2",
+            "pd_id_slot2_redirect",
+            "pd_id_slot2_bmc",
+        ),
+        (
+            "lq_identity",
+            "bmc",
+            "a_preissue_candidate_tag",
+            "load_queue",
+            "bmc_core_config_amo",
+        ),
+        (
+            "lq_identity",
+            "bmc",
+            "a_preissue_candidate_tag",
+            "load_queue",
+            "bmc_core_config_queue",
+        ),
+    ],
+)
+def test_local_diagnostic_property_counts(
+    target: str, task: str, premise: str, reference: str, bmc: str
+) -> None:
+    """Removing one premise must preserve the full model's assertion and cover counts."""
+    formal = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    local = {t.name: t for t in LOCAL_FORMAL_TARGETS}[target]
+    assert task in local.tasks
+    path = formal / local.sby_file
+    control = sby_config.source(path).task(task)
+    main = sby_config.source(formal / f"{reference}.sby").task(bmc)
+    assert control.options["depth"] == main.options["depth"]
+    for dest, src in main.files.items():
+        assert (path.parent / control.files[dest]).resolve() == (formal / src).resolve()
+
+    # Both load queue partitions count the full model immediately after prep.
+    # The witness define only labels the assumption for removal.
+    script = main.sections(formal)["[script]"]
+    if target == "lq_identity":
+        read = script.index("read -formal -sv load_queue.sv")
+        script[read] = "read -formal -sv -D LQ_IDENTITY_WITNESS load_queue.sv"
+    start = next(i for i, line in enumerate(script) if line.startswith("prep ")) + 1
+    counts = script[start : start + 2]
+    for line, flavor in zip(counts, ("assert", "cover"), strict=True):
+        assert re.fullmatch(
+            rf"select -assert-count [1-9]\d* t:\$check r:FLAVOR={flavor} %i", line
+        )
+    assert control.sections(path.parent)["[script]"] == [
+        *script[:start],
+        f"select -assert-count 1 c:*{premise} t:$check %i r:FLAVOR=assume %i",
+        f"chformal -assume -remove c:*{premise}",
+        *counts,
+    ]
+
+
 def test_diagnostic_task_requires_target(monkeypatch: pytest.MonkeyPatch) -> None:
     """A task filter alone must never schedule a local counterexample search."""
 
