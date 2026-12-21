@@ -605,6 +605,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home_engine_twin", "home_engine_twin64"): 240,
     ("coherence_home_engine_twin", "home_engine_twin40"): 240,
     ("dmmu_twin", "dmmu_twin"): 810,
+    ("coherence_l1d_sc_acquire", "prove"): 120,
+    ("coherence_l1d_sc_acquire", "prove_prims"): 120,
+    ("coherence_l1d_sc_acquire", "cover"): 180,
+    ("coherence_l1d_sc_acquire", "cover_prims"): 180,
     ("coherence_l1d_twin", "l1d_twin_single"): 600,
     ("coherence_l1d_twin", "l1d_twin_multi"): 600,
     ("coherence_l1d_twin", "l1d_twin_stream"): 600,
@@ -2202,6 +2206,12 @@ FORMAL_TARGETS = [
             "coh_l1d_stream_answer_bmc",
             "coh_l1d_stream_answer_cover",
         ),
+    ),
+    FormalTarget(
+        "coherence_l1d_sc_acquire.sby",
+        "Single-endpoint read credit and exclusion during home SC ownership "
+        "in both L1D phase decoders.",
+        tasks=("prove", "prove_prims", "cover", "cover_prims"),
     ),
     FormalTarget(
         "coherence_l1d_lookup.sby",
@@ -5651,7 +5661,8 @@ SBY_TASKS = [
     ),
     ("fp_gate_prove", "FP station engine issue, opcode and busy interlock."),
     ("fp_gate_cover", "FP pipeline bypass, engine release and squashed launch."),
-    ("prove_prims", "Prove the memory station equivalence with Xilinx LUTs."),
+    ("prove_prims", "Prove the target with Xilinx LUTs."),
+    ("cover_prims", "Reach the single-endpoint read scenarios with Xilinx LUTs."),
     ("pm_mode_bmc", "Registered pointer-masking mode and legal PMM states, 20 frames."),
     ("link_zero_prove", "A link with no stages is wires."),
     ("link_always1_prove", "Always-taken link, one stage: order, payload and latency."),
@@ -11446,6 +11457,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ],
         "wfi_commit_guard": ["armed_prove", "armed_cover", "step_issue_prove"],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
+        "coherence_l1d_sc_acquire": ["prove", "prove_prims", "cover", "cover_prims"],
         "csr_file": ["vector_bmc", "vector_rmw_prove", "vector_presat_bmc"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
@@ -17648,6 +17660,31 @@ def test_script_and_dialect_bypass_cases_refused(
     path = tmp_path / f"{case_id}.sby"
     path.write_text(sby_text)
     assert sby_undefined_opening_gaps(path), case_id
+
+
+def test_l1d_sc_acquire_contract() -> None:
+    """Both phase decoders prove the bound assertion with no cover driver."""
+    for suffix in ("", "_prims"):
+        proof = formal_task_config("coherence_l1d_sc_acquire", f"prove{suffix}")
+        cover = formal_task_config("coherence_l1d_sc_acquire", f"cover{suffix}")
+        for config in (proof, cover):
+            script = config["[script]"]
+            read = next(
+                line.split() for line in script if line.startswith("read_slang ")
+            )
+            assert ("-DFROST_XILINX_PRIMS" in read) == bool(suffix)
+            assert "coherence_l1d_sc_acquire_formal.sv" in read
+            assert (
+                "select -assert-count 1 c:*sc_guard.p_acquire_zero_read "
+                "t:$check %i r:FLAVOR=assert %i"
+            ) in script
+            if config is proof:
+                assert "-GMISSES=1" in read
+                assert read[read.index("--top") + 1] == "coherence_l1d"
+                assert "coherence_l1d_sc_acquire_cover.sv" not in read
+            else:
+                assert read[read.index("--top") + 1] == "coherence_l1d_sc_acquire_cover"
+                assert "select -assert-count 6 t:$check r:FLAVOR=cover %i" in script
 
 
 def test_coherence_sc_wa_contract() -> None:

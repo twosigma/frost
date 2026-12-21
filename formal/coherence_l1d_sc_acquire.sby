@@ -1,0 +1,70 @@
+[tasks]
+prove proof
+prove_prims proof prims
+cover witness
+cover_prims witness prims
+
+[options]
+proof: mode prove
+proof: depth 4
+proof: timeout 120
+witness: mode cover
+witness: depth 128
+witness: timeout 180
+witness: vcd_sim on
+
+[engines]
+proof: smtbmc boolector
+witness: btor btormc
+
+[script]
+# Only the witnesses instantiate the directed driver. The proofs bind
+# directly to the controller with free inputs on both phase decoders.
+prove: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -GCACHE_BYTES=64 -GWAYS=1 -GTAG_BITS=2 -GMISSES=1 -GSTORE_RECORDS=4 -GSTREAM_COUNT=1 cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_l1d.sv coherence_l1d_sc_acquire_formal.sv
+prove_prims: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -GCACHE_BYTES=64 -GWAYS=1 -GTAG_BITS=2 -GMISSES=1 -GSTORE_RECORDS=4 -GSTREAM_COUNT=1 -DFROST_XILINX_PRIMS xilinx_primitives.sv cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_l1d.sv coherence_l1d_sc_acquire_formal.sv
+cover: read_slang --top coherence_l1d_sc_acquire_cover --single-unit -DSYNTHESIS cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_l1d.sv coherence_l1d_sc_acquire_formal.sv coherence_l1d_sc_acquire_cover.sv
+cover_prims: read_slang --top coherence_l1d_sc_acquire_cover --single-unit -DSYNTHESIS -DFROST_XILINX_PRIMS xilinx_primitives.sv cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_l1d.sv coherence_l1d_sc_acquire_formal.sv coherence_l1d_sc_acquire_cover.sv
+# Resolve the primitive port declarations with Yosys's LUT models.
+prims: read_verilog -formal +/xilinx/cells_sim.v
+proof: hierarchy -check -top coherence_l1d
+witness: hierarchy -check -top coherence_l1d_sc_acquire_cover
+script free_undefined.ys
+setattr -mod -unset keep_hierarchy *
+setattr -unset keep
+proof: delete -output coherence_l1d/w:*
+proof: prep -top coherence_l1d -flatten
+witness: prep -top coherence_l1d_sc_acquire_cover -flatten
+witness: memory_map -keepdc
+witness: opt -keepdc
+witness: setundef -undriven -anyseq
+witness: setundef -anyseq
+witness: opt_clean -purge
+select -assert-count 4 t:$check r:FLAVOR=assert %i
+proof: select -assert-count 2 t:$check r:FLAVOR=assume %i
+select -assert-count 1 c:*sc_guard.p_acquire_zero_read t:$check %i r:FLAVOR=assert %i
+witness: select -assert-count 6 t:$check r:FLAVOR=cover %i
+
+[files]
+../tests/slang/xilinx_primitives.sv
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys
+coherence_l1d_sc_acquire_formal.sv
+coherence_l1d_sc_acquire_cover.sv
