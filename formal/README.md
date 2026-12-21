@@ -3981,7 +3981,7 @@ the search. A positive cover alone does not prove a safety property.
 | --- | --- |
 | `coherence_l1d_arbitration` | Free channels on the original burst. Count arbitration opportunities while another offer is held. Check readiness independently. Cover two distinct pending replies, the first at the age limit, on each of G, U and WA through cycles 156 and 158. |
 | `store_wbuf_responses` | Preserve the scalar next-cycle acknowledgement. Permit an unbounded wait for zero allocation or a serial pass reply, including a pass error. Launch a pass only after idle and empty. Allow two symbolic 128-byte windows. Check response routing, zero retention and byte ordering. The 31 assertions and 16 covers share the same response model and 14 frames from reset. |
-| `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. A successful non-PMA walk response must place the entire 4 KiB, 2 MiB or 1 GiB leaf outside cached DDR. The PTW uses an uncached alias or faults on overlap. Allocation keeps the ROB's one-serializing-class contract, as the dedicated commit-bus target does through the ROB's own assumptions. Commit-time recovery arrives the cycle after a mispredicted branch retires, with the partial flush, as the controller raises it. The BMC keeps all wrapper, buffer and cache assertions, omits the per-frame assumption query and checks frames 0-4. At depth 11 the integrated BMC checks 18 buffer, cache-boundary and index assertions over frames 0-10. This includes the single-completion check at frame 9 and plain FENCE retirement at frame 10. The four cover tasks separate forwarding and delayed zero, fence drain, L0, and recovery. They drop the assertions and keep only the cone of the goals. The buffer covers also tie off translation, recovery, interrupts and external FU completions, and the fence cover skips frames 0-9. It tracks a plain FENCE accepted with a nonempty buffer until the same tag retires with the buffer empty. Use [the unskipped fence pair](diagnostics/README.md#buffered-fence-retirement) to test survival across partial flushes with the same inputs on both sides. |
+| `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. A successful non-PMA walk response must place the entire 4 KiB, 2 MiB or 1 GiB leaf outside cached DDR. The PTW uses an uncached alias or faults on overlap. Allocation keeps the ROB's one-serializing-class contract, as the dedicated commit-bus target does through the ROB's own assumptions. Commit-time recovery arrives the cycle after a mispredicted branch retires, with the partial flush, as the controller raises it. The BMC keeps all wrapper, buffer and cache assertions, omits the per-frame assumption query and checks frames 0-4. At depth 11 the integrated BMC checks 18 buffer, cache-boundary and index assertions over frames 0-10, including the single-completion check at frame 9. [First legal buffered FENCE](#first-legal-buffered-fence) establishes step 12 as the earliest legal retirement of a watched plain FENCE under the buffer cover's input ties. Four cover tasks separate forwarding and delayed zero, fence drain, L0, and recovery. They drop the assertions and keep the cones of the goals and assumptions. |
 | `coherence_l1d_boundary` | Single-endpoint CPU-side triggers, with the original protocol assumptions. The accepted SC plus simultaneous ordinary store is a negative control, also isolated in `cover_sc_pressure`. LocalCheck, ID reuse, delayed local SC write and checked probe are separate goals. This checks the consumer's scope only. |
 | `coherence_l1d_cut_wait` | A single invalidating probe and a competing read, with both cut latencies free. Check owner and payload retention and keep the original bounded probe-age assertion. Cover release after exceeding both partner deadlines. |
 | `coherent_hart_cache_publication` | Production caches with both DMA requesters. Check and witness all four symbolic RSW values on the finite schedule, including a PTW access-fault exit. Require IF, line and walk completion by frame 199 on that schedule. Trace four records, accepted DMA and the fence separately, and search through frame 239 for late responses. `bmc_free_channels` uses the free driver and retains the original four-record assertion even if early service may drain a record. |
@@ -3995,6 +3995,52 @@ edge, even as the fence state clears. Both requests then stay suppressed
 after the real fence. Check the initial flags when interpreting a missing
 completion. This is a driver issue. The successful delayed-publication
 witness starts with both requests still available.
+
+### First legal buffered FENCE
+
+In `tomasulo_memory_boundary`, the earliest legal hit of `c_wbuf_fence` is
+**solver step 12**. The observer records a first-slot FENCE accepted with
+a nonempty write buffer. A flush clears the watch. The matching tag must
+retire in lane one as a FENCE with the buffer empty. The clocked cover
+reports that sample one step later.
+
+Two opt-in tasks establish the minimum. Both start at reset and use the
+buffer cover's ties on translation, recovery, interrupts and external FU
+completions.
+
+- `bmc_fence_prefix` rules out any first-lane retirement of the watched
+  tag in frames 0-11. Both ROB allocation lanes stay open. A store, FP
+  store or SC cannot also be a branch, jump or serializing instruction.
+  A branch update must name a branch issuing from the integer station.
+  These are necessary conditions for legal traffic. The proof allows
+  other packet mismatches and does not prescribe the instruction sequence.
+  The old step-10 trace combined an FP store with JAL, which marks an
+  entry done at allocation.
+- `cover_wbuf_fence` reaches step 12 with matching ROB and memory station
+  packets for `CBO.ZERO (x1)` and `FENCE rw,rw`. The solver chooses the
+  dispatch and reply cycles. In one trace the buffer absorbs the zero at
+  cycle 7, the wrapper accepts the fence at count 1 during the drain at
+  cycle 9, the reply arrives at 10 and tag 1 retires at count 0 at 11.
+
+Neither task adds assumptions to `bmc_integrated`, which remains at depth 11
+(frames 0-10). At depth 13 the unconstrained wrapper environment passes all 18
+assertions through frame 11, then fails `p_wbuf_one_completion` at frame 12
+when an unconstrained `i_flush_all` asserts during a committed uncached
+pass-through store launch, resetting the store queue's in-flight count while
+the router reply remains live. Because `cover_recovery:c_recovery_store`
+exercises `i_flush_all` during a write-buffer drain, `tomasulo_memory_boundary`
+retains the unconstrained flush input at depth 11 rather than adding a
+full-flush drain assumption here. Replaying the 13-cycle `cover_wbuf_fence`
+input sequence on the unconstrained `bmc_integrated` model satisfies all 71
+assumptions and 18 assertions and activates `p_wbuf_fence_empty` at step 12.
+This minimum concerns instruction classes at the wrapper boundary. It does not
+measure full CPU execution latency.
+
+The separate [buffered fence diagnostics](diagnostics/README.md#buffered-fence-retirement)
+watch either allocation slot and prove `p_wbuf_fence_empty` over frames 0-13
+(depth 14), including survival across partial flushes. `w3_fence_min_frame:cover`
+reaches `c_fire` at step 10, sampling cycle 9. That model leaves unrelated
+results free and asks only for a matching retirement.
 
 ## Property Style
 
