@@ -5340,6 +5340,13 @@ That job also runs both proofs and both covers for
 `coherence_l1d_local_overlap`, which checks write completion and owner
 handoffs with independent update readiness in one-way and four-way caches.
 Fast checks compare all tasks with the SBY files.
+For `lq_l0_store_update` and the local `store_wbuf_responses` diagnostic,
+they compare the resolved model commands, staged files, property counts
+and depths for each BMC and cover pair. For both `vec_sector` modes,
+they check the 90-frame bound and the exact assumptions that restrict
+the directed covers relative to the byte-value BMC. For the combinational
+`data_mem_response_mux`, they require one frame, one assertion and no state
+or assumptions in each portable and Xilinx width variant.
 Selecting no matching task is an error.
 Fast checks require disjoint, exhaustive placement of CI cases across the `test-formal`
 matrix in `.github/workflows/ci.yml` and enforce at least 2.2 times the

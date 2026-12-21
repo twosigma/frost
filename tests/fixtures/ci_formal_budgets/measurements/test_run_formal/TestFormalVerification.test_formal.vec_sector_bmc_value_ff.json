@@ -11,6 +11,14 @@
         "seconds": 65.71,
         "source": "local-vector-sectors"
       }
+    ],
+    "memory_peak_bytes": 1019904000,
+    "observations": [
+      {
+        "seconds": 35.104450516,
+        "source": "local-store-and-sector-models",
+        "memory_peak_bytes": 1019904000
+      }
     ]
   }
 }
