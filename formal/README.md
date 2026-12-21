@@ -2060,6 +2060,9 @@ If Yosys aborts model preparation on the RTLIL `memory_strings.count`
 assertion for `MEMID`, the runner logs the error and retries once in a
 fresh SBY directory. This requires an SBY `ERROR` exit (code 16) with no
 engine result or trace. Both attempts share the task's wall-clock limit.
+The verdict and extra-error scans exclude SBY's timestamp/workdir prefixes
+and complete staging and launch messages. The staging matcher reserves
+quote-period-whitespace as a delimiter to keep trailing diagnostics visible.
 The runner removes the temporary directories, logs and counterexample
 traces when the task ends. Formal values are two-state, so these checks
 do not cover X or Z behavior in simulation.
