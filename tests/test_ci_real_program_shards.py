@@ -1152,6 +1152,52 @@ def test_cached_store_vector_budget() -> None:
         assert peak is not None and reserved + peak > UNIT_MEMORY_BUDGET_BYTES, node
 
 
+def test_cached_store_aliases_budget() -> None:
+    """Cover the cold runs and keep this build apart from other Unit Tests I benches."""
+    case = "l0_cached_store_aliases"
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    measurement = next(
+        record
+        for record in reversed(budgets["local_measurements"])
+        if case in record["measured_seconds"]
+    )
+    multiplier = Decimal(str(measurement["allowance_multiplier"]))
+    assert multiplier >= Decimal("2.2")
+    runs = [
+        Decimal(str(measurement[field][case]))
+        for field in (
+            "measured_seconds",
+            "standard_measured_seconds",
+            "random_start_measured_seconds",
+        )
+    ]
+    assert min(runs) > 0
+    assert budgets["case_seconds"][case] >= ceil(multiplier * max(runs))
+    (row,) = (
+        row
+        for row in VERILATOR_MATRIX["include"]
+        if row["shard"]["name"] == "Unit Tests I"
+    )
+    nodes = {
+        name: f"tests/test_run_cocotb.py::TestUnitTests::test_unit[{name}]"
+        for name in registry_tests(row)
+    }
+    assert case in nodes
+    peaks = _cocotb_memory_peaks(list(nodes.values()))
+    reserved = peaks.pop(nodes[case])
+    assert reserved is not None
+    for field in (
+        "container_memory_peak_bytes",
+        "standard_cgroup_memory_peak_bytes",
+        "random_start_cgroup_memory_peak_bytes",
+    ):
+        assert 0 < measurement[field][case] <= reserved, field
+    # No other bench of the shard fits beside this one under the memory budget,
+    # so the shard's workers run them one after the other.
+    for node, peak in peaks.items():
+        assert peak is not None and reserved + peak > UNIT_MEMORY_BUDGET_BYTES, node
+
+
 def test_physical_map_unit_allowances_cover_measured_time_and_memory() -> None:
     """Budget the PA56 and relocated-DDR benches from cold coverage runs."""
     cases = {"dmmu_pa56", "immu_pa56", "ptw_pa56", "ptw_relocated_ddr"}

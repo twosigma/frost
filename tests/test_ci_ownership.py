@@ -591,6 +591,14 @@ def test_cache_sequence_owners(toggle: bool) -> None:
     )
     suites = {
         "l0_cached_store_vector": ("Unit Tests H", ("cached_store_vector_order",)),
+        "l0_cached_store_aliases": (
+            "Unit Tests I",
+            (
+                "l0_store_vs_ma_engine_same_sector",
+                "l0_store_vs_svpbmt_nc_io_pa_alias",
+                "speculative_l0_hit_probe_inval_branch_flush",
+            ),
+        ),
         "frost_cache_sequences_32": ("Unit Tests H", hierarchy),
         "frost_cache_sequences_64": ("Unit Tests H", hierarchy),
         "x3_wave1_combo": (

@@ -14,9 +14,8 @@
 
 # Load low-BRAM and optional cached-DDR software images over JTAG-AXI.
 
-if { $argc < 3 } {
-    puts "Error: Project root, software application name, and hardware target required"
-    puts "Usage: vivado -source load_software.tcl -tclargs <project_root> <app_name> <hw_target> \[remote_host\] \[has_ddr\] \[hw_server_url\]"
+if {$argc < 3 || $argc > 7} {
+    puts "Usage: vivado -source load_software.tcl -tclargs <project_root> <app_name> <hw_target> \[remote_host\] \[has_ddr\] \[hw_server_url\] \[board_name\]"
     exit 1
 }
 set project_root [lindex $argv 0]
@@ -34,6 +33,12 @@ if { $argc >= 5 } {
 }
 if {$has_ddr ne "0" && $has_ddr ne "1"} {
     puts stderr "Error: has_ddr must be 0 or 1"
+    exit 1
+}
+# The Python loader always supplies the board. Direct Tcl callers can omit it.
+set board_name [lindex $argv 6]
+if {$argc == 7 && $board_name ni {x3 vcu118}} {
+    puts stderr "Error: Invalid board '$board_name'. Expected x3 or vcu118"
     exit 1
 }
 
@@ -89,17 +94,32 @@ set script_dir [file dirname [file normalize [info script]]]
 source ${script_dir}/file_to_bram.tcl
 source ${script_dir}/file_to_ddr.tcl
 
+# Reject a blank image before even probing the AXI masters.
+set first_word_fd [open $firmware_text_file r]
+try {
+    set first_word [read_bram_word $first_word_fd]
+} finally {
+    close $first_word_fd
+}
+if {$first_word eq ""} {
+    error "BRAM image contains no data words: $firmware_text_file"
+}
+
 source ${script_dir}/../common/hw_session.tcl
 frost_hw_session [lindex $argv 3] [lindex $argv 5] $hw_target {
 
-refresh_hw_device [lindex [get_hw_devices] 0]
-reset_hw_axi [get_hw_axis -of_objects [lindex [get_hw_devices] 0]]
+set device [lindex [get_hw_devices] 0]
+if {$board_name ne ""} {
+    frost_check_hw_part $board_name $device
+}
+refresh_hw_device $device
+reset_hw_axi [get_hw_axis -of_objects $device]
 
 # Fetch ILA (build.py --debug-ila): the refresh above resets an armed ILA, so
 # the hook that capture_fetch_ila.py writes arms it here, before the program
 # this load starts can run.
 if {[info exists ::env(FROST_ILA_ARM_HOOK)] && $::env(FROST_ILA_ARM_HOOK) ne ""} {
-    current_hw_device [lindex [get_hw_devices] 0]
+    current_hw_device $device
     puts "Arming the fetch ILA from $::env(FROST_ILA_ARM_HOOK)"
     source $::env(FROST_ILA_ARM_HOOK)
 }
@@ -206,9 +226,6 @@ if {$load_ddr && $ddr_axi eq ""} {
 # that follows extends the reset, and reset invalidates the caches, so the new
 # program cannot hit stale lines from an earlier DDR image.
 if {$load_ddr} {
-    set first_word_fd [open $firmware_text_file r]
-    gets $first_word_fd first_word
-    close $first_word_fd
     create_hw_axi_txn rst_assert [get_hw_axis $bram_axi] \
         -type write -address 0x00000000 -len 1 -data $first_word
     run_hw_axi [get_hw_axi_txns rst_assert]

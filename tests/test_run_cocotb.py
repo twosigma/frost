@@ -6287,6 +6287,32 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_PREFETCH=0",
         ),
     ),
+    "l0_cached_store_aliases": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_l0_cached_store_aliases",
+        hdl_toplevel_module="cpu_top",
+        unit_shard="i",
+        description=(
+            "Plain cached stores that update L0 dwords against the misaligned "
+            "engine's coherent cuts, Svpbmt NC and IO aliases of the same sector, "
+            "and a speculative L0 hit racing a DMA probe and a branch flush, VLEN 256"
+        ),
+        required_cases=(
+            "l0_store_vs_ma_engine_same_sector",
+            "l0_store_vs_svpbmt_nc_io_pa_alias",
+            "speculative_l0_hit_probe_inval_branch_flush",
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GMISALIGNED_HW=1",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GSIM_FAST_MAINT=1",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
     "x3_wave1_combo": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_x3_wave1_combo",
         hdl_toplevel_module="cpu_top",

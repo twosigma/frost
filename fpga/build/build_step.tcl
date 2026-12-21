@@ -672,14 +672,28 @@ if {$step eq "synth"} {
     # use its own net, so either the use or the declaration is left undriven.
     # Top-level synthesis rejects implicit nets (Synth 8-11241), names used
     # before their declarations (Synth 8-6901), and generated primitive inputs
-    # on an undriven net (Synth 8-605). Vendor IP runs finish before these guards.
+    # on an undriven net (Synth 8-605). Standalone IP runs have finished,
+    # but block-design logic synthesized with the top also sees these guards.
     set_msg_config -id {Synth 8-11241} -new_severity ERROR
     set_msg_config -id {Synth 8-6901} -new_severity ERROR
     set_msg_config -id {Synth 8-605} -new_severity ERROR
     # Out-of-range indices can become don't-cares in synthesis even when
     # simulation truncates the index to the intended vector width.
     set_msg_config -id {Synth 8-324} -new_severity ERROR
+    # Reject inferred latches and nets with multiple drivers.
+    set_msg_config -id {Synth 8-327} -new_severity ERROR
+    set_msg_config -id {Synth 8-6859} -new_severity ERROR
+    set_msg_config -id {Synth 8-3352} -new_severity ERROR
     synth_design {*}$synth_args
+
+    # Also check for latch primitives inside the X3 and VCU118 subsystems.
+    set latches [get_cells -quiet -hierarchical -filter {
+        IS_PRIMITIVE && (REF_NAME =~ "LDCE*" || REF_NAME =~ "LDPE*") &&
+        (NAME =~ "subsystem/*" || NAME =~ "u_frost_subsystem/*")
+    }]
+    if {[llength $latches]} {
+        error "Unexpected latch in FROST subsystem: [lindex $latches 0]"
+    }
     if {$board_name eq "x3"} {
         source [file join $board_specific_directory constr/cpu_clock_boundary.tcl]
     }
@@ -883,10 +897,9 @@ if {$step eq "synth"} {
     puts "** DONE — quick_route probe complete"
 
 } elseif {[string match "post_place_physopt*" $step] || [string match "post_route_physopt*" $step] || [string match "post_second_route_physopt*" $step]} {
-    # Phys-opt sweep: run every directive from AggressiveExplore, then retime.
-    # Ignore the caller's directive. Repeat until a full sweep has no meaningful
-    # WNS/TNS gain, retaining each improvement in the private worker
-    # after every sweep.
+    # Use the stage's sweep order and ignore the caller's directive. Repeat
+    # while a sweep improves setup or restores legality, keeping the best
+    # checkpoint in the private worker.
     if {$checkpoint_path eq ""} {
         puts "Error: $step step requires checkpoint_path"
         exit 1
@@ -933,8 +946,8 @@ if {$step eq "synth"} {
 
     # Retiming is the final ordinary pass. On X3's last routed stage, try
     # endpoint groups only after the ordinary passes stop making progress.
-    # The opt-in VCU118 vector post-route stage runs AggressiveExplore only,
-    # repeated while WNS improves up to 3 passes.
+    # After the first route, VCU118 vector builds default to at most three
+    # AggressiveExplore passes, repeating on a better worst path or a repair.
     set directive_sweep_order [list]
     foreach sweep_pass $sweep_order {
         if {$sweep_pass ne "-retime"} {
@@ -1023,6 +1036,7 @@ if {$step eq "synth"} {
         set try_endpoint_passes 0
         set sweep_start_wns $best_wns
         set sweep_start_tns $best_tns
+        set sweep_start_legal $best_legal
         set pass_num 1
         puts ""
         puts "=========================================="
@@ -1126,6 +1140,8 @@ if {$step eq "synth"} {
                     (($setup_closed || !$best_closed) && ($better_wns || ($same_wns && $better_tns)))} {
                     if {$newly_closed} {
                         set improvement_reason "setup closure"
+                    } elseif {!$best_legal} {
+                        set improvement_reason "restored legality"
                     } elseif {$better_wns} {
                         set improvement_reason "WNS"
                     } else {
@@ -1204,7 +1220,10 @@ if {$step eq "synth"} {
             if {!$vcu118_vector_post_route && $sweep_tns_delta ne "" && abs($best_wns - $sweep_start_wns) <= $wns_tie_epsilon} {
                 set repeat_for_tns [expr {$sweep_tns_delta > $tns_repeat_epsilon}]
             }
-            if {!$repeat_for_wns && !$repeat_for_tns} {
+            # Repairing a routing, hold, pulse-width or skew violation can
+            # cost setup margin. Give the legal checkpoint a recovery sweep.
+            set repeat_for_legal [expr {!$sweep_start_legal && $best_legal}]
+            if {!$repeat_for_legal && !$repeat_for_wns && !$repeat_for_tns} {
                 puts ""
                 if {$sweep_tns_delta ne ""} {
                     puts "  Kept best $step improvement from sweep $sweep_num, but sweep delta WNS=[format %.3f $sweep_wns_delta] ns, TNS=[format %.3f $sweep_tns_delta] ns is below repeat threshold; stopping repeated sweeps"

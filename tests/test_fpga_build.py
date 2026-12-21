@@ -1666,17 +1666,57 @@ puts "AFTER_VALUE=$::env(XILINX_TCLSTORE_USERAREA)"
         assert f"AFTER_VALUE={short_parent}" in result.stdout
 
 
-@pytest.mark.parametrize("message", ("8-11241", "8-6901"))
-def test_synthesis_rejects_implicit_nets_and_late_declarations(message: str) -> None:
-    """Declaration errors fail top-level synthesis after vendor IP runs finish."""
+@pytest.mark.parametrize(
+    "board,subsystem", [("x3", "subsystem"), ("vcu118", "u_frost_subsystem")]
+)
+@pytest.mark.parametrize("primitive", ["FDRE", "LDCE", "LDPE"])
+def test_top_level_synthesis_guards(
+    tmp_path: Path, board: str, subsystem: str, primitive: str
+) -> None:
+    """Promote diagnostics after IP runs and check subsystem cells after synthesis."""
     tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
-    guard = f"set_msg_config -id {{Synth {message}}} -new_severity ERROR"
-    assert tcl.count(guard) == 1
     synth_start = tcl.index('if {$step eq "synth"}')
     ip_wait = tcl.index("wait_on_run $ip_synth_run", synth_start)
-    top_synth = tcl.index("synth_design {*}$synth_args", ip_wait)
-    synth_end = tcl.index('} elseif {$step eq "opt"}', top_synth)
-    assert synth_start < ip_wait < tcl.index(guard) < top_synth < synth_end
+    start = tcl.index("    set_msg_config -id ")
+    top_synth = tcl.index("synth_design {*}$synth_args", start)
+    end = tcl.index('    if {$board_name eq "x3"}', top_synth)
+    assert ip_wait < start < top_synth < end < tcl.index('} elseif {$step eq "opt"}')
+    harness = tmp_path / "synth_guards.tcl"
+    harness.write_text(
+        f"""
+set board_name {board}
+set synth_args [list -top {board}_frost]
+proc set_msg_config {{args}} {{puts $args}}
+proc synth_design {{args}} {{puts "SYNTH $args"}}
+proc get_cells {{quiet hierarchical flag filter}} {{
+    puts "CELLS $quiet $hierarchical $flag"
+    if {{[string first {{NAME =~ "{subsystem}/*"}} $filter] >= 0 &&
+        [string first {{REF_NAME =~ "{primitive}*"}} $filter] >= 0}} {{
+        return {subsystem}/bad_latch
+    }}
+    return {{}}
+}}
+{tcl[start:end]}
+puts DONE
+"""
+    )
+    result = subprocess.run(
+        ["tclsh", str(harness)], capture_output=True, text=True, timeout=10
+    )
+    messages = ("8-11241", "8-6901", "8-605", "8-324", "8-327", "8-6859", "8-3352")
+    is_latch = primitive in {"LDCE", "LDPE"}
+    assert result.stdout.splitlines() == [
+        *(f"-id {{Synth {message}}} -new_severity ERROR" for message in messages),
+        f"SYNTH -top {board}_frost",
+        "CELLS -quiet -hierarchical -filter",
+        *([] if is_latch else ["DONE"]),
+    ]
+    assert result.returncode == int(is_latch), result.stderr
+    if is_latch:
+        assert (
+            f"Unexpected latch in FROST subsystem: {subsystem}/bad_latch"
+            in result.stderr
+        )
 
 
 def test_step_arm_state_is_declared_before_first_use() -> None:
@@ -2282,7 +2322,9 @@ proc unknown {cmd args} {
         }
         report_route_status {
             set f [open [lindex $args end] w]
-            puts $f "# of nets with routing errors... : 0\n# of routable nets... : 1\n# of fully routed nets... : 1"
+            set errors [expr {$::env(MODEL_ROUTE_ERROR) &&
+                [file tail [lindex $args end]] eq "phys_opt_initial_timing_route.rpt"}]
+            puts $f "# of nets with routing errors... : $errors\n# of routable nets... : 1\n# of fully routed nets... : 1"
             close $f
         }
         report_bus_skew {
@@ -2371,6 +2413,8 @@ def _run_physopt_sweep_model(
     endpoint_result: str | None = None,
     round_slack: bool = False,
     close_rounded_tie: bool = False,
+    initial_route_error: bool = False,
+    sweep_options: dict[str, str] | None = None,
 ) -> tuple[str, list[str], Path]:
     """Sweep one phys-opt stage; return its stdout, trace and main work dir."""
     model = tmp_path / "physopt_model.tcl"
@@ -2393,9 +2437,12 @@ def _run_physopt_sweep_model(
         MODEL_STEP=step,
         MODEL_INCREMENTAL=str(int(incremental)),
         MODEL_PROGRESS=str(progress),
+        MODEL_ROUTE_ERROR=str(int(initial_route_error)),
         # One directive plus the appended retime pass keeps the model short.
         FROST_PHYSOPT_SWEEP_ORDER="Explore",
     )
+    if sweep_options:
+        env.update(sweep_options)
     if setup_uncertainty is not None:
         env["FROST_PHYSOPT_SETUP_UNCERTAINTY"] = setup_uncertainty
     if bad_conversion is not None:
@@ -2433,6 +2480,29 @@ def _run_physopt_sweep_model(
     else:
         assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout, trace.read_text().splitlines(), tmp_path / "work"
+
+
+@pytest.mark.parametrize(
+    "step", [step for step in fpga_build.STEPS if step.endswith("_route_physopt")]
+)
+@pytest.mark.parametrize(
+    "options,sweeps",
+    [
+        ({}, 2),
+        ({"FROST_PHYSOPT_REPEAT_SWEEPS": "0"}, 1),
+        ({"FROST_PHYSOPT_MAX_SWEEPS": "1"}, 1),
+    ],
+)
+def test_physopt_repeats_once_on_repaired_route(
+    tmp_path: Path, step: str, options: dict[str, str], sweeps: int
+) -> None:
+    """Repairing a route with unchanged setup earns a repeat within the sweep limit."""
+    stdout, trace, _ = _run_physopt_sweep_model(
+        tmp_path, step, -0.2, initial_route_error=True, sweep_options=options
+    )
+    assert stdout.count("restored legality") == 1
+    assert sum(line.startswith("phys_opt_design") for line in trace) == 2 * sweeps
+    assert sum(line.startswith("checkpoint phys_opt.dcp") for line in trace) == sweeps
 
 
 @pytest.mark.parametrize("step", ("post_route_physopt", "post_second_route_physopt"))
@@ -3293,23 +3363,28 @@ def test_vcu118_vector_route_directive_selection(
 
 
 @pytest.mark.parametrize(
-    "frost_vector,margins,expected_passes,expected_max_sweeps",
+    "frost_vector,initial_errors,margins,expected_passes,expected_max_sweeps",
     [
-        ("1", ["-0.300", "-0.200", "-0.100", "-0.050"], 3, 3),
-        ("1", ["-0.300", "-0.200", "-0.200", "-0.100"], 2, 3),
-        ("1", ["-0.300", "0.010"], 1, 3),
-        ("0", ["-0.300"], 10, 0),
-        ("0", ["-0.300", "-0.300"], 20, 0),
+        ("1", 0, ["-0.300", "-0.200", "-0.100", "-0.050"], 3, 3),
+        ("1", 0, ["-0.300", "-0.200", "-0.200", "-0.100"], 2, 3),
+        ("1", 0, ["-0.300", "0.010"], 1, 3),
+        # Repair costs setup margin, then recovery stops at the cap or a tie.
+        ("1", 1, ["-0.200", "-0.300", "-0.250", "-0.100", "-0.050"], 3, 3),
+        ("1", 1, ["-0.200", "-0.300", "-0.300", "-0.100"], 2, 3),
+        ("1", 1, ["-0.300", "0.010"], 1, 3),
+        ("0", 0, ["-0.300"], 10, 0),
+        ("0", 0, ["-0.300", "-0.300"], 20, 0),
     ],
 )
 def test_vcu118_vector_routed_physopt_policy(
     tmp_path: Path,
     frost_vector: str,
+    initial_errors: int,
     margins: list[str],
     expected_passes: int,
     expected_max_sweeps: int,
 ) -> None:
-    """VCU118 --vector runs AggressiveExplore up to 3 improving passes; default keeps full sweep."""
+    """VCU118 vector mode caps AggressiveExplore at three passes including repairs."""
     if shutil.which("tclsh") is None:
         pytest.skip("requires tclsh")
     step_name = fpga_build.STEPS[5]
@@ -3330,7 +3405,8 @@ proc current_design {{}} {{ return d0 }}
 proc current_fileset {{}} {{return fileset}}
 proc report_route_status {{args}} {{
     set f [open [lindex $args end] w]
-    puts $f "# of nets with routing errors... : 0\\n# of routable nets... : 1\\n# of fully routed nets... : 1"
+    set errors [expr {{[llength $::physopt_calls] == 0 ? {initial_errors} : 0}}]
+    puts $f "# of nets with routing errors... : $errors\\n# of routable nets... : 1\\n# of fully routed nets... : 1"
     close $f
 }}
 proc report_bus_skew {{args}} {{

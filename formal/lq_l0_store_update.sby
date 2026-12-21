@@ -4,15 +4,14 @@ cover
 
 [options]
 # The registry allowances and CI shards use recorded budget measurements.
-# See formal/README.md for the budgeting rules. Twelve frames include a
-# store, a whole cut with its external write, and later hits. The covers
-# include a miss on an external write after installation and a cut.
+# See formal/README.md for the budgeting rules. Frame 12 includes the
+# first hit after a partial update, a cut, an external write and a refill.
 bmc: mode bmc
-bmc: depth 12
+bmc: depth 13
 bmc: timeout 900
 bmc: aigsmt boolector
 cover: mode cover
-cover: depth 12
+cover: depth 13
 cover: timeout 300
 
 [engines]
@@ -32,7 +31,7 @@ prep -top lq_l0_store_update_formal
 cover: chformal -assert -remove
 bmc: select -assert-count 30 t:$check r:FLAVOR=assert %i
 bmc: select -assert-none t:$check r:FLAVOR=cover %i
-cover: select -assert-count 26 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 27 t:$check r:FLAVOR=cover %i
 cover: select -assert-none t:$check r:FLAVOR=assert %i
 
 [files]
