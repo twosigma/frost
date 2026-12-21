@@ -782,6 +782,18 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         log_kind="none",
     ),
     CommandForm(
+        "rename_victim_mux",
+        "rename",
+        required_flags=frozenset({"-enumerate"}),
+        opt_args=(("-pattern", (re.compile(r"victim_(?:freeze|put[01])_%"),)),),
+        required_opts=frozenset({"-pattern"}),
+        pos_arity="1",
+        pos_pattern=re.compile(r"@(?:freeze|put[01])_reset"),
+        safe_reason="names the selected victim reset mux without modifying its connections",
+        transition="act",
+        log_kind="none",
+    ),
+    CommandForm(
         "autoname",
         "autoname",
         pos_arity="1",

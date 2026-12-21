@@ -295,6 +295,7 @@
       "walk_epoch_cross": 1200,
       "parcel_publish_16_32": 1500,
       "rva23_dma_progress": 1100,
+      "operand_retirement": 1000,
       "rva23_vm_test": 3000,
       "vec_csr_order_test_v256": 2400,
       "vec_arch_test_v128": 6500,
@@ -1880,6 +1881,7 @@
       "walk_epoch_cross": 1100,
       "parcel_publish_16_32": 1400,
       "rva23_dma_progress": 1000,
+      "operand_retirement": 900,
       "rva23_vm_test": 3000,
       "vec_csr_order_test_v256": 1800,
       "vec_crypto_irq_test_v128_sha512": 1405,
@@ -2369,6 +2371,26 @@
       },
       "allowance_multiplier": 2.2,
       "build_allowance_seconds": 200
+    },
+    {
+      "base_commit": "b011e7ea13acd665090ab8b7e368cac7ea97038f",
+      "test_source_sha256": {
+        "sw/apps/operand_retirement/main.c": "b883a36abb4e1349216ddd4bf6b98621b307cf47ef1cb654630ee74bbe641a30",
+        "verif/cocotb_tests/rva23_order.py": "6df3d6f5798e31f25329aa0122d0c2eb2d29d8c48857f0e2b487cf2a4cd39380",
+        "verif/cocotb_tests/rva23_retirement.py": "dccfd44db2ca71e1e24ece9fb45bc0f0e7900834c199628b2c233b7ec24bf659"
+      },
+      "description": "Per-case charge including the shared model build. BRAM boots twice and DDR once. Cycles count the longest individual boot.",
+      "program": "operand_retirement",
+      "measured_seconds": {
+        "bram": 380,
+        "ddr": 294
+      },
+      "measured_cycles": {
+        "bram": 183080,
+        "ddr": 144510
+      },
+      "allowance_multiplier": 2.2,
+      "build_allowance_seconds": 234
     }
   ],
   "fetch_bram_call_seconds": {
@@ -2398,7 +2420,7 @@
     "vec_perf_bench": "The dedicated comparison shard runs all 81 pairs without coverage collection (workers: 1, 4-thread Verilator, BRAM axis, forced cached DDR). In CI, build-sim-models compiles or restores each width's 4-thread model once (shared with the matching vec_perf_bench_shapes shard) and this shard downloads all three instead of building locally. Fresh fixed-start container runs including simulator builds measured 886, 1066, and 1208 seconds; per-width planned seconds (1980, 2346, and 2700) reserve at least 2.2 times those fresh-build runs, and 500 seconds of job overhead is separate (7526 seconds total).",
     "vec_perf_bench_shapes": "Two-method FP companion at VLEN128/256/512, with 1025 numerical checks per run. measured_vector_seconds records fresh-build container runs. Each width has a separate 240-minute BRAM-axis job (workers: 1, 4-thread Verilator), forced into cached DDR with coverage off, downloading its shared 4-thread model built once by build-sim-models with Vector programs, scalar comparisons. Case allowances are at least 2.2 times their observed samples, rounded up to a minute. Each job includes 500 seconds overhead; allowance plus overhead plus 600 seconds remains below 80% of its timeout.",
     "ssstateen_test": "Reserve 900 seconds for BRAM and 1200 for DDR for the state-enable CSR matrix. These are conservative planning estimates; replace them with hosted measurements.",
-    "RVA23 privilege properties": "The programs use job-seeded DDR settings in ordinary CI. The rva23_u_exec allowances retain at least 2.2 times the largest measured build and run costs, including signature and retirement checks. Each 3000-second allowance for the privilege and VM programs is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs. Four workers, 1.15 serial scaling and 600 seconds setup project 6407 BRAM and 6120 DDR seconds. For rva23_u_state, rva23_u_mem and rva23_u_edge, charge 234 seconds of cold build and setup from the DDR state run plus the slowest rounded-up run with a reused simulator per tier. For parcel_publish_16_32, local_measurements records the cold-build wall times (393 seconds in BRAM and 300 seconds in DDR) alongside the 234-second build allowance. For walk_epoch_cross, local_measurements records the cold-build wall times (327 seconds in BRAM and 272 in DDR) alongside the same 234-second build allowance. For rva23_dma_progress, local_measurements records the cold-build wall times (275 seconds in BRAM and 231 seconds in DDR) and the longest boot (77922 and 75698 cycles) with a 200-second build allowance. The allowances of 1100 and 1000 seconds are 4.0 and 4.3 times those wall times. The serial baseline and four-worker sweeps cover three job seeds and latencies 38, 40, 44, 80 and 160 with jitter 31 and reordering. Both wall and per-boot cycle limits retain at least 2.2 times these measurements.",
+    "RVA23 privilege properties": "The programs use job-seeded DDR settings in ordinary CI. The rva23_u_exec allowances retain at least 2.2 times the largest measured build and run costs, including signature and retirement checks. Each 3000-second allowance for the privilege and VM programs is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs. Four workers, 1.15 serial scaling and 600 seconds setup project 6695 BRAM and 6378 DDR seconds. For rva23_u_state, rva23_u_mem and rva23_u_edge, charge 234 seconds of cold build and setup from the DDR state run plus the slowest rounded-up run with a reused simulator per tier. For parcel_publish_16_32, local_measurements records the cold-build wall times (393 seconds in BRAM and 300 seconds in DDR) alongside the 234-second build allowance. For walk_epoch_cross, local_measurements records the cold-build wall times (327 seconds in BRAM and 272 in DDR) alongside the same 234-second build allowance. For rva23_dma_progress, local_measurements records the cold-build wall times (275 seconds in BRAM and 231 seconds in DDR) and the longest boot (77922 and 75698 cycles) with a 200-second build allowance. The allowances of 1100 and 1000 seconds are 4.0 and 4.3 times those wall times. For operand_retirement, local_measurements records the cold-build wall times (380 seconds in BRAM and 294 seconds in DDR) alongside the 234-second build allowance. The serial baseline and four-worker sweeps cover three job seeds and latencies 38, 40, 44, 80 and 160 with jitter 31 and reordering. Both wall and per-boot cycle limits retain at least 2.2 times these measurements.",
     "Vector crypto interrupts": "Split across VLEN=128/256 and disjoint SHA-512 (0x038) vs AES+SHA-256 (0x1c7) case masks so four workers execute all four slices concurrently on one 4-vCPU runner (peak cgroup RAM 7.51 GiB). Local Verilator builds for the two VLEN configurations are serialized across workers using all four cores and charged in job_overhead_seconds (2452s BRAM with coverage, 1230s DDR without coverage); per-case seconds retain 2.2x the measured 4-worker simulation wall time.",
     "Vector programs": "The BRAM row charges 2.2 times each complete local dot run. The enabled case shares the VLEN 256 model. Reserve another 1226 seconds for the serialized coverage build with dot instructions disabled, half the two-build vector crypto allowance, plus 43 seconds for seven startup seeds and three controls.",
     "parallel_execution": "Multi-case real-program shards run up to four workers concurrently via tests/ci_parallel.py. Cases not directly measured under 4-worker load are scaled by 1.15x (calibrated from the 0.864x pure-simulation ratio measured on four concurrent Verilator processes in a 4-CPU/15 GiB container). OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode main() accounts for 97.0% of total simulation time (744.8s of 767.7s; all eight test sections combined take 22.9s)."
@@ -2479,7 +2501,7 @@
       "OpenSBI smoke, no misaligned hardware": 10058,
       "OpenSBI warm reset": 1953,
       "Privilege and MMU": 2318,
-      "RVA23 privilege properties": 6407,
+      "RVA23 privilege properties": 6695,
       "Runtime and other": 3084,
       "Runtime benchmarks": 1052,
       "SRAM macros": 1554,
@@ -2543,7 +2565,7 @@
       "NIC stress": 851,
       "Node reuse": 1585,
       "Privilege and MMU": 2858,
-      "RVA23 privilege properties": 6120,
+      "RVA23 privilege properties": 6378,
       "Runtime and other": 973,
       "Runtime benchmarks": 403,
       "Self-modifying code and fence.i": 2496,

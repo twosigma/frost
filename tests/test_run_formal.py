@@ -102,6 +102,13 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("sdp_dist_ram", "ram_odd_cover"): 60,
     ("sdp_dist_ram", "ram_xlen_prove"): 60,
     ("sdp_dist_ram", "ram_xlen_cover"): 60,
+    ("coherence_l1d_put", "prove"): 300,
+    ("coherence_l1d_put", "prove_withdraw"): 300,
+    ("coherence_l1d_put", "prove_serial_keep"): 300,
+    ("coherence_l1d_put", "prove_serial_withdraw"): 300,
+    ("coherence_l1d_put", "cover"): 720,
+    ("coherence_l1d_put", "cover_withdraw"): 720,
+    ("coherence_l1d_put_home", "prove"): 300,
     ("stimecmp_irq_window", "prove"): 60,
     ("stimecmp_irq_window", "cover"): 60,
     ("wfi_commit_guard", "armed_prove"): 120,
@@ -295,6 +302,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "page_reuse_prove"): 60,
     ("vec_head_mmu", "page_reuse_cover"): 60,
     ("vec_head_mmu", "reuse_rules_prove"): 60,
+    ("vec_head_mmu_pm", "pm_unaligned_fault_bmc"): 420,
+    ("vec_head_mmu_pm", "pm_unaligned_fault_cover"): 120,
     ("vec_head_prepare", "prepare_bmc"): 3600,
     ("vec_head_prepare", "prepare_cover"): 720,
     ("vec_issue_admission", "prove"): 240,
@@ -1113,6 +1122,23 @@ FORMAL_TARGETS = [
         "coherence_l1d_local_overlap.sby",
         "L1D write completion and owner handoff with arbitrary update readiness",
         tasks=("prove", "cover", "prove_four_way", "cover_four_way"),
+    ),
+    FormalTarget(
+        "coherence_l1d_put.sby",
+        "L1D freeze, writeback and probe reply lifetimes with arbitrary reset data",
+        tasks=(
+            "prove",
+            "prove_withdraw",
+            "prove_serial_keep",
+            "prove_serial_withdraw",
+            "cover",
+            "cover_withdraw",
+        ),
+    ),
+    FormalTarget(
+        "coherence_l1d_put_home.sby",
+        "Live W and R payloads and keyed acknowledgements through the links and home",
+        tasks=("prove",),
     ),
     FormalTarget(
         "coherence_l1d_overlap.sby",
@@ -2752,6 +2778,11 @@ FORMAL_TARGETS = [
         tasks=("sector_copy_prove", "sector_copy_xilinx_prove"),
     ),
     FormalTarget(
+        "lq_sector_holders.sby",
+        "Registered sector holder turnover, address updates, partial flush and a matching cut response",
+        tasks=("cover",),
+    ),
+    FormalTarget(
         "lq_age_groups.sby",
         "Entry eligibility and grouped age selection match their direct equations.",
         tasks=("age_groups_prove", "age_groups_xilinx_prove"),
@@ -2871,6 +2902,11 @@ FORMAL_TARGETS = [
         "Recovery payload, pulse copies, frontend flush and registered fetch flush "
         "match their references",
         tasks=("bmc", "prove"),
+    ),
+    FormalTarget(
+        "flush_controller_contract.sby",
+        "Flush priority, registered copies and checkpoint controls under the CPU input contract",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "line_arbiter_grant.sby",
@@ -3174,11 +3210,15 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_head_mmu_pm.sby",
-        "Head vector translation under pointer masking with PMLEN 7 and 16, translated and "
-        "Bare: every walk request, reported fault address and uncached request address is the "
-        "pm_tval transform of an element address of a tagged unit-stride, strided or "
-        "fault-only-first load",
-        tasks=("pm_span_bmc", "pm_span_cover"),
+        "Head vector translation under PMLEN 7 and 16. Check aligned walk, fault and uncached "
+        "addresses under Sv39 and Bare, and the exact faulting byte, vstart and fault-only-first "
+        "trim for Sv39 loads including unaligned words",
+        tasks=(
+            "pm_span_bmc",
+            "pm_span_cover",
+            "pm_unaligned_fault_bmc",
+            "pm_unaligned_fault_cover",
+        ),
     ),
     FormalTarget(
         "vec_ordered_add.sby",
@@ -7550,6 +7590,13 @@ SBY_TASKS = [
         "home_late_cover",
         "Coherent home endpoint completion reachability with D_DATA_LATE=1",
     ),
+    ("prove_withdraw", "Prove freeze and Put lifetimes with absorbed W withdrawal"),
+    (
+        "prove_serial_keep",
+        "Prove serial writebacks with W presented through absorption",
+    ),
+    ("prove_serial_withdraw", "Prove serial writebacks with absorbed W withdrawal"),
+    ("cover_withdraw", "Witness both Put slots across busy resets with W withdrawal"),
     ("put_prove", "Unbounded coherent endpoint safety"),
     ("put_cover", "Coherent endpoint completion reachability"),
     ("put_slot1_prove", "Unbounded coherent put endpoint safety for slot 1"),
@@ -8177,6 +8224,16 @@ SBY_TASKS = [
         "Head translation reachability under pointer masking: first-page and second-page faults "
         "at each length, a second-page walk, uncached requests with and without translation, "
         "and run-path faults and uncached requests, 28 frames.",
+    ),
+    (
+        "pm_unaligned_fault_bmc",
+        "Check the first active byte on a refused Sv39 page, the fault index and cause, and "
+        "vle32ff trap or retirement with the exact trimmed vl, 34 frames.",
+    ),
+    (
+        "pm_unaligned_fault_cover",
+        "Reach an unaligned single-page fault, refusals on either page of a split word, "
+        "masked skips, a vle32ff trap and trims, 34 frames.",
     ),
     ("mask_ff_bmc", "Fault-only-first with symbolic boundary mask bits."),
     ("mask_stride_bmc", "Stride two with symbolic boundary mask bits."),
@@ -11209,6 +11266,7 @@ def test_dma_hold_diagnostic() -> None:
         ("rob_wrap", "successor_bmc", "successor_cover", 45),
         ("vec_dot_lane", "prove", "cover", 10),
         ("vec_dot_exec", "bmc", "cover", 25),
+        ("vec_head_mmu_pm", "pm_unaligned_fault_bmc", "pm_unaligned_fault_cover", 34),
         ("store_wbuf_responses", "bmc", "cover", 14),
         ("lq_l0_store_update", "bmc", "cover", 13),
     ],
@@ -11381,6 +11439,31 @@ def test_recovery_diagnostic_pairs() -> None:
         ["select", "-assert-count", "1", "t:$check", "r:FLAVOR=cover", "%i"],
     ]
     assert search.commands(directory) == expected
+
+
+@pytest.mark.parametrize(
+    ("ci_name", "local_name"),
+    [
+        ("flush_controller_contract", "w3_flush_contract"),
+        ("lq_sector_holders", "lq_holders"),
+    ],
+)
+def test_ci_and_diagnostic_models_match(ci_name: str, local_name: str) -> None:
+    """Keep the same checks, bounds and source files under both CLI names."""
+    formal = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    ci = next(t for t in FORMAL_TARGETS if t.name == ci_name)
+    local = next(t for t in LOCAL_FORMAL_TARGETS if t.name == local_name)
+    assert ci.tasks == local.tasks
+    diagnostic = formal / local.sby_file
+    for task in ci.tasks:
+        actual = sby_config.source(formal / ci.sby_file).task(task)
+        expected = sby_config.source(diagnostic).task(task)
+        assert actual.options == expected.options
+        assert actual.engines == expected.engines
+        assert actual.commands(formal) == expected.commands(diagnostic.parent)
+        assert {k: (formal / v).resolve() for k, v in actual.files.items()} == {
+            k: (diagnostic.parent / v).resolve() for k, v in expected.files.items()
+        }
 
 
 def test_formal_target_tasks_are_registered() -> None:
@@ -11616,12 +11699,22 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "prove_four_way",
             "cover_four_way",
         ],
+        "coherence_l1d_put": [
+            "prove",
+            "prove_withdraw",
+            "prove_serial_keep",
+            "prove_serial_withdraw",
+            "cover",
+            "cover_withdraw",
+        ],
+        "coherence_l1d_put_home": ["prove"],
         "coherence_l1d_overlap": [
             "overlap_array_prove",
             "overlap_l1d_prove",
             "overlap_array_cover",
         ],
         "rob_wrap": ["bmc", "cover", "successor_bmc", "successor_cover"],
+        "flush_controller_contract": ["prove", "cover"],
         "vec_dot_lane": ["prove", "cover"],
         "vec_dot_exec": ["bmc", "cover"],
         "l2tlb_scan": ["prove", "cover"],
@@ -11684,6 +11777,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "issue_valid_pins": ["prove", "cover"],
         "mmio_read_pins": ["prove", "cover"],
         "lq_state_pins": ["prove", "cover"],
+        "lq_sector_holders": ["cover"],
         "sdp_dist_ram": [
             f"{prefix}{mode}"
             for prefix in ("", "ram_min_", "ram_odd_", "ram_xlen_")
@@ -12056,8 +12150,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for target_name, owner in (
         ("coherence_l1d_return", "Coherence L1D 4b"),
         ("coherence_l1d_local_overlap", "Coherence L1D stream proofs"),
+        ("coherence_l1d_put", "Coherence L1D streaming 6"),
+        ("coherence_l1d_put_home", "Coherence L1D streaming 6"),
         ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
         ("rob_wrap", "Tomasulo and ROB 2"),
+        ("flush_controller_contract", "Harness reachability"),
         ("vec_dot_lane", "Vector 1d"),
         ("vec_dot_exec", "Vector 1d"),
         ("l2tlb_scan", "Memory management and interrupts"),
@@ -12066,6 +12163,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("data_mem_response_mux", "Other tasks"),
         ("vec_sector", "Vector sector runs"),
         ("lq_state_pins", "Load queue"),
+        ("lq_sector_holders", "Load queue"),
         ("stimecmp_irq_window", "Memory management and interrupts"),
         ("if_direction_payload", "Other tasks"),
     ):
@@ -12074,7 +12172,15 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 node.endswith(f"[{target_name}_{name}]")
                 for node in selected_by_shard[owner]
             ), (target_name, name)
+    for group, owner in (("pm_span", "Vector 2a"), ("pm_unaligned_fault", "Vector 1d")):
+        for mode in ("bmc", "cover"):
+            case = f"vec_head_mmu_pm_{group}_{mode}"
+            assert any(
+                node.endswith(f"[{case}]") for node in selected_by_shard[owner]
+            ), case
     # Keep the bounded safety checks on the same shard as their witnesses.
+    # Pin the existing reachability cases and their neighboring safety job.
+    # A blanket exclusion for BMC names would lose the VMT wrap check.
     for case in (
         "store_wbuf_claim_claim_bmc_d8",
         "store_wbuf_claim_claim_cover_d8",
@@ -23553,6 +23659,75 @@ def test_coherence_l1d_local_overlap_models(geometry: str, suffix: str) -> None:
         "chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_retire_* %d",
         "select -assert-count 5 t:$check r:FLAVOR=cover %i",
     ]
+
+
+def test_coherence_l1d_put_models() -> None:
+    """Keep both slots attached and the only free arms on the three victim banks."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    # p_free_reset observes the same packed vectors used by the mux edits.
+    # Independently check that each slot gets its own 256 free data bits.
+    model = sby_config.read_checked_text(directory / "coherence_l1d_put_formal.sv")
+    for slot in range(2):
+        assert f"assign reset_packet{slot} = {{35'b0, reset_put{slot}, 1'b0}};" in model
+    muxes = (
+        ("freeze", "freeze_data_q", 256, "reset_freeze"),
+        ("put0", "gen_put[0].put.frozen_q", 292, "reset_packet0"),
+        ("put1", "gen_put[1].put.frozen_q", 292, "reset_packet1"),
+    )
+    for target in ("coherence_l1d_put", "coherence_l1d_put_home"):
+        source = sby_config.source(directory / f"{target}.sby")
+        for task in source.tasks:
+            cfg = source.task(task)
+            script = cfg.sections(directory)["[script]"]
+            assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
+            assert not any(
+                line.startswith(("chformal ", "delete ", "cutpoint "))
+                for line in script
+            )
+            edits = [
+                line for line in script if line.startswith(("connect ", "rename "))
+            ]
+            paths = set(cfg.files.values())
+            if target == "coherence_l1d_put_home":
+                assert not edits and cfg.options["depth"] == "4"
+                assert "../hw/rtl/lib/cache/coherence_home.sv" in paths
+                assert "../hw/rtl/lib/cache/coherence_link.sv" in paths
+                assert "select -assert-count 30 t:$check r:FLAVOR=assert %i" in script
+                continue
+            assert "../hw/rtl/lib/cache/coherence_l1d.sv" in paths
+            assert "../hw/rtl/lib/cache/coherence_put_endpoint.sv" in paths
+            witness = task.startswith("cover")
+            assert cfg.options["depth"] == ("180" if witness else "2")
+            assert [arg for arg in script[0].split() if arg.startswith("-G")] == [
+                f"-GOVERLAP={int('serial' not in task)}",
+                f"-GWITHDRAW={int(task.endswith('_withdraw'))}",
+                f"-GWITNESS={int(witness)}",
+            ]
+            for name, q, width, _ in muxes:
+                assert (
+                    f"select -set {name}_reset w:dut.{q} %a %ci3 t:$mux %i "
+                    "w:dut.i_rst %a %co1:+[S] %i"
+                ) in script
+                assert f"select -assert-count 1 @{name}_reset" in script
+                assert (
+                    f"select -assert-count 1 @{name}_reset r:WIDTH={width} %i" in script
+                )
+            assert (
+                "select -assert-count 3 @freeze_reset @put0_reset @put1_reset" in script
+            )
+            assert edits == [
+                f"rename -enumerate -pattern victim_{name}_% @{name}_reset"
+                for name, *_ in muxes
+            ] + [
+                rf"connect -port victim_{name}_0 \B \{signal}"
+                for name, _, _, signal in muxes
+            ]
+            assert "select -assert-count 61 t:$check r:FLAVOR=assert %i" in script
+            assert (
+                "select -assert-count 3 c:*p_store_taint_*_freeze t:$check %i r:FLAVOR=assert %i"
+            ) in script
+            if witness:
+                assert "select -assert-count 16 t:$check r:FLAVOR=cover %i" in script
 
 
 def test_stream_owned_cover_model_matches() -> None:

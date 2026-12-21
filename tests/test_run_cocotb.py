@@ -1925,6 +1925,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         required_cases=("test_real_program",),
     ),
+    "operand_retirement": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="operand_retirement",
+        description="Counter-enable writes, overflow requests, the shadow and the pending bit are checked against a model of two counters that retire isolated supervisor and user bodies, counter reads from both modes under two enable masks, retirement timing of five dependent pairs compared across matched operand sets, and the supervisor interrupt file revoked while an identity and an overflow request are pending.",
+        include_in_pytest=True,
+        rerun_after_reset=True,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "500000"),
+            ("FROST_RVA23_SUITE", "operand_retirement"),
+        ),
+        required_cases=("test_real_program",),
+    ),
     "rv64ssvnapot_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -8544,6 +8565,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=(
             "--assert",
+            str(
+                REPOSITORY_ROOT / "verif/cocotb_tests/integration/cpu_top_boundary.vlt"
+            ),
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
             "-GL1I_CACHE_BYTES=2048",
@@ -8622,6 +8646,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=(
             "--assert",
+            str(REPOSITORY_ROOT / "verif/cocotb_tests/mmu/ptw_leaf_change.vlt"),
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
             "-GL1I_CACHE_BYTES=2048",
@@ -9899,6 +9924,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_tb",
         description="Head square root and last INT row under younger result and issue "
         "traffic, with and without early recovery",
+        verilator_extra_args=(
+            str(REPOSITORY_ROOT / "verif/cocotb_tests/cpu_ooo/cpu_cdb_progress.vlt"),
+        ),
     ),
     # The extended cpu_tb suites wait on commit events through DUTInterface.
     "directed_atomics": CocotbRunConfig(

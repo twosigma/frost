@@ -438,9 +438,12 @@ def verify(
     trials = decode(rows, pc, suite.LAYOUT, payloads, soc)
     for t in trials:
         try:
-            assert 1 <= len(t.traps) <= (18 if t.key == "302/5" else 5), (
-                t.key + " take budget"
+            low, high = (
+                suite.take_range(t)
+                if hasattr(suite, "take_range")
+                else (1, 18 if t.key == "302/5" else 5)
             )
+            assert low <= len(t.traps) <= high, t.key + " take budget"
             suite.check(t)
         except AssertionError as error:
             raw_path = [(e.slot, hex(e.pc), hex(e.cause or 0)) for e in t.traps]
