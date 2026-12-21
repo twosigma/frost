@@ -380,7 +380,7 @@ module gold_vec_int_exec #(
   // Form only the enables for this beat. Expand the eight activity
   // bits one stage later and select the destination slice at writeback.
   always_comb begin
-    for (int b = 0; b < 16; b++) begin
+    for (int unsigned b = 0; b < 16; b++) begin
       beat_be[b] = act_q[3'(b>>({1'b0, first_tag.sew}+3'(first_tag.wide)))];
     end
   end
