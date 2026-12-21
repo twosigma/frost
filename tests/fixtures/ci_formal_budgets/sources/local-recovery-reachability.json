@@ -1,0 +1,10 @@
+{
+  "local-recovery-reachability": {
+    "description": "Each node passed alone twice, on bases 6a615c8f7 and b011e7ea1, in fresh frost containers (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78). A monotonic timer measured the full python3 -m pytest -q -p no:cacheprovider invocation, rounded up to milliseconds. Peaks are cgroup v2 memory.peak bytes at process exit. Each field retains the larger of the two readings.",
+    "sby_elapsed_seconds": {
+      "flush_controller_contract_cover": 3,
+      "flush_controller_contract_prove": 2,
+      "lq_sector_holders_cover": 49
+    }
+  }
+}
