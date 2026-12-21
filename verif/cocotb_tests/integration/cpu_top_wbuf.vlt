@@ -15,3 +15,6 @@
 `verilator_config
 // Withhold only the credit into the CPU. The L1D and all replies stay live.
 forceable -module "frost_hart" -var "coherent_store_ready"
+// Hold conditional direction predictions low while testing the split-fetch branch path.
+forceable -module "if_stage" -var "f1_tage_cov"
+forceable -module "if_stage" -var "dir_taken_f0"

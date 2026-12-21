@@ -22,6 +22,7 @@ from collections import Counter, deque
 from collections.abc import Callable
 
 import cocotb
+from cocotb.handle import Force, Release
 from cocotb.triggers import Timer
 from cocotb_tests.cache.l2_index import l2_alias
 
@@ -1692,8 +1693,9 @@ async def lrsc_private_bram_retry(dut: Any) -> None:
     await _private_progress(dut)
 
 
-# AXI load response delays in clocks. Use separate PCs for each case so that
-# the direction counters trained by a previous run cannot predict this branch.
+# AXI load response delays in clocks. Use separate PCs for each case and hold
+# both direction predictors low so prior training or random-start tables cannot
+# steer the conditional branches in PD.
 _PD_DELAYS = {
     "early_edge": 10,
     "early_next": 11,
@@ -1768,7 +1770,8 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
 
     await s.reset()
     cpu = dut.hart.cpu_inst
-    pc = cpu.if_stage_inst.pc_controller_inst
+    front = cpu.if_stage_inst
+    pc = front.pc_controller_inst
     pd = cpu.pd_stage_inst
     early = cpu.early_misprediction_recovery_inst
     dut.i_disable_branch_prediction.value = 1
@@ -1780,81 +1783,89 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     waited = jal_waited = False
     retired: list[int] = []
     next_pc = None
-    for _ in range(1200):
-        await s.step()
-        if s.accepted_read:
-            addr, ident = s.accepted_read
-            if addr == site:
-                if site in s.read_latency:
-                    del s.read_latency[site]
+    try:
+        # i_disable_branch_prediction leaves bimodal and tagged direction
+        # predictions active in PD; force both low for the conditional branches.
+        front.dir_taken_f0.value = Force(0)
+        front.f1_tage_cov.value = Force(0)
+        for _ in range(1200):
+            await s.step()
+            if s.accepted_read:
+                addr, ident = s.accepted_read
+                if addr == site:
+                    if site in s.read_latency:
+                        del s.read_latency[site]
+                    else:
+                        dut.i_disable_branch_prediction.value = 0
+                        s.read_latency[delayed] = 48
+                if addr == delayed and delayed in s.read_latency:
+                    assert not request
+                    request, delayed_id = s.cycle, ident
+            # step clears the pending response only on an R handshake.
+            if (
+                request
+                and not reply
+                and dut.i_axi_rvalid.value
+                and s.r is None
+                and int(dut.i_axi_rid.value) == delayed_id
+            ):
+                reply = s.cycle
+            if (
+                cpu.dbg_rs_dispatch_valid.value
+                and int(cpu.dbg_rs_dispatch_pc.value) == branch
+            ):
+                waited = not cpu.dbg_rs_dispatch_src1_ready.value
+            pcs = s.committed_pcs()
+            if good in pcs:
+                marker = s.cycle
+            if retired or entry in pcs:
+                retired.extend(pcs)
+            if not waited:
+                continue
+            if early.jal_q_valid.value and int(early.jal_q_pc.value) == branch + 4:
+                jal_waited |= bool(early.jal_older_unresolved.value)
+            if next_pc is not None:
+                assert int(pc.pc_q.value) == next_pc
+                next_pc = None
+            assert not cpu.trap_save_m.value
+            if cpu.pd_redirect.value:
+                assert not release, "PD replayed the call"
+                assert (
+                    pd.o_pd_backing_refresh.value
+                    and int(pd.o_pd_backing_refresh_pc.value) == call
+                )
+                assert (
+                    cpu.pd_redirect_ras_push.value
+                    and bool(cpu.pd_redirect_slot2.value) != stall
+                )
+                assert int(pc.i_pd_redirect_target.value) == target
+                if cpu.dbg_pipeline_stall.value:
+                    assert not pc.i_pd_redirect.value
+                    held += 1
                 else:
-                    dut.i_disable_branch_prediction.value = 0
-                    s.read_latency[delayed] = 48
-            if addr == delayed and delayed in s.read_latency:
-                assert not request
-                request, delayed_id = s.cycle, ident
-        # step clears the pending response only on an R handshake.
-        if (
-            request
-            and not reply
-            and dut.i_axi_rvalid.value
-            and s.r is None
-            and int(dut.i_axi_rid.value) == delayed_id
-        ):
-            reply = s.cycle
-        if (
-            cpu.dbg_rs_dispatch_valid.value
-            and int(cpu.dbg_rs_dispatch_pc.value) == branch
-        ):
-            waited = not cpu.dbg_rs_dispatch_src1_ready.value
-        pcs = s.committed_pcs()
-        if good in pcs:
-            marker = s.cycle
-        if retired or entry in pcs:
-            retired.extend(pcs)
-        if not waited:
-            continue
-        if early.jal_q_valid.value and int(early.jal_q_pc.value) == branch + 4:
-            jal_waited |= bool(early.jal_older_unresolved.value)
-        if next_pc is not None:
-            assert int(pc.pc_q.value) == next_pc
-            next_pc = None
-        assert not cpu.trap_save_m.value
-        if cpu.pd_redirect.value:
-            assert not release, "PD replayed the call"
-            assert (
-                pd.o_pd_backing_refresh.value
-                and int(pd.o_pd_backing_refresh_pc.value) == call
-            )
-            assert (
-                cpu.pd_redirect_ras_push.value
-                and bool(cpu.pd_redirect_slot2.value) != stall
-            )
-            assert int(pc.i_pd_redirect_target.value) == target
-            if cpu.dbg_pipeline_stall.value:
-                assert not pc.i_pd_redirect.value
-                held += 1
-            else:
-                assert pc.i_pd_redirect.value
-                release = s.cycle
-        elif held and not release:
-            raise AssertionError("PD lost the held call")
-        if pc.i_branch_taken.value:
-            assert not control and not recovery
-            assert int(pc.i_branch_target.value) == good
-            assert bool(cpu.mispredict_recovery_pending.value) == commit
-            assert bool(cpu.early_mispredict_active.value) != commit
-            if commit:
-                assert jal_waited and branch + 4 in pcs
-            else:
-                assert int(cpu.early_mispredict_pc.value) == branch
-            assert int(pc.npc_sel.value) == 1 << 3
-            recovery, next_pc = s.cycle, good
-        elif pc.i_pd_redirect.value:
-            assert int(pc.npc_sel.value) == 1 << 4
-            next_pc = target
-        if len(retired) >= len(expected):
-            break
+                    assert pc.i_pd_redirect.value
+                    release = s.cycle
+            elif held and not release:
+                raise AssertionError("PD lost the held call")
+            if pc.i_branch_taken.value:
+                assert not control and not recovery
+                assert int(pc.i_branch_target.value) == good
+                assert bool(cpu.mispredict_recovery_pending.value) == commit
+                assert bool(cpu.early_mispredict_active.value) != commit
+                if commit:
+                    assert jal_waited and branch + 4 in pcs
+                else:
+                    assert int(cpu.early_mispredict_pc.value) == branch
+                assert int(pc.npc_sel.value) == 1 << 3
+                recovery, next_pc = s.cycle, good
+            elif pc.i_pd_redirect.value:
+                assert int(pc.npc_sel.value) == 1 << 4
+                next_pc = target
+            if len(retired) >= len(expected):
+                break
+    finally:
+        front.dir_taken_f0.value = Release()
+        front.f1_tage_cov.value = Release()
     assert waited and release, f"missed branch wait or backing call in {case}"
     assert (held >= 3) if stall else (held == 0)
     if not control:
