@@ -1898,6 +1898,400 @@
     }
   },
   "system_companions": {
+    "walk_epoch_cross": {
+      "source": "sw/apps/walk_epoch_cross/main.c",
+      "assembly": "sw/apps/walk_epoch_cross/probes.S",
+      "checker": "verif/cocotb_tests/rva23_walk_epoch.py",
+      "fast_test": "tests/test_rva23_walk_epoch.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T4",
+        "T6",
+        "T7",
+        "T9"
+      ],
+      "requirements": [
+        "Ss1p13",
+        "Svbare",
+        "Sv39",
+        "Svade",
+        "Ssccptr",
+        "Sstvecd",
+        "Sstvala",
+        "Svinval",
+        "Svnapot",
+        "Ssnpm",
+        "Ssu64xl",
+        "C",
+        "Zicsr",
+        "V",
+        "Supm"
+      ],
+      "roles": {
+        "primary": [
+          "Ss1p13",
+          "Svbare",
+          "Sv39",
+          "Svade",
+          "Ssccptr",
+          "Sstvecd",
+          "Sstvala",
+          "Svinval",
+          "Svnapot",
+          "Ssnpm",
+          "Ssu64xl"
+        ],
+        "inherited": [
+          "C",
+          "Zicsr",
+          "V",
+          "Supm"
+        ],
+        "support": [
+          "Zifencei"
+        ]
+      },
+      "slices": {
+        "0": "Bounded selection used by ordinary CI, 15 records. Bare, Sv39 root A, root B, root B under root A's ASID after an invalidation, and Bare again, with the first instruction, a data read and a repeat hit checked after each change; satp MODE 9 and 10 written from Bare and from Sv39 with a different PPN and ASID (no exception, the old satp and the old fetch and data stay); a 64 KiB Svnapot group at 0x401f0000 with its ordinary neighbor at 0x40200000 read through instruction, scalar and four-element vector paths and then replaced under a global and under a VA-and-ASID invalidation; a Svade load and a Svade store on all sixteen entries with the unrepaired entries, one consistent repair and a retry at the same PC; a user load fault, a younger illegal instruction and an ECALL to M between two delegated traps with the high sentinel kept; a split-instruction fetch refusal; MRET from M to M keeping MPRV; a user load of a supervisor-only page between good accesses; and tagged pointers right after a root change (PMLEN 7 and masking off).",
+        "1": "Group 610 (3 trials) and group 611 (10 trials), 13 records, DDR-only manual run. Root A, root B and root B again changed under ASIDs 0 and 511 and under raw ASIDs 0xfe01 and 0x8002 whose bits above the nine implemented ones must read back as zero, each followed by the SFENCE.VMA that names the ASID of the new root; then ten user loads at the Sv39 edges: the last doubleword of the positive half (0x3ffffffff8), the first doubleword of the negative half (0xffffffc000000000) and the last doubleword of the address space through three-level chains, two non-canonical neighbors that would translate if the sign extension were ignored (0x4000000000 and 0xffffffbffffffff8), VA 0 under a supervisor-only gigapage, and a 1 GiB leaf and a 2 MiB leaf each aligned and misaligned.",
+        "2": "Group 620 (16 trials) and group 621 (one user load of the sentinel page, which gives the harness its user-mode retirement), 17 records, DDR-only manual run. The 16-entry 64 KiB Svnapot replacement of slice 0, from region A to B and from B back to A, under each of eight invalidation forms: SFENCE.VMA with no operand, with an address, with an ASID and with both, and the Svinval bracket SFENCE.W.INVAL, SINVAL.VMA (the same four operand choices) and SFENCE.INVAL.IR. After the second invalidation of every form the first, last and neighbor translations through the instruction, scalar and vector paths and all sixteen subpages must come from the new region.",
+        "3": "Group 630 (20 trials) and group 631 (4 trials), 24 records, DDR-only manual run. One user load through a 4 KiB leaf for each flag variant: RSW 1 to 3 (ignored), accessed clear (Svade fault), dirty clear (a load needs no D), write without read, execute only, no U bit, not valid, each reserved bit 54 to 60 alone, PBMT 3, N set on a PPN that is not 0b1000 in its low nibble, read-write-execute and read-execute; and four more tagged loads, PMLEN 7 and PMLEN 16 each with an all-ones and an alternating tag."
+      },
+      "selection": {
+        "suite": 6,
+        "slice": 0,
+        "records": 15,
+        "bytes": 5280,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 450000,
+        "spike_rows": 0,
+        "htif_bytes": 0,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [
+            600,
+            0,
+            "root change",
+            4,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            336,
+            "terminal"
+          ],
+          [
+            600,
+            1,
+            "satp mode 9 and 10",
+            0,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            256,
+            "terminal"
+          ],
+          [
+            600,
+            2,
+            "satp mode 9 and 10",
+            1,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            256,
+            "terminal"
+          ],
+          [
+            601,
+            0,
+            "napot read",
+            16,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            400,
+            "terminal"
+          ],
+          [
+            601,
+            1,
+            "napot change",
+            0,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            624,
+            "terminal"
+          ],
+          [
+            601,
+            2,
+            "napot change",
+            1,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            624,
+            "terminal"
+          ],
+          [
+            602,
+            0,
+            "svade",
+            143,
+            [
+              13,
+              3,
+              9
+            ],
+            [
+              13,
+              3,
+              9
+            ],
+            496,
+            "same PC"
+          ],
+          [
+            602,
+            1,
+            "svade",
+            79,
+            [
+              15,
+              3,
+              9
+            ],
+            [
+              15,
+              3,
+              9
+            ],
+            496,
+            "same PC"
+          ],
+          [
+            603,
+            0,
+            "nested fault",
+            0,
+            [
+              13,
+              9,
+              2,
+              9
+            ],
+            [
+              13,
+              9,
+              2,
+              9
+            ],
+            336,
+            "same PC"
+          ],
+          [
+            603,
+            1,
+            "nested fault",
+            1,
+            [
+              13,
+              9,
+              2,
+              9
+            ],
+            [
+              13,
+              9,
+              2,
+              9
+            ],
+            336,
+            "same PC"
+          ],
+          [
+            603,
+            2,
+            "split fetch",
+            0,
+            [
+              12,
+              9
+            ],
+            [
+              12,
+              9
+            ],
+            248,
+            "terminal"
+          ],
+          [
+            604,
+            0,
+            "mret to M",
+            0,
+            [
+              8,
+              9
+            ],
+            [
+              8,
+              9
+            ],
+            208,
+            "terminal"
+          ],
+          [
+            604,
+            1,
+            "user load of supervisor page",
+            0,
+            [
+              13,
+              9
+            ],
+            [
+              13,
+              9
+            ],
+            208,
+            "terminal"
+          ],
+          [
+            605,
+            0,
+            "tagged load",
+            2,
+            [
+              8,
+              9
+            ],
+            [
+              8,
+              9
+            ],
+            208,
+            "terminal"
+          ],
+          [
+            605,
+            1,
+            "tagged load",
+            0,
+            [
+              13,
+              9
+            ],
+            [
+              13,
+              9
+            ],
+            208,
+            "terminal"
+          ]
+        ]
+      },
+      "expected_outcomes": "Every fetch, load and store after a root change, a MODE 9 or 10 write or a replaced Svnapot group uses the new translation of the independent page-table image and nothing of the old one, and satp reads back as the legal write masks give. A Svade fault leaves all sixteen entries unchanged and the repaired group gives one effect at the same PC. A nested trial reports the older load fault first, the machine ECALL, then the younger illegal instruction, and ends with the sentinel and the status words the privilege-stack model gives. All records, trap frames and the retirement order match one ordered trap log.",
+      "negative_controls": {
+        "translation": [
+          "MODE 9 or 10 accepted, or only the retained ASID altered",
+          "a stale ASID reuse, or the old root's page read after the change",
+          "VPN nibble 8 kept for every subpage, a stale replica after the change, or the final entry not replaced",
+          "a missing second invalidation"
+        ],
+        "svade": [
+          "a hardware accessed or dirty update",
+          "an incomplete repair of the sixteen entries"
+        ],
+        "traps": [
+          "the younger trap reported before the older fault",
+          "a wrong split-fetch address, or the first page reported",
+          "a retirement of a denied access, a wrong permission accepted, or a good page not read"
+        ],
+        "privilege": [
+          "MPRV left set after the return, or cleared by an MRET to M",
+          "a truncated high sentinel, an old page read after the retry, or a lost store"
+        ],
+        "pointer_masking": [
+          "a tagged pointer not rejected with masking off, or the old root's page read with masking on"
+        ],
+        "invalidation_forms": [
+          "a missing second invalidation of any of the eight forms",
+          "a missing SFENCE.W.INVAL or SFENCE.INVAL.IR around SINVAL.VMA"
+        ],
+        "ordered_log": [
+          "a dropped, duplicated or altered retirement event",
+          "a flipped frame, status, count or case word"
+        ]
+      },
+      "local_only": {
+        "rva23_walk_edges": {
+          "test": "rva23_walk_edges",
+          "source": "verif/cocotb_tests/integration/test_rva23_walk_edges.py",
+          "toplevel": "cpu_top",
+          "required_cases": [
+            "rva23_walk_edges"
+          ],
+          "minimum_witnesses": "Every discard image is binned by when its old-path reply came back (late_reply_across_discard, reply_after_root_write, drained_before_change or no_wrong_path_walk) and the bins are reported; an image whose wrong-path walk never started is reported rather than counted as a witness.",
+          "covers": "A page-table entry at 0x80000000 and at 0xbffffff8, the first and last doubleword of coherent DDR, as the root, middle and leaf entry, each walked for an instruction fetch, a scalar load and a four-element vector load (36 images, 18 publish and 18 discard, plus six more instruction discard trials: the first-end image again at a second position in the branch page, and the last-end image with an invalid old leaf). Publish: one aligned dirty store of the new entry, a fence and SFENCE.VMA with no cache-block operation, so the walker request for the entry line must return the new word while the raw backing still holds the old one and no block is written back. Discard: an instruction walk of the page behind an unresolved taken branch goes down an old cold path with its fill held, the root changes under the same ASID, SFENCE.VMA discards the walk, and the next use must come from a fresh walk of the extreme entry with its own response. Negative controls: the new entry stored at the other end of the aperture, an invalidation with no root change, a discarded response tagged as the fresh one and the first and final entries exchanged, each rejected, plus 162 mutated observations. Run it by key, outside ordinary CI."
+        }
+      },
+      "remaining_gaps": [
+        "Slices 1 to 3 are DDR-only manual runs and are not part of ordinary CI",
+        "The Q6 flag sweep of slice 3 uses user loads: store, fetch, SUM and MXR variants of the same flags are not swept",
+        "Pointer masking: a tagged fault and its stval are not checked, and neither is a tag whose sign-extension bit is set",
+        "A walker response that arrives after SFENCE.VMA retired was not reached by rva23_walk_edges: in the 9 of 24 discard images where the old-path walk was outstanding at the root change, SFENCE.VMA retired only after the held reply was released, and the other 15 never started that walk, so the late-reply-across-discard bin stays empty and unproven",
+        "The privileged CSR form ledger, TVM, TW and TSR forms, and the pointer-masking matrix beyond tagged user loads at PMLEN 7 and 16 and masking off",
+        "The allocation overlap of the older fault and the younger illegal instruction is not observed; a core that never admits the younger instruction still passes",
+        "Unfenced TLB retention after a MODE 9 or 10 write is not required or observed",
+        "Spike has no model of the page-table-entry updates the program makes, so there are no Spike rows"
+      ]
+    },
     "parcel_publish_16_32": {
       "source": "sw/apps/parcel_publish_16_32/main.c",
       "assembly": "sw/apps/parcel_publish_16_32/probes.S",
