@@ -540,6 +540,29 @@ def test_dot4_program_build(
 
 
 @pytest.mark.parametrize("toggle", [False, True])
+def test_debug_vector_has_one_covered_unit_owner(toggle: bool) -> None:
+    """Run the Debug Mode vector bench once in the covered BRAM job in both modes."""
+    name = "cpu_top_debug_vector"
+    owners = [
+        (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        if name in registry_tests(row)
+    ]
+    assert owners == [("bram", "Unit Tests I", ["bram"])]
+    config = TEST_REGISTRY[name]
+    assert config.hdl_toplevel_module == "cpu_top"
+    assert config.required_cases == (
+        "halt_and_step_during_vmem_head_shield",
+        "halt_during_fp_and_vxsat_drain",
+        "halt_during_active_ov_state_q",
+        "progbuf_vector_exec_and_csr_rw",
+        "ndmreset_with_live_vmu_line_client_misses",
+    )
+    for flag in ("-GVECTOR=1", "-GVLEN=256", "-GENABLE_COHERENCE=1"):
+        assert flag in config.verilator_extra_args
+
+
+@pytest.mark.parametrize("toggle", [False, True])
 def test_home_store_progress_has_one_covered_unit_owner(toggle: bool) -> None:
     """Keep the full-resource pressure case in Unit Tests H in both modes."""
     name = "coherence_home_store_progress"
