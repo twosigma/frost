@@ -8566,6 +8566,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=(
             "--assert",
+            str(
+                REPOSITORY_ROOT / "verif/cocotb_tests/integration/cpu_top_boundary.vlt"
+            ),
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
             "-GL1I_CACHE_BYTES=2048",
@@ -8644,6 +8647,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=(
             "--assert",
+            str(REPOSITORY_ROOT / "verif/cocotb_tests/mmu/ptw_leaf_change.vlt"),
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
             "-GL1I_CACHE_BYTES=2048",
@@ -9921,6 +9925,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_tb",
         description="Head square root and last INT row under younger result and issue "
         "traffic, with and without early recovery",
+        verilator_extra_args=(
+            str(REPOSITORY_ROOT / "verif/cocotb_tests/cpu_ooo/cpu_cdb_progress.vlt"),
+        ),
     ),
     # The extended cpu_tb suites wait on commit events through DUTInterface.
     "directed_atomics": CocotbRunConfig(
