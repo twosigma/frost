@@ -69,6 +69,16 @@ def test_memory_tokens(tmp_path):
             mf.memory(path, 86, 2)
 
 
+def test_program_word_alignment(tmp_path):
+    """A final compressed instruction still needs a full word in the memory file."""
+    image = tmp_path / "sw.mem"
+    image.write_text("@0000033B\nBF7D\n")
+    with pytest.raises(ValueError, match="width"):
+        mf.memory(image, 32, 65536)
+    image.write_text("@0000033B\n0000BF7D\n")
+    assert mf.memory(image, 32, 65536) == {0x33B: 0xBF7D}
+
+
 def test_images(tmp_path):
     """Verify all 24 files and reject substitutions preserving token counts."""
     root = mf.HERE.parents[1]

@@ -169,7 +169,7 @@
     "test": "rva23_cached_memory",
     "source": "verif/cocotb_tests/integration/test_rva23_memory.py",
     "memory_config": "ddr",
-    "selection": "./scripts/frost.py cocotb rva23_cached_memory runs the five extension tests below and two byte matrices. Append --testcase followed by the lowercase extension name to select one.",
+    "selection": "./scripts/frost.py cocotb rva23_cached_memory runs seven tests: the five extension tests listed under cases and the two byte matrices listed under byte_matrices. Append --testcase followed by the lowercase extension name to select one extension test, or --testcase 'test_byte_.*' to select both byte matrices. An unfiltered rerun must report all seven case names and their counts.",
     "evidence": "Opt-in FROST cpu_top tests with the X3 architectural parameters, production fetch and PMAs, sparse AXI memory and coherent DMA. Counts are directed scenarios per test. These are separate from the pinned ACT and riscv-tests suites and the CI privilege matrix.",
     "cases": {
       "Zic64b": {
@@ -191,6 +191,16 @@
       "Za64rs": {
         "scenarios": 12,
         "expect": "Observe the load queue reservation before and after one-byte DMA writes at offsets 0, 8, 31, 32, 63 and 64 for both LR sizes. Require cancellation only within the first 32-byte sector and retention across the 64-byte boundary. Reject reversed evidence at offsets 31 and 64."
+      }
+    },
+    "byte_matrices": {
+      "test_byte_reservation_reuse": {
+        "scenarios": 720,
+        "expect": "Cross every LR and SC aq/rl combination for W lanes 0 and 4 and D lane 0 with SC address deltas of 0, 4, 8, 32 and 64 bytes and four events: none, an own store, a coherent DMA snoop and (at delta 0) a sibling-sector write. Check the first SC outcome, the installed bytes and that neither a success nor a failure leaves the original reservation usable."
+      },
+      "test_byte_amo_relations": {
+        "scenarios": 189,
+        "expect": "Nine W/D AMOs on W lanes 0 and 4 and D lane 0 with seven operand relations (equal, less, greater, plus, minus, maximum and minimum). Start coherent DMA after the AMO owns the sector and before it presents a write while a dependent read is held. Check the returned old value, the installed bytes and the final coherent readback."
       }
     }
   },
@@ -1884,6 +1894,175 @@
       "expected_outcomes": "Trap and restart checks bind original parcels, split fetch, vector page repair, fault-only-first and a partial strided-load timer retry.",
       "remaining_gaps": [
         "broader FP and vector operand crosses and independent timing evidence"
+      ]
+    }
+  },
+  "system_companions": {
+    "parcel_publish_16_32": {
+      "source": "sw/apps/parcel_publish_16_32/main.c",
+      "assembly": "sw/apps/parcel_publish_16_32/probes.S",
+      "checker": "verif/cocotb_tests/rva23_publish.py",
+      "fast_test": "tests/test_rva23_publish.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T1",
+        "T4",
+        "T5",
+        "T6",
+        "T7"
+      ],
+      "requirements": [
+        "Zifencei",
+        "Svpbmt",
+        "Ziccif",
+        "Zic64b",
+        "Zicbom",
+        "Zicboz",
+        "Zicbop"
+      ],
+      "roles": {
+        "primary": [
+          "Zifencei",
+          "Svpbmt"
+        ],
+        "inherited": [
+          "Ziccif",
+          "Zic64b",
+          "Zicbom",
+          "Zicboz",
+          "Zicbop"
+        ],
+        "support": [
+          "Sv39"
+        ]
+      },
+      "slices": {
+        "0": "Bounded selection used by ordinary CI. Aligned halfword and word code replacement at page ends by a store and by a DMA copy; a two-parcel instruction split across two pages; clean, flush, invalidate and zero on a page-end and an interior block, each also read through a non-cacheable alias that enters through the coherent ingress and agrees with the coherent views; one 4 KiB leaf changed through PMA, NC and IO in both orders; four PBMT fault cases; a U-mode RAM doorbell under three FIOM settings; and prefetch hints through valid, revoked and dirty mappings.",
+        "1": "Group 410 (32 trials) and group 411 (9 trials), 41 trials in all, DDR-only manual run. Clean, flush, invalidate and zero at block offsets 0, 31, 32 and 63 from U and from S (SUM set), and nine denied-grant trials in three settings, each clearing CBZE, CBCFE or CBIE: U mode with senvcfg cleared while menvcfg grants, S mode with menvcfg cleared, and U mode with menvcfg cleared while senvcfg still grants. Each raises an illegal instruction at the operation with the instruction word as the trap value and leaves the dirty block unchanged.",
+        "2": "Group 420 (16 trials), DDR-only manual run. The PMA, NC, IO, PMA, PMA, IO, NC, PMA cycle on a 2 MiB leaf (mid-level) and on a 1 GiB leaf (root level). A warm permission change is not covered.",
+        "3": "Group 430 (S mode, 4 trials) and group 431 (U mode, the same 4 variants), 8 DMA-start trials, DDR-only manual run. DMA start with FENCE W,O and FENCE I,R (both FIOM bits clear); FENCE W,W and FENCE R,R with menvcfg.FIOM set; the same memory-only fences with only senvcfg.FIOM set (a control from S mode, which ignores that bit; U mode applies it); and FENCE IORW,IORW on both sides. Memory-only fences with both FIOM bits clear are not exercised."
+      },
+      "selection": {
+        "suite": 4,
+        "slice": 0,
+        "records": 34,
+        "bytes": 20168,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 650000,
+        "spike_rows": 0,
+        "htif_bytes": 0,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [400, 0, "pubh", 2165309470, [8, 9], [8, 9], 592, "terminal"],
+          [400, 1, "pubh", 2165313534, [8, 9], [8, 9], 592, "terminal"],
+          [400, 2, "pubw", 2165309472, [8, 9], [8, 9], 592, "terminal"],
+          [400, 3, "pubw", 2165313532, [8, 9], [8, 9], 592, "terminal"],
+          [400, 4, "pubh", 2214588446, [8, 9], [8, 9], 592, "terminal"],
+          [400, 5, "pubh", 2214592510, [8, 9], [8, 9], 592, "terminal"],
+          [400, 6, "pubw", 2214588448, [8, 9], [8, 9], 592, "terminal"],
+          [400, 7, "pubw", 2214592508, [8, 9], [8, 9], 592, "terminal"],
+          [401, 0, "split", 0, [12, 9], [12, 9], 592, "terminal"],
+          [401, 1, "split", 1, [8, 9], [8, 9], 592, "terminal"],
+          [402, 0, "cbo.clean", 1024, [8, 9], [8, 9], 592, "terminal"],
+          [402, 1, "cbo.flush", 1024, [8, 9], [8, 9], 592, "terminal"],
+          [402, 2, "cbo.inval", 1024, [8, 9], [8, 9], 592, "terminal"],
+          [402, 3, "cbo.zero", 1024, [8, 9], [8, 9], 592, "terminal"],
+          [402, 4, "cbo.clean", 4032, [8, 9], [8, 9], 592, "terminal"],
+          [402, 5, "cbo.flush", 4032, [8, 9], [8, 9], 592, "terminal"],
+          [402, 6, "cbo.inval", 4032, [8, 9], [8, 9], 592, "terminal"],
+          [402, 7, "cbo.zero", 4032, [8, 9], [8, 9], 592, "terminal"],
+          [403, 0, "attr", 0, [8, 9], [8, 9], 592, "terminal"],
+          [403, 1, "attr", 1, [8, 9], [8, 9], 592, "terminal"],
+          [403, 2, "attr", 2, [8, 9], [8, 9], 592, "terminal"],
+          [403, 3, "attr", 0, [8, 9], [8, 9], 592, "terminal"],
+          [403, 4, "attr", 0, [8, 9], [8, 9], 592, "terminal"],
+          [403, 5, "attr", 2, [8, 9], [8, 9], 592, "terminal"],
+          [403, 6, "attr", 1, [8, 9], [8, 9], 592, "terminal"],
+          [403, 7, "attr", 0, [8, 9], [8, 9], 592, "terminal"],
+          [404, 0, "attr fault", 1, [13, 9], [13, 9], 592, "terminal"],
+          [404, 1, "attr fault", 3, [13, 9], [13, 9], 592, "terminal"],
+          [404, 2, "attr fault", 1, [7, 9], [7, 9], 592, "terminal"],
+          [404, 3, "attr fault", 2, [5, 9], [5, 9], 592, "terminal"],
+          [405, 0, "doorbell", 2, [8, 9], [8, 9], 592, "terminal"],
+          [405, 1, "doorbell", 0, [8, 9], [8, 9], 592, "terminal"],
+          [405, 2, "doorbell", 1, [8, 9], [8, 9], 592, "terminal"],
+          [406, 0, "prefetch", 0, [8, 9], [8, 9], 592, "terminal"]
+        ]
+      },
+      "expected_outcomes": "Each published parcel is fetched only in its new form after the producer, an ordering fence and a local FENCE.I. Each attribute change gives the new view the host byte model and leaves the physical copy, the CSR and the leaf as the model expects. Cache-management operations leave neighbouring blocks intact and are also read through a non-cacheable alias, which enters through the coherent ingress and agrees with the coherent views; raw write-back to the backing memory is checked only by rva23_parcel_edges. Denied grants raise an illegal instruction and prefetch hints retire without a trap. A doorbell flag is never seen new with a stale payload. All records, trap frames and the retirement order match one ordered trap log.",
+      "negative_controls": {
+        "publication": [
+          "a dropped, duplicated or altered retirement event",
+          "a flipped result or frame word",
+          "a stale landing: the third call using the old pad, or retiring before the engine completed"
+        ],
+        "split_fetch": [
+          "a wrong trap value for the second parcel",
+          "a retry without the retirement of the straddling instruction"
+        ],
+        "device": [
+          "a dropped, duplicated or altered device event",
+          "stray device traffic in a probe that must not start the engine",
+          "an early acknowledgement"
+        ],
+        "local_only": [
+          "a hybrid parcel, or a stale or early fetch after completion and FENCE.I",
+          "a strobe that wrapped, widened or slid in the final sector",
+          "masked or empty race witnesses",
+          "a wrong block window or a wrapped neighbouring block",
+          "a new flag followed by an old payload",
+          "a second IO alias read or START, engine data or status out of order, or a miscounted timer interrupt"
+        ]
+      },
+      "local_only": {
+        "rva23_parcel_edges": {
+          "test": "rva23_parcel_edges",
+          "source": "verif/cocotb_tests/integration/test_rva23_parcel_edges.py",
+          "toplevel": "cpu_top",
+          "required_cases": [
+            "rva23_parcel_edges"
+          ],
+          "minimum_witnesses": "At least one race with IF accept <= writer accept < fill for every page and parcel width; any other race is binned as a miss and reported.",
+          "covers": "Aligned 16- and 32-bit parcel replacements against coherent writes, cache-block operations from M mode at the first and last blocks of the 1 GiB aperture, with the sparse backing memory compared byte for byte (clean and flush write back; invalidate and zero leave the backing at its old bytes until a later write-back), and a coherent RAM peer for the doorbell order. The default selection is bounded and FROST_RVA23_EDGES_FULL=1 selects the full sweep. Run it by key, outside ordinary CI."
+        },
+        "rva23_alias_device": {
+          "test": "rva23_alias_device",
+          "source": "verif/cocotb_tests/integration/test_rva23_alias_device.py",
+          "toplevel": "platform_top",
+          "required_cases": [
+            "rva23_alias_device"
+          ],
+          "covers": "External-DDR platform leg: a PBMT alias read behind a dirty store, DMA engine START and DONE ordering, and a timer interrupt inside the alias window. Run it by key, outside ordinary CI."
+        }
+      },
+      "remaining_gaps": [
+        "Multi-hart ordering and aperture-wide stress; physical coverage is sampled",
+        "Linux and firmware publication behavior, and unbounded fair-service or all-schedule publication proofs",
+        "A warm permission change on 2 MiB and 1 GiB leaves",
+        "Ordering fences drain strongly in this core, so the tests show that nothing breaks, not that a fence was needed",
+        "FIOM is stored only in this core, so only the stored value and ordering safety are checked",
+        "Raw DDR contents after a cache-block operation are observed only by rva23_parcel_edges, from M mode; in parcel_publish_16_32 the non-cacheable alias read is coherent. CBO.ZERO memory visibility is implementation behavior: the backing keeps the old bytes until write-back",
+        "DMA START and the FIOM doorbell checks observe the completed producer, not store visibility at the moment of START or of the flag",
+        "IO and NC scalar accesses are not told apart by words alone; the alias bench checks that the IO read reaches DDR once",
+        "Publication always drains with a full fence before FENCE.I, so there is no FENCE.I-only variant",
+        "A split instruction is not replaced after it has already executed",
+        "Slices 1 to 3 are DDR-only manual runs and are not part of ordinary CI",
+        "Spike has no model of the DMA engine or PBMT aliases, so there are no Spike rows",
+        "Alias-window device behavior beyond the one external-DDR platform leg"
       ]
     }
   }

@@ -1820,6 +1820,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         required_cases=("test_real_program",),
     ),
+    "parcel_publish_16_32": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="parcel_publish_16_32",
+        description="Aligned halfword and word code publication at page ends, same-address PBMT PMA, NC and IO changes, cache-block ownership and a fenced RAM doorbell use one ordered trap log.",
+        include_in_pytest=True,
+        rerun_after_reset=True,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "650000"),
+            ("FROST_RVA23_SUITE", "parcel_publish_16_32"),
+        ),
+        required_cases=("test_real_program",),
+    ),
     "rv64ssvnapot_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -6030,6 +6051,48 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
             "-GSIM_FAST_MAINT=1",
         ),
+    ),
+    "rva23_parcel_edges": CocotbRunConfig(
+        required_cases=("rva23_parcel_edges",),
+        python_test_module="cocotb_tests.integration.test_rva23_parcel_edges",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "Physical-aperture edges for aligned 16- and 32-bit code publication against "
+            "coherent writes, cache-block ownership at the first and last blocks, and a "
+            "coherent RAM peer ordering a doorbell flag and payload (CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+            "-GSIM_FAST_MAINT=1",
+        ),
+    ),
+    "rva23_alias_device": CocotbRunConfig(
+        required_cases=("rva23_alias_device",),
+        python_test_module="cocotb_tests.integration.test_rva23_alias_device",
+        hdl_toplevel_module="platform_top",
+        description=(
+            "External-DDR platform leg: PBMT alias read behind a dirty store, DMA engine "
+            "START and DONE ordering, and a timer interrupt inside the alias window (CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            *PLATFORM_EXTERNAL_DDR_ARGS,
+            "-GASYNC_CPU_CLOCK=0",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+        ),
+        extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
     ),
     **{
         f"coherent_zero_c0{suffix}": CocotbRunConfig(

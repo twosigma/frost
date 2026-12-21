@@ -46,6 +46,18 @@ PROFILE_INVENTORY = {
     "u-expansion": "Zfh Zbc Zicfilp Zicfiss Zvfh Zfbfmin Zvfbfmin Zvfbfwma",
     "s-expansion": "Sv48 Sv57 Zkr Svadu Sdtrig Ssstrict Svvptc Sspm",
 }
+# Ordered programs that run supervisor probes. They share the userspace trial
+# log but are registered under system_companions, with the checker module name.
+SYSTEM_PROGRAMS = {"parcel_publish_16_32": "rva23_publish"}
+# Primary owner of each mandatory supervisor requirement. Together the rows
+# partition the 16 names left after the excluded hypervisor row Sha.
+S_ITEM_OWNERS = {
+    "parcel_publish_16_32": "Zifencei Svpbmt",
+    "rva23_dma_progress": "Sstc",
+    "walk_epoch_cross": "Ss1p13 Svbare Sv39 Svade Ssccptr Sstvecd Sstvala Svinval "
+    "Svnapot Ssnpm Ssu64xl",
+    "operand_retirement": "Sscounterenw Sscofpmf",
+}
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -222,9 +234,22 @@ def check(root: Path = ROOT) -> list[str]:
     from cocotb_tests.rva23_plan import PLANS, selection as user_selection
 
     users = selection["userspace_companions"]
-    equal("userspace programs", sorted(users), sorted(["rva23_u_exec", *PLANS]))
+    systems = selection["system_companions"]
+    equal("system programs", sorted(systems), sorted(SYSTEM_PROGRAMS))
+    equal(
+        "ordered system programs",
+        sorted(name for name in PLANS if name in SYSTEM_PROGRAMS),
+        sorted(SYSTEM_PROGRAMS),
+    )
+    equal(
+        "userspace programs",
+        sorted(users),
+        sorted(["rva23_u_exec", *(n for n in PLANS if n not in SYSTEM_PROGRAMS)]),
+    )
     for name, (_, routes, requirements, *_) in PLANS.items():
-        user = users.get(name, {})
+        system = name in SYSTEM_PROGRAMS
+        user = (systems if system else users).get(name, {})
+        stem = SYSTEM_PROGRAMS.get(name, name)
         equal(f"{name} routes", user.get("routes"), ["T" + i for i in routes])
         equal(f"{name} requirements", user.get("requirements"), requirements.split())
         equal(f"{name} tiers", user.get("memory_configs"), ["bram", "ddr"])
@@ -232,7 +257,8 @@ def check(root: Path = ROOT) -> list[str]:
         for key, path in (
             ("source", f"sw/apps/{name}/main.c"),
             ("assembly", f"sw/apps/{name}/probes.S"),
-            ("checker", f"verif/cocotb_tests/{name}.py"),
+            ("checker", f"verif/cocotb_tests/{stem}.py"),
+            *((("fast_test", f"tests/test_{stem}.py"),) if system else ()),
         ):
             if user.get(key) != path or not (root / path).is_file():
                 errors.append(f"{name} missing {key}")
@@ -245,6 +271,41 @@ def check(root: Path = ROOT) -> list[str]:
                 and user.get("checker") not in entry["tests"]["existing"]
             ):
                 errors.append(f"{name} missing binding {entry['name']}")
+    s_items = set(PROFILE_INVENTORY["s-mandatory"].split()) - {"Sha"}
+    base = {"RV64I", *PROFILE_INVENTORY["u-mandatory"].split()}
+    for name, system in systems.items():
+        roles = system.get("roles", {})
+        primary, inherited = roles.get("primary", []), roles.get("inherited", [])
+        equal(f"{name} primary roles", primary, S_ITEM_OWNERS.get(name, "").split())
+        if not set(primary) <= s_items:
+            errors.append(f"{name} primary role outside the supervisor inventory")
+        if not inherited or not set(inherited) <= base:
+            errors.append(f"{name} inherited role outside the user inventory")
+        equal(f"{name} role union", primary + inherited, system.get("requirements"))
+        if set(roles.get("support", [])) & set(system.get("requirements", [])):
+            errors.append(f"{name} support row used as a requirement")
+        bound = {
+            path
+            for entry in manifest["extensions"]
+            if entry["name"] in system.get("requirements", [])
+            for path in entry["tests"]["existing"]
+        }
+        for key, local in system.get("local_only", {}).items():
+            if (
+                local.get("test") != key
+                or local.get("required_cases") != [key]
+                or not (root / local.get("source", "")).is_file()
+                or local["source"] not in bound
+            ):
+                errors.append(f"{name} incomplete local-only key {key}")
+        for key in (
+            "negative_controls",
+            "expected_outcomes",
+            "remaining_gaps",
+            "slices",
+        ):
+            if not system.get(key):
+                errors.append(f"{name} missing {key}")
     bindings = users.get("rva23_u_edge", {}).get("bindings", {})
     components = {word for name in bindings for word in name.split()}
     expected_bindings = set(PROFILE_INVENTORY["u-mandatory"].split()) - {"B", "C"}

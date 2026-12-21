@@ -78,6 +78,10 @@ Open coverage includes multi-hart ordering and aperture-wide stress.
 Trap and restart checks bind original parcels, split fetch, vector page repair, fault-only-first and a partial strided-load timer retry.
 Open coverage includes broader FP and vector operand crosses and independent timing evidence.
 
+[parcel_publish_16_32](cocotb_tests/rva23_publish.py) checks 34 records per reset epoch.
+Aligned halfword and word code publication at page ends, same-address PBMT PMA, NC and IO changes, cache-block ownership and a fenced RAM doorbell use one ordered trap log.
+Open coverage includes multi-hart ordering, Linux and firmware publication, a warm permission change on large leaves, alias-window devices beyond one DMA leg, raw DDR write-back by clean and flush (seen only by a local bench, from M mode), store visibility at the moment of a DMA start or doorbell flag, IO against NC scalar accesses by result words alone, a `FENCE.I`-only publication and a split instruction replaced after it has executed.
+
 The `userspace_companions` entry for [`rva23_u_exec`](../tests/README.md#rva23u64-userspace-execution)
 maps RV64I and the 33 mandatory U extensions to ordered trials in the
 "RVA23 privilege properties" job. Both tiers use the same VLEN 256 model
@@ -86,6 +90,14 @@ both commit slots, S and M trap frames, results and memory guards. The
 Zkt and Zvkt pairs compare functions and retired sites only. DMA interference
 and dirty writeback require the separate `rva23_cached_memory` tests. Linux
 discovery, process policy and loader checks use separate opt-in binaries.
+
+The `system_companions` entry for [`parcel_publish_16_32`](../tests/README.md#rva23s64-system-publication)
+maps Zifencei and Svpbmt (primary) and Ziccif, Zic64b, Zicbom, Zicboz and Zicbop
+(inherited) to ordered trials in the same job. It records the slices, negative
+controls, remaining gaps and the two local-only benches, `rva23_parcel_edges` and
+`rva23_alias_device`, which run only by key and add no case to CI. Together with
+the other mandatory supervisor requirements it is checked against the primary
+owner table in [`rva23.py`](rva23.py), which partitions the 16 names left after Sha.
 
 The `directed_profile_tests` records in the test selection describe the
 bare-metal `rva23_priv_test` (T6/T8) and `rva23_vm_test` (T4/T6/T7) cases,

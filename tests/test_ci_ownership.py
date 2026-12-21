@@ -72,6 +72,10 @@ LOCAL_GROUPS = {
     "Directed X3 cached-memory profile checks with coherent DMA": [
         "rva23_cached_memory"
     ],
+    "Physical-edge code publication, block ownership and the external-DDR alias and DMA engine leg": [
+        "rva23_parcel_edges",
+        "rva23_alias_device",
+    ],
     "Full DMA delay and byte strobe sweep for L0-updating cached stores": [
         "l0_cached_store_race",
     ],
