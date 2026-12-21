@@ -1,0 +1,5 @@
+{
+  "local-l1d-put": {
+    "description": "Each complete registered pytest case ran alone in a fresh frost container with four build jobs and a 16 GiB limit. The ci_parallel.py formal queue used one worker and memory records. Seconds are the recorded task wall time and peak bytes are exact cgroup peaks with no overlap."
+  }
+}
