@@ -3656,37 +3656,39 @@ exercise narrower schedules than the free-input searches.
 
 ### Connected CPU checks
 
-The `fvtri_cpu` pairs keep the real producers and consumers connected. The
-standalone component environments are disabled. A witness at the CPU pins
-can involve traffic the surrounding system would never present.
+The `fvtri_cpu` pairs keep the CPU's internal producers and consumers
+connected. The standalone component environments are disabled. The fetch
+providers are outside the model, so instruction bits and sideband can
+vary independently at the CPU pins.
 
-In `fv080_bmc` the CPU requests a restore with no live checkpoint.
-Slot 2 receives a compressed parcel marked illegal whose expansion
-encodes JAL. The symbolic expansion varies across witnesses. One trace
-uses `0xa033e3ef` (JAL x7) and another uses `0x43e01fef` (JAL x31).
-In both, the illegal bit clears the branch class while the jump still
-requests recovery. The ownership check fails at frame 7.
-The separate `rvc_predecode:bmc` check shows that neither half of a
-word from `imem_make_sideband` can carry this combination. The CPU
-test keeps the fetch metadata symbolic and checks ownership on every
-restore. The provider check covers sideband generation only. The CPU
-input contract requires coherent instruction bits, expansion and illegal
-status from the same parcel. Proving that the entire path preserves this
-relationship would require checking delivery to the CPU. The diagnostic
-keeps the unexpected combination visible and makes no new input assumption.
+`fv080_bmc` checks ownership on every restore. In one trace, slot 2
+receives `0xd871` (C.BEQZ) with a symbolic expansion of `0xfff1e8ef`
+(JAL x17) marked illegal. The illegal bit clears the branch class, so
+dispatch saves no checkpoint. The separate JAL flag triggers early
+recovery. At frame 6, with reset low and the live mask empty, the CPU
+requests a restore of checkpoint 0. The registered checks for a live
+checkpoint and a matching owner tag fail at frame 7.
+
+The one-frame `rvc_predecode:bmc` check isolates sideband generation.
+For either half of any 32-bit word, `imem_make_sideband` marks every
+compressed JAL expansion legal and sets `rd` to x0.
 
 | Tasks | Scope |
 | --- | --- |
-| `fv080_bmc`, `fv080_cover` | Compare checkpoint save slots, live owners and restored next state, check stall stability and compare actual dispatch against independent vector exception classes. Witnesses include ID reuse with a changed type, a stalled redirect, widening overlap and nonzero restart. |
+| `fv080_bmc`, `fv080_cover` | Compare checkpoint save slots, live owners and restored next state, check stall stability and compare actual dispatch against independent vector exception classes. Cover goals include ID reuse with a changed type, a stalled redirect, widening overlap and nonzero restart. |
 | `fv082_bmc`, `fv082_cover` | Check the binary and one-hot MSI pins on both IMSIC files against previous external inputs, and the one-hot CSR select against the actual selector. Exercise changes of ID and level and a claim beside an unrelated MSI. |
 | `fv089_bmc`, `fv089_cover` | Check both commit ports against every current and previous observation. Watch a reset-sampled tag through retirement, slot-zero invalidation and clean reallocation. The age filter applies only to witnesses. |
 | `fv100_bmc`, `fv100_cover` | A whole-packet FIFO and ownership scoreboard check the split queue, held descriptors, conflicts, grant-to-retirement handoff and completions. Line replies require a previously issued ID. Reply data, errors, order and backpressure are free. Follow a waiting scalar drain, denied grant and conflicting arithmetic reservation through a completed span. |
 
 The [local recovery checks](diagnostics/README.md#recovery-and-fetch)
-separate controller guarantees from CPU wiring. Use `w3_fetch_contract`
-to check the CPU with coherent metadata at IF acceptance. Keep `fv080_bmc`
-as the independent symbolic-input diagnostic. Both ID equivalence modes
-still compare the original raw jump flags.
+separate controller guarantees from CPU wiring. The nine-frame
+`w3_fetch_contract` checks checkpoint ownership. It assumes both words
+carry their generated sidebands whenever IF accepts a normal or collapsed
+response, even for a short window. Using this check in an end-to-end
+proof requires verifying that assumption across provider storage, word
+selection, splits and stalls. IF must also deliver each compressed
+parcel to PD with its own expansion and illegal bit.
+Both ID equivalence modes compare the raw jump flags.
 
 ### Peripherals
 
