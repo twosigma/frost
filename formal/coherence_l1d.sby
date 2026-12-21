@@ -916,6 +916,7 @@ streamprove_ctrl: chformal -assert -remove c:p_store_probe_exclusion c:p_store_y
 # Prove the control obligations and their strengthening together by induction.
 streamprove_ctrl: select -assert-count 138 t:$check r:FLAVOR=assert %i c:p_stream_ctrl_* %d
 streamprove_ctrl: select -assert-count 17 t:$check r:FLAVOR=assert %i c:p_stream_ctrl_* %i
+streamprove_ctrl: select -assert-count 155 t:$check r:FLAVOR=assert %i
 conflict: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 conflict: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_prefetch_conflict_split %d
 conflict: chformal -assume -remove

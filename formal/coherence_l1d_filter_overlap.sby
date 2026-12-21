@@ -131,6 +131,7 @@ overlap: select -assert-min 1 t:$check r:FLAVOR=assert %i c:*p_tail_* %i
 overlap: select -assert-min 1 t:$check r:FLAVOR=assert %i c:*p_write_* %i
 chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_joint_* c:*p_pf_* c:*p_tail_* c:*p_write_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure %u %u %u %u %u %u %u %u %u %u %u %u %u %d
 # Check the queue, walk and filter obligations after property selection.
+select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-count 8 t:$check r:FLAVOR=assert %i c:*p_joint_contiguous %i
 select -assert-count 8 t:$check r:FLAVOR=assert %i c:*p_joint_feed_sealed %i
 select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_feed_retire %i
