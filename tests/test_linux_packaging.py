@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -2448,6 +2449,34 @@ def _output_digests(app: Path) -> dict[str, str]:
         name: hashlib.sha256((app / name).read_bytes()).hexdigest()
         for name in LINUX_BOOT_OUTPUTS
     }
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["empty", "stale"])
+def test_install_root_module_uses_the_guest_filename(
+    tmp_path: Path, stale: bool
+) -> None:
+    """Install a versioned prebuilt module at the path the guest loads."""
+    hw = _load_script("hw_regression", REPO_ROOT / "fpga" / "hw_regression.py")
+    module = tmp_path / "frost_memerr-1.4-7.3.4.ko"
+    module.write_bytes(b"prebuilt module")
+    module.chmod(0o600)
+    export = tmp_path / "export"
+    target = export / "usr/local/bin"
+    target.mkdir(parents=True)
+    installed = target / "frost_memerr.ko"
+    if stale:
+        installed.write_bytes(b"stale module")
+        # A second link detects an in-place overwrite of the stale module.
+        (tmp_path / "old.ko").hardlink_to(installed)
+
+    note = hw.install_root_module(export, "", {"FROST_MEMERR_MODULE": str(module)})
+
+    assert installed.read_bytes() == b"prebuilt module"
+    assert stat.S_IMODE(installed.stat().st_mode) == 0o644
+    assert list(target.iterdir()) == [installed]
+    assert note == f"installed frost_memerr.ko in {target} (FROST_MEMERR_MODULE)"
+    if stale:
+        assert (tmp_path / "old.ko").read_bytes() == b"stale module"
 
 
 def test_uboot_ramdisk_wraps_the_composed_modules(tmp_path: Path) -> None:

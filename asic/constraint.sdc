@@ -186,10 +186,12 @@ set soc_clocks {core_clk core_clk_io}
 set tx_clocks {nic_tx_clk nic_tx_clk_io}
 set rx_clocks {nic_rx_clk nic_rx_clk_io}
 # FIFO Gray pointers, event counts, held configuration and checksum data.
+# Includes the core clock probes, phase/grant commands, applied replies,
+# TX trip and its core receipt. All bounds are bidirectional.
 bound_crossing $soc_clocks $tx_clocks
 bound_crossing $soc_clocks $rx_clocks
 # RX-to-TX pause mailbox, MAC/PCS startup_reply and fault_sync,
-# plus the return acknowledgement and TX-to-RX startup_request.
+# plus the return acknowledgement, startup_request and TX probe of RX.
 bound_crossing $rx_clocks $tx_clocks
 
 set cpu_clocks $soc_clocks

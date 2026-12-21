@@ -1,0 +1,13 @@
+{
+  "local-soc-fabric-reset": {
+    "description": "Pinned image, one task per container. Elapsed seconds include container and runner startup. Peak bytes are cgroup memory.peak at exit.",
+    "task_wall_seconds": {
+      "soc_fabric_reset_prove": 5.697,
+      "soc_fabric_reset_cover": 5.296
+    },
+    "task_memory_peak_bytes": {
+      "soc_fabric_reset_prove": 278781952,
+      "soc_fabric_reset_cover": 278958080
+    }
+  }
+}

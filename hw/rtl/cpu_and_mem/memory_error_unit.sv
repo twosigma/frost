@@ -21,7 +21,9 @@
  * the error responses that the cache hierarchy's AXI bridge receives. It
  * keeps the address or transaction of the latest report of each kind and
  * drives one level interrupt for the kinds software enables. Counts start at
- * the unit's reset, so software sees the errors since it started.
+ * the unit's reset. They include reports held across that reset, even if
+ * the hardware captured the error earlier. A failed poll can report fields
+ * without advancing ECC_POLLS. The X3 CE baseline survives a core reset.
  *
  * Registers are 32 bits each in a 256-byte window, read as 64-bit pairs.
  * The platform qualifies writes by the selected word's low byte strobe.
@@ -35,7 +37,7 @@
  *   0x14 UE_COUNT     RO   uncorrectable errors the reader reported. The X3
  *                          reader reports when a poll sees the controller's
  *                          UE bit set after seeing it clear (assumed clear
- *                          at reset). The reader never clears the bit. If
+ *                          at each unit reset). It never clears the bit. If
  *                          a poll saw it set, a JTAG clear and a new error
  *                          before the next poll produce no new report.
  *                          Every uncorrectable CPU read also counts in

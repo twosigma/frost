@@ -19,4 +19,6 @@ $(ROOT)/hw/rtl/net10g/eth10g_rx_sequence.sv
 $(ROOT)/hw/rtl/net10g/eth10g_tx_reconcile.sv
 $(ROOT)/hw/rtl/net10g/eth10g_pcs_tx.sv
 $(ROOT)/hw/rtl/net10g/eth10g_pcs_rx.sv
+$(ROOT)/hw/rtl/net10g/eth10g_clock_watch.sv
+$(ROOT)/hw/rtl/net10g/eth10g_rx_recovery.sv
 $(ROOT)/hw/rtl/net10g/eth10g_mac_pcs.sv

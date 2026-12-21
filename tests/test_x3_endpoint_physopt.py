@@ -487,6 +487,8 @@ def _run_final_step(
     )
     if case not in ("wrong_part", "wrong_top"):
         assert (tmp_path / "final_bus_skew.rpt").read_text() == report
+        assert f"CHECK frost_ddr {board} final" in output
+        assert f"CHECK frost_nic {board} final" in output
     return output
 
 

@@ -405,7 +405,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 9785,
+      "observed_seconds": 9743,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -468,7 +468,11 @@
       "coverage_measurements": [
         "ci_unit_budgets.json#/local_measurements/11",
         "ci_unit_budgets.json#/local_measurements/12",
-        "ci_unit_budgets.json#/local_measurements/19"
+        "ci_unit_budgets.json#/local_measurements/19",
+        "ci_unit_budgets.json#/local_measurements/27",
+        "ci_unit_budgets.json#/local_measurements/28",
+        "ci_unit_budgets.json#/local_measurements/29",
+        "ci_unit_budgets.json#/local_measurements/30"
       ],
       "projection_note": "The control_hazard_storm allowance uses the slower of the default and random-start runs in ci_unit_budgets.json#/local_measurements/26."
     },
@@ -496,9 +500,12 @@
       "projection_note": "The l0_cached_store_vector allowance uses the standard run and coverage estimate in ci_unit_budgets.json#/local_measurements/24."
     },
     "Unit Tests I": {
-      "observed_seconds": 2902,
-      "coverage_measurements": "ci_unit_budgets.json#/local_measurements/25",
-      "projection_note": "The x3_wave1_combo allowance uses the cpu_top_vector_store_routes coverage floor and clean runs recorded in ci_unit_budgets.json#/local_measurements/25."
+      "observed_seconds": 3371,
+      "coverage_measurements": [
+        "ci_unit_budgets.json#/local_measurements/25",
+        "ci_unit_budgets.json#/local_measurements/31"
+      ],
+      "projection_note": "The x3_wave1_combo allowance uses the cpu_top_vector_store_routes coverage floor and clean runs recorded in ci_unit_budgets.json#/local_measurements/25. The cpu_top_debug_vector allowance uses the clean standard run in ci_unit_budgets.json#/local_measurements/31."
     },
     "Real Programs (Vector programs, CSR ordering)": {
       "observed_seconds": 0,

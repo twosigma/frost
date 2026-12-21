@@ -107,14 +107,9 @@ def atomic(funct5: int, rd: int, address_reg: int, value_reg: int = 0) -> int:
     )
 
 
-def _build_sv39_io_order_program(
-    *,
-    warm_ddr_store_hit: bool,
-    overlap_load: bool,
-) -> list[int]:
-    """Assemble M-mode Sv39+PBMTE setup plus S-mode cached/IO store-load test."""
-    t0, t1, t2 = 5, 6, 7
-    s0, s1, a0, a1, a2 = 8, 9, 10, 11, 12
+def _sv39_prologue() -> list[int]:
+    """Enable PBMTE and enter S mode with the root table at 0x80002000."""
+    t1, t2 = 6, 7
     prologue = [
         addi(t1, 0, 1),
         enc_i(62, t1, 1, t1),  # menvcfg.PBMTE (bit 62)
@@ -142,6 +137,105 @@ def _build_sv39_io_order_program(
             0x30200073,  # mret
         ]
     )
+    return prologue
+
+
+@cocotb.test()
+async def sv39_cached_alias_forward_and_disjoint_hit(dut: Any) -> None:
+    """Check forwarding across aliases and an immediate disjoint L0 hit."""
+    s = System(dut)
+    page = 0x80011000
+    root, middle, leaves = 0x80002000, 0x80003000, 0x80004000
+    put64(s.memory, root, (middle >> 2) | 1)
+    put64(s.memory, root + 8, (0x40000000 >> 2) | 0xC7)  # Device
+    put64(s.memory, middle, 0xCF)  # Identity map code
+    put64(s.memory, middle + 8, (leaves >> 2) | 1)
+    for slot in (1, 2):
+        put64(s.memory, leaves + 8 * slot, (page >> 2) | 0xC7)
+    put64(s.memory, page + 0x200, 0xBAD)
+    put64(s.memory, page + 0x240, 0x1234)
+    # An independent cold read holds retirement so the store remains in
+    # the SQ through both checks. Warm the translations and both L0 beats.
+    s.read_latency[page + 0x400] = 300
+    va1, va2, port, data, alias, other = 10, 11, 12, 13, 14, 15
+    s.program(
+        _sv39_prologue()
+        + [
+            enc_lui(va1, 0x201),
+            enc_lui(va2, 0x202),
+            enc_lui(port, 0x40000),
+            addi(data, 0, 0x5A),
+            load(5, va1, 0x200, 3),
+            load(6, va2, 0x240, 3),
+            # Serialize after both fills. A read fence would invalidate L0.
+            csr(0, 0, 0x100, 2),  # csrr x0, sstatus
+            load(7, va1, 0x400, 3),
+            store(data, va1, 0x200, 3),
+            load(alias, va2, 0x200, 3),
+            # Use the forwarded value to form the disjoint load address.
+            enc_r(0, alias, va2, 0, 16),
+            load(other, 16, 0x240 - 0x5A, 3),
+            *([addi(0, 0, 0)] * 8),
+            store(alias, port, 8, 3),
+            store(other, port, 16, 3),
+            enc_j(0, 0),
+        ]
+    )
+    await s.reset()
+    backend = dut.hart.cpu_inst.u_tomasulo
+    lq = backend.u_lq
+    probes, forwards, skips, hits = [], [], [], []
+    after_warmup = False
+
+    def observe() -> None:
+        nonlocal after_warmup
+        assert not dut.hart.cpu_inst.trap_taken.value
+        # The younger store may already occupy the SQ when the warmup
+        # loads issue. Start sampling at the independent miss.
+        if not after_warmup:
+            after_warmup = bool(lq.sq_check_payload_en.value) and (
+                int(lq.issue_mem_addr.value) == page + 0x400
+            )
+            return
+        if not backend.i_translation_active.value or backend.o_sq_empty.value:
+            return
+        if lq.sq_check_payload_en.value:
+            addr = int(lq.issue_mem_addr.value)
+            if addr == page + 0x200:
+                assert not lq.sq_exclude_hit.value
+            if addr == page + 0x240 and lq.sq_exclude_hit.value:
+                skips.append(s.cycle)
+        if int(lq.sq_check_addr_q.value) == page + 0x200:
+            if lq.o_sq_check_valid.value:
+                probes.append(s.cycle)
+            if lq.sq_do_forward.value:
+                forwards.append(s.cycle)
+        if int(lq.sq_check_addr_q.value) == page + 0x240 and lq.o_l0_hit.value:
+            hits.append(s.cycle)
+
+    s.before_edge = observe
+    assert await s.until_write(0x40000010) == 0x1234
+    assert [v for _, a, v in s.effects if a == 0x40000008] == [0x5A]
+    assert probes and forwards and probes[0] < forwards[0], (probes, forwards)
+    assert skips and hits == [skips[0] + 1], (skips, hits)
+    dut._log.info(
+        "Alias probe %s, forward %s, disjoint capture %s, hit %s",
+        probes,
+        forwards,
+        skips,
+        hits,
+    )
+
+
+def _build_sv39_io_order_program(
+    *,
+    warm_ddr_store_hit: bool,
+    overlap_load: bool,
+) -> list[int]:
+    """Assemble M-mode Sv39+PBMTE setup plus S-mode cached/IO store-load test."""
+    t0, t2 = 5, 7
+    s0, s1, a0, a1, a2 = 8, 9, 10, 11, 12
+    prologue = _sv39_prologue()
     body = [
         enc_lui(a0, 0x200),  # VA 0x0020_0000 -> PA 0x0002_0000 (PBMT=IO)
         enc_lui(a1, 0x201),

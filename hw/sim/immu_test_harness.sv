@@ -26,7 +26,8 @@
 module immu_test_harness #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned NUM_ENTRIES = 16,
-    parameter int unsigned PA_VALID_COPIES = riscv_pkg::FetchPaHoldCopies
+    parameter int unsigned PA_VALID_COPIES = riscv_pkg::FetchPaHoldCopies,
+    parameter int unsigned FETCH_PAGE_KEYS = 2
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -120,7 +121,8 @@ module immu_test_harness #(
   immu #(
       .XLEN(XLEN),
       .NUM_ENTRIES(NUM_ENTRIES),
-      .PA_VALID_COPIES(PA_VALID_COPIES)
+      .PA_VALID_COPIES(PA_VALID_COPIES),
+      .FETCH_PAGE_KEYS(FETCH_PAGE_KEYS)
   ) u_immu (
       .i_clk(i_clk),
       .i_rst(i_rst),

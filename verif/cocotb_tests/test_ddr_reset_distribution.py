@@ -53,17 +53,22 @@ async def ddr_reset_release(dut: Any) -> None:
     dut.i_clk.value = 0
     await Timer(1, unit="ns")
 
-    for release_edges in (2, 3, 4, 5, 6, 7):
+    def isolated() -> None:
+        for pin in ("awvalid", "wvalid", "arvalid", "bready", "rready"):
+            assert not getattr(dut, "o_ddr_axi_" + pin).value, pin
+
+    # Model the Q values after each edge. A repeated pulse restarts the
+    # asynchronous mask without resetting either clock-only sampler.
+    pipe = [0, 0, 0]
+    for release_edges in (11, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11):
         cpu_reset_before = int(platform.cpu.i_rst.value)
         dut.i_ddr_axi_rst_n.value = 0
         await Timer(1, unit="ns")
         assert int(dut.ddr_axi_reset.value)
-        assert int(platform.cpu.i_axi_rst.value)
+        assert int(platform.cpu.i_axi_rst.value) == (1 if async_cpu else pipe[2])
         expected_stopped = 1 if async_cpu else cpu_reset_before
         assert int(platform.cpu.i_rst.value) == expected_stopped
-        assert not int(dut.o_ddr_axi_awvalid.value)
-        assert not int(dut.o_ddr_axi_wvalid.value)
-        assert not int(dut.o_ddr_axi_arvalid.value)
+        isolated()
         dut.i_ddr_axi_rst_n.value = 1
         await Timer(35, unit="ns")
         assert int(dut.ddr_axi_reset.value)
@@ -71,17 +76,22 @@ async def ddr_reset_release(dut: Any) -> None:
         for edge in range(1, release_edges + 1):
             sampled_reset = int(platform.cpu.i_rst.value)
             cycles_before = int(cycles.value)
+            old_owner = int(soc.rst_core.value)
+            old_transport = pipe[2]
+            pipe = [int(edge <= 5), *pipe[:2]]
+            if edge <= (4 if async_cpu else 5) or (not async_cpu and old_transport):
+                isolated()
             dut.i_clk.value = 1
             await Timer(1, unit="ns")
-            assert int(dut.ddr_axi_reset.value) == int(edge < 4)
+            raw = int(edge < (4 if async_cpu else 5))
+            assert int(dut.ddr_axi_reset.value) == raw
             if not async_cpu:
-                assert int(soc.rst_core.value) == int(edge < 5)
-                assert int(platform.cpu.i_rst.value) == int(edge < 6)
+                assert int(platform.cpu.i_axi_rst.value) == pipe[2]
+                assert int(soc.rst_core.value) == old_transport
+                assert int(platform.cpu.i_rst.value) == (old_owner or old_transport)
                 assert int(cycles.value) == (0 if sampled_reset else cycles_before + 1)
-            if edge < 4:
-                assert not int(dut.o_ddr_axi_awvalid.value)
-                assert not int(dut.o_ddr_axi_wvalid.value)
-                assert not int(dut.o_ddr_axi_arvalid.value)
+            if raw or (not async_cpu and pipe[2]):
+                isolated()
             dut.i_clk.value = 0
             await Timer(2, unit="ns")
 

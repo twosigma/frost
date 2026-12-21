@@ -35,7 +35,8 @@ module vcu118_frost #(
     parameter bit VECTOR = 1'b0,
     // Vector register length in bits with VECTOR (build.py --vlen: 128, 256 or 512).
     parameter int unsigned VLEN = 256,
-    parameter bit VECTOR_ADVERTISE = 1'b0
+    parameter bit VECTOR_ADVERTISE = 1'b0,
+    parameter int unsigned L2_NUM_WB = 4
 ) (
     // Differential system clock SYSCLK1_300 (G31 / F31, Bank 47 in SLR1)
     input logic sysclk1_300_p,
@@ -299,6 +300,7 @@ module vcu118_frost #(
       .USE_BEHAVIORAL_DDR(USE_BEHAVIORAL_DDR),
       .L1I_CACHE_BYTES   (L1I_CACHE_BYTES),
       .L2_CACHE_BYTES    (L2_CACHE_BYTES),
+      .L2_NUM_WB         (L2_NUM_WB),
       .PERF_COUNTERS     (PERF_COUNTERS),
       .MISALIGNED_HW     (MISALIGNED_HW && (ENABLE_CACHED_TIER != 0)),
       .VECTOR            (VECTOR),
@@ -346,6 +348,7 @@ module vcu118_frost #(
       .i_ddr_axi_rlast  (ddr_axi_rlast),
 
       // No CPU-visible ECC telemetry.
+      .o_ecc_consumer_rst (),
       .i_ecc_present      (1'b0),
       .i_ecc_poll         (1'b0),
       .i_ecc_ce_valid     (1'b0),

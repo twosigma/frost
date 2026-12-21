@@ -1,0 +1,17 @@
+{
+  "local-x3-nic-gty-supervisor": {
+    "description": "Pinned image, one task per container. Elapsed seconds include container and runner startup. Peak bytes are cgroup memory.peak at exit.",
+    "task_wall_seconds": {
+      "x3_nic_gty_supervisor_prove": 6.996,
+      "x3_nic_gty_supervisor_cover": 7.465,
+      "vcu118_nic_gty_supervisor_prove": 6.601,
+      "vcu118_nic_gty_supervisor_cover": 7.786
+    },
+    "task_memory_peak_bytes": {
+      "x3_nic_gty_supervisor_prove": 278786048,
+      "x3_nic_gty_supervisor_cover": 278872064,
+      "vcu118_nic_gty_supervisor_prove": 278708224,
+      "vcu118_nic_gty_supervisor_cover": 278798336
+    }
+  }
+}

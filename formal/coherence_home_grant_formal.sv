@@ -52,6 +52,7 @@ module coherence_home_grant_formal #(
 );
   `FROST_COHERENCE_TYPES(32)
   coherence_home #(
+      .NUM_WB(2),
       .COMPLETIONS(3),
       .RESULTS(2),
       .FILLS(FILLS),

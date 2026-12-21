@@ -111,6 +111,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("decode_targets", "prove"): 90,
     ("decode_targets", "cover"): 90,
     ("if_direction_payload", "cover"): 90,
+    ("x3_ecc_consumer", "prove"): 120,
+    ("x3_ecc_consumer", "cover"): 120,
+    ("soc_fabric_reset", "prove"): 120,
+    ("soc_fabric_reset", "cover"): 120,
+    ("eth10g_stop_fault", "prove"): 360,
+    ("eth10g_stop_fault", "cover"): 180,
+    ("nic_rx_progress", "prove"): 180,
+    ("nic_rx_progress", "cover"): 180,
     ("x3_nic_gty_supervisor", "prove"): 120,
     ("x3_nic_gty_supervisor", "cover"): 120,
     ("vcu118_nic_gty_supervisor", "prove"): 120,
@@ -653,7 +661,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_prefetch_cover"): 1200,
     ("coherence_home", "coh_home_dispatch_cover"): 1800,
     ("coherence_home", "coh_home_fast_cover"): 600,
-    ("coherence_home", "coh_home_wb_prove"): 240,
+    ("coherence_home", "coh_home_wb_prove"): 900,
     ("coherence_home", "coh_home_wb_cover"): 900,
     ("coherence_home", "coh_home_victim_cover"): 180,
     ("coherence_home", "coh_home_error_cover"): 180,
@@ -1400,7 +1408,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_prefetch_agent.sby",
-        "Prefetch identities, held requests, error completion and reset at both line sizes.",
+        "Prefetch identities, vector fill budget and page bounds, held requests, error completion and reset at both line sizes.",
         tasks=(
             "pf_agent64_prove",
             "pf_agent32_prove",
@@ -2799,7 +2807,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_sq_exclusion.sby",
-        "Live SQ dependencies and aligned load beat exclusion across slot reuse",
+        "Live SQ dependencies and byte disjointness across Sv39 aliases and slot reuse",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -3057,7 +3065,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_vmu.sby",
-        "Vector sector order, identity conservation and stalled preparation registers",
+        "Vector sector order, free ID selection, identity conservation and stalled preparation registers",
         tasks=("bmc", "misaligned_bmc", "cover", "cover_bmc"),
     ),
     FormalTarget(
@@ -3989,7 +3997,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "immu_page_offset.sby",
-        "Instruction translation preserves page offsets and visible outputs",
+        "Both fetch keys preserve page offsets, context, fault verdicts and crossing windows",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
@@ -4017,6 +4025,13 @@ FORMAL_TARGETS = [
         "Bare instruction-fetch addresses and PMA faults match the reference across "
         "datapath widths",
         tasks=("bmc", "bmc_1g", "bmc_64g", "bmc_128g", "bmc_xlen32", "bmc_xlen72"),
+    ),
+    FormalTarget(
+        "fetch_owner_hold.sby",
+        "An owed single-provider fetch window keeps its registered owner and "
+        "retires on that owner's reply within a bounded wait; launch keeps the "
+        "live-owner check and a split owner never bypasses it",
+        tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
         "pc_tage_events.sby",
@@ -4337,13 +4352,33 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
+        "x3_ecc_consumer.sby",
+        "ECC poll conservation across consumer resets, maintenance and AXI-Lite errors.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "soc_fabric_reset.sby",
+        "Immediate DDR pin isolation and sampled transport reset across clock stops.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "eth10g_stop_fault.sby",
+        "Stopped RX clock, fresh startup replies, fault priority and enabled idle recovery.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "nic_rx_progress.sby",
+        "Independent MAC progress, acknowledged PAUSE restart, timer clearing and delivery.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "x3_nic_gty_supervisor.sby",
-        "X3 GTY retry escalation, reset priority, loopback recovery and signal permission.",
+        "X3 GTY retry cancellation, PLL lock, reset priority, loopback and signal permission.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
         "vcu118_nic_gty_supervisor.sby",
-        "VCU118 GTY retry escalation, reset priority, loopback recovery and signal permission.",
+        "VCU118 GTY retry cancellation, PLL lock, reset priority, loopback and signal permission.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -7097,7 +7132,7 @@ SBY_TASKS = [
     ),
     (
         "coh_home_wb_prove",
-        "Detached victim ownership through B and forwarded sector bytes.",
+        "Four write-back owners, prefetch headroom and forwarded sector bytes.",
     ),
     ("coh_home_victim_cover", "Victim allocation, delayed B, and blocked refetch."),
     ("coh_home_error_cover", "Failed B preserves dirty victim ownership."),
@@ -8750,7 +8785,7 @@ SBY_TASKS = [
     (
         "bmc_core_config_queue",
         "Queue assertions in the 8-entry core load queue, "
-        "including SQ exclusion at capture.",
+        "including SQ exclusion of a watched byte at capture.",
     ),
     (
         "bmc_free_pressure",
@@ -8934,7 +8969,7 @@ SBY_TASKS = [
     ),
     (
         "coh_home_wb_cover",
-        "Reachability of coherence home writeback queue scenarios.",
+        "Four pending writes, prefetch allocation at two and throttling at three.",
     ),
     (
         "coh_ingress_cover",
@@ -11416,6 +11451,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "dmmu_ppn_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
         "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
+        "fetch_owner_hold": ["bmc", "prove", "cover"],
         "predictor_fetch_contract": [
             "prove_buffer_source",
             "prove_queue_sideband",
@@ -11434,6 +11470,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "issue_lane_tag_bit": ["prove", "cover"],
         "decode_targets": ["prove", "cover"],
         "if_direction_payload": ["bmc", "prove", "cover"],
+        "x3_ecc_consumer": ["prove", "cover"],
+        "soc_fabric_reset": ["prove", "cover"],
+        "eth10g_stop_fault": ["prove", "cover"],
+        "nic_rx_progress": ["prove", "cover"],
         "x3_nic_gty_supervisor": ["prove", "cover"],
         "vcu118_nic_gty_supervisor": ["prove", "cover"],
         "cache_walk_order": ["prove", "cover"],
@@ -11749,6 +11789,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for pair in (
         "nic_tx_beat_merge",
         "nic_reset_split_equiv",
+        "x3_ecc_consumer",
+        "soc_fabric_reset",
+        "eth10g_stop_fault",
+        "nic_rx_progress",
         "x3_nic_gty_supervisor",
         "vcu118_nic_gty_supervisor",
         "nic_tx_hold",
@@ -11776,6 +11820,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for task in required["sdp_dist_ram"]:
         assert any(
             node.endswith(f"[sdp_dist_ram_{task}]")
+            for node in selected_by_shard["Other tasks"]
+        ), task
+    for task in required["fetch_owner_hold"]:
+        assert any(
+            node.endswith(f"[fetch_owner_hold_{task}]")
             for node in selected_by_shard["Other tasks"]
         ), task
     for task in required["lq_units"]:
@@ -12957,12 +13006,12 @@ HOME_TWIN_GATE_READS = (
 )
 HOME_TWIN_SMALL_PARAMS = (
     "chparam -set CACHE_BYTES 128 -set WAYS 1 -set ULTRA 0 -set COMPLETIONS 2 "
-    "-set RESULTS 2 -set FILLS 2 -set PREFETCH_SLOTS 0 coherence_home"
+    "-set RESULTS 2 -set FILLS 2 -set PREFETCH_SLOTS 0 -set NUM_WB 2 coherence_home"
 )
 HOME_TWIN_FOUR_PARAMS = (
     "chparam -set CACHE_BYTES 1024 -set WAYS 4 -set ULTRA 1 -set COMPLETIONS 4 "
     "-set RESULTS 3 -set FILLS 3 -set PREFETCH_RESERVE 1 -set PREFETCH_SLOTS 0 "
-    "coherence_home"
+    "-set NUM_WB 2 coherence_home"
 )
 L1D_TWIN_GOLD_READS = (
     "read -sv -D SYNTHESIS cache_perf_pkg.sv coherence_pkg.sv",
@@ -13222,10 +13271,10 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv immu.sv",
         ),
-        registers=118,
+        registers=124,
         clock="i_clk",
-        gold_only_free=1408,
-        gate_only_free=1408,
+        gold_only_free=1410,
+        gate_only_free=1410,
     ),
     ("immu_twin", "immu_twin_hold"): TwinComparison(
         primitive_points=12,
@@ -13240,10 +13289,10 @@ TWIN_COMPARISONS = {
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv immu.sv",
             "chparam -set PA_VALID_COPIES 4 -set PA_COPY_HOLD 1 immu",
         ),
-        registers=118,
+        registers=124,
         clock="i_clk",
-        gold_only_free=1408,
-        gate_only_free=1408,
+        gold_only_free=1410,
+        gate_only_free=1410,
     ),
     ("coherence_home_engine_twin", "home_engine_twin32"): TwinComparison(
         primitive_points=1,
@@ -14327,6 +14376,22 @@ def test_sdp_dist_ram_geometries() -> None:
             f"-GADDR_WIDTH={addr}",
             f"-GDATA_WIDTH={data}",
         ]
+
+
+def test_home_writeback_geometry() -> None:
+    """Keep the four-way ownership proof and its driven reachability checks together."""
+    sby = Path(__file__).resolve().parents[1] / FORMAL_DIR / "coherence_home.sby"
+    source = sby_config.source(sby)
+    for task in ("coh_home_wb_prove", "coh_home_wb_cover"):
+        script = [" ".join(cmd) for cmd in source.task(task).commands(sby.parent)]
+        assert "select -assert-count 107 t:$check r:FLAVOR=assert %i" in script
+        if task == "coh_home_wb_prove":
+            assert any("-set WAYS 4 -set NUM_WB 4" in cmd for cmd in script)
+            assert "prep -flatten -top coherence_home" in script
+        else:
+            assert "chparam -set WB4 1 coherence_home_harness" in script
+            assert "prep -flatten -top coherence_home_harness" in script
+            assert "select -assert-count 7 t:$check r:FLAVOR=cover %i" in script
 
 
 def test_home_control_ultra_fast_d_bmc_parameters() -> None:
@@ -18080,7 +18145,7 @@ def test_home_twin_snapshot_budget() -> None:
             geometry = (
                 "chparam -set CACHE_BYTES 1024 -set WAYS 4 -set ULTRA 1 "
                 "-set COMPLETIONS 4 -set RESULTS 3 -set FILLS 3 "
-                "-set PREFETCH_RESERVE 1 -set PREFETCH_SLOTS 0 coherence_home"
+                "-set PREFETCH_RESERVE 1 -set PREFETCH_SLOTS 0 -set NUM_WB 2 coherence_home"
             )
             assert script.count(geometry) == 2
 

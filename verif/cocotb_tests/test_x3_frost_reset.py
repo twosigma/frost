@@ -131,7 +131,7 @@ async def _rejoin(dut: Any, form: str, phase: int, booted: bool) -> None:
     b = X3Board(dut)
     if booted:
         await b.boot()
-        # Polling starts at DONE, before the CPU hold expires. Stall the
+        # Polling starts when the consumer leaves reset. Stall the
         # next STATUS before setting up the independent loader write.
         b.stall.add("R")
         await b.loader_write("JAW")
@@ -214,6 +214,12 @@ async def _stall(b: X3Board, channel: str) -> None:
     else:
         await b.boot()
         await b.loader_write(channel)
+        # Start the isolated loader stall check in a fresh inter-poll gap.
+        for _ in range(2 * POLL):
+            await b.tick()
+            if b.polls == 2:
+                break
+        assert b.polls == 2
     await b.align(0)
     assert b.sample().valid == (channel,)
     ready = (

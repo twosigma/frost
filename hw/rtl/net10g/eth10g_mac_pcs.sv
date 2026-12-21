@@ -18,8 +18,9 @@
 // TX and RX clocks are independent, nominally 161.1328125 MHz. AXIS TX is
 // synchronous to i_tx_clk and AXIS RX to i_rx_clk. Packet data never crosses
 // clocks here. Registered RX fault levels cross to TX. A startup handshake
-// qualifies them after each TX reset. All crossings use cdc_sync.
+// qualifies them after each TX reset or RX stop. All crossings use cdc_sync.
 module eth10g_mac_pcs #(
+    parameter bit EXTERNAL_RX_WATCH = 1'b0,
     parameter int MAX_FRAME_BYTES = 9216,
     parameter int unsigned BER_WINDOW_CYCLES = 20142
 ) (
@@ -27,6 +28,9 @@ module eth10g_mac_pcs #(
     input logic i_tx_rst,
     input logic i_rx_clk,
     input logic i_rx_rst,
+    // TX-domain outputs of the NIC recovery controller when integrated.
+    input logic i_rx_down_tx,
+    input logic i_rx_progress_tx,
     // TX clock domain. Tie both low without an external PAUSE controller.
     input logic i_paused,
     input logic i_tx_pause,
@@ -82,46 +86,33 @@ module eth10g_mac_pcs #(
   assign o_rx_xgmii_valid = rx_enable;
   logic [65:0] tx_block, rx_block;
   logic tx_block_valid, tx_block_ready, rx_block_valid, rx_slip;
-  // Register RX fault levels before synchronization. TX resets to local fault.
-  logic rx_local_fault_q, rx_remote_fault_q, local_fault_s, tx_local_fault, tx_remote_fault;
-  always_ff @(posedge i_rx_clk) begin
-    rx_local_fault_q  <= o_rx_local_fault;
-    rx_remote_fault_q <= o_rx_remote_fault;
+  logic tx_local_fault, tx_remote_fault, down, progress;
+  if (EXTERNAL_RX_WATCH) begin : gen_external_watch
+    assign down = i_rx_down_tx;
+    assign progress = i_rx_progress_tx;
+  end else begin : gen_internal_watch
+    logic live;
+    eth10g_clock_watch u_watch_rx_tx (
+        .i_clk(i_tx_clk),
+        .i_rst(i_tx_rst),
+        .i_observed_clk(i_rx_clk),
+        .o_live(live),
+        .o_progress(progress)
+    );
+    assign down = !live;
   end
-  cdc_sync #(
-      .WIDTH(2),
-      .RESET_VALUE(2'b01)
-  ) fault_sync (
-      .i_clk  (i_tx_clk),
-      .i_rst  (i_tx_rst),
-      .i_async({rx_remote_fault_q, rx_local_fault_q}),
-      .o_sync ({tx_remote_fault, local_fault_s})
+  eth10g_rx_recovery u_recovery (
+      .i_tx_clk(i_tx_clk),
+      .i_tx_rst(i_tx_rst),
+      .i_rx_clk(i_rx_clk),
+      .i_rx_rst(i_rx_rst),
+      .i_down(down),
+      .i_progress(progress),
+      .i_local_fault(o_rx_local_fault),
+      .i_remote_fault(o_rx_remote_fault),
+      .o_local_fault(tx_local_fault),
+      .o_remote_fault(tx_remote_fault)
   );
-  // Require a low then a high from RX. Reset the return synchronizer
-  // high so its reset value cannot count as the low. Neither a cold 0
-  // nor a 1 left over from an earlier run can qualify a stopped RX clock.
-  logic tx_request_q, rx_reply, tx_reply;
-  always_ff @(posedge i_tx_clk) begin
-    if (i_tx_rst) tx_request_q <= 1'b0;
-    else if (!tx_reply) tx_request_q <= 1'b1;
-  end
-  cdc_sync startup_request (
-      .i_clk  (i_rx_clk),
-      .i_rst  (i_rx_rst),
-      .i_async(tx_request_q),
-      .o_sync (rx_reply)
-  );
-  // Give a fault sampled on the replying RX edge a head start into TX.
-  cdc_sync #(
-      .STAGES(3),
-      .RESET_VALUE(1'b1)
-  ) startup_reply (
-      .i_clk  (i_tx_clk),
-      .i_rst  (i_tx_rst),
-      .i_async(rx_reply),
-      .o_sync (tx_reply)
-  );
-  assign tx_local_fault = local_fault_s || !tx_request_q || !tx_reply;
 
   // Let MAC frames finish internally during a fault. The mux truncates a
   // frame on the wire, as RS fault signaling requires; it never pauses one.
