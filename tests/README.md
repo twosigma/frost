@@ -2873,6 +2873,9 @@ permissions, atomic-access faults and superpage offsets.
 Warm-buffer checks cover one-cycle load/store/SC/LR/AMO routing, successive
 tags and payloads, LQ look-ahead, permission changes, invalidation and remapping.
 A partial flush overlaps a killed S1 resolution with an older bypass.
+A refusal read for a flushed operation leaves a later load or store on the
+same page waiting for its own walk, and a clean leaf read for it resolves
+that operation.
 `ptw_leaf_change` builds `cpu_top` with `PTW` and small L1/L2 caches and checks
 Sv39 wrong-path page walks whose leaf PTE is overwritten by `sd` and
 invalidated by a targeted `sfence.vma va, asid` before an architectural
@@ -6761,7 +6764,7 @@ all of them.
 | `lq_l0_cache` | `cover_amo_invalidation_overrides_fill` | AMO invalidation and a response fill target the same dword |
 | `lq_l0_cache` | `cover_store_update_displaces_fill` | A store update takes the RAM port from a response fill at another index |
 | `dmmu` | `cover_tlb_hit_with_walk_response` | A DTLB hit resolves an operation while a matching walker response arrives |
-| `dmmu` | `cover_stale_walk_fault_with_live_op` | A walker fault arrives while a live operation holds a different VPN |
+| `dmmu` | `cover_stale_walk_fault_with_live_op` | A walker fault arrives while a live operation holds a different VPN, or the same VPN before its own request is accepted |
 | `dmmu` | `cover_flush_on_walk_response` | Recovery kills the operation on its matching walker-response edge |
 | `ptw` | `cover_discard_on_read_accept` | A PTE read is accepted on the edge that discards its walk |
 | `ptw` | `cover_discard_on_read_response` | A PTE read response arrives on the edge that discards its walk |

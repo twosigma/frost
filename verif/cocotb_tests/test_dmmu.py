@@ -539,6 +539,9 @@ async def test_no_alias_refusal_checks_live_page_permissions(dut: Any) -> None:
             _issue(dut, op)
             await _cycle(dut)
             dut.i_iss_valid.value = 0
+            # The walker accepts the request on this edge and answers after it.
+            assert int(dut.o_walk_req_valid.value)
+            await _cycle(dut)
             _response(dut, response)
             await _cycle(dut)
             _check(dut, op, response)
@@ -788,6 +791,100 @@ async def test_killed_walk_fault_does_not_resolve_replacement(dut: Any) -> None:
         _response(dut, leaf)
         await _cycle(dut)
         _check(dut, current, leaf)
+
+
+async def _replace_walking_op(dut: Any, old: Op, current: Op, full: bool) -> None:
+    """Flush old after its walk is accepted, then hold current in S1.
+
+    The walker stays busy with old's walk, so current's own request waits.
+    """
+    await _clear(dut)
+    dut.i_walk_req_ready.value = 1
+    _issue(dut, old)
+    await _cycle(dut)
+    dut.i_iss_valid.value = 0
+    assert int(dut.o_walk_req_valid.value)
+    await _cycle(dut)
+    dut.i_walk_req_ready.value = 0
+    dut.i_flush_tag.value = 2
+    dut.i_flush_en.value = int(not full)
+    dut.i_flush_all.value = int(full)
+    await _cycle(dut)
+    dut.i_flush_en.value = 0
+    dut.i_flush_all.value = 0
+    _issue(dut, current)
+    await _cycle(dut)
+    dut.i_iss_valid.value = 0
+    assert not int(dut.o_iss_out_valid.value)
+    assert int(dut.o_walk_req_valid.value), "replacement did not ask for its own walk"
+
+
+@cocotb.test()
+async def test_killed_walk_refusal_does_not_fault_same_page(dut: Any) -> None:
+    """A refusal read for a flushed op never faults a later op on the same page.
+
+    A store between the two may have made the PTE valid. The later op keeps
+    asking, and only the answer to its own walk, clean or refused, resolves it.
+    """
+    await _setup(dut)
+    old = Op(tag=6)
+    vpn = old.va >> 12
+    load = Op(tag=6, va=old.va + 8)
+    store = replace(load, needs_sq=1, store=1)
+    # A walker refusal, and a no-alias NC leaf whose permissions are checked here.
+    stale_answers = (
+        Leaf(vpn=vpn, fault=PAGE),
+        Leaf(vpn=vpn, fault=ACCESS),
+        Leaf(vpn=vpn, fault=ACCESS, pbmt=1),
+    )
+    for full in (False, True):
+        for current in (load, store):
+            for stale in stale_answers:
+                for own_fault in (NONE, PAGE, ACCESS):
+                    await _replace_walking_op(dut, old, current, full)
+                    _response(dut, stale)
+                    await Timer(1, unit="ns")
+                    still_asking = int(dut.o_walk_req_valid.value)
+                    await _cycle(dut)
+                    dut.i_walk_resp_valid.value = 0
+                    assert not int(dut.o_iss_out_valid.value), (
+                        f"stale refusal resolved tag {current.tag} with fault "
+                        f"{int(dut.o_iss_out_fault.value)}; {full=}, {stale=}"
+                    )
+                    assert still_asking, "stale refusal withdrew the request"
+                    dut.i_walk_req_ready.value = 1
+                    await Timer(1, unit="ns")
+                    assert int(dut.o_walk_req_valid.value)
+                    assert int(dut.o_walk_vpn.value) == vpn
+                    await _cycle(dut)
+                    assert not int(dut.o_walk_req_valid.value), "request repeated"
+                    assert not int(dut.o_iss_out_valid.value)
+                    own = Leaf(vpn=vpn, ppn=0x80020, fault=own_fault)
+                    _response(dut, own)
+                    await _cycle(dut)
+                    dut.i_walk_resp_valid.value = 0
+                    _check(dut, current, own)
+                    await _cycle(dut)
+                    assert not int(dut.o_iss_out_valid.value), "op completed twice"
+
+
+@cocotb.test()
+async def test_killed_walk_leaf_resolves_same_page(dut: Any) -> None:
+    """A clean leaf read for a flushed op resolves a later op on the same page."""
+    await _setup(dut)
+    old = Op(tag=6)
+    current = Op(tag=6, va=old.va + 8)
+    leaf = Leaf(vpn=old.va >> 12, ppn=0x80020)
+    for full in (False, True):
+        await _replace_walking_op(dut, old, current, full)
+        _response(dut, leaf)
+        await Timer(1, unit="ns")
+        assert not int(dut.o_walk_req_valid.value), "resolved op asked walker"
+        await _cycle(dut)
+        dut.i_walk_resp_valid.value = 0
+        _check(dut, current, leaf)
+        await _cycle(dut)
+        assert not int(dut.o_iss_out_valid.value), "op completed twice"
 
 
 @cocotb.test()

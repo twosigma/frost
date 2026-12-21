@@ -904,10 +904,9 @@ go to a 32-entry fully associative superpage side array beside it
 level-masked in the same cycle as the block RAM ways, and PPNs and permissions
 in distributed RAM, read in the same compare cycle, so a superpage hit has the
 same latency as a 4 KiB hit for any page of its region. Neither array holds
-negative
-entries, so a PTE that changes from invalid to valid is seen without
-SFENCE.VMA (Svvptc). SUM and MXR stay out of the entries, so toggling them
-needs no flush. `cpu_ooo` takes `L2TLB_SETS` (0 removes both arrays; any
+negative entries, so the next walk sees a PTE that changed from invalid to
+valid without SFENCE.VMA (Svvptc). SUM and MXR stay out of the entries, so
+toggling them needs no flush. `cpu_ooo` takes `L2TLB_SETS` (0 removes both arrays; any
 other value must be a power of two, as must the way count).
 
 ### Address-space IDs and SFENCE.VMA
@@ -1034,7 +1033,12 @@ of a 1 GiB region). A walk looks both up in one registered cycle and starts
 at level 0 or level 1 on a hit, so it makes one or two dependent line reads
 instead of three. Only a valid non-leaf PTE that a walk descends through fills
 it; an invalid or faulting PTE never does (Svvptc), and the walk invalidate
-empties it. The cache is on the miss path only. The instruction MMU expires
+empties it. The cache is on the miss path only. The data MMU stores no
+refusals, and an operation takes one only from a walk it requested itself
+(`s1_walk_asked_q`). A refusal read for a flushed operation leaves a later
+operation on the same page in `S1`, still asking for its own walk, because a
+store between the two may have made the PTE valid. A clean leaf read for the
+flushed operation does resolve the later one. The instruction MMU expires
 its fault memo and completed registered refusals every 64 clocks, so wrong-path faults
 cannot retain invalid PTEs indefinitely. Full flushes drop verdicts even
 when a response arrives on the flush edge. A clean retarget captured exactly
