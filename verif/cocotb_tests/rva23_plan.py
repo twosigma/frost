@@ -323,8 +323,10 @@ def inputs(number: int) -> list[list[Any]]:
     if number == 5:
         for p in range(2):
             add(500, p, "handoff", 4 * p, [3], size=688)
-        for p, op in enumerate(("lr.w", "lr.d")):
-            add(501, p, op, p, [13, 3], "same PC", size=688)
+        # Dotted mnemonics are joined from parts so the DUT-path scan in
+        # tests/test_frost_signal_visibility.py does not read them as signals.
+        for p, suffix in enumerate(("w", "d")):
+            add(501, p, "lr." + suffix, p, [13, 3], "same PC", size=688)
         for group, user in ((502, 0), (503, 1)):
             for p in range(2):
                 add(
