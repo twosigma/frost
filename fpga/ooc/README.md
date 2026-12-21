@@ -143,8 +143,11 @@ include the Tcl stack. Use fresh stages for every attempt.
 
 Before either action the eight settings lines are format 2, ID, top,
 split, dual, POR, divisor and reset-hold capability. All flags, sources
-and projections must agree with the typed case. Discovery writes the
-shell XDC once. All data ports have explicit zero minimum and maximum
+and projections must agree with the typed case. Discovery promotes only
+exact bracketed message IDs (`[Synth 8-11241]`, `[Synth 8-6901]`,
+`[Synth 8-605]`, and `[Synth 8-324]`) to errors so longer IDs such as
+`[Synth 8-6057]` or `[Synth 8-3240]` keep their default severity. Discovery
+writes the shell XDC once. All data ports have explicit zero minimum and maximum
 delays. Packed structs cross the shell boundary as flat `$bits` vectors,
 including their sample registers. The connection to each typed input and
 the assignment from each typed output preserve packed bit order. This

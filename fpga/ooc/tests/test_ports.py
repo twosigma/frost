@@ -534,3 +534,47 @@ foreach bad [list $first "$first\n$first" "$first\n[string map {MET VIOLATED} $s
 check "$first\n$second"
 """,
     )
+
+
+def test_msg_config_exact_ids(tmp_path):
+    """Promote only exact bracketed Synth message IDs so longer IDs stay unchanged."""
+    output = run_tcl(
+        tmp_path,
+        r"""
+proc validate_case_projection {fields approval} {
+    return {action discover h 4 top h4_cache split 0 dual 0 por 0 div 2 has_reset_hold 0}
+}
+proc rows {path} {return {2 4 h4_cache 0 0 0 2 0}}
+proc version {args} {
+    if {$args eq "-short"} {return "2025.2"}
+    return "Vivado v2025.2 (64-bit)\nSW Build 6299465"
+}
+proc set_param {args} {}
+proc source {args} {}
+proc set_msg_config {args} {
+    if {[llength $args] != 4 || [lindex $args 0] ne "-id" ||
+        [lindex $args 2] ne "-new_severity" || [lindex $args 3] ne "ERROR"} {
+        error "unexpected set_msg_config args: $args"
+    }
+    set pat [lindex $args 1]
+    foreach other {[Synth 8-6057] [Synth 8-3240] [Synth 8-3249]} {
+        if {[string first $pat $other] != -1} {
+            error "message ID $pat matches $other"
+        }
+    }
+    lappend ::msg_ids $pat
+}
+proc create_project {args} {error reached_create_project}
+set msg_ids {}
+if {![catch {main [string repeat 0 64]} reason] || $reason ne "reached_create_project"} {
+    error "unexpected stop: $reason"
+}
+puts [join $msg_ids \n]
+""",
+    )
+    assert output.splitlines() == [
+        "[Synth 8-11241]",
+        "[Synth 8-6901]",
+        "[Synth 8-605]",
+        "[Synth 8-324]",
+    ]
