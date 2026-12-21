@@ -78,8 +78,10 @@ Both templates repeat wiring and parameter values that `frost_hart` and
 `cpu_ooo` state inline. `lint` and `plan` check these against the sources and
 stop with `differs from its source` until the template is updated. The
 sources' conditionals are read as the view's synthesis reads them, with
-`SYNTHESIS` and the view's defines set. A conditional on a macro that a
-header defines is refused.
+`SYNTHESIS` and the view's defines set. The check refuses a conditional on a
+macro that a header defines, a macro name that is not a simple identifier,
+text after a conditional directive or `undef` on its line, and an `else` or
+`elsif` after a conditional's `else`.
 
 * h8: the fetch selection block and assignments in `frost_hart`, its two
   provider instances, the signals `frost_hart` and `cpu_ooo` wire to

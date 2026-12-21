@@ -420,15 +420,17 @@ def test_focused_wiring_follows_sources(tmp_path, h, name, old, new):
         mf.glue(tmp_path, c, view, defines)
 
 
+GUARDED_HEADER = "hw/rtl/lib/cache/coherence_types.svh"
+
+
 def copy_guarded_sources(root, h):
     """Copy the sources and header that the drift check reads, and pass it once."""
     f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
     c = Case(h)
     text, _, _, defines, _ = mf.render(c, f, modules)
     view = mf.preprocess(text, defines)
-    header = "hw/rtl/lib/cache/coherence_types.svh"
     sources = (mf.HART, mf.CPU, mf.FROST, mf.PLATFORM, mf.CPU_TOP, mf.HART_CACHE)
-    for source in (*sources, header):
+    for source in (*sources, GUARDED_HEADER):
         path = root / source
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text((ROOT / source).read_text())
@@ -473,6 +475,62 @@ OVERRIDE = ".MISSES(L1D_MISSES),"
         (f"`ifndef FROST_COHERENCE_TYPES_SVH\n{OVERRIDE}\n`endif", "unsupported"),
         (f"`ifdef (SYNTHESIS)\n{OVERRIDE}\n`endif", "unsupported"),
         (f"`ifdef SYNTHESIS\n{OVERRIDE}", "unterminated"),
+        # A macro's name is its whole identifier.
+        (f"`ifndef SYNTHESIS$OTHER\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif", "differs"),
+        (f"`ifdef SYNTHESIS$OTHER\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif", None),
+        (
+            "`ifdef FORMAL\n.MISSES(1),\n"
+            f"`elsif SYNTHESIS$OTHER\n{OVERRIDE}\n`else\n.MISSES(2),\n`endif",
+            "differs",
+        ),
+        (f"`define SYNTHESIS$OTHER\n`ifdef SYNTHESIS$OTHER\n{OVERRIDE}\n`endif", None),
+        (f"`define LOCAL$SWITCH\n`ifdef LOCAL\n{OVERRIDE}\n`endif", "differs"),
+        (
+            "`undef SYNTHESIS$OTHER\n"
+            f"`ifndef SYNTHESIS\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif",
+            None,
+        ),
+        # A name that is not a simple identifier, or more on the line.
+        (f"`ifdef SYNTHESIS;\n{OVERRIDE}\n`endif", "unsupported"),
+        (f"`ifdef SYNTHESIS OTHER\n{OVERRIDE}\n`endif", "unsupported"),
+        (
+            f"`ifndef SYNTHESIS/**/OTHER\n{OVERRIDE}\n`else\n.MISSES(1),\n`endif",
+            "unsupported",
+        ),
+        (f"`ifndef \\SYNTHESIS\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif", "unsupported"),
+        (f"`undef \\SYNTHESIS\n{OVERRIDE}", "unsupported"),
+        (f"`define \\SYNTHESIS\n{OVERRIDE}", "unsupported"),
+        (f"`define SPARE.x\n{OVERRIDE}", "unsupported"),
+        (f"`ifdef SYNTHESIS\n{OVERRIDE}\n`else.x\n`endif", "unsupported"),
+        (f"`ifdef SYNTHESIS\n{OVERRIDE}\n`endif SYNTHESIS", "unsupported"),
+        (f"`ifdef SYNTHESIS\n{OVERRIDE}\n`endif$x", "unterminated"),
+        # A conditional has one else, with no elsif after it, read or not.
+        (
+            f"`ifdef SYNTHESIS\n{OVERRIDE}\n"
+            "`else\n.MISSES(1),\n`else\n.MISSES(2),\n`endif",
+            "else after else",
+        ),
+        (
+            f"`ifdef SYNTHESIS\n{OVERRIDE}\n"
+            "`else\n.MISSES(1),\n`elsif FORMAL\n.MISSES(2),\n`endif",
+            "elsif after else",
+        ),
+        (
+            f"{OVERRIDE}\n"
+            "`ifdef FORMAL\n`ifdef SYNTHESIS\n`else\n`else\n`endif\n`endif",
+            "else after else",
+        ),
+        (
+            f"{OVERRIDE}\n"
+            "`ifdef FORMAL\n`ifdef SYNTHESIS\n`else\n`elsif FORMAL\n`endif\n`endif",
+            "elsif after else",
+        ),
+        # Each nesting level has its own else.
+        (
+            "`ifdef FORMAL\n`else\n"
+            f"`ifdef SYNTHESIS\n{OVERRIDE}\n`else\n.MISSES(1),\n`endif\n`endif",
+            None,
+        ),
     ],
 )
 def test_focused_drift_reads_synthesis_view(tmp_path, replacement, refusal):
@@ -482,6 +540,34 @@ def test_focused_drift_reads_synthesis_view(tmp_path, replacement, refusal):
     body = path.read_text()
     assert body.count(OVERRIDE) == 1
     path.write_text(body.replace(OVERRIDE, replacement))
+    if refusal is None:
+        mf.glue(tmp_path, c, view, defines)
+        return
+    with pytest.raises(ValueError, match=refusal):
+        mf.glue(tmp_path, c, view, defines)
+
+
+@pytest.mark.parametrize(
+    "definition,condition,refusal",
+    [
+        ("`define SYNTHESIS$OTHER", "`ifdef SYNTHESIS$OTHER", "unsupported"),
+        ("`define SYNTHESIS$OTHER", "`ifdef SYNTHESIS", None),
+        # The comment parts the directive from the name.
+        ("`define/**/OTHER", "`ifndef OTHER", "unsupported"),
+        # A header whose definition cannot be read stops the view.
+        ("`define \\OTHER", "`ifndef OTHER", "unsupported"),
+        ("`define OTHER.x", "`ifndef OTHER", "unsupported"),
+    ],
+)
+def test_focused_drift_reads_header_names(tmp_path, definition, condition, refusal):
+    """A header's macro names are read whole, or the view is refused."""
+    c, view, defines = copy_guarded_sources(tmp_path, 9)
+    header = tmp_path / GUARDED_HEADER
+    header.write_text(header.read_text() + definition + "\n")
+    path = tmp_path / mf.HART_CACHE
+    body = path.read_text()
+    assert body.count(OVERRIDE) == 1
+    path.write_text(body.replace(OVERRIDE, f"{condition}\n{OVERRIDE}\n`endif"))
     if refusal is None:
         mf.glue(tmp_path, c, view, defines)
         return

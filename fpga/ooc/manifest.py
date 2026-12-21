@@ -331,9 +331,9 @@ def local(root, name):
     return path
 
 
-def bare(text):
-    """Strip comments without joining adjacent tokens."""
-    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+def bare(text, gap=""):
+    """Strip comments, putting gap where each one stood."""
+    return re.sub(r"/\*.*?\*/|//[^\n]*", gap, text, flags=re.S)
 
 
 def headers(files):
@@ -730,11 +730,36 @@ def render(c, f, modules):
     )
 
 
+# A conditional or macro directive. The identifier is whole: endif$x is a use
+# of another macro.
 DIRECTIVE = re.compile(
-    r"\x60(?:(ifdef|ifndef|elsif|define|undef)\b[ \t]*(\w*)|(else|endif)\b)"
+    r"\x60(ifdef|ifndef|elsif|define|undef|else|endif)(?![A-Za-z0-9_$])"
 )
+# The macro a directive names: a simple identifier on the same line, ended by
+# blank space, by a definition's arguments or by the end of the text.
+MACRO_NAME = re.compile(r"[ \t]+([A-Za-z_][A-Za-z0-9_$]*)(?![^\s(])", re.ASCII)
+# The rest of a line with nothing on it.
+BLANK = re.compile(r"[ \t\r\f\v]*$", re.M)
 # What follows a macro's name: the rest of its line and any continued lines.
 MACRO_BODY = re.compile(r"(?:[^\n\\]|\\[\s\S])*")
+
+
+def directive(text, found):
+    """Return the macro a directive names, if it takes one, and where it ends.
+
+    A name read short could select another branch, so it must be a whole simple
+    identifier. Only a definition's arguments and body may follow on the line.
+    """
+    command, end, name = found[1], found.end(), None
+    refusal = f"unsupported {text[found.start() :].partition(chr(10))[0].rstrip()}"
+    if command not in ("else", "endif"):
+        operand = MACRO_NAME.match(text, end)
+        require(operand, refusal)
+        name, end = operand[1], operand.end()
+    if command == "define":
+        return name, MACRO_BODY.match(text, end).end()
+    require(BLANK.match(text, end), refusal)
+    return name, end
 
 
 def synthesis_view(text, defines, hidden=()):
@@ -742,9 +767,12 @@ def synthesis_view(text, defines, hidden=()):
 
     SYNTHESIS, the view's defines and the source's own defines select the
     branches. Headers are not read, so a conditional on a name in hidden, the
-    macros that headers define, is refused, as is one without a single name.
+    macros that headers define, is refused. So are a directive that directive()
+    cannot read and an else or elsif after a conditional's else.
     """
     macros = {"SYNTHESIS", *(item.split("=", 1)[0] for item in defines)}
+    # A frame per open conditional: whether the text around it is read, whether
+    # one of its arms has been taken and whether its else has been seen.
     output, frames, position, live = [], [], 0, True
     for found in DIRECTIVE.finditer(text):
         if found.start() < position:
@@ -752,28 +780,27 @@ def synthesis_view(text, defines, hidden=()):
         if live:
             output.append(text[position : found.start()])
         output.append(" ")
-        position = found.end()
-        command, name = found[1] or found[3], found[2]
-        if command == "define":
-            position = MACRO_BODY.match(text, position).end()
+        command = found[1]
+        name, position = directive(text, found)
         if command in ("define", "undef"):
             if live:
                 (macros.add if command == "define" else macros.discard)(name)
             continue
         if command in ("ifdef", "ifndef", "elsif"):
-            require(name and name not in hidden, f"unsupported {found[0]}")
+            require(name not in hidden, f"unsupported `{command} {name}")
         if command in ("ifdef", "ifndef"):
-            frames.append([live, (name in macros) == (command == "ifdef")])
+            frames.append([live, (name in macros) == (command == "ifdef"), False])
             live = live and frames[-1][1]
             continue
         require(frames, f"unmatched {command}")
-        outer, taken = frames[-1]
+        outer, taken, else_seen = frames[-1]
         if command == "endif":
             frames.pop()
             live = outer
         else:
+            require(not else_seen, f"{command} after else")
             chosen = not taken and (command == "else" or name in macros)
-            frames[-1][1] = taken or chosen
+            frames[-1] = [outer, taken or chosen, command == "else"]
             live = outer and chosen
     require(not frames, "unterminated conditional")
     output.append(text[position:])
@@ -835,14 +862,18 @@ def glue(root, c, text, defines):
     """
     if c.h not in FOCUSED:
         return
-    header_macros = {
-        macro
-        for path in (root / "hw/rtl").rglob("*.svh")
-        for macro in re.findall(r"(?m)^\s*\x60define\s+(\w+)", bare(path.read_text()))
-    }
+    # A comment parts the text around it, so each one leaves a space.
+    header_macros = set()
+    for path in (root / "hw/rtl").rglob("*.svh"):
+        header = bare(path.read_text(), " ")
+        header_macros.update(
+            directive(header, found)[0]
+            for found in DIRECTIVE.finditer(header)
+            if found[1] == "define"
+        )
     sources = {
         name: synthesis_view(
-            bare(local(root, name).read_text()), defines, header_macros
+            bare(local(root, name).read_text(), " "), defines, header_macros
         )
         for name in (HART, CPU, FROST, PLATFORM, CPU_TOP, HART_CACHE)
     }
