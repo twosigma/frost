@@ -526,8 +526,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.integration.test_cluster_alias_redirect",
         hdl_toplevel_module="platform_top",
         unit_shard="g",
-        description="Hart redirect to cold BRAM with the second fetch ahead of or behind an Svpbmt alias fill",
-        verilator_extra_args=(*PLATFORM_EXTERNAL_DDR_ARGS, "-GASYNC_CPU_CLOCK=0"),
+        description=(
+            "Execute redirect to cold BRAM with the second fetch ahead of or behind an Svpbmt alias fill "
+            "and the branch held predicted not taken until recovery"
+        ),
+        verilator_extra_args=(
+            *PLATFORM_EXTERNAL_DDR_ARGS,
+            "-GASYNC_CPU_CLOCK=0",
+            str(REPOSITORY_ROOT / "verif/cocotb_tests/cluster_alias_redirect.vlt"),
+        ),
         extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
     ),
     **{

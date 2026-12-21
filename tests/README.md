@@ -1118,11 +1118,14 @@ coherent ingress. The slave must accept one or two fetches before a
 cold fill reaches DDR. A warm read with two fetches requires no
 further fill. All replies must match and the fabric must drain.
 
-`cluster_alias_redirect` runs a hart on `platform_top`. With 2, 4, 6,
-8, 10 or 12 dependent adds before a taken branch, both fetches reach the
-slave before the fill. With 14 or 16 adds the fill precedes the second
-fetch. Both fetches must queue while the alias owns the local port. The
-fill, load, fetch lines and UART byte must match the programmed images.
+`cluster_alias_redirect` runs a hart on `platform_top`. The bench forces the
+cold conditional branch to predict not taken by holding the bimodal direction
+low and masking tagged predictor hits. It releases both controls when the
+execute redirect reaches the target. With 2, 4, 6, 8, 10 or 12 dependent adds
+before the taken branch, both fetches reach the slave before the fill. With
+14 or 16 adds the fill precedes the second fetch. Both fetches must queue
+while the alias owns the local port. The fill, load, fetch lines and UART
+byte must match the programmed images.
 Run either target by name with `./scripts/frost.py cocotb`.
 
 The `soc_axi_slave` unit bench tries all 24 address orders with local
