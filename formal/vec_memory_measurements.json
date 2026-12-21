@@ -794,6 +794,54 @@
       "target": "vec_csr_ring",
       "task": "fp_ring_cover",
       "seconds": 40
+    },
+    {
+      "target": "vec_opve_head_bounds",
+      "task": "bmc",
+      "seconds": 238.511,
+      "source": "local-fp-area-b5b259d6c5f2"
+    },
+    {
+      "target": "vec_opve_head_bounds",
+      "task": "cover",
+      "seconds": 176.395,
+      "source": "local-fp-area-b5b259d6c5f2"
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v128_bmc",
+      "seconds": 95.148,
+      "source": "local-fp-area-induction"
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v256_bmc",
+      "seconds": 129.874,
+      "source": "local-fp-area-induction"
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v512_bmc",
+      "seconds": 237.618,
+      "source": "local-fp-area-induction"
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v128_cover",
+      "seconds": 1147.957,
+      "source": "local-fp-area-8240602482f9"
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v256_cover",
+      "seconds": 1096.498,
+      "source": "local-fp-area-8240602482f9"
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v512_cover",
+      "seconds": 1633.957,
+      "source": "local-fp-area-8240602482f9"
     }
   ],
   "mutations": [

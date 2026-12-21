@@ -118,8 +118,8 @@ tracked `vtype` and nonzero `vstart`), and an FP
 instruction with dynamic rounding while `frm` holds a
 reserved value (5 to 7), which traps like the reserved static modes do.
 Dispatch marks such an instruction with the request's `fp_dyn_rm` bit: an F/D
-instruction whose `funct3` is `111`, or (with `VECTOR=1`) any vector FP
-instruction (`OPC_OP_V` with `is_fp_instruction`). For F/D instructions,
+instruction whose `funct3` is `111`, or (with `VECTOR=1`) a vector FP
+instruction for which `riscv_pkg::vector_fp_uses_frm` is true. For F/D instructions,
 `funct3` `111` is always an `rm` field set to dynamic, since every legal F/D
 instruction without an `rm` field has a `funct3` of `101` or less.
 

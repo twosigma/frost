@@ -1,0 +1,847 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+// KIND 0 checks exact conversion and addition, 1 and 2 exercise
+// standalone and specialized lanes, 3 the two-lane FP executor, 4 the
+// full engine with VRF, 5 the standalone integer executor, and 6 the
+// standalone crypto executor.
+module vec_fp_lane_dead_ff_equiv_formal #(
+    parameter int KIND = 0,
+    parameter int VLEN = 128,
+    parameter bit REG_DATA = 0,
+    parameter bit COVER_MODE = 0,
+    parameter bit CALLER_LOCKSTEP = 0,
+    parameter bit ENGINE_LOCKSTEP = 0
+) (
+    input logic [5:0][68:0] cv_value,
+    input logic [68:0] misc_value,
+    div_value,
+    estimate_value,
+    f2i_value,
+    i2f_value,
+    half_value,
+    fd_value,
+    input logic [191:0] eng_mul_val,
+    eng_mul_other,
+    input logic [63:0] eng_div_other,
+    eng_cl_val,
+    eng_cl_other,
+    input logic [127:0] eng_aes_val,
+    eng_aes_other,
+    eng_gh_val,
+    eng_gh_other,
+    input logic [255:0] eng_sha_val,
+    eng_sha_other,
+    input logic [831:0] eng_lane_val,
+    eng_lane_other,
+    input logic eng_fp_done,
+    eng_fp_ready,
+    eng_fp_flags_valid,
+    eng_fp_we,
+    input logic [31:0] eng_fp_wr_mask,
+    eng_fp_rw_mask,
+    input logic [4:0] eng_fp_flags,
+    eng_fp_flags_other,
+    eng_fp_waddr,
+    eng_fp_waddr_other,
+    input logic [3:0][4:0] eng_fp_raddr,
+    eng_fp_raddr_other,
+    input logic [VLEN-1:0] eng_fp_wdata,
+    eng_fp_wdata_other,
+    input logic [VLEN/8-1:0] eng_fp_wbe,
+    eng_fp_wbe_other,
+    input logic eng_int_done,
+    eng_int_stream_ready,
+    eng_int_final_read,
+    eng_int_finishing,
+    eng_int_sat,
+    eng_int_we,
+    input logic [4:0] eng_int_waddr,
+    eng_int_waddr_other,
+    input logic [3:0][4:0] eng_int_raddr,
+    eng_int_raddr_other,
+    input logic [VLEN-1:0] eng_int_wdata,
+    eng_int_wdata_other,
+    input logic [VLEN/8-1:0] eng_int_wbe,
+    eng_int_wbe_other,
+    input logic eng_cr_start,
+    eng_cr_done,
+    eng_cr_stream_ready,
+    eng_cr_final_read,
+    eng_cr_we,
+    input logic [4:0] eng_cr_waddr,
+    eng_cr_waddr_other,
+    input logic [3:0][4:0] eng_cr_raddr,
+    eng_cr_raddr_other,
+    input logic [VLEN-1:0] eng_cr_wdata,
+    eng_cr_wdata_other,
+    input logic [VLEN/8-1:0] eng_cr_wbe,
+    eng_cr_wbe_other,
+    input logic [3:0][VLEN-1:0] eng_vrf_val,
+    eng_vrf_other,
+    input logic [VLEN-1:0] eng_vrf_xr_g,
+    eng_vrf_xr_d,
+    input logic [2:0][63:0] eng_ml_val,
+    eng_ml_other,
+    eng_beat_val,
+    eng_beat_other,
+    input logic [127:0] eng_wadd_val,
+    eng_wadd_other,
+    input logic [VLEN-1:0] eng_e0_mask_val,
+    eng_e0_mask_other,
+    eng_mres_g,
+    eng_mres_d,
+    input logic [2:0][127:0] eng_cr_grp_val,
+    eng_cr_grp_other,
+    input logic i_clk,
+    raw_i_rst,
+    raw_i_valid,
+    i_prepare,
+    raw_i_signed,
+    raw_i_neg_prod,
+    raw_i_neg_add,
+    input logic [2:0] raw_i_kind,
+    raw_i_rm,
+    lmul,
+    input logic [3:0] raw_i_op,
+    input logic [1:0] raw_i_aw,
+    raw_i_bw,
+    raw_i_dw,
+    input logic [63:0] raw_i_a,
+    raw_i_b,
+    raw_i_c,
+    input logic [15:0] vl,
+    start,
+    input logic [31:0] word,
+    rw,
+    wr,
+    next_rw,
+    next_wr,
+    input logic next_a,
+    next_b,
+    input logic [3:0][VLEN-1:0] data
+);
+  // Only standalone cover tasks use the witness sequence. Fill every
+  // widening slot before resetting, then exercise signaling NaNs, a wide
+  // B operand where supported, and a narrow retry after the FMA conflict.
+  logic [7:0] cycle = 0;
+  if (COVER_MODE) always @(posedge i_clk) cycle <= cycle + 1'b1;
+  wire wide_sample = cycle < 25;
+  wire from_single = cycle == 22;
+  wire direct_b = KIND == 1 && (cycle == 23 || cycle == 24);
+  wire i_rst = COVER_MODE ? cycle == 0 || cycle == 19 : raw_i_rst;
+  wire i_valid = COVER_MODE ? wide_sample || cycle == 34 : raw_i_valid;
+  wire i_signed = COVER_MODE ? 1'b0 : raw_i_signed;
+  wire i_neg_prod = COVER_MODE ? 1'b0 : raw_i_neg_prod;
+  wire i_neg_add = COVER_MODE ? 1'b0 : raw_i_neg_add;
+  wire [2:0] i_kind = COVER_MODE ? 0 : raw_i_kind;
+  wire [2:0] i_rm = COVER_MODE ? 0 : raw_i_rm;
+  wire [3:0] i_op = COVER_MODE ? 2 : raw_i_op;
+  wire [1:0] i_dw = COVER_MODE ? (from_single ? 3 : 2) : raw_i_dw;
+  wire [1:0] i_aw = COVER_MODE ? (wide_sample && !from_single ? 1 : 2) : raw_i_aw;
+  wire [1:0] i_bw = COVER_MODE ? (direct_b ? i_dw : i_aw) : raw_i_bw;
+  wire [63:0] i_a = COVER_MODE ?
+      (from_single ? 64'h7f800001 : cycle == 20 ? 64'h7c01 : 64'h3c00) : raw_i_a;
+  wire [63:0] i_b = COVER_MODE ?
+      (cycle == 20 || cycle == 21 ? 64'h7c01 : cycle == 24 ? 64'h3f807c01 :
+       direct_b || from_single ? 64'h3f800000 : 64'h3c00) : raw_i_b;
+  wire [63:0] i_c = COVER_MODE ? 0 : raw_i_c;
+  localparam int Bytes = VLEN / 8;
+  logic seen = 0;
+  always @(posedge i_clk) begin
+    if (!seen) assume (i_rst);
+    seen <= 1;
+  end
+  if (KIND == 0) begin : g_lemma
+    // The general lane also checks the exact sum of two single
+    // precision ones. Exercise the actual seven-stage unit in an
+    // arbitrary stream, including resets, rounding modes and bubbles.
+    logic [6:0] add_due;
+    logic add_valid;
+    logic [63:0] sum;
+    logic [4:0] sum_flags;
+    wire matching = i_valid && i_dw != 3 && i_op[1:0] == 2 && !i_neg_prod &&
+        !i_neg_add && i_a == 32'h3f800000 && i_b == 32'h3f800000 && i_c == 32'h3f800000;
+    vec_fd_fma check_add (
+        .i_clk,
+        .i_rst,
+        .i_valid,
+        .i_double(i_dw == 3),
+        .i_op(i_op[1:0]),
+        .i_neg_prod,
+        .i_neg_add,
+        .i_rm,
+        .i_a,
+        .i_b,
+        .i_c,
+        .o_valid(add_valid),
+        .o_double(),
+        .o_result(sum),
+        .o_flags(sum_flags)
+    );
+    always @(posedge i_clk) begin
+      add_due <= i_rst ? 0 : {add_due[5:0], matching};
+      if (seen && add_due[6]) assert (add_valid && sum == 32'h40000000 && !sum_flags);
+    end
+    for (genvar f = 1; f <= 2; f++) begin : g_widen
+      localparam int W  = 8 << f;
+      localparam int E  = f == 1 ? 5 : 8;
+      localparam int DE = f == 1 ? 8 : 11;
+      localparam int F  = W - E - 1;
+      wire snan = (&i_a[W-2-:E]) && !i_a[F-1] && (|i_a[F-2:0]);
+      logic [8:0] due, invalid, exact_one;
+      logic [2*W-1:0] converted;
+      logic v;
+      logic [4:0] fl;
+      vec_f2f #(
+          .SEXP (E),
+          .SFRAC(F),
+          .DEXP (DE),
+          .DFRAC(2 * W - DE - 1)
+      ) gold (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_rm,
+          .i_a(i_a[W-1:0]),
+          .o_valid(v),
+          .o_result(converted),
+          .o_flags(fl)
+      );
+      always @(posedge i_clk) begin
+        due <= i_rst ? 0 : {due[7:0], i_valid};
+        invalid <= {invalid[7:0], snan};
+        exact_one <= {exact_one[7:0], i_a[15:0] == 16'h3c00 && i_rm == 0};
+        if (seen) begin
+          assert (v == due[8]);
+          if (v) assert (fl == {invalid[8], 4'b0});
+          // Discharge the only numeric widening value used by the
+          // lane proof, on arbitrary streams including reset and bubbles.
+          if (f == 1 && v && exact_one[8]) assert (converted == 32'h3f800000 && !fl);
+          cover (v && fl[4]);
+          cover (v && !fl[4]);
+        end
+      end
+    end
+  end else if (KIND <= 2) begin : g_lane
+    logic gr, dr, gn, dn, gv, dv;
+    logic [63:0] gy, dy;
+    logic [4:0] gf, df, gl, dl;
+    gold_vec_fp_lane gold (
+        .i_clk,
+        .i_rst,
+        .i_valid,
+        .i_kind,
+        .i_op,
+        .i_aw,
+        .i_bw,
+        .i_dw,
+        .i_rm,
+        .i_signed,
+        .i_neg_prod,
+        .i_neg_add,
+        .i_a,
+        .i_b,
+        .i_c,
+        .o_ready(gr),
+        .o_ready_next(gn),
+        .o_latency(gl),
+        .o_valid(gv),
+        .o_result(gy),
+        .o_flags(gf)
+    );
+    vec_fp_lane #(
+        .EXECUTOR_ONLY(KIND == 2)
+    ) dut (
+        .i_clk,
+        .i_rst,
+        .i_valid,
+        .i_kind,
+        .i_op,
+        .i_aw,
+        .i_bw,
+        .i_dw,
+        .i_rm,
+        .i_signed,
+        .i_neg_prod,
+        .i_neg_add,
+        .i_a,
+        .i_b,
+        .i_c,
+        .o_ready(dr),
+        .o_ready_next(dn),
+        .o_latency(dl),
+        .o_valid(dv),
+        .o_result(dy),
+        .o_flags(df)
+    );
+    wire fire = i_valid && gr;
+    wire wide = i_kind == 0 && (i_aw != i_dw || i_bw != i_dw);
+    wire iterative = i_kind == 2 || i_kind == 6;
+    wire [6:0] depth = i_kind == 2 ? (i_dw == 1 ? 24 : i_dw == 2 ? 37 : 66) :
+                       i_kind == 6 ? (i_dw == 1 ? 16 : i_dw == 2 ? 29 : 58) : 7'(gl);
+    logic [65:0] due;
+    logic [6:0] latest;
+    logic exclusive, iter_out, killed, blocked;
+    logic [17:0] wide_b, add_b, wide_h, wide_s, snan_a, snan_b;
+    function automatic logic snan(input logic [1:0] w, input logic [63:0] x);
+      return w == 1 ? (&x[14:10] && !x[9] && |x[8:0]) : (&x[30:23] && !x[22] && |x[21:0]);
+    endfunction
+    always @(posedge i_clk) begin
+      if (i_rst) begin
+        due <= 0;
+        latest <= 0;
+        exclusive <= 0;
+        iter_out <= 0;
+        blocked <= 0;
+        killed <= seen && |due;
+        wide_b <= 0;
+        wide_h <= 0;
+        wide_s <= 0;
+        add_b <= 0;
+        snan_a <= 0;
+        snan_b <= 0;
+      end else begin
+        // Documented lane domain: strictly ordered returns, no iterative overlap
+        // while the iterative unit is busy (it returns to IDLE with o_ready high
+        // one cycle before vec_fp_lane.o_valid fires).
+        due <= due >> 1;
+        if (latest != 0) latest <= latest - 1'b1;
+        iter_out <= exclusive && due[2];
+        if (due[2]) exclusive <= 0;
+        if (fire) begin
+          assume (i_kind < 7 && !exclusive && (!iterative || due[65:2] == 0));
+          assume (depth > latest);
+          case (i_kind)
+            0: begin
+              assume (i_dw > 0);
+              if (wide) begin
+                assume (i_dw >= 2 && (i_aw == i_dw || i_aw == i_dw - 1) &&
+                        (i_bw == i_dw || i_bw == i_dw - 1));
+                if (KIND == 2) assume (i_bw != i_dw);
+              end
+            end
+            3, 4, 5: begin
+              assume ((i_aw > i_dw ? i_aw - i_dw : i_dw - i_aw) <= 1);
+              if (i_kind != 4) assume (i_aw > 0);
+              if (i_kind != 3) assume (i_dw > 0);
+              if (i_kind == 5) assume (i_aw != i_dw);
+            end
+            default: assume (i_dw > 0);
+          endcase
+          due[depth-1] <= 1;
+          latest <= depth - 1'b1;
+          exclusive <= iterative;
+          assert (dr);
+        end
+        if (!gr && i_kind == 0 && !wide) blocked <= 1;
+        wide_b <= {wide_b[16:0], fire && wide && i_bw == i_dw};
+        add_b <= {
+          add_b[16:0],
+          fire && wide && i_op == 2 && !i_neg_prod && !i_neg_add &&
+                  i_aw == 1 && i_bw == 2 && i_dw == 2 && i_a == 16'h3c00 && i_b == 32'h3f800000
+        };
+        wide_h <= {wide_h[16:0], fire && wide && i_dw == 2};
+        wide_s <= {wide_s[16:0], fire && wide && i_dw == 3};
+        snan_a <= {snan_a[16:0], fire && wide && i_aw != i_dw && snan(i_aw, i_a)};
+        snan_b <= {snan_b[16:0], fire && wide && i_bw != i_dw && snan(i_bw, i_b)};
+      end
+      if (seen) begin
+        assert ({gr, gn, gl, gv} == {dr, dn, dl, dv});
+        assert (gv == due[0]);
+        // An already reserved slot shifts down before the next insertion.
+        if (gold.accept && gold.accept_depth > 0 && gold.accept_depth < 16)
+          assert (!gold.select_valid_q[gold.accept_depth[3:0]]);
+        if ($past(
+                seen && !i_rst
+            ) && {i_kind, i_aw, i_bw, i_dw} == $past(
+                {i_kind, i_aw, i_bw, i_dw}
+            )) begin
+          assert (gr == $past(gn));
+          assert (dr == $past(dn));
+        end
+        assert (gold.entry_valid_q == dut.entry_valid_q);
+        assert (gold.wide_valid_q == dut.wide_valid_q);
+        assert (gold.select_valid_q == dut.select_valid_q);
+        for (int k = 0; k < 16; k++)
+        if (gold.select_valid_q[k]) assert (gold.select_q[k] == dut.select_q[k]);
+        assert (gold.fma_start == dut.fma_start);
+        if (gold.fma_start) begin
+          assert ({gold.fma_a, gold.fma_b, gold.fma_c, gold.fma_dw, gold.fma_op,
+                   gold.fma_neg_prod, gold.fma_neg_add, gold.fma_rm} ==
+                  {dut.fma_a, dut.fma_b, dut.fma_c, dut.fma_dw, dut.fma_op,
+                   dut.fma_neg_prod, dut.fma_neg_add, dut.fma_rm});
+          assert (gold.fma_input_flags[3:0] == 0);
+        end
+        if (gv) assert ({gy, gf} == {dy, df});
+        if (add_b[17]) assert (dv && dy == 32'h40000000 && df == 0);
+        cover (wide_h[17] && gv && gf[4] && snan_a[17] && snan_b[17]);
+        cover (wide_h[17] && gv && gf[4] && !snan_a[17] && snan_b[17]);
+        cover (wide_s[17] && gv && gf[4] && snan_a[17] && !snan_b[17]);
+        cover (blocked && fire && i_kind == 0 && !wide);
+        cover (gv && killed);
+        for (int k = 0; k < 18; k++) cover (due[k] && i_rst);
+      end
+    end
+    if (!COVER_MODE) begin : g_contracts
+      `include "vec_fp_lane_lockstep.svh"
+    end
+    if (KIND == 1) begin : g_bypass
+      always @(posedge i_clk)
+        if (seen) begin
+          cover (add_b[17] && gv);
+          cover (wide_b[17] && gv && !gf[4]);
+          cover (wide && fire && i_bw == i_dw && i_b[15:0] == 16'h7c01);
+        end
+    end
+  end else begin : g_integration
+    wire [8:0] vt = {4'd0, i_aw, lmul};
+    wire fp = word[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(word);
+    wire crypto = riscv_pkg::vector_crypto_ok(word);
+    wire group_shift = word[6:0] == 7'h57 && word[14:12] inside {0, 3, 4} &&
+        word[31:26] inside {6'h2c, 6'h2d, 6'h35};
+    wire integer_op = word[6:0] == 7'h57 && riscv_pkg::vector_int_exec_ok(word);
+    wire [15:0] max_vl = lmul[2] ? 16'(Bytes) >> (3'(-lmul) + 4'(i_aw)) :
+                         (16'(Bytes) << lmul) >> i_aw;
+    wire illegal = riscv_pkg::vector_arith_illegal(vt, word, VLEN, vl, start);
+    wire fp_reduce = fp && word[14:12] == 3'd1 &&
+        (word[31:26] inside {6'h01, 6'h03, 6'h05, 6'h07, 6'h31, 6'h33});
+    always @(posedge i_clk)
+      if (!i_rst && i_valid) begin
+        assume (lmul != 4 && max_vl != 0 && vl <= max_vl && !illegal);
+        assume ((KIND == 3 && fp) ||
+                (KIND == 4 && (fp || crypto || group_shift || integer_op)) ||
+                (KIND == 5 && integer_op) ||
+                (KIND == 6 && crypto));
+        if (fp_reduce) assume (start == 0);
+        if (fp && riscv_pkg::vector_fp_uses_frm(word)) assume (i_rm <= 4);
+      end
+    if (KIND == 3) begin : g_caller
+      // Registered VRF uses the split-issue production settings. A queued head
+      // can be replaced by a push (A) or a pop (B). The two ports carry the
+      // same symbolic next masks as only the selected pair is consumed.
+      // Under REG_DATA=1, VRF read data is registered and not valid until age 2
+      // (SNAP); drive independent data into dut during PRE, PRE2, and non-
+      // prepared IDLE so caller*_r1_prove proves i_rdata is never sampled early.
+      wire overlap = vec_pkg::vector_fp_overlap(word);
+      wire [3:0][VLEN-1:0] caller_dut_rdata =
+          (REG_DATA && (gold.state == 5'd1 || gold.state == 5'd2 ||
+                        (gold.state == 5'd0 && !gold.prepare_forward_q))) ? eng_vrf_other : data;
+      always @(posedge i_clk) begin
+        if (REG_DATA && seen && !i_rst && !$past(i_rst)) begin
+          assume ({rw, wr} == $past((next_a || next_b) ? {next_rw, next_wr} : {rw, wr}));
+          if ((i_prepare || i_valid) && $past(i_prepare && !i_valid))
+            assume ({word, i_aw, vl, start, rw, wr} == $past({word, i_aw, vl, start, rw, wr}));
+        end
+      end
+      gold_vec_fp_exec #(
+          .VLEN(VLEN),
+          .VRF_REG_DATA(REG_DATA),
+          .PREDECODED_OVERLAP(REG_DATA),
+          .REGISTERED_HAZARD(REG_DATA)
+      ) gold (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_prepare,
+          .i_overlap(overlap),
+          .i_next_a(next_a),
+          .i_next_a_rw_mask(next_rw),
+          .i_next_a_wr_mask(next_wr),
+          .i_next_b(next_b),
+          .i_next_b_rw_mask(next_rw),
+          .i_next_b_wr_mask(next_wr),
+          .i_insn(word),
+          .i_sew(i_aw),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_scalar(i_a),
+          .i_frm(i_rm),
+          .i_rw_mask(rw),
+          .i_wr_mask(wr),
+          .i_rdata(data)
+      );
+      vec_fp_exec #(
+          .VLEN(VLEN),
+          .VRF_REG_DATA(REG_DATA),
+          .PREDECODED_OVERLAP(REG_DATA),
+          .REGISTERED_HAZARD(REG_DATA)
+      ) dut (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_prepare,
+          .i_overlap(overlap),
+          .i_next_a(next_a),
+          .i_next_a_rw_mask(next_rw),
+          .i_next_a_wr_mask(next_wr),
+          .i_next_b(next_b),
+          .i_next_b_rw_mask(next_rw),
+          .i_next_b_wr_mask(next_wr),
+          .i_insn(word),
+          .i_sew(i_aw),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_scalar(i_a),
+          .i_frm(i_rm),
+          .i_rw_mask(rw),
+          .i_wr_mask(wr),
+          .i_rdata(caller_dut_rdata)
+      );
+      logic [1:0][65:0] due;
+      logic [1:0][ 6:0] remaining;
+      logic [1:0] exclusive, iter_out, iter_ret;
+      wire [6:0] depth = gold.lane_kind_q == 2 ? (gold.dw == 1 ? 24 : gold.dw == 2 ? 37 : 66) :
+                         gold.lane_kind_q == 6 ? (gold.dw == 1 ? 16 : gold.dw == 2 ? 29 : 58) :
+                         7'(gold.lane_latency);
+      wire iterative = gold.lane_kind_q == 2 || gold.lane_kind_q == 6;
+      always @(posedge i_clk) begin
+        if (i_valid && !i_rst) assume (gold.o_ready);
+        for (int k = 0; k < 2; k++) begin
+          if (i_rst) begin
+            remaining[k] <= 0;
+            due[k] <= 0;
+            exclusive[k] <= 0;
+            iter_out[k] <= 0;
+            iter_ret[k] <= 0;
+          end else begin
+            due[k] <= due[k] >> 1;
+            if (remaining[k] != 0) remaining[k] <= remaining[k] - 1'b1;
+            iter_ret[k] <= iter_out[k];
+            iter_out[k] <= exclusive[k] && due[k][2];
+            if (due[k][2]) exclusive[k] <= 0;
+            if (gold.lane_launch[k]) begin
+              assert (gold.lane_readies[k] && dut.lane_readies[k]);
+              assert (!exclusive[k] && (!iterative || due[k][65:2] == 0));
+              assert (depth > remaining[k] && depth <= 66);
+              if (gold.lane_kind_q == 0 && (gold.aw != gold.dw || gold.bw != gold.dw)) begin
+                assert (gold.dw == gold.sew_q + 1 && gold.dw >= 2 && gold.bw == gold.sew_q);
+                assert (gold.aw == gold.bw || gold.aw == gold.dw);
+                cover (gold.scalar_form && gold.aw == gold.dw);
+                cover (!gold.scalar_form && gold.aw == gold.dw);
+                cover (gold.scalar_form && gold.aw != gold.dw);
+                cover (!gold.scalar_form && gold.aw != gold.dw);
+              end
+              remaining[k] <= depth - 1'b1;
+              due[k][depth-1] <= 1;
+              exclusive[k] <= iterative;
+            end
+          end
+          if (seen) begin
+            assert (gold.lane_returns[k] == due[k][0]);
+            if (gold.lane_returns[k])
+              assert ({gold.lane_results[k], gold.lane_exceptions[k]} ==
+                {dut.lane_results[k], dut.lane_exceptions[k]});
+          end
+        end
+        if (seen) begin
+          assert ({gold.o_ready, gold.o_idle, gold.o_wr_mask, gold.o_rw_mask, gold.o_we,
+                   gold.o_flags_valid, gold.state, gold.fast_accept, gold.lane_launch,
+                   gold.lane_returns, gold.tag_count_q, gold.tag_head_q, gold.tag_tail_q,
+                   gold.context_busy, gold.context_done, gold.return_valid_q} ==
+                  {dut.o_ready, dut.o_idle, dut.o_wr_mask, dut.o_rw_mask, dut.o_we,
+                   dut.o_flags_valid, dut.state, dut.fast_accept, dut.lane_launch,
+                   dut.lane_returns, dut.tag_count_q, dut.tag_head_q, dut.tag_tail_q,
+                   dut.context_busy, dut.context_done, dut.return_valid_q});
+          assert (gold.return_remaining_q == dut.return_remaining_q);
+          assert (gold.u_contexts.valid_q == dut.u_contexts.valid_q);
+          if (gold.state == 15) begin  // STREAM
+            assert (gold.lane_ready_q == gold.lane_readies);
+            assert (dut.lane_ready_q == dut.lane_readies);
+            assert (gold.order_ok_q == dut.order_ok_q);
+            assert (gold.lane_readies_next == dut.lane_readies_next);
+            assert (gold.stream_active_q == dut.stream_active_q);
+            cover (gold.stream_step && !gold.stream_launch);
+          end
+          if (|gold.lane_launch) begin
+            assert ({gold.aw, gold.bw, gold.dw, gold.lane_kind_q, gold.lane_latency} ==
+                    {dut.aw, dut.bw, dut.dw, dut.lane_kind_q, dut.lane_latency});
+          end
+          if (gold.stream_result) begin
+            assert (gold.tag_count_q != 0 &&
+                    gold.tag_active_q[gold.tag_head_q] == gold.lane_returns);
+            assert (gold.tag_context_q[gold.tag_head_q] == dut.tag_context_q[dut.tag_head_q]);
+          end
+          if (gold.o_flags_valid) assert (gold.o_flags == dut.o_flags);
+          if (gold.o_we) begin
+            assert ({gold.o_waddr, gold.o_wbe} == {dut.o_waddr, dut.o_wbe});
+            for (int b = 0; b < Bytes; b++)
+            if (gold.o_wbe[b]) assert (gold.o_wdata[8*b+:8] == dut.o_wdata[8*b+:8]);
+          end
+          cover (gold.fast_accept);
+          cover (gold.u_contexts.valid_q == 2'b11);
+          cover (gold.broadcast_grant);
+          cover (gold.broadcast_pending_q && gold.stream_we_q);
+          cover (gold.tag_tail_q == 31 && gold.stream_launch);
+          cover (gold.stream_launch && gold.stream_result);
+          cover (gold.o_flags_valid && gold.o_flags[4]);
+          cover (gold.o_we && !(&gold.o_wbe));
+          cover (gold.o_idle && !i_valid);
+        end
+      end
+      if (CALLER_LOCKSTEP) begin : g_contracts
+        `include "vec_fp_exec_lockstep.svh"
+      end
+    end else if (KIND == 4) begin : g_engine
+      // Initialize every architectural byte through the external write port.
+      // The memories, their selectors and the unowned pipeline data start free.
+      // Match caller*_r1_prove's exact u_fp_exec configuration
+      // (VRF_REG_DATA=1, PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1).
+      logic [5:0] init;
+      wire loading = init < 32;
+      logic [VLEN-1:0] observed;
+      logic observe, issued, wrote;
+      wire fp_overlap = vec_pkg::vector_fp_overlap(word);
+      gold_vec_engine #(
+          .VLEN(VLEN),
+          .FP_PREDECODED_OVERLAP(1'b1),
+          .FP_REGISTERED_HAZARD(1'b1)
+      ) gold (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_fp_overlap(fp_overlap),
+          .i_insn(word),
+          .i_vsew({1'b0, i_aw}),
+          .i_vlmul(lmul),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_rs1(i_a),
+          .i_frm(i_rm),
+          .i_vxrm(i_op[1:0]),
+          .i_xr_addr(i_b[4:0]),
+          .i_xw_en(loading),
+          .i_xw_addr(init[4:0]),
+          .i_xw_be('1),
+          .i_xw_data(data[0])
+      );
+      vec_engine #(
+          .VLEN(VLEN),
+          .FP_PREDECODED_OVERLAP(1'b1),
+          .FP_REGISTERED_HAZARD(1'b1)
+      ) dut (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_fp_overlap(fp_overlap),
+          .i_insn(word),
+          .i_vsew({1'b0, i_aw}),
+          .i_vlmul(lmul),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_rs1(i_a),
+          .i_frm(i_rm),
+          .i_vxrm(i_op[1:0]),
+          .i_xr_addr(i_b[4:0]),
+          .i_xw_en(loading),
+          .i_xw_addr(init[4:0]),
+          .i_xw_be('1),
+          .i_xw_data(data[0])
+      );
+      if (!ENGINE_LOCKSTEP) begin : g_shadow
+        logic [31:0][VLEN-1:0] shadow;
+        // Update just the selected register once. Avoid a full packed VRF
+        // shift for every enabled byte of the architectural shadow.
+        logic [VLEN-1:0] merged;
+        always_comb begin
+          merged = shadow[gold.rf_waddr[0]];
+          for (int b = 0; b < Bytes; b++)
+          if (gold.rf_wbe[0][b]) merged[8*b+:8] = gold.rf_wdata[0][8*b+:8];
+        end
+        always @(posedge i_clk) begin
+          if (!i_rst) begin
+            if (loading) shadow[init[4:0]] <= data[0];
+            else begin
+              observed <= shadow[i_b[4:0]];
+              if (gold.rf_we[0]) shadow[gold.rf_waddr[0]] <= merged;
+            end
+          end
+        end
+      end else begin : g_symbolic_obs
+        // Under ENGINE_LOCKSTEP, both unmodified vec_vrf instances receive
+        // checked-equal initialization and writes plus the same port-4 read
+        // address i_b[4:0], so port-4 readback shares one symbolic word
+        // without elaborating the 32xVLEN architectural shadow array.
+        assign observed = data[1];
+      end
+      always @(posedge i_clk) begin
+        if (i_rst) begin
+          init <= 0;
+          observe <= 0;
+          issued <= 0;
+          wrote <= 0;
+        end else if (loading) begin
+          assume (!i_valid);
+          init <= init + 1'b1;
+        end else begin
+          if (i_valid) begin
+            assume (gold.o_idle);
+            issued <= 1;
+            wrote  <= 0;
+          end
+          observe <= 1;
+          if (observe) assert (gold.o_xr_data == observed && dut.o_xr_data == observed);
+          if (gold.rf_we[0]) begin
+            wrote <= 1;
+            assert (gold.rf_waddr[0] == dut.rf_waddr[0] && gold.rf_wbe[0] == dut.rf_wbe[0]);
+            for (int b = 0; b < Bytes; b++)
+            if (gold.rf_wbe[0][b]) begin
+              assert (gold.rf_wdata[0][8*b+:8] == dut.rf_wdata[0][8*b+:8]);
+            end
+          end
+          if (!ENGINE_LOCKSTEP) begin
+            if (gold.u_int_exec.u_mask.i_valid) begin
+              assert (gold.u_int_exec.mask_scan || gold.u_int_exec.iota || gold.u_int_exec.id_op);
+              assert (gold.u_int_exec.u_mask.i_sew == vec_pkg::SEW64);
+              assert (gold.u_int_exec.u_mask.i_act[63:1] == 0 &&
+                      gold.u_int_exec.u_mask.i_a[63:1] == 0 &&
+                      gold.u_int_exec.u_mask.i_b[63:1] == 0);
+              assert (dut.u_int_exec.u_mask.i_valid);
+            end
+            if (gold.u_crypto_exec.valid_q[0])
+              assert (!(gold.u_crypto_exec.op_q.dest.carry && gold.u_crypto_exec.op_q.ghash));
+            assert (gold.u_crypto_exec.valid_q == dut.u_crypto_exec.valid_q);
+            assert (gold.u_crypto_exec.aes_valid_q == dut.u_crypto_exec.aes_valid_q);
+            assert (gold.u_crypto_exec.carry_delay_valid_q == dut.u_crypto_exec.cv5);
+            if (gold.u_crypto_exec.read_fire) assert (gold.rf_raddr == dut.rf_raddr);
+            cover (gold.u_int_exec.u_mask.i_valid);
+            cover (gold.u_int_exec.state == 29 && gold.rf_we[0]);
+            cover (gold.u_crypto_exec.gv);
+            cover (dut.u_crypto_exec.cv5);
+            cover (gold.u_crypto_exec.aes_valid_q);
+          end
+          cover (issued && wrote && gold.o_idle);
+          cover (gold.o_flags_valid);
+          cover (gold.int_we);
+        end
+        if (seen) begin
+          assert ({gold.o_idle, gold.o_grp_ready, gold.o_fp_ready, gold.o_unsupported, gold.o_sat,
+                   gold.o_flags_valid, gold.o_wr_mask, gold.o_rd_mask, gold.rf_we,
+                   gold.o_int_stream_ready, gold.o_int_final_read, gold.o_int_finishing,
+                   gold.o_crypto_stream_ready, gold.o_crypto_final_read} ==
+                  {dut.o_idle, dut.o_grp_ready, dut.o_fp_ready, dut.o_unsupported, dut.o_sat,
+                   dut.o_flags_valid, dut.o_wr_mask, dut.o_rd_mask, dut.rf_we,
+                   dut.o_int_stream_ready, dut.o_int_final_read, dut.o_int_finishing,
+                   dut.o_crypto_stream_ready, dut.o_crypto_final_read});
+          if (gold.o_flags_valid) assert (gold.o_flags == dut.o_flags);
+        end
+      end
+      if (ENGINE_LOCKSTEP) begin : g_contracts
+        `include "vec_engine_lockstep.svh"
+      end
+    end else if (KIND == 5) begin : g_int_exec
+      logic [1:0] int_age_q;
+      wire [3:0][VLEN-1:0] dut_rdata = (!gold.o_idle && int_age_q == 2'd2) ? data : eng_vrf_other;
+      gold_vec_int_exec #(
+          .VLEN(VLEN),
+          .STREAM_ISSUE(1'b0)
+      ) gold (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_insn(word),
+          .i_sew(i_aw),
+          .i_lmul(lmul),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_scalar(i_a),
+          .i_vxrm(i_op[1:0]),
+          .i_rdata(data)
+      );
+      vec_int_exec #(
+          .VLEN(VLEN),
+          .STREAM_ISSUE(1'b0)
+      ) dut (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_insn(word),
+          .i_sew(i_aw),
+          .i_lmul(lmul),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_scalar(i_a),
+          .i_vxrm(i_op[1:0]),
+          .i_rdata(dut_rdata)
+      );
+      always @(posedge i_clk) begin
+        if (i_rst) begin
+          int_age_q <= 2'd0;
+        end else begin
+          if (i_valid) assume (gold.o_idle);
+          if (gold.o_idle) int_age_q <= 2'd0;
+          else if (int_age_q != 2'd2) int_age_q <= int_age_q + 2'd1;
+        end
+        if (seen) begin
+          cover (gold.u_mask.i_valid);
+          cover (gold.state == 5'd29 && gold.o_we);
+        end
+      end
+      if (ENGINE_LOCKSTEP) begin : g_contracts
+        `include "vec_int_exec_lockstep.svh"
+      end
+    end else begin : g_crypto_exec
+      logic [1:0] crypto_age_q;
+      wire [3:0][VLEN-1:0] dut_rdata =
+          (!gold.o_idle && crypto_age_q == 2'd2) ? data : eng_vrf_other;
+      gold_vec_crypto_exec #(
+          .VLEN(VLEN),
+          .VRF_REG_DATA(1'b1)
+      ) gold (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_insn(word),
+          .i_sew(i_aw),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_scalar(i_a),
+          .i_rdata(data)
+      );
+      vec_crypto_exec #(
+          .VLEN(VLEN),
+          .VRF_REG_DATA(1'b1)
+      ) dut (
+          .i_clk,
+          .i_rst,
+          .i_valid,
+          .i_insn(word),
+          .i_sew(i_aw),
+          .i_vl(vl),
+          .i_vstart(start),
+          .i_scalar(i_a),
+          .i_rdata(dut_rdata)
+      );
+      always @(posedge i_clk) begin
+        if (i_rst) begin
+          crypto_age_q <= 2'd0;
+        end else begin
+          if (i_valid) assume (gold.o_idle);
+          if (gold.o_idle) crypto_age_q <= 2'd0;
+          else if (crypto_age_q != 2'd2) crypto_age_q <= crypto_age_q + 2'd1;
+        end
+        if (seen) begin
+          cover (gold.gv);
+          cover (dut.cv5);
+          cover (gold.aes_valid_q);
+        end
+      end
+      if (ENGINE_LOCKSTEP) begin : g_contracts
+        `include "vec_crypto_exec_lockstep.svh"
+      end
+    end
+  end
+endmodule
