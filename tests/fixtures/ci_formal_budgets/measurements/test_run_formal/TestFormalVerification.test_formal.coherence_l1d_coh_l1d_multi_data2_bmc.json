@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_data2_bmc]": {
-    "seconds": 3727.0,
-    "peak_bytes": 1312006144,
-    "source": "local-eight-record-peak-refresh"
+    "seconds": 5037.44,
+    "source": "ci-50661477473-coherence",
+    "parallel_workers": 2,
+    "observations": [
+      {
+        "seconds": 3727.0,
+        "peak_bytes": 1312006144,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

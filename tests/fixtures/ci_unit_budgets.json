@@ -309,6 +309,7 @@
     "interrupt_boundaries": 720,
     "ittage_predictor": 18,
     "jtag_tap": 36,
+    "l0_cached_store_aliases": 2302,
     "l0_cached_store_vector": 2302,
     "l1d_lookup_cpu": 892,
     "l2_slots_4x2": 61,
@@ -1265,17 +1266,17 @@
       "allowance_multiplier": 2.2
     },
     {
-      "base_commit": "1ed4acec5d91f3232cf98dd7a8b0e7dbec83d2ef",
+      "base_commit": "3fd19744599271ac410fea79331ba6111f755f2c",
       "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
-      "description": "Clean BRAM run without coverage. Wall time includes make clean, compilation and simulation with four compiler jobs, one simulation thread, seed 1337 and compiler caching disabled. Peak values are the maxima of cgroup memory.current and anonymous memory sampled every 100 ms.",
+      "description": "Clean BRAM run without coverage. Wall time includes make clean, compilation and simulation with four compiler jobs, one simulation thread, seed 1337 and compiler caching disabled. Peak values are the maxima of cgroup memory.current and anonymous memory sampled every 100 ms. The wall seconds and the container peak were measured again for the 72-combination bench: one clean run, with the container peak read as cgroup memory.peak in a container that had already built and run l0_cached_store_aliases twice, so it is an upper bound for this run. The anonymous peak is from the earlier 48-combination run.",
       "test_source_sha256": {
-        "verif/cocotb_tests/integration/test_l0_cached_store_vector.py": "c11734548ed1f9942aafc580eb4be65c24d89810c30cc9e05d5a298bd73c0f5e"
+        "verif/cocotb_tests/integration/test_l0_cached_store_vector.py": "558aec80a4c5acfa6bd940d34145c30622639f29b3c15be2d033b3d683a5cb9c"
       },
       "measured_seconds": {
-        "l0_cached_store_vector": 233.129
+        "l0_cached_store_vector": 226.0
       },
       "container_memory_peak_bytes": {
-        "l0_cached_store_vector": 5191704576
+        "l0_cached_store_vector": 5166456832
       },
       "peak_anon_bytes": {
         "l0_cached_store_vector": 4528836608
@@ -1443,6 +1444,33 @@
         "cpu_top_debug_vector": 9158086656
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "3fd19744599271ac410fea79331ba6111f755f2c",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds with four compiler jobs, one simulation thread and no compiler cache. Wall seconds include make clean, compilation and all three cases of l0_cached_store_aliases. The standard run uses default initialization. The random-start run uses FROST_RANDOM_START=1. Neither run enabled coverage. Reserve at least the covered cpu_top_vector_store_routes allowance for this vector cpu_top build. Peaks are the cgroup memory.peak of the container, read after each run. memory.peak only grows while a container lives, so the standard run's value is that run's own peak (the container was fresh) and the random-start value, read in the same container, is an upper bound for that run.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/integration/test_l0_cached_store_aliases.py": "951c268bf7409de6dfb48c0db60403c91f72c43fdb2d700403378cdc808d7db3"
+      },
+      "measured_seconds": {
+        "l0_cached_store_aliases": 308.0
+      },
+      "standard_measured_seconds": {
+        "l0_cached_store_aliases": 308.0
+      },
+      "container_memory_peak_bytes": {
+        "l0_cached_store_aliases": 5166456832
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "l0_cached_store_aliases": 5166456832
+      },
+      "random_start_measured_seconds": {
+        "l0_cached_store_aliases": 300.0
+      },
+      "random_start_cgroup_memory_peak_bytes": {
+        "l0_cached_store_aliases": 5166456832
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1540,7 +1568,7 @@
     "Unit Tests F": 9361,
     "Unit Tests G": 9574,
     "Unit Tests H": 9355,
-    "Unit Tests I": 3371
+    "Unit Tests I": 5673
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1581,6 +1609,7 @@
     "cpu_top_vec_ff_irq": 9000000000,
     "cpu_top_vector_store_routes": 10000000000,
     "frost_cache_sequences_64": 1800000000,
+    "l0_cached_store_aliases": 10000000000,
     "l0_cached_store_vector": 10000000000,
     "memory_cdc_late_alias_core_reset": 8600000000,
     "perf_vector_and_store_accounting": 10500000000,
