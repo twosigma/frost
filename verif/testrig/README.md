@@ -572,15 +572,15 @@ before the next access that could use it:
 | Trace | Transition |
 |-------|------------|
 | `shared_tags` | A non-global leaf goes from frame A to B and back while ASIDs `0x001` and `0x101` share one root. Both tags read every mapping, and stores through each tag are read through the other tag and the physical address. The remaps use all four operand forms of `sfence.vma`, and of `sinval.vma` inside `sfence.w.inval` and `sfence.inval.ir`. |
-| `execute_retry` | A readable leaf loses X. Fetches at `0x00605020` raise cause 12 under both tags while loads from it still succeed. After X is restored, `sret` retires the refused instruction at the same PC. |
+| `execute_retry` | A readable leaf loses X. Fetches at `0x00605020` raise cause 12 under both tags while loads from it still succeed. After X is restored, `sret` returns to that PC and an injected marker retires there: `0x30100a13`, where the second refused fetch carried `0x20200a13`. |
 | `gigapage_read_only` | A store to `0xc0300020` through a read-only 1 GiB leaf raises cause 15 and leaves memory unchanged. A store that another root permits is then read through the read-only leaf. A 1 GiB leaf with a misaligned PPN raises cause 13 on a load. |
 | `split_store` | An `sd` across a page boundary faults on its upper page, for all seven splits. The 3+5 split meets an invalid, a read-only and a `D=0` leaf, and the others one of the three each. After the leaf is repaired, `sret` retries the store at the same PC. |
 
 The runner checks each reply against
 [`page_transitions_oracle.py`](page_transitions_oracle.py) on its way to the
-engine: the instruction, PC, next PC, privilege and trap of every word, and a
-literal value for every labelled read. Both implementations must therefore
-match the expected values as well as each other.
+engine: the PC, next PC, privilege and trap of every word, its instruction bits
+unless the fetch faulted, and a literal value for every labelled read. Both
+implementations must therefore match the expected values as well as each other.
 
 At a `split_store` fault, FROST has written nothing and Sail 0.16 has written
 the lower page. The runner checks each side against its own lower image. Then,
@@ -601,8 +601,9 @@ reply in each:
 | `split-sail` | Sail has FROST's lower image | Reply check |
 
 The run passes only if each control changed one correct reply, that reply is
-the only one rejected, and the engine reports exactly the first three. The
-engine cannot see the last two, because it is given the replaced value.
+the only one rejected, and the engine reports one mismatch for each of the
+first three controls and none for the last two. It cannot see those two,
+because it is given the replaced value.
 
 Only the first replay of a trace on each side counts. The engine replays a
 failing trace twice more to report it, and those replies cannot satisfy a check.

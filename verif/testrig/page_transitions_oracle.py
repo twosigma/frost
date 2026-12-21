@@ -509,7 +509,9 @@ class Session:
         # The engine prints Sail's value first. Wire controls alter FROST's.
         mismatch = ("rd_wdata", f"{control.original:#x}", f"{control.forced:#x}")
         fields = re.findall(r"mismatch in field (\w+): (\w+) != (\w+)", report)
-        if set(fields) != ({mismatch} if control.wire else set()):
+        # Compare the list, not the distinct values: another reply that differs
+        # in the same way repeats the line and leaves the exit status as it was.
+        if fields != ([mismatch] if control.wire else []):
             problems.append(f"unexpected mismatches in the engine's report: {fields}")
         return problems
 

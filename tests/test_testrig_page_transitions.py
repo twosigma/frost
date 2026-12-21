@@ -64,6 +64,23 @@ def model_records(case: Any, side: str) -> list[Any]:
     return records
 
 
+def records_that_differ_twice(case: Any, side: str) -> list[Any]:
+    """Return model replies that also differ where the reply check reads nothing.
+
+    The gigapage trace builds its stored value with an unlabelled addiw at
+    ordinal 97. FROST reports the refused-write control's forced value there, so
+    with that control the engine sees its two values differ in two replies.
+    """
+    records = model_records(case, side)
+    if case.name == "gigapage_read_only":
+        control = next(c for c in oracle.CONTROLS if c.name == "refused-write")
+        step = case.steps[97]
+        assert step.instruction.text == "addiw x21, x21, -1754" and not step.label
+        records[97].rd_addr = 21
+        records[97].rd_wdata = control.original if side == SAIL else control.forced
+    return records
+
+
 def check(case: Any, side: str, records: list[Any]) -> tuple[Any, list[bytes]]:
     """Run one counted replay and return its checker and forwarded replies."""
     primary = oracle.Primary(case, side)
@@ -267,8 +284,8 @@ def engine_text(session: Any, *, mismatches: bool = True) -> str:
     return text
 
 
-def replay(session: Any, skip: str = "") -> None:
-    """Give every slot its replays from implementations that behave as expected."""
+def replay(session: Any, skip: str = "", replies: Any = model_records) -> None:
+    """Give every slot its replays, by default from implementations that agree."""
     for slot in session.slots.values():
         fails = slot.control is not None and slot.control.wire
         for side in oracle.SIDES:
@@ -279,7 +296,7 @@ def replay(session: Any, skip: str = "") -> None:
                 checker = session.begin(side, slot.case.words + suffix)
                 if checker is None:
                     continue
-                for record in model_records(slot.case, side):
+                for record in replies(slot.case, side):
                     checker.reply(record.encode_v2())
                 checker.finish()
 
@@ -317,6 +334,25 @@ def test_control_session_verdict() -> None:
     replay(missing, skip="split-frost")
     assert all("control split-frost" in e for e in missing.errors(text, 3))
     assert missing.errors(text, 3)
+
+
+def test_a_repeated_mismatch_line_does_not_count() -> None:
+    """The engine's report must name a wire control's values exactly once.
+
+    A second reply differing in the same way passes the reply check and leaves
+    the engine's exit status at three, so only the repeated line shows it.
+    """
+    session = oracle.control_session()
+    replay(session, replies=records_that_differ_twice)
+    once = engine_text(session)
+    assert not session.errors(once, 3)
+    (line,) = (x for x in once.splitlines(True) if "0x31415926 != 0x5a5a1234" in x)
+    (error,) = session.errors(once.replace(line, line * 2), 3)
+    assert error.startswith("control refused-write: unexpected mismatches")
+    # A copy-only control must not show in the engine's report at all.
+    header = "Reading trace from /tmp/split-frost.S\n"
+    (error,) = session.errors(once.replace(header, header + line), 3)
+    assert error.startswith("control split-frost: unexpected mismatches")
 
 
 def test_runner_status(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -380,19 +416,25 @@ def test_runner_writes_one_trace_per_slot(tmp_path: Path, option: str) -> None:
         testrig.parse_arguments([option, "--misaligned"])
 
 
-@pytest.mark.parametrize("mode", ("replay", "controls", "stale", "unprojected"))
+@pytest.mark.parametrize(
+    "mode", ("replay", "controls", "repeated", "stale", "unprojected")
+)
 def test_real_engine(tmp_path: Path, mode: str) -> None:
     """QCVEngine accepts the projected replies and rejects each wire control.
 
     The controls also show the engine's reruns of a failing trace, which start
-    with the same words as the replay that counts.
+    with the same words as the replay that counts. In the repeated mode, a
+    second reply differs as one control does, and the engine prints both.
     """
     engine = shutil.which("QCVEngine")
     if engine is None:
         pytest.skip("QCVEngine is provided by the frost image")
     session = (
-        oracle.control_session() if mode == "controls" else oracle.positive_session()
+        oracle.control_session()
+        if mode in ("controls", "repeated")
+        else oracle.positive_session()
     )
+    peers = records_that_differ_twice if mode == "repeated" else model_records
     session.write(tmp_path / "traces")
     seen: dict[str, list[list[int]]] = {side: [] for side in oracle.SIDES}
     errors: list[Exception] = []
@@ -400,7 +442,7 @@ def test_real_engine(tmp_path: Path, mode: str) -> None:
 
     def replies(side: str, words: list[int]) -> bytes:
         case = session.slots[words[0]].case
-        records = model_records(case, side)
+        records = peers(case, side)
         if mode == "stale" and side == FROST and case.name == "shared_tags":
             records[case.index("sinval/asid/b/001")].rd_wdata = 0x11A1
         for word in words[len(records) :]:
@@ -473,6 +515,13 @@ def test_real_engine(tmp_path: Path, mode: str) -> None:
     if mode in ("replay", "controls"):
         assert not found, result.stdout[-4000:]
         assert result.returncode == (3 if mode == "controls" else 0)
+    elif mode == "repeated":
+        # The exit status is that of a good control run, but one line came twice.
+        assert result.returncode == 3
+        (error,) = found
+        assert error.startswith("control refused-write: unexpected mismatches")
+        report = oracle.engine_reports(result.stdout)["refused-write"]
+        assert report.count("rd_wdata: 0x31415926 != 0x5a5a1234") == 2
     elif mode == "stale":
         assert result.returncode == 1
         assert any("sinval/asid/b/001" in error for error in found)
