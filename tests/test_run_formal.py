@@ -2776,6 +2776,11 @@ FORMAL_TARGETS = [
         tasks=("sector_copy_prove", "sector_copy_xilinx_prove"),
     ),
     FormalTarget(
+        "lq_sector_holders.sby",
+        "Registered sector holder turnover, address updates, partial flush and a matching cut response",
+        tasks=("cover",),
+    ),
+    FormalTarget(
         "lq_age_groups.sby",
         "Entry eligibility and grouped age selection match their direct equations.",
         tasks=("age_groups_prove", "age_groups_xilinx_prove"),
@@ -2895,6 +2900,11 @@ FORMAL_TARGETS = [
         "Recovery payload, pulse copies, frontend flush and registered fetch flush "
         "match their references",
         tasks=("bmc", "prove"),
+    ),
+    FormalTarget(
+        "flush_controller_contract.sby",
+        "Flush priority, registered copies and checkpoint controls under the CPU input contract",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "line_arbiter_grant.sby",
@@ -11414,6 +11424,31 @@ def test_recovery_diagnostic_pairs() -> None:
     assert search.commands(directory) == expected
 
 
+@pytest.mark.parametrize(
+    ("ci_name", "local_name"),
+    [
+        ("flush_controller_contract", "w3_flush_contract"),
+        ("lq_sector_holders", "lq_holders"),
+    ],
+)
+def test_ci_and_diagnostic_models_match(ci_name: str, local_name: str) -> None:
+    """Keep the same checks, bounds and source files under both CLI names."""
+    formal = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    ci = next(t for t in FORMAL_TARGETS if t.name == ci_name)
+    local = next(t for t in LOCAL_FORMAL_TARGETS if t.name == local_name)
+    assert ci.tasks == local.tasks
+    diagnostic = formal / local.sby_file
+    for task in ci.tasks:
+        actual = sby_config.source(formal / ci.sby_file).task(task)
+        expected = sby_config.source(diagnostic).task(task)
+        assert actual.options == expected.options
+        assert actual.engines == expected.engines
+        assert actual.commands(formal) == expected.commands(diagnostic.parent)
+        assert {k: (formal / v).resolve() for k, v in actual.files.items()} == {
+            k: (diagnostic.parent / v).resolve() for k, v in expected.files.items()
+        }
+
+
 def test_formal_target_tasks_are_registered() -> None:
     """Every SBY task must be registered and preserve its mode and checked frames."""
     formal_dir = Path(__file__).resolve().parents[1] / FORMAL_DIR
@@ -11662,6 +11697,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "overlap_array_cover",
         ],
         "rob_wrap": ["bmc", "cover", "successor_bmc", "successor_cover"],
+        "flush_controller_contract": ["prove", "cover"],
         "vec_dot_lane": ["prove", "cover"],
         "vec_dot_exec": ["bmc", "cover"],
         "l2tlb_scan": ["prove", "cover"],
@@ -11724,6 +11760,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "issue_valid_pins": ["prove", "cover"],
         "mmio_read_pins": ["prove", "cover"],
         "lq_state_pins": ["prove", "cover"],
+        "lq_sector_holders": ["cover"],
         "sdp_dist_ram": [
             f"{prefix}{mode}"
             for prefix in ("", "ram_min_", "ram_odd_", "ram_xlen_")
@@ -12100,6 +12137,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("coherence_l1d_put_home", "Coherence L1D streaming 6"),
         ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
         ("rob_wrap", "Tomasulo and ROB 2"),
+        ("flush_controller_contract", "Harness reachability"),
         ("vec_dot_lane", "Vector 1d"),
         ("vec_dot_exec", "Vector 1d"),
         ("l2tlb_scan", "Memory management and interrupts"),
@@ -12108,6 +12146,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("data_mem_response_mux", "Other tasks"),
         ("vec_sector", "Vector sector runs"),
         ("lq_state_pins", "Load queue"),
+        ("lq_sector_holders", "Load queue"),
         ("stimecmp_irq_window", "Memory management and interrupts"),
         ("if_direction_payload", "Other tasks"),
     ):
