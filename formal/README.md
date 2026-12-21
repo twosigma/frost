@@ -276,6 +276,47 @@ array prevents high readiness during that pending cycle.
 The job budgets fifteen cases on one worker with 600 seconds for setup and a
 90-minute timeout. Its estimate uses the complete measured invocations.
 
+### L1D frozen victims and Put payloads
+
+Coherence L1D streaming 6 runs the two targets below on one worker.
+
+```bash
+./scripts/frost.py formal --target coherence_l1d_put
+./scripts/frost.py formal --target coherence_l1d_put_home
+```
+
+The controller model uses two sets, one way, three miss endpoints and four
+store records. The first clock resets arbitrary state. All later resets and
+traffic are free in the proofs. The script substitutes independent binary
+values for the 256 Freeze data bits and the 256 data bits in each Put slot
+on every reset. The two 292-bit packet muxes keep their header and
+maintenance resets. The array, controller and both endpoints stay connected.
+
+The depth-2 induction tasks `prove` and `prove_withdraw` enable write overlap.
+`prove_serial_keep` and `prove_serial_withdraw` use serial writes. Only the
+withdraw variants suppress an absorbed W offer. Each checks the entire row
+on Grant, Twin and maintenance entry to Freeze, including bank ownership,
+response data validity and the three store-bank taint assertions. A separate
+resetful packet writer, two reference endpoints and a selector check the
+capture, lifetime and every W offer, including the first cycle of a stall.
+A probe saves the matched generation before the reply copies it. The
+comparison follows that copy through R independently of slot retirement.
+Invalid reset payloads may differ until their first write.
+
+The depth-180 `cover` and `cover_withdraw` tasks drive stores to both sectors,
+a conflicting zero write, probes and maintenance. Their 16 goals each include
+both slots, a line hit and a sweep, snapshot absorption before WA, and use
+of both slots with different bytes after reset in Freeze or stalled Present.
+
+The depth-4 `coherence_l1d_put_home` induction composes at the channel pins.
+It accepts arbitrary packets with independent idle W data and checks the
+real W, R and WA links with zero through three stages. The one-way home
+has one engine, one fill and two Put slots. Checks cover its W selection
+before acceptance, Put storage, reply bytes, acknowledgement keys and WA
+arbitration. These are payload and transport properties. They impose no
+progress requirement on the peer. Both targets allow 300 seconds per proof
+and 720 seconds per cover.
+
 ### Local reachability diagnostics
 
 Select one of the following targets explicitly, for example

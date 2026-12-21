@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_put_cover_withdraw]": {
+    "seconds": 90.43,
+    "peak_bytes": 1975259136,
+    "source": "local-l1d-put"
+  }
+}
