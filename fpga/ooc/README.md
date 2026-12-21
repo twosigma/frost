@@ -106,6 +106,13 @@ pairs little-endian dwords and regenerates each parity image, checking
 depth, padding and 20/22-digit sideband words. Only the two width-dependent
 sideband files may differ on an approved width change.
 
+Each 32-bit program word must contain eight hex digits, including the last
+word of a section. If the final compressed instruction leaves a half-word
+such as `BF7D`, supply an ELF with zero padding in the unoccupied upper
+two bytes and regenerate the matching images (`0000BF7D`). Preserve the
+addresses of subsequent sections. The planner checks the ELF and memory
+files independently and never fills partial tokens or gaps.
+
 ## Native workflow
 
 Use a licensed host with Vivado 2025.2 SW build 6299465. Each invocation
@@ -138,7 +145,20 @@ Before either action the eight settings lines are format 2, ID, top,
 split, dual, POR, divisor and reset-hold capability. All flags, sources
 and projections must agree with the typed case. Discovery writes the
 shell XDC once. All data ports have explicit zero minimum and maximum
-delays. h7 derives prog by four from sys, keeps separate tx, rx, free
+delays. Packed structs cross the shell boundary as flat `$bits` vectors,
+including their sample registers. The connection to each typed input and
+the assignment from each typed output preserve packed bit order. This
+keeps the port and sampler names stable when Vivado splits struct fields.
+
+Each snapshot checks the design's `TOP` and exact part. A primary clock
+must identify the expected source port and be the only clock on that
+port and its net. The I/O audit groups up to 256 paths per query and
+matches each endpoint to its own launch, clock, zero delay and edges in
+both analyses. Vivado can omit `IS_C_INVERTED` on inferred flip-flops.
+The timing report must confirm both edges even when the property is
+absent. An explicit inversion value must agree with the expected edge.
+
+h7 derives prog by four from sys, keeps separate tx, rx, free
 and tck domains and adds core for split and pcs for dual. The two TDO
 outputs use falling edges. Split uses independent equal-period inputs.
 The boundary library installs only reviewed crossings, checks effective

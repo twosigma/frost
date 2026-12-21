@@ -53,6 +53,150 @@ def test_primary_shells(receiver):
     assert overrides == 216 + int(f.has_keys) + 6 * int(f.has_vector)
 
 
+def test_packed_samplers(receiver):
+    """Expose all struct bits to the anchored XDC patterns without field aliases."""
+    f, modules = receiver
+    types = {
+        "i_tlb_flush": ("riscv_pkg::tlb_flush_t", (1,)),
+        "i_walk_resp": ("riscv_pkg::ptw_resp_t", (1, 6)),
+        "i_interrupts": ("riscv_pkg::interrupt_t", (2, 3, 4, 5)),
+        "i_cache_perf_events": ("cache_perf_pkg::cache_perf_events_t", (2, 3, 5)),
+        "o_l1d_perf_events": ("cache_perf_pkg::cache_instance_perf_events_t", (3,)),
+        "o_l1i_perf_events": ("cache_perf_pkg::cache_instance_perf_events_t", (3,)),
+        "o_cm_l2_perf_events": ("cache_perf_pkg::cache_instance_perf_events_t", (5,)),
+        "o_cm_l2_write_perf_events": (
+            "cache_perf_pkg::cache_write_perf_events_t",
+            (5,),
+        ),
+        "o_vtox_complete": ("riscv_pkg::fu_complete_t", (6,)),
+    }
+    for h in range(1, 7):
+        raw, banks, _, _, _ = mf.render(Case(h), f, modules)
+        for name, (typ, views) in types.items():
+            if h not in views:
+                continue
+            direction = "input" if name.startswith("i_") else "output"
+            vector = f"logic [$bits({typ})-1:0]"
+            assert banks[name] == (direction, "sys", "pos", vector)
+            if direction == "input":
+                assert f".{name}({name}_q)" in raw
+            else:
+                assert f"{typ} {name}_d;" in raw
+                assert f".{name.replace('o_cm_', 'o_')}({name}_d)" in raw
+
+
+def test_snapshot_identity(tmp_path):
+    """Both project and checkpoint handles must resolve to the right top and part."""
+    run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/audit.tcl
+proc current_design {} {return $::handle}
+proc get_property {key obj} {
+    return [dict get [dict create NAME $obj TOP $::top PART $::part] $key]
+}
+proc get_cells {args} {error reached_blackbox_check}
+set device xcux35-vsva1365-3-e
+foreach handle {design_1 checkpoint_mapped h1_fetch} {
+    foreach {top part ok} [list h1_fetch $device 1 wrong $device 0 {} $device 0 \
+            h1_fetch xcux35-vsva1365-2-e 0 h1_fetch {} 0] {
+        catch {oq::snapshot {h 1 top h1_fetch} {}} reason
+        if {$ok && $reason ne "reached_blackbox_check"} {error $reason}
+        if {!$ok && ![string match "design identity*" $reason]} {error $reason}
+    }
+}
+""",
+    )
+
+
+def test_clock_connectivity(tmp_path):
+    """Exercise the source, direct port, net and divider as independent witnesses."""
+    run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/audit.tcl
+set spec {sys {i_clk 3.103030303} prog {prog_buf/O generated}}
+set props {
+    sys {PERIOD 3.103 WAVEFORM {0.000 1.551} SOURCE_PINS i_clk}
+    prog {PERIOD 12.412 WAVEFORM {0.000 6.206} MASTER_CLOCK sys}
+    prog_buf {REF_NAME BUFGCE_DIV BUFGCE_DIVIDE 4}
+    CE {REF_NAME VCC} CLR {REF_NAME GND}
+}
+set clocks {all {sys prog} port sys net sys I sys O prog}
+proc get_property {key obj} {
+    if {$key eq "NAME"} {return $obj}
+    return [dict get $::props $obj $key]
+}
+proc get_clocks {args} {
+    if {![llength $args]} {return [dict get $::clocks all]}
+    if {"-of_objects" in $args} {return [dict get $::clocks [lindex $args end]]}
+    return [lindex $args end]
+}
+proc get_ports {args} {
+    if {[lindex $args end] ne "i_clk"} {error "wrong source"}
+    return port
+}
+proc get_nets {args} {
+    if {[lindex $args end] ne "port"} {error "untyped port"}
+    return net
+}
+proc oq::C {name} {return $name}
+proc oq::pin {cell ref} {return $ref}
+proc oq::driver {pin} {return $pin}
+proc get_cells {args} {return [lindex $args end]}
+oq::checkClocks $spec
+foreach {key value} {all prog port {} port prog net {} net {sys prog} I prog O sys} {
+    set old $clocks
+    dict set clocks $key $value
+    if {![catch {oq::checkClocks $spec}]} {error "accepted $key $value"}
+    set clocks $old
+}
+foreach {obj key value} {
+    sys SOURCE_PINS {} sys SOURCE_PINS other sys PERIOD 6.206 sys WAVEFORM {0 1.8}
+    prog MASTER_CLOCK other prog PERIOD 12.410 prog_buf BUFGCE_DIVIDE 2
+} {
+    set old $props
+    dict set props $obj $key $value
+    if {![catch {oq::checkClocks $spec}]} {error "accepted $obj $key $value"}
+    set props $old
+}
+""",
+    )
+
+
+def test_sampler_edges(tmp_path):
+    """Require path evidence even when Vivado omits the primitive inversion flag."""
+    run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/audit.tcl
+set rise {Requirement: 3.103ns  (sys rise@3.103ns - sys rise@0.000ns)}
+set fall {Requirement: 0.000ns  (tck fall@25.000ns - tck fall@25.000ns)}
+set mixed {Requirement: 1.551ns  (sys fall@1.551ns - sys rise@0.000ns)}
+foreach {edge good bad valid invalid} [list pos $rise $fall {0 false 1'b0} {1 true 1'b1} \
+                                          neg $fall $rise {1 true 1'b1} {0 false 1'b0}] {
+    foreach inv [linsert $valid 0 {}] {
+        oq::samplerEdge sample $edge $inv $good
+        foreach detail [list $bad $mixed {}] {
+            if {![catch {oq::samplerEdge sample $edge $inv $detail}]} {error $detail}
+        }
+    }
+    foreach inv [concat $invalid {1'bx 2 unknown}] {
+        if {![catch {oq::samplerEdge sample $edge $inv $good}]} {error $inv}
+    }
+}
+""",
+    )
+
+
+def test_io_path_groups(tmp_path):
+    """A reordered report must still prove both delays on every sampler path."""
+    subprocess.run(["tclsh", mf.HERE / "tests/io_paths.tcl"], cwd=tmp_path, check=True)
+
+
 def test_short_observations(receiver):
     """Swap, current-valid, enable and wrong-edge substitutions must fail."""
     _, modules = receiver
