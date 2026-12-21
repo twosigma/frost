@@ -3036,6 +3036,11 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "vec_dot_exec.sby",
+        "VLEN 256 packed dot execution with restart, masking and register group crossing",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
         "vec_lmul_legality_equiv.sby",
         "Vector arithmetic legality, including FP, cryptographic element groups and "
         "packed dot bounds at each vector length, matches the reference for every "
@@ -3404,8 +3409,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rob_wrap.sby",
-        "Early recovery at tag 31 or 0 with two-wide retirement of reused tags",
-        tasks=("bmc", "cover"),
+        "Early branch recovery across ROB wrap, CDB completion and retirement of reused tags",
+        tasks=("bmc", "cover", "successor_bmc", "successor_cover"),
     ),
     FormalTarget(
         "reorder_buffer.sby",
@@ -4473,11 +4478,6 @@ LOCAL_FORMAL_TARGETS.extend(
             tasks=("fv118_free_cover",),
         ),
         FormalTarget(
-            "vec_dot_exec.sby",
-            "VLEN 256 packed dot execution with restart, masking and register group crossing",
-            tasks=("bmc", "cover"),
-        ),
-        FormalTarget(
             "nic_dma_hold.sby",
             "Late DMA cover queries after a full peer hold with free traffic",
             tasks=("hold_cover",),
@@ -4562,6 +4562,14 @@ LOCAL_FORMAL_TARGETS.extend(
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    (
+        "successor_bmc",
+        "Check wrapped tag reuse and twelve successors after early recovery",
+    ),
+    (
+        "successor_cover",
+        "Retire all twelve successors after overlapping CDB writes and recovery",
+    ),
     ("cover_d20", "Reach the trap scenarios within the 20-frame safety bound"),
     ("hold_cover", "Reach DMA peer backpressure after a 64-cycle conflict"),
     ("fv118_free_cover", "Reach VMT reuse and release without the directed schedule"),
@@ -11133,6 +11141,7 @@ def test_dma_hold_diagnostic() -> None:
         ("trap_unit", "bmc", "cover_d20", 20),
         ("dmmu_bypass", "bmc", "cover", 8),
         ("rob_wrap", "bmc", "cover", 34),
+        ("rob_wrap", "successor_bmc", "successor_cover", 45),
         ("vec_dot_lane", "prove", "cover", 10),
         ("vec_dot_exec", "bmc", "cover", 25),
         ("store_wbuf_responses", "bmc", "cover", 14),
@@ -11144,7 +11153,7 @@ def test_formal_witness_bound(name: str, check: str, witness: str, depth: int) -
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
     source = sby_config.source(directory / f"{name}.sby")
     safety, reach = source.task(check), source.task(witness)
-    assert safety.options["mode"] == check
+    assert safety.options["mode"] == registered_task_mode(check)
     assert reach.options["mode"] == "cover"
     assert safety.options["depth"] == reach.options["depth"] == str(depth)
     assert "skip" not in safety.options and "skip" not in reach.options
@@ -11208,6 +11217,26 @@ def test_data_mem_response_mux_models_match() -> None:
             assert [
                 " ".join(c.args) for c in task.parsed(directory, expand_opening=False)
             ] == expected
+
+
+@pytest.mark.parametrize(
+    ("target", "task", "assertions", "covers"),
+    [
+        ("vec_dot_exec", "bmc", 7, 11),
+        ("rob_wrap", "bmc", 9, 2),
+        ("rob_wrap", "successor_bmc", 18, 3),
+    ],
+)
+def test_dot_and_wrap_check_counts(
+    target: str, task: str, assertions: int, covers: int
+) -> None:
+    """Pin the assumption-free checks on each shared safety and witness model."""
+    script = formal_task_config(target, task)["[script]"]
+    assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
+    for flavor, count in (("assert", assertions), ("cover", covers)):
+        assert f"select -assert-count {count} t:$check r:FLAVOR={flavor} %i" in script
+    if target == "rob_wrap":
+        assert ("-GSuccessors=1" in script[0].split()) == (task == "successor_bmc")
 
 
 def test_scan_witness_geometry() -> None:
@@ -11504,8 +11533,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "overlap_l1d_prove",
             "overlap_array_cover",
         ],
-        "rob_wrap": ["bmc", "cover"],
+        "rob_wrap": ["bmc", "cover", "successor_bmc", "successor_cover"],
         "vec_dot_lane": ["prove", "cover"],
+        "vec_dot_exec": ["bmc", "cover"],
         "l2tlb_scan": ["prove", "cover"],
         "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
         "lq_l0_store_update": ["bmc", "cover"],
@@ -11937,6 +11967,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
         ("rob_wrap", "Tomasulo and ROB 2"),
         ("vec_dot_lane", "Vector 1d"),
+        ("vec_dot_exec", "Vector 1d"),
         ("l2tlb_scan", "Memory management and interrupts"),
         ("trap_unit", "Other tasks"),
         ("lq_l0_store_update", "Load queue"),
