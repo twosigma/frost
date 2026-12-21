@@ -20,7 +20,8 @@
 // No fairness assumption is needed: outstanding read capture wins arbitration.
 module vec_vrf_read_arbiter_formal #(
     parameter int VLEN = 128,
-    parameter bit CONTROL = 1'b0
+    parameter bit CONTROL = 1'b0,
+    parameter bit CHECK_COPIES = 1'b0
 ) (
     input logic i_clk
 );
@@ -82,6 +83,54 @@ module vec_vrf_read_arbiter_formal #(
       c_retired_store_priority : cover (grant == 4 && priority_q == 4 && read_q == 0);
     end
   end
+  // Read selection is shared across the register and the live writer is
+  // independent per byte. Prove one complete byte with all five readers,
+  // both writers, arbitrary addresses and unconstrained power-up contents.
+  (* anyseq *) logic [4:0][4:0] raddr;
+  (* anyseq *) logic [1:0] we;
+  (* anyseq *) logic [1:0][4:0] waddr;
+  (* anyseq *) logic [1:0][7:0] wdata;
+  logic [4:0][4:0] raddr_q;
+  logic [4:0][7:0] rdata;
+  if (CHECK_COPIES) begin : gen_copies
+    vec_vrf #(
+        .WIDTH(8),
+        .NR(5),
+        .NW(2)
+    ) rf (
+        .i_clk(i_clk),
+        .i_we(we),
+        .i_waddr(waddr),
+        .i_wdata(wdata),
+        .i_wbe(2'b11),
+        .i_raddr(raddr),
+        .o_rdata(rdata)
+    );
+    always_ff @(posedge i_clk) raddr_q <= raddr;
+    for (genvar r = 1; r < 5; r++) begin : gen_reader
+      for (genvar p = 0; p < r; p++) begin : gen_pair
+        always_ff @(posedge i_clk) begin
+          if (past_q && raddr_q[r] == raddr_q[p]) assert (rdata[r] == rdata[p]);
+        end
+      end
+    end
+
+    // Read v0 with port 1 as its first reader, then with all five. With
+    // no intervening writes, the two different bytes expose independent
+    // copies of the same row. All five reads must return port 0's byte.
+    logic unwritten_q = 1'b1;
+    logic port1_first_q = 1'b0;
+    logic [7:0] port1_byte_q;
+    always_ff @(posedge i_clk) begin
+      unwritten_q   <= unwritten_q && !(|we);
+      port1_first_q <= past_q && raddr_q[0] != 0 && raddr_q[1] == 0 && raddr_q[3] == 0;
+      port1_byte_q  <= rdata[1];
+      c_unwritten_alias :
+      cover (unwritten_q && port1_first_q && raddr_q == '0 &&
+             port1_byte_q != rdata[0] && rdata == {5{rdata[0]}});
+    end
+  end
+
   if (!CONTROL) begin : gen_data
     localparam int Bytes = VLEN / 8;
     (* anyconst *) logic [$clog2(Bytes)-1:0] watched;
