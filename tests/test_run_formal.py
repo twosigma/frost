@@ -24326,6 +24326,16 @@ def _yosys_memid_prep_crash(
         re.M,
     ):
         return False
+    # Ignore SBY's timestamp/workdir prefix and base/prep launch commands so
+    # paths such as /tmp/pytest-of-unknown/ do not trigger false negatives.
+    verdict_lines = []
+    for line in output.splitlines():
+        body = re.sub(r"^SBY\s+\d{1,2}:\d{2}:\d{2} (?:\[[^\]]+\] )?", "", line)
+        if re.fullmatch(r'(?:base|prep): starting process "[^"]*"', body):
+            continue
+        verdict_lines.append(body)
+    verdict_output = "\n".join(verdict_lines)
+
     return (
         output.lower().count("error:") == 1
         and re.findall(r"DONE \([^)]+\)", output) == ["DONE (ERROR, rc=16)"]
@@ -24335,7 +24345,7 @@ def _yosys_memid_prep_crash(
         and not re.search(
             r"\b(?:FAIL|UNKNOWN|TIMEOUT|CEX|counterexample)\b|Assert failed|failed assertion"
             r"|engine_\d+(?:\.\w+)?: (?:starting process|Status returned by engine)",
-            output,
+            verdict_output,
             re.I,
         )
         and not any(workdir.glob("engine_*/trace*"))
@@ -25054,6 +25064,53 @@ def test_memid_crash_matches_sby_log(tmp_path: Path) -> None:
     assert not _yosys_memid_prep_crash(result, workdir)
 
 
+def test_memid_crash_ignores_unknown_user_path(tmp_path: Path) -> None:
+    """Path tokens in SBY's workdir prefix or prep launch line must not mask a crash."""
+    stub_dir = tmp_path / "pytest-of-unknown"
+    stub_dir.mkdir()
+    yosys = stub_dir / "yosys"
+    yosys.write_text(f"#!/usr/bin/env python3\nraise SystemExit({MEMID_ASSERTION!r})\n")
+    yosys.chmod(0o755)
+    (tmp_path / "abort.sby").write_text(
+        "[options]\nmode bmc\n[engines]\nabc bmc3 -c\n[script]\nprep -top top\n"
+    )
+    workdir = stub_dir / "abort"
+    result = subprocess.run(
+        ["sby", "-d", str(workdir), "--yosys", str(yosys), "abort.sby"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    assert "base: starting process" in result.stdout, result
+    assert "pytest-of-unknown" in result.stdout, result
+    assert _yosys_memid_prep_crash(result, workdir), result
+
+    prep_launch = subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        result.stdout.replace("base: starting process", "prep: starting process"),
+        result.stderr,
+    )
+    assert _yosys_memid_prep_crash(prep_launch, workdir), prep_launch
+
+    for bad_output in (
+        result.stdout.replace("base: starting process", "engine_0: starting process"),
+        result.stdout
+        + "SBY  8:23:38 [abort] engine_0: Status returned by engine: UNKNOWN\n",
+        result.stdout + "SBY  8:23:38 [abort] DONE (UNKNOWN, rc=4)\n",
+        re.sub(
+            r'(base: starting process "[^"]*")',
+            r"\1 UNKNOWN",
+            result.stdout,
+        ),
+    ):
+        bad = subprocess.CompletedProcess(
+            result.args, result.returncode, bad_output, result.stderr
+        )
+        assert not _yosys_memid_prep_crash(bad, workdir), bad_output
+
+
 @pytest.mark.parametrize("stage,capture_output", (("base", True), ("prep", False)))
 @pytest.mark.parametrize("outcome", ("pass", "crash", "fail", "out of time"))
 def test_formal_runner_memid_retry(
@@ -25132,6 +25189,21 @@ def test_formal_runner_memid_retry(
         (16, MEMID_BASE_ERROR + "engine_0: Assert failed in top"),
         (16, MEMID_BASE_ERROR + "summary: counterexample trace: engine_0/trace.vcd"),
         (16, MEMID_BASE_ERROR + "base: ERROR: syntax error"),
+        (
+            16,
+            MEMID_BASE_ERROR
+            + "SBY  8:23:38 [t] engine_0: Status returned by engine: UNKNOWN\n",
+        ),
+        (
+            16,
+            MEMID_BASE_ERROR
+            + 'SBY  8:23:38 [t] base: starting process "cd t/src; yosys" UNKNOWN\n',
+        ),
+        (
+            16,
+            MEMID_BASE_ERROR
+            + 'SBY  8:23:38 [t] engine_0: starting process "cd t/src; /tmp/pytest-of-unknown/solver"\n',
+        ),
     ),
     ids=(
         "fail",
@@ -25150,6 +25222,9 @@ def test_formal_runner_memid_retry(
         "mixed-assertion",
         "mixed-counterexample",
         "mixed-syntax",
+        "prefixed-mixed-unknown",
+        "launch-trailing-unknown",
+        "engine-launch-unknown-path",
     ),
 )
 def test_formal_runner_memid_no_retry(
