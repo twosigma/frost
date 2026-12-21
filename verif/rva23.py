@@ -48,7 +48,11 @@ PROFILE_INVENTORY = {
 }
 # Ordered programs that run supervisor probes. They share the userspace trial
 # log but are registered under system_companions, with the checker module name.
-SYSTEM_PROGRAMS = {"parcel_publish_16_32": "rva23_publish"}
+SYSTEM_PROGRAMS = {
+    "parcel_publish_16_32": "rva23_publish",
+    "rva23_dma_progress": "rva23_dma_progress",
+    "operand_retirement": "rva23_retirement",
+}
 # Primary owner of each mandatory supervisor requirement. Together the rows
 # partition the 16 names left after the excluded hypervisor row Sha.
 S_ITEM_OWNERS = {
@@ -58,6 +62,8 @@ S_ITEM_OWNERS = {
     "Svnapot Ssnpm Ssu64xl",
     "operand_retirement": "Sscounterenw Sscofpmf",
 }
+# The nested-return and Sv39 epoch program, registered after the table above.
+SYSTEM_PROGRAMS["walk_epoch_cross"] = "rva23_walk_epoch"
 
 
 def load_json(path: Path) -> dict[str, Any]:

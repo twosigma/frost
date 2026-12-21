@@ -23,7 +23,7 @@ no safety result. Run the matching safety task separately.
 
 | Diagnostic target | Matching regression task | Question |
 | --- | --- | --- |
-| `lq_identity` | `load_queue:bmc_core_config` | What if the preissue tag differs from the selected candidate? |
+| `lq_identity:bmc` | `load_queue:bmc_core_config_amo`, `load_queue:bmc_core_config_queue` | What if the preissue tag differs from the selected candidate? |
 | `lq_holders` | `coherent_cpu:coh_lq_reg_sector_prove` | Can an address update overlap another preissue or displace a probe? Can holders turn over, a cached ID return on a matching cut, and a flush leave one of two loads? |
 | `sector_mask` | `vec_sector:prove_lemmas_{ff,stride}` and the dependent mask, control and value tasks | Do all 85 checks still hold with bits 0, 1, 2 and 16 free? The original reference still expects an active first element. |
 | `store_walk_clients` | `vec_unit_prepare:store_walk_bmc` | Which clients request and use port 4? Can they contend, delay a walk or see invalidation under the certified bindings? |
@@ -32,9 +32,17 @@ no safety result. Run the matching safety task separately.
 | `vmu_data` | `vec_vmu_ctx:route_bmc`, `route_v512_bmc`, `ctx_grant_bmc`, `err_bmc` | Can a changed nonzero byte reach a store, including after an overwrite? Can a grant stall and recover, or a load fail while its store waits? |
 | `fp_owners` | `vec_fp_mem_overlap:queue_bmc` | Can the queue see a conflict beyond the first register, a mask dependency, another reader, a gather during an FP write, or a flush or error on promotion? |
 | `array_lane` | `coherence_array_equiv:coh_array_equiv_bmc` and its BRAM, UltraRAM and hit-port data jobs | Can a held hit after a partial write actually enable data comparison? The enabled jobs choose a trace-constant byte and require a distinct written neighbor. |
-| `pd_operands` | `pd_backing_redirect:bmc`, `pd_id_slot2_redirect:pd_id_slot2_bmc` | Can the early rs2 slice disagree with its instruction if one premise per slot is freed? |
+| `pd_operands:backing_bmc` | `pd_backing_redirect:bmc` | Can slot 1's predecoded bits 24 through 20 disagree with the instruction without `a_slot1_rs2`? |
+| `pd_operands:pd_source_bmc` | `pd_id_slot2_redirect:pd_id_slot2_bmc` | Can slot 2's early rs2 disagree with the instruction without `a_slot2_rs2`? |
 | `csr_enables` | `csr_file:bmc` | Can a trap entry enable disagree with the trap decision when the three enable equalities are removed? |
 | `bridge_address` | `coherence_control:coh_reader_prove`, `coh_ingress_prove` | Does the early reader depend on the home returning the right address? Can the constrained bridge reuse an identity and can DMA issue a write? |
+
+The two `pd_operands` tasks and `lq_identity:bmc` each remove one assumption
+and keep every assertion and cover in the matching model. The load queue
+check drops `a_preissue_candidate_tag` and uses the totals before the AMO
+and queue split. A count mismatch stops preparation before the solver can
+produce a counterexample. Run `test_local_diagnostic_property_counts` in
+`tests/test_run_formal.py` to compare the scripts without running a solver.
 
 The VMU route witnesses ask separately for the forwarding trigger and the
 correct byte on the store bus. The overwrite case watches load 1 and store 2
@@ -113,9 +121,10 @@ also requires a prior cut strictly younger than the watched fence.
 
 `w3_fence_min_frame:cover` keeps just `c_fire` from that same model and
 starts at step zero. The first hit is at solver step 10, sampling retirement
-at step 9. The older `tomasulo_memory_boundary` fence search uses different
-input restrictions and skips the first ten steps. Its minimum cannot be
-inferred from this result.
+at step 9. The separate [memory boundary check](../README.md#first-legal-buffered-fence)
+also starts at step zero. It requires first-slot allocation and a matching
+FENCE retirement with an empty buffer. Its first legal hit is at step 12
+under the buffer cover's input restrictions.
 
 ## Standalone safety and reachability
 

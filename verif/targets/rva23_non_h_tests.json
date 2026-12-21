@@ -1898,6 +1898,400 @@
     }
   },
   "system_companions": {
+    "walk_epoch_cross": {
+      "source": "sw/apps/walk_epoch_cross/main.c",
+      "assembly": "sw/apps/walk_epoch_cross/probes.S",
+      "checker": "verif/cocotb_tests/rva23_walk_epoch.py",
+      "fast_test": "tests/test_rva23_walk_epoch.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T4",
+        "T6",
+        "T7",
+        "T9"
+      ],
+      "requirements": [
+        "Ss1p13",
+        "Svbare",
+        "Sv39",
+        "Svade",
+        "Ssccptr",
+        "Sstvecd",
+        "Sstvala",
+        "Svinval",
+        "Svnapot",
+        "Ssnpm",
+        "Ssu64xl",
+        "C",
+        "Zicsr",
+        "V",
+        "Supm"
+      ],
+      "roles": {
+        "primary": [
+          "Ss1p13",
+          "Svbare",
+          "Sv39",
+          "Svade",
+          "Ssccptr",
+          "Sstvecd",
+          "Sstvala",
+          "Svinval",
+          "Svnapot",
+          "Ssnpm",
+          "Ssu64xl"
+        ],
+        "inherited": [
+          "C",
+          "Zicsr",
+          "V",
+          "Supm"
+        ],
+        "support": [
+          "Zifencei"
+        ]
+      },
+      "slices": {
+        "0": "Bounded selection used by ordinary CI, 15 records. Bare, Sv39 root A, root B, root B under root A's ASID after an invalidation, and Bare again, with the first instruction, a data read and a repeat hit checked after each change; satp MODE 9 and 10 written from Bare and from Sv39 with a different PPN and ASID (no exception, the old satp and the old fetch and data stay); a 64 KiB Svnapot group at 0x401f0000 with its ordinary neighbor at 0x40200000 read through instruction, scalar and four-element vector paths and then replaced under a global and under a VA-and-ASID invalidation; a Svade load and a Svade store on all sixteen entries with the unrepaired entries, one consistent repair and a retry at the same PC; a user load fault, a younger illegal instruction and an ECALL to M between two delegated traps with the high sentinel kept; a split-instruction fetch refusal; MRET from M to M keeping MPRV; a user load of a supervisor-only page between good accesses; and tagged pointers right after a root change (PMLEN 7 and masking off).",
+        "1": "Group 610 (3 trials) and group 611 (10 trials), 13 records, DDR-only manual run. Root A, root B and root B again changed under ASIDs 0 and 511 and under raw ASIDs 0xfe01 and 0x8002 whose bits above the nine implemented ones must read back as zero, each followed by the SFENCE.VMA that names the ASID of the new root; then ten user loads at the Sv39 edges: the last doubleword of the positive half (0x3ffffffff8), the first doubleword of the negative half (0xffffffc000000000) and the last doubleword of the address space through three-level chains, two non-canonical neighbors that would translate if the sign extension were ignored (0x4000000000 and 0xffffffbffffffff8), VA 0 under a supervisor-only gigapage, and a 1 GiB leaf and a 2 MiB leaf each aligned and misaligned.",
+        "2": "Group 620 (16 trials) and group 621 (one user load of the sentinel page, which gives the harness its user-mode retirement), 17 records, DDR-only manual run. The 16-entry 64 KiB Svnapot replacement of slice 0, from region A to B and from B back to A, under each of eight invalidation forms: SFENCE.VMA with no operand, with an address, with an ASID and with both, and the Svinval bracket SFENCE.W.INVAL, SINVAL.VMA (the same four operand choices) and SFENCE.INVAL.IR. After the second invalidation of every form the first, last and neighbor translations through the instruction, scalar and vector paths and all sixteen subpages must come from the new region.",
+        "3": "Group 630 (20 trials) and group 631 (4 trials), 24 records, DDR-only manual run. One user load through a 4 KiB leaf for each flag variant: RSW 1 to 3 (ignored), accessed clear (Svade fault), dirty clear (a load needs no D), write without read, execute only, no U bit, not valid, each reserved bit 54 to 60 alone, PBMT 3, N set on a PPN that is not 0b1000 in its low nibble, read-write-execute and read-execute; and four more tagged loads, PMLEN 7 and PMLEN 16 each with an all-ones and an alternating tag."
+      },
+      "selection": {
+        "suite": 6,
+        "slice": 0,
+        "records": 15,
+        "bytes": 5280,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 450000,
+        "spike_rows": 0,
+        "htif_bytes": 0,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [
+            600,
+            0,
+            "root change",
+            4,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            336,
+            "terminal"
+          ],
+          [
+            600,
+            1,
+            "satp mode 9 and 10",
+            0,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            256,
+            "terminal"
+          ],
+          [
+            600,
+            2,
+            "satp mode 9 and 10",
+            1,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            256,
+            "terminal"
+          ],
+          [
+            601,
+            0,
+            "napot read",
+            16,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            400,
+            "terminal"
+          ],
+          [
+            601,
+            1,
+            "napot change",
+            0,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            624,
+            "terminal"
+          ],
+          [
+            601,
+            2,
+            "napot change",
+            1,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            624,
+            "terminal"
+          ],
+          [
+            602,
+            0,
+            "svade",
+            143,
+            [
+              13,
+              3,
+              9
+            ],
+            [
+              13,
+              3,
+              9
+            ],
+            496,
+            "same PC"
+          ],
+          [
+            602,
+            1,
+            "svade",
+            79,
+            [
+              15,
+              3,
+              9
+            ],
+            [
+              15,
+              3,
+              9
+            ],
+            496,
+            "same PC"
+          ],
+          [
+            603,
+            0,
+            "nested fault",
+            0,
+            [
+              13,
+              9,
+              2,
+              9
+            ],
+            [
+              13,
+              9,
+              2,
+              9
+            ],
+            336,
+            "same PC"
+          ],
+          [
+            603,
+            1,
+            "nested fault",
+            1,
+            [
+              13,
+              9,
+              2,
+              9
+            ],
+            [
+              13,
+              9,
+              2,
+              9
+            ],
+            336,
+            "same PC"
+          ],
+          [
+            603,
+            2,
+            "split fetch",
+            0,
+            [
+              12,
+              9
+            ],
+            [
+              12,
+              9
+            ],
+            248,
+            "terminal"
+          ],
+          [
+            604,
+            0,
+            "mret to M",
+            0,
+            [
+              8,
+              9
+            ],
+            [
+              8,
+              9
+            ],
+            208,
+            "terminal"
+          ],
+          [
+            604,
+            1,
+            "user load of supervisor page",
+            0,
+            [
+              13,
+              9
+            ],
+            [
+              13,
+              9
+            ],
+            208,
+            "terminal"
+          ],
+          [
+            605,
+            0,
+            "tagged load",
+            2,
+            [
+              8,
+              9
+            ],
+            [
+              8,
+              9
+            ],
+            208,
+            "terminal"
+          ],
+          [
+            605,
+            1,
+            "tagged load",
+            0,
+            [
+              13,
+              9
+            ],
+            [
+              13,
+              9
+            ],
+            208,
+            "terminal"
+          ]
+        ]
+      },
+      "expected_outcomes": "Every fetch, load and store after a root change, a MODE 9 or 10 write or a replaced Svnapot group uses the new translation of the independent page-table image and nothing of the old one, and satp reads back as the legal write masks give. A Svade fault leaves all sixteen entries unchanged and the repaired group gives one effect at the same PC. A nested trial reports the older load fault first, the machine ECALL, then the younger illegal instruction, and ends with the sentinel and the status words the privilege-stack model gives. All records, trap frames and the retirement order match one ordered trap log.",
+      "negative_controls": {
+        "translation": [
+          "MODE 9 or 10 accepted, or only the retained ASID altered",
+          "a stale ASID reuse, or the old root's page read after the change",
+          "VPN nibble 8 kept for every subpage, a stale replica after the change, or the final entry not replaced",
+          "a missing second invalidation"
+        ],
+        "svade": [
+          "a hardware accessed or dirty update",
+          "an incomplete repair of the sixteen entries"
+        ],
+        "traps": [
+          "the younger trap reported before the older fault",
+          "a wrong split-fetch address, or the first page reported",
+          "a retirement of a denied access, a wrong permission accepted, or a good page not read"
+        ],
+        "privilege": [
+          "MPRV left set after the return, or cleared by an MRET to M",
+          "a truncated high sentinel, an old page read after the retry, or a lost store"
+        ],
+        "pointer_masking": [
+          "a tagged pointer not rejected with masking off, or the old root's page read with masking on"
+        ],
+        "invalidation_forms": [
+          "a missing second invalidation of any of the eight forms",
+          "a missing SFENCE.W.INVAL or SFENCE.INVAL.IR around SINVAL.VMA"
+        ],
+        "ordered_log": [
+          "a dropped, duplicated or altered retirement event",
+          "a flipped frame, status, count or case word"
+        ]
+      },
+      "local_only": {
+        "rva23_walk_edges": {
+          "test": "rva23_walk_edges",
+          "source": "verif/cocotb_tests/integration/test_rva23_walk_edges.py",
+          "toplevel": "cpu_top",
+          "required_cases": [
+            "rva23_walk_edges"
+          ],
+          "minimum_witnesses": "Every discard image is binned by when its old-path reply came back (late_reply_across_discard, reply_after_root_write, drained_before_change or no_wrong_path_walk) and the bins are reported; an image whose wrong-path walk never started is reported rather than counted as a witness.",
+          "covers": "A page-table entry at 0x80000000 and at 0xbffffff8, the first and last doubleword of coherent DDR, as the root, middle and leaf entry, each walked for an instruction fetch, a scalar load and a four-element vector load (36 images, 18 publish and 18 discard, plus six more instruction discard trials: the first-end image again at a second position in the branch page, and the last-end image with an invalid old leaf). Publish: one aligned dirty store of the new entry, a fence and SFENCE.VMA with no cache-block operation, so the walker request for the entry line must return the new word while the raw backing still holds the old one and no block is written back. Discard: an instruction walk of the page behind an unresolved taken branch goes down an old cold path with its fill held, the root changes under the same ASID, SFENCE.VMA discards the walk, and the next use must come from a fresh walk of the extreme entry with its own response. Negative controls: the new entry stored at the other end of the aperture, an invalidation with no root change, a discarded response tagged as the fresh one and the first and final entries exchanged, each rejected, plus 162 mutated observations. Run it by key, outside ordinary CI."
+        }
+      },
+      "remaining_gaps": [
+        "Slices 1 to 3 are DDR-only manual runs and are not part of ordinary CI",
+        "The Q6 flag sweep of slice 3 uses user loads: store, fetch, SUM and MXR variants of the same flags are not swept",
+        "Pointer masking: a tagged fault and its stval are not checked, and neither is a tag whose sign-extension bit is set",
+        "A walker response that arrives after SFENCE.VMA retired was not reached by rva23_walk_edges: in the 9 of 24 discard images where the old-path walk was outstanding at the root change, SFENCE.VMA retired only after the held reply was released, and the other 15 never started that walk, so the late-reply-across-discard bin stays empty and unproven",
+        "The privileged CSR form ledger, TVM, TW and TSR forms, and the pointer-masking matrix beyond tagged user loads at PMLEN 7 and 16 and masking off",
+        "The allocation overlap of the older fault and the younger illegal instruction is not observed; a core that never admits the younger instruction still passes",
+        "Unfenced TLB retention after a MODE 9 or 10 write is not required or observed",
+        "Spike has no model of the page-table-entry updates the program makes, so there are no Spike rows"
+      ]
+    },
     "parcel_publish_16_32": {
       "source": "sw/apps/parcel_publish_16_32/main.c",
       "assembly": "sw/apps/parcel_publish_16_32/probes.S",
@@ -2063,6 +2457,803 @@
         "Slices 1 to 3 are DDR-only manual runs and are not part of ordinary CI",
         "Spike has no model of the DMA engine or PBMT aliases, so there are no Spike rows",
         "Alias-window device behavior beyond the one external-DDR platform leg"
+      ]
+    },
+    "rva23_dma_progress": {
+      "source": "sw/apps/rva23_dma_progress/main.c",
+      "assembly": "sw/apps/rva23_dma_progress/probes.S",
+      "checker": "verif/cocotb_tests/rva23_dma_progress.py",
+      "fast_test": "tests/test_rva23_dma_progress.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T1",
+        "T4",
+        "T6",
+        "T8"
+      ],
+      "requirements": [
+        "Sstc",
+        "A",
+        "Ziccamoa",
+        "Ziccrse",
+        "Zihpm"
+      ],
+      "roles": {
+        "primary": [
+          "Sstc"
+        ],
+        "inherited": [
+          "A",
+          "Ziccamoa",
+          "Ziccrse",
+          "Zihpm"
+        ],
+        "support": [
+          "Sv39",
+          "Sscofpmf"
+        ]
+      },
+      "slices": {
+        "0": "Bounded selection used by ordinary CI. A supervisor DMA fill with a trailing status word completes into a flag that the hart polls with AMOOR.W.AQ through a virtual alias retargeted from a poisoned page, at word offsets 0 and 4 of one doubleword, with the payload read by ordinary loads and the engine started once; a translated LR.W and LR.D that take a load page fault on an invalid leaf, are repaired to another physical page and restart at the same LR; and, in two rearmed rounds each, one delegated rendezvous of a real HPM3 overflow, a past STIMECMP and an engine interrupt through APLIC and IMSIC, held pending with SIE clear and then taken in priority order at the SRET, once with a direct stvec returning to S and once with a vectored stvec returning to U.",
+        "1": "Group 510 (4 trials), DDR-only manual run. The handoff again with the engine in burst mode and AMOOR.W.AQ polling at both lane offsets, and with single-beat transfers and a relaxed LW poll followed by FENCE R,R at both lane offsets.",
+        "2": "Groups 520 and 521 (2 trials each), DDR-only manual run. The restarted LR.W and LR.D with a supervisor timer interrupt taken between the fault and the successful attempt, and with an address- and ASID-specific SFENCE.VMA for the repair.",
+        "3": "Groups 530 (3 trials) and 531 (1 trial), DDR-only manual run. The rendezvous with IMSIC delivery enabled late, with the timer armed late and with a user continuation, and the direct APLIC twin in which the supervisor domain delivers by CLAIMI with an empty IMSIC file."
+      },
+      "selection": {
+        "suite": 5,
+        "slice": 0,
+        "records": 8,
+        "bytes": 5544,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 250000,
+        "spike_rows": 0,
+        "htif_bytes": 0,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [500, 0, "handoff", 0, [3, 9], [3, 9], 688, "terminal"],
+          [500, 1, "handoff", 4, [3, 9], [3, 9], 688, "terminal"],
+          [501, 0, "lr.w", 0, [13, 3, 9], [13, 3, 9], 688, "same PC"],
+          [501, 1, "lr.d", 1, [13, 3, 9], [13, 3, 9], 688, "same PC"],
+          [502, 0, "rendezvous", 0, [9223372036854775817, 9223372036854775813, 9223372036854775821, 3, 9], [9223372036854775817, 9223372036854775813, 9223372036854775821, 3, 9], 688, "same PC"],
+          [502, 1, "rendezvous", 0, [9223372036854775817, 9223372036854775813, 9223372036854775821, 3, 9], [9223372036854775817, 9223372036854775813, 9223372036854775821, 3, 9], 688, "same PC"],
+          [503, 0, "rendezvous", 1, [9223372036854775817, 9223372036854775813, 9223372036854775821, 8, 9], [9223372036854775817, 9223372036854775813, 9223372036854775821, 8, 9], 688, "same PC"],
+          [503, 1, "rendezvous", 1, [9223372036854775817, 9223372036854775813, 9223372036854775821, 8, 9], [9223372036854775817, 9223372036854775813, 9223372036854775821, 8, 9], 688, "same PC"]
+        ]
+      },
+      "expected_outcomes": "A flag is never observed new with a stale payload: the AMOOR.W.AQ that returns the status word is followed by sixteen payload words equal to the fill pattern, an untouched neighbour doubleword, an unchanged old page and exactly one status write after the data responses. A repaired LR restarts once with the new page's value and its SC succeeds once. All three interrupt sources are pending before any is taken, are delivered as SEI, STI and LCOFI, are serviced once, and the engine acknowledge, claim and deassertion are observed. All records, trap frames and the retirement order match one ordered trap log.",
+      "negative_controls": {
+        "handoff": [
+          "a flag observed before the engine accepted the status write, or a payload load before the observation",
+          "a stale payload word beside a fresh flag, a clobbered neighbour or a changed old page",
+          "a second status write, a status write with the wrong strobe, or a status write before the data",
+          "an acknowledge before the engine reports completion"
+        ],
+        "restart": [
+          "an LR that retires before the repair or twice, a wrong fault address, a wrong repaired value or a failed SC"
+        ],
+        "rendezvous": [
+          "delivery before the SRET, interrupts in the wrong order, or taken before the engine finished",
+          "an acknowledge outside the SEI handler, a continuation marker retired twice or never, or a take at a position that moves backwards"
+        ],
+        "device": [
+          "a dropped, duplicated or altered register, request, response or status event",
+          "stray device traffic in a probe that must not start the engine"
+        ],
+        "local_only": [
+          "a new flag followed by an old payload in any message-passing cell",
+          "a reservation that survives an overlapping external byte write, or an SC that installs after the conflict",
+          "a retry that does not finish within the recorded progress bound"
+        ]
+      },
+      "local_only": {
+        "rva23_atomic_edges": {
+          "test": "rva23_atomic_edges",
+          "source": "verif/cocotb_tests/integration/test_rva23_atomic_edges.py",
+          "toplevel": "cpu_top",
+          "required_cases": [
+            "rva23_atomic_edges"
+          ],
+          "minimum_witnesses": "Every message-passing cell must observe a legal history, and at least one cell in each direction must observe the new flag; the repaired reservation must lose to the external byte write and the progress run must finish within the recorded bound.",
+          "covers": "Message passing through W and D AMO flags after an Sv39 alias change at the first and last aligned doubleword of coherent DDR, in both directions and with the peer racing the request and following completion, against Python-enumerated legal histories; and a reservation on a repaired translation that an overlapping external byte write cancels before the first SC, with the retry's progress bounded. The default selection is bounded and the log ends with the exact counts executed. Run it by key, outside ordinary CI."
+        }
+      },
+      "remaining_gaps": [
+        "Multi-hart ordering and fairness proofs; one hart and one DMA engine are checked",
+        "The DMA flag handoff uses one status word and one fill size; other engine modes and lengths are not swept",
+        "The page-fault repair is exercised only by the real program, and the external-conflict bench starts from an already repaired translation",
+        "Slices 1 to 3 are DDR-only manual runs and are not part of ordinary CI",
+        "The interrupt rendezvous observes one hart with fixed priorities; wider priority and threshold combinations are not swept",
+        "Spike has no model of the DMA engine, APLIC or IMSIC, so there are no Spike rows"
+      ]
+    },
+    "operand_retirement": {
+      "source": "sw/apps/operand_retirement/main.c",
+      "assembly": "sw/apps/operand_retirement/probes.S",
+      "checker": "verif/cocotb_tests/rva23_retirement.py",
+      "fast_test": "tests/test_rva23_retirement.py",
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "routes": [
+        "T6",
+        "T8",
+        "T10"
+      ],
+      "requirements": [
+        "Sscounterenw",
+        "Sscofpmf",
+        "Zkt",
+        "Zvkt",
+        "Zicsr",
+        "Zicntr",
+        "Zihpm"
+      ],
+      "roles": {
+        "primary": [
+          "Sscounterenw",
+          "Sscofpmf"
+        ],
+        "inherited": [
+          "Zkt",
+          "Zvkt",
+          "Zicsr",
+          "Zicntr",
+          "Zihpm"
+        ],
+        "support": [
+          "Svbare",
+          "Sv39"
+        ]
+      },
+      "slices": {
+        "0": "Bounded selection used by ordinary CI, 26 records and 95 launched bodies. Case 720: scounteren and mcounteren written one HPM bit at a time from M and read back, all-ones and zero masks, scounteren 2 and mcountinhibit all-ones (reads 0x7fd); then S writes scounteren from an isolated body and U attempts the same write. Case 700, in S (phase 0) and in U (phase 1): thirteen rounds of a three-branch, seven-instruction body on retired-branch counter 3 and retired-instruction counter 10, seeded 3 and 7 below the wrap with MINH set so that only the body counts: a double wrap setting both OF bits and LCOFIP; scountovf read under three mcounteren masks; LCOFIP cleared through sip; a wrap with OF still set; a rewritten event word re-arming one counter; single-counter wraps; both OF bits cleared by event rewrites while LCOFIP stays pending; counter 3 filtered in the mode of the body, and counter 3 inhibited by mcountinhibit while selected and seeded. Case 701: S enables SIE after a sixteen-NOP sled and takes the delegated overflow interrupt, reads scause, sepc, sip and scountovf, clears LCOFIP through sip and returns; a wrap with OF set is silent; clearing OF re-arms and the interrupt is taken again. Case 710: hpmcounter3, hpmcounter10, hpmcounter11 and scountovf read from U (7 trials) and from S (8 trials) under mcounteren and scounteren pairs, with both counters frozen and both OF bits set. Case 730, one record for each of five chains (XOR then ADD, MUL then XOR, VADD.VV then VXOR.VV, VMXOR.MM then VMOR.MM at e8, m8 and vl 256, and VMV.X.S then ADD), twelve windows each: M enters a five-instruction supervisor body by MRET with the operands loaded and settled, and the body is a marker ADDI, the producer, its dependent consumer, a trailing marker ADDI and an ECALL, with every counter inhibited and no interrupt enabled. Each of two data pairs (zero against all ones, a low against a high one-hot) runs two warm-up windows, then operand sets A, A, B and A. The commit slot and the cycle counted from the first marker's commit are compared for A against A, A against B and B against A; a comparison counts only when the public words are equal, the calibration windows carry equal operands, and the A and B windows differ in their operands and on both result paths. Case 740, run twice: the overflow wrap of case 700 leaves the pending bit set and identity 24 is raised in the supervisor interrupt file, in phase 0 by a message store and in phase 1 by a software-pending source of the supervisor APLIC domain in MSI mode. With delivery to S masked, M clears the IMSIC bit of mstateen0 and S claims with CSRRW to stopei, which must trap with the instruction word in mtval and change nothing; M reads the file without claiming, restores the bit, and the same CSRRW retires once, returns identity 24 and clears SEIP, and a second read finds the file empty."
+      },
+      "selection": {
+        "suite": 7,
+        "slice": 0,
+        "records": 26,
+        "bytes": 22568,
+        "backing_bytes": 67108864,
+        "vlen": 256,
+        "elen": 64,
+        "watchdog": 500000,
+        "spike_rows": 0,
+        "htif_bytes": 0,
+        "columns": [
+          "id",
+          "phase",
+          "operation",
+          "operand",
+          "raw",
+          "architectural",
+          "length",
+          "recovery"
+        ],
+        "ordered_inputs": [
+          [
+            720,
+            0,
+            "enable writes",
+            2047,
+            [
+              9,
+              2
+            ],
+            [
+              9,
+              2
+            ],
+            448,
+            "terminal"
+          ],
+          [
+            700,
+            0,
+            "wrap in S",
+            1032,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            1680,
+            "terminal"
+          ],
+          [
+            700,
+            1,
+            "wrap in U",
+            1032,
+            [
+              8,
+              2,
+              2,
+              2,
+              2,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8
+            ],
+            [
+              8,
+              2,
+              2,
+              2,
+              2,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8
+            ],
+            1680,
+            "terminal"
+          ],
+          [
+            701,
+            0,
+            "overflow interrupt",
+            5,
+            [
+              9223372036854775821,
+              9,
+              9,
+              9223372036854775821,
+              9
+            ],
+            [
+              9223372036854775821,
+              9,
+              9,
+              9223372036854775821,
+              9
+            ],
+            400,
+            "same PC"
+          ],
+          [
+            710,
+            0,
+            "U read",
+            3075,
+            [
+              8,
+              9
+            ],
+            [
+              8,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            1,
+            "U read",
+            3082,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            2,
+            "U read",
+            3082,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            3,
+            "U read",
+            3082,
+            [
+              8,
+              9
+            ],
+            [
+              8,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            4,
+            "U read",
+            3075,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            5,
+            "U read",
+            3083,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            6,
+            "U read",
+            3488,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            7,
+            "S read",
+            3075,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            8,
+            "S read",
+            3082,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            9,
+            "S read",
+            3082,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            10,
+            "S read",
+            3083,
+            [
+              2,
+              9
+            ],
+            [
+              2,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            11,
+            "S read",
+            3488,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            12,
+            "S read",
+            3488,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            13,
+            "S read",
+            3488,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            710,
+            14,
+            "S read",
+            3488,
+            [
+              3,
+              9
+            ],
+            [
+              3,
+              9
+            ],
+            240,
+            "terminal"
+          ],
+          [
+            730,
+            0,
+            "xor then add",
+            12,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            2704,
+            "terminal"
+          ],
+          [
+            730,
+            1,
+            "multiply then xor",
+            12,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            2704,
+            "terminal"
+          ],
+          [
+            730,
+            2,
+            "vector add then vector xor",
+            12,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            2704,
+            "terminal"
+          ],
+          [
+            730,
+            3,
+            "mask xor then mask or",
+            12,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            2704,
+            "terminal"
+          ],
+          [
+            730,
+            4,
+            "element move then add",
+            12,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            2704,
+            "terminal"
+          ],
+          [
+            740,
+            0,
+            "revoke, message-raised identity",
+            24,
+            [
+              9,
+              2,
+              9
+            ],
+            [
+              9,
+              2,
+              9
+            ],
+            600,
+            "terminal"
+          ],
+          [
+            740,
+            1,
+            "revoke, APLIC-raised identity",
+            24,
+            [
+              9,
+              2,
+              9
+            ],
+            [
+              9,
+              2,
+              9
+            ],
+            600,
+            "terminal"
+          ]
+        ]
+      },
+      "expected_outcomes": "Each counter wraps exactly as the retirements of the isolated body say: the body's three branches and seven instructions bring a counter seeded 3 or 7 below the top to zero with OF set and one pending request, while the ECALL or the denied instruction, every machine-mode instruction and every instruction of a filtered mode are not counted. A wrap with OF already set raises no request, an event-word rewrite re-arms the counter, a pending request survives an OF clear and is cleared through sip, and scountovf shows the OF bits at their counter positions, masked by mcounteren from S and illegal from U. The delegated interrupt is taken at the first instruction after SIE is enabled with sepc there, the handler's instructions are counted in S, and a silent wrap takes none. Counter reads from U need both mcounteren and scounteren, reads from S need mcounteren, and hpmcounter11 traps below M. All records, trap frames and the retirement order of the bodies match one ordered trap log. Within each timing chain every window, warm-ups included, commits in the same slots and at the same cycles counted from the first marker, so operand sets A, B and A retire alike, and the results of every window equal an independent integer model (a sign-extended 32-bit element for VMV.X.S, bitwise logic on the mask pair). With the IMSIC bit of mstateen0 clear, the claim of identity 24 by CSRRW to stopei traps with cause 2 and the instruction word in mtval, retires nothing, and leaves the destination register, the selector, the pending, enable, threshold and delivery words of the file, the counters, the event words and the overflow shadow as they were, with SEIP and the pending bit still set; with the bit restored the same CSRRW retires once and returns identity 24, SEIP deasserts and the next read of stopei returns zero. The APLIC path raises the same identity and expects the same words.",
+      "negative_controls": {
+        "counting": [
+          "an ECALL or a denied instruction counted as retired",
+          "a machine-mode instruction counted, or a filtered mode counted",
+          "an extra or missing retirement of the body, or a counter off by one"
+        ],
+        "overflow": [
+          "a second request while OF is set, or no request after the event word is rewritten",
+          "a pending bit cleared by an OF clear, or left set after sip is cleared",
+          "scountovf not masked by mcounteren from S, or readable from U",
+          "the interrupt taken twice, taken with SIE clear, or reported with a wrong sepc"
+        ],
+        "enables": [
+          "an enable bit that cannot be set or reads back wrong, or an unimplemented inhibit bit",
+          "scounteren written from U"
+        ],
+        "reads": [
+          "a counter read allowed with mcounteren or scounteren clear",
+          "hpmcounter11 readable below M"
+        ],
+        "matched timing": [
+          "an event of a compared window moved one cycle later (the producer, the consumer, the trailing marker or the trap) is rejected on timing",
+          "a calibration whose second window carries the other operand set, identical operands substituted for set B, unequal public words (a marker count or the vector configuration), or a missing warm-up window is rejected as an ineligible pair before any timing is compared"
+        ],
+        "revoke": [
+          "an identity consumed by the denied claim, a changed selector, enable word, threshold or state-enable word, or a destination written by the denied access",
+          "a changed counter, event word or overflow shadow after the denied claim",
+          "a denied access that does not trap with cause 2 and its instruction word, a retired denied instruction, a claim retired twice, or a retried claim that does not return the identity"
+        ]
+      },
+      "local_only": {},
+      "remaining_gaps": [
+        "Only the commit slot and cycle of each instruction and of the trap are compared; allocation, issue, result broadcast, vector register write and consumption intervals are not observed in an ordinary run, and the paired clean-start runs with full visibility and a compare tool are not part of this program",
+        "The timing chains use two data pairs (zero against all ones, a low against a high one-hot) with the producer and consumer back to back; bit 0 against the sign bit, alternating complements, a seeded word table, spacing instructions, a second producer, pending vector reads, a mispredicted branch and tag reuse are not driven",
+        "Only the IMSIC bit of mstateen0 at stopei is revoked; the other state-enable bits, siselect, sireg and stopi accesses, invalid selectors and user-mode refusals are not crossed",
+        "The identity is never taken as an interrupt: delivery to S stays masked with SIE clear, so SEIP, the top identity and the claim are observed but not an external-interrupt trap, priority or threshold arbitration; the APLIC path covers one detached source of the supervisor domain in MSI mode",
+        "Only counters 3 and 10 with the retired-branch and retired-instruction events are driven; counters 4 to 9, the cycle counter and other event selections are not",
+        "The overflow interrupt is delivered to S after a sled; delivery from a user body, with SIE already set, or with two counters overflowing in the same cycle is not observed",
+        "A counter overflow in machine mode and a counter write racing with a retirement are not observed",
+        "Spike has no model of these events, so there are no Spike rows"
       ]
     }
   }

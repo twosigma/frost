@@ -52,6 +52,18 @@ PUBLISH_PAGES = (
 HEADER = struct.Struct("<8I")
 RECORD = struct.Struct("<4I")
 TRAILER = struct.Struct("<2I")
+# Physical pages the DMA progress suite writes: harness tables, then one entry per page.
+PROGRESS_PAGES = (
+    *(0x81000000 + i * 4096 for i in range(5)),
+    0x81102000,  # private page
+    0x81104000,  # flag page the alias starts on
+    0x81105000,  # flag page the alias is retargeted to
+    0x81106000,  # payload page
+    0x81108000,  # LR/SC page named by the invalid leaf
+    0x81109000,  # LR/SC page the repair installs
+    0x8110A000,  # guard page
+    0x81113000,  # result page
+)
 
 
 SUITES = {
@@ -59,12 +71,24 @@ SUITES = {
     "rva23_u_state": 1,
     "rva23_u_mem": 2,
     "rva23_u_edge": 3,
+    "walk_epoch_cross": 6,
     "parcel_publish_16_32": 4,
+    "rva23_dma_progress": 5,
+    "operand_retirement": 7,
 }
 # Checker module for a suite whose program directory has a different name.
-MODULES = {"parcel_publish_16_32": "rva23_publish"}
+MODULES = {
+    "parcel_publish_16_32": "rva23_publish",
+    "walk_epoch_cross": "rva23_walk_epoch",
+    "operand_retirement": "rva23_retirement",
+}
 # Slices a suite defines. Slice 0 is the bounded ordinary-CI selection.
-SLICES = {"parcel_publish_16_32": ("0", "1", "2", "3")}
+SLICES: dict[str, tuple[str, ...]] = {
+    "walk_epoch_cross": ("0", "1", "2", "3"),
+    "parcel_publish_16_32": ("0", "1", "2", "3"),
+    "rva23_dma_progress": ("0", "1", "2", "3"),
+    "operand_retirement": ("0",),
+}
 
 
 def program(name: str) -> Any:
@@ -234,8 +258,14 @@ class Image:
                 scratch += [
                     pa + j * 0x40000 for j in (1, 2) for pa in (0x81100000, 0x81113000)
                 ]
+            if suite == 6:
+                from cocotb_tests.rva23_walk_epoch import PAGES
+
+                scratch = [*PAGES]
             if suite == 4:
                 scratch = [*PUBLISH_PAGES]
+            if suite == 5:
+                scratch = [*PROGRESS_PAGES]
             assert len(scratch) == len(set(scratch))
             assert all(0x81000000 <= pa < 0x84000000 for pa in scratch)
         stack = self.pc["_end_of_stack"]

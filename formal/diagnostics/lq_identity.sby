@@ -10,7 +10,8 @@ timeout 600
 smtbmc boolector
 
 [script]
-# load_queue:bmc_core_config, with the MEM station's selected tag independent.
+# Use the shared load_queue core configuration before the AMO and queue split.
+# Only the MEM station's selected tag is independent.
 read -formal -sv riscv_pkg.sv vec_hold_rows.sv
 read -sv sdp_dist_ram.sv
 read -sv mwp_dist_ram.sv
@@ -28,8 +29,8 @@ script free_undefined.ys
 prep -top load_queue
 select -assert-count 1 c:*a_preissue_candidate_tag t:$check %i r:FLAVOR=assume %i
 chformal -assume -remove c:*a_preissue_candidate_tag
-select -assert-count 252 t:$check r:FLAVOR=assert %i
-select -assert-count 41 t:$check r:FLAVOR=cover %i
+select -assert-count 258 t:$check r:FLAVOR=assert %i
+select -assert-count 44 t:$check r:FLAVOR=cover %i
 
 [files]
 ../../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_sc_acquire_cover]": {
+    "seconds": 23.352033551,
+    "peak_bytes": 719077376,
+    "source": "local-l1d-sc-acquire"
+  }
+}

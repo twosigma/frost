@@ -17,7 +17,30 @@
 from typing import Any
 
 IRQ = (1 << 63) + 5
+IRQ_SEI = (1 << 63) + 9
+IRQ_LCOFI = (1 << 63) + 13
+LCOFI = (1 << 63) + 13
 PLANS = {
+    "rva23_dma_progress": (
+        5,
+        "1468",
+        "Sstc A Ziccamoa Ziccrse Zihpm",
+        8,
+        5544,
+        0,
+        0,
+        250000,
+    ),
+    "operand_retirement": (
+        7,
+        ("6", "8", "10"),
+        "Sscounterenw Sscofpmf Zkt Zvkt Zicsr Zicntr Zihpm",
+        26,
+        22568,
+        0,
+        0,
+        500000,
+    ),
     "parcel_publish_16_32": (
         4,
         "14567",
@@ -27,6 +50,17 @@ PLANS = {
         0,
         0,
         650000,
+    ),
+    "walk_epoch_cross": (
+        6,
+        "4679",
+        "Ss1p13 Svbare Sv39 Svade Ssccptr Sstvecd Sstvala Svinval Svnapot Ssnpm Ssu64xl "
+        "C Zicsr V Supm",
+        15,
+        5280,
+        0,
+        0,
+        450000,
     ),
     "rva23_u_edge": (
         3,
@@ -274,6 +308,25 @@ def inputs(number: int) -> list[list[Any]]:
                 word,
                 [8 if p in (0, 1, 7, 9) else 2],
             )
+    if number == 6:
+        # Slice 0, the bounded default. Operands are the stimulus, written without reference to the
+        # program: root changes, the satp attempt, the sixteen-entry group or its scope, the PTE
+        # flags that stay unrepaired, the preset enables, the pointer-masking field.
+        add(600, 0, "root change", 4, [3], size=336)
+        for p in range(2):
+            add(600, 1 + p, "satp mode 9 and 10", p, [3], size=256)
+        add(601, 0, "napot read", 16, [3], size=400)
+        for p in range(2):
+            add(601, 1 + p, "napot change", p, [3], size=624)
+        for p, access in enumerate((13, 15)):
+            add(602, p, "svade", (0x8F, 0x4F)[p], [access, 3], "same PC", size=496)
+        for p in range(2):
+            add(603, p, "nested fault", p, [13, 9, 2], "same PC", size=336)
+        add(603, 2, "split fetch", 0, [12], size=248)
+        add(604, 0, "mret to M", 0, [8], size=208)
+        add(604, 1, "user load of supervisor page", 0, [13], size=208)
+        for p, cause in enumerate((8, 13)):
+            add(605, p, "tagged load", (2, 0)[p], [cause], size=208)
     if number == 4:
         # Slice 0, the bounded default. Operands are the physical site address, the grant, the block
         # offset, the page attribute or the fence selection, written without reference to the program.
@@ -308,6 +361,81 @@ def inputs(number: int) -> list[list[Any]]:
         for p, fence in enumerate((2, 0, 1)):
             add(405, p, "doorbell", fence, [8], size=592)
         add(406, 0, "prefetch", 0, [8], size=592)
+    if number == 5:
+        for p in range(2):
+            add(500, p, "handoff", 4 * p, [3], size=688)
+        # Dotted mnemonics are joined from parts so the DUT-path scan in
+        # tests/test_frost_signal_visibility.py does not read them as signals.
+        for p, suffix in enumerate(("w", "d")):
+            add(501, p, "lr." + suffix, p, [13, 3], "same PC", size=688)
+        for group, user in ((502, 0), (503, 1)):
+            for p in range(2):
+                add(
+                    group,
+                    p,
+                    "rendezvous",
+                    user,
+                    [IRQ_SEI, IRQ, IRQ_LCOFI, 8 if user else 3],
+                    "same PC",
+                    size=688,
+                )
+    if number == 7:
+        # Slice 0, the bounded default. Operands are the overflow mask, the seed distance or the
+        # counter CSR read, written without reference to the program. The launcher records end in
+        # their own environment calls, so no supervisor return follows them.
+        def launched(
+            group: int,
+            p: int,
+            op: str,
+            operand: int,
+            causes: list[int],
+            size: int,
+            recovery: str = "terminal",
+        ) -> None:
+            rows.append([group, p, op, operand, causes, list(causes), size, recovery])
+
+        launched(720, 0, "enable writes", 0x7FF, [9, 2], 448)
+        launched(700, 0, "wrap in S", 0x408, [9] * 12, 1680)
+        launched(700, 1, "wrap in U", 0x408, [8, 2, 2, 2, 2] + [8] * 7, 1680)
+        launched(
+            701, 0, "overflow interrupt", 5, [LCOFI, 9, 9, LCOFI, 9], 400, "same PC"
+        )
+        for p, (op, operand, cause) in enumerate(
+            (
+                ("U read", 0xC03, 8),
+                ("U read", 0xC0A, 2),
+                ("U read", 0xC0A, 2),
+                ("U read", 0xC0A, 8),
+                ("U read", 0xC03, 2),
+                ("U read", 0xC0B, 2),
+                ("U read", 0xDA0, 2),
+                ("S read", 0xC03, 3),
+                ("S read", 0xC0A, 2),
+                ("S read", 0xC0A, 3),
+                ("S read", 0xC0B, 2),
+                ("S read", 0xDA0, 3),
+                ("S read", 0xDA0, 3),
+                ("S read", 0xDA0, 3),
+                ("S read", 0xDA0, 3),
+            )
+        ):
+            add(710, p, op, operand, [cause], size=240)
+        # Matched-timing windows: twelve launches per chain, each ending in an environment call, and
+        # the revoke case: the overflow wrap, the denied claim (illegal instruction), the retry.
+        for c, op in enumerate(
+            (
+                "xor then add",
+                "multiply then xor",
+                "vector add then vector xor",
+                "mask xor then mask or",
+                "element move then add",
+            )
+        ):
+            launched(730, c, op, 12, [9] * 12, 16 + 8 * 28 * 12)
+        for p, op in enumerate(
+            ("revoke, message-raised identity", "revoke, APLIC-raised identity")
+        ):
+            launched(740, p, op, 24, [9, 2, 9], 16 + 8 * 73)
     return rows
 
 

@@ -249,8 +249,11 @@ control checks the same retirement boundary.
 ## Fast checks
 
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test`,
-`rva23_vm_test`, the [userspace programs](#rva23u64-userspace-execution)
-and [`parcel_publish_16_32`](#rva23s64-system-publication)
+`rva23_vm_test`, the [userspace programs](#rva23u64-userspace-execution),
+[`parcel_publish_16_32`](#rva23s64-system-publication),
+[`rva23_dma_progress`](#rva23s64-dma-progress),
+[`walk_epoch_cross`](#rva23s64-walk-epochs) and
+[`operand_retirement`](#rva23s64-operand-retirement)
 in both memory tiers with the declared non-H architectural
 parameters. Their exact outcomes and coverage routes are recorded in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json).
@@ -370,7 +373,10 @@ Its input word `0x9bfee1c4` must produce `0xffffffff9bfee1c4` in an XLEN consume
 | rva23_u_state | 19 | 24,632 | 600,000 | 8 |
 | rva23_u_mem | 52 | 22,504 | 800,000 | 28 |
 | rva23_u_edge | 31 | 13,432 | 1,000,000 | 9 |
+| walk_epoch_cross | 15 | 5,280 | 450,000 | 0 |
 | parcel_publish_16_32 | 34 | 20,168 | 650,000 | 0 |
+| rva23_dma_progress | 8 | 5,544 | 250,000 | 0 |
+| operand_retirement | 26 | 22,568 | 500,000 | 0 |
 
 `rva23_u_exec` checks RV64I and the 33 mandatory extensions with
 `VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, `MISALIGNED_HW=1` and
@@ -597,6 +603,309 @@ apart by their words alone; the alias bench checks that the IO read reaches DDR
 once. Publication always drains with a full fence before `FENCE.I`, so there is
 no `FENCE.I`-only variant, and a split instruction is not replaced after it has
 already executed. Spike has no model of the DMA engine or PBMT aliases.
+
+### RVA23S64 DMA progress
+
+`rva23_dma_progress` runs in the same CI selection, memory tiers, reset
+schedule and 64 MiB default DDR backing as the other ordered programs, and its
+signature is in the table above. Its machine-mode driver enters S probes and
+records one trap-log entry per phase. [`rva23_dma_progress.py`](../verif/cocotb_tests/rva23_dma_progress.py)
+derives every result word, the device event order and the retirement order
+without using the program's own count. There are no Spike rows. Sstc is its
+primary requirement; the atomic, reservation and counter rows keep their earlier
+evidence. The `system_companions` entry in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) records the
+routes, roles, slices, negative controls and remaining gaps.
+
+Slice 0 covers:
+
+- A DMA handoff. A flag word is polled through a virtual alias that the hart
+  retargets from a poisoned page to a new page, then fenced, and a
+  neighbouring doubleword in the flag's sector is dirtied. The engine fills 64
+  bytes with an incrementing pattern and writes one status word into the
+  polled word, once at word offset 0 and once at offset 4 of an aligned
+  doubleword. The hart polls with `AMOOR.W.AQ` and, when the status appears,
+  reads the 16 payload words with ordinary loads that do not depend on the flag. The
+  payload must be new, the neighbour and the old page unchanged, and the
+  engine must write the status once, after all data responses, with the strobe of
+  its lane.
+- A restarted LR. A translated `LR.W.AQ` or `LR.D.AQ` on an invalid leaf takes a
+  load page fault. The handler maps another page and the same LR restarts and
+  retires once with the new page's value. The following `SC.RL` succeeds, the
+  old page and the guard page stay unchanged and the fault never retires the LR.
+- An interrupt rendezvous, in two rearmed rounds for each continuation.
+  The program delegates the supervisor timer, external and counter-overflow
+  interrupts, wraps HPM3 with a counted supervisor loop, starts a DMA fill whose
+  completion raises the engine interrupt through APLIC and IMSIC, puts `stimecmp`
+  in the past and holds all three pending with `SIE` clear. `SRET` then enters a
+  marked continuation, once from a direct `stvec` that returns to S and once from a
+  vectored `stvec` that returns to U. The three interrupts must arrive in
+  priority order and only after the `SRET`. Each handler claims the IMSIC
+  identity once, acknowledges the engine and sees the request fall, writes
+  `stimecmp` to all ones, or clears `sip` bit 13 while the overflow bit stays set.
+  The continuation markers retire once each and a take never moves backwards.
+
+`FROST_RVA23_SLICE` selects the program's slice when the image is built and
+when the log is parsed. CI uses only slice 0. Slices 1 to 3 are manual runs on the
+DDR tier that need their own images and are not budgeted in CI. The trailer poison
+check runs when the first probe instruction retires at either alias, so slices 1
+and 2, which run no user-mode probe, are checked like the others.
+
+- Slice 1 repeats the handoff with the engine in burst mode, and with
+  single-beat transfers and a relaxed `LW` poll followed by `FENCE R,R` (4 trials).
+- Slice 2 restarts the LR with a supervisor timer interrupt between the fault and
+  the successful attempt, and with an address- and ASID-specific `SFENCE.VMA`
+  for the repair (4 trials).
+- Slice 3 delays IMSIC delivery, delays the timer, uses a user continuation, and
+  runs a direct APLIC twin that delivers by `CLAIMI` with an empty IMSIC file
+  (4 trials).
+
+```bash
+./scripts/frost.py cocotb rva23_dma_progress
+FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_dma_progress
+FROST_RVA23_SLICE=1 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_dma_progress
+./scripts/frost.py run python3 -m pytest tests/test_rva23_dma_progress.py
+./scripts/frost.py cocotb rva23_atomic_edges
+```
+
+`rva23_atomic_edges` stays outside ordinary CI and runs one named test on
+`cpu_top` with the integration bench's sparse AXI memory. After an Sv39 alias
+change it passes a payload and a flag between the hart and a coherent peer in
+both directions at the first and last aligned doubleword of coherent DDR. The flag
+is the low word, the high word or the whole doubleword, the hart releases it with
+`AMOXOR.RL` or reads it with `AMOOR.AQ`, the peer races the hart or follows
+its completion, and every observed pair must be in a Python-enumerated set of
+legal histories. It also runs `LR.W` and `LR.D` through a repaired alias, holds back
+the line that contains the `SC`, writes one overlapping byte from the peer
+before the first `SC`, and requires a lost first attempt, a new byte on retry, one
+success and a bounded retry. The default selection is bounded and
+`FROST_RVA23_EDGES_FULL=1` adds a staggered peer start; the log ends with the exact
+counts executed.
+
+These checks cover one hart and one DMA engine. They do not cover multi-hart
+ordering or fairness, other engine modes or lengths, or wider interrupt priority and
+threshold combinations. The page-fault repair is exercised only by the program; the
+bench starts from a repaired translation. Spike has no model of the DMA engine,
+APLIC or IMSIC.
+
+### RVA23S64 walk epochs
+
+`walk_epoch_cross` runs in the same CI selection, memory tiers, reset
+schedule and 64 MiB default DDR backing as the other RVA23 programs, and its
+signature is in the table above. Before each trial its machine-mode driver
+rebuilds a few small Sv39 tables, enters an S or U probe and records one
+trap-log entry per phase.
+[`rva23_walk_epoch.py`](../verif/cocotb_tests/rva23_walk_epoch.py) keeps its
+own little-endian image of every table and code pad, translates through an
+independent Sv39 model with Svnapot, Svade and pointer masking, models the
+status updates of every trap and return, and checks the retirement order of
+every labeled probe site. The program's own words are only compared with that
+result. There are no Spike rows; the independent checker is the only
+reference. Ss1p13, Svbare, Sv39, Svade, Ssccptr, Sstvecd, Sstvala, Svinval,
+Svnapot, Ssnpm and Ssu64xl are its primary requirements. C, Zicsr, V and Supm
+keep their earlier evidence. The `system_companions` entry in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) records
+the routes, roles, slices, negative controls and remaining gaps.
+
+Slice 0 is the bounded default used by CI and covers:
+
+- Bare, Sv39 root A, root B, root B under root A's ASID after an
+  invalidation, and Bare again. After each change the first instruction, a
+  data read and a second fetch must come from the new translation, with the
+  three views distinguishable by their code markers and data.
+- MODE 9 and 10 written to `satp` from Bare and from Sv39 with a different PPN
+  and ASID: no exception, the old `satp` reads back unchanged and the old
+  mapping still serves fetch and data. Legal MODE 0 and 8 writes read back
+  with nine ASID bits and 44 PPN bits.
+- A 64 KiB Svnapot group in entries 496 to 511 of one L0 table at
+  `0x401f0000`, with an ordinary neighbor at `0x40200000` under the next
+  table. The first, last and neighbor pages are read as instruction, scalar
+  and four-element vector data, then every subpage is read (the low four VPN
+  bits replace PPN nibble 8). The group is replaced by a second region once
+  with a global invalidation and once with a VA-and-ASID invalidation, with
+  ordered stores and a local `FENCE.I` around each change, and every subpage is
+  read again. The sixteen new entries are compared with the model.
+- Svade: setting `menvcfg.ADUE` reads back zero. A load with A clear and a
+  store with D clear on all sixteen entries must raise cause 13 or 15 with every
+  entry unchanged. After one consistent repair and an invalidation the same
+  instruction retires once and has one effect.
+- A user load page fault, a younger illegal instruction (`0xfedcba8b`) and an
+  undelegated ECALL to M between the two delegated traps. M checks the S trap
+  CSRs, installs a prepared alternate root and returns, S invalidates and the
+  `SRET` retries the load, which must read the new page exactly once. The
+  program reports the older fault first, the ECALL, the younger trap, the
+  sentinel `0x89abcdef01234567` and the status words after every trap and
+  return.
+- A two-parcel instruction whose second page has no execute permission, an
+  `MRET` from M to M that keeps `MPRV`, a user load of a supervisor-only page
+  between two good accesses, and a tagged load right after a root change with
+  PMLEN 7 and with masking off.
+
+Slices 1 to 3 are manual DDR-only runs selected with `FROST_RVA23_SLICE`. They share the
+program, the checker and the record layout of slice 0 and add no case to ordinary CI:
+
+- Slice 1 (13 records). Root A, root B and root B again are changed under ASIDs 0
+  and 511 and under raw ASIDs `0xfe01` and `0x8002`, whose bits above the nine
+  implemented ones must read back as zero, each followed by the `SFENCE.VMA` that
+  names the new root's ASID. Ten user loads then cover the last doubleword of the
+  positive half (`0x3ffffffff8`), the first doubleword of the negative half
+  (`0xffffffc000000000`) and the last of the address space through three-level
+  chains, two non-canonical neighbors that would translate if the sign extension
+  were ignored (`0x4000000000`, `0xffffffbffffffff8`), VA 0 under a
+  supervisor-only gigapage, and a 1 GiB leaf and a 2 MiB leaf, each aligned and
+  misaligned.
+- Slice 2 (17 records). The 16-entry 64 KiB Svnapot replacement of slice 0 runs
+  from region A to B and from B to A under eight invalidation forms:
+  `SFENCE.VMA` with no operand, an address, an ASID and both, and the Svinval
+  bracket `SFENCE.W.INVAL`, `SINVAL.VMA` with the same four operand choices and
+  `SFENCE.INVAL.IR`. The Svinval words are written as encodings. After the second
+  invalidation of each form the first, last and neighbor pages and all sixteen
+  subpages must come from the new region. A last user load of the sentinel page gives
+  the harness the user-mode retirement it needs to treat the boot as complete.
+- Slice 3 (24 records). One user load through a 4 KiB leaf for each flag variant:
+  RSW 1 to 3 (ignored), accessed clear (a Svade fault), dirty clear (a load needs
+  no D), write without read, execute only, no U bit, not valid, each reserved bit
+  54 to 60 alone, PBMT 3, N set on a PPN that is not `0b1000` in its low nibble,
+  read-write-execute and read-execute; then four tagged loads, PMLEN 7 and
+  PMLEN 16 each with an all-ones and an alternating tag.
+
+The commands are:
+
+```bash
+./scripts/frost.py cocotb walk_epoch_cross
+FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb walk_epoch_cross
+FROST_RVA23_SLICE=2 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb walk_epoch_cross
+./scripts/frost.py cocotb rva23_walk_edges
+./scripts/frost.py run python3 -m pytest tests/test_rva23_walk_epoch.py tests/test_rva23_walk_events.py
+```
+
+One bench stays outside ordinary CI and runs one named test.
+`./scripts/frost.py cocotb rva23_walk_edges` runs on `cpu_top` with the integration
+bench's sparse AXI memory and takes its program and every oracle from
+[`rva23_walk_events.py`](../verif/cocotb_tests/integration/rva23_walk_events.py). A
+page-table entry sits at `0x80000000` and at `0xbffffff8`, the first and last
+doubleword of coherent DDR, as the root, middle and leaf entry, and an instruction
+fetch, a scalar load and a four-element vector load each walk it. In the 18 publish
+images the hart stores the new entry with one aligned dirty store, fences and runs
+`SFENCE.VMA` with no cache-block operation, so the walker's request for the entry line
+must return the new word while the raw backing still holds the old one and no block is
+written back. In the 18 discard images an instruction walk of the page behind an
+unresolved taken branch goes down an old cold path with its fill held, the root changes
+under the same ASID, `SFENCE.VMA` discards the walk, and the next use must come from a
+fresh walk of the extreme entry with its own response; six more instruction trials run the
+first-end image again at a second position in the branch page and the last-end image with an
+invalid old leaf. Each discard image is binned by
+when the old-path reply came back relative to the `satp` write and `SFENCE.VMA`
+(`late_reply_across_discard`, `reply_after_root_write`, `drained_before_change`) or as
+`no_wrong_path_walk` when the branch never launched that walk, and the log ends with the exact
+counts. Four on-target counterexamples (the new entry stored at the other end of the aperture
+and an invalidation with no root change, two of each) and mutated copies of the captured
+observations (a discarded response tagged as the fresh one, the first and final entries
+exchanged) must all be rejected.
+
+The program does not cover the privileged CSR form ledger with TVM, TW and TSR, the
+pointer-masking matrix beyond the tagged loads above (the trap value of a tagged fault and a tag
+whose sign-extension bit is set), store, fetch, SUM and MXR variants of the slice 3 flag sweep, or the allocation overlap
+of the older fault and the younger instruction. A walker reply that arrives after
+`SFENCE.VMA` has retired is reported by `rva23_walk_edges` but is not required to occur. Unfenced
+TLB retention after a MODE 9 or 10 write is neither required nor observed.
+
+### RVA23S64 operand retirement
+
+`operand_retirement` runs in the same CI selection, memory tiers, reset
+schedule and 64 MiB default DDR backing as the other ordered programs, and its
+signature is in the table above. Machine mode enters each isolated supervisor
+or user body by `MRET`, so only the body retires below M while the
+retired-branch counter 3 and the retired-instruction counter 10 are released
+with `MINH` set in their event words. It then freezes every counter and records
+the counters, the event words, `scountovf`, the pending bit and the return trap.
+[`rva23_retirement.py`](../verif/cocotb_tests/rva23_retirement.py) runs its own
+model of the two counters (event selection, mode filters, inhibit bits, a carry
+into OF and the single pending request) over the same ordered scenario and
+requires every recorded word and every retired program counter of the bodies to
+match it. There are no Spike rows for this program; the independent checker is
+its only reference. Sscounterenw and Sscofpmf are its primary requirements.
+Zkt, Zvkt, Zicsr, Zicntr and Zihpm keep their earlier evidence and gain the
+retirement witnesses. The `system_companions` entry in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) records the
+routes, roles, slices, negative controls and remaining gaps.
+
+Slice 0 (26 records, 95 launched bodies) covers:
+
+- Case 720. `scounteren` and `mcounteren` are written one HPM bit (3 to 10) at
+  a time from M and read back, then with all ones, zero and 2, and
+  `mcountinhibit` with all ones must read back `0x7fd`. S then writes
+  `scounteren` from an isolated body and U attempts the same write, which must
+  raise an illegal instruction before any readback.
+- Case 700, in S (phase 0) and in U (phase 1). Thirteen rounds seed counter 3 three
+  below the wrap and counter 10 seven below it, so the body's three branches and
+  seven instructions wrap both. The checks cover the double wrap with both OF
+  bits and the pending bit set, `scountovf` read under three `mcounteren`
+  masks (illegal from U), the pending bit cleared through `sip` (illegal from
+  U), a wrap while OF is still set (no new request), one rewritten event word
+  re-arming only its counter, single-counter wraps, both OF bits cleared by
+  event rewrites while the pending bit stays set, counter 3 filtered in the
+  mode of the body so that it keeps its seed, and counter 3 inhibited by
+  `mcountinhibit` while it is selected and seeded and counter 10 wraps.
+- Case 701. S enables `SIE` after a sled of sixteen NOPs and takes the delegated
+  overflow interrupt with `sepc` at the first instruction after the enable,
+  reads `scause`, `sepc`, `sip` and `scountovf`, clears the pending bit through
+  `sip` and returns; the handler's instructions are counted in S. A wrap with
+  OF still set is silent, and rewriting the event word re-arms the counter so
+  the interrupt is taken again.
+- Case 710. `hpmcounter3`, `hpmcounter10`, `hpmcounter11` and `scountovf` are read
+  from U (7 trials) and from S (8 trials) under pairs of `mcounteren` and
+  `scounteren` values, with both counters frozen at known values and both OF bits
+  set. U needs both enable bits, S needs `mcounteren` only, `hpmcounter11` traps
+  below M and `scountovf` is S-only and masked by `mcounteren`.
+- Case 730, one record for each of five dependent pairs: `XOR` then `ADD`, `MUL`
+  then `XOR`, `VADD.VV` then `VXOR.VV`, `VMXOR.MM` then `VMOR.MM` (e8, m8, 256
+  elements) and `VMV.X.S` then `ADD`. Each record holds twelve windows. M loads
+  and settles the operands and enters a five-instruction supervisor body by
+  `MRET`: a marker `ADDI`, the producer, the dependent consumer, a trailing
+  marker `ADDI` and an `ECALL`. Every counter is inhibited and no interrupt is
+  enabled. For each of two data pairs (zero against all ones, a low against a
+  high one-hot) the body runs two warm-up windows and then operand sets A, A, B
+  and A. The checker takes the commit slot and the cycle counted from the first
+  marker for every event. It accepts a comparison only when the public words are
+  equal, the calibration windows carry equal operands and A and B differ in
+  their operands and on both result paths, and then requires A against A, A
+  against B and B against A to match exactly. An independent integer model
+  checks the results of every window.
+- Case 740, run twice. The overflow wrap of case 700 leaves the pending bit set
+  and identity 24 is raised in the supervisor interrupt file, in phase 0 by a
+  message store and in phase 1 by a software-pending source of the supervisor
+  APLIC domain in MSI mode. Delivery to S stays masked. M clears bit 58 of
+  `mstateen0`, and the S-mode `CSRRW` to `stopei` that would claim the identity
+  must trap with cause 2 and its instruction word in `mtval`, retire nothing and
+  leave the destination, `siselect`, the pending, enable, threshold and delivery
+  words of the file, the counters, the event words and `scountovf` as they were.
+  M reads the file without claiming and restores the bit. The same `CSRRW` then
+  retires once, returns identity 24 and clears `SEIP`, and the next read returns
+  zero.
+
+```bash
+./scripts/frost.py cocotb operand_retirement
+FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb operand_retirement
+./scripts/frost.py run python3 -m pytest tests/test_rva23_retirement.py
+```
+
+The program drives counters 3 and 10 and their retired-branch and
+retired-instruction events only; counters 4 to 9, the cycle counter and other
+event selections are not driven. The overflow interrupt is delivered to S after
+a sled. Delivery from a user body, with `SIE` already set or with two counters
+overflowing in the same cycle is not observed, and a counter overflow in machine
+mode and a counter write racing with a retirement are not covered. The timing
+chains compare only the commit slot and cycle of each instruction and of the
+trap. Allocation, issue, result broadcast, vector register write and consumption
+intervals are not observed, and paired clean-start runs with full visibility are
+not part of this program. Only two data pairs, a producer and consumer back to
+back and one warm-up depth are driven. The revoke covers the IMSIC bit of
+`mstateen0` at `stopei` only: the other state-enable bits and `siselect`,
+`sireg` and `stopi` accesses are not crossed, and the identity is never taken as
+an interrupt because delivery to S stays masked. The APLIC path uses one
+detached source of the supervisor domain in MSI mode. Spike has no model of
+these events.
 
 ### Strict SystemVerilog elaboration
 
@@ -1006,7 +1315,9 @@ reset and mux traffic reproducibly. Leaving it unset keeps the per-test seeds.
 The connected and standalone `axi_coherent_bridge` tests predict each
 ordered line segment from accepted AXI inputs. They check the exact mask
 and enabled bytes, snapshot reads in line acceptance order, and check every
-B and R offer against earlier handshakes. The bridge's handling of stray
+B and R offer outside reset against earlier handshakes. During reset the
+master discards held responses and continues drawing BREADY and RREADY
+so the seeded traffic schedule stays the same. The bridge's handling of stray
 strobes has a separate malformed-input test. `axi_mux` checks the granted
 port, ID prefix, W stream and full byte image. Its direct peer tests also
 exercise W before AW, simultaneous AW/W and next-cycle responses.
@@ -1032,11 +1343,14 @@ coherent ingress. The slave must accept one or two fetches before a
 cold fill reaches DDR. A warm read with two fetches requires no
 further fill. All replies must match and the fabric must drain.
 
-`cluster_alias_redirect` runs a hart on `platform_top`. With 2, 4, 6,
-8, 10 or 12 dependent adds before a taken branch, both fetches reach the
-slave before the fill. With 14 or 16 adds the fill precedes the second
-fetch. Both fetches must queue while the alias owns the local port. The
-fill, load, fetch lines and UART byte must match the programmed images.
+`cluster_alias_redirect` runs a hart on `platform_top`. The bench forces the
+cold conditional branch to predict not taken by holding the bimodal direction
+low and masking tagged predictor hits. It releases both controls when the
+execute redirect reaches the target. With 2, 4, 6, 8, 10 or 12 dependent adds
+before the taken branch, both fetches reach the slave before the fill. With
+14 or 16 adds the fill precedes the second fetch. Both fetches must queue
+while the alias owns the local port. The fill, load, fetch lines and UART
+byte must match the programmed images.
 Run either target by name with `./scripts/frost.py cocotb`.
 
 The `soc_axi_slave` unit bench tries all 24 address orders with local
@@ -1142,6 +1456,9 @@ backpressure, and masked CPU and DMA writes. They check that every DMA read
 matches an installed record boundary in the CPU store stream, using the
 probe snapshot when present. They check each buffered record and CPU
 loads, store acknowledgements, contributor counts and final sector data.
+The cluster stress and home store progress benches ignore acknowledgements,
+read replies and coverage events during reset. Outputs can retain their
+initial values until the first synchronous reset edge.
 A hart load can see a DMA write's merged bytes from write acceptance onward.
 A load issued after the write's grant must include that write, subject to
 later overlapping writes. The array update occurs between acceptance and
@@ -1326,7 +1643,9 @@ lookup during write retirement, same-set blocking, reset on the commit edge
 and exactly one response per surviving read while C and U are delayed.
 
 The local `coherence_l1d_overlap_races` bench uses four endpoints and
-`WRITE_OVERLAP=1`. It checks load ordering across a store, dirty probe replies
+`WRITE_OVERLAP=1`. For hits and misses, a store push at `Update` or in the
+first `UpdateWait` cycle must block the read launch. A push at commit
+comes too late to cancel it. The bench also checks dirty probe replies
 at three write stages, grant errors and write-back credit, hit-port and
 `cbo.zero` interlocks, and reset during a read or store handoff. Run it with
 `./scripts/frost.py cocotb coherence_l1d_overlap_races`.
@@ -1808,12 +2127,53 @@ reads the stored value, and that an SC passes no L0 strobes. The CLI-only
 `l0_cached_store_race` runs every offset with and without the DMA strobe
 covering the store's bytes.
 
-Unit Tests H runs `l0_cached_store_vector` at VLEN 256. It checks 48
-combinations of four scalar store cases, three access orders and gaps of
-0, 1, 3 or 6 instructions. A vector store precedes or follows the scalar
-store, or a vector load copies the sector after the scalar store. The bench
-checks scalar loads before and after a fence, the copy, coherent DMA
+Unit Tests H runs `l0_cached_store_vector` at VLEN 256. It checks 72
+combinations of six scalar store cases, three access orders and gaps of
+0, 1, 3 or 6 instructions. Two of the cases queue the scalar store behind two
+older stores to a cold line, so that its write waits on the L1D while the
+vector store's coherent write cuts the line. A vector store precedes or follows
+the scalar store, or a vector load copies the sector after the scalar store.
+The bench checks scalar loads before and after a fence, the copy, coherent DMA
 readback and L0 update and invalidation events.
+
+Unit Tests I runs `l0_cached_store_aliases` at VLEN 256 with the misaligned
+engine enabled. It has four cases. Each compares every load and a coherent DMA
+readback of the sector with a byte-exact sequential model.
+`l0_store_vs_ma_engine_same_sector` follows a plain cached `sd` or `sb` that
+updates L0 dword 0 with a misaligned `ld` or `sd` across dwords 0 and 1 on the
+misaligned engine, at gaps of 0, 1, 2 and 4 instructions. It also runs a
+misaligned `sd` ahead of aligned loads of both dwords, and vector stores with a
+misaligned load or store ahead of or behind them. Each trial reads all four
+dwords before and after a fence and reads the sector back through coherent DMA.
+Every cycle it checks that no write on the router port gets the L0 store
+permission under a coherent cut hold.
+`l0_store_vs_svpbmt_nc_io_pa_alias` enables Sv39 and `menvcfg.PBMTE` and maps
+one physical sector as cached, NC and IO. The bench stands in for the SoC's
+alias bridge: it turns each alias AXI transfer into a coherent DMA transfer of
+the real address. NC and IO stores must never get the L0 store permission.
+Reads through the mapping that stored, and reads after a fence or around
+`cbo.clean` and `cbo.inval`, return exactly the newest bytes. An unfenced read
+through the other mapping may return the old or the new dword, as the ISA does
+not order them.
+`speculative_l0_hit_probe_inval_branch_flush` runs a slow `div` and a
+mispredicted `bne`, each trial at a new branch address because the predictor
+keeps what it learned across the reset. On the wrong path are a store to the
+sector and two loads of L0 dword 0 whose address depends on the divide: they
+hit the L0 and wait until the flush kills them. A measuring run finds the flush
+cycle, and a coherent DMA write to dword 0 starts at offsets around the one
+that puts its line invalidate on that cycle. The L0 suppresses a lookup hit in
+the cycle a line invalidate names its line, so a hit, the invalidate and the
+flush never share a cycle. The case asserts that, and counts a hit one cycle
+before a flush and invalidate that share a cycle, and a hit and flush followed
+by the invalidate. The wrong path must never retire and every correct-path load
+must return the DMA data. The case ends with the queued variants of the
+`l1d_lookup_cpu` store and DMA race.
+`l0_store_drain_during_cut_hold` holds a device read ahead of a plain cached
+`sd` or `sb` to a warm L0 dword, then starts a coherent DMA write to the
+neighbouring byte right after returning that read so the store's write-buffer
+drain lands inside the active coherent cut hold. It verifies that the drain
+clears its warm L0 dword instead of updating it, refills the combined bytes on
+reload, and matches the sequential byte model and coherent DMA readback.
 
 `cpu_uncached_adapter` replaces a store in a full queue on the oldest
 store's response edge. It checks the next request under backpressure and
@@ -4303,9 +4663,13 @@ the smallest normal. Random inputs vary the subnormal factor's leading
 zeros and compensate with the other factor's exponent to keep the product
 near the normal boundary while the addend remains subnormal.
 
-`vec_fp_contexts`
-checks register hazards, qualified forwarding, pending writes, owner reuse on
-the final write, and ordered per-instruction completion against a queue model.
+The `vec_fp_contexts` and `vec_fp_vmu_v*` benches drive the clock low and
+assert synchronous reset before the first HDL evaluation. This keeps a
+random initial clock edge from triggering assertions on uninitialized FP state.
+
+`vec_fp_contexts` checks register hazards, qualified forwarding, pending
+writes, owner reuse on the final write, and ordered per-instruction completion
+against a queue model.
 The `vec_fp_overlap_v*` and `vec_fp_overlap_reg_v*` benches exercise two live
 owners, RAW/WAW/WAR stalls,
 masked and widened register groups, mixed return latencies, competing broadcast
@@ -5345,7 +5709,31 @@ runs all six tasks. The Coherence L1D stream proofs job runs
 That job also runs both proofs and both covers for
 `coherence_l1d_local_overlap`, which checks write completion and owner
 handoffs with independent update readiness in one-way and four-way caches.
-Fast checks compare all tasks with the SBY files.
+
+`./scripts/frost.py formal --target coherence_l1d_sc_acquire` runs the
+single-endpoint read checks in the Coherence L1D 2a job. `prove` and
+`prove_prims` check the portable and Xilinx LUT phase decoders by induction.
+`cover` and `cover_prims` exercise the SC.D collision and retry for LW and
+LR.W, a load ahead of queued AMO or maintenance, and each credit stall.
+The [formal guide](../formal/README.md#ci-task-budgets) describes the
+assumptions and witness traffic.
+
+The Vector 1d job runs the 25-frame `vec_dot_exec` BMC and cover for
+packed byte dot products at VLEN 256. Tomasulo and ROB 2 runs both
+`rob_wrap` pairs. The 34-frame pair checks two reclaimed tags. The
+45-frame `successor_bmc` and `successor_cover` pair follows twelve
+redirected instructions through CDB completion and retirement, including
+stale writes on the reallocation edge.
+
+Fast checks compare all tasks with the SBY files and match the dot and
+wrap witnesses to their safety models and bounds.
+For `lq_l0_store_update` and the local `store_wbuf_responses` diagnostic,
+they compare the resolved model commands, staged files, property counts
+and depths for each BMC and cover pair. For both `vec_sector` modes,
+they check the 90-frame bound and the exact assumptions that restrict
+the directed covers relative to the byte-value BMC. For the combinational
+`data_mem_response_mux`, they require one frame, one assertion and no state
+or assumptions in each portable and Xilinx width variant.
 Selecting no matching task is an error.
 Fast checks require disjoint, exhaustive placement of CI cases across the `test-formal`
 matrix in `.github/workflows/ci.yml` and enforce at least 2.2 times the
@@ -5555,6 +5943,8 @@ a recorded peak or with a peak above the budget run alone.
 Parallel shards require a recorded peak for every task and enough time
 for both task and job margins after adjusting for contention. Each job
 allows at least 2.2 times its planned wall time within the 360-minute cap.
+Coherence L1D jobs with multiple tasks have a 330-minute cap. The store
+acquisition BMC runs alone in `Coherence L1D streaming 1` with a 360-minute limit.
 The depth-20 store-buffer task runs alone.
 
 The load-queue jobs use three single-worker shards. `Load queue configurations`
@@ -5591,10 +5981,15 @@ Recorded peaks let the scheduler run tasks in parallel. The
 waited that long for a slot fail instead of polling forever; the parallel-runner
 tests set it. Every collected case needs a measurement record, including cases in jobs
 that sum allowances, with at least a 2.2x per-task and per-job margin under
-parallel load (direct 4-CPU parallel measurements set `"parallel_workers": 4`;
-serial-only records are scaled by the empirical 4-CPU contention factors in
-`tests/ci_formal.py`). The load-queue core-configuration and busy-port-disabled
-BMCs, L1D control proofs and other-sector probe proofs use independent assertion
+parallel load. For a hosted duration measured with overlapping tasks, record
+the observed `max_overlap` as `parallel_workers`. For example,
+`coh_l1d_multi_data2_bmc` has `"parallel_workers": 2` in a two-worker job.
+Its duration already includes contention. The planner in `tests/ci_formal.py`
+scales serial measurements by the empirical 4-CPU contention factors when
+the tasks can run concurrently.
+
+The load-queue core-configuration and busy-port-disabled BMCs, L1D control
+proofs and other-sector probe proofs use independent assertion
 groups at their original depths. `test_formal_control_partitions.py`
 checks their actual elaborated assertion unions against the original models,
 including identical assumptions and covers. See the formal guide for the
@@ -6761,8 +7156,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 570 benches, with 245 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 20 in F, six in G, 41 in H and two in I. A includes `debug_conformance`,
+The nine jobs run 571 benches, with 245 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 20 in F, six in G, 41 in H and three in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6834,7 +7229,7 @@ full coverage measurements only.
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `cpu_top_vector_store_routes` | 279.12 | 1,046.36 | 8.37 | 2,302 | 10.0 |
-| `l0_cached_store_vector` | 233.13 | — | 5.19 | 2,302 | 10.0 |
+| `l0_cached_store_vector` | 226.00 | — | 5.17 | 2,302 | 10.0 |
 | `cpu_top_misaligned_no_assist` | — | 508.98 | 8.26 | 1,120 | 8.5 |
 | `cpu_top_misaligned_assist` | — | 554.62 | 7.95 | 1,221 | 8.1 |
 | `coherence_home_store_progress` | 88.71 | 223.59 | 2.87 | 492 | 3.5 |
@@ -6875,22 +7270,26 @@ full coverage measurements only.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
-Unit Tests I runs `x3_wave1_combo` and `cpu_top_debug_vector` with two workers.
-Under the 11.5 GB memory budget, each reserves 10.5 GB or 10.0 GB and runs
-alone. For `x3_wave1_combo`, clean BRAM runs without coverage took 176.51
-seconds with default initialization and 173.88 seconds with random start,
-peaking at 5.61 GB of cgroup memory; its 2,302-second allowance uses the
-measured full coverage cost of `cpu_top_vector_store_routes` as a floor.
-`cpu_top_debug_vector` has clean standard runs only (its peak is the sampled
-container cgroup `memory.current`, which includes page cache), so its
-469-second allowance stays provisional until a full coverage run replaces it.
-The ordinary and toggle plans each total 3,371 seconds including setup and
-coverage uploads.
+Unit Tests I runs `x3_wave1_combo`, `cpu_top_debug_vector` and
+`l0_cached_store_aliases` with three workers. Under the 11.5 GB memory budget,
+each reserves 10.5 GB or 10.0 GB and runs alone. For `x3_wave1_combo`, clean
+BRAM runs without coverage took 176.51 seconds with default initialization and
+173.88 seconds with random start, peaking at 5.61 GB of cgroup memory; its
+2,302-second allowance uses the measured full coverage cost of
+`cpu_top_vector_store_routes` as a floor. The same runs of
+`l0_cached_store_aliases` took 308.00 seconds with default initialization and
+300.00 seconds with random start, peaking at 5.17 GB; its 2,302-second
+allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
+only (its peak is the sampled container cgroup `memory.current`, which
+includes page cache), so its 469-second allowance stays provisional until a
+full coverage run replaces it. The ordinary and toggle plans each total
+5,673 seconds including setup and coverage uploads.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `x3_wave1_combo` | 176.51 | — | 5.61 | 2,302 | 10.5 |
 | `cpu_top_debug_vector` | 212.86 | — | 9.16 | 469 | 10.0 |
+| `l0_cached_store_aliases` | 308.00 | — | 5.17 | 2,302 | 10.0 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

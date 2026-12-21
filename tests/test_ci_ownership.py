@@ -77,8 +77,14 @@ LOCAL_GROUPS = {
         "rva23_parcel_edges",
         "rva23_alias_device",
     ],
+    "Atomic message passing across an alias change at both ends of coherent DDR and a repaired reservation under external conflict": [
+        "rva23_atomic_edges",
+    ],
     "Full DMA delay and byte strobe sweep for L0-updating cached stores": [
         "l0_cached_store_race",
+    ],
+    "Page-table entries at both physical extremes of coherent DDR: dirty publication and a delayed wrong-path walk discarded across a root change": [
+        "rva23_walk_edges",
     ],
     "Direct platform benches drive custom DMA and DDR responses outside the firmware checks": [
         "test_x3_ue_each_ddr_read",
@@ -588,6 +594,15 @@ def test_cache_sequence_owners(toggle: bool) -> None:
     )
     suites = {
         "l0_cached_store_vector": ("Unit Tests H", ("cached_store_vector_order",)),
+        "l0_cached_store_aliases": (
+            "Unit Tests I",
+            (
+                "l0_store_vs_ma_engine_same_sector",
+                "l0_store_vs_svpbmt_nc_io_pa_alias",
+                "speculative_l0_hit_probe_inval_branch_flush",
+                "l0_store_drain_during_cut_hold",
+            ),
+        ),
         "frost_cache_sequences_32": ("Unit Tests H", hierarchy),
         "frost_cache_sequences_64": ("Unit Tests H", hierarchy),
         "x3_wave1_combo": (

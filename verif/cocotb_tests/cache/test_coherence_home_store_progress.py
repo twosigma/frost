@@ -70,12 +70,13 @@ class ProductionHome(FillCycle):
         return (self.get("o_live_stores") >> 1).bit_count()
 
     async def edge(self) -> None:
-        """Sample accepted results and resource occupancy on the same edge."""
-        if self.get("o_read_valid") and self.get("i_read_ready"):
+        """Sample accepted results and resource occupancy only outside reset."""
+        in_reset = self.get("i_rst")
+        if not in_reset and self.get("o_read_valid") and self.get("i_read_ready"):
             slot = self.get("o_read_id")
             assert slot not in self.replies and not self.get("o_read_error")
             self.replies[slot] = self.get("o_read_data")
-        if self.watch_pressure:
+        if not in_reset and self.watch_pressure:
             fills = int(self.dut.home.fill_live_q.value).bit_count()
             writebacks = int(self.dut.home.wb_frozen_q.value).bit_count()
             records = self.hget("store_count")

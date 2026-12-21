@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_return_cover_serial]": {
+    "seconds": 57.557,
+    "peak_bytes": 1291616256,
+    "source": "local-l1d-return"
+  }
+}

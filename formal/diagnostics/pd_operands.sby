@@ -38,8 +38,10 @@ backing_bmc: select -assert-count 1 c:*a_slot1_rs2 t:$check %i r:FLAVOR=assume %
 backing_bmc: chformal -assume -remove c:*a_slot1_rs2
 pd_source_bmc: select -assert-count 1 c:*a_slot2_rs2 t:$check %i r:FLAVOR=assume %i
 pd_source_bmc: chformal -assume -remove c:*a_slot2_rs2
-backing_bmc: select -assert-count 82 t:$check r:FLAVOR=assert %i
-pd_source_bmc: select -assert-count 98 t:$check r:FLAVOR=assert %i
+backing_bmc: select -assert-count 84 t:$check r:FLAVOR=assert %i
+backing_bmc: select -assert-count 26 t:$check r:FLAVOR=cover %i
+pd_source_bmc: select -assert-count 100 t:$check r:FLAVOR=assert %i
+pd_source_bmc: select -assert-count 34 t:$check r:FLAVOR=cover %i
 
 [files]
 ../../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

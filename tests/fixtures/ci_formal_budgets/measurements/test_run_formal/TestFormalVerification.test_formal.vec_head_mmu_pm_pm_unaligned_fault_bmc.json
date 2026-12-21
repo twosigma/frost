@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_pm_pm_unaligned_fault_bmc]": {
+    "seconds": 53.710214416,
+    "source": "local-pointer-masking",
+    "memory_peak_bytes": 187568128
+  }
+}

@@ -12,11 +12,15 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Redirect a running hart into two cold BRAM fetches during a DDR alias load."""
+"""Overlap a DDR alias load with two cold BRAM fetches after an execute redirect.
+
+Hold the cold conditional branch's prediction at not taken until recovery.
+"""
 
 from typing import Any
 
 import cocotb
+from cocotb.handle import Force, Release
 from cocotb.triggers import RisingEdge
 
 from cocotb_tests.cache.test_cluster_alias import (
@@ -95,65 +99,84 @@ async def _run(dut: Any, delay: int) -> None:
     cpu = dut.cpu
     slave = dut.soc.bus_slave
     tier = dut.soc.gen_cached_tier
+    if_stage = cpu.hart.cpu_inst.if_stage_inst
+    dir_taken = if_stage.dir_taken_f0
+    tage_cov = if_stage.f1_tage_cov
     pending: dict[int, int] = {}
     returned: set[int] = set()
     redirected = ingress = overlap = False
-    for cycle in range(LIMIT):
-        await RisingEdge(dut.i_clk)
-        if (
-            int(cpu.hart.fetch_redirect.value)
-            and int(cpu.hart.cpu_pc_xlen.value) == FETCH[34]
-        ):
-            redirected = True
-            dut._log.info("C%d redirect to %#x", cycle, FETCH[34])
-        if int(cpu.o_axi_arvalid.value) and int(cpu.i_axi_arready.value):
-            rid = int(cpu.o_axi_arid.value)
-            addr = int(cpu.o_axi_araddr.value)
-            assert rid not in pending
-            if addr in FETCH.values():
-                assert PRIME in returned and redirected, (
-                    f"Early target fetch at C{cycle}"
-                )
-            if addr == LINE:
-                assert rid < 32 and pending.get(32) == ALIAS
-                assert (pending.get(35) == FETCH[35]) == (delay in EARLY_DELAYS)
-            pending[rid] = addr
-            if addr in expected:
-                dut._log.info("C%d AR id=%d addr=%#x", cycle, rid, addr)
-        if int(cpu.i_axi_rvalid.value) and int(cpu.o_axi_rready.value):
-            rid = int(cpu.i_axi_rid.value)
-            addr = pending.pop(rid)
-            assert int(cpu.i_axi_rlast.value) and not int(cpu.i_axi_rresp.value)
-            if addr in expected:
-                width, wanted = expected[addr]
-                data = (int(cpu.i_axi_rdata.value) >> (8 * (addr % 64))) & (
-                    (1 << width) - 1
-                )
-                assert data == wanted
-                returned.add(addr)
-                dut._log.info("C%d R id=%d addr=%#x data=%#x", cycle, rid, addr, data)
-        if int(cpu.i_coherent_req_valid.value) and int(cpu.o_coherent_req_ready.value):
-            if int(cpu.i_coherent_req_addr.value) == SECTOR:
-                assert not ingress and not int(cpu.i_coherent_req_write.value)
-                ingress = True
-                dut._log.info("C%d ingress read %#x", cycle, SECTOR)
+    try:
+        # A tagged hit takes priority over the bimodal direction. Suppress both
+        # so the cold branch redirects after its prime-load dependency resolves.
+        dir_taken.value = Force(0)
+        tage_cov.value = Force(0)
+        for cycle in range(LIMIT):
+            await RisingEdge(dut.i_clk)
+            if (
+                int(cpu.hart.fetch_redirect.value)
+                and int(cpu.hart.cpu_pc_xlen.value) == FETCH[34]
+            ):
+                if not redirected:
+                    dir_taken.value = Release()
+                    tage_cov.value = Release()
+                redirected = True
+                dut._log.info("C%d redirect to %#x", cycle, FETCH[34])
+            if int(cpu.o_axi_arvalid.value) and int(cpu.i_axi_arready.value):
+                rid = int(cpu.o_axi_arid.value)
+                addr = int(cpu.o_axi_araddr.value)
+                assert rid not in pending
+                if addr in FETCH.values():
+                    assert PRIME in returned and redirected, (
+                        f"Early target fetch at C{cycle}"
+                    )
+                if addr == LINE:
+                    assert rid < 32 and pending.get(32) == ALIAS
+                    assert (pending.get(35) == FETCH[35]) == (delay in EARLY_DELAYS)
+                pending[rid] = addr
+                if addr in expected:
+                    dut._log.info("C%d AR id=%d addr=%#x", cycle, rid, addr)
+            if int(cpu.i_axi_rvalid.value) and int(cpu.o_axi_rready.value):
+                rid = int(cpu.i_axi_rid.value)
+                addr = pending.pop(rid)
+                assert int(cpu.i_axi_rlast.value) and not int(cpu.i_axi_rresp.value)
+                if addr in expected:
+                    width, wanted = expected[addr]
+                    data = (int(cpu.i_axi_rdata.value) >> (8 * (addr % 64))) & (
+                        (1 << width) - 1
+                    )
+                    assert data == wanted
+                    returned.add(addr)
+                    dut._log.info(
+                        "C%d R id=%d addr=%#x data=%#x", cycle, rid, addr, data
+                    )
+            if int(cpu.i_coherent_req_valid.value) and int(
+                cpu.o_coherent_req_ready.value
+            ):
+                if int(cpu.i_coherent_req_addr.value) == SECTOR:
+                    assert not ingress and not int(cpu.i_coherent_req_write.value)
+                    ingress = True
+                    dut._log.info("C%d ingress read %#x", cycle, SECTOR)
 
-        # Both fetches must leave AR while the alias still owns the local port.
-        if (
-            not overlap
-            and pending.get(32) == ALIAS
-            and pending.get(34) == FETCH[34]
-            and pending.get(35) == FETCH[35]
-            and int(tier.alias_wait.value)
-            and int(slave.local_busy_q.value)
-            and int(slave.local_id_q.value) == 32
-            and int(slave.ar_valid_q.value)
-            and int(slave.ar_tail_valid_q.value)
-        ):
-            overlap = True
-            dut._log.info("C%d local=32 queued fetches=34,35", cycle)
-        if int(dut.o_uart_wr_en.value):
-            break
+            # Both fetches must leave AR while the alias still owns the local port.
+            if (
+                not overlap
+                and pending.get(32) == ALIAS
+                and pending.get(34) == FETCH[34]
+                and pending.get(35) == FETCH[35]
+                and int(tier.alias_wait.value)
+                and int(slave.local_busy_q.value)
+                and int(slave.local_id_q.value) == 32
+                and int(slave.ar_valid_q.value)
+                and int(slave.ar_tail_valid_q.value)
+            ):
+                overlap = True
+                dut._log.info("C%d local=32 queued fetches=34,35", cycle)
+            if int(dut.o_uart_wr_en.value):
+                break
+    finally:
+        if not redirected:
+            dir_taken.value = Release()
+            tage_cov.value = Release()
 
     assert not ram.violations, ram.violations
     assert not ram.writes

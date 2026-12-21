@@ -72,7 +72,10 @@ def test_directed_profile_cases_use_the_declared_architecture() -> None:
         "rva23_u_state",
         "rva23_u_mem",
         "rva23_u_edge",
+        "walk_epoch_cross",
         "parcel_publish_16_32",
+        "rva23_dma_progress",
+        "operand_retirement",
     ],
 )
 @pytest.mark.parametrize("seed", ["rva23-profile-job-1", "rva23-profile-job-2"])
@@ -606,7 +609,10 @@ def test_userspace_selection() -> None:
         "rva23_u_state",
         "rva23_u_mem",
         "rva23_u_edge",
+        "walk_epoch_cross",
         "parcel_publish_16_32",
+        "rva23_dma_progress",
+        "operand_retirement",
     ],
 )
 def test_userspace_report_requires_one_event(tmp_path: Path, name: str) -> None:
@@ -713,7 +719,7 @@ def test_supervisor_requirements_have_one_primary_owner() -> None:
     config = target.load_json(target.ROOT / target.TEST_CONFIG)
     systems = config["system_companions"]
     # Owners whose program has not landed stay named here until it does.
-    pending = {"rva23_dma_progress", "walk_epoch_cross", "operand_retirement"}
+    pending: set[str] = set()
     assert set(owners) - set(systems) == pending
     inherited = inherited_requirements()
     assert len(inherited) == 34 and "RV64I" in inherited
@@ -819,7 +825,7 @@ def test_system_companions_match_the_runner_registry() -> None:
         assert "FROST_RVA23_SLICE" not in environment
         for parameter, value in manifest["build"]["parameters"].items():
             assert f"-G{parameter}={value}" in case.verilator_extra_args
-        assert set(entry["local_only"]) == {"rva23_parcel_edges", "rva23_alias_device"}
+        assert set(entry["local_only"]) == LOCAL_ONLY[name]
         for key, local in entry["local_only"].items():
             bench = runner.TEST_REGISTRY[key]
             assert local["test"] == key and local["required_cases"] == [key]
@@ -833,6 +839,14 @@ def test_system_companions_match_the_runner_registry() -> None:
             assert "FROST_RVA23_SLICE" not in dict(bench.extra_env)
 
 
+LOCAL_ONLY = {
+    "walk_epoch_cross": {"rva23_walk_edges"},
+    "parcel_publish_16_32": {"rva23_parcel_edges", "rva23_alias_device"},
+    "rva23_dma_progress": {"rva23_atomic_edges"},
+    "operand_retirement": set(),
+}
+
+
 def test_ordinary_ci_never_selects_a_positive_slice() -> None:
     """Only a manual build or run names a slice; no registry entry or job does."""
     runner = importlib.import_module("test_run_cocotb")
@@ -842,28 +856,28 @@ def test_ordinary_ci_never_selects_a_positive_slice() -> None:
         assert "FROST_RVA23_SLICE" not in workflow.read_text(), workflow.name
 
 
-def test_slice_selection_is_bounded_to_the_system_program() -> None:
-    """Slices 0 to 3 exist for the system program and slice 0 for the others."""
+def test_slice_selection_is_bounded_to_the_system_programs() -> None:
+    """Slices 0 to 3 exist for the three system programs and slice 0 for the others."""
     from cocotb_tests import rva23_common as common
 
-    key = "parcel_publish_16_32"
-    for slice_id in ("0", "1", "2", "3"):
-        assert common.select_suite(key, key, slice_id)
-    for slice_id in ("4", "-1", "00", "", "x"):
-        with pytest.raises(AssertionError, match="slice"):
-            common.select_suite(key, key, slice_id)
+    for key in ("parcel_publish_16_32", "rva23_dma_progress", "walk_epoch_cross"):
+        for slice_id in ("0", "1", "2", "3"):
+            assert common.select_suite(key, key, slice_id)
+        for slice_id in ("4", "-1", "00", "", "x"):
+            with pytest.raises(AssertionError, match="slice"):
+                common.select_suite(key, key, slice_id)
+        for app, selector in (
+            (key, "rva23_u_edge"),
+            ("rva23_u_edge", key),
+            ("hello_world", key),
+            (None, key),
+        ):
+            with pytest.raises(AssertionError):
+                common.select_suite(app, selector, "0")
     for other in ("rva23_u_exec", "rva23_u_state", "rva23_u_mem", "rva23_u_edge"):
         assert common.select_suite(other, other, "0")
         with pytest.raises(AssertionError, match="slice"):
             common.select_suite(other, other, "1")
-    for app, selector in (
-        (key, "rva23_u_edge"),
-        ("rva23_u_edge", key),
-        ("hello_world", key),
-        (None, key),
-    ):
-        with pytest.raises(AssertionError):
-            common.select_suite(app, selector, "0")
     assert not common.select_suite("hello_world", None, "0")
 
 
