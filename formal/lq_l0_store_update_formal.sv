@@ -101,9 +101,8 @@ module lq_l0_store_update_formal #(
   wire [XLEN-1:0] f_addr = dword_addr(f_dword);
   always_comb assume (riscv_pkg::pma_cached_ok(f_addr));
   localparam int unsigned WindowLsb = TagLsb + WINDOW;
-  function automatic logic near(input logic [PA-1:3] dword);
-    near = dword[PA-1:WindowLsb] == f_dword[PA-1:WindowLsb];
-  endfunction
+  // Only the index and low tag bits vary independently in the address window.
+  wire [PA-1:WindowLsb] prefix = f_dword[PA-1:WindowLsb];
 
   // ---------------------------------------------------------------------------
   // Coherent cut and external write
@@ -118,7 +117,8 @@ module lq_l0_store_update_formal #(
   } cut_e;
   cut_e cut_q;
   (* anyseq *) logic probe_go, admit_go, inval_go, end_go, external_go, held_other;
-  (* anyseq *) logic [PA-1:5] probe_line;
+  (* anyseq *) logic [WindowLsb-1:5] probe_line_lo;
+  wire [PA-1:5] probe_line = {prefix, probe_line_lo};
   (* anyseq *) logic [63:0] external_data;
   (* anyseq *) logic [7:0] external_mask;
   logic [PA-1:5] cut_line_q;
@@ -162,7 +162,8 @@ module lq_l0_store_update_formal #(
   // Router write beats on the L0 store port, with the wrapper's permission
   // ---------------------------------------------------------------------------
   (* anyseq *) logic st_go, st_zero, st_sc;
-  (* anyseq *) logic [PA-1:3] st_dword;
+  (* anyseq *) logic [WindowLsb-1:3] st_dword_lo;
+  wire [PA-1:3] st_dword = {prefix, st_dword_lo};
   (* anyseq *) logic [63:0] st_data;
   (* anyseq *) logic [7:0] st_be;
   wire [XLEN-1:0] st_addr = dword_addr(st_dword);
@@ -185,7 +186,8 @@ module lq_l0_store_update_formal #(
   // Port 2 (AMO) writes and invalidations
   // ---------------------------------------------------------------------------
   (* anyseq *) logic amo_go;
-  (* anyseq *) logic [PA-1:3] amo_dword;
+  (* anyseq *) logic [WindowLsb-1:3] amo_dword_lo;
+  wire [PA-1:3] amo_dword = {prefix, amo_dword_lo};
   (* anyseq *) logic [63:0] amo_data;
   (* anyseq *) logic [7:0] amo_mask;
   wire [XLEN-1:0] amo_addr = dword_addr(amo_dword);
@@ -246,8 +248,9 @@ module lq_l0_store_update_formal #(
   // Reads and fills
   // ---------------------------------------------------------------------------
   (* anyseq *) logic read_go, fill_go, other_fill_go, other_fill_kill;
-  (* anyseq *)logic [PA-1:3] other_fill_dword;
-  (* anyseq *)logic [  63:0] other_fill_data;
+  (* anyseq *) logic [WindowLsb-1:3] other_fill_dword_lo;
+  wire [PA-1:3] other_fill_dword = {prefix, other_fill_dword_lo};
+  (* anyseq *) logic [63:0] other_fill_data;
   // A live read; one issued before the outstanding external write lands;
   // one issued during the external write.
   logic read_live_q, read_wait_q, read_ext_q;
@@ -287,7 +290,8 @@ module lq_l0_store_update_formal #(
   // The L0 under test
   // ---------------------------------------------------------------------------
   (* anyseq *) logic flush, lookup_go;
-  (* anyseq *) logic [PA-1:3] lookup_dword;
+  (* anyseq *) logic [WindowLsb-1:3] lookup_dword_lo;
+  wire [PA-1:3] lookup_dword = {prefix, lookup_dword_lo};
   wire [XLEN-1:0] lookup_addr = lookup_go ? f_addr : dword_addr(lookup_dword);
   logic lookup_hit;
   logic [63:0] lookup_data;
@@ -327,11 +331,6 @@ module lq_l0_store_update_formal #(
       .i_invalidate_index_lo(index_lo(st_addr)),
       .i_invalidate2_index_lo(index_lo(amo_addr))
   );
-
-  always_comb begin
-    assume (near(st_dword) && near(amo_dword) && near(other_fill_dword) && near(lookup_dword));
-    assume (near({probe_line, 2'b00}));
-  end
 
   // ---------------------------------------------------------------------------
   // Check and non-vacuity
@@ -401,11 +400,18 @@ module lq_l0_store_update_formal #(
   ) != f_mem_q && !flush;
   wire other_set = other_fill_go && !other_fill_kill && other_fill_dword[5] != f_dword[5];
   logic partial_q, installed_q, cutting_q;
+  wire external_miss = cutting_q && external_lands && l0_held_q && external_mask[LANE] && lane(
+      external_data
+  ) != f_mem_q && lookup_addr == f_addr && !lookup_hit && !st_go && !amo_go && !flush;
+  logic partial_from_fill_q, refill_read_q, refilled_q;
   always_ff @(posedge i_clk) begin
     if (!rst_n) begin
-      partial_q   <= 1'b0;
+      partial_q <= 1'b0;
       installed_q <= 1'b0;
-      cutting_q   <= 1'b0;
+      cutting_q <= 1'b0;
+      partial_from_fill_q <= 1'b0;
+      refill_read_q <= 1'b0;
+      refilled_q <= 1'b0;
     end else begin
       partial_q   <= partial_launch;
       installed_q <= partial_q && install && other_set && !st_go && !amo_go && !flush;
@@ -414,10 +420,19 @@ module lq_l0_store_update_formal #(
             !f_store && !f_amo && !flush;
       end else if (external_lands) cutting_q <= 1'b0;
       c_install_cut : cover (cutting_q && cut_q == CutDecide && l0_held_q);
-      c_external_miss :
-      cover (cutting_q && external_lands && l0_held_q && external_mask[LANE] && lane(
+      c_external_miss : cover (external_miss);
+
+      // Start with a filled entry. Read on the miss, refill the external
+      // byte on the next cycle and hit it one cycle later, after the fill.
+      if (partial_launch) partial_from_fill_q <= filled_q;
+      refill_read_q <= partial_from_fill_q && external_miss && lane(
           external_data
-      ) != f_mem_q && lookup_addr == f_addr && !lookup_hit && !st_go && !amo_go && !flush);
+      ) != f_init && read_go && read_ok && !f_kill;
+      refilled_q <= refill_read_q && f_fill && read_ext_q && !f_kill && !flush;
     end
   end
+  // Sample the lookup in the same frame as p_l0_hit_local.
+  always_comb
+    if (rst_n && refilled_q && !fill_write)
+      c_post_refill_hit : cover (f_hit && lane(lookup_data) == f_mem_q);
 endmodule
