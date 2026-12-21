@@ -547,6 +547,7 @@ coherence_l1d_line_properties.svh
 ../hw/rtl/lib/cache/coherence_array.sv
 ../hw/rtl/lib/cache/coherence_request_endpoint.sv
 ../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
 ../hw/rtl/lib/cache/coherence_l1d.sv
 ../hw/rtl/lib/cache/coherence_read_owners.sv
 ../hw/rtl/lib/cache/coherence_miss_credit.sv

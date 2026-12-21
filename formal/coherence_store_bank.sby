@@ -36,7 +36,7 @@ read -sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_en
 read -sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv
 read -sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv
 read -sv -D STORE_BANK_PROOF coherence_array.sv
-read -formal -sv -D STORE_BANK_PROOF -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d.sv
+read -formal -sv -D STORE_BANK_PROOF -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 single: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
 multiprove: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d
 coh_store_bank_multi_cover: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 -set STREAM_PREFETCH 1 coherence_l1d
@@ -82,6 +82,7 @@ opt_clean
 ../hw/rtl/lib/cache/coherence_array.sv
 ../hw/rtl/lib/cache/coherence_request_endpoint.sv
 ../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
 ../hw/rtl/lib/cache/coherence_l1d.sv
 ../hw/rtl/lib/cache/coherence_read_owners.sv
 ../hw/rtl/lib/cache/coherence_miss_credit.sv

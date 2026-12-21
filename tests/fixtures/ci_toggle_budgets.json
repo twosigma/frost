@@ -500,11 +500,12 @@
       "projection_note": "The l0_cached_store_vector allowance uses the standard run and coverage estimate in ci_unit_budgets.json#/local_measurements/24."
     },
     "Unit Tests I": {
-      "observed_seconds": 5673,
+      "observed_seconds": 6226,
       "coverage_measurements": [
         "ci_unit_budgets.json#/local_measurements/25",
         "ci_unit_budgets.json#/local_measurements/31",
-        "ci_unit_budgets.json#/local_measurements/32"
+        "ci_unit_budgets.json#/local_measurements/32",
+        "ci_unit_budgets.json#/local_measurements/33"
       ],
       "projection_note": "The x3_wave1_combo and l0_cached_store_aliases allowances use the cpu_top_vector_store_routes coverage floor and the clean runs recorded in ci_unit_budgets.json#/local_measurements/25 and #/local_measurements/32. The cpu_top_debug_vector allowance uses the clean standard run in ci_unit_budgets.json#/local_measurements/31. Each reserves more than half the memory budget, so they run one after the other."
     },

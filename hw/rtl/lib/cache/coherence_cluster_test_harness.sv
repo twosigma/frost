@@ -415,6 +415,7 @@ module coherence_cluster_test_harness #(
       .i_u_valid(l1d_u_valid),
       .o_u_ready(l1d_u_ready),
       .i_u(l1d_release),
+      .o_probe_filter_events(),
       .o_perf_events(o_l1d_perf),
       .o_fatal(hart_fatal),
       .o_fatal_addr(hart_fatal_addr)

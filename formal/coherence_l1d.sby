@@ -54,7 +54,7 @@ coh_l1d_stream_snapshot_prove stream multi padded streamread epphase streamsnap 
 coh_l1d_stream_path_slots_prove stream multi padded streamread epphase streampath streampathrtl bufdefines keepdc word_smt
 coh_l1d_stream_read_status_prove stream multi padded streamread epphase streamrdstatus streampathrtl bufdefines keepdc word_smt
 coh_l1d_stream_snapshot_hold_prove stream multi padded pdr streamsnaphold keepdc
-coh_l1d_stream_prove stream multi padded pdr unbounded streamread streamrtl epphase bufdefines streamprove_ctrl
+coh_l1d_stream_prove stream multi padded word_smt unbounded streamread epphase bufdefines streamprove_ctrl
 coh_l1d_stream_store_prove stream multi padded pdr unbounded streamread streamrtl epphase bufdefines streamprove_store
 coh_l1d_stream_data_prove stream multi padded pdr unbounded streamread streamrtl epphase bufdefines streamprove_data
 coh_l1d_stream_cover stream multi streamcovers covermode padded
@@ -287,6 +287,8 @@ streamscript: depth 42
 nostore: depth 24
 bulk: depth 32
 pdr: mode prove
+streamprove_ctrl: mode prove
+streamprove_ctrl: depth 3
 # Before the main merge, control/store/data measured 2631/4666/3923 s.
 # On the merged eight-record branch, endpoints measured 470.93 s (485 s
 # process) with a 1.02 GiB peak; the 1200 s allowance gives a 2.47x margin.
@@ -474,6 +476,7 @@ coh_l1d_withdraw_zero_stores_bmc: abc bmc3 -g
 coh_l1d_withdraw_zero_grants_bmc: abc bmc3 -g
 sblemmaprove: smtbmc boolector
 pdr: abc pdr
+streamprove_ctrl: smtbmc boolector
 ~multigrant:
 control_multi: abc bmc3 -c
 --
@@ -539,68 +542,69 @@ read -sv coherence_pkg.sv
 epphase: read -formal -sv coherence_request_endpoint.sv
 ~epphase: read -sv coherence_request_endpoint.sv
 read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
-perfretime: read -formal -sv -D PERF_EVENT_PROOF coherence_read_payload.sv coherence_l1d.sv
-control: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
-streamsnaphold: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
-prefetchcovers: read -formal -sv -D STREAM_COVER -D STREAM_PASSIVE_CYCLES=0 coherence_read_payload.sv coherence_l1d.sv
-grant0: read -formal -sv -D GRANT_CHECK_EP=0 coherence_read_payload.sv coherence_l1d.sv
-grant1_nopend: read -formal -sv -D GRANT_CHECK_EP=1 -D GRANT_CHECK_PENDING=0 coherence_read_payload.sv coherence_l1d.sv
-grant1_pend: read -formal -sv -D GRANT_CHECK_EP=1 -D GRANT_CHECK_PENDING=1 coherence_read_payload.sv coherence_l1d.sv
-grant2: read -formal -sv -D GRANT_CHECK_EP=2 coherence_read_payload.sv coherence_l1d.sv
-grant3: read -formal -sv -D GRANT_CHECK_EP=3 coherence_read_payload.sv coherence_l1d.sv
+perfretime: read -formal -sv -D PERF_EVENT_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+control: read -formal -sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+streamsnaphold: read -formal -sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+prefetchcovers: read -formal -sv -D STREAM_COVER -D STREAM_PASSIVE_CYCLES=0 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+grant0: read -formal -sv -D GRANT_CHECK_EP=0 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+grant1_nopend: read -formal -sv -D GRANT_CHECK_EP=1 -D GRANT_CHECK_PENDING=0 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+grant1_pend: read -formal -sv -D GRANT_CHECK_EP=1 -D GRANT_CHECK_PENDING=1 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+grant2: read -formal -sv -D GRANT_CHECK_EP=2 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+grant3: read -formal -sv -D GRANT_CHECK_EP=3 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 # The stream ownership tasks also read the local atomic facts, which the endpoint-0
 # install and done lemmas need; they add checks and formal helper registers only.
-streamrtl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
-streampathrtl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D PATH_SLOTS_PROOF coherence_read_payload.sv coherence_l1d.sv
-streamstorelimit: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D STREAM_STORE_LIMIT_PROOF coherence_read_payload.sv coherence_l1d.sv
-ownedprefetch: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D PREFETCH_HINT_COVER coherence_read_payload.sv coherence_l1d.sv
-snapcover: read -formal -sv -D SNAPSHOT_OWNER_COVER coherence_read_payload.sv coherence_l1d.sv
-zcontrol: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
-zcovers: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
-zpayload: read -formal -sv -D ZERO_WRITES -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
-zstreamhint: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
-zstreamline: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
-zstreamlemma: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
-upperep0: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=0 coherence_read_payload.sv coherence_l1d.sv
-upperep1read: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP=ReadOp coherence_read_payload.sv coherence_l1d.sv
-upperep1store: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP=StoreOp coherence_read_payload.sv coherence_l1d.sv
-upperep1lookahead: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP=LookaheadOp coherence_read_payload.sv coherence_l1d.sv
-upperep1prefetch: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP=PrefetchOp coherence_read_payload.sv coherence_l1d.sv
-upperep1rest: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP_REST coherence_read_payload.sv coherence_l1d.sv
-upperep2: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=2 coherence_read_payload.sv coherence_l1d.sv
-zprogress: read -formal -sv -D ZERO_WRITES -D ZERO_PROGRESS_COVER coherence_read_payload.sv coherence_l1d.sv
-zrequest: read -formal -sv -D ZERO_WRITES -D ZERO_REQUEST_PROOF coherence_read_payload.sv coherence_l1d.sv
-fcontrol: read -formal -sv -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d.sv
-fcovers: read -formal -sv -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d.sv
-fwcover: read -formal -sv -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d.sv
-fhcover: read -formal -sv -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d.sv
-fpayload: read -formal -sv -D ZERO_WRITES -D FULL_WRITES -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
-streamscript: read -formal -sv -D STREAM_COVER -D STREAM_PASSIVE_CYCLES=24 coherence_read_payload.sv coherence_l1d.sv
-conflict: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
-coh_l1d_rd_match_multi_stream_prove: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
-rdmatchzero: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
-streamcovers: read -formal -sv -D STREAM_COVER coherence_read_payload.sv coherence_l1d.sv
-widecover: read -formal -sv -D ZERO_WRITES -D WIDE_COVER coherence_read_payload.sv coherence_l1d.sv
-hintcovers: read -formal -sv -D PREFETCH_HINT_COVER coherence_read_payload.sv coherence_l1d.sv
-turncovers: read -formal -sv -D STREAM_TURN_COVER coherence_read_payload.sv coherence_l1d.sv
-covers: read -formal -sv -D STORE_COVER -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
-pathcovers: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
-conf1covers: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
-putselect: read -formal -sv -D PUT_SELECT_PROOF coherence_read_payload.sv coherence_l1d.sv
-windowq: read -formal -sv -D WINDOW_Q_PROOF coherence_read_payload.sv coherence_l1d.sv
-word0: read -formal -sv -D STORE_DATA_PROOF -D STORE_BYTE_WORD=0 coherence_read_payload.sv coherence_l1d.sv
-word1: read -formal -sv -D STORE_DATA_PROOF -D STORE_BYTE_WORD=1 coherence_read_payload.sv coherence_l1d.sv
-word2: read -formal -sv -D STORE_DATA_PROOF -D STORE_BYTE_WORD=2 coherence_read_payload.sv coherence_l1d.sv
-word3: read -formal -sv -D STORE_DATA_PROOF -D STORE_BYTE_WORD=3 coherence_read_payload.sv coherence_l1d.sv
-payload: read -formal -sv -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
-grantdata: read -formal -sv -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
-local: read -formal -sv -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv coherence_l1d.sv
-coh_l1d_local_owned_prove: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
-overlapowned: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF coherence_read_payload.sv coherence_l1d.sv
-pathslots: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D PATH_SLOTS_PROOF coherence_read_payload.sv coherence_l1d.sv
-localscheduled: read -formal -sv -D LOCAL_ATOMIC_PROOF -D LOCAL_ATOMIC_COVER coherence_read_payload.sv coherence_l1d.sv
-answer: read -formal -sv -D READ_ANSWER_PROOF coherence_read_payload.sv coherence_l1d.sv
-answercover: read -formal -sv -D READ_ANSWER_PROOF -D READ_ANSWER_COVER coherence_read_payload.sv coherence_l1d.sv
+streamprove_ctrl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D L1D_BOUNDARY_WITNESS coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+streamrtl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+streampathrtl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D PATH_SLOTS_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+streamstorelimit: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D STREAM_STORE_LIMIT_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+ownedprefetch: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D PREFETCH_HINT_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+snapcover: read -formal -sv -D SNAPSHOT_OWNER_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+zcontrol: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+zcovers: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+zpayload: read -formal -sv -D ZERO_WRITES -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+zstreamhint: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+zstreamline: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+zstreamlemma: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+upperep0: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=0 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+upperep1read: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP=ReadOp coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+upperep1store: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP=StoreOp coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+upperep1lookahead: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP=LookaheadOp coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+upperep1prefetch: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP=PrefetchOp coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+upperep1rest: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP_REST coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+upperep2: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=2 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+zprogress: read -formal -sv -D ZERO_WRITES -D ZERO_PROGRESS_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+zrequest: read -formal -sv -D ZERO_WRITES -D ZERO_REQUEST_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+fcontrol: read -formal -sv -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+fcovers: read -formal -sv -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+fwcover: read -formal -sv -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+fhcover: read -formal -sv -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+fpayload: read -formal -sv -D ZERO_WRITES -D FULL_WRITES -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+streamscript: read -formal -sv -D STREAM_COVER -D STREAM_PASSIVE_CYCLES=24 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+conflict: read -formal -sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+coh_l1d_rd_match_multi_stream_prove: read -formal -sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+rdmatchzero: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+streamcovers: read -formal -sv -D STREAM_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+widecover: read -formal -sv -D ZERO_WRITES -D WIDE_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+hintcovers: read -formal -sv -D PREFETCH_HINT_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+turncovers: read -formal -sv -D STREAM_TURN_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+covers: read -formal -sv -D STORE_COVER -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+pathcovers: read -formal -sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+conf1covers: read -formal -sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+putselect: read -formal -sv -D PUT_SELECT_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+windowq: read -formal -sv -D WINDOW_Q_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+word0: read -formal -sv -D STORE_DATA_PROOF -D STORE_BYTE_WORD=0 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+word1: read -formal -sv -D STORE_DATA_PROOF -D STORE_BYTE_WORD=1 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+word2: read -formal -sv -D STORE_DATA_PROOF -D STORE_BYTE_WORD=2 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+word3: read -formal -sv -D STORE_DATA_PROOF -D STORE_BYTE_WORD=3 coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+payload: read -formal -sv -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+grantdata: read -formal -sv -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+local: read -formal -sv -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+coh_l1d_local_owned_prove: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+overlapowned: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+pathslots: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D PATH_SLOTS_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+localscheduled: read -formal -sv -D LOCAL_ATOMIC_PROOF -D LOCAL_ATOMIC_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+answer: read -formal -sv -D READ_ANSWER_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+answercover: read -formal -sv -D READ_ANSWER_PROOF -D READ_ANSWER_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 # The contract task reads the buffer's controller-side assertions, never its
 # FORMAL assumptions.
 ~bufdefines: read -sv coherence_store_buffer.sv
@@ -655,8 +659,8 @@ control: chformal -assert2assume c:p_bounded_rd_store_match
 # 16 4xxx unnamed (53), and the remaining 38 unnamed assertions in
 # coh_l1d_multi_bmc.
 multiparts: select -assert-count 212 t:$check r:FLAVOR=assert %i
-multihold: select -assert-count 71 t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data c:p_local_addr_stable c:p_local_read_stable c:p_local_size_stable c:p_local_tag_stable c:p_local_way_stable c:p_bounded_local_atomic_idle c:p_bounded_ep_distinct %u %u %u %u %u %u %u %u %u %u %u %i t:$check r:FLAVOR=assert %i c:p_* %d a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:2* %u %u %u %i %u
-multihold: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data c:p_local_addr_stable c:p_local_read_stable c:p_local_size_stable c:p_local_tag_stable c:p_local_way_stable c:p_bounded_local_atomic_idle c:p_bounded_ep_distinct %u %u %u %u %u %u %u %u %u %u %u %i t:$check r:FLAVOR=assert %i c:p_* %d a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:2* %u %u %u %i %u %d
+multihold: select -assert-count 71 t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data c:p_local_addr_stable c:p_local_read_stable c:p_local_size_stable c:p_local_tag_stable c:p_local_way_stable c:p_bounded_local_atomic_idle c:p_bounded_ep_distinct %u %u %u %u %u %u %u %u %u %u %u %i t:$check r:FLAVOR=assert %i c:p_* %d a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* c:$assert$coherence_l1d.sv:2* %u %u %u %u %i %u
+multihold: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data c:p_local_addr_stable c:p_local_read_stable c:p_local_size_stable c:p_local_tag_stable c:p_local_way_stable c:p_bounded_local_atomic_idle c:p_bounded_ep_distinct %u %u %u %u %u %u %u %u %u %u %u %i t:$check r:FLAVOR=assert %i c:p_* %d a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* c:$assert$coherence_l1d.sv:2* %u %u %u %u %i %u %d
 multihold: select -assert-count 71 t:$check r:FLAVOR=assert %i
 multiatomic_owner: select -assert-count 5 t:$check r:FLAVOR=assert %i c:p_atomic_context_identity c:p_atomic_no_load_endpoint c:p_atomic_read_identity c:p_atomic_read_onehot c:p_atomic_single_owner %u %u %u %u %i
 multiatomic_owner: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_atomic_context_identity c:p_atomic_no_load_endpoint c:p_atomic_read_identity c:p_atomic_read_onehot c:p_atomic_single_owner %u %u %u %u %i %d
@@ -710,7 +714,7 @@ multipath_read: select -assert-count 32 t:$check r:FLAVOR=assert %i c:p_read_hit
 multipath_read: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_read_hit_data c:p_read_owned_exact c:p_read_status_exact c:p_read_turn_pointer c:p_failure_read_demand c:p_selected_kind c:p_absorb_go_exact c:p_cut_hold_exact c:p_probe_data c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner c:p_bounded_array_available c:p_bounded_probe_age c:p_bounded_wb_free_lookup c:p_bounded_wb_free_request c:$assert$coherence_l1d.sv:5* %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %i %d
 multipath_read: select -assert-count 32 t:$check r:FLAVOR=assert %i
 multiother: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data c:p_local_addr_stable c:p_local_read_stable c:p_local_size_stable c:p_local_tag_stable c:p_local_way_stable c:p_bounded_local_atomic_idle c:p_bounded_ep_distinct c:p_atomic_context_identity c:p_atomic_no_load_endpoint c:p_atomic_read_identity c:p_atomic_read_onehot c:p_atomic_single_owner c:p_atomic_store_exclusive c:p_bounded_atomic_write_phase c:p_bounded_pending_atomic c:p_bounded_sc_write_done c:p_store_acquire_once c:p_store_endpoint_limit c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_probe_exclusion c:p_store_read_service_bound c:p_store_yield_stops_continuation c:p_store_yields_read c:p_borrowed_store_limit c:p_block_zero_exact c:p_bounded_store_launch c:p_bounded_store_pop_pending c:p_bounded_store_ep c:p_bounded_store_acquire_ep c:p_bounded_store_acquire_older c:p_bounded_store_block_addr c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_keeps_modified c:p_grant_live c:p_grant_owner_exact c:p_grant_prefetch_flag c:p_grant_sc_exclusive c:p_grant_victim_data c:p_bounded_grant_pick_live c:p_acquire_index c:p_acquire_read_payload c:p_acquire_read_role c:p_acquire_ready_exact c:p_acquire_request_valid c:p_request_admission c:p_request_payload c:p_request_ready_payload c:p_prefetch_acquire_guard c:p_prefetch_acquire_pool c:p_prefetch_fill_isolation c:p_prefetch_hint_conflict c:p_prefetch_lookup_isolation c:p_prefetch_not_record c:p_prefetch_owner_conflict c:p_bounded_lookup_in_window_q_exact c:p_bounded_prefetch_acquire_window c:p_bounded_prefetch_live c:p_read_hit_data c:p_read_owned_exact c:p_read_status_exact c:p_read_turn_pointer c:p_failure_read_demand c:p_stream_replace_report c:p_bounded_miss_outstanding c:p_path_shadowed c:p_selected_kind c:p_absorb_go_exact c:p_cut_hold_exact c:p_probe_data c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner c:p_bounded_array_available c:p_bounded_probe_age c:p_bounded_wb_free_lookup c:p_bounded_wb_free_request c:p_skipped_array_data_unused c:p_shadow_tags_only c:p_bounded_path_answer_once c:p_bounded_path_slots c:p_bounded_shadow_agreement c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_bounded_grant_launched c:p_bounded_grant_launch_idle c:p_bounded_grant_launch_next c:p_bounded_grant_victim_spares_atomic
-multiother: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_* %d a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:2* c:$assert$coherence_l1d.sv:5* %u %u %u %u %i
+multiother: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_* %d a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* c:$assert$coherence_l1d.sv:2* c:$assert$coherence_l1d.sv:5* %u %u %u %u %u %i
 multiother: select -assert-count 38 t:$check r:FLAVOR=assert %i
 zcontrol: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 zcontrol: chformal -assert2assume c:p_prefetch_conflict_split
@@ -891,7 +895,9 @@ outlier: select -assert-count 5 t:$check r:FLAVOR=assert %i
 # loop-generated ones; the others carry the p_bounded_ label prefix.
 unbounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 unbounded: chformal -assert -remove c:*p_bounded_* c:p_acquire_read_payload c:p_acquire_read_role c:p_atomic_no_load_endpoint c:p_atomic_single_owner c:p_atomic_store_exclusive c:p_block_zero_exact c:p_borrowed_store_limit c:p_grant_live c:p_grant_prefetch_flag c:p_prefetch_hint_conflict c:p_prefetch_owner_conflict c:p_grant_keeps_modified c:p_prefetch_not_record c:p_read_owned_exact c:p_request_payload c:p_store_acquire_once c:p_store_endpoint_limit c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_read_service_bound c:p_store_yields_read
-unbounded: select -assert-count 161 t:$check r:FLAVOR=assert %i
+streamprove_store: select -assert-count 161 t:$check r:FLAVOR=assert %i
+streamprove_data: select -assert-count 161 t:$check r:FLAVOR=assert %i
+streamprove_ctrl: select -assert-count 161 t:$check r:FLAVOR=assert %i c:p_stream_ctrl_* %d
 # Partition the 161 unbounded stream assertions into five disjoint tasks
 # without circular assumptions: coh_l1d_stream_store_prove (2 store probe
 # exclusion/yield checks, PDR), coh_l1d_stream_data_prove (8 array/insert/data
@@ -899,7 +905,7 @@ unbounded: select -assert-count 161 t:$check r:FLAVOR=assert %i
 # checks proved by 3-step induction using upstream owned, snapshot and
 # path-slots lemmas), coh_l1d_stream_snapshot_hold_prove (2 snapshot reply/hold
 # checks proved independently by PDR with no lemma assumptions), and every
-# remaining assertion in coh_l1d_stream_prove (138, PDR).
+# remaining assertion in coh_l1d_stream_prove (138 plus 17 control invariants, induction).
 streamprove_store: select -assert-count 2 c:p_store_probe_exclusion c:p_store_yield_stops_continuation
 streamprove_store: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_probe_exclusion c:p_store_yield_stops_continuation %u %d
 streamprove_store: select -assert-count 2 t:$check r:FLAVOR=assert %i
@@ -907,7 +913,9 @@ streamprove_data: select -assert-count 8 c:p_grant_victim_data c:p_insert_lookup
 streamprove_data: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_victim_data c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_probe_data c:p_read_hit_data c:p_shadow_tags_only c:p_skipped_array_data_unused %u %u %u %u %u %u %u %d
 streamprove_data: select -assert-count 8 t:$check r:FLAVOR=assert %i
 streamprove_ctrl: chformal -assert -remove c:p_store_probe_exclusion c:p_store_yield_stops_continuation c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_owner_exact c:p_grant_sc_exclusive c:p_grant_victim_data c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_probe_data c:p_read_hit_data c:p_read_status_exact c:p_read_turn_pointer c:p_shadow_tags_only c:p_skipped_array_data_unused c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner c:p_atomic_context_identity c:p_atomic_read_identity c:p_atomic_read_onehot
-streamprove_ctrl: select -assert-count 138 t:$check r:FLAVOR=assert %i
+# Prove the control obligations and their strengthening together by induction.
+streamprove_ctrl: select -assert-count 138 t:$check r:FLAVOR=assert %i c:p_stream_ctrl_* %d
+streamprove_ctrl: select -assert-count 17 t:$check r:FLAVOR=assert %i c:p_stream_ctrl_* %i
 conflict: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 conflict: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_prefetch_conflict_split %d
 conflict: chformal -assume -remove
@@ -1312,8 +1320,8 @@ singleparts: select -assert-count 198 t:$check r:FLAVOR=assert %i
 single_ownership: select -assert-count 36 t:$check r:FLAVOR=assert %i c:p_atomic_* c:p_local_* c:p_owned_* c:p_bounded_atomic_* c:p_bounded_pending_atomic c:p_bounded_sc_write_done c:p_bounded_local_atomic_idle c:$assert$coherence_l1d.sv:2* c:*coherence_read_payload.sv:* %u %u %u %u %u %u %u %u %i
 single_ownership: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_atomic_* c:p_local_* c:p_owned_* c:p_bounded_atomic_* c:p_bounded_pending_atomic c:p_bounded_sc_write_done c:p_bounded_local_atomic_idle c:$assert$coherence_l1d.sv:2* c:*coherence_read_payload.sv:* %u %u %u %u %u %u %u %u %d
 single_ownership: select -assert-count 36 t:$check r:FLAVOR=assert %i
-single_grants: select -assert-count 41 t:$check r:FLAVOR=assert %i c:p_grant_* c:p_bounded_grant_* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* %u %u %u %i
-single_grants: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_* c:p_bounded_grant_* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* %u %u %u %d
+single_grants: select -assert-count 41 t:$check r:FLAVOR=assert %i c:p_grant_* c:p_bounded_grant_* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* %u %u %u %u %i
+single_grants: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_* c:p_bounded_grant_* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* %u %u %u %u %d
 single_grants: select -assert-count 41 t:$check r:FLAVOR=assert %i
 single_probes: select -assert-count 9 t:$check r:FLAVOR=assert %i c:p_probe_* c:p_bounded_probe_* c:p_cut_hold_exact c:p_snapshot_* c:p_reply_hold c:p_load_payload_held %u %u %u %u %u %i
 single_probes: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_probe_* c:p_bounded_probe_* c:p_cut_hold_exact c:p_snapshot_* c:p_reply_hold c:p_load_payload_held %u %u %u %u %u %d
@@ -1321,10 +1329,11 @@ single_probes: select -assert-count 9 t:$check r:FLAVOR=assert %i
 single_stores: select -assert-count 35 t:$check r:FLAVOR=assert %i c:p_store_* c:p_borrowed_store_* c:p_block_zero_* c:p_bounded_store_* c:$assert$coherence_l1d.sv:5* %u %u %u %u %i
 single_stores: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_* c:p_borrowed_store_* c:p_block_zero_* c:p_bounded_store_* c:$assert$coherence_l1d.sv:5* %u %u %u %u %d
 single_stores: select -assert-count 35 t:$check r:FLAVOR=assert %i
-single_paths: chformal -assert -remove c:p_atomic_* c:p_local_* c:p_owned_* c:p_bounded_atomic_* c:p_bounded_pending_atomic c:p_bounded_sc_write_done c:p_bounded_local_atomic_idle c:$assert$coherence_l1d.sv:2* c:*coherence_read_payload.sv:* c:p_grant_* c:p_bounded_grant_* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* c:p_probe_* c:p_bounded_probe_* c:p_cut_hold_exact c:p_snapshot_* c:p_reply_hold c:p_load_payload_held c:p_store_* c:p_borrowed_store_* c:p_block_zero_* c:p_bounded_store_* c:$assert$coherence_l1d.sv:5*
+single_paths: chformal -assert -remove c:p_atomic_* c:p_local_* c:p_owned_* c:p_bounded_atomic_* c:p_bounded_pending_atomic c:p_bounded_sc_write_done c:p_bounded_local_atomic_idle c:$assert$coherence_l1d.sv:2* c:*coherence_read_payload.sv:* c:p_grant_* c:p_bounded_grant_* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* c:p_probe_* c:p_bounded_probe_* c:p_cut_hold_exact c:p_snapshot_* c:p_reply_hold c:p_load_payload_held c:p_store_* c:p_borrowed_store_* c:p_block_zero_* c:p_bounded_store_* c:$assert$coherence_l1d.sv:5*
 single_paths: select -assert-count 77 t:$check r:FLAVOR=assert %i
 
 [files]
+coherence_l1d_boundary.svh
 ../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_read_stream.sv
 ../hw/rtl/lib/ram/sdp_block_ram.sv
@@ -1335,6 +1344,7 @@ single_paths: select -assert-count 77 t:$check r:FLAVOR=assert %i
 ../hw/rtl/lib/cache/coherence_array.sv
 ../hw/rtl/lib/cache/coherence_request_endpoint.sv
 ../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
 ../hw/rtl/lib/cache/coherence_l1d.sv
 ../hw/rtl/lib/cache/coherence_read_owners.sv
 ../hw/rtl/lib/cache/coherence_miss_credit.sv

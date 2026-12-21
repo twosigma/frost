@@ -336,6 +336,7 @@ module coherence_l1d_progress_formal #(
       .i_u(release_packet),
       .o_fatal(fatal),
       .o_fatal_addr(),
+      .o_probe_filter_events(),
       .o_perf_events()
   );
 

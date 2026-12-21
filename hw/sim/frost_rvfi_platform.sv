@@ -2588,6 +2588,7 @@ module frost_rvfi_platform #(
         .i_imem_sync_done(slice_all_done && !slice_req_valid),
         .o_fence_done(fence_i_sync_done),
         .o_l1i_perf_events(cache_hierarchy_perf_events.l1i),
+        .o_l1d_probe_filter_events(),
         .o_l1d_perf_events(cache_hierarchy_perf_events.l1d),
         .o_fatal(hart_fatal),
         .o_fatal_addr()

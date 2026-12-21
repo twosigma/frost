@@ -25,7 +25,7 @@ l1d: read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
 l1d: read -sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv
 l1d: read -sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv
 l1d: read -sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_array.sv
-l1d: read -sv coherence_l1d.sv
+l1d: read -sv coherence_l1d_page_filter.sv coherence_l1d.sv
 read -formal -sv -noautowire coherence_store_record_equiv_formal.sv
 buf3: chparam -set MAX_PUSHES 3 coherence_store_buffer_equiv_formal
 buf4: chparam -set MAX_PUSHES 4 coherence_store_buffer_equiv_formal
@@ -66,6 +66,7 @@ check -assert
 ../hw/rtl/lib/cache/coherence_request_endpoint.sv
 ../hw/rtl/lib/cache/coherence_put_endpoint.sv
 ../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
 ../hw/rtl/lib/cache/coherence_l1d.sv
 coherence_store_record_equiv_formal.sv
 free_undefined.ys
