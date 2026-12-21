@@ -2536,12 +2536,13 @@ reset establishes the complete queue relation. `check_fetch_shape_range.py`
 separately checks the actual BTB span output, F1 capture, and the selected taken
 shape's range; an unused taken shape may be zero. The provider replica check is
 `check_fetch_provider_equivalence.py`. The IF reference combines the
-split-provider interface and window availability from `b37a2c423` with the
+registered F1 owner interface and window availability from `9173f2a99` with the
 scalar queue instance and drain from `0ada53f59`. Both sides receive arbitrary
 predecode bits. The scalar reference decides pairing and history ownership
 directly from full parcel records. The implementation uses compact queue controls.
-The hart reference uses `b37a2c423` with one registered provider selector
-per word for all fields, including the full predecode sideband. The queue reference
+The hart reference uses `9173f2a99` with one registered provider selector
+per word for all fields, including the full predecode sideband. Both sides
+include the hold, reload and bypass logic in `frost_fetch_owner`. The queue reference
 remains `2c162d85e`. Reference objects and source hashes are recorded in the
 results. The provider check pairs every fatal-control bit and compares
 all child-boundary outputs, with only the two selector replicas related to the

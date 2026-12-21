@@ -36,12 +36,13 @@ TASK = ROOT / "sim_build/fetch_queue_refinement"
 REFERENCE = "2c162d85ef7d04c591f8a1238ab6e58685209bc7"
 QUEUE = "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv"
 IF = "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv"
-# Combine the scalar queue consumer with the split-provider IF interface.
-FRONTEND_REFERENCE = "b37a2c4231c082beda1fcba1c59ea32effd6c35b"
+# Combine the scalar queue consumer with the registered F1 owner interface.
+FRONTEND_REFERENCE = "9173f2a991a928cea75acc8d52ee9eb2a6076874"
 SCALAR_DRAIN_REFERENCE = "0ada53f595328d074d83c487d42dd1b1cb53c904"
 REFERENCE_BY_PATH = {
     IF: FRONTEND_REFERENCE,
     "hw/rtl/cpu_top/frost_hart.sv": FRONTEND_REFERENCE,
+    "hw/rtl/cpu_top/frost_fetch_owner.sv": FRONTEND_REFERENCE,
 }
 sys.path.insert(0, str(ROOT / "tests"))
 from test_yosys_equivalence import (  # noqa: E402

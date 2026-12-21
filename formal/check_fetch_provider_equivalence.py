@@ -37,6 +37,7 @@ from check_fetch_queue_refinement import (  # noqa: E402
 )
 
 HART = "hw/rtl/cpu_top/frost_hart.sv"
+OWNER = "hw/rtl/cpu_top/frost_fetch_owner.sv"
 
 
 def prove(mutation=False):
@@ -53,24 +54,29 @@ def prove(mutation=False):
     modules = []
     for kind in ("gold", "gate"):
         source = git_source(HART) if kind == "gold" else (ROOT / HART).read_text()
+        owner = git_source(OWNER) if kind == "gold" else (ROOT / OWNER).read_text()
         if kind == "gold":
             # Use one two-word selector for payload, validation and drain.
-            # The two words may have different owners at a page crossing.
+            # Keep the owner's hold, reload and bypass logic inside the proof.
+            source = source.replace("  logic [1:0] provider_ctl_q, provider_btb_q;", "")
             for net in ("provider_btb_q", "provider_ctl_q"):
-                source = "".join(
-                    line
-                    for line in source.splitlines(keepends=True)
-                    if f"logic [1:0] {net};" not in line and f"{net} <=" not in line
-                )
+                source = source.replace(f".o_{net}({net}),", "")
                 source = source.replace(net + "[", "provider_q[")
                 assert net not in source
+                owner = "".join(
+                    line for line in owner.splitlines(keepends=True) if net not in line
+                )
         if mutation and kind == "gate":
-            needle = "provider_ctl_q <= provider_sel;"
-            assert source.count(needle) == 1
-            source = source.replace(needle, "provider_ctl_q <= ~provider_sel;")
+            needle = "provider_ctl_q <= i_provider_sel;"
+            assert owner.count(needle) == 1
+            owner = owner.replace(needle, "provider_ctl_q <= ~i_provider_sel;")
         path = work / f"{kind}.sv"
         path.write_text(source)
-        sources = [str(path) if Path(s) == ROOT / HART else s for s in unit.sources]
+        owner_path = work / f"{kind}_owner.sv"
+        owner_path.write_text(owner)
+        replacements = {ROOT / HART: str(path), ROOT / OWNER: str(owner_path)}
+        sources = [replacements.get(Path(s), s) for s in unit.sources]
+        assert all(sources.count(p) == 1 for p in replacements.values())
         argfile = work / f"{kind}.f"
         argfile.write_text(
             shlex.join(
@@ -94,6 +100,7 @@ def prove(mutation=False):
                 f"read_slang -f {argfile}",
                 "hierarchy -check -top frost_hart",
                 "proc -norom",
+                "flatten frost_hart/c:u_fetch_owner",
                 "expose -evert frost_hart/c:*",
                 "hierarchy -top frost_hart",
                 "flatten",
@@ -207,7 +214,7 @@ def prove(mutation=False):
         reference=REFERENCE_BY_PATH[HART],
         source_sha256={
             kind: hashlib.sha256((work / f"{kind}.sv").read_bytes()).hexdigest()
-            for kind in ("gold", "gate")
+            for kind in ("gold", "gate", "gold_owner", "gate_owner")
         },
         proved=not mutation,
         mutation_caught=mutation,
