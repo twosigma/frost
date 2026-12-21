@@ -1856,11 +1856,13 @@ module cpu_ooo #(
             decoded_packet_next_2.instruction.opcode, decoded_packet_next_2.instruction.funct3);
       end
       // An unpredicted JALR in either slot. While it is queued it counts as
-      // pending for the control-flow serialization stall.
+      // pending for the control-flow serialization stall. Reserved 0x8002
+      // (C.JR with rs1 = x0) also sets the JALR flag, but it traps.
       assign input_indirect =
-          (decoded_packet.is_jump_and_link_register && !decoded_packet.btb_predicted_taken) ||
+          (decoded_packet.is_jump_and_link_register && !decoded_packet.is_illegal_instruction &&
+           !decoded_packet.btb_predicted_taken) ||
           (decoded_packet_2.is_real && decoded_packet_2.is_jump_and_link_register &&
-           !decoded_packet_2.btb_predicted_taken);
+           !decoded_packet_2.is_illegal_instruction && !decoded_packet_2.btb_predicted_taken);
 
       // Check the same complete buses that drive the split shadow select.
       localparam int unsigned ShadowWidth = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3;

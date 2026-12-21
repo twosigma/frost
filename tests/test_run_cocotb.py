@@ -9552,10 +9552,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "PMU selector changes, cache maintenance, two-edge reset snapshots and "
-            "indirect-jump counting for reserved and legal C.JR"
+            "indirect-jump counting and serialization for legal, reserved and faulted jumps"
         ),
         verilator_extra_args=(
             "--assert",
+            str(
+                REPOSITORY_ROOT
+                / "verif/cocotb_tests/integration/cpu_top_pred_fence.vlt"
+            ),
             "-GPERF_COUNTERS=1",
             "-GENABLE_COHERENCE=1",
             "-GMEMORY_LINK_STAGES=2",

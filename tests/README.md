@@ -1658,11 +1658,15 @@ inhibits HPM3 across the switch and checks that the next L1I access counts.
 `pmu_accounting` also runs the
 [compressed indirect-jump checks](../verif/cocotb_tests/integration/test_cpu_top_pred_fence.py)
 from executable memory. After two aligned C.NOPs, slot 1 sees reserved
-`0x8002`. The test checks the illegal-instruction trap, the serialization
-request and the live `PRED_FENCE_INDIRECT` counter. Only the counter change
-is an expected failure. The counter measures cycles, so the legal C.JR control
-puts an untaken branch in ID while C.JR is in PD. ID has priority, leaving
-one cycle to count C.JR before the target reports success.
+`0x8002`, which expands to a JALR but must trap. The test checks the
+illegal-instruction trap, the serialization request and that the live
+`PRED_FENCE_INDIRECT` counter does not change. The counter measures cycles, so
+the legal C.JR control puts an untaken branch in ID while C.JR is in PD. ID
+has priority, leaving one cycle to count C.JR before the target reports
+success. Two more cases hold `0x8002` or a legal C.JR in either slot of the
+decoded queue behind an unresolved branch. Only the legal jump may stall the
+front end. The last case fetches a JALR whose upper half faults and checks
+that it traps without being counted.
 
 `coherence_l1d` holds a probe reply across a grant and checks single grant
 application, ordered read errors and installation of the following store.
