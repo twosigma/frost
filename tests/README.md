@@ -154,9 +154,10 @@ checks on `cpu_top` with cached DDR and hardware misaligned accesses.
   STI priority, the LCOFI fallback with STIE masked, saved PC, vector
   flags and coherent readback of all four stores.
 - A divide delays the exit of a trained loop. Count actual partial-flush
-  cancellations in the operand check, mask read, move capture, active
-  mask and output states. Check the older scalar result and both
-  wrong-path destinations.
+  cancellations in all seven active off-head states (operand check, mask
+  read, move capture, active mask, per-block capture, reduction and
+  output). Check the older scalar result and both wrong-path
+  destinations.
 - A cold vector store delays a misaligned load and store. Check MTIP
   before assist entry and a branch redirect that discards both speculative
   accesses. The forward branch uses static prediction so random predictor
