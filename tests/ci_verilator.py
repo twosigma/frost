@@ -463,6 +463,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "name": "Real Programs (Vector programs)",
             "workers": 4,
             "coverage": ["bram"],
+            # Keep seven samples per build including the dot-disabled model.
+            "startup_seeds": {"bram": 7},
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "[vec_ and not ([vec_state_test] or [vec_order_test_v256] or "
@@ -1030,6 +1032,10 @@ def _toggle_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             planned = int(part["overhead_seconds"]) + exec_s
             child = dict(shard)
             child.pop("pytest_filter_extra", None)
+            # Toggle parts have their own set of simulator builds.
+            child.pop("startup_seeds", None)
+            if "startup_seeds" in part:
+                child["startup_seeds"] = {tier: part["startup_seeds"]}
             child["workers"] = workers
             child["pytest_filter"] = " or ".join(f"[{case}]" for case in cases)
             child["timeout_minutes"] = toggle_job_minutes(planned)

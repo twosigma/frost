@@ -465,6 +465,8 @@ def test_registered_programs_have_one_ci_shard(
         "cbo_zero_bench",
         "vec_arch_test_v128",
         "vec_arch_test_v256",
+        "vec_dot4_v256",
+        "vec_dot4_disabled_v256",
         # These two keys explicitly select their respective memory layouts.
         "cbo_zero_pages_board",
         "cbo_zero_pages_board_ddr",
@@ -921,6 +923,8 @@ def test_local_program_measurements_keep_allowance(budgets: dict[str, Any]) -> N
             measured_tiers.setdefault(program, set()).add(tier)
     for program in ("vec_csr_order_test_v256", "vec_alloc_fault_test_v256"):
         assert measured_tiers.get(program) == {"bram", "ddr"}, program
+    for program in ("vec_dot4_v256", "vec_dot4_disabled_v256"):
+        assert measured_tiers.get(program) == {"bram"}, program
 
 
 def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
@@ -1094,6 +1098,35 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         assert 5 * timeout >= 11 * planned, (job["name"], planned, timeout)
         # Unit coverage is identical in regular and manual toggle runs.
         assert toggle_budgets[job["name"]]["observed_seconds"] == planned
+
+
+def test_cached_store_vector_budget() -> None:
+    """Cover the cold run and reserve the worker pool for the vector build."""
+    case = "l0_cached_store_vector"
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    measurement = next(
+        record
+        for record in reversed(budgets["local_measurements"])
+        if case in record["measured_seconds"]
+    )
+    seconds = Decimal(str(measurement["measured_seconds"][case]))
+    assert seconds > 0
+    assert budgets["case_seconds"][case] >= ceil(Decimal("2.2") * seconds)
+    (row,) = (
+        row
+        for row in VERILATOR_MATRIX["include"]
+        if row["shard"]["name"] == "Unit Tests H"
+    )
+    nodes = {
+        name: f"tests/test_run_cocotb.py::TestUnitTests::test_unit[{name}]"
+        for name in registry_tests(row)
+    }
+    peaks = _cocotb_memory_peaks(list(nodes.values()))
+    reserved = peaks.pop(nodes[case])
+    assert reserved is not None
+    assert 0 < measurement["container_memory_peak_bytes"][case] <= reserved
+    for node, peak in peaks.items():
+        assert peak is not None and reserved + peak > UNIT_MEMORY_BUDGET_BYTES, node
 
 
 def test_physical_map_unit_allowances_cover_measured_time_and_memory() -> None:
