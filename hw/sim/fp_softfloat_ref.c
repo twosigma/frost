@@ -64,6 +64,14 @@ static uint16_t unbox16(uint64_t v)
     return ((v >> 16) == 0xFFFFFFFFFFFFULL) ? (uint16_t) v : 0x7E00U;
 }
 
+/* BF16 has a different canonical quiet NaN from binary16. */
+static bfloat16_t unbox_bf16(uint64_t v)
+{
+    bfloat16_t result;
+    result.v = (v >> 16) == 0xFFFFFFFFFFFFULL ? (uint16_t) v : 0x7FC0U;
+    return result;
+}
+
 static uint64_t box16(uint16_t v)
 {
     return 0xFFFFFFFFFFFF0000ULL | v;
@@ -222,7 +230,11 @@ int fp_softfloat_ref(
     softfloat_exceptionFlags = 0;
 
 #define OP(name) (strcmp(op, name) == 0)
-    if (OP("FADD_S"))
+    if (OP("FCVT_S_BF16"))
+        r = box32(bf16_to_f32(unbox_bf16(a)).v);
+    else if (OP("FCVT_BF16_S"))
+        r = box16(f32_to_bf16(f32v(as)).v);
+    else if (OP("FADD_S"))
         r = box32(f32_add(f32v(as), f32v(bs)).v);
     else if (OP("FSUB_S"))
         r = box32(f32_sub(f32v(as), f32v(bs)).v);

@@ -9695,7 +9695,223 @@ SBY_TASKS = [
         "vhold_sq_new_idx16_prove",
         "Unbounded proof of 16-entry store-queue vector-hold new-index updates.",
     ),
+    ("bf16_absent_bmc", "BF16 absent bounded checks"),
+    ("bf16_absent_cover", "BF16 absent reachability"),
+    ("bf16_absent_prove", "BF16 absent induction"),
+    ("bf16_convert_bmc", "BF16 convert bounded checks"),
+    ("bf16_convert_cover", "BF16 convert reachability"),
+    ("bf16_convert_half_off_bmc", "BF16 convert half off bounded checks"),
+    ("bf16_convert_half_off_cover", "BF16 convert half off reachability"),
+    ("bf16_convert_half_off_prove", "BF16 convert half off induction"),
+    ("bf16_convert_prove", "BF16 convert induction"),
+    ("bf16_full_bmc", "BF16 full bounded checks"),
+    ("bf16_full_cover", "BF16 full reachability"),
+    ("bf16_full_prove", "BF16 full induction"),
+    ("bf16_half_off_bmc", "BF16 half off bounded checks"),
+    ("bf16_half_off_cover", "BF16 half off reachability"),
+    ("bf16_half_off_prove", "BF16 half off induction"),
+    ("bf16_implicit_half_bmc", "BF16 implicit half bounded checks"),
+    ("bf16_implicit_half_cover", "BF16 implicit half reachability"),
+    ("bf16_implicit_half_prove", "BF16 implicit half induction"),
+    ("bf16_local_bmc", "BF16 local bounded checks"),
+    ("bf16_minima_bmc", "BF16 minima bounded checks"),
+    ("bf16_minima_cover", "BF16 minima reachability"),
+    ("bf16_minima_prove", "BF16 minima induction"),
+    ("bf16_missing_both_bmc", "BF16 missing both bounded checks"),
+    ("bf16_missing_both_cover", "BF16 missing both reachability"),
+    ("bf16_missing_both_prove", "BF16 missing both induction"),
+    ("bf16_missing_c_bmc", "BF16 missing c bounded checks"),
+    ("bf16_missing_c_cover", "BF16 missing c reachability"),
+    ("bf16_missing_c_prove", "BF16 missing c induction"),
+    ("bf16_missing_s_bmc", "BF16 missing s bounded checks"),
+    ("bf16_missing_s_cover", "BF16 missing s reachability"),
+    ("bf16_missing_s_prove", "BF16 missing s induction"),
+    ("bf16_ordinary_bmc", "BF16 ordinary bounded checks"),
+    ("bf16_ordinary_cover", "BF16 ordinary reachability"),
+    ("bf16_ordinary_prove", "BF16 ordinary induction"),
+    ("bf16_ports_bmc", "BF16 ports bounded checks"),
+    ("bf16_ports_cover", "BF16 ports reachability"),
+    ("bf16_ports_prove", "BF16 ports induction"),
+    ("bf16_registered_bmc", "BF16 registered bounded checks"),
+    ("bf16_retire_bmc", "BF16 retire bounded checks"),
+    ("bf16_retire_cover", "BF16 retire reachability"),
+    ("bf16_retire_off_bmc", "BF16 retire off bounded checks"),
+    ("bf16_retire_off_cover", "BF16 retire off reachability"),
+    ("bf16_retire_off_prove", "BF16 retire off induction"),
+    ("bf16_retire_prove", "BF16 retire induction"),
+    ("bf16_rolling_bmc", "BF16 rolling bounded checks"),
+    ("bf16_rolling_cover", "BF16 rolling reachability"),
+    ("bf16_rolling_prove", "BF16 rolling induction"),
+    ("bf16_scalar_bmc", "BF16 scalar bounded checks"),
+    ("bf16_scalar_cover", "BF16 scalar reachability"),
+    ("bf16_scalar_prove", "BF16 scalar induction"),
+    ("bf16_stage_cover", "BF16 stage reachability"),
+    ("bf16_stage_prove", "BF16 stage induction"),
+    ("bf16_stress_bmc", "BF16 stress bounded checks"),
+    ("bf16_stress_cover", "BF16 stress reachability"),
+    ("bf16_stress_prove", "BF16 stress induction"),
+    ("bf16_unregistered_bmc", "BF16 unregistered bounded checks"),
+    ("bf16_unregistered_cover", "BF16 unregistered reachability"),
+    ("bf16_unregistered_prove", "BF16 unregistered induction"),
+    ("bf16_zero_bmc", "BF16 zero bounded checks"),
+    ("bf16_zero_cover", "BF16 zero reachability"),
+    ("bf16_zero_prove", "BF16 zero induction"),
+    ("bmc1", "Single-frame arithmetic and control invariants"),
 ]
+
+# The BF16 profile matrix is local until its bounds and run budgets are established.
+LOCAL_FORMAL_TARGETS.extend(
+    [
+        FormalTarget(
+            "bf16_decode_equiv.sby",
+            "BF16 masks, state, restart bounds, both dispatch paths and precise retirement",
+            tasks=(
+                "bf16_absent_bmc",
+                "bf16_absent_prove",
+                "bf16_absent_cover",
+                "bf16_zero_bmc",
+                "bf16_zero_prove",
+                "bf16_zero_cover",
+                "bf16_scalar_bmc",
+                "bf16_scalar_prove",
+                "bf16_scalar_cover",
+                "bf16_convert_bmc",
+                "bf16_convert_prove",
+                "bf16_convert_cover",
+                "bf16_minima_bmc",
+                "bf16_minima_prove",
+                "bf16_minima_cover",
+                "bf16_full_bmc",
+                "bf16_full_prove",
+                "bf16_full_cover",
+                "bf16_half_off_bmc",
+                "bf16_half_off_prove",
+                "bf16_half_off_cover",
+                "bf16_convert_half_off_bmc",
+                "bf16_convert_half_off_prove",
+                "bf16_convert_half_off_cover",
+                "bf16_implicit_half_bmc",
+                "bf16_implicit_half_prove",
+                "bf16_implicit_half_cover",
+                "bf16_missing_s_bmc",
+                "bf16_missing_s_prove",
+                "bf16_missing_s_cover",
+                "bf16_missing_c_bmc",
+                "bf16_missing_c_prove",
+                "bf16_missing_c_cover",
+                "bf16_missing_both_bmc",
+                "bf16_missing_both_prove",
+                "bf16_missing_both_cover",
+                "bf16_local_bmc",
+                "bf16_registered_bmc",
+                "bf16_stage_prove",
+                "bf16_stage_cover",
+                "bf16_retire_off_bmc",
+                "bf16_retire_off_prove",
+                "bf16_retire_off_cover",
+                "bf16_retire_bmc",
+                "bf16_retire_prove",
+                "bf16_retire_cover",
+            ),
+        ),
+        FormalTarget(
+            "bf16_off_equiv.sby",
+            "Frozen decoder, geometry, scalar engine and vector executor comparison",
+            tasks=(
+                "bf16_absent_bmc",
+                "bf16_absent_prove",
+                "bf16_absent_cover",
+                "bf16_zero_bmc",
+                "bf16_zero_prove",
+                "bf16_zero_cover",
+                "bf16_scalar_bmc",
+                "bf16_scalar_prove",
+                "bf16_scalar_cover",
+                "bf16_convert_bmc",
+                "bf16_convert_prove",
+                "bf16_convert_cover",
+                "bf16_minima_bmc",
+                "bf16_minima_prove",
+                "bf16_minima_cover",
+                "bf16_full_bmc",
+                "bf16_full_prove",
+                "bf16_full_cover",
+                "bf16_half_off_bmc",
+                "bf16_half_off_prove",
+                "bf16_half_off_cover",
+                "bf16_convert_half_off_bmc",
+                "bf16_convert_half_off_prove",
+                "bf16_convert_half_off_cover",
+                "bf16_implicit_half_bmc",
+                "bf16_implicit_half_prove",
+                "bf16_implicit_half_cover",
+                "bf16_rolling_bmc",
+                "bf16_rolling_prove",
+                "bf16_rolling_cover",
+                "bf16_unregistered_bmc",
+                "bf16_unregistered_prove",
+                "bf16_unregistered_cover",
+            ),
+        ),
+        FormalTarget(
+            "bf16_convert_equiv.sby",
+            "Exact integer results, flags, acceptance, kill and latency for BF16 convert",
+            tasks=("bmc1", "bmc", "prove", "cover"),
+        ),
+        FormalTarget(
+            "bf16_mac_equiv.sby",
+            "Exact integer results, flags, acceptance, kill and latency for BF16 mac",
+            tasks=("bmc1", "bmc", "prove", "cover"),
+        ),
+        FormalTarget(
+            "bf16_walk_v256.sby",
+            "VLEN 256 BF16 walk, registered data, stalls, byte identity and physical writes",
+            tasks=(
+                "bf16_ordinary_bmc",
+                "bf16_ordinary_prove",
+                "bf16_ordinary_cover",
+                "bf16_rolling_bmc",
+                "bf16_rolling_prove",
+                "bf16_rolling_cover",
+                "bf16_stress_bmc",
+                "bf16_stress_prove",
+                "bf16_stress_cover",
+                "bf16_unregistered_bmc",
+                "bf16_unregistered_prove",
+                "bf16_unregistered_cover",
+            ),
+        ),
+        FormalTarget(
+            "bf16_owners_v256.sby",
+            "VLEN 256 BF16 owners, registered data, stalls, byte identity and physical writes",
+            tasks=(
+                "bf16_ordinary_bmc",
+                "bf16_ordinary_prove",
+                "bf16_ordinary_cover",
+                "bf16_rolling_bmc",
+                "bf16_rolling_prove",
+                "bf16_rolling_cover",
+                "bf16_stress_bmc",
+                "bf16_stress_prove",
+                "bf16_stress_cover",
+                "bf16_ports_bmc",
+                "bf16_ports_prove",
+                "bf16_ports_cover",
+            ),
+        ),
+    ]
+)
+
+# These local jobs have an explicit 2400 s SBY timeout. Let SBY stop
+# its engines and report the elapsed time before the runner intervenes.
+SBY_TASK_TIMEOUT_OVERRIDES_S.update(
+    {
+        (target.name, task): 2430
+        for target in LOCAL_FORMAL_TARGETS
+        if target.name.startswith("bf16_")
+        for task in target.tasks
+    }
+)
 
 # Execution, ownership, translation and retirement. These checks run only with an explicit --target.
 LOCAL_FORMAL_TARGETS.extend(
@@ -9885,6 +10101,19 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("vec_fixed_mul_div_equiv", "w32_cover"): 139,
     ("vec_fixed_mul_div_equiv", "w64_cover"): 139,
     ("nic_dma_hold", "hold_cover"): 75,
+    # Wait for overlapping vector writes and a flag pulse. All transitions
+    # from reset remain in the model and all cover expressions are checked.
+    ("bf16_off_equiv", "bf16_absent_cover"): 21,
+    ("bf16_off_equiv", "bf16_zero_cover"): 21,
+    ("bf16_off_equiv", "bf16_scalar_cover"): 21,
+    ("bf16_off_equiv", "bf16_convert_cover"): 21,
+    ("bf16_off_equiv", "bf16_minima_cover"): 21,
+    ("bf16_off_equiv", "bf16_full_cover"): 21,
+    ("bf16_off_equiv", "bf16_half_off_cover"): 21,
+    ("bf16_off_equiv", "bf16_convert_half_off_cover"): 21,
+    ("bf16_off_equiv", "bf16_implicit_half_cover"): 21,
+    ("bf16_off_equiv", "bf16_rolling_cover"): 21,
+    ("bf16_off_equiv", "bf16_unregistered_cover"): 21,
     ("coherence_l1d_progress", "progress_cover"): 112,
     ("coherence_l1d_arbitration", "cover"): 158,
     # Query the handoffs at frame 20 with all transitions from reset.
@@ -15056,6 +15285,17 @@ def test_registered_formal_input_contracts() -> None:
     assert not HIGH_IMPEDANCE_PENDING, (
         "registered proofs require an empty predicate exemption list"
     )
+
+
+def test_bf16_timeout_reporting() -> None:
+    """Keep the solver budget and a separate margin for its final summary."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    for target in LOCAL_FORMAL_TARGETS:
+        if target.name.startswith("bf16_"):
+            limits = _sby_task_timeouts_s(directory / target.sby_file)
+            assert limits == dict.fromkeys(target.tasks, 2400)
+            for task in target.tasks:
+                assert formal_task_timeout_s(target.name, task) == limits[task] + 30
 
 
 def test_local_formal_targets() -> None:
@@ -28659,7 +28899,34 @@ def test_vector_memory_measured_allowances() -> None:
     registered = {
         (target.name, task) for target in FORMAL_TARGETS for task in target.tasks
     }
-    assert readers.keys() <= registered
+    # Local CPU integration proofs also stage the memory units. Pin the
+    # exact set separately so a new or unregistered reader still fails.
+    local = {
+        (target.name, task) for target in LOCAL_FORMAL_TARGETS for task in target.tasks
+    }
+    assert readers.keys() <= registered | local
+    # [files] is shared across a target. Resolve each local task to
+    # distinguish the CPU reads from the smaller unit-only scripts.
+    local_readers = {
+        key
+        for key in readers.keys() & local
+        if any(
+            modules.intersection(cmd.args)
+            for cmd in readers[key].parsed(root / "formal")
+        )
+    }
+    assert local_readers == {
+        (target, f"bf16_{profile}_{mode}")
+        for target, profile in (
+            ("bf16_decode_equiv", "retire"),
+            ("bf16_decode_equiv", "retire_off"),
+            ("bf16_owners_v256", "ports"),
+        )
+        for mode in ("bmc", "prove", "cover")
+    }
+    for key in local_readers:
+        assert 0 < int(readers[key].options["timeout"]) <= formal_task_timeout_s(*key)
+    readers = {key: cfg for key, cfg in readers.items() if key in registered}
     measured = {
         (row["target"], row["task"]): row["seconds"] for row in measurements["tasks"]
     }

@@ -53,7 +53,9 @@
   Writes to vstart, vxsat, vxrm and vcsr set VS to
   Dirty. vl resets to 0 and vtype to vill. With VECTOR=0 the vector CSRs do
   not exist and VS reads zero. VECTOR && VECTOR_ADVERTISE sets misa.V.
-  VECTOR_ADVERTISE requires VECTOR=1.
+  VECTOR_ADVERTISE requires VECTOR=1. Zfbfmin, Zvfbfmin and Zvfbfwma
+  use the existing FS/VS, frm, fflags and vstart state. They have no
+  dedicated misa bits. Qualified builds list them in the device tree.
 
   Debug CSRs follow RISC-V Debug Spec 0.13.2 and require Debug Mode.
   dcsr implements ebreakm/ebreaks/ebreaku, step, and prv as writable fields;

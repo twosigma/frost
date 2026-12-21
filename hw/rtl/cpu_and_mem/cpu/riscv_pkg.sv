@@ -1154,7 +1154,9 @@ package riscv_pkg;
     VTOF,                       // V: vfmv.f.s, executed off the ROB head once source writes
                                 // drain; no reservation station
     VARITH_C,                   // Cryptographic element groups
-    FLI_H                       // Zfa with Zvfh: load one of 32 half-precision constants
+    FLI_H,                      // Zfa with Zvfh: load one of 32 half-precision constants
+    FCVT_S_BF16,                // Zfbfmin, exact widening
+    FCVT_BF16_S                 // Zfbfmin, rounded narrowing
   } instr_op_e;
 
   // Barrel-shifter controls decoded from operation bits:
@@ -2578,6 +2580,75 @@ package riscv_pkg;
     vector_dot4_bounds = (vl > limit) || (start >= limit);
   endfunction
 
+  // The BF16 minimum extensions are independent. The MAC needs both.
+  // Binary16 arithmetic is independent of the always-present half transfers.
+`ifdef FROST_ZFBFMIN
+  localparam int ZfbfminSetting = `FROST_ZFBFMIN;
+`else
+  localparam int ZfbfminSetting = 0;
+`endif
+  localparam bit Zfbfmin = ZfbfminSetting == 1;
+`ifdef FROST_VECTOR_ZVFBFMIN
+  localparam int VectorZvfbfminSetting = `FROST_VECTOR_ZVFBFMIN;
+`else
+  localparam int VectorZvfbfminSetting = 0;
+`endif
+  localparam bit VectorZvfbfmin = VectorZvfbfminSetting == 1;
+`ifdef FROST_VECTOR_ZVFBFWMA
+  localparam int VectorZvfbfwmaSetting = `FROST_VECTOR_ZVFBFWMA;
+`else
+  localparam int VectorZvfbfwmaSetting = 0;
+`endif
+  localparam bit VectorZvfbfwma = VectorZvfbfwmaSetting == 1;
+`ifdef FROST_VECTOR_BF16_ROLLING
+  localparam int VectorBf16RollingSetting = `FROST_VECTOR_BF16_ROLLING;
+`else
+  localparam int VectorBf16RollingSetting = 0;
+`endif
+  localparam bit VectorBf16Rolling = VectorBf16RollingSetting == 1;
+`ifdef FROST_VECTOR_ZVFH
+  localparam int VectorZvfhSetting = `FROST_VECTOR_ZVFH;
+`else
+  localparam int VectorZvfhSetting = 1;
+`endif
+  localparam bit VectorZvfh = VectorZvfhSetting == 1;
+
+  localparam bit Bf16Mac = Zfbfmin && VectorZvfbfmin && VectorZvfbfwma;
+  localparam bit Bf16ConfigValid =
+      (ZfbfminSetting == 0 || Zfbfmin) &&
+      (VectorZvfbfminSetting == 0 || VectorZvfbfmin) &&
+      (VectorZvfbfwmaSetting == 0 || Bf16Mac) &&
+      (VectorBf16RollingSetting == 0 || (VectorBf16Rolling && VectorZvfbfmin)) &&
+      (VectorZvfhSetting == 0 || VectorZvfh);
+
+  function automatic logic vector_bf16_narrow(input logic [31:0] insn);
+    vector_bf16_narrow = VectorZvfbfmin && (insn & 32'hfc0ff07f) == 32'h480e9057;
+  endfunction
+
+  function automatic logic vector_bf16_mac(input logic [31:0] insn);
+    // OPFVV and OPFVF differ only at bit 14.
+    vector_bf16_mac = Bf16Mac && (insn & 32'hfc00307f) == 32'hec001057;
+  endfunction
+
+  function automatic logic vector_bf16(input logic [31:0] insn);
+    vector_bf16 = vector_bf16_mac(insn) || vector_bf16_narrow(insn) ||
+        (VectorZvfbfmin && (insn & 32'hfc0ff07f) == 32'h48069057);
+  endfunction
+
+  function automatic logic vector_bf16_bounds(input logic [2:0] lmul, input int unsigned vlen,
+                                              input logic [15:0] vl, input logic [15:0] start);
+    int unsigned limit;
+    case (lmul)
+      3'd6: limit = vlen / 64;
+      3'd7: limit = vlen / 32;
+      3'd0: limit = vlen / 16;
+      3'd1: limit = vlen / 8;
+      3'd2: limit = vlen / 4;
+      default: limit = 0;
+    endcase
+    vector_bf16_bounds = (32'(vl) > limit) || (32'(start) >= limit);
+  endfunction
+
   // Instruction-only vector exception classes used by the equivalence checks.
   // Dispatch samples vill, LMUL legality and vstart from the current state.
   // Bits 0/1/2 request vill/arithmetic/nonzero-vstart checks respectively.
@@ -2592,7 +2663,7 @@ package riscv_pkg;
     extract_fp = vector_enabled && (d.instruction_operation == riscv_pkg::VTOF);
     restart_forbidden =
         (arithmetic && !(vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_C) ||
-          vector_dot4(d.insn_bits) ||
+          vector_dot4(d.insn_bits) || vector_bf16(d.insn_bits) ||
         ((d.insn_bits[31:27] == 5'b00110) && (d.insn_bits[13:12] == 2'b10)))) &&
         !(d.insn_bits[14:12] == 3'b011 && d.insn_bits[31:26] == 6'h27)) ||
         (extract_int && d.insn_bits[19:15] != 0);
@@ -3623,13 +3694,6 @@ package riscv_pkg;
     end
   endfunction
 
-  // SEW=16 floating-point arithmetic (Zvfh). Without it, an instruction with a
-  // 16-bit FP operand is reserved except the two Zvfhmin conversions,
-  // vfwcvt.f.f.v and vfncvt.f.f.w; vec_arith_legality applies the same rule,
-  // and vec_fp_lane builds its FP16 arithmetic and integer-conversion
-  // instances only with it.
-  localparam bit VectorZvfh = 1'b1;
-
   // Restart permissions of a vector encoding, sampled with the queue head.
   // Bit 0 is the arithmetic element-restart exception. Bit 1 selects an
   // element-zero scalar extraction instead of a mask count/first-set.
@@ -3638,8 +3702,8 @@ package riscv_pkg;
     logic [2:0] form_code;
     f = insn[31:26];
     form_code = insn[14:12];
-    vector_restart_ok[0] = vector_dot4(insn) || ((f[5:1] == 5'b00110) && (form_code[1:0] == 2)) ||
-        ((f == 6'h27) && (form_code == 3));
+    vector_restart_ok[0] = vector_dot4(insn) || vector_bf16(insn) ||
+        ((f[5:1] == 5'b00110) && (form_code[1:0] == 2)) || ((f == 6'h27) && (form_code == 3));
     vector_restart_ok[1] = insn[19:15] == 0;
   endfunction
 
@@ -3715,8 +3779,9 @@ package riscv_pkg;
     vv = insn[14:12] == 1;
     vm = insn[25];
     sub = insn[19:15];
-    vector_fp_ok = ((vf || vv) && CommonOps[f6]) || (vv && ReductionOps[f6]) ||
-        (vf && ScalarOps[f6]) ||
+    vector_fp_ok = vector_bf16(insn) || ((vf || vv) && CommonOps[f6]) || (vv && ReductionOps[f6]) ||
+        (vf && ScalarOps[f6]);
+    vector_fp_ok |=
         ((vf || vv) && f6 == 6'h10 && vm && (vf ? insn[24:20] == 0 : sub == 0)) ||
         (vf && f6 == 6'h17 && (!vm || insn[24:20] == 0)) ||
         (vv && f6 == 6'h12 && ConversionOps[sub]) ||
@@ -3786,7 +3851,8 @@ package riscv_pkg;
     end else bad |= sew < 1;
     // A 16-bit FP operand outside vfwcvt.f.f.v and vfncvt.f.f.w
     fp16 = cvt ? ((!int_src && ae == 1) || (fp_dst && de == 1)) && sb != 12 && sb != 20 : sew == 1;
-    bad |= !VectorZvfh && fp16;
+    if (vector_bf16(insn)) bad |= vt[5:3] != 3'b001;
+    else bad |= !VectorZvfh && fp16;
     if (red || scalar_move) dm = 0;
     if (scalar_read) am = 0;
     if (mask_dest) begin
@@ -3805,7 +3871,9 @@ package riscv_pkg;
     bad |= !insn[25] && ((uses_a && sa == 0) || (uses_b && sb == 0));
     if (uses_a && uses_b && ae != be && vector_groups_overlap(sa, na, sb, nb)) bad = 1'b1;
     // A widening fused operation reads old vd at the destination EEW.
-    if (f6 >= 6'h3c && (vector_groups_overlap(
+    if ((f6 >= 6'h3c || vector_bf16_mac(
+            insn
+        )) && (vector_groups_overlap(
             da, nd, sa, na
         ) || (uses_b && vector_groups_overlap(
             da, nd, sb, nb
@@ -3921,7 +3989,15 @@ package riscv_pkg;
     end
     if (insn[6:0] == 7'h77 || vector_crypto_ok(insn))
       vector_arith_illegal = vector_crypto_illegal(vt, insn, vlen, vl, vstart);
-    else vector_arith_illegal = vector_fp_ok(insn) ? vector_fp_illegal(vt, insn) : illegal;
+    else if (vector_fp_ok(insn))
+      vector_arith_illegal = vector_fp_illegal(
+          vt, insn
+      ) || (vector_bf16(
+          insn
+      ) && vector_bf16_bounds(
+          vt[2:0], vlen, vl, vstart
+      ));
+    else vector_arith_illegal = illegal;
   endfunction
 
   // ---------------------------------------------------------------------------
@@ -3989,6 +4065,7 @@ package riscv_pkg;
       FCVT_L_D, FCVT_LU_D, FCVT_D_L, FCVT_D_LU,
       FCVT_S_D, FCVT_D_S,
       FCVT_S_H, FCVT_H_S, FCVT_D_H, FCVT_H_D,
+      FCVT_S_BF16, FCVT_BF16_S,
       FMV_X_W, FMV_W_X, FMV_X_D, FMV_D_X, FMV_X_H, FMV_H_X,
       FLI_S, FLI_D, FLI_H, FMINM_S, FMAXM_S, FMINM_D, FMAXM_D,
       FROUND_S, FROUNDNX_S, FROUND_D, FROUNDNX_D,
@@ -4072,7 +4149,7 @@ package riscv_pkg;
       // INT to FP conversion -> FP fd
       FCVT_S_W, FCVT_S_WU, FCVT_D_W, FCVT_D_WU, FCVT_S_L, FCVT_S_LU, FCVT_D_L, FCVT_D_LU,
       // FP format conversion
-      FCVT_S_D, FCVT_D_S, FCVT_S_H, FCVT_H_S, FCVT_D_H, FCVT_H_D,
+      FCVT_S_D, FCVT_D_S, FCVT_S_H, FCVT_H_S, FCVT_D_H, FCVT_H_D, FCVT_S_BF16, FCVT_BF16_S,
       // INT to FP bit move -> FP fd
       FMV_W_X, FMV_D_X, FMV_H_X,
       // Zfa
@@ -4104,7 +4181,7 @@ package riscv_pkg;
       // FP to INT bit move (fs1) -> INT rd
       FMV_X_W, FMV_X_D, FMV_X_H,
       // FP format conversion
-      FCVT_S_D, FCVT_D_S, FCVT_S_H, FCVT_H_S, FCVT_D_H, FCVT_H_D,
+      FCVT_S_D, FCVT_D_S, FCVT_S_H, FCVT_H_S, FCVT_D_H, FCVT_H_D, FCVT_S_BF16, FCVT_BF16_S,
       // Zfa (FLI reads no register)
       FMINM_S, FMAXM_S, FMINM_D, FMAXM_D, FROUND_S, FROUNDNX_S, FROUND_D, FROUNDNX_D,
       FCVTMOD_W_D, FLEQ_S, FLTQ_S, FLEQ_D, FLTQ_D, VARITH_F:

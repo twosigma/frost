@@ -2220,6 +2220,8 @@ async def test_extension_unused_sources_are_ready(dut: Any) -> None:
             (name, "f", False, RS_FP)
             for name in (
                 "FCVT_S_H",
+                "FCVT_S_BF16",
+                "FCVT_BF16_S",
                 "FCVT_D_H",
                 "FCVT_H_S",
                 "FCVT_H_D",

@@ -1,0 +1,455 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+// A registered queue head and an arbitrary successor on either input.
+// Commands use real m4 descriptors, including legal narrowing and widening
+// aliases. No return, completion, scheduling or data assumption is needed.
+module bf16_walk #(
+    parameter bit OWNERS   = 0,
+    parameter bit REG_DATA = 1
+) (
+    input logic clk,
+    rst,
+    offer,
+    source_b,
+    input logic [31:0] word,
+    input logic [6:0] length,
+    input logic [5:0] start,
+    input logic [63:0] scalar,
+    input logic [2:0] mode
+);
+  typedef struct packed {
+    logic [31:0] insn, rw, wr;
+    logic [15:0] vl, first;
+    logic [63:0] fs;
+    logic [2:0] rm;
+  } command_t;
+  command_t candidate, head, active;
+  logic past_valid = 0;
+  logic pending, ready, accept, refill, idle, flags_valid;
+  logic [31:0] wr, rw;
+  logic [4:0] flags;
+  logic [3:0][4:0] addresses;
+  logic [3:0][255:0] read1, read2;
+  logic we;
+  logic [4:0] addr;
+  logic [255:0] data;
+  logic [31:0] be;
+  logic [255:0] write_mask;
+  typedef logic [31:0][255:0] image_t;
+  image_t memory, updated, old;
+  wire narrow = word[31:26] == 18 && word[19:15] == 29;
+  wire vv = word[31:26] == 59 && word[14:12] == 1;
+  wire [4:0] d = word[11:7], a = word[24:20], b = word[19:15];
+  wire [31:0] dst = (narrow ? 32'hf : 32'hff) << d;
+  wire [31:0] src = (narrow ? 32'hff : 32'hf) << a;
+  wire [31:0] rhs = vv ? 32'hf << b : '0;
+  assign accept = pending && ready && !rst;
+  assign refill = offer && (!pending || accept) && !rst;
+  always_comb begin
+    if (!past_valid) assume (rst);
+    if (refill) begin
+      assume (length <= 64 && mode < 5);
+      assume (word[6:0] == 7'h57 &&
+          ((word[31:26] == 18 && word[14:12] == 1 && (b == 13 || b == 29)) ||
+           (word[31:26] == 59 && (vv || word[14:12] == 5))));
+      assume (!(|d[1:0]) && !(|a[1:0]) && (narrow ? !a[2] : !d[2]));
+      assume (!vv || (!(|b[1:0]) && !(|(rhs & dst))));
+      assume (word[25] || !(dst[0] || src[0] || rhs[0]));
+      assume (!(|(src & dst)) || (word[31:26] == 18 && (narrow ? d == a : a == d + 4)));
+    end
+    candidate = {
+      word, dst | src | rhs | 32'(!word[25]), dst, 16'(length), 16'(start), scalar, mode
+    };
+    updated = memory;
+    // Decode the row once. A separate variable part-select write for
+    // each byte would cascade 32 shifts of the entire register image.
+    for (int i = 0; i < 32; i++) write_mask[8*i+:8] = {8{be[i]}};
+    for (int r = 0; r < 32; r++) begin
+      if (we && addr == 5'(r)) updated[r] = (memory[r] & ~write_mask) | (data & write_mask);
+    end
+  end
+  always_ff @(posedge clk) begin
+    past_valid <= 1;
+    pending <= !rst && (refill || (pending && !accept));
+    if (refill) head <= candidate;
+    // The physical array is unreset, reads precede same-edge writes.
+    memory <= updated;
+    for (int i = 0; i < 4; i++) read1[i] <= memory[addresses[i]];
+    read2 <= read1;
+    if (accept) begin
+      old <= updated;
+      active <= head;
+    end
+  end
+  vec_fp_exec #(
+      .VLEN(256),
+      .VRF_REG_DATA(REG_DATA),
+      .REGISTERED_HAZARD(OWNERS)
+  ) dut (
+      .i_clk(clk),
+      .i_rst(rst),
+      .i_valid(accept),
+      .i_prepare(pending),
+      .i_overlap(1'b1),
+      .i_insn(head.insn),
+      .i_sew(2'd1),
+      .i_vl(head.vl),
+      .i_vstart(head.first),
+      .i_scalar(head.fs),
+      .i_frm(head.rm),
+      .i_rw_mask(head.rw),
+      .i_wr_mask(head.wr),
+      .i_next_a(refill && !source_b),
+      .i_next_b(refill && source_b),
+      .i_next_a_rw_mask(candidate.rw),
+      .i_next_b_rw_mask(candidate.rw),
+      .i_next_a_wr_mask(candidate.wr),
+      .i_next_b_wr_mask(candidate.wr),
+      .o_ready(ready),
+      .o_wr_mask(wr),
+      .o_rw_mask(rw),
+      .o_idle(idle),
+      .o_flags_valid(flags_valid),
+      .o_flags(flags),
+      .o_raddr(addresses),
+      .i_rdata(REG_DATA ? read2 : read1),
+      .o_we(we),
+      .o_waddr(addr),
+      .o_wdata(data),
+      .o_wbe(be)
+  );
+
+  wire is_mac = active.insn[31:26] == 59;
+  wire is_n = !is_mac && active.insn[19:15] == 29;
+  wire is_vf = active.insn[14:12] == 5;
+  wire [4:0] va = active.insn[24:20], vb = active.insn[19:15], vd = active.insn[11:7];
+  logic [15:0] index;
+  logic [1:0] live;
+  logic [1:0][31:0] av, cv;
+  logic [1:0][15:0] bv;
+  typedef struct packed {
+    logic [1:0] lanes;
+    logic slot;
+    logic [4:0] regno;
+    logic [31:0] enables;
+    logic [255:0] bytes_out;
+    logic [4:0] raised;
+  } beat_t;
+  beat_t pipe[11], launch, returned;
+  logic [5:0] inflight;
+  logic [1:0][5:0] debt;
+  logic [4:0] front, back;
+  wire walking = dut.state == 15;
+  wire advance = walking && !dut.stall_beat;
+  wire fire = advance && |live;
+  wire write_due = |pipe[10].lanes;
+  wire return_due = |pipe[8].lanes;
+  wire submit = |pipe[9].lanes;
+  wire last = index + 2 >= active.vl;
+  always_comb begin
+    launch = '0;
+    launch.regno = vd + 5'(index >> (is_n ? 4 : 3));
+    launch.slot = dut.context_q;
+    returned = pipe[8];
+    for (int l = 0; l < 2; l++) begin
+      int i, offset;
+      i = int'(index) + l;
+      offset = ((int'(index) + l) * (is_n ? 2 : 4)) % 32;
+      live[l] = i >= int'(active.first) && i < int'(active.vl) && (active.insn[25] || old[0][i]);
+      av[l] = is_n ? old[int'(va)+i/8][32*(i%8)+:32] : {16'd0, old[int'(va)+i/16][16*(i%16)+:16]};
+      bv[l] = is_vf ? ((&active.fs[63:16]) ? active.fs[15:0] : 16'h7fc0) :
+          old[int'(vb)+i/16][16*(i%16)+:16];
+      cv[l] = old[int'(vd)+i/8][32*(i%8)+:32];
+      launch.lanes[l] = advance && live[l];
+      if (launch.lanes[l]) launch.enables |= (is_n ? 32'h3 : 32'hf) << offset;
+      if (pipe[8].lanes[l]) returned.raised |= dut.lane_exceptions[l];
+    end
+    // The arithmetic proofs check the data at return. Independently
+    // reconstruct the byte order by scattering enabled bytes into W0.
+    begin
+      int first_byte, width;
+      width = $countones(pipe[8].enables) == (pipe[8].lanes == 3 ? 4 : 2) ? 2 : 4;
+      first_byte = 0;
+      for (int k = 31; k >= 0; k--) if (pipe[8].enables[k]) first_byte = k;
+      if (!pipe[8].lanes[0]) first_byte -= width;
+      for (int k = 0; k < 32; k++)
+      if (pipe[8].enables[k])
+        returned.bytes_out[8*k+:8] = dut.lane_results[k-first_byte>=width][8*(k%width)+:8];
+    end
+    inflight = 0;
+    debt = '0;
+    for (int t = 0; t < 11; t++)
+    if (|pipe[t].lanes) begin
+      if (t < 9) inflight++;
+      debt[pipe[t].slot] = debt[pipe[t].slot] + 1'b1;
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (accept) index <= head.first & 16'hfffe;
+    else if (advance) index <= index + 2;
+    if (rst) begin
+      front <= 0;
+      back  <= 0;
+      for (int t = 0; t < 11; t++) pipe[t] <= '0;
+    end else begin
+      if (fire) back <= back + 1'b1;
+      if (return_due) front <= front + 1'b1;
+      pipe[0] <= launch;
+      for (int t = 1; t < 11; t++) pipe[t] <= t == 9 ? returned : pipe[t-1];
+    end
+    if (past_valid) begin
+      assert (dut.tag_count_q == inflight && dut.tag_head_q == front && dut.tag_tail_q == back);
+      assert (dut.lane_launch == launch.lanes && dut.lane_returns == pipe[8].lanes);
+      assert (dut.reserve_write == fire && dut.stream_result == return_due);
+      assert (dut.return_valid_q == submit && we == write_due);
+      if (return_due) begin
+        assert (dut.tag_active_q[front] == pipe[8].lanes);
+        assert (dut.tag_context_q[front] == pipe[8].slot);
+      end
+      if (submit)
+        assert (dut.return_context_q == pipe[9].slot && dut.return_flags_q == pipe[9].raised);
+      if (we) begin
+        assert (addr == pipe[10].regno && be == pipe[10].enables);
+        assert (dut.stream_context_q == pipe[10].slot && wr[addr]);
+        for (int k = 0; k < 32; k++) if (be[k]) assert (data[8*k+:8] == pipe[10].bytes_out[8*k+:8]);
+      end
+      if (walking) begin
+        assert (dut.beat_idx == index && dut.stream_active_q == live && dut.stream_step == advance);
+        assert (dut.lane_latency == 9 && dut.lane_rm_q == active.rm && dut.dw == (is_n ? 1 : 2));
+        assert (dut.aw == (is_n ? 2 : 1) && dut.bw == 1 && dut.lane_bw == (is_mac ? 2 : 1));
+        assert (dut.lane_aw == (is_mac || is_n ? 2 : 1) && dut.lane_op_q == 4'(is_n));
+        assert (dut.lane_kind_q == (is_mac ? 0 : 7) && dut.expand_q == is_mac);
+        assert (!(dut.lane_neg_prod_q || dut.lane_neg_add_q || dut.swap_ab_q || dut.dest_a_q));
+        for (int l = 0; l < 2; l++)
+        if (live[l]) begin
+          assert (dut.stream_a[l] == (is_mac ? {32'd0, av[l][15:0], 16'd0} : 64'(av[l])));
+          if (is_mac) begin
+            assert (dut.stream_b[l] == {32'd0, bv[l], 16'd0});
+            assert (dut.stream_c_q[l] == 64'(cv[l]));
+          end
+        end
+      end
+      if (dut.producer_finish) assert ((advance && last) || active.first >= active.vl);
+      if (accept) assert (!dut.prefetch_ready && !dut.incoming_forward);
+      if (!$past(rst)) begin
+        if ($past(walking && dut.stall_beat))
+          assert (walking && $stable(
+              dut.regs_q
+          ) && $stable(
+              dut.stream_a_q
+          ) && $stable(
+              dut.stream_b_q
+          ) && $stable(
+              dut.stream_c_q
+          ) && $stable(
+              index
+          ));
+        if ($past(dut.roll_take)) assert (walking && index[2:0] == 6);
+        if ($past(dut.roll_swap && !dut.roll_take))
+          assert (walking && index[2:0] == 6 && !dut.roll_installed_q && !dut.roll_q);
+        if ($past(advance && !last && index[2:0] == 6))
+          assert (walking == $past(dut.roll_installed_q));
+      end
+      cover (fire && live == 2 && active.first == 7);
+      cover (fire && live == 1 && last);
+      cover (dut.producer_finish && active.first == active.vl);
+      cover (dut.producer_finish && active.vl == 64 && is_n && va == vd);
+      cover (dut.producer_finish && active.vl == 64 && !is_mac && va == vd + 4);
+      cover (fire && back == 31 && return_due);
+      cover (rst && return_due && we);
+      if (riscv_pkg::VectorBf16Rolling && REG_DATA) begin
+`ifdef BF16_WALK_STRESS
+        cover (dut.roll_take && $past(walking && dut.stall_beat));
+        cover (dut.roll_swap && !dut.roll_take);
+`else
+        if (dut.roll_swap) assert (dut.roll_take);
+`endif
+        cover (dut.roll_take && index == 52 && is_mac && is_vf);
+      end
+    end
+  end
+
+  // Keep reservations until the last physical write. An allocation may
+  // replace the completing slot on that same edge, including a flag pulse.
+  logic [1:0] occupied, finished;
+  logic [1:0][4:0] accrued;
+  logic [1:0][31:0] reads, writes;
+  logic oldest, tail, completion, done_q, id_q;
+  logic [4:0] done_flags;
+  logic [31:0] expected_rw, expected_wr;
+  logic blocked, empty_end;
+  assign empty_end = dut.state == 4 && active.first >= active.vl;
+  wire end_of_command = empty_end || (advance && last);
+  always_comb begin
+    completion = occupied[oldest] &&
+        (finished[oldest] || (end_of_command && oldest == dut.context_q)) &&
+        !(fire && oldest == dut.context_q) &&
+        (debt[oldest] == 0 || (debt[oldest] == 1 && write_due && pipe[10].slot == oldest));
+    expected_rw = 0;
+    expected_wr = 0;
+    blocked = 0;
+    for (int k = 0; k < 2; k++)
+    if (occupied[k]) begin
+      expected_rw |= reads[k];
+      expected_wr |= writes[k];
+      if (!(completion && oldest == 1'(k)))
+        blocked |= tail == 1'(k) || |(head.rw & writes[k]) || |(head.wr & reads[k]);
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (rst) begin
+      occupied <= 0;
+      finished <= 0;
+      oldest <= 0;
+      tail <= 0;
+      done_q <= 0;
+      done_flags <= 0;
+    end else begin
+      done_q <= completion;
+      id_q <= oldest;
+      done_flags <= completion ? accrued[oldest] : 0;
+      if (submit) accrued[pipe[9].slot] <= accrued[pipe[9].slot] | pipe[9].raised;
+      if (end_of_command) finished[dut.context_q] <= 1;
+      if (completion) begin
+        occupied[oldest] <= 0;
+        oldest <= !oldest;
+      end
+      if (accept) begin
+        occupied[tail] <= 1;
+        finished[tail] <= 0;
+        accrued[tail] <= 0;
+        reads[tail] <= head.rw;
+        writes[tail] <= head.wr;
+        tail <= !tail;
+      end
+    end
+    if (past_valid) begin
+      assert (dut.u_contexts.valid_q == occupied && dut.context_id == tail);
+      assert (dut.producer_finish == end_of_command);
+      assert (wr == expected_wr && rw == expected_rw);
+      assert (dut.context_done == done_q && flags_valid == (|done_flags));
+      if (done_q) assert (dut.context_done_id == id_q && flags == done_flags);
+      assert (idle == (!(|occupied) && !(|done_flags)));
+      assert (!accept || !blocked);
+      if (OWNERS && pending && dut.state == 0) assert (ready == !blocked);
+      for (int k = 0; k < 2; k++) begin
+        if (occupied[k]) begin
+          assert (dut.u_contexts.pending_q[k] == debt[k]);
+          assert (dut.u_contexts.flags_q[k] == accrued[k]);
+        end else assert (debt[k] == 0);
+      end
+      if (OWNERS) begin
+        cover (&occupied && completion && accept && we && !rst);
+        cover (flags_valid && &occupied && !idle);
+        cover (pending && blocked && dut.state == 0 && |(head.wr & rw));
+        cover (accept && refill && source_b && we && !rst);
+        cover (fire && back == 0 && front != 0);
+      end
+    end
+  end
+endmodule
+
+// Reachability driver only. Use the same queue, arbitrary initial VRF,
+// two lanes, control inputs and cover statements as the safety harness.
+// The solver can offer either alias, or disjoint scalar MACs whose
+// signaling NaN raises flags. Short commands exercise recycling while
+// full groups let the tag pointers wrap.
+module bf16_walk_cover #(
+    parameter bit OWNERS   = 0,
+    parameter bit REG_DATA = 1
+) (
+    input logic clk,
+    reset_in_flight,
+    input logic [2:0] scenario
+);
+  logic [7:0] cycle = 0;
+  logic rst, offer;
+  logic [2:0] choice;
+  always_ff @(posedge clk) cycle <= cycle + 1'b1;
+
+  if (OWNERS) begin : g_owners
+    // Recycle the first slot on W0. The second MAC is disjoint, but
+    // the third needs the first destination. It starts at element 7
+    // and leaves an empty command waiting behind it. With no stalls
+    // the launches are on cycles 7, 13 and 27, with W0 on cycle 18.
+    // A late command stays queued until acceptance or reset.
+    localparam int Restart  = 33;
+    localparam int LastBeat = Restart + (riscv_pkg::VectorBf16Rolling && REG_DATA ? 38 : 73);
+`ifdef BF16_WALK_STRESS
+    // The two stress inputs are free every cycle in the safety model.
+    // For witnesses, offer stall and token loss independently at the
+    // first swap. A stall can retry on the next cycle. With neither
+    // selected the same driver can still fill the ring without a gap.
+    (* keep *)wire stall_input = cycle == Restart + 9 && scenario[0];
+    (* keep *)wire drop_input = cycle == Restart + 9 && scenario[1];
+`endif
+    always_comb begin
+      rst = cycle == 0 || cycle == Restart || cycle == LastBeat + 9;
+      offer = cycle == 1 || cycle == 2 || cycle == 8 || cycle == 18 ||
+          cycle == Restart + 1 || cycle == LastBeat;
+      case (cycle)
+        1: choice = 3;
+        2: choice = 4;
+        8: choice = 6;
+        18: choice = 5;
+        // Start a fresh tag ring. Either alias or a scalar MAC fills
+        // it with 32 beats. Offer a disjoint successor on the earliest
+        // final beat so its launch precedes the last return. Reset
+        // when the last group's returns and writes overlap.
+        Restart + 1: choice = scenario < 2 ? scenario : 3'd2;
+        default: choice = 4;
+      endcase
+    end
+  end else begin : g_walk
+    logic [2:0] first;
+    always_ff @(posedge clk) if (cycle == 0) first <= scenario;
+    assign choice = first;
+    assign rst = cycle == 0 || (cycle == 18 && reset_in_flight);
+    assign offer = cycle == 1;
+  end
+  logic [31:0] word;
+  logic [ 6:0] length;
+  always_comb begin
+    case (choice)
+      0: word = 32'h4a469057;  // widen v4 into v0-v7
+      1: word = 32'h4a8e9457;  // narrow v8-v15 into v8
+      2, 3: word = 32'hee805057;  // accumulate v8 into v0-v7
+      6: word = OWNERS ? 32'hee805057 : 32'hef805857;
+      default: word = 32'hef805857;  // accumulate v24 into v16-v23
+    endcase
+    case (choice)
+      3, 4: length = 1;
+      5: length = 0;
+      6: length = 8;
+      default: length = 64;
+    endcase
+  end
+  bf16_walk #(
+      .OWNERS  (OWNERS),
+      .REG_DATA(REG_DATA)
+  ) walk (
+      .clk(clk),
+      .rst(rst),
+      .offer(offer),
+      .source_b(1'b1),
+      .word(word),
+      .length(length),
+      .start(choice == 6 ? 6'd7 : 6'd0),
+      .scalar(64'hffffffffffff7f81),
+      .mode(3'd0)
+  );
+endmodule

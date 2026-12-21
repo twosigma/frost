@@ -3,6 +3,7 @@
 */
 !l0_store_reference/
 !predictor_reference/
+!bf16_reference/
 !standalone/
 !predictor_twin_ram/
 !dmmu_reference/

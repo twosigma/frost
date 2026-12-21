@@ -96,7 +96,7 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
    profile to evaluate packed 4×8-bit integer dot products with 32-bit
    accumulation for `Q4` and `Q8` matrix-vector inference. Add the proposed
    instructions in the existing integer vector lanes where they improve
-   throughput at low area cost. Evaluate optional BF16 widening fused
+   throughput at low area cost. Qualify the optional BF16 widening fused
    multiply-add (`Zvfbfwma`) in the existing FP vector lanes for mixed-precision
    kernels. Route all operands and results through the CPU's existing
    coherent vector load/store path. [RISC-V integer dot-product proposal](https://github.com/riscv/riscv-isa-manual/pull/2576)
