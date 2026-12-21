@@ -40,6 +40,17 @@ PLANS = {
         0,
         650000,
     ),
+    "walk_epoch_cross": (
+        6,
+        "4679",
+        "Ss1p13 Svbare Sv39 Svade Ssccptr Sstvecd Sstvala Svinval Svnapot Ssnpm Ssu64xl "
+        "C Zicsr V Supm",
+        15,
+        5280,
+        0,
+        0,
+        450000,
+    ),
     "rva23_u_edge": (
         3,
         "123678",
@@ -286,6 +297,25 @@ def inputs(number: int) -> list[list[Any]]:
                 word,
                 [8 if p in (0, 1, 7, 9) else 2],
             )
+    if number == 6:
+        # Slice 0, the bounded default. Operands are the stimulus, written without reference to the
+        # program: root changes, the satp attempt, the sixteen-entry group or its scope, the PTE
+        # flags that stay unrepaired, the preset enables, the pointer-masking field.
+        add(600, 0, "root change", 4, [3], size=336)
+        for p in range(2):
+            add(600, 1 + p, "satp mode 9 and 10", p, [3], size=256)
+        add(601, 0, "napot read", 16, [3], size=400)
+        for p in range(2):
+            add(601, 1 + p, "napot change", p, [3], size=624)
+        for p, access in enumerate((13, 15)):
+            add(602, p, "svade", (0x8F, 0x4F)[p], [access, 3], "same PC", size=496)
+        for p in range(2):
+            add(603, p, "nested fault", p, [13, 9, 2], "same PC", size=336)
+        add(603, 2, "split fetch", 0, [12], size=248)
+        add(604, 0, "mret to M", 0, [8], size=208)
+        add(604, 1, "user load of supervisor page", 0, [13], size=208)
+        for p, cause in enumerate((8, 13)):
+            add(605, p, "tagged load", (2, 0)[p], [cause], size=208)
     if number == 4:
         # Slice 0, the bounded default. Operands are the physical site address, the grant, the block
         # offset, the page attribute or the fence selection, written without reference to the program.

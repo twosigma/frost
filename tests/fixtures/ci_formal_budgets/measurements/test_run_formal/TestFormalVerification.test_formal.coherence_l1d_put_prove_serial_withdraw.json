@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_put_prove_serial_withdraw]": {
+    "seconds": 24.269,
+    "peak_bytes": 353308672,
+    "source": "local-l1d-put"
+  }
+}
