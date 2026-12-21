@@ -1,0 +1,5 @@
+{
+  "local-pointer-masking": {
+    "description": "Successful pinned-container SymbiYosys elapsed times for the pointer-masking proof and reachability tasks of the head vector translation unit, including proof setup."
+  }
+}

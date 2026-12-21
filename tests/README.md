@@ -2960,6 +2960,18 @@ checked sector, individual cached element or segment field), index reads,
 precise faults with the faulting element's `vstart` and failing-part address, pointer
 masking and the VS-dirty report.
 
+`test_unit_stride_pm_span_and_straddle`, `test_ff_trim_with_pointer_masking`,
+`test_uncached_fallback_with_pointer_masking` and `test_pm_tagged_irq_resume`
+repeat the unit-stride, fault-only-first, uncached and interrupt-resume forms with
+tagged bases in U mode under `pm_mode` 2 (PMLEN 7, tag `0x5A`) and 3 (PMLEN 16,
+tag `0xBEEF`). Sv39 low and upper-half pages sign-extend bit `63 - PMLEN` and
+Bare zero-extends it. The tests check the walked page numbers, descriptor and VMT
+range frames, and `xtval` of a first-page, second-page and non-canonical fault,
+including PMLEN 7 bits 56:48. They also check the trim point and `vstart` of a
+fault-only-first load, the masked and translated uncached beat addresses with
+their mid-run faults, and a mid-run interrupt that resumes from the same tagged
+base and `vstart`.
+
 `test_line_stride_read_routing` checks a load from four consecutive 64-byte
 lines. Only cached DDR produces VMU descriptors that can train the L2.
 BRAM, device and Svpbmt NC/IO reads issue exact-width uncached beats.

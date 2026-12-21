@@ -1662,9 +1662,29 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "base-offset wrap, split accesses, tagged Svpbmt NC/IO pages, SRET and "
             "mode changes under timer interrupts, including U with stores queued; "
             "delegated stval and permission faults; "
-            "no masking in actual S-mode execution, M, with MXR or for fetch"
+            "no masking in actual S-mode execution, M, with MXR or for fetch; "
+            "the vector accesses of section L are skipped without misa.V"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "6000000"),),
+    ),
+    "pm_test_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="pm_test",
+        nic_mac_clocks=False,
+        description=(
+            "Ssnpm with the vector unit at VLEN 256: vle64.v, vse64.v, vlse64.v, vluxei32.v "
+            "and vle32ff.v through tagged pointers in U and MPRV-U for PMLEN 7 and 16 under "
+            "Sv39 (both halves) and Bare; unit-stride spans within and across a page, the "
+            "same data through two tags, second-page and per-element faults with vstart and "
+            "the transformed mtval, fault-only-first trimming and delegated stval (CLI only)"
+        ),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256", "-GVECTOR_ADVERTISE=1"),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "6000000"),
+            ("EXTRA_CFLAGS", "-DVEC_VLEN=256"),
+        ),
+        include_in_pytest=False,
     ),
     "pm_test_assert": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -5314,9 +5334,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
             "mid-run interrupts, uncached runs (all forms, "
-            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
-            "(walks against a table model, superpage frames, canonicality, invalidation races) "
-            "at VLEN 128"
+            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
+            "(walks against a table model, superpage frames, canonicality, invalidation races), "
+            "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
+            "and interrupt resumes) at VLEN 128"
         ),
         verilator_extra_args=("--assert", "-GVLEN=128"),
     ),
@@ -5327,9 +5348,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
             "mid-run interrupts, uncached runs (all forms, "
-            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
-            "(walks against a table model, superpage frames, canonicality, invalidation races) "
-            "at VLEN 256"
+            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
+            "(walks against a table model, superpage frames, canonicality, invalidation races), "
+            "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
+            "and interrupt resumes) at VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVLEN=256"),
     ),
@@ -5340,9 +5362,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
             "mid-run interrupts, uncached runs (all forms, "
-            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
-            "(walks against a table model, superpage frames, canonicality, invalidation races) "
-            "at VLEN 512"
+            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
+            "(walks against a table model, superpage frames, canonicality, invalidation races), "
+            "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
+            "and interrupt resumes) at VLEN 512"
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),
