@@ -246,6 +246,18 @@ proc trace {cmd args} {
 }
 rename source original_source
 proc source {path} {
+    if {[file tail $path] eq "ddr_isolation.tcl"} {
+        namespace eval frost_ddr {
+            proc check {board stage} {trace check_ddr $board $stage}
+        }
+        return
+    }
+    if {[file tail $path] eq "nic_recovery.tcl"} {
+        namespace eval frost_nic {
+            proc check {board stage} {trace check_nic $board $stage}
+        }
+        return
+    }
     if {[file tail $path] eq "x3_flush_guidance.tcl"} {
         namespace eval frost_x3_flush_guidance {
             proc prepare {audit} {trace prepare_flush $audit}
@@ -661,6 +673,12 @@ def test_checkpoint_constraint_reload_is_board_scoped(
             if command.startswith(f"{step}_design ")
         )
         assert opened < reloads[0] < transformed
+    if step == "opt":
+        transformed = next(
+            i for i, command in enumerate(commands) if command.startswith("opt_design ")
+        )
+        assert commands[transformed + 1] == f"check_ddr {board} opt"
+        assert commands[transformed + 2] == f"check_nic {board} opt"
 
 
 @pytest.mark.parametrize("step", ("opt", "place"))
@@ -728,3 +746,6 @@ def test_vcu118_vector_checkpoint_constraint_reload(
         assert commands[reloads[0]].endswith("boards/vcu118/constr/vcu118.xdc")
         assert commands[reloads[1]].endswith("boards/vcu118/constr/vcu118_vector.xdc")
         assert opened < reloads[0] < reloads[1] < transformed
+    if step == "opt":
+        assert commands[transformed + 1] == "check_ddr vcu118 opt"
+        assert commands[transformed + 2] == "check_nic vcu118 opt"

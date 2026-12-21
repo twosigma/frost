@@ -76,6 +76,7 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
     short_exits = dict.fromkeys(compact, 0)
     reloads = dict.fromkeys(compact, 0)
     returning: set[int] = set()
+    recovering: set[int] = set()
 
     async def monitor() -> None:
         cycle = 0
@@ -86,6 +87,7 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
             if int(reset.value):
                 last_valid_pc = None
                 returning.clear()
+                recovering.clear()
                 continue
 
             pc = int(platform.program_counter.value)
@@ -107,23 +109,63 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
 
             # A spanning branch can steer from the preceding window. A
             # compressed branch at ...ffc cannot predict from a short split.
-            # Check the immediate ...000 transition and the first translated
-            # ...ff4 after the redirect, including the delivery hold on both.
-            if (
+            # The first ...000 needs its own key. Later exits hit it while
+            # the other key serves the ...ff4 backedge and ...ffc crossing.
+            # Both transitions must still hold delivery during the port change.
+            # After the eighth exit a speculative backedge can reach ...ffc
+            # again before the final not-taken redirect to the ...ffe NOP.
+            # This is a different starting parcel, even with both keys warm.
+            if pc - 10 in compact and pc - 2 == last_valid_pc:
+                loop = pc - 10
+                assert short_exits[loop] == reloads[loop] == 8
+                assert not pa_valid
+                recovering.add(loop)
+            elif (
                 last_valid_pc is not None
                 and last_valid_pc - 8 in compact
                 and pc != last_valid_pc
             ):
                 loop = last_valid_pc - 8
-                assert pc == loop + 12 and not pa_valid and not split, (
+                assert pc == loop + 12 and not split, (
                     f"expected page change after {last_valid_pc:#x}, got {pc:#x}"
                 )
+                assert pa_valid == (short_exits[loop] != 0), (
+                    f"unexpected translation on exit {short_exits[loop] + 1} at {pc:#x}"
+                )
+                if pa_valid:
+                    exit_pa = LOOPS[loop][1]
+                    assert (pa0, pa1) == (exit_pa, exit_pa + 4), (
+                        f"wrong page on warm exit at {pc:#x}: {pa0:#x}, {pa1:#x}"
+                    )
                 assert not int(platform.instruction_valid.value), (
                     f"stale split reply at {pc:#x}, cycle {cycle}"
                 )
                 assert loop not in returning, f"missing translated return to {loop:#x}"
                 short_exits[loop] += 1
                 returning.add(loop)
+            if pc - 10 in recovering:
+                if pa_valid:
+                    first, second, _ = LOOPS[pc - 10]
+                    assert split and not need_w1
+                    assert (pa0, pa1) == (first + 2, second)
+                else:
+                    # The owners stay the same at ...ffe. A reply for ...ffc
+                    # can remain visible, but the front end must discard it.
+                    stage = cpu.if_stage_inst
+                    assert not int(stage.f0_launch.value)
+                    assert not int(stage.f1_accept.value)
+                    assert not int(stage.f1_collapsed_accept.value)
+            if (
+                last_valid_pc is not None
+                and last_valid_pc - 10 in recovering
+                and pc != last_valid_pc
+            ):
+                loop = last_valid_pc - 10
+                exit_pa = LOOPS[loop][1]
+                assert pc == loop + 12 and pa_valid and not split
+                assert (pa0, pa1) == (exit_pa, exit_pa + 4)
+                assert not int(platform.instruction_valid.value)
+                recovering.remove(loop)
             if pa_valid and pc in returning:
                 assert pa0 == LOOPS[pc][0] - 8 and not split
                 assert not int(platform.instruction_valid.value), (
@@ -254,6 +296,7 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
     finally:
         task.cancel()
 
+    assert not recovering, f"incomplete final redirects: {recovering}"
     expected_traps = [(pc + 6, 9) for pc in EXPECTED_PA]
     expected_traps.extend((pc + 12, 9) for pc in LOOPS)
     assert traps == expected_traps, f"unexpected trap list: {traps}"

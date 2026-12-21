@@ -29,7 +29,7 @@ module coherence_home #(
     parameter int unsigned LINE_BYTES = 64,
     parameter int unsigned CACHE_BYTES = 2 * 1024 * 1024,
     parameter int unsigned WAYS = 4,
-    parameter int unsigned NUM_WB = 2,
+    parameter int unsigned NUM_WB = 4,
     parameter int unsigned COMPLETIONS = coherence_pkg::completion_count(1),
     parameter int unsigned RESULTS = 8,
     parameter int unsigned FILLS = 8,
@@ -91,9 +91,9 @@ module coherence_home #(
     output logic o_u_valid,
     input logic i_u_ready,
     output logic [ADDR_WIDTH+14:0] o_u,
-    // Registered: more than PREFETCH_RESERVE fills were free on the cycle
-    // before, so a prefetch could allocate one. A prefetcher can hold back
-    // requests while it is clear.
+    // Registered advice for loading new predictions. The previous cycle
+    // had more than PREFETCH_RESERVE free fills and, in a multi-slot home,
+    // at least two free write-back slots.
     output logic o_prefetch_room,
     // A registered copy of D acceptance: a strobe on the cycle after it, with
     // the accepted request's opcode, identity and address.
@@ -1101,9 +1101,6 @@ module coherence_home #(
         lookup_prefetch_q <= 1'b0;
         lookup_fill_q <= 1'b0;
         lookup_cmo_q <= 1'b0;
-        prefetch_fill_q <= 1'b0;
-        prefetch_room_q <= 1'b0;
-        wb_two_free_q <= 1'b0;
       end else begin
         if (tag_request_valid && run && tag_request_ready) begin
           lookup_prefetch_q <= int'(tag_request.token) < RESULTS &&
@@ -1118,9 +1115,6 @@ module coherence_home #(
           lookup_fill_q <= work_prefetch && !work_nofill;
           lookup_cmo_q <= work_cmo;
         end
-        prefetch_room_q <= $countones(~fill_live_q) > PREFETCH_RESERVE;
-        prefetch_fill_q <= lookup_fill_q && $countones(~fill_live_q) > PREFETCH_RESERVE;
-        wb_two_free_q   <= $countones(~wb_valid_q) >= 2;
       end
     end
   end else begin : gen_lookup_meta_base
@@ -1129,9 +1123,6 @@ module coherence_home #(
         lookup_prefetch_q <= 1'b0;
         lookup_fill_q <= 1'b0;
         lookup_cmo_q <= 1'b0;
-        prefetch_fill_q <= 1'b0;
-        prefetch_room_q <= 1'b0;
-        wb_two_free_q <= 1'b0;
       end else begin
         if (tag_request_valid && run && tag_request_ready) begin
           lookup_prefetch_q <= int'(tag_request.token) < RESULTS &&
@@ -1142,10 +1133,22 @@ module coherence_home #(
           lookup_cmo_q <= int'(tag_request.token) < RESULTS &&
               engine_cmo_q[ResultBits'(tag_request.token)];
         end
-        prefetch_room_q <= $countones(~fill_live_q) > PREFETCH_RESERVE;
-        prefetch_fill_q <= lookup_fill_q && $countones(~fill_live_q) > PREFETCH_RESERVE;
-        wb_two_free_q   <= $countones(~wb_valid_q) >= 2;
       end
+    end
+  end
+  // Both launch paths sample the same headroom. Keep the hint separate
+  // from the lookup checks below. A pending offer can still hit or fill an
+  // invalid way, even with a single write-back slot in the whole home.
+  always_ff @(posedge i_clk) begin
+    if (rst_self) begin
+      prefetch_room_q <= 1'b0;
+      prefetch_fill_q <= 1'b0;
+      wb_two_free_q   <= 1'b0;
+    end else begin
+      prefetch_room_q <= $countones(~fill_live_q) > PREFETCH_RESERVE &&
+          (NUM_WB < 2 || $countones(~wb_valid_q) >= 2);
+      prefetch_fill_q <= lookup_fill_q && $countones(~fill_live_q) > PREFETCH_RESERVE;
+      wb_two_free_q   <= $countones(~wb_valid_q) >= 2;
     end
   end
   assign o_prefetch_room = prefetch_room_q;
@@ -1278,7 +1281,11 @@ module coherence_home #(
     assign engine_victims[engine] = engine_other[engine] && (engine_accepted_q[engine] ?
         work_set_q && work_tag_sel : engine_set_q[engine] && engine_tag_sel[engine]);
   end
-  // Reduction nodes of at most six terms each.
+  // Four write-backs, eight fills and two Puts reduce in groups of 6, 6, 2.
+  // Keep the state decode separate so the final victim LUT has six inputs
+  // (three owner nodes, two engine nodes and the valid bit).
+  (* keep = "true" *) logic victim_valid;
+  assign victim_valid = array_state != coherence_pkg::Invalid;
   localparam int unsigned OwnerTerms  = NUM_WB + FILLS + Puts;
   localparam int unsigned OwnerNodes  = (OwnerTerms + 5) / 6;
   localparam int unsigned EngineNodes = (RESULTS + 5) / 6;
@@ -1296,8 +1303,7 @@ module coherence_home #(
     assign engine_victim_nodes[node] = |engine_victims[6*node+:Bits];
   end
   assign decision_blocked = |block_nodes;
-  assign victim_blocked = |victim_nodes ||
-      (array_state != coherence_pkg::Invalid && |engine_victim_nodes);
+  assign victim_blocked = |victim_nodes || (victim_valid && |engine_victim_nodes);
   // The fill precondition: an engine's miss with a fill and, for a valid
   // victim, a write-back slot available.
   assign decision_from_engine = int'(array_token) < RESULTS;
@@ -3140,6 +3146,25 @@ module coherence_home #(
 `endif
   (* anyconst *) logic [OffsetBits-1:0] f_byte;
 `ifdef COHERENCE_HOME_WB_PROOF
+  // The free-input write-back proof also checks the registered advice and
+  // the independent allocation rule. Count occupied slots in the reference.
+  if (NUM_WB == 4) begin : gen_wb4_checks
+    always_ff @(posedge i_clk) begin
+      if (f_past_valid && !rst_self && !$past(rst_self)) begin
+        p_pf_room_tracks_wb :
+        assert (o_prefetch_room == $past(
+            $countones(fill_live_q) < FILLS - PREFETCH_RESERVE && $countones(wb_valid_q) <= 2
+        ));
+      end
+      if (!rst_self) begin
+        p_wb4_free :
+        assert (wb_free_any == !(&wb_valid_q) && (!wb_free_any || !wb_valid_q[wb_free_index]));
+        if (run && array_response && decision_fill && lookup_prefetch_q &&
+            array_state != coherence_pkg::Invalid)
+          p_pf_alloc_leaves_wb : assert ($countones(wb_valid_q | wb_frozen_q) <= 2);
+      end
+    end
+  end
   // A watched byte of each fill's memory response stays in its image, and a
   // forward from that fill offers it at the same offset of the sector when
   // the byte lies in the primary's sector. This task runs on free data; the
@@ -3160,6 +3185,13 @@ module coherence_home #(
 `ifdef COHERENCE_HOME_WB_COVER
   always_ff @(posedge i_clk) begin
     if (!rst_self) begin
+      c_wb4_pf_alloc_with_2_wb_busy :
+      cover (run && array_response && decision_fill && lookup_prefetch_q &&
+             array_state == coherence_pkg::Modified && $countones(wb_sent_q) == 2);
+      c_wb4_pf_room_drops_at_3 :
+      cover ($countones(wb_valid_q) == 3 && !o_prefetch_room &&
+             $countones(~fill_live_q) > PREFETCH_RESERVE);
+      c_wb4_all_four_active : cover (&wb_valid_q && &wb_sent_q);
       c_wb_forward_nonzero_upper :
       cover (fill_done_q[0] && !zero_clear_q[0] && forward_pick[0] &&
              fill_primary_upper_q[0] && f_byte[OffsetBits-1] && f_fill_byte_q[0] != 8'h00);

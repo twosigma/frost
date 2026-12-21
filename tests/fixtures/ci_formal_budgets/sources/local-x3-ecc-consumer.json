@@ -1,0 +1,13 @@
+{
+  "local-x3-ecc-consumer": {
+    "description": "Pinned image, one task per container. Elapsed seconds include container and runner startup. Peak bytes are cgroup memory.peak at exit.",
+    "task_wall_seconds": {
+      "x3_ecc_consumer_prove": 15.124,
+      "x3_ecc_consumer_cover": 11.895
+    },
+    "task_memory_peak_bytes": {
+      "x3_ecc_consumer_prove": 279003136,
+      "x3_ecc_consumer_cover": 278982656
+    }
+  }
+}

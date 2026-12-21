@@ -89,7 +89,7 @@ MUTATIONS = {
                 "      !pay_valid_q[pay_wr_q];",
             ),
         ),
-        ("p_identity",),
+        ("p_identity", "p_alloc_free"),
         properties=f"{VECTOR}/vec_vmu.sv",
     ),
     # 4. Request queue payload is written even while its entry is still valid.

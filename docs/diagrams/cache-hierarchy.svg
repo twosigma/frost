@@ -19,7 +19,7 @@
     a coherent prefetch agent tracking four data and two instruction streams
     (three data and one instruction request in flight, paused during DMA), and
     the hart line client. The 2 MiB four-way UltraRAM L2 coherence home uses
-    64-byte lines, eight fills with two reserved for demand and two writeback
+    64-byte lines, eight fills with two reserved for demand and four writeback
     slots. The home orders sectors, probes L1D, merges dirty replies, recalls
     victims and issues load-queue cuts, then feeds cpu_memory_fabric (which
     combines L2 lines with narrow uncached traffic on a 512-bit AXI4 master)
@@ -51,7 +51,7 @@
       hw/rtl/lib/cache/coherence_cmo_agent.sv:
         Zicbom CleanBlock / FlushBlock / InvalBlock requester.
       hw/rtl/lib/cache/coherence_home.sv + coherence_home_engine.sv:
-        2 MiB four-way UltraRAM L2 home, 8 fills, 2 WBs, L1D probes and merges.
+        2 MiB four-way UltraRAM L2 home, 8 fills, 4 WBs, L1D probes and merges.
       hw/rtl/lib/cache/coherence_dma_ingress.sv:
         8-slot DMA ingress (source 2) and 8-ID hart line client (source 0).
       hw/rtl/lib/cache/coherence_prefetch_agent.sv + coherence_prefetch_pause.sv:
@@ -223,7 +223,7 @@
     <rect x="60" y="676" width="424" height="134" rx="12" class="memory"/>
     <text x="272" y="706" class="heading">L2 coherence home · 2 MiB</text>
     <text x="272" y="732" class="xs">4-way · 64 B lines · UltraRAM · parallel read</text>
-    <text x="272" y="754" class="xs">8 fills (2 reserved for demand) · 2 WBs</text>
+    <text x="272" y="754" class="xs">8 fills (2 reserved for demand) · 4 WBs</text>
     <text x="272" y="776" class="xs">Sector ordering · L1D probes · dirty merge</text>
     <text x="272" y="798" class="xs accent-mint">Victim recall · LQ cuts · Zicbom completion</text>
 

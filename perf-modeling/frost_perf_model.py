@@ -5911,7 +5911,7 @@ def rtl_audit() -> dict[str, Any]:
                 "source": "hw/rtl/cpu_top/cpu_top.sv:39; hw/rtl/soc_top/soc_top.sv:35 (410aa8f3e)",
             },
             {
-                "fact": "Current cpu_top defaults are L1I 16 KiB, L1D 128 KiB, L2 2 MiB, four ways, eight L1D request endpoints, eight L2 fill slots, two L2 writeback slots and two L2 waiters. L2 prefetch is enabled with distance eight and three in flight.",
+                "fact": "Current cpu_top defaults are L1I 16 KiB, L1D 128 KiB, L2 2 MiB, four ways, eight L1D request endpoints, eight L2 fill slots, four L2 writeback slots and two L2 waiters. L2 prefetch is enabled with distance eight and three in flight.",
                 "source": "hw/rtl/cpu_top/cpu_top.sv:47-60",
             },
             {
@@ -6219,7 +6219,7 @@ def report_markdown(sweep: dict[str, Any]) -> str:
 
 - `platform_top.sv` joins `cpu_top.sv` and `soc_top.sv` across a 6-bit-ID, 512-bit AXI4 boundary. L1 uses 32-byte lines and L2 uses 64-byte lines.
 - At `{RTL_COMMIT}` (22 October 2026), `cpu_top.sv` defaulted to four L2 fill slots and `soc_top.sv` set behavioral DDR latency to 30 cycles.
-- Current `cpu_top.sv` uses a two-wide core, a 32-entry ROB, an eight-entry LQ and a 16-entry SQ. Its four-way caches default to 16 KiB L1I, 128 KiB L1D and 2 MiB L2. It defaults to eight L1D request endpoints, eight L2 fill slots and two L2 writeback slots, with L2 prefetch enabled.
+- Current `cpu_top.sv` uses a two-wide core, a 32-entry ROB, an eight-entry LQ and a 16-entry SQ. Its four-way caches default to 16 KiB L1I, 128 KiB L1D and 2 MiB L2. It defaults to eight L1D request endpoints, eight L2 fill slots and four L2 writeback slots, with L2 prefetch enabled.
 - `soc_axi_slave.sv` routes cached DDR addresses to a single 5-bit-ID, 512-bit DDR AXI port and low BRAM/MMIO addresses to a local port. `soc_top.sv` defaults to 80 cycles of behavioral DDR latency and `NUM_SLOTS=max(L2MaxSlots, 8)`.
 - The sweep's `rtl_baseline` uses **{base_config["l2_mshrs"]} L2 fill slots** and **{base_config["ddr"]["latency_cycles"]} cycles** of behavioral DDR latency as recorded in its `ModelConfig`.
 

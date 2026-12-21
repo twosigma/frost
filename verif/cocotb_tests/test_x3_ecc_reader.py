@@ -414,7 +414,18 @@ class Reports:
         dut = self._dut
         while True:
             await RisingEdge(dut.i_clk)
-            await ReadOnly()
+            # Sample the same pre-update wires as the consumer.
+            if dut.i_consumer_rst.value:
+                assert not any(
+                    port.value
+                    for port in (
+                        dut.o_poll,
+                        dut.o_ce_valid,
+                        dut.o_ce_addr_valid,
+                        dut.o_ue_valid,
+                        dut.o_ue_addr_valid,
+                    )
+                )
             if int(dut.o_poll.value):
                 self.polls += 1
             if int(dut.o_ce_valid.value):
@@ -433,6 +444,7 @@ class Reports:
 async def _start(dut: Any, enable: bool = True) -> None:
     Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     dut.i_rst.value = 1
+    dut.i_consumer_rst.value = 0
     dut.i_enable.value = 0
     for name in ("i_arready", "i_awready", "i_wready", "i_rvalid", "i_bvalid"):
         getattr(dut, name).value = 0

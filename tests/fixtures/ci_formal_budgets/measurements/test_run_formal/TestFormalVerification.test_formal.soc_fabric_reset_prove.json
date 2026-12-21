@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[soc_fabric_reset_prove]": {
+    "seconds": 5.697,
+    "source": "local-soc-fabric-reset",
+    "memory_peak_bytes": 278781952,
+    "memory_source": "local-soc-fabric-reset"
+  }
+}

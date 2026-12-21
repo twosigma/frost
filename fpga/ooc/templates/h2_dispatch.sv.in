@@ -867,6 +867,9 @@ module h2_dispatch #(
       .i_served_prev_word_valid_high(i_served_prev_word_valid_high_q),
       .i_instr_word1_ready(i_instr_word1_ready_q),
       .i_instr_valid(i_instr_valid_q),
+`ifdef OOC_HAS_FETCH_PAGE_KEYS
+      .i_instr_f1_bypass(1'b0),
+`endif
       .i_instr_fault0(i_instr_fault0_q),
       .i_instr_fault0_page(i_instr_fault0_page_q),
       .i_instr_fault1(i_instr_fault1_q),
@@ -874,6 +877,9 @@ module h2_dispatch #(
       .i_served_high(i_served_high_q),
       .o_fetch_replay_consume(o_fetch_replay_consume_d),
       .o_fetch_live_claim(o_fetch_live_claim_d),
+`ifdef OOC_HAS_FETCH_PAGE_KEYS
+      .o_f1_owner_wait(),
+`endif
       .o_fetch_need_word1(o_fetch_need_word1_d),
       .o_pipeline_stall(o_pipeline_stall_d),
       .o_fence_i_sync_req(o_fence_i_sync_req_d),

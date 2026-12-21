@@ -1,0 +1,51 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 8
+prove: aigsmt boolector
+cover: mode cover
+cover: depth 1060
+cover: vcd_sim on
+multiclock on
+timeout 180
+
+[engines]
+prove: abc pdr
+cover: btor btormc
+
+[script]
+prove: read_slang --top nic_rx_progress_formal --single-unit -DSYNTHESIS nic_pkg.sv eth10g_crc_pkg.sv eth10g_pcs_pkg.sv cdc_sync.sv cdc_reset_sync.sv cdc_mailbox.sv cdc_gray_count.sv sdp_block_ram_dc.sv async_fifo.sv nic_domain_reset.sv nic_mac_reset_ctrl.sv nic_pause_rx.sv nic_pause_rx_wire.sv nic_pause_tx.sv eth10g_clock_watch.sv nic_pause_endpoint.sv nic_pause_recovery.sv nic_mac_cdc.sv nic_rx_progress_formal.sv
+cover: read_slang --top nic_rx_progress_formal --single-unit -GCOVER_MODE=1 -DSYNTHESIS nic_pkg.sv eth10g_crc_pkg.sv eth10g_pcs_pkg.sv cdc_sync.sv cdc_reset_sync.sv cdc_mailbox.sv cdc_gray_count.sv sdp_block_ram_dc.sv async_fifo.sv nic_domain_reset.sv nic_mac_reset_ctrl.sv nic_pause_rx.sv nic_pause_rx_wire.sv nic_pause_tx.sv eth10g_clock_watch.sv nic_pause_endpoint.sv nic_pause_recovery.sv nic_mac_cdc.sv nic_rx_progress_formal.sv
+hierarchy -check -top nic_rx_progress_formal
+script free_undefined.ys
+prep -top nic_rx_progress_formal -flatten
+dffunmap w:gclk %co
+formalff -clk2ff w:gclk %co
+select -assert-count 20 t:$check r:FLAVOR=assert %i
+select -assert-count 5 t:$check r:FLAVOR=cover %i
+select -assert-none t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/peripherals/nic/nic_pkg.sv
+../hw/rtl/net10g/eth10g_crc_pkg.sv
+../hw/rtl/net10g/eth10g_pcs_pkg.sv
+../hw/rtl/lib/cdc/cdc_sync.sv
+../hw/rtl/lib/cdc/cdc_reset_sync.sv
+../hw/rtl/lib/cdc/cdc_mailbox.sv
+../hw/rtl/lib/cdc/cdc_gray_count.sv
+../hw/rtl/lib/ram/sdp_block_ram_dc.sv
+../hw/rtl/lib/fifo/async_fifo.sv
+../hw/rtl/peripherals/nic/nic_domain_reset.sv
+../hw/rtl/peripherals/nic/nic_mac_reset_ctrl.sv
+../hw/rtl/peripherals/nic/nic_pause_rx.sv
+../hw/rtl/peripherals/nic/nic_pause_rx_wire.sv
+../hw/rtl/peripherals/nic/nic_pause_tx.sv
+../hw/rtl/net10g/eth10g_clock_watch.sv
+../hw/rtl/peripherals/nic/nic_pause_endpoint.sv
+../hw/rtl/peripherals/nic/nic_pause_recovery.sv
+../hw/rtl/peripherals/nic/nic_mac_cdc.sv
+nic_rx_progress_formal.sv
+free_undefined.ys

@@ -385,6 +385,82 @@ async def independent_integer_load_at_capture(dut: Any) -> None:
 
 
 @cocotb.test()
+async def cached_exclusion_and_forwarding(dut: Any) -> None:
+    """Compare warm DDR hits at capture and after a probe, then forward over the hit."""
+    interface, _ = await setup(dut)
+    addr = 0x80005000
+    old, fresh = 0x1122334455667788, 0xFEDCBA9876543210
+    for tag, key, enable in ((1, 1, True), (2, 1, True), (3, 1, False), (4, 0, True)):
+        live_stores(dut, key, enable=enable)
+        interface.drive_alloc(tag, size=MEM_SIZE_DOUBLE)
+        await interface.step()
+        interface.clear_alloc()
+        await deliver_address(interface, tag, addr)
+        skip = tag in (1, 2)
+        check_capture(dut, tag, skip)
+        assert bool(dut.o_sq_check_valid.value) != skip
+        assert bool(dut.o_l0_hit.value) == (tag == 2)
+        request = interface.read_mem_request()
+        assert request["en"] == (tag == 1)
+        if tag == 1:
+            assert request["addr"] == addr
+            await interface.step()
+            interface.drive_mem_response(old, cached=True, slot=request["id"])
+            await interface.step()
+            interface.clear_mem_response()
+        elif not skip:
+            await interface.step()
+            interface.drive_sq_all_older_known()
+            interface.drive_sq_forward(match=tag == 4, can_forward=tag == 4, data=fresh)
+            await Timer(1, unit="ns")
+            assert bool(dut.o_l0_hit.value) == (tag == 3)
+            assert bool(dut.sq_do_forward.value) == (tag == 4)
+            assert not interface.read_mem_request()["en"]
+        result = await wait_for_fu_complete(interface)
+        assert result.valid and result.tag == tag and not result.exception
+        assert result.value == (fresh if tag == 4 else old)
+        await accept_fu_complete(interface)
+        interface.drive_sq_all_older_known(False)
+        interface.clear_sq_forward()
+
+
+@cocotb.test()
+async def cached_exclusion_respects_holds_and_flush(dut: Any) -> None:
+    """Hold a disjoint load through commit and a coherence cut, then squash it."""
+    interface, _ = await setup(dut)
+    live_stores(dut, 1)
+    interface.drive_alloc(3, size=MEM_SIZE_DOUBLE)
+    await interface.step()
+    interface.clear_alloc()
+    await deliver_address(interface, 3, 0x80005000)
+    check_capture(dut, 3, True)
+    dut.i_sq_commit_pending.value = 1
+    await Timer(1, unit="ns")
+    assert not interface.read_mem_request()["en"]
+    await interface.step()
+    dut.i_sq_commit_pending.value = 0
+    dut.i_coherent_cut_hold.value = 1
+    await Timer(1, unit="ns")
+    assert not interface.read_mem_request()["en"]
+    await interface.step()
+    dut.i_coherent_cut_hold.value = 0
+    interface.drive_partial_flush(2)
+    await Timer(1, unit="ns")
+    assert not interface.read_mem_request()["en"]
+    await interface.step()
+    interface.clear_partial_flush()
+    assert not dut.sq_check_pending.value
+    live_stores(dut, 0)
+    interface.drive_alloc(3, size=MEM_SIZE_DOUBLE)
+    await interface.step()
+    interface.clear_alloc()
+    await deliver_address(interface, 3, 0x80005000)
+    check_capture(dut, 3, False)
+    assert dut.o_sq_check_valid.value
+    assert not interface.read_mem_request()["en"]
+
+
+@cocotb.test()
 async def exclusion_vetoes(dut: Any) -> None:
     """Reject misaligned or ineligible loads even with a disjoint key."""
     interface, _ = await setup(dut)
@@ -408,15 +484,22 @@ async def exclusion_vetoes(dut: Any) -> None:
         ("fault", 0x5004),
         ("debug", 0x17C04),
         ("device", 0x40000004),
-        ("ddr", 0x80000004),
-        ("ddr_ld", 0x80005000),
+        ("fp", 0x80005004),
+        ("lr", 0x80005004),
+        ("amo", 0x80005004),
+        ("fault", 0x80005004),
+        ("nc", 0xC0005004),
+        ("io", 0x5004),
+        ("alias_without_pbmt", 0xC0005004),
+        ("cross_dword", 0x80005006),
+        ("cross_page", 0x80005FFE),
     ):
         await interface.reset_dut()
         interface.drive_rob_head_tag(3)
         live_stores(dut, 2)
         interface.drive_alloc(
             3,
-            size=MEM_SIZE_DOUBLE if kind == "ddr_ld" else MEM_SIZE_WORD,
+            size=MEM_SIZE_WORD,
             is_fp=kind == "fp",
             is_lr=kind == "lr",
             is_amo=kind == "amo",
@@ -424,11 +507,12 @@ async def exclusion_vetoes(dut: Any) -> None:
         )
         await interface.step()
         interface.clear_alloc()
+        dut.i_addr_update_pbmt_io.value = int(kind == "io")
         await deliver_address(
             interface,
             3,
             address,
-            mmio=kind == "mmio",
+            mmio=kind in ("mmio", "io", "nc"),
             fault=2 if kind == "fault" else 0,
         )
         check_capture(dut, 3, False)
@@ -443,7 +527,7 @@ async def conservative_beat_probe(dut: Any) -> None:
         ((0,), True, True, 0x5200),  # equal six-bit key
         ((1, 16), True, True, 0x5000),  # different stores match each key group
         ((2,), False, True, 0x5000),  # unknown or multi-beat store
-        ((2,), True, False, 0x5000),  # buffer or translation
+        ((2,), True, False, 0x5000),  # write buffer
     ):
         for size in (MEM_SIZE_BYTE, MEM_SIZE_HALF, MEM_SIZE_WORD, MEM_SIZE_DOUBLE):
             await interface.reset_dut()

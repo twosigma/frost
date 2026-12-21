@@ -25,10 +25,10 @@ module nic_diag_formal #(
     input logic              i_free_rst,
     input logic              i_free_soft_rst,
     input logic              i_free_restart,
-    input logic              i_use_live_totals,
+    input logic              i_free_use_live_totals,
     input logic [ 1:0]       i_pause_ctrl,
-    input logic [ 4:0]       i_pause_high_water,
-    input logic [ 4:0]       i_pause_low_water,
+    input logic [ 4:0]       i_free_pause_high_water,
+    input logic [ 4:0]       i_free_pause_low_water,
     input logic [15:0]       i_pause_interval,
     input logic              s_axis_tx_tvalid,
     input logic [63:0]       s_axis_tx_tdata,
@@ -47,27 +47,40 @@ module nic_diag_formal #(
     input logic [63:0]       i_free_rx_wire_data,
     input logic [ 7:0]       i_free_rx_wire_ctrl,
     input logic              i_free_rx_wire_valid,
-    input logic [ 5:0]       i_common_events,
-    input logic [ 5:0]       i_gmii_events,
-    input logic [ 4:0]       i_pcs_events,
-    input logic              i_desc_starved,
+    input logic [ 5:0]       i_free_common_events,
+    input logic [ 5:0]       i_free_gmii_events,
+    input logic [ 4:0]       i_free_pcs_events,
+    input logic              i_free_desc_starved,
     input logic [20:0][63:0] i_mac_totals,
-    input logic [11:0]       i_offset,
-    input logic [32:0]       i_phy_sample
+    input logic [11:0]       i_free_offset,
+    input logic [32:0]       i_free_phy_sample
 );
   // The safety proof uses the free inputs. For the diagnostic covers,
-  // start both MAC clocks after the core restarts, then send a complete
+  // drive all clocks in phase through restart, then send a complete
   // multicast PAUSE frame (one quantum, including its FCS) after release.
   logic phase_q = 1'b0;
-  logic [5:0] cycle_q = '0;
+  logic [7:0] cycle_q = '0;
   always_ff @(posedge gclk) begin
     phase_q <= !phase_q;
     if (phase_q) cycle_q <= cycle_q + 1'b1;
   end
-  wire mac_clk = cycle_q >= 6 && phase_q;
+  // Give reachability a concrete stimulus. Toggle two PHY samples, read
+  // both PHY slots and inject a descriptor-starved overflow after READY.
+  // Safety keeps every input free.
+  wire i_use_live_totals = COVER_MODE ? 1'b1 : i_free_use_live_totals;
+  wire [5:0] i_common_events = COVER_MODE ? 6'(cycle_q == 62) : i_free_common_events;
+  wire [5:0] i_gmii_events = COVER_MODE ? '0 : i_free_gmii_events;
+  wire [4:0] i_pcs_events = COVER_MODE ? '0 : i_free_pcs_events;
+  wire i_desc_starved = COVER_MODE ? 1'b1 : i_free_desc_starved;
+  wire [32:0] sample = {cycle_q >= 10 && cycle_q < 18, 32'h12345678};
+  wire [11:0] slot = cycle_q == 11 ? 12'h190 : cycle_q == 24 ? 12'h198 : 12'h0d0;
+  wire [32:0] i_phy_sample = COVER_MODE ? sample : i_free_phy_sample;
+  wire [11:0] i_offset = COVER_MODE ? slot : i_free_offset;
+  wire [4:0] i_pause_high_water = COVER_MODE ? '0 : i_free_pause_high_water;
+  wire [4:0] i_pause_low_water = COVER_MODE ? '0 : i_free_pause_low_water;
   wire i_clk = COVER_MODE ? phase_q : i_free_clk;
-  wire i_rx_clk = COVER_MODE ? mac_clk : i_free_rx_clk;
-  wire i_tx_clk = COVER_MODE ? mac_clk : i_free_tx_clk;
+  wire i_rx_clk = COVER_MODE ? phase_q : i_free_rx_clk;
+  wire i_tx_clk = COVER_MODE ? phase_q : i_free_tx_clk;
   wire i_rst = COVER_MODE ? cycle_q < 4 : i_free_rst;
   wire i_restart = COVER_MODE ? cycle_q == 5 : i_free_restart;
   wire i_soft_rst = COVER_MODE ? cycle_q >= 5 && cycle_q < 9 : i_free_soft_rst;
@@ -75,18 +88,18 @@ module nic_diag_formal #(
   logic [71:0] word;
   always_comb begin
     case (cycle_q)
-      36: word = 72'h01_d555_5555_5555_55fb;
-      37: word = 72'h00_0002_0100_00c2_8001;
-      38: word = 72'h00_0100_0888_0100_0000;
-      39: word = 72'h00_0000_0000_0000_0100;
-      44: word = 72'h00_c1ae_e1a2_0000_0000;
-      45: word = 72'hff_0707_0707_0707_07fd;
+      148: word = 72'h01_d555_5555_5555_55fb;
+      149: word = 72'h00_0002_0100_00c2_8001;
+      150: word = 72'h00_0100_0888_0100_0000;
+      151: word = 72'h00_0000_0000_0000_0100;
+      156: word = 72'h00_c1ae_e1a2_0000_0000;
+      157: word = 72'hff_0707_0707_0707_07fd;
       default: word = '0;
     endcase
   end
   wire [63:0] i_rx_wire_data = COVER_MODE ? word[63:0] : i_free_rx_wire_data;
   wire [7:0] i_rx_wire_ctrl = COVER_MODE ? word[71:64] : i_free_rx_wire_ctrl;
-  wire i_rx_wire_valid = COVER_MODE ? cycle_q >= 36 && cycle_q <= 45 : i_free_rx_wire_valid;
+  wire i_rx_wire_valid = COVER_MODE ? cycle_q >= 148 && cycle_q <= 157 : i_free_rx_wire_valid;
 
   logic clear;
   assign clear = i_rst || i_soft_rst;
@@ -118,7 +131,8 @@ module nic_diag_formal #(
     end
   end
   always_comb begin
-    if (!reset_history_q[3]) assume (i_rst);
+    // The cover driver already supplies these four reset edges.
+    if (!COVER_MODE && !reset_history_q[3]) assume (i_rst);
     assert ((reset_history_q[3:1] & ~reset_history_q[2:0]) == '0);
   end
 
@@ -139,34 +153,36 @@ module nic_diag_formal #(
         .i_soft_rst(i_soft_rst),
         .i_restart(i_restart),
         .i_station_mac('0),
-        .i_pause_ctrl(i_pause_ctrl),
+        .i_pause_ctrl(COVER_MODE ? 2'b01 : i_pause_ctrl),
         .i_pause_high_water(i_pause_high_water),
         .i_pause_low_water(i_pause_low_water),
-        .i_pause_interval(i_pause_interval),
-        .i_rx_fifo_limit('0),
-        .i_rx_fifo_limit_wr(1'b0),
+        .i_pause_interval(COVER_MODE ? 16'd4 : i_pause_interval),
+        .i_rx_fifo_limit(5'd16),
+        .i_rx_fifo_limit_wr(COVER_MODE && cycle_q == 110),
         .i_rx_desc_starved(i_desc_starved),
         .o_totals(totals),
-        .s_axis_tx_tvalid(s_axis_tx_tvalid),
-        .s_axis_tx_tdata(s_axis_tx_tdata),
-        .s_axis_tx_tkeep(s_axis_tx_tkeep),
-        .s_axis_tx_tlast(s_axis_tx_tlast),
-        .s_axis_tx_tuser(s_axis_tx_tuser),
+        .s_axis_tx_tvalid(COVER_MODE ? 1'b0 : s_axis_tx_tvalid),
+        .s_axis_tx_tdata(COVER_MODE ? '0 : s_axis_tx_tdata),
+        .s_axis_tx_tkeep(COVER_MODE ? '0 : s_axis_tx_tkeep),
+        .s_axis_tx_tlast(COVER_MODE ? '0 : s_axis_tx_tlast),
+        .s_axis_tx_tuser(COVER_MODE ? '0 : s_axis_tx_tuser),
         .i_tx_csum('0),
         .m_axis_rx_tready(1'b0),
         .i_tx_clk(i_tx_clk),
         .i_rx_clk(i_rx_clk),
         .i_tx_clk_ok(1'b1),
         .i_rx_clk_ok(1'b1),
-        .i_mac_tx_tready(i_mac_tx_tready),
-        .i_tx_tick(i_tx_tick),
-        .i_tx_busy(i_tx_busy),
-        .i_tx_no_prefetch(i_tx_no_prefetch),
-        .i_mac_rx_tvalid(i_mac_rx_tvalid),
-        .i_mac_rx_tdata(i_mac_rx_tdata),
-        .i_mac_rx_tkeep(i_mac_rx_tkeep),
-        .i_mac_rx_tlast(i_mac_rx_tlast),
-        .i_mac_rx_tag(i_mac_rx_tag),
+        .o_rx_down_tx(),
+        .o_rx_progress_tx(),
+        .i_mac_tx_tready(COVER_MODE ? 1'b1 : i_mac_tx_tready),
+        .i_tx_tick(COVER_MODE ? 1'b1 : i_tx_tick),
+        .i_tx_busy(COVER_MODE ? 1'b0 : i_tx_busy),
+        .i_tx_no_prefetch(COVER_MODE ? 1'b0 : i_tx_no_prefetch),
+        .i_mac_rx_tvalid(COVER_MODE ? 1'b0 : i_mac_rx_tvalid),
+        .i_mac_rx_tdata(COVER_MODE ? '0 : i_mac_rx_tdata),
+        .i_mac_rx_tkeep(COVER_MODE ? '0 : i_mac_rx_tkeep),
+        .i_mac_rx_tlast(COVER_MODE ? '0 : i_mac_rx_tlast),
+        .i_mac_rx_tag(COVER_MODE ? '0 : i_mac_rx_tag),
         .i_rx_wire_data(i_rx_wire_data),
         .i_rx_wire_ctrl(i_rx_wire_ctrl),
         .i_rx_wire_valid(i_rx_wire_valid),
@@ -281,9 +297,15 @@ module nic_diag_formal #(
              (totals[0] != 64'd0) && (totals[15] != 64'd0) && (i_offset == 12'h0d0) &&
              (rd == totals[0]));
     end
+    // Restrict the witnesses to this frame, excluding arbitrary power-on
+    // values or backend traffic before the scheduled start.
     always_comb begin : c_pause_events_live
-      cover (reset_history_q[3] && !clear && (u_mac.o_ready == 2'b11) &&
+      cover (phase_q && cycle_q >= 158 && reset_history_q[3] && !clear &&
+             (u_mac.o_ready == 2'b11) &&
              (u_mac.pause_rx_ev || u_mac.tx_pause_ev || u_mac.tx_paused));
+      cover (phase_q && cycle_q >= 163 && reset_history_q[3] && !clear && u_mac.consume &&
+             u_mac.u_pause_tx.i_rx_en && u_mac.u_pause_tx.i_pause_ev &&
+             u_mac.u_pause_tx.i_pause_interval == 1);
     end
 
     if (Gmii) begin : g_phy_present

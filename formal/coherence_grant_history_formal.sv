@@ -1181,6 +1181,7 @@ coherence_cluster_test_harness #(
       // hold a home fill until the head store completes, so the home needs
       // 1 + coherence_pkg::borrowed_store_limit(8) = 4 fills.
       .HOME_FILLS(4),
+      .HOME_NUM_WB(2),
       .HOME_PREFETCH_SLOTS(0),
       .HART_COMPLETION_RESERVE(1'b0),
       .L1D_STREAM_PREFETCH(1),

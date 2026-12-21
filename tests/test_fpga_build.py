@@ -1866,33 +1866,134 @@ def test_cpu_clock_divider_reaches_synthesis_and_the_block_design() -> None:
     assert ".CLK_FREQ_HZ(CpuClkHz)," in top
 
 
+# Model the interface properties set by the board scripts. Propagation to
+# the SmartConnect input happens only when the design is validated.
+_DDR_BD_STUBS = r"""
+foreach cmd {create_bd_design create_bd_cell create_bd_intf_port create_bd_port
+             get_bd_ports get_bd_pins get_bd_intf_ports get_bd_intf_pins
+             get_bd_addr_segs get_bd_addr_spaces assign_bd_address exclude_bd_addr_seg
+             connect_bd_intf_net connect_bd_net save_bd_design} {
+    proc $cmd {args} {return [lindex $args end]}
+}
+proc set_property {key value obj} {
+    if {$key eq "-dict"} {
+        foreach {prop val} $value {set ::config($obj,$prop) $val}
+    } else {
+        set ::config($obj,$key) $value
+    }
+}
+proc validate_bd_design {} {
+    foreach key [array names ::config S00_AXI,*] {
+        set ::config(ddr_smc/$key) $::config($key)
+    }
+    set ::validated 1
+}
+proc get_property {prop obj} {return $::config($obj,$prop)}
+"""
+
+
+@pytest.mark.parametrize("board", ("x3", "vcu118"))
+def test_ddr_s00_concurrency(tmp_path: Path, board: str) -> None:
+    """Reject missing, ambiguous or changed CPU interface settings before save."""
+    harness = tmp_path / "ddr_s00.tcl"
+    harness.write_text(
+        _DDR_BD_STUBS
+        + r"""
+lassign $argv board target key value
+source fpga/build/${board}_ddr_bd.tcl
+proc connect_bd_intf_net {a b} {puts "NET $a $b"}
+proc connect_bd_net {args} {puts "WIRE $args"}
+proc lookup {kind obj} {
+    if {[info exists ::validated]} {
+        puts "LOOKUP $kind $obj"
+        if {$obj eq $::target && $::key eq "lookup"} {return $::value}
+    }
+    return $obj
+}
+proc get_bd_intf_ports {args} {return [lookup port [lindex $args end]]}
+proc get_bd_intf_pins {args} {return [lookup pin [lindex $args end]]}
+proc get_property {prop obj} {
+    if {![info exists ::validated]} {error "premature property check"}
+    if {$obj eq $::target && $prop eq $::key} {
+        if {$::value eq "absent"} {error "unknown property"}
+        return $::value
+    }
+    puts "READ $obj $prop $::config($obj,$prop)"
+    return $::config($obj,$prop)
+}
+proc save_bd_design {} {puts "SAVE"}
+create_${board}_ddr_bd
+foreach key [array names config] {puts "SET $key $config($key)"}
+"""
+    )
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["tclsh", str(harness), board, *args],
+            cwd=REPO_ROOT,
+            env={**os.environ, "FROST_CPU_CLK_DIV": "1", "FROST_VECTOR": "0"},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    result = run()
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    before_save = lines[: lines.index("SAVE")]
+    assert "NET S00_AXI ddr_smc/S00_AXI" in lines
+    assert "NET ddr_smc/M00_AXI ddr4_0/C0_DDR4_S_AXI" in lines
+    assert "WIRE cpu_clk ddr_smc/aclk" in lines
+    assert "WIRE ddr4_0/c0_ddr4_ui_clk ddr_smc/aclk1" in lines
+    assert "NET jtag_axi_ddr/M_AXI ddr_smc/S01_AXI" in lines
+    if board == "x3":
+        assert "NET ECC_AXI ddr_smc/S02_AXI" in lines
+    for key, value in (
+        ("PROTOCOL", "AXI4"),
+        ("DATA_WIDTH", 512),
+        ("ID_WIDTH", 5),
+        ("MAX_BURST_LENGTH", 1),
+    ):
+        assert f"SET S00_AXI,CONFIG.{key} {value}" in lines
+    assert "SET ddr4_0,CONFIG.C0.DDR4_AxiIDWidth 5" in lines
+    assert "SET ddr4_0,CONFIG.C0.DDR4_AxiDataWidth 512" in lines
+    for line in lines:
+        if re.match(r"SET \S+,CONFIG\.NUM_(READ|WRITE)_(OUTSTANDING|THREADS) ", line):
+            assert line.startswith(("SET S00_AXI,", "SET ddr_smc/S00_AXI,"))
+
+    for kind, obj in (("port", "S00_AXI"), ("pin", "ddr_smc/S00_AXI")):
+        assert f"LOOKUP {kind} {obj}" in before_save
+        for invalid in ("", "one two"):
+            failure = run(obj, "lookup", invalid)
+            assert failure.returncode != 0 and obj in failure.stderr
+            assert "SAVE" not in failure.stdout
+        for direction, expected in (("READ", 16), ("WRITE", 8)):
+            for field in ("OUTSTANDING", "THREADS"):
+                prop = f"CONFIG.NUM_{direction}_{field}"
+                assert f"READ {obj} {prop} {expected}" in before_save
+                for invalid in ("absent", "", "2", "auto"):
+                    failure = run(obj, prop, invalid)
+                    assert failure.returncode != 0 and "SAVE" not in failure.stdout
+                    assert prop in failure.stderr and obj in failure.stderr
+
+
 def test_x3_ddr_ui_reset_wiring(tmp_path: Path) -> None:
     """Trace the reset of the controller's AXI ports out to the board wrapper."""
     harness = tmp_path / "ddr_reset.tcl"
     harness.write_text(
-        """
+        _DDR_BD_STUBS
+        + """
 source fpga/build/x3_ddr_bd.tcl
-foreach cmd {create_bd_design create_bd_cell create_bd_intf_port
-             get_bd_intf_ports get_bd_intf_pins connect_bd_intf_net get_bd_pins
-             get_bd_addr_segs get_bd_addr_spaces assign_bd_address exclude_bd_addr_seg
-             validate_bd_design save_bd_design} {
-    proc $cmd {args} {return [lindex $args end]}
-}
 proc create_bd_port {args} {
     set name [lindex $args end]
     set ::ports($name) $args
     return $name
 }
-proc set_property {args} {
-    if {[lindex $args 0] eq "CONFIG.POLARITY"} {
-        set ::polarity([lindex $args end]) [lindex $args 1]
-    }
-}
 proc get_bd_ports {name} {return [lindex $::ports($name) end]}
 proc connect_bd_net {args} {puts $args}
 create_x3_ddr_bd
 if {[lsearch -exact $ports(ui_reset) O] < 0} {error "ui_reset must be an output"}
-if {$polarity(ui_reset) ne "ACTIVE_HIGH"} {error "ui_reset must be active high"}
+if {$config(ui_reset,CONFIG.POLARITY) ne "ACTIVE_HIGH"} {error "ui_reset must be active high"}
 """
     )
     result = subprocess.run(
@@ -3529,7 +3630,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "668141e5d27baa007bbac4b81de56cedc681a41d31525813c1cdb848cac0313f"
+        == "5c81fb5de68fd2d52a89cf21787dfc8654c6a55f0ad1a8777e52f8ac9017baf8"
     )
     assert (
         hashlib.sha256(
@@ -6971,7 +7072,9 @@ def test_vcu118_ddr_clock_and_capacity_contract(
 ) -> None:
     """Execute the BD script and compare its clocks and aperture with the build."""
     harness = tmp_path / "bd.tcl"
-    harness.write_text(r"""
+    harness.write_text(
+        _DDR_BD_STUBS
+        + r"""
 proc create_bd_port {args} {
     set index [lsearch -exact $args -freq_hz]
     if {$index >= 0} {puts "CLOCK [lindex $args end] [lindex $args [expr {$index+1}]]"}
@@ -6984,19 +7087,10 @@ proc assign_bd_address {args} {
         puts "CAPACITY [lindex $args [expr {$index+1}]]"
     }
 }
-proc unknown {cmd args} {
-    switch -- $cmd {
-        create_bd_design - create_bd_cell - create_bd_intf_port -
-        get_bd_ports - get_bd_pins - get_bd_intf_ports - get_bd_intf_pins -
-        get_bd_addr_spaces - get_bd_addr_segs {return [lindex $args end]}
-        set_property - connect_bd_net - connect_bd_intf_net -
-        exclude_bd_addr_seg - validate_bd_design - save_bd_design {return}
-        default {error "Unexpected command $cmd $args"}
-    }
-}
 source [lindex $argv 0]
 create_vcu118_ddr_bd
-""")
+"""
+    )
     design = REPO_ROOT / "fpga/build/vcu118_ddr_bd.tcl"
     env = {
         key: value
@@ -8137,3 +8231,318 @@ def test_timing_summary_matches_the_rounded_endpoint_decision(failing: int) -> N
     assert timing_util_summary.extract_timing_summary(report)["timing_met"] == (
         failing == 0
     )
+
+
+def _run_timing_check(
+    tmp_path: Path, model: str, case: str, expected_error: str | None
+) -> None:
+    """Run a build check with mock Vivado objects and require the intended outcome."""
+    harness = tmp_path / "timing_check.tcl"
+    harness.write_text(
+        r"""
+set case [lindex $argv 0]
+proc timing_path {pin {bound 0.0} {margin 0.125}} {
+    set id path[incr ::path_count]
+    set ::property_ENDPOINT_PIN($id) $pin
+    set ::property_REQUIREMENT($id) $bound
+    set ::property_SLACK($id) $margin
+    return $id
+}
+proc get_property {name object} {
+    if {$name eq "NAME"} {return $object}
+    return [set ::property_${name}($object)]
+}
+"""
+        + model
+    )
+    result = subprocess.run(
+        ["tclsh", str(harness), case],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if expected_error is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0, result.stdout
+        assert expected_error in result.stderr
+
+
+@pytest.mark.parametrize(
+    "case, expected_error",
+    [
+        ("valid", None),
+        ("missing_raw", "Missing raw protection on gate4"),
+        ("missing_transport", "Missing transport protection on gate4"),
+        ("extra_load", "Unapproved transitive DDR mask fanout"),
+        ("missing_min", "Incomplete DDR min paths from s1"),
+        ("missing_max", "Incomplete DDR max paths from dist1"),
+        ("tied_enable", None),
+        ("checked_enable", None),
+        ("untied_enable", "Incomplete DDR min paths from dist1"),
+        ("lone_enable", "Incomplete DDR min paths from dist1"),
+    ],
+)
+def test_ddr_isolation_tcl(
+    tmp_path: Path, case: str, expected_error: str | None
+) -> None:
+    """Check both boards with five gates split across two distribution registers.
+
+    The enable cases give one distribution register a block RAM write enable
+    whose upper bit has no setup or hold arc, as in a RAMB36E2 written one bit
+    wide. That pin may go untimed only when it shares the net of a checked pin
+    of the same cell; a pin with a check is always timed.
+    """
+    model = r"""
+source fpga/build/ddr_isolation.tcl
+proc get_cells {args} {
+    if {[lindex $args 0] eq "-of_objects"} {return [file dirname [lindex $args 1]]}
+    switch -glob -- [lindex $args end] {
+        *frost_processor/ddr_boundary* {return boundary}
+        *mask_q_reg* {return raw}
+        *release_q_reg* {return {r0 r1 r2 r3}}
+        *sample_q_reg* {return {s0 s1}}
+        *distribution_q_reg* {return {dist0 dist1}}
+        *ddr_hold_q_reg* {return {h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15}}
+        default {error "Unexpected cells $args"}
+    }
+}
+proc filter {objects condition} {
+    switch -- $condition {
+        {NAME =~ "*sample_q_reg[0]"} {return [lindex $objects 0]}
+        {NAME =~ "*sample_q_reg[1]"} {return [lindex $objects 1]}
+        {NAME !~ "*release_q_reg[0]/D"} {return [lrange $objects 1 end]}
+        default {error "Unexpected filter $condition"}
+    }
+}
+array set direct {raw/Q {s0/D lut/I} s0/Q s1/D s1/Q {dist0/D dist1/D}}
+array set net {}
+proc get_nets {args} {
+    set object [lindex $args end]
+    if {[info exists ::net($object)]} {return $::net($object)}
+    return $object
+}
+proc get_clocks {option pin} {
+    return [dict get {raw/C cpu divided_clock_by_4 div4} $pin]
+}
+proc get_ports {port} {return $port}
+proc set_false_path {args} {}
+proc get_pins {args} {
+    if {$args eq "u_clock_gen/u_mmcm/LOCKED"} {return $args}
+    set cells [lindex $args end-2]
+    switch -- [lindex $args end] {
+        {REF_PIN_NAME =~ "o_controls[*]"} {return {gate0 gate1 gate2 gate3 gate4}}
+        {DIRECTION == IN} {return $::direct($cells)}
+        {REF_PIN_NAME == CLR || REF_PIN_NAME == PRE} {return {raw/PRE r0/CLR r1/CLR r2/CLR r3/CLR}}
+        {REF_PIN_NAME == D && NAME !~ "*ddr_hold_q_reg[0]/D"} {
+            return [lmap cell [lrange $cells 1 end] {format %s/D $cell}]
+        }
+        default {
+            if {![regexp {^REF_PIN_NAME == (D|Q|C|CLR)$} [lindex $args end] -> pin]} {
+                error "Unexpected pins $args"
+            }
+            return [lmap cell $cells {format %s/%s $cell $pin}]
+        }
+    }
+}
+
+array set drivers {
+    gate0 {raw dist0} gate1 {raw dist0} gate2 {raw dist0}
+    gate3 {raw dist1} gate4 {raw dist1}
+}
+if {$case eq "missing_raw"} {set drivers(gate4) dist1}
+if {$case eq "missing_transport"} {set drivers(gate4) raw}
+proc all_fanin {args} {
+    if {"-to" in $args || "-flat" ni $args || "-startpoints_only" ni $args} {
+        error "Invalid all_fanin arguments $args"
+    }
+    set cells $::drivers([lindex $args end])
+    if {"-only_cells" in $args} {return $cells}
+    return [lmap cell $cells {format %s/C $cell}]
+}
+array set leaves {
+    gate0 a/D gate1 b/D gate2 c/D gate3 d/D gate4 e/D
+    raw/Q {s0/D a/D b/D c/D d/D e/D}
+    dist0/Q {a/D b/D c/D} dist1/Q {d/D e/D}
+}
+if {$case eq "extra_load"} {lappend leaves(raw/Q) extra/D}
+array set unchecked {}
+set enables {d/D e/D}
+if {[string match *_enable $case]} {
+    if {$case ne "lone_enable"} {lappend leaves(dist1/Q) {ram/WEA[0]}}
+    lappend leaves(dist1/Q) {ram/WEA[1]}
+    set net(ram/WEA\[0\]) we
+    set net(ram/WEA\[1\]) [expr {$case eq "untied_enable" ? "other" : "we"}]
+    if {$case ne "checked_enable"} {set unchecked(ram/WEA\[1\]) 1}
+    set enables $leaves(dist1/Q)
+    if {$case eq "tied_enable"} {set enables {d/D e/D {ram/WEA[0]}}}
+}
+# One object stands for the arc collection; its TYPE is the list of types.
+proc get_timing_arcs {args} {
+    if {[lindex $args end-1] ne "-to"} {error "Invalid get_timing_arcs arguments $args"}
+    set pin [lindex $args end]
+    set arcs arcs[incr ::arc_count]
+    set ::property_TYPE($arcs) [expr {
+        [info exists ::unchecked($pin)] ? "wire wire" : "wire setup hold"}]
+    return $arcs
+}
+proc all_fanout {args} {
+    if {"-from" in $args || "-flat" ni $args || "-endpoints_only" ni $args} {
+        error "Invalid all_fanout arguments $args"
+    }
+    return $::leaves([lindex $args end])
+}
+proc get_timing_paths {args} {
+    set options [lsearch -all -inline -not -exact $args -quiet]
+    set from [dict get $options -from]
+    set sinks [dict get $options -to]
+    set delay [dict get $options -delay_type]
+    if {[string match */Q $from]} {error "Invalid timing startpoint $from"}
+    set source [regsub {/C$} $from ""]
+    if {$source ni {raw s0 s1 dist0 dist1 cpu div4}} {error "Unexpected launch $source"}
+    set ::checked($source,$delay) [lsort $sinks]
+    # A pin without a setup or hold arc never ends a path.
+    set sinks [lmap pin $sinks {expr {[info exists ::unchecked($pin)] ? [continue] : $pin}}]
+    if {($::case eq "missing_min" && $source eq "s1" && $delay eq "min") ||
+        ($::case eq "missing_max" && $source eq "dist1" && $delay eq "max")} {
+        set sinks [lrange $sinks 1 end]
+    }
+    return [lmap pin $sinks {timing_path $pin}]
+}
+foreach board {x3 vcu118} {
+    foreach stage {link opt final} {
+        array unset checked
+        frost_ddr::check $board $stage
+        foreach {source sinks} [list \
+            raw s0/D s0 s1/D s1 {dist0/D dist1/D} dist0 {a/D b/D c/D} dist1 $enables
+        ] {
+            foreach delay {min max} {
+                if {$checked($source,$delay) ne $sinks} {error "Wrong $source $delay endpoints"}
+            }
+        }
+    }
+}
+"""
+    _run_timing_check(tmp_path, model, case, expected_error)
+
+
+@pytest.mark.parametrize("board", ["x3", "vcu118"])
+def test_nic_recovery_launch_groups(board: str) -> None:
+    """Match the board selectors to the linked first-stage inventories."""
+    checks = (REPO_ROOT / "fpga/build/nic_recovery.tcl").read_text()
+    table = checks.split("variable controls {", 1)[1].split("}", 1)[0].split()
+    items = list(zip(*[iter(table)] * 3, strict=True))
+    widths = {name: int(width) for _, name, width in items}
+    assert len(widths) == len(items) and sum(widths.values()) == 18
+    xdc = (REPO_ROOT / f"boards/{board}/constr/{board}.xdc").read_text()
+    assert "u_rx_rst_to_tx" not in xdc and "u_tx_rst_to_rx" not in xdc
+    for group in ["nic", "gmii"] if board == "vcu118" else ["nic"]:
+        limits = (
+            {"core": 9, "tx": 5, "rx": 4} if group == "nic" else {"core": 9, "pcs": 7}
+        )
+        for launch, count in limits.items():
+            clock = ("nic_" if board == "x3" or launch in ("tx", "rx") else "") + launch
+            marker = f"set_max_delay -datapath_only 3.0 -from ${clock}_clk -to [filter ${group}_levels {{"
+            assert xdc.count(marker) == 1
+            selectors = xdc.split(marker)[1].split("}]")[0]
+            paths = re.findall(r'NAME =~ "\*/u_cdc/u_recovery/([\w/]+)/\*"', selectors)
+            expected = [
+                name
+                for source, name, _ in items
+                if source == launch
+                or (
+                    launch == "pcs"
+                    and source != "core"
+                    and not name.startswith("u_watch_rx_tx/")
+                )
+            ]
+            assert sorted(paths) == sorted(expected)
+            assert sum(widths[name] for name in paths) == count
+    if board == "x3":
+        linked = (REPO_ROOT / "boards/x3/constr/x3_cdc.tcl").read_text()
+        first = 2 * (10 + 6 + 14) + 10 * 8 + 43 + sum(widths.values()) + 2
+        timed = first - 2 + 44 + 48 + 64 + 16
+        assert f'"NIC first stages" $stages {first}' in linked
+        assert f'"timed NIC first stages and mailbox bits" $paths {timed}' in linked
+
+
+@pytest.mark.parametrize(
+    "case, expected_error",
+    [
+        ("valid", None),
+        ("cdc_bound", "NIC recovery max requirement"),
+        ("wrong_hold", "NIC recovery min requirement"),
+        ("early", "NIC recovery invalid min margin"),
+        ("late", "NIC recovery invalid max margin"),
+        ("untimed", "NIC recovery invalid max margin"),
+        ("infinite", "NIC recovery invalid min margin"),
+        ("duplicate", "NIC recovery min launch mismatch"),
+    ],
+)
+def test_nic_recovery_gmii_paths(
+    tmp_path: Path, case: str, expected_error: str | None
+) -> None:
+    """Require resolved pins and ordinary local setup and hold for both GMII paths."""
+    model = r"""
+source fpga/build/nic_recovery.tcl
+array set property_PERIOD {core 6.154 TXUSRCLK2 6.206 RXUSRCLK2 6.206 pcs 8.0}
+set stages {u_eth1g/u_boot_reset/chain_q_reg[0]/PRE u_eth1g/u_boot_reset/chain_q_reg[1]/PRE}
+foreach mac {nic_mac nic_1g_mac} {
+    foreach {source instance width} $frost_nic::controls {
+        for {set i 0} {$i < $width} {incr i} {
+            lappend stages [format {%s/u_cdc/u_recovery/%s/stage_q_reg[0][%d]/D} $mac $instance $i]
+        }
+    }
+}
+foreach {instance bit} {startup_request 0 startup_reply 0 fault_sync 0 fault_sync 1} {
+    lappend stages [format {nic_mac/u_mac/u_recovery/%s/stage_q_reg[0][%d]/D} $instance $bit]
+}
+proc filter {pins condition} {
+    regexp {NAME =~ "([^"]+)"} $condition -> pattern
+    return [lsearch -all -inline -glob $pins [string map {{[} {\[} {]} {\]}} $pattern]]
+}
+proc get_cells {args} {return channel}
+proc get_clocks {option pin} {return $pin}
+proc get_pins {args} {
+    switch -glob -- [lindex $args 0] {
+        -hierarchical {return [filter $::stages [lindex $args end]]}
+        -of_objects {return [lindex [lindex $args end] end]}
+        u_clock_gen/* {return core}
+        u_eth1g/* {return pcs}
+        default {return [list collection [lindex $args 0]]}
+    }
+}
+proc get_timing_paths {args} {
+    lassign [dict get $args -to] tag pins
+    if {$tag ne "collection"} {error "Expected a pin collection"}
+    set delay [dict get $args -delay_type]
+    set paths {}
+    foreach pin $pins {
+        set bound 3.0
+        set margin [expr {$::stage eq "final" ? 0.0 : -0.125}]
+        if {[string match nic_1g_mac/*/u_watch_rx_tx/* $pin]} {
+            if {[dict get $args -from] ne "pcs"} {error "Wrong GMII launch clock"}
+            incr ::local($delay)
+            set bound [expr {$delay eq "min" ? 0.0 : 8.0}]
+            if {$::stage eq "final" && [string match */u_echo/* $pin]} {
+                switch -- "$::case/$delay" {
+                    cdc_bound/max - wrong_hold/min {set bound 3.0}
+                    early/min - late/max {set margin -0.125}
+                    untimed/max {set margin ""}
+                    infinite/min {set margin Inf}
+                    duplicate/min {set pin [lindex $pins 0]}
+                }
+            }
+        }
+        lappend paths [timing_path $pin $bound $margin]
+    }
+    return $paths
+}
+foreach stage {link opt final} {
+    array set local {min 0 max 0}
+    frost_nic::check vcu118 $stage
+    if {$local(min) != 2 || $local(max) != 2} {error "Incomplete local GMII checks"}
+}
+"""
+    _run_timing_check(tmp_path, model, case, expected_error)

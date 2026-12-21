@@ -284,7 +284,16 @@ def check_lock(root, lock):
             )
         for module in allowed.keys() - records.keys():
             require(
-                module in ("cdc_reset_hold", "coherence_l1d_page_filter"),
+                module
+                in (
+                    "cdc_reset_hold",
+                    "coherence_l1d_page_filter",
+                    "ddr_axi_isolation",
+                    "eth10g_clock_watch",
+                    "eth10g_rx_recovery",
+                    "nic_pause_endpoint",
+                    "nic_pause_recovery",
+                ),
                 f"missing interface {module}",
             )
     return f, modules, records
@@ -424,7 +433,7 @@ def ports(c, f, text):
     return result
 
 
-def associations(c, modules, text):
+def associations(c, f, modules, text):
     """Compare ordered direct associations against actual production declarations."""
     result = {}
     for module, params, inst, pins in re.findall(
@@ -462,7 +471,8 @@ def associations(c, modules, text):
         )
     require(
         sum(len(v["ports"]) for v in result.values())
-        == (0, 122, 192, 92, 88, 339, 99, 201)[c.h],
+        == (0, 122, 192, 92, 88, 339, 99, 201)[c.h]
+        + (2 if f.has_keys and c.h in (2, 5) else 0),
         "direct ports",
     )
     return result
@@ -479,7 +489,7 @@ def render(c, f, modules):
     return (
         text,
         ports(c, f, selected),
-        associations(c, modules, selected),
+        associations(c, f, modules, selected),
         defines,
         params,
     )

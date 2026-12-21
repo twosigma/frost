@@ -427,6 +427,8 @@ set work_directory [pwd]
 set script_directory [file dirname [file normalize [info script]]]
 set project_root_directory [file dirname $script_directory/../../../]
 set board_specific_directory [file join $project_root_directory boards/$board_name]
+source [file join $script_directory ddr_isolation.tcl]
+source [file join $script_directory nic_recovery.tcl]
 set rtl_file_list [file join $board_specific_directory ${board_name}_frost.f]
 set constraints_file [file join $board_specific_directory constr/${board_name}.xdc]
 set vector_constraints_file [file join $board_specific_directory constr/${board_name}_vector.xdc]
@@ -681,6 +683,10 @@ if {$step eq "synth"} {
     if {$board_name eq "x3"} {
         source [file join $board_specific_directory constr/cpu_clock_boundary.tcl]
     }
+    if {$board_name in {x3 vcu118}} {
+        frost_ddr::check $board_name link
+        frost_nic::check $board_name link
+    }
 
     if {[getenv_default FROST_DEBUG_ILA 0] eq "1"} {
         frost_insert_fetch_ila main_clock [getenv_default FROST_DEBUG_ILA_DEPTH 4096]
@@ -718,6 +724,10 @@ if {$step eq "synth"} {
     }
 
     opt_design -directive $directive
+    if {$board_name in {x3 vcu118}} {
+        frost_ddr::check $board_name opt
+        frost_nic::check $board_name opt
+    }
 
     # Save after the timing report, which brings the derived clocks up to
     # date. Reopening a checkpoint saved without them, Vivado applies
@@ -1302,6 +1312,10 @@ if {$step eq "synth"} {
     frost_x3_local_placement::recover_unfixed_ports $checkpoint_path
 
     # Final reports
+    if {$board_name in {x3 vcu118}} {
+        frost_ddr::check $board_name final
+        frost_nic::check $board_name final
+    }
     report_timing_summary -file $work_directory/final_timing.rpt
     report_utilization -file $work_directory/final_util.rpt
     report_high_fanout_nets -timing -load_types -max_nets 50 -file $work_directory/final_high_fanout.rpt
