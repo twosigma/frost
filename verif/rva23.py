@@ -48,7 +48,10 @@ PROFILE_INVENTORY = {
 }
 # Ordered programs that run supervisor probes. They share the userspace trial
 # log but are registered under system_companions, with the checker module name.
-SYSTEM_PROGRAMS = {"parcel_publish_16_32": "rva23_publish"}
+SYSTEM_PROGRAMS = {
+    "parcel_publish_16_32": "rva23_publish",
+    "rva23_dma_progress": "rva23_dma_progress",
+}
 # Primary owner of each mandatory supervisor requirement. Together the rows
 # partition the 16 names left after the excluded hypervisor row Sha.
 S_ITEM_OWNERS = {

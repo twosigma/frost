@@ -77,6 +77,9 @@ LOCAL_GROUPS = {
         "rva23_parcel_edges",
         "rva23_alias_device",
     ],
+    "Atomic message passing across an alias change at both ends of coherent DDR and a repaired reservation under external conflict": [
+        "rva23_atomic_edges",
+    ],
     "Full DMA delay and byte strobe sweep for L0-updating cached stores": [
         "l0_cached_store_race",
     ],
