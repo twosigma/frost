@@ -7417,7 +7417,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherence_array_nru_hit_port": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_nru_port",
         hdl_toplevel_module="coherence_array",
-        description="NRU insertion sampling across idle gaps and hit-port touches beside no-op writes",
+        description="NRU insertion sampling, last cold way promotion, the eviction bound and hit-port touches beside no-op writes",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_BYTES=512",

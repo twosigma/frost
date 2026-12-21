@@ -25,7 +25,7 @@
  * Victim selection picks the lowest eligible invalid way, else
  * the lowest eligible way with NRU bit 0, falling back to way 0 when all ways
  * are 1. A miss fill into a full set whose NRU bits are all 1 clears the
- * other ways to 0. A grant_touch_q promotion also clears the other ways
+ * other ways to 0. A grant_touch_q promotion of way 0 also clears the others
  * if their bits are all 1. A fill sets the filled way's NRU bit to 1 only on an
  * upgrade hit, when grant_touch_q promotes it (a read is attached to its
  * miss or another miss of its set is still not installed), or one time in 128
