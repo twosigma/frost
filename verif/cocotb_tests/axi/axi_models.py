@@ -173,6 +173,10 @@ class AxiMaster:
     READY, missing prior AR or AW/WLAST, incorrect RLAST or unexpected
     EXOKAY) collect in `violations` on every offer. `completions` lists completions
     in order, as ("w"|"r", transaction).
+
+    While the optional `reset` is high, the master ignores B and R and
+    forgets held responses. READY draws continue. The caller remains
+    responsible for canceling outstanding transactions at reset.
     """
 
     def __init__(
@@ -185,10 +189,13 @@ class AxiMaster:
         rng: random.Random,
         ready_bias: float = 0.8,
         gap_bias: float = 0.3,
+        *,
+        reset: Any | None = None,
     ) -> None:
         """Start the master's driver task."""
         self._dut = dut
         self._clk = clk
+        self._reset = reset
         self._in = inputs
         self._out = outputs
         self.bus_bytes = bus_bytes
@@ -331,9 +338,13 @@ class AxiMaster:
 
             await ReadOnly()
             out = self._out
-            # VALID depends on *previous* edges, even when READY is low.
-            self._sample_b(bready)
-            self._sample_r(rready)
+            if self._reset is not None and int(self._reset.value):
+                self._b_held = None
+                self._r_held = None
+            else:
+                # VALID depends on *previous* edges, even when READY is low.
+                self._sample_b(bready)
+                self._sample_r(rready)
             if aw is not None and int(self._sig(out, "awready").value):
                 self.trace.transfer(
                     self.cycle, "aw", aw.id, aw.addr, aw.length, aw.size, aw.burst

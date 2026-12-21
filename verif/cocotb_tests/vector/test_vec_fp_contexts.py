@@ -18,14 +18,15 @@ import random
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
+
+from .test_vec_engine import start_clock_in_reset
 
 
 @cocotb.test()
 async def ordered_ownership(dut: Any) -> None:
     """Compare the real controller with a queue model, including simultaneous events."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_in_reset(dut, 10)
     pins = (
         "allocate",
         "overlap",
@@ -48,7 +49,6 @@ async def ordered_ownership(dut: Any) -> None:
     )
     for pin in pins:
         getattr(dut, "i_" + pin).value = 0
-    dut.i_rst.value = 1
     for _ in range(3):
         await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
