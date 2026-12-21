@@ -33,6 +33,8 @@ stats = importlib.import_module("testrig.run_stats")
         (0x0204_6427, 0, True, True),  # vse32.v
         (0x0204_6427, 1, True, False),
         (0x0204_6427, 0, False, False),
+        (0x2D04_5427, 0, True, True),  # vsoxseg2ei16.v, masked
+        (0x2D04_5427, 1, True, False),
         (0x0204_6407, 0, True, False),  # vle32.v
         (0x00A4_6423, 0, True, False),  # sw
         (0x00A4_3427, 0, True, False),  # fsd

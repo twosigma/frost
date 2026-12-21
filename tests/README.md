@@ -5018,6 +5018,8 @@ configuration runs once on the BRAM axis of CI with a fixed DDR driver.
 ./scripts/frost.py run python3 tests/test_testrig.py --fp-ext 60 --test-length 250
 ./scripts/frost.py run python3 tests/test_testrig.py --zcb 50
 ./scripts/frost.py run python3 tests/test_testrig.py --misaligned
+./scripts/frost.py run python3 tests/test_testrig.py --page-transitions
+./scripts/frost.py run python3 tests/test_testrig.py --page-transition-controls
 ./scripts/frost.py run python3 tests/test_testrig.py --wfi
 ```
 
@@ -5063,6 +5065,11 @@ replays the saved counterexamples in `verif/testrig/traces/`.
 covering hardware misaligned loads and stores in cached DDR across every width,
 misaligned offset, and 8-byte, 32-byte, 64-byte, and 4 KiB page boundary,
 second-page faults, and region misaligned traps.
+`--page-transitions` replays four directed Sv39 traces that remap, refuse and
+restore translations already in use, and checks every reply on both sides
+against expected values. `--page-transition-controls` alters one reply in each
+of five copies and passes only if every one is rejected. See
+[Page transitions](../verif/testrig/README.md#page-transitions).
 `--wfi` replays directed wait, wake, and trap cases with a simulation-only
 wake timeout and compares them with Sail's normalised WFI replies. See the
 [WFI checks and limits](../verif/testrig/README.md#wfi).
@@ -6760,7 +6767,7 @@ initramfs validation logic with fixtures.
 | Vector programs on Spike | In the fast Python job: the bring-up programs at three vector lengths, and a sample of riscv-vector-tests at VLEN 128 and 256 |
 | TestRIG vector | Three jobs (`core`, `segment` and `ext`) at each of VLEN 128, 256, and 512 (nine jobs total) on main pushes and pull requests labelled `run-ci`. Across the three shards, each vector length compares 12 seeded vector traces, source-width and directed vector traces (state and scalar-result, fractional LMUL, base FP, `fli.h`, fused multiply-add, FP comparison, FP conversion, cached DDR load and store, misaligned DDR, unit-stride, strided, indexed, fault-only-first, nonzero-`vstart` resume, uncached region, scalar NC/IO ordering behind cached vector stores, vector PTE publication before translated loads without a fence, page translation reuse, posted-store ordering, integer comparison, carry/borrow, mask-register, integer multiply-add, integer scalar/merge, widening and narrowing integer, fixed-point, single-width FP, whole-register, widening FP, permute, reduction, and `vector_segment.S` plus five generated segment matrix traces), and all eight RVA23 vector extension traces against Sail, plus VLEN 128 result-control checks |
 | Vector RTL | [Native shards](#generated-vector-programs-in-ci) at VLEN 512, 256 and 128. Pushes run all forms, labeled PRs run one slice plus fixed crypto shards, and the weekly campaign runs all splits. |
-| TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`, dispatched three at a time via `tests/ci_parallel.py commands`. The first job also replays the saved counterexamples and runs `--misaligned`, `--crypto 50`, `--svinval 50`, and `--sscofpmf` through the same dispatcher, then runs `--wfi` as a separate step |
+| TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`, dispatched three at a time via `tests/ci_parallel.py commands`. The first job also replays the saved counterexamples and runs `--misaligned`, `--page-transitions`, `--page-transition-controls`, `--crypto 50`, `--svinval 50`, and `--sscofpmf` through the same dispatcher, then runs `--wfi` as a separate step |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
