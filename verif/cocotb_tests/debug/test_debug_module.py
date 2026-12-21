@@ -657,6 +657,47 @@ async def test_deactivation_edge(dut: Any, command: bool) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(resume=(False, True))
+async def test_activation_takes_only_dmactive(dut: Any, resume: bool) -> None:
+    """The activating write ignores its other fields; repeating it applies them (§3.12.2).
+
+    The fields are resumereq on a parked hart, or haltreq with ndmreset on a
+    running one.
+    """
+    await _setup(dut)
+    await _go_edge(
+        dut, i_rst=0, i_debug_mode=int(resume), i_parked=int(resume), i_slice_all_done=1
+    )
+    control = (1 << 30) | 1 if resume else (1 << 31) | 3
+
+    def requests() -> tuple[int, int, int]:
+        return int(dut.o_haltreq.value), int(dut.o_ndmreset.value), int(dut.o_go.value)
+
+    assert await _request(dut, OP_WRITE, DM_DMCONTROL, control) == (STATUS_OK, 0)
+    # Leave time to publish the park loop, which a halt or resume waits for.
+    for _ in range(40):
+        assert requests() == (0, 0, 0), "activation applied another field"
+        await _go_edge(dut)
+    assert int(dut.slice_clean.value) and int(dut.park_ready_q.value)
+    assert await _request(dut, OP_READ, DM_DMCONTROL) == (STATUS_OK, 1)
+
+    assert await _request(dut, OP_WRITE, DM_DMCONTROL, control) == (STATUS_OK, 1)
+    if resume:
+        for _ in range(3):
+            if int(dut.o_go.value):
+                break
+            await _go_edge(dut)
+        assert requests() == (0, 0, 1)
+        assert int(dut.o_go_addr.value) == DEBUG_RESUME_ADDR
+        await _complete_go(dut, resume=True)
+    else:
+        assert requests() == (1, 1, 0)
+        assert await _request(dut, OP_READ, DM_DMCONTROL) == (STATUS_OK, 3)
+        await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
+        assert requests() == (0, 0, 0)
+
+
+@cocotb.test()
 @cocotb.parametrize(resume=(False, True), phase=("sync", "staged", "stalled"))
 async def test_core_reset_while_go_stalled(dut: Any, resume: bool, phase: str) -> None:
     """Cancel before publication, before GO presentation, or during a stall."""
