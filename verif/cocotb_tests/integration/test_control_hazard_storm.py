@@ -359,7 +359,7 @@ async def partial_branch_flush_every_ov_state_q(dut: Any) -> None:
         hits["older"],
         hits["hazard"],
     )
-    for state in (OV_CHK, OV_RD0, OV_CAP_MV, OV_ST1, OV_OUT):
+    for state in (OV_CHK, OV_RD0, OV_CAP_MV, OV_ST1, OV_ST2, OV_REDUCE, OV_OUT):
         assert hits[OV_NAMES[state]] > 0, (OV_NAMES[state], hits)
     assert hits["older"] and hits["hazard"]
 
