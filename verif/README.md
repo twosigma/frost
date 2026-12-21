@@ -91,6 +91,10 @@ Open coverage includes the privileged CSR form ledger, the pointer-masking matri
 Aligned halfword and word code publication at page ends, same-address PBMT PMA, NC and IO changes, cache-block ownership and a fenced RAM doorbell use one ordered trap log.
 Open coverage includes multi-hart ordering, Linux and firmware publication, a warm permission change on large leaves, alias-window devices beyond one DMA leg, raw DDR write-back by clean and flush (seen only by a local bench, from M mode), store visibility at the moment of a DMA start or doorbell flag, IO against NC scalar accesses by result words alone, a `FENCE.I`-only publication and a split instruction replaced after it has executed.
 
+[operand_retirement](cocotb_tests/rva23_retirement.py) checks 26 records per reset epoch.
+Counter-enable writes, overflow requests, the overflow shadow and the pending bit are checked against a model of retired-branch and retired-instruction counters that retire isolated supervisor and user bodies, counter reads from both modes under two enable masks, retirement slots and cycles of five dependent pairs under matched operands, and a claim of the supervisor interrupt file refused by the IMSIC state-enable bit and then retired use one ordered trap log.
+Open coverage includes allocation, issue and broadcast timing of the Zkt and Zvkt pairs and the paired clean-start runs with full visibility, operand classes beyond zero against all ones and low against high one-hot, the other state-enable gates and the `siselect`, `sireg` and `stopi` accesses of the interrupt file, taking the claimed identity as an interrupt, counters and events other than counters 3 and 10, overflow interrupt delivery from a user body, with `SIE` already set or from two simultaneous overflows, and counter writes racing with a retirement.
+
 The `userspace_companions` entry for [`rva23_u_exec`](../tests/README.md#rva23u64-userspace-execution)
 maps RV64I and the 33 mandatory U extensions to ordered trials in the
 "RVA23 privilege properties" job. Both tiers use the same VLEN 256 model
@@ -108,6 +112,10 @@ The `system_companions` entry for [`walk_epoch_cross`](../tests/README.md#rva23s
 maps Ss1p13, Svbare, Sv39, Svade, Ssccptr, Sstvecd, Sstvala, Svinval, Svnapot, Ssnpm and
 Ssu64xl (primary) and C, Zicsr, V and Supm (inherited) to ordered trials in the same job.
 It records slices 0 to 3 (slices 1 to 3 are DDR-only manual runs), the negative controls, the remaining gaps and the local-only bench `rva23_walk_edges`, which runs only by key and adds no case to CI.
+
+The `system_companions` entry for [`operand_retirement`](../tests/README.md#rva23s64-operand-retirement)
+maps Sscounterenw and Sscofpmf (primary) and Zkt, Zvkt, Zicsr, Zicntr and Zihpm (inherited) to
+ordered trials in the same job. It records the slice, negative controls and remaining gaps.
 
 The `system_companions` entry for [`parcel_publish_16_32`](../tests/README.md#rva23s64-system-publication)
 maps Zifencei and Svpbmt (primary) and Ziccif, Zic64b, Zicbom, Zicboz and Zicbop

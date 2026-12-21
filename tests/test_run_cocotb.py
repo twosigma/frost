@@ -1925,6 +1925,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         required_cases=("test_real_program",),
     ),
+    "operand_retirement": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="operand_retirement",
+        description="Counter-enable writes, overflow requests, the shadow and the pending bit are checked against a model of two counters that retire isolated supervisor and user bodies, counter reads from both modes under two enable masks, retirement timing of five dependent pairs compared across matched operand sets, and the supervisor interrupt file revoked while an identity and an overflow request are pending.",
+        include_in_pytest=True,
+        rerun_after_reset=True,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "500000"),
+            ("FROST_RVA23_SUITE", "operand_retirement"),
+        ),
+        required_cases=("test_real_program",),
+    ),
     "rv64ssvnapot_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",

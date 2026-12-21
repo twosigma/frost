@@ -75,6 +75,7 @@ def test_directed_profile_cases_use_the_declared_architecture() -> None:
         "walk_epoch_cross",
         "parcel_publish_16_32",
         "rva23_dma_progress",
+        "operand_retirement",
     ],
 )
 @pytest.mark.parametrize("seed", ["rva23-profile-job-1", "rva23-profile-job-2"])
@@ -611,6 +612,7 @@ def test_userspace_selection() -> None:
         "walk_epoch_cross",
         "parcel_publish_16_32",
         "rva23_dma_progress",
+        "operand_retirement",
     ],
 )
 def test_userspace_report_requires_one_event(tmp_path: Path, name: str) -> None:
@@ -717,7 +719,7 @@ def test_supervisor_requirements_have_one_primary_owner() -> None:
     config = target.load_json(target.ROOT / target.TEST_CONFIG)
     systems = config["system_companions"]
     # Owners whose program has not landed stay named here until it does.
-    pending = {"operand_retirement"}
+    pending: set[str] = set()
     assert set(owners) - set(systems) == pending
     inherited = inherited_requirements()
     assert len(inherited) == 34 and "RV64I" in inherited
@@ -841,6 +843,7 @@ LOCAL_ONLY = {
     "walk_epoch_cross": {"rva23_walk_edges"},
     "parcel_publish_16_32": {"rva23_parcel_edges", "rva23_alias_device"},
     "rva23_dma_progress": {"rva23_atomic_edges"},
+    "operand_retirement": set(),
 }
 
 

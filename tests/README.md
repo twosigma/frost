@@ -251,8 +251,9 @@ control checks the same retirement boundary.
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test`,
 `rva23_vm_test`, the [userspace programs](#rva23u64-userspace-execution),
 [`parcel_publish_16_32`](#rva23s64-system-publication),
-[`rva23_dma_progress`](#rva23s64-dma-progress)
-and [`walk_epoch_cross`](#rva23s64-walk-epochs)
+[`rva23_dma_progress`](#rva23s64-dma-progress),
+[`walk_epoch_cross`](#rva23s64-walk-epochs) and
+[`operand_retirement`](#rva23s64-operand-retirement)
 in both memory tiers with the declared non-H architectural
 parameters. Their exact outcomes and coverage routes are recorded in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json).
@@ -375,6 +376,7 @@ Its input word `0x9bfee1c4` must produce `0xffffffff9bfee1c4` in an XLEN consume
 | walk_epoch_cross | 15 | 5,280 | 450,000 | 0 |
 | parcel_publish_16_32 | 34 | 20,168 | 650,000 | 0 |
 | rva23_dma_progress | 8 | 5,544 | 250,000 | 0 |
+| operand_retirement | 26 | 22,568 | 500,000 | 0 |
 
 `rva23_u_exec` checks RV64I and the 33 mandatory extensions with
 `VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, `MISALIGNED_HW=1` and
@@ -807,6 +809,103 @@ whose sign-extension bit is set), store, fetch, SUM and MXR variants of the slic
 of the older fault and the younger instruction. A walker reply that arrives after
 `SFENCE.VMA` has retired is reported by `rva23_walk_edges` but is not required to occur. Unfenced
 TLB retention after a MODE 9 or 10 write is neither required nor observed.
+
+### RVA23S64 operand retirement
+
+`operand_retirement` runs in the same CI selection, memory tiers, reset
+schedule and 64 MiB default DDR backing as the other ordered programs, and its
+signature is in the table above. Machine mode enters each isolated supervisor
+or user body by `MRET`, so only the body retires below M while the
+retired-branch counter 3 and the retired-instruction counter 10 are released
+with `MINH` set in their event words. It then freezes every counter and records
+the counters, the event words, `scountovf`, the pending bit and the return trap.
+[`rva23_retirement.py`](../verif/cocotb_tests/rva23_retirement.py) runs its own
+model of the two counters (event selection, mode filters, inhibit bits, a carry
+into OF and the single pending request) over the same ordered scenario and
+requires every recorded word and every retired program counter of the bodies to
+match it. There are no Spike rows for this program; the independent checker is
+its only reference. Sscounterenw and Sscofpmf are its primary requirements.
+Zkt, Zvkt, Zicsr, Zicntr and Zihpm keep their earlier evidence and gain the
+retirement witnesses. The `system_companions` entry in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) records the
+routes, roles, slices, negative controls and remaining gaps.
+
+Slice 0 (26 records, 95 launched bodies) covers:
+
+- Case 720. `scounteren` and `mcounteren` are written one HPM bit (3 to 10) at
+  a time from M and read back, then with all ones, zero and 2, and
+  `mcountinhibit` with all ones must read back `0x7fd`. S then writes
+  `scounteren` from an isolated body and U attempts the same write, which must
+  raise an illegal instruction before any readback.
+- Case 700, in S (phase 0) and in U (phase 1). Thirteen rounds seed counter 3 three
+  below the wrap and counter 10 seven below it, so the body's three branches and
+  seven instructions wrap both. The checks cover the double wrap with both OF
+  bits and the pending bit set, `scountovf` read under three `mcounteren`
+  masks (illegal from U), the pending bit cleared through `sip` (illegal from
+  U), a wrap while OF is still set (no new request), one rewritten event word
+  re-arming only its counter, single-counter wraps, both OF bits cleared by
+  event rewrites while the pending bit stays set, counter 3 filtered in the
+  mode of the body so that it keeps its seed, and counter 3 inhibited by
+  `mcountinhibit` while it is selected and seeded and counter 10 wraps.
+- Case 701. S enables `SIE` after a sled of sixteen NOPs and takes the delegated
+  overflow interrupt with `sepc` at the first instruction after the enable,
+  reads `scause`, `sepc`, `sip` and `scountovf`, clears the pending bit through
+  `sip` and returns; the handler's instructions are counted in S. A wrap with
+  OF still set is silent, and rewriting the event word re-arms the counter so
+  the interrupt is taken again.
+- Case 710. `hpmcounter3`, `hpmcounter10`, `hpmcounter11` and `scountovf` are read
+  from U (7 trials) and from S (8 trials) under pairs of `mcounteren` and
+  `scounteren` values, with both counters frozen at known values and both OF bits
+  set. U needs both enable bits, S needs `mcounteren` only, `hpmcounter11` traps
+  below M and `scountovf` is S-only and masked by `mcounteren`.
+- Case 730, one record for each of five dependent pairs: `XOR` then `ADD`, `MUL`
+  then `XOR`, `VADD.VV` then `VXOR.VV`, `VMXOR.MM` then `VMOR.MM` (e8, m8, 256
+  elements) and `VMV.X.S` then `ADD`. Each record holds twelve windows. M loads
+  and settles the operands and enters a five-instruction supervisor body by
+  `MRET`: a marker `ADDI`, the producer, the dependent consumer, a trailing
+  marker `ADDI` and an `ECALL`. Every counter is inhibited and no interrupt is
+  enabled. For each of two data pairs (zero against all ones, a low against a
+  high one-hot) the body runs two warm-up windows and then operand sets A, A, B
+  and A. The checker takes the commit slot and the cycle counted from the first
+  marker for every event. It accepts a comparison only when the public words are
+  equal, the calibration windows carry equal operands and A and B differ in
+  their operands and on both result paths, and then requires A against A, A
+  against B and B against A to match exactly. An independent integer model
+  checks the results of every window.
+- Case 740, run twice. The overflow wrap of case 700 leaves the pending bit set
+  and identity 24 is raised in the supervisor interrupt file, in phase 0 by a
+  message store and in phase 1 by a software-pending source of the supervisor
+  APLIC domain in MSI mode. Delivery to S stays masked. M clears bit 58 of
+  `mstateen0`, and the S-mode `CSRRW` to `stopei` that would claim the identity
+  must trap with cause 2 and its instruction word in `mtval`, retire nothing and
+  leave the destination, `siselect`, the pending, enable, threshold and delivery
+  words of the file, the counters, the event words and `scountovf` as they were.
+  M reads the file without claiming and restores the bit. The same `CSRRW` then
+  retires once, returns identity 24 and clears `SEIP`, and the next read returns
+  zero.
+
+```bash
+./scripts/frost.py cocotb operand_retirement
+FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb operand_retirement
+./scripts/frost.py run python3 -m pytest tests/test_rva23_retirement.py
+```
+
+The program drives counters 3 and 10 and their retired-branch and
+retired-instruction events only; counters 4 to 9, the cycle counter and other
+event selections are not driven. The overflow interrupt is delivered to S after
+a sled. Delivery from a user body, with `SIE` already set or with two counters
+overflowing in the same cycle is not observed, and a counter overflow in machine
+mode and a counter write racing with a retirement are not covered. The timing
+chains compare only the commit slot and cycle of each instruction and of the
+trap. Allocation, issue, result broadcast, vector register write and consumption
+intervals are not observed, and paired clean-start runs with full visibility are
+not part of this program. Only two data pairs, a producer and consumer back to
+back and one warm-up depth are driven. The revoke covers the IMSIC bit of
+`mstateen0` at `stopei` only: the other state-enable bits and `siselect`,
+`sireg` and `stopi` accesses are not crossed, and the identity is never taken as
+an interrupt because delivery to S stays masked. The APLIC path uses one
+detached source of the supervisor domain in MSI mode. Spike has no model of
+these events.
 
 ### Strict SystemVerilog elaboration
 
