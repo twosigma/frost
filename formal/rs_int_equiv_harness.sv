@@ -63,10 +63,14 @@ module rs_int_equiv_harness (
     input wire [531:0] i_dispatch,
     input wire [531:0] i_dispatch_2,
     input wire [ 83:0] i_cdb,
-    input wire [ 83:0] i_cdb_2
+    input wire [ 83:0] i_cdb_2,
+    input wire [  0:0] i_dispatch_cdb_2_valid,
+    input wire [  4:0] i_dispatch_cdb_2_tag
 );
   // This comparison retains the original always-admitted INT configuration.
   // The separate admission induction checks both guard states and reopening.
+  // The separate dispatch lane is off, so its two inputs are free: they must
+  // not affect any output or state.
   wire i_b2b_allow = 1'b1;
   wire i_b2b_allow_next = 1'b1;
   wire [1:0] i_b2b_lane_admitted = 2'b00;
@@ -565,6 +569,8 @@ module rs_int_equiv_harness (
       .i_dispatch_2(i_dispatch_2),
       .i_cdb(i_cdb),
       .i_cdb_2(i_cdb_2),
+      .i_dispatch_cdb_2_valid(i_dispatch_cdb_2_valid),
+      .i_dispatch_cdb_2_tag(i_dispatch_cdb_2_tag),
       .o_full(g_o_full),
       .o_full_for_2(g_o_full_for_2),
       .i_b2b_allow(i_b2b_allow),
@@ -667,6 +673,8 @@ module rs_int_equiv_harness (
       .i_dispatch_2(i_dispatch_2),
       .i_cdb(i_cdb),
       .i_cdb_2(i_cdb_2),
+      .i_dispatch_cdb_2_valid(i_dispatch_cdb_2_valid),
+      .i_dispatch_cdb_2_tag(i_dispatch_cdb_2_tag),
       .o_full(c_o_full),
       .o_full_for_2(c_o_full_for_2),
       .i_b2b_allow(i_b2b_allow),

@@ -10201,10 +10201,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
             "Integer wakeup on carry-less products a cycle before their broadcast: "
-            "issue cycles and operands on both ports and sources, occupied lanes, "
-            "dispatch beside the product, flushes around the grant and random programs"
+            "issue cycles and operands on both ports and sources, occupied lanes "
+            "and loads, stalls, dispatch in one or two slots beside the product, "
+            "flushes around the grant, tag reuse and random programs"
         ),
         verilator_extra_args=(
+            "-GSPLIT_RS_DISPATCH=1",
             "-GENABLE_DISPATCH_DONE_REPAIR=1",
             "-GCL_PRODUCT_WAKEUP=1",
         ),

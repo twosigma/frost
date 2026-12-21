@@ -58,7 +58,7 @@ adapter wiring.
 | `MEM_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MEM_RS wakes from INT_RS's stage-2 registers: a load or store can issue in the cycle after the ALU operation that computes its address base or store data |
 | `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
 | `MEM_RS_FP_STORE_SCOPE` | 0 (`riscv_pkg::MemRsFpStoreScope`) | 1: FP work closes the admission guard only while MEM_RS holds at least two operations and one of them is an FP store. 0: any two operations close it |
-| `CL_PRODUCT_WAKEUP` | 0; 1 in `cpu_ooo` | With `EARLY_LOAD_WAKEUP`, an INT_RS consumer of a carry-less product can issue a cycle before the product's registered broadcast ([early carry-less products](#early-carry-less-products)) |
+| `CL_PRODUCT_WAKEUP` | 0; 1 in `cpu_ooo` | With `EARLY_LOAD_WAKEUP`, INT_RS can wake a consumer of a carry-less product a cycle before the product's registered broadcast ([early carry-less products](#early-carry-less-products)) |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | FROST enables the optional Normal read-cache/write-through policy outside the pages occupied by the debug slice |
@@ -570,16 +570,22 @@ This is safe because:
 
 With `CL_PRODUCT_WAKEUP=1`, a CLMUL, CLMULH or CLMULR result wakes its INT_RS
 dependents in the cycle the CDB arbiter grants it, one cycle before the
-registered broadcast. A dependent ALU operation can then issue four cycles
-after the carry-less operation instead of five. Every other station, the ROB
-and the integer multiplies keep the registered broadcast.
+registered broadcast. A dependent ALU operation resident in INT_RS is then
+eligible to issue four cycles after the carry-less operation instead of five.
+Whether it issues then depends on selection priority and port availability.
+Every other station, the ROB and the integer multiplies keep the registered
+broadcast.
 
 The product uses INT_RS's lane 1, and only when
 
-- neither registered lane is valid and no load is staged in the LQ,
+- neither registered lane is valid,
+- a cycle earlier the LQ neither held nor took a load result, so none is
+  staged,
 - no flush, early recovery or backend hold is active, and
-- the FP admission guard of [back-to-back issue](#back-to-back-integer-issue)
-  is open.
+- the registered FP admission guard of
+  [back-to-back issue](#back-to-back-integer-issue) is open. It closes after FP
+  activity overlaps at least two occupied MEM_RS rows and reopens after 16
+  consecutive cycles without that overlap.
 
 Otherwise its dependents wait for the registered broadcast, as they do when a
 second product completes in the cycle after an early one. The lane's issue tag
@@ -591,23 +597,28 @@ The CDB grant still passes through one gate per tag bit.
 This is safe because:
 
 - MUL has the highest CDB priority and `DIRECT_MUL` completions never wait in
-  the shim, so a product offered outside a flush is granted in that cycle. The
-  early packet is that grant, with the same tag and value.
+  the shim, so the arbiter grants a live product's request in its own cycle
+  unless a flush kills it. The early packet is that grant, with the same tag
+  and value.
 - The registered broadcast follows on lane 0. A source that took the early
   packet is ready by then, and the duplicate has no effect. An early packet
   never follows another, because the first one's broadcast occupies lane 0.
 - Dispatch does not see the early packet (`DISPATCH_CDB_2_VIEW`). A source
-  dispatched in the grant cycle is written unready and issues on the
-  registered broadcast; deferring it to the early lane would cost it a cycle.
+  dispatched in the grant cycle is written unready, so it can use the next
+  registered broadcast without an extra deferred-capture cycle. Actual issue
+  still depends on priority and port availability.
 - In a recovery cycle nothing is offered, so a product that the flush drops
   never marks a source ready.
 
 An early wakeup can change which ready entry INT_RS selects in the next cycle,
 so a program's issue order can differ from the registered schedule.
 
-`cl_product_wakeup` proves these packet, tag and dispatch rules in the
-portable and Xilinx forms with every other unit's outputs free, and simulation
-asserts that each early packet is granted.
+`cl_product_wakeup` proves the packet, tag and lane rules, and that dispatch's
+view of lane 1 omits the product, in the portable and Xilinx forms with every
+other unit's outputs free. `rs_dispatch_defer` proves the station's match and
+deferral equations on that view. The `tomasulo_cl_product_wakeup` simulation
+checks issue cycles and operands end to end, and simulation asserts that each
+early packet is granted.
 
 ## Back-to-back integer issue
 
@@ -642,8 +653,10 @@ checks the two-row threshold, CDB delivery while admission is closed, all
 consecutive dependent issue after admission reopens. INT_RS registers
 admitted-valid copies alongside raw producer validity using the next guard.
 The stations compare source tags against those copies, so the separate
-admission register does not feed their ready selection. Assertions compare
-the admitted exports with raw validity qualified by the reference guard.
+admission register does not feed their ready selection through the ALU lanes.
+It does gate the [early carry-less product](#early-carry-less-products) on
+INT_RS's lane 1. Assertions compare the admitted exports with raw validity
+qualified by the reference guard.
 
 The guard does not change a station's fixed priority among ready entries.
 Blocking an early ALU lane delays that wakeup to the CDB broadcast, so it can
