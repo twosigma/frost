@@ -83,6 +83,9 @@ LOCAL_GROUPS = {
     "Full DMA delay and byte strobe sweep for L0-updating cached stores": [
         "l0_cached_store_race",
     ],
+    "Page-table entries at both physical extremes of coherent DDR: dirty publication and a delayed wrong-path walk discarded across a root change": [
+        "rva23_walk_edges",
+    ],
     "Direct platform benches drive custom DMA and DDR responses outside the firmware checks": [
         "test_x3_ue_each_ddr_read",
         "platform_ext_dma_b_visibility",
