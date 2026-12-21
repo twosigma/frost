@@ -2,11 +2,23 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_store_update_cover]": {
     "seconds": 45.268,
     "source": "local-coverage-witnesses",
-    "memory_peak_bytes": 355852288,
+    "memory_peak_bytes": 415993856,
     "previous_measurements": [
       {
         "seconds": 11.627,
         "source": "local-l0-cached-store-update"
+      }
+    ],
+    "observations": [
+      {
+        "seconds": 45.268,
+        "source": "local-coverage-witnesses",
+        "memory_peak_bytes": 355852288
+      },
+      {
+        "seconds": 42.157052919,
+        "source": "local-store-and-sector-models",
+        "memory_peak_bytes": 415993856
       }
     ]
   }

@@ -1916,13 +1916,11 @@ def main() -> None:
         str(PROJECT_ROOT),
         args.software_app,
         selected_target,
+        args.remote_host or "",
+        "1" if BOARD_CONFIG[args.board]["has_ddr"] else "0",
+        args.hw_server_url or "",
+        args.board,
     ]
-
-    # Remaining Tcl arguments: remote host or "", has_ddr flag, server URL or "".
-    vivado_command.append(args.remote_host if args.remote_host else "")
-    vivado_command.append("1" if BOARD_CONFIG[args.board]["has_ddr"] else "0")
-    vivado_command.append(args.hw_server_url or "")
-
     subprocess.run(vivado_command, check=True)
 
 

@@ -56,9 +56,16 @@ The programmer and the loader share these options:
 | Positional hostname | Connect to `hw_server` on that host, port 3121 |
 | `--hw-server-url HOST:PORT` | Use an already running server instead of starting one |
 
-With a single target, it is selected automatically; it must contain exactly
-one FPGA. For a remote host, start `hw_server -d` there first. Closing a
-Vivado connection does not stop the server or release the cable.
+Both tools filter by vendor before applying the selection options and
+automatically select a single match. They open that exact target and require
+exactly one FPGA. Both check the device's `PART` in that session against the
+requested board (`xcu26_ux35` for X3, `xcvu9p*` for VCU118) before programming
+or accessing the loader's AXI masters. The Python loader passes the board as
+the seventh argument to `load_software.tcl`. Direct Tcl calls that omit this
+argument skip the part check.
+
+For a remote host, start `hw_server -d` there first. Closing a Vivado
+connection does not stop the server or release the cable.
 
 ## Loading Software
 
@@ -75,9 +82,11 @@ Run with `--help` for the list of applications. CoreMark-PRO needs `-v1`
 (validation) or `-v0` (performance, with registry-configured iterations).
 VCU118 iteration budgets are estimates derived from the X3 settings. The
 sweep checks each run's reported duration against the score-rule minimum.
-The loader holds the CPU in reset while it loads DDR, then loads low BRAM;
-the CPU starts when the board's image-reset timer expires (see the
-[board guide](../boards/README.md#jtag-based-software-loading)).
+The loader holds the CPU in reset while it loads DDR, then loads low BRAM.
+The Tcl loader skips blank lines and uses the first trimmed BRAM word to
+assert and re-arm reset. It rejects a BRAM file with no data words before
+opening the target. The CPU starts when the image-reset timer expires
+(see the [board guide](../boards/README.md#jtag-based-software-loading)).
 
 | Option | Behavior |
 |--------|----------|
@@ -106,12 +115,24 @@ loaded. The CoreMark-PRO workloads share a build directory, so building
 another one replaces those files.
 
 The applications in the loader's [`VEC_VLEN_APPS`](load_software/load_software.py)
-set use the board's vector width and advertisement defaults. For VCU118 with `--vector`, the loader uses the
-recorded VLEN for those applications and for `linux_boot`. It checks the
-programmed image record first and uses the default work image's metadata if
-there is no programmed record. With no known width, the default is 256 bits.
-Pass `--vlen` to select a different width when the record is unavailable.
-An explicit width must match any recorded VLEN. Use `--vlen 0` for
+set use the board's vector width and advertisement defaults. For VCU118,
+the programmer records the image profile by exact target name and server
+endpoint. Programming an image without metadata clears that target's profile.
+For a connected VCU118 load with `--vector`, the loader selects the target
+once before compiling or validating the application. It uses that target's
+recorded VLEN for the listed applications, `linux_boot` and `opensbi_smoke`.
+
+For an offline build, `--build-only --target-exact NAME` with the same server
+reads that target's profile without cable discovery. A positional host uses
+port 3121. Both connected and offline lookups for a specific target use only
+its own record, even if the profile is missing. Without `--target-exact`,
+`--build-only` reads a separate offline record and checks the default work
+image's verified metadata only if that record is absent. A `--target` pattern
+requires discovery and cannot select a profile offline.
+
+With no known vector width, the default is 256 bits. Use `--vlen` to select
+a different width for vector-width applications or `linux_boot`.
+An explicit width must match the selected profile's VLEN. Use `--vlen 0` for
 `vec_state_test` on a scalar core. This clears `VEC_ADVERTISE` and rejects
 `--vec-advertise`.
 The loader passes `-DVEC_VLEN` (and `-DVEC_ADVERTISE` for `vec_state_test`)
@@ -158,7 +179,7 @@ enables it (`VLEN=256`, `VECTOR=1`, `VECTOR_ADVERTISE=1`), places
 `boards/vcu118/constr/vcu118_vector.xdc`), selects the matching VCU118
 vector clock configuration in the MMCM, DDR block design, and boot ROM, and
 runs `AggressiveExplore` first-pass routing followed by up to three
-improving `AggressiveExplore` physical-optimization passes after routing. Load
+`AggressiveExplore` physical-optimization passes after routing. Load
 software and run regressions against that FPGA image with `--vector` (and
 `--vlen 128` or `512` when built at a non-default width). Non-default VLEN
 builds (`128`, `512`) are supported over JTAG loading only; SPI flash boot
@@ -426,8 +447,10 @@ When the runner starts the sweep on VCU118, it forwards an explicit
 `--vector` or `--no-vector` as a single argument, either
 `--loader-extra=--vector` or `--loader-extra=--no-vector`.
 
-Use `--vlen` to specify the vector width if the record is unavailable. The
-runner checks an explicit width against the recorded VCU118 vector image,
+The standalone runner uses the offline VCU118 record and default image
+lookup described under [Loading Software](#loading-software). Use `--vlen`
+to specify the vector width if the record is unavailable. The runner
+checks an explicit width against the recorded VCU118 vector image,
 forwards it to vector-width stages and VCU118 vector `linux_boot`, and
 forwards `--vec-advertise` or `--no-vec-advertise` only to `vec_state_test`.
 It rejects `--vlen 0` alongside vector-unit stages or VCU118 vector
@@ -633,11 +656,16 @@ against an unfenced placement of the current netlist.
 
 ### Phys-opt and routing
 
-Each phys-opt step runs a directive sweep that ends with a retime-only pass and
-repeats while setup timing improves, except the phys-opt step after the first
-route on VCU118 `--vector`, which defaults to up to three improving
-`AggressiveExplore` passes without retiming. On full-rate X3, both route steps
-try four router directives (`Explore`, `AggressiveExplore`,
+Each phys-opt step normally ends its directive sweep with a retime-only pass
+and repeats while setup improves. After the first route on VCU118 `--vector`,
+the default is up to three `AggressiveExplore` passes without retiming.
+If a sweep repairs the last routing, hold, pulse-width or bus-skew violation,
+the next sweep starts from the best legal checkpoint even if setup got worse.
+This applies only while setup is failing, repeats are enabled and the sweep
+limit permits another sweep.
+
+On full-rate X3, both route steps try four router directives
+(`Explore`, `AggressiveExplore`,
 `NoTimingRelaxation`, `AlternateCLBRouting`) and keep the best result, and
 `--route-directives` selects any supported router directive list; divided-clock
 X3 defaults to `RuntimeOptimized`, and VCU118 runs one directive per route step
@@ -733,12 +761,15 @@ samples before the fetch fault.
 | `Synth 8-11241` or `Synth 8-6901` error | A name is undeclared or used before its declaration. Declare it before its first use. Vivado can bind the use to the later declaration or create an implicit net; inside a generate block the separate net can leave the use or the declaration undriven |
 | `Synth 8-605` error | The build treats this Vivado warning as an error. Declare each signal before any generated primitive instance that uses it; a later declaration can leave the primitive on an undriven implicit net |
 | `Synth 8-324` error | An array or vector index is out of range. The build rejects this because synthesis can replace the read with a don't-care while simulation silently truncates the index. Check index widths; for a two-entry vector indexed by an `int p` loop variable, use `p ^ 1` for the other entry, since `~p` is negative |
+| `Synth 8-327` or unexpected subsystem latch | Check that combinational logic assigns the output on every path. The build also checks for `LDCE*` and `LDPE*` cells in the synthesized FROST subsystem. |
+| `Synth 8-6859` or `Synth 8-3352` error | Check for multiple drivers of the same net, including overlapping assignments to slices. |
 | Step "ended abnormally" | The Vivado step exited non-zero with no `ERROR:` line and no `Exiting Vivado` line in its log, so the process was killed from outside (another session, the out-of-memory killer) or crashed. The message names the last log line; check `dmesg` and free memory, then rerun from that step |
 | Application does not run | The CPU clock setting (`FROST_CPU_CLK_HZ`), that the program fits in low BRAM, and that any DDR image was loaded |
 
-The declaration-message guards apply to top-level synthesis for every board.
-The shared build script sets them after vendor IP out-of-context synthesis
-runs finish, before synthesizing FROST's top. The [strict elaboration
+The build promotes these diagnostics to errors during top-level synthesis
+for every board. This includes block-design logic synthesized with the top.
+Out-of-context IP synthesis runs finish before the script sets these rules.
+The [strict elaboration
 check](../tests/README.md#strict-systemverilog-elaboration) also checks the
 X3 and opt-in VCU118 vector configurations and simulation vector lengths 128,
 256, and 512.
