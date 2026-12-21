@@ -2209,8 +2209,18 @@ For example, from the repository root, run
 `ZERO_LINE=0` and `i_write_zero` is unconstrained. The scalar tasks follow
 the parent configuration and tie that input low. The disabled buffer
 decodes a scalar push while the checker still tests the raw zero bit.
-The untied task deliberately violates that input contract. The tied
-`fv040_path1_bmc` retains all 80 frames and remains outside CI.
+The untied task deliberately violates that input contract.
+
+`fv040_path1_cover` reaches `c_fv040_rearm` at step 23. With a store miss
+pending and the one-bit confidence counter clear, a stage-3 hit matches
+the slot of a shadow lookup. A stalled response blocks bypass. The same
+slot enters stage 4 and confidence returns to one. The older response
+stays valid with its ID, data and error unchanged.
+
+The cover samples the hit. `p_fv040_buffer` checks the transfer one cycle
+later if reset stays low. A trace that ends in reset can reach the cover
+without exercising the assertion. The separate `fv040_path1_bmc` targets
+all safety assertions over 80 frames and remains outside CI.
 
 The two original fetch error BMCs retain their free inputs. The base trace
 moves backward from offset 28 to offset 0 of the same line. The IMMU in
