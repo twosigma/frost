@@ -597,6 +597,7 @@ def test_cache_sequence_owners(toggle: bool) -> None:
                 "l0_store_vs_ma_engine_same_sector",
                 "l0_store_vs_svpbmt_nc_io_pa_alias",
                 "speculative_l0_hit_probe_inval_branch_flush",
+                "l0_store_drain_during_cut_hold",
             ),
         ),
         "frost_cache_sequences_32": ("Unit Tests H", hierarchy),

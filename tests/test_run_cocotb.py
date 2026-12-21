@@ -526,8 +526,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.integration.test_cluster_alias_redirect",
         hdl_toplevel_module="platform_top",
         unit_shard="g",
-        description="Hart redirect to cold BRAM with the second fetch ahead of or behind an Svpbmt alias fill",
-        verilator_extra_args=(*PLATFORM_EXTERNAL_DDR_ARGS, "-GASYNC_CPU_CLOCK=0"),
+        description=(
+            "Execute redirect to cold BRAM with the second fetch ahead of or behind an Svpbmt alias fill "
+            "and the branch held predicted not taken until recovery"
+        ),
+        verilator_extra_args=(
+            *PLATFORM_EXTERNAL_DDR_ARGS,
+            "-GASYNC_CPU_CLOCK=0",
+            str(REPOSITORY_ROOT / "verif/cocotb_tests/cluster_alias_redirect.vlt"),
+        ),
         extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
     ),
     **{
@@ -6292,14 +6299,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         unit_shard="i",
         description=(
-            "Plain cached stores that update L0 dwords against the misaligned "
-            "engine's coherent cuts, Svpbmt NC and IO aliases of the same sector, "
-            "and a speculative L0 hit racing a DMA probe and a branch flush, VLEN 256"
+            "L0 cached stores against misaligned accesses and Svpbmt NC and IO "
+            "aliases, a speculative L0 hit racing a DMA probe and a branch flush, "
+            "and a plain store draining during a DMA cut hold, VLEN 256"
         ),
         required_cases=(
             "l0_store_vs_ma_engine_same_sector",
             "l0_store_vs_svpbmt_nc_io_pa_alias",
             "speculative_l0_hit_probe_inval_branch_flush",
+            "l0_store_drain_during_cut_hold",
         ),
         verilator_extra_args=(
             "--assert",

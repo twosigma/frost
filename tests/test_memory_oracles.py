@@ -14,10 +14,12 @@
 
 """Negative transactions for the coherent cache checkers."""
 
+import asyncio
 import importlib
 from pathlib import Path
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -115,6 +117,36 @@ def test_only_whole_records_are_visible() -> None:
     for _ in range(31):
         assert q.push(8, 0x44, 1)
     assert q.records[0].sealed and not q.push(0, 0x55, 1)
+
+
+def test_cluster_ignores_live_outputs_during_reset() -> None:
+    """Count a held write acknowledgement, read reply and probe only after reset."""
+    home = importlib.import_module(
+        "cocotb_tests.cache.test_coherence_home_store_progress"
+    )
+    dut = MagicMock()
+    dut.hart.store_valid = range(home.STORE_RECORDS)
+    dut.home.fill_live_q.value = 1
+    dut.home.wb_frozen_q.value = 0
+    b = home.ProductionHome(dut)
+    b.watch_pressure = True
+    ports = dict(
+        i_rst=1, o_write_done=1, o_read_valid=1, i_read_ready=1, o_read_data=42
+    )
+    b.get = lambda name: ports.get(name, 0)
+    b.hget = lambda name: int(name == "probe_capture")
+    b.set = AsyncMock()
+
+    asyncio.run(b.edge())
+    assert b.set.await_args_list == [call(i_clk=1), call(i_clk=0)]
+    assert b.cycle == 1
+    assert b.acks == 0 and not any(b.coverage.values())
+    assert not b.replies and b.peak_fills == 0
+
+    ports["i_rst"] = 0
+    asyncio.run(b.edge())
+    assert b.acks == 1 and b.coverage["probes"] == 1
+    assert b.replies == {0: 42} and b.peak_fills == 1
 
 
 def test_dma_cannot_see_a_torn_combination() -> None:
