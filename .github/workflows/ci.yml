@@ -56,7 +56,7 @@ on:
         type: boolean
         default: false
       extended_cocotb:
-        description: Run extra BRAM Cocotb configurations alongside regular CI
+        description: Run extra BRAM and DDR Cocotb configurations alongside regular CI
         type: boolean
         default: false
       integer_corners:
@@ -68,7 +68,7 @@ on:
         type: string
         required: false
       pa_width_sweep:
-        description: Check CPU access, Sv39 fetch, DMA and NIC at 2, 4, 8, 16 and 32 GiB alongside regular CI
+        description: Check CPU faults, translation, NIC packets and DMA boundaries at 2, 4, 8, 16 and 32 GiB
         type: boolean
         default: false
       campaign:
@@ -536,6 +536,7 @@ jobs:
           FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
           # Unit benches use the seeded draw without the program startup sweep.
           FROST_STARTUP_SWEEP: ${{ !startsWith(matrix.shard.name, 'Unit Tests') && '1' || '0' }}
+          FROST_STARTUP_SEEDS: ${{ matrix.shard.startup_seeds[matrix.mem_config] || '' }}
           FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
           # A shard's coverage field lists the memory tiers in which it
           # collects line and branch coverage and the cover points. The unit
@@ -634,8 +635,8 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Regular CI runs the boundary rows. Manual aperture sweeps add two shards
-  # per intermediate capacity, each pairing a CPU check with an I/O check.
+  # Regular CI runs the boundary rows. Manual sweeps add three program
+  # shards and one local DMA engine build per intermediate capacity.
   test-pa-width:
     name: Physical address aperture (${{ matrix.capacity_gib }} GiB / ${{ matrix.shard.name }})
     permissions:
@@ -690,8 +691,23 @@ jobs:
           FROST_RANDOM_START_SEED: ${{ matrix.shard.name != 'Unit boundaries' && format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) || '' }}
         run: |
           read -r -a tests <<< "$PA_TESTS"
-          ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/ci_parallel.py cocotb-names --workers "$PA_WORKERS" -- "${tests[@]}"
+          (( ${#tests[@]} > 0 ))
+          ./scripts/frost.py --image frost-dev:latest run bash -ec '
+            make -C tests clean
+            workers=$1
+            shift
+            python3 tests/ci_parallel.py cocotb-names --workers "$workers" \
+              --report-json tests/results/pa.json -- "$@"
+          ' aperture "$PA_WORKERS" "${tests[@]}"
+
+      - name: Save aperture results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pa-results-${{ matrix.capacity_gib }}-${{ strategy.job-index }}
+          path: tests/results/pa.json
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Merge the job's coverage
         if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.capacity_gib) }}
@@ -1973,7 +1989,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 360
-            pytest_filter: "(((not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_head_admission or vec_issue_admission or vec_sector or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or stimecmp_irq_window or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or tomasulo_wbuf or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or test_vec_store_walk_mutations or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)) and not (test_formal[store_wbuf_bmc_deep])) and not (test_formal[dma_fault_ or test_formal[store_link_history_ or test_formal[maintenance_production_cross_ or test_formal[vec_csr_ring_ or test_formal[vec_scalar_wrap_ or test_formal[fp_pipe_full_reuse_ or test_formal[rs_fold_delivery_ or test_formal[rs_mem_history_ or test_formal[rs_b2b_admission16_ or test_formal[rob_replay_history_ or store_wbuf_claim or nic_dma_equal or fv118_ or vec_hold_reuse or ma_request_cover)) and not (test_formal[store_wbuf_bmc] or test_formal[store_queue_bmc_trusted])"
+            pytest_filter: "(((not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or rob_wrap_ or vec_dot_lane_ or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_head_admission or vec_issue_admission or vec_sector or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or stimecmp_irq_window or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or tomasulo_wbuf or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or test_vec_store_walk_mutations or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)) and not (test_formal[store_wbuf_bmc_deep])) and not (test_formal[dma_fault_ or test_formal[store_link_history_ or test_formal[maintenance_production_cross_ or test_formal[vec_csr_ring_ or test_formal[vec_scalar_wrap_ or test_formal[fp_pipe_full_reuse_ or test_formal[rs_fold_delivery_ or test_formal[rs_mem_history_ or test_formal[rs_b2b_admission16_ or test_formal[rob_replay_history_ or store_wbuf_claim or nic_dma_equal or fv118_ or vec_hold_reuse or ma_request_cover)) and not (test_formal[store_wbuf_bmc] or test_formal[store_queue_bmc_trusted])"
           - shard: Coherence L1D 5b
             memory_index: 4
             workers: 1
@@ -2356,7 +2372,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 225
-            pytest_filter: "(reorder_buffer_bmc or (coherent_local_atomic and sc_bmc))"
+            pytest_filter: "(reorder_buffer_bmc or rob_wrap_ or (coherent_local_atomic and sc_bmc))"
           - shard: Store boundary 1a overflow
             memory_index: 19
             workers: 1
@@ -2554,7 +2570,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 90
-            pytest_filter: "test_coherence_l1d_lemma_mutations or test_formal[coherence_l1d_coh_l1d_buffer_lemma_prove] or test_formal[coherence_l1d_coh_l1d_buffer_lemma_stream_prove] or test_formal[coherence_l1d_coh_l1d_buffer_lemma_withdraw_prove] or test_formal[coherence_l1d_coh_l1d_stream_data_prove] or test_formal[coherence_l1d_coh_l1d_stream_store_prove] or test_formal[coherence_l1d_overlap_overlap_array_prove] or test_formal[coherence_l1d_overlap_overlap_l1d_prove] or coherence_l1d_local_overlap"
+            pytest_filter: "test_coherence_l1d_lemma_mutations or test_formal[coherence_l1d_coh_l1d_buffer_lemma_prove] or test_formal[coherence_l1d_coh_l1d_buffer_lemma_stream_prove] or test_formal[coherence_l1d_coh_l1d_buffer_lemma_withdraw_prove] or test_formal[coherence_l1d_coh_l1d_stream_data_prove] or test_formal[coherence_l1d_coh_l1d_stream_store_prove] or test_formal[coherence_l1d_overlap_overlap_array_prove] or test_formal[coherence_l1d_overlap_overlap_array_cover] or test_formal[coherence_l1d_overlap_overlap_l1d_prove] or coherence_l1d_local_overlap"
           - shard: Coherence streaming 1
             memory_index: 100
             workers: 1
@@ -2602,7 +2618,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 305
-            pytest_filter: "((csr_file_vector_bmc or csr_file_vector_rmw_prove or csr_file_vector_presat_bmc)) or (test_formal[vec_unit_csr_memory_csr_memory_bmc] or test_formal[vec_int_exec_mask_bmc])"
+            pytest_filter: "((csr_file_vector_bmc or csr_file_vector_rmw_prove or csr_file_vector_presat_bmc)) or (test_formal[vec_unit_csr_memory_csr_memory_bmc] or test_formal[vec_int_exec_mask_bmc] or vec_dot_lane_)"
           - shard: Store boundary 1c
             memory_index: 18
             workers: 1
@@ -2810,14 +2826,25 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb &&
       needs.gate.outputs.full == 'true' }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 8
       matrix: ${{ fromJSON(needs.build-docker.outputs.extended_cocotb_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_VERILATOR_THREADS: "1"
+      FROST_COVERAGE: "0"
+      FROST_STARTUP_SWEEP: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+
+      - name: Fetch the Svnapot program and its environment
+        if: matrix.submodules == 'sw/apps/riscv_tests/riscv-tests'
+        uses: ./.github/actions/submodules
+        with:
+          recursive: sw/apps/riscv_tests/riscv-tests
 
       - name: Download Docker image
         uses: actions/download-artifact@v8.0.2
@@ -2834,16 +2861,20 @@ jobs:
       - name: Run the selected Cocotb cases
         env:
           FROST_COCOTB_MEM_CONFIG: ${{ matrix.mem_config }}
-          FROST_SKIP_SUBMODULE_INIT: "1"
           CASES: ${{ matrix.cases }}
         run: |
           set -o pipefail
+          read -r -a cases <<< "$CASES"
+          (( ${#cases[@]} > 0 ))
           mkdir -p tests/results/extended-cocotb
           status=0
-          for key in $CASES; do
-            COCOTB_RESULTS_FILE="results/extended-cocotb/$key.xml" \
+          for key in "${cases[@]}"; do
+            report="results/extended-cocotb/$key.xml"
+            rm -f "tests/$report"
+            COCOTB_RESULTS_FILE="$report" \
               ./scripts/frost.py --image frost-dev:latest cocotb "$key" 2>&1 \
               | tee "tests/results/extended-cocotb/$key.log" || status=1
+            test -s "tests/$report" || status=1
           done
           exit "$status"
 

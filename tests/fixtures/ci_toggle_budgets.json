@@ -93,7 +93,8 @@
       "parts": [
         {
           "name": "arithmetic and crypto",
-          "overhead_seconds": 1346,
+          "startup_seeds": 18,
+          "overhead_seconds": 2692,
           "case_seconds": {
             "vec_crypto_exec_test_v128": 677,
             "vec_vsetvl_test_v256": 730,
@@ -102,7 +103,9 @@
             "vec_crypto_exec_test_v256": 246,
             "vec_device_shield_test_v256": 400,
             "vec_alloc_fault_test_v256": 800,
-            "vec_arith_test_v256": 141
+            "vec_arith_test_v256": 141,
+            "vec_dot4_disabled_v256": 544,
+            "vec_dot4_v256": 3738
           }
         },
         {
@@ -126,7 +129,8 @@
             "vec_page_reuse_test_v256": 1250
           }
         }
-      ]
+      ],
+      "projection_note": "The observed parent time excludes the two packed dot programs. Estimate toggle execution at three times the ordinary allowance for vec_dot4_v256, as for vec_arith_test_v256. Use the ordinary allowance for disabled traps, as for vec_alloc_fault_test_v256. Add 1346 seconds for the disabled build and startup checks as in CSR ordering."
     },
     "Real Programs (NIC stress)": {
       "observed_seconds": 9990,
@@ -475,7 +479,7 @@
       ]
     },
     "Unit Tests H": {
-      "observed_seconds": 7053,
+      "observed_seconds": 9355,
       "coverage_measurements": [
         "ci_unit_budgets.json#/local_measurements/13",
         "ci_unit_budgets.json#/local_measurements/14",
@@ -487,7 +491,8 @@
         "ci_unit_budgets.json#/local_measurements/21",
         "ci_unit_budgets.json#/local_measurements/22",
         "ci_unit_budgets.json#/local_measurements/23"
-      ]
+      ],
+      "projection_note": "The l0_cached_store_vector allowance uses the standard run and coverage estimate in ci_unit_budgets.json#/local_measurements/24."
     },
     "Real Programs (Vector programs, CSR ordering)": {
       "observed_seconds": 0,

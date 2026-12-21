@@ -333,6 +333,60 @@ _FULL_LINE_PRESSURE_DIRECT_LINK_SUFFIX = (
 # Read-only vector memory and uncached adapter signals for the program observers.
 VECTOR_ACCESS_VLT = str(REPOSITORY_ROOT / "verif/cocotb_tests/vector/access.vlt")
 
+
+def _pmap_cases(bits: int) -> tuple[str, ...]:
+    """List executed cases after the map-width skips and parameter expansion."""
+    cases = [
+        "highest_implemented_ppn_bit",
+        "s1_cache_refill_preserves_top_ppn_bit",
+        "first_reserved_pte_bit",
+    ]
+    if bits != 56:
+        cases.append("excess_ppn_bits_do_not_wrap")
+    if bits == 32:
+        cases.extend(("mixed_superpage_pma", "mixed_giga_superpage_and_perm_priority"))
+        cases.extend(
+            f"{case}/write={write}"
+            for case in (
+                "mixed_superpage_controls",
+                "generic_device_and_disabled_alias",
+            )
+            for write in (False, True)
+        )
+        cases.extend(
+            f"mixed_superpage_no_alias/pbmt={pbmt}/write={write}/warm={warm}"
+            for pbmt in (1, 2)
+            for write in (False, True)
+            for warm in (False, True)
+        )
+    return tuple(cases)
+
+
+SOC_AXIL_ASYNC_CASES = (
+    "fifo_reads",
+    *(
+        f"timer_narrow_store/timer={timer}/size={size}"
+        for timer in ("mtimecmp", "mtime")
+        for size in (0, 1)
+    ),
+    "timer_write_timing",
+    "memory_error_narrow_store",
+    "dma_narrow_store",
+    "nic_narrow_store",
+    "local_narrow_commands",
+    "device_windows",
+    "fabric_reset",
+    "nic_access_guard",
+    "pbmt_alias_transfers",
+    "pbmt_alias_core_reset",
+    "pbmt_alias_accepted_reset_and_recovery",
+    "debug_gap_bresp_no_reset_control",
+    "debug_gap_bresp_tag_clear_control",
+    "debug_gap_bresp_during_core_reset",
+    "debug_store_aw_before_w_no_reset",
+    "debug_store_aw_before_w_core_reset_async",
+)
+
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
@@ -591,6 +645,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
     "soc_async_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.test_async_boundary",
+        required_cases=("reset_boundary", "power_on_waits_for_cpu"),
         hdl_toplevel_module="soc_top",
         app_name="hello_world",
         include_in_pytest=False,
@@ -803,6 +858,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="frost",
             app_name="pa_nic_packet_test",
             description=f"Full-top high-DDR coherent NIC packet loopback at {1 << (bits - 30)} GiB",
+            required_cases=("test_real_program",),
             include_in_pytest=False,
             extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
             verilator_extra_args=(
@@ -1450,6 +1506,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="frost",
             app_name="pma_fault_test",
             description=f"Check fault PCs and addresses beyond the {1 << (bits - 30)} GiB DDR aperture",
+            required_cases=("test_real_program",),
             include_in_pytest=False,
             extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
             verilator_extra_args=(
@@ -1763,11 +1820,33 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         required_cases=("test_real_program",),
     ),
+    "parcel_publish_16_32": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="parcel_publish_16_32",
+        description="Aligned halfword and word code publication at page ends, same-address PBMT PMA, NC and IO changes, cache-block ownership and a fenced RAM doorbell use one ordered trap log.",
+        include_in_pytest=True,
+        rerun_after_reset=True,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "650000"),
+            ("FROST_RVA23_SUITE", "parcel_publish_16_32"),
+        ),
+        required_cases=("test_real_program",),
+    ),
     "rv64ssvnapot_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
         app_name="riscv_tests",
         nic_mac_clocks=False,
+        required_cases=("test_real_program",),
         include_in_pytest=False,
         description="X3 DDR p: pinned Svnapot store, wrong-frame guard and invalid N fault",
         verilator_extra_args=X3_VM_ARGS,
@@ -1783,6 +1862,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vm_retry_test",
         nic_mac_clocks=False,
+        required_cases=("test_real_program",),
         include_in_pytest=False,
         description=(
             "X3 DDR: Svade repair, coherent walks, scoped Svinval, Svvptc retry, "
@@ -1891,7 +1971,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="vec_dot4_test",
             nic_mac_clocks=False,
             description=(
-                "Packed byte dot instructions trap when disabled"
+                "All seven disabled packed byte dot encodings trap in BRAM at VLEN 256"
                 if disabled
                 else f"Packed byte dot vv/vx results, overlaps, masks, timer IRQs, vstart resume and traps at VLEN {vlen}"
             ),
@@ -1907,7 +1987,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 ("FROST_COCOTB_MEM_CONFIG", "bram" if disabled else "ddr"),
                 ("COCOTB_MAX_CYCLES", "5000000"),
             ),
-            include_in_pytest=False,
+            include_in_pytest=vlen == 256,
         )
         for vlen, suffix, disabled in (
             (128, "", 0),
@@ -3002,6 +3082,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Sv39 final-word access and DDR-end walker fault at {1 << (bits - 30)} GiB"
             ),
+            required_cases=("test_real_program",),
             include_in_pytest=False,
             extra_env=(
                 ("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),
@@ -3345,6 +3426,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
         name: CocotbRunConfig(
             python_test_module="cocotb_tests.integration.test_memerr_ddr_reads",
+            required_cases=(name,),
             hdl_toplevel_module="frost",
             app_name=app,
             include_in_pytest=app is None,
@@ -4144,6 +4226,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
     "hello_world_period": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
+        required_cases=("test_real_program",),
         hdl_toplevel_module="frost",
         app_name="hello_world",
         include_in_pytest=False,
@@ -5969,6 +6052,48 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
     ),
+    "rva23_parcel_edges": CocotbRunConfig(
+        required_cases=("rva23_parcel_edges",),
+        python_test_module="cocotb_tests.integration.test_rva23_parcel_edges",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "Physical-aperture edges for aligned 16- and 32-bit code publication against "
+            "coherent writes, cache-block ownership at the first and last blocks, and a "
+            "coherent RAM peer ordering a doorbell flag and payload (CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+            "-GSIM_FAST_MAINT=1",
+        ),
+    ),
+    "rva23_alias_device": CocotbRunConfig(
+        required_cases=("rva23_alias_device",),
+        python_test_module="cocotb_tests.integration.test_rva23_alias_device",
+        hdl_toplevel_module="platform_top",
+        description=(
+            "External-DDR platform leg: PBMT alias read behind a dirty store, DMA engine "
+            "START and DONE ordering, and a timer interrupt inside the alias window (CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            *PLATFORM_EXTERNAL_DDR_ARGS,
+            "-GASYNC_CPU_CLOCK=0",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+        ),
+        extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
+    ),
     **{
         f"coherent_zero_c0{suffix}": CocotbRunConfig(
             python_test_module="cocotb_tests.integration.test_coherent_zero_c0",
@@ -6063,9 +6188,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "Plain cached stores that update or allocate L0 dwords before and after "
-            "same-sector vector stores and loads, VLEN 256 (CLI only)"
+            "same-sector vector stores and loads, VLEN 256"
         ),
-        include_in_pytest=False,
+        unit_shard="h",
+        required_cases=("cached_store_vector_order",),
         verilator_extra_args=(
             "--assert",
             "-GENABLE_COHERENCE=1",
@@ -6339,6 +6465,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GHOME_FAST_TAG_LAUNCH=1",
         ),
         python_test_module="cocotb_tests.cache.test_cluster_vector_retry",
+        required_cases=("allocating_sector_under_load",),
         hdl_toplevel_module="coherence_cluster_test_harness",
         description="Allocating line-client write retries under sustained L1D set contention",
         include_in_pytest=False,
@@ -7811,6 +7938,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
     "dma_test_engine_wide": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_dma_test_engine_wide",
+        required_cases=("test_wide_copy_status_and_range",),
         hdl_toplevel_module="dma_test_engine",
         description="64 GiB coherent-DMA address ABI and out-of-range rejection",
         include_in_pytest=False,
@@ -7822,6 +7950,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
         f"dma_test_engine_wide_{1 << (bits - 30)}g": CocotbRunConfig(
             python_test_module="cocotb_tests.cache.test_dma_test_engine_wide",
+            required_cases=("test_wide_copy_status_and_range",),
             hdl_toplevel_module="dma_test_engine",
             description=f"Wide DMA last-line and range checks at {1 << (bits - 30)} GiB",
             include_in_pytest=False,
@@ -7876,6 +8005,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
         f"cpu_top_pmap_{bits}": CocotbRunConfig(
             python_test_module="cocotb_tests.integration.test_cpu_top_pmap",
+            required_cases=_pmap_cases(bits),
             hdl_toplevel_module="cpu_top",
             description=(
                 f"Sv39 fetch and data PPN limits on a {bits}-bit generic map"
@@ -8312,6 +8442,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
         f"soc_axil_async_{period}": CocotbRunConfig(
             python_test_module="cocotb_tests.axi.test_soc_axil",
+            required_cases=SOC_AXIL_ASYNC_CASES if period != 7000 else (),
             hdl_toplevel_module="soc_top",
             description=(
                 "AXI4-Lite registers, debug gap-write BRESP across core reset and "
@@ -9479,15 +9610,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Head square root and last INT row under younger result and issue "
         "traffic, with and without early recovery",
     ),
-    # CLI-only cpu_tb suites wait on commit events through DUTInterface.
+    # The extended cpu_tb suites wait on commit events through DUTInterface.
     "directed_atomics": CocotbRunConfig(
         python_test_module="cocotb_tests.test_directed_atomics",
+        required_cases=("test_directed_lr_sc",),
         hdl_toplevel_module="cpu_tb",
         description="Directed LR.W/SC.W reservation checks in cpu_tb",
         include_in_pytest=False,
     ),
     "compressed": CocotbRunConfig(
         python_test_module="cocotb_tests.test_compressed",
+        required_cases=(
+            "test_compressed_instructions",
+            "test_random_compressed_alu_instructions",
+            "test_unchanged_and_restoring_pairs",
+            "test_csr_compressed_consumers",
+        ),
         hdl_toplevel_module="cpu_tb",
         description=(
             "Directed and random compressed instructions with ordered pair "
@@ -9730,11 +9868,10 @@ TEST_REGISTRY["debug_fatal_stop_with_engine"] = replace(
 )
 
 # The vector bring-up programs (sw/apps/vec_*) on a core built with the vector
-# unit, at each supported vector length. They run once in each tier. They are
-# registered but left out of pytest and CI: they need the vector unit, which the
-# default build does not have; run one with
-# `./scripts/frost.py cocotb vec_smoke_v128`, and to include them, drop
-# include_in_pytest=False below. COCOTB_MAX_CYCLES bounds each correctness
+# unit, at each supported vector length. They run once in the selected tier
+# through the CLI. Extended Cocotb selects vec_smoke_v128 and vec_zvbb_v128
+# on BRAM. Run one with `./scripts/frost.py cocotb vec_smoke_v128`.
+# COCOTB_MAX_CYCLES bounds each correctness
 # sweep. String correctness has separate bounded CI entries below. The
 # dot sweeps retain their original planning ceilings. The original programs
 # used ten cycles per reference instruction at the largest of the three
@@ -9783,7 +9920,8 @@ for _program, (_what, _budget, _cflags) in VECTOR_BRING_UP_PROGRAMS.items():
             hdl_toplevel_module="frost",
             app_name=_program,
             nic_mac_clocks=False,
-            description=f"{_what}, with the vector unit at VLEN {_vlen}; CLI-only",
+            description=f"{_what}, with the vector unit at VLEN {_vlen}",
+            required_cases=("test_real_program",),
             include_in_pytest=False,
             rerun_after_reset=False,
             verilator_extra_args=(
@@ -9939,6 +10077,7 @@ for _name, _size in (
     TEST_REGISTRY[_name] = replace(
         _base_config,
         python_test_module="cocotb_tests.test_fetch_prefetch_physical_limit",
+        required_cases=(_name,),
         app_name="fetch_prefetch_physical_limit_carry",
         description=f"Bare prefetch and Sv39 demand across 4 GiB with {_size[0]} GiB DDR",
         rerun_after_reset=False,
@@ -10416,6 +10555,7 @@ UNIT_TEST_PARAMS = [
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
 #   - vec_perf_bench and its FP companion: all widths force cached DDR; select once.
 #   - vec_arch_test uses a fixed BRAM signature and cached DDR operands.
+#   - The two packed dot programs select cached DDR and BRAM respectively.
 DDR_TIER_EXCLUDE = {
     name
     for name in REAL_PROGRAM_TESTS
@@ -10432,6 +10572,8 @@ DDR_TIER_EXCLUDE = {
         "hart_mixed_page_word1",
         "hw_debug_check_openocd",
         "presenter_mixed_page_word1",
+        "vec_dot4_v256",
+        "vec_dot4_disabled_v256",
     }
 }
 

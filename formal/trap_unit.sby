@@ -1,12 +1,14 @@
 [tasks]
 bmc
-cover
+cover reach
+cover_d20 reach
 prove
 
 [options]
 bmc: mode bmc
 bmc: depth 20
-cover: mode cover
+reach: mode cover
+cover_d20: depth 20
 cover: depth 25
 prove: mode prove
 prove: depth 1
@@ -17,7 +19,7 @@ smtbmc z3
 [script]
 read -formal -sv riscv_pkg.sv
 bmc: read -formal -sv trap_unit.sv
-cover: read -formal -sv trap_unit.sv
+reach: read -formal -sv trap_unit.sv
 # Entry-enable identities and atomic exception selection use arbitrary state.
 prove: read -formal -D TRAP_ENTRY_ENABLE_LOCAL_PROOF -sv trap_unit.sv
 hierarchy -top trap_unit
