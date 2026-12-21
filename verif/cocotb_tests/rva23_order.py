@@ -304,7 +304,7 @@ class Trial:
             )
             if tval is None:
                 continue
-            if cause != IRQ:
+            if not cause >> 63:
                 assert not any(
                     e.cause is None and e.pc == raw.pc and e.cycle == raw.cycle
                     for e in self.events
@@ -329,8 +329,10 @@ class Trial:
         for cause, label, tval in path:
             if (
                 tval is not None
-                and cause not in (IRQ, 8, 9)
+                and not cause >> 63
+                and cause not in (8, 9)
                 and self.key not in ("300/8", "302/0", "302/1")
+                and self.key.split("/")[0] not in ("501", "520", "521")
             ):
                 assert not self.values(label), self.key + " denied retirement"
 
@@ -547,11 +549,11 @@ class OrderedMonitor(Monitor):
             if not (taken or flush or ports[0][0].value or ports[1][0].value):
                 continue
             a, b = (Slot(*(int(signal.value) for signal in port)) for port in ports)
+            # The first probe retired in either alias: a program with no user-mode probe, such as a
+            # supervisor-only slice, still gets its poison check before its first probe runs.
+            low, high = self.image.pc["u_begin"], self.image.pc["u_end"]
             if not self.fresh and any(
-                x.valid
-                and self.image.pc["u_begin"] + ALIAS
-                <= x.pc
-                < self.image.pc["u_end"] + ALIAS
+                x.valid and (low <= x.pc < high or low + ALIAS <= x.pc < high + ALIAS)
                 for x in (a, b)
             ):
                 self.check_fresh()

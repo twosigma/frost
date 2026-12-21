@@ -1,15 +1,28 @@
 [tasks]
+vhold_sq_bmc_d11 sq direct matched bmc
+vhold_sq_cursor_bmc_d11 sq cursor matched bmc
+vhold_sq_cursor_cover_d11 sq cursor cover matched
+vhold_sq_cover_d11 sq direct cover matched
 vhold_lq_cover lq cover
 vhold_sq_cover sq direct cover
 vhold_sq_cursor_cover sq cursor cover
 
 [options]
+bmc: mode bmc
+bmc: aigsmt boolector
+# Replay the cursor input in simulation to preserve its hierarchy.
+vhold_sq_cursor_bmc_d11: vcd_sim on
 cover: mode cover
-depth 16
-timeout 2400
+matched: depth 11
+~matched: depth 16
+~matched: timeout 2400
+bmc: timeout 360
+vhold_sq_cover_d11: timeout 90
+vhold_sq_cursor_cover_d11: timeout 90
 
 [engines]
-smtbmc boolector
+bmc: abc dc2; bmc3 -c
+cover: smtbmc boolector
 
 [script]
 read -formal -sv riscv_pkg.sv
