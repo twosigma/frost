@@ -145,6 +145,28 @@ case, including its parameter suffix or a matching regular expression.
 | `delegated_interrupt_during_fetch_stall` | Delegated SEIP and STIP each save the first S-mode PC while AXI holds its fetch address. SRET restores S-mode execution at that PC. |
 | `timer_at_full_l1d_store_buffer` | MTIP arrives at a fence with all eight L1D store records occupied. The test checks the retirement hold through drain, ten distinct store installs and readback after MRET. |
 
+Run `./scripts/frost.py cocotb control_hazard_storm` for three VLEN 256
+checks on `cpu_top` with cached DDR and hardware misaligned accesses.
+
+- HPM3 counts cycles with committed stores pending. Its overflow raises
+  LCOFIP zero to eight cycles after a supervisor `stimecmp` write with four
+  write-buffer entries occupied. Check both interrupt refresh cycles,
+  STI priority, the LCOFI fallback with STIE masked, saved PC, vector
+  flags and coherent readback of all four stores.
+- A divide delays the exit of a trained loop. Count actual partial-flush
+  cancellations in the operand check, mask read, move capture, active
+  mask and output states. Check the older scalar result and both
+  wrong-path destinations.
+- A cold vector store delays a misaligned load and store. Check MTIP
+  before assist entry and a branch redirect that discards both speculative
+  accesses. The forward branch uses static prediction so random predictor
+  contents cannot hide the redirect. The trap gate waits for vector memory
+  to drain before starting an assist. To exercise `S_ORDER` through the
+  registered assist flush, the bench delays only the engine's completion
+  input for 12 cycles. MTIP raised during this wait must remain pending
+  until the assist finishes. Check the return PC, each memory request
+  and the final bytes.
+
 ## Direct peripheral checks
 
 Run `./scripts/frost.py cocotb <key>` from the repository root. These keys
@@ -3091,6 +3113,18 @@ checked sector, individual cached element or segment field), index reads,
 precise faults with the faulting element's `vstart` and failing-part address, pointer
 masking and the VS-dirty report.
 
+`test_unit_stride_pm_span_and_straddle`, `test_ff_trim_with_pointer_masking`,
+`test_uncached_fallback_with_pointer_masking` and `test_pm_tagged_irq_resume`
+repeat the unit-stride, fault-only-first, uncached and interrupt-resume forms with
+tagged bases in U mode under `pm_mode` 2 (PMLEN 7, tag `0x5A`) and 3 (PMLEN 16,
+tag `0xBEEF`). Sv39 low and upper-half pages sign-extend bit `63 - PMLEN` and
+Bare zero-extends it. The tests check the walked page numbers, descriptor and VMT
+range frames, and `xtval` of a first-page, second-page and non-canonical fault,
+including PMLEN 7 bits 56:48. They also check the trim point and `vstart` of a
+fault-only-first load, the masked and translated uncached beat addresses with
+their mid-run faults, and a mid-run interrupt that resumes from the same tagged
+base and `vstart`.
+
 `test_line_stride_read_routing` checks a load from four consecutive 64-byte
 lines. Only cached DDR produces VMU descriptors that can train the L2.
 BRAM, device and Svpbmt NC/IO reads issue exact-width uncached beats.
@@ -3503,9 +3537,11 @@ loads and stores. The handlers verify `mepc`/`sepc`, `0 < vstart < vl`,
 `mstatus.VS` Dirty, latency below half the uninterrupted run, completion of elements below
 `vstart`, poisoning of prestart locations so resumption cannot rewrite them,
 fault-only-first trimming after resumption, and agreement with synchronous page
-faults on the same instruction. The interrupt program measures an empty FF
-instruction to separate trampoline and timer-arming work from the shorter
-cached run, recording completion before the return from S-mode.
+faults on the same instruction. The interrupt program measures an empty
+instruction (`vl = 0`) to separate trampoline and timer-arming work from the
+vector body, recording completion before the return from S-mode. Short
+single-interrupt bodies arm at half of the measured vector body instead of a
+quarter.
 `vec_debug_partial` also asserts JTAG `haltreq`
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
@@ -6633,8 +6669,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 563 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 12 in F, six in G, 41 in H and one in I. A includes `debug_conformance`,
+The nine jobs run 564 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 13 in F, six in G, 41 in H and one in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6648,21 +6684,27 @@ E runs `platform_no_cached_tier`, `pmu_accounting`,
 require each unit bench to appear once.
 
 Unit Tests F runs `coherent_zero_c0`, `coherent_zero_c0_link1`,
-`cpu_top_memory_errors`, `rs_reserve_one`, `tomasulo_issue_default` and
-`tomasulo_issue_split`, along with the three `vec_cfg_unit_v*` configurations,
-`vec_fixed_lane`, `vec_div_lane` and `vec_ordered_sum`. The six vector
-benches took 17.83 to 184.18 seconds with full coverage and peaked below
-0.76 GB per container. Unit Tests G runs `cluster_alias_redirect`,
+`control_hazard_storm`, `cpu_top_memory_errors`, `rs_reserve_one`,
+`tomasulo_issue_default` and `tomasulo_issue_split`. F also runs the three
+`vec_cfg_unit_v*` configurations, `vec_fixed_lane`, `vec_div_lane` and
+`vec_ordered_sum`. Those six vector benches took 17.83 to 184.18 seconds
+with full coverage and peaked below 0.76 GB per container.
+
+Unit Tests G runs `cluster_alias_redirect`,
 `cluster_alias_two_fetch_progress`, `coherence_home_progress_cpu`,
 `memory_cdc_late_alias_core_reset`, `uart_mmio_repro` and
-`uart_rx_backpressure`. Each allowance rounds up 2.2 times the slower of the
-clean standard and full coverage runs in the pinned image. Clean coverage runs
-of `coherent_zero_c0` and `coherent_zero_c0_link1` took 755.13 and 778.80
-seconds (standard runs 245.26 and 256.46 seconds), stayed below 7.90 GB cgroup
-peak memory, and set allowances of 1,662 and 1,714 seconds. Moving
-`coherence_home_progress_cpu` from F to G keeps both shards under the
-9,818-second cap (8,897 seconds for F and 9,574 for G, including setup and
-coverage uploads).
+`uart_rx_backpressure`. Each allowance in G rounds up 2.2 times the slower
+of the clean standard and full coverage runs in the pinned image.
+Clean coverage runs of `coherent_zero_c0` and `coherent_zero_c0_link1` took
+755.13 and 778.80 seconds (standard runs 245.26 and 256.46 seconds),
+stayed below 7.90 GB cgroup peak memory, and set allowances of 1,662 and
+1,714 seconds.
+
+The `control_hazard_storm` allowance rounds up 2.2 times the slower cold
+run with default or random startup. Both runs use four compiler jobs
+without coverage. Its 10.5 GB reservation keeps the build alone in F.
+The plans including setup and coverage uploads are 9,361 seconds for F
+and 9,574 seconds for G, below the 9,818-second cap.
 
 For each four-way C0 bench, the fast tests check the rounded allowance
 using the latest standard and coverage measurements for that bench.

@@ -1103,6 +1103,26 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         assert toggle_budgets[job["name"]]["observed_seconds"] == planned
 
 
+def test_control_hazard_storm_budget() -> None:
+    """Cover the slower startup mode and both cold memory peaks."""
+    case = "control_hazard_storm"
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    measurement = next(
+        record
+        for record in reversed(budgets["local_measurements"])
+        if case in record["measured_seconds"]
+    )
+    reserved = budgets["case_memory_peak_bytes"][case]
+    times = []
+    for mode in ("standard", "random_start"):
+        seconds = Decimal(str(measurement[f"{mode}_measured_seconds"][case]))
+        assert seconds > 0
+        times.append(seconds)
+        peak = measurement[f"{mode}_cgroup_memory_peak_bytes"][case]
+        assert 0 < peak <= reserved
+    assert budgets["case_seconds"][case] == ceil(Decimal("2.2") * max(times))
+
+
 def test_cached_store_vector_budget() -> None:
     """Cover the cold run and reserve the worker pool for the vector build."""
     case = "l0_cached_store_vector"
