@@ -12739,13 +12739,15 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         },
     ),
     "coherence_l1d_twin": (
-        "pair free cells and name the read-flag terms in both forms "
+        "pair free cells and name the page-filter and read-flag terms in both forms "
         "before equiv_simple reads undefined bits as zero",
         {
             "l1d_twin_single l1d_twin_multi l1d_twin_stream l1d_twin_line32": [
                 "autoname t:$anyseq",
+                "autoname n:$*coherence_l1d_page_filter.sv*",
                 "autoname n:$*coherence_read_flags.sv*",
                 "autoname t:$anyseq",
+                "autoname n:$*coherence_l1d_page_filter.sv*",
                 "autoname n:$*coherence_read_flags.sv*",
                 "equiv_simple",
             ],
@@ -13455,7 +13457,10 @@ DBQ_TWIN_PARAMETERS = (
     "chparam -set WIDTH 8 -set SHADOW_WIDTH 3 -set SPLIT_SHADOW_STALL 1 "
     "-set STALL_LATE_COPIES 4 decoded_bundle_queue"
 )
-L1D_READ_FLAG_POINTS = (
+L1D_COMBINATIONAL_POINTS = (
+    "select -assert-min 1 w:$*coherence_l1d_page_filter.sv*",
+    "select -assert-none n:$*coherence_l1d_page_filter.sv* t:$anyseq %i",
+    "autoname n:$*coherence_l1d_page_filter.sv*",
     "select -assert-min 1 w:$*coherence_read_flags.sv*",
     "select -assert-none n:$*coherence_read_flags.sv* t:$anyseq %i",
     "autoname n:$*coherence_read_flags.sv*",
@@ -14015,7 +14020,7 @@ TWIN_COMPARISONS = {
         gate_only_free=161,
         equiv_free=60,
         name_free=True,
-        post_cut_checks=L1D_READ_FLAG_POINTS,
+        post_cut_checks=L1D_COMBINATIONAL_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
@@ -14039,7 +14044,7 @@ TWIN_COMPARISONS = {
         gate_only_free=160,
         equiv_free=48,
         name_free=True,
-        post_cut_checks=L1D_READ_FLAG_POINTS,
+        post_cut_checks=L1D_COMBINATIONAL_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
@@ -14063,7 +14068,7 @@ TWIN_COMPARISONS = {
         gate_only_free=163,
         equiv_free=7,
         name_free=True,
-        post_cut_checks=L1D_READ_FLAG_POINTS,
+        post_cut_checks=L1D_COMBINATIONAL_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
@@ -14087,7 +14092,7 @@ TWIN_COMPARISONS = {
         gate_only_free=163,
         equiv_free=7,
         name_free=True,
-        post_cut_checks=L1D_READ_FLAG_POINTS,
+        post_cut_checks=L1D_COMBINATIONAL_POINTS,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,

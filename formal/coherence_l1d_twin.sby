@@ -53,7 +53,10 @@ multi: select -assert-count 647 t:$anyseq
 stream: select -assert-count 703 t:$anyseq
 line32: select -assert-count 703 t:$anyseq
 autoname t:$anyseq
-# Name the combinational read-flag terms after pairing the free cells.
+# Compare the internal page-filter and read-flag terms after pairing free cells.
+select -assert-min 1 w:$*coherence_l1d_page_filter.sv*
+select -assert-none n:$*coherence_l1d_page_filter.sv* t:$anyseq %i
+autoname n:$*coherence_l1d_page_filter.sv*
 select -assert-min 1 w:$*coherence_read_flags.sv*
 select -assert-none n:$*coherence_read_flags.sv* t:$anyseq %i
 autoname n:$*coherence_read_flags.sv*
@@ -99,7 +102,10 @@ multi: select -assert-count 752 t:$anyseq
 stream: select -assert-count 808 t:$anyseq
 line32: select -assert-count 808 t:$anyseq
 autoname t:$anyseq
-# Name the combinational read-flag terms after pairing the free cells.
+# Compare the internal page-filter and read-flag terms after pairing free cells.
+select -assert-min 1 w:$*coherence_l1d_page_filter.sv*
+select -assert-none n:$*coherence_l1d_page_filter.sv* t:$anyseq %i
+autoname n:$*coherence_l1d_page_filter.sv*
 select -assert-min 1 w:$*coherence_read_flags.sv*
 select -assert-none n:$*coherence_read_flags.sv* t:$anyseq %i
 autoname n:$*coherence_read_flags.sv*

@@ -2275,11 +2275,11 @@ unrestricted `equiv_simple` and `equiv_status -assert`.
 `UNDEFINED_OPENING_TWINS` is empty.
 
 The L1D twin names the internal combinational terms of
-`coherence_read_flags.sv` in both forms after naming the free cells.
-This compares the retained ready bits before completion and response
-masking, even when those terms have no RTL signal names. Each form
-requires a nonempty wire selection and excludes free cells from this
-second naming pass. The register, free-cell and comparison point checks
+`coherence_l1d_page_filter.sv` and `coherence_read_flags.sv` in both
+forms after naming the free cells. This compares internal filter logic
+and the retained ready bits before completion and response masking, even
+when those terms have no RTL signal names. Each selection must contain
+wires and exclude free cells in both forms. The register, free-cell and comparison point checks
 still apply to the complete L1D.
 
 For `coherence_l1d_twin`, keep `!ep_borrowed_done_next[ep]` as the outer `if`
