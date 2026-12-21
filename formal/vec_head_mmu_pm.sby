@@ -1,6 +1,8 @@
 [tasks]
-pm_span_bmc
-pm_span_cover
+pm_span_bmc aligned
+pm_span_cover aligned
+pm_unaligned_fault_bmc exact
+pm_unaligned_fault_cover exact
 
 [options]
 pm_span_bmc: mode bmc
@@ -9,20 +11,30 @@ pm_span_bmc: timeout 1200
 pm_span_cover: mode cover
 pm_span_cover: depth 28
 pm_span_cover: timeout 600
+pm_unaligned_fault_bmc: mode bmc
+pm_unaligned_fault_cover: mode cover
+exact: depth 34
+exact: vcd_sim on
+pm_unaligned_fault_bmc: timeout 420
+pm_unaligned_fault_cover: timeout 120
 
 [engines]
-smtbmc boolector
+aligned: smtbmc boolector
+exact: btor btormc
 
 [script]
 read -formal -sv riscv_pkg.sv
 read -formal -sv ma_pkg.sv
 read -formal -sv vec_head_mmu.sv
-read -formal -sv vec_head_mmu_pm_formal.sv
+aligned: read -formal -sv vec_head_mmu_pm_formal.sv
+exact: read -formal -sv -D PM_UNALIGNED_FAULT vec_head_mmu_pm_formal.sv
 hierarchy -top vec_head_mmu_pm_formal
 script free_undefined.ys
 prep -top vec_head_mmu_pm_formal -flatten
-select -assert-count 3 t:$check r:FLAVOR=assert %i
-select -assert-count 9 t:$check r:FLAVOR=cover %i
+aligned: select -assert-count 3 t:$check r:FLAVOR=assert %i
+aligned: select -assert-count 9 t:$check r:FLAVOR=cover %i
+exact: select -assert-count 5 t:$check r:FLAVOR=assert %i
+exact: select -assert-count 9 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

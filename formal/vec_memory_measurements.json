@@ -667,6 +667,18 @@
       "source": "local-pointer-masking"
     },
     {
+      "target": "vec_head_mmu_pm",
+      "task": "pm_unaligned_fault_bmc",
+      "seconds": 53.710214416,
+      "source": "local-pointer-masking"
+    },
+    {
+      "target": "vec_head_mmu_pm",
+      "task": "pm_unaligned_fault_cover",
+      "seconds": 9.696318773,
+      "source": "local-pointer-masking"
+    },
+    {
       "target": "vec_head_prepare",
       "task": "prepare_bmc",
       "seconds": 1560.0,

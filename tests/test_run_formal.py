@@ -302,6 +302,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "page_reuse_prove"): 60,
     ("vec_head_mmu", "page_reuse_cover"): 60,
     ("vec_head_mmu", "reuse_rules_prove"): 60,
+    ("vec_head_mmu_pm", "pm_unaligned_fault_bmc"): 420,
+    ("vec_head_mmu_pm", "pm_unaligned_fault_cover"): 120,
     ("vec_head_prepare", "prepare_bmc"): 3600,
     ("vec_head_prepare", "prepare_cover"): 720,
     ("vec_issue_admission", "prove"): 240,
@@ -3208,11 +3210,15 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_head_mmu_pm.sby",
-        "Head vector translation under pointer masking with PMLEN 7 and 16, translated and "
-        "Bare: every walk request, reported fault address and uncached request address is the "
-        "pm_tval transform of an element address of a tagged unit-stride, strided or "
-        "fault-only-first load",
-        tasks=("pm_span_bmc", "pm_span_cover"),
+        "Head vector translation under PMLEN 7 and 16. Check aligned walk, fault and uncached "
+        "addresses under Sv39 and Bare, and the exact faulting byte, vstart and fault-only-first "
+        "trim for Sv39 loads including unaligned words",
+        tasks=(
+            "pm_span_bmc",
+            "pm_span_cover",
+            "pm_unaligned_fault_bmc",
+            "pm_unaligned_fault_cover",
+        ),
     ),
     FormalTarget(
         "vec_ordered_add.sby",
@@ -8219,6 +8225,16 @@ SBY_TASKS = [
         "at each length, a second-page walk, uncached requests with and without translation, "
         "and run-path faults and uncached requests, 28 frames.",
     ),
+    (
+        "pm_unaligned_fault_bmc",
+        "Check the first active byte on a refused Sv39 page, the fault index and cause, and "
+        "vle32ff trap or retirement with the exact trimmed vl, 34 frames.",
+    ),
+    (
+        "pm_unaligned_fault_cover",
+        "Reach an unaligned single-page fault, refusals on either page of a split word, "
+        "masked skips, a vle32ff trap and trims, 34 frames.",
+    ),
     ("mask_ff_bmc", "Fault-only-first with symbolic boundary mask bits."),
     ("mask_stride_bmc", "Stride two with symbolic boundary mask bits."),
     ("byte_cover", "A new nonzero byte routed through the VMU."),
@@ -11250,6 +11266,7 @@ def test_dma_hold_diagnostic() -> None:
         ("rob_wrap", "successor_bmc", "successor_cover", 45),
         ("vec_dot_lane", "prove", "cover", 10),
         ("vec_dot_exec", "bmc", "cover", 25),
+        ("vec_head_mmu_pm", "pm_unaligned_fault_bmc", "pm_unaligned_fault_cover", 34),
         ("store_wbuf_responses", "bmc", "cover", 14),
         ("lq_l0_store_update", "bmc", "cover", 13),
     ],
@@ -12155,7 +12172,15 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 node.endswith(f"[{target_name}_{name}]")
                 for node in selected_by_shard[owner]
             ), (target_name, name)
+    for group, owner in (("pm_span", "Vector 2a"), ("pm_unaligned_fault", "Vector 1d")):
+        for mode in ("bmc", "cover"):
+            case = f"vec_head_mmu_pm_{group}_{mode}"
+            assert any(
+                node.endswith(f"[{case}]") for node in selected_by_shard[owner]
+            ), case
     # Keep the bounded safety checks on the same shard as their witnesses.
+    # Pin the existing reachability cases and their neighboring safety job.
+    # A blanket exclusion for BMC names would lose the VMT wrap check.
     for case in (
         "store_wbuf_claim_claim_bmc_d8",
         "store_wbuf_claim_claim_cover_d8",
