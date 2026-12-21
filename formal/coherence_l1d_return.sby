@@ -1,0 +1,108 @@
+[tasks]
+prove producer safety
+prove_serial producer safety
+cover producer reach
+cover_serial producer reach
+consumer_prove
+
+[options]
+consumer_prove: mode prove
+consumer_prove: depth 1
+consumer_prove: timeout 180
+safety: mode prove
+safety: depth 4
+safety: timeout 180
+reach: mode cover
+reach: depth 48
+reach: timeout 600
+reach: vcd_sim on
+
+[engines]
+~reach: smtbmc boolector
+reach: btor btormc
+
+[script]
+prove: read_slang --top coherence_l1d_return_formal --single-unit -DSYNTHESIS -GOVERLAP=1 -GWITNESS=0 cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_return_formal.sv
+prove_serial: read_slang --top coherence_l1d_return_formal --single-unit -DSYNTHESIS -GOVERLAP=0 -GWITNESS=0 cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_return_formal.sv
+cover: read_slang --top coherence_l1d_return_formal --single-unit -DSYNTHESIS -GOVERLAP=1 -GWITNESS=1 cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_return_formal.sv
+cover_serial: read_slang --top coherence_l1d_return_formal --single-unit -DSYNTHESIS -GOVERLAP=0 -GWITNESS=1 cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_return_formal.sv
+producer:
+hierarchy -top coherence_l1d_return_formal
+script free_undefined.ys
+prep -flatten -top coherence_l1d_return_formal
+# Give only the reset arms of the two output flops arbitrary inputs. The
+# other arms, including the feedback on stall, belong to coherence_l1d.
+select -set data_reset w:dut.o_read_data %a %ci3 t:$mux %i w:dut.i_rst %a %co1:+[S] %i
+select -set error_reset w:dut.o_read_error %a %ci3 t:$mux %i w:dut.i_rst %a %co1:+[S] %i
+select -assert-count 1 @data_reset
+select -assert-count 1 @error_reset
+select -assert-count 1 @data_reset r:WIDTH=64 %i
+select -assert-count 1 @error_reset r:WIDTH=1 %i
+rename -enumerate -pattern return_data_% @data_reset
+rename -enumerate -pattern return_error_% @error_reset
+connect -port return_data_0 \B \reset_data
+connect -port return_error_0 \B \reset_error
+--
+consumer_prove:
+read_slang --top coherence_l1d_return_consumer --single-unit -DSYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv data_mem_request_router.sv coherence_l1d_return_consumer.sv
+hierarchy -top coherence_l1d_return_consumer
+script free_undefined.ys
+# All unconnected request-side inputs are free before the register cut.
+setundef -undriven -anyseq
+prep -flatten -top coherence_l1d_return_consumer
+memory_map -keepdc
+cutpoint t:$dff t:$dffe t:$adff t:$adffe t:$sdff t:$sdffe t:$ff
+select -assert-none t:*ff* t:*FF* t:*latch*
+setattr -unset init w:*
+--
+setattr -unset keep
+opt_clean -purge
+producer: memory_map -keepdc
+opt -keepdc
+reach: techmap
+reach: opt -fast -keepdc
+setundef -anyseq
+opt_clean
+select -assert-none t:$check r:FLAVOR=assume %i
+safety: select -assert-count 19 t:$check r:FLAVOR=assert %i
+consumer_prove: select -assert-count 14 t:$check r:FLAVOR=assert %i
+reach: select -assert-count 19 t:$check r:FLAVOR=cover %i
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys
+coherence_l1d_return_formal.sv
+coherence_l1d_return_cover.svh
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv
+coherence_l1d_return_consumer.sv

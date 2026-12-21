@@ -214,6 +214,35 @@ Run through the pinned Docker image:
 | `cover` | Every cover statement is reachable |
 | `prove` | Every assertion holds in all reachable states (k-induction or ABC PDR) |
 
+### L1D read returns
+
+Run `./scripts/frost.py formal --target coherence_l1d_return` for all five
+tasks in Coherence L1D 4b. The controller has two sets, one way, three miss
+endpoints, four store records and eight read IDs.
+
+`prove` and `prove_serial` use four-step induction with write overlap enabled
+and disabled respectively. Only the reset inputs of the 64 data bits and
+one error bit on the actual return registers are replaced with free values.
+An assertion checks those values reach the outputs on every sampled reset.
+An independent resetful writer tracks round-robin row selection, bypass
+priority and stalls. After reset, valid and ID must always agree. Data and
+error must agree whenever either writer offers a response, even during
+backpressure or fatal stop. Idle data holds its previous value, which can
+be arbitrary until the first write. An open idle edge clears error.
+
+`consumer_prove` checks the router and load queue in one step with arbitrary
+register state. It allows any invalid cached payload and checks the winning
+source, response acceptance, data writes, fill, CDB, AMO and reservation
+effects. All three proofs have a 180-second limit.
+
+`cover` and `cover_serial` each have 19 goals, depth 48 and a 600-second
+limit. Only these tasks drive request and grant histories. They reach each
+return path, a row beating a different hit, GrantFail with zero data,
+stalled and blocked responses, fatal stop, ID reuse and a busy reset with
+its first new response. The overlap witness distinguishes the retiring
+grant from a successor lookup on another set and endpoint. The serial
+witness keeps the successor waiting through commit.
+
 ### Overlapping L1D writes
 
 The Coherence L1D stream proofs job runs `overlap_array_prove`,
@@ -3576,6 +3605,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherence_control` (`coh_read_select*_prove`) | Circular read selection, selected address and eligible load-miss reduction equal a direct reference at 32-bit and 64-bit addresses, for portable and Xilinx-primitive (`*_xilinx_prove`) builds. Availability also equals the OR of qualified physical entries. The reference assumes each forwarded address matches the slot mask and stored or buffered-write address; binary inputs |
 | `coherence_control` (`coh_atomic_guard_prove`, `coh_atomic_guard_sources_prove`) | Unbounded induction (`depth 12`) over `coherent_atomic_guard`, with one or seven independent entry causes: active state, retirement, tag retention, and release after retirement or own-fault once `i_home_live` drops match the next-state reference, and any `i_entry_wins` cause blocks arming from idle. Assumes initial reset |
 | `coherence_control` (`coh_read_flags_prove`) | Combinational equivalence (`depth 12` prove) of `coherence_read_flags` next-state `o_valid`, `o_miss`, `o_ready`, and `o_error` masks against the procedural reference for all eight read slots under arbitrary inputs and no assumptions |
+| [`coherence_l1d_return`](#l1d-read-returns) | Check actual L1D read returns against a resetful writer with and without write overlap. Prove qualified router and load queue effects and reach 19 scenarios per controller configuration. |
 | `coherence_read_capture` | The eight read-data registers' next values equal the controller's procedural source priority for arbitrary binary register state and inputs, with one or eight endpoints and the registered endpoint-zero install class equal to the controller decode. Under the same conditions, `grant_attached_service` completes at least one valid, unready ordinary load slot through `coherence_read_flags` with its grant dword captured and leaves `read_fill` clear on a speculative grant. Separate inductions prove that class after reset. The serial configurations keep all inputs free, including stop and restart. With overlapping writes the check covers operation through fatal stop and resumes at reset, as required by the sticky stop interface. It also proves that the next load grant cannot replace an installing endpoint-zero read. The capture check takes the registered array response indication and the per-slot read kinds as inputs; the two inductions at the end of this row tie them to the allocation fields and to the phase and early-reply decode. The operation register's next value, reset included, and the phase that an active Idle cycle takes equal a reference in the controller's procedural assignment order, under the same conditions, and the controller's last phase assignment for a found read or a ready store head applies on no other cycle. After each active Idle cycle without reset the phase register holds that cycle's reference phase, by three-step induction from any binary state with all inputs free, so a wrong phase fails in the base case with a trace from the initial state. Per-slot read kinds equal their buffered allocation fields after reset by unbounded induction. The registered array response indication equals the phase and early-reply decode after a reset, by unbounded induction with one or four ways at block-RAM and UltraRAM latencies. Reset and request inputs are arbitrary. These checks cover capture, Idle selection and response control, not the surrounding coherence protocol or unknown-state semantics |
 | `coherence_read_payload` | Unbounded equality of every read-slot payload and all buffered-write exports with independent reference storage, using eight slots with 42-bit and 74-bit payload vectors. The harness assumes first-edge reset. Later resets, allocation inputs and payloads are arbitrary, including consecutive same-slot writes and payload changes without allocation. Stored slots use the reference buffer's prior mask and payload. Field packing is outside this check |
 | `coherent_debug_request_count` | Unbounded binary request-count equality at eight and four bits, including reset, holds and modulo wrap. Assumes initial reset. Writer request wiring and completion synchronization are outside this helper proof |
