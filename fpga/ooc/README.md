@@ -76,7 +76,10 @@ h8 and h9 cover cuts that the paired matrix does not isolate. `edges` and
 
 Both templates repeat wiring and parameter values that `frost_hart` and
 `cpu_ooo` state inline. `lint` and `plan` check these against the sources and
-stop with `differs from its source` until the template is updated.
+stop with `differs from its source` until the template is updated. The
+sources' conditionals are read as the view's synthesis reads them, with
+`SYNTHESIS` and the view's defines set. A conditional on a macro that a
+header defines is refused.
 
 * h8: the fetch selection block and assignments in `frost_hart`, its two
   provider instances, the signals `frost_hart` and `cpu_ooo` wire to
@@ -91,8 +94,10 @@ ports to the L1D's is not, so review the h9 template when that wiring changes.
 `fetch_pc_paths.tcl` reports how `u_immu/key_va_q[14:12]` reaches the PC
 register and the registers loaded beside it, with logic levels and timing
 margin. It reads a checkpoint of h8 or of the full design without changing
-it, and writes only the report, which must not exist yet. A batch run without
-a `.dcp` argument fails.
+it, and writes only the report, which must not exist yet. Run as the script
+of a batch session, it needs a `.dcp` argument and fails without one. In a Tcl
+or GUI session, or sourced by another script, it only defines
+`fetch_pc_paths::report`.
 
 ```bash
 vivado -mode batch -source fpga/ooc/fetch_pc_paths.tcl \

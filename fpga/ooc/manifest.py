@@ -730,6 +730,56 @@ def render(c, f, modules):
     )
 
 
+DIRECTIVE = re.compile(
+    r"\x60(?:(ifdef|ifndef|elsif|define|undef)\b[ \t]*(\w*)|(else|endif)\b)"
+)
+# What follows a macro's name: the rest of its line and any continued lines.
+MACRO_BODY = re.compile(r"(?:[^\n\\]|\\[\s\S])*")
+
+
+def synthesis_view(text, defines, hidden=()):
+    """Keep what synthesis reads of a comment-free source's conditionals.
+
+    SYNTHESIS, the view's defines and the source's own defines select the
+    branches. Headers are not read, so a conditional on a name in hidden, the
+    macros that headers define, is refused, as is one without a single name.
+    """
+    macros = {"SYNTHESIS", *(item.split("=", 1)[0] for item in defines)}
+    output, frames, position, live = [], [], 0, True
+    for found in DIRECTIVE.finditer(text):
+        if found.start() < position:
+            continue  # part of a macro's body
+        if live:
+            output.append(text[position : found.start()])
+        output.append(" ")
+        position = found.end()
+        command, name = found[1] or found[3], found[2]
+        if command == "define":
+            position = MACRO_BODY.match(text, position).end()
+        if command in ("define", "undef"):
+            if live:
+                (macros.add if command == "define" else macros.discard)(name)
+            continue
+        if command in ("ifdef", "ifndef", "elsif"):
+            require(name and name not in hidden, f"unsupported {found[0]}")
+        if command in ("ifdef", "ifndef"):
+            frames.append([live, (name in macros) == (command == "ifdef")])
+            live = live and frames[-1][1]
+            continue
+        require(frames, f"unmatched {command}")
+        outer, taken = frames[-1]
+        if command == "endif":
+            frames.pop()
+            live = outer
+        else:
+            chosen = not taken and (command == "else" or name in macros)
+            frames[-1][1] = taken or chosen
+            live = outer and chosen
+    require(not frames, "unterminated conditional")
+    output.append(text[position:])
+    return "".join(output)
+
+
 def statements(text):
     """Split comment-free SystemVerilog at semicolons, ignoring layout."""
     return [s for s in ("".join(part.split()) for part in text.split(";")) if s]
@@ -738,10 +788,8 @@ def statements(text):
 def connections(text, name):
     """Map one instance's parameters and ports to their connected expressions.
 
-    Every branch of a conditional is read. A name whose branches connect it
-    differently keeps both expressions, so it equals neither.
+    The text holds no conditionals: they are selected before this.
     """
-    text = re.sub(r"\x60(?:(?:ifdef|ifndef|elsif)\s+\w+|else\b|endif\b)", "", text)
     found = list(re.finditer(rf"\)\s*{name}\s*\(", text))
     require(len(found) == 1, f"instance {name}")
     depth, opening = 0, found[0].start()
@@ -762,9 +810,9 @@ def connections(text, name):
                 continue
             match = re.fullmatch(r"\s*\.(\w+)\s*(?:\((.*)\))?\s*", item, re.S)
             require(match, f"connection {name} {item}")
-            expr = "".join((match[1] if match[2] is None else match[2]).split())
-            earlier = result.get((kind, match[1]), expr)
-            result[kind, match[1]] = expr if earlier == expr else f"{earlier}|{expr}"
+            require((kind, match[1]) not in result, f"repeated {name} {match[1]}")
+            expr = match[1] if match[2] is None else match[2]
+            result[kind, match[1]] = "".join(expr.split())
             item = ""
     return result
 
@@ -776,18 +824,26 @@ def renamed(text):
     return re.sub(r"\b\w+\b", lambda m: HART_NAMES.get(m[0], m[0]), text)
 
 
-def glue(root, c, text):
+def glue(root, c, text, defines):
     """Require a focused view's copy of the source wiring and parameters.
 
     The focused views reproduce wiring that has no module of its own, and give
     the modules they instantiate the values the sources forward. A change to
     either must be carried into the template before the view stages. Only the
-    statements, parameters and connections listed here are compared.
+    statements, parameters and connections listed here are compared, in the
+    branches of the sources' conditionals that the view's defines select.
     """
     if c.h not in FOCUSED:
         return
+    header_macros = {
+        macro
+        for path in (root / "hw/rtl").rglob("*.svh")
+        for macro in re.findall(r"(?m)^\s*\x60define\s+(\w+)", bare(path.read_text()))
+    }
     sources = {
-        name: bare(local(root, name).read_text())
+        name: synthesis_view(
+            bare(local(root, name).read_text()), defines, header_macros
+        )
         for name in (HART, CPU, FROST, PLATFORM, CPU_TOP, HART_CACHE)
     }
     packed = {name: "".join(body.split()) for name, body in sources.items()}
@@ -843,7 +899,7 @@ def stage(root, out, c, f, modules):
     """Stage ordered immutable inputs and record the exact external edit ledger."""
     src, inc, files = filelist(root, c.h)
     text, banks, instances, defines, params = render(c, f, modules)
-    glue(root, c, preprocess(text, defines))
+    glue(root, c, preprocess(text, defines), defines)
     edits = {}
     for name, before in files.items():
         path = out / name

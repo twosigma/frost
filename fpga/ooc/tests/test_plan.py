@@ -360,7 +360,8 @@ def test_focused_stage(tmp_path, h):
     assert ("fetch_provider" in checks) == (h == 8)
     if h == 9:
         # The router's ready alone drives the L1D's response handshake.
-        view = mf.bare((tmp_path / plan["sources"][-1]).read_text())
+        wrapper = (tmp_path / plan["sources"][-1]).read_text()
+        view = mf.bare(mf.preprocess(wrapper, plan["defines"]))
         router = mf.connections(view, "data_mem_request_router_inst")
         ready = mf.connections(view, "l1d")["port", "i_read_ready"]
         assert ready == router["port", "o_cached_read_ready"]
@@ -410,22 +411,82 @@ def test_focused_stage(tmp_path, h):
 )
 def test_focused_wiring_follows_sources(tmp_path, h, name, old, new):
     """A change to copied wiring stops the view until the template carries it."""
-    f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
-    c = Case(h)
-    text, _, _, defines, _ = mf.render(c, f, modules)
-    view = mf.preprocess(text, defines)
-    sources = (mf.HART, mf.CPU, mf.FROST, mf.PLATFORM, mf.CPU_TOP, mf.HART_CACHE)
-    for source in sources:
-        path = tmp_path / source
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text((ROOT / source).read_text())
-    mf.glue(tmp_path, c, view)
+    c, view, defines = copy_guarded_sources(tmp_path, h)
     path = tmp_path / name
     body = path.read_text()
     assert old in body
     path.write_text(body.replace(old, new, 1))
     with pytest.raises(ValueError, match="differs from its source"):
-        mf.glue(tmp_path, c, view)
+        mf.glue(tmp_path, c, view, defines)
+
+
+def copy_guarded_sources(root, h):
+    """Copy the sources and header that the drift check reads, and pass it once."""
+    f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
+    c = Case(h)
+    text, _, _, defines, _ = mf.render(c, f, modules)
+    view = mf.preprocess(text, defines)
+    header = "hw/rtl/lib/cache/coherence_types.svh"
+    sources = (mf.HART, mf.CPU, mf.FROST, mf.PLATFORM, mf.CPU_TOP, mf.HART_CACHE)
+    for source in (*sources, header):
+        path = root / source
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((ROOT / source).read_text())
+    mf.glue(root, c, view, defines)
+    return c, view, defines
+
+
+OVERRIDE = ".MISSES(L1D_MISSES),"
+
+
+@pytest.mark.parametrize(
+    "replacement,refusal",
+    [
+        # Synthesis drops the override.
+        (f"`ifndef SYNTHESIS\n{OVERRIDE}\n`endif", "differs"),
+        (f"`ifdef FORMAL\n{OVERRIDE}\n`endif", "differs"),
+        (f"`ifdef SYNTHESIS\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif", "differs"),
+        (
+            f"`ifdef FROST_VIVADO_SYNTH\n`ifndef SYNTHESIS\n{OVERRIDE}\n`endif\n`endif",
+            "differs",
+        ),
+        # Synthesis reads the override.
+        (f"`ifdef SYNTHESIS\n{OVERRIDE}\n`endif", None),
+        (f"`ifdef FROST_VIVADO_SYNTH\n{OVERRIDE}\n`endif", None),
+        (f"`ifndef SYNTHESIS\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif", None),
+        (
+            "`ifdef FORMAL\n.MISSES(1),\n"
+            f"`elsif SYNTHESIS\n{OVERRIDE}\n"
+            "`elsif FROST_XILINX_PRIMS\n.MISSES(2),\n"
+            "`else\n.MISSES(3),\n`endif",
+            None,
+        ),
+        (
+            f"`define LOCAL_SWITCH\n`ifdef LOCAL_SWITCH\n{OVERRIDE}\n`endif\n"
+            "`undef LOCAL_SWITCH\n`ifdef LOCAL_SWITCH\n.MISSES(1),\n`endif",
+            None,
+        ),
+        # A continued line belongs to the macro, not to the list.
+        (f"`define SPARE \\\n.MISSES(1),\n{OVERRIDE}", None),
+        (f"`define SPARE \\\n{OVERRIDE}", "differs"),
+        # A header defines this name, or the conditional cannot be read.
+        (f"`ifndef FROST_COHERENCE_TYPES_SVH\n{OVERRIDE}\n`endif", "unsupported"),
+        (f"`ifdef (SYNTHESIS)\n{OVERRIDE}\n`endif", "unsupported"),
+        (f"`ifdef SYNTHESIS\n{OVERRIDE}", "unterminated"),
+    ],
+)
+def test_focused_drift_reads_synthesis_view(tmp_path, replacement, refusal):
+    """An override is compared as synthesis reads it, not from every branch."""
+    c, view, defines = copy_guarded_sources(tmp_path, 9)
+    path = tmp_path / mf.HART_CACHE
+    body = path.read_text()
+    assert body.count(OVERRIDE) == 1
+    path.write_text(body.replace(OVERRIDE, replacement))
+    if refusal is None:
+        mf.glue(tmp_path, c, view, defines)
+        return
+    with pytest.raises(ValueError, match=refusal):
+        mf.glue(tmp_path, c, view, defines)
 
 
 def test_thread_projection(tmp_path):

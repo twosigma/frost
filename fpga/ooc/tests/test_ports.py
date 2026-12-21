@@ -493,7 +493,7 @@ puts $message
 
 
 def test_fetch_pc_paths_dispatch(tmp_path):
-    """A batch run needs a checkpoint; other ways of loading only define."""
+    """Only a batch run of the file itself takes a checkpoint from argv."""
     out = run_tcl(
         tmp_path,
         r"""
@@ -518,9 +518,15 @@ try_source batch $script report.txt design.dcp
 try_source batch $script design.dcp report.txt
 try_source tcl $script design.dcp
 try_source tcl $script
-try_source gui $script
+try_source gui $script design.dcp
 try_source batch driver.tcl
 try_source batch driver.tcl some.txt
+try_source batch driver.tcl design.dcp report.txt
+try_source batch /elsewhere/fetch_pc_paths.tcl design.dcp
+try_source tcl session.tcl design.dcp
+try_source gui session.tcl design.dcp
+cd $here
+try_source batch fetch_pc_paths.tcl design.dcp
 """,
     )
     needs = "fetch_pc_paths.tcl needs -tclargs <design.dcp> [report.txt] in batch mode"
@@ -529,12 +535,17 @@ try_source batch driver.tcl some.txt
         f'{needs}, got "desgin.dpc report.txt"',
         f'{needs}, got "report.txt design.dcp"',
         "opened design.dcp",
+        *["defined 1"] * 9,
         "opened design.dcp",
-        "defined 1",
-        "defined 1",
-        "defined 1",
-        "defined 1",
     ]
+    # Outside Vivado the file only defines its procedures.
+    plain = subprocess.run(
+        ["tclsh", mf.HERE / "fetch_pc_paths.tcl", "design.dcp"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert (plain.returncode, plain.stdout, plain.stderr) == (0, "", "")
 
 
 def test_independent_reopen(tmp_path):

@@ -128,16 +128,16 @@ proc fetch_pc_paths::main {checkpoint {out ""}} {
     puts $text
 }
 
-# Inside Vivado, a .dcp first argument runs the report. Without one, a batch run
-# of this file is an error rather than a silent exit with no report. Sourced in
-# a Tcl or GUI session, or by another script, it only defines the procedures.
-# Vivado sets argv0 to the script it was started with.
-if {[llength [info commands version]]} {
-    if {[info exists argv] && [string match *.dcp [lindex $argv 0]]} {
-        fetch_pc_paths::main {*}$argv
-    } elseif {[info exists ::rdi::mode] && $::rdi::mode eq "batch" &&
-        [file tail [info script]] eq [file tail $::argv0]} {
+# The report runs by itself only when Vivado is started in batch mode with this
+# file as the script. That run needs a .dcp first argument: without one it fails
+# rather than exiting with no report. In a Tcl or GUI session, or when another
+# script sources this one, it only defines the procedures, whatever argv holds.
+# In batch mode Vivado sets argv0 to the script it was started with.
+if {[info exists ::rdi::mode] && $::rdi::mode eq "batch" && [info exists ::argv0] &&
+    [file normalize [info script]] eq [file normalize $::argv0]} {
+    if {![info exists ::argv] || ![string match *.dcp [lindex $::argv 0]]} {
         error "fetch_pc_paths.tcl needs -tclargs <design.dcp> \[report.txt\] in\
-            batch mode, got \"$::argv\""
+            batch mode, got \"[expr {[info exists ::argv] ? $::argv : {}}]\""
     }
+    fetch_pc_paths::main {*}$::argv
 }
