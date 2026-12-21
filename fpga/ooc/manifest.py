@@ -26,7 +26,7 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from .variants import PERIOD, Case, Features, require
+from .variants import FOCUSED, PERIOD, Case, Features, require
 
 HERE = Path(__file__).resolve().parent
 NARROW = [
@@ -58,6 +58,8 @@ DATA_COUNTS = (
     (126, 158, 4661, 3377),
     (56, 41, 750, 711),
     (48, 36, 886, 830),
+    (63, 34, 1954, 1613),
+    (66, 66, 1072, 4574),
 )
 BUILD = dict(
     part="xcux35-vsva1365-3-e",
@@ -69,6 +71,83 @@ BUILD = dict(
     synth="AlternateRoutability",
     opt="Explore",
 )
+# Synthesis threads a plan may record in place of the default above.
+THREADS = range(1, 9)
+
+
+HART = "hw/rtl/cpu_top/frost_hart.sv"
+CPU = "hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv"
+FROST = "hw/rtl/frost.sv"
+# Statements in the sources that the focused views' wiring was written from.
+WIRING = {
+    8: ((CPU, "assign o_pipeline_stall = 1'b0;"),),
+    9: (
+        (
+            HART,
+            "assign data_memory_address = cpu_data_mem_addr_xlen[riscv_pkg::PhysAddrBits-1:0];",
+        ),
+        (
+            CPU,
+            "wire cached_write_busy = i_cached_write_inflight && !i_cached_write_done;",
+        ),
+        (
+            CPU,
+            "assign o_cached_read_ready = router_cached_read_ready && !vec_unc_fast_read_q;",
+        ),
+        (CPU, ".i_block_new_requests(i_fatal_stop),"),
+        (CPU, ".i_flush_all(lq_router_flush_all || i_fatal_stop),"),
+        # The geometry that h9 gives the L1D.
+        (FROST, "parameter int unsigned L1_CACHE_BYTES = 128 * 1024,"),
+        (FROST, "parameter int unsigned L1D_WAYS = 4,"),
+        (FROST, "parameter int unsigned L1D_NUM_MSHR = 8,"),
+        (FROST, "parameter int unsigned L2_CACHE_BYTES = 2 * 1024 * 1024,"),
+        (FROST, "parameter int unsigned L2_WAYS = 4,"),
+        (FROST, "parameter int unsigned L2_LINE_BYTES = 64,"),
+    ),
+}
+# The fetch view copies this frost_hart block and these assignments, and
+# connects its providers and if_stage as frost_hart connects them.
+HART_BLOCK = (
+    "logic [1:0][63:0] fetch_instr;",
+    "wire normal_fetch_invalidate = fence_i_flush || debug_fetch_invalidate;",
+)
+HART_ASSIGNS = (
+    "fetch_pa0_is_cached",
+    "provider_sel[0]",
+    "provider_sel[1]",
+    "fetch_pc_metadata_by_provider_parity",
+    "fetch_pc_pairability_by_provider_parity",
+    "fetch_slot2_start_valid_lo_by_provider_parity",
+)
+HART_SLICES = (
+    ("rst_leaf[RstLeafUncachedFetch]", "rst_self"),
+    ("rst_leaf[RstLeafCachedFetch]", "rst_self"),
+    ("|o_l1i_perf_events.miss_outstanding", "i_miss_outstanding_q"),
+)
+HART_NAMES = {
+    "cpu_pc_xlen": "program_counter",
+    "i_fatal_error": "i_fatal_error_q",
+    "o_l1i_fetch_miss_stall": "o_l1i_fetch_miss_stall_d",
+    "o_fetch_req_valid": "o_fetch_req_valid_d",
+    "o_fetch_req_addr": "o_fetch_req_addr_d",
+    "o_fetch_req_id": "o_fetch_req_id_d",
+    "i_fetch_req_ready": "i_fetch_req_ready_q",
+    "i_fetch_resp_valid": "i_fetch_resp_valid_q",
+    "i_fetch_resp_error": "i_fetch_resp_error_q",
+    "i_fetch_resp_id": "i_fetch_resp_id_q",
+    "i_fetch_resp_data": "i_fetch_resp_data_q",
+    "iup_req_valid": "o_iup_req_valid_d",
+    "iup_req_write": "o_iup_req_write_d",
+    "iup_req_addr": "o_iup_req_addr_d",
+    "iup_req_wdata": "o_iup_req_wdata_d",
+    "iup_req_wstrb": "o_iup_req_wstrb_d",
+    "iup_req_id": "o_iup_req_id_d",
+    "iup_req_ready": "i_iup_req_ready_q",
+    "iup_resp_valid": "i_iup_resp_valid_q",
+    "iup_resp_error": "i_iup_resp_error_q",
+    "iup_resp_id": "i_iup_resp_id_q",
+    "iup_resp_rdata": "i_iup_resp_data_q",
+}
 
 
 def digest(data):
@@ -433,7 +512,18 @@ def ports(c, f, text):
     return result
 
 
-def associations(c, f, modules, text):
+def conditional(declaration, defines):
+    """Keep a header's ifdef blocks only for the macros the view defines."""
+    macros = {define.split("=", 1)[0] for define in defines}
+
+    def keep(match):
+        require("`" not in match[2], "nested header conditional")
+        return match[2] if match[1] in macros else ""
+
+    return re.sub(r"`ifdef\s+(\w+)(.*?)`endif", keep, declaration)
+
+
+def associations(c, f, modules, text, defines):
     """Compare ordered direct associations against actual production declarations."""
     result = {}
     for module, params, inst, pins in re.findall(
@@ -447,7 +537,7 @@ def associations(c, f, modules, text):
                 inst,
             )
             continue
-        declaration = modules[module][1]
+        declaration = conditional(modules[module][1], defines)
         want = re.findall(
             r"\b(?:input|output|inout)\b[^,;]*?\s([io]_\w+)\b", declaration
         )
@@ -471,7 +561,7 @@ def associations(c, f, modules, text):
         )
     require(
         sum(len(v["ports"]) for v in result.values())
-        == (0, 122, 192, 92, 88, 339, 99, 201)[c.h]
+        == (0, 122, 192, 92, 88, 339, 99, 201, 214, 184)[c.h]
         + (2 if f.has_keys and c.h in (2, 5) else 0),
         "direct ports",
     )
@@ -489,16 +579,100 @@ def render(c, f, modules):
     return (
         text,
         ports(c, f, selected),
-        associations(c, f, modules, selected),
+        associations(c, f, modules, selected, defines),
         defines,
         params,
     )
+
+
+def statements(text):
+    """Split comment-free SystemVerilog at semicolons, ignoring layout."""
+    return [s for s in ("".join(part.split()) for part in text.split(";")) if s]
+
+
+def connections(text, name):
+    """Map one instance's parameters and ports to their connected expressions."""
+    found = list(re.finditer(rf"\)\s*{name}\s*\(", text))
+    require(len(found) == 1, f"instance {name}")
+    depth, opening = 0, found[0].start()
+    while True:
+        depth += (text[opening] == ")") - (text[opening] == "(")
+        if not depth:
+            break
+        opening -= 1
+    result = {}
+    for kind, first in (("parameter", opening + 1), ("port", found[0].end())):
+        depth, item, position = 1, "", first
+        while depth:
+            char = text[position]
+            depth += (char == "(") - (char == ")")
+            position += 1
+            if depth and not (char == "," and depth == 1):
+                item += char
+                continue
+            match = re.fullmatch(r"\s*\.(\w+)\s*(?:\((.*)\))?\s*", item, re.S)
+            require(match, f"connection {name} {item}")
+            expr = match[1] if match[2] is None else match[2]
+            result[kind, match[1]] = "".join(expr.split())
+            item = ""
+    return result
+
+
+def renamed(text):
+    """Spell hart signals the way the fetch view's boundary names them."""
+    for old, new in HART_SLICES:
+        text = text.replace(old, new)
+    return re.sub(r"\b\w+\b", lambda m: HART_NAMES.get(m[0], m[0]), text)
+
+
+def glue(root, c, text):
+    """Require a focused view's copy of the hart and CPU wiring to match.
+
+    The focused views reproduce wiring that has no module of its own. A
+    change to it must be carried into the template before the view stages.
+    """
+    if c.h not in FOCUSED:
+        return
+    sources = {name: bare(local(root, name).read_text()) for name in (HART, CPU, FROST)}
+    packed = {name: "".join(body.split()) for name, body in sources.items()}
+
+    def match(condition, what):
+        require(condition, f"{what} differs from its source; update {c.top}.sv.in")
+
+    for name, statement in WIRING[c.h]:
+        match("".join(statement.split()) in packed[name], statement)
+    if c.h != 8:
+        return
+    hart, view = renamed(sources[HART]), bare(text)
+    first, last = HART_BLOCK
+    blocks = []
+    for body in (hart, view):
+        start = body.find(first)
+        end = body.find(last, start)
+        match(start >= 0 and end >= 0, "hart fetch block")
+        blocks.append(statements(body[start : end + len(last)]))
+    match(blocks[0] == blocks[1], "hart fetch block")
+    for target in HART_ASSIGNS:
+        pattern = rf"\bassign\s+{re.escape(target)}\s*=[^;]*;"
+        found = [re.findall(pattern, body) for body in (hart, view)]
+        match(
+            len(found[0]) == len(found[1]) == 1
+            and statements(found[0][0]) == statements(found[1][0]),
+            target,
+        )
+    for name in ("uncached_fetch", "cached_fetch"):
+        match(connections(hart, name) == connections(view, name), name)
+    cpu = connections(hart, "cpu_inst")
+    for (kind, port), expr in connections(view, "if_stage_inst").items():
+        if kind == "port" and expr not in ("", port + "_q", port + "_d"):
+            match(cpu.get((kind, port)) == expr, f"if_stage port {port}")
 
 
 def stage(root, out, c, f, modules):
     """Stage ordered immutable inputs and record the exact external edit ledger."""
     src, inc, files = filelist(root, c.h)
     text, banks, instances, defines, params = render(c, f, modules)
+    glue(root, c, preprocess(text, defines))
     edits = {}
     for name, before in files.items():
         path = out / name
@@ -522,7 +696,7 @@ def stage(root, out, c, f, modules):
             ("if_stage.sv", c.keys is not None and c.h != 1),
             ("vec_unit.sv", c.any_free is not None),
             ("riscv_pkg.sv", c.pairing == 0),
-            ("coherent_hart_cache.sv", c.overlap == 0),
+            ("coherent_hart_cache.sv", c.overlap == 0 and c.h != 9),
         )
         if requested
     }
@@ -552,15 +726,15 @@ def owner_checks(c, f, plan):
         checks[c.top]["+".join(f"$bits({n})" for n in names)] = total
     if f.has_pairing:
         checks[c.top]["riscv_pkg::PairBranchFallthrough"] = int(c.pairing != 0)
-    if c.h != 6 and f.has_keys:
+    if c.h not in (6, 9) and f.has_keys:
         checks["immu"] = dict(
             FETCH_PAGE_KEYS=eff["keys"], TwoKeys=int(eff["keys"] == 2)
         )
-    if c.h != 1:
+    if c.h not in (1, *FOCUSED):
         checks["vec_unit"] = dict(VLEN=c.width, CACHED_TIER_EN=c.cached_tier)
         if f.has_vector:
             checks["vec_vmu"] = dict(ANY_FREE=eff["any_free"])
-    if c.h in (1, 3, 4, 7):
+    if c.h in (1, 3, 4, 7, 8):
         checks["fetch_provider"] = {
             "LINE_BYTES == (CACHED_PROVIDER ? 32 : "
             + ("8" if c.strict else "32")
@@ -572,6 +746,7 @@ def owner_checks(c, f, plan):
         checks["frost_hart"] = dict(
             NormalFetchBytes=8 if c.strict else 32, L1D_NUM_MSHR=c.misses
         )
+    if c.h in (3, 4, 7, 9):
         cache = checks["coherence_l1d"] = dict(MISSES=c.misses, Multi=int(c.misses > 1))
         if f.has_overlap:
             cache.update(
@@ -815,7 +990,9 @@ def projections(case, action):
     defines, params = c.flags(f)
     plan = case["plan"]
     require(
-        case["build"] == BUILD
+        {**case["build"], "threads": BUILD["threads"]} == BUILD
+        and type(case["build"].get("threads")) is int
+        and case["build"]["threads"] in THREADS
         and case["format"] == 2
         and case["top"] == c.top
         and case["effective"] == eff
@@ -843,6 +1020,7 @@ def projections(case, action):
         **asdict(f),
         **{"effective_" + k: v for k, v in eff.items()},
         "period": PERIOD[c.div],
+        "threads": case["build"]["threads"],
     }
     scalars = [
         f"{k} {int(v) if type(v) is bool else 'default' if v is None else v}"
@@ -901,6 +1079,8 @@ def plan(args, root, c, f, modules):
             "role, side and comparison required",
         )
     require(f"h{c.h}-div{c.div}" in args.out.name, "include hN-divD in output name")
+    threads = BUILD["threads"] if args.threads is None else args.threads
+    require(threads in THREADS, "threads")
     out = fresh(args.out, root)
     plan = stage(root, out, c, f, modules)
     plan["images"] = (
@@ -949,7 +1129,7 @@ def plan(args, root, c, f, modules):
         role=args.role,
         side=args.side,
         comparison=args.comparison,
-        build=BUILD,
+        build={**BUILD, "threads": threads},
         plan=plan,
         harness=digest(canonical(hashes(HERE, scripts))),
         lock=digest(args.lock.read_bytes()),

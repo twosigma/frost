@@ -20,9 +20,17 @@ from types import SimpleNamespace
 import pytest
 
 from fpga.ooc import manifest as mf
-from fpga.ooc.variants import Case, Features, controls, matrix
+from fpga.ooc.variants import (
+    Case,
+    Features,
+    comparisons,
+    controls,
+    focused,
+    matrix,
+)
 
 ROOT = mf.HERE.parents[1]
+EVERY = Features(**dict.fromkeys(asdict(Features()), True))
 
 
 def test_matrix():
@@ -284,3 +292,122 @@ def test_full_comparisons():
         pair.schedule([*rows, rows[-1]], True)
     with pytest.raises(ValueError, match="rate order"):
         pair.schedule(rows[::-1], True)
+
+
+def test_focused_views():
+    """Keep the two focused cuts outside the paired matrix and its comparisons."""
+    cases = focused()
+    assert [(c.h, c.div) for c in cases] == [(8, 2), (9, 2), (8, 1), (9, 1)]
+    assert not set(cases) & set(matrix())
+    for case in cases:
+        case.validate(EVERY)
+        assert not list(comparisons(case))
+    fetch, cache = set(controls(Case(8), EVERY)), set(controls(Case(9), EVERY))
+    assert {c.keys for c in fetch} == {None, 1, 2}
+    assert {c.pairing for c in fetch} == {0, 1}
+    assert {(c.probe, c.overlap) for c in fetch} == {(None, None)}
+    assert {(c.keys, c.pairing) for c in cache} == {(None, None)}
+    assert {c.probe for c in cache} == {None, 0, 1, 2}
+    assert {c.overlap for c in cache} == {None, 0}
+    assert "OOC_SERIAL_WRITE" in Case(9, overlap=0).flags(EVERY)[0]
+    assert "OOC_SERIAL_WRITE" not in Case(9).flags(EVERY)[0]
+    assert Case(8).flags(EVERY)[1] == Case(9).flags(EVERY)[1] == {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(8, width=128),
+        Case(9, width=512),
+        Case(8, trap=True),
+        Case(9, strict=True),
+        Case(9, split=True),
+        Case(9, keys=1),
+        Case(9, pairing=0),
+        Case(8, probe=0),
+        Case(8, overlap=0),
+        Case(8, any_free=0),
+        Case(9, any_free=0),
+        Case(8, fill=6, cross=0),
+        Case(9, misses=4),
+        Case(10),
+    ],
+)
+def test_focused_rejected(case):
+    """A setting without a consumer in a focused cut fails, even on a full source."""
+    with pytest.raises(ValueError):
+        case.flags(EVERY)
+
+
+@pytest.mark.parametrize("h", [8, 9])
+def test_focused_stage(tmp_path, h):
+    """Stage each focused view with its shell, sources and checks against the lock."""
+    f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
+    c = Case(h)
+    plan = mf.stage(ROOT, tmp_path, c, f, modules)
+    assert plan["sources"][-1] == f"rtl/{c.top}.sv"
+    assert plan["counts"] == list(mf.expected_counts(c, f))
+    assert plan["edits"] == {}
+    checks = mf.owner_checks(c, f, plan)
+    assert ("coherence_l1d" in checks) == (h == 9)
+    assert ("fetch_provider" in checks) == (h == 8)
+
+
+@pytest.mark.parametrize(
+    "h,name,old,new",
+    [
+        (8, mf.HART, "provider_sel[0] = fetch_pa0_is_cached;", "provider_sel[0] = '0;"),
+        (8, mf.HART, ".i_xret_retarget(1'b0)", ".i_xret_retarget(1'b1)"),
+        (8, mf.HART, "|| debug_fetch_invalidate;", "|| debug_go;"),
+        (8, mf.CPU, "o_pipeline_stall = 1'b0;", "o_pipeline_stall = stall_q;"),
+        (9, mf.CPU, "lq_router_flush_all || i_fatal_stop", "lq_router_flush_all"),
+        (9, mf.HART, "data_memory_address = cpu_", "data_memory_address = vec_"),
+        (9, mf.FROST, "L1D_NUM_MSHR = 8,", "L1D_NUM_MSHR = 4,"),
+    ],
+)
+def test_focused_wiring_follows_sources(tmp_path, h, name, old, new):
+    """A change to copied wiring stops the view until the template carries it."""
+    f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
+    c = Case(h)
+    text, _, _, defines, _ = mf.render(c, f, modules)
+    view = mf.preprocess(text, defines)
+    for source in (mf.HART, mf.CPU, mf.FROST):
+        path = tmp_path / source
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((ROOT / source).read_text())
+    mf.glue(tmp_path, c, view)
+    path = tmp_path / name
+    body = path.read_text()
+    assert old in body
+    path.write_text(body.replace(old, new, 1))
+    with pytest.raises(ValueError, match="differs from its source"):
+        mf.glue(tmp_path, c, view)
+
+
+def test_thread_projection(tmp_path):
+    """A plan records its synthesis threads and the flow reads the same number."""
+    f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
+    c = Case(9)
+    plan = mf.stage(ROOT, tmp_path, c, f, modules)
+    plan["images"] = []
+    case = dict(
+        format=2,
+        top=c.top,
+        shape=asdict(c),
+        capabilities=asdict(f),
+        plan=plan,
+        effective=c.effective(f),
+        period=mf.PERIOD[c.div],
+        build=mf.BUILD,
+    )
+    for threads in (mf.BUILD["threads"], 8):
+        build = {**mf.BUILD, "threads": threads}
+        values = mf.projections({**case, "build": build}, "discover")["variant"]
+        assert f"threads {threads}" in values
+    for threads in (0, 9, "2", True, None):
+        with pytest.raises(ValueError, match="case projection"):
+            mf.projections(
+                {**case, "build": {**mf.BUILD, "threads": threads}}, "discover"
+            )
+    with pytest.raises(ValueError, match="case projection"):
+        mf.projections({**case, "build": {**mf.BUILD, "opt": "Default"}}, "discover")

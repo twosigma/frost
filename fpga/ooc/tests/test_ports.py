@@ -411,6 +411,87 @@ if {![catch {oq::ordered arm {C Q O I CE} {C Q I O CE}} err] ||
     )
 
 
+def test_fetch_pc_paths(tmp_path):
+    """Count the key's reach into each PC register and time only what it reaches."""
+    out = run_tcl(
+        tmp_path,
+        r"""
+source $here/fetch_pc_paths.tcl
+set if hart/cpu_inst/if_stage_inst
+set ::flops [list $if/u_immu/key_va_q_reg\[11\] $if/u_immu/key_va_q_reg\[12\] \
+    $if/u_immu/key_va_q_reg\[13\]_rep__0 $if/u_immu/key_va_q_reg\[14\] \
+    $if/pc_controller_inst/pc_q_reg\[0\] $if/pc_controller_inst/pc_q_reg\[1\]_rep \
+    $if/pc_controller_inst/pc_even_btb_idx_q_reg\[0\] other/pc_q_reg\[0\]]
+proc get_cells {args} {
+    if {"-of_objects" in $args} {
+        return [list $::if/u_immu/lut $::if/pc_controller_inst/carry hart/lut]
+    }
+    set filter [lindex $args end]
+    if {![regexp {NAME =~ \*([a-z0-9_]+)\*} $filter -> stem]} {error "filter $filter"}
+    return [lsearch -all -inline $::flops *$stem*]
+}
+proc get_property {key object} {
+    if {$key eq "NAME"} {return $object}
+    set path [dict get {
+        keyed {LOGIC_LEVELS 5 DATAPATH_DELAY 1.5 STARTPOINT_PIN key/C ENDPOINT_PIN pc/D}
+        any {LOGIC_LEVELS 7 DATAPATH_DELAY 2.5 STARTPOINT_PIN other/C ENDPOINT_PIN pc/D}
+    } $object]
+    if {[dict exists $path $key]} {return [dict get $path $key]}
+    # The one property left is the path's margin.
+    return [expr {$object eq "keyed" ? -0.25 : -0.5}]
+}
+proc get_pins {args} {
+    return [lmap cell [lindex $args [expr {[lsearch -exact $args -of_objects] + 1}]] {
+        string cat $cell /D
+    }]
+}
+proc all_fanin {args} {
+    if {[string match {*/pc_q_reg\[0\]/D} [lindex $args end]]} {
+        return [list i_port $::if/u_immu/key_va_q_reg\[13\]_rep__0/C]
+    }
+    return [list $::if/u_immu/key_va_q_reg\[11\]/C]
+}
+proc get_timing_paths {args} {
+    if {"-from" in $args} {
+        set from [lindex $args [expr {[lsearch -exact $args -from] + 1}]]
+        if {[llength $from] != 3} {error "key startpoints $from"}
+        return keyed
+    }
+    return any
+}
+proc report_timing {args} {return "TIMING [dict get $args -of_objects]"}
+puts [join [fetch_pc_paths::report] \n]
+proc open_checkpoint {name} {}
+fetch_pc_paths::main design.dcp report.txt
+if {![catch {fetch_pc_paths::main design.dcp report.txt}]} {error "overwrote a report"}
+set ::flops {}
+if {![catch {fetch_pc_paths::report} message]} {error "missing key accepted"}
+puts $message
+""",
+    )
+    lines = out.splitlines()
+    assert lines[0] == "key_va_q[14:12] flip-flops: 3"
+    assert lines[1] == "pc_q: 1 of 2 D pins have the key in their fanin"
+    keyed, anywhere = lines[2].split(", "), lines[3].split(", ")
+    assert keyed[:2] == ["  from the key: levels 5", "delay 1.5"]
+    assert keyed[2].endswith(" -0.25")
+    assert keyed[3:] == [
+        "key/C -> pc/D",
+        "cells u_immu=1 pc_controller_inst=1 other=1",
+    ]
+    assert anywhere[:2] == ["  from anywhere: levels 7", "delay 2.5"]
+    assert anywhere[2].endswith(" -0.5") and anywhere[3] == "other/C -> pc/D"
+    assert lines[4] == "pc_even_btb_idx_q: 0 of 1 D pins have the key in their fanin"
+    assert lines[5].startswith("  from anywhere:")
+    assert lines[6:8] == [
+        "pc_even_dir_idx_q: no flip-flops",
+        "o_realign_allowed: no flip-flops",
+    ]
+    assert lines[8:10] == ["== pc_q from the key ==", "TIMING keyed"]
+    assert lines[-1] == "no u_immu/key_va_q[14:12] flip-flops in this design"
+    assert (tmp_path / "report.txt").read_text().splitlines() == lines[:10]
+
+
 def test_independent_reopen(tmp_path):
     """Verification must visit both untouched checkpoints without installing constraints."""
     for phase in ("synth", "mapped"):
