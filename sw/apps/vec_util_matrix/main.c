@@ -185,6 +185,7 @@ static int run(const struct test *t)
     }
 #ifdef MATRIX_LINUX
     if (ENV[1] == '3') {
+        poison(t);
         stress(&job);
         if (!check_result(t, 1))
             return 0;
