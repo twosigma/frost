@@ -15,52 +15,52 @@ smtbmc boolector
 read_slang --top misprediction_flush_controller --single-unit -DSYNTHESIS -DMISPREDICT_CAPTURE_LOCAL_PROOF riscv_pkg.sv misprediction_flush_controller.sv w3_flush_contract.sv
 hierarchy -top misprediction_flush_controller
 script free_undefined.ys
-select -assert-count 1 c:*p_fetch_flush_matches_registered_causes t:$check %i
-select -assert-count 1 c:*a_reset t:$check %i
-select -assert-count 1 c:*a_pulses t:$check %i
-select -assert-count 1 c:*a_aliases t:$check %i
-select -assert-count 1 c:*a_active t:$check %i
-select -assert-count 1 c:*a_next t:$check %i
-select -assert-count 1 c:*a_backend t:$check %i
-select -assert-count 1 c:*a_tag t:$check %i
-select -assert-count 1 c:*p_flush_all_is_the_pulse_or t:$check %i
-select -assert-count 1 c:*p_flush_en_exact t:$check %i
-select -assert-count 1 c:*p_flush_tag_exact_when_enabled t:$check %i
-select -assert-count 1 c:*p_flush_tag_q_exact t:$check %i
-select -assert-count 1 c:*p_flush_pipeline_exact t:$check %i
-select -assert-count 1 c:*p_frontend_state_flush_exact t:$check %i
-select -assert-count 1 c:*p_checkpoint_restore_exact t:$check %i
-select -assert-count 1 c:*p_checkpoint_restore_id_exact_where_observed t:$check %i
-select -assert-count 1 c:*p_restore_flush_copy_matches t:$check %i
-select -assert-count 1 c:*p_frontend_flush_copy_matches t:$check %i
-select -assert-count 1 c:*p_frontend_mispredict_copy_matches t:$check %i
-select -assert-count 1 c:*p_frontend_flush_matches_pipeline t:$check %i
-select -assert-count 1 c:*p_issued t:$check %i
-select -assert-count 1 c:*p_after t:$check %i
-select -assert-count 1 c:*p_after_copy t:$check %i
-select -assert-count 1 c:*p_raw t:$check %i
-select -assert-count 1 c:*p_retired_tag t:$check %i
-select -assert-count 1 c:*p_reclaim t:$check %i
-select -assert-count 1 c:*p_mask t:$check %i
-select -assert-count 1 c:*p_free t:$check %i
-select -assert-count 1 c:*p_free_id t:$check %i
-select -assert-count 1 c:*p_free2 t:$check %i
-select -assert-count 1 c:*p_free2_id t:$check %i
-select -assert-count 1 c:*c_idle t:$check %i
-select -assert-count 1 c:*c_trap t:$check %i
-select -assert-count 1 c:*c_return t:$check %i
-select -assert-count 1 c:*c_fence t:$check %i
-select -assert-count 1 c:*c_priority t:$check %i
-select -assert-count 1 c:*c_restore t:$check %i
-select -assert-count 1 c:*c_backend t:$check %i
-select -assert-count 1 c:*c_commit t:$check %i
-select -assert-count 1 c:*c_no_ck t:$check %i
-select -assert-count 1 c:*c_launch t:$check %i
-select -assert-count 1 c:*c_both t:$check %i
-select -assert-count 1 c:*c_free t:$check %i
-select -assert-count 1 c:*c_free2 t:$check %i
-select -assert-count 1 c:*c_mask_young t:$check %i
-select -assert-count 1 c:*c_mask_all t:$check %i
+select -assert-count 1 c:*p_fetch_flush_matches_registered_causes t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*a_reset t:$check %i r:FLAVOR=assume %i
+select -assert-count 1 c:*a_pulses t:$check %i r:FLAVOR=assume %i
+select -assert-count 1 c:*a_aliases t:$check %i r:FLAVOR=assume %i
+select -assert-count 1 c:*a_active t:$check %i r:FLAVOR=assume %i
+select -assert-count 1 c:*a_next t:$check %i r:FLAVOR=assume %i
+select -assert-count 1 c:*a_backend t:$check %i r:FLAVOR=assume %i
+select -assert-count 1 c:*a_tag t:$check %i r:FLAVOR=assume %i
+select -assert-count 1 c:*p_flush_all_is_the_pulse_or t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_flush_en_exact t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_flush_tag_exact_when_enabled t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_flush_tag_q_exact t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_flush_pipeline_exact t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_frontend_state_flush_exact t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_checkpoint_restore_exact t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_checkpoint_restore_id_exact_where_observed t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_restore_flush_copy_matches t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_frontend_flush_copy_matches t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_frontend_mispredict_copy_matches t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_frontend_flush_matches_pipeline t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_issued t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_after t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_after_copy t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_raw t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_retired_tag t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_reclaim t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_mask t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_free t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_free_id t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_free2 t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*p_free2_id t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:*c_idle t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_trap t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_return t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_fence t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_priority t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_restore t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_backend t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_commit t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_no_ck t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_launch t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_both t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_free t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_free2 t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_mask_young t:$check %i r:FLAVOR=cover %i
+select -assert-count 1 c:*c_mask_all t:$check %i r:FLAVOR=cover %i
 select -assert-count 27 t:$check r:FLAVOR=assert %i
 select -assert-count 7 t:$check r:FLAVOR=assume %i
 select -assert-count 15 t:$check r:FLAVOR=cover %i
