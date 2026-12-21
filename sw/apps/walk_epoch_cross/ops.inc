@@ -288,3 +288,119 @@ site_tag_load:
 site_tag_store:
     sd a4, 0(a0)
     ret
+
+#if RVA23_SLICE == 2
+/* ---- Q6b slice 2: the same 16-entry change as op_napot_change, with every invalidation form ----
+ * Forms 0 to 3 use SFENCE.VMA (all, address only, ASID only, address and ASID). Forms 4 to 7 use the
+ * Svinval bracket SFENCE.W.INVAL, SINVAL.VMA with the same four operand choices, SFENCE.INVAL.IR.
+ * The Svinval words are written as encodings so the assembler's extension set does not matter.
+ * a1: [0] address of the first entry, [1..16] its replacement, [17] the ASID, a2: visit list. */
+    .macro inval_one form, n
+site_ib_\form\()_\n:
+    .if \form == 0
+    sfence.vma zero, zero
+    .elseif \form == 1
+    sfence.vma t2, zero
+    .elseif \form == 2
+    sfence.vma zero, a4
+    .elseif \form == 3
+    sfence.vma t2, a4
+    .elseif \form == 4
+    .word 0x16000073
+    .elseif \form == 5
+    .word 0x16000073 | (7 << 15)
+    .elseif \form == 6
+    .word 0x16000073 | (14 << 20)
+    .else
+    .word 0x16000073 | (7 << 15) | (14 << 20)
+    .endif
+    .endm
+
+    .macro inval_seq form, n
+    .if \form >= 4
+site_ia_\form\()_\n:
+    .word 0x18000073
+    .endif
+    .if \form & 1
+    li t2, NB
+    li t1, 16
+5:
+    inval_one \form, \n
+    add t2, t2, s7
+    addi t1, t1, -1
+    bnez t1, 5b
+    .else
+    inval_one \form, \n
+    .endif
+    .if \form >= 4
+site_ic_\form\()_\n:
+    .word 0x18100073
+    .endif
+    .endm
+
+    .macro inval_change form
+    mv s11, ra
+    li s7, 4096
+    mv s3, a0
+    mv s8, a1
+    mv s9, a2
+    mv s5, s9
+    li s6, 3
+    jal s10, napot_visit
+    ld a4, 136(s8)
+    ld t0, 0(s8)
+    mv t2, t0
+    li t1, 16
+1:
+site_qinv_\form:
+    sd zero, 0(t2)
+    addi t2, t2, 8
+    addi t1, t1, -1
+    bnez t1, 1b
+site_qfence1_\form:
+    fence rw, rw
+    inval_seq \form, 1
+    mv t2, t0
+    addi t6, s8, 8
+    li t1, 16
+3:
+    ld t4, 0(t6)
+site_qinst_\form:
+    sd t4, 0(t2)
+    addi t2, t2, 8
+    addi t6, t6, 8
+    addi t1, t1, -1
+    bnez t1, 3b
+site_qfence2_\form:
+    fence rw, rw
+    inval_seq \form, 2
+site_qfencei_\form:
+    fence.i
+    mv s5, s9
+    li s6, 3
+    jal s10, napot_visit
+    li s5, NB
+    li s7, 4096
+    jal s10, napot_all16
+    jr s11
+    .endm
+
+    .balign 4
+    .globl op_inval_0, op_inval_1, op_inval_2, op_inval_3, op_inval_4, op_inval_5, op_inval_6, op_inval_7
+op_inval_0:
+    inval_change 0
+op_inval_1:
+    inval_change 1
+op_inval_2:
+    inval_change 2
+op_inval_3:
+    inval_change 3
+op_inval_4:
+    inval_change 4
+op_inval_5:
+    inval_change 5
+op_inval_6:
+    inval_change 6
+op_inval_7:
+    inval_change 7
+#endif

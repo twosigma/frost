@@ -1448,7 +1448,12 @@ PROFILE_LIMITS = {
     "rva23_dma_progress": 250000,
 }
 RVA23_SHARD = "RVA23 privilege properties"
-CLI_BENCHES = ("rva23_parcel_edges", "rva23_alias_device", "rva23_atomic_edges")
+CLI_BENCHES = (
+    "rva23_parcel_edges",
+    "rva23_alias_device",
+    "rva23_atomic_edges",
+    "rva23_walk_edges",
+)
 
 
 @pytest.mark.parametrize("key", PROFILE_LIMITS)

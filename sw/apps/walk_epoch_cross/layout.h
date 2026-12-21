@@ -41,4 +41,8 @@
 extern char op_roots[], op_mode[], op_napot_read[], op_napot_change[], op_napot_local[];
 extern char op_ad_load[], op_ad_store[], op_nested[], op_split[], op_tag[], op_deny[];
 extern word mm_round(void);
+#if RVA23_SLICE == 2
+extern char op_inval_0[], op_inval_1[], op_inval_2[], op_inval_3[];
+extern char op_inval_4[], op_inval_5[], op_inval_6[], op_inval_7[];
+#endif
 #endif

@@ -705,7 +705,7 @@ keep their earlier evidence. The `system_companions` entry in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) records
 the routes, roles, slices, negative controls and remaining gaps.
 
-Slice 0 is the only slice and covers:
+Slice 0 is the bounded default used by CI and covers:
 
 - Bare, Sv39 root A, root B, root B under root A's ASID after an
   invalidation, and Bare again. After each change the first instruction, a
@@ -739,22 +739,74 @@ Slice 0 is the only slice and covers:
   between two good accesses, and a tagged load right after a root change with
   PMLEN 7 and with masking off.
 
-`FROST_RVA23_SLICE` accepts only 0. The commands are:
+Slices 1 to 3 are manual DDR-only runs selected with `FROST_RVA23_SLICE`. They share the
+program, the checker and the record layout of slice 0 and add no case to ordinary CI:
+
+- Slice 1 (13 records). Root A, root B and root B again are changed under ASIDs 0
+  and 511 and under raw ASIDs `0xfe01` and `0x8002`, whose bits above the nine
+  implemented ones must read back as zero, each followed by the `SFENCE.VMA` that
+  names the new root's ASID. Ten user loads then cover the last doubleword of the
+  positive half (`0x3ffffffff8`), the first doubleword of the negative half
+  (`0xffffffc000000000`) and the last of the address space through three-level
+  chains, two non-canonical neighbors that would translate if the sign extension
+  were ignored (`0x4000000000`, `0xffffffbffffffff8`), VA 0 under a
+  supervisor-only gigapage, and a 1 GiB leaf and a 2 MiB leaf, each aligned and
+  misaligned.
+- Slice 2 (17 records). The 16-entry 64 KiB Svnapot replacement of slice 0 runs
+  from region A to B and from B to A under eight invalidation forms:
+  `SFENCE.VMA` with no operand, an address, an ASID and both, and the Svinval
+  bracket `SFENCE.W.INVAL`, `SINVAL.VMA` with the same four operand choices and
+  `SFENCE.INVAL.IR`. The Svinval words are written as encodings. After the second
+  invalidation of each form the first, last and neighbor pages and all sixteen
+  subpages must come from the new region. A last user load of the sentinel page gives
+  the harness the user-mode retirement it needs to treat the boot as complete.
+- Slice 3 (24 records). One user load through a 4 KiB leaf for each flag variant:
+  RSW 1 to 3 (ignored), accessed clear (a Svade fault), dirty clear (a load needs
+  no D), write without read, execute only, no U bit, not valid, each reserved bit
+  54 to 60 alone, PBMT 3, N set on a PPN that is not `0b1000` in its low nibble,
+  read-write-execute and read-execute; then four tagged loads, PMLEN 7 and
+  PMLEN 16 each with an all-ones and an alternating tag.
+
+The commands are:
 
 ```bash
 ./scripts/frost.py cocotb walk_epoch_cross
 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb walk_epoch_cross
-./scripts/frost.py run python3 -m pytest tests/test_rva23_walk_epoch.py
+FROST_RVA23_SLICE=2 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb walk_epoch_cross
+./scripts/frost.py cocotb rva23_walk_edges
+./scripts/frost.py run python3 -m pytest tests/test_rva23_walk_epoch.py tests/test_rva23_walk_events.py
 ```
 
-The program does not cover ASIDs 0, 1 and 511 or the canonical edges, the
-4 KiB, 2 MiB and 1 GiB leaf matrix, every invalidation form over all sixteen
-entries, the further Svade, reserved-bit and RSW variants, the physical
-page-table-entry extremes and delayed-discard walk bench, the privileged CSR
-form ledger with TVM, TW and TSR, the pointer-masking matrix beyond PMLEN 7
-and masking off, or the allocation overlap of the older fault and the younger
-instruction. Unfenced TLB retention after a MODE 9 or 10 write is neither
-required nor observed.
+One bench stays outside ordinary CI and runs one named test.
+`./scripts/frost.py cocotb rva23_walk_edges` runs on `cpu_top` with the integration
+bench's sparse AXI memory and takes its program and every oracle from
+[`rva23_walk_events.py`](../verif/cocotb_tests/integration/rva23_walk_events.py). A
+page-table entry sits at `0x80000000` and at `0xbffffff8`, the first and last
+doubleword of coherent DDR, as the root, middle and leaf entry, and an instruction
+fetch, a scalar load and a four-element vector load each walk it. In the 18 publish
+images the hart stores the new entry with one aligned dirty store, fences and runs
+`SFENCE.VMA` with no cache-block operation, so the walker's request for the entry line
+must return the new word while the raw backing still holds the old one and no block is
+written back. In the 18 discard images an instruction walk of the page behind an
+unresolved taken branch goes down an old cold path with its fill held, the root changes
+under the same ASID, `SFENCE.VMA` discards the walk, and the next use must come from a
+fresh walk of the extreme entry with its own response; six more instruction trials run the
+first-end image again at a second position in the branch page and the last-end image with an
+invalid old leaf. Each discard image is binned by
+when the old-path reply came back relative to the `satp` write and `SFENCE.VMA`
+(`late_reply_across_discard`, `reply_after_root_write`, `drained_before_change`) or as
+`no_wrong_path_walk` when the branch never launched that walk, and the log ends with the exact
+counts. Four on-target counterexamples (the new entry stored at the other end of the aperture
+and an invalidation with no root change, two of each) and mutated copies of the captured
+observations (a discarded response tagged as the fresh one, the first and final entries
+exchanged) must all be rejected.
+
+The program does not cover the privileged CSR form ledger with TVM, TW and TSR, the
+pointer-masking matrix beyond the tagged loads above (the trap value of a tagged fault and a tag
+whose sign-extension bit is set), store, fetch, SUM and MXR variants of the slice 3 flag sweep, or the allocation overlap
+of the older fault and the younger instruction. A walker reply that arrives after
+`SFENCE.VMA` has retired is reported by `rva23_walk_edges` but is not required to occur. Unfenced
+TLB retention after a MODE 9 or 10 write is neither required nor observed.
 
 ### Strict SystemVerilog elaboration
 

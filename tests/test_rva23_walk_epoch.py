@@ -14,14 +14,19 @@
 
 """Selection, encoder, model, ordered-log and negative-control checks for the walk epoch suite."""
 
+import os
+import shutil
 import struct
 import subprocess
+import sys
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
-from test_rva23_u_state import linked
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verif"))
 from cocotb_tests import rva23_common as wire, rva23_walk_epoch as walk
 from cocotb_tests.rva23_common import POISON
 from cocotb_tests.rva23_order import ALIAS, MASK, Event, Trial, reject
@@ -164,12 +169,16 @@ def faults(
 def test_selection() -> None:
     """The plan, the layout, the wire budget and the slice selector agree."""
     number, routes, requirements, count, size, spike, htif, limit = PLANS[APP]
-    assert (number, count, size, limit) == (
-        walk.NUMBER,
-        len(walk.LAYOUT),
-        wire.total_bytes(walk.LAYOUT),
-        walk.WATCHDOG,
-    )
+    if walk.SLICE == 0:
+        assert (number, count, size, limit) == (
+            walk.NUMBER,
+            len(walk.LAYOUT),
+            wire.total_bytes(walk.LAYOUT),
+            walk.WATCHDOG,
+        )
+    else:
+        assert (number, limit) == (walk.NUMBER, walk.WATCHDOG)
+        assert wire.total_bytes(walk.LAYOUT) <= wire.CAPACITY
     assert (spike, htif, routes) == (0, 0, "4679")
     assert requirements.split() == [
         "Ss1p13",
@@ -188,17 +197,20 @@ def test_selection() -> None:
         "V",
         "Supm",
     ]
-    rows = selection(APP)["ordered_inputs"]
-    assert rows == inputs(6)
-    assert [(r.case, r.phase, r.size) for r in walk.LAYOUT] == [
-        (r[0], r[1], r[6]) for r in rows
-    ]
+    if walk.SLICE == 0:
+        rows = selection(APP)["ordered_inputs"]
+        assert rows == inputs(6)
+        assert [(r.case, r.phase, r.size) for r in walk.LAYOUT] == [
+            (r[0], r[1], r[6]) for r in rows
+        ]
     assert (
         set(walk.EXPECTED) == {f"{r.case}/{r.phase}" for r in walk.LAYOUT} == set(KEYS)
     )
     assert all(len(v) == 8 * walk.PORTABLE[k] for k, v in walk.EXPECTED.items())
-    assert wire.SLICES[APP] == ("0",) and wire.select_suite(APP, APP, "0")
-    for bad in ("1", "4", "", "00", "x"):
+    assert wire.SLICES[APP] == ("0", "1", "2", "3")
+    for good_slice in wire.SLICES[APP]:
+        assert wire.select_suite(APP, APP, good_slice)
+    for bad in ("4", "-1", "", "00", "x"):
         with pytest.raises(AssertionError):
             wire.select_suite(APP, APP, bad)
     for selector in (None, "rva23_u_mem", "unknown"):
@@ -241,7 +253,9 @@ def test_encoders() -> None:
         0x020FE427,
     )
     # Every labeled site has a word the encoders produce.
-    assert len(walk.WORDS) == 85 and all(0 < w < 1 << 32 for w in walk.WORDS.values())
+    # Slice 2 adds eight forms: 16 labeled invalidations, 16 bracket words and 5 sites each.
+    assert len(walk.WORDS) == 85 + (72 if walk.SLICE == 2 else 0)
+    assert all(0 < w < 1 << 32 for w in walk.WORDS.values())
 
 
 def test_models() -> None:
@@ -326,6 +340,7 @@ def test_models() -> None:
     assert not walk.sret(walk.BASE_STATUS | walk.MPRV)[0] & walk.MPRV
 
 
+@pytest.mark.skipif(walk.SLICE != 0, reason="models of slice 0 keys")
 def test_case_models() -> None:
     """The expected words come from the image, not from constants copied out of the program."""
     roots = walk.CASES["600/0"].words
@@ -418,6 +433,19 @@ def test_required_controls() -> None:
     walk.COVERED.clear()
     for key in KEYS:
         walk.challenge(good(key))
+    if walk.SLICE != 0:
+        owed = {"frame cause", "entry count", "case word"}
+        if walk.SLICE == 2:
+            owed |= {
+                "nibble 8 for every subpage",
+                "stale replica after change",
+                "final entry not replaced",
+                "second invalidation missing",
+                "invalidation bracket not opened",
+                "invalidation bracket not closed",
+            }
+        assert owed == walk.COVERED, sorted(owed ^ walk.COVERED)
+        return
     owed = {
         "accept mode 9/10",
         "retained ASID altered",
@@ -442,6 +470,7 @@ def test_required_controls() -> None:
     } <= walk.COVERED
 
 
+@pytest.mark.skipif(walk.SLICE != 0, reason="models of slice 0 keys")
 def test_wrong_permission_is_bracketed() -> None:
     """The deliberate wrong-permission trap follows a good access and is itself denied."""
     t, case = good("604/1"), walk.CASES["604/1"]
@@ -463,16 +492,184 @@ def test_wrong_permission_is_bracketed() -> None:
 def test_slice_selector() -> None:
     """The build rejects a missing, empty or out-of-range slice before compiling anything."""
     app = ROOT / "sw/apps" / APP
-    for bad in ("1", "4", "", "0 1", "x"):
-        run = subprocess.run(
-            ["make", "-s", "-n", "-C", str(app), "sw.elf", f"FROST_RVA23_SLICE={bad}"],
+
+    def dry(value: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "make",
+                "-s",
+                "-n",
+                "-C",
+                str(app),
+                "sw.elf",
+                f"FROST_RVA23_SLICE={value}",
+            ],
             capture_output=True,
             text=True,
             timeout=30,
         )
+
+    for bad in ("4", "-1", "", "0 1", "x"):
+        run = dry(bad)
         assert run.returncode and "FROST_RVA23_SLICE" in run.stderr, (bad, run.stderr)
+    for slice_id in wire.SLICES[APP]:
+        assert dry(slice_id).returncode == 0, slice_id
 
 
 def test_linked(tmp_path: Path) -> None:
-    """Audit both complete linked layouts, including the assembler-encoded probe words."""
-    linked(walk, tmp_path)
+    """Audit the linked layouts of the selected slice, including the assembler-encoded probe words."""
+    if not shutil.which("riscv64-linux-gcc") and not os.environ.get("CI"):
+        pytest.skip("requires the pinned cross compiler")
+    for folder in ("common", "lib"):
+        (tmp_path / folder).symlink_to(ROOT / "sw" / folder)
+    for key in wire.SUITES:
+        shutil.copytree(
+            ROOT / "sw/apps" / key,
+            tmp_path / "apps" / key,
+            ignore=shutil.ignore_patterns("sw.*", "build", "*.mem", ".frost*"),
+        )
+    app = tmp_path / "apps" / APP
+    for tier in ("bram", "ddr"):
+        subprocess.run(
+            [
+                "make",
+                "-s",
+                "sw.elf",
+                "MEM_CONFIG=" + tier,
+                f"FROST_RVA23_SLICE={walk.SLICE}",
+            ],
+            cwd=app,
+            check=True,
+            timeout=60,
+        )
+        image = wire.Image(app / "sw.elf")
+        image.check_map(walk.NUMBER, walk.SLICE)
+        walk.audit(image)
+        image.pc["rva23_suite"] = 0
+        with pytest.raises(AssertionError):
+            image.check_map(walk.NUMBER, walk.SLICE)
+
+
+# ---------------------------------------------------------------------------------------------
+# Slices 1 to 3. Each positive slice is checked with this whole file again, selected through the
+# environment exactly as a manual run selects it.
+# ---------------------------------------------------------------------------------------------
+@pytest.mark.skipif(walk.SLICE != 1, reason="slice 1 models")
+def test_slice_one_models() -> None:
+    """ASID readbacks keep nine bits; the canonical edges and leaf sizes follow the page image."""
+    for p, (a1, a2, a3, _) in enumerate(walk.ASIDS):
+        words = walk.CASES[f"610/{p}"].words
+        assert [words[4 * n + 3] for n in range(5)] == [
+            0,
+            walk.sat(walk.rt(1), a1),
+            walk.sat(walk.rt(2), a2),
+            walk.sat(walk.rt(2), a3),
+            0,
+        ]
+        assert words[4 * 3 + 1] == walk.view_datum(2)  # B after the ASID fence, never A
+    # Only nine ASID bits exist: 0xfe01 and 0x8002 read back as 1 and 2.
+    assert walk.CASES["610/2"].words[7] == walk.CASES["610/2"].words[7] & ~(0x7F << 53)
+    assert walk.sat(walk.rt(1), 0xFE01) == walk.sat(walk.rt(1), 1)
+    assert walk.sat(walk.rt(2), 0x8002) == walk.sat(walk.rt(2), 2)
+    cases = {p: walk.CASES[f"611/{p}"] for p in range(len(walk.EDGE_VA))}
+    ok = {p for p, c in cases.items() if c.path[0][0] == 8}
+    assert ok == {0, 1, 2, 6, 8}
+    assert [cases[p].words[0] for p in (0, 1, 2)] == [
+        walk.edge_mark(n) for n in range(3)
+    ]
+    assert cases[6].words[0] == cases[8].words[0] == walk.view_datum(0)
+    for p in set(cases) - ok:
+        assert cases[p].words[0] == POISON and cases[p].path[0][2] == walk.EDGE_VA[p]
+    satp = walk.sat(walk.rt(walk.EDGE_ROOT), 1)
+    # The two non-canonical neighbors would translate if the sign extension were not checked.
+    for bad, canonical in (
+        (0x4000000000, 0xFFFFFFC000000000),
+        (0xFFFFFFBFFFFFFFF8, 0x3FFFFFFFF8),
+    ):
+        assert faults(walk.IMAGE, satp, bad, "load", priv="U") == 13
+        assert faults(walk.IMAGE, satp, canonical, "load", priv="U") is None
+    for slot in (255, 256, 511, 3, 5, 7):
+        assert walk.IMAGE.get(walk.rt(walk.EDGE_ROOT) + 8 * slot) & 1
+    # The harness maps the user-text alias in root slot 4 (BRAM) or 6 (DDR): an edge must not reuse it.
+    assert {(va >> 30) & 511 for va in walk.EDGE_VA}.isdisjoint({4, 6})
+    assert all(
+        walk.IMAGE.get(walk.rt(walk.EDGE_ROOT) + 8 * slot) == 0 for slot in (4, 6)
+    )
+
+
+@pytest.mark.skipif(walk.SLICE != 2, reason="slice 2 models")
+def test_slice_two_models() -> None:
+    """Every form fences as its own encoding says, on both sides of the replacement."""
+    assert walk.SFENCE_W_INVAL == 0x18000073 and walk.SFENCE_INVAL_IR == 0x18100073
+    assert walk.sinval("t2", "a4") == 0x16E38073 and walk.sinval() == 0x16000073
+    assert walk.sinval("zero", "a4") == 0x16E00073 and walk.sinval("t2") == 0x16038073
+    assert walk.sfence() == 0x12000073 and walk.sfence("t2", "a4") == 0x12E38073
+    for form in range(walk.INVAL_FORMS):
+        for back in range(2):
+            case = walk.CASES[f"620/{2 * form + back}"]
+            count = Counter(label for label, _ in case.items)
+            per = 16 if form in walk.INVAL_PER_ADDRESS else 1
+            for n in (1, 2):
+                assert count[f"S:site_ib_{form}_{n}"] == per
+                bracket = 1 if form >= 4 else 0
+                assert count.get(f"S:site_ia_{form}_{n}", 0) == bracket
+                assert count.get(f"S:site_ic_{form}_{n}", 0) == bracket
+            first, second = (2, 1) if back else (1, 2)
+            assert case.words[1] == walk.napot_datum(first, 0)  # before the change
+            assert case.words[13] == walk.napot_datum(second, 0)  # after it
+            assert case.words[24:40] == [walk.napot_datum(second, i) for i in range(16)]
+            assert (
+                case.words[40:56]
+                == [walk.napot_pte(walk.NAPOT[second], walk.S_RWX)] * 16
+            )
+    assert len(walk.CASES) == 17 and walk.SIZE["620/15"] == 56
+    last = walk.CASES["621/0"]
+    assert last.kind == "u" and last.words[0] == walk.SENTINEL and last.path[0][0] == 8
+
+
+@pytest.mark.skipif(walk.SLICE != 3, reason="slice 3 models")
+def test_slice_three_models() -> None:
+    """Exactly the variants the architecture accepts read the marker; every other one faults."""
+    reads = {
+        v for v in range(len(walk.VAR_FLAGS)) if walk.CASES[f"630/{v}"].path[0][0] == 8
+    }
+    assert reads == {0, 1, 2, 4, 18, 19}
+    for v in set(range(len(walk.VAR_FLAGS))) - reads:
+        case = walk.CASES[f"630/{v}"]
+        assert case.words[0] == POISON and case.path == [
+            (13, "site_tag_load", walk.var_va(v), "S")
+        ]
+    assert [walk.CASES[f"630/{v}"].words[0] for v in sorted(reads)] == [
+        walk.VAR_MARK
+    ] * 6
+    assert [f >> 54 & 0x7F for f in walk.VAR_FLAGS[9:16]] == [1 << i for i in range(7)]
+    for p in range(4):
+        words = walk.CASES[f"631/{p}"].words
+        assert words[0] == walk.VAR_MARK
+        assert words[2] == walk.MENV | (2 if p < 2 else 3) << 32
+
+
+@pytest.mark.skipif(walk.SLICE != 0, reason="the child runs select their own slice")
+@pytest.mark.parametrize("slice_id", (1, 2, 3))
+def test_each_positive_slice_passes_its_own_checks(slice_id: int) -> None:
+    """Run this file again with the slice selected through the environment."""
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-x",
+            "-p",
+            "no:cacheprovider",
+            str(Path(__file__).resolve()),
+            "-k",
+            "not test_linked and not test_slice_selector",
+        ],
+        env={**os.environ, "FROST_RVA23_SLICE": str(slice_id)},
+        capture_output=True,
+        text=True,
+        timeout=900,
+        cwd=ROOT,
+    )
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-1500:]

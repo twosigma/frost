@@ -82,7 +82,7 @@ MODULES = {
 }
 # Slices a suite defines. Slice 0 is the bounded ordinary-CI selection.
 SLICES: dict[str, tuple[str, ...]] = {
-    "walk_epoch_cross": ("0",),
+    "walk_epoch_cross": ("0", "1", "2", "3"),
     "parcel_publish_16_32": ("0", "1", "2", "3"),
     "rva23_dma_progress": ("0", "1", "2", "3"),
 }

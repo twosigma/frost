@@ -20,7 +20,7 @@
 #include "layout.h"
 
 static volatile word *pt; /* leaf table of ROOT: the window pages and the 64 KiB region */
-static volatile word *const param = (volatile word *) PARAMS;
+static volatile word *const __attribute__((unused)) param = (volatile word *) PARAMS;
 volatile word hop[16];
 static volatile word adrec[24];
 static word hop_alt;
@@ -33,7 +33,7 @@ static word hop_alt;
         : "memory")
 #define PAGE(pa) ((volatile word *) (word) (pa))
 
-static void copy_out(volatile word *to, word from, unsigned n)
+static __attribute__((unused)) void copy_out(volatile word *to, word from, unsigned n)
 {
     for (unsigned i = 0; i < n; ++i)
         to[i] = *DATA(from + 8 * i);
@@ -154,6 +154,7 @@ word on_s(void)
     return 0;
 }
 
+#if RVA23_SLICE == 0
 /* ---- Q6a: legal root changes and absent modes ---- */
 static void q6a_roots(void)
 {
@@ -195,8 +196,10 @@ static void q6a_mode(unsigned p)
     finish();
 }
 
+#endif
+
 /* ---- Q6b: one logical region through the end of an L0 table ---- */
-static word napot(word region, word flags)
+static __attribute__((unused)) word napot(word region, word flags)
 {
     return ((((region >> 12) & ~0xful) | 8) << 10) | (1ul << 63) | flags;
 }
@@ -235,6 +238,7 @@ static void napot_static(void)
     DATA(ROOT + 4096)[1] = LEAF(NEIGHBOR_TABLE) | 1;
 }
 
+#if RVA23_SLICE == 0 || RVA23_SLICE == 2
 static void napot_setup(word region, word flags)
 {
     for (unsigned i = 0; i < 16; ++i)
@@ -243,7 +247,9 @@ static void napot_setup(word region, word flags)
     param[33] = NB + 15 * 4096ul;
     param[34] = NN;
 }
+#endif
 
+#if RVA23_SLICE == 0
 static void q6b_read(void)
 {
     begin(601, 0, REC(28));
@@ -423,6 +429,217 @@ static void q6d_pmm(unsigned p)
     csr_write(0x10a, MENV);
     finish();
 }
+#endif
+
+#if RVA23_SLICE == 2
+/* ---- Q6b slice 2: invalidation forms. Form f of op_inval_f, region A to B or back ---- */
+static char *const op_inval[8] = {
+    op_inval_0, op_inval_1, op_inval_2, op_inval_3, op_inval_4, op_inval_5, op_inval_6, op_inval_7};
+
+static void q6b_inval(unsigned form, unsigned back)
+{
+    const word from = back ? NAPOT_B : NAPOT_A, to = back ? NAPOT_A : NAPOT_B;
+    begin(620, 2 * form + back, REC(56));
+    poison_result();
+    baseline(0);
+    napot_setup(from, 0xcf);
+    param[0] = (word) &pt[496];
+    for (unsigned i = 0; i < 16; ++i)
+        param[1 + i] = napot(to, 0xcf);
+    param[17] = 1;
+    activate(ROOT, 1, MENV);
+    enter(RESULT, PARAMS, LIST, POISON, (word) op_inval[form], 1);
+    copy_out(payload + 20, RESULT, 40);
+    for (unsigned i = 0; i < 16; ++i)
+        payload[60 + i] = pt[496 + i];
+    finish();
+}
+/* A user load through the root the invalidations left in place: the last trial runs in U mode, as
+ * the harness requires one user instruction per boot. */
+static void q6b_user(void)
+{
+    begin(621, 0, REC(4));
+    poison_result();
+    baseline(0);
+    pt[5] = LEAF(SENT_PA) | RW;
+    *DATA(SENT_PA) = SENTINEL;
+    activate(ROOT, 1, MENV);
+    enter(OUT, 0, 0, SENT_VA, U(op_tag), 0);
+    volatile word *q = payload + 20;
+    q[0] = *DATA(RESULT);
+    q[1] = csr_read(satp);
+    q[2] = csr_read(0x10a);
+    q[3] = POISON;
+    finish();
+}
+#endif
+
+#if RVA23_SLICE == 1
+/* ---- Q6a slice 1: ASIDs 0, 1 and 511, raw ASID bits above the implemented width ---- */
+static void q6a_asid(unsigned p)
+{
+    /* ASID written at steps 1 to 3 and the ASID the step-3 SFENCE.VMA names. Only 9 bits are
+     * implemented: 0xfe01 and 0x8002 keep nothing above them. */
+    static const word asid[3][4] = {
+        {0, 511, 0, 0},
+        {511, 0, 511, 511},
+        {0xfe01, 0x8002, 0xfe01, 1},
+    };
+    begin(610, p, REC(20));
+    poison_result();
+    baseline(0);
+    param[0] = 0;
+    param[1] = SATP(RT(1), asid[p][0]);
+    param[2] = SATP(RT(2), asid[p][1]);
+    param[3] = SATP(RT(2), asid[p][2]);
+    param[4] = 0;
+    param[5] = asid[p][3];
+    csr_write(0x10a, MENV);
+    csr_write(satp, 0);
+    sync_pages();
+    enter(RESULT, PARAMS, 0, POISON, (word) op_roots, 1);
+    copy_out(payload + 20, RESULT, 20);
+    finish();
+}
+
+/* ---- Q6a slice 1: canonical edges and leaf sizes. One user load per virtual address. ---- */
+#define EDGE_ROOT RT(6)
+#define EP(i) (RT(7) + 0x1000ul * (i))
+#define EDGES 10
+
+static const word edge_va[EDGES] = {
+    0x3ffffffff8ul,       /* top of the positive half: three levels, last slot of each */
+    0xffffffc000000000ul, /* bottom of the negative half */
+    0xfffffffffffffff8ul, /* top of the address space */
+    0x4000000000ul,       /* bit 38 set, upper bits clear: not canonical */
+    0xffffffbffffffff8ul, /* bit 38 clear, upper bits set: not canonical */
+    0x0ul,                /* a supervisor-only gigapage */
+    0xc2001000ul,         /* 1 GiB leaf, aligned */
+    0x140001000ul,        /* 1 GiB leaf, PPN[1] not zero */
+    0x1c0201000ul,        /* 2 MiB leaf, aligned */
+    0x1c0401000ul,        /* 2 MiB leaf, PPN[0] not zero */
+};
+
+static word edge_mark(unsigned n)
+{
+    return SEED + 0x1000000ul * (n + 1) + 0x33;
+}
+
+/* root[slot] -> level-1 table [j1] -> level-0 table [j0] -> user page with a marker at off */
+static void edge_chain(word slot, unsigned n, word j1, word j0, word off)
+{
+    const word l1 = EP(3 * n), l0 = EP(3 * n + 1), data = EP(3 * n + 2);
+    clear_page(l1);
+    clear_page(l0);
+    clear_page(data);
+    DATA(EDGE_ROOT)[slot] = LEAF(l1) | 1;
+    DATA(l1)[j1] = LEAF(l0) | 1;
+    DATA(l0)[j0] = LEAF(data) | RW;
+    *DATA(data + off) = edge_mark(n);
+}
+
+/* tables() keeps the user-text alias in root slot 4 (BRAM) or 6 (DDR): slots 3, 5 and 7 are free */
+static void edge_setup(void)
+{
+    tables(EDGE_ROOT, PRIVPG, RESULT);
+    edge_chain(255, 0, 511, 511, 0xff8);
+    edge_chain(256, 1, 0, 0, 0);
+    edge_chain(511, 2, 511, 511, 0xff8);
+    DATA(EDGE_ROOT)[3] = LEAF(0x80000000ul) | RW;
+    DATA(EDGE_ROOT)[5] = LEAF(0x80200000ul) | RW;
+    clear_page(EP(9));
+    DATA(EDGE_ROOT)[7] = LEAF(EP(9)) | 1;
+    DATA(EP(9))[1] = LEAF(0x82000000ul) | RW;
+    DATA(EP(9))[2] = LEAF(0x82001000ul) | RW;
+}
+
+static void q6a_edge(unsigned p)
+{
+    begin(611, p, REC(4));
+    poison_result();
+    baseline(0);
+    activate(EDGE_ROOT, 1, MENV);
+    enter(OUT, 0, 0, edge_va[p], U(op_tag), 0);
+    volatile word *q = payload + 20;
+    q[0] = *DATA(RESULT);
+    q[1] = csr_read(satp);
+    q[2] = csr_read(0x10a);
+    q[3] = POISON;
+    finish();
+}
+#endif
+
+#if RVA23_SLICE == 3
+/* ---- Q6d slice 3: a user load through each leaf flag variant, then tagged pointers ---- */
+#define VARIANTS 20
+#define VAR_PA 0x81350000ul
+#define VAR_VA(v) (WINDOW + 0x1000ul * (16 + (v)))
+#define VAR_MARK 0x76617269616e7430ul
+
+static const word var_flags[VARIANTS] = {
+    0x1d7, /* RSW 1 is ignored */
+    0x2d7, /* RSW 2 */
+    0x3d7, /* RSW 3 */
+    0x097, /* accessed clear: Svade faults */
+    0x057, /* dirty clear: a load does not need it */
+    0x0d5, /* write without read is reserved */
+    0x0d9, /* execute only: no load without MXR */
+    0x0c7, /* no U bit */
+    0x0d6, /* not valid */
+    0xd7ul | 1ul << 54,
+    0xd7ul | 1ul << 55,
+    0xd7ul | 1ul << 56,
+    0xd7ul | 1ul << 57,
+    0xd7ul | 1ul << 58,
+    0xd7ul | 1ul << 59,
+    0xd7ul | 1ul << 60,
+    0xd7ul | 3ul << 61, /* PBMT 3 is reserved */
+    0xd7ul | 1ul << 63, /* N set on a PPN that is not 0b1000 in its low bits */
+    0x0df,              /* read, write, execute */
+    0x0db,              /* read, execute */
+};
+
+static void variant_setup(void)
+{
+    for (unsigned v = 0; v < VARIANTS; ++v)
+        pt[16 + v] = LEAF(VAR_PA) | var_flags[v];
+    *DATA(VAR_PA) = VAR_MARK;
+}
+
+static void q6d_variant(unsigned v)
+{
+    begin(630, v, REC(4));
+    poison_result();
+    baseline(0);
+    activate(ROOT, 1, MENV);
+    enter(OUT, 0, 0, VAR_VA(v), U(op_tag), 0);
+    volatile word *q = payload + 20;
+    q[0] = *DATA(RESULT);
+    q[1] = csr_read(satp);
+    q[2] = csr_read(0x10a);
+    q[3] = POISON;
+    finish();
+}
+
+/* PMLEN 7 with tags other than slice 0's (all ones, alternating), then PMLEN 16 the same way */
+static void q6d_tag(unsigned p)
+{
+    static const word tag[4] = {0x7ful << 57, 0x2aul << 57, 0xa5c3ul << 48, 0x5a5aul << 48};
+    const word env = MENV | ((p < 2 ? 2ul : 3ul) << 32);
+    begin(631, p, REC(4));
+    poison_result();
+    baseline(0);
+    activate(ROOT, 1, env);
+    enter(OUT, 0, 0, tag[p] | VAR_VA(0), U(op_tag), 0);
+    volatile word *q = payload + 20;
+    q[0] = *DATA(RESULT);
+    q[1] = csr_read(satp);
+    q[2] = csr_read(0x10a);
+    q[3] = POISON;
+    csr_write(0x10a, MENV);
+    finish();
+}
+#endif
 
 extern char walk_m_entry[];
 
@@ -449,6 +666,7 @@ int main(void)
     init(RVA23_SUCCESSOR, DELEG | 0x10a0);
     csr_write(mtvec, (word) walk_m_entry);
     setup();
+#if RVA23_SLICE == 0
     q6a_roots();
     q6a_mode(0);
     q6a_mode(1);
@@ -464,5 +682,24 @@ int main(void)
     q6d_deny();
     q6d_pmm(0);
     q6d_pmm(1);
+#elif RVA23_SLICE == 1
+    edge_setup();
+    for (unsigned p = 0; p < 3; ++p)
+        q6a_asid(p);
+    for (unsigned p = 0; p < EDGES; ++p)
+        q6a_edge(p);
+#elif RVA23_SLICE == 2
+    for (unsigned form = 0; form < 8; ++form) {
+        q6b_inval(form, 0);
+        q6b_inval(form, 1);
+    }
+    q6b_user();
+#elif RVA23_SLICE == 3
+    variant_setup();
+    for (unsigned v = 0; v < VARIANTS; ++v)
+        q6d_variant(v);
+    for (unsigned p = 0; p < 4; ++p)
+        q6d_tag(p);
+#endif
     publish();
 }

@@ -17,10 +17,10 @@ FROST_MARCH_EXTENSIONS := imafdc_zicsr_zifencei
 EXTRA_ASM_SRC := probes.S ../rva23_u_exec/trap.S
 FROST_RVA23_SLICE ?= 0
 ifneq ($(words $(FROST_RVA23_SLICE)),1)
-$(error select one FROST_RVA23_SLICE value, only slice 0 exists)
+$(error select one FROST_RVA23_SLICE value, 0 to 3)
 endif
-ifeq ($(filter 0,$(FROST_RVA23_SLICE)),)
-$(error FROST_RVA23_SLICE must be 0)
+ifeq ($(filter 0 1 2 3,$(FROST_RVA23_SLICE)),)
+$(error FROST_RVA23_SLICE must be 0, 1, 2 or 3)
 endif
 EXTRA_CFLAGS += -DRVA23_SLICE=$(FROST_RVA23_SLICE)
 EXTRA_CFLAGS += -DRVA23_SUCCESSOR=6 -DRVA23_STACK=0x40004000 -DRVA23_RESUME_S

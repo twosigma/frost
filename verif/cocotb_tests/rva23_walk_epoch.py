@@ -14,6 +14,13 @@
 
 """Check Sv39 root changes, NAPOT groups, Svade repair and nested supervisor/machine returns.
 
+Slice 0 is the bounded ordinary-CI selection. Slice 1 changes roots under ASIDs 0, 511 and raw
+ASIDs with bits above the implemented width, and loads at the canonical edges of Sv39 and through
+1 GiB and 2 MiB leaves. Slice 2 repeats the 16-entry NAPOT change with every invalidation
+instruction form (SFENCE.VMA, and the SFENCE.W.INVAL, SINVAL.VMA, SFENCE.INVAL.IR bracket, each
+with no operand, an address, an ASID, or both). Slice 3 loads through leaves with every Svade,
+reserved-bit, RSW, PBMT, N and permission variant and with four more pointer-masking tags.
+
 Every expectation comes from a little-endian Python image of the page tables and pads the program
 builds, an independent Sv39 translation (with Svnapot and Svade) and an independent model of the
 privilege-stack updates. The words the program records are only compared with that result, and
@@ -33,7 +40,7 @@ from .rva23_order import Trial, equal, flip, pack, reject, sites
 NUMBER = 6
 APP = "walk_epoch_cross"
 SLICE = int(os.environ.get("FROST_RVA23_SLICE", "0"))
-assert SLICE == 0, f"unknown slice {SLICE}"
+assert SLICE in (0, 1, 2, 3), f"unknown slice {SLICE}"
 WATCHDOG = 450000
 
 WINDOW = 0x40000000
@@ -77,6 +84,61 @@ def view_data(v: int) -> int:
     return VD + 0x100000 * v
 
 
+# Slice 1: a root whose slots 255, 256 and 511 lead through three levels to a marker page, slots 3
+# and 5 are 1 GiB leaves, and slot 7 holds two 2 MiB leaves. The harness keeps the user-text alias in slot 4
+# (BRAM) or 6 (DDR), so no edge uses those. Slice 3: leaf variants of one data page.
+EDGE_ROOT = 6
+ASIDS = (
+    (0, 511, 0, 0),
+    (511, 0, 511, 511),
+    (0xFE01, 0x8002, 0xFE01, 1),
+)  # ASIDs written at steps 1 to 3 and the ASID the step-3 SFENCE.VMA names
+EDGE_VA = (
+    0x3FFFFFFFF8,
+    0xFFFFFFC000000000,
+    0xFFFFFFFFFFFFFFF8,
+    0x4000000000,
+    0xFFFFFFBFFFFFFFF8,
+    0x0,
+    0xC2001000,
+    0x140001000,
+    0x1C0201000,
+    0x1C0401000,
+)
+VAR_PA, VAR_MARK = 0x81350000, 0x76617269616E7430
+VAR_FLAGS = (
+    0xD7 | 1 << 8,
+    0xD7 | 2 << 8,
+    0xD7 | 3 << 8,
+    0x97,
+    0x57,
+    0xD5,
+    0xD9,
+    0xC7,
+    0xD6,
+    *(0xD7 | 1 << bit for bit in range(54, 61)),
+    0xD7 | 3 << 61,
+    0xD7 | 1 << 63,
+    0xDF,
+    0xDB,
+)
+
+
+def ep(i: int) -> int:
+    """Page i of the slice-1 table and data pool."""
+    return rt(7) + 0x1000 * i
+
+
+def edge_mark(n: int) -> int:
+    """Marker doubleword of slice-1 chain n."""
+    return SEED + 0x1000000 * (n + 1) + 0x33
+
+
+def var_va(v: int) -> int:
+    """Virtual page of slice-3 variant v."""
+    return WINDOW + 0x1000 * (16 + v)
+
+
 PAGES = (
     *(rt(j) + i * 4096 for j in range(6) for i in range(5)),
     rt(1) + 0x5000,
@@ -95,20 +157,54 @@ PAGES = (
     PMM_PY,
     XPAGE1,
     XPAGE2,
+    *(
+        [rt(EDGE_ROOT) + i * 4096 for i in range(5)] + [ep(i) for i in range(10)]
+        if SLICE == 1
+        else [VAR_PA]
+        if SLICE == 3
+        else []
+    ),
 )
 
-# case id -> [(phase, case words)] in the order the program runs them.
-GROUPS: dict[int, list[tuple[int, int]]] = {
-    600: [(0, 20), (1, 10), (2, 10)],
-    601: [(0, 28), (1, 56), (2, 56)],
-    602: [(0, 40), (1, 40)],
-    603: [(0, 20), (1, 20), (2, 9)],
-    604: [(0, 4), (1, 4)],
-    605: [(0, 4), (1, 4)],
-}
-LAYOUT = [Layout(g, p, 8 * (20 + n)) for g, rows in GROUPS.items() for p, n in rows]
+
+def groups(slice_id: int) -> dict[int, list[tuple[int, int]]]:
+    """Case id -> [(phase, case words)] in the order the program runs them."""
+    return {
+        0: {
+            600: [(0, 20), (1, 10), (2, 10)],
+            601: [(0, 28), (1, 56), (2, 56)],
+            602: [(0, 40), (1, 40)],
+            603: [(0, 20), (1, 20), (2, 9)],
+            604: [(0, 4), (1, 4)],
+            605: [(0, 4), (1, 4)],
+        },
+        1: {
+            610: [(p, 20) for p in range(3)],
+            611: [(p, 4) for p in range(len(EDGE_VA))],
+        },
+        2: {620: [(p, 56) for p in range(16)], 621: [(0, 4)]},
+        3: {
+            630: [(p, 4) for p in range(len(VAR_FLAGS))],
+            631: [(p, 4) for p in range(4)],
+        },
+    }[slice_id]
+
+
+def layout(slice_id: int) -> list[Layout]:
+    """One fixed-size record per phase of a slice."""
+    return [
+        Layout(g, p, 8 * (20 + n))
+        for g, rows in groups(slice_id).items()
+        for p, n in rows
+    ]
+
+
+GROUPS = groups(SLICE)
+LAYOUT = layout(SLICE)
 EXCLUSIONS: dict[int, str] = {}
 SIZE = {f"{g}/{p}": n for g, rows in GROUPS.items() for p, n in rows}
+INVAL_FORMS = 8
+INVAL_PER_ADDRESS = (1, 3, 5, 7)  # forms that fence the sixteen subpages one by one
 
 
 # ---------------------------------------------------------------------------------------------
@@ -229,7 +325,42 @@ def image() -> Mem:
     return m
 
 
-IMAGE = image()
+def image_of(slice_id: int) -> Mem:
+    """Return the slice-0 image plus the pages one slice builds before its first case."""
+    m = image()
+    if slice_id == 1:
+        harness_tables(m, rt(EDGE_ROOT))
+        root = rt(EDGE_ROOT)
+        for slot, n, j1, j0, off in (
+            (255, 0, 511, 511, 0xFF8),
+            (256, 1, 0, 0, 0),
+            (511, 2, 511, 511, 0xFF8),
+        ):
+            l1, l0, data = ep(3 * n), ep(3 * n + 1), ep(3 * n + 2)
+            m.clear(l1, 1)
+            m.clear(l0, 1)
+            m.clear(data, 1)
+            m.put(root + 8 * slot, leaf(l1) | 1)
+            m.put(l1 + 8 * j1, leaf(l0) | 1)
+            m.put(l0 + 8 * j0, leaf(data) | RW)
+            m.put(data + off, edge_mark(n))
+        m.put(root + 8 * 3, leaf(0x80000000) | RW)
+        m.put(root + 8 * 5, leaf(0x80200000) | RW)
+        m.clear(ep(9), 1)
+        m.put(root + 8 * 7, leaf(ep(9)) | 1)
+        m.put(ep(9) + 8, leaf(0x82000000) | RW)
+        m.put(ep(9) + 16, leaf(0x82001000) | RW)
+    if slice_id == 2:
+        m.put(rt(0) + 0x2000 + 8 * 5, leaf(SENT_PA) | RW)
+        m.put(SENT_PA, SENTINEL)
+    if slice_id == 3:
+        for v, flags in enumerate(VAR_FLAGS):
+            m.put(rt(0) + 0x2000 + 8 * (16 + v), leaf(VAR_PA) | flags)
+        m.put(VAR_PA, VAR_MARK)
+    return m
+
+
+IMAGE = image_of(SLICE)
 
 
 class FaultError(Exception):
@@ -437,10 +568,10 @@ def link(label: str) -> tuple[str, str]:
     return ("link", label)
 
 
-def case_roots() -> Case:
+def case_roots(asids: tuple[int, int, int] = (1, 2, 1)) -> Case:
     """Bare, root A, root B, B under A's ASID after invalidation, Bare."""
     mem = IMAGE
-    satps = [0, sat(rt(1), 1), sat(rt(2), 2), sat(rt(2), 1), 0]
+    satps = [0, sat(rt(1), asids[0]), sat(rt(2), asids[1]), sat(rt(2), asids[2]), 0]
     words: list[int] = []
     items: list[tuple[Any, Any]] = []
     for n, s in enumerate(satps):
@@ -712,28 +843,149 @@ def case_pmm(p: int) -> Case:
     return Case([value, final, env, POISON], items, [(8, "u_done", 0, "S")], kind="u")
 
 
-def build_cases() -> dict[str, Case]:
-    """Every trial of slice 0, with its words padded to the record size."""
-    cases = {
-        "600/0": case_roots(),
-        "600/1": case_mode(0),
-        "600/2": case_mode(1),
-        "601/0": case_napot_read(),
-        "601/1": case_napot_change(0),
-        "601/2": case_napot_change(1),
-        "602/0": case_ad(0),
-        "602/1": case_ad(1),
-        "603/0": case_nested(0),
-        "603/1": case_nested(1),
-        "603/2": case_split(),
-        "604/0": case_return(),
-        "604/1": case_deny(),
-        "605/0": case_pmm(0),
-        "605/1": case_pmm(1),
-    }
+def case_asid(p: int) -> Case:
+    """Roots A and B under ASIDs 0 and 511, then raw ASIDs whose upper bits are not implemented."""
+    a1, a2, a3, _ = ASIDS[p]
+    case = case_roots((a1, a2, a3))
+    assert case.words[7] == sat(rt(1), a1)
+    return case
+
+
+def case_edge(p: int) -> Case:
+    """One user load at a canonical edge, in a gigapage or in a 2 MiB leaf."""
+    mem, va = IMAGE, EDGE_VA[p]
+    final = sat(rt(EDGE_ROOT), 1)
+    try:
+        value = load_dword(mem, final, va, "U")
+    except FaultError as fault:
+        assert fault.cause == 13
+        return Case(
+            [POISON, final, MENV, POISON],
+            [],
+            [(13, "site_tag_load", va, "S")],
+            kind="u",
+        )
+    items = [("site_tag_load", value), ("site_tag_store", None)]
+    return Case([value, final, MENV, POISON], items, [(8, "u_done", 0, "S")], kind="u")
+
+
+def case_variant(v: int) -> Case:
+    """One user load through the leaf of flag variant v."""
+    mem, va = IMAGE, var_va(v)
+    final = sat(rt(0), 1)
+    try:
+        value = load_dword(mem, final, va, "U")
+    except FaultError as fault:
+        assert fault.cause == 13
+        return Case(
+            [POISON, final, MENV, POISON],
+            [],
+            [(13, "site_tag_load", va, "S")],
+            kind="u",
+        )
+    assert value == VAR_MARK
+    items = [("site_tag_load", value), ("site_tag_store", None)]
+    return Case([value, final, MENV, POISON], items, [(8, "u_done", 0, "S")], kind="u")
+
+
+def case_tag(p: int) -> Case:
+    """PMLEN 7 (p 0 and 1) and PMLEN 16 (p 2 and 3), tags all ones or alternating: the marker is read."""
+    pmlen = 7 if p < 2 else 16
+    env = MENV | (2 if p < 2 else 3) << 32
+    tag = (0x7F << 57, 0x2A << 57, 0xA5C3 << 48, 0x5A5A << 48)[p]
+    tagged = tag | var_va(0)
+    ea = pmm_address(tagged, pmlen)
+    value = load_dword(IMAGE, sat(rt(0), 1), ea, "U")
+    assert ea == var_va(0) and value == VAR_MARK
+    items = [("site_tag_load", value), ("site_tag_store", None)]
+    return Case(
+        [value, sat(rt(0), 1), env, POISON], items, [(8, "u_done", 0, "S")], kind="u"
+    )
+
+
+def case_user_load() -> Case:
+    """Build the last trial of slice 2: a user load through the root the invalidations left in place."""
+    final = sat(rt(0), 1)
+    value = load_dword(IMAGE, final, SENT_VA, "U")
+    assert value == SENTINEL
+    items = [("site_tag_load", value), ("site_tag_store", None)]
+    return Case([value, final, MENV, POISON], items, [(8, "u_done", 0, "S")], kind="u")
+
+
+def inval_items(form: int, n: int) -> list[tuple[Any, Any]]:
+    """Retirements of one invalidation of form 0 to 7 at its first (n = 1) or second (n = 2) place."""
+    out: list[tuple[Any, Any]] = []
+    if form >= 4:
+        out.append((f"S:site_ia_{form}_{n}", None))
+    out += [(f"S:site_ib_{form}_{n}", None)] * (16 if form in INVAL_PER_ADDRESS else 1)
+    if form >= 4:
+        out.append((f"S:site_ic_{form}_{n}", None))
+    return out
+
+
+def case_inval(form: int, back: int) -> Case:
+    """Warm the first region, clear the sixteen entries, invalidate, install the second, invalidate."""
+    first, second = (2, 1) if back else (1, 2)
+    mem = copy.deepcopy(IMAGE)
+    fill_region(mem, NAPOT[first], S_RWX)
+    satp = sat(rt(0), 1)
+    words: list[int] = []
+    items: list[tuple[Any, Any]] = []
+    visit(mem, satp, items, words)
+    for i in range(16):
+        items.append((f"S:site_qinv_{form}", None))
+        mem.put(pte_addr(i), 0)
+    items.append((f"S:site_qfence1_{form}", None))
+    items += inval_items(form, 1)
+    for i in range(16):
+        items.append((f"S:site_qinst_{form}", None))
+        mem.put(pte_addr(i), napot_pte(NAPOT[second], S_RWX))
+    items.append((f"S:site_qfence2_{form}", None))
+    items += inval_items(form, 2)
+    items.append((f"S:site_qfencei_{form}", None))
+    visit(mem, satp, items, words)
+    all16(mem, satp, items, words)
+    words += [mem.get(pte_addr(i)) for i in range(16)]
+    return Case(words, items, [S_DONE])
+
+
+def build_cases(slice_id: int = SLICE) -> dict[str, Case]:
+    """Every trial of one slice, with its words padded to the record size."""
+    if slice_id == 1:
+        cases = {f"610/{p}": case_asid(p) for p in range(len(ASIDS))}
+        cases |= {f"611/{p}": case_edge(p) for p in range(len(EDGE_VA))}
+    elif slice_id == 3:
+        cases = {f"630/{v}": case_variant(v) for v in range(len(VAR_FLAGS))}
+        cases |= {f"631/{p}": case_tag(p) for p in range(4)}
+    elif slice_id == 2:
+        cases = {
+            f"620/{2 * form + back}": case_inval(form, back)
+            for form in range(INVAL_FORMS)
+            for back in range(2)
+        }
+        cases["621/0"] = case_user_load()
+    else:
+        cases = {
+            "600/0": case_roots(),
+            "600/1": case_mode(0),
+            "600/2": case_mode(1),
+            "601/0": case_napot_read(),
+            "601/1": case_napot_change(0),
+            "601/2": case_napot_change(1),
+            "602/0": case_ad(0),
+            "602/1": case_ad(1),
+            "603/0": case_nested(0),
+            "603/1": case_nested(1),
+            "603/2": case_split(),
+            "604/0": case_return(),
+            "604/1": case_deny(),
+            "605/0": case_pmm(0),
+            "605/1": case_pmm(1),
+        }
+    size = {f"{g}/{p}": n for g, rows in groups(slice_id).items() for p, n in rows}
     for key, case in cases.items():
-        assert len(case.words) <= SIZE[key], key
-        case.words += [POISON] * (SIZE[key] - len(case.words))
+        assert len(case.words) <= size[key], key
+        case.words += [POISON] * (size[key] - len(case.words))
     return cases
 
 
@@ -839,6 +1091,28 @@ for _l in range(2):
     WORDS[f"site_pinst_{_l}"] = store("t2", "t4")
     WORDS[f"site_pfence1_{_l}"] = WORDS[f"site_pfence2_{_l}"] = FENCE_RW
     WORDS[f"site_pfencei_{_l}"] = FENCE_I
+
+
+if SLICE == 2:
+    # Svinval encodings written from the field tables: funct7 0b0001011 SINVAL.VMA, 0b0001100 with
+    # rs2 = 0 SFENCE.W.INVAL and rs2 = 1 SFENCE.INVAL.IR, all with the SYSTEM opcode and funct3 = 0.
+    def sinval(rs1: str = "zero", rs2: str = "zero") -> int:
+        """SINVAL.VMA rs1, rs2."""
+        return 0x16000073 | REG[rs1] << 15 | REG[rs2] << 20
+
+    SFENCE_W_INVAL, SFENCE_INVAL_IR = 0x18000073, 0x18100073
+    OPERANDS = (("zero", "zero"), ("t2", "zero"), ("zero", "a4"), ("t2", "a4"))
+    for _f in range(INVAL_FORMS):
+        encode = sfence if _f < 4 else sinval
+        for _n in (1, 2):
+            WORDS[f"site_ib_{_f}_{_n}"] = encode(*OPERANDS[_f % 4])
+            if _f >= 4:
+                WORDS[f"site_ia_{_f}_{_n}"] = SFENCE_W_INVAL
+                WORDS[f"site_ic_{_f}_{_n}"] = SFENCE_INVAL_IR
+        WORDS[f"site_qinv_{_f}"] = store("t2", "zero")
+        WORDS[f"site_qinst_{_f}"] = store("t2", "t4")
+        WORDS[f"site_qfence1_{_f}"] = WORDS[f"site_qfence2_{_f}"] = FENCE_RW
+        WORDS[f"site_qfencei_{_f}"] = FENCE_I
 
 
 def audit(image_: Any) -> None:
@@ -1021,6 +1295,55 @@ def controls(t: Trial) -> list[tuple[str, Trial, str]]:
                 "order",
             )
         )
+    if key.startswith("620/"):
+        form, back = divmod(int(key.split("/")[1]), 2)
+        first, second = (2, 1) if back else (1, 2)
+        out.append(
+            (
+                "nibble 8 for every subpage",
+                words_with(
+                    t, **{f"w{24 + i}": napot_datum(second, 8) for i in range(16)}
+                ),
+                "words",
+            )
+        )
+        out.append(
+            (
+                "stale replica after change",
+                words_with(t, **{f"w{12 + i}": cw[i] for i in range(12)}),
+                "words",
+            )
+        )
+        out.append(
+            (
+                "final entry not replaced",
+                words_with(t, w55=napot_pte(NAPOT[first], S_RWX)),
+                "words",
+            )
+        )
+        per = 16 if form in INVAL_PER_ADDRESS else 1
+        out.append(
+            (
+                "second invalidation missing",
+                drop(t, f"S:site_ib_{form}_2", per),
+                "order",
+            )
+        )
+        if form >= 4:
+            out.append(
+                (
+                    "invalidation bracket not opened",
+                    drop(t, f"S:site_ia_{form}_2"),
+                    "order",
+                )
+            )
+            out.append(
+                (
+                    "invalidation bracket not closed",
+                    drop(t, f"S:site_ic_{form}_2"),
+                    "order",
+                )
+            )
     if key in ("602/0", "602/1"):
         out.append(("hardware A/D update", words_with(t, w2=cw[2] | 0xC0), "words"))
         out.append(("repair incomplete", words_with(t, w34=cw[2]), "words"))
