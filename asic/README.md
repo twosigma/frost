@@ -616,17 +616,22 @@ flow; clock membership alone would not establish them for another design:
 4. Reset selection uses `all_registers -async_pins` and flattened RTL
    scopes under `soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc`
    and, in split mode, `soc.gen_clock_resets`. Each MAC direction has
-   two release chains of two flops each. Each CPU boundary reset pair
-   has four three-flop chains (`reset_a`, `reset_b`, `peer_a`, `peer_b`).
-   The SDC requires exactly eight NIC pins plus 36 pins in split mode.
-   The paths from the second peer stage to CPU reset leaves stay timed. A partial
-   match or hierarchy change stops synthesis. The flow preserves
-   hierarchy only on `coherence_home_engine`, outside those scopes.
+   two release chains of two flops each, `soc.gen_soc_power_on.preset` has
+   two flops, and split mode adds `soc.gen_cpu_power_on.preset` (two flops)
+   plus four single-source CPU boundary reset pairs (`fabric_reset`,
+   `debug_reset`, `sysreset_reset`, `ndmreset_reset`) with four five-flop
+   chains each (`reset_a`, `reset_b`, `peer_a`, `peer_b`).
+   The SDC requires ten pins in common-clock mode (eight NIC plus two
+   power-on preset) and 92 pins in split mode (eight NIC, four power-on
+   preset, and 80 pair pins). The synchronous paths to the CPU reset
+   leaves stay timed. A partial match or hierarchy change stops synthesis.
+   The flow preserves hierarchy only on `coherence_home_engine`, outside
+   those scopes.
 
 Changes to these cones or synthesis hierarchy must revisit those
 assumptions. The fast SDC tests check all six reference ports against
 `platform_top` and `soc_top`, and check that the reset scope still contains
-the three conditional `cdc_reset_pair` instances.
+the four conditional `cdc_reset_pair` instances.
 
 After clock tree synthesis, a copy's edges arrive with the tree's delay to
 its pin, and the paths through the ports are timed against the skew between

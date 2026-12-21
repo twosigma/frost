@@ -58,7 +58,7 @@ module axi_cdc_chan_check #(
     input logic [WIDTH-1:0] fifo_ram3
 );
   localparam int unsigned AddrBits = $clog2(DEPTH);
-  localparam int unsigned PtrBits  = AddrBits + 1;
+  localparam int unsigned PtrBits = AddrBits + 1;
 
   function automatic logic [PtrBits-1:0] bin2gray(input logic [PtrBits-1:0] b);
     bin2gray = b ^ (b >> 1);
@@ -265,6 +265,7 @@ module axi_cdc_formal #(
 ) (
     (* gclk *) input logic gclk,
     input logic i_arst,
+    input logic i_por,
     input logic i_use_dma_src_skew,
     input logic i_free_src_clk,
     input logic i_free_dst_clk,
@@ -400,7 +401,7 @@ module axi_cdc_formal #(
   // and runtime reset re-assertions after tick 0 are completely unconstrained.
   always_comb begin
     if (!f_init_done) begin
-      assume (i_arst);
+      assume (i_arst && i_por);
     end else begin
       assume (i_use_dma_src_skew == use_dma_src_skew_q);
     end
@@ -410,15 +411,18 @@ module axi_cdc_formal #(
         assume (i_use_div_clks == use_div_clks_q);
         assume (i_clk_ratio == clk_ratio_q);
         assume (i_init_phase == init_phase_q);
-        if (use_div) assume (!i_arst && i_src_awvalid && i_dst_awready);
+        if (use_div) assume (!i_arst && !i_por && i_src_awvalid && i_dst_awready);
       end
     end
   end
 
+  localparam int unsigned PairStages = 5;
   logic pair_a_rst;
   logic pair_b_rst;
   logic pair_a_rst_next, pair_b_rst_next;
-  cdc_reset_pair u_reset_pair (
+  cdc_reset_pair #(
+      .STAGES(PairStages)
+  ) u_reset_pair (
       .i_arst(i_arst),
       .i_a_clk(i_src_clk),
       .i_b_clk(i_dst_clk),
@@ -428,28 +432,63 @@ module axi_cdc_formal #(
       .o_b_rst_next(pair_b_rst_next)
   );
 
-  // Apply power-on reset only at startup. The registered source starts
-  // unconstrained and takes subsequent requests on source edges.
-  logic preset, hold_src, rst_core_q;
-  cdc_reset_sync power_on (
+  // Free power-on reset input may outlive i_arst or reassert independently.
+  // Synchronize each domain's pair output through a two-stage ASYNC_REG
+  // sampler before loading registered resets with symmetric cdc_reset_hold.
+  logic preset_src, preset_dst;
+  cdc_reset_sync power_on_src (
       .i_clk(i_src_clk),
-      .i_arst(!f_init_done),
-      .o_rst(preset),
+      .i_arst(i_por),
+      .o_rst(preset_src),
       .o_rst_next()
   );
-  cdc_reset_hold core_hold (
+  cdc_reset_sync power_on_dst (
+      .i_clk(i_dst_clk),
+      .i_arst(i_por),
+      .o_rst(preset_dst),
+      .o_rst_next()
+  );
+  (* ASYNC_REG = "TRUE" *)logic [1:0] src_sync_q;
+  (* ASYNC_REG = "TRUE" *)logic [1:0] dst_sync_q;
+  logic hold_soc, hold_cpu;
+  logic rst_core_q, cpu_rst_q;
+  always_ff @(posedge i_src_clk or posedge preset_src) begin
+    if (preset_src) src_sync_q <= 2'b11;
+    else src_sync_q <= {src_sync_q[0], pair_a_rst};
+  end
+  always_ff @(posedge i_dst_clk or posedge preset_dst) begin
+    if (preset_dst) dst_sync_q <= 2'b11;
+    else dst_sync_q <= {dst_sync_q[0], pair_b_rst};
+  end
+  cdc_reset_hold core_hold_soc (
       .i_src_clk(i_src_clk),
       .i_dst_clk(i_dst_clk),
       .i_src_rst(rst_core_q),
-      .o_hold(hold_src)
+      .i_dst_rst(cpu_rst_q),
+      .i_por_src(preset_src),
+      .i_por_dst(preset_dst),
+      .o_hold(hold_soc)
   );
-  always_ff @(posedge i_src_clk or posedge preset) begin
-    if (preset) rst_core_q <= 1'b1;
-    else rst_core_q <= pair_a_rst || hold_src;
+  cdc_reset_hold core_hold_cpu (
+      .i_src_clk(i_dst_clk),
+      .i_dst_clk(i_src_clk),
+      .i_src_rst(cpu_rst_q),
+      .i_dst_rst(rst_core_q),
+      .i_por_src(preset_dst),
+      .i_por_dst(preset_src),
+      .o_hold(hold_cpu)
+  );
+  always_ff @(posedge i_src_clk or posedge preset_src) begin
+    if (preset_src) rst_core_q <= 1'b1;
+    else rst_core_q <= src_sync_q[1] || hold_soc;
+  end
+  always_ff @(posedge i_dst_clk or posedge preset_dst) begin
+    if (preset_dst) cpu_rst_q <= 1'b1;
+    else cpu_rst_q <= dst_sync_q[1] || hold_cpu;
   end
 
   wire  src_rst = use_dma_src_skew ? rst_core_q : pair_a_rst;
-  wire  dst_rst = pair_b_rst;
+  wire  dst_rst = use_dma_src_skew ? cpu_rst_q : pair_b_rst;
 
   logic prev_src_rst = 1'b1;
   logic prev_dst_rst = 1'b1;
@@ -458,11 +497,38 @@ module axi_cdc_formal #(
     prev_dst_rst <= dst_rst;
   end
 
-  wire domain_active = f_init_done && (!pair_a_rst || !pair_b_rst);
-  // The delayed DMA reset clears state on the second source edge.
-  wire src_cleared_phase = (use_dma_src_skew ? !u_reset_pair.reset_a.chain_q[1] :
-                            !u_reset_pair.reset_a.chain_q[0]) && src_rst;
-  wire dst_cleared_phase = !u_reset_pair.reset_b.chain_q[0] && dst_rst;
+  wire src_rst_event = i_arst || (use_dma_src_skew && i_por);
+  wire dst_rst_event = i_arst || (use_dma_src_skew && i_por);
+  logic src_cleared_q, dst_cleared_q, src_seen, dst_seen, src_seen_raw, dst_seen_raw;
+  always_ff @(posedge i_src_clk or posedge src_rst_event) begin
+    if (src_rst_event) begin
+      src_cleared_q <= 1'b0;
+      src_seen      <= 1'b0;
+      src_seen_raw  <= 1'b0;
+    end else begin
+      src_cleared_q <= src_rst;
+      if (src_rst && dst_rst) src_seen_raw <= 1'b1;
+      if (src_rst && dst_rst && (!use_dma_src_skew || !pair_a_rst)) src_seen <= 1'b1;
+    end
+  end
+  always_ff @(posedge i_dst_clk or posedge dst_rst_event) begin
+    if (dst_rst_event) begin
+      dst_cleared_q <= 1'b0;
+      dst_seen      <= 1'b0;
+      dst_seen_raw  <= 1'b0;
+    end else begin
+      dst_cleared_q <= dst_rst;
+      if (src_rst && dst_rst) dst_seen_raw <= 1'b1;
+      if (src_rst && dst_rst && (!use_dma_src_skew || !pair_b_rst)) dst_seen <= 1'b1;
+    end
+  end
+  // In skew mode, both resets are synchronous and may assert on different
+  // edges; check post-reset AXI invariants once both clocks have sampled
+  // overlap in the current reset window.
+  wire domain_active = f_init_done && (!src_rst || !dst_rst) &&
+      (!use_dma_src_skew || (src_seen && dst_seen));
+  wire src_cleared_phase = src_cleared_q && src_rst;
+  wire dst_cleared_phase = dst_cleared_q && dst_rst;
 
   logic o_src_awready;
   logic o_src_wready;
@@ -672,74 +738,160 @@ module axi_cdc_formal #(
 
   generate
     if (!COVER_MODE) begin : g_safety
-      // Count only edges sampling both actual FIFO pins high. Restart
-      // the check on every request, even one interrupting release.
-      logic src_seen, dst_seen;
-      always_ff @(posedge i_src_clk or posedge i_arst) begin
-        if (i_arst) src_seen <= 1'b0;
-        else if (src_rst && dst_rst) src_seen <= 1'b1;
-      end
-      always_ff @(posedge i_dst_clk or posedge i_arst) begin
-        if (i_arst) dst_seen <= 1'b0;
-        else if (src_rst && dst_rst) dst_seen <= 1'b1;
-      end
+      wire preset_src_chain0 = power_on_src.chain_q[0];
+      wire preset_dst_chain0 = power_on_dst.chain_q[0];
       always_comb begin
         if (!f_init_done) begin
-          p_power_on : assert (src_rst && dst_rst && rst_core_q);
+          p_power_on : assert (src_rst && dst_rst && rst_core_q && cpu_rst_q);
         end else begin
-          p_preset_covered : assert ((power_on.chain_q & ~u_reset_pair.reset_a.chain_q[1:0]) == '0);
-          if (preset) p_preset_active : assert (rst_core_q);
-          // An acknowledgement cannot retrigger reset after release.
-          // Once a stage has seen the assertion it stays set until the
-          // registered source drops. Track that fact along the two paths.
+          // Free POR presets both reset registers and samplers, and clears both
+          // hold acknowledgements deterministically with zero stale hold.
+          if (preset_src) begin
+            p_por_clears_hold_soc :
+            assert (rst_core_q && (src_sync_q == 2'b11) && !hold_soc &&
+                    !core_hold_soc.req_toggle_q && !core_hold_soc.src_rst_prev_q &&
+                    (core_hold_soc.ack_sync_q == 2'b00) &&
+                    (core_hold_cpu.observe_q == 2'b00 || !preset_dst) &&
+                    (core_hold_cpu.req_sync_q == 2'b00 || !preset_dst) &&
+                    (!core_hold_cpu.ack_toggle_q || !preset_dst));
+          end
+          if (preset_dst) begin
+            p_por_clears_hold_dst :
+            assert (cpu_rst_q && (dst_sync_q == 2'b11) && !hold_cpu &&
+                    !core_hold_cpu.req_toggle_q && !core_hold_cpu.src_rst_prev_q &&
+                    (core_hold_cpu.ack_sync_q == 2'b00) &&
+                    (core_hold_soc.observe_q == 2'b00 || !preset_src) &&
+                    (core_hold_soc.req_sync_q == 2'b00 || !preset_src) &&
+                    (!core_hold_soc.ack_toggle_q || !preset_src));
+          end
+          p_por_src_shift : assert (!(preset_src_chain0 && !preset_src));
+          p_por_dst_shift : assert (!(preset_dst_chain0 && !preset_dst));
+          // Once a reset is inactive, no stale toggle hold can remain or reassert.
           if (!rst_core_q) begin
-            p_no_late_hold : assert (!hold_src && !core_hold.acknowledge.stage_q[0]);
-            if (pair_a_rst) begin
-              if (!u_reset_pair.reset_b.chain_q[0])
-                p_low_first : assert (!core_hold.observe.stage_q[0]);
-              if (!u_reset_pair.reset_b.chain_q[1])
-                p_low_last : assert (!core_hold.observe.stage_q[1]);
-            end
+            p_no_late_hold_soc :
+            assert (!hold_soc && (core_hold_soc.req_toggle_q == core_hold_soc.ack_toggle_q) &&
+                    (core_hold_soc.ack_sync_q == {2{core_hold_soc.req_toggle_q}}));
+          end
+          if (!cpu_rst_q) begin
+            p_no_late_hold_cpu :
+            assert (!hold_cpu && (core_hold_cpu.req_toggle_q == core_hold_cpu.ack_toggle_q) &&
+                    (core_hold_cpu.ack_sync_q == {2{core_hold_cpu.req_toggle_q}}));
+          end
+
+          // Each domain's local reset clears its FIFO side before releasing.
+          if (src_rst) begin
+            if (!u_reset_pair.reset_a.chain_q[0] && !use_dma_src_skew)
+              p_direct_src_cleared : assert (src_cleared_q);
+            if (!u_reset_pair.reset_a.chain_q[3] && !preset_src_chain0 && use_dma_src_skew)
+              p_skew_src_cleared : assert (src_cleared_q);
+          end
+          if (dst_rst) begin
+            if (!u_reset_pair.reset_b.chain_q[0] && !use_dma_src_skew)
+              p_direct_dst_cleared : assert (dst_cleared_q);
+            if (!u_reset_pair.reset_b.chain_q[3] && !preset_dst_chain0 && use_dma_src_skew)
+              p_skew_dst_cleared : assert (dst_cleared_q);
+          end
+
+          // Unconditional pipeline-catchup invariants across the 2-stage
+          // synchronizers and registered reset flops.
+          if (preset_src) begin
+            p_src_por_sync : assert (src_sync_q == 2'b11 && rst_core_q);
           end else begin
-            if (!u_reset_pair.reset_b.chain_q[1] && core_hold.observe.stage_q[1])
-              p_seen_stable : assert (core_hold.observe.stage_q[0]);
-            if (!u_reset_pair.peer_b.chain_q[1] && !core_hold.acknowledge.stage_q[0])
-              p_return_stable : assert (core_hold.observe.stage_q[1]);
-            if (!pair_a_rst && !hold_src)
-              p_hold_stable : assert (!core_hold.acknowledge.stage_q[0]);
+            if (!u_reset_pair.reset_a.chain_q[0] && pair_a_rst)
+              p_src_sync0_pair : assert (src_sync_q[0]);
+            if (!u_reset_pair.reset_a.chain_q[1] && pair_a_rst)
+              p_src_sync1_pair : assert (src_sync_q[1]);
+            if (!u_reset_pair.reset_a.chain_q[2] && pair_a_rst)
+              p_src_reg_pair : assert (rst_core_q);
           end
-          // Source edge two samples the registered reset. The first
-          // destination edge after the source chain clears sees it too.
-          if (!src_seen) p_src_progress : assert (u_reset_pair.reset_a.chain_q[1]);
-          if (!dst_seen) begin
-            p_dst_progress : assert (u_reset_pair.peer_a.chain_q[0]);
-            if (!u_reset_pair.reset_a.chain_q[0]) p_src_held : assert (src_rst);
-            // If the destination ran only before the source copy rose,
-            // both observation stages sampled zero. The return path
-            // therefore holds the source by the end of its peer chain.
-            if (use_dma_src_skew) begin
-              if (!u_reset_pair.reset_b.chain_q[0])
-                p_observe_first : assert (!core_hold.observe.stage_q[0]);
-              if (!u_reset_pair.reset_b.chain_q[1])
-                p_observe_last : assert (!core_hold.observe.stage_q[1]);
-              if (!u_reset_pair.peer_b.chain_q[1])
-                p_hold_first : assert (core_hold.acknowledge.stage_q[0]);
-              if (!pair_a_rst) p_hold_last : assert (hold_src);
-            end else begin
-              p_direct_observe : assert (u_reset_pair.reset_b.chain_q[0]);
+          if (preset_dst) begin
+            p_dst_por_sync : assert (dst_sync_q == 2'b11 && cpu_rst_q);
+          end else begin
+            if (!u_reset_pair.reset_b.chain_q[0] && pair_b_rst)
+              p_dst_sync0_pair : assert (dst_sync_q[0]);
+            if (!u_reset_pair.reset_b.chain_q[1] && pair_b_rst)
+              p_dst_sync1_pair : assert (dst_sync_q[1]);
+            if (!u_reset_pair.reset_b.chain_q[2] && pair_b_rst) p_dst_reg_pair : assert (cpu_rst_q);
+          end
+          // Wait for overlap before releasing once the pair/sampler/POR pipeline drains.
+          if (use_dma_src_skew) begin
+            if (!src_seen_raw && !pair_a_rst && (src_sync_q == 2'b00) && !preset_src)
+              p_soc_held_before_src_seen : assert (rst_core_q);
+            if (!dst_seen_raw && !pair_b_rst && (dst_sync_q == 2'b00) && !preset_dst)
+              p_cpu_held_before_dst_seen : assert (cpu_rst_q);
+            if (rst_core_q && core_hold_soc.src_rst_prev_q &&
+                (core_hold_soc.req_toggle_q == core_hold_soc.ack_toggle_q) &&
+                !u_reset_pair.reset_b.chain_q[PairStages-1])
+              p_soc_ack_implies_dst_seen : assert (dst_seen_raw);
+            if (cpu_rst_q && core_hold_cpu.src_rst_prev_q &&
+                (core_hold_cpu.req_toggle_q == core_hold_cpu.ack_toggle_q) &&
+                !u_reset_pair.reset_a.chain_q[PairStages-1])
+              p_cpu_ack_implies_src_seen : assert (src_seen_raw);
+            if (!src_rst && !pair_a_rst && (src_sync_q == 2'b00) && !preset_src)
+              p_src_rel_has_overlap : assert (src_seen_raw && dst_seen_raw);
+            if (!dst_rst && !pair_b_rst && (dst_sync_q == 2'b00) && !preset_dst)
+              p_dst_rel_has_overlap : assert (src_seen_raw && dst_seen_raw);
+            if (!dst_seen_raw && !pair_a_rst && (src_sync_q == 2'b00) && !preset_src)
+              p_soc_held_before_dst_seen : assert (rst_core_q);
+            if (!src_seen_raw && !pair_b_rst && (dst_sync_q == 2'b00) && !preset_dst)
+              p_cpu_held_before_src_seen : assert (cpu_rst_q);
+          end else begin
+            if (!src_seen) p_direct_src_progress : assert (u_reset_pair.reset_a.chain_q[1]);
+            if (!dst_seen) p_direct_dst_progress : assert (u_reset_pair.reset_b.chain_q[1]);
+            if (!src_seen || !dst_seen) begin
+              p_direct_dst_held : assert (dst_rst);
+              p_direct_src_held : assert (src_rst);
             end
           end
-          if (!src_seen || !dst_seen) p_dst_held : assert (dst_rst);
+          // Toggle-handshake inductive invariants hold for both mux settings.
+          if (!src_sync_q[1] && rst_core_q)
+            p_soc_prev_rst_inv : assert (core_hold_soc.src_rst_prev_q);
+          if (!dst_sync_q[1] && cpu_rst_q)
+            p_cpu_prev_rst_inv : assert (core_hold_cpu.src_rst_prev_q);
+          if (core_hold_soc.req_toggle_q != core_hold_soc.ack_toggle_q) begin
+            p_soc_toggle_sync_inv :
+            assert ((core_hold_soc.ack_sync_q == {2{core_hold_soc.ack_toggle_q}}) &&
+                    ((core_hold_soc.req_sync_q[0] == core_hold_soc.req_toggle_q) ||
+                     (core_hold_soc.req_sync_q == {2{core_hold_soc.ack_toggle_q}})) &&
+                    rst_core_q && core_hold_soc.src_rst_prev_q);
+          end
+          if (core_hold_soc.req_toggle_q == core_hold_soc.ack_toggle_q) begin
+            p_soc_toggle_ack_inv :
+            assert (((core_hold_soc.ack_sync_q[0] == core_hold_soc.ack_toggle_q) ||
+                     (core_hold_soc.ack_sync_q == {2{~core_hold_soc.ack_toggle_q}})) &&
+                    (core_hold_soc.src_rst_prev_q ||
+                     (core_hold_soc.ack_sync_q == {2{core_hold_soc.ack_toggle_q}})) &&
+                    (core_hold_soc.req_sync_q == {2{core_hold_soc.req_toggle_q}}));
+          end
+          if (core_hold_cpu.req_toggle_q != core_hold_cpu.ack_toggle_q) begin
+            p_cpu_toggle_sync_inv :
+            assert ((core_hold_cpu.ack_sync_q == {2{core_hold_cpu.ack_toggle_q}}) &&
+                    ((core_hold_cpu.req_sync_q[0] == core_hold_cpu.req_toggle_q) ||
+                     (core_hold_cpu.req_sync_q == {2{core_hold_cpu.ack_toggle_q}})) &&
+                    cpu_rst_q && core_hold_cpu.src_rst_prev_q);
+          end
+          if (core_hold_cpu.req_toggle_q == core_hold_cpu.ack_toggle_q) begin
+            p_cpu_toggle_ack_inv :
+            assert (((core_hold_cpu.ack_sync_q[0] == core_hold_cpu.ack_toggle_q) ||
+                     (core_hold_cpu.ack_sync_q == {2{~core_hold_cpu.ack_toggle_q}})) &&
+                    (core_hold_cpu.src_rst_prev_q ||
+                     (core_hold_cpu.ack_sync_q == {2{core_hold_cpu.ack_toggle_q}})) &&
+                    (core_hold_cpu.req_sync_q == {2{core_hold_cpu.req_toggle_q}}));
+          end
         end
       end
 
       // A reset copy sets immediately on assertion. Otherwise it holds
       // between edges and samples the early tap on each local edge.
       always_ff @(posedge gclk) begin
-        // A new request on the release edge clears both monitors.
-        // Check the completed window immediately before that edge.
+        // Once the pair, sampler, and POR pipeline have finished asserting a reset,
+        // neither reset pin may release until both clocks have sampled overlap.
         if (f_init_done && ((prev_src_rst && !src_rst) || (prev_dst_rst && !dst_rst))) begin
-          p_overlap_before_release : assert ($past(src_seen && dst_seen));
+          if (!use_dma_src_skew ||
+              (!pair_a_rst && !pair_b_rst && (src_sync_q == 2'b00) && (dst_sync_q == 2'b00) &&
+               !preset_src && !preset_dst)) begin
+            p_overlap_before_release : assert ($past(src_seen && dst_seen));
+          end
         end
         if (f_init_done && !i_arst) begin
           p_a_copy_lockstep :
@@ -754,15 +906,19 @@ module axi_cdc_formal #(
             p_reset_pair_async_assert :
             assert (pair_a_rst && pair_b_rst && pair_a_rst_next && pair_b_rst_next);
           end
-          // A stage can release only after its predecessor. Check both boundaries.
+          // A stage can release only after its predecessor across all STAGES=5 stages.
           p_inv_rst_a_shift :
-          assert ((u_reset_pair.reset_a.chain_q[1:0] & ~u_reset_pair.reset_a.chain_q[2:1]) == '0);
+          assert ((u_reset_pair.reset_a.chain_q[PairStages-2:0] &
+                   ~u_reset_pair.reset_a.chain_q[PairStages-1:1]) == '0);
           p_inv_rst_b_shift :
-          assert ((u_reset_pair.reset_b.chain_q[1:0] & ~u_reset_pair.reset_b.chain_q[2:1]) == '0);
+          assert ((u_reset_pair.reset_b.chain_q[PairStages-2:0] &
+                   ~u_reset_pair.reset_b.chain_q[PairStages-1:1]) == '0);
           p_inv_peer_a_shift :
-          assert ((u_reset_pair.peer_a.chain_q[1:0] & ~u_reset_pair.peer_a.chain_q[2:1]) == '0);
+          assert ((u_reset_pair.peer_a.chain_q[PairStages-2:0] &
+                   ~u_reset_pair.peer_a.chain_q[PairStages-1:1]) == '0);
           p_inv_peer_b_shift :
-          assert ((u_reset_pair.peer_b.chain_q[1:0] & ~u_reset_pair.peer_b.chain_q[2:1]) == '0);
+          assert ((u_reset_pair.peer_b.chain_q[PairStages-2:0] &
+                   ~u_reset_pair.peer_b.chain_q[PairStages-1:1]) == '0);
 
           // The peer chain starts no earlier than the local one and
           // shifts on the same edges. Its output covers both resets.
@@ -781,9 +937,34 @@ module axi_cdc_formal #(
           if (u_reset_pair.b_reset) begin
             p_inv_b_holds_peer_b : assert (u_reset_pair.peer_b.chain_q == '1);
           end
-          if (!u_reset_pair.reset_a.chain_q[0] && pair_a_rst) begin
+          // Shift monotonicity on the 2-stage samplers when pair is inactive.
+          if (src_sync_q[0] && !src_sync_q[1]) p_inv_src_sync_pair : assert (pair_a_rst);
+          if (dst_sync_q[0] && !dst_sync_q[1]) p_inv_dst_sync_pair : assert (pair_b_rst);
+          if (src_sync_q[1] && (!pair_a_rst || !src_sync_q[0]))
+            p_inv_src_sync1_rst : assert (rst_core_q);
+          if (dst_sync_q[1] && (!pair_b_rst || !dst_sync_q[0]))
+            p_inv_dst_sync1_rst : assert (cpu_rst_q);
+          // Overlap observation implies the local FIFO reset edge already happened;
+          // once released after overlap, no new request can be pending without clearing seen.
+          if (src_seen && src_rst) p_src_seen_implies_cleared : assert (src_cleared_q);
+          if (dst_seen && dst_rst) p_dst_seen_implies_cleared : assert (dst_cleared_q);
+          if (use_dma_src_skew && src_seen) p_src_seen_no_pair : assert (!pair_a_rst);
+          if (use_dma_src_skew && dst_seen) p_dst_seen_no_pair : assert (!pair_b_rst);
+          if (use_dma_src_skew && src_seen && !src_rst)
+            p_src_post_release_quiet :
+            assert (!pair_a_rst && (src_sync_q == 2'b00) && !preset_src && !hold_soc);
+          if (use_dma_src_skew && dst_seen && !dst_rst)
+            p_dst_post_release_quiet :
+            assert (!pair_b_rst && (dst_sync_q == 2'b00) && !preset_dst && !hold_cpu);
+          // Pair assertion propagates through the 2-stage sampler into the reset flop.
+          if (!u_reset_pair.reset_a.chain_q[3] && pair_a_rst)
             p_inv_dma_skew_caught_up : assert (rst_core_q);
-          end
+          if (!u_reset_pair.reset_b.chain_q[3] && pair_b_rst)
+            p_inv_cpu_skew_caught_up : assert (cpu_rst_q);
+          if (use_dma_src_skew && !src_rst && dst_rst && (src_seen && dst_seen))
+            p_inv_src_rel_dst_cleared : assert (dst_cleared_q);
+          if (use_dma_src_skew && src_rst && !dst_rst && (src_seen && dst_seen))
+            p_inv_dst_rel_src_cleared : assert (src_cleared_q);
         end
       end
 
@@ -1020,6 +1201,8 @@ module axi_cdc_formal #(
       logic saw_dma_skew_midflight_rst = 1'b0;
       logic saw_stopped_clock_in_rst = 1'b0;
       logic saw_dma_hold = 1'b0;
+      logic saw_asym_src_released_dst_paused = 1'b0;
+      logic saw_por_outlived_arst = 1'b0;
       logic [2:0] dst_stopped_in_rst_ticks = '0;
 
       always_ff @(posedge i_src_clk) begin
@@ -1059,12 +1242,15 @@ module axi_cdc_formal #(
       always_ff @(posedge gclk) begin
         prev_dst_awvalid <= o_dst_awvalid;
         if (f_init_done) begin
-          if (use_dma_src_skew && prev_dst_awvalid && i_arst && !src_rst && dst_rst) begin
+          if (use_dma_src_skew && prev_dst_awvalid && i_arst && !src_rst && pair_b_rst) begin
             saw_dma_skew_midflight_rst <= 1'b1;
           end
           if (use_dma_src_skew && saw_dma_skew_midflight_rst && !pair_a_rst &&
-              hold_src && src_rst && dst_rst && dst_stopped_in_rst_ticks >= 3'd6)
+              hold_soc && src_rst && dst_rst && dst_stopped_in_rst_ticks >= 3'd6)
             saw_dma_hold <= 1'b1;
+          if (use_dma_src_skew && prev_src_rst && !src_rst && dst_rst && !dst_clk_rose)
+            saw_asym_src_released_dst_paused <= 1'b1;
+          if (use_dma_src_skew && !i_arst && i_por) saw_por_outlived_arst <= 1'b1;
           if (dst_stopped_in_rst_ticks == 3'd6) begin
             saw_stopped_clock_in_rst <= 1'b1;
           end
@@ -1117,6 +1303,13 @@ module axi_cdc_formal #(
           // Reach stopped destination clock held safely in reset across >= 6 ticks before release.
           c_stopped_clock_reset_hold :
           cover (!use_div && saw_stopped_clock_in_rst && !src_rst && !dst_rst && aw_delivered);
+          // Witness source releasing while destination is paused in reset, followed by clean release.
+          c_asymmetric_release_no_deadlock :
+          cover (!use_div && saw_asym_src_released_dst_paused && !src_rst && !dst_rst &&
+                 aw_delivered);
+          // Witness POR staying asserted after i_arst drops followed by clean release and delivery.
+          c_por_outlives_arst_recovery :
+          cover (!use_div && saw_por_outlived_arst && !src_rst && !dst_rst && aw_delivered);
         end
       end
     end

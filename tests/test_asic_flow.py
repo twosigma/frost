@@ -1431,10 +1431,12 @@ foreach reset {u_tx_reset u_rx_reset} {
         lappend async_pins $path.first/SET $path.last/SET
     }
 }
-foreach pair {fabric_reset core_reset debug_reset} {
+lappend async_pins soc.gen_soc_power_on.preset.first/SET soc.gen_soc_power_on.preset.last/SET
+lappend async_pins soc.gen_cpu_power_on.preset.first/SET soc.gen_cpu_power_on.preset.last/SET
+foreach pair {fabric_reset debug_reset sysreset_reset ndmreset_reset} {
     foreach chain {reset_a reset_b peer_a peer_b} {
         set path soc.gen_clock_resets.$pair.$chain
-        lappend async_pins $path.renamed_ff/SET $path.another_ff/CLEAR $path.last/SET
+        lappend async_pins $path.renamed_ff/SET $path.another_ff/CLEAR $path.mid_a_ff/SET $path.mid_b_ff/CLEAR $path.last/SET
     }
 }
 proc option {arguments name} {
@@ -1839,11 +1841,26 @@ def test_cpu_boundary_reset_scope_matches_rtl() -> None:
         re.DOTALL,
     )
     assert block is not None
-    assert set(re.findall(r"\bcdc_reset_pair\s+(\w+)\s*\(", block[1])) == {
+    assert set(
+        re.findall(
+            r"\bcdc_reset_pair\s*(?:#\s*\([^;]*?\)\s*)?(\w+)\s*\(",
+            block[1],
+            re.DOTALL,
+        )
+    ) == {
         "fabric_reset",
-        "core_reset",
         "debug_reset",
+        "sysreset_reset",
+        "ndmreset_reset",
     }
+    for inst_match in re.finditer(
+        r"\bcdc_reset_pair\s*(?:#\s*\([^;]*?\)\s*)?(\w+)\s*\((.*?)\);",
+        block[1],
+        re.DOTALL,
+    ):
+        arst = re.search(r"\.i_arst\s*\(([^()]+)\)", inst_match[2])
+        assert arst is not None, inst_match[1]
+        assert re.fullmatch(r"\w+", arst[1].strip()), (inst_match[1], arst[1])
 
 
 @pytest.mark.parametrize(
@@ -2060,9 +2077,13 @@ def test_only_release_chains_have_reset_exceptions(
         if line.startswith("false_path_to ")
         for pin in line.split()[1:]
     ]
-    assert len(set(paths)) == len(paths) == (44 if cpu_period else 8)
+    assert len(set(paths)) == len(paths) == (92 if cpu_period else 10)
     assert sum(pin.startswith("soc.gen_clock_resets.") for pin in paths) == (
-        36 if cpu_period else 0
+        80 if cpu_period else 0
+    )
+    assert sum(pin.startswith("soc.gen_soc_power_on.preset.") for pin in paths) == 2
+    assert sum(pin.startswith("soc.gen_cpu_power_on.preset.") for pin in paths) == (
+        2 if cpu_period else 0
     )
     assert sum(".nic_mac.u_cdc.u_" in pin for pin in paths) == 8
 
@@ -2070,8 +2091,10 @@ def test_only_release_chains_have_reset_exceptions(
 @pytest.mark.parametrize(
     ("scope", "stages"),
     [
-        ("soc.gen_clock_resets.fabric_reset.reset_a", 3),
-        ("soc.gen_clock_resets.debug_reset.peer_b", 3),
+        ("soc.gen_soc_power_on.preset", 2),
+        ("soc.gen_cpu_power_on.preset", 2),
+        ("soc.gen_clock_resets.fabric_reset.reset_a", 5),
+        ("soc.gen_clock_resets.debug_reset.peer_b", 5),
         ("soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc.u_tx_reset.sync_req", 2),
         ("soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc.u_rx_reset.sync_core", 2),
     ],

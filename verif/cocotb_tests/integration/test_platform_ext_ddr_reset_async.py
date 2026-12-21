@@ -164,13 +164,27 @@ async def partial_write_and_held_read(dut: Any, evict: bool) -> None:
     dut.i_ddr_axi_rst.value = 1
     await FallingEdge(dut.i_clk)
     dut.i_ddr_axi_rst.value = 0
+    # With two-stage samplers and registered resets, wait for rst_core to assert
+    # on i_clk; the stopped CPU clock cannot clock its own registered reset yet.
+    for _ in range(4):
+        await RisingEdge(dut.i_clk)
+        if int(cdc.i_src_rst.value):
+            break
+    else:
+        raise AssertionError("SoC reset did not assert within 4 SoC edges")
     for _ in range(6):
         await RisingEdge(dut.i_clk)
-        assert int(cdc.i_src_rst.value) and int(cdc.i_dst_rst.value)
+        assert int(cdc.i_src_rst.value)
         assert int(bridge.w_pend_q.value) == 1
     await FallingEdge(dut.i_clk)
     assert not int(dut.o_ext_dma_rvalid.value) and not int(dut.o_ext_dma_bvalid.value)
     cpu_clock.start(start_high=False)
+    for _ in range(16):
+        await RisingEdge(dut.i_cpu_clk)
+        if int(cdc.i_dst_rst.value):
+            break
+    else:
+        raise AssertionError("CPU reset did not assert after CPU clock resumed")
     for _ in range(32):
         await RisingEdge(dut.i_clk)
         if not int(cdc.i_src_rst.value) and not int(cdc.i_dst_rst.value):
@@ -220,3 +234,44 @@ async def partial_write_and_held_read(dut: Any, evict: bool) -> None:
     dut._log.info(
         "Both CDC sides matched WID=%d RID=%d, DDR writebacks=%s", WID, RID, ram.writes
     )
+
+
+@cocotb.test(timeout_time=30, timeout_unit="us")
+async def imsic_store_during_soc_cpu_rst_release(dut: Any) -> None:
+    """Clear imsic_sel_q during soc_cpu_rst release without tripping assertions."""
+    cpu_clock = Clock(dut.i_cpu_clk, CPU_PERIOD_PS, unit="ps")
+    await _boot(dut, [enc_j(0, 0)], {}, cpu_clock=cpu_clock)
+    soc = dut.soc
+    assert not int(soc.rst_core.value)
+    assert not int(soc.soc_cpu_rst.value)
+    # Trigger a real fabric/core reset and wait until soc_cpu_rst asserts.
+    await FallingEdge(dut.i_clk)
+    dut.i_ddr_axi_rst.value = 1
+    for _ in range(8):
+        await RisingEdge(dut.i_clk)
+        if int(soc.soc_cpu_rst.value):
+            break
+    else:
+        raise AssertionError("soc_cpu_rst did not assert after i_ddr_axi_rst")
+    # Seed a stale IMSIC window select and word write enable while soc_cpu_rst is high;
+    # on the next edge imsic_sel_q must clear cleanly to 0 before release.
+    await FallingEdge(dut.i_clk)
+    soc.imsic_sel_q.value = 1
+    soc.data_memory_byte_write_enable_registered.value = 0x0F
+    await RisingEdge(dut.i_clk)
+    await FallingEdge(dut.i_clk)
+    assert int(soc.soc_cpu_rst.value) == 1
+    assert int(soc.imsic_sel_q.value) == 0, (
+        "imsic_sel_q stayed set while soc_cpu_rst was asserted"
+    )
+    assert int(soc.imsic_cpu_write.value) == 0, (
+        "imsic_cpu_write fired while soc_cpu_rst was asserted"
+    )
+    dut.i_ddr_axi_rst.value = 0
+    for _ in range(40):
+        await RisingEdge(dut.i_clk)
+        if not int(soc.soc_cpu_rst.value) and not int(soc.rst_core.value):
+            break
+    else:
+        raise AssertionError("soc_cpu_rst did not release after i_ddr_axi_rst cleared")
+    await ClockCycles(dut.i_clk, 6)
