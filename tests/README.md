@@ -4672,7 +4672,7 @@ runs all six with coverage.
 | `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and register AVL boundaries. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
 | `vec_fixed_lane` | All 65,536 byte pairs in each `vxrm` mode for each binary operation at SEW 8, with both carry and borrow settings where applicable. Clips use a double-width source. Wider boundaries include every effective scaling and clipping shift, halfway neighbors, signed limits, multiply saturation and extensions. Check each full result and saturation bit four clocks after launch, including gaps in the stream. |
 | `vec_div_lane` | Signed and unsigned division and remainder at SEW 8 through 64 with extended operands. Require exactly 64 clocks even for zero divisors and signed overflow. Reset on iteration 1, 32 or 64 and immediately reuse the lane. |
-| `vec_ordered_sum` | Alternate native FP32 and FP64 with FP16-to-FP32 and FP32-to-FP64 sums. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. The FP executor checks the final hardware flag pulse. |
+| `vec_ordered_sum` | Alternate native FP32 and FP64 with FP16-to-FP32 and FP32-to-FP64 sums. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. Widening requests hold their operands until they return, and same-width ones change them a cycle after launch. The FP executor checks the final hardware flag pulse. |
 
 Set `FROST_VECTOR_NEGATIVE_CONTROL=1` on the same command to require a
 deliberate mismatch. The fixtures flip a reserved-type verdict, a saturation
@@ -5866,7 +5866,7 @@ For a representative local run, use a new output directory:
 
 ```bash
 ./scripts/frost.py run python3 tests/yosys_slang_equiv.py prepare \
-  --directory tests/sim_build/frontend-sample --view vector --only vec_fma
+  --directory tests/sim_build/frontend-sample --view vector --only vec_fd_fma
 ./scripts/frost.py run python3 tests/yosys_slang_equiv.py prove \
   --directory tests/sim_build/frontend-sample --view vector \
   --cases '["<id from vector/inventory.json>"]'

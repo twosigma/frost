@@ -184,7 +184,7 @@ else ifeq ($(TOPLEVEL),vec_ordered_sum)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv \
-        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),vec_ordered_add_equiv_harness)

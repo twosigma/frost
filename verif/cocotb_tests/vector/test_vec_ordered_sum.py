@@ -112,9 +112,12 @@ async def ordered_reductions(dut: Any) -> None:
                 )
                 expected_flags |= flags
                 dut.i_valid.value = 0
-                dut.i_rm.value = (rm + 1) % 5
-                dut.i_a.value = rng.getrandbits(64)
-                dut.i_acc.value = rng.getrandbits(64)
+                # A widening request holds its operands and rounding mode until
+                # its result returns. A same-width one needs them for one cycle.
+                if native:
+                    dut.i_rm.value = (rm + 1) % 5
+                    dut.i_a.value = rng.getrandbits(64)
+                    dut.i_acc.value = rng.getrandbits(64)
                 for age in range(1, latency + 1):
                     await FallingEdge(dut.i_clk)
                     assert int(dut.o_valid.value) == (age == latency), (context, age)

@@ -5020,6 +5020,24 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results.
 - `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO.
 - `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.
+- `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, and unchanged FP32, FP64 and scalar results.
+- `vec_f2f_widen_equiv` — One-stage FP16-to-FP32 and FP32-to-FP64 widening versus the `vec_f2f` converters.
+- `vec_ordered_sum_equiv` — Shared ordered-sum conversion, request timing and invalid flag versus one converter per format, and both adders.
+
+The lane proof relies on the first two of these three. The reference lane keeps a
+separate FP16 `vec_fma` and nine-register widening converters. Its FP16 result is
+bound to the design's shared pipeline once the operands, the operation and the
+rounding mode entering that pipeline equal those the reference took eight cycles
+earlier. Each widened operand is bound in the same way, one edge after the
+design's. The caller proofs rely on the third: they check that a widening ordered
+sum holds its operands and rounding mode until it returns.
+
+`fp16_fma_fold_equiv` has four parts. `half` follows one FP16 operation of any
+kind, rounding mode and operands through both units. It replaces the significand
+products with arbitrary values, equal on both sides, that satisfy the bounds
+`product` proves for the real multipliers. `wide` and `scalar` start from an
+arbitrary state and show that each of the seven stages, given equal inputs,
+leaves the vector F/D pipeline and the scalar pipeline as they were before FP16.
 
 These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
 

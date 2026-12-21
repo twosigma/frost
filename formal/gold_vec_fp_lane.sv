@@ -259,7 +259,7 @@ module gold_vec_fp_lane (
   logic fd_valid, fd_double;
   logic [63:0] fd_result;
   logic [ 4:0] fd_flags;
-  vec_fd_fma u_fd_fma (
+  gold_vec_fd_fma u_fd_fma (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(fma_start && fma_dw >= 2),

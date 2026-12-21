@@ -39,11 +39,21 @@
     X5  normalize, exponent field, sticky compares     -> R6
     X6  round, pack, overflow, tininess, specials      -> R7 (o_result)
   Underflow uses tininess after rounding, as RISC-V requires.
+
+  ENABLE_FP16 adds half precision, selected by i_half beside a single-precision
+  i_op. Its operands carry the FP16 fields in the single-precision positions,
+  exponent zero-extended and fraction left-aligned, so only the exponent bias,
+  the all-ones exponent test and the rounding column differ. Its alignment is
+  13 to 100 columns, so no FP16 addend bit reaches column 0. X6 rounds FP16
+  beside the other formats and R7 holds its result separately, which leaves
+  their paths unchanged. A half result is NaN-boxed.
 */
 module fp_fma_pipe #(
     // 1 when every single-precision source arrives NaN-boxed (vec_fd_fma
     // boxes raw FP32 elements), so unpacking skips the box check.
-    parameter bit BOXED_SOURCES = 1'b0
+    parameter bit BOXED_SOURCES = 1'b0,
+    // 1 adds FP16 arithmetic; 0 ignores i_half.
+    parameter bit ENABLE_FP16   = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -54,6 +64,7 @@ module fp_fma_pipe #(
     input logic                 [63:0] i_src1,
     input logic                 [63:0] i_src2,
     input logic                 [63:0] i_src3,
+    input logic                        i_half = 1'b0,
 
     output logic                        o_valid,
     output logic                 [63:0] o_result,
@@ -67,7 +78,8 @@ module fp_fma_pipe #(
   // ===========================================================================
   // X0: decode and unpack
   // ===========================================================================
-  logic x0_d, x0_add, x0_mul, x0_neg_prod, x0_neg_c;
+  logic x0_d, x0_half, x0_add, x0_mul, x0_neg_prod, x0_neg_c;
+  assign x0_half = ENABLE_FP16 && i_half;
   always_comb begin
     x0_d        = 1'b0;
     x0_add      = 1'b0;
@@ -127,7 +139,7 @@ module fp_fma_pipe #(
     logic        frac_zero;
   } unpacked_t;
 
-  function automatic unpacked_t unpack(input logic [63:0] v, input logic is_d);
+  function automatic unpacked_t unpack(input logic [63:0] v, input logic is_d, input logic is_half);
     unpacked_t u;
     logic box_ok;
     begin
@@ -141,7 +153,7 @@ module fp_fma_pipe #(
         u.sign = box_ok && v[31];
         u.expf = box_ok ? {3'b0, v[30:23]} : 11'h0FF;
         u.frac = box_ok ? {v[22:0], 29'b0} : {1'b1, 51'b0};
-        u.exp_max = !box_ok || (&v[30:23]);
+        u.exp_max = !box_ok || ((&v[27:23]) && (is_half || (&v[30:28])));
       end
       u.exp_zero = (u.expf == '0);
       u.frac_zero = (u.frac == '0);
@@ -151,17 +163,17 @@ module fp_fma_pipe #(
 
   unpacked_t x0_a, x0_b, x0_c;
   always_comb begin
-    x0_a = unpack(i_src1, x0_d);
+    x0_a = unpack(i_src1, x0_d, x0_half);
     if (x0_add) begin
       // b = 1.0
       x0_b.sign = 1'b0;
-      x0_b.expf = x0_d ? 11'd1023 : 11'd127;
+      x0_b.expf = x0_d ? 11'd1023 : x0_half ? 11'd15 : 11'd127;
       x0_b.frac = '0;
       x0_b.exp_zero = 1'b0;
       x0_b.exp_max = 1'b0;
       x0_b.frac_zero = 1'b1;
     end else begin
-      x0_b = unpack(i_src2, x0_d);
+      x0_b = unpack(i_src2, x0_d, x0_half);
     end
     if (x0_mul) begin
       // No addend: a zero of the product's sign (fixed up at the end).
@@ -172,13 +184,13 @@ module fp_fma_pipe #(
       x0_c.exp_max = 1'b0;
       x0_c.frac_zero = 1'b1;
     end else begin
-      x0_c = unpack(x0_add ? i_src2 : i_src3, x0_d);
+      x0_c = unpack(x0_add ? i_src2 : i_src3, x0_d, x0_half);
     end
   end
 
   // R1
   unpacked_t r1_a, r1_b, r1_c;
-  logic r1_d, r1_mul, r1_neg_prod, r1_neg_c;
+  logic r1_d, r1_half, r1_mul, r1_neg_prod, r1_neg_c;
   logic [2:0] r1_rm;
   logic [52:0] r1_ma, r1_mb;  // DSP operand registers
   always_ff @(posedge i_clk) begin
@@ -216,7 +228,7 @@ module fp_fma_pipe #(
   assign x1_ebc = r1_c.exp_zero ? 11'd1 : r1_c.expf;
 
   logic [ExpW-1:0] x1_bias;
-  assign x1_bias = r1_d ? ExpW'(1023) : ExpW'(127);
+  assign x1_bias = r1_d ? ExpW'(1023) : r1_half ? ExpW'(15) : ExpW'(127);
 
   logic signed [ExpW-1:0] x1_shamt_raw;
   logic [ExpW-1:0] x1_bt_prod, x1_bt_c;
@@ -623,6 +635,83 @@ module fp_fma_pipe #(
     r7_flags  <= x6_flags;
   end
 
+  // ===========================================================================
+  // FP16: round column 205 and pack, beside X5 to R7
+  // ===========================================================================
+  logic [63:0] tail_result;
+  riscv_pkg::fp_flags_t tail_flags;
+  if (ENABLE_FP16) begin : g_half
+    logic [Depth-1:0] half_q;
+    logic r6_stk, r6_xstk;
+    always_ff @(posedge i_clk) begin
+      half_q  <= {half_q[Depth-2:0], i_half};
+      r6_stk  <= !r5_zero && (x5_low <= 10'd204);
+      r6_xstk <= !r5_zero && (x5_low <= 10'd203);
+    end
+    assign r1_half = half_q[0];
+
+    // The reserved rounding modes act as RMM.
+    logic [ 2:0] rm;
+    logic [10:0] m;
+    logic rnd, xrnd, inc, xinc;
+    assign rm   = r6_rm[2] ? riscv_pkg::FRM_RMM : r6_rm;
+    assign m    = r6_top[55:45];
+    assign rnd  = r6_top[44];
+    assign xrnd = r6_top[43];
+    assign inc  = round_up(rm, r6_sign, m[0], rnd, r6_stk);
+    assign xinc = round_up(rm, r6_sign, rnd, xrnd, r6_xstk);
+
+    // The exponent field before rounding is at most 101, so seven bits hold
+    // it. Both sums stand beside the rounding decision, as for S and D.
+    localparam int unsigned HalfExpW = 7;
+    logic [14:0] pack;
+    (* keep = "true" *) logic [HalfExpW+10-1:0] base, up;
+    assign base = {r6_ebase[HalfExpW-1:0], m[9:0]} + ((HalfExpW + 10)'(m[10]) << 10);
+    assign up   = {r6_ebase[HalfExpW-1:0], m[9:0]} + ((HalfExpW + 10)'(m[10]) << 10) +
+        (HalfExpW + 10)'(1);
+    assign pack = inc ? up[14:0] : base[14:0];
+
+    logic overflow, tiny, inexact;
+    assign overflow = inc ? up[HalfExpW+10-1:10] >= HalfExpW'(31) :
+        base[HalfExpW+10-1:10] >= HalfExpW'(31);
+    assign tiny = !m[10] && !((&m[9:0]) && rnd && xinc);
+    assign inexact = rnd || r6_stk;
+
+    logic [15:0] result, r7_half_result;
+    riscv_pkg::fp_flags_t flags, r7_half_flags;
+    always_comb begin
+      flags = '0;
+      if (r6_res_nan) begin
+        result   = 16'h7E00;
+        flags.nv = r6_nv;
+      end else if (r6_res_inf) begin
+        result = {r6_res_inf_sign, 5'h1F, 10'b0};
+      end else if (r6_zero) begin
+        result = {r6_zero_sign, 15'b0};
+      end else if (overflow) begin
+        flags.of = 1'b1;
+        flags.nx = 1'b1;
+        result   = x6_of_to_max ? {r6_sign, 5'h1E, {10{1'b1}}} : {r6_sign, 5'h1F, 10'b0};
+      end else begin
+        flags.nx = inexact;
+        flags.uf = tiny && inexact;
+        result   = {r6_sign, pack};
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      r7_half_result <= result;
+      r7_half_flags  <= flags;
+    end
+    assign tail_result = half_q[Depth-1] ? {48'hFFFF_FFFF_FFFF, r7_half_result} : r7_result;
+    assign tail_flags  = half_q[Depth-1] ? r7_half_flags : r7_flags;
+  end else begin : g_no_half
+    assign r1_half = 1'b0;
+    assign tail_result = r7_result;
+    assign tail_flags = r7_flags;
+    logic unused_half;
+    assign unused_half = i_half;
+  end
+
 `ifdef FP_FMA_PIPE_ABSTRACT
   // Formal models of the back end (tomasulo_wrapper.sby): arbitrary results
   // with the real latency; fp_fma_pipe_equiv covers the arithmetic.
@@ -631,10 +720,10 @@ module fp_fma_pipe #(
   assign o_result = f_result;
   assign o_flags  = riscv_pkg::fp_flags_t'(f_flags);
   logic unused_datapath;
-  assign unused_datapath = ^{r7_result, r7_flags};
+  assign unused_datapath = ^{tail_result, tail_flags};
 `else
-  assign o_result = r7_result;
-  assign o_flags  = r7_flags;
+  assign o_result = tail_result;
+  assign o_flags  = tail_flags;
 `endif
 
   // Valid chain, for harnesses and the shim's consistency check.

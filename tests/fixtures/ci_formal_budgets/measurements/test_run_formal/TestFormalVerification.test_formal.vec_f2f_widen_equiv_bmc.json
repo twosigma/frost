@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_f2f_widen_equiv_bmc]": {
+    "seconds": 1,
+    "source": "local-fp16-shared-fma",
+    "memory_peak_bytes": 152253236,
+    "memory_source": "local-fp16-shared-fma-peaks"
+  }
+}

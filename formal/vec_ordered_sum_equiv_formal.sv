@@ -1,0 +1,180 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+// The ordered sum against the earlier one, whose widening requests need their
+// operands for one cycle only.
+//
+// Every register starts in an arbitrary state. The run follows the request of
+// its first cycle to its result. As the executor does, it holds the widths from
+// the cycle before a request, starts a request only when no other is in flight,
+// except for a result returning in that cycle, and holds a widening request
+// until it returns. vec_fp_lane_dead_ff_equiv proves these of the executor. The
+// inputs around a same-width request stay free.
+//
+// The adders are the same on both sides, so each run compares their launches
+// and replaces their results by one arbitrary value for both. The adder run
+// shows that such a result depends on the launch alone.
+module vec_ordered_sum_equiv_formal #(
+    // 0 follows a request, 1 checks the FP32 adder, 2 the FP64 adder.
+    parameter int KIND = 0
+) (
+    input logic i_clk,
+    i_rst,
+    i_valid,
+    input logic [1:0] i_aw,
+    i_dw,
+    input logic [2:0] i_rm,
+    input logic [63:0] i_a,
+    i_acc,
+    i_other_a,
+    i_other_acc,
+    input logic [68:0] add32_value,
+    add64_value
+);
+  // Cycles since the followed request entered both units.
+  logic [4:0] age = 0;
+  always @(posedge i_clk) if (age != '1) age <= age + 1'b1;
+
+  if (KIND == 0) begin : g_request
+    localparam int Widen = 9;
+    logic live, gold_valid, dut_valid;
+    logic [1:0] aw, dw;
+    logic [2:0] rm;
+    logic [63:0] a, acc, gold_result, dut_result;
+    logic [4:0] gold_flags, dut_flags;
+    wire wide = aw != dw;
+    // The cycle in which the adder takes the operands, and that of the result.
+    wire [4:0] launch = wide ? 5'(Widen) : 5'd0;
+    wire [4:0] due = launch + (dw == 3 ? 5'd5 : 5'd4);
+    gold_vec_ordered_sum gold (
+        .i_clk,
+        .i_rst,
+        .i_valid,
+        .i_aw,
+        .i_dw,
+        .i_rm,
+        .i_a,
+        .i_acc,
+        .o_valid (gold_valid),
+        .o_result(gold_result),
+        .o_flags (gold_flags)
+    );
+    vec_ordered_sum dut (
+        .i_clk,
+        .i_rst,
+        .i_valid,
+        .i_aw,
+        .i_dw,
+        .i_rm,
+        .i_a,
+        .i_acc,
+        .o_valid (dut_valid),
+        .o_result(dut_result),
+        .o_flags (dut_flags)
+    );
+    // The followed request, also in the cycle that makes it.
+    logic [134:0] held;
+    assign {aw, dw, rm, a, acc} = age == 0 ? {i_aw, i_dw, i_rm, i_a, i_acc} : held;
+    always @(posedge i_clk) begin
+      if (age == 0) held <= {i_aw, i_dw, i_rm, i_a, i_acc};
+      live <= !i_rst && (age == 0 ? i_valid : live);
+      if (age == 0) begin
+        assume (i_dw >= 2 && (i_aw == i_dw || i_aw + 1 == i_dw));
+        // The widths were already there in the previous cycle.
+        assume (gold.widening == (i_aw != i_dw) && dut.widening == (i_aw != i_dw));
+        assume (gold.g_format[2].u_widen.v == 0 && gold.g_format[3].u_widen.v == 0);
+        assume (dut.widen_valid_q == 0);
+        assume (gold.g_format[2].u_add.valid_q[2:0] == 0);
+        assume (dut.g_format[2].u_add.valid_q[2:0] == 0);
+        assume (gold.g_format[3].u_add.valid_q[3:0] == 0);
+        assume (dut.g_format[3].u_add.valid_q[3:0] == 0);
+      end else if (age <= due) begin
+        // A same-width result may start the next request.
+        assume (!i_valid || (age == due && !wide));
+        assume ({i_aw, i_dw} == {aw, dw});
+        if (wide) assume ({i_rm, i_a, i_acc} == {rm, a, acc});
+      end
+      if (age == launch && (age == 0 ? i_valid : live)) begin
+        assert (gold.g_format[2].u_add.i_valid == (dw == 2));
+        assert (dut.g_format[2].u_add.i_valid == (dw == 2));
+        assert (gold.g_format[3].u_add.i_valid == (dw == 3));
+        assert (dut.g_format[3].u_add.i_valid == (dw == 3));
+        if (dw == 2) begin
+          assert (gold.g_format[2].u_add.i_rm == rm && dut.g_format[2].u_add.i_rm == rm);
+          assert (gold.g_format[2].u_add.i_a == dut.g_format[2].u_add.i_a);
+          assert (gold.g_format[2].u_add.i_b == acc[31:0]);
+          assert (dut.g_format[2].u_add.i_b == acc[31:0]);
+        end else begin
+          assert (gold.g_format[3].u_add.i_rm == rm && dut.g_format[3].u_add.i_rm == rm);
+          assert (gold.g_format[3].u_add.i_a == dut.g_format[3].u_add.i_a);
+          assert (gold.g_format[3].u_add.i_b == acc);
+          assert (dut.g_format[3].u_add.i_b == acc);
+        end
+      end
+      if (age != 0 && age <= due) assert (gold_valid == dut_valid);
+      if (age == due) begin
+        assert (gold_valid == live);
+        if (live) assert ({gold_result, gold_flags} == {dut_result, dut_flags});
+        for (int d = 2; d < 4; d++) begin
+          cover (live && dw == d[1:0] && !wide);
+          cover (live && dw == d[1:0] && wide && !dut_flags[4]);
+          // Invalid from the conversion alone.
+          cover (live && dw == d[1:0] && wide && dut_flags == 5'h10 &&
+                 (d == 2 ? add32_value[68:64] : add64_value[68:64]) == 0);
+        end
+        cover (live && !wide && i_valid);
+      end
+    end
+    // Nothing returns early.
+    always @(posedge i_clk) if (age != 0 && age < due) assert (!dut_valid);
+  end else begin : g_adder
+    localparam int EXP = KIND == 1 ? 8 : 11;
+    localparam int FRAC = KIND == 1 ? 23 : 52;
+    localparam int W = 1 + EXP + FRAC;
+    localparam int Stages = KIND == 1 ? 4 : 5;
+    logic [1:0] valid;
+    logic [1:0][W-1:0] result;
+    logic [1:0][4:0] flags;
+    logic live;
+    // Two adders with unrelated state take one operation in common.
+    for (genvar k = 0; k < 2; k++) begin : g_copy
+      vec_ordered_add #(
+          .EXP (EXP),
+          .FRAC(FRAC)
+      ) u_add (
+          .i_clk,
+          .i_rst,
+          .i_valid(i_valid),
+          .i_rm,
+          .i_a(age == 0 || k == 0 ? i_a[W-1:0] : i_other_a[W-1:0]),
+          .i_b(age == 0 || k == 0 ? i_acc[W-1:0] : i_other_acc[W-1:0]),
+          .o_valid(valid[k]),
+          .o_result(result[k]),
+          .o_flags(flags[k])
+      );
+    end
+    always @(posedge i_clk) begin
+      live <= !i_rst && (age == 0 ? i_valid : live);
+      if (age == Stages) begin
+        assert (valid == {2{live}});
+        assert (result[0] == result[1] && flags[0] == flags[1]);
+        cover (live && flags[0] == 5'h01);
+        cover (live && flags[0] == 5'h05);
+        cover (live && flags[0] == 5'h10);
+      end
+    end
+  end
+endmodule

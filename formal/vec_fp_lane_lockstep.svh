@@ -32,14 +32,39 @@ function automatic logic [68:0] extend_result(input logic [68:0] bits_in, input 
     default: extend_result = bits_in;
   endcase
 endfunction
-(* keep *)wire [68:0] misc_data = extend_result(misc_value, dut.misc_fmt);
-(* keep *)wire [68:0] div_data = extend_result(div_value, dut.div_fmt);
-(* keep *)wire [68:0] estimate_data = extend_result(estimate_value, dut.estimate_fmt);
-(* keep *)wire [68:0] f2i_data = extend_result(f2i_value, dut.f2i_iw);
-(* keep *)wire [68:0] i2f_data = extend_result(i2f_value, dut.i2f_fmt);
+(* keep *) wire [68:0] misc_data = extend_result(misc_value, dut.misc_fmt);
+(* keep *) wire [68:0] div_data = extend_result(div_value, dut.div_fmt);
+(* keep *) wire [68:0] estimate_data = extend_result(estimate_value, dut.estimate_fmt);
+(* keep *) wire [68:0] f2i_data = extend_result(f2i_value, dut.f2i_iw);
+(* keep *) wire [68:0] i2f_data = extend_result(i2f_value, dut.i2f_fmt);
 // The widener task checks the concrete sum and flags seven stages
 // after these exact FMA pins. All other valid results stay arbitrary.
-(* keep *)wire [68:0] fd_data = add_b[16] ? 69'h40000000 : fd_value;
+(* keep *) wire [68:0] fd_data = add_b[16] ? 69'h40000000 : fd_value;
+// The design has one multiply-add pipeline. An FP16 result takes the value of
+// the reference's separate unit: fp16_fma_fold_equiv shows them equal when the
+// pipeline takes the same operands eight cycles after that unit.
+(* keep *)
+wire [68:0] dut_fd_data = dut.u_fd_fma.half_q[6] ?
+    {half_value[68:64], 48'd0, half_value[15:0]} : fd_data;
+// Operands the reference unit took in the last eight cycles, newest first.
+`define REF_HALF gold.g_format[1].g_units.g_half_fma.u_fma
+wire [7:0] half_valid = `REF_HALF.v[7:0];
+logic [7:0][54:0] half_pins;
+always @(posedge i_clk) begin
+  half_pins <= {
+    half_pins[6:0],
+    {
+      `REF_HALF.i_op,
+      `REF_HALF.i_neg_prod,
+      `REF_HALF.i_neg_add,
+      `REF_HALF.i_rm,
+      `REF_HALF.i_a,
+      `REF_HALF.i_b,
+      `REF_HALF.i_c
+    }
+  };
+end
+`undef REF_HALF
 always @(posedge i_clk)
   if (seen) begin
     if (add_b[9]) begin
@@ -64,7 +89,7 @@ always @(posedge i_clk)
       assert ((gold.entry_kind_q == 4) == dut.u_i2f.i_valid);
       assert ((gold.entry_kind_q == 6) == dut.u_estimate.i_valid);
     end
-    assert (gold.u_fd_fma.i_valid == dut.u_fd_fma.i_valid);
+    assert (gold.u_fd_fma.i_valid == (dut.u_fd_fma.i_valid && !dut.u_fd_fma.i_half));
     if (gold.u_fd_fma.i_valid) begin
       assert (gold.u_fd_fma.i_op == dut.u_fd_fma.i_op);
       assert (gold.u_fd_fma.i_neg_prod == dut.u_fd_fma.i_neg_prod);
@@ -75,20 +100,27 @@ always @(posedge i_clk)
       assert (gold.u_fd_fma.i_c == dut.u_fd_fma.i_c);
       assert (gold.u_fd_fma.i_double == dut.u_fd_fma.i_double);
     end
-    `define REF_HALF gold.g_format[1].g_units.g_half_fma.u_fma
-    `define DUT_HALF dut.g_format[1].g_units.g_half_fma.u_fma
-    assert (`REF_HALF.i_valid == `DUT_HALF.i_valid);
-    if (`REF_HALF.i_valid) begin
-      assert (`REF_HALF.i_op == `DUT_HALF.i_op);
-      assert (`REF_HALF.i_neg_prod == `DUT_HALF.i_neg_prod);
-      assert (`REF_HALF.i_neg_add == `DUT_HALF.i_neg_add);
-      assert (`REF_HALF.i_rm == `DUT_HALF.i_rm);
-      assert (`REF_HALF.i_a == `DUT_HALF.i_a);
-      assert (`REF_HALF.i_b == `DUT_HALF.i_b);
-      assert (`REF_HALF.i_c == `DUT_HALF.i_c);
+    assert (dut.half_valid_q == half_valid);
+    for (int k = 0; k < 8; k++) begin
+      if (half_valid[k]) begin
+        assert (dut.wide_dw_q[k] == 1);
+        assert ({dut.wide_op_q[k][1:0], dut.wide_neg_q[k], dut.wide_rm_q[k]} ==
+                half_pins[k][54:48]);
+        assert ({dut.wide_a_q[k][15:0], dut.wide_b_q[k][15:0]} == half_pins[k][47:16]);
+        // An addition takes its second operand as the addend.
+        assert ((dut.wide_op_q[k][1:0] == 2 ? dut.wide_b_q[k][15:0] :
+                 dut.wide_c_q[k][15:0]) == half_pins[k][15:0]);
+      end
     end
-    `undef REF_HALF
-    `undef DUT_HALF
+    assert ((dut.u_fd_fma.i_valid && dut.u_fd_fma.i_half) == half_valid[7]);
+    if (half_valid[7]) begin
+      assert (!dut.u_fd_fma.i_double);
+      assert ({dut.u_fd_fma.i_op, dut.u_fd_fma.i_neg_prod, dut.u_fd_fma.i_neg_add,
+               dut.u_fd_fma.i_rm} == half_pins[7][54:48]);
+      assert (dut.u_fd_fma.i_a[31:0] == vec_fp_format_pkg::half_fields(half_pins[7][47:32]));
+      assert (dut.u_fd_fma.i_b[31:0] == vec_fp_format_pkg::half_fields(half_pins[7][31:16]));
+      assert (dut.u_fd_fma.i_c[31:0] == vec_fp_format_pkg::half_fields(half_pins[7][15:0]));
+    end
     if (dut.misc_v) assert (gold.misc_v == 4'd1 << dut.misc_fmt);
     if (dut.div_v) assert (gold.div_v == 4'd1 << dut.div_fmt);
     if (dut.estimate_v) assert (gold.estimate_v == 4'd1 << dut.estimate_fmt);
@@ -264,6 +296,33 @@ always @(posedge i_clk)
       gold.entry_dw_q==2 && gold.entry_a_q==16'h3c00 && gold.entry_b_q==32'h3f800000 &&
       gold.entry_op_q==2 && !gold.entry_neg_prod_q && !gold.entry_neg_add_q);
   end
+// The design widens in one register stage. vec_f2f_widen_equiv shows that it
+// gives the reference converter's result for an equal operand. The reference
+// takes the operand on entry and answers nine cycles later. The design takes it
+// from the seventh register of its line and answers in the eighth cycle, so the
+// reference returns the design's arbitrary payload one edge later. An FP32
+// result has a zero upper word. The widener task proves the reference's low flag
+// bits are zero, and the half-to-single conversion of +1 for the explicit
+// addition test.
+wire widen_double = dut.wide_dw_q[7] == 2'd3;
+(* keep *) wire [64:0] widen_a_data = add_b[8] ? 65'h3f800000 :
+    {cv_value[0][68], widen_double ? cv_value[0][63:32] : 32'd0, cv_value[0][31:0]};
+(* keep *) wire [64:0] widen_b_data = {
+  cv_value[1][68], widen_double ? cv_value[1][63:32] : 32'd0, cv_value[1][31:0]
+};
+logic [64:0] widen_a_q, widen_b_q;
+always @(posedge i_clk) begin
+  widen_a_q <= widen_a_data;
+  widen_b_q <= widen_b_data;
+end
+(* keep *)wire [68:0] ref_widen_a = {widen_a_q[64], 4'b0, widen_a_q[63:0]};
+(* keep *)wire [68:0] ref_widen_b = {widen_b_q[64], 4'b0, widen_b_q[63:0]};
+// The held payloads keep the format they were formed with.
+always @(posedge i_clk)
+  if (seen) begin
+    if (dut.wide_dw_q[8] != 2'd3) assert (widen_a_q[63:32] == 0 && widen_b_q[63:32] == 0);
+    if (add_b[9]) assert (widen_a_q == 65'h3f800000);
+  end
 for (genvar j = 0; j < 16; j++) begin : g_slot
   wire [6:0] tag = gold.select_q[j];
   wire [2:0] kind = tag[6:4];
@@ -298,13 +357,13 @@ for (genvar j = 0; j < 16; j++) begin : g_slot
       always @(posedge i_clk) if (seen) assert (ref_mv == (misc && dw == w));
     end
   end
-  // The half FMA has 15 stages. F/D has seven, preceded by
-  // nine additional stages only on widening operations.
+  // The reference half FMA has 15 stages. The design holds an FP16 operation
+  // for eight and then uses the seven F/D stages, which widening operations
+  // enter after nine.
   if (j < 15) begin : g_half
     always @(posedge i_clk)
       if (seen) begin
         assert (gold.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
-        assert (dut.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
         if (half) assert (gold.fma_extra_flags_q[14-j] == 0);
       end
   end
@@ -313,7 +372,9 @@ for (genvar j = 0; j < 16; j++) begin : g_slot
     always @(posedge i_clk)
       if (seen) begin
         assert (gold.u_fd_fma.u_pipe.valid_q[A] == fd);
-        assert (dut.u_fd_fma.u_pipe.valid_q[A] == fd);
+        assert (dut.u_fd_fma.u_pipe.valid_q[A] == (fd || half));
+        if (fd || half) assert (dut.u_fd_fma.half_q[A] == half);
+        if (half) assert (!dut.u_fd_fma.double_q[A] && !dut.wide_nv_q[A]);
         if (fd) begin
           assert (gold.u_fd_fma.double_q[A] == (dw == 3));
           assert (dut.u_fd_fma.double_q[A] == (dw == 3));
@@ -332,27 +393,40 @@ for (genvar j = 0; j < 16; j++) begin : g_slot
           assert (gold.wide_b_narrow_q[A] || gold.wide_a_narrow_q[A]);
           assert (gold.wide_a_narrow_q[A] == (aw != dw));
           assert (gold.wide_b_narrow_q[A] == (gold.wide_bw_q[A] != dw));
-          assert (gold.wide_a_narrow_q[A] == dut.wide_a_narrow_q[A]);
           assert (gold.wide_dw_q[A] == dut.wide_dw_q[A]);
-          assert (gold.wide_aw_q[A] == dut.wide_aw_q[A]);
           assert (gold.wide_neg_q[A] == dut.wide_neg_q[A]);
           assert (gold.wide_op_q[A] == dut.wide_op_q[A]);
           assert (gold.wide_rm_q[A] == dut.wide_rm_q[A]);
-          assert (gold.wide_a_q[A] == dut.wide_a_q[A]);
           assert (gold.wide_c_q[A] == dut.wide_c_q[A]);
         end
         if (add_b[1+A])
           assert (fd && aw==1 && dw==2 && gold.wide_b_q[A]==32'h3f800000 &&
                 !gold.wide_b_narrow_q[A] && gold.wide_op_q[A]==2 && !gold.wide_neg_q[A]);
       end
-    if (KIND == 2) begin : g_short
-      always @(posedge i_clk) if (seen && fd) assert (gold.wide_b_narrow_q[A]);
-    end else begin : g_full
+    // The last register of the line takes a converted operand in place of a
+    // narrow one, with the conversion's invalid flag beside it.
+    if (A < 8) begin : g_raw
       always @(posedge i_clk)
         if (seen && fd) begin
-          assert (gold.wide_b_narrow_q[A] == dut.g_general_b.narrow_q[A]);
-          assert (gold.wide_b_q[A] == dut.g_general_b.wide_b_q[A]);
+          assert (gold.wide_a_narrow_q[A] == dut.wide_a_narrow_q[A]);
+          assert (gold.wide_a_q[A] == dut.wide_a_q[A]);
+          assert (gold.wide_b_q[A] == dut.wide_b_q[A]);
         end
+    end else begin : g_converted
+      always @(posedge i_clk)
+        if (seen && fd) begin
+          assert ({dut.wide_a_nv_q, dut.wide_a_q[8]} ==
+                  (gold.wide_a_narrow_q[8] ? widen_a_q : {1'b0, gold.wide_a_q[8]}));
+          assert ({dut.wide_b_nv_q, dut.wide_b_q[8]} ==
+                  (gold.wide_b_narrow_q[8] ? widen_b_q : {1'b0, gold.wide_b_q[8]}));
+        end
+    end
+    if (KIND == 2) begin : g_short
+      always @(posedge i_clk) if (seen && fd) assert (gold.wide_b_narrow_q[A]);
+    end else if (A < 8) begin : g_full
+      always @(posedge i_clk)
+        if (seen && fd)
+          assert (gold.wide_b_narrow_q[A] == dut.g_general_b.narrow_q[A]);
     end
   end
   // A conversion launched for an FMA has no selector of its
@@ -364,18 +438,32 @@ for (genvar j = 0; j < 16; j++) begin : g_slot
         always @(posedge i_clk)
           if (seen && cv && aw == s && dw == d) begin
             assert (gold.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
-            assert (dut.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
           end
+        if (d < s) begin : g_narrow
+          always @(posedge i_clk)
+            if (seen && cv && aw == s && dw == d)
+              assert (dut.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
+        end else if (j > 0) begin : g_line
+          always @(posedge i_clk)
+            if (seen && cv && aw == s && dw == d) begin
+              assert (dut.wide_a_narrow_q[8-j] && dut.wide_dw_q[8-j] == d);
+              assert (dut.wide_a_q[8-j] == gold.wide_a_q[8-j]);
+            end
+        end else begin : g_last
+          always @(posedge i_clk)
+            if (seen && cv && aw == s && dw == d) begin
+              assert (dut.wide_dw_q[8] == d);
+              assert ({dut.wide_a_nv_q, dut.wide_a_q[8]} == widen_a_q);
+            end
+        end
         if (d > s)
           always @(posedge i_clk)
             if (seen && gold.wide_valid_q[8-j] && gold.wide_dw_q[8-j] == d) begin
               if (gold.wide_a_narrow_q[8-j]) begin
                 assert (gold.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
-                assert (dut.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
               end
               if (gold.wide_b_narrow_q[8-j]) begin
                 assert (gold.g_widen_b[d].u_convert.v[8-j]);
-                assert (dut.g_widen_b[d].u_convert.v[8-j]);
               end
             end
       end
@@ -433,34 +521,39 @@ for (genvar j = 0; j < 16; j++) begin : g_slot
   end
 end
 
-// Both lanes instantiate the same adjacent-format converters.
-// Each path has its own arbitrary payload. Check their actual
-// sampling pins and valid ages. The widener task proves low flag
-// bits are zero, and the half-to-single conversion of +1 for the
-// explicit addition test. The launch checks below link that
-// value to the exact operand and mode at age one.
-(* keep *) wire [68:0] data0 = add_b[9] ? 69'h3f800000 : {cv_value[0][68], 4'b0, cv_value[0][63:0]};
-`define REF_CV gold.g_source[1].g_dest[2].g_f2f.u_convert
-`define DUT_CV dut.g_source[1].g_dest[2].g_f2f.u_convert
-always @(posedge i_clk)
-  if (seen) begin
-    assert (`REF_CV.i_valid == `DUT_CV.i_valid);
-    if (`REF_CV.i_valid) assert ({`REF_CV.i_a, `REF_CV.i_rm} == {`DUT_CV.i_a, `DUT_CV.i_rm});
-  end
-`undef REF_CV
-`undef DUT_CV
+for (genvar d = 2; d <= 3; d++) begin : g_widened
+  localparam int W = 4 << d;
+  `define REF_A gold.g_source[d-1].g_dest[d].g_f2f.u_convert
+  `define REF_B gold.g_widen_b[d].u_convert
+  // Conversions that launched seven cycles ago: a widening conversion, or the
+  // narrow operands of widening arithmetic.
+  wire arithmetic = gold.wide_valid_q[6] && gold.wide_dw_q[6] == 2'(d);
+  wire conversion = slots[2] && gold.select_q[2] == {3'd5, 2'(d - 1), 2'(d)};
+  always @(posedge i_clk)
+    if (seen) begin
+      // The reference converters read the operands that enter the line.
+      assert (`REF_A.i_valid == (gold.accept && gold.entry_dw_q == d &&
+                                 gold.entry_aw_q + 1 == d &&
+                                 (gold.entry_kind_q == 5 || gold.widening)));
+      if (`REF_A.i_valid) assert (`REF_A.i_a == gold.entry_a_q[W-1:0]);
+      assert (`REF_B.i_valid == (gold.accept && gold.widening && gold.entry_dw_q == d &&
+                                 gold.entry_bw_q + 1 == d));
+      if (`REF_B.i_valid) assert (`REF_B.i_a == gold.entry_b_q[W-1:0]);
+      if (conversion || (arithmetic && gold.wide_a_narrow_q[6])) begin
+        assert (`REF_A.v[6] && dut.u_widen_a.i_double == (d == 3));
+        assert (dut.u_widen_a.i_a[W-1:0] == gold.wide_a_q[6][W-1:0]);
+      end
+      if (arithmetic && gold.wide_b_narrow_q[6]) begin
+        assert (`REF_B.v[6] && dut.u_widen_b.i_double == (d == 3));
+        assert (dut.u_widen_b.i_a[W-1:0] == gold.wide_b_q[6][W-1:0]);
+      end
+    end
+  `undef REF_A
+  `undef REF_B
+end
 
-(* keep *) wire [68:0] data1 = {cv_value[1][68], 4'b0, cv_value[1][63:0]};
-`define REF_CV gold.g_source[2].g_dest[3].g_f2f.u_convert
-`define DUT_CV dut.g_source[2].g_dest[3].g_f2f.u_convert
-always @(posedge i_clk)
-  if (seen) begin
-    assert (`REF_CV.i_valid == `DUT_CV.i_valid);
-    if (`REF_CV.i_valid) assert ({`REF_CV.i_a, `REF_CV.i_rm} == {`DUT_CV.i_a, `DUT_CV.i_rm});
-  end
-`undef REF_CV
-`undef DUT_CV
-
+// Both lanes instantiate the same narrowing converters. Each path has its own
+// arbitrary payload. Check their actual sampling pins and valid ages.
 (* keep *) wire [68:0] data2 = cv_value[2];
 `define REF_CV gold.g_source[2].g_dest[1].g_f2f.u_convert
 `define DUT_CV dut.g_source[2].g_dest[1].g_f2f.u_convert
@@ -475,28 +568,6 @@ always @(posedge i_clk)
 (* keep *) wire [68:0] data3 = cv_value[3];
 `define REF_CV gold.g_source[3].g_dest[2].g_f2f.u_convert
 `define DUT_CV dut.g_source[3].g_dest[2].g_f2f.u_convert
-always @(posedge i_clk)
-  if (seen) begin
-    assert (`REF_CV.i_valid == `DUT_CV.i_valid);
-    if (`REF_CV.i_valid) assert ({`REF_CV.i_a, `REF_CV.i_rm} == {`DUT_CV.i_a, `DUT_CV.i_rm});
-  end
-`undef REF_CV
-`undef DUT_CV
-
-(* keep *) wire [68:0] data4 = {cv_value[4][68], 4'b0, cv_value[4][63:0]};
-`define REF_CV gold.g_widen_b[2].u_convert
-`define DUT_CV dut.g_widen_b[2].u_convert
-always @(posedge i_clk)
-  if (seen) begin
-    assert (`REF_CV.i_valid == `DUT_CV.i_valid);
-    if (`REF_CV.i_valid) assert ({`REF_CV.i_a, `REF_CV.i_rm} == {`DUT_CV.i_a, `DUT_CV.i_rm});
-  end
-`undef REF_CV
-`undef DUT_CV
-
-(* keep *) wire [68:0] data5 = {cv_value[5][68], 4'b0, cv_value[5][63:0]};
-`define REF_CV gold.g_widen_b[3].u_convert
-`define DUT_CV dut.g_widen_b[3].u_convert
 always @(posedge i_clk)
   if (seen) begin
     assert (`REF_CV.i_valid == `DUT_CV.i_valid);
