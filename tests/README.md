@@ -1808,12 +1808,47 @@ reads the stored value, and that an SC passes no L0 strobes. The CLI-only
 `l0_cached_store_race` runs every offset with and without the DMA strobe
 covering the store's bytes.
 
-Unit Tests H runs `l0_cached_store_vector` at VLEN 256. It checks 48
-combinations of four scalar store cases, three access orders and gaps of
-0, 1, 3 or 6 instructions. A vector store precedes or follows the scalar
-store, or a vector load copies the sector after the scalar store. The bench
-checks scalar loads before and after a fence, the copy, coherent DMA
+Unit Tests H runs `l0_cached_store_vector` at VLEN 256. It checks 72
+combinations of six scalar store cases, three access orders and gaps of
+0, 1, 3 or 6 instructions. Two of the cases queue the scalar store behind two
+older stores to a cold line, so that its write waits on the L1D while the
+vector store's coherent write cuts the line. A vector store precedes or follows
+the scalar store, or a vector load copies the sector after the scalar store.
+The bench checks scalar loads before and after a fence, the copy, coherent DMA
 readback and L0 update and invalidation events.
+
+Unit Tests I runs `l0_cached_store_aliases` at VLEN 256 with the misaligned
+engine enabled. It has three cases. Each compares every load and a coherent DMA
+readback of the sector with a byte-exact sequential model.
+`l0_store_vs_ma_engine_same_sector` follows a plain cached `sd` or `sb` that
+updates L0 dword 0 with a misaligned `ld` or `sd` across dwords 0 and 1 on the
+misaligned engine, at gaps of 0, 1, 2 and 4 instructions. It also runs a
+misaligned `sd` ahead of aligned loads of both dwords, and vector stores with a
+misaligned load or store ahead of or behind them. Each trial reads all four
+dwords before and after a fence and reads the sector back through coherent DMA.
+Every cycle it checks that no write on the router port gets the L0 store
+permission under a coherent cut hold.
+`l0_store_vs_svpbmt_nc_io_pa_alias` enables Sv39 and `menvcfg.PBMTE` and maps
+one physical sector as cached, NC and IO. The bench stands in for the SoC's
+alias bridge: it turns each alias AXI transfer into a coherent DMA transfer of
+the real address. NC and IO stores must never get the L0 store permission.
+Reads through the mapping that stored, and reads after a fence or around
+`cbo.clean` and `cbo.inval`, return exactly the newest bytes. An unfenced read
+through the other mapping may return the old or the new dword, as the ISA does
+not order them.
+`speculative_l0_hit_probe_inval_branch_flush` runs a slow `div` and a
+mispredicted `bne`, each trial at a new branch address because the predictor
+keeps what it learned across the reset. On the wrong path are a store to the
+sector and two loads of L0 dword 0 whose address depends on the divide: they
+hit the L0 and wait until the flush kills them. A measuring run finds the flush
+cycle, and a coherent DMA write to dword 0 starts at offsets around the one
+that puts its line invalidate on that cycle. The L0 suppresses a lookup hit in
+the cycle a line invalidate names its line, so a hit, the invalidate and the
+flush never share a cycle. The case asserts that, and counts a hit one cycle
+before a flush and invalidate that share a cycle, and a hit and flush followed
+by the invalidate. The wrong path must never retire and every correct-path load
+must return the DMA data. The case ends with the queued variants of the
+`l1d_lookup_cpu` store and DMA race.
 
 `cpu_uncached_adapter` replaces a store in a full queue on the oldest
 store's response edge. It checks the next request under backpressure and
@@ -6753,8 +6788,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 570 benches, with 245 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 20 in F, six in G, 41 in H and two in I. A includes `debug_conformance`,
+The nine jobs run 571 benches, with 245 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 20 in F, six in G, 41 in H and three in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6826,7 +6861,7 @@ full coverage measurements only.
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `cpu_top_vector_store_routes` | 279.12 | 1,046.36 | 8.37 | 2,302 | 10.0 |
-| `l0_cached_store_vector` | 233.13 | — | 5.19 | 2,302 | 10.0 |
+| `l0_cached_store_vector` | 226.00 | — | 5.17 | 2,302 | 10.0 |
 | `cpu_top_misaligned_no_assist` | — | 508.98 | 8.26 | 1,120 | 8.5 |
 | `cpu_top_misaligned_assist` | — | 554.62 | 7.95 | 1,221 | 8.1 |
 | `coherence_home_store_progress` | 88.71 | 223.59 | 2.87 | 492 | 3.5 |
@@ -6867,22 +6902,26 @@ full coverage measurements only.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
-Unit Tests I runs `x3_wave1_combo` and `cpu_top_debug_vector` with two workers.
-Under the 11.5 GB memory budget, each reserves 10.5 GB or 10.0 GB and runs
-alone. For `x3_wave1_combo`, clean BRAM runs without coverage took 176.51
-seconds with default initialization and 173.88 seconds with random start,
-peaking at 5.61 GB of cgroup memory; its 2,302-second allowance uses the
-measured full coverage cost of `cpu_top_vector_store_routes` as a floor.
-`cpu_top_debug_vector` has clean standard runs only (its peak is the sampled
-container cgroup `memory.current`, which includes page cache), so its
-469-second allowance stays provisional until a full coverage run replaces it.
-The ordinary and toggle plans each total 3,371 seconds including setup and
-coverage uploads.
+Unit Tests I runs `x3_wave1_combo`, `cpu_top_debug_vector` and
+`l0_cached_store_aliases` with three workers. Under the 11.5 GB memory budget,
+each reserves 10.5 GB or 10.0 GB and runs alone. For `x3_wave1_combo`, clean
+BRAM runs without coverage took 176.51 seconds with default initialization and
+173.88 seconds with random start, peaking at 5.61 GB of cgroup memory; its
+2,302-second allowance uses the measured full coverage cost of
+`cpu_top_vector_store_routes` as a floor. The same runs of
+`l0_cached_store_aliases` took 308.00 seconds with default initialization and
+300.00 seconds with random start, peaking at 5.17 GB; its 2,302-second
+allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
+only (its peak is the sampled container cgroup `memory.current`, which
+includes page cache), so its 469-second allowance stays provisional until a
+full coverage run replaces it. The ordinary and toggle plans each total
+5,673 seconds including setup and coverage uploads.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `x3_wave1_combo` | 176.51 | — | 5.61 | 2,302 | 10.5 |
 | `cpu_top_debug_vector` | 212.86 | — | 9.16 | 469 | 10.0 |
+| `l0_cached_store_aliases` | 308.00 | — | 5.17 | 2,302 | 10.0 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
