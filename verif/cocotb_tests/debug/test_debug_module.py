@@ -657,23 +657,39 @@ async def test_deactivation_edge(dut: Any, command: bool) -> None:
 
 
 @cocotb.test()
-@cocotb.parametrize(resume=(False, True))
-async def test_activation_takes_only_dmactive(dut: Any, resume: bool) -> None:
+@cocotb.parametrize(fields=("resumereq", "halt_reset", "ndmreset"))
+async def test_activation_takes_only_dmactive(dut: Any, fields: str) -> None:
     """The activating write ignores its other fields; repeating it applies them (§3.12.2).
 
-    The fields are resumereq on a parked hart, or haltreq with ndmreset on a
-    running one.
+    The fields are resumereq on a parked hart, or ndmreset on a running one,
+    alone or with haltreq.
     """
+    resume = fields == "resumereq"
+    control = {
+        "resumereq": 0x4000_0001,
+        "halt_reset": 0x8000_0003,
+        "ndmreset": 0x0000_0003,
+    }[fields]
     await _setup(dut)
     await _go_edge(
         dut, i_rst=0, i_debug_mode=int(resume), i_parked=int(resume), i_slice_all_done=1
     )
-    control = (1 << 30) | 1 if resume else (1 << 31) | 3
 
     def requests() -> tuple[int, int, int]:
         return int(dut.o_haltreq.value), int(dut.o_ndmreset.value), int(dut.o_go.value)
 
-    assert await _request(dut, OP_WRITE, DM_DMCONTROL, control) == (STATUS_OK, 0)
+    # Check from the first active cycle: _request returns one cycle after it.
+    await _go_edge(
+        dut,
+        i_dmi_req_valid=1,
+        i_dmi_req_op=OP_WRITE,
+        i_dmi_req_addr=DM_DMCONTROL,
+        i_dmi_req_data=control,
+    )
+    assert _answer(dut) == (STATUS_OK, 0) and int(dut.dmactive_q.value)
+    assert requests() == (0, 0, 0), "activation applied another field"
+    await _go_edge(dut, i_dmi_req_valid=0)
+    assert _answer(dut) is None, "one request was answered twice"
     # Leave time to publish the park loop, which a halt or resume waits for.
     for _ in range(40):
         assert requests() == (0, 0, 0), "activation applied another field"
@@ -691,7 +707,7 @@ async def test_activation_takes_only_dmactive(dut: Any, resume: bool) -> None:
         assert int(dut.o_go_addr.value) == DEBUG_RESUME_ADDR
         await _complete_go(dut, resume=True)
     else:
-        assert requests() == (1, 1, 0)
+        assert requests() == (control >> 31, 1, 0)  # haltreq is bit 31
         assert await _request(dut, OP_READ, DM_DMCONTROL) == (STATUS_OK, 3)
         await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
         assert requests() == (0, 0, 0)
