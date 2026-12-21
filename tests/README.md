@@ -2271,6 +2271,14 @@ drain lands inside the active coherent cut hold. It verifies that the drain
 clears its warm L0 dword instead of updating it, refills the combined bytes on
 reload, and matches the sequential byte model and coherent DMA readback.
 
+Unit Tests I also runs `cpu_top_mov_load_steer`, which builds `cpu_top` with
+`MOV_LOAD_STEER` on. It checks which `mv` and `ld` pairs read the move's source
+as the load's base, in 32-bit and compressed form, and every value they retire.
+Eleven other pairs each fail one condition of the match, and their second
+instruction must keep its own base register. A coherent DMA write restarts a
+completed steered load that has not retired, and a one-cycle reset clears the
+read index of a stalled pair.
+
 `cpu_uncached_adapter` replaces a store in a full queue on the oldest
 store's response edge. It checks the next request under backpressure and
 distinguishes precise errors from a retired store's fatal error.
@@ -7450,8 +7458,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 571 benches, with 245 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 20 in F, six in G, 41 in H and three in I. A includes `debug_conformance`,
+The nine jobs run 577 benches, with 245 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 20 in F, six in G, 41 in H and nine in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -7577,9 +7585,10 @@ allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
 only (its peak is the sampled container cgroup `memory.current`, which
 includes page cache), so its 469-second allowance stays provisional until a
 full coverage run replaces it. The ordinary and toggle plans each total
-6,226 seconds including setup and coverage uploads. The five probe page
+8,474 seconds including setup and coverage uploads. The five probe page
 filter benches share this job. Each reserves 2 GB, so up to three of them
-can run together after the larger builds.
+can run together after the larger builds. `cpu_top_mov_load_steer` reserves
+the 8.1 GB `cpu_top` estimate, so one filter bench can run beside it.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |

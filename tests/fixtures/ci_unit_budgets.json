@@ -190,6 +190,7 @@
     "cpu_top_memory_errors": 2001,
     "cpu_top_misaligned_assist": 1221,
     "cpu_top_misaligned_no_assist": 1120,
+    "cpu_top_mov_load_steer": 1347,
     "cpu_top_strict_map": 435,
     "cpu_top_vec_ff_irq": 1440,
     "cpu_top_vector_store_routes": 2302,
@@ -1588,7 +1589,7 @@
     "Unit Tests F": 9361,
     "Unit Tests G": 9574,
     "Unit Tests H": 9355,
-    "Unit Tests I": 6226
+    "Unit Tests I": 8474
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",

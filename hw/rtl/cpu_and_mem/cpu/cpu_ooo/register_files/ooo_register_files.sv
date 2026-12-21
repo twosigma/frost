@@ -67,7 +67,9 @@ module ooo_register_files #(
     input logic [4:0] i_bypass_p0_addr,
     input logic [4:0] i_bypass_p1_addr,
 
-    // Read source addresses (slot 1 / slot 2 at dispatch).
+    // Read source addresses (slot 1 / slot 2 at dispatch). Only the source
+    // fields are read. Slot 2's rs1 field is cpu_ooo's dispatch_base2, which
+    // for a steered move and LD pair is not the LD's own rs1 (MOV_LOAD_STEER).
     input riscv_pkg::from_id_to_ex_t i_from_id_to_ex,
     input riscv_pkg::from_id_to_ex_t i_from_id_to_ex_2,
     // SEPARATE_BYPASS_ADDR only: {slot-2 rs3, rs2, rs1, slot-1 rs3, rs2, rs1},

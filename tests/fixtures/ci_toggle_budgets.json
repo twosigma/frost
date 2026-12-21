@@ -500,7 +500,7 @@
       "projection_note": "The l0_cached_store_vector allowance uses the standard run and coverage estimate in ci_unit_budgets.json#/local_measurements/24."
     },
     "Unit Tests I": {
-      "observed_seconds": 6226,
+      "observed_seconds": 8474,
       "coverage_measurements": [
         "ci_unit_budgets.json#/local_measurements/25",
         "ci_unit_budgets.json#/local_measurements/31",

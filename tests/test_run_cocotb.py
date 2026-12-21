@@ -6546,6 +6546,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_PREFETCH=0",
         ),
     ),
+    "cpu_top_mov_load_steer": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_cpu_top_mov_load_steer",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "With MOV_LOAD_STEER, an LD paired behind ADD rd,x0,rs on its base rd "
+            "reads rs, native and compressed, and other pairs do not; the steered LD "
+            "restarts after a DMA write, and its read index clears in reset"
+        ),
+        required_cases=(
+            "steered_base_and_refusals",
+            "dma_write_replays_steered_load",
+            "reset_stalled_steered_pair",
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-DFROST_MOV_LOAD_STEER=1",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL2_PREFETCH=0",
+        ),
+        unit_shard="i",
+    ),
     "l0_cached_store_race": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_l0_cached_store_race",
         hdl_toplevel_module="cpu_top",
