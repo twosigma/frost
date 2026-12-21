@@ -376,7 +376,7 @@ Its input word `0x9bfee1c4` must produce `0xffffffff9bfee1c4` in an XLEN consume
 | walk_epoch_cross | 15 | 5,280 | 450,000 | 0 |
 | parcel_publish_16_32 | 34 | 20,168 | 650,000 | 0 |
 | rva23_dma_progress | 8 | 5,544 | 250,000 | 0 |
-| operand_retirement | 19 | 7,848 | 300,000 | 0 |
+| operand_retirement | 26 | 22,568 | 500,000 | 0 |
 
 `rva23_u_exec` checks RV64I and the 33 mandatory extensions with
 `VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, `MISALIGNED_HW=1` and
@@ -825,12 +825,12 @@ into OF and the single pending request) over the same ordered scenario and
 requires every recorded word and every retired program counter of the bodies to
 match it. There are no Spike rows for this program; the independent checker is
 its only reference. Sscounterenw and Sscofpmf are its primary requirements.
-Zicsr, Zicntr and Zihpm keep their earlier evidence and gain the retirement
-witnesses. The `system_companions` entry in
+Zkt, Zvkt, Zicsr, Zicntr and Zihpm keep their earlier evidence and gain the
+retirement witnesses. The `system_companions` entry in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) records the
 routes, roles, slices, negative controls and remaining gaps.
 
-Slice 0 (19 records, 29 launched bodies) covers:
+Slice 0 (26 records, 95 launched bodies) covers:
 
 - Case 720. `scounteren` and `mcounteren` are written one HPM bit (3 to 10) at
   a time from M and read back, then with all ones, zero and 2, and
@@ -858,6 +858,31 @@ Slice 0 (19 records, 29 launched bodies) covers:
   `scounteren` values, with both counters frozen at known values and both OF bits
   set. U needs both enable bits, S needs `mcounteren` only, `hpmcounter11` traps
   below M and `scountovf` is S-only and masked by `mcounteren`.
+- Case 730, one record for each of five dependent pairs: `XOR` then `ADD`, `MUL`
+  then `XOR`, `VADD.VV` then `VXOR.VV`, `VMXOR.MM` then `VMOR.MM` (e8, m8, 256
+  elements) and `VMV.X.S` then `ADD`. Each record holds twelve windows. M loads
+  and settles the operands and enters a five-instruction supervisor body by
+  `MRET`: a marker `ADDI`, the producer, the dependent consumer, a trailing
+  marker `ADDI` and an `ECALL`. Every counter is inhibited and no interrupt is
+  enabled. For each of two data pairs (zero against all ones, a low against a
+  high one-hot) the body runs two warm-up windows and then operand sets A, A, B
+  and A. The checker takes the commit slot and the cycle counted from the first
+  marker for every event. It accepts a comparison only when the public words are
+  equal, the calibration windows carry equal operands and A and B differ in
+  their operands and on both result paths, and then requires A against A, A
+  against B and B against A to match exactly. An independent integer model
+  checks the results of every window.
+- Case 740, run twice. The overflow wrap of case 700 leaves the pending bit set
+  and identity 24 is raised in the supervisor interrupt file, in phase 0 by a
+  message store and in phase 1 by a software-pending source of the supervisor
+  APLIC domain in MSI mode. Delivery to S stays masked. M clears bit 58 of
+  `mstateen0`, and the S-mode `CSRRW` to `stopei` that would claim the identity
+  must trap with cause 2 and its instruction word in `mtval`, retire nothing and
+  leave the destination, `siselect`, the pending, enable, threshold and delivery
+  words of the file, the counters, the event words and `scountovf` as they were.
+  M reads the file without claiming and restores the bit. The same `CSRRW` then
+  retires once, returns identity 24 and clears `SEIP`, and the next read returns
+  zero.
 
 ```bash
 ./scripts/frost.py cocotb operand_retirement
@@ -870,9 +895,17 @@ retired-instruction events only; counters 4 to 9, the cycle counter and other
 event selections are not driven. The overflow interrupt is delivered to S after
 a sled. Delivery from a user body, with `SIE` already set or with two counters
 overflowing in the same cycle is not observed, and a counter overflow in machine
-mode and a counter write racing with a retirement are not covered. The matched-timing
-chains for Zkt and Zvkt and the IMSIC and APLIC revoke checks are not part of
-this program. Spike has no model of these events.
+mode and a counter write racing with a retirement are not covered. The timing
+chains compare only the commit slot and cycle of each instruction and of the
+trap. Allocation, issue, result broadcast, vector register write and consumption
+intervals are not observed, and paired clean-start runs with full visibility are
+not part of this program. Only two data pairs, a producer and consumer back to
+back and one warm-up depth are driven. The revoke covers the IMSIC bit of
+`mstateen0` at `stopei` only: the other state-enable bits and `siselect`,
+`sireg` and `stopi` accesses are not crossed, and the identity is never taken as
+an interrupt because delivery to S stays masked. The APLIC path uses one
+detached source of the supervisor domain in MSI mode. Spike has no model of
+these events.
 
 ### Strict SystemVerilog elaboration
 

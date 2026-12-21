@@ -2591,11 +2591,14 @@
       ],
       "routes": [
         "T6",
-        "T8"
+        "T8",
+        "T10"
       ],
       "requirements": [
         "Sscounterenw",
         "Sscofpmf",
+        "Zkt",
+        "Zvkt",
         "Zicsr",
         "Zicntr",
         "Zihpm"
@@ -2606,6 +2609,8 @@
           "Sscofpmf"
         ],
         "inherited": [
+          "Zkt",
+          "Zvkt",
           "Zicsr",
           "Zicntr",
           "Zihpm"
@@ -2616,17 +2621,17 @@
         ]
       },
       "slices": {
-        "0": "Bounded selection used by ordinary CI, 19 records and 29 launched bodies. Case 720: scounteren and mcounteren written one HPM bit at a time from M and read back, all-ones and zero masks, scounteren 2 and mcountinhibit all-ones (reads 0x7fd); then S writes scounteren from an isolated body and U attempts the same write. Case 700, in S (phase 0) and in U (phase 1): thirteen rounds of a three-branch, seven-instruction body on retired-branch counter 3 and retired-instruction counter 10, seeded 3 and 7 below the wrap with MINH set so that only the body counts: a double wrap setting both OF bits and LCOFIP; scountovf read under three mcounteren masks; LCOFIP cleared through sip; a wrap with OF still set; a rewritten event word re-arming one counter; single-counter wraps; both OF bits cleared by event rewrites while LCOFIP stays pending; counter 3 filtered in the mode of the body, and counter 3 inhibited by mcountinhibit while selected and seeded. Case 701: S enables SIE after a sixteen-NOP sled and takes the delegated overflow interrupt, reads scause, sepc, sip and scountovf, clears LCOFIP through sip and returns; a wrap with OF set is silent; clearing OF re-arms and the interrupt is taken again. Case 710: hpmcounter3, hpmcounter10, hpmcounter11 and scountovf read from U (7 trials) and from S (8 trials) under mcounteren and scounteren pairs, with both counters frozen and both OF bits set."
+        "0": "Bounded selection used by ordinary CI, 26 records and 95 launched bodies. Case 720: scounteren and mcounteren written one HPM bit at a time from M and read back, all-ones and zero masks, scounteren 2 and mcountinhibit all-ones (reads 0x7fd); then S writes scounteren from an isolated body and U attempts the same write. Case 700, in S (phase 0) and in U (phase 1): thirteen rounds of a three-branch, seven-instruction body on retired-branch counter 3 and retired-instruction counter 10, seeded 3 and 7 below the wrap with MINH set so that only the body counts: a double wrap setting both OF bits and LCOFIP; scountovf read under three mcounteren masks; LCOFIP cleared through sip; a wrap with OF still set; a rewritten event word re-arming one counter; single-counter wraps; both OF bits cleared by event rewrites while LCOFIP stays pending; counter 3 filtered in the mode of the body, and counter 3 inhibited by mcountinhibit while selected and seeded. Case 701: S enables SIE after a sixteen-NOP sled and takes the delegated overflow interrupt, reads scause, sepc, sip and scountovf, clears LCOFIP through sip and returns; a wrap with OF set is silent; clearing OF re-arms and the interrupt is taken again. Case 710: hpmcounter3, hpmcounter10, hpmcounter11 and scountovf read from U (7 trials) and from S (8 trials) under mcounteren and scounteren pairs, with both counters frozen and both OF bits set. Case 730, one record for each of five chains (XOR then ADD, MUL then XOR, VADD.VV then VXOR.VV, VMXOR.MM then VMOR.MM at e8, m8 and vl 256, and VMV.X.S then ADD), twelve windows each: M enters a five-instruction supervisor body by MRET with the operands loaded and settled, and the body is a marker ADDI, the producer, its dependent consumer, a trailing marker ADDI and an ECALL, with every counter inhibited and no interrupt enabled. Each of two data pairs (zero against all ones, a low against a high one-hot) runs two warm-up windows, then operand sets A, A, B and A. The commit slot and the cycle counted from the first marker's commit are compared for A against A, A against B and B against A; a comparison counts only when the public words are equal, the calibration windows carry equal operands, and the A and B windows differ in their operands and on both result paths. Case 740, run twice: the overflow wrap of case 700 leaves the pending bit set and identity 24 is raised in the supervisor interrupt file, in phase 0 by a message store and in phase 1 by a software-pending source of the supervisor APLIC domain in MSI mode. With delivery to S masked, M clears the IMSIC bit of mstateen0 and S claims with CSRRW to stopei, which must trap with the instruction word in mtval and change nothing; M reads the file without claiming, restores the bit, and the same CSRRW retires once, returns identity 24 and clears SEIP, and a second read finds the file empty."
       },
       "selection": {
         "suite": 7,
         "slice": 0,
-        "records": 19,
-        "bytes": 7848,
+        "records": 26,
+        "bytes": 22568,
         "backing_bytes": 67108864,
         "vlen": 256,
         "elen": 64,
-        "watchdog": 300000,
+        "watchdog": 500000,
         "spike_rows": 0,
         "htif_bytes": 0,
         "columns": [
@@ -2989,10 +2994,226 @@
             ],
             240,
             "terminal"
+          ],
+          [
+            730,
+            0,
+            "xor then add",
+            12,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            2704,
+            "terminal"
+          ],
+          [
+            730,
+            1,
+            "multiply then xor",
+            12,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            2704,
+            "terminal"
+          ],
+          [
+            730,
+            2,
+            "vector add then vector xor",
+            12,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            2704,
+            "terminal"
+          ],
+          [
+            730,
+            3,
+            "mask xor then mask or",
+            12,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            2704,
+            "terminal"
+          ],
+          [
+            730,
+            4,
+            "element move then add",
+            12,
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            [
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9,
+              9
+            ],
+            2704,
+            "terminal"
+          ],
+          [
+            740,
+            0,
+            "revoke, message-raised identity",
+            24,
+            [
+              9,
+              2,
+              9
+            ],
+            [
+              9,
+              2,
+              9
+            ],
+            600,
+            "terminal"
+          ],
+          [
+            740,
+            1,
+            "revoke, APLIC-raised identity",
+            24,
+            [
+              9,
+              2,
+              9
+            ],
+            [
+              9,
+              2,
+              9
+            ],
+            600,
+            "terminal"
           ]
         ]
       },
-      "expected_outcomes": "Each counter wraps exactly as the retirements of the isolated body say: the body's three branches and seven instructions bring a counter seeded 3 or 7 below the top to zero with OF set and one pending request, while the ECALL or the denied instruction, every machine-mode instruction and every instruction of a filtered mode are not counted. A wrap with OF already set raises no request, an event-word rewrite re-arms the counter, a pending request survives an OF clear and is cleared through sip, and scountovf shows the OF bits at their counter positions, masked by mcounteren from S and illegal from U. The delegated interrupt is taken at the first instruction after SIE is enabled with sepc there, the handler's instructions are counted in S, and a silent wrap takes none. Counter reads from U need both mcounteren and scounteren, reads from S need mcounteren, and hpmcounter11 traps below M. All records, trap frames and the retirement order of the bodies match one ordered trap log.",
+      "expected_outcomes": "Each counter wraps exactly as the retirements of the isolated body say: the body's three branches and seven instructions bring a counter seeded 3 or 7 below the top to zero with OF set and one pending request, while the ECALL or the denied instruction, every machine-mode instruction and every instruction of a filtered mode are not counted. A wrap with OF already set raises no request, an event-word rewrite re-arms the counter, a pending request survives an OF clear and is cleared through sip, and scountovf shows the OF bits at their counter positions, masked by mcounteren from S and illegal from U. The delegated interrupt is taken at the first instruction after SIE is enabled with sepc there, the handler's instructions are counted in S, and a silent wrap takes none. Counter reads from U need both mcounteren and scounteren, reads from S need mcounteren, and hpmcounter11 traps below M. All records, trap frames and the retirement order of the bodies match one ordered trap log. Within each timing chain every window, warm-ups included, commits in the same slots and at the same cycles counted from the first marker, so operand sets A, B and A retire alike, and the results of every window equal an independent integer model (a sign-extended 32-bit element for VMV.X.S, bitwise logic on the mask pair). With the IMSIC bit of mstateen0 clear, the claim of identity 24 by CSRRW to stopei traps with cause 2 and the instruction word in mtval, retires nothing, and leaves the destination register, the selector, the pending, enable, threshold and delivery words of the file, the counters, the event words and the overflow shadow as they were, with SEIP and the pending bit still set; with the bit restored the same CSRRW retires once and returns identity 24, SEIP deasserts and the next read of stopei returns zero. The APLIC path raises the same identity and expects the same words.",
       "negative_controls": {
         "counting": [
           "an ECALL or a denied instruction counted as retired",
@@ -3012,12 +3233,23 @@
         "reads": [
           "a counter read allowed with mcounteren or scounteren clear",
           "hpmcounter11 readable below M"
+        ],
+        "matched timing": [
+          "an event of a compared window moved one cycle later (the producer, the consumer, the trailing marker or the trap) is rejected on timing",
+          "a calibration whose second window carries the other operand set, identical operands substituted for set B, unequal public words (a marker count or the vector configuration), or a missing warm-up window is rejected as an ineligible pair before any timing is compared"
+        ],
+        "revoke": [
+          "an identity consumed by the denied claim, a changed selector, enable word, threshold or state-enable word, or a destination written by the denied access",
+          "a changed counter, event word or overflow shadow after the denied claim",
+          "a denied access that does not trap with cause 2 and its instruction word, a retired denied instruction, a claim retired twice, or a retried claim that does not return the identity"
         ]
       },
       "local_only": {},
       "remaining_gaps": [
-        "Matched-timing twin chains for Zkt and Zvkt (XOR then ADD, MUL then XOR, VADD then VXOR, VMXOR.MM, VMV.X.S then ADD with equal and different operands) are not part of this program",
-        "The IMSIC and APLIC revoke and re-enable checks are not part of this program",
+        "Only the commit slot and cycle of each instruction and of the trap are compared; allocation, issue, result broadcast, vector register write and consumption intervals are not observed in an ordinary run, and the paired clean-start runs with full visibility and a compare tool are not part of this program",
+        "The timing chains use two data pairs (zero against all ones, a low against a high one-hot) with the producer and consumer back to back; bit 0 against the sign bit, alternating complements, a seeded word table, spacing instructions, a second producer, pending vector reads, a mispredicted branch and tag reuse are not driven",
+        "Only the IMSIC bit of mstateen0 at stopei is revoked; the other state-enable bits, siselect, sireg and stopi accesses, invalid selectors and user-mode refusals are not crossed",
+        "The identity is never taken as an interrupt: delivery to S stays masked with SIE clear, so SEIP, the top identity and the claim are observed but not an external-interrupt trap, priority or threshold arbitration; the APLIC path covers one detached source of the supervisor domain in MSI mode",
         "Only counters 3 and 10 with the retired-branch and retired-instruction events are driven; counters 4 to 9, the cycle counter and other event selections are not",
         "The overflow interrupt is delivered to S after a sled; delivery from a user body, with SIE already set, or with two counters overflowing in the same cycle is not observed",
         "A counter overflow in machine mode and a counter write racing with a retirement are not observed",

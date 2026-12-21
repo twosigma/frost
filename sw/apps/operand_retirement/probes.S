@@ -152,6 +152,17 @@ site_n_csrr:
 site_n_ecall:
     ecall
 
+/* Claim the top identity of the supervisor interrupt file with CSRRW, then read the file again. */
+    .balign 16
+    .globl q7_body_topei
+q7_body_topei:
+site_e_claim:
+    csrrw a2, 0x15c, zero
+site_e_read:
+    csrr a3, 0x15c
+site_e_ecall:
+    ecall
+
 /* A sled of 16 NOPs lets the overflow request reach LCOFIP, CSRSI enables SIE, and the ADDI after
  * it retires only after the supervisor handler returns. */
     .balign 16

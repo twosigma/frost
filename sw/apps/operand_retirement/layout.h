@@ -38,8 +38,16 @@
 #define SNAP_WORDS 16
 
 extern char q7_body_wrap[], q7_body_ovf[], q7_body_clr[], q7_body_svc[], q7_body_sen[];
+extern char q7_body_topei[];
 extern char q7_svc_vec[];
 extern char op_c3[], op_c10[], op_c11[], op_ovf[];
 extern void q7_launch(word body, word mpp);
 extern volatile word q7_area[10];
+
+/* Matched-timing windows: five chains, an operand block of 16 words and an 18-word collection
+ * block. */
+extern char q7a_xa[], q7a_mx[], q7a_va[], q7a_vm[], q7a_vs[];
+extern void q7a_launch(word body, volatile word *ops, word vector);
+extern void q7a_collect(volatile word *out);
+extern volatile word q7a_ops[16], q7a_out[18];
 #endif

@@ -1446,7 +1446,7 @@ PROFILE_LIMITS = {
     "walk_epoch_cross": 450000,
     "parcel_publish_16_32": 650000,
     "rva23_dma_progress": 250000,
-    "operand_retirement": 300000,
+    "operand_retirement": 500000,
 }
 RVA23_SHARD = "RVA23 privilege properties"
 CLI_BENCHES = (

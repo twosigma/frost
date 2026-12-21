@@ -33,13 +33,13 @@ PLANS = {
     ),
     "operand_retirement": (
         7,
-        "68",
-        "Sscounterenw Sscofpmf Zicsr Zicntr Zihpm",
-        19,
-        7848,
+        ("6", "8", "10"),
+        "Sscounterenw Sscofpmf Zkt Zvkt Zicsr Zicntr Zihpm",
+        26,
+        22568,
         0,
         0,
-        300000,
+        500000,
     ),
     "parcel_publish_16_32": (
         4,
@@ -420,6 +420,22 @@ def inputs(number: int) -> list[list[Any]]:
             )
         ):
             add(710, p, op, operand, [cause], size=240)
+        # Matched-timing windows: twelve launches per chain, each ending in an environment call, and
+        # the revoke case: the overflow wrap, the denied claim (illegal instruction), the retry.
+        for c, op in enumerate(
+            (
+                "xor then add",
+                "multiply then xor",
+                "vector add then vector xor",
+                "mask xor then mask or",
+                "element move then add",
+            )
+        ):
+            launched(730, c, op, 12, [9] * 12, 16 + 8 * 28 * 12)
+        for p, op in enumerate(
+            ("revoke, message-raised identity", "revoke, APLIC-raised identity")
+        ):
+            launched(740, p, op, 24, [9, 2, 9], 16 + 8 * 73)
     return rows
 
 

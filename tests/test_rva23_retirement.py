@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Selection, counter model, ordered-log and negative-control checks for the retirement suite."""
+"""Selection, counter model, twin-chain timing, interrupt-file revoke and negative-control checks."""
 
 import struct
 import subprocess
@@ -34,10 +34,14 @@ USER_LABELS = ("site_c3", "site_c10", "site_c11", "site_ovf")
 KEYS = [f"{r.case}/{r.phase}" for r in ret.LAYOUT]
 LAUNCHED = [k for k in KEYS if not k.startswith("710/")]
 READS = [k for k in KEYS if k.startswith("710/")]
+TWINS = [k for k in KEYS if k.startswith("730/")]
+REVOKES = [k for k in KEYS if k.startswith("740/")]
+TWIN_PREFIXES = tuple(f"site_{c}_" for c in ret.CHAINS)
+ONES = ret.MASK
 
 
 class Labels(dict[str, int]):
-    """Hand out distinct word-aligned addresses: bodies below the user text, probes inside it."""
+    """Hand out distinct word-aligned addresses: bodies below the user text, probes inside it, twin windows above."""
 
     def __init__(self) -> None:
         """Place the privileged vectors and the sled; the last handler word closes the body range."""
@@ -52,14 +56,19 @@ class Labels(dict[str, int]):
             q7_body_wrap=0x80000800,
             site_s_nop=0x80000804,
             site_h9=0x80000BFC,
+            q7a_xa=0x80004000,
+            site_vs_ecall=0x80004FFC,
         )
-        self.body, self.user = 0x80000804 + 64, 0x80001010
+        self.body, self.user, self.twin = 0x80000804 + 64, 0x80001010, 0x80004004
 
     def __missing__(self, label: str) -> int:
         """Assign the next address in the matching range."""
         if label in USER_LABELS:
             self[label] = self.user
             self.user += 8
+        elif label.startswith(TWIN_PREFIXES):
+            self[label] = self.twin
+            self.twin += 4
         else:
             self[label] = self.body
             self.body += 4
@@ -176,10 +185,12 @@ def test_selection() -> None:
         wire.total_bytes(ret.LAYOUT),
         ret.WATCHDOG,
     )
-    assert (spike, htif, routes) == (0, 0, "68")
+    assert (spike, htif, routes) == (0, 0, ("6", "8", "10"))
     assert requirements.split() == [
         "Sscounterenw",
         "Sscofpmf",
+        "Zkt",
+        "Zvkt",
         "Zicsr",
         "Zicntr",
         "Zihpm",
@@ -210,7 +221,7 @@ def test_plan_causes_match_the_model() -> None:
         causes = [c for c, _ in ret.expected_traps(t)]
         assert rows[key][4] == causes, key
         assert rows[key][5] == causes, key
-    assert sum(len(ret.expected_traps(good(k))) for k in KEYS) == 61
+    assert sum(len(ret.expected_traps(good(k))) for k in KEYS) == 127
 
 
 def test_encoders() -> None:
@@ -223,6 +234,30 @@ def test_encoders() -> None:
     assert ret.lui(5, 2) == 0x000022B7 and ret.and_(12, 12, 5) == 0x00567633
     assert ret.bne(10, 0, -4) == 0xFE051EE3
     assert (ret.ECALL, ret.SRET) == (0x00000073, 0x10200073)
+    # Words as the assembler produced them for the twin windows and the revoke body.
+    assert (
+        ret.TWIN_WORDS["site_xa_p"] == 0x00E6C5B3
+        and ret.TWIN_WORDS["site_xa_c"] == 0x00F58633
+    )
+    assert (
+        ret.TWIN_WORDS["site_mx_p"] == 0x02E685B3
+        and ret.TWIN_WORDS["site_mx_c"] == 0x00F5C633
+    )
+    assert (
+        ret.TWIN_WORDS["site_va_p"] == 0x02008157
+        and ret.TWIN_WORDS["site_va_c"] == 0x2E2081D7
+    )
+    assert (
+        ret.TWIN_WORDS["site_vm_p"] == 0x6E00A157
+        and ret.TWIN_WORDS["site_vm_c"] == 0x6A20A1D7
+    )
+    assert ret.TWIN_WORDS["site_vs_p"] == 0x420025D7
+    assert ret.TWIN_WORDS["site_xa_m0"] == 0x00180813 == ret.addi(16, 16, 1)
+    assert ret.TWIN_WORDS["site_xa_m1"] == 0x001F8F93 == ret.addi(31, 31, 1)
+    assert (
+        ret.WORDS["site_e_claim"] == 0x15C01673
+        and ret.WORDS["site_e_read"] == 0x15C026F3
+    )
 
 
 def pending(h: ret.Hpm) -> bool:
@@ -310,9 +345,9 @@ def test_good_fixture(key: str) -> None:
 
 def test_model_totals() -> None:
     """The model's launch and take totals are the numbers the manifest quotes."""
-    assert ret.takes([good(k) for k in KEYS]) == 61
+    assert ret.takes([good(k) for k in KEYS]) == 127
     assert ret.layout_summary() == dict(
-        records=19, rounds=31, bodies=29, raw_traps_per_boot=61
+        records=26, rounds=97, bodies=95, raw_traps_per_boot=127
     )
 
 
@@ -459,6 +494,167 @@ def test_controls_enables() -> None:
     u = ret.SNAP + 22
     assert t.words[u + 7] == 2 and t.words[u + 11] == ret.POISON
     reject(ret, t, patched(t, u + 7, 9))
+
+
+def test_twin_arithmetic_is_independent() -> None:
+    """Hand-computed results for the data pairs, written out here and not derived from the model."""
+    w = {
+        c: [launch.words for launch in ret.SIM[f"730/{i}"]]
+        for i, c in enumerate(ret.CHAINS)
+    }
+    # Windows 0..5 belong to data pair 0 (A is 2, 3 and 5, B is 4), 6..11 to data pair 1 (A 8, 9, 11).
+    assert w["xa"][2][:5] == [0, 0, 0, 0, 0] and w["xa"][4][:5] == [
+        ONES,
+        ONES - 1,
+        ONES,
+        0,
+        ONES,
+    ]
+    assert w["xa"][8][:2] == [3, 7] and w["xa"][10][:2] == [
+        0xC000000000000000,
+        0xE000000000000000,
+    ]
+    assert w["mx"][4][:2] == [1, ONES - 1] and w["mx"][8][:2] == [2, 6]
+    assert w["mx"][10][:2] == [1 << 63, (1 << 63) | (1 << 61)]
+    assert w["vs"][2][:2] == [0, 0] and w["vs"][4][:2] == [ONES, ONES - 1]
+    assert w["vs"][8][:2] == [1, 5] and w["vs"][10][:2] == [
+        0xFFFFFFFF80000000,
+        0x1FFFFFFF80000000,
+    ]
+    # v2 sits at words 17 to 20 and v3 at 21 to 24 of a vector window.
+    assert w["va"][4][17:25] == [ONES - 1] * 4 + [1] * 4
+    assert w["va"][8][17:25] == [17, 34, 68, 136, 1, 2, 4, 8]
+    assert w["vm"][4][17:25] == [ONES] * 8 and w["vm"][2][17:25] == [0] * 8
+    assert w["vm"][8][17:25] == [17, 34, 68, 136] * 2
+    # The vector configuration of each chain is recorded with the window.
+    assert [w[c][2][25:27] for c in ("va", "vm", "vs")] == [
+        [4, 0xD8],
+        [256, 0xC3],
+        [8, 0xD0],
+    ]
+    # Every compared pair is eligible by construction: B differs from A on both result paths.
+    for c, chain in enumerate(ret.CHAINS):
+        for pair in range(2):
+            a, b = ret.TWIN_DATA[chain][pair]
+            assert a != b
+            words = w[chain]
+            for lo, hi in ((0, 2), (17, 21), (21, 25)):
+                if (
+                    chain in ("xa", "mx", "vs")
+                    and lo >= 17
+                    or chain in ("va", "vm")
+                    and lo == 0
+                ):
+                    continue
+                assert words[6 * pair + 2][lo:hi] != words[6 * pair + 4][lo:hi], (
+                    chain,
+                    pair,
+                    lo,
+                )
+    assert (
+        ret.sext32(0x80000000) == 0xFFFFFFFF80000000
+        and ret.sext32(0x7FFFFFFF) == 0x7FFFFFFF
+    )
+
+
+@pytest.mark.parametrize("key", TWINS)
+def test_twin_timing_is_exact(key: str) -> None:
+    """A one-cycle delta anywhere in a compared window is a timing failure; warm-ups are not compared."""
+    t = good(key)
+    ret.check(t)
+    for window in (2, 3, 4, 5, 8, 9, 10, 11):
+        for event in range(5):
+            reject(ret, t, ret.delay(t, window, event), "timing")
+            reject(ret, t, ret.delay(t, window, event, 7), "timing")
+    for window in (0, 1, 6, 7):
+        for event in range(5):
+            ret.check(ret.delay(t, window, event))
+    # A retirement on the other commit slot is a different schedule even in the same cycle.
+    groups = ret.twin_groups(t)
+    victim = groups[4][2]
+    swapped = replace(victim, slot=1)
+    events = [swapped if e is victim else e for e in t.events]
+    reject(ret, t, clone(t, events=events), "timing")
+
+
+@pytest.mark.parametrize("key", TWINS)
+def test_twin_pair_eligibility(key: str) -> None:
+    """The three preconditions fail with their own reason, before any timing is compared."""
+
+    def reason(trial: Trial) -> str:
+        with pytest.raises(AssertionError) as info:
+            ret.check(trial)
+        return str(info.value)
+
+    t = good(key)
+    words, win = list(t.words), ret.WINW
+    # Identical operand substitution: window 4 (B) takes the words of window 3 (A).
+    same = words[: win * 4] + words[win * 3 : win * 4] + words[win * 5 :]
+    assert "both windows carry the same operands" in reason(
+        clone(t, data=ret.pack(*same))
+    )
+    # A calibration whose second window carries B.
+    calibration = words[: win * 3] + words[win * 4 : win * 5] + words[win * 4 :]
+    assert "different operands" in reason(clone(t, data=ret.pack(*calibration)))
+    # Unequal public words.
+    assert "public words differ" in reason(patched(t, win * 4 + 5, 2))
+    assert "public words differ" in reason(patched(t, win * 3 + 6, 8))
+    if key in ("730/2", "730/3", "730/4"):
+        assert "public words differ" in reason(patched(t, win * 5 + 25, 1))
+        assert "public words differ" in reason(patched(t, win * 5 + 26, 0))
+    # A missing warm control: no warm-up windows, or one window short.
+    groups = ret.twin_groups(t)
+    for gone in (0, 1, 11):
+        kept = [e for e in t.events if e not in groups[gone]]
+        assert "warm" in reason(clone(t, events=kept))
+    # A pair whose B result equals A on one path is not distinct.
+    path, span = (0, 1) if key in ("730/0", "730/1", "730/4") else (17, 4)
+    words = list(t.words)
+    words[win * 4 + path : win * 4 + path + span] = t.words[
+        win * 3 + path : win * 3 + path + span
+    ]
+    equal_result = clone(t, data=struct.pack(f"<{len(words)}Q", *words))
+    assert "not distinct" in reason(equal_result)
+
+
+@pytest.mark.parametrize("key", REVOKES)
+def test_revoke_record(key: str) -> None:
+    """The denied claim changes nothing, the retried claim returns identity 24 once, SEIP deasserts."""
+    t = good(key)
+    w = t.words
+    both, off = ret.SEIP | ret.LCOFIP, ret.OF | ret.MINH
+    # Before the revoke: identity 24 on top, one enable bit, delivery on, the overflow request pending.
+    assert w[16:24] == (0xC0, ret.TOP24, 1 << 24, 1 << 24, 0, 1, ret.STATEEN_ALL, both)
+    assert w[24:29] == (0, 0, off | 3, off | 10, 0x408)
+    # The denied claim: illegal instruction at the claim with its word in tval, rd and every file word kept.
+    assert (w[29], w[30], w[31], w[35]) == (0, ret.POISON, ret.POISON, 2)
+    assert w[37] == ret.WORDS["site_e_claim"]
+    assert w[38:46] == (
+        0xC0,
+        ret.TOP24,
+        1 << 24,
+        1 << 24,
+        0,
+        1,
+        0xD800000000000000,
+        both,
+    )
+    assert w[46:51] == w[24:29]
+    # The retried claim returns the top identity once; a second read in the body and M find it empty.
+    assert (w[51], w[52], w[53], w[57]) == (0, ret.TOP24, 0, 9)
+    assert w[60:68] == (0xC0, 0, 0, 1 << 24, 0, 1, ret.STATEEN_ALL, ret.LCOFIP)
+    assert w[68:73] == w[24:29]
+    # Raw traps: the wrap's ECALL, the illegal instruction, the ECALL that ends the retried body.
+    assert [c for c, _ in ret.expected_traps(t)] == [9, 2, 9]
+    assert [pc for _, pc in ret.expected_traps(t)][1] == t.pc["site_e_claim"]
+    ret.check(t)
+    # The denied instruction retiring, or the claim retiring twice, is rejected on its retirement list.
+    claim = Trial(t.row, b"", [], t.pc, []).addr("site_e_claim")
+    trap = next(i for i, e in enumerate(t.events) if e.cause == 2)
+    extra = Event(t.events[trap].cycle, t.events[trap].time, 0, claim, None)
+    reject(
+        ret, t, clone(t, events=t.events[:trap] + [extra] + t.events[trap:]), "retired"
+    )
 
 
 def test_slice_selector() -> None:
