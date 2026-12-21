@@ -3256,6 +3256,40 @@ A clean local toggle coverage run of the masked load with four compile jobs took
 and peaked at 8.34 GB. Job C runs `nic_pause_gmii`, D also runs
 `coherence_home_progress_full` and E runs `vec_integer_exec_v256`.
 
+`cpu_top_debug_vector` checks Debug Mode against the vector unit through
+`cpu_top` at VLEN 256. The bench plays the debug module: it holds `haltreq`
+until the hart parks, runs program-buffer words with GO and resumes through
+the `DRET` word, and every halt compares the retirement stream and `dpc` with
+the program order. `halt_and_step_during_vmem_head_shield` asserts `haltreq`
+inside the head shield of a two-page `vle32.v` (up for four to six cycles,
+whatever the DDR latency) and of a strided `vlse32.v`, whose element run keeps
+the shield up for 89 cycles with 40-cycle DDR reads. Debug Mode must never
+start with the shield up, `vstart` and the first loaded element must match, and
+`v8` to `v15` must be bit-exact after `DRET`. The same program is then
+single-stepped through the load, `vadd.vv` and `vse32.v`.
+`halt_during_fp_and_vxsat_drain` halts after `vfdiv.vv` (inexact and
+divide-by-zero lanes) and `vsadd.vv` retire, in the cycle of their `fflags` and
+`vxsat` pulses and after them. `fcsr`, `fflags` and `vxsat` read from the
+program buffer must show the flags of the retired operations and the resumed
+program must read the same values. `halt_during_active_ov_state_q` halts in
+`OV_CHK`, `OV_CAP_MV` and `OV_OUT` for `vmv.x.s` and in `OV_CHK`, `OV_RD0`,
+`OV_ST1`, `OV_ST2`, `OV_REDUCE` and `OV_OUT` for the masked `vcpop.m`. The unit
+must go idle with no late completion, `x5` and `x6` must keep their old values
+or the final result, and each result is stored once.
+`progbuf_vector_exec_and_csr_rw` reads `vl`, `vtype` and `vlenb`, round-trips
+`vstart`, `vxsat`, `vxrm` and `vcsr`, checks that only writes move `mstatus.VS`
+from Initial to Dirty, and runs `vsetvli`, `vadd.vv` and `vmv.x.s` from the
+program buffer before restoring `vtype`, `vl`, `vstart` and `x5` for the resume.
+`ndmreset_with_live_vmu_line_client_misses` resets the CPU (the AXI side stays
+live) while six sectors of a `vle64.v` wait for DDR, delivers the old replies
+during and after the reset, and checks that the new boot sees the new memory
+content at the same and at new addresses with no slot, reply or vector unit
+left busy.
+A clean standard container build and run with four compile jobs took
+213 seconds (62 seconds of simulation) and 210 seconds with
+`FROST_RANDOM_START=1`, and peaked at 9.16 GB. Job I runs this bench with a
+469-second allowance.
+
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
 strided vector loads in Debug Mode write the completed elements before a page
@@ -6669,8 +6703,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 564 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 13 in F, six in G, 41 in H and one in I. A includes `debug_conformance`,
+The nine jobs run 565 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 13 in F, six in G, 41 in H and two in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6769,15 +6803,22 @@ full coverage measurements only.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
-Unit Tests I runs `x3_wave1_combo` alone with one worker. Clean BRAM runs
-without coverage took 176.51 seconds with default initialization and 173.88
-seconds with random start, peaking at 5.61 GB of cgroup memory. Its 2,302-second
-allowance uses the measured full coverage cost of `cpu_top_vector_store_routes`
-as a floor and plans 2,902 seconds including setup and coverage uploads.
+Unit Tests I runs `x3_wave1_combo` and `cpu_top_debug_vector` with two workers.
+Under the 11.5 GB memory budget, each reserves 10.5 GB or 10.0 GB and runs
+alone. For `x3_wave1_combo`, clean BRAM runs without coverage took 176.51
+seconds with default initialization and 173.88 seconds with random start,
+peaking at 5.61 GB of cgroup memory; its 2,302-second allowance uses the
+measured full coverage cost of `cpu_top_vector_store_routes` as a floor.
+`cpu_top_debug_vector` has clean standard runs only (its peak is the sampled
+container cgroup `memory.current`, which includes page cache), so its
+469-second allowance stays provisional until a full coverage run replaces it.
+The ordinary and toggle plans each total 3,371 seconds including setup and
+coverage uploads.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `x3_wave1_combo` | 176.51 | — | 5.61 | 2,302 | 10.5 |
+| `cpu_top_debug_vector` | 212.86 | — | 9.16 | 469 | 10.0 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

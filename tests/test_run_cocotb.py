@@ -8231,6 +8231,38 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_PREFETCH=0",
         ),
     ),
+    "cpu_top_debug_vector": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_vector",
+        hdl_toplevel_module="cpu_top",
+        unit_shard="i",
+        description=(
+            "VLEN 256 Debug Mode with vector state: haltreq and single-step across a "
+            "head-shielded two-page vle32.v, vse32.v and vadd.vv, halts at pending "
+            "fflags and vxsat drains and in each off-head vmv.x.s and vcpop.m state, "
+            "program-buffer vector CSR access and vsetvli, vadd.vv and vmv.x.s, and a "
+            "CPU reset with six outstanding vle64.v line misses and late AXI replies"
+        ),
+        required_cases=(
+            "halt_and_step_during_vmem_head_shield",
+            "halt_during_fp_and_vxsat_drain",
+            "halt_during_active_ov_state_q",
+            "progbuf_vector_exec_and_csr_rw",
+            "ndmreset_with_live_vmu_line_client_misses",
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
     "cpu_top_writethrough": CocotbRunConfig(
         unit_shard="d",
         python_test_module=(
