@@ -317,6 +317,70 @@ arbitration. These are payload and transport properties. They impose no
 progress requirement on the peer. Both targets allow 300 seconds per proof
 and 720 seconds per cover.
 
+### Within-instruction vector FP reads
+
+These local targets take explicit numeric configurations. Use
+`./scripts/frost.py formal --target vec_fp_refill_identity` to run the
+on and off variants. Unprefixed tasks compile `FROST_VEC_FP_ROLLING=1`.
+Tasks prefixed with `original_` select zero. The targets retain the
+same five-read, two-write register file interface in either configuration.
+
+| Target | Induction, BMC, cover depths | Scope |
+| --- | --- | --- |
+| `vec_fp_cut` | 8, 64, 96 | Phase and current write equations, original registered transition schedule when disabled, and an eight-word FMA replay |
+| `vec_fp_roll` | 16, 160, 192 | The four BMC tasks per mode partition native half, native single, widening half and widening single. Each checks pair positions, canceled early reads, retained operands, source rows and partial tails. Each walk instantiates all four choices for the reset-sampled delay. The local proof retains arbitrary per-lane stalls. In the original schedule the four identical stream decode checks merge into one at preparation. `stall_cover` searches 64 clocks. |
+| `vec_fp_refill_identity` | 12, 80, 128 | Owner, word, route and row checks at the transfer. The two read stages use the actual register file in the bounded runs. |
+| `vec_fp_roll_lanes` | 24, 128, 160 | Real arithmetic lane readiness, latency changes, exclusion, fixed exact products and an iterative divide |
+| `vec_fp_handoff` | 24, 160, 192 | Two registered owners, early finish, transfer debt, returned exceptions and slot reuse |
+| `vec_fp_roll_unit` | 16, 160, 256 | Allocation, retired arithmetic, selected FP ports, redirects and speculative reservation removal in the vector unit |
+| `vec_fp_roll_csr` | 16, 192, 384 | CPU commit, CSR flag merge and suppression, rounding mode and pending status |
+| `vec_fp_roll_sum` | 16, 160, 256 | Accumulator feedback and original group boundary reads. `long_cover` searches 3,072 clocks for the 128-term FP16 sum and next acceptance. |
+
+The transition proofs check local invariants with recurrent reset.
+The phase, stream and refill proofs compare each 32-bit slice's word,
+position and load enable with the shared decision. This includes an
+inductive check that a missed take preserves all three banks.
+The bounded traces check additional reset-to-drain schedules. The stream
+and fixed-service models have symbolic arithmetic results and flags.
+The latter derives return dates from launches for the exercised FMA,
+conversion and sum formats. Numerical validation uses the actual lanes,
+SoftFloat and the separate Spike transcript. A cover task alone establishes
+reachability only. The connected tasks have explicit local timeouts
+separate from the measured CI memory jobs. Their cover runs save Yosys
+witnesses with VCD output disabled.
+
+The vector-unit safety tasks retain the production arithmetic modules
+and the bounded check keeps symbolic arrays. For the two unit covers,
+unspecified initial bits and the VRF read data are set to zero. Both unmasked
+widening multiply-accumulates read positive zero and write positive zero,
+so the image is self-consistent across both instructions. Redirects and
+partial flushes are symbolic. The address, issue, write and completion
+checks use the same harness in safety and reachability runs.
+
+The CPU CSR target checks retirement at the boundary of a ready ROB
+head. A symbolic allocation provides the matching instruction, class,
+tag and fault to the vector unit before the head can retire. Tags
+alternate to separate successive commits. The head can represent OP-V,
+OP-VE, a non-translation CSR or a scalar flag source. Covers permit a
+second scalar report beside a scalar head. Safety also permits that report
+beside a vector head. The input stream excludes speculative execution,
+memory operations, vector configuration changes and other serializing
+instructions. The ROB serializer and commit gates, registered commit buses,
+CSR wait and acknowledgement, vector queue, FP control and context
+reports, scalar merge and CSR file remain connected.
+
+The script replaces fetch, prediction, dispatch, scalar execution,
+memory, interrupt and trap producers, VRF data, integer and crypto
+executors, FP lanes and ordered arithmetic with free outputs. It also
+frees unrelated ROB fields, retirement holds and vector configuration.
+Safety varies memory and group hazards independently. Covers retain
+the corresponding arbitration. The first clock resets the design.
+Integer and crypto stream readiness and integer finishing require a
+prior issue on the same client since it was idle. Queue occupancy,
+ownership and CSR exclusion are checked properties. The witnesses show
+reachability under these interfaces and do not certify a complete CPU
+instruction stream or numerical FP results.
+
 ### Local reachability diagnostics
 
 Select one of the following targets explicitly, for example

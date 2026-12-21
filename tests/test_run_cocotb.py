@@ -3249,7 +3249,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "Debug Mode partial vector loads dirty mstatus.VS, mid-run haltreq/"
-            "dret resumption with vstart, and single-step over strided loads and stores"
+            "dret resumption with vstart, and single-step over strided loads, stores and an FP add"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
     ),
@@ -5039,6 +5039,60 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         for vlen in (128, 256, 512)
     },
     **{
+        key: CocotbRunConfig(
+            python_test_module=f"cocotb_tests.vector.test_vec_fp_{module}",
+            hdl_toplevel_module="vec_fp_exec",
+            description=description,
+            include_in_pytest=False,
+            verilator_extra_args=(
+                "--assert",
+                "-GVLEN=256",
+                "-GLANES=2",
+                "-GVRF_REG_DATA=1",
+                "-GPREDECODED_OVERLAP=1",
+                "-GREGISTERED_HAZARD=1",
+                *(("-DFROST_VEC_FP_TEST=1",) if inject else ()),
+            ),
+        )
+        for key, module, inject, description in (
+            (
+                "vec_fp_random",
+                "rolling",
+                False,
+                "Registered vector FP mixed trains, SoftFloat results, owner flags and issue calendars",
+            ),
+            (
+                "vec_fp_roll_stall",
+                "roll_stall",
+                True,
+                "Vector FP lane backpressure, held swaps and two-pair cancellation",
+            ),
+            (
+                "vec_fp_refill_identity",
+                "refill_identity",
+                True,
+                "Vector FP current response identity, forced rereads and ordered sum boundaries",
+            ),
+        )
+    },
+    "vec_fp_transcript_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="vec_fp_transcript",
+        nic_mac_clocks=False,
+        description="Full FP register and fcsr transcript with serialized and uninterrupted operations",
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
+        extra_env=(("COCOTB_MAX_CYCLES", "12000000"),),
+        include_in_pytest=False,
+    ),
+    "vec_fp_roll_unit": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_fp_roll_unit",
+        hdl_toplevel_module="vec_unit",
+        description="Committed vector FP masks, younger redirects, mixed issue and delayed loads at VLEN 256",
+        include_in_pytest=False,
+        verilator_extra_args=("--assert", "-GVLEN=256"),
+    ),
+    **{
         f"vec_fp_exec_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
@@ -5055,7 +5109,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
             description=(
-                f"FP parallel beats, sum register crossings and restart with VRF_REG_DATA=1 at VLEN {vlen}"
+                f"FP parallel beats, group snapshots, sum register crossings and restart "
+                f"with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
@@ -11142,12 +11197,33 @@ class CocotbRunner:
         return tuple(f"-G{name}={value}" for name, value in drawn.items())
 
     def _raw_arguments(self) -> str:
-        return " ".join(
+        arguments = " ".join(
             (
                 *self.verilator_extra_args,
                 os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),
             )
         ).strip()
+        # Validate the original spellings before Verilator expands a bare
+        # definition or applies last-definition-wins semantics.
+        name = "FROST_VEC_FP_ROLLING"
+        values = [os.environ[name]] if name in os.environ else []
+        for arg in arguments.split():
+            for define in (
+                arg[8:].split("+")
+                if arg.startswith("+define+")
+                else [arg.removeprefix("-D")]
+            ):
+                key, _, value = define.partition("=")
+                if key == name:
+                    values.append(value)
+        if values:
+            if len(set(values)) != 1 or values[0] not in ("0", "1"):
+                raise ValueError(
+                    f"{name} requires one consistent explicit 0 or 1, got {values}"
+                )
+            if name in os.environ and len(values) == 1:
+                return f"{arguments} -D{name}={values[0]}".strip()
+        return arguments
 
     @cached_property
     def _ddr_profile(self) -> ddr_timing.Profile:

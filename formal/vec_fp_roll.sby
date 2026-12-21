@@ -1,0 +1,96 @@
+[tasks]
+prove rolling prove_mode rolling_local
+bmc rolling bmc_mode rolling_walk rolling_shape0
+single_bmc rolling bmc_mode rolling_walk rolling_shape1
+wide_half_bmc rolling bmc_mode rolling_walk rolling_shape2
+wide_single_bmc rolling bmc_mode rolling_walk rolling_shape3
+cover rolling cover_mode rolling_trace rolling_witness
+stall_cover rolling cover_mode rolling_trace rolling_witness
+original_prove original prove_mode original_local
+original_bmc original bmc_mode original_walk original_shape0
+original_single_bmc original bmc_mode original_walk original_shape1
+original_wide_half_bmc original bmc_mode original_walk original_shape2
+original_wide_single_bmc original bmc_mode original_walk original_shape3
+original_cover original cover_mode original_trace original_witness
+
+[options]
+prove_mode: mode prove
+bmc_mode: mode bmc
+cover_mode: mode cover
+prove: depth 16
+bmc: depth 160
+single_bmc: depth 160
+wide_half_bmc: depth 160
+wide_single_bmc: depth 160
+cover: depth 192
+stall_cover: depth 64
+original_prove: depth 16
+original_bmc: depth 160
+original_single_bmc: depth 160
+original_wide_half_bmc: depth 160
+original_wide_single_bmc: depth 160
+original_cover: depth 192
+timeout 600
+bmc_mode: timeout 3600
+cover: timeout 3600
+original_cover: timeout 3600
+
+[engines]
+bmc_mode: smtbmc --nopresat boolector
+prove_mode: smtbmc boolector
+cover_mode: smtbmc boolector
+
+[script]
+rolling_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_witness: read_slang --single-unit --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_shape0: read_slang --single-unit -GSHAPE=0 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_shape1: read_slang --single-unit -GSHAPE=1 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_shape2: read_slang --single-unit -GSHAPE=2 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_shape3: read_slang --single-unit -GSHAPE=3 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_witness: read_slang --single-unit --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_shape0: read_slang --single-unit -GSHAPE=0 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_shape1: read_slang --single-unit -GSHAPE=1 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_shape2: read_slang --single-unit -GSHAPE=2 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_shape3: read_slang --single-unit -GSHAPE=3 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+bmc_mode: hierarchy -top vec_fp_roll_walk_formal
+prove_mode: hierarchy -top vec_fp_roll_formal
+cover_mode: hierarchy -top vec_fp_roll_formal
+script free_undefined.ys
+bmc_mode: prep -top vec_fp_roll_walk_formal -flatten
+prove_mode: prep -top vec_fp_roll_formal -flatten
+cover_mode: prep -top vec_fp_roll_formal -flatten
+original_local: select -assert-count 17 t:$check r:FLAVOR=assert %i
+original_local: select -assert-count 0 t:$check r:FLAVOR=cover %i
+original_local: select -assert-count 0 t:$check r:FLAVOR=assume %i
+rolling_local: select -assert-count 18 t:$check r:FLAVOR=assert %i
+rolling_local: select -assert-count 0 t:$check r:FLAVOR=cover %i
+rolling_local: select -assert-count 0 t:$check r:FLAVOR=assume %i
+original_trace: select -assert-count 34 t:$check r:FLAVOR=assert %i
+# The four p_issue checks are identical in the original schedule.
+original_walk: select -assert-count 133 t:$check r:FLAVOR=assert %i
+original_trace: select -assert-count 5 t:$check r:FLAVOR=cover %i
+original_walk: select -assert-count 20 t:$check r:FLAVOR=cover %i
+original_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
+original_walk: select -assert-count 0 t:$check r:FLAVOR=assume %i
+rolling_trace: select -assert-count 34 t:$check r:FLAVOR=assert %i
+rolling_walk: select -assert-count 136 t:$check r:FLAVOR=assert %i
+rolling_trace: select -assert-count 8 t:$check r:FLAVOR=cover %i
+rolling_walk: select -assert-count 32 t:$check r:FLAVOR=cover %i
+rolling_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
+rolling_walk: select -assert-count 0 t:$check r:FLAVOR=assume %i
+
+bmc_mode: memory_map -keepdc
+bmc_mode: opt -fast -keepdc
+
+cover_mode: memory_map -keepdc
+cover_mode: opt -fast -keepdc
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+vec_fp_service_formal.sv
+vec_fp_roll_formal.sv
+free_undefined.ys

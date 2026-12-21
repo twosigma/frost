@@ -19,9 +19,10 @@ raise it to eight.
 
 Align beats to their element count. An unaligned `vstart` suppresses the earlier
 slots in the first beat; `vl` and the saved mask suppress the remaining inactive
-slots. A beat cannot cross an operand register boundary. All source registers
-are captured before a destination write, preserving supported same-register,
-widening-high-part and narrowing-low-part aliases.
+slots. A beat cannot cross an operand register boundary. The executor captures
+each needed source word before a destination write can overwrite its input
+bytes. This preserves supported same-register, widening-high-part and
+narrowing-low-part aliases.
 
 Launch the active slots together when their lanes and the destination-tag FIFO
 can accept them. All lanes see one instruction's fixed operation and widths.

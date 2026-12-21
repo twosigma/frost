@@ -19,8 +19,10 @@
 // accommodates an extra VRF output register stage in vec_engine. Unordered sum
 // reductions use the permitted ordered evaluation; inactive elements
 // contribute no exception flags.
-// Independent elements stream from register snapshots into parallel lanes. A
-// FIFO carries each beat's destination and active slots until packed writeback.
+// Independent elements stream from register snapshots into parallel lanes.
+// A rolling stream replaces one word while saving its last pair and
+// keeps the instruction mask for every group.
+// A FIFO carries each beat's destination and active slots until packed writeback.
 // Two tagged contexts retain masks and flags until their writes drain. Reductions retain sequential
 // evaluation. FP32/FP64 ordered sums use a dedicated adder, with the rounded
 // result forwarded to the next element within a captured register group.
@@ -38,6 +40,10 @@ module vec_fp_exec #(
     // i_next_*; see vec_fp_contexts.
     parameter bit REGISTERED_HAZARD = 1'b0,
     parameter int unsigned LANES = 2,
+    parameter bit FP_ROLLING = vec_pkg::FpRolling,
+    // Standalone users connect the VRF directly. An engine supplies the
+    // selected physical rows and ownership from its shared read mux.
+    parameter bit EXTERNAL_READ_MUX = 1'b0,
     localparam int unsigned Bytes = VLEN / 8,
     localparam int unsigned ByteBits = $clog2(Bytes),
     localparam int unsigned MaskBits = $clog2(VLEN)
@@ -69,6 +75,13 @@ module vec_fp_exec #(
     output logic [4:0] o_flags,
     output logic [3:0][4:0] o_raddr,
     input logic [3:0][VLEN-1:0] i_rdata,
+    input logic [3:0][4:0] i_selected_addr = '0,
+    input logic i_selected_fp = 1'b0,
+`ifdef FROST_VEC_FP_TEST
+    // Verification adapter. Only reduce ready and its matching prediction.
+    input logic [LANES-1:0] i_block_next = '0,
+    input logic [3:0] i_refill_fault = '0,
+`endif
     output logic o_we,
     output logic [4:0] o_waddr,
     output logic [VLEN-1:0] o_wdata,
@@ -97,10 +110,52 @@ module vec_fp_exec #(
     BCAST_FORMAT,
     BCAST_WRITE
   } state_e;
-  (* fsm_encoding = "one_hot" *) state_e state;
+  (* fsm_encoding = "one_hot" *)state_e state;
+  state_e state_d;
+  // Decode the next phase at the same edge as the local state. Readiness
+  // sees current owner permission, including a retiring write on this edge.
+  logic idle_port_q, bc_port_q, serial_we_q;
+  logic pre_q, pre2_q, snap_q, extract_q, issue_q;
+  logic reserve_serial;
+  // One widest register supplies 8, 4 or 2 pairs. Decode PRE from the
+  // accepted descriptor because aw and dw update on that same edge.
+  localparam bit Rolling = FP_ROLLING && VLEN == 256 && LANES == 2 && VRF_REG_DATA;
+  logic overlap_saved_q, roll_shape, roll_eligible, roll_q, roll_d;
+  logic [1:0] widest_d;
+  logic [15:0] last_element, last_group, pair_count;
+  logic [2:0] last_pair, last_pair_q, last_group_q;
+  logic [2:0] group_q, group_d, pair_q, pair_d;
+  logic [6:0] pairs_left_q;
+  logic roll_more, roll_short, roll_swap, roll_cross, roll_cancel;
+  logic request_next, advance_source, due_d;
+  logic [2:0] due_q;
+  logic [2:0][VLEN/32-1:0] slice_due_q, slice_load;
+  logic [2:0][VLEN/32-1:0][2:0] slice_word_q;
+  logic roll_due, roll_miss, force_addr_q, swapped_q, current_match;
+  logic use_b_q, rows_fit;
+  logic [3:0][4:0] selected_addr, rf_rows_q, data_rows_q;
+  logic selected_fp, rf_fp_q, data_fp_q;
+  logic [2:0][4:0] expected_q;
+  logic [2:0] expected_word_q;
+  logic [3:0] fault;
+  logic arriving_fp, veto;
+  assign selected_addr = EXTERNAL_READ_MUX ? i_selected_addr : o_raddr;
+  assign selected_fp   = !EXTERNAL_READ_MUX || i_selected_fp;
+`ifdef FROST_VEC_FP_TEST
+  assign fault = i_refill_fault;
+`else
+  assign fault = '0;
+`endif
+  typedef struct packed {
+    logic valid;
+    logic owner;
+    logic [2:0] word_idx;
+  } read_tag_t;
+  read_tag_t addr_tag_q, rf_tag_q, data_tag_q;
+
   logic [31:0] insn_q;
-  logic [1:0] sew_q;
-  logic [2:0] rm_q;
+  logic [ 1:0] sew_q;
+  logic [ 2:0] rm_q;
   logic [15:0] vl_q, idx_q, limit_q, source_idx_q;
   // SNAP resets the cursor. Decide from the incoming cursor before that edge.
   wire do_insert = idx_q == 0 && vl_q != 0;
@@ -153,6 +208,16 @@ module vec_fp_exec #(
   logic [15:0] broadcast_start, broadcast_bound, broadcast_start_next;
   logic [LANES-1:0] stream_active_q, lane_launch, lane_returns, lane_readies;
   logic [LANES-1:0] lane_readies_next, lane_ready_q;
+  logic [LANES-1:0] real_ready, real_ready_next;
+`ifdef FROST_VEC_FP_TEST
+  logic [LANES-1:0] block_q;
+  always_ff @(posedge i_clk) block_q <= i_rst ? '0 : i_block_next;
+  assign lane_readies = real_ready & ~block_q;
+  assign lane_readies_next = real_ready_next & ~i_block_next;
+`else
+  assign lane_readies = real_ready;
+  assign lane_readies_next = real_ready_next;
+`endif
   logic order_ok_q, idx_done_q, take_b_q;
   logic [LANES-1:0][63:0] stream_a_q, stream_b_q, stream_c_q;
   logic [LANES-1:0][63:0] lane_results;
@@ -191,9 +256,9 @@ module vec_fp_exec #(
   // known a cycle early. STREAM never directly follows a reset edge, where the
   // prediction can differ.
   assign lane_ready = &(lane_ready_q | ~stream_active_q);
-  assign stream_launch = state == STREAM && (|stream_active_q) && lane_ready &&
+  assign stream_launch = issue_q && (|stream_active_q) && lane_ready &&
       tag_count_q < 6'(TagDepth) && order_ok_q;
-  assign stream_step = state == STREAM && (!(|stream_active_q) || stream_launch);
+  assign stream_step = issue_q && (!(|stream_active_q) || stream_launch);
   // A launch sets return_remaining_q to lane_latency; otherwise it counts down.
   logic [4:0] remaining_next;
   assign remaining_next = return_remaining_q - 5'(return_remaining_q != 0);
@@ -294,7 +359,7 @@ module vec_fp_exec #(
   // qualification and the same candidate throughout the complete VRF read.
   assign prefetch_window = context_busy && forwardable_q[context_q] &&
       (state == SNAP || state == EXTRACT || state == STREAM || state == IDLE);
-  assign prefetch_candidate = prefetch_window && i_prepare;
+  assign prefetch_candidate = prefetch_window && i_prepare && !roll_q;
   // Decode and length qualification cross a register while the candidate's
   // VRF read is prepared. Any changed descriptor invalidates that result.
   assign query_same = query_valid_q && prefetch_insn_q == i_insn &&
@@ -362,15 +427,15 @@ module vec_fp_exec #(
   assign broadcast_after_next = broadcast_next + 16'(Bytes);
   assign broadcast_last = broadcast_last_q;
   assign broadcast_grant = broadcast_pending_q && !stream_we_q;
-  assign broadcast_enqueue = state == BCAST_FORMAT && broadcast_live_q &&
+  assign broadcast_enqueue = bc_port_q && broadcast_live_q &&
       (!broadcast_pending_q || broadcast_grant);
-  // Across an equal-width register boundary, each data port advances
-  // exactly one word. Keep the general address stage for mixed widths
-  // and for a context whose ports may already be preparing another head.
+  // Outside a rolling stream, advance equal-width data ports together.
+  // Use the general address stage for mixed widths and for a context
+  // whose ports may already be preparing another head.
   wire step_registers = LANES * 64 <= VLEN && aw == dw && bw == dw && !mask_dest &&
-      !forwardable_q[context_q];
-  assign final_stream = state == STREAM && stream_step && following_idx >= limit_q;
-  assign producer_available = state == IDLE || (broadcast_enqueue && broadcast_last);
+      !forwardable_q[context_q] && !roll_q && !force_addr_q;
+  assign final_stream = stream_step && following_idx >= limit_q;
+  assign producer_available = idle_port_q || (broadcast_enqueue && broadcast_last);
   assign o_ready = producer_available && context_ready &&
       (REGISTERED_HAZARD || !context_busy || query_same);
   // Acceptance relies on i_valid implying o_ready, including under SYNTHESIS.
@@ -384,7 +449,8 @@ module vec_fp_exec #(
       (state == BCAST_FORMAT && (!broadcast_live_q ||
                                 (broadcast_enqueue && broadcast_last)));
   assign serial_finish = !stream_q && (reduction_finish || (state == ADDRESS && idx_done_q));
-  assign reserve_write = stream_launch || broadcast_enqueue || (state == FORMAT && write_q);
+  assign reserve_serial = state == FORMAT && write_q;
+  assign reserve_write = stream_launch || broadcast_enqueue || reserve_serial;
   assign context_flags_valid = return_valid_q || serial_finish;
   assign context_flags = return_valid_q ? return_flags_q : acc_flags_q;
   vec_fp_contexts #(
@@ -567,8 +633,8 @@ module vec_fp_exec #(
       .i_a(stream_q ? stream_a_q[0] : lane_a),
       .i_b(stream_q ? stream_b_q[0] : lane_b),
       .i_c(stream_q ? stream_c_q[0] : lane_c),
-      .o_ready(lane_readies[0]),
-      .o_ready_next(lane_readies_next[0]),
+      .o_ready(real_ready[0]),
+      .o_ready_next(real_ready_next[0]),
       .o_latency(lane_latency),
       .o_valid(lane_returns[0]),
       .o_result(lane_results[0]),
@@ -594,8 +660,8 @@ module vec_fp_exec #(
         .i_a(stream_a_q[l]),
         .i_b(stream_b_q[l]),
         .i_c(stream_c_q[l]),
-        .o_ready(lane_readies[l]),
-        .o_ready_next(lane_readies_next[l]),
+        .o_ready(real_ready[l]),
+        .o_ready_next(real_ready_next[l]),
         .o_latency(),
         .o_valid(lane_returns[l]),
         .o_result(lane_results[l]),
@@ -630,55 +696,273 @@ module vec_fp_exec #(
     end
   end
 
-  assign o_idle = state == IDLE && !context_busy && !o_flags_valid;
-  assign o_we   = stream_we_q || broadcast_grant || (state == WRITE && write_q);
+  assign o_idle = idle_port_q && !context_busy && !o_flags_valid;
+  assign o_we   = stream_we_q || broadcast_grant || serial_we_q;
 
-  // Control state machine (reset-bearing flops only).
-  always_ff @(posedge i_clk) begin
-    if (i_rst) begin
-      state <= IDLE;
-    end else if (accept_instruction) begin
-      state <= prefetch_ready ? EXTRACT : PRE;
+  always_comb begin
+    state_d = state;
+    if (accept_instruction) begin
+      state_d = prefetch_ready ? EXTRACT : PRE;
     end else begin
       case (state)
         IDLE: ;
-        PRE: state <= VRF_REG_DATA ? PRE2 : SNAP;
-        PRE2: state <= SNAP;
-        SNAP: state <= broadcast_q ? BCAST_FORMAT : first_snapshot_q ? EXTRACT : ADDRESS;
+        PRE: state_d = VRF_REG_DATA ? PRE2 : SNAP;
+        PRE2: state_d = SNAP;
+        SNAP: state_d = broadcast_q ? BCAST_FORMAT : first_snapshot_q ? EXTRACT : ADDRESS;
         ADDRESS: begin
           if (idx_done_q) begin
-            state <= IDLE;
-          end else state <= READ;
+            state_d = IDLE;
+          end else state_d = READ;
         end
-        READ: state <= VRF_REG_DATA ? READ2 : CAPTURE;
-        READ2: state <= CAPTURE;
-        CAPTURE: state <= EXTRACT;
+        READ: state_d = VRF_REG_DATA ? READ2 : CAPTURE;
+        READ2: state_d = CAPTURE;
+        CAPTURE: state_d = EXTRACT;
         EXTRACT: begin
-          if (!stream_q) state <= OPERANDS;
-          else if (operands_ready) state <= STREAM;
+          if (!stream_q) state_d = OPERANDS;
+          else if (operands_ready) state_d = STREAM;
         end
-        OPERANDS: state <= stream_q ? STREAM : LAUNCH;
-        LAUNCH: state <= (scalar_move || merge_op || slide_op) ? FORMAT : WAIT_RESULT;
+        OPERANDS: state_d = stream_q ? STREAM : LAUNCH;
+        LAUNCH: state_d = (scalar_move || merge_op || slide_op) ? FORMAT : WAIT_RESULT;
         WAIT_RESULT:
         if (lane_valid && !ordered_continue) begin
-          if (reduction_more) state <= group_end ? ADDRESS : EXTRACT;
-          else state <= FORMAT;
+          if (reduction_more) state_d = group_end ? ADDRESS : EXTRACT;
+          else state_d = FORMAT;
         end
-        FORMAT: state <= WRITE;
-        WRITE: state <= reduce_op ? IDLE : ADVANCE;
-        ADVANCE: state <= ADDRESS;
+        FORMAT: state_d = WRITE;
+        WRITE: state_d = reduce_op ? IDLE : ADVANCE;
+        ADVANCE: state_d = ADDRESS;
         STREAM:
         if (stream_step) begin
-          if (final_stream) state <= IDLE;
-          else if (group_end) state <= step_registers ? READ : ADDRESS;
-          else if (!operands_ready) state <= EXTRACT;
+          if (final_stream) state_d = IDLE;
+          else if (roll_cross) state_d = STREAM;
+          else if (group_end) state_d = step_registers ? READ : ADDRESS;
+          else if (!operands_ready) state_d = EXTRACT;
         end
         BCAST_FORMAT: begin
-          if (producer_finish) state <= IDLE;
+          if (producer_finish) state_d = IDLE;
         end
-        default: state <= IDLE;
+        default: state_d = IDLE;
       endcase
     end
+  end
+
+  always_ff @(posedge i_clk) state <= i_rst ? IDLE : state_d;
+
+  if (Rolling) begin : g_phase
+    // Keep the three exit predicates separate from the local state fanout.
+    // No current readiness, retirement, or allocation decision is delayed.
+    (* dont_touch = "true" *) logic idle_q, broadcast_phase_q, serial_q;
+    assign idle_port_q = idle_q;
+    assign bc_port_q   = broadcast_phase_q;
+    assign serial_we_q = serial_q;
+    always_ff @(posedge i_clk) begin
+      idle_q <= i_rst || state_d == IDLE;
+      broadcast_phase_q <= !i_rst && state_d == BCAST_FORMAT;
+      serial_q <= !i_rst && reserve_serial;
+      pre_q <= !i_rst && state_d == PRE;
+      pre2_q <= !i_rst && state_d == PRE2;
+      snap_q <= !i_rst && state_d == SNAP;
+      extract_q <= !i_rst && state_d == EXTRACT;
+      issue_q <= !i_rst && state_d == STREAM;
+    end
+  end else begin : g_original
+    assign idle_port_q = state == IDLE;
+    assign bc_port_q = state == BCAST_FORMAT;
+    assign serial_we_q = state == WRITE && write_q;
+    assign pre_q = state == PRE;
+    assign pre2_q = state == PRE2;
+    assign snap_q = state == SNAP;
+    assign extract_q = state == EXTRACT;
+    assign issue_q = state == STREAM;
+  end
+
+  assign roll_shape = insn_q[6:0] == 7'h57 && (sew_q == 1 || sew_q == 2) &&
+      (((insn_q[14:12] == 1 || scalar_form_d) &&
+       (f6 == 0 || f6 == 6'h24 || f6 == 6'h2c || f6 == 6'h38 || f6 == 6'h3c)) ||
+       (insn_q[14:12] == 1 && sew_q == 1 && f6 == 6'h12 && vs1 == 5'd12));
+  assign widest_d = aw_d > dw_d ? aw_d : dw_d;
+  assign last_element = vl_q != 0 ? vl_q - 16'd1 : 16'd0;
+  assign pair_count = (vl_q >> 1) + 16'(vl_q[0]);
+  always_comb begin
+    case (widest_d)
+      1: begin
+        last_group = last_element >> 4;
+        last_pair  = 3'd7;
+      end
+      2: begin
+        last_group = last_element >> 3;
+        last_pair  = 3'd3;
+      end
+      default: begin
+        last_group = last_element >> 2;
+        last_pair  = 3'd1;
+      end
+    endcase
+  end
+  // Check the last used row with carry before narrowing any address.
+  assign rows_fit = 6'(vd) + 6'(last_group[2:0]) < 32 &&
+      6'(vs2) + (6'(last_group[2:0]) >> (dw_d - aw_d)) < 32 &&
+      (scalar_form_d || conversion_d ||
+       6'(vs1) + (6'(last_group[2:0]) >> (dw_d - bw_d)) < 32);
+  assign roll_eligible = Rolling && rows_fit && first_snapshot_q && overlap_saved_q && roll_shape &&
+      !forwardable_q[context_q] && forward_sources_q == 0 && last_group != 0 && last_group < 8;
+  assign roll_more = group_q < last_group_q;
+  assign roll_short = last_pair_q == 1;
+  // The final pair leaves the old snapshot on the penultimate step. A
+  // masked hole consumes a position even though it reserves no write.
+  assign roll_due = issue_q && roll_q && roll_more && pair_q == last_pair_q - 3'd1;
+  assign roll_swap = roll_due && stream_step && current_match;
+  assign roll_miss = roll_due && stream_step && !current_match;
+  assign roll_cross = roll_q && swapped_q && roll_more && pair_q == last_pair_q && stream_step;
+  assign roll_cancel = roll_due && roll_short && !stream_step;
+  assign roll_d = pre_q ? roll_eligible :
+      roll_q && !roll_cancel && !roll_miss && !final_stream && !accept_instruction;
+  assign group_d = pre_q ? '0 : group_q + 3'(roll_cross);
+  assign pair_d = pre_q || roll_cross ? '0 : pair_q + 3'(roll_q && stream_step && !final_stream);
+  // Only predecode the position. Qualify the bank enables with the step
+  // on the actual capture edge, so a stalled last pair can wait in place.
+  assign due_d = roll_d && state_d == STREAM && group_d < last_group_q &&
+      pair_d == last_pair_q - 3'd1;
+
+  // For two-pair groups request 1 at PRE2, 2 at EXTRACT and g+3 at
+  // each crossing. A missed first step discards the lookahead because
+  // the following word may overtake it. Longer groups have time to
+  // request 1 at SNAP and g+2 at each swap. Compare before truncation.
+  assign request_next = roll_q && (roll_short ?
+      (pre2_q || (extract_q && last_group_q >= 2) ||
+       (roll_cross && 4'(group_q) + 4'd3 <= 4'(last_group_q))) :
+      (snap_q || (roll_swap && 4'(group_q) + 4'd2 <= 4'(last_group_q))));
+  assign advance_source = aw == dw || addr_tag_q.word_idx[0];
+
+  // The requested word can lead the consumer by two. Derive the expected
+  // key independently from the accepted bases and the *consumer* position.
+  // The descriptor, widths and owner stay fixed until the last pair steps.
+  logic [2:0] next_word;
+  assign next_word = pre_q ? 3'd1 : group_q + 3'd2;
+  always_ff @(posedge i_clk) begin
+    if (pre_q || (roll_cross && group_d < last_group_q)) begin
+      expected_word_q <= next_word;
+      expected_q[0] <= vs2 + (5'(next_word) >> (dw_d - aw_d));
+      expected_q[1] <= vs1 + (5'(next_word) >> (dw_d - bw_d));
+      expected_q[2] <= vd + 5'(next_word);
+      use_b_q <= !scalar_form_d && !conversion_d;
+    end
+    // Mirror both registered read stages even on a repeated address.
+    rf_rows_q <= selected_addr;
+    rf_fp_q <= selected_fp;
+    data_rows_q <= rf_rows_q;
+    data_fp_q <= rf_fp_q;
+  end
+
+  // Compare the actual response on this edge, including route and owner.
+  // A previous match gives no credit. Faults affect only this consumer
+  // view of an optional response, never production routing or data.
+  read_tag_t arriving;
+  logic [2:0][4:0] arriving_rows;
+  always_comb begin
+    arriving = data_tag_q;
+    arriving_rows = data_rows_q[2:0];
+    if (fault == 1) arriving.valid = 1'b0;
+    if (fault == 2) arriving.owner = !data_tag_q.owner;
+    if (fault == 3) arriving.word_idx[0] = !data_tag_q.word_idx[0];
+    for (int r = 0; r < 3; r++) begin
+      if (fault == 4'(4 + r)) arriving_rows[r][0] = !data_rows_q[r][0];
+    end
+  end
+  assign arriving_fp = data_fp_q && fault != 7;
+  assign veto = fault == 8;
+  wire packet_match = arriving.valid && arriving.owner == context_q && arriving_fp && !veto &&
+      arriving_rows[0] == expected_q[0] && (!use_b_q || arriving_rows[1] == expected_q[1]) &&
+      arriving_rows[2] == expected_q[2];
+  assign current_match = packet_match && arriving.word_idx == expected_word_q;
+
+  // Once a response is lost the physical address may already lead by a
+  // word. Suppress even the equal-width increment and rebuild from idx.
+  always_ff @(posedge i_clk) begin
+    if (!Rolling || i_rst || accept_instruction || state == ADDRESS) force_addr_q <= 1'b0;
+    else if (roll_cancel || roll_miss) force_addr_q <= 1'b1;
+    if (i_rst || !roll_d || roll_cross) swapped_q <= 1'b0;
+    else if (roll_swap) swapped_q <= 1'b1;
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (!Rolling || i_rst) begin
+      overlap_saved_q <= 1'b0;
+      roll_q <= 1'b0;
+      group_q <= '0;
+      pair_q <= '0;
+      pairs_left_q <= '0;
+      last_group_q <= '0;
+      last_pair_q <= '0;
+    end else begin
+      if (accept_instruction) overlap_saved_q <= incoming_overlap;
+      roll_q  <= roll_d;
+      group_q <= group_d;
+      pair_q  <= pair_d;
+      if (pre_q) begin
+        last_group_q <= last_group[2:0];
+        last_pair_q  <= last_pair;
+        pairs_left_q <= pair_count[6:0];
+      end else if (roll_q && stream_step) pairs_left_q <= pairs_left_q - 1'b1;
+    end
+  end
+
+  // The registered address is sampled by the VRF, then by vec_engine.
+  // Tag held addresses too. The first sample precedes PRE qualification.
+  always_ff @(posedge i_clk) begin
+    if (!Rolling || i_rst) begin
+      addr_tag_q <= '0;
+      rf_tag_q   <= '0;
+      data_tag_q <= '0;
+    end else if (accept_instruction) begin
+      addr_tag_q.valid <= incoming_stream && i_vstart == 0 && i_vl != 0 && !prefetch_ready;
+      addr_tag_q.owner <= context_id;
+      addr_tag_q.word_idx <= '0;
+      rf_tag_q.valid <= 1'b0;
+      data_tag_q.valid <= 1'b0;
+    end else if (!roll_d) begin
+      addr_tag_q.valid <= 1'b0;
+      rf_tag_q.valid   <= 1'b0;
+      data_tag_q.valid <= 1'b0;
+    end else begin
+      if (request_next) addr_tag_q.word_idx <= addr_tag_q.word_idx + 3'd1;
+      rf_tag_q   <= addr_tag_q;
+      data_tag_q <= rf_tag_q;
+    end
+  end
+
+  wire capture = (snap_q && first_snapshot_q) || state == CAPTURE ||
+      (state == IDLE && prepare_forward_q);
+  if (Rolling) begin : g_snapshot
+    for (genvar r = 0; r < 3; r++) begin : g_bank
+      assign due_q[r] = slice_due_q[r][0];
+      for (genvar b = 0; b < VLEN / 32; b++) begin : g_slice
+        // Resolve the word check alongside the physical route and rows.
+        // Each copy drives just one 32-bit snapshot enable.
+        (* keep = "true", dont_touch = "true" *) logic due_local_q;
+        (* keep = "true", dont_touch = "true" *) logic [2:0] word_local_q;
+        (* keep = "true" *) always_ff @(posedge i_clk) begin
+          if (i_rst) due_local_q <= 1'b0;
+          else due_local_q <= due_d;
+          if (pre_q || (roll_cross && group_d < last_group_q)) word_local_q <= next_word;
+        end
+        (* max_fanout = 32 *) wire load;
+        assign load = capture || (due_local_q && stream_step && packet_match &&
+            arriving.word_idx == word_local_q);
+        assign slice_due_q[r][b] = due_local_q;
+        assign slice_word_q[r][b] = word_local_q;
+        assign slice_load[r][b] = load;
+        always_ff @(posedge i_clk) begin
+          if (load) regs_q[r][32*b+:32] <= i_rdata[r][32*b+:32];
+        end
+      end
+    end
+  end else begin : g_plain_snapshot
+    assign due_q = '0;
+    assign slice_due_q = '0;
+    assign slice_word_q = '0;
+    assign slice_load = {3 * (VLEN / 32) {capture}};
+    always_ff @(posedge i_clk) if (capture) regs_q <= i_rdata[2:0];
   end
 
   // Each accepted beat owns one destination and a mask until its results return.
@@ -843,10 +1127,7 @@ module vec_fp_exec #(
           default: broadcast_pattern_q <= scalar_element_q;
         endcase
         mask_q <= i_rdata[3];
-        if (first_snapshot_q) begin
-          regs_q <= i_rdata[2:0];
-          source_idx_q <= '0;
-        end
+        if (first_snapshot_q) source_idx_q <= '0;
         if (scalar_move) begin
           limit_q <= do_insert ? 16'd1 : 16'd0;
           idx_q   <= 0;
@@ -859,7 +1140,6 @@ module vec_fp_exec #(
         raddr_q[2]   <= mask_dest ? vd : (vd + 5'(dbyte >> ByteBits));
         raddr_q[3]   <= 5'd0;
       end
-      CAPTURE: regs_q <= i_rdata[2:0];
       EXTRACT: begin
         a_q <= cut(64'(regs_q[0] >> (8 * int'(abyte[ByteBits-1:0]))), aw);
         b_q <= scalar_form ? scalar_element_q : cut(
@@ -943,7 +1223,15 @@ module vec_fp_exec #(
       end
       default: ;
     endcase
-    if (prefetch_candidate) begin
+    // Address parity belongs to the leading request. Widening consumes
+    // both halves of a narrow register before that port advances.
+    if (request_next) begin
+      if (advance_source) begin
+        raddr_q[0] <= raddr_q[0] + 5'd1;
+        if (!scalar_form && !conversion) raddr_q[1] <= raddr_q[1] + 5'd1;
+      end
+      raddr_q[2] <= raddr_q[2] + 5'd1;
+    end else if (prefetch_candidate) begin
       raddr_q[0] <= i_insn[24:20];
       raddr_q[1] <= i_insn[19:15];
       raddr_q[2] <= i_insn[11:7];
@@ -978,7 +1266,6 @@ module vec_fp_exec #(
     // without waiting for admission. A normal admission replaces these values
     // in PRE/SNAP; a prepared one uses them in EXTRACT.
     if (state == IDLE && prepare_forward_q) begin
-      regs_q <= i_rdata[2:0];
       mask_q <= '1;
       source_idx_q <= '0;
       scalar_form <= prefetch_insn_q[14:12] == 5;
@@ -1010,8 +1297,10 @@ module vec_fp_exec #(
 
 `ifndef SYNTHESIS
   initial assert (LANES == 1 || LANES == 2);
+  logic sim_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
   always_ff @(posedge i_clk) begin
-    if (!i_rst) begin
+    if (sim_reset_seen_q && !i_rst) begin
       assert (!(i_valid && !o_ready));
       if (PREDECODED_OVERLAP && i_valid) assert (i_overlap == vec_pkg::vector_fp_overlap(i_insn));
       if (!REGISTERED_HAZARD && accept_instruction && context_busy) begin
@@ -1022,6 +1311,7 @@ module vec_fp_exec #(
       end
       if (REGISTERED_HAZARD && prefetch_candidate && prefetch_age_q != 0) begin
         assert (query_same);
+        assert ($stable({i_scalar, i_frm, i_overlap}));
       end
       if (REGISTERED_HAZARD && fast_accept) begin
         assert (prepare_same);
@@ -1050,12 +1340,78 @@ module vec_fp_exec #(
   end
   // The registered verdicts equal the decisions they replace, from the first
   // reset (registers start arbitrary in random-start simulation).
-  logic sim_reset_seen_q = 1'b0;
-  always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
       if (|lane_launch && lane_kind_q == 0 && (aw != dw || bw != dw))
         assert (dw == sew_q + 2'd1 && dw >= 2 && bw == sew_q && (aw == sew_q || aw == dw));
+      if ($past(i_rst)) begin
+        assert (!roll_q && !swapped_q && !force_addr_q && !context_busy && !o_we);
+        assert (!addr_tag_q.valid && !rf_tag_q.valid && !data_tag_q.valid);
+        assert (!o_flags_valid && !context_done && !stream_result);
+      end
+      assert (idle_port_q == (state == IDLE));
+      assert (bc_port_q == (state == BCAST_FORMAT));
+      assert (serial_we_q == (state == WRITE && write_q));
+      assert (pre_q == (state == PRE) && pre2_q == (state == PRE2));
+      assert (snap_q == (state == SNAP) && extract_q == (state == EXTRACT));
+      assert (issue_q == (state == STREAM));
+      if (roll_q) begin
+        if ($past(roll_q)) begin
+          assert ($stable({insn_q, context_q, sew_q, scalar_q, vl_q, aw, bw, dw, rm_q}));
+        end
+        assert (Rolling && first_snapshot_q && overlap_saved_q && roll_shape);
+        assert (!forwardable_q[context_q] && forward_sources_q == 0 && !prefetch_candidate);
+        assert (addr_tag_q.valid && addr_tag_q.owner == context_q);
+        assert (addr_tag_q.word_idx <= last_group_q && o_raddr[3] == 0);
+        assert (o_raddr[0] == vs2 + (5'(addr_tag_q.word_idx) >> (dw - aw)));
+        if (!scalar_form && !conversion)
+          assert (o_raddr[1] == vs1 + (5'(addr_tag_q.word_idx) >> (dw - bw)));
+        assert (o_raddr[2] == vd + 5'(addr_tag_q.word_idx));
+        assert (selected_fp && selected_addr == o_raddr);
+        if (request_next) assert (addr_tag_q.word_idx < last_group_q);
+        if (roll_due && stream_step && fault == 0) assert (current_match);
+        if (snap_q || roll_swap) begin
+          assert (data_fp_q);
+          assert (data_tag_q.valid && data_tag_q.owner == context_q);
+          assert (data_tag_q.word_idx == (snap_q ? 3'd0 : group_q + 3'd1));
+          assert (data_rows_q[0] == vs2 + (5'(data_tag_q.word_idx) >> (dw - aw)));
+          if (!scalar_form && !conversion)
+            assert (data_rows_q[1] == vs1 + (5'(data_tag_q.word_idx) >> (dw - bw)));
+          assert (data_rows_q[2] == vd + 5'(data_tag_q.word_idx));
+          assert (data_rows_q[3] == 0);
+        end
+        if (issue_q) begin
+          assert (group_q <= last_group_q && pair_q <= last_pair_q);
+          assert (idx_q == ((16'(group_q) << (5 - int'(group_width))) + 16'(pair_q) * 2));
+          assert (16'(pairs_left_q) == ((vl_q - idx_q + 16'd1) >> 1));
+          if (roll_more) begin
+            assert (swapped_q == (pair_q == last_pair_q));
+            assert (expected_word_q == group_q + 3'd1);
+          end
+          assert (roll_cross == (group_end && stream_step && !final_stream));
+        end
+      end
+      assert (due_q == {3{roll_due}});
+      assert (slice_due_q == {3 * (VLEN / 32) {roll_due}});
+      if (roll_q) assert (slice_word_q == {3 * (VLEN / 32) {expected_word_q}});
+      assert (slice_load == {3 * (VLEN / 32) {capture || roll_swap}});
+      assert ((due_q & {3{stream_step && current_match}}) == {3{roll_swap}});
+      if (Rolling && state == SNAP) assert (data_fp_q && data_rows_q[3] == 0);
+      if (Rolling && state == CAPTURE) begin
+        assert (data_fp_q && data_rows_q == raddr_q);
+      end
+      if (ordered_sum_q && (state == WAIT_RESULT || state == LAUNCH))
+        assert (!roll_q && !request_next && !roll_swap);
+      if (force_addr_q) assert (!roll_q && !request_next && !step_registers);
+      if ($past(roll_miss && !i_rst)) assert ($stable(regs_q) && force_addr_q);
+      if ($past((roll_cancel || roll_miss) && !i_rst))
+        assert (!roll_q && !addr_tag_q.valid && !rf_tag_q.valid && !data_tag_q.valid);
+      if ($past(roll_swap && !i_rst)) assert (regs_q == $past(i_rdata[2:0]));
+      if ($past(issue_q && !stream_step && !i_rst)) begin
+        assert ($stable({idx_q, stream_active_q, stream_offsets_q, regs_q, mask_q}));
+        assert ($stable({stream_a_q, stream_b_q, stream_c_q, insn_q, rm_q, lane_rm_q}));
+        if ($past(roll_q)) assert ($stable({group_q, pair_q, pairs_left_q}));
+      end
       if (state != IDLE) assert (idx_done_q == (idx_q >= limit_q));
       if (state == READ && stream_q) begin
         assert (raddr_q[0] == vs2 + 5'(abyte_addr >> ByteBits));

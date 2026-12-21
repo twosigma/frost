@@ -122,6 +122,62 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_put_home", "prove"): 300,
     ("stimecmp_irq_window", "prove"): 60,
     ("stimecmp_irq_window", "cover"): 60,
+    ("vec_fp_roll_csr", "prove"): 3600,
+    ("vec_fp_roll_csr", "bmc"): 3600,
+    ("vec_fp_roll_csr", "cover"): 3600,
+    ("vec_fp_roll_csr", "original_prove"): 3600,
+    ("vec_fp_roll_csr", "original_bmc"): 3600,
+    ("vec_fp_roll_csr", "original_cover"): 3600,
+    ("vec_fp_roll_lanes", "prove"): 600,
+    ("vec_fp_roll_lanes", "bmc"): 600,
+    ("vec_fp_roll_lanes", "cover"): 600,
+    ("vec_fp_roll_lanes", "original_prove"): 600,
+    ("vec_fp_roll_lanes", "original_bmc"): 600,
+    ("vec_fp_roll_lanes", "original_cover"): 600,
+    ("vec_fp_roll_sum", "prove"): 600,
+    ("vec_fp_roll_sum", "bmc"): 600,
+    ("vec_fp_roll_sum", "cover"): 600,
+    ("vec_fp_roll_sum", "long_cover"): 7200,
+    ("vec_fp_roll_sum", "original_prove"): 600,
+    ("vec_fp_roll_sum", "original_bmc"): 600,
+    ("vec_fp_roll_sum", "original_cover"): 600,
+    ("vec_fp_roll_unit", "prove"): 3600,
+    ("vec_fp_roll_unit", "bmc"): 7200,
+    ("vec_fp_roll_unit", "cover"): 7200,
+    ("vec_fp_roll_unit", "original_prove"): 3600,
+    ("vec_fp_roll_unit", "original_bmc"): 7200,
+    ("vec_fp_roll_unit", "original_cover"): 7200,
+    ("vec_fp_handoff", "prove"): 600,
+    ("vec_fp_handoff", "bmc"): 600,
+    ("vec_fp_handoff", "cover"): 600,
+    ("vec_fp_handoff", "original_prove"): 600,
+    ("vec_fp_handoff", "original_bmc"): 600,
+    ("vec_fp_handoff", "original_cover"): 600,
+    ("vec_fp_roll", "prove"): 600,
+    ("vec_fp_roll", "bmc"): 3600,
+    ("vec_fp_roll", "single_bmc"): 3600,
+    ("vec_fp_roll", "wide_half_bmc"): 3600,
+    ("vec_fp_roll", "wide_single_bmc"): 3600,
+    ("vec_fp_roll", "cover"): 3600,
+    ("vec_fp_roll", "stall_cover"): 600,
+    ("vec_fp_roll", "original_prove"): 600,
+    ("vec_fp_roll", "original_bmc"): 3600,
+    ("vec_fp_roll", "original_single_bmc"): 3600,
+    ("vec_fp_roll", "original_wide_half_bmc"): 3600,
+    ("vec_fp_roll", "original_wide_single_bmc"): 3600,
+    ("vec_fp_roll", "original_cover"): 3600,
+    ("vec_fp_refill_identity", "prove"): 600,
+    ("vec_fp_refill_identity", "bmc"): 600,
+    ("vec_fp_refill_identity", "cover"): 600,
+    ("vec_fp_refill_identity", "original_prove"): 600,
+    ("vec_fp_refill_identity", "original_bmc"): 600,
+    ("vec_fp_refill_identity", "original_cover"): 600,
+    ("vec_fp_cut", "prove"): 600,
+    ("vec_fp_cut", "bmc"): 600,
+    ("vec_fp_cut", "cover"): 600,
+    ("vec_fp_cut", "original_prove"): 600,
+    ("vec_fp_cut", "original_bmc"): 600,
+    ("vec_fp_cut", "original_cover"): 600,
     ("wfi_commit_guard", "armed_prove"): 120,
     ("wfi_commit_guard", "armed_cover"): 300,
     ("wfi_commit_guard", "step_issue_prove"): 120,
@@ -1068,6 +1124,110 @@ class FormalTarget:
 # Store and cache boundaries and packet use. These checks run only with an explicit --target.
 LOCAL_FORMAL_TARGETS.extend(
     [
+        FormalTarget(
+            "vec_fp_roll_csr.sby",
+            "Vector FP completion and CSR observation ordering",
+            tasks=(
+                "prove",
+                "bmc",
+                "cover",
+                "original_prove",
+                "original_bmc",
+                "original_cover",
+            ),
+        ),
+        FormalTarget(
+            "vec_fp_roll_lanes.sby",
+            "FP lane acceptance, latency and ordered returns",
+            tasks=(
+                "prove",
+                "bmc",
+                "cover",
+                "original_prove",
+                "original_bmc",
+                "original_cover",
+            ),
+        ),
+        FormalTarget(
+            "vec_fp_roll_sum.sby",
+            "Vector FP ordered feedback and boundary refill schedule",
+            tasks=(
+                "prove",
+                "bmc",
+                "cover",
+                "long_cover",
+                "original_prove",
+                "original_bmc",
+                "original_cover",
+            ),
+        ),
+        FormalTarget(
+            "vec_fp_roll_unit.sby",
+            "Committed FP read and write ownership across redirects",
+            tasks=(
+                "prove",
+                "bmc",
+                "cover",
+                "original_prove",
+                "original_bmc",
+                "original_cover",
+            ),
+        ),
+        FormalTarget(
+            "vec_fp_handoff.sby",
+            "Two registered FP owners account for transfers, masks and flags",
+            tasks=(
+                "prove",
+                "bmc",
+                "cover",
+                "original_prove",
+                "original_bmc",
+                "original_cover",
+            ),
+        ),
+        FormalTarget(
+            "vec_fp_roll.sby",
+            "Vector FP rolling positions, narrow-source parity, stalls and cancellation",
+            tasks=(
+                "prove",
+                "bmc",
+                "single_bmc",
+                "wide_half_bmc",
+                "wide_single_bmc",
+                "cover",
+                "stall_cover",
+                "original_prove",
+                "original_bmc",
+                "original_single_bmc",
+                "original_wide_half_bmc",
+                "original_wide_single_bmc",
+                "original_cover",
+            ),
+        ),
+        FormalTarget(
+            "vec_fp_refill_identity.sby",
+            "Actual vector FP response identity and retry at the transfer deadline",
+            tasks=(
+                "prove",
+                "bmc",
+                "cover",
+                "original_prove",
+                "original_bmc",
+                "original_cover",
+            ),
+        ),
+        FormalTarget(
+            "vec_fp_cut.sby",
+            "FP phase predicates, current transfer and owner selection match the original exit equations",
+            tasks=(
+                "prove",
+                "bmc",
+                "cover",
+                "original_prove",
+                "original_bmc",
+                "original_cover",
+            ),
+        ),
         FormalTarget(
             "store_wbuf_responses.sby",
             "Delayed zero and serial pass-through responses, errors and high address aliases",
@@ -4354,7 +4514,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_stream.sby",
-        "Vector FP destination tags, write data, byte enables and flags remain owned through drain and reset with both VRF read latencies.",
+        "Vector FP phase registers agree with control state. Destination tags, write data, byte enables and flags remain owned through drain and reset with both VRF read latencies.",
         tasks=(
             "prove",
             "cover",
@@ -5067,6 +5227,16 @@ SBY_TASKS = [
     ("ram_odd_cover", "Reach 8x9 distributed RAM readback"),
     ("ram_xlen_prove", "Prove 32x64 distributed RAM readback"),
     ("ram_xlen_cover", "Reach 32x64 distributed RAM readback"),
+    ("single_bmc", "Single-precision FP group walk"),
+    ("wide_half_bmc", "Widening half-precision FP group walk"),
+    ("wide_single_bmc", "Widening single-precision FP group walk"),
+    ("original_single_bmc", "Original single-precision FP group walk"),
+    ("original_wide_half_bmc", "Original widening half-precision FP group walk"),
+    ("original_wide_single_bmc", "Original widening single-precision FP group walk"),
+    ("long_cover", "Vector FP long cover"),
+    ("original_cover", "Vector FP original cover"),
+    ("original_bmc", "Vector FP original bmc"),
+    ("original_prove", "Vector FP original prove"),
     (
         "edges_pair_bmc",
         "L1D sector installation and readback across grant timings, requests and cache geometries",
@@ -13458,6 +13628,10 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         {
             "bmc cover": ["memory_map", "opt -fast"],
         },
+    ),
+    "vec_fp_roll_unit": (
+        "Choose one power-up image for the two unmasked widening cover traces.",
+        {"cover original_cover": ["setundef -zero -init"]},
     ),
 }
 
@@ -28659,7 +28833,19 @@ def test_vector_memory_measured_allowances() -> None:
     registered = {
         (target.name, task) for target in FORMAL_TARGETS for task in target.tasks
     }
-    assert readers.keys() <= registered
+    # The measured jobs cover the scheduled suite. Local connected FP
+    # checks read the same sources and have separate explicit timeouts.
+    local = {
+        (target.name, task)
+        for target in LOCAL_FORMAL_TARGETS
+        if target.name in {"vec_fp_roll_unit", "vec_fp_roll_csr"}
+        for task in target.tasks
+    }
+    assert readers.keys() <= registered | local
+    assert not registered & local
+    for key in readers.keys() & local:
+        assert 0 < int(readers[key].options["timeout"]) <= formal_task_timeout_s(*key)
+    readers = {key: cfg for key, cfg in readers.items() if key in registered}
     measured = {
         (row["target"], row["task"]): row["seconds"] for row in measurements["tasks"]
     }

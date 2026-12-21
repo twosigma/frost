@@ -3979,7 +3979,10 @@ a sampled element again cannot reproduce the expected byte at any halt point.
 The fault-only-first cases initialize only the elements below their fault and
 compare a sentinel in the page above the mapped frame after each
 initialization. The `DEBUG_HALT` log line reports each case's uninterrupted
-run, halt latency and their margin.
+run, halt latency and their margin. An e32 m2 FP add crosses a register
+boundary on its ninth and last active element. The step checks the next PC,
+the invalid flag from that element, a preserved divide-by-zero flag and all
+16 destination words, including seven tails.
 
 The `vec_uncached_test_v128`, `vec_uncached_test_v256`, and
 `vec_uncached_test_v512` programs exercise every vector load and store form
@@ -4566,6 +4569,36 @@ It also requires failure at VLEN 128 with one wrong expected bit.
 Masked `vmfne.vv` and `vmflt.vv` write into their own predicate `v0` with a
 partial final mask byte. The cases check active quiet NaNs, disabled signaling
 NaNs, unchanged masked bits and FROST's preservation of neighbouring tail bits.
+
+Four explicit cocotb selectors check within-instruction FP read-ahead at
+VLEN 256. Run each once with `FROST_VEC_FP_ROLLING=0` and again with
+`FROST_VEC_FP_ROLLING=1`. The default is zero. The runner rejects empty,
+bare, conflicting and nonnumeric settings before invoking Verilator.
+
+* `vec_fp_random` checks SoftFloat results, write strobes, return ownership,
+  mask and tail preservation, launch dates and completion flags. It sweeps
+  fractional and whole groups, boundary lengths, alternating empty pairs,
+  first- and last-active masks and restarts at the execution interface.
+* `vec_fp_roll_stall` reduces lane readiness with its matching prediction
+  and checks cancellation and retention of the last pair.
+* `vec_fp_refill_identity` perturbs a response only at consumption and
+  checks the veto, fresh read, ordered sum and dependent reduction.
+* `vec_fp_roll_unit` uses the committed vector queue and physical VRF to
+  check complete register masks, final writes and flags across redirects.
+  Four more seeds each retire 1,024 mixed FP operations and 128 delayed
+  loads. The checker follows issue order, source values, per-element
+  results, flags, byte writes, pending status and queue drain.
+
+For a CPU and Spike comparison, `vec_fp_transcript_v256` runs
+`sw/apps/vec_fp_transcript` at VLEN 256. It records complete destination
+groups, `fcsr` and `vstart` after each masked operation. The second pass
+seeds DZ and runs the same three instructions without barriers. The
+Spike test in `test_vector_reference.py` checks both passes.
+
+The standalone stall and response controls are compiled only for the
+test adapter. For example, run
+`FROST_VEC_FP_ROLLING=1 ./scripts/frost.py cocotb vec_fp_refill_identity`.
+
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag

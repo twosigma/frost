@@ -54,6 +54,13 @@ LOCAL_GROUPS = {
     "Hardware timer soak requires at least 589,824 x 8,192 clocks per boot": [
         "tick_torture"
     ],
+    "Two explicit vector FP schedule configurations and injected lane/read faults": [
+        "vec_fp_random",
+        "vec_fp_roll_stall",
+        "vec_fp_refill_identity",
+        "vec_fp_roll_unit",
+        "vec_fp_transcript_v256",
+    ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
         "platform_fetch_tier_span",
