@@ -736,6 +736,14 @@ them directly, along with the count the flag is derived from. None of them may
 show a drain in progress from the cycle the vector unit commits to the store
 until its descriptor is admitted, and the drain must finish before that commit.
 
+`./scripts/frost.py cocotb x3_wave1_combo` runs three cases at VLEN 256
+with coherent cached memory and 64-byte L2 lines. The first checks the
+data in every vector lane across a page boundary, then exercises prefetch
+aging and rearming. The second streams up to the last DDR line and checks
+accepted AXI reads and responses. The third checks that coherent DMA,
+scalar doubleword and byte stores, and cache block maintenance preserve the
+expected data while L2 prefetch and L1D write overlap are active.
+
 | Peripheral test | What it checks |
 | --- | --- |
 | `uart_echo` | Interactive echo, then fresh boots for a valid 8N1 byte and a 10.25-bit low. The bench checks the synchronized start and stop samples, one FIFO transfer, LSR, IIR, RBR and one APLIC source 1 interrupt per trial. The valid frame delivers `0xa5` with no errors. The break delivers one zero with FE and BI and no extra byte on release. |
@@ -6215,7 +6223,7 @@ initramfs validation logic with fixtures.
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
-| Cocotb unit benches (eight jobs with up to 3 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_h` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
+| Cocotb unit benches (nine jobs with up to 3 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_i` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR both include CMO's Zicboz `cbo.zero`. Zifencei, b15, Sv39 and FLI.H run in DDR. F and D share three BRAM shards. Manual `arch_ddr` adds [three DDR shards](#test_arch_compliancepy) for all 26 long or BRAM-overflowing F/D files. Only I B C in BRAM collects coverage. |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
@@ -6286,7 +6294,7 @@ locally. The native runner checks its source, configuration and executable
 digest before running the selected programs.
 
 The generated vector shards share a DDR seed and use a cold reset.
-The whole-SoC cocotb shards and Unit Tests A through H randomize power-up
+The whole-SoC cocotb shards and Unit Tests A through I randomize power-up
 state and, where applicable, DDR model timing. The workflow sets
 `FROST_DDR_MODEL_SEED` and `FROST_RANDOM_START_SEED` from the run ID, the
 job, and its matrix index. The ordinary Cocotb jobs use the memory tier and
@@ -6302,7 +6310,7 @@ job's `FROST_VERILATOR_THREADS`, `FROST_COVERAGE`, and
 checks run in the pull-request and merge jobs. Each program runs
 once per configured reset sequence; random power-up adds no simulation runs.
 
-Unit Tests A through H use one power-up seed per shard with the startup
+Unit Tests A through I use one power-up seed per shard with the startup
 sweep disabled. For example, to replay a Unit Tests A run, set both seeds
 to `<run-id>-test-verilator-bram-Unit Tests A` and set
 `FROST_VERILATOR_THREADS`, `FROST_COVERAGE`, and `FROST_COVERAGE_TOGGLE` to
@@ -6332,7 +6340,7 @@ SRAM macros in BRAM and C library and RTOS, DMA NIC and coherence, Interrupts,
 Memory link stage (other programs) and Privilege and MMU in DDR; four Physical address aperture jobs
 (1 GiB / Bare access, 1 GiB / Unit boundaries, 128 GiB / DMA, 128 GiB / NIC);
 riscv-tests (all suites / bram / p); riscv-torture (ddr / paged); TestRIG
-shards 1, 2 and 4; and all eight unit-bench jobs. Debug and UART collects
+shards 1, 2 and 4; and all nine unit-bench jobs. Debug and UART collects
 `irq_take_hold_test` in BRAM. Interrupts collects it in DDR. Coverage can
 substantially increase build and simulation time, so the other jobs build
 without it. The `coverage` field of a matrix entry sets `FROST_COVERAGE` and
@@ -6502,7 +6510,7 @@ The separate CSR-ordering toggle job retains its 2,400-second estimate and
 1,346 seconds for its build and setup; ordinary runs do not measure toggle
 execution.
 
-Formal jobs have a 360-minute cap. In regular CI the eight cocotb unit jobs
+Formal jobs have a 360-minute cap. In regular CI the nine cocotb unit jobs
 select 360 minutes explicitly. Jobs without a configured timeout, including
 the physical-address, riscv-tests, torture, Lint and Fast Python jobs,
 inherit the 360-minute default.
@@ -6530,7 +6538,7 @@ The pytest markers:
 | --- | --- |
 | `cocotb` | Simulation targets |
 | `cocotb_unit` | Unit benches |
-| `cocotb_unit_a` .. `cocotb_unit_h` | The unit benches of CI's eight unit-test jobs (A through H) |
+| `cocotb_unit_a` .. `cocotb_unit_i` | The unit benches of CI's nine unit-test jobs (A through I) |
 | `cocotb_real_program` | Application tests |
 | `coremark_pro` | CoreMark-PRO workloads |
 | `synthesis` | Yosys checks |
@@ -6582,7 +6590,7 @@ The job uploads the XML, cycle-count logs and slot reports. Compare the
 
 ### Unit-bench shard budgets
 
-Unit Tests A through H each run once on the BRAM axis with line, branch,
+Unit Tests A through I each run once on the BRAM axis with line, branch,
 cover-point and toggle coverage in regular CI and manual toggle runs.
 Regular CI gives each unit job 360 minutes. Manual toggle runs calculate a
 timeout for each unit job with `toggle_job_minutes` and cap it at 360
@@ -6625,8 +6633,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The eight jobs run 562 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 12 in F, six in G and 41 in H. A includes `debug_conformance`,
+The nine jobs run 563 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 12 in F, six in G, 41 in H and one in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6718,6 +6726,16 @@ full coverage measurements only.
 | `sdp_dist_ram_init` | 11.97 | 14.49 | 0.64 | 32 | 1.6 |
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
+
+Unit Tests I runs `x3_wave1_combo` alone with one worker. Clean BRAM runs
+without coverage took 176.51 seconds with default initialization and 173.88
+seconds with random start, peaking at 5.61 GB of cgroup memory. Its 2,302-second
+allowance uses the measured full coverage cost of `cpu_top_vector_store_routes`
+as a floor and plans 2,902 seconds including setup and coverage uploads.
+
+| Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `x3_wave1_combo` | 176.51 | — | 5.61 | 2,302 | 10.5 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
@@ -6990,7 +7008,7 @@ first by measured or estimated hosted duration.
 `tests/fixtures/ci_hosted_job_seconds.json` records successful hosted Cocotb
 durations, using the rounded-up median when several runs are sampled.
 The three BRAM fetch jobs, BRAM Vector programs, Vector strings and Unit
-Tests F, G and H use projected durations until measured separately.
+Tests F, G, H and I use projected durations until measured separately.
 Formal jobs use the cold task plan including setup, rounded up to whole seconds.
 A job with the same selection and worker count as the reference matrix uses
 the larger of that value and its reference duration. The `estimated` entries

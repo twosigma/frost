@@ -494,6 +494,11 @@
       ],
       "projection_note": "The l0_cached_store_vector allowance uses the standard run and coverage estimate in ci_unit_budgets.json#/local_measurements/24."
     },
+    "Unit Tests I": {
+      "observed_seconds": 2902,
+      "coverage_measurements": "ci_unit_budgets.json#/local_measurements/25",
+      "projection_note": "The x3_wave1_combo allowance uses the cpu_top_vector_store_routes coverage floor and clean runs recorded in ci_unit_budgets.json#/local_measurements/25."
+    },
     "Real Programs (Vector programs, CSR ordering)": {
       "observed_seconds": 0,
       "projection_note": "No complete toggle measurement yet; retain the existing 2400-second case estimate and reserve a separate simulator build. Ordinary measurements do not calibrate toggle execution.",

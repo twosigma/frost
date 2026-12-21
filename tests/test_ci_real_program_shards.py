@@ -944,6 +944,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests F",
         "Unit Tests G",
         "Unit Tests H",
+        "Unit Tests I",
     ]
     assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
     assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
@@ -1049,6 +1050,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests F",
         "Unit Tests G",
         "Unit Tests H",
+        "Unit Tests I",
     }
     for job in jobs:
         cases = [name for name, matches in selected.items() if matches == [job["name"]]]
