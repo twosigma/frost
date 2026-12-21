@@ -61,6 +61,8 @@ module frost_rvfi_platform #(
     parameter int unsigned L2_PREFETCH = 1,
     parameter int unsigned L2_PREFETCH_DISTANCE = 8,
     parameter int unsigned L2_PREFETCH_INFLIGHT = 4,
+    parameter int unsigned L2_VECTOR_PREFETCH_INFLIGHT = 6,
+    parameter bit L2_VECTOR_CROSS_PAGE = 1'b1,
     // L2 line size: 64 bytes, as on the X3, or 32, the L1s' line size, which
     // leaves out the line-size adapter. Every DDR AXI transfer carries one L2
     // line in a single beat.
