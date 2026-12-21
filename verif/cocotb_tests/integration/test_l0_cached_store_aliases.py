@@ -33,8 +33,11 @@ way the same sector can change:
   behind a mispredicted branch, with a DMA line invalidate and the flush
   landing together. The wrong path never retires and the correct path reads
   the DMA data.
+* l0_store_drain_during_cut_hold: a DMA write cuts the sector as a plain
+  cached store drains. The drain must clear its warm L0 dword and leave
+  both writers' bytes visible to the hart and to coherent DMA.
 
-All three build on the Machine and Race benches of the other L0 cached-store
+All four build on the Machine and Race benches of the other L0 cached-store
 tests (VLEN 256, so the vector store case uses the same configuration as
 l0_cached_store_vector).
 """
@@ -332,6 +335,12 @@ async def run(dut: Any, prog: Prog, assists: int = 1) -> Gate:
     if prog.translated:
         page_tables(s.memory)
     await s.start(prog.body)
+    await check_results(s, prog, assists)
+    return s
+
+
+async def check_results(s: Gate, prog: Prog, assists: int) -> None:
+    """Check the retired loads and the complete sector through coherent DMA."""
     await s.finish(20000)
     s.watch = None
     for pc, rd, want in prog.expect:
@@ -344,7 +353,6 @@ async def run(dut: Any, prog: Prog, assists: int = 1) -> Gate:
         assert s.result(prog.warm + 4 * d, 20 + d) == dword(OLD, d)
     assert await s.readback(SECTOR, 32) == bytes(prog.model)
     assert s.events["assist_take"] == assists, dict(s.events)
-    return s
 
 
 # The plain cached store that updates warm L0 dword 0: (name, offset, size log2).
@@ -739,11 +747,8 @@ async def speculative_l0_hit_probe_inval_branch_flush(dut: Any) -> None:
     assert total["look_flush_then_inval"] >= 1, dict(total)
     assert not total["same_cycle_triple"] and not total["look_inval"], dict(total)
 
-    # The same kind of DMA write against a plain store that drains behind two
-    # older cold-line stores, so its router beat can fall inside the cut hold
-    # that the write's line invalidate raises. The beat must clear its L0
-    # dword instead of updating it, or a load after the flag reads stale L0
-    # bytes (the race bench checks every load and the final sector).
+    # Race DMA against a store queued behind two older cold-line stores.
+    # The L1D store record can overlap a cut after the router beat has passed.
     queued: Counter[str] = Counter()
     for variant in ("partial_hit_queued", "full_alloc_queued"):
         for overlap, delay in schedule(variant):
@@ -751,3 +756,96 @@ async def speculative_l0_hit_probe_inval_branch_flush(dut: Any) -> None:
             queued.update(events)
     dut._log.info("queued store against DMA: %s", dict(queued))
     assert queued["line_invalidate"] and queued["store_update_launch"], dict(queued)
+
+
+@cocotb.test()
+async def l0_store_drain_during_cut_hold(dut: Any) -> None:
+    """Drain a plain cached store to a warm dword during a DMA cut of its sector.
+
+    A device read holds up store retirement. Start DMA just after returning
+    that read, while the store can enter the write buffer ahead of the probe.
+    The second device read follows the store fence and feeds the reload
+    address so the hart cannot read the sector early. DMA writes the byte
+    just past the store, giving one exact result for both writers.
+    """
+    total: Counter[str] = Counter()
+    for name, offset, size in PLAIN:
+        prog = Prog()
+        prog.body += literal(17, QUIET)
+        prog.expect.append((prog.pc(), 8, 0))
+        prog.body.append(load(8, 17, 0, 2))
+        store_pc = prog.pc()
+        prog.store(offset, size)
+        prog.body.append(FENCE_WW)
+        prog.expect.append((prog.pc(), 9, 0))
+        prog.body += [load(9, 17, 0, 2), rtype(0, 10, 9, 0, 10)]
+        width = 1 << size
+        mask = ((1 << width) - 1) << offset
+        lane = offset + width
+        prog.model[lane] = DMA[lane]
+        prog.reads()
+
+        s = Gate(dut)
+        s.seed(SECTOR - 32, OLD + OLD + OLD)
+        s.seed(QUIET, bytes(4))
+        w, l0 = s.wrapper, s.l0
+        drains: list[int] = []
+
+        def observe() -> None:
+            if w.wbuf_drain_write.value:
+                drains.append(s.cycle)
+                assert (
+                    w.i_coherent_cut_hold.value
+                    and int(w.i_coh_admit_addr.value) == SECTOR
+                )
+                assert w.o_sq_mem_write_en.value and w.o_sq_mem_write_is_cached.value
+                assert not (
+                    w.o_sq_mem_write_is_mmio.value
+                    or w.o_coherent_write_sc.value
+                    or w.o_coherent_write_zero.value
+                )
+                assert int(w.o_sq_mem_write_byte_en.value) == mask
+                assert l0.i_invalidate_valid.value and not l0.i_invalidate_block.value
+                assert int(l0.i_invalidate_addr.value) == SECTOR
+                assert not w.l0_store_update.value and not l0.i_store_strb.value, (
+                    "cached drain updated L0 under cut hold",
+                    name,
+                    s.cycle,
+                    int(w.l0_store_update.value),
+                    hex(int(l0.i_store_strb.value)),
+                )
+            if drains and s.cycle == drains[0] + 1:
+                assert l0.s_clear.value and not l0.s_update.value
+                s.events["drain_clear"] += 1
+            if drains and l0.i_fill_valid.value and int(l0.i_fill_addr.value) == SECTOR:
+                assert int(l0.i_fill_data.value) == dword(prog.model, 0)
+                s.events["drain_refill"] += 1
+            s.sample()
+
+        s.watch = observe
+        s.hold_read = QUIET
+        await s.start(prog.body)
+        await s.wait_for(lambda: s.held_read is not None)
+        # Let fetch settle with the store behind the device read. Its response
+        # and the DMA request on the following cycle set the relative order.
+        for _ in range(60):
+            await s.step()
+        s.release()
+        await s.step()
+        await s.dma(SECTOR, int.from_bytes(DMA, "little"), strobe=1 << lane)
+        await check_results(s, prog, assists=0)
+        dut._log.info(
+            "%s retired=%s drain=%s cut=%s cycles=%d events=%s",
+            name,
+            s.retired[store_pc],
+            drains,
+            s.cut_cycles,
+            s.cycle,
+            dict(s.events),
+        )
+        assert len(s.retired[store_pc]) == len(drains) == 1
+        assert s.events["cut_hold_port_beats"] == s.events["cut_hold_gated_launch"] == 1
+        assert s.events["drain_clear"] == s.events["line_invalidate"] == 1
+        assert s.events["drain_refill"] and not s.events["store_update_launch"]
+        total.update(s.events)
+    dut._log.info("drains under cut hold: %s", dict(total))
