@@ -1892,7 +1892,9 @@ logical operations, `vcpop.m`, `vfirst.m`, `vmsbf.m`, `vmsif.m`, `vmsof.m`,
 the element index from one step of an instruction to the next. This general
 unit remains the standalone reference. The integer executor uses `vec_mask_bit`
 for one mask bit per launch on scans, iota and ID. Packed logic still writes
-from both snapshots. The vector unit handles scalar count and first separately.
+from both snapshots, using the `vs2` snapshot for both operands when both mask
+sources name one register. The vector unit handles scalar count and first
+separately.
 `vec_red_unit` runs the integer reductions and the widening sums the same way,
 one 64-bit word of elements per step: per-node active flags skip inactive
 elements without widening them to 64-bit identities, lower tree levels carry

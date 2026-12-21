@@ -4424,9 +4424,10 @@ These are qualification targets. Collect passing time and peak-memory records be
 ## Vector and floating-point area checks
 
 The frozen `gold_*` modules preserve the pre-area-reduction reference RTL
-(with distinct module names for all changed descendants, plus the one-line
-`int unsigned b` widening byte-index fix in `gold_vec_int_exec.sv`, pinned by
-SHA-256 in `tests/test_fp_area_references.py`). Common packages, unmodified leaves
+(with distinct module names for all changed descendants, plus the same-source
+packed-mask `ml_same_src_q` fix and the one-line `int unsigned b` widening
+byte-index fix in `gold_vec_int_exec.sv`, pinned by SHA-256 in
+`tests/test_fp_area_references.py`). Common packages, unmodified leaves
 and clocks are shared. The per-format converters, estimate, divide and misc
 units remain available as standalone references. Fixed-depth checks delay
 width and valid with each input. Iterative checks use the reference idle

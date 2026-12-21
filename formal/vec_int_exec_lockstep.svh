@@ -300,9 +300,9 @@ always_comb begin
       end
       if (ist inside {5'd2, 5'd3, 5'd29}) begin
         assert ({gold.ml_beat_q, gold.ml_first_beat_q, gold.ml_last_beat_q,
-                 gold.ml_last_bit_q} ==
+                 gold.ml_last_bit_q, gold.ml_same_src_q} ==
                 {dut.ml_beat_q, dut.ml_first_beat_q, dut.ml_last_beat_q,
-                 dut.ml_last_bit_q});
+                 dut.ml_last_bit_q, dut.ml_same_src_q});
       end
       if (ist == 5'd29) begin
         assert (gold.mask_logic);
