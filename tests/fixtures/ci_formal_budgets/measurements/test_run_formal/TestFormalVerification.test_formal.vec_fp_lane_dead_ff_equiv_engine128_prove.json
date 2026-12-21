@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_engine128_prove]": {
     "seconds": 78.175,
     "source": "local-fp-area-fp-chain",
+    "parallel_workers": 2,
     "memory_peak_bytes": 1230192640
   }
 }

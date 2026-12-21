@@ -1,5 +1,5 @@
 {
   "local-fp-area-fp-chain": {
-    "description": "Passing pytest call times in the pinned frost image after closing the u_fp_exec compositional discharge premises (FP_PREDECODED_OVERLAP=1, FP_REGISTERED_HAZARD=1, predecoded i_fp_overlap, !o_idle o_raddr check, and independent pre-SNAP i_rdata in caller*_r1_prove). Executed via ci_parallel.py formal --workers 2 in one four-CPU container. Times exclude setup and teardown. Peak bytes use sampled process-tree RSS."
+    "description": "Passing pytest call times in the pinned frost image after closing the u_fp_exec compositional discharge premises (FP_PREDECODED_OVERLAP=1, FP_REGISTERED_HAZARD=1, predecoded i_fp_overlap, !o_idle o_raddr and idle-output checks across caller*_r{0,1}_prove, and independent pre-SNAP i_rdata in caller*_r1_prove). Executed via ci_parallel.py formal --workers 2 in one four-CPU container (parallel_workers=2). Times exclude setup and teardown. Peak bytes use sampled process-tree RSS."
   }
 }
