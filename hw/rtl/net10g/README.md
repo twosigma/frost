@@ -45,6 +45,7 @@ flowchart LR
 | `eth10g_ber_monitor` | Physical-clock-based 125 us observation window, 16-invalid-header threshold, reset on loss of block lock |
 | `eth10g_rx_sequence` | PCS receive sequencing and one-block lookahead before accepting termination |
 | `eth10g_fault_monitor` | Qualify four identical fault sequences, clear after 128 fault-free XGMII columns |
+| `eth10g_clock_watch`, `eth10g_rx_recovery` | Challenge and echo progress, RX restart fence and startup handshake |
 | `eth10g_tx_reconcile` | Respond to local/remote faults and suppress interrupted frame tails through recovery |
 | `eth10g_pcs_tx`, `eth10g_pcs_rx` | Compose the coding, synchronization, monitoring and sequencing stages |
 | `eth10g_mac_pcs` | Compose the independent MAC/PCS directions, synchronize registered RX faults into TX and qualify startup with a round trip through RX |
@@ -178,38 +179,39 @@ belong to the receive clock domain. `o_tx_link_ready` belongs to TX and
 includes synchronized fault status plus recovery to a complete idle boundary.
 TX ingress is backpressured until it is ready, including during startup.
 
-After every TX reset, TX reports local fault and sends remote-fault ordered
-sets until a startup handshake has crossed RX. The three `cdc_sync` instances
-between the domains are listed below.
+After TX reset or an RX clock stop, TX reports Local Fault and sends
+Remote Fault ordered sets. The standalone MAC uses a TX-clocked
+`eth10g_clock_watch`. Tie `i_rx_down_tx` and `i_rx_progress_tx` low.
+The integrated 10G MAC selects `EXTERNAL_RX_WATCH=1` and uses the shared
+NIC's registered down level and progress pulses. Neither detector depends
+on PCS word enables, link status or ingress service.
 
-| Crossing | Source and destination | Purpose |
+The watcher holds one challenge bit until RX has sampled it through two
+registers and the echo has passed two more on TX. After priming, two
+opposite replies qualify the clock. A timeout of 128 unmatched raw TX
+edges drops qualification. The outstanding challenge survives expiry.
+If TX stops there is no elapsed-time or wire response guarantee.
+
+| Crossing in `eth10g_rx_recovery` | Direction | Behavior |
 | --- | --- | --- |
-| `fault_sync` | RX to TX, two stages | Sample the combinational fault monitor into RX registers, then synchronize both levels into TX. The reset value indicates local fault. |
-| `startup_request` | TX to RX, two stages | TX holds a low request until it sees a low reply, then requests a high reply. RX reset clears the reply. |
-| `startup_reply` | RX to TX, three stages | Return the registered request. Resetting the synchronizer high requires an observed low then high. The extra stage allows one TX clock for relative path delay. |
+| `fault_sync` | RX to TX, two stages | RX reset captures Local Fault. TX restart fills both stages with Local Fault. |
+| `startup_request` | TX to RX, two stages | Hold low through 12 new completion pulses, then wait for a low reply before requesting high. RX reset clears the reply. |
+| `startup_reply` | RX to TX, three stages | Refill with ones on every restart. Require a returned low followed by a fresh high. |
 
-An unclocked RX cannot supply both reply levels, even if it retains healthy
-status from a previous run. Once qualified, normal fault changes still take
-one RX register and two TX synchronizer stages. If RX then stops, TX retains
-the last fault sample until RX returns or TX resets. Recovery always requires
-an enabled full idle with healthy synchronized status.
+One stray edge cannot qualify a parked RX. The low interval flushes a high
+from an interrupted startup. The additional reply stage gives a fault
+launched on the same RX edge a one-TX-period lead. Its route must trail
+the reply by less than that period including uncertainty. Both board XDCs
+bound the two paths to 3 ns and the ASIC SDC bounds both directions between
+MAC clocks. Check this margin for each routed implementation. TX can
+accept data only after healthy status and an enabled, complete idle word.
 
-The round trip establishes RX clock activity independently of fault-path
-skew. Ordering a fault launched on the very same RX edge as the reply
-also assumes the fault path to its first synchronizer stage trails the
-reply path by less than one TX period, allowing for clock uncertainty.
-X3 bounds both paths to 3 ns. VCU118 cuts the first stages and the ASIC
-SDC groups the clocks asynchronously, so neither checks that relative
-delay. For those NIC integrations, `nic_domain_reset` holds RX in reset
-for at least eight RX clocks. The first edge clears block lock and the
-next registers local fault. The reply stays low throughout reset and needs
-two more RX edges to rise. Thus even the minimum reset gives the fault
-at least eight RX periods of lead time, and reacquiring lock requires
-64 consecutive good headers. This assumes routing delay differences fit
-within that lead time. On a TX-only restart with RX already running,
-the fault source already holds a sample. A concurrent link change has
-the ordinary fault synchronization latency. A standalone integration
-requiring same-edge fault ordering should bound both paths as on X3.
+For out-of-context timing, source `fpga/build/nic_recovery.tcl` after
+link and call `frost_nic::constrain_ooc mode prefix core tx rx` with clock
+objects and the path to each MAC. Use `standalone` for `eth10g_mac_pcs`
+(empty prefix for a top-level MAC), `integrated` for the 10G wrapper or
+`gmii` for the shared-clock 1G wrapper. Use the SoC clock for core on
+split builds. The optional last argument tightens the 3 ns bound.
 
 A TX reset edge discards the reconciliation word in the PCS and suppresses
 the interrupted frame until the MAC supplies an enabled full idle word.

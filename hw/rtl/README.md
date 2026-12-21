@@ -287,7 +287,10 @@ for the kinds `IRQ_EN` enables. The unit records an AXI error when the bridge
 accepts the DDR error response. A failed fill leaves the line out of the
 cache and a waiting demand load takes a precise load access fault (cause 5). A failed dirty
 writeback stops the hart. On X3, `boards/x3/x3_ecc_reader.sv` reports the DDR4
-controller's ECC status and waits 262,144 CPU clocks between polls. With
+controller's ECC status, normally waiting 262,144 CPU clocks between polls.
+Consumer reset holds an outstanding report, preserves the CE baseline and
+re-arms sticky UE reporting. Polling resumes immediately. A terminal bus
+error delivers any sampled fields without incrementing `ECC_POLLS`. With
 no ECC reader, `CAPS` bit 0 reads zero and only AXI error responses count.
 
 If these addresses change, update `soc_top/soc_top.sv`, the device-window pages
@@ -519,22 +522,24 @@ For OpenOCD, GDB, and VS Code use, see the
 
 ## Build and Simulation
 
-The `frost` DDR interconnect reset asserts asynchronously. Its three-stage
-release synchronizer feeds a separate register for reset distribution. That
-register also asserts asynchronously and releases one clock edge after the
-synchronizer. A stopped SoC clock keeps the reset asserted. CPU owners and
-the fabric share this reset; CPU-only reset leaves presented AXI requests
-to drain through the fabric.
+The hardware DDR reset at `frost` masks AWVALID, WVALID, ARVALID,
+BREADY and RREADY asynchronously, even with the SoC clock parked. In
+common-clock mode a four-stage release chain feeds the raw mask flop.
+Two clock-only samples and a distribution register drive the platform
+transport reset. Starting live, with a caught pulse over before edge 1,
+the distribution register asserts after edge 3 (4 for a late sample).
+Transport samples reset on edge 4 (5 for a late sample) with the mask
+still asserted. Owners sample it one edge later. The raw mask falls after
+edge 5 and distribution after edge 8, so edge 9 is the first possible
+live transport sample. With no other request the bridge and CPU resets
+drop after edges 9 and 10 respectively. Clock stops suspend this sequence.
 
-With a common CPU and SoC clock, a core or DDR transport reset request
-sampled on one rising edge asserts both the DMA bridge and CPU reset pins.
-The CPU pin stays high for one more edge after the bridge reset drops, giving
-the CPU and its coherent ingress two reset edges. With the clock stopped, the CPU reset pin
-holds its value. An external DDR reset pulse during the stop holds fabric
-reset high until the clock resumes. The first rising edge asserts the
-registered resets. The next edge discards the CPU and DMA owners together.
-After the fabric reset clears, the bridge reset drops on the next edge
-and the CPU reset drops on the following edge if all requests are clear.
+Interconnect reset cancels old traffic, including any apparent progress
+inside the platform during detection. The peer must discard pending
+halves and replies before reuse. Reused IDs cannot distinguish a late
+old reply. A CPU-only reset leaves presented AXI requests live to drain.
+Split-clock hardware keeps its three-stage release and paired catchers.
+Behavioral memory uses system reset.
 
 Reset belongs at the flop, as `if (rst) ... else ...`. Combinational outputs
 can stay live in a first reset cycle, when every receiver on the same reset
@@ -558,8 +563,13 @@ floating-point registers it uses. Program images supply the
 instruction and data memories independently of reset.
 
 `platform_top.i_power_on_rst` is an asynchronous power-on request, separate
-from system reset. Hold both resets at power-up with the selected CPU clock
-running: `i_cpu_clk` when `ASYNC_CPU_CLOCK=1`, otherwise `i_clk`.
+from system reset. Assert both before the first clock edges and keep the
+selected CPU clock running during reset (`i_cpu_clk` when `ASYNC_CPU_CLOCK=1`,
+otherwise `i_clk`). With independent clocks, power-on reset asynchronously
+sets the SoC and NIC reset registers so the DMA crossing starts in reset
+even if a request is pending at power-up. The preset releases through a
+two-stage SoC synchronizer. Keep system reset asserted through power-on
+reset so both ends of the crossing reset together.
 The core synchronizes the power-on request before synchronously resetting
 the debug transport handshake and the debug module's pending DMI request.
 These survive system reset. TCK reset asserts asynchronously, releases after
@@ -630,7 +640,8 @@ The main parameters; `frost.sv` documents the rest.
 | `frost.sv` | `L1_CACHE_BYTES` / `L1I_CACHE_BYTES` / `L2_CACHE_BYTES` | `128 KiB` / `16 KiB` / `2 MiB` | L1D, L1I, and L2 sizes |
 | `frost.sv` | `L2_NUM_MSHR` | `8` | L2 home fills, 1 to 16 with one or two L1D endpoints and 2 to 16 with three or more. Prefetch leaves `L2_NUM_MSHR / 4` fills for demand misses, rounded down. |
 | `frost.sv` | `L2_PREFETCH` | `1` | 1 builds the coherence home's prefetch agent (`coherence_prefetch_agent`): Prefetch requests for the lines ahead of the hart's ascending data and instruction streams |
-| `frost.sv` | `L2_PREFETCH_DISTANCE` / `L2_PREFETCH_INFLIGHT` | `8` / `3` | Lines read ahead of a stream, within its 4 KiB page, and the data requests in flight, 1 to 3, beside one instruction request |
+| `frost.sv` | `L2_PREFETCH_DISTANCE` / `L2_PREFETCH_INFLIGHT` | `8` / `3` | Lines of lookahead and data request identities (1 to 3), beside one instruction identity |
+| `frost.sv` | `L2_VECTOR_PREFETCH_INFLIGHT` / `L2_VECTOR_CROSS_PAGE` | `6` / `1` | Vector fill budget and permission to read into the next cached DDR page after two consecutive page transitions |
 | `frost.sv` | `USE_BEHAVIORAL_DDR` | `1` | 1 ends the tier in the simulation DDR model; 0 exports the bridge's AXI master on `o_ddr_axi_*` |
 | `frost.sv` | `DDR_MODEL_BYTES` / `DDR_MODEL_LATENCY` | `64 MiB` / `80` | DDR size and base delay in cycles before jitter, scheduling and backpressure ([simulation timing](lib/cache/README.md)) |
 | `frost.sv` | `DDR_MODEL_LATENCY_JITTER` / `DDR_MODEL_REORDER` | `0` / `0` | DDR model per-transaction latency jitter, and out-of-order completion across ids (simulation); `FROST_DDR_MODEL_SEED` draws these and the latency for a test run ([tests/README.md](../../tests/README.md#environment-and-output)) |

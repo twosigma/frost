@@ -41,6 +41,7 @@ from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config
 # Enumerate names and widths independently of the registry and the CI
 # selectors. Adding or dropping a descriptor must never change this list.
 LOCAL_GROUPS = {
+    "Single-key control for the alternating instruction fetch test": ["immu_one_key"],
     "Vector firmware emulation with a full OpenSBI boot": [
         "opensbi_smoke_vector_v256",
     ],

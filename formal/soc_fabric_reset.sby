@@ -1,0 +1,33 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 8
+prove: aigsmt boolector
+cover: mode cover
+cover: depth 48
+cover: vcd_sim on
+multiclock on
+timeout 120
+
+[engines]
+prove: abc pdr
+cover: btor btormc
+
+[script]
+read_slang --top soc_fabric_reset_formal --single-unit --no-synthesis-define -DFORMAL ddr_axi_isolation.sv soc_fabric_reset_formal.sv
+hierarchy -check -top soc_fabric_reset_formal
+script free_undefined.ys
+prep -top soc_fabric_reset_formal -flatten
+dffunmap w:gclk %co
+formalff -clk2ff w:gclk %co
+select -assert-count 9 t:$check r:FLAVOR=assert %i
+select -assert-count 9 t:$check r:FLAVOR=cover %i
+select -assert-none t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/ddr_axi_isolation.sv
+soc_fabric_reset_formal.sv
+free_undefined.ys

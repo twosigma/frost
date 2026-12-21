@@ -1016,7 +1016,10 @@ Without it each scenario has a fixed seed. The mux peer allows ordered ID
 reuse and interleaves R beats across IDs. The platform DMA reset peer reserves
 a bridge ID on AW or AR until the corresponding response. The
 `line_port_axi_bridge` suite drives adjacent R and B replies and simultaneous
-offers with a held B. These schedules use external cocotb memory peers.
+offers with a held B. At the board DDR boundary, `soc_axi_slave` issues
+eight reads and four writes before any response, then checks reordered
+IDs, data and errors while B stalls across R transfers. These schedules
+use external cocotb memory peers.
 The SystemVerilog behavioral DDR used by the L2-line suite still inserts a
 bubble between responses on the same channel.
 
@@ -1069,7 +1072,8 @@ PutM controls full, and instruction and data
 streams on one line, where no line is requested twice while an identity
 holds it. Each vector line ID trains on consecutive L2 lines. The tests
 check repeated sectors, the eight-read sampling limit, restart on refill,
-page bounds, dirty data, interleaved scalar streams and a paused prefetch
+six overlapping fills with two demand slots available, page transitions,
+the cached DDR limit, dirty data, interleaved scalar streams and a paused prefetch
 of a line modified by DMA. Misaligned reads, vector
 writes and external DMA reads cannot train the table.
 The transport driver admits DMA at D and models the ingress's response
@@ -1116,8 +1120,11 @@ must restore the original streaming preference. Prefetch
 cases check the completion slots
 kept for prefetches, the no-fill flag, prefetch fills, the fill reserve and
 the last way and write-back slot, and PutM and replacement beside live
-prefetches; the cluster bench runs prefetches through its agent port. They
-run in the unit shard. The program shards
+prefetches. Clean and dirty recalls, hits, invalid-way fills and a demand
+eviction share a window with delayed write responses returned in reverse
+order. Data and instruction streams each hold an offer through write-back
+pressure and resume after a response. The cluster bench runs prefetches
+through its agent port. These tests run in the unit shard. The program shards
 exercise the coherent hierarchy in both memory configurations. Whole-L1D
 maintenance is active in simulation. Synthesis checks cover both line sizes
 at 32-bit and 56-bit physical widths. A four-way L1D geometry check
@@ -1165,7 +1172,7 @@ independently, and cut admission waits zero to three stalled edges.
 `coherence_home_store_progress` uses one hart's L1D and DMA with the four-way
 128 KiB L1D and four-way 2 MiB home. It requires all eight home fills and
 eight store records to be occupied alongside three borrowed store endpoints
-and two dirty evictions. Three DMA reads seat behind borrowed stores while
+and four dirty evictions. Three DMA reads seat behind borrowed stores while
 other DMA misses compete for fills. A resident word load must pass the
 buffered write to the other word of its doubleword. Its dependent masked
 write combines while the store buffer is full, and a load of both words
@@ -1749,9 +1756,16 @@ The `rob_link_value_ram` and `rob_link_value_ram_onehot` benches compare
 shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 `load_queue_writethrough` checks probe timing and returned values for
-independent aligned integer loads of all four widths. It also exercises
-matching and unknown stores, partial-key aliases, buffer and translation
-vetoes, faults and misaligned loads. A rejected Normal SC exercises a younger
+independent aligned integer loads of all four widths. A warm DDR load
+hits one cycle after capture with a disjoint store and two cycles after
+capture with a buffer veto. A matching store forwards over the warm hit.
+Cases include unknown
+stores, partial-key aliases, PBMT overrides, faults, misaligned loads,
+coherence and commit holds, and tag reuse after a flush.
+`cpu_top_writethrough` maps two Sv39 pages to one DDR page. It checks
+forwarding across aliases and an immediate L0 hit on a disjoint beat.
+
+In `load_queue_writethrough`, a rejected Normal SC exercises a younger
 hit on the delayed clear edge, tag reuse after flush, simultaneous fill and
 DMA invalidation, and reservation preservation until the trap. For both
 fast reads and tagged DDR reads, the bench checks that only an overlapping
@@ -2768,7 +2782,13 @@ from the point when the waiting engine gains priority.
 `nic_mac_cdc` stops either MAC clock with queued words, resets
 the subsystem, and varies the first returning edge relative to clock-OK.
 It checks fresh application, reset hold, READY, empty FIFOs, event totals
-and one new tagged transfer each way.
+and one new tagged transfer each way. It also parks RX with a high
+clock-OK pin, high FIFO demand and a received 0xffff interval, with and
+without the core clock. It interrupts mailbox recovery at each command.
+`nic_top_unrelated_clocks` checks carrier and interrupt changes with both
+MAC clocks parked and the pins still high. Standalone `integration` and
+`integration_sram_macros` check Remote Fault on the reconciled and decoded
+wire streams after a silent stop during a long frame.
 The two MAC-level PAUSE benches measure the gap after a busy transmitter, the last start
 after PAUSE reception and the spacing of refresh FCS ends under load. They use
 enabled GMII bytes at all three speeds and enabled XGMII words with lane offsets.
@@ -3149,7 +3169,10 @@ and non-PMA PBMT faults alongside successful U/S, SUM, MXR, and D controls.
 the first two elements of a fault-only-first load complete. The interrupted
 load leaves `vl=4` and reports `vstart=2` without a synchronous fault.
 Restarting at element 2 retires with `vl=2`.
-The `vec_vmu_v*` bench also runs random programs of loads and stores on shared
+The `vec_vmu_v*` bench holds the first response until nine later sectors
+have issued across two contexts. It checks ID reuse and every register
+byte as the remaining slots cycle through writeback.
+It also runs random programs of loads and stores on shared
 registers and sectors through both contexts, holding each command for random
 cycles and answering requests after random delays in random order. Every
 accepted sector must match its command's next address, direction, byte enables
@@ -5774,6 +5797,27 @@ clock, CPU state through the fabric and core releases, and power-on reset
 with a stopped SoC clock. Both targets check that
 cold reset waits for a delayed CPU clock while programming clocks continue.
 
+`dma_cdc_reset` starts with a pending alias read and checks the first SoC
+edge, all five FIFO reset pairs and both sides of each channel. It also
+stops the SoC clock during `ndmreset` with a partial write and a stalled
+read. The CPU stops after two or three release edges. Both clocks must
+sample both pins high before either releases. Reusing the IDs must return
+only fresh data and responses. `dma_cdc_reset_seeded` runs the first-edge
+case with random startup state and no deposits. The bench parks the
+clocks during initialization and asserts power-on reset before driving
+the first clock edge. To repeat with another draw, set
+`FROST_RANDOM_START_SEED` and run `dma_cdc_reset` with
+`--testcase dma_cdc_first_soc_edge`.
+
+`x3_ddr_init` and `vcu118_ddr_init` retain the board initializers' 16-write
+limit. A peer accepting eight writes on ID zero holds off the next address
+and data until B and checks release only after the last response.
+
+`x3_ecc_consumer` connects the poller to the real MMIO unit. It samples
+reports on the consumer edge and checks sticky UE across boots, split
+maintenance writes, delayed errors, interrupt enable and simultaneous
+STATUS clear. The board peer permits only ECC_ON_OFF before core release.
+
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
 and lock loss and sweeps calibration bounces around the release threshold
@@ -5839,11 +5883,11 @@ compilation took 134 seconds for X3 and 91 seconds for VCU118. Run them with
 `ddr_reset_distribution` and `ddr_reset_distribution_async` check the external
 DDR reset with common and independent CPU clocks. Both entries enable RTL
 assertions. They pulse fabric reset with the SoC clock stopped and repeat
-the request during release. With a common clock, fabric reset asserts
-immediately, the CPU reset register holds its value until the first resumed
-edge, and the cycle counter clears on the next edge. The fourth resumed
-edge releases fabric reset, the fifth releases bridge reset and the sixth
-releases CPU reset. The cycle counter starts on the seventh edge.
+the request during release. With a common clock the five output
+controls isolate immediately. The bench scores both sampler stages and
+distribution on each returning edge. For a single settled pulse the raw
+mask drops after edge 5, distribution after edge 8, the bridge after
+edge 9 and the CPU after edge 10.
 
 `platform_dma_reset` and `platform_dma_reset_async` run a DMA copy from
 BRAM firmware with the external DDR transport active. Each interrupts a
@@ -5894,7 +5938,7 @@ reset pulse entirely inside a clock stop and checks the first resumed edges.
 It also stalls a DDR read until the decoder buffers the address, then
 holds ARREADY high across the clock stop. The external DDR request VALIDs
 and response READYs must drop before any clock edge and remain low on the
-first resumed edge. Restarted firmware must copy a fresh byte.
+first resumed edge through the sampled transport reset. Restarted firmware must copy a fresh byte.
 
 `./scripts/frost.py cocotb memory_cdc_late_alias_core_reset` tests
 `platform_top` with a 1.3 ns CPU clock, a 3 ns SoC clock and external DDR.
@@ -5950,7 +5994,7 @@ cases run in the [Extended Cocotb alias-core-reset shard](#extended-cocotb-cache
 
 Select one app-free case with `./scripts/frost.py cocotb <key>`. Unit
 Tests H runs these cases with assertions enabled. The same board fixtures
-connect the real wrappers to the subsystem ports. The PHY tests keep the
+connect the real wrappers to the subsystem ports. The full wrappers keep the
 production timer values.
 
 * `vcu118_eth1g` connects the Clause 22 PHY peer to the management pad
@@ -5959,6 +6003,11 @@ production timer values.
   all combinations of TX lock, RX lock, PCS reset and clock enable before
   and after initialization. It compares GMII bytes, errors, status and
   registered link loss mid-frame at 1, 10 and 100 clocks per byte.
+  It repeats the bootstrap after SW5 and MMCM lock loss entirely inside
+  a stopped management clock interval.
+* `x3_nic_gty_supervisor` and `vcu118_nic_gty_supervisor` use short timers
+  to move synchronized block lock across the first and tenth retry and
+  collide RX-only completion with a one-sample or persistent PLL loss.
 * `x3_nic_gty` and `vcu118_nic_gty` connect the production supervisors
   and raw registers to the wizard ports. A digital cable returns sampled
   TX words under an independent RX clock. It drops one bit then 63 bits
@@ -6704,8 +6753,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 565 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 13 in F, six in G, 41 in H and two in I. A includes `debug_conformance`,
+The nine jobs run 570 benches, with 245 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 20 in F, six in G, 41 in H and two in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -6721,9 +6770,23 @@ require each unit bench to appear once.
 Unit Tests F runs `coherent_zero_c0`, `coherent_zero_c0_link1`,
 `control_hazard_storm`, `cpu_top_memory_errors`, `rs_reserve_one`,
 `tomasulo_issue_default` and `tomasulo_issue_split`. F also runs the three
-`vec_cfg_unit_v*` configurations, `vec_fixed_lane`, `vec_div_lane` and
-`vec_ordered_sum`. Those six vector benches took 17.83 to 184.18 seconds
-with full coverage and peaked below 0.76 GB per container.
+`vec_cfg_unit_v*` configurations, `vec_fixed_lane`, `vec_div_lane`,
+`vec_ordered_sum`, `dma_cdc_reset`, `dma_cdc_reset_seeded`,
+`x3_ecc_consumer`, `x3_ecc_reader`, `x3_nic_gty_supervisor`,
+`vcu118_nic_gty_supervisor` and `nic_pause_10g`. The six vector benches took
+17.83 to 184.18 seconds with full coverage and peaked below 0.76 GB per
+container. The seven DMA, ECC, GTY supervisor and 10G pause benches keep
+the 9,361-second plan for F unchanged and keep H within the 9,818-second cap:
+
+| Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `dma_cdc_reset` | 40.55 | 73.97 | 1.55 | 163 | 1.8 |
+| `dma_cdc_reset_seeded` | 39.75 | 68.24 | 1.55 | 151 | 1.8 |
+| `x3_ecc_consumer` | 13.65 | 12.66 | 1.60 | 31 | 1.7 |
+| `x3_nic_gty_supervisor` | 12.99 | 13.19 | 1.54 | 30 | 1.7 |
+| `vcu118_nic_gty_supervisor` | 13.71 | 13.26 | 1.54 | 31 | 1.7 |
+| `x3_ecc_reader` | 18.64 | 18.35 | 1.60 | 42 | 1.7 |
+| `nic_pause_10g` | 51.15 | 81.81 | 2.05 | 180 | 2.2 |
 
 Unit Tests G runs `cluster_alias_redirect`,
 `cluster_alias_two_fetch_progress`, `coherence_home_progress_cpu`,
@@ -6747,7 +6810,7 @@ using the latest standard and coverage measurements for that bench.
 Clean standard and full coverage runs of `uart_rx_backpressure` took
 11.62 and 15.72 seconds. The same runs of `debug_slice_writer` took 13.15
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
-The plan for A totals 9,785 seconds.
+The plan for A totals 9,743 seconds.
 
 Unit Tests H runs 41 benches with three workers. Under the 11.5 GB memory
 budget, `cpu_top_vector_store_routes` and `l0_cached_store_vector` each

@@ -14,11 +14,10 @@ their own queue. A stalled DDR address stays in the AR buffer.
 
 The CPU and local interfaces share the fabric reset edge that discards
 buffered requests and responses. CPU request READYs rise after the first
-active edge following release. The external DDR receiver can leave reset
-before the SoC clock resumes. Asserting `i_axi_rst` immediately drives DDR
-AWVALID, WVALID, ARVALID, BREADY and RREADY low, even with the clock
-stopped. The synchronized release in `frost` keeps those pins low on the
-first resumed edge so the receiver cannot accept a cancelled request.
+active edge following release. The bare common-clock platform requires
+a synchronous fabric reset. The board-facing `frost` wrapper separately
+isolates AWVALID, WVALID, ARVALID, BREADY and RREADY while stopped and
+through the transport reset sampling edge.
 
 Local instruction reads select the instruction BRAM copy using AxPROT[2].
 Data reads select the data copy. In the code region, whole-word programming
@@ -142,8 +141,8 @@ the optional CPU clock are outside `cpu_top`.
 The core and NIC reset registers sample the core and fabric reset requests
 on each rising edge. A one-edge request asserts CPU reset with
 `rst_core` and holds CPU reset for one more edge after `rst_core` drops.
-The external DDR reset synchronizer in `frost` captures a request while
-this clock is stopped and holds it until the clock advances.
+A stopped-clock DDR pulse in `frost` reaches the transport after two
+clock-only samples and a distribution edge. See the [release sequence](../README.md#build-and-simulation).
 `ASYNC_CPU_CLOCK=1` selects `i_cpu_clk` for the CPU, the coherent bridge,
 IMSIC decoder, Debug Module and the core side of the JTAG transport. The
 programming port and UART use `i_clk_div4`, derived from `i_clk`.
@@ -176,6 +175,20 @@ fabric reset holds the core reset pair asserted until transport release.
 The CPU peer chain's second stage drives the asynchronous set pins of the
 CPU reset leaves. Its third stage drives `o_cpu_rst` and the DMA bridge.
 The leaves and the bridge therefore release on the same CPU edge.
+
+The DMA mux, slices and SoC side of `dma_cdc` use `rst_core`, a registered
+copy of the core pair's SoC reset. The NIC takes the same request, preset
+and release hold. With independent clocks, `i_power_on_rst` presets these
+copies before the first SoC edge when power-on reset is enabled. Runtime
+requests still assert them on the next SoC edge.
+
+If the SoC clock stops during `ndmreset`, the CPU can clear its local
+three-stage chain and stop before `rst_core` rises. The pair alone could
+then release its SoC output while the CPU clock remains stopped.
+`cdc_reset_hold` samples `rst_core` on the CPU clock and synchronizes the
+missing acknowledgement back to the SoC. This extends the registered
+reset until each clock has sampled both DMA reset pins high in the same
+window. It leaves the fabric reset and the CPU release chain unchanged.
 
 An alias already waiting on the coherent bridge when the CPU resets can
 complete with an aborted reply. A read in the AR FIFO or a write in the
@@ -239,7 +252,9 @@ DDR is answered DECERR and an illegal one SLVERR, without a line request.
 With `ASYNC_CPU_CLOCK=0`, the NIC, engine, mux and bridge reset with
 `rst_core`. The ingress samples the same core-reset assertion as the bridge
 and discards its pending response before the bridge can reuse the line ID.
-An external DDR interconnect reset asserts both registered resets.
+An external DDR interconnect reset eventually asserts both registered
+resets. The interconnect must cancel old requests, accepted halves and
+replies before opening for new traffic, including reuse of an old ID.
 Any unfinished DMA transaction, including a request accepted on the
 first transport reset edge, is discarded when the owners sample reset.
 The SoC cannot undo a completed external write. The memory controller and

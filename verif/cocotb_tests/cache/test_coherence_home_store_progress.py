@@ -35,7 +35,7 @@ FILL_SLOTS = 8
 L1D_ENDPOINTS = 8
 STORE_RECORDS = 8
 BORROWED_SLOTS = 3
-WRITEBACK_SLOTS = 2
+WRITEBACK_SLOTS = 4
 WORD_SLOT = 0
 DWORD_SLOT = 1
 WORD_MASK = (1 << 32) - 1
@@ -194,19 +194,18 @@ async def stores_and_disjoint_word_rmw_under_home_pressure(dut: Any) -> None:
     assert len(dut.home.array_exclude) == HOME_WAYS
     assert 1 << len(dut.home.array.set_q) == HOME_SETS
 
-    # Two fully dirty sets force replacement while the other misses take fills.
-    replacement = (BASE + 0x1000, BASE + 0x1800)
+    # Every DMA miss targets a different fully dirty set.
+    cold_reads = tuple(BASE + 0x1000 + i * 0x800 for i in range(WRITEBACK_SLOTS))
     victims = tuple(
         tuple(
             l2_alias(line, line + way * HOME_BYTES, HOME_BYTES, addr_width=b.p)
             for way in range(1, HOME_WAYS + 1)
         )
-        for line in replacement
+        for line in cold_reads
     )
     stream = tuple(BASE + 0x4000 + LINE * index for index in range(STORE_RECORDS))
     borrowed_lines = stream[1 : 1 + BORROWED_SLOTS]
     hot = stream[-1]
-    cold_reads = (BASE + 0x2000, BASE + 0x2800, *replacement)
     lines = (*stream, *cold_reads, *(line for group in victims for line in group))
     b.preload(lines)
     await b.reset()
@@ -226,7 +225,7 @@ async def stores_and_disjoint_word_rmw_under_home_pressure(dut: Any) -> None:
     assert b.acks == b.installed == initial_stores
 
     # Delay refill responses to accumulate the stores and write responses to
-    # keep both dirty victims live until the overlapping load has completed.
+    # keep all four dirty victims live until the overlapping load has completed.
     start = b.cycle
     b.watch_pressure = True
     b.hold_reads = b.hold_writes = True

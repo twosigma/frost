@@ -62,18 +62,19 @@ hw/rtl/net10g/eth10g_mac_tx.sv: u_frame_memory.i_write_enable
 hw/rtl/net10g/eth10g_pcs_rx.sv: reset_path
 hw/rtl/net10g/eth10g_pcs_rx.sv: sequence_check.i_rst
 hw/rtl/net10g/eth10g_rx_gearbox.sv: o_block_valid
+hw/rtl/net10g/eth10g_rx_recovery.sv: hold_low
 hw/rtl/net10g/eth10g_tx_gearbox.sv: o_raw_valid
 hw/rtl/net10g/eth10g_tx_reconcile.sv: o_link_ready
 hw/rtl/peripherals/aplic/aplic.sv: o_msi_valid
 hw/rtl/peripherals/nic/nic_core_reset_ctrl.sv: o_core_rst_next
-hw/rtl/peripherals/nic/nic_mac_cdc.sv: pause_rst_rx
-hw/rtl/peripherals/nic/nic_mac_cdc.sv: pause_rst_tx
 hw/rtl/peripherals/nic/nic_mac_cdc.sv: tx_wr_rst
 hw/rtl/peripherals/nic/nic_mac_cdc.sv: u_count.i_dst_rst
 hw/rtl/peripherals/nic/nic_mac_cdc.sv: u_mac_rx_mbx.i_src_rst
 hw/rtl/peripherals/nic/nic_mac_cdc.sv: u_rx_fifo.o_rst
 hw/rtl/peripherals/nic/nic_mac_cdc.sv: u_rx_limit.i_src_rst
 hw/rtl/peripherals/nic/nic_mac_cdc.sv: u_tx_cfg_mbx.i_src_rst
+hw/rtl/peripherals/nic/nic_pause_recovery.sv: cancel
+hw/rtl/peripherals/nic/nic_pause_recovery.sv: u_tx.i_inhibit
 # Gate DDR ARVALID for a receiver not reset by the same signal.
 hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_arvalid
 # Gate DDR AWVALID for a receiver not reset by the same signal.

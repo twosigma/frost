@@ -373,8 +373,8 @@ set_max_delay -datapath_only $jtag_skew -from $hub_clk -to [get_pins -hierarchic
 # to the named asynchronous inputs. This leaves the debug writer, the
 # CPU/4 diagnostic, PHY control and 125 MHz PAUSE paths fully timed.
 set nic_levels [get_pins -hierarchical -filter {NAME =~ "*/stage_q_reg[0][*]/D" &&
-    (NAME =~ "*nic_mac/u_cdc/*" || NAME =~ "*nic_mac/u_mac/fault_sync/*" ||
-     NAME =~ "*nic_mac/u_mac/startup_request/*" || NAME =~ "*nic_mac/u_mac/startup_reply/*" ||
+    (NAME =~ "*nic_mac/u_cdc/*" || NAME =~ "*nic_mac/u_mac/u_recovery/fault_sync/*" ||
+     NAME =~ "*nic_mac/u_mac/u_recovery/startup_request/*" || NAME =~ "*nic_mac/u_mac/u_recovery/startup_reply/*" ||
      NAME =~ "*nic/u_phy_status_sync/stage_q_reg[0][1]/D" ||
      NAME =~ "*nic/u_phy_status_sync/stage_q_reg[0][2]/D" ||
      NAME =~ "u_nic_gty/u_supervisor/*")}]
@@ -382,17 +382,31 @@ set nic_levels [get_pins -hierarchical -filter {NAME =~ "*/stage_q_reg[0][*]/D" 
 # running. Only bound the first sample in each direction across these
 # two trees. The CPU and CPU/4 outputs of the MMCM stay timed together.
 set_max_delay -datapath_only 3.0 -from $core_clk -to [filter $nic_levels {
+    NAME =~ "*/u_cdc/u_recovery/u_watch_rx_core/u_request/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_watch_tx_core/u_request/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_rx/u_phase/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_tx/u_phase/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_rx/u_grant/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_tx/u_grant/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_receipt/*" ||
     NAME =~ "*/u_core_sync/*" || NAME =~ "*/sync_gen/*" || NAME =~ "*/u_desc_starved_sync/*" ||
     NAME =~ "*/u_rx_limit/sync_request/*" || NAME =~ "*/u_mac_rx_mbx/sync_request/*" ||
     NAME =~ "*/u_tx_cfg_mbx/sync_request/*"}]
 set_max_delay -datapath_only 3.0 -from $nic_tx_clk -to [filter $nic_levels {
+    NAME =~ "*/u_cdc/u_recovery/u_watch_tx_core/u_echo/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_watch_rx_tx/u_request/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_tx_ack/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_trip/*" ||
     NAME =~ "*/u_tx_sync/*" || NAME =~ "*/u_tx_status_sync/*" || NAME =~ "*/gen_domain[0].sync_far/*" ||
-    NAME =~ "*/startup_request/*" || NAME =~ "*/u_tx_rst_to_rx/*" || NAME =~ "*/u_tx_cfg_mbx/sync_acknowledge/*" ||
+    NAME =~ "*/startup_request/*" || NAME =~ "*/u_tx_cfg_mbx/sync_acknowledge/*" ||
     NAME =~ "*/u_pause_ev_mbx/sync_acknowledge/*"}]
 set_max_delay -datapath_only 3.0 -from $nic_rx_clk -to [filter $nic_levels {
+    NAME =~ "*/u_cdc/u_recovery/u_watch_rx_core/u_echo/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_watch_rx_tx/u_echo/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_rx_ack/*" ||
     NAME =~ "*/u_rx_sync/*" || NAME =~ "*/u_gt_sync/stage_q_reg[0][0]/D" ||
     NAME =~ "*/u_rx_status_sync/*" || NAME =~ "*/gen_domain[1].sync_far/*" ||
-    NAME =~ "*/startup_reply/*" || NAME =~ "*/u_rx_rst_to_tx/*" || NAME =~ "*/fault_sync/*" || NAME =~ "*/u_pause_lvl_sync/*" ||
+    NAME =~ "*/startup_reply/*" || NAME =~ "*/fault_sync/*" || NAME =~ "*/u_pause_lvl_sync/*" ||
     NAME =~ "*/u_pause_ev_mbx/sync_request/*" || NAME =~ "*/u_rx_limit/sync_acknowledge/*" ||
     NAME =~ "*/u_mac_rx_mbx/sync_acknowledge/*"}]
 set_max_delay -datapath_only 3.0 -from $freerun_clk -to [filter $nic_levels {
@@ -408,12 +422,24 @@ set_false_path -to [filter $nic_levels {
 set gmii_levels [get_pins -hierarchical -filter {NAME =~ "*/stage_q_reg[0][*]/D" &&
     (NAME =~ "*nic_1g_mac/*" || NAME =~ "*nic_1g/u_phy_status_sync/*")}]
 set_max_delay -datapath_only 3.0 -from $core_clk -to [filter $gmii_levels {
+    NAME =~ "*/u_cdc/u_recovery/u_watch_rx_core/u_request/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_watch_tx_core/u_request/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_rx/u_phase/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_tx/u_phase/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_rx/u_grant/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_tx/u_grant/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_receipt/*" ||
     NAME =~ "*/sync_gen/*" || NAME =~ "*/u_desc_starved_sync/*" ||
     NAME =~ "*nic_1g_mac/gen_raw_loopback.u_loop_sync/stage_q_reg[0][0]/D" ||
     NAME =~ "*/u_rx_limit/sync_request/*" || NAME =~ "*/u_mac_rx_mbx/sync_request/*" ||
     NAME =~ "*/u_tx_cfg_mbx/sync_request/*"}]
 # The 1G MAC ties high BER (bit 1) and remote fault (bit 3) low.
 set_max_delay -datapath_only 3.0 -from $pcs_clk -to [filter $gmii_levels {
+    NAME =~ "*/u_cdc/u_recovery/u_watch_tx_core/u_echo/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_tx_ack/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_trip/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_watch_rx_core/u_echo/*" ||
+    NAME =~ "*/u_cdc/u_recovery/u_rx_ack/*" ||
     NAME =~ "*sync_far/*" || NAME =~ "*/u_clk_ok_sync/*" ||
     NAME =~ "*/u_phy_status_sync/stage_q_reg[0][1]/D" || NAME =~ "*/u_phy_status_sync/stage_q_reg[0][4]/D" ||
     NAME =~ "*/u_tx_status_sync/*" || NAME =~ "*/u_rx_status_sync/stage_q_reg[0][0]/D" ||
@@ -662,6 +688,12 @@ add_cells_to_pblock [get_pblocks pblock_slr2] [get_cells -quiet {u_frost_subsyst
 remove_cells_from_pblock [get_pblocks pblock_slr2] [get_cells -quiet -hierarchical -filter {
     NAME =~ "u_frost_subsystem/*" && PRIMITIVE_GROUP == CONFIGURATION && PRIMITIVE_LEVEL != INTERNAL
 }]
+
+# Only the two management reset catcher presets see these asynchronous
+# sources. The release chain and all sequencer loads stay timed on CPU/4.
+set boot_pins [get_pins -hierarchical -filter {NAME =~ "u_eth1g/u_boot_reset/chain_q_reg[*]/PRE"}]
+set_false_path -from [get_ports cpu_reset] -to $boot_pins
+set_false_path -through [get_pins u_clock_gen/u_mmcm/LOCKED] -to $boot_pins
 
 # Limit the external button exception to the asynchronous reset chains.
 # MMCM RST has no timing check. Keep synchronous reset consumers visible.

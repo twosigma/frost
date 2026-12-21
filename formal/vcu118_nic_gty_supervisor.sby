@@ -20,8 +20,8 @@ read_slang --top nic_gty_supervisor_formal --single-unit --no-synthesis-define -
 hierarchy -check -top nic_gty_supervisor_formal
 script free_undefined.ys
 prep -top nic_gty_supervisor_formal -flatten
-select -assert-count 10 t:$check r:FLAVOR=assert %i
-select -assert-count 10 t:$check r:FLAVOR=cover %i
+select -assert-count 14 t:$check r:FLAVOR=assert %i
+select -assert-count 18 t:$check r:FLAVOR=cover %i
 select -assert-none t:$check r:FLAVOR=assume %i
 
 [files]

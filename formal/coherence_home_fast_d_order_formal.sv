@@ -79,6 +79,7 @@ module coherence_home_fast_d_order_formal #(
   coh_u_t release_out;
 
   coherence_home #(
+      .NUM_WB(2),
       .COMPLETIONS(COMPLETIONS),
       .RESULTS(2),
       .PREFETCH_SLOTS(PREFETCH_SLOTS),

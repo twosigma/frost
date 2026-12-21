@@ -183,7 +183,7 @@ class Case:
             (self.por, "POR"),
             (self.trap, "TRAP"),
             (self.h == 1 and f.has_pairing, "R2"),
-            (self.h == 1 and f.has_keys, "HAS_FETCH_PAGE_KEYS"),
+            (self.h in (1, 2, 5) and f.has_keys, "HAS_FETCH_PAGE_KEYS"),
         ):
             if enabled:
                 defines.append("OOC_" + flag)

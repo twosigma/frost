@@ -194,3 +194,234 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
         assert mac >= 32 and bit(dut.clk_ok) and not int(far.o_domain_rst.value)
         assert ready and fresh is not None and dropped is not None and dropped >= fresh
         await _check_recovery(dut)
+
+
+async def _start_pause(dut: Any) -> tuple[Clock, Clock, Clock]:
+    """Start independent clocks with the board clock-OK indications held high."""
+    for signal in dut:
+        if signal._name.startswith(("i_", "s_axis_")):
+            signal.value = 0
+    dut.m_axis_rx_tready.value = 0
+    dut.i_tx_clk_ok.value = dut.i_rx_clk_ok.value = 1
+    dut.i_mac_tx_tready.value = dut.i_tx_tick.value = 1
+    dut.i_pause_ctrl.value = 3
+    dut.i_pause_high_water.value = 3
+    dut.i_pause_low_water.value = 1
+    dut.i_pause_interval.value = 4
+    dut.i_rx_fifo_limit.value = 32
+    clocks = (
+        Clock(dut.i_clk, CORE_PS, unit="ps"),
+        Clock(dut.i_tx_clk, MAC_PS, unit="ps"),
+        Clock(dut.i_rx_clk, 6210, unit="ps"),
+    )
+    for clk in clocks:
+        clk.start(start_high=False)
+    await _hard_reset(dut)
+    await _open(dut)
+    return clocks
+
+
+async def _open(dut: Any) -> None:
+    """Replay RX configuration and wait for both grants and the TX level refill."""
+    for _ in range(480):
+        await FallingEdge(dut.i_clk)
+        if int(dut.o_ready.value) == 3 and not dut.o_rx_fifo_limit_busy.value:
+            break
+    else:
+        raise AssertionError("clock recovery did not release both generations")
+    dut.i_rx_fifo_limit_wr.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_rx_fifo_limit_wr.value = 0
+    for _ in range(360):
+        await FallingEdge(dut.i_tx_clk)
+        if (
+            dut.authorized_rx.value
+            and dut.consume.value
+            and dut.txc_valid_q.value
+            and dut.tx_en_s.value
+            and dut.rx_en_s.value
+        ):
+            return
+    raise AssertionError("PAUSE never committed")
+
+
+async def _interval(dut: Any, quanta: int) -> None:
+    from net10g.test_integration import frame_words
+
+    header = bytes.fromhex("0180c200000102aabbccddee88080001")
+    for data, ctrl in frame_words(header + quanta.to_bytes(2, "big")):
+        await FallingEdge(dut.i_rx_clk)
+        dut.i_rx_wire_valid.value = 1
+        dut.i_rx_wire_data.value = data
+        dut.i_rx_wire_ctrl.value = ctrl
+    await FallingEdge(dut.i_rx_clk)
+    dut.i_rx_wire_valid.value = 0
+
+
+@cocotb.test(timeout_time=100, timeout_unit="us")
+@cocotb.parametrize(park_core=[True, False])
+async def silent_rx_expiry(dut: Any, park_core: bool) -> None:
+    """Expire frozen demand and a long received PAUSE locally."""
+    core, _, rx = await _start_pause(dut)
+    rec = dut.u_recovery
+    tx = dut.u_pause_tx
+    await FallingEdge(dut.i_rx_clk)
+    dut.i_mac_rx_tvalid.value = dut.i_mac_rx_tlast.value = 1
+    dut.i_mac_rx_tkeep.value = 255
+    await ClockCycles(dut.i_rx_clk, 8, FallingEdge)
+    dut.i_mac_rx_tvalid.value = 0
+    await _interval(dut, 0xFFFF)
+    await ClockCycles(dut.i_tx_clk, 16, FallingEdge)
+    assert dut.want_pause.value and dut.o_tx_paused.value and tx.pause_sent_q.value
+    assert int(tx.timer_q.value) > 0x7FF00
+    if park_core:
+        await FallingEdge(dut.i_clk)
+        core.stop()
+    await FallingEdge(dut.i_rx_clk)
+    rx.stop()
+    # Leave TX busy and stop word ticks across the expiry edge.
+    dut.i_tx_busy.value = 1
+    dut.i_tx_tick.value = 0
+    first = 0
+    releases = 0
+    for edge in range(1, 337):
+        await FallingEdge(dut.i_tx_clk)
+        if dut.o_rx_down_tx.value and not first:
+            first = edge
+            dut.i_mac_tx_tready.value = 0
+        if edge >= 135:
+            assert 0 < first <= 134
+            assert dut.o_rx_down_tx.value and not dut.o_tx_paused.value
+            assert not tx.wait_end_q.value and not tx.pend_pause.value
+            assert not tx.i_pause_ev.value and not tx.i_want_pause.value
+            assert not tx.i_tx_en.value and not tx.i_rx_en.value
+        if edge == 145:
+            dut.i_tx_tick.value = 1
+            dut.i_tx_busy.value = 0
+            dut.i_mac_tx_tready.value = 1
+        if (
+            first
+            and int(tx.gen_q.value) == 1
+            and tx.up_ready.value
+            and tx.kind_release_q.value
+        ):
+            releases += 1
+    assert releases <= 1 and not tx.pause_sent_q.value
+    assert dut.i_rx_clk_ok.value
+    if park_core:
+        assert rec.trip_tx_q.value
+        core.start(start_high=False)
+    await ClockCycles(dut.i_clk, 20, FallingEdge)
+    assert int(dut.o_ready.value) == 1 and not int(dut.o_link.value) & 128
+    assert dut.o_rx_down_tx.value
+    rx.start(start_high=False)
+    await _open(dut)
+    assert not dut.o_tx_paused.value
+    await _interval(dut, 0x1234)
+    await ClockCycles(dut.i_tx_clk, 12, FallingEdge)
+    assert dut.o_tx_paused.value and int(dut.pause_interval_tx.value) == 0x1234
+
+
+@cocotb.test(timeout_time=150, timeout_unit="us")
+@cocotb.parametrize(park_tx=[True, False])
+async def cancel_while_closed(dut: Any, park_tx: bool) -> None:
+    """Interrupt each command with a parked peer. Only a fresh exchange can open."""
+    _, tx, rx = await _start_pause(dut)
+    rec = dut.u_recovery
+    parked = tx if park_tx else rx
+    # Freeze each toggle polarity before the receiving endpoint acknowledges.
+    for index, (phase, cleared) in enumerate(((2, 0), (3, 0), (2, 1), (0, 1))):
+        if index % 2:
+            await _interval(dut, 0)
+            await ClockCycles(dut.i_tx_clk, 16)
+        await FallingEdge(dut.i_tx_clk)
+        tx.stop()
+        await _interval(dut, 0xDEAD)
+        await _interval(dut, 0xBEEF)
+        assert dut.pend_q.value and int(dut.pend_interval_q.value) == 0xBEEF
+        box = dut.u_pause_ev_mbx
+        assert int(box.request_q.value) == 1 - index % 2
+        assert box.request_q.value != box.acknowledge_q.value
+        dut.i_rx_clk_ok.value = 0
+        await ClockCycles(dut.i_clk, 12, FallingEdge)
+        tx.start(start_high=False)
+        dut.i_rx_clk_ok.value = 1
+        for _ in range(520):
+            await FallingEdge(dut.i_clk)
+            assert not rec.grant_q.value
+            if (
+                int(rec.phase_q.value) == phase
+                and int(rec.clearing_done_q.value) == cleared
+                and rec.fenced.value
+            ):
+                break
+        else:
+            raise AssertionError(f"missed command {index}")
+        parked.stop()
+        dut.i_rst.value = index % 2
+        dut.i_restart.value = 1
+        await ClockCycles(dut.i_clk, 8, FallingEdge)
+        dut.i_rst.value = 0
+        await FallingEdge(dut.i_clk)
+        dut.i_restart.value = 0
+        await ClockCycles(dut.i_clk, 180, FallingEdge)
+        assert int(rec.phase_q.value) == 2 and not rec.grant_q.value
+        parked.start(start_high=False)
+        await _open(dut)
+        await ClockCycles(dut.i_tx_clk, 16, FallingEdge)
+        assert not dut.o_tx_paused.value and not dut.pend_q.value
+        assert not box.request_q.value and not box.acknowledge_q.value
+
+
+@cocotb.test(timeout_time=40, timeout_unit="us")
+async def grant_skew(dut: Any) -> None:
+    """Keep a first fresh RX event through delayed TX grant and two level samples."""
+    _, tx, _ = await _start_pause(dut)
+    rec = dut.u_recovery
+    for collide in (True, False):
+        dut.i_restart.value = 1
+        await ClockCycles(dut.i_clk, 2, FallingEdge)
+        dut.i_restart.value = 0
+        for _ in range(400):
+            await FallingEdge(dut.i_clk)
+            if int(dut.o_ready.value) == 3:
+                break
+        assert int(dut.o_ready.value) == 3
+        dut.i_rx_fifo_limit_wr.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_rx_fifo_limit_wr.value = 0
+        for _ in range(400):
+            await FallingEdge(dut.i_clk)
+            assert not rec.grant_q.value and not dut.consume.value
+            if (
+                rec.fenced.value
+                and int(rec.phase_q.value) == 0
+                and int(rec.tx_applied.value) == int(rec.rx_applied.value) == 0
+            ):
+                break
+        else:
+            raise AssertionError("missing commit edge")
+        if collide:
+            dut.i_restart.value = 1
+            await FallingEdge(dut.i_clk)
+            assert not rec.grant_q.value and int(rec.phase_q.value) == 2
+            continue
+        tx.stop()
+        await ClockCycles(dut.i_rx_clk, 6)
+        assert rec.grant_q.value and dut.authorized_rx.value
+        await _interval(dut, 0x3579)
+        await ClockCycles(dut.i_rx_clk, 4)
+        assert not dut.consume.value and not dut.o_tx_paused.value
+        assert dut.u_pause_ev_mbx.request_q.value
+        tx.start(start_high=False)
+        held = 0
+        accepted = []
+        for _ in range(28):
+            await FallingEdge(dut.i_tx_clk)
+            if dut.pause_ev_tx.value and not dut.consume.value:
+                held += 1
+                assert not dut.u_pause_ev_mbx.i_dst_ready.value
+            if dut.u_pause_tx.i_pause_ev.value:
+                assert dut.rx_en_s.value
+                accepted.append(int(dut.pause_interval_tx.value))
+        assert held and accepted == [0x3579] and dut.o_tx_paused.value

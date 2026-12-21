@@ -16,6 +16,36 @@
 # Model the final checkpoint queries for both board configurations.
 cd $::env(WORK)
 proc exit {args} {}
+rename source original_source
+proc source {path} {
+    # DDR isolation and NIC recovery have dedicated tests in test_fpga_build.py;
+    # stub them here and record that the final step invokes both.
+    switch -- [file tail $path] {
+        ddr_isolation.tcl {
+            namespace eval frost_ddr {
+                proc check {board stage} {
+                    if {$board ne $::env(MODEL_BOARD) || $stage ne "final"} {
+                        error "Unexpected DDR isolation check: $board $stage"
+                    }
+                    puts "CHECK frost_ddr $board $stage"
+                }
+            }
+            return
+        }
+        nic_recovery.tcl {
+            namespace eval frost_nic {
+                proc check {board stage} {
+                    if {$board ne $::env(MODEL_BOARD) || $stage ne "final"} {
+                        error "Unexpected NIC recovery check: $board $stage"
+                    }
+                    puts "CHECK frost_nic $board $stage"
+                }
+            }
+            return
+        }
+    }
+    uplevel 1 [list original_source $path]
+}
 proc unknown {cmd args} {
     switch -- $cmd {
         open_checkpoint {return {}}

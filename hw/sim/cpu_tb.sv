@@ -121,6 +121,11 @@ module cpu_tb #(
   logic o_mmio_uart_rx_ready_pulse;
   logic o_pipeline_stall;
   logic o_fetch_replay_consume;
+  // Single-provider F1 retirement: this bench feeds one provider whose valid
+  // already names the owner, so it never takes the registered-owner path.
+  logic o_f1_owner_wait;
+  logic i_instr_f1_bypass;
+  assign i_instr_f1_bypass = 1'b0;
   // L0 cut capture address: the bench has no cached tier, so it idles at zero.
   logic [riscv_pkg::XLEN-1:0] i_coh_cut_capture_addr;
   assign i_coh_cut_capture_addr = '0;

@@ -2392,10 +2392,11 @@ async def prefetch_leaves_reserved_fills_and_the_last_way(dut: Any) -> None:
     for index, address in enumerate(demands):
         await b.submit(0, address, slot=index)
     await b.fills_live(len(demands))
+    assert b.get("o_prefetch_room")
     # One more fill would leave reserve free: allowed.
     allowed = base + 3 * b.line + 64 * 4096
     await b.prefetch(allowed, slot=0)
-    assert b.reads_of(allowed) == 1
+    assert b.reads_of(allowed) == 1 and not b.get("o_prefetch_room")
     # Now only reserve fills are free: the next Prefetch does nothing.
     dropped = base + 2 * b.line + 65 * 4096
     await b.prefetch(dropped, slot=1)
@@ -2537,24 +2538,96 @@ async def demand_replaces_a_line_held_by_resident_prefetches(dut: Any) -> None:
 
 @cocotb.test()
 async def prefetch_leaves_the_last_write_back_slot(dut: Any) -> None:
-    """Keep a Prefetch with a valid victim off the last write-back slot."""
+    """Check the room hint and the independent lookup rules under WB pressure."""
     b = Home(dut)
     await b.reset()
+    assert b.mem.writebacks == 4 and b.mem.fills == 8
     b.write_delay = 50000
     base = 0x80000000
-    lines = [base + index * b.conflict_stride for index in range(7)]
-    # Every way of the set holds a line the L2 has dirty, so each victim
-    # needs a write-back, and the first one stays outstanding.
-    for address in lines[:4]:
-        grant = await b.start(8, address, 0x1234, 0xF)
-        await b.finish(grant)
-    assert await b.read(lines[4]) == b.expected(lines[4])
-    assert int(dut.wb_valid_q.value).bit_count() == 1
-    await b.prefetch(lines[5])
-    await b.tick(5)
-    assert b.reads_of(lines[5]) == 0
-    assert await b.read(lines[6]) == b.expected(lines[6])
-    assert int(dut.wb_valid_q.value).bit_count() == 2
+    dirty = [base + i * b.conflict_stride for i in range(8)]
+    clean = [addr + b.line for addr in dirty[:5]]
+    cold = base + 2 * b.line
+    decisions: list[tuple[int, int, int]] = []
+    room = False
+    saw_clean_recall = False
+    blocked_by: list[int] = []
+
+    def before() -> None:
+        nonlocal room
+        room = (
+            b.get("fill_live_q").bit_count() < 6
+            and b.get("wb_valid_q").bit_count() <= 2
+        )
+        if b.get("array_response") and b.get("lookup_prefetch_q"):
+            blocked_by.append(b.get("wb_blocks"))
+            decisions.append(
+                (b.get("array_state"), b.get("decision_hit"), b.get("decision_fill"))
+            )
+
+    def after() -> None:
+        nonlocal saw_clean_recall
+        assert b.get("o_prefetch_room") == room
+        if b.get("wb_valid_q") == 7 and b.get("wb_frozen_q") == 3:
+            saw_clean_recall = True
+
+    b.before_edge.append(before)
+    b.observers.append(after)
+    # Two fully resident sets. Hold B for every eviction of a dirty line.
+    for address in clean[:4]:
+        assert await b.read(address) == b.expected(address)
+    for index, address in enumerate(dirty[:6]):
+        await b.finish(await b.start(8, address, 0x1234 + index, 0xF))
+    assert set(b.mem.live) == {16, 17} and b.get("o_prefetch_room")
+
+    # A clean recall temporarily takes slot 2 without sending a write.
+    await b.prefetch(clean[4])
+    assert decisions[-1] == (2, 0, 1)
+    await b.fills_live(0)
+    assert saw_clean_recall and b.reads_of(clean[4]) == 1 and len(b.mem.writes) == 2
+    assert any(addr in clean[:4] for _, addr, _, _ in b.probes)
+    assert await b.read(clean[4]) == b.expected(clean[4])
+    assert b.reads_of(clean[4]) == 1 and b.get("o_prefetch_room")
+
+    # A dirty recall keeps the third slot until B. Model offers already
+    # loaded when room fell. A hit succeeds, a warm miss must decline.
+    await b.prefetch(dirty[6])
+    assert decisions[-1] == (3, 0, 1)
+    await b.fills_live(0)
+    assert set(b.mem.live) == {16, 17, 18} and not b.get("o_prefetch_room")
+    await b.prefetch(dirty[6])
+    assert decisions[-1][1:] == (1, 0) and b.reads_of(dirty[6]) == 1
+    await b.prefetch(dirty[7])
+    assert decisions[-1] == (3, 0, 0) and b.reads_of(dirty[7]) == 0
+
+    # Demand takes the last slot. An invalid way still admits a prefetch
+    # with all four writes pending, and the demand for it needs no reread.
+    assert await b.read(dirty[7]) == b.expected(dirty[7])
+    assert set(b.mem.live) == {16, 17, 18, 19}
+    assert b.get("wb_sent_q") == 0xF
+    await b.prefetch(cold)
+    assert decisions[-1] == (0, 0, 1)
+    await b.fills_live(0)
+    assert await b.read(cold) == b.expected(cold)
+    assert b.reads_of(cold) == 1 and len(b.mem.writes) == 4
+
+    # Revisit a slot in the third owner node before B. Return writes out
+    # of issue order and check the lock and saved bytes for each ID.
+    victim = b.mem.live[19].address
+    await b.prefetch(victim)
+    assert blocked_by[-1] == 1 << 3 and decisions[-1][1:] == (0, 0)
+    assert b.reads_of(victim) == 1
+    assert [r[1] for r in b.responses] == [16, 17, 18, 19]
+    b.responses = [(b.cycle, *r[1:]) for r in reversed(b.responses)]
+    for ident in (19, 18, 17, 16):
+        op = b.mem.live[ident]
+        await b.tick()
+        assert b.get("wb_valid_q") == (1 << (ident - 16)) - 1
+        assert b.memory[op.address] == op.data
+    assert not b.mem.live and b.get("o_prefetch_room")
+    b.write_delay = 3
+    assert await b.read(victim) == b.expected(victim)
+    await b.tick(10)
+    assert not b.mem.live and not b.get("o_fatal")
 
 
 @cocotb.test()
@@ -3165,23 +3238,22 @@ async def service_counter_windows(dut: Any) -> None:
     b.before_edge.append(before)
     b.observers.append(after)
     b.write_delay = 400
-    lines = [0x80000000 + i * b.conflict_stride for i in range(8)]
-    for address in lines[:4]:
+    lines = [0x80000000 + i * b.conflict_stride for i in range(9)]
+    # Six writes dirty all ways and leave two detached writes pending.
+    for address in lines[:6]:
         await b.finish(await b.start(8, address, 0x1234, 0xF))
-    await b.read(lines[4])
-    await b.prefetch(lines[5])
+    await b.read(lines[6])
+    await b.prefetch(lines[7])
     await b.tick(10)
     assert sums[4] == 1
-    assert b.reads_of(lines[5]) == 0
+    assert b.reads_of(lines[7]) == 0
     b.read_delay = 200
-    await b.submit(0, lines[6])
-    while b.reads_of(lines[6]) == 0:
-        await b.tick()
-    for _ in range(20):
-        if len(pending) == 2:
+    await b.submit(0, lines[8])
+    for _ in range(100):
+        if len(pending) == 4 and b.reads_of(lines[8]):
             break
         await b.tick()
-    assert len(pending) == 2
+    assert pending == {16, 17, 18, 19} and b.reads_of(lines[8]) == 1
     blocked_misses = []
 
     def witness_blocked() -> None:
@@ -3189,7 +3261,7 @@ async def service_counter_windows(dut: Any) -> None:
             blocked_misses.append((b.get("array_hit"), b.get("decision_blocked")))
 
     b.before_edge.append(witness_blocked)
-    await b.prefetch(lines[6])
+    await b.prefetch(lines[8])
     assert (0, 1) in blocked_misses
     assert sums[4] == 1  # The conflict declines without another WB decline.
     await b.wait("o_g_valid")
@@ -3199,7 +3271,7 @@ async def service_counter_windows(dut: Any) -> None:
     assert not pending
     assert sums[0] == external_sent_cycles > 0
     assert sums[1] >= sums[2] >= sums[0]
-    assert sums[3] == 2 and sums[6] == 4
+    assert sums[3] == 4 and sums[6] == 6
     assert sums[5] == 0  # Pause is observed by the cluster, outside the home.
 
 

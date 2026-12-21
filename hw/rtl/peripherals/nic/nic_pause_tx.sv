@@ -86,8 +86,8 @@ module nic_pause_tx #(
   assign o_paused = paused;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      // The event mailbox resets with either MAC domain, so no event from before a TX-only
-      // reset arrives after it.
+      // Mailbox recovery inhibits both users before clearing the toggles.
+      // A closed RX gate also clears any active interval without a tick.
       timer_q    <= '0;
       wait_end_q <= 1'b0;
     end else if (!i_rx_en) begin
