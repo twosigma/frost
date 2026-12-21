@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_claim_claim_bmc_d8]": {
+    "seconds": 20.503,
+    "source": "local-coverage-witnesses",
+    "memory_peak_bytes": 420171776
+  }
+}

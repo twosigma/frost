@@ -89,8 +89,19 @@ class _Bench:
             dut, self.bus, self.ingress.region, self.ingress.error_lines, line_ids
         )
         cocotb.start_soon(self.score.run())
+        self.start_master(master_ready)
+
+    def start_master(self, ready_bias: float) -> None:
+        """Start a fresh master without restarting the random stream."""
         self.master = AxiMaster(
-            dut, dut.i_clk, "i_axi_", "o_axi_", self.bus, self.master_rng, master_ready
+            self.dut,
+            self.dut.i_clk,
+            "i_axi_",
+            "o_axi_",
+            self.bus,
+            self.master_rng,
+            ready_bias,
+            reset=self.dut.i_rst,
         )
 
     def initialize(self, addr: int, count: int) -> None:
@@ -552,10 +563,7 @@ async def _reset_mid_traffic(dut: Any, reset_cycles: int) -> None:
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
-    master = AxiMaster(
-        dut, dut.i_clk, "i_axi_", "o_axi_", bench.bus, bench.master_rng, 0.8
-    )
-    bench.master = master
+    bench.start_master(0.8)
     # The reference no longer predicts the region: write it whole, then read it.
     top = bench.max_size
     bench.ref.clear()

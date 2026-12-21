@@ -1,0 +1,5 @@
+{
+  "local-dot-rob": {
+    "description": "Each pytest -q -m formal -rA node ran alone in a fresh frost container (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78). Seconds measure the full invocation with a monotonic clock inside the container to six decimal places. Peaks are cgroup v2 memory.peak bytes after pytest exited."
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "local-l1d-return": {
+    "description": "Each task ran alone in a fresh frost container with four build jobs and a 16 GiB limit. Monotonic wall time covers python3 -m pytest -q -p no:cacheprovider -m formal -rA on the registered node, including startup and artifact validation, rounded up to milliseconds. Peak bytes come from the container cgroup memory.peak after pytest exits."
+  }
+}

@@ -80,6 +80,7 @@ module x3_cpu_clock_gty_wiz (
     txprgdivresetdone_out
 );
   // The bench spaces reference transitions by 3104 ps.
+  initial txoutclk_out = 1'b0;
   always @(gtrefclk0_in) begin
     txoutclk_out = 1;
     #1552ps;
