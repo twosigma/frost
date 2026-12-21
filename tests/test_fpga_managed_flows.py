@@ -365,7 +365,16 @@ def test_skip_build_loads_without_make(monkeypatch: pytest.MonkeyPatch) -> None:
         loader.subprocess, "run", lambda command, **kwargs: commands.append(command)
     )
     loader.main()
-    assert commands[0][-5:] == ["debug_target", TARGET, "", "1", "127.0.0.1:3219"]
+    (command,) = commands
+    assert command[command.index("-tclargs") + 1 :] == [
+        str(ROOT),
+        "debug_target",
+        TARGET,
+        "",
+        "1",
+        "127.0.0.1:3219",
+        "x3",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -847,19 +856,19 @@ def test_normal_coremark_pro_load_preserves_inherited_diagnostics(
     assert builds[0][1]["debug"] is False
 
 
+HARDWARE_PART_CASES = [
+    ("x3", "xcu26_ux35", None),
+    ("vcu118", "xcvu9p", None),
+    ("vcu118", "xcvu9p-flga2104-2L-e", None),
+    ("x3", "xcvu9p", "xcu26_ux35"),
+    ("vcu118", "xcu26_ux35", "xcvu9p*"),
+    ("x3", "xcux35", "xcu26_ux35"),
+    ("vcu118", "xcux35", "xcvu9p*"),
+]
+
+
 @pytest.mark.parametrize("failure", [False, True])
-@pytest.mark.parametrize(
-    "board,part,mismatch",
-    [
-        ("x3", "xcu26_ux35", None),
-        ("vcu118", "xcvu9p", None),
-        ("vcu118", "xcvu9p-flga2104-2L-e", None),
-        ("x3", "xcvu9p", "xcu26_ux35"),
-        ("vcu118", "xcu26_ux35", "xcvu9p*"),
-        ("x3", "xcux35", "xcu26_ux35"),
-        ("vcu118", "xcux35", "xcvu9p*"),
-    ],
-)
+@pytest.mark.parametrize("board,part,mismatch", HARDWARE_PART_CASES)
 def test_tcl_program_connection_cleanup(
     tmp_path: Path, failure: bool, board: str, part: str, mismatch: str | None
 ) -> None:
@@ -1043,18 +1052,19 @@ source $actual_script
     assert "SHOULD_NOT_OPEN" not in result.stdout
 
 
-@pytest.mark.parametrize("failure", [False, True])
-@pytest.mark.parametrize("ddr_words", [0, 1, 2])
-def test_tcl_loader_transfer_and_cleanup(
-    tmp_path: Path, failure: bool, ddr_words: int
-) -> None:
-    """load_software.tcl loads BRAM and DDR and disconnects, pass or fail.
-
-    Stub Vivado commands stand in for the hardware manager and AXI transactions.
-    """
+def _run_tcl_loader(
+    tmp_path: Path,
+    *,
+    board: str | None = "x3",
+    part: str = "xcu26_ux35",
+    bram_image: str = "00000013\n",
+    ddr_words: int = 1,
+    failure: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """Run the loader with a simulated device and trace its AXI transactions."""
     app_dir = tmp_path / "sw/apps/debug_target"
     app_dir.mkdir(parents=True)
-    (app_dir / "sw.txt").write_text("00000013\n")
+    (app_dir / "sw.txt").write_text(bram_image)
     (app_dir / "sw_ddr.txt").write_text("00000013\n" * ddr_words)
     harness = tmp_path / "mock-load.tcl"
     harness.write_text("""
@@ -1067,20 +1077,27 @@ proc get_hw_targets {} {return {localhost:3219/xilinx_tcf/Xilinx/cable-1}}
 proc current_hw_target {target} {puts "TARGET:$target"}
 proc open_hw_target {} {puts OPEN_TARGET}
 proc get_hw_devices {} {return device0}
-proc refresh_hw_device {device} {}
-proc reset_hw_axi {axi} {}
+proc refresh_hw_device {device} {puts "REFRESH:$device"}
+proc reset_hw_axi {axi} {puts RESET}
 proc get_hw_axis {args} {
+    puts "AXIS:$args"
     if {[llength $args] == 0 || [lindex $args 0] eq "-of_objects"} {return {bram ddr}}
     return [lindex $args 0]
 }
 proc get_property {key object} {
+    if {$key eq "PART"} {
+        puts "PART:$object"
+        return $::env(TEST_PART)
+    }
     if {$key eq "CELL_NAME"} {
         if {$object eq "bram"} {return jtag_to_axi_bridge}
         return jtag_axi_ddr
     }
     return $object
 }
-proc create_hw_axi_txn {args} {}
+proc create_hw_axi_txn {name axi args} {
+    puts "WRITE:$name:$axi:[dict get $args -address]:[dict get $args -data]"
+}
 proc get_hw_axi_txns {args} {return [lindex $args end]}
 proc delete_hw_axi_txn {args} {}
 proc run_hw_axi {args} {
@@ -1093,9 +1110,10 @@ source $actual_script
 """)
     env = os.environ.copy()
     env["TEST_TRANSFER_FAIL"] = str(int(failure))
+    env["TEST_PART"] = part
     env.pop("FROST_ILA_ARM_HOOK", None)
     env.pop("FROST_ILA_COLLECT_HOOK", None)
-    result = subprocess.run(
+    return subprocess.run(
         [
             "tclsh",
             str(harness),
@@ -1106,12 +1124,22 @@ source $actual_script
             "",
             "1",
             "127.0.0.1:3219",
+            *([board] if board is not None else []),
         ],
         capture_output=True,
         text=True,
         env=env,
         timeout=10,
     )
+
+
+@pytest.mark.parametrize("failure", [False, True])
+@pytest.mark.parametrize("ddr_words", [0, 1, 2])
+def test_tcl_loader_transfer_and_cleanup(
+    tmp_path: Path, failure: bool, ddr_words: int
+) -> None:
+    """The loader transfers both images and disconnects on success or failure."""
+    result = _run_tcl_loader(tmp_path, failure=failure, ddr_words=ddr_words)
     assert result.returncode == int(failure), result.stderr
     assert "CONNECT:-url 127.0.0.1:3219" in result.stdout
     assert result.stdout.endswith("CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n")
@@ -1120,6 +1148,73 @@ source $actual_script
         assert ("words into DDR" in result.stdout) == bool(ddr_words)
         if ddr_words:
             assert f"Loaded {ddr_words} DDR words" in result.stdout
+
+
+@pytest.mark.parametrize("board,part,mismatch", HARDWARE_PART_CASES)
+def test_tcl_loader_checks_part_before_device_access(
+    tmp_path: Path, board: str, part: str, mismatch: str | None
+) -> None:
+    """Check the opened device before refresh, reset, probes or writes."""
+    result = _run_tcl_loader(tmp_path, board=board, part=part)
+    assert result.returncode == int(mismatch is not None), result.stderr
+    assert "OPEN_TARGET\nPART:device0\n" in result.stdout
+    assert result.stdout.endswith("CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n")
+    if mismatch is not None:
+        assert (
+            f"Expected FPGA part {mismatch} for {board}, found {part}" in result.stderr
+        )
+        for event in ("REFRESH:", "AXIS:", "RESET", "WRITE:", "FROST_LOAD_COMPLETE"):
+            assert event not in result.stdout
+    else:
+        assert (
+            "PART:device0\nREFRESH:device0\nAXIS:-of_objects device0" in result.stdout
+        )
+        assert "FROST_LOAD_COMPLETE" in result.stdout
+
+
+def test_tcl_loader_six_argument_call(tmp_path: Path) -> None:
+    """Direct callers without a board keep their server argument and transfer."""
+    result = _run_tcl_loader(tmp_path, board=None)
+    assert result.returncode == 0, result.stderr
+    assert "CONNECT:-url 127.0.0.1:3219" in result.stdout
+    assert "PART:" not in result.stdout
+    assert "FROST_LOAD_COMPLETE" in result.stdout
+
+
+@pytest.mark.parametrize("board", ["", "unknown"])
+def test_tcl_loader_invalid_board(tmp_path: Path, board: str) -> None:
+    """Reject an invalid explicit board before discovery."""
+    result = _run_tcl_loader(tmp_path, board=board)
+    assert result.returncode == 1
+    assert "Invalid board" in result.stderr
+    assert "OPEN_MANAGER" not in result.stdout
+
+
+@pytest.mark.parametrize("word", ["00000000", "00abcDEF"])
+def test_tcl_loader_reset_uses_first_bram_word(tmp_path: Path, word: str) -> None:
+    """Initial reset, rearming and the first transfer use the same trimmed data."""
+    image = f"\n  \t\n \t{word} \r\n\n" + "00000013\n" * 63
+    result = _run_tcl_loader(tmp_path, bram_image=image)
+    assert result.returncode == 0, result.stderr
+    writes = [
+        line for line in result.stdout.splitlines() if ":bram:0x00000000:" in line
+    ]
+    assert writes == [
+        f"WRITE:{txn}:bram:0x00000000:{word}"
+        for txn in ("rst_assert", "rstkeep", "bramwr0", "bramrstkeep")
+    ]
+    assert "WRITE:bramwr1:bram:0x00000004:00000013" in result.stdout
+    assert "Loaded 64 words" in result.stdout
+
+
+@pytest.mark.parametrize("ddr_words", [0, 1])
+def test_tcl_loader_rejects_blank_bram_image(tmp_path: Path, ddr_words: int) -> None:
+    """A whitespace-only BRAM file must fail before any hardware access."""
+    result = _run_tcl_loader(tmp_path, bram_image="\n \t\r\n ", ddr_words=ddr_words)
+    assert result.returncode == 1
+    assert "BRAM image contains no data words" in result.stderr
+    assert "OPEN_MANAGER" not in result.stdout
+    assert "FROST_LOAD_COMPLETE" not in result.stdout
 
 
 @pytest.mark.parametrize("name", ["ddr_walk", "x3_ecc_capture_order"])
@@ -3318,14 +3413,22 @@ def test_vcu118_target_image_round_trip(
         loader.main()
         assert discovered[before:] == [(remote, None)]
         assert builds[-1] == (f"-DVEC_VLEN={width}", None)
-        assert commands[-1] == [str(root), "vec_fp_test", name, remote, "1", ""]
+        assert commands[-1] == [
+            str(root),
+            "vec_fp_test",
+            name,
+            remote,
+            "1",
+            "",
+            "vcu118",
+        ]
 
     args = ["--vector", "--target-exact", other, "--hw-server-url", "one:3121"]
     for app in ("linux_boot", "opensbi_smoke"):
         monkeypatch.setattr(sys, "argv", ["load", "vcu118", app, *args])
         loader.main()
         assert builds[-1] == ("", 512)
-        assert commands[-1] == [str(root), app, other, "", "1", "one:3121"]
+        assert commands[-1] == [str(root), app, other, "", "1", "one:3121", "vcu118"]
     before = len(discovered)
     monkeypatch.setattr(
         sys, "argv", ["load", "vcu118", "vec_fp_test", *args, "--build-only"]
