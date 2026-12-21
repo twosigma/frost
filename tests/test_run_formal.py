@@ -681,6 +681,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "vector_presat_bmc"): 600,
     ("csr_file", "vector_rmw_prove"): 600,
     ("store_wbuf", "bmc_deep"): 15600,
+    ("store_wbuf_claim", "claim_bmc_d8"): 120,
+    ("store_wbuf_claim", "claim_cover_d8"): 90,
+    ("vec_hold_reuse", "vhold_sq_bmc_d11"): 360,
+    ("vec_hold_reuse", "vhold_sq_cursor_bmc_d11"): 360,
+    ("vec_hold_reuse", "vhold_sq_cover_d11"): 90,
+    ("vec_hold_reuse", "vhold_sq_cursor_cover_d11"): 90,
     ("tomasulo_wbuf", "wbuf_bmc"): 6000,
     ("tomasulo_wbuf", "wbuf_cover"): 3600,
     ("tomasulo_wbuf", "wbuf_cover_l0"): 3300,
@@ -2613,7 +2619,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_wbuf_claim.sby",
         "Write-buffer merge credit identifies a nonzeroing drain to the same sector",
-        tasks=("claim_cover",),
+        tasks=("claim_bmc_d8", "claim_cover_d8", "claim_cover"),
     ),
     FormalTarget(
         "store_wbuf.sby",
@@ -3171,7 +3177,15 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_hold_reuse.sby",
         "Vector holds through delayed cleanup and a different published range in the same slot",
-        tasks=("vhold_lq_cover", "vhold_sq_cover", "vhold_sq_cursor_cover"),
+        tasks=(
+            "vhold_sq_bmc_d11",
+            "vhold_sq_cursor_bmc_d11",
+            "vhold_sq_cover_d11",
+            "vhold_sq_cursor_cover_d11",
+            "vhold_lq_cover",
+            "vhold_sq_cover",
+            "vhold_sq_cursor_cover",
+        ),
     ),
     FormalTarget(
         "vec_hold_rows.sby",
@@ -8408,11 +8422,20 @@ SBY_TASKS = [
     ),
     ("cover_wide", "Svpbmt alias and no-alias reachability with the 64 GiB DDR map"),
     ("ma_request_cover", "Misaligned upper request held through refusal and accepted"),
+    (
+        "claim_bmc_d8",
+        "Check write-buffer safety and same-sector credit for eight frames",
+    ),
+    ("claim_cover_d8", "Reach all write-buffer claim covers within eight frames"),
     ("claim_cover", "Reach a credit gap and consecutive drains to different sectors"),
     (
         "equal_cover",
         "Reach equal descriptor keys with distinct responses and a later TX hold",
     ),
+    ("vhold_sq_bmc_d11", "Check direct store-queue holds through eleven frames"),
+    ("vhold_sq_cursor_bmc_d11", "Check store-queue cursor holds through eleven frames"),
+    ("vhold_sq_cover_d11", "Reach all direct store-queue holds within eleven frames"),
+    ("vhold_sq_cursor_cover_d11", "Reach all cursor hold cases within eleven frames"),
     ("vhold_sq_cover", "Reach direct store-queue release after a different-page reuse"),
     (
         "fv118_cover",
@@ -11091,6 +11114,11 @@ def test_local_safety_companions() -> None:
             index = next(i for i, cmd in enumerate(commands) if cmd[0] == "prep") + 1
             commands[index:index] = [["memory_map", "-keepdc"], ["opt", "-keepdc"]]
         assert witness.commands(witness_dir) == commands, task
+        if task in {"claim", "vhold_sq", "vhold_sq_cursor"}:
+            check = "claim_bmc_d8" if task == "claim" else f"{task}_bmc_d11"
+            bounded = sby_config.source(directory / f"{target}.sby").task(check)
+            assert bounded.files == witness.files
+            assert bounded.commands(directory) == commands
         if task == "fv118":
             assert witness.options["vcd_sim"] == "on"
 
@@ -11147,6 +11175,9 @@ def test_dma_hold_diagnostic() -> None:
     ("name", "check", "witness", "depth"),
     [
         ("trap_unit", "bmc", "cover_d20", 20),
+        ("store_wbuf_claim", "claim_bmc_d8", "claim_cover_d8", 8),
+        ("vec_hold_reuse", "vhold_sq_bmc_d11", "vhold_sq_cover_d11", 11),
+        ("vec_hold_reuse", "vhold_sq_cursor_bmc_d11", "vhold_sq_cursor_cover_d11", 11),
         ("dmmu_bypass", "bmc", "cover", 8),
         ("rob_wrap", "bmc", "cover", 34),
         ("vec_dot_lane", "prove", "cover", 10),
@@ -11160,7 +11191,7 @@ def test_formal_witness_bound(name: str, check: str, witness: str, depth: int) -
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
     source = sby_config.source(directory / f"{name}.sby")
     safety, reach = source.task(check), source.task(witness)
-    assert safety.options["mode"] == check
+    assert safety.options["mode"] == registered_task_mode(check)
     assert reach.options["mode"] == "cover"
     assert safety.options["depth"] == reach.options["depth"] == str(depth)
     assert "skip" not in safety.options and "skip" not in reach.options
@@ -11975,12 +12006,17 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 node.endswith(f"[{target_name}_{name}]")
                 for node in selected_by_shard[owner]
             ), (target_name, name)
-    # Pin the existing reachability cases and their neighboring safety job.
-    # A blanket exclusion for BMC names would lose the VMT wrap check.
+    # Keep the bounded safety checks on the same shard as their witnesses.
     for case in (
+        "store_wbuf_claim_claim_bmc_d8",
+        "store_wbuf_claim_claim_cover_d8",
         "store_wbuf_claim_claim_cover",
         "vec_int_exec_mask_pair_pair_cover",
         "vec_hold_reuse_vhold_lq_cover",
+        "vec_hold_reuse_vhold_sq_bmc_d11",
+        "vec_hold_reuse_vhold_sq_cursor_bmc_d11",
+        "vec_hold_reuse_vhold_sq_cover_d11",
+        "vec_hold_reuse_vhold_sq_cursor_cover_d11",
         "vec_hold_reuse_vhold_sq_cover",
         "vec_hold_reuse_vhold_sq_cursor_cover",
         "fv118_fv118_cover",

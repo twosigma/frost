@@ -2460,7 +2460,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 165
-            pytest_filter: "store_wbuf_claim or nic_dma_equal or fv118_ or vec_hold_reuse or ma_request_cover or coherence_store_byte or vec_int_exec_mask_pair or vec_vmt_wrap"
+            pytest_filter: "test_formal[store_wbuf_claim_ or nic_dma_equal or fv118_ or test_formal[vec_hold_reuse_ or ma_request_cover or coherence_store_byte or vec_int_exec_mask_pair or vec_vmt_wrap"
           - shard: Load queue configurations
             memory_index: 98
             workers: 1

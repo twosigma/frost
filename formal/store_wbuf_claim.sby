@@ -1,12 +1,19 @@
 [tasks]
+claim_bmc_d8 matched
+claim_cover_d8 matched
 claim_cover
 
 [options]
+claim_bmc_d8: mode bmc
+claim_bmc_d8: aigsmt boolector
+claim_cover_d8: mode cover
+matched: depth 8
 claim_cover: mode cover
-depth 24
+claim_cover: depth 24
 
 [engines]
-smtbmc boolector
+claim_bmc_d8: abc dc2; bmc3 -c
+~claim_bmc_d8: smtbmc boolector
 
 [script]
 read -formal -sv -D FV115 riscv_pkg.sv store_wbuf.sv

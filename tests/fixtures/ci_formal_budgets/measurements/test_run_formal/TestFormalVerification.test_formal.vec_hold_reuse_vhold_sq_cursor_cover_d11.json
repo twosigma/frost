@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_hold_reuse_vhold_sq_cursor_cover_d11]": {
+    "seconds": 12.186,
+    "source": "local-coverage-witnesses",
+    "memory_peak_bytes": 269627392
+  }
+}
