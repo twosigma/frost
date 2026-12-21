@@ -334,6 +334,37 @@ def test_commands_mode_fails_on_missing_tasks(
     assert len(data["missing"]) == 2
 
 
+@pytest.mark.parametrize("names", [[], ["hello_world"] * 2, ["unknown_registry_key"]])
+def test_named_runner_requires_distinct_registry_keys(names: list[str]) -> None:
+    """Reject invalid names before starting any workers."""
+    assert ci_parallel.run_cocotb_names_parallel(1, names) == 2
+
+
+@pytest.mark.parametrize("dispatched", [["hello_world"], ["hello_world"] * 2])
+def test_named_runner_requires_one_completion_per_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dispatched: list[str]
+) -> None:
+    """A second pass for one key cannot replace a missing pass for another."""
+    (tmp_path / "test_run_cocotb.py").write_text("pass\n")
+    monkeypatch.setattr(ci_parallel, "TESTS", tmp_path)
+    monkeypatch.setattr(
+        ci_parallel, "_order_longest_first", lambda *a, **kw: dispatched
+    )
+    monkeypatch.setattr(ci_parallel, "_cocotb_duration_estimates", lambda _cfg: {})
+    report = tmp_path / "report.json"
+    assert (
+        ci_parallel.run_cocotb_names_parallel(
+            1, ["hello_world", "uart_echo"], str(report)
+        )
+        == 1
+    )
+    data = json.loads(report.read_text())
+    assert data["missing"] == ["uart_echo"]
+    assert data["extra"] == dispatched[1:]
+    assert [task["nodeid"] for task in data["tasks"]] == dispatched
+    assert all(task["outcome"] == "passed" for task in data["tasks"])
+
+
 def test_cocotb_names_mode_handles_non_utf8_and_worker_exception(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -343,11 +374,11 @@ def test_cocotb_names_mode_handles_non_utf8_and_worker_exception(
     (fake_tests / "test_run_cocotb.py").write_text(
         "import sys, time\n"
         "name = sys.argv[1]\n"
-        "if name == 'bad_bytes':\n"
+        "if name == 'uart_echo':\n"
         "    sys.stdout.buffer.write(b'bad\\xff\\n')\n"
         "    sys.stdout.buffer.flush()\n"
         "    sys.exit(3)\n"
-        "if name == 'slow_case':\n"
+        "if name == 'coremark':\n"
         "    time.sleep(30)\n"
     )
     monkeypatch.setattr(ci_parallel, "TESTS", fake_tests)
@@ -365,15 +396,15 @@ def test_cocotb_names_mode_handles_non_utf8_and_worker_exception(
             "--report-json",
             str(report),
             "--",
-            "good_case",
-            "bad_bytes",
+            "hello_world",
+            "uart_echo",
         ]
     )
     assert rc == 1
     data = json.loads(report.read_text())
     assert data["missing"] == []
     outcomes = {task["nodeid"]: task["outcome"] for task in data["tasks"]}
-    assert outcomes == {"good_case": "passed", "bad_bytes": "failed"}
+    assert outcomes == {"hello_world": "passed", "uart_echo": "failed"}
 
     def explode(stream: Any, _prefix: str, _lock: threading.Lock) -> None:
         stream.close()
@@ -390,7 +421,7 @@ def test_cocotb_names_mode_handles_non_utf8_and_worker_exception(
             "--report-json",
             str(exc_report),
             "--",
-            "slow_case",
+            "coremark",
         ]
     )
     assert exc_rc == 1
@@ -556,9 +587,9 @@ def test_parallel_modes_export_active_worker_count_for_startup_sweeps(
             "--workers",
             "4",
             "--",
-            "case_a",
-            "case_b",
-            "case_c",
+            "hello_world",
+            "uart_echo",
+            "coremark",
         ]
     )
     assert rc == 0

@@ -709,13 +709,24 @@ def ci_job_scopes() -> list[
         ("workflow_dispatch", {"pa_width_sweep": True}, (), REGULAR_CI),
         (
             "workflow_dispatch",
+            {"pa_width_sweep": True, "extended_cocotb": True, "service_captures": True},
+            (),
+            REGULAR_CI | {"test-cocotb-extended", "test-service-captures"},
+        ),
+        (
+            "workflow_dispatch",
             {"pa_width_sweep": True, "slice": "0"},
             (),
             VECTOR_JOBS,
         ),
         (
             "workflow_dispatch",
-            {"pa_width_sweep": True, "integer_corners": True},
+            {
+                "pa_width_sweep": True,
+                "integer_corners": True,
+                "extended_cocotb": True,
+                "service_captures": True,
+            },
             (),
             VECTOR_JOBS,
         ),
@@ -893,6 +904,9 @@ def test_ci_job_scope(
             )
             has_verilator = job_condition(steps["verilator"]["if"], context)
             assert has_verilator == ("test-verilator" in expected)
+            assert job_condition(steps["extended-cocotb"]["if"], context) == (
+                "test-cocotb-extended" in expected
+            )
             assert job_condition(steps["rvv"]["if"], context) == (
                 "test-rvv" in expected
             )
