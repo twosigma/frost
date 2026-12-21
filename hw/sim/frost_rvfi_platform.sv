@@ -55,12 +55,14 @@ module frost_rvfi_platform #(
     // Compatibility geometry: the L1D holds eight reads; the home serializes acquisition.
     parameter int unsigned L1D_NUM_MSHR = 8,
     parameter int unsigned L2_NUM_MSHR = 4,
-    parameter int unsigned L2_NUM_WB = 2,
+    parameter int unsigned L2_NUM_WB = 4,
     // Compatibility parameters; the home has no read waiter or prefetch queue.
     parameter int unsigned L2_NUM_WAITERS = 2,
     parameter int unsigned L2_PREFETCH = 1,
     parameter int unsigned L2_PREFETCH_DISTANCE = 8,
     parameter int unsigned L2_PREFETCH_INFLIGHT = 4,
+    parameter int unsigned L2_VECTOR_PREFETCH_INFLIGHT = 6,
+    parameter bit L2_VECTOR_CROSS_PAGE = 1'b1,
     // L2 line size: 64 bytes, as on the X3, or 32, the L1s' line size, which
     // leaves out the line-size adapter. Every DDR AXI transfer carries one L2
     // line in a single beat.
@@ -1152,6 +1154,7 @@ module frost_rvfi_platform #(
       .i_served_high(instruction_served_high),
       .o_fetch_replay_consume(fetch_replay_consume),
       .o_fetch_live_claim(fetch_live_claim),
+      .o_f1_owner_wait(),
       .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(fetch_pa0),
       .o_fetch_pa1(fetch_pa1),

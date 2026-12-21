@@ -178,6 +178,7 @@ module coherence_home_control_harness #(
 `endif
 
   coherence_home #(
+      .NUM_WB(2),
       .COMPLETIONS(3),
       .RESULTS(2),
       .PREFETCH_SLOTS(PREFETCH_SLOTS),

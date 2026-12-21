@@ -22,6 +22,8 @@ $(ROOT)/hw/rtl/peripherals/nic/nic_csr.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_pause_rx.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_pause_rx_wire.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_pause_tx.sv
+$(ROOT)/hw/rtl/peripherals/nic/nic_pause_endpoint.sv
+$(ROOT)/hw/rtl/peripherals/nic/nic_pause_recovery.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_mac_cdc.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_mac_10g.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_mac_1g.sv

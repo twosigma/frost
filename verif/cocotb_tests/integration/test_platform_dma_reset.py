@@ -142,7 +142,10 @@ async def _start_dma(
         memory,
         Streams("platform/dma", 21).rng("memory"),
         unique_ids=True,
-        reset=platform.soc.soc_axi_rst if reset_ddr else None,
+        # External cancellation precedes the common transport sampler.
+        reset=(dut.ddr_axi_reset if wrapped else platform.soc.soc_axi_rst)
+        if reset_ddr
+        else None,
     )
     for _ in range(4):
         await RisingEdge(dut.i_clk_div4)

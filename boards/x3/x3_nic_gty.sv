@@ -194,7 +194,7 @@ module x3_nic_gty_supervisor #(
   assign lock_due = lock_timer_q == LockBits'(LockRetryCycles - 1);
   always_comb begin
     unique case (act_q)
-      A_ALL: complete = seen_tx_low_q && seen_rx_low_q && tx_done && rx_done;
+      A_ALL: complete = pll_lock && seen_tx_low_q && seen_rx_low_q && tx_done && rx_done;
       A_RX: complete = seen_rx_low_q && tx_done && rx_done;
       default:
       complete = (seen_pcs_low_q || (timer_q >= TimerBits'(MS_CYCLES))) &&
@@ -218,7 +218,9 @@ module x3_nic_gty_supervisor #(
         if (power_good) state_d = S_WAIT;
       end
       S_WAIT: begin
-        if (phy_reset) begin
+        // A narrower reset may finish on the very sample that loses PLL
+        // lock. Escalate before considering any completion or loop change.
+        if (phy_reset || unexpected) begin
           state_d = S_DRAIN;
           act_d   = A_ALL;
           timer_d = '0;
@@ -230,7 +232,7 @@ module x3_nic_gty_supervisor #(
           end else begin
             state_d = S_RUN;
           end
-        end else if (unexpected || timer_q == TimerBits'(ResetTimeoutCycles)) begin
+        end else if (timer_q == TimerBits'(ResetTimeoutCycles)) begin
           state_d = S_DRAIN;
           act_d   = A_ALL;
           timer_d = '0;
@@ -245,7 +247,7 @@ module x3_nic_gty_supervisor #(
         end else if (loop_change) begin
           state_d = S_DRAIN;
           act_d   = A_RX;
-        end else if (lock_due) begin
+        end else if (lock_due && !block_lock) begin
           state_d = S_DRAIN;
           if (retries_q == RetryBits'(LOCK_RETRIES_PER_RX_RESET - 1)) begin
             act_d = A_RX;

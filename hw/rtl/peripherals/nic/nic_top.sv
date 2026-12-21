@@ -159,6 +159,8 @@ module nic_top #(
   ) u_engine (
       .i_clk                   (i_clk),
       .i_rst                   (i_rst),
+      .i_rst_hold              (1'b0),
+      .i_rst_preset            (1'b0),
       .i_reg_axil_awvalid      (i_reg_axil_awvalid),
       .o_reg_axil_awready      (o_reg_axil_awready),
       .i_reg_axil_awaddr       (i_reg_axil_awaddr),

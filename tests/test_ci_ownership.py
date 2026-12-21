@@ -41,6 +41,7 @@ from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config
 # Enumerate names and widths independently of the registry and the CI
 # selectors. Adding or dropping a descriptor must never change this list.
 LOCAL_GROUPS = {
+    "Single-key control for the alternating instruction fetch test": ["immu_one_key"],
     "Vector firmware emulation with a full OpenSBI boot": [
         "opensbi_smoke_vector_v256",
     ],
@@ -539,6 +540,29 @@ def test_dot4_program_build(
     if disabled:
         expected["FROST_VERILATOR_EXTRA_ARGS"] += " -DFROST_VECTOR_DOT4=0"
     assert config_for(TEST_REGISTRY[name], {}) == expected
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_debug_vector_has_one_covered_unit_owner(toggle: bool) -> None:
+    """Run the Debug Mode vector bench once in the covered BRAM job in both modes."""
+    name = "cpu_top_debug_vector"
+    owners = [
+        (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        if name in registry_tests(row)
+    ]
+    assert owners == [("bram", "Unit Tests I", ["bram"])]
+    config = TEST_REGISTRY[name]
+    assert config.hdl_toplevel_module == "cpu_top"
+    assert config.required_cases == (
+        "halt_and_step_during_vmem_head_shield",
+        "halt_during_fp_and_vxsat_drain",
+        "halt_during_active_ov_state_q",
+        "progbuf_vector_exec_and_csr_rw",
+        "ndmreset_with_live_vmu_line_client_misses",
+    )
+    for flag in ("-GVECTOR=1", "-GVLEN=256", "-GENABLE_COHERENCE=1"):
+        assert flag in config.verilator_extra_args
 
 
 @pytest.mark.parametrize("toggle", [False, True])

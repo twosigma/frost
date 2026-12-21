@@ -36,6 +36,11 @@ test initramfs.
 
 ## What it does
 
+X3 delivers a pending ECC report after consumer reset and immediately
+polls again. A sticky UE can therefore be reported once in each boot.
+Already reported CE counts stay out of the new total. A failed poll may
+still deliver fields it obtained before stopping.
+
 At probe the driver reports counts since reset and handles pending errors
 before enabling all interrupt sources. Probe and each interrupt read the new
 CE and UE addresses indicated by `STATUS`, clear only the sampled bits by
@@ -110,7 +115,7 @@ read-only attributes:
 | Attribute | Contents |
 |---|---|
 | `ecc_active` | 1 if a board's ECC reader is active (on the X3: polling, with checking on) |
-| `ecc_polls` | Completed ECC polls. The X3 reader waits 262,144 CPU clocks between polls. |
+| `ecc_polls` | Successful ECC polls. The X3 reader normally waits 262,144 CPU clocks between polls. |
 | `ce_count`, `ue_count` | Corrected errors, and uncorrectable errors the reader reported |
 | `axi_read_errors`, `axi_write_errors` | DDR error responses to the cache hierarchy's reads and writes |
 | `ce_addr`, `ue_addr` | The physical address of the 64-byte line of the latest error of each kind with a captured address |

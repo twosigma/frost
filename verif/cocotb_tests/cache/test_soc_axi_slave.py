@@ -255,6 +255,54 @@ async def stalled_local_write_cannot_be_replaced_by_later_read(dut: Any) -> None
 
 
 @cocotb.test()
+async def reordered_home_replies(dut: Any) -> None:
+    """Return all eight fill IDs and four victim IDs out of order at the DDR pins."""
+    b = Bench(dut)
+    await b.reset()
+    await b.step(ddr_axi_arready=1, ddr_axi_awready=1, ddr_axi_wready=1)
+    for rid in range(8):
+        s = await b.step(
+            axi_arvalid=1, axi_arid=rid, axi_araddr=0x80000000 + 64 * rid, axi_arsize=6
+        )
+        assert s["axi_arready"] and s["ddr_axi_arvalid"]
+        assert s["ddr_axi_arid"] == rid and s["ddr_axi_araddr"] == 64 * rid
+    await b.step(axi_arvalid=0)
+    for wid in range(16, 20):
+        await b.address("aw", wid, 0x80000000 + 64 * wid, 6)
+        s = await b.step(axi_wvalid=1, axi_wdata=wid, axi_wstrb=(1 << 64) - 1)
+        assert s["ddr_axi_awvalid"] and s["ddr_axi_awid"] == wid
+        assert s["ddr_axi_awaddr"] == 64 * wid
+        assert s["axi_wready"] and s["ddr_axi_wvalid"] and s["ddr_axi_wdata"] == wid
+        await b.step(axi_wvalid=0)
+
+    # Each stalled B overlaps two R transfers. The second read of the pair
+    # transfers alongside B, including independent error responses.
+    for index, rid in enumerate((7, 1, 5, 3, 6, 0, 4, 2)):
+        wid = (19, 16, 18, 17)[index // 2]
+        data = (rid + 1) << 480
+        rresp, bresp = (2 if rid == 5 else 0), (3 if wid == 19 else 0)
+        s = await b.step(
+            ddr_axi_rvalid=1,
+            ddr_axi_rid=rid,
+            ddr_axi_rdata=data,
+            ddr_axi_rresp=rresp,
+            ddr_axi_bvalid=1,
+            ddr_axi_bid=wid,
+            ddr_axi_bresp=bresp,
+            axi_rready=1,
+            axi_bready=index % 2,
+        )
+        assert s["ddr_axi_rready"] and s["axi_rvalid"] and s["axi_rlast"]
+        assert (
+            s["axi_rid"] == rid and s["axi_rdata"] == data and s["axi_rresp"] == rresp
+        )
+        assert s["ddr_axi_bready"] == index % 2 and s["axi_bvalid"]
+        assert s["axi_bid"] == wid and s["axi_bresp"] == bresp
+    s = await b.step(ddr_axi_rvalid=0, ddr_axi_bvalid=0)
+    assert not s["axi_rvalid"] and not s["axi_bvalid"] and not b.held
+
+
+@cocotb.test()
 async def ddr_channels_and_response_mux_hold_ownership(dut: Any) -> None:
     """Check ddr channels and response mux hold ownership."""
     b = Bench(dut)

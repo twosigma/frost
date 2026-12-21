@@ -137,7 +137,7 @@ std_cfg: select -assert-count 245 t:$check r:FLAVOR=assert %i
 std_cfg: select -assert-count 24 t:$check r:FLAVOR=cover %i
 probe_only: select -assert-count 247 t:$check r:FLAVOR=assert %i
 probe_only: select -assert-count 36 t:$check r:FLAVOR=cover %i
-core_config: select -assert-count 257 t:$check r:FLAVOR=assert %i
+core_config: select -assert-count 258 t:$check r:FLAVOR=assert %i
 core_config: select -assert-count 44 t:$check r:FLAVOR=cover %i
 prove_pre_match: select -assert-count 83 t:$check r:FLAVOR=assert %i
 cached_slots: select -assert-count 86 t:$check r:FLAVOR=assert %i
@@ -163,7 +163,7 @@ d14_cover: memory_map -keepdc
 core_config_amo: chformal -assert -remove t:$check r:FLAVOR=assert %i load_queue/p_amo_* %d
 core_config_amo: select -assert-count 75 t:$check r:FLAVOR=assert %i
 core_config_queue: chformal -assert -remove load_queue/p_amo_*
-core_config_queue: select -assert-count 182 t:$check r:FLAVOR=assert %i
+core_config_queue: select -assert-count 183 t:$check r:FLAVOR=assert %i
 
 bmc_no_prepare_busy_amo: chformal -assert -remove t:$check r:FLAVOR=assert %i load_queue/p_amo_* %d
 bmc_no_prepare_busy_amo: select -assert-count 75 t:$check r:FLAVOR=assert %i

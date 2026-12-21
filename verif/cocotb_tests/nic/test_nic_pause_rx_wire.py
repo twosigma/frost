@@ -33,12 +33,14 @@ class Bench:
         """Bind the wire observer."""
         self.dut = dut
         self.events: list[int] = []
+        self.eligible: list[int] = []
         self.resetting = True
 
     async def start(self) -> None:
         """Start the clock and reset the receiver."""
         dut = self.dut
         dut.i_rst.value = 1
+        dut.i_authorized.value = 1
         dut.i_enable.value = 0
         dut.i_xgmii_data.value = 0x0707070707070707
         dut.i_xgmii_ctrl.value = 0xFF
@@ -57,6 +59,7 @@ class Bench:
         await FallingEdge(self.dut.i_clk)
         self.dut.i_rst.value = 0
         self.events.clear()
+        self.eligible.clear()
         self.resetting = False
 
     async def observe(self) -> None:
@@ -71,6 +74,9 @@ class Bench:
             value = int(self.dut.o_pause_interval.value)
             next_toggle = int(self.dut.o_pause_tog.value)
             assert bool(next_toggle != toggle) == bool(event)
+            if self.dut.o_eligible.value:
+                assert event
+                self.eligible.append(value)
             if event:
                 self.events.append(value)
             else:
@@ -109,7 +115,31 @@ async def valid_frames_cover_alignment_length_and_enable_gaps(dut: Any) -> None:
             expected.append(quanta)
             assert bench.events == expected
     await bench.send(frame_symbols(pause_frame(0)))
-    assert bench.events == expected + [0]
+    assert bench.events == bench.eligible == expected + [0]
+
+
+@cocotb.test()
+async def interrupted_authorization(dut: Any) -> None:
+    """Preserve diagnostics while rejecting a frame that overlaps revocation."""
+    bench = Bench(dut)
+    await bench.start()
+    for lane in (0, 4):
+        for gap in (0, 1, 4, 8):
+            symbols = frame_symbols(pause_frame(0xFFFF), start_lane=lane)
+            for index, (data, ctrl) in enumerate(pack_symbols(symbols)):
+                await FallingEdge(dut.i_clk)
+                dut.i_authorized.value = int(index != gap)
+                dut.i_enable.value = 1
+                dut.i_xgmii_data.value = data
+                dut.i_xgmii_ctrl.value = ctrl
+            await FallingEdge(dut.i_clk)
+            dut.i_enable.value = 0
+            dut.i_authorized.value = 1
+            await ClockCycles(dut.i_clk, 3)
+            assert bench.events == [0xFFFF] and not bench.eligible
+            await bench.send(frame_symbols(pause_frame(42), start_lane=lane))
+            assert bench.events == [0xFFFF, 42] and bench.eligible == [42]
+            await bench.reset()
 
 
 @cocotb.test()

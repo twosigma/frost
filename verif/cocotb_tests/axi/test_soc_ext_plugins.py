@@ -96,15 +96,19 @@ class CoherentLineMemory:
     async def run(self) -> None:
         """Serve coherent ingress line requests with periodic backpressure."""
         dut = self.dut
+        # The coherent bridge follows the CPU across the DMA crossing.
+        split = int(dut.ASYNC_CPU_CLOCK.value)
+        clock = dut.i_cpu_clk if split else dut.i_clk
+        reset = dut.o_cpu_rst if split else dut.o_soc_rst
         dut.i_coherent_req_ready.value = 1
         dut.i_coherent_resp_valid.value = 0
         dut.i_coherent_resp_id.value = 0
         dut.i_coherent_resp_rdata.value = 0
         dut.i_coherent_resp_error.value = 0
         while True:
-            await RisingEdge(dut.i_clk)
+            await RisingEdge(clock)
             self._cycle += 1
-            if int(dut.o_soc_rst.value):
+            if int(reset.value):
                 self._pending.clear()
                 dut.i_coherent_resp_valid.value = 0
                 dut.i_coherent_req_ready.value = 1
@@ -131,7 +135,7 @@ class CoherentLineMemory:
                 else:
                     rdata = int.from_bytes(self.mem[off : off + 32], "little")
                 self._pending.append((self._cycle + 2, req_id, rdata, 0))
-            await FallingEdge(dut.i_clk)
+            await FallingEdge(clock)
             # Backpressure one cycle in five.
             dut.i_coherent_req_ready.value = int((self._cycle % 5) != 0)
             if self._pending and self._pending[0][0] <= self._cycle:

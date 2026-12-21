@@ -154,6 +154,12 @@ registers occupy `0x40030000` and use APLIC source 4. Both NIC engines use coher
 DMA through the shared memory hierarchy and talk to their MAC blocks across the
 same core-clock 64-bit AXI4-Stream and sideband boundary.
 
+SW5 or loss of CPU clock lock sets a reset catcher even with CPU/4
+stopped. The first two returning CPU/4 edges reset PHY management.
+The PHY must supply a stable 625 MHz reference by the end of the
+programmed settling interval. The PCS configuration and link decoder
+use the same synchronized 125 MHz loopback selection.
+
 The PHY management sequencer completes the existing bootstrap before polling
 DP83867 RECR. Each acknowledged read is followed by a dummy write to clear the
 saturating counter; polling does not rewrite link configuration. Samples remain

@@ -27,7 +27,8 @@ module x3_frost #(
     // default is 0 at every clock divider.
     parameter int unsigned PERF_COUNTERS = 0,
     // Number of 32-byte Normal-memory instruction-cache lines.
-    parameter int unsigned NORMAL_FETCH_LINES = 256
+    parameter int unsigned NORMAL_FETCH_LINES = 256,
+    parameter int unsigned L2_NUM_WB = 4
 ) (
     input logic i_sysclk_n,  // Differential system clock negative
     input logic i_sysclk_p,  // Differential system clock positive (300 MHz)
@@ -387,10 +388,12 @@ module x3_frost #(
   logic ecc_active, ecc_poll, ecc_ce_valid, ecc_ce_addr_valid, ecc_ue_valid, ecc_ue_addr_valid;
   logic [7:0] ecc_ce_count;
   logic [63:0] ecc_ce_addr, ecc_ue_addr;
+  logic ecc_consumer_rst;
   x3_ecc_reader ecc_reader (
       .i_clk(main_clock),
       .i_rst(!cpu_side_aresetn),
       .i_enable(ddr_init_done),
+      .i_consumer_rst(ecc_consumer_rst),
       .o_awvalid(ecc_awvalid),
       .i_awready(ecc_awready),
       .o_awaddr(ecc_awaddr),
@@ -508,6 +511,7 @@ module x3_frost #(
       .USE_BEHAVIORAL_DDR(0),
       .L2_LINE_BYTES(L2LineBytes),
       .L2_NUM_MSHR(8),
+      .L2_NUM_WB(L2_NUM_WB),
       .L2_PREFETCH_INFLIGHT(3),
       .PERF_COUNTERS(PERF_COUNTERS),
       .NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),
@@ -558,6 +562,7 @@ module x3_frost #(
       .i_ddr_axi_rdata(ddr_axi_rdata),
       .i_ddr_axi_rresp(ddr_axi_rresp),
       .i_ddr_axi_rlast(ddr_axi_rlast),
+      .o_ecc_consumer_rst(ecc_consumer_rst),
       .i_ecc_present(ecc_active),
       .i_ecc_poll(ecc_poll),
       .i_ecc_ce_valid(ecc_ce_valid),

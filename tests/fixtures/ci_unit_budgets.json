@@ -185,6 +185,7 @@
     "cpu_memory_fabric_line": 19,
     "cpu_top_boundary": 521,
     "cpu_top_custom_map": 474,
+    "cpu_top_debug_vector": 469,
     "cpu_top_early_jal_ras_flush": 474,
     "cpu_top_memory_errors": 2001,
     "cpu_top_misaligned_assist": 1221,
@@ -353,7 +354,7 @@
     "nic_irq": 14,
     "nic_mac_cdc": 60,
     "nic_mac_gmii": 39,
-    "nic_pause_10g": 48,
+    "nic_pause_10g": 180,
     "nic_pause_gmii": 1235,
     "nic_pause_rx": 27,
     "nic_pause_rx_wire": 16,
@@ -437,7 +438,6 @@
     "tage_history": 19,
     "tage_predictor": 19,
     "test_memerr_decerr_rd_preserved_retry": 510,
-
     "timer_compare_steps_3": 720,
     "tomasulo_b2b_wakeup": 28,
     "tomasulo_coherence": 154,
@@ -577,7 +577,7 @@
     "x3_ddr_init": 15,
     "x3_ddr_init_shallow": 15,
     "x3_ddr_init_two_beats": 14,
-    "x3_ecc_reader": 15,
+    "x3_ecc_reader": 42,
     "x3_frost_reset": 40,
     "x3_frost_reset_div2": 40,
     "x3_frost_reset_div3": 40,
@@ -591,7 +591,12 @@
     "store_wbuf": 47,
     "vec_fp_overlap_reg_v128": 132,
     "vec_fp_overlap_reg_v256": 145,
-    "vec_fp_overlap_reg_v512": 150
+    "vec_fp_overlap_reg_v512": 150,
+    "dma_cdc_reset": 163,
+    "dma_cdc_reset_seeded": 151,
+    "x3_ecc_consumer": 31,
+    "x3_nic_gty_supervisor": 30,
+    "vcu118_nic_gty_supervisor": 31
   },
   "stress_calibration": {
     "main_commit": "e9bd5360348560292f9471ec8bd0d485394edb83",
@@ -1329,6 +1334,115 @@
         "control_hazard_storm": 5164363776
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "c09cf974574a8ab6d9632112767aba479c188f7f",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds with the DMA reset changes, two compiler jobs, one simulation thread, seed 1337 and the compiler cache disabled. Each run includes make clean, compilation and the registered cases. The seeded case uses the dma-reset draw. Coverage includes line, branch, cover points and toggles. Sampled anonymous peaks and cgroup memory.peak are in bytes.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/axi/test_dma_cdc_reset.py": "9ee815b9b0686662856e497b2aaf0cd0f8c97b7382d9e2c03ea15774530ce75e",
+        "verif/cocotb_tests/axi/test_soc_ext_plugins.py": "16dd08a4c6b66324b2d70e6e60379d6d2c40c130c9a75a18ed94a4ee0797d83f"
+      },
+      "measured_seconds": {
+        "dma_cdc_reset": 73.97,
+        "dma_cdc_reset_seeded": 68.24
+      },
+      "standard_measured_seconds": {
+        "dma_cdc_reset": 40.55,
+        "dma_cdc_reset_seeded": 39.75
+      },
+      "coverage_peak_anon_bytes": {
+        "dma_cdc_reset": 1250226176,
+        "dma_cdc_reset_seeded": 1246310400
+      },
+      "standard_peak_anon_bytes": {
+        "dma_cdc_reset": 810147840,
+        "dma_cdc_reset_seeded": 831164416
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "dma_cdc_reset": 1554898944,
+        "dma_cdc_reset_seeded": 1552240640
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "dma_cdc_reset": 1055752192,
+        "dma_cdc_reset_seeded": 1072693248
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "32dbed8bc3c787aba9997de462d82c0e97f6d24c",
+      "description": "Clean builds in the pinned image with eight jobs and seed 4901. Wall time includes startup, compilation and simulation. Peak bytes from cgroup memory.peak. Coverage includes toggle coverage.",
+      "measured_seconds": {
+        "x3_ecc_consumer": 12.656
+      },
+      "standard_measured_seconds": {
+        "x3_ecc_consumer": 13.652
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "x3_ecc_consumer": 1598152704
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "x3_ecc_consumer": 1064964096
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "5c0f17a93cee54b7a8e4920e53d2fb0090d665b1",
+      "description": "Clean builds in the pinned image with eight jobs and seed 4901. Wall time includes startup, compilation and simulation. Peak bytes from cgroup memory.peak. Coverage includes toggle coverage.",
+      "measured_seconds": {
+        "x3_nic_gty_supervisor": 13.185,
+        "vcu118_nic_gty_supervisor": 13.264
+      },
+      "standard_measured_seconds": {
+        "x3_nic_gty_supervisor": 12.993,
+        "vcu118_nic_gty_supervisor": 13.712
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "x3_nic_gty_supervisor": 1537380352,
+        "vcu118_nic_gty_supervisor": 1538252800
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "x3_nic_gty_supervisor": 934195200,
+        "vcu118_nic_gty_supervisor": 986841088
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "0e14adf2d84da9cba9c7e77441ecabf6f4dd14f9",
+      "description": "Clean builds in the pinned image with eight jobs and seed 4901. Wall time includes startup, compilation and simulation. Peak bytes from cgroup memory.peak. Coverage includes toggle coverage.",
+      "measured_seconds": {
+        "x3_ecc_reader": 18.347,
+        "nic_pause_10g": 81.812
+      },
+      "standard_measured_seconds": {
+        "x3_ecc_reader": 18.641,
+        "nic_pause_10g": 51.153
+      },
+      "coverage_cgroup_memory_peak_bytes": {
+        "x3_ecc_reader": 1598611456,
+        "nic_pause_10g": 2048864256
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "x3_ecc_reader": 974987264,
+        "nic_pause_10g": 1388445696
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "a3882ff072da3989468d5eb813cfe99085b85ee7",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds of cpu_top_debug_vector without coverage in the pinned image with four compiler jobs, one simulation thread and the compiler cache disabled. The default and FROST_RANDOM_START=1 runs took 212.86 and 210.17 seconds including make clean, compilation and simulation; the allowance uses the slower run. The peak is the largest sampled container cgroup memory.current of the random-start run, which includes page cache; the summed process resident set peaked at 4.99 GB. No coverage run has been measured, so the allowance is provisional.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/debug/test_debug_vector.py": "33e8eafdc3451dca431c9e6b0e824c8e8f7b092512f1e464817c1c2057381bf3"
+      },
+      "measured_seconds": {},
+      "standard_measured_seconds": {
+        "cpu_top_debug_vector": 212.864
+      },
+      "standard_cgroup_memory_peak_bytes": {
+        "cpu_top_debug_vector": 9158086656
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1418,7 +1532,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9785,
+    "Unit Tests A": 9743,
     "Unit Tests B": 9781,
     "Unit Tests C": 9794,
     "Unit Tests D": 9648,
@@ -1426,7 +1540,7 @@
     "Unit Tests F": 9361,
     "Unit Tests G": 9574,
     "Unit Tests H": 9355,
-    "Unit Tests I": 2902
+    "Unit Tests I": 3371
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1461,6 +1575,7 @@
     "cluster_alias_redirect": 8500000000,
     "coherence_home_store_progress": 3500000000,
     "control_hazard_storm": 10500000000,
+    "cpu_top_debug_vector": 10000000000,
     "cpu_top_memory_errors": 9000000000,
     "cpu_top_misaligned_no_assist": 8500000000,
     "cpu_top_vec_ff_irq": 9000000000,
@@ -1483,7 +1598,9 @@
     "x3_cpu_clock_gty_div1": 1600000000,
     "x3_cpu_clock_gty_div2": 1600000000,
     "x3_nic_gty": 1600000000,
-    "x3_wave1_combo": 10500000000
+    "x3_wave1_combo": 10500000000,
+    "dma_cdc_reset": 1800000000,
+    "dma_cdc_reset_seeded": 1800000000
   },
   "memory_peak_measurements": {
     "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, dma_test_engine_axi, fetch_dir_4b, imsic_decode, instruction_type_decoder, jtag_tap, uart_tx, eth10g_pcs_rx, eth10g_pcs_tx, nic_desc_fetch, nic_pause_rx, nic_pause_tx, cdc_synchronizers_tb, generic_regfile, imem_sideband_scalar_bank_tb and sdp_dist_ram_init, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
@@ -2118,7 +2235,7 @@
       "source": "assumed"
     },
     "nic_mac_10g": {
-      "bytes": 1500000000,
+      "bytes": 2200000000,
       "source": "assumed"
     },
     "nic_mac_1g": {
@@ -2478,7 +2595,19 @@
       "source": "assumed"
     },
     "x3_ecc_reader": {
-      "bytes": 1500000000,
+      "bytes": 1700000000,
+      "source": "assumed"
+    },
+    "x3_ecc_consumer": {
+      "bytes": 1700000000,
+      "source": "assumed"
+    },
+    "x3_nic_gty_supervisor": {
+      "bytes": 1700000000,
+      "source": "assumed"
+    },
+    "vcu118_nic_gty_supervisor": {
+      "bytes": 1700000000,
       "source": "assumed"
     }
   }

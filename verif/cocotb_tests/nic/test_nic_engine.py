@@ -272,6 +272,8 @@ class _EngineBench:
         ):
             sig.value = 0
         dut.i_phy_status.value = 0xF
+        dut.i_rst_hold.value = 0
+        dut.i_rst_preset.value = 0
         dut.i_rst.value = 1
         self.dma = _AxiPort(dut, self.mem, self.seed)
         self.tasks = [
