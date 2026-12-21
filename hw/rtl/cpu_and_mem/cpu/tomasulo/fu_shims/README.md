@@ -17,7 +17,11 @@ depends on how many operations its unit can have in flight.
 The wrapper sets `int_muldiv_shim.DIRECT_MUL=1`. Each multiply result reaches
 the adapter in the cycle its arithmetic unit produces it. The registered CDB
 and consumer issue stage add two cycles: dependent MUL issues are eight cycles
-apart, and dependent MULW or carry-less operations are five cycles apart.
+apart, and dependent MULW or carry-less operations are five cycles apart. An
+INT_RS consumer of a carry-less product can issue four cycles after it: the
+shim marks such a completion (`o_mul_is_cl`) and names the next completion's
+tag a cycle ahead (`o_mul_next_tag`), which the wrapper uses for its
+[early product wakeup](../tomasulo_wrapper/README.md#early-carry-less-products).
 The standalone default, `DIRECT_MUL=0`, stores results in a four-entry FIFO,
 which adds at least one cycle and supports downstream back-pressure.
 

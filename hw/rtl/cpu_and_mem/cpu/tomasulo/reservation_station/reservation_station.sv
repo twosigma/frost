@@ -109,6 +109,12 @@ module reservation_station #(
     // Enable same-cycle issue bypass from CDB lane 1, like lane 0. When
     // disabled, lane 1 wakes dependents through registered capture a cycle later.
     parameter bit LANE1_ISSUE_BYPASS = 1'b1,
+    // Lane 1 can carry a completion a cycle before its registered broadcast.
+    // Dispatch then compares its sources with i_dispatch_cdb_2_valid and
+    // i_dispatch_cdb_2_tag, which leave that early completion out, instead of
+    // i_cdb_2. A source dispatched beside it stays plainly unready and can
+    // issue on the broadcast; a deferred capture would cost it a cycle.
+    parameter bit DISPATCH_CDB_2_VIEW = 1'b0,
     // INT only: store pc, link_addr and predicted_target by ROB tag. Port 0
     // reads them with its stage2 tag in the o_issue cycle. When disabled,
     // those outputs are zero. A dispatched tag must not already be live in
@@ -207,6 +213,11 @@ module reservation_station #(
 
     // Second CDB lane; LANE1_ISSUE_BYPASS controls same-cycle issue bypass.
     input riscv_pkg::cdb_broadcast_t i_cdb_2,
+
+    // DISPATCH_CDB_2_VIEW only: lane 1 without an early completion. When valid
+    // it equals i_cdb_2.
+    input logic                                        i_dispatch_cdb_2_valid = 1'b0,
+    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_dispatch_cdb_2_tag = '0,
 
     // Optional narrow issue-only CDB views. When ISSUE_CDB_META_ANCHORS=1,
     // only these valid/tag fields feed the live issue/readiness compares;
@@ -500,6 +511,10 @@ module reservation_station #(
   wire [FLEN-1:0] dispatch_src3_stored_value = dispatch_src3_repair_match ? done_repair_value(
       dispatch_src3_tag
   ) : dispatch_src3_value;
+  // Lane 1 as both dispatch slots compare it, for the match and the deferral.
+  wire dispatch_cdb_2_valid = DISPATCH_CDB_2_VIEW ? i_dispatch_cdb_2_valid : i_cdb_2.valid;
+  wire [ReorderBufferTagWidth-1:0] dispatch_cdb_2_tag =
+      DISPATCH_CDB_2_VIEW ? i_dispatch_cdb_2_tag : i_cdb_2.tag;
   wire dispatch_src1_cdb0_match =
       !dispatch_src1_ready && i_cdb.valid && dispatch_src1_tag == i_cdb.tag;
   wire dispatch_src2_cdb0_match =
@@ -507,11 +522,11 @@ module reservation_station #(
   wire dispatch_src3_cdb0_match =
       !dispatch_src3_ready && i_cdb.valid && dispatch_src3_tag == i_cdb.tag;
   wire dispatch_src1_cdb1_match =
-      !dispatch_src1_ready && i_cdb_2.valid && dispatch_src1_tag == i_cdb_2.tag;
+      !dispatch_src1_ready && dispatch_cdb_2_valid && dispatch_src1_tag == dispatch_cdb_2_tag;
   wire dispatch_src2_cdb1_match =
-      !dispatch_src2_ready && i_cdb_2.valid && dispatch_src2_tag == i_cdb_2.tag;
+      !dispatch_src2_ready && dispatch_cdb_2_valid && dispatch_src2_tag == dispatch_cdb_2_tag;
   wire dispatch_src3_cdb1_match =
-      !dispatch_src3_ready && i_cdb_2.valid && dispatch_src3_tag == i_cdb_2.tag;
+      !dispatch_src3_ready && dispatch_cdb_2_valid && dispatch_src3_tag == dispatch_cdb_2_tag;
 
   // Register a dispatch-cycle CDB match as {pend, lane}, then write its
   // saved lane value and set ready at the next edge. Without a repair issue
@@ -522,7 +537,7 @@ module reservation_station #(
   wire dispatch_src1_cdb_defer_if_unready;
   assign dispatch_src1_cdb_defer_if_unready =
       ((i_cdb.valid && dispatch_src1_tag == i_cdb.tag) ||
-       (i_cdb_2.valid && dispatch_src1_tag == i_cdb_2.tag)) &&
+       (dispatch_cdb_2_valid && dispatch_src1_tag == dispatch_cdb_2_tag)) &&
       !(DISPATCH_REPAIR_BYPASS && done_repair_match(
       dispatch_src1_tag
   ));
@@ -531,7 +546,7 @@ module reservation_station #(
   wire dispatch_src2_cdb_defer_if_unready;
   assign dispatch_src2_cdb_defer_if_unready =
       ((i_cdb.valid && dispatch_src2_tag == i_cdb.tag) ||
-       (i_cdb_2.valid && dispatch_src2_tag == i_cdb_2.tag)) &&
+       (dispatch_cdb_2_valid && dispatch_src2_tag == dispatch_cdb_2_tag)) &&
       !(DISPATCH_REPAIR_BYPASS && done_repair_match(
       dispatch_src2_tag
   ));
@@ -540,7 +555,7 @@ module reservation_station #(
   wire dispatch_src3_cdb_defer_if_unready;
   assign dispatch_src3_cdb_defer_if_unready =
       ((i_cdb.valid && dispatch_src3_tag == i_cdb.tag) ||
-       (i_cdb_2.valid && dispatch_src3_tag == i_cdb_2.tag)) &&
+       (dispatch_cdb_2_valid && dispatch_src3_tag == dispatch_cdb_2_tag)) &&
       !(DISPATCH_REPAIR_BYPASS && done_repair_match(
       dispatch_src3_tag
   ));
@@ -612,18 +627,18 @@ module reservation_station #(
   wire dispatch_src3_cdb0_match_2 =
       !dispatch_src3_ready_2 && i_cdb.valid && dispatch_src3_tag_2 == i_cdb.tag;
   wire dispatch_src1_cdb1_match_2 =
-      !dispatch_src1_ready_2 && i_cdb_2.valid && dispatch_src1_tag_2 == i_cdb_2.tag;
+      !dispatch_src1_ready_2 && dispatch_cdb_2_valid && dispatch_src1_tag_2 == dispatch_cdb_2_tag;
   wire dispatch_src2_cdb1_match_2 =
-      !dispatch_src2_ready_2 && i_cdb_2.valid && dispatch_src2_tag_2 == i_cdb_2.tag;
+      !dispatch_src2_ready_2 && dispatch_cdb_2_valid && dispatch_src2_tag_2 == dispatch_cdb_2_tag;
   wire dispatch_src3_cdb1_match_2 =
-      !dispatch_src3_ready_2 && i_cdb_2.valid && dispatch_src3_tag_2 == i_cdb_2.tag;
+      !dispatch_src3_ready_2 && dispatch_cdb_2_valid && dispatch_src3_tag_2 == dispatch_cdb_2_tag;
 
   // Slot-2 deferred CDB capture.
   (* keep = "true" *)
   wire dispatch_src1_cdb_defer_if_unready_2;
   assign dispatch_src1_cdb_defer_if_unready_2 =
       ((i_cdb.valid && dispatch_src1_tag_2 == i_cdb.tag) ||
-       (i_cdb_2.valid && dispatch_src1_tag_2 == i_cdb_2.tag)) &&
+       (dispatch_cdb_2_valid && dispatch_src1_tag_2 == dispatch_cdb_2_tag)) &&
       !(DISPATCH_REPAIR_BYPASS && done_repair_match(
       dispatch_src1_tag_2
   ));
@@ -632,7 +647,7 @@ module reservation_station #(
   wire dispatch_src2_cdb_defer_if_unready_2;
   assign dispatch_src2_cdb_defer_if_unready_2 =
       ((i_cdb.valid && dispatch_src2_tag_2 == i_cdb.tag) ||
-       (i_cdb_2.valid && dispatch_src2_tag_2 == i_cdb_2.tag)) &&
+       (dispatch_cdb_2_valid && dispatch_src2_tag_2 == dispatch_cdb_2_tag)) &&
       !(DISPATCH_REPAIR_BYPASS && done_repair_match(
       dispatch_src2_tag_2
   ));
@@ -641,7 +656,7 @@ module reservation_station #(
   wire dispatch_src3_cdb_defer_if_unready_2;
   assign dispatch_src3_cdb_defer_if_unready_2 =
       ((i_cdb.valid && dispatch_src3_tag_2 == i_cdb.tag) ||
-       (i_cdb_2.valid && dispatch_src3_tag_2 == i_cdb_2.tag)) &&
+       (dispatch_cdb_2_valid && dispatch_src3_tag_2 == dispatch_cdb_2_tag)) &&
       !(DISPATCH_REPAIR_BYPASS && done_repair_match(
       dispatch_src3_tag_2
   ));
@@ -6019,7 +6034,18 @@ module reservation_station #(
 
 `ifdef RS_DISPATCH_DEFER_LOCAL_PROOF
   // Reference equations, with the ready qualification inside both CDB matches.
+  wire [ReorderBufferTagWidth:0] f_dispatch_lane1 = DISPATCH_CDB_2_VIEW ?
+      {i_dispatch_cdb_2_valid, i_dispatch_cdb_2_tag} : {i_cdb_2.valid, i_cdb_2.tag};
   always_comb begin
+    assert ({dispatch_src1_cdb1_match, dispatch_src2_cdb1_match, dispatch_src3_cdb1_match,
+             dispatch_src1_cdb1_match_2, dispatch_src2_cdb1_match_2,
+             dispatch_src3_cdb1_match_2} == {
+        !dispatch_src1_ready && {1'b1, dispatch_src1_tag} == f_dispatch_lane1,
+        !dispatch_src2_ready && {1'b1, dispatch_src2_tag} == f_dispatch_lane1,
+        !dispatch_src3_ready && {1'b1, dispatch_src3_tag} == f_dispatch_lane1,
+        !dispatch_src1_ready_2 && {1'b1, dispatch_src1_tag_2} == f_dispatch_lane1,
+        !dispatch_src2_ready_2 && {1'b1, dispatch_src2_tag_2} == f_dispatch_lane1,
+        !dispatch_src3_ready_2 && {1'b1, dispatch_src3_tag_2} == f_dispatch_lane1});
     assert (dispatch_src1_cdb_defer ==
         ((dispatch_src1_cdb0_match || dispatch_src1_cdb1_match) &&
          !dispatch_src1_repair_match));

@@ -496,6 +496,7 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `ONEHOT_INDEX_ISSUE` | 0 | 1 on MEM | Produce a one-hot lowest-index ready winner for issue and pre-issue candidates; requires the generic single-issue selector |
 | `ISSUE2_WINDOW` | 0 (all entries) | 8 on INT | Port 1 considers only entries below this index |
 | `LANE1_ISSUE_BYPASS` | 1 | Default everywhere | CDB lane 1 feeds the same-cycle issue bypass; off, a lane-1 result wakes consumers a cycle later |
+| `DISPATCH_CDB_2_VIEW` | 0 | `CL_PRODUCT_WAKEUP` on INT | Dispatch compares its sources with `i_dispatch_cdb_2_valid` and `i_dispatch_cdb_2_tag` instead of `i_cdb_2`, so an early completion on lane 1 is neither matched nor deferred at dispatch |
 | `TAG_INDEXED_BRANCH_PAYLOAD` | 0 | 1 on INT | Branch side RAM; off, port 0 drives `pc`, `link_addr`, and `predicted_target` to zero |
 | `FWD_WAKE` | 0 | 1 on FP | Forward wake from the FP pipeline (above) |
 | `FP_ENGINE_GATE` | 0 | 1 on FP | The divide gate's class is every non-pipelined FP operation |

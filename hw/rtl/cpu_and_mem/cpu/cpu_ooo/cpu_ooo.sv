@@ -3064,6 +3064,7 @@ module cpu_ooo #(
       // the L0 a cycle after its launch.
       .L0_STORE_DEFER(CACHE_NORMAL_MEMORY && riscv_pkg::NormalLqL0StoreDefer),
       .EARLY_LOAD_WAKEUP(EARLY_LOAD_WAKEUP),
+      .CL_PRODUCT_WAKEUP(1'b1),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .LQ_PROBE_LAUNCH(LQ_PROBE_LAUNCH && CACHED_TIER_EN),
       .CACHED_TIER_EN(CACHED_TIER_EN),

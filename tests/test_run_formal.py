@@ -248,6 +248,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("cache_walk_order", "cover"): 90,
     ("cache_dma_locks", "prove"): 180,
     ("cache_dma_locks", "cover"): 180,
+    ("cl_product_wakeup", "prove"): 90,
+    ("cl_product_wakeup", "cover"): 300,
+    ("cl_product_wakeup", "portable_prove"): 90,
+    ("cl_product_wakeup", "portable_cover"): 300,
     ("issue_valid_pins", "prove"): 90,
     ("issue_valid_pins", "cover"): 90,
     ("mmio_read_pins", "prove"): 90,
@@ -2091,6 +2095,12 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "cl_product_wakeup.sby",
+        "INT_RS's early carry-less product is the completion granted in that cycle, "
+        "and its tag, issue valids and dispatch view agree in both cell forms.",
+        tasks=("prove", "cover", "portable_prove", "portable_cover"),
+    ),
+    FormalTarget(
         "issue_valid_pins.sby",
         "Portable and Xilinx memory completion and INT issue valids agree with "
         "early load wakeup enabled and disabled.",
@@ -3087,8 +3097,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rs_dispatch_defer.sby",
         "Dispatch CDB deferral matches the reference with insertion-time repair on or "
-        "off",
-        tasks=("bmc", "bmc_repair"),
+        "off, and with dispatch reading its own copy of lane 1",
+        tasks=("bmc", "bmc_repair", "bmc_lane1_view"),
     ),
     FormalTarget(
         "rob_retire_stall.sby",
@@ -8743,6 +8753,9 @@ SBY_TASKS = [
     ("prove_direct", "Unbounded grouped direct-fetch payload equivalence"),
     ("cover_direct", "Direct-fetch responses coincident with clears and errors"),
     ("bmc_repair", "Bounded equivalence with insertion-time repair enabled"),
+    ("bmc_lane1_view", "Bounded equivalence with dispatch's own copy of CDB lane 1"),
+    ("portable_prove", "Induction on the portable form of a pinned circuit"),
+    ("portable_cover", "Witnesses on the portable form of a pinned circuit"),
     ("prove_integrated", "Unbounded proof under the integrated interface contract"),
     (
         "prove_slot2_veto_redundant",
@@ -13349,6 +13362,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vcu118_nic_gty_supervisor": ["prove", "cover"],
         "cache_walk_order": ["prove", "cover"],
         "cache_dma_locks": ["prove", "cover"],
+        "cl_product_wakeup": ["prove", "cover", "portable_prove", "portable_cover"],
         "issue_valid_pins": ["prove", "cover"],
         "mmio_read_pins": ["prove", "cover"],
         "lq_state_pins": ["prove", "cover"],
@@ -13593,6 +13607,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "cache_dma_locks",
         "cache_walk_order",
         "cdb_live_value_restore",
+        "cl_product_wakeup",
         "coherence_l1d_local_overlap",
         "coherence_l1d_overlap",
         "coherence_l1d_put",

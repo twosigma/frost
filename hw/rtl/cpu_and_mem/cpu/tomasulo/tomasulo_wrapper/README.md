@@ -58,6 +58,7 @@ adapter wiring.
 | `MEM_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MEM_RS wakes from INT_RS's stage-2 registers: a load or store can issue in the cycle after the ALU operation that computes its address base or store data |
 | `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
 | `MEM_RS_FP_STORE_SCOPE` | 0 (`riscv_pkg::MemRsFpStoreScope`) | 1: FP work closes the admission guard only while MEM_RS holds at least two operations and one of them is an FP store. 0: any two operations close it |
+| `CL_PRODUCT_WAKEUP` | 0; 1 in `cpu_ooo` | With `EARLY_LOAD_WAKEUP`, an INT_RS consumer of a carry-less product can issue a cycle before the product's registered broadcast ([early carry-less products](#early-carry-less-products)) |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | FROST enables the optional Normal read-cache/write-through policy outside the pages occupied by the debug slice |
@@ -565,6 +566,49 @@ This is safe because:
   arrives a cycle later, the source is already ready or about to receive the
   same value, so the duplicate has no effect.
 
+## Early carry-less products
+
+With `CL_PRODUCT_WAKEUP=1`, a CLMUL, CLMULH or CLMULR result wakes its INT_RS
+dependents in the cycle the CDB arbiter grants it, one cycle before the
+registered broadcast. A dependent ALU operation can then issue four cycles
+after the carry-less operation instead of five. Every other station, the ROB
+and the integer multiplies keep the registered broadcast.
+
+The product uses INT_RS's lane 1, and only when
+
+- neither registered lane is valid and no load is staged in the LQ,
+- no flush, early recovery or backend hold is active, and
+- the FP admission guard of [back-to-back issue](#back-to-back-integer-issue)
+  is open.
+
+Otherwise its dependents wait for the registered broadcast, as they do when a
+second product completes in the cycle after an early one. The lane's issue tag
+must already be in a register. In the cycle before, the shim's
+`o_mul_next_tag` takes the place of the LQ's staged tag when the LQ holds no
+result, and a registered flag records that the LQ neither held nor took one.
+The CDB grant still passes through one gate per tag bit.
+
+This is safe because:
+
+- MUL has the highest CDB priority and `DIRECT_MUL` completions never wait in
+  the shim, so a product offered outside a flush is granted in that cycle. The
+  early packet is that grant, with the same tag and value.
+- The registered broadcast follows on lane 0. A source that took the early
+  packet is ready by then, and the duplicate has no effect. An early packet
+  never follows another, because the first one's broadcast occupies lane 0.
+- Dispatch does not see the early packet (`DISPATCH_CDB_2_VIEW`). A source
+  dispatched in the grant cycle is written unready and issues on the
+  registered broadcast; deferring it to the early lane would cost it a cycle.
+- In a recovery cycle nothing is offered, so a product that the flush drops
+  never marks a source ready.
+
+An early wakeup can change which ready entry INT_RS selects in the next cycle,
+so a program's issue order can differ from the registered schedule.
+
+`cl_product_wakeup` proves these packet, tag and dispatch rules in the
+portable and Xilinx forms with every other unit's outputs free, and simulation
+asserts that each early packet is granted.
+
 ## Back-to-back integer issue
 
 With `INT_B2B_WAKEUP=1` (the default), INT_RS wakes its entries from both of
@@ -662,7 +706,12 @@ top-level and cache counter blocks. See the
   reuse and load selection on release from an SC hold.
   `tomasulo_load_wakeup` covers integer and memory wakeup, both integer issue
   ports, operand capture, lane contention, stalls, recovery, and tag reuse
-  through retirement wraparound. `tomasulo_b2b_wakeup` covers back-to-back
+  through retirement wraparound. `tomasulo_cl_product_wakeup` covers early
+  carry-less products: each operation on both sources and both ports, a
+  dependent chain, integer multiplies and MUL_RS consumers on the registered
+  schedule, occupied lanes, consecutive products, dispatch in and around the
+  grant cycle, flushes in every cycle from issue past the broadcast, and random
+  programs checked against a reference. `tomasulo_b2b_wakeup` covers back-to-back
   integer issue: a five-operation chain on consecutive cycles, port 0 woken
   by producers on either port, port 1 issuing the entry beside port 0's lane
   wake, loads, stores and multiplies that issue the cycle after their
