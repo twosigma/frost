@@ -1,0 +1,21 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tage_history_owners_cover]": {
+    "seconds": 6.723785645,
+    "memory_peak_bytes": 348291072,
+    "source": "local-branch-recovery",
+    "memory_source": "local-branch-recovery-post1171",
+    "observations": [
+      {
+        "seconds": 6.723785645,
+        "source": "local-branch-recovery",
+        "memory_peak_bytes": 334508032
+      },
+      {
+        "seconds": 6.174556142,
+        "sby_elapsed_whole_seconds": 4,
+        "memory_peak_bytes": 348291072,
+        "source": "local-branch-recovery-post1171"
+      }
+    ]
+  }
+}

@@ -2726,10 +2726,29 @@ conditional, and training after reuse of the squashed branch's ROB tag. Both
 speculative pointers and the first new owner use the retiring row while the
 commit pointer advances to the next row, including across the 63-to-0 wrap.
 
+The `tage_history_owners` formal target proves the four FTQ owner and
+read-after-write checks on the history module's internal signals. The real
+predecoder and dispatcher see independent packets. The predecode packets
+follow the fetch pairing rule, including a conditional branch with its
+fall-through instruction. A symbolic ROB window supplies legal tags for
+allocation, early resolution and retirement on each edge. The six-frame
+cover includes concurrent reads with a wrapped slot-2 write and a paired
+conditional branch at both stages. A fast test compares the predicates and
+enables to the simulation RTL.
+
 The `early_redirect_completion` proof connects the early redirect and flush
 controllers. An accepted redirect flushes fetch and the next backend flush
 carries its ROB tag, unless an older full flush discards the entire window.
 The simulation check observes the same signals in the core.
+
+The `flush_rat_bridge` formal target checks eight frames of checkpoint
+ownership from dispatch through early or commit recovery to the RAT.
+It checks the controller's registered mask and its effect on occupied slots
+separately. A commit can free an ID one edge before the mask arrives, and a
+save on that edge must survive. The cover uses the same circular ROB model
+and reaches a branch that saves while its fall-through instruction renames.
+Fast tests check the controller connections through `tomasulo_wrapper` and
+require matching sources, commands and depths for each safety and cover pair.
 
 The `ras_flush_checkpoint` formal target checks the return stack on a full
 flush against the latest snapshot dispatched to the ROB head. Its covers
