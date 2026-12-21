@@ -2308,12 +2308,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 160
             pytest_filter: "tomasulo_wbuf and wbuf_cover"
-          - shard: Vector FP area 12
-            memory_index: 149
-            workers: 1
-            budget_convention: allowances
-            timeout_minutes: 360
-            pytest_filter: "test_formal[vec_fp_lane_dead_ff_equiv_caller512_r0_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r0_cover] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r1_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r1_cover] or test_formal[vec_fp_lane_dead_ff_equiv_int_exec512_prove] or test_formal[vec_fp_lane_dead_ff_equiv_crypto_exec512_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine512_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine512_cover]"
           - shard: Core blocks and equivalence 1 overflow
             memory_index: 39
             workers: 1
@@ -2332,6 +2326,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 155
             pytest_filter: "tomasulo_wbuf and bmc"
+          - shard: Vector FP area 12
+            memory_index: 149
+            workers: 1
+            budget_convention: allowances
+            timeout_minutes: 360
+            pytest_filter: "test_formal[vec_fp_lane_dead_ff_equiv_caller512_r0_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r0_cover] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r1_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller512_r1_cover] or test_formal[vec_fp_lane_dead_ff_equiv_int_exec512_prove] or test_formal[vec_fp_lane_dead_ff_equiv_crypto_exec512_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine512_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine512_cover]"
           - shard: Memory management and interrupts overflow
             memory_index: 41
             workers: 1

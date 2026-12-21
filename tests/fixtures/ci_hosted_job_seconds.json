@@ -249,9 +249,9 @@
     "Vector FP area 7": "Sum of local pytest call times (238.098 s), rounded up to whole seconds. Excludes setup pending a hosted measurement.",
     "Vector FP area 8": "Sum of local pytest call times (973.226 s), rounded up to whole seconds. Excludes setup pending a hosted measurement.",
     "Vector FP area 9": "Sum of local pytest call times (2,016.087 s), rounded up to whole seconds. Excludes setup pending a hosted measurement.",
-    "Vector FP area 10": "Sum of local pytest call times (1,461.363 s), rounded up to whole seconds. Excludes setup pending a hosted measurement.",
-    "Vector FP area 11": "Sum of local pytest call times (1,924.720 s), rounded up to whole seconds. Excludes setup pending a hosted measurement.",
-    "Vector FP area 12": "Sum of local pytest call times (3,859.928 s), rounded up to whole seconds. Excludes setup pending a hosted measurement."
+    "Vector FP area 10": "Sum of local pytest call times (1,420.715 s), rounded up to whole seconds. Excludes setup pending a hosted measurement.",
+    "Vector FP area 11": "Sum of local pytest call times (1,916.049 s), rounded up to whole seconds. Excludes setup pending a hosted measurement.",
+    "Vector FP area 12": "Sum of local pytest call times (3,678.671 s), rounded up to whole seconds. Excludes setup pending a hosted measurement."
   },
   "formal": {
     "CSR profiling": 7654,
@@ -401,9 +401,9 @@
     "Vector FP area 7": 239,
     "Vector FP area 8": 974,
     "Vector FP area 9": 2017,
-    "Vector FP area 10": 1462,
-    "Vector FP area 11": 1925,
-    "Vector FP area 12": 3860
+    "Vector FP area 10": 1421,
+    "Vector FP area 11": 1917,
+    "Vector FP area 12": 3679
   },
   "source": "Hosted job seconds including setup. Cocotb uses the median of successful jobs in main runs 48847619461, 48930055604, 48957806028 and 48973327847, rounded up. FP load squash uses main run 49905458299. Unit Tests D uses main run 50189368385. The Debug program buffer rows use the ordinary wall-time plans until a hosted run measures them. The three BRAM Fetch and branch prediction jobs and the DDR walk use planned seconds until measured separately. Formal uses the busy run 48847619461 (4ecfdbe2d), including time spent in unsuccessful jobs, to avoid ranking reusable shards by cache hits. See estimated for changes."
 }

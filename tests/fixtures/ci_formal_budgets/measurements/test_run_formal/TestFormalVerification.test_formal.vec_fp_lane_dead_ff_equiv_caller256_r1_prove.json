@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_caller256_r1_prove]": {
-    "seconds": 313.286,
-    "source": "local-fp-area-induction",
-    "memory_peak_bytes": 727793664
+    "seconds": 310.087,
+    "source": "local-fp-area-fp-chain",
+    "memory_peak_bytes": 846114816
   }
 }

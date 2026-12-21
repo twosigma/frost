@@ -503,6 +503,10 @@ always_comb begin
              gold.return_valid_q, gold.return_remaining_q, gold.u_contexts.valid_q} ==
             {dut.state, dut.tag_count_q, dut.tag_head_q, dut.tag_tail_q,
              dut.return_valid_q, dut.return_remaining_q, dut.u_contexts.valid_q});
+    if (!gold.o_idle) assert (gold.o_raddr == dut.o_raddr);
+    if (gold.o_idle)
+      assert (gold.o_ready && !gold.o_we && !gold.o_flags_valid &&
+              gold.o_wr_mask == 32'd0 && gold.o_rw_mask == 32'd0);
     assert (gold.tag_count_q <= 32 && gold.tag_tail_q == 5'(gold.tag_head_q + gold.tag_count_q));
     assert ({gold.stream_we_q, gold.broadcast_pending_q, gold.ordered_more_q,
              gold.feedback_q, gold.feedback_active_q, gold.prefetch_age_q,

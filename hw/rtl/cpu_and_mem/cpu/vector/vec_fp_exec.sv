@@ -1039,8 +1039,6 @@ module vec_fp_exec #(
       end
       if (o_idle)
         assert (tag_count_q == 0 && !return_valid_q && !stream_we_q && !broadcast_pending_q);
-      if (|lane_launch && lane_kind_q == 0 && (aw != dw || bw != dw))
-        assert (dw == sew_q + 2'd1 && dw >= 2 && bw == sew_q && (aw == sew_q || aw == dw));
       if (stream_launch) assert (idx_q < limit_q && (|stream_active_q));
       if ($past(fast_accept && !i_rst)) begin
         assert (lane_kind_q == lane_kind && lane_op_q == lane_op && lane_rm_q == lane_rm);
@@ -1056,6 +1054,8 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
+      if (|lane_launch && lane_kind_q == 0 && (aw != dw || bw != dw))
+        assert (dw == sew_q + 2'd1 && dw >= 2 && bw == sew_q && (aw == sew_q || aw == dw));
       if (state != IDLE) assert (idx_done_q == (idx_q >= limit_q));
       if (state == READ && stream_q) begin
         assert (raddr_q[0] == vs2 + 5'(abyte_addr >> ByteBits));

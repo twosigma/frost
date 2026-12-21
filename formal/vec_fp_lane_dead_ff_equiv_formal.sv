@@ -433,7 +433,13 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       // Registered VRF uses the split-issue production settings. A queued head
       // can be replaced by a push (A) or a pop (B). The two ports carry the
       // same symbolic next masks as only the selected pair is consumed.
+      // Under REG_DATA=1, VRF read data is registered and not valid until age 2
+      // (SNAP); drive independent data into dut during PRE, PRE2, and non-
+      // prepared IDLE so caller*_r1_prove proves i_rdata is never sampled early.
       wire overlap = vec_pkg::vector_fp_overlap(word);
+      wire [3:0][VLEN-1:0] caller_dut_rdata =
+          (REG_DATA && (gold.state == 5'd1 || gold.state == 5'd2 ||
+                        (gold.state == 5'd0 && !gold.prepare_forward_q))) ? eng_vrf_other : data;
       always @(posedge i_clk) begin
         if (REG_DATA && seen && !i_rst && !$past(i_rst)) begin
           assume ({rw, wr} == $past((next_a || next_b) ? {next_rw, next_wr} : {rw, wr}));
@@ -493,7 +499,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_frm(i_rm),
           .i_rw_mask(rw),
           .i_wr_mask(wr),
-          .i_rdata(data)
+          .i_rdata(caller_dut_rdata)
       );
       logic [1:0][65:0] due;
       logic [1:0][ 6:0] remaining;
@@ -592,16 +598,22 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     end else if (KIND == 4) begin : g_engine
       // Initialize every architectural byte through the external write port.
       // The memories, their selectors and the unowned pipeline data start free.
+      // Match caller*_r1_prove's exact u_fp_exec configuration
+      // (VRF_REG_DATA=1, PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1).
       logic [5:0] init;
       wire loading = init < 32;
       logic [VLEN-1:0] observed;
       logic observe, issued, wrote;
+      wire fp_overlap = vec_pkg::vector_fp_overlap(word);
       gold_vec_engine #(
-          .VLEN(VLEN)
+          .VLEN(VLEN),
+          .FP_PREDECODED_OVERLAP(1'b1),
+          .FP_REGISTERED_HAZARD(1'b1)
       ) gold (
           .i_clk,
           .i_rst,
           .i_valid,
+          .i_fp_overlap(fp_overlap),
           .i_insn(word),
           .i_vsew({1'b0, i_aw}),
           .i_vlmul(lmul),
@@ -617,11 +629,14 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_xw_data(data[0])
       );
       vec_engine #(
-          .VLEN(VLEN)
+          .VLEN(VLEN),
+          .FP_PREDECODED_OVERLAP(1'b1),
+          .FP_REGISTERED_HAZARD(1'b1)
       ) dut (
           .i_clk,
           .i_rst,
           .i_valid,
+          .i_fp_overlap(fp_overlap),
           .i_insn(word),
           .i_vsew({1'b0, i_aw}),
           .i_vlmul(lmul),

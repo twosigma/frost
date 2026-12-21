@@ -25,9 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 FORMAL = ROOT / "formal"
 VECTOR = ROOT / "hw/rtl/cpu_and_mem/cpu/vector"
 
-# SHA256 over the originals at 757fce5735248ce160eb34555e7f6045f269b751
-# with whitespace stripped (plus the one-word unsigned widening-index fix
-# in gold_vec_int_exec.sv). CI can check these even in a shallow checkout.
+# SHA256 over the pre-area-reduction reference originals with whitespace
+# stripped (plus the one-line unsigned widening-index fix in
+# gold_vec_int_exec.sv). CI can check these even in a shallow checkout.
 ORIGINALS = {
     "fp_div_unit": "f5572a9f347d0ad50ff9d13c3d3e83d0719d284816e14b00d9c036cb3b0f3fe5",
     "fp_engine": "17b88ee2c6c457a6d49cb4bc481b04cce97e4a4a2c8f88f196c415930d5df7b0",

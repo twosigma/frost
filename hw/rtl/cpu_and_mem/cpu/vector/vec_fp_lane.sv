@@ -545,15 +545,17 @@ module vec_fp_lane #(
     controls_q   <= {i_kind, i_aw, i_bw, i_dw};
     if (sim_reset_seen_q && !i_rst && !reset_edge_q && controls_q == {i_kind, i_aw, i_bw, i_dw})
       assert (o_ready == ready_next_q);
+    if (sim_reset_seen_q && !i_rst) begin
+      if (accept && EXECUTOR_ONLY && widening)
+        assert (entry_bw_q + 2'd1 == entry_dw_q && entry_dw_q >= 2 &&
+                (entry_aw_q == entry_bw_q || entry_aw_q == entry_dw_q));
+      if (accept) assert (&div_idle[3:1] && &estimate_idle[3:1]);
+    end
   end
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
       if (accept && accept_depth != 0 && accept_depth < 5'(MetaDepth))
         assert (!select_valid_q[$clog2(MetaDepth)'(accept_depth)]);
-      if (accept && EXECUTOR_ONLY && widening)
-        assert (entry_bw_q + 2'd1 == entry_dw_q && entry_dw_q >= 2 &&
-                (entry_aw_q == entry_bw_q || entry_aw_q == entry_dw_q));
-      if (accept) assert (&div_idle[3:1] && &estimate_idle[3:1]);
       if (select_valid_q[0]) assert (result_valid);
       assert (!(wide_valid_q[8] && accept && entry_kind_q == 0 && !widening));
     end

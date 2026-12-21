@@ -17,7 +17,8 @@
 // verilog_syntax: parse-as-module-body
 
 // Compositional one-frame lockstep induction for gold_vec_engine vs vec_engine
-// (KIND == 4, SPLIT_ISSUE == 0). All vec_engine control, mutual exclusion, VRF
+// (KIND == 4, SPLIT_ISSUE == 0, FP_PREDECODED_OVERLAP == 1,
+// FP_REGISTERED_HAZARD == 1). All vec_engine control, mutual exclusion, VRF
 // read/write/address routing, fabric read register (rf_rdata_q), and group-ALU
 // pipeline state machines remain concrete. Unmodified identical storage (u_vrf)
 // and every independently proved child executor/lane boundary are shared only
@@ -27,12 +28,19 @@
 //   data and port-4 external read addr are asserted equal every cycle, and
 //   ports 0..3 share symbolic read data only when prior-cycle i_raddr matched.
 // - u_fp_exec: discharged at its 11-output executor boundary by
-//   caller{128,256,512}_r1_prove (VRF_REG_DATA=1, SPLIT_ISSUE=0 drives
-//   i_prepare=0, constant all-ones masks, and idle-gated single-context issue).
-// - u_int_exec: discharged at its 10-output executor boundary by
-//   int_exec{128,256,512}_prove (which discharges u_mask via
+//   caller{128,256,512}_r1_prove (exact matching VRF_REG_DATA=1,
+//   PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1 configuration; SPLIT_ISSUE=0
+//   drives i_prepare=0, constant all-ones masks, predecoded i_overlap, and
+//   idle-gated single-context issue; caller*_r1_prove asserts o_raddr equality
+//   whenever !o_idle and drives independent i_rdata during PRE/PRE2/non-prepared
+//   IDLE).
+// - u_int_exec: discharged at its 10-output executor boundary (STREAM_ISSUE=0)
+//   by int_exec{128,256,512}_prove (which discharges u_mask via
 //   vec_mask_bit_equiv_v{128,256,512}_prove and proves i_rdata is never
-//   sampled before age 2).
+//   sampled before age 2). Note: vec_int_exec's SPLIT_ISSUE/STREAM_ISSUE=1
+//   streaming handoff mode is outside this SPLIT_ISSUE=0 engine equivalence
+//   proof (vec_engine.sv itself is unchanged; vec_crypto_bypass covers streamed
+//   crypto pairs).
 // - u_crypto_exec: discharged at its 8-output executor boundary by
 //   crypto_exec{128,256,512}_prove (which discharges u_aes via
 //   vec_aes_group_equiv and u_ghash/u_clmul+delay via
@@ -470,6 +478,7 @@ always_comb begin
     assert (gold.u_fp_exec.i_rw_mask == 32'hffffffff && gold.u_fp_exec.i_wr_mask == 32'hffffffff);
     if (!i_rst && gold.u_fp_exec.i_valid) begin
       assert (!loading && gold.u_fp_exec.o_idle && gold.u_fp_exec.o_ready);
+      assert (gold.u_fp_exec.i_overlap == vec_pkg::vector_fp_overlap(gold.u_fp_exec.i_insn));
       assert (gold.u_fp_exec.i_insn[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(
           gold.u_fp_exec.i_insn
       ) && !(gold.u_fp_exec.i_insn[14:12] == 3'd1 && gold.u_fp_exec.i_insn[31:26] == 6'h10));

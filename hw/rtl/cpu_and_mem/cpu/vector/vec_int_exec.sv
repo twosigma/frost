@@ -521,11 +521,6 @@ module vec_int_exec #(
       .o_wide(mul_wide)
   );
   // Packed booleans go through ML_WRITE and retain both source snapshots.
-`ifndef SYNTHESIS
-  always_ff @(posedge i_clk)
-    if (!i_rst && state == LAUNCH && mask_op_sel)
-      assert (mask_scan || iota || id_op);
-`endif
   vec_mask_bit #(
       .MAX_BITS(VLEN)
   ) u_mask (
@@ -882,6 +877,9 @@ module vec_int_exec #(
   always @(posedge i_clk) begin
     if (i_rst) ie_reset_seen_q <= 1'b1;
     if (ie_reset_seen_q && !i_rst) begin
+      if (state == LAUNCH && mask_op_sel)
+        assert (mask_scan || iota || id_op)
+        else $error("vec_int_exec: unexpected mask_op_sel in LAUNCH");
       assert (!red_last_sr_q[5] || red_valid)
       else $error("vec_int_exec: reduction final strobe misaligned with u_red.o_valid");
       assert (!gm_valid_q[MulStages-1] || mul_ovalid)

@@ -4027,15 +4027,18 @@ arbitrary partial products. The signed high-half product for SEW 64 is
 bounded by the product of two 32-bit signed magnitudes. Dot products
 keep their actual byte multipliers and independent sum. A widening byte
 index must be unsigned so slots four through seven address the upper
-half of the activity vector. The frozen executor predates this correction.
-Its enabled-byte comparison can fail on masked widening operations.
+half of the activity vector. Both production `vec_int_exec.sv` and the
+frozen reference `gold_vec_int_exec.sv` include this one-line
+`int unsigned b` fix, which `vec_fixed_mul_div_equiv` covers directly.
 
 These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
 
 ## Vector and floating-point area checks
 
-The frozen `gold_*` modules use the PR-1 RTL at `757fce573524` with distinct
-module names for all changed descendants. Common packages, unmodified leaves
+The frozen `gold_*` modules preserve the pre-area-reduction reference RTL
+(with distinct module names for all changed descendants, plus the one-line
+`int unsigned b` widening byte-index fix in `gold_vec_int_exec.sv`, pinned by
+SHA-256 in `tests/test_fp_area_references.py`). Common packages, unmodified leaves
 and clocks are shared. The per-format converters, estimate, divide and misc
 units remain available as standalone references. Fixed-depth checks delay
 width and valid with each input. Iterative checks use the reference idle
@@ -4126,13 +4129,18 @@ The repeat run reached all eight goals in 660.329 seconds. Yosys
 reported 8,579.88 MiB at elaboration and 2,591.96 MiB during preparation.
 The caller and engine proofs retain symbolic instructions, data and timing.
 The three full-engine proofs (`engine{128,256,512}_prove`, 2,400-second
-allowance) use compositional one-frame lockstep induction
-(`vec_engine_lockstep.svh`), keeping all `vec_engine` control, mutual
+allowance) instantiate `gold_vec_engine` and `vec_engine` with
+`SPLIT_ISSUE=0`, `FP_PREDECODED_OVERLAP=1`, `FP_REGISTERED_HAZARD=1`, and
+predecoded `i_fp_overlap`, and use compositional one-frame lockstep induction
+(`vec_engine_lockstep.svh`). They keep all `vec_engine` control, mutual
 exclusion, VRF routing, registered read data and group-ALU pipeline state
 machines concrete while abstracting unmodified `u_vrf` and the four
 independently proved child boundaries after exact input-port and launch
-precondition checks: `u_fp_exec` (`caller{128,256,512}_r1_prove`),
-`u_int_exec` (`int_exec{128,256,512}_prove`, 600-second allowance,
+precondition checks: `u_fp_exec` (`caller{128,256,512}_r1_prove`, matching
+`VRF_REG_DATA=1, PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1`, asserting
+`o_raddr` equality whenever `!o_idle`, and driving independent `i_rdata`
+during `PRE`, `PRE2`, and non-prepared `IDLE`), `u_int_exec`
+(`int_exec{128,256,512}_prove`, `STREAM_ISSUE=0`, 600-second allowance,
 `vec_int_exec_lockstep.svh`, discharging `u_mask` via
 `vec_mask_bit_equiv`), `u_crypto_exec` (`crypto_exec{128,256,512}_prove`,
 600-second allowance, `vec_crypto_exec_lockstep.svh`, discharging `u_aes`
@@ -4141,7 +4149,12 @@ and `u_ghash`/`u_clmul` via `vec_aes_group_equiv` and
 (`vec_int_lane_opt_equiv`). Both standalone executor proofs drive
 independent `i_rdata` before age 2 to prove registered VRF data is never
 sampled early. Unreachable compare-mask accumulator `mres_q` takes
-independent unconstrained inputs on gold and DUT.
+independent unconstrained inputs on gold and DUT. Production instantiates
+`vec_engine` with `SPLIT_ISSUE=1`; `vec_engine.sv` itself is unchanged,
+`caller*_r1_prove` matches the production FP parameters, `vec_crypto_bypass`
+covers streamed crypto pairs through the production queue, and
+`vec_int_exec`'s `STREAM_ISSUE=1` streaming mode is outside this formal
+equivalence scope.
 Standalone cover runs fill the widening slots, reset, then exercise
 signaling NaNs, a blocked narrow operation and a retry. The general lane
 also sees wide B. The induction tasks retain unrestricted input data.
