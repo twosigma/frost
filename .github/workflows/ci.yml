@@ -2297,6 +2297,38 @@ jobs:
             budget_convention: measured
             timeout_minutes: 330
             pytest_filter: "(test_formal[coherence_l1d_coh_l1d_data2_bmc] or test_formal[coherence_l1d_coh_l1d_multi_atomic_phase_bmc] or test_formal[coherence_l1d_coh_l1d_multi_insert_bmc]) and not (test_formal[coherence_l1d_coh_l1d_data2_bmc])"
+          - shard: Coherence L1D 8a
+            memory_index: 46
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 320
+            pytest_filter: >-
+              (((coherence_l1d_link_s1 and not _cover) or (coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc) or (coh_l1d_turn_cover) or (coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover) or (coh_l1d_local_data_bmc) or (coh_l1d_stream_free_nostore_hold_bmc)) and not (test_formal[coherence_l1d_coh_l1d_turn_cover]))
+              or test_formal[coherence_l1d_link_s3_classes_prove]
+              or test_formal[coherence_l1d_link_s3_controller_prove]
+              or test_formal[coherence_l1d_link_s3_grant_prove]
+              or test_formal[coherence_l1d_link_s3_mirror_prove]
+              or test_formal[coherence_l1d_link_s3_owned_prove]
+              or test_formal[coherence_l1d_link_s3_path_prove]
+              or test_formal[coherence_l1d_link_s3_phase_prove]
+              or test_formal[coherence_l1d_link_s3_queue_prove]
+              or test_formal[coherence_l1d_link_s3_wcontrol_prove]
+              or test_formal[coherence_l1d_link_s3_writeback_prove]
+          - shard: Coherence L1D 7b
+            memory_index: 61
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              ((((coherence_l1d_link_s2 and not _cover) or (coh_l1d_zero_stream_upper_ep1_)) and not (test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_store_bmc])) and not (test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_prefetch_bmc]))
+              or test_formal[coherence_l1d_link_s3_channel_prove]
+              or test_formal[coherence_l1d_link_s3_env_prove]
+              or test_formal[coherence_l1d_link_s3_history_prove]
+              or test_formal[coherence_l1d_link_s3_metadata_prove]
+              or test_formal[coherence_l1d_link_s3_probe_prove]
+              or test_formal[coherence_l1d_link_s3_request_prove]
+              or test_formal[coherence_l1d_link_s3_ring_prove]
+              or test_formal[coherence_l1d_link_s3_routing_prove]
           - shard: Core blocks and equivalence 1
             memory_index: 22
             workers: 1
@@ -2479,24 +2511,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 181
             pytest_filter: "test_formal[coherence_home_coh_home_control4_bmc] or test_formal[coherence_home_coh_home_control4_ultra_cover] or test_formal[coherence_home_coh_home_control64_prove] or test_formal[coherence_home_coh_home_control4_ultra_fast_bmc] or test_formal[coherence_home_coh_home_control4_ultra_fast_prove] or test_formal[coherence_home_coh_home_control4_ultra_bmc] or test_formal[coherence_home_coh_home_cmo_cover] or test_formal[coherence_home_coh_home_control_ways4_prove] or test_formal[coherence_home_coh_home_control4_prove] or test_formal[coherence_home_coh_home_control_prove] or test_formal[coherence_home_coh_home_control_partition_fast_prove] or test_formal[coherence_home_coh_home_control_ultra_fast_prove] or test_formal[coherence_home_coh_home_cmo_fast_cover] or test_formal[coherence_home_coh_home_fill_cover] or test_formal[coherence_home_coh_home_error_cover] or test_formal[coherence_home_coh_home_control_ways4_cover] or test_formal[coherence_home_coh_home_control_partition_cover]"
-          - shard: Coherence L1D 7b
-            memory_index: 61
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: "(((coherence_l1d_link_s2 and not _cover) or (coh_l1d_zero_stream_upper_ep1_)) and not (test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_store_bmc])) and not (test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_prefetch_bmc])"
           - shard: Coherence grant timing
             memory_index: 95
             workers: 1
             budget_convention: measured
             timeout_minutes: 203
             pytest_filter: "test_formal[coherence_grant_timing_"
-          - shard: Coherence L1D 8a
-            memory_index: 46
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 320
-            pytest_filter: "((coherence_l1d_link_s1 and not _cover) or (coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc) or (coh_l1d_turn_cover) or (coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover) or (coh_l1d_local_data_bmc) or (coh_l1d_stream_free_nostore_hold_bmc)) and not (test_formal[coherence_l1d_coh_l1d_turn_cover])"
           - shard: Coherence L1D 3a
             memory_index: 69
             workers: 2
@@ -2515,18 +2535,18 @@ jobs:
             budget_convention: measured
             timeout_minutes: 180
             pytest_filter: "(vec_head_mmu_uncached_)"
+          - shard: Coherence L1D 7a
+            memory_index: 56
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 165
+            pytest_filter: "test_formal[coherence_l1d_link_s3_prove]"
           - shard: Write buffer wrapper covers
             memory_index: 99
             workers: 1
             budget_convention: measured
             timeout_minutes: 160
             pytest_filter: "tomasulo_wbuf and wbuf_cover"
-          - shard: Coherence L1D 7a
-            memory_index: 56
-            workers: 3
-            budget_convention: measured
-            timeout_minutes: 300
-            pytest_filter: "(coherence_l1d_link_s3 and not _cover)"
           - shard: Coherence L1D 6a
             memory_index: 50
             workers: 2
