@@ -154,14 +154,13 @@ def test_filelist_and_lock(tmp_path):
         mf.filelist(tmp_path, 7)
 
 
-def test_projection(tmp_path):
-    """Recompute every preflight scalar even after a stale file has been rehashed."""
+def staged_case(out, c):
+    """Stage a view and return the case record a default plan writes for it."""
     f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
-    c = Case(1, trap=True)
-    plan = mf.stage(ROOT, tmp_path, c, f, modules)
+    plan = mf.stage(ROOT, out, c, f, modules)
     plan["images"] = []
     lock = mf.HERE / "interfaces.lock"
-    (tmp_path / lock.name).write_bytes(lock.read_bytes())
+    (out / lock.name).write_bytes(lock.read_bytes())
     case = dict(
         format=2,
         top=c.top,
@@ -183,7 +182,15 @@ def test_projection(tmp_path):
         effective=c.effective(f),
         period=mf.PERIOD[c.div],
     )
-    case["id"] = "h1-div1-" + mf.digest(mf.canonical(case))
+    case["id"] = f"h{c.h}-div{c.div}-" + mf.digest(mf.canonical(case))
+    return case
+
+
+def test_projection(tmp_path):
+    """Recompute every preflight scalar even after a stale file has been rehashed."""
+    c = Case(1, trap=True)
+    case = staged_case(tmp_path, c)
+    plan = case["plan"]
     approval = mf.freeze(tmp_path, case, "discover")
     assert mf.inventory(tmp_path, approval)[0] == case
     assert (tmp_path / "settings").read_text().splitlines() == [
@@ -194,7 +201,7 @@ def test_projection(tmp_path):
         "0",
         "0",
         "1",
-        str(int(f.has_reset_hold)),
+        str(int(case["capabilities"]["has_reset_hold"])),
     ]
     for name in (
         "settings",
@@ -351,6 +358,14 @@ def test_focused_stage(tmp_path, h):
     checks = mf.owner_checks(c, f, plan)
     assert ("coherence_l1d" in checks) == (h == 9)
     assert ("fetch_provider" in checks) == (h == 8)
+    if h == 9:
+        # The router's ready alone drives the L1D's response handshake.
+        view = mf.bare((tmp_path / plan["sources"][-1]).read_text())
+        router = mf.connections(view, "data_mem_request_router_inst")
+        ready = mf.connections(view, "l1d")["port", "i_read_ready"]
+        assert ready == router["port", "o_cached_read_ready"]
+        assert not [port for port in plan["ports"] if "fast_read" in port]
+        assert plan["counts"] == [65, 66, 1071, 4574]
 
 
 @pytest.mark.parametrize(
@@ -363,6 +378,34 @@ def test_focused_stage(tmp_path, h):
         (9, mf.CPU, "lq_router_flush_all || i_fatal_stop", "lq_router_flush_all"),
         (9, mf.HART, "data_memory_address = cpu_", "data_memory_address = vec_"),
         (9, mf.FROST, "L1D_NUM_MSHR = 8,", "L1D_NUM_MSHR = 4,"),
+        (8, mf.FROST, "NORMAL_FETCH_LINES = 256,", "NORMAL_FETCH_LINES = 128,"),
+        (
+            8,
+            mf.PLATFORM,
+            ".NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),",
+            ".NORMAL_FETCH_LINES(64),",
+        ),
+        (8, mf.HART, ".F1_OWNER_BYPASS(1'b1)", ".F1_OWNER_BYPASS(1'b0)"),
+        (8, mf.CPU, ".F1_OWNER_BYPASS(F1_OWNER_BYPASS)", ".F1_OWNER_BYPASS(1'b0)"),
+        (8, mf.CPU, ".i_instr_valid,", ".i_instr_valid(instr_valid_q),"),
+        (9, mf.FROST, ".L2_WAYS(L2_WAYS),", ".L2_WAYS(8),"),
+        (9, mf.PLATFORM, ".L1D_NUM_MSHR(L1D_NUM_MSHR),", ".L1D_NUM_MSHR(4),"),
+        (9, mf.CPU_TOP, ".L1D_WAYS(L1D_WAYS),", ".L1D_WAYS(2),"),
+        (
+            9,
+            mf.HART,
+            ".CACHE_BYTES(L1_CACHE_BYTES),",
+            ".CACHE_BYTES(L1_CACHE_BYTES / 2),",
+        ),
+        (9, mf.HART_CACHE, ".MISSES(L1D_MISSES),", ".MISSES(1),"),
+        (
+            9,
+            mf.HART_CACHE,
+            ".SIM_FAST_MAINT(SIM_FAST_MAINT)\n  ) l1d (",
+            ".SIM_FAST_MAINT(SIM_FAST_MAINT), .WRITE_OVERLAP(1'b0)\n  ) l1d (",
+        ),
+        (9, mf.HART, ".VARIABLE_UNCACHED(1'b1),", ".VARIABLE_UNCACHED(1'b0),"),
+        (9, mf.CPU, "!VARIABLE_UNCACHED && vec_unc_read_launch;", "vec_launch_q;"),
     ],
 )
 def test_focused_wiring_follows_sources(tmp_path, h, name, old, new):
@@ -371,7 +414,8 @@ def test_focused_wiring_follows_sources(tmp_path, h, name, old, new):
     c = Case(h)
     text, _, _, defines, _ = mf.render(c, f, modules)
     view = mf.preprocess(text, defines)
-    for source in (mf.HART, mf.CPU, mf.FROST):
+    sources = (mf.HART, mf.CPU, mf.FROST, mf.PLATFORM, mf.CPU_TOP, mf.HART_CACHE)
+    for source in sources:
         path = tmp_path / source
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text((ROOT / source).read_text())
@@ -385,7 +429,7 @@ def test_focused_wiring_follows_sources(tmp_path, h, name, old, new):
 
 
 def test_thread_projection(tmp_path):
-    """A plan records its synthesis threads and the flow reads the same number."""
+    """A plan's scalars carry its synthesis threads when they are not the default."""
     f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
     c = Case(9)
     plan = mf.stage(ROOT, tmp_path, c, f, modules)
@@ -400,10 +444,11 @@ def test_thread_projection(tmp_path):
         period=mf.PERIOD[c.div],
         build=mf.BUILD,
     )
-    for threads in (mf.BUILD["threads"], 8):
-        build = {**mf.BUILD, "threads": threads}
-        values = mf.projections({**case, "build": build}, "discover")["variant"]
-        assert f"threads {threads}" in values
+    default = mf.projections(case, "discover")["variant"]
+    assert default[-1] == f"period {mf.PERIOD[c.div]}"
+    build = {**mf.BUILD, "threads": 8}
+    values = mf.projections({**case, "build": build}, "discover")["variant"]
+    assert values == [*default, "threads 8"]
     for threads in (0, 9, "2", True, None):
         with pytest.raises(ValueError, match="case projection"):
             mf.projections(
@@ -411,3 +456,117 @@ def test_thread_projection(tmp_path):
             )
     with pytest.raises(ValueError, match="case projection"):
         mf.projections({**case, "build": {**mf.BUILD, "opt": "Default"}}, "discover")
+
+
+# The scalars of the default h1 plan at divisor 1, byte for byte as format-2
+# stages sealed them before a plan could choose its thread count.
+SEALED_H1_VARIANT = """\
+h 1
+div 1
+split 0
+dual 0
+por 0
+ddr 30
+trap 0
+strict 0
+misses 8
+beat 64
+width 256
+cached_tier 1
+prefetch 3
+keys default
+fill default
+cross default
+any_free default
+pairing default
+probe default
+overlap default
+has_keys 1
+has_vector 1
+has_pairing 0
+has_filter 0
+has_overlap 1
+has_reset_hold 1
+has_exclusion 1
+effective_keys 2
+effective_fill na
+effective_cross na
+effective_any_free na
+effective_sideband 80
+effective_pairing na
+effective_probe na
+effective_overlap na
+effective_reset_hold na
+effective_exclusion na
+effective_frequency na
+period 3.103030303
+"""
+
+
+def test_default_scalars_are_unchanged():
+    """A default plan writes the same scalar bytes as earlier format-2 stages."""
+    c = Case(1)
+    f = Features(
+        has_keys=True,
+        has_vector=True,
+        has_overlap=True,
+        has_reset_hold=True,
+        has_exclusion=True,
+    )
+    defines, params = c.flags(f)
+    plan = dict(
+        defines=defines,
+        generics=[f"{k}={v}" for k, v in params.items()],
+        counts=list(mf.expected_counts(c, f)),
+        sources=[f"rtl/{c.top}.sv"],
+        ports=[],
+        incdirs=[],
+        images=[],
+    )
+    case = dict(
+        format=2,
+        top=c.top,
+        shape=asdict(c),
+        capabilities=asdict(f),
+        effective=c.effective(f),
+        period=mf.PERIOD[c.div],
+        build=mf.BUILD,
+        plan=plan,
+    )
+    scalars = mf.projections(case, "discover")["variant"]
+    assert mf.lines(scalars) == SEALED_H1_VARIANT.encode()
+
+
+def test_earlier_default_stage_revalidates(tmp_path):
+    """A stage written without a threads line passes inventory and its receipt."""
+    from fpga.ooc import pair
+
+    case = staged_case(tmp_path, Case(1))
+    mf.freeze(tmp_path, case, "discover")
+    # Write the scalars and their manifest entry as the earlier tool did.
+    scalars = mf.projections(case, "discover")["variant"]
+    earlier = mf.lines(v for v in scalars if not v.startswith("threads "))
+    (tmp_path / "variant").write_bytes(earlier)
+    manifest = mf.read_json(tmp_path / "manifest.json")
+    manifest["files"]["variant"] = mf.digest(earlier)
+    (tmp_path / "manifest.json").write_bytes(mf.canonical(manifest))
+    approval = mf.digest(mf.canonical(manifest))
+    assert mf.inventory(tmp_path, approval)[0] == case
+
+    exits = dict.fromkeys(pair.EXITS, 0)
+    (tmp_path / "exits.json").write_bytes(mf.canonical(exits))
+    (tmp_path / "DISCOVERED").touch()
+    stage = dict(clean=True, stable={"net": "0"}, summary={"cells": "0"})
+    receipt = dict(
+        format=2,
+        action="discover",
+        case=case["id"],
+        approval=approval,
+        map_id=None,
+        exits=exits,
+        stages=dict.fromkeys(pair.STAGES, stage),
+        outputs=mf.hashes(tmp_path, ["DISCOVERED", "exits.json", "manifest.json"]),
+    )
+    (tmp_path / "receipts.json").write_bytes(mf.canonical(receipt))
+    sha = mf.digest(mf.canonical(receipt))
+    assert pair.sealed(tmp_path, sha, "discover") == (case, manifest, receipt)

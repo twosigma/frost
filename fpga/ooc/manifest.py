@@ -59,7 +59,7 @@ DATA_COUNTS = (
     (56, 41, 750, 711),
     (48, 36, 886, 830),
     (63, 34, 1954, 1613),
-    (66, 66, 1072, 4574),
+    (65, 66, 1071, 4574),
 )
 BUILD = dict(
     part="xcux35-vsva1365-3-e",
@@ -78,9 +78,22 @@ THREADS = range(1, 9)
 HART = "hw/rtl/cpu_top/frost_hart.sv"
 CPU = "hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv"
 FROST = "hw/rtl/frost.sv"
-# Statements in the sources that the focused views' wiring was written from.
+PLATFORM = "hw/rtl/platform_top.sv"
+CPU_TOP = "hw/rtl/cpu_top/cpu_top.sv"
+HART_CACHE = "hw/rtl/lib/cache/coherent_hart_cache.sv"
+# Statements in the sources that the focused views' wiring and parameter values
+# were written from.
 WIRING = {
-    8: ((CPU, "assign o_pipeline_stall = 1'b0;"),),
+    8: (
+        (CPU, "assign o_pipeline_stall = 1'b0;"),
+        # The fetch tier's geometry.
+        (FROST, "parameter bit CACHE_NORMAL_MEMORY = 1'b1,"),
+        (FROST, "parameter int unsigned NORMAL_FETCH_LINES = 256,"),
+        (
+            HART,
+            "localparam int unsigned NormalFetchBytes = CACHE_NORMAL_MEMORY ? 32 : 8)",
+        ),
+    ),
     9: (
         (
             HART,
@@ -96,17 +109,149 @@ WIRING = {
         ),
         (CPU, ".i_block_new_requests(i_fatal_stop),"),
         (CPU, ".i_flush_all(lq_router_flush_all || i_fatal_stop),"),
-        # The geometry that h9 gives the L1D.
+        # h9 omits cpu_ooo's hold for its fixed-latency vector read.
+        (CPU, "vec_unc_fast_read_q <= !VARIABLE_UNCACHED && vec_unc_read_launch;"),
+        # The router's cached window and the L1D's look-ahead.
+        (HART, "localparam longint unsigned CachedBase = riscv_pkg::DdrBase;"),
+        (
+            HART,
+            "localparam longint unsigned CachedSizeBytes = riscv_pkg::DdrCapacityBytes;",
+        ),
+        (
+            HART,
+            "localparam bit StreamPrefetch = (CachedBase & 4095) == 0 &&"
+            " ((CachedBase + CachedSizeBytes) & 4095) == 0;",
+        ),
+        # The geometry and settings that h9 gives the L1D.
         (FROST, "parameter int unsigned L1_CACHE_BYTES = 128 * 1024,"),
         (FROST, "parameter int unsigned L1D_WAYS = 4,"),
         (FROST, "parameter int unsigned L1D_NUM_MSHR = 8,"),
         (FROST, "parameter int unsigned L2_CACHE_BYTES = 2 * 1024 * 1024,"),
         (FROST, "parameter int unsigned L2_WAYS = 4,"),
         (FROST, "parameter int unsigned L2_LINE_BYTES = 64,"),
+        (FROST, "parameter int unsigned MEMORY_LINK_STAGES = 0,"),
+        (FROST, "parameter int unsigned SIM_FAST_MAINT = 0,"),
+    ),
+}
+
+
+def passed(*names):
+    """Map parameters that an instance hands on under their own names."""
+    return {name: name for name in names}
+
+
+FETCH_PARAMS = ("CACHE_NORMAL_MEMORY", "NORMAL_FETCH_LINES")
+L1D_PARAMS = (
+    "L1_CACHE_BYTES",
+    "L1D_WAYS",
+    "L1D_NUM_MSHR",
+    "L2_CACHE_BYTES",
+    "L2_WAYS",
+    "SIM_FAST_MAINT",
+)
+# The instances that carry those values from frost.sv to the modules a focused
+# view instantiates, with the parameters each must give.
+FORWARDED = {
+    8: (
+        (FROST, "cpu_and_memory_subsystem", passed(*FETCH_PARAMS)),
+        (PLATFORM, "cpu", passed(*FETCH_PARAMS)),
+        (CPU_TOP, "hart", passed(*FETCH_PARAMS)),
+        (HART, "cpu_inst", {"F1_OWNER_BYPASS": "1'b1"}),
+    ),
+    9: (
+        (
+            FROST,
+            "cpu_and_memory_subsystem",
+            passed(*L1D_PARAMS, "L2_LINE_BYTES", "MEMORY_LINK_STAGES"),
+        ),
+        (
+            PLATFORM,
+            "cpu",
+            passed(*L1D_PARAMS, "L2_LINE_BYTES", "MEMORY_LINK_STAGES"),
+        ),
+        (
+            CPU_TOP,
+            "hart",
+            {
+                **passed(*L1D_PARAMS),
+                "DATA_BYTES": "L2_LINE_BYTES",
+                "WITHDRAW_ABSORBED_W": "MEMORY_LINK_STAGES!=0",
+            },
+        ),
+        (
+            HART,
+            "hart_cache",
+            {
+                **passed("SIM_FAST_MAINT", "WITHDRAW_ABSORBED_W"),
+                "ADDR_WIDTH": "riscv_pkg::PhysAddrBits",
+                "TAG_BITS": "riscv_pkg::ReorderBufferTagWidth",
+                "CACHE_BYTES": "L1_CACHE_BYTES",
+                "WAYS": "L1D_WAYS",
+                "L1D_MISSES": "L1D_NUM_MSHR",
+                "HOME_CACHE_BYTES": "L2_CACHE_BYTES",
+                "HOME_WAYS": "L2_WAYS",
+                "HOME_LINE_BYTES": "DATA_BYTES",
+                "L1D_STREAM_PREFETCH": "StreamPrefetch",
+            },
+        ),
+        (
+            HART,
+            "cpu_inst",
+            {
+                "VARIABLE_UNCACHED": "1'b1",
+                "MMIO_ADDR": "riscv_pkg::MmioWindowAddr",
+                "CACHED_BASE": "CachedBase",
+                "CACHED_SIZE_BYTES": "CachedSizeBytes",
+            },
+        ),
+    ),
+}
+# The sources' own instances of modules that a view instantiates. Each parameter
+# list must be exactly this one, so that an added override is noticed.
+COPIED = {
+    8: (
+        (
+            CPU,
+            "if_stage_inst",
+            {**passed("XLEN", "F1_OWNER_BYPASS"), "USE_EXTERNAL_TAGE_FOLD": "1'b1"},
+        ),
+    ),
+    9: (
+        (
+            CPU,
+            "data_mem_request_router_inst",
+            passed(
+                "VARIABLE_UNCACHED",
+                "XLEN",
+                "MMIO_ADDR",
+                "CACHED_BASE",
+                "CACHED_SIZE_BYTES",
+            ),
+        ),
+        (
+            HART_CACHE,
+            "l1d",
+            {
+                **passed(
+                    "ADDR_WIDTH",
+                    "CACHE_BYTES",
+                    "WAYS",
+                    "TAG_BITS",
+                    "HOME_CACHE_BYTES",
+                    "HOME_WAYS",
+                    "HOME_LINE_BYTES",
+                    "WITHDRAW_ABSORBED_W",
+                    "SIM_FAST_MAINT",
+                ),
+                "MISSES": "L1D_MISSES",
+                "STREAM_PREFETCH": "L1D_STREAM_PREFETCH",
+            },
+        ),
     ),
 }
 # The fetch view copies this frost_hart block and these assignments, and
-# connects its providers and if_stage as frost_hart connects them.
+# connects its providers and if_stage as frost_hart connects them, with
+# cpu_ooo passing if_stage's fetch signals through under their own names.
 HART_BLOCK = (
     "logic [1:0][63:0] fetch_instr;",
     "wire normal_fetch_invalidate = fence_i_flush || debug_fetch_invalidate;",
@@ -591,7 +736,12 @@ def statements(text):
 
 
 def connections(text, name):
-    """Map one instance's parameters and ports to their connected expressions."""
+    """Map one instance's parameters and ports to their connected expressions.
+
+    Every branch of a conditional is read. A name whose branches connect it
+    differently keeps both expressions, so it equals neither.
+    """
+    text = re.sub(r"\x60(?:(?:ifdef|ifndef|elsif)\s+\w+|else\b|endif\b)", "", text)
     found = list(re.finditer(rf"\)\s*{name}\s*\(", text))
     require(len(found) == 1, f"instance {name}")
     depth, opening = 0, found[0].start()
@@ -612,8 +762,9 @@ def connections(text, name):
                 continue
             match = re.fullmatch(r"\s*\.(\w+)\s*(?:\((.*)\))?\s*", item, re.S)
             require(match, f"connection {name} {item}")
-            expr = match[1] if match[2] is None else match[2]
-            result[kind, match[1]] = "".join(expr.split())
+            expr = "".join((match[1] if match[2] is None else match[2]).split())
+            earlier = result.get((kind, match[1]), expr)
+            result[kind, match[1]] = expr if earlier == expr else f"{earlier}|{expr}"
             item = ""
     return result
 
@@ -626,14 +777,19 @@ def renamed(text):
 
 
 def glue(root, c, text):
-    """Require a focused view's copy of the hart and CPU wiring to match.
+    """Require a focused view's copy of the source wiring and parameters.
 
-    The focused views reproduce wiring that has no module of its own. A
-    change to it must be carried into the template before the view stages.
+    The focused views reproduce wiring that has no module of its own, and give
+    the modules they instantiate the values the sources forward. A change to
+    either must be carried into the template before the view stages. Only the
+    statements, parameters and connections listed here are compared.
     """
     if c.h not in FOCUSED:
         return
-    sources = {name: bare(local(root, name).read_text()) for name in (HART, CPU, FROST)}
+    sources = {
+        name: bare(local(root, name).read_text())
+        for name in (HART, CPU, FROST, PLATFORM, CPU_TOP, HART_CACHE)
+    }
     packed = {name: "".join(body.split()) for name, body in sources.items()}
 
     def match(condition, what):
@@ -641,6 +797,17 @@ def glue(root, c, text):
 
     for name, statement in WIRING[c.h]:
         match("".join(statement.split()) in packed[name], statement)
+    for table, complete in ((FORWARDED, False), (COPIED, True)):
+        for name, instance, expected in table[c.h]:
+            given = {
+                key: value
+                for (kind, key), value in connections(sources[name], instance).items()
+                if kind == "parameter"
+            }
+            for key, value in expected.items():
+                match(given.get(key) == value, f"{instance} parameter {key}")
+            if complete:
+                match(given.keys() == expected.keys(), f"{instance} parameter list")
     if c.h != 8:
         return
     hart, view = renamed(sources[HART]), bare(text)
@@ -663,9 +830,13 @@ def glue(root, c, text):
     for name in ("uncached_fetch", "cached_fetch"):
         match(connections(hart, name) == connections(view, name), name)
     cpu = connections(hart, "cpu_inst")
+    inner = connections(sources[CPU], "if_stage_inst")
     for (kind, port), expr in connections(view, "if_stage_inst").items():
         if kind == "port" and expr not in ("", port + "_q", port + "_d"):
-            match(cpu.get((kind, port)) == expr, f"if_stage port {port}")
+            match(
+                cpu.get((kind, port)) == expr and inner.get((kind, port)) == port,
+                f"if_stage port {port}",
+            )
 
 
 def stage(root, out, c, f, modules):
@@ -1020,8 +1191,11 @@ def projections(case, action):
         **asdict(f),
         **{"effective_" + k: v for k, v in eff.items()},
         "period": PERIOD[c.div],
-        "threads": case["build"]["threads"],
     }
+    # The default thread count records no line, so a stage sealed before plans
+    # could choose one still revalidates. flow.tcl uses 2 without it.
+    if case["build"]["threads"] != BUILD["threads"]:
+        values["threads"] = case["build"]["threads"]
     scalars = [
         f"{k} {int(v) if type(v) is bool else 'default' if v is None else v}"
         for k, v in values.items()

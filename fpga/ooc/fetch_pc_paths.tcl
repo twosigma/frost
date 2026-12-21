@@ -17,6 +17,7 @@
 # On a checkpoint of the fetch view (h8) or of the full design:
 #   vivado -mode batch -source fpga/ooc/fetch_pc_paths.tcl \
 #       -tclargs <design.dcp> [report.txt]
+# Run that way without a .dcp first argument, it fails.
 # With a design already open:
 #   source fpga/ooc/fetch_pc_paths.tcl
 #   puts [join [fetch_pc_paths::report] \n]
@@ -127,8 +128,16 @@ proc fetch_pc_paths::main {checkpoint {out ""}} {
     puts $text
 }
 
-# Run on -tclargs inside Vivado; otherwise only define the procedures.
-if {[llength [info commands version]] && [info exists argv] &&
-    [string match *.dcp [lindex $argv 0]]} {
-    fetch_pc_paths::main {*}$argv
+# Inside Vivado, a .dcp first argument runs the report. Without one, a batch run
+# of this file is an error rather than a silent exit with no report. Sourced in
+# a Tcl or GUI session, or by another script, it only defines the procedures.
+# Vivado sets argv0 to the script it was started with.
+if {[llength [info commands version]]} {
+    if {[info exists argv] && [string match *.dcp [lindex $argv 0]]} {
+        fetch_pc_paths::main {*}$argv
+    } elseif {[info exists ::rdi::mode] && $::rdi::mode eq "batch" &&
+        [file tail [info script]] eq [file tail $::argv0]} {
+        error "fetch_pc_paths.tcl needs -tclargs <design.dcp> \[report.txt\] in\
+            batch mode, got \"$::argv\""
+    }
 }

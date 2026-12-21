@@ -492,6 +492,51 @@ puts $message
     assert (tmp_path / "report.txt").read_text().splitlines() == lines[:10]
 
 
+def test_fetch_pc_paths_dispatch(tmp_path):
+    """A batch run needs a checkpoint; other ways of loading only define."""
+    out = run_tcl(
+        tmp_path,
+        r"""
+set script [file join $here fetch_pc_paths.tcl]
+namespace eval rdi {}
+proc version {args} {return "Vivado v2025.2"}
+proc open_checkpoint {name} {error "opened $name"}
+proc try_source {mode caller args} {
+    set ::rdi::mode $mode
+    set ::argv0 $caller
+    set ::argv $args
+    if {[catch {uplevel #0 [list source $::script]} message]} {
+        puts $message
+    } else {
+        puts "defined [llength [info commands fetch_pc_paths::report]]"
+    }
+    namespace delete fetch_pc_paths
+}
+try_source batch $script
+try_source batch $script desgin.dpc report.txt
+try_source batch $script report.txt design.dcp
+try_source batch $script design.dcp report.txt
+try_source tcl $script design.dcp
+try_source tcl $script
+try_source gui $script
+try_source batch driver.tcl
+try_source batch driver.tcl some.txt
+""",
+    )
+    needs = "fetch_pc_paths.tcl needs -tclargs <design.dcp> [report.txt] in batch mode"
+    assert out.splitlines() == [
+        f'{needs}, got ""',
+        f'{needs}, got "desgin.dpc report.txt"',
+        f'{needs}, got "report.txt design.dcp"',
+        "opened design.dcp",
+        "opened design.dcp",
+        "defined 1",
+        "defined 1",
+        "defined 1",
+        "defined 1",
+    ]
+
+
 def test_independent_reopen(tmp_path):
     """Verification must visit both untouched checkpoints without installing constraints."""
     for phase in ("synth", "mapped"):
@@ -659,6 +704,26 @@ puts [join $msg_ids \n]
         "[Synth 8-605]",
         "[Synth 8-324]",
     ]
+
+
+@pytest.mark.parametrize("scalar,threads", [("", 2), ("threads 8", 8)])
+def test_flow_threads(tmp_path, scalar, threads):
+    """The flow uses the plan's thread count, and two when it records none."""
+    script = r"""
+proc validate_case_projection {fields approval} {
+    return {action discover h 4 top h4_cache split 0 dual 0 por 0 div 2 SCALAR}
+}
+proc rows {path} {return {}}
+proc version {args} {
+    if {$args eq "-short"} {return "2025.2"}
+    return "Vivado v2025.2 (64-bit)\nSW Build 6299465"
+}
+proc set_param {name value} {error "$name $value"}
+catch {main [string repeat 0 64]} reason
+puts $reason
+"""
+    output = run_tcl(tmp_path, script.replace("SCALAR", scalar))
+    assert output.splitlines() == [f"general.maxThreads {threads}"]
 
 
 def test_discover_primitive_pins(tmp_path):

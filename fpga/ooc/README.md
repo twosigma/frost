@@ -70,18 +70,29 @@ h8 and h9 cover cuts that the paired matrix does not isolate. `edges` and
   default geometry of `frost.sv`, so a store reaches the lookup through the
   router's strobe and address selects. The queue, atomic, load and coherence
   sides are registered banks, and neither the core nor the L2 is built. It
-  accepts `--probe` and `--overlap`.
+  accepts `--probe` and `--overlap`. The L1D's read ready is the router's.
+  `cpu_ooo` also holds it during a fixed-latency vector read, which cannot
+  occur with `VARIABLE_UNCACHED`.
 
-Both templates repeat wiring that `frost_hart` and `cpu_ooo` state inline.
-`lint` and `plan` check the copied parts against the sources (the fetch
-selection logic and provider connections for h8, the request-side
-assignments and cache geometry for h9) and stop with `differs from its
-source` until the template is updated.
+Both templates repeat wiring and parameter values that `frost_hart` and
+`cpu_ooo` state inline. `lint` and `plan` check these against the sources and
+stop with `differs from its source` until the template is updated.
+
+* h8: the fetch selection block and assignments in `frost_hart`, its two
+  provider instances, the signals `frost_hart` and `cpu_ooo` wire to
+  `if_stage`, the parameters of `if_stage` and the F1 bypass setting, and the
+  fetch read-cache settings from `frost.sv` down to `frost_hart`.
+* h9: the request-side statements in `frost_hart` and `cpu_ooo`, and the
+  parameters of the router and the L1D through each instance from `frost.sv`.
+
+Nothing else is compared. In particular, the signal path from the router's
+ports to the L1D's is not, so review the h9 template when that wiring changes.
 
 `fetch_pc_paths.tcl` reports how `u_immu/key_va_q[14:12]` reaches the PC
 register and the registers loaded beside it, with logic levels and timing
 margin. It reads a checkpoint of h8 or of the full design without changing
-it, and writes only the report, which must not exist yet.
+it, and writes only the report, which must not exist yet. A batch run without
+a `.dcp` argument fails.
 
 ```bash
 vivado -mode batch -source fpga/ooc/fetch_pc_paths.tcl \

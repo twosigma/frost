@@ -2,13 +2,14 @@
 // coherence_l1d are joined as cpu_ooo and frost_hart join them, so a store
 // leaving the queue reaches the L1D lookup through the router's strobe and
 // address selects. The queue, atomic, load and coherence sides sit in
-// registered banks, and the L1D has the production geometry.
+// registered banks, and the L1D has the production geometry. cpu_ooo also
+// holds the response during its fixed-latency vector read, which cannot
+// occur with VARIABLE_UNCACHED, so the router's ready drives the L1D here.
 module h9_l1d (
     input logic i_clk,
     input logic i_rst,
     input logic i_fatal_stop,
     input logic i_lq_router_flush_all,
-    input logic i_vec_unc_fast_read,
     output logic [riscv_pkg::XLEN-1:0] o_data_mem_addr,
     input logic [1:0] i_coherent_read_kind,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_coherent_read_tag,
@@ -142,7 +143,6 @@ module h9_l1d (
   (* dont_touch = "true", shreg_extract = "no" *) logic i_rst_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_fatal_stop_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_lq_router_flush_all_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic i_vec_unc_fast_read_q;
   logic [riscv_pkg::XLEN-1:0] o_data_mem_addr_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] o_data_mem_addr_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_coherent_read_kind_q;
@@ -342,7 +342,6 @@ module h9_l1d (
     i_rst_q <= i_rst;
     i_fatal_stop_q <= i_fatal_stop;
     i_lq_router_flush_all_q <= i_lq_router_flush_all;
-    i_vec_unc_fast_read_q <= i_vec_unc_fast_read;
     o_data_mem_addr_q <= o_data_mem_addr_d;
     i_coherent_read_kind_q <= i_coherent_read_kind;
     i_coherent_read_tag_q <= i_coherent_read_tag;
@@ -683,7 +682,7 @@ module h9_l1d (
       .i_read_tag(coherent_read_tag),
       .i_address(data_mem_addr[riscv_pkg::PhysAddrBits-1:0]),
       .o_read_valid(cached_read_valid),
-      .i_read_ready(router_cached_read_ready && !i_vec_unc_fast_read_q),
+      .i_read_ready(router_cached_read_ready),
       .o_read_id(cached_read_id),
       .o_read_data(cached_read_data),
       .o_read_error(cached_read_error),
