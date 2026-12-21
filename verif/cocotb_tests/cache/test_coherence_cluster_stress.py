@@ -361,13 +361,16 @@ class ClusterStress:
             hi.sealed = True
 
     async def edge(self) -> None:
-        """Account for this cycle's pops, then apply one rising edge."""
+        """Count events only outside reset, then apply one rising edge."""
         if self.trace is not None:
             values = " ".join(f"{field}={self.hget(field)}" for field in TRACE_FIELDS)
             self.trace.write(f"{self.cycle} seed={self.seed} {values}\n")
-        store_pop = self.hget("store_pop")
         self.agent.edge(self.get)
-        if not self.get("i_rst"):
+        records = len(self.dut.hart.store_valid)
+        # Outputs can still reflect power-up state before the first reset edge.
+        in_reset = self.get("i_rst")
+        if not in_reset:
+            store_pop = self.hget("store_pop")
             self.check_stalls()
             if self.hget("i_p_valid") and self.hget("o_p_ready"):
                 op, tid, _, addr, requester, reason, q, _, _ = unpack(
@@ -398,33 +401,32 @@ class ClusterStress:
                         op_mem.mask,
                     )
                 )
-        self.acks += self.get("o_write_done")
-        cov = self.coverage
-        live = self.hget("live")
-        ep_store = self.hget("ep_store")
-        if (live & ep_store).bit_count() == 2:
-            cov["two_store_endpoints"] += 1
-        cov["combined"] += self.hget("store_combined")
-        if (
-            store_pop
-            and self.hget("operation_q") == GRANT_OP
-            and self.hget("grant_ep_q")
-        ):
-            cov["borrowed_installs"] += 1
-        if self.hget("store_acquire") and self.hget("acq_ep_q"):
-            cov["lookahead_acquires"] += 1
-        grants = (
-            self.hget("ep_grant_valid") & ep_store & ~self.hget("store_grant_head_q")
-        )
-        if grants:
-            cov["held_younger_grant_cycles"] += 1
-        if self.hget("probe_capture"):
-            cov["probes"] += 1
-        records = len(self.dut.hart.store_valid)
-        if self.hget("store_count") == records:
-            cov["full_queue_cycles"] += 1
-        in_reset = self.get("i_rst")
-        if not in_reset:
+            self.acks += self.get("o_write_done")
+            cov = self.coverage
+            live = self.hget("live")
+            ep_store = self.hget("ep_store")
+            if (live & ep_store).bit_count() == 2:
+                cov["two_store_endpoints"] += 1
+            cov["combined"] += self.hget("store_combined")
+            if (
+                store_pop
+                and self.hget("operation_q") == GRANT_OP
+                and self.hget("grant_ep_q")
+            ):
+                cov["borrowed_installs"] += 1
+            if self.hget("store_acquire") and self.hget("acq_ep_q"):
+                cov["lookahead_acquires"] += 1
+            grants = (
+                self.hget("ep_grant_valid")
+                & ep_store
+                & ~self.hget("store_grant_head_q")
+            )
+            if grants:
+                cov["held_younger_grant_cycles"] += 1
+            if self.hget("probe_capture"):
+                cov["probes"] += 1
+            if self.hget("store_count") == records:
+                cov["full_queue_cycles"] += 1
             live_writebacks = self.hget("wb_live").bit_count()
             cov["peak_live_writebacks"] = max(
                 cov["peak_live_writebacks"], live_writebacks

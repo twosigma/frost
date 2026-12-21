@@ -1142,6 +1142,9 @@ backpressure, and masked CPU and DMA writes. They check that every DMA read
 matches an installed record boundary in the CPU store stream, using the
 probe snapshot when present. They check each buffered record and CPU
 loads, store acknowledgements, contributor counts and final sector data.
+The cluster stress and home store progress benches ignore acknowledgements,
+read replies and coverage events during reset. Outputs can retain their
+initial values until the first synchronous reset edge.
 A hart load can see a DMA write's merged bytes from write acceptance onward.
 A load issued after the write's grant must include that write, subject to
 later overlapping writes. The array update occurs between acceptance and
