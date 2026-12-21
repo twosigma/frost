@@ -2095,7 +2095,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 310
-            pytest_filter: "(coh_l1d_stream_free_bmc)"
+            pytest_filter: "coh_l1d_stream_free_bmc or coherence_l1d_sc_acquire"
           - shard: Coherence L1D streaming 3
             memory_index: 104
             workers: 1

@@ -5374,6 +5374,15 @@ runs all six tasks. The Coherence L1D stream proofs job runs
 That job also runs both proofs and both covers for
 `coherence_l1d_local_overlap`, which checks write completion and owner
 handoffs with independent update readiness in one-way and four-way caches.
+
+`./scripts/frost.py formal --target coherence_l1d_sc_acquire` runs the
+single-endpoint read checks in the Coherence L1D 2a job. `prove` and
+`prove_prims` check the portable and Xilinx LUT phase decoders by induction.
+`cover` and `cover_prims` exercise the SC.D collision and retry for LW and
+LR.W, a load ahead of queued AMO or maintenance, and each credit stall.
+The [formal guide](../formal/README.md#ci-task-budgets) describes the
+assumptions and witness traffic.
+
 Fast checks compare all tasks with the SBY files.
 For `lq_l0_store_update` and the local `store_wbuf_responses` diagnostic,
 they compare the resolved model commands, staged files, property counts
