@@ -82,6 +82,10 @@ Open coverage includes broader FP and vector operand crosses and independent tim
 A coherent DMA fill handing a payload to the hart through a flag behind a retargeted alias, a translated LR.W and LR.D restarted after a repaired page fault, and one rendezvous of an HPM overflow, a timer compare and an engine interrupt through APLIC and IMSIC use one ordered trap log.
 Open coverage includes multi-hart ordering and fairness, other engine modes and lengths, wider interrupt priority and threshold combinations, and a page-fault repair inside the external-conflict bench.
 
+[walk_epoch_cross](cocotb_tests/rva23_walk_epoch.py) checks 15 records per reset epoch.
+Bare and Sv39 root changes with ASID reuse, MODE 9 and 10 writes that leave `satp` alone, a 64 KiB Svnapot group replaced under global and VA-and-ASID invalidations, Svade repair of sixteen entries, nested supervisor and machine traps with a younger illegal instruction, a split fetch, `MRET` from M to M and tagged pointers after a root change use one ordered trap log.
+Open coverage includes the extra slices (ASIDs 0, 1 and 511, canonical edges, the leaf-size matrix, every invalidation form, more Svade and reserved-bit variants), the physical page-table-entry and delayed-discard walk bench, the privileged CSR form ledger, the pointer-masking matrix beyond one length, and the allocation overlap of an older fault with a younger instruction.
+
 [parcel_publish_16_32](cocotb_tests/rva23_publish.py) checks 34 records per reset epoch.
 Aligned halfword and word code publication at page ends, same-address PBMT PMA, NC and IO changes, cache-block ownership and a fenced RAM doorbell use one ordered trap log.
 Open coverage includes multi-hart ordering, Linux and firmware publication, a warm permission change on large leaves, alias-window devices beyond one DMA leg, raw DDR write-back by clean and flush (seen only by a local bench, from M mode), store visibility at the moment of a DMA start or doorbell flag, IO against NC scalar accesses by result words alone, a `FENCE.I`-only publication and a split instruction replaced after it has executed.
@@ -98,6 +102,11 @@ discovery, process policy and loader checks use separate opt-in binaries.
 The `system_companions` entry for [`rva23_dma_progress`](../tests/README.md#rva23s64-dma-progress)
 maps Sstc (primary) and A, Ziccamoa, Ziccrse and Zihpm (inherited) to ordered trials in the same job and records
 its slices, negative controls, remaining gaps and one local-only bench, `rva23_atomic_edges`, which runs only by key.
+
+The `system_companions` entry for [`walk_epoch_cross`](../tests/README.md#rva23s64-walk-epochs)
+maps Ss1p13, Svbare, Sv39, Svade, Ssccptr, Sstvecd, Sstvala, Svinval, Svnapot, Ssnpm and
+Ssu64xl (primary) and C, Zicsr, V and Supm (inherited) to ordered trials in the same job.
+It records slice 0, the negative controls and the remaining gaps, and has no local-only bench.
 
 The `system_companions` entry for [`parcel_publish_16_32`](../tests/README.md#rva23s64-system-publication)
 maps Zifencei and Svpbmt (primary) and Ziccif, Zic64b, Zicbom, Zicboz and Zicbop

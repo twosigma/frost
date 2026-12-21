@@ -249,9 +249,10 @@ control checks the same retirement boundary.
 ## Fast checks
 
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test`,
-`rva23_vm_test`, the [userspace programs](#rva23u64-userspace-execution)
-[`parcel_publish_16_32`](#rva23s64-system-publication) and
+`rva23_vm_test`, the [userspace programs](#rva23u64-userspace-execution),
+[`parcel_publish_16_32`](#rva23s64-system-publication),
 [`rva23_dma_progress`](#rva23s64-dma-progress)
+and [`walk_epoch_cross`](#rva23s64-walk-epochs)
 in both memory tiers with the declared non-H architectural
 parameters. Their exact outcomes and coverage routes are recorded in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json).
@@ -371,6 +372,7 @@ Its input word `0x9bfee1c4` must produce `0xffffffff9bfee1c4` in an XLEN consume
 | rva23_u_state | 19 | 24,632 | 600,000 | 8 |
 | rva23_u_mem | 52 | 22,504 | 800,000 | 28 |
 | rva23_u_edge | 31 | 13,432 | 1,000,000 | 9 |
+| walk_epoch_cross | 15 | 5,280 | 450,000 | 0 |
 | parcel_publish_16_32 | 34 | 20,168 | 650,000 | 0 |
 | rva23_dma_progress | 8 | 5,544 | 250,000 | 0 |
 
@@ -683,6 +685,76 @@ ordering or fairness, other engine modes or lengths, or wider interrupt priority
 threshold combinations. The page-fault repair is exercised only by the program; the
 bench starts from a repaired translation. Spike has no model of the DMA engine,
 APLIC or IMSIC.
+
+### RVA23S64 walk epochs
+
+`walk_epoch_cross` runs in the same CI selection, memory tiers, reset
+schedule and 64 MiB default DDR backing as the other RVA23 programs, and its
+signature is in the table above. Before each trial its machine-mode driver
+rebuilds a few small Sv39 tables, enters an S or U probe and records one
+trap-log entry per phase.
+[`rva23_walk_epoch.py`](../verif/cocotb_tests/rva23_walk_epoch.py) keeps its
+own little-endian image of every table and code pad, translates through an
+independent Sv39 model with Svnapot, Svade and pointer masking, models the
+status updates of every trap and return, and checks the retirement order of
+every labeled probe site. The program's own words are only compared with that
+result. There are no Spike rows; the independent checker is the only
+reference. Ss1p13, Svbare, Sv39, Svade, Ssccptr, Sstvecd, Sstvala, Svinval,
+Svnapot, Ssnpm and Ssu64xl are its primary requirements. C, Zicsr, V and Supm
+keep their earlier evidence. The `system_companions` entry in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) records
+the routes, roles, slices, negative controls and remaining gaps.
+
+Slice 0 is the only slice and covers:
+
+- Bare, Sv39 root A, root B, root B under root A's ASID after an
+  invalidation, and Bare again. After each change the first instruction, a
+  data read and a second fetch must come from the new translation, with the
+  three views distinguishable by their code markers and data.
+- MODE 9 and 10 written to `satp` from Bare and from Sv39 with a different PPN
+  and ASID: no exception, the old `satp` reads back unchanged and the old
+  mapping still serves fetch and data. Legal MODE 0 and 8 writes read back
+  with nine ASID bits and 44 PPN bits.
+- A 64 KiB Svnapot group in entries 496 to 511 of one L0 table at
+  `0x401f0000`, with an ordinary neighbor at `0x40200000` under the next
+  table. The first, last and neighbor pages are read as instruction, scalar
+  and four-element vector data, then every subpage is read (the low four VPN
+  bits replace PPN nibble 8). The group is replaced by a second region once
+  with a global invalidation and once with a VA-and-ASID invalidation, with
+  ordered stores and a local `FENCE.I` around each change, and every subpage is
+  read again. The sixteen new entries are compared with the model.
+- Svade: setting `menvcfg.ADUE` reads back zero. A load with A clear and a
+  store with D clear on all sixteen entries must raise cause 13 or 15 with every
+  entry unchanged. After one consistent repair and an invalidation the same
+  instruction retires once and has one effect.
+- A user load page fault, a younger illegal instruction (`0xfedcba8b`) and an
+  undelegated ECALL to M between the two delegated traps. M checks the S trap
+  CSRs, installs a prepared alternate root and returns, S invalidates and the
+  `SRET` retries the load, which must read the new page exactly once. The
+  program reports the older fault first, the ECALL, the younger trap, the
+  sentinel `0x89abcdef01234567` and the status words after every trap and
+  return.
+- A two-parcel instruction whose second page has no execute permission, an
+  `MRET` from M to M that keeps `MPRV`, a user load of a supervisor-only page
+  between two good accesses, and a tagged load right after a root change with
+  PMLEN 7 and with masking off.
+
+`FROST_RVA23_SLICE` accepts only 0. The commands are:
+
+```bash
+./scripts/frost.py cocotb walk_epoch_cross
+FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb walk_epoch_cross
+./scripts/frost.py run python3 -m pytest tests/test_rva23_walk_epoch.py
+```
+
+The program does not cover ASIDs 0, 1 and 511 or the canonical edges, the
+4 KiB, 2 MiB and 1 GiB leaf matrix, every invalidation form over all sixteen
+entries, the further Svade, reserved-bit and RSW variants, the physical
+page-table-entry extremes and delayed-discard walk bench, the privileged CSR
+form ledger with TVM, TW and TSR, the pointer-masking matrix beyond PMLEN 7
+and masking off, or the allocation overlap of the older fault and the younger
+instruction. Unfenced TLB retention after a MODE 9 or 10 write is neither
+required nor observed.
 
 ### Strict SystemVerilog elaboration
 

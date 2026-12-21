@@ -72,6 +72,7 @@ def test_directed_profile_cases_use_the_declared_architecture() -> None:
         "rva23_u_state",
         "rva23_u_mem",
         "rva23_u_edge",
+        "walk_epoch_cross",
         "parcel_publish_16_32",
         "rva23_dma_progress",
     ],
@@ -607,6 +608,7 @@ def test_userspace_selection() -> None:
         "rva23_u_state",
         "rva23_u_mem",
         "rva23_u_edge",
+        "walk_epoch_cross",
         "parcel_publish_16_32",
         "rva23_dma_progress",
     ],
@@ -715,7 +717,7 @@ def test_supervisor_requirements_have_one_primary_owner() -> None:
     config = target.load_json(target.ROOT / target.TEST_CONFIG)
     systems = config["system_companions"]
     # Owners whose program has not landed stay named here until it does.
-    pending = {"walk_epoch_cross", "operand_retirement"}
+    pending = {"operand_retirement"}
     assert set(owners) - set(systems) == pending
     inherited = inherited_requirements()
     assert len(inherited) == 34 and "RV64I" in inherited
@@ -836,6 +838,7 @@ def test_system_companions_match_the_runner_registry() -> None:
 
 
 LOCAL_ONLY = {
+    "walk_epoch_cross": set(),
     "parcel_publish_16_32": {"rva23_parcel_edges", "rva23_alias_device"},
     "rva23_dma_progress": {"rva23_atomic_edges"},
 }

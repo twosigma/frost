@@ -1443,6 +1443,7 @@ PROFILE_LIMITS = {
     "rva23_u_state": 600000,
     "rva23_u_mem": 800000,
     "rva23_u_edge": 1000000,
+    "walk_epoch_cross": 450000,
     "parcel_publish_16_32": 650000,
     "rva23_dma_progress": 250000,
 }
@@ -1567,7 +1568,7 @@ def test_rva23_plan_is_the_scheduler_bound_and_rejects_an_oversized_case(
 
     for tier in ("bram", "ddr"):
         costs = {n: budgets["case_seconds"][tier][n] for n in sorted(names)}
-        assert len(costs) == 8
+        assert len(costs) == 9
         recorded = budgets["shard_planned_seconds"][tier][RVA23_SHARD]
         assert planned(tier, costs) == recorded < limit
         assert planned(tier, {**costs, key: 7000}) >= limit

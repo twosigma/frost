@@ -71,13 +71,18 @@ SUITES = {
     "rva23_u_state": 1,
     "rva23_u_mem": 2,
     "rva23_u_edge": 3,
+    "walk_epoch_cross": 6,
     "parcel_publish_16_32": 4,
     "rva23_dma_progress": 5,
 }
 # Checker module for a suite whose program directory has a different name.
-MODULES = {"parcel_publish_16_32": "rva23_publish"}
+MODULES = {
+    "parcel_publish_16_32": "rva23_publish",
+    "walk_epoch_cross": "rva23_walk_epoch",
+}
 # Slices a suite defines. Slice 0 is the bounded ordinary-CI selection.
-SLICES = {
+SLICES: dict[str, tuple[str, ...]] = {
+    "walk_epoch_cross": ("0",),
     "parcel_publish_16_32": ("0", "1", "2", "3"),
     "rva23_dma_progress": ("0", "1", "2", "3"),
 }
@@ -250,6 +255,10 @@ class Image:
                 scratch += [
                     pa + j * 0x40000 for j in (1, 2) for pa in (0x81100000, 0x81113000)
                 ]
+            if suite == 6:
+                from cocotb_tests.rva23_walk_epoch import PAGES
+
+                scratch = [*PAGES]
             if suite == 4:
                 scratch = [*PUBLISH_PAGES]
             if suite == 5:
