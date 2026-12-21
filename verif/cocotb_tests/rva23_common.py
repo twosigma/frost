@@ -74,17 +74,20 @@ SUITES = {
     "walk_epoch_cross": 6,
     "parcel_publish_16_32": 4,
     "rva23_dma_progress": 5,
+    "operand_retirement": 7,
 }
 # Checker module for a suite whose program directory has a different name.
 MODULES = {
     "parcel_publish_16_32": "rva23_publish",
     "walk_epoch_cross": "rva23_walk_epoch",
+    "operand_retirement": "rva23_retirement",
 }
 # Slices a suite defines. Slice 0 is the bounded ordinary-CI selection.
 SLICES: dict[str, tuple[str, ...]] = {
     "walk_epoch_cross": ("0", "1", "2", "3"),
     "parcel_publish_16_32": ("0", "1", "2", "3"),
     "rva23_dma_progress": ("0", "1", "2", "3"),
+    "operand_retirement": ("0",),
 }
 
 

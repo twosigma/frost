@@ -1,0 +1,45 @@
+[tasks]
+prove
+
+[options]
+mode prove
+depth 4
+timeout 300
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top coherence_l1d_put_home_formal --single-unit -DSYNTHESIS cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home_array.sv coherence_home.sv coherence_d_arbiter.sv coherence_link.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_put_home_formal.sv
+hierarchy -top coherence_l1d_put_home_formal
+script free_undefined.ys
+prep -flatten -top coherence_l1d_put_home_formal
+setattr -unset keep
+opt_clean -purge
+memory_map -keepdc
+opt -keepdc
+setundef -anyseq
+opt_clean
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-count 30 t:$check r:FLAVOR=assert %i
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_home_endpoint.sv
+../hw/rtl/lib/cache/coherence_seat_select.sv
+../hw/rtl/lib/cache/coherence_work_select.sv
+../hw/rtl/lib/cache/coherence_home_completions.sv
+../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/coherence_home_array.sv
+../hw/rtl/lib/cache/coherence_home.sv
+../hw/rtl/lib/cache/coherence_d_arbiter.sv
+../hw/rtl/lib/cache/coherence_link.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_types.svh
+coherence_l1d_put_home_formal.sv
+free_undefined.ys
