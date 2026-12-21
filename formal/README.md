@@ -312,7 +312,10 @@ combinational AIG with `dc2` before BMC3, and the grant BMCs use CaDiCaL. This
 preserves the transition relation, inputs, assumptions, assertions and depth.
 The `Coherence L1D heavy 3a` job runs the full-line withdrawal check
 (`coh_l1d_withdraw_full_bmc`) alongside `coh_l1d_data2_bmc` and
-`coh_l1d_multi_data2_bmc` with two workers. The job limit is 285 minutes.
+`coh_l1d_multi_data2_bmc` with two workers. The job limit is 295 minutes.
+The 11,100-second allowance for `coh_l1d_multi_data2_bmc` uses a measurement
+with two tasks running together. The plan applies the two-worker contention
+factor only to the other two tasks, which have serial measurements.
 The three grant families (`coh_l1d_control_grants_*`) and the zero-line tasks
 run across the parallel `test-formal` matrix in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), where every job's
@@ -568,8 +571,12 @@ windows that all keep the reset frame: `bmc_four_value_1_w0`/`w1` (`<70`,
 `>=70`), `bmc_intervening_other_flow_w0a`/`w0b`/`w0c`/`w1` and
 `bmc_intervening_same_value_w0a`/`w0b`/`w0c`/`w1` (`<26`, `26..47`, `48..69`,
 `>=70`), and `bmc_intervening_other_value_w0a1a`/`w0a1b`/`w0a2`/`w0b`/`w1`
-(`<13`, `13..25`, `26..47`, `48..69`, `>=70`). Four records suffice for these
-programs: the non-`FOUR_STORES` programs issue at most three non-zero stores
+(`<13`, `13..25`, `26..47`, `48..69`, `>=70`). The other-sector flow and
+value checks for cycles 26 through 47 have separate limits of 13,800 and
+12,300 seconds. Both are subject to the 16,200-second partition cap.
+
+Four records suffice for these programs. The non-`FOUR_STORES` programs
+issue at most three non-zero stores
 (`bmc_envelope_intervening`, `bmc_envelope_amo` and `bmc_envelope_sc`, depth
 140) and `FOUR_STORES` at most four (`bmc_envelope_four`, depth 114), all
 without assumptions. In `coherence_store_record_equiv.sby`, `buf_equiv_3_prove`
@@ -1685,8 +1692,16 @@ that lengthen the boundary tasks. The `test-formal` matrix in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) assigns each case
 to exactly one job. Shard names stay stable for reuse and memory uploads.
 The filters can group independent tasks from several subsystems.
+`Coherence L1D streaming 1` runs `coh_l1d_multi_store_acq_bmc` alone with
+a 20,400-second task limit and a 360-minute job limit.
+`Coherence L1D streaming 7` has a 330-minute limit. It runs the read-match proof
+`coh_l1d_rd_match_stream_prove` and `coh_l1d_store_grant_bmc` alongside
+`coh_l1d_multi_shadow_bmc` and `coh_l1d_stream_free_store_bmc`.
+`Coherence L1D 3b` pairs the three-endpoint store payload and grant checks.
 `Coherence L1D heavy 1b` runs the store-boundary task
-`bmc_load_same_probe_launch` alongside two L1D checks.
+`bmc_load_same_probe_launch` alongside `coh_l1d_multi_atomic_bmc`.
+`Store boundary streaming 5` pairs `bmc_intervening_other_value_w0a2`
+with `coh_l1d_multi_read_bmc`.
 `Coherence L1D heavy 2a` runs two store-boundary tasks,
 `bmc_four_control` and `bmc_intervening_other_flow_w1`.
 

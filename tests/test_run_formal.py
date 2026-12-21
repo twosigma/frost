@@ -790,23 +790,23 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_data3_bmc"): 5520,
     ("coherence_l1d", "coh_l1d_store_payload_bmc"): 2460,
     ("coherence_l1d", "coh_l1d_store_grant_bmc"): 3600,
-    ("coherence_l1d", "coh_l1d_store_multi_payload_bmc"): 3000,
+    ("coherence_l1d", "coh_l1d_store_multi_payload_bmc"): 4200,
     ("coherence_l1d", "coh_l1d_store_multi_grant_bmc"): 12780,
     ("coherence_l1d", "coh_l1d_multi_data0_bmc"): 9300,
     ("coherence_l1d", "coh_l1d_multi_data1_bmc"): 9300,
-    ("coherence_l1d", "coh_l1d_multi_data2_bmc"): 9300,
+    ("coherence_l1d", "coh_l1d_multi_data2_bmc"): 11100,
     ("coherence_l1d", "coh_l1d_multi_data3_bmc"): 9540,
     ("coherence_l1d", "coh_l1d_ways_data_bmc"): 15900,
     ("coherence_l1d", "coh_l1d_zero_bmc"): 17340,
     ("coherence_l1d", "coh_l1d_multi_atomic_phase_bmc"): 13800,
-    ("coherence_l1d", "coh_l1d_multi_store_acq_bmc"): 15000,
+    ("coherence_l1d", "coh_l1d_multi_store_acq_bmc"): 20400,
     ("coherence_l1d", "coh_l1d_multi_grant_ep1_store_bmc"): 14520,
     ("coherence_l1d", "coh_l1d_multi_prefetch_bmc"): 1800,
     ("coherence_l1d", "coh_l1d_multi_prefetch_cover"): 900,
     ("coherence_l1d", "coh_l1d_multi_path_prove"): 300,
-    ("coherence_l1d", "coh_l1d_multi_shadow_bmc"): 5400,
+    ("coherence_l1d", "coh_l1d_multi_shadow_bmc"): 7500,
     ("coherence_l1d", "coh_l1d_multi_insert_bmc"): 600,
-    ("coherence_l1d", "coh_l1d_multi_read_bmc"): 3900,
+    ("coherence_l1d", "coh_l1d_multi_read_bmc"): 6000,
     ("coherence_l1d", "coh_l1d_zero_stores_bmc"): 17340,
     ("coherence_l1d", "coh_l1d_zero_grants_bmc"): 17340,
     ("coherence_l1d", "coh_l1d_zero_buffer_prove"): 60,
@@ -890,7 +890,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_intervening_same_value_w1"): 6600,
     ("coherence_store_boundary", "bmc_intervening_other_value_w0a1a"): 14400,
     ("coherence_store_boundary", "bmc_intervening_other_value_w0a1b"): 12000,
-    ("coherence_store_boundary", "bmc_intervening_other_value_w0a2"): 12000,
+    ("coherence_store_boundary", "bmc_intervening_other_value_w0a2"): 12300,
     ("coherence_store_boundary", "bmc_intervening_other_value_w0b"): 11400,
     ("coherence_store_boundary", "bmc_intervening_other_value_w1"): 11400,
     ("coherence_store_boundary", "bmc_amo_same_8rec"): 3060,
@@ -11760,6 +11760,21 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ):
             assert shard_name == "Vector 1b", node
         selected_by_shard[shard_name].append(node)
+    l1d_prefix = (
+        "tests/test_run_formal.py::TestFormalVerification::"
+        "test_formal[coherence_l1d_coh_l1d_"
+    )
+    assert selected_by_shard["Coherence L1D streaming 1"] == [
+        f"{l1d_prefix}multi_store_acq_bmc]"
+    ]
+    assert {
+        f"{l1d_prefix}rd_match_stream_prove]",
+        f"{l1d_prefix}store_grant_bmc]",
+    } <= set(selected_by_shard["Coherence L1D streaming 7"])
+    assert (
+        f"{l1d_prefix}multi_read_bmc]"
+        in selected_by_shard["Store boundary streaming 5"]
+    )
     grant_line_prefix = (
         "tests/test_run_formal.py::TestFormalVerification::"
         "test_formal[coherence_l1d_grant_line_"
@@ -20310,6 +20325,12 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
         ),
         (
             validate_intervening,
+            "bmc_intervening_other_flow_w0b",
+            "[options]",
+            "timeout 16201",
+        ),
+        (
+            validate_intervening,
             "bmc_intervening_other_value_w1",
             "[options]",
             "depth 139",
@@ -20593,9 +20614,14 @@ def test_l1d_multi_partitions_complete() -> None:
         opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
         assert opts["mode"] == "bmc"
         assert opts["depth"] == ("34" if name == prefetch_name else "40")
-        ceiling = 16620 if grant else 15840
-        assert int(opts["timeout"]) <= ceiling
-        assert formal_task_timeout_s("coherence_l1d", name) <= ceiling
+        runner_limit = formal_task_timeout_s("coherence_l1d", name)
+        if name == "coh_l1d_multi_store_acq_bmc":
+            # Only the solo acquisition job uses the six-hour slot.
+            assert int(opts["timeout"]) == runner_limit == 20400
+        else:
+            ceiling = 16620 if grant else 15840
+            assert int(opts["timeout"]) <= ceiling
+            assert runner_limit <= ceiling
 
 
 @pytest.mark.parametrize(
@@ -25926,7 +25952,7 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_intervening_same_value_w1", 6600),
         ("coherence_store_boundary", "bmc_intervening_other_value_w0a1a", 14400),
         ("coherence_store_boundary", "bmc_intervening_other_value_w0a1b", 12000),
-        ("coherence_store_boundary", "bmc_intervening_other_value_w0a2", 12000),
+        ("coherence_store_boundary", "bmc_intervening_other_value_w0a2", 12300),
         ("coherence_store_boundary", "bmc_intervening_other_value_w0b", 11400),
         ("coherence_store_boundary", "bmc_intervening_other_value_w1", 11400),
         ("coherence_store_boundary", "bmc_amo_same_8rec", 3060),
@@ -25976,11 +26002,11 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_data3_bmc", 5520),
         ("coherence_l1d", "coh_l1d_multi_data0_bmc", 9300),
         ("coherence_l1d", "coh_l1d_multi_data1_bmc", 9300),
-        ("coherence_l1d", "coh_l1d_multi_data2_bmc", 9300),
+        ("coherence_l1d", "coh_l1d_multi_data2_bmc", 11100),
         ("coherence_l1d", "coh_l1d_multi_data3_bmc", 9540),
         ("coherence_l1d", "coh_l1d_store_payload_bmc", 2460),
         ("coherence_l1d", "coh_l1d_store_grant_bmc", 3600),
-        ("coherence_l1d", "coh_l1d_store_multi_payload_bmc", 3000),
+        ("coherence_l1d", "coh_l1d_store_multi_payload_bmc", 4200),
         ("coherence_l1d", "coh_l1d_store_multi_grant_bmc", 12780),
         ("coherence_l1d", "coh_l1d_ways_data_bmc", 15900),
         ("coherence_array", "coh_array_port_bmc", 4200),
@@ -25992,13 +26018,13 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_stream_free_grant_bmc", 3600),
         ("coherence_l1d", "coh_l1d_stream_free_data_bmc", 9600),
         ("coherence_l1d", "coh_l1d_multi_atomic_phase_bmc", 13800),
-        ("coherence_l1d", "coh_l1d_multi_store_acq_bmc", 15000),
+        ("coherence_l1d", "coh_l1d_multi_store_acq_bmc", 20400),
         ("coherence_l1d", "coh_l1d_multi_grant_ep1_store_bmc", 14520),
         ("coherence_l1d", "coh_l1d_multi_prefetch_bmc", 1800),
         ("coherence_l1d", "coh_l1d_multi_path_prove", 300),
-        ("coherence_l1d", "coh_l1d_multi_shadow_bmc", 5400),
+        ("coherence_l1d", "coh_l1d_multi_shadow_bmc", 7500),
         ("coherence_l1d", "coh_l1d_multi_insert_bmc", 600),
-        ("coherence_l1d", "coh_l1d_multi_read_bmc", 3900),
+        ("coherence_l1d", "coh_l1d_multi_read_bmc", 6000),
         ("coherence_store_boundary", "cover_four", 7200),
         ("csr_file", "cover", 2400),
         ("reorder_buffer", "cover", 2400),

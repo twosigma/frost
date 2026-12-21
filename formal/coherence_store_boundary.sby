@@ -116,7 +116,7 @@ bmc_intervening_same_value_w0c: timeout 2700
 bmc_intervening_same_value_w1: timeout 6600
 bmc_intervening_other_value_w0a1a: timeout 14400
 bmc_intervening_other_value_w0a1b: timeout 12000
-bmc_intervening_other_value_w0a2: timeout 12000
+bmc_intervening_other_value_w0a2: timeout 12300
 bmc_intervening_other_value_w0b: timeout 11400
 bmc_intervening_other_value_w1: timeout 11400
 bmc_intervening_fatal: timeout 1200
