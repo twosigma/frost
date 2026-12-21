@@ -4,6 +4,7 @@
     "Unit Tests F": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
     "Unit Tests G": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
     "Unit Tests H": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
+    "Unit Tests I": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
     "Vector strings 001-015": "Use each four-worker BRAM plan including setup until hosted runs measure these groups.",
     "Vector programs": "BRAM uses the 3979-second hosted median plus the increase over the 2544-second plan for the selection without the two packed dot programs."
   },
@@ -61,6 +62,7 @@
       "Unit Tests F": 8897,
       "Unit Tests G": 9574,
       "Unit Tests H": 9355,
+      "Unit Tests I": 2902,
       "Vector crypto interrupts": 6129,
       "Vector profile checks": 9475,
       "Vector programs": 5961,

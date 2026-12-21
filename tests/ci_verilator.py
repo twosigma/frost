@@ -981,6 +981,17 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "test_unit",
             },
         },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests I",
+                "workers": 1,
+                "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_i",
+                "pytest_filter": "test_unit",
+            },
+        },
     ],
 }
 
