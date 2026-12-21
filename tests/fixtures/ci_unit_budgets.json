@@ -186,6 +186,8 @@
     "cpu_top_custom_map": 474,
     "cpu_top_early_jal_ras_flush": 474,
     "cpu_top_memory_errors": 2001,
+    "cpu_top_misaligned_assist": 1221,
+    "cpu_top_misaligned_no_assist": 1120,
     "cpu_top_strict_map": 435,
     "cpu_top_vec_ff_irq": 1440,
     "cpu_top_vector_store_routes": 2302,
@@ -1243,6 +1245,23 @@
       "allowance_multiplier": 2.2
     },
     {
+      "base_commit": "0ff8eef45b8a844b5aed2e9768ff344f3c758a6b",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM runs with four compiler jobs, one simulation thread, the compiler cache disabled and FROST_RANDOM_START_SEED=50661477473-test-verilator-bram-Unit Tests H. Wall times include container startup, make clean, compilation and simulation. Coverage includes line, branch, cover-point and toggle coverage. Peaks are container cgroup memory.peak values.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/integration/test_cpu_top_misaligned_causes.py": "63eda5d84aec5bdf52298b598ce6ef7f8f72b1ec3087f80ebda21ac64a138d0f"
+      },
+      "measured_seconds": {
+        "cpu_top_misaligned_assist": 554.62,
+        "cpu_top_misaligned_no_assist": 508.975
+      },
+      "container_memory_peak_bytes": {
+        "cpu_top_misaligned_assist": 7950110720,
+        "cpu_top_misaligned_no_assist": 8261935104
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
       "base_commit": "c09cf974574a8ab6d9632112767aba479c188f7f",
       "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
       "description": "Clean BRAM builds with the DMA reset changes, two compiler jobs, one simulation thread, seed 1337 and the compiler cache disabled. Each run includes make clean, compilation and the registered cases. The seeded case uses the dma-reset draw. Coverage includes line, branch, cover points and toggles. Sampled anonymous peaks and cgroup memory.peak are in bytes.",
@@ -1430,7 +1449,7 @@
     "Unit Tests E": 9796,
     "Unit Tests F": 8897,
     "Unit Tests G": 9574,
-    "Unit Tests H": 5337
+    "Unit Tests H": 7585
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1465,6 +1484,7 @@
     "cluster_alias_redirect": 8500000000,
     "coherence_home_store_progress": 3500000000,
     "cpu_top_memory_errors": 9000000000,
+    "cpu_top_misaligned_no_assist": 8500000000,
     "cpu_top_vec_ff_irq": 9000000000,
     "cpu_top_vector_store_routes": 10000000000,
     "dma_cdc_reset": 1800000000,

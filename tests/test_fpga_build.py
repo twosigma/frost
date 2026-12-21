@@ -2883,6 +2883,7 @@ def test_vcu118_vector_length_selection(
             str(tmp_path),
             "--stop-after",
             "synth",
+            "--perf-counters",
             *options,
         ],
     )
@@ -2907,8 +2908,12 @@ def test_vcu118_vector_length_selection(
     netlist_cfg = json.loads((tmp_path / "work/vcu118_netlist_config.json").read_text())
     assert netlist_cfg["vector"] is True
     assert netlist_cfg["vlen"] == int(expected_vlen)
+    assert netlist_cfg["perf_counters"] == 1
+    assert netlist_cfg["ddr_capacity_log2_bytes"] == 31
+    monkeypatch.setenv("FROST_PERF_COUNTERS", "0")
 
     def resumed_opt(cmd: list[str], work: Path) -> int:
+        assert os.environ["FROST_PERF_COUNTERS"] == "1"
         assert os.environ["FROST_VECTOR"] == "1"
         assert os.environ["FROST_VLEN"] == expected_vlen
         assert os.environ["FROST_JOBS"] == "1"
@@ -2954,7 +2959,15 @@ def test_vcu118_vector_length_selection(
         ["build.py", "vcu118", "--build-dir", str(tmp_path), "--start-at", "bitstream"],
     )
     resume_args = sys.argv
+    with monkeypatch.context() as cli:
+        cli.setattr(sys, "argv", [*resume_args, "--no-perf-counters"])
+        with pytest.raises(SystemExit) as stopped:
+            fpga_build.main()
+        assert stopped.value.code == 2
+        assert "--perf-counters setting conflicts" in capsys.readouterr().err
+    monkeypatch.setenv("FROST_PERF_COUNTERS", "0")
     fpga_build.main()
+    assert os.environ["FROST_PERF_COUNTERS"] == "1"
     bit_meta = json.loads((tmp_path / "work/vcu118_frost.bit.json").read_text())
     assert bit_meta["vector"] is True
     assert bit_meta["vlen"] == int(expected_vlen)
@@ -3111,6 +3124,107 @@ def test_vcu118_vector_selection(
     fpga_build.main()
     assert compiled_clocks == [(expected_clock, "bootrom")]
     assert "--vector takes effect at synthesis" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "changes, options, reason",
+    [
+        ({"perf_counters": 0}, ["--perf-counters"], "setting conflicts"),
+        ({"perf_counters": 1}, ["--no-perf-counters"], "setting conflicts"),
+        ({"perf_counters": True}, [], "perf_counters must be 0 or 1"),
+        ({"perf_counters": "0"}, [], "perf_counters must be 0 or 1"),
+        ({"perf_counters": 2}, [], "perf_counters must be 0 or 1"),
+        ({"ddr_capacity_log2_bytes": 30}, [], "DDR map"),
+        ({"ddr_capacity_log2_bytes": 31.0}, [], "ddr_capacity_log2_bytes"),
+        ({"ddr_capacity_log2_bytes": None}, [], "ddr_capacity_log2_bytes"),
+        ({"cpu_clock_hz": fpga_build.VCU118_VECTOR_CLOCK_FREQ}, [], "cpu_clock_hz"),
+        ({"misaligned_hw": 1}, [], "misaligned_hw"),
+        ({"misaligned_hw": False}, ["--misaligned-hw"], "setting conflicts"),
+        ({"vlen": 128}, [], "scalar metadata"),
+        ({"vector": 1}, [], "non-boolean vector"),
+    ],
+)
+def test_vcu118_resume_checks_synthesis_options(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    changes: dict[str, Any],
+    options: list[str],
+    reason: str,
+) -> None:
+    """Configuration errors stop a resume even with matching ancestry hashes."""
+    work = tmp_path / "work"
+    stamp = fpga_build.write_vcu118_netlist_config(
+        work,
+        vector=False,
+        vlen=0,
+        cpu_clock_hz=fpga_build.VCU118_SCALAR_CLOCK_FREQ,
+        misaligned_hw=True,
+        ddr_capacity_log2_bytes=31,
+    )
+    stamp.write_text(json.dumps(json.loads(stamp.read_text()) | changes))
+    _qualify_chain(work, "vcu118", "synth")
+    image = work / "vcu118_frost.bit"
+    image.write_bytes(b"published")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build.py",
+            "vcu118",
+            "--build-dir",
+            str(tmp_path),
+            "--start-at",
+            "opt",
+            *options,
+        ],
+    )
+    monkeypatch.setattr(
+        fpga_build, "run_step", lambda *a, **kw: pytest.fail("step ran")
+    )
+    with pytest.raises(SystemExit) as rejected:
+        fpga_build.main()
+    assert rejected.value.code == 2
+    assert reason in capsys.readouterr().err
+    assert image.read_bytes() == b"published"
+
+
+def test_vcu118_resume_preserves_earlier_v1_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An unstamped counter choice cannot satisfy an explicit request."""
+    work = tmp_path / "work"
+    stamp = fpga_build.write_vcu118_netlist_config(
+        work,
+        vector=False,
+        vlen=0,
+        cpu_clock_hz=fpga_build.VCU118_SCALAR_CLOCK_FREQ,
+        misaligned_hw=True,
+    )
+    record = json.loads(stamp.read_text())
+    del record["perf_counters"]
+    original = json.dumps(record).encode()
+    stamp.write_bytes(original)
+    _qualify_chain(work, "vcu118", "synth")
+    argv = [
+        "build.py",
+        "vcu118",
+        "--build-dir",
+        str(tmp_path),
+        "--start-at",
+        "opt",
+        "--stop-after",
+        "opt",
+    ]
+    monkeypatch.setattr(sys, "argv", [*argv, "--no-perf-counters"])
+    with pytest.raises(SystemExit):
+        fpga_build.main()
+    assert "does not record --perf-counters" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(fpga_build, "run_step", lambda *a, **k: (True, 0.0, "opt"))
+    fpga_build.main()
+    assert stamp.read_bytes() == original
+    fpga_build.verify_stage(work, "vcu118", "post_synth.dcp")
 
 
 @pytest.mark.parametrize(
@@ -5196,6 +5310,99 @@ def x3_final_resume(
     return work
 
 
+@pytest.mark.parametrize("stage", ["opt", None], ids=["stage", "final-image"])
+@pytest.mark.parametrize("counters", [0, 1])
+def test_x3_resume_inherits_and_checks_counters(
+    x3_final_resume: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stage: str | None,
+    counters: int,
+) -> None:
+    """Resume checks both explicit choices and exports the saved settings."""
+    work = x3_final_resume
+    stamp = work / fpga_build.X3_NETLIST_CONFIG_NAME
+    record = json.loads(stamp.read_text())
+    record.update(perf_counters=counters, debug_ila=True)
+    stamp.write_text(json.dumps(record))
+    _qualify_chain(work, "x3", "place")
+    argv = sys.argv.copy()
+    if stage:
+        argv[-1:] = [stage, "--stop-after", stage]
+    option = "--perf-counters" if counters else "--no-perf-counters"
+    opposite = "--no-perf-counters" if counters else "--perf-counters"
+    monkeypatch.setenv("FROST_PERF_COUNTERS", str(1 - counters))
+    monkeypatch.setenv("FROST_DEBUG_ILA", "0")
+    calls = []
+
+    def run(command: list[str], worker: Path) -> int:
+        calls.append(command)
+        assert os.environ["FROST_PERF_COUNTERS"] == str(counters)
+        assert os.environ["FROST_DEBUG_ILA"] == "1"
+        if stage:
+            prefix = fpga_build.STEP_REPORT_PREFIX[stage]
+            (worker / f"{prefix}.dcp").write_text("output")
+            _write_stage_utilization(worker, prefix, 42)
+        else:
+            _image_reports(worker, status="probes")
+            (worker / "x3_frost.bit").write_bytes(b"image")
+            (worker / "x3_frost.ltx").write_bytes(b"probes")
+        return 0
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", run)
+    monkeypatch.setattr(sys, "argv", [*argv, opposite])
+    with pytest.raises(SystemExit):
+        fpga_build.main()
+    assert "--perf-counters setting conflicts" in capsys.readouterr().out
+    assert not calls
+    monkeypatch.setattr(sys, "argv", argv)
+    fpga_build.main()
+    monkeypatch.setattr(sys, "argv", [*argv, option, fpga_build.X3_DEBUG_ILA_OPTION])
+    fpga_build.main()
+    assert len(calls) == 2
+    assert json.loads(stamp.read_text()) == record
+
+
+@pytest.mark.parametrize("board", ["x3", "vcu118"])
+@pytest.mark.parametrize("contents", ["[1]", "null", "{"])
+def test_resume_reports_invalid_config_before_debug_options(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    board: str,
+    contents: str,
+) -> None:
+    """Malformed metadata cannot be treated as a plain checkpoint."""
+    work = tmp_path / "work"
+    work.mkdir()
+    name = (
+        fpga_build.X3_NETLIST_CONFIG_NAME
+        if board == "x3"
+        else fpga_build.VCU118_NETLIST_CONFIG_NAME
+    )
+    (work / name).write_text(contents)
+    _qualify_chain(work, board, "synth")
+    options = [fpga_build.X3_DEBUG_ILA_OPTION] if board == "x3" else []
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build.py",
+            board,
+            "--build-dir",
+            str(tmp_path),
+            "--start-at",
+            "opt",
+            *options,
+        ],
+    )
+    with pytest.raises(SystemExit):
+        fpga_build.main()
+    captured = capsys.readouterr()
+    expected = "Expecting property name" if contents == "{" else "JSON object"
+    assert expected in captured.out + captured.err
+
+
 @pytest.fixture
 def published_x3_image(
     x3_final_resume: Path, monkeypatch: pytest.MonkeyPatch
@@ -5954,7 +6161,7 @@ def test_failed_synthesis_leaves_the_previous_netlist_stamp(tmp_path: Path) -> N
     assert not (dest / fpga_build.X3_NETLIST_CONFIG_NAME).exists()
 
 
-def _live_physopt_fixture(tmp_path: Path) -> tuple[Path, Path]:
+def _live_physopt_fixture(tmp_path: Path, **settings: Any) -> tuple[Path, Path]:
     """Model a running producer with a complete sweep and no stage sidecar."""
     source = _sweep_input(tmp_path, "post_place_physopt")
     worker = source.parent / "work_post_place_physopt_Sweep"
@@ -5987,6 +6194,7 @@ def _live_physopt_fixture(tmp_path: Path) -> tuple[Path, Path]:
     stamp = source / fpga_build.X3_NETLIST_CONFIG_NAME
     config = json.loads(stamp.read_text())
     config["perf_counters"] = 0
+    config.update(settings)
     stamp.write_text(json.dumps(config))
     _qualify_chain(source, "x3", "place")
     return source, worker
@@ -6043,6 +6251,7 @@ def test_live_physopt_snapshot_survives_source_replacement(tmp_path: Path) -> No
         "wrong_token",
         "wrong_parent",
         "wrong_clock",
+        "changed_config",
         "changed_checkpoint",
         "broken_zip",
         "existing_destination",
@@ -6071,6 +6280,11 @@ def test_physopt_snapshot_rejects_unqualified_or_incomplete_input(
     elif change == "wrong_clock":
         gate = source / "post_place_gate.txt"
         gate.write_text(gate.read_text().replace("3.103", "6.205"))
+    elif change == "changed_config":
+        stamp = source / fpga_build.X3_NETLIST_CONFIG_NAME
+        stamp.write_text(
+            json.dumps(json.loads(stamp.read_text()) | {"debug_ila": True})
+        )
     elif change in ("changed_checkpoint", "broken_zip"):
         (worker / "phys_opt.dcp").write_bytes(b"incomplete ZIP data")
         if change == "broken_zip":
@@ -6172,15 +6386,31 @@ def test_route_sweep_uses_only_custom_build_directory(
     assert not (source / "post_route.dcp").exists()
 
 
+@pytest.mark.parametrize(
+    "debug, counters, options",
+    [
+        (False, 0, []),
+        (True, 1, []),
+        (True, 0, [fpga_build.X3_DEBUG_ILA_OPTION, "--no-perf-counters"]),
+        (False, 1, ["--perf-counters"]),
+    ],
+)
 def test_snapshot_cli_isolates_route_bitstream_and_readme(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    debug: bool,
+    counters: int,
+    options: list[str],
 ) -> None:
     """--snapshot-physopt-from with --build-dir routes and writes the bitstream there.
 
     It builds no software and leaves the README alone.
     """
-    source, _worker = _live_physopt_fixture(tmp_path)
+    source, _worker = _live_physopt_fixture(
+        tmp_path, debug_ila=debug, perf_counters=counters
+    )
+    monkeypatch.setenv("FROST_DEBUG_ILA", str(int(not debug)))
+    monkeypatch.setenv("FROST_PERF_COUNTERS", str(1 - counters))
     fork = tmp_path / "early_route"
     monkeypatch.setattr(fpga_build, "__file__", str(tmp_path / "build.py"))
     monkeypatch.setattr(
@@ -6197,12 +6427,15 @@ def test_snapshot_cli_isolates_route_bitstream_and_readme(
             str(source),
             "--build-dir",
             str(fork),
+            *options,
         ],
     )
     calls = []
 
     def route(*_args: Any, **kwargs: Any) -> tuple[bool, float, str]:
         assert kwargs["build_dir"] == fork
+        assert os.environ["FROST_DEBUG_ILA"] == str(int(debug))
+        assert os.environ["FROST_PERF_COUNTERS"] == str(counters)
         assert (
             fpga_build.capture_x3_input_lineage(fork / "work", "post_place_physopt.dcp")
             is not None
@@ -6212,6 +6445,8 @@ def test_snapshot_cli_isolates_route_bitstream_and_readme(
 
     def bitstream(*_args: Any, **kwargs: Any) -> bool:
         assert kwargs["build_dir"] == fork
+        assert os.environ["FROST_DEBUG_ILA"] == str(int(debug))
+        assert os.environ["FROST_PERF_COUNTERS"] == str(counters)
         calls.append("bitstream")
         return True
 
@@ -6232,6 +6467,93 @@ def test_snapshot_cli_isolates_route_bitstream_and_readme(
     )
     fpga_build.main()
     assert calls == ["route", "bitstream"]
+
+
+@pytest.mark.parametrize(
+    "settings, options, diagnostic",
+    [
+        (
+            {"debug_ila": False},
+            [fpga_build.X3_DEBUG_ILA_OPTION],
+            "requires a checkpoint",
+        ),
+        ({"debug_ila": 1}, [], "debug_ila must be a boolean"),
+        ({"perf_counters": True}, [], "integer perf_counters"),
+        ({"perf_counters": 2}, [], "perf_counters must be 0 or 1"),
+        ({"perf_counters": 1}, ["--no-perf-counters"], "setting conflicts"),
+        ({"perf_counters": 0}, ["--perf-counters"], "setting conflicts"),
+        ({"normal_fetch_lines": 512}, [], "configuration differs"),
+        ({"ddr_capacity_log2_bytes": 31}, [], "configuration differs"),
+    ],
+)
+def test_snapshot_rejects_incompatible_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    settings: dict[str, Any],
+    options: list[str],
+    diagnostic: str,
+) -> None:
+    """A qualified snapshot must also match the requested synthesis options."""
+    source, _ = _live_physopt_fixture(tmp_path, **settings)
+    fork = tmp_path / "fork"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build.py",
+            "x3",
+            "--start-at",
+            "route",
+            "--snapshot-physopt-from",
+            str(source),
+            "--build-dir",
+            str(fork),
+            *options,
+        ],
+    )
+    monkeypatch.setattr(
+        fpga_build,
+        "run_x3_step_directive_sweep",
+        lambda *a, **k: pytest.fail("route ran"),
+    )
+    with pytest.raises(SystemExit):
+        fpga_build.main()
+    captured = capsys.readouterr()
+    assert diagnostic in captured.out + captured.err
+    assert (fork / "work" / fpga_build.X3_NETLIST_CONFIG_NAME).read_bytes() == (
+        source / fpga_build.X3_NETLIST_CONFIG_NAME
+    ).read_bytes()
+
+
+def test_snapshot_reports_malformed_saved_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The saved configuration error takes precedence over a probe mismatch."""
+    source, _ = _live_physopt_fixture(tmp_path)
+    (source / fpga_build.X3_NETLIST_CONFIG_NAME).write_text("[]")
+    _qualify_chain(source, "x3", "place")
+    argv = ["build.py", "x3", "--start-at", "route", fpga_build.X3_DEBUG_ILA_OPTION]
+    argv.extend(
+        ["--snapshot-physopt-from", str(source), "--build-dir", str(tmp_path / "fork")]
+    )
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit):
+        fpga_build.main()
+    assert "must be a JSON object" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["phys_opt_launch.json", "phys_opt_iteration.json"])
+def test_snapshot_rejects_non_object_manifest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    """Reject malformed producer records before copying any checkpoint."""
+    source, worker = _live_physopt_fixture(tmp_path)
+    (worker / name).write_text("[]")
+    fork = tmp_path / "fork"
+    assert not fpga_build.snapshot_x3_physopt(source, fork)
+    assert "must be JSON objects" in capsys.readouterr().out
+    assert not fork.exists()
 
 
 def test_physopt_launch_allows_fork_only_after_this_runs_completed_sweep(
@@ -6307,6 +6629,8 @@ def test_single_core_performance_flag_is_not_an_option(
         ({"cpu_base_clock_hz": 300000000}, False),
         ({"cpu_clock_div": 2}, False),
         ({"ddr_capacity_log2_bytes": 36}, False),
+        ({"debug_ila": True}, False),
+        ({"perf_counters": 1}, False),
         ({"schema": "x3_netlist_config_v1"}, False),
         (None, False),
     ],
@@ -6373,6 +6697,8 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
             "ddr_capacity_log2_bytes",
         )
     )
+    if not incompatible_configuration:
+        _qualify_chain(work, "x3", "opt")
     if incompatible_configuration:
         with pytest.raises(SystemExit) as stopped:
             fpga_build.main()

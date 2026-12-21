@@ -2480,9 +2480,9 @@ errors on its instruction cache and propagates coherent data errors.
 The behavioral DDR model accepts `+axi_rd_error_addr=<hex>` and
 `+axi_wr_error_addr=<hex>` for region-relative failed lines. `line_port_axi_bridge`
 also requires `+axi_error_check=0` when such errors are intentional.
-`sw/apps/ecc_scrub_test` observes writebacks with the write form: evicting a
-clean line writes nothing, and evicting a line rewritten with atomic no-ops, as
-the Linux memory error driver scrubs, writes it once, which stops the CPU.
+`sw/apps/ecc_scrub_test` observes writebacks with the write form. Evicting a
+clean line writes nothing. After eight atomic no-ops, `cbo.clean` writes the
+line once without eviction. The injected write error stops the CPU.
 
 The interconnect's own reset is different. While it is in reset, AXI
 requires every VALID low, so the bridge takes that reset as a second input

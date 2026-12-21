@@ -229,7 +229,7 @@ checks compiled random programs against Spike.
 | CPU harness target | Status |
 |--------------------|--------|
 | `directed_traps`, `mops` | Run in CI |
-| `directed_atomics`, `compressed` | Run from the command line only |
+| `directed_atomics`, `compressed` | Run by name in the manual Extended Cocotb job |
 
 The following commands run the two WFI regressions, the `mideleg` write
 followed by LR.D and MRET, interrupt priority after MTIP withdrawal and
@@ -355,4 +355,7 @@ environment override starts the MAC clocks in this bench.
 - Reuse CPU port layouts from `cocotb_tests/cpu_structs.py` and serialization
   helpers from `utils/packed_structs.py`; keep stimulus defaults in each bench.
 - Register new benches in `TEST_REGISTRY` as described in the
-  [test guide](../tests/README.md#adding-a-target).
+  [test guide](../tests/README.md#adding-a-target). Give each exact key a
+  [CI owner or a documented local reason](../tests/README.md#cocotb-registry-ownership).
+  Keep the registered memory tier, filters and reset runs. Route expected
+  failures through the diagnostic wrappers in `tests/ci_required.py`.

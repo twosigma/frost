@@ -1922,9 +1922,17 @@ captures both source halves before writing either destination register.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
 physical one. Every write port has its own storage copy for every read port,
-and a live-value table records per byte which port wrote it last; reads are
-registered and see the file before that edge's writes, and when two ports write
-one byte together the higher-numbered port wins.
+and a live-value table records the last writer of each byte. Reads are
+registered and see the file before that edge's writes. When two ports write
+one byte together the higher-numbered port wins. Ports reading the same
+entry on one edge use the lowest numbered reader's copy, so even unwritten
+bytes agree. If the number of writers is not a power of two, unused table
+codes on unwritten bytes select writer 0.
+
+The engine uses ports 0 and 1 for `vs2` and `vs1`, port 2 for
+the old destination and port 3 for `v0`. These four responses pass through
+one more register before execution. [Port 4](vector/README.md#vector-register-file-read-port-4)
+serves store gather, head memory operations, scalar moves and mask reductions.
 
 `vec_fma` is the vector unit's fused multiply-add for one IEEE 754 format,
 chosen by its exponent and fraction widths (FP16, FP32 or FP64). It computes
@@ -1981,6 +1989,9 @@ through `vmxnor.mm` and their `vmmv`, `vmclr`, `vmset` and `vmnot` aliases) on
 64 packed mask bits per beat, and executes one element at a time for divide,
 carry and borrow, extension, fixed point,
 the mask scans (`vmsbf`, `vmsif`, `vmsof`, `viota` and `vid`) and permutations.
+When both mask sources name one register, the packed logic uses the
+`vs2` snapshot for both operands. This makes `vmset` and `vmclr` independent
+of the initial contents of the register file's read-port copies.
 The VLEN-128 `vec_int_exec_mask` formal target compares the packed mask path
 with per-bit truth tables, checking restart and tail preservation, empty
 bodies and source/destination overlap; its covers require every logical

@@ -62,11 +62,14 @@ from build_reports import (  # noqa: E402
     timing_group_passes as setup_timing_met,
     timing_met,
     is_reference_x3_netlist,
+    read_x3_netlist_config,
     record_reports,
 )
 from riscv_toolchain import default_riscv_prefix  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     VCU118_NETLIST_CONFIG_NAME,
+    VCU118_SCALAR_CLOCK_FREQ,
+    VCU118_VECTOR_CLOCK_FREQ,
     read_vcu118_netlist_config,
     write_vcu118_bitstream_metadata,
     write_vcu118_netlist_config,
@@ -78,6 +81,7 @@ from vcu118_metadata import (  # noqa: E402
 # Board geometry comes from the checked-in build scripts, independent of
 # where a build's work directory or resumed checkpoint is stored.
 BOARD_DESIGN_DIR = Path(__file__).resolve().parent
+X3_DEBUG_ILA_OPTION = "--debug-ila"
 
 # Limit concurrent Vivado processes to bound memory use (about 8 GB per worker).
 # This is separate from each process's thread count.
@@ -93,14 +97,13 @@ BOARD_CONFIG = {
         "synth_directive": "AlternateRoutability",
     },
     "vcu118": {
-        "clock_freq": 200000000,
+        "clock_freq": VCU118_SCALAR_CLOCK_FREQ,
         "is_ultrascale": True,
         "synth_directive": "AlternateRoutability",
     },
 }
 
 # Opt-in VCU118 vector build (misa.V advertised, SLR1 vector pblock; default VLEN 256).
-VCU118_VECTOR_CLOCK_FREQ = 162500000
 VCU118_VECTOR_ROUTE_DIRECTIVE = "AggressiveExplore"
 # Vector length of the opt-in VCU118 vector build unless --vlen selects another.
 VCU118_VECTOR_VLEN = 256
@@ -1309,6 +1312,8 @@ def snapshot_x3_physopt(source_work: Path, build_dir: Path) -> bool:
                 watched_records[path] = path.read_bytes()
             launch = json.loads(watched_records[launch_path])
             iteration = json.loads(watched_records[iteration_path])
+            if not isinstance(launch, dict) or not isinstance(iteration, dict):
+                raise ValueError("phys-opt launch and iteration must be JSON objects")
             run_id = launch.get("run_id")
             if (
                 not isinstance(run_id, str)
@@ -1322,7 +1327,7 @@ def snapshot_x3_physopt(source_work: Path, build_dir: Path) -> bool:
                 }
                 or iteration.get("schema") != "x3_physopt_iteration_v1"
                 or iteration.get("run_id") != run_id
-                or not isinstance(iteration.get("sweep"), int)
+                or type(iteration.get("sweep")) is not int
                 or iteration["sweep"] < 1
             ):
                 raise ValueError(
@@ -1441,25 +1446,27 @@ def require_x3_netlist_configuration(
     cpu_clock_div: int,
     ddr_capacity_log2_bytes: int,
     normal_fetch_lines: int = 256,
-) -> bool:
-    """Resume only a checkpoint with the requested clock, DDR map and fetch capacity."""
+    perf_counters: int | None = None,
+) -> dict[str, Any] | None:
+    """Return the synthesis settings if they match all requested resume options."""
     try:
-        config = json.loads((main_work / X3_NETLIST_CONFIG_NAME).read_text())
-        if not isinstance(config, dict) or (
-            config.get("schema") != "x3_netlist_config_v5"
-            or config.get("cpu_base_clock_hz") != BOARD_CONFIG["x3"]["clock_freq"]
-            or config.get("cpu_clock_div") != cpu_clock_div
-            or config.get("ddr_capacity_log2_bytes") != ddr_capacity_log2_bytes
-            or config.get("normal_fetch_lines", 256) != normal_fetch_lines
+        config = read_x3_netlist_config(main_work)
+        if (
+            config["cpu_base_clock_hz"] != BOARD_CONFIG["x3"]["clock_freq"]
+            or config["cpu_clock_div"] != cpu_clock_div
+            or config["ddr_capacity_log2_bytes"] != ddr_capacity_log2_bytes
+            or config["normal_fetch_lines"] != normal_fetch_lines
         ):
             raise ValueError("checkpoint configuration differs from the X3 build")
+        if perf_counters is not None and config["perf_counters"] != perf_counters:
+            raise ValueError("--perf-counters setting conflicts with the X3 checkpoint")
     except (OSError, ValueError) as error:
         print(
             f"Error: cannot resume X3 netlist configuration: {error}. "
             "Use the checkpoint's configuration or restart synthesis."
         )
-        return False
-    return True
+        return None
+    return config
 
 
 STAGE_REPORTS = ("_timing.rpt", "_util.rpt", "_high_fanout.rpt", "_failing_paths.csv")
@@ -3134,6 +3141,8 @@ def run_step(
             if vector
             else BOARD_CONFIG[board_name]["clock_freq"],
             misaligned_hw=os.environ["FROST_MISALIGNED_HW"] == "1",
+            perf_counters=int(os.environ.get("FROST_PERF_COUNTERS", "0")),
+            ddr_capacity_log2_bytes=int(os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"]),
         )
     if consumed_lineage is None and not finish_stage(
         main_work, board_name, step, checkpoint_name, work_dir, parent_identity
@@ -3416,19 +3425,15 @@ def _wait_for_vivado(
 
 
 def require_vcu118_config(work: Path) -> dict[str, Any]:
-    """Return the recorded hardware settings, rejecting inconsistent clocks."""
+    """Check the synthesis settings against the current VCU118 design."""
     config = read_vcu118_netlist_config(work)
     if config is None:
         raise ValueError("Missing VCU118 synthesis metadata. Restart synthesis.")
-    clock = (
-        VCU118_VECTOR_CLOCK_FREQ
-        if config["vector"]
-        else BOARD_CONFIG["vcu118"]["clock_freq"]
-    )
-    if config.get("cpu_clock_hz") != clock or not isinstance(
-        config.get("misaligned_hw"), bool
+    capacity = config.get("ddr_capacity_log2_bytes")
+    if capacity is not None and capacity != board_ddr_capacity_log2_bytes(
+        BOARD_DESIGN_DIR / "vcu118_ddr_bd.tcl"
     ):
-        raise ValueError("Invalid VCU118 synthesis clock or misalignment setting")
+        raise ValueError("VCU118 checkpoint conflicts with the board DDR map")
     return config
 
 
@@ -3748,10 +3753,11 @@ Examples:
         + "). Obeys --jobs.",
     )
     parser.add_argument(
-        "--debug-ila",
+        X3_DEBUG_ILA_OPTION,
         action="store_true",
-        help="Add the x3 fetch debug ILA and bitstream probes file (default: off). "
-        "Requires synthesis; capture with fpga/debug/capture_fetch_ila.py.",
+        default=None,
+        help="Add fetch debug probes at X3 synthesis (default: off). Resumes "
+        "inherit the checkpoint setting and reject a conflicting request.",
     )
     parser.add_argument(
         "--cpu-clock-div",
@@ -3767,8 +3773,8 @@ Examples:
         "--perf-counters",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Include mperf* profiling counters at synthesis (default: off at every "
-        "clock divider)",
+        help="Include mperf* profiling counters at synthesis (default: off). "
+        "On resume, omit to inherit or specify the checkpoint setting.",
     )
     parser.add_argument(
         "--normal-fetch-lines",
@@ -3837,7 +3843,7 @@ Examples:
     if board_name == "vcu118" and args.start_at != "synth":
         try:
             netlist_cfg = require_vcu118_config(main_work)
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             parser.error(str(error))
         if args.vector is not None and args.vector != netlist_cfg["vector"]:
             parser.error(
@@ -3854,6 +3860,15 @@ Examples:
             parser.error(
                 "--misaligned-hw setting conflicts with the synthesized VCU118 checkpoint"
             )
+        if args.perf_counters is not None:
+            if "perf_counters" not in netlist_cfg:
+                parser.error("VCU118 checkpoint does not record --perf-counters")
+            if args.perf_counters != netlist_cfg["perf_counters"]:
+                parser.error(
+                    "--perf-counters setting conflicts with the VCU118 checkpoint"
+                )
+        if "perf_counters" in netlist_cfg:
+            args.perf_counters = bool(netlist_cfg["perf_counters"])
         args.vector = netlist_cfg["vector"]
         args.vlen = netlist_cfg["vlen"] or None
         args.misaligned_hw = netlist_cfg["misaligned_hw"]
@@ -3881,17 +3896,7 @@ Examples:
     else:
         vcu118_vlen = VCU118_VECTOR_VLEN
     if args.debug_ila and board_name != "x3":
-        parser.error("--debug-ila is only supported for x3")
-    os.environ["FROST_DEBUG_ILA"] = "1" if args.debug_ila else "0"
-    if board_name == "x3" and args.start_at != "synth":
-        try:
-            saved = json.loads((main_work / X3_NETLIST_CONFIG_NAME).read_text())
-            debug = isinstance(saved, dict) and saved.get("debug_ila") is True
-        except (OSError, ValueError):
-            debug = False  # The mandatory configuration check below reports the error.
-        if args.debug_ila and not debug:
-            parser.error("--debug-ila requires a checkpoint built with --debug-ila")
-        os.environ["FROST_DEBUG_ILA"] = "1" if debug else "0"
+        parser.error(f"{X3_DEBUG_ILA_OPTION} is only supported for x3")
     start_idx = start_steps.index(args.start_at)
     steps_to_run = STEPS[start_idx:]
     if args.stop_after is not None:
@@ -3928,21 +3933,42 @@ Examples:
     ):
         parser.error("--directives must not contain duplicate values")
 
-    if args.start_at == "bitstream":
-        if board_name == "x3":
-            try:
-                capacity = board_ddr_capacity_log2_bytes(
-                    BOARD_DESIGN_DIR / "x3_ddr_bd.tcl"
-                )
-            except (OSError, ValueError) as error:
-                parser.error(str(error))
-            if not require_x3_netlist_configuration(
-                main_work, args.cpu_clock_div, capacity, args.normal_fetch_lines
-            ):
-                sys.exit(1)
-        build_options = (
-            {"build_dir": args.build_dir} if args.build_dir is not None else {}
+    # The board's AXI memory map is authoritative for physical DDR capacity.
+    try:
+        board_ddr_log2 = board_ddr_capacity_log2_bytes(
+            BOARD_DESIGN_DIR / f"{board_name}_ddr_bd.tcl"
         )
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    inherited_ddr_log2 = os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES")
+    if inherited_ddr_log2 is not None and inherited_ddr_log2 != str(board_ddr_log2):
+        parser.error("FROST_DDR_CAPACITY_LOG2_BYTES conflicts with the board DDR map")
+    os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"] = str(board_ddr_log2)
+
+    # Read the verified destination copy even if the producer keeps running.
+    if args.snapshot_physopt_from is not None and not snapshot_x3_physopt(
+        args.snapshot_physopt_from, board_build
+    ):
+        sys.exit(1)
+    if board_name == "x3" and args.start_at != "synth":
+        config = require_x3_netlist_configuration(
+            main_work,
+            args.cpu_clock_div,
+            board_ddr_log2,
+            args.normal_fetch_lines,
+            perf_counters=args.perf_counters,
+        )
+        if config is None:
+            sys.exit(1)
+        if args.debug_ila and not config["debug_ila"]:
+            parser.error("--debug-ila requires a checkpoint built with --debug-ila")
+        args.debug_ila = config["debug_ila"]
+        args.perf_counters = bool(config["perf_counters"])
+    os.environ["FROST_DEBUG_ILA"] = "1" if args.debug_ila else "0"
+    os.environ["FROST_PERF_COUNTERS"] = "1" if args.perf_counters else "0"
+
+    build_options = {"build_dir": args.build_dir} if args.build_dir is not None else {}
+    if args.start_at == "bitstream":
         if not generate_bitstream(
             script_dir,
             board_name,
@@ -3962,23 +3988,6 @@ Examples:
         place_uncertainty_count
     )
     project_root = script_dir.parent.parent
-
-    # The board's AXI memory map is authoritative for physical DDR capacity.
-    # Keep the RTL aperture matched to the controller when defaults change.
-    # A wider aperture would alias a high request into the 30-bit AXI port.
-    board_ddr_design = BOARD_DESIGN_DIR / f"{board_name}_ddr_bd.tcl"
-    board_ddr_log2 = 0
-    if board_name in ("x3", "vcu118"):
-        try:
-            board_ddr_log2 = board_ddr_capacity_log2_bytes(board_ddr_design)
-        except (OSError, ValueError) as error:
-            parser.error(str(error))
-        inherited_ddr_log2 = os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES")
-        if inherited_ddr_log2 is not None and inherited_ddr_log2 != str(board_ddr_log2):
-            parser.error(
-                "FROST_DDR_CAPACITY_LOG2_BYTES conflicts with the board DDR map"
-            )
-        os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"] = str(board_ddr_log2)
 
     board_config = BOARD_CONFIG[board_name]
     clock_freq = (
@@ -4012,9 +4021,6 @@ Examples:
             for name in ("FROST_PLACE_CELL_BLOAT", "FROST_PLACE_CELL_BLOAT_CELLS")
         )
     )
-    # The CLI is authoritative for the counters as well: synthesis reads
-    # FROST_PERF_COUNTERS, and an inherited value must not change the netlist.
-    os.environ["FROST_PERF_COUNTERS"] = "1" if functional_policy.perf_counters else "0"
     if functional_policy.cpu_clock_div != 1:
         # The Vivado steps (synthesis generic, block-design clock rates) and
         # the quick-route probe count read the environment.
@@ -4061,12 +4067,7 @@ Examples:
             f"{functional_policy.cpu_clock_div} (CPU_CLK_DIV generic); run the "
             f"board with FROST_CPU_CLK_HZ={clock_freq}"
         )
-    if "synth" not in steps_to_run:
-        print(
-            "# Note: the profiling counters follow the checkpoint's netlist; "
-            "--perf-counters takes effect at synthesis"
-        )
-    elif functional_policy.perf_counters:
+    if functional_policy.perf_counters:
         print("# Profiling counters included (PERF_COUNTERS generic)")
     if os.environ["FROST_DEBUG_ILA"] == "1":
         print("# Fetch ILA: FROST_DEBUG_FETCH_ILA mirrors + one ILA on main_clock")
@@ -4141,12 +4142,6 @@ Examples:
         print(f"# X3 router sweep (custom): {', '.join(route_sweep_directives)}")
     print(f"{'#' * 70}")
 
-    build_options = {"build_dir": args.build_dir} if args.build_dir is not None else {}
-    if args.snapshot_physopt_from is not None and not snapshot_x3_physopt(
-        args.snapshot_physopt_from, board_build
-    ):
-        sys.exit(1)
-
     # Validate the resume inputs before retiring the current image.
     required_checkpoint = STEP_REQUIRES_CHECKPOINT[args.start_at]
     if required_checkpoint:
@@ -4154,13 +4149,6 @@ Examples:
         if not checkpoint_path.is_file():
             print(f"\nError: Cannot start at '{args.start_at}'")
             print(f"Required checkpoint not found: {checkpoint_path}")
-            sys.exit(1)
-        if board_name == "x3" and not require_x3_netlist_configuration(
-            main_work,
-            functional_policy.cpu_clock_div,
-            board_ddr_log2,
-            args.normal_fetch_lines,
-        ):
             sys.exit(1)
         x3_downstream_resume = board_name == "x3" and start_idx > STEPS.index("place")
         ancestor = "post_place.dcp" if x3_downstream_resume else required_checkpoint

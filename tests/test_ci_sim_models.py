@@ -39,12 +39,14 @@ from ci_sim_plan import (
     plan,
     registry_tests,
 )
+from ci_startup_plan import workflow_environment
 from ci_verilator import aperture_matrix, job_matrix
 from rvv_ci import matrix
 from test_native_sim import UNSEEDED_COCOTB_STRIP_ENV
 from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig
 from test_rvv_ci import job_condition
 from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config, wfi
+from vector_string_shards import STRING_CI_NAMES
 
 WORKFLOW = models.ROOT / ".github/workflows/ci.yml"
 CONSUMER_JOBS = (
@@ -102,6 +104,21 @@ def test_shared_models_match_the_consumers() -> None:
     assert consumers["test-riscv-tests"]["0"]["shared"] == covered
     assert consumers["test-riscv-benchmarks"]["0"]["shared"] == plain
     assert consumers["test-rvv"]["512"]["shared"] == ["rvv-512"]
+    # Each string job uses the same three single-threaded random-start models.
+    string_models = {
+        models.group(
+            {
+                "TOPLEVEL": "frost",
+                "FROST_RANDOM_START": "1",
+                "FROST_VERILATOR_EXTRA_ARGS": f"-GVECTOR=1 -GVLEN={width}",
+            }
+        )
+        for width in (128, 256, 512)
+    }
+    for name in STRING_CI_NAMES:
+        selection = consumers["test-verilator"][f"bram/Real Programs ({name})"]
+        assert set(selection["shared"]) == string_models
+        assert not selection["local"]
     assert len(consumers["test-testrig"]["1"]["shared"]) == 1
     assert len(consumers["test-testrig"]["1"]["local"]) == 1
     assert (
@@ -173,24 +190,53 @@ def test_every_full_push_cocotb_execution_is_assigned_once() -> None:
 
 
 def test_aperture_sweep_shards_share_one_model_per_capacity() -> None:
-    """The two shards at each capacity receive the same sparse DDR model."""
+    """Three program jobs share the sparse model. Each DMA engine builds locally."""
     producers, consumers = plan(
         True, [], event="workflow_dispatch", pa_width_sweep=True
     )
     built = _assert_plan_consistent(producers, consumers)
     ordinary = aperture_matrix()["include"]
+    programs: Counter[int] = Counter()
+    engines: Counter[int] = Counter()
     models_by_capacity: dict[int, set[str]] = {}
     for row in aperture_matrix(sweep=True)["include"][len(ordinary) :]:
         capacity = row["capacity_gib"]
         selection = consumers["test-pa-width"][f"{capacity}/{row['shard']['name']}"]
+        if row["shard"]["name"] == "Unit boundaries":
+            engines[capacity] += 1
+            (name,) = row["tests"]
+            cfg = TEST_REGISTRY[name]
+            size = capacity << 30
+            assert cfg.hdl_toplevel_module == "dma_test_engine"
+            assert cfg.verilator_extra_args == (
+                f"-GADDR_WIDTH={(0x80000000 + size - 1).bit_length()}",
+                f'"-GAPERTURE_BYTES=64\'h{size:x}"',
+            )
+            assert selection == {
+                "local": [models.group(config_for(cfg, {}))],
+                "shared": [],
+            }
+            continue
+        programs[capacity] += 1
         assert not selection["local"]
         (key,) = selection["shared"]
         (artifact,) = selection["artifacts"]
         assert built[artifact] == [key]
         models_by_capacity.setdefault(capacity, set()).add(key)
-    assert models_by_capacity.keys() == {2, 4, 8, 16, 32}
+    assert engines == Counter([2, 4, 8, 16, 32])
+    assert programs == Counter({size: 3 for size in engines})
     assert all(len(keys) == 1 for keys in models_by_capacity.values())
     assert len(set().union(*models_by_capacity.values())) == len(models_by_capacity)
+    (boundary,) = (
+        r
+        for r in ordinary
+        if r["capacity_gib"] == 64 and r["shard"]["name"] == "Unit boundaries"
+    )
+    aliases = boundary["tests"][-2:]
+    assert aliases == ["dma_test_engine_wide_64g", "dma_test_engine_wide"]
+    assert (
+        len({models.group(config_for(TEST_REGISTRY[key], {})) for key in aliases}) == 1
+    )
 
 
 @pytest.mark.parametrize(
@@ -260,12 +306,19 @@ def test_planner_cli_outputs_valid_github_step_outputs(
     )
     outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
     assert set(outputs) == {"pa_width_matrix", "sim_matrix", "sim_consumers"}
-    assert json.loads(outputs["pa_width_matrix"]) == aperture_matrix(
+    pa_matrix = json.loads(outputs["pa_width_matrix"])
+    assert pa_matrix == aperture_matrix(
         sweep=full == "true"
         and toggle == "false"
         and event == "workflow_dispatch"
         and pa_width_sweep
     )
+    pa_consumers = json.loads(outputs["sim_consumers"]).get("test-pa-width", {})
+    assert set(pa_consumers) == {
+        f"{row['capacity_gib']}/{row['shard']['name']}"
+        for row in pa_matrix["include"]
+        if full == "true"
+    }
     assert len(outputs["sim_matrix"]) < 1_000_000
     assert len(outputs["sim_consumers"]) < 1_000_000
     sim_matrix = json.loads(outputs["sim_matrix"])
@@ -835,25 +888,35 @@ def _workflow_job_threads(job: dict) -> str:
     return values[0]
 
 
+def test_verilator_random_start_includes_unit_shards() -> None:
+    """Every shard needs a power-up seed, even when its startup sweep is off."""
+    env = workflow_environment(yaml.safe_load(WORKFLOW.read_text()))
+    assert env["FROST_RANDOM_START"] == "1"
+    assert env["FROST_RANDOM_START_SEED"] == (
+        "${{ github.run_id }}-${{ github.job }}-"
+        "${{ matrix.mem_config }}-${{ matrix.shard.name }}"
+    )
+
+
 def _workflow_runtime_cases(
     jobs: dict, *, full: bool, toggle: bool, event: str, pa_width_sweep: bool
 ) -> Iterator[tuple[str, str, list[tuple[CocotbRunConfig, dict[str, str]]]]]:
     """Build each CI job's actual runtime environment from .github/workflows/ci.yml."""
     if full or toggle:
         threads = _workflow_job_threads(jobs["test-verilator"])
-        for index, row in enumerate(expand_matrix(job_matrix(coverage_only=toggle))):
+        for row in expand_matrix(job_matrix(coverage_only=toggle)):
             tier, shard = row["mem_config"], row["shard"]
+            seed = f"999-test-verilator-{tier}-{shard['name']}"
             unit = shard["name"].startswith("Unit Tests")
             covered = tier in shard["coverage"]
             env = {
                 "FROST_COCOTB_MEM_CONFIG": tier,
                 "FROST_REQUIRE_OPENOCD": "1",
-                "FROST_DDR_MODEL_SEED": f"999-test-verilator-{index}",
+                "FROST_DDR_MODEL_SEED": seed,
                 "FROST_STARTUP_SWEEP": "0" if unit else "1",
-                "FROST_STARTUP_SEED_BASE": f"999-test-verilator-{index}",
-                "FROST_RANDOM_START_SEED": ""
-                if unit
-                else f"999-test-verilator-{index}",
+                "FROST_STARTUP_SEED_BASE": seed,
+                "FROST_RANDOM_START": "1",
+                "FROST_RANDOM_START_SEED": seed,
                 "FROST_COVERAGE": str(int(covered)),
                 "FROST_COVERAGE_TOGGLE": str(int(unit or (toggle and covered))),
                 "FROST_VERILATOR_THREADS": threads,
@@ -989,7 +1052,9 @@ def _workflow_runtime_cases(
         (True, False, "push", False),
         (True, False, "pull_request", False),
         (True, False, "workflow_dispatch", True),
+        (True, False, "workflow_dispatch", False),
         (False, True, "workflow_dispatch", False),
+        (False, False, "workflow_dispatch", False),
     ],
 )
 def test_plan_and_job_keys_match_for_every_ci_job(
@@ -1029,7 +1094,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
         plan_keys = planned[(job, label)]
         job_keys = [models.group(config_for(test, env)) for test, env in runtime_cases]
         assert set(job_keys) == set(plan_keys), (job, label, job_keys, plan_keys)
-        if len(job_keys) == len(plan_keys):
+        if job == "test-pa-width" or len(job_keys) == len(plan_keys):
             assert job_keys == plan_keys, (job, label)
         for test, env in runtime_cases:
             run_env = {**env, **dict(test.extra_env)}
@@ -1048,7 +1113,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
                 assert "FROST_SIM_IMPORT" not in run_env
             checked_cases += 1
     assert seen == set(planned)
-    assert checked_cases > 0
+    assert bool(checked_cases) == (full or toggle)
 
     # Non-default visibility, retire-trace, hang-probe, or thread overrides
     # on a selective frost job must fail visibly as unplanned configurations.

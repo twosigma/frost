@@ -443,7 +443,7 @@ module vcu118_frost #(
 
   // DDR subsystem integration: tie off if in BRAM-only mode, or instantiate ddr_subsys
   generate
-    if (USE_BEHAVIORAL_DDR || !ENABLE_CACHED_TIER) begin : gen_tieoff_ddr
+    if ((USE_BEHAVIORAL_DDR != 0) || (ENABLE_CACHED_TIER == 0)) begin : gen_tieoff_ddr
       assign mem_ok                = 1'b1;
       assign ddr_init_done         = 1'b1;
       assign init_busy             = 1'b0;

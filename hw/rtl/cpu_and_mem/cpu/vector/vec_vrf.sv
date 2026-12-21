@@ -25,7 +25,9 @@
   Every (write port, read port) pair has its own copy of the storage, written
   only by its write port, and a live-value table holds, for every byte of
   every entry, which write port wrote it last; each read port selects each
-  byte from the copy that table names. With NW = 1 the table is left out.
+  byte from the writer the table names. With NW = 1 the table is left out.
+  Reads of the same entry on one edge share the lowest numbered reader's
+  copy, including bytes whose independent copies have never been written.
 */
 module vec_vrf #(
     parameter int unsigned DEPTH = 32,
@@ -60,10 +62,32 @@ module vec_vrf #(
     end
   end
 
+  // Compare addresses on the memory read edge. Choose a reader within each
+  // writer before selecting bytes, since equal addresses have the same live
+  // writer. This lets the two-source case use one match bit and one writer
+  // bit to select among four data bits.
+  logic [NW-1:0][NR-1:0][WIDTH-1:0] read_copy;
+  for (genvar w = 0; w < NW; w++) begin : gen_first
+    assign read_copy[w][0] = copy_q[w][0];
+  end
+  for (genvar r = 1; r < NR; r++) begin : gen_alias
+    logic [r-1:0] same_q;
+    for (genvar p = 0; p < r; p++) begin : gen_pair
+      always_ff @(posedge i_clk) same_q[p] <= i_raddr[r] == i_raddr[p];
+    end
+    for (genvar w = 0; w < NW; w++) begin : gen_writer
+      always_comb begin
+        read_copy[w][r] = copy_q[w][r];
+        for (int p = int'(r) - 1; p >= 0; p--) if (same_q[p]) read_copy[w][r] = copy_q[w][p];
+      end
+    end
+  end
+
   // Per-byte live-value tables: one shared write-address decode feeds each
   // byte's DEPTH-entry table of last writers and registered read selectors
   // (used only with NW > 1).
   if (NW > 1) begin : gen_lvt
+    localparam int unsigned WriterCodes = 1 << PortBits;
     logic [DEPTH-1:0] wsel[NW];
     always_comb begin
       for (int w = 0; w < int'(NW); w++)
@@ -78,19 +102,20 @@ module vec_vrf #(
       end
       for (genvar r = 0; r < NR; r++) begin : gen_r
         logic [PortBits-1:0] sel_q;
-        // The byte from each write port's copy. Selecting from these bytes,
-        // not from all of copy_q, keeps native Yosys's part-select offset
-        // small; it computed one over every copy for each byte.
-        logic [8*NW-1:0] byte_copy;
+        // A byte-local mux keeps the part-select offset small for native
+        // Yosys. An unwritten table can hold an unused writer code when NW
+        // is not a power of two. Map those codes to writer 0.
+        logic [8*WriterCodes-1:0] byte_copy;
         always_ff @(posedge i_clk) sel_q <= lvt[i_raddr[r]];
-        for (genvar w = 0; w < NW; w++) begin : gen_copy
-          assign byte_copy[8*w+:8] = copy_q[w][r][8*b+:8];
+        for (genvar w = 0; w < WriterCodes; w++) begin : gen_copy
+          localparam int unsigned Writer = (w < NW) ? w : 0;
+          assign byte_copy[8*w+:8] = read_copy[Writer][r][8*b+:8];
         end
         assign o_rdata[r][8*b+:8] = byte_copy[8*sel_q+:8];
       end
     end
   end else begin : gen_single
-    always_comb for (int r = 0; r < int'(NR); r++) o_rdata[r] = copy_q[0][r];
+    always_comb for (int r = 0; r < int'(NR); r++) o_rdata[r] = read_copy[0][r];
   end
 
 endmodule

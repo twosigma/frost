@@ -17,8 +17,8 @@
 """Pack the SRST payload with a small, reset-focused device tree.
 
 Use the production firmware configuration, reset binding and image layout.
-The reduced platform describes only the boot hart, console and SYSRESET;
-it does not exercise Linux's full tree or interrupt-controller setup.
+The reduced platform describes the boot hart, DDR, four persistent cache
+blocks, console and SYSRESET. It omits the interrupt controllers.
 """
 
 import importlib.util
@@ -35,7 +35,7 @@ sys.modules[spec.name] = packer
 spec.loader.exec_module(packer)
 
 
-def gen_reset_dts(*, clk_hz: int, **unused: Any) -> str:
+def gen_reset_dts(*, clk_hz: int, mem_size: int, **unused: Any) -> str:
     """Describe only the devices needed for the S-mode reset call."""
     return f"""/dts-v1/;
 / {{
@@ -52,7 +52,21 @@ def gen_reset_dts(*, clk_hz: int, **unused: Any) -> str:
             device_type = "cpu";
             reg = <0>;
             compatible = "riscv";
-            riscv,isa = "rv64imafdc_zicsr_zifencei";
+            riscv,isa = "rv64imafdc_zicbom_zicsr_zifencei";
+            riscv,cbom-block-size = <64>;
+        }};
+    }};
+    memory@{packer.DDR_BASE:x} {{
+        device_type = "memory";
+        reg = <0x{packer.DDR_BASE:x} 0x{mem_size:x}>;
+    }};
+    reserved-memory {{
+        #address-cells = <1>;
+        #size-cells = <1>;
+        ranges;
+        persist@803ff000 {{
+            reg = <0x803ff000 0x100>;
+            frost,persist-on-reset;
         }};
     }};
     serial@{packer.UART_BASE:x} {{

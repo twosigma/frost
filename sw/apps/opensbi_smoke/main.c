@@ -267,7 +267,7 @@ static uint64_t g_l2_low[512] __attribute__((aligned(4096)));  /* VPN2 = 0 */
 static uint64_t g_l2_mmio[512] __attribute__((aligned(4096))); /* VPN2 = 1 */
 static uint64_t g_l2_ddr[512] __attribute__((aligned(4096)));  /* VPN2 = 2 */
 
-/* A low-BRAM data address, identity-mapped under Sv39 for the FWFT checks. */
+/* Low BRAM is identity-mapped under Sv39 for the vector and FWFT checks. */
 #define BRAM_DATA_VA 0x20000ul
 
 static uint64_t megapage(uint64_t pa, uint64_t flags)
@@ -420,6 +420,91 @@ static void check_misaligned_half(void)
           bytes[2] == 0x80 && bytes[3] == 0x01 && bytes[4] == 0x80 && bytes[5] == 0xa5);
     check("misaligned half-precision accesses do not trap to S", g_trap_count == 0);
 }
+
+#ifdef FROST_SMOKE_VLEN
+static void check_misaligned_vector(void)
+{
+    enum { bytes = FROST_SMOKE_VLEN / 8, elems = bytes / 4 };
+    _Alignas(64) static uint8_t masks[8 * bytes], initial[bytes], loaded[bytes], whole[2 * bytes];
+    volatile uint8_t *src = (volatile uint8_t *) (BRAM_DATA_VA + 0x101);
+    volatile uint8_t *dst = (volatile uint8_t *) (BRAM_DATA_VA + 0x200);
+    uint64_t vl, vtype, vstart;
+
+    /* Require the selected width before using any fixed-size register buffers. */
+    csr_set(sstatus, 3ul << 9); /* VS = Dirty */
+    g_trap_count = 0;
+    uint64_t vlenb = csr_read(0xc22);
+    check("vector payload sees the selected VLEN", !g_trap_count && vlenb == bytes);
+    if (g_trap_count || vlenb != bytes)
+        return;
+
+    /* Low BRAM always traps on misalignment. Only odd lanes are active. */
+    for (unsigned i = 0; i < sizeof(masks); i++)
+        masks[i] = i < bytes ? 0xaa : 0xde;
+    for (unsigned i = 0; i < sizeof(whole); i++)
+        src[i] = (uint8_t) (0x20 + i);
+    for (unsigned i = 0; i < bytes; i++)
+        initial[i] = (uint8_t) (0xf0 ^ i);
+    for (unsigned i = 0; i < bytes + 2; i++)
+        dst[i] = (uint8_t) (0x5a ^ i);
+
+    __asm__ volatile(".option push\n.option arch, +v\n"
+                     "vl8re8.v v0, (%[masks])\n"
+                     "vsetvli zero, %[elems], e32, m1, tu, mu\n"
+                     "vle32.v v8, (%[init])\n"
+                     "vle32.v v8, (%[src]), v0.t\n"
+                     "vse32.v v8, (%[loaded])\n"
+                     "vse32.v v8, (%[dst]), v0.t\n"
+                     "csrr %[vl], vl\n"
+                     "csrr %[vs], vstart\n"
+                     ".option pop\n"
+                     : [vl] "=&r"(vl), [vs] "=&r"(vstart)
+                     : [masks] "r"(masks),
+                       [elems] "r"(elems),
+                       [init] "r"(initial),
+                       [src] "r"(src),
+                       [loaded] "r"(loaded),
+                       [dst] "r"(dst + 1)
+                     : "memory");
+    int load_ok = 1, store_ok = dst[0] == 0x5a && dst[bytes + 1] == (0x5a ^ (bytes + 1));
+    for (unsigned i = 0; i < bytes; i++) {
+        int active = (i / 4) & 1;
+        load_ok &= loaded[i] == (active ? src[i] : initial[i]);
+        store_ok &= dst[i + 1] == (active ? loaded[i] : (0x5a ^ (i + 1)));
+    }
+    check("masked misaligned vle32 preserves inactive lanes", load_ok);
+    check("masked misaligned vse32 preserves inactive lanes and guards", store_ok);
+    check("masked transfers preserve vl and clear vstart", !g_trap_count && vl == elems && !vstart);
+
+    __asm__ volatile(".option push\n.option arch, +v\n"
+                     "vsetivli zero, 3, e32, m1, tu, mu\n"
+                     "vl2re32.v v16, (%[src])\n"
+                     "csrr %[vl], vl\n"
+                     "csrr %[vt], vtype\n"
+                     "vs2r.v v16, (%[out])\n"
+                     ".option pop\n"
+                     : [vl] "=&r"(vl), [vt] "=&r"(vtype)
+                     : [src] "r"(src), [out] "r"(whole)
+                     : "memory");
+    int whole_ok = 1;
+    for (unsigned i = 0; i < sizeof(whole); i++)
+        whole_ok &= whole[i] == src[i];
+    check("misaligned vl2re32 transfers both registers", whole_ok && !g_trap_count);
+    check("vl2re32 preserves vl and vtype", vl == 3 && vtype == (2ul << 3));
+
+    const uint64_t vill = 1ul << 63;
+    __asm__ volatile(".option push\n.option arch, +v\n"
+                     "vsetvl zero, %[avl], %[vill]\n"
+                     "vl1re32.v v16, (%[src])\n"
+                     "csrr %[vl], vl\n"
+                     "csrr %[vt], vtype\n"
+                     ".option pop\n"
+                     : [vl] "=&r"(vl), [vt] "=&r"(vtype)
+                     : [avl] "r"(3ul), [vill] "r"(vill), [src] "r"(src)
+                     : "memory");
+    check("misaligned vl1re32 preserves vill and zero vl", !g_trap_count && !vl && vtype == vill);
+}
+#endif
 
 /* U-mode wrapper: runs a body and hands its value back through the ecall. */
 static void __attribute__((noinline, naked)) ubody_loads(void)
@@ -721,6 +806,9 @@ int main(unsigned long hartid, unsigned long fdt)
     misaligned_suite("  F1: satp Bare", g_buf, view_identity, code_identity);
     enable_sv39();
     check_eq("satp holds Sv39", csr_read(satp) >> 60, 8);
+#ifdef FROST_SMOKE_VLEN
+    check_misaligned_vector();
+#endif
     misaligned_suite("  F2: Sv39, identity", g_buf, view_identity, code_identity);
     misaligned_suite("  F3: Sv39, code and data at the S alias", g_buf, view_s_alias, code_s_alias);
     puts_("  F4: U-mode at the U alias\n");

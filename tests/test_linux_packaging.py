@@ -538,6 +538,14 @@ def test_reset_tree_resolves_the_production_syscon(tmp_path: Path) -> None:
     assert cells(node + "/reboot", "regmap") == cells(node, "phandle")
     assert cells(node + "/reboot", "offset") == [0]
     assert cells(node + "/reboot", "value") == [packer.SYSRESET_VALUE]
+    assert cells("/memory@80000000", "reg") == [packer.DDR_BASE, 0x4000000]
+    assert cells("/cpus/cpu@0", "riscv,cbom-block-size") == [64]
+    for prop in ("#address-cells", "#size-cells"):
+        assert cells("/reserved-memory", prop) == [1]
+    assert cells("/reserved-memory", "ranges") == []
+    persist = "/reserved-memory/persist@803ff000"
+    assert cells(persist, "reg") == [0x803FF000, 0x100]
+    assert cells(persist, "frost,persist-on-reset") == []
 
 
 def test_vcu118_device_tree_isa_matches_the_boot_packer() -> None:
@@ -674,6 +682,102 @@ def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
         assert re.search(r"\.VLEN\s*\(\s*VLEN\s*\)", top)
     subsystem = (REPO_ROOT / "boards/xilinx_frost_subsystem.sv").read_text()
     assert ".VECTOR_ADVERTISE(VECTOR_ADVERTISE)" in subsystem
+
+
+@pytest.mark.parametrize("board,vlen", [("x3", 256), ("vcu118", 128), ("vcu118", 512)])
+def test_dot4_device_tree_is_opt_in(tmp_path: Path, board: str, vlen: int) -> None:
+    """Opting in inserts one token in both ISA properties and preserves Zvl*b."""
+    packer = _load_module(SBI_PACKER)
+
+    def extensions(enabled: bool) -> list[str]:
+        dts = packer.gen_dts(
+            clk_hz=1,
+            initrd_range=None,
+            bootargs="",
+            model="t",
+            board=board,
+            vector=True,
+            vlen=vlen,
+            zvdot4a8i=enabled,
+        )
+        dtb = packer.compile_dtb(dts, tmp_path, "dtc")
+        cpu = packer.fdt_nodes(dtb)[("", "cpus", "cpu@0")]
+        isa = cpu["riscv,isa"].decode().rstrip("\0")
+        tokens: list[str] = (
+            cpu["riscv,isa-extensions"].decode().rstrip("\0").split("\0")
+        )
+        assert isa == "rv64imafdcv_" + "_".join(tokens[7:])
+        return tokens
+
+    default = extensions(False)
+    assert "zvdot4a8i" not in default
+    assert f"zvl{vlen}b" in default
+    default.insert(default.index("zvbc") + 1, "zvdot4a8i")
+    assert extensions(True) == default
+
+
+@pytest.mark.parametrize("board", ["x3", "vcu118"])
+def test_dot4_requires_vector(board: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """Reject a dot product claim on a scalar target at both entry points."""
+    packer = _load_module(SBI_PACKER)
+    error = "--zvdot4a8i requires a vector device tree"
+    with pytest.raises(ValueError, match=error):
+        packer.gen_dts(
+            clk_hz=1,
+            initrd_range=None,
+            bootargs="",
+            model="t",
+            board=board,
+            vector=False,
+            zvdot4a8i=True,
+        )
+    args = ["--board", board, "--zvdot4a8i"]
+    if board == "x3":
+        args.append("--no-vector")
+    with pytest.raises(SystemExit) as stopped:
+        packer.parse_args(["--firmware", "fw", "--payload", "img", *args])
+    assert stopped.value.code == 2
+    assert error in capsys.readouterr().err
+
+
+def test_packer_dot4_flags_with_supplied_dtb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only an explicit flag constrains the supplied hart 0 ISA properties."""
+    packer = _load_module(SBI_PACKER)
+    fw = tmp_path / "fw"
+    image = tmp_path / "Image"
+    fw.write_bytes(b"fw")
+    image.write_bytes(_linux_image(packer, 0x400000))
+    common = ["--firmware", str(fw), "--payload", str(image)]
+    # Exercise the packer through DTB validation without writing dense DDR files.
+    monkeypatch.setattr(packer, "write_images", lambda *args: 0)
+
+    def pack(name: str, *args: str) -> Path:
+        out = tmp_path / name
+        assert packer.main([*common, "--out", str(out), *args]) == 0
+        return out / "frost.dtb"
+
+    plain = pack("default")
+    assert b"zvdot4a8i" not in plain.read_bytes()
+    assert pack("off", "--no-zvdot4a8i").read_bytes() == plain.read_bytes()
+    enabled = pack("on", "--zvdot4a8i")
+    assert b"zvdot4a8i\0" in enabled.read_bytes()
+    assert pack("auto", "--dtb", str(enabled)).read_bytes() == enabled.read_bytes()
+    assert (
+        pack("match", "--dtb", str(enabled), "--zvdot4a8i").read_bytes()
+        == enabled.read_bytes()
+    )
+    with pytest.raises(ValueError, match="does not match --no-zvdot4a8i"):
+        pack("wrong-off", "--dtb", str(enabled), "--no-zvdot4a8i")
+    with pytest.raises(ValueError, match="does not match --zvdot4a8i"):
+        pack("wrong-on", "--dtb", str(plain), "--zvdot4a8i")
+
+    # A claim in riscv,isa must not hide an omission in riscv,isa-extensions.
+    dts = enabled.with_suffix(".dts").read_text().replace('"zvdot4a8i"', '"other"')
+    packer.compile_dtb(dts, tmp_path, "dtc")
+    with pytest.raises(ValueError, match="riscv,isa-extensions does not match"):
+        pack("mixed", "--dtb", str(tmp_path / "frost.dtb"), "--zvdot4a8i")
 
 
 @pytest.mark.parametrize("vlen", [128, 256, 512])

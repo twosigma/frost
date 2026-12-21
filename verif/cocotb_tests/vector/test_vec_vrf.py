@@ -23,6 +23,7 @@ row across complementary and overlapping byte writes at both ends of the file.
 """
 
 import random
+from itertools import combinations
 from typing import Any
 
 import cocotb
@@ -35,6 +36,42 @@ from cocotb_tests.boundary import Bins, masks
 def pack(values: list[int], width: int) -> int:
     """Pack values, element 0 lowest."""
     return sum(v << (width * i) for i, v in enumerate(values))
+
+
+@cocotb.test(stage=-1)
+async def unwritten_reads(dut: Any) -> None:
+    """Read every subset of ports together, then collide on one byte."""
+    nw = len(dut.i_we)
+    width = len(dut.i_wdata) // nw
+    nr = len(dut.o_rdata) // width
+    abits = len(dut.i_waddr) // nw
+    dut.i_we.value = 0
+    Clock(dut.i_clk, 2, unit="ns").start(start_high=False)
+
+    async def read(rows: list[int]) -> int:
+        dut.i_raddr.value = pack(rows, abits)
+        await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
+        return int(dut.o_rdata.value)
+
+    # With distinct addresses each port supplies its own power-up value.
+    # Each subset reads the row of its lowest port on a different edge.
+    initial = await read(list(range(nr)))
+    own = [(initial >> (p * width)) & ((1 << width) - 1) for p in range(nr)]
+    for size in range(2, nr + 1):
+        for ports in combinations(range(nr), size):
+            rows = [ports[0] if p in ports else p for p in range(nr)]
+            assert await read(rows) == pack([own[row] for row in rows], width), ports
+
+    # All readers see the old byte on the write edge and the winner on the
+    # next edge. The remaining bytes come from the same unwritten copy.
+    dut.i_we.value = (1 << nw) - 1
+    dut.i_waddr.value = 0
+    dut.i_wbe.value = pack([1] * nw, width // 8)
+    dut.i_wdata.value = pack([own[0]] * (nw - 1) + [own[0] ^ 0xFF], width)
+    assert await read([0] * nr) == pack([own[0]] * nr, width)
+    dut.i_we.value = 0
+    assert await read([0] * nr) == pack([own[0] ^ 0xFF] * nr, width)
 
 
 @cocotb.test()

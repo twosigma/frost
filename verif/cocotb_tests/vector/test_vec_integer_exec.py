@@ -19,12 +19,18 @@ import random
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge
+from cocotb.triggers import ClockCycles, FallingEdge
 
 from cocotb_tests.boundary import Bins, masks
 
-from .test_vec_engine import OPS, UNARY, Model, signed, check_reads
+from .test_vec_engine import (
+    OPS,
+    UNARY,
+    Model,
+    signed,
+    check_reads,
+    start_clock_in_reset,
+)
 
 # Mnemonic, funct6, operand class, unary selector (when present).
 SPECS: list[tuple[str, int, int, int | None]] = []
@@ -404,16 +410,68 @@ def execute(
     return sat
 
 
+async def reset_engine(dut: Any, cycles: int = 3) -> None:
+    """Hold reset through the requested rising edges before issuing work."""
+    start_clock_in_reset(dut, 10)
+    dut.i_valid.value = dut.i_xw_en.value = 0
+    await ClockCycles(dut.i_clk, cycles)
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+
+
+# Engine reset leaves the VRF intact. Run before any test loads registers.
+@cocotb.test(stage=-1)
+async def first_mask_logic(dut: Any) -> None:
+    """Check mask operations whose result is constant for equal sources."""
+    vlen = len(dut.i_xw_data)
+    await reset_engine(dut)
+    dut.i_vstart.value = 0
+    # Use a fresh source each time. Only the active byte of vmset is defined.
+    for name, f6, vd, vs, ones in (
+        ("vmset", 0x1F, 0, 0, True),
+        ("vmclr", 0x1B, 1, 1, False),
+        ("vmandn", 0x18, 2, 3, False),
+        ("vmorn", 0x1C, 4, 5, True),
+        ("vmxnor", 0x1F, 6, 7, True),
+        ("vmxor", 0x1B, 8, 9, False),
+    ):
+        # e32,m1 for vmset (m2 at VLEN 128). Exercise every beat at e8,m8.
+        if name == "vmset":
+            sew, lmul, vl = 2, int(vlen == 128), 8
+        else:
+            sew, lmul, vl = 0, 3, vlen
+        dut.i_vsew.value = sew
+        dut.i_vlmul.value = lmul
+        dut.i_vl.value = vl
+        dut.i_insn.value = (
+            f6 << 26 | 1 << 25 | vs << 20 | vs << 15 | 2 << 12 | vd << 7 | 0x57
+        )
+        dut.i_xr_addr.value = vd
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        # Four setup and drain cycles plus one cycle per mask beat.
+        for _ in range(4 + (vl + 63) // 64):
+            assert not dut.o_idle.value and not dut.o_unsupported.value, name
+            await FallingEdge(dut.i_clk)
+        assert dut.o_idle.value, name
+        # The registered read port sees the last write on the following edge.
+        await FallingEdge(dut.i_clk)
+        active = (1 << vl) - 1
+        got = int(dut.o_xr_data.value) & active
+        expected = active if ones else 0
+        assert got == expected, (
+            f"{name} v{vd} from v{vs} vl={vl} got {got:#x} expected {expected:#x} "
+            f"FROST_RANDOM_START_SEED={os.getenv('FROST_RANDOM_START_SEED')}"
+        )
+
+
 @cocotb.test()
 async def whole_register_bursts(dut: Any) -> None:
     """Check the effective length, first byte, reservations and consecutive writes."""
     vlen = len(dut.i_xw_data)
     rng = random.Random(0xC0F0 + vlen)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_valid.value = dut.i_xw_en.value = 0
-    dut.i_rst.value = 1
-    await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut, cycles=1)
     full = (1 << (vlen // 8)) - 1
     dut.i_xw_be.value = full
     for nr in (1, 2, 4, 8):
@@ -492,12 +550,8 @@ async def continuous_integer_beats(dut: Any) -> None:
     vlen = len(dut.i_xw_data)
     rng = random.Random(0xC017 + vlen)
     model = Model(vlen)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_rst.value = 1
-    dut.i_valid.value = dut.i_xw_en.value = 0
     dut.i_xw_be.value = (1 << (vlen // 8)) - 1
-    await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut, cycles=1)
     forms = [
         spec
         for spec in SPECS
@@ -655,12 +709,8 @@ async def mixed_width_groups(dut: Any) -> None:
     vlen = len(dut.i_xw_data)
     rng = random.Random(0xD0B1E + vlen)
     model = Model(vlen)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_rst.value = 1
-    dut.i_valid.value = dut.i_xw_en.value = 0
     dut.i_xw_be.value = (1 << (vlen // 8)) - 1
-    await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut, cycles=1)
     forms = [
         spec for spec in SPECS if spec[0].startswith(("wadd", "wsub", "wsll", "nsr"))
     ]
@@ -795,14 +845,8 @@ async def integer_families(dut: Any) -> None:
     rng = random.Random(0x5A17)
     vlen = len(dut.i_xw_data)
     model = Model(vlen)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_rst.value = 1
-    dut.i_valid.value = 0
-    dut.i_xw_en.value = 0
     dut.i_xr_addr.value = 0
-    for _ in range(3):
-        await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut)
     cases = [
         (spec, w, rm, False)
         for spec in SPECS
@@ -1103,16 +1147,10 @@ def zvkt_arithmetic_forms() -> list[tuple[str, int, int]]:
 async def zvkt_arithmetic_latency(dut: Any) -> None:
     """Compare execution times for opposite operands at the same vector configuration."""
     vlen = len(dut.i_xw_data)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_rst.value = 1
-    dut.i_valid.value = 0
-    dut.i_xw_en.value = 0
     dut.i_xr_addr.value = 0
     dut.i_frm.value = 0
     dut.i_vxrm.value = 0
-    for _ in range(3):
-        await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut)
     dut.i_vlmul.value = 0
     dut.i_vl.value = 2
     dut.i_vstart.value = 0
@@ -1184,9 +1222,7 @@ async def packed_mask_logic(dut: Any) -> None:
             (op, rng.randrange(vlen + 1), rng.randrange(vlen + 1)) for _ in range(64)
         )
     rng.shuffle(cases)
-    Clock(dut.i_clk, 10, unit="ns").start()
     for sig in (
-        "i_valid",
         "i_insn",
         "i_vsew",
         "i_vlmul",
@@ -1195,16 +1231,12 @@ async def packed_mask_logic(dut: Any) -> None:
         "i_rs1",
         "i_vxrm",
         "i_xr_addr",
-        "i_xw_en",
         "i_xw_addr",
         "i_xw_data",
         "i_xw_be",
     ):
         getattr(dut, sig).value = 0
-    dut.i_rst.value = 1
-    for _ in range(3):
-        await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut)
     # Keep every register image so writes outside the destination are visible.
     regs = [rng.getrandbits(vlen) for _ in range(32)]
     for reg, value in enumerate(regs):
@@ -1321,13 +1353,8 @@ def fixed_inputs(name: str, sew: int, count: int) -> list[int]:
 
 async def start_integer(dut: Any) -> None:
     """Reset the serial engine and enable full register initialization."""
-    Clock(dut.i_clk, 10, unit="ns").start()
-    dut.i_rst.value = 1
-    dut.i_valid.value = dut.i_xw_en.value = 0
     dut.i_xw_be.value = (1 << (len(dut.i_xw_data) // 8)) - 1
-    for _ in range(3):
-        await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    await reset_engine(dut)
 
 
 async def check_boundary(

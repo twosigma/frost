@@ -52,10 +52,12 @@ def test_vector_views_cover_build_and_simulation_settings() -> None:
     board_vlen = re.search(r"\.VLEN\((\d+)\)", board)
     assert board_vlen is not None
     assert ".VECTOR(1'b1)" in board
+    assert ".VECTOR_ADVERTISE(1'b1)" in board
     assert dict(x3.parameters)["VLEN"] == board_vlen[1]
     for hardware in (x3, vcu118):
         assert hardware.name.startswith("synthesis/")
         assert "-DFROST_XILINX_PRIMS" in hardware.units[0].options
+        assert dict(hardware.parameters)["VECTOR_ADVERTISE"] == "1"
     assert "-DFROST_DDR_CAPACITY_LOG2_BYTES=31" in vcu118.units[0].options
     assert {
         "CLK_FREQ_HZ": "162500000",
@@ -63,7 +65,6 @@ def test_vector_views_cover_build_and_simulation_settings() -> None:
         "L1I_CACHE_BYTES": "32768",
         "L2_CACHE_BYTES": "4194304",
         "ENABLE_1G_ETH": "1",
-        "VECTOR_ADVERTISE": "1",
     }.items() <= dict(vcu118.parameters).items()
     lengths = set(re.findall(r'"-GVLEN=(\d+)"', registry))
     assert {dict(case.parameters)["VLEN"] for case in simulations} == lengths

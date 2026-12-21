@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[stimecmp_irq_window_cover]": {
+    "seconds": 14.909032794,
+    "source": "local-stimecmp-irq-window",
+    "max_rss_kib": 163888,
+    "memory_peak_bytes": 184156160
+  }
+}

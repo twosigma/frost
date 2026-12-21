@@ -18,13 +18,13 @@
 // executes from reset against a byte-write VRF with two-cycle read latency.
 // RVV 1.0 mask logical semantics: each body bit follows its Boolean truth
 // table, prestart bits are unchanged, and this implementation retains tails
-// (a permitted tail-agnostic choice). All 32 initial registers are arbitrary;
-// a single shared VRF gives overlapping operands the same initial value.
+// (a permitted tail-agnostic choice). Both sources use the same architectural
+// value when their addresses match, even if the vs1 read copy differs.
 module vec_int_exec_mask_formal (
     input logic i_clk
 );
   localparam int unsigned VLEN = 128;
-  localparam int unsigned CaseBits = 3 + 4 * 5 + 2 + 3 + 2 * 16 + 32 * VLEN;
+  localparam int unsigned CaseBits = 3 + 4 * 5 + 2 + 3 + 2 * 16 + 33 * VLEN;
   (* anyseq *) logic [CaseBits-1:0] case_inputs;
   logic [2:0] operation;
   logic [4:0] vd, vs1, vs2, watched_reg;
@@ -32,6 +32,7 @@ module vec_int_exec_mask_formal (
   logic [2:0] lmul;
   logic [15:0] vl, vstart;
   logic [VLEN-1:0] initial_regs[32];
+  logic [VLEN-1:0] vs1_copy;
   logic [VLEN-1:0] vrf[32];
   logic [3:0][4:0] raddr;
   logic [3:0][VLEN-1:0] read_pipe, rdata;
@@ -46,6 +47,8 @@ module vec_int_exec_mask_formal (
   wire issue = (cycle == 1);
   wire body = vstart < vl;
   wire finished = (cycle >= 9) && idle;
+  wire first_byte_alias = vs1 == vd && vs2 == vd && vstart == 0 && vl == 8 &&
+                          vs1_copy[7:0] != initial_regs[vd][7:0];
 
   // These are ISA truth tables indexed by {vs2[i], vs1[i]}, rather than
   // another implementation of the packed 64-bit Boolean expressions.
@@ -101,13 +104,15 @@ module vec_int_exec_mask_formal (
   always_ff @(posedge i_clk) begin
     if (cycle != 5'd15) cycle <= cycle + 5'd1;
     for (int port_idx = 0; port_idx < 4; port_idx++) begin
-      read_pipe[port_idx] <= vrf[raddr[port_idx]];
+      // Unwritten copies can disagree. Include both equal and unequal reads.
+      if (port_idx == 1 && raddr[0] == raddr[1]) read_pipe[port_idx] <= vs1_copy;
+      else read_pipe[port_idx] <= vrf[raddr[port_idx]];
       rdata[port_idx] <= read_pipe[port_idx];
     end
     if (rst) begin
       // Sample one arbitrary case and retain it for both the instruction
       // and the reference throughout this transaction.
-      {operation, vd, vs1, vs2, watched_reg, sew, lmul, vl, vstart} <=
+      {operation, vd, vs1, vs2, watched_reg, sew, lmul, vl, vstart, vs1_copy} <=
           case_inputs[CaseBits-1:32*VLEN];
       for (int reg_idx = 0; reg_idx < 32; reg_idx++) begin
         initial_regs[reg_idx] <= case_inputs[VLEN*reg_idx+:VLEN];
@@ -146,8 +151,8 @@ module vec_int_exec_mask_formal (
     end
 
     c_vmmv : cover (finished && body && operation == 1 && vs1 == vs2);
-    c_vmclr : cover (finished && body && operation == 3 && vs1 == vd && vs2 == vd);
-    c_vmset : cover (finished && body && operation == 7 && vs1 == vd && vs2 == vd);
+    c_vmclr : cover (finished && operation == 3 && first_byte_alias);
+    c_vmset : cover (finished && operation == 7 && first_byte_alias && vd == 0);
     c_vmnot : cover (finished && body && operation == 5 && vs1 == vs2);
     c_restart : cover (finished && body && vstart > 0);
     c_partial_beat : cover (finished && body && vl > 64 && vl < 128);

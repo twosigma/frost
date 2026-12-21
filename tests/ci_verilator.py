@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Any
 
 from ci_formal import parallel_plan_seconds
-from vector_string_shards import STRING_CI_GROUPS, STRING_CI_NAMES
+from real_program_limits import REAL_PROGRAM_PARALLEL_FACTOR
+from vector_string_shards import STRING_CI_GROUPS, STRING_CI_NAMES, STRING_WORKERS
 
 REAL_PROGRAM_BUDGET_FILE = (
     Path(__file__).with_name("fixtures") / "ci_real_program_budgets.json"
@@ -34,11 +35,8 @@ ARTIFACT_ORDER_FILE = Path(__file__).with_name("fixtures") / "ci_cocotb_artifact
 HOSTED_SECONDS_FILE = (
     Path(__file__).with_name("fixtures") / "ci_hosted_job_seconds.json"
 )
-# Empirical 4-vCPU parallel contention factors from 4-CPU container runs:
-# - Pure cocotb simulation measured 0.86x (zero contention); keep 1.15x margin.
-# - Unit shards compile distinct Verilator models on -j1 vs -j4 (measured 1.95x
-#   average, 2.08x max across 4 workers on coherence_full_line* benches).
-REAL_PROGRAM_PARALLEL_FACTOR = Decimal("1.15")
+# Unit shards compile distinct Verilator models on -j1 vs -j4 (measured 1.95x
+# average, 2.08x max across 4 workers on coherence_full_line* benches).
 UNIT_PARALLEL_FACTOR = Decimal("2.08")
 # Cap unit shards at 3 workers and 11.5 GB concurrent recorded peaks on 16 GB
 # hosted runners: keeps peak RAM under ~13 GB with headroom for host OS, Docker
@@ -47,17 +45,37 @@ UNIT_WORKERS = 3
 UNIT_MEMORY_BUDGET_BYTES = 11_500_000_000
 TOGGLE_JOB_CEILING_MINUTES = 360
 
-# These registry entries run through the CLI on the BRAM axis. Each long
-# stale-line variant gets its own shard.
+# Each CLI shard runs its cases serially. Keep the original eight rows first
+# and schedule new rows by decreasing estimated wall time.
 EXTENDED_COCOTB_SHARDS = {
-    "stale-misses8": ("coherence_stale_line_misses8",),
-    "stale-stages": ("coherence_stale_line_stages",),
-    "stale-prefetch": ("coherence_stale_line_prefetch",),
-    "full-line-on": ("coherence_full_line_perf_on",),
-    "full-line-off": ("coherence_full_line_perf_off",),
-    "fence": ("fence_speed_slow", "fence_speed_fast"),
-    "l2-slots": ("l2_slots_8x2", "l2_slots_16x4"),
-    "alias-core-reset": ("memory_late_alias_core_reset",),
+    "stale-misses8": (60, ("coherence_stale_line_misses8",)),
+    "stale-stages": (60, ("coherence_stale_line_stages",)),
+    "stale-prefetch": (60, ("coherence_stale_line_prefetch",)),
+    "full-line-on": (60, ("coherence_full_line_perf_on",)),
+    "full-line-off": (60, ("coherence_full_line_perf_off",)),
+    "fence": (60, ("fence_speed_slow", "fence_speed_fast")),
+    "l2-slots": (60, ("l2_slots_8x2", "l2_slots_16x4")),
+    "alias-core-reset": (60, ("memory_late_alias_core_reset",)),
+    "vec-bringup-short-v128": (165, ("vec_smoke_v128", "vec_zvbb_v128")),
+    "x3-vm-ddr": (120, ("rv64ssvnapot_ddr", "vm_retry_test")),
+    "vec-store-retry-cluster": (
+        90,
+        ("coherence_cluster_vector_retry", "coherence_cluster_vector_retry_link1"),
+    ),
+    "cpu-pmap": (75, ("cpu_top_pmap_32", "cpu_top_pmap_55", "cpu_top_pmap_56")),
+    "soc-clock-and-timer": (
+        60,
+        (
+            "soc_async_reset",
+            "soc_axil_async_1300",
+            "soc_axil_async_3000",
+            "hello_world_period",
+        ),
+    ),
+    "cpu-directed": (
+        45,
+        ("compressed", "directed_atomics", "tomasulo_wrapper_sc_checker"),
+    ),
 }
 
 
@@ -90,7 +108,7 @@ FETCH_BRAM = {
 
 
 # Keep the ordinary aperture rows in coverage-artifact index order. The manual
-# sweep appends disjoint program rows with no coverage collection.
+# sweep appends disjoint rows with no coverage collection.
 PA_BOUNDARY_PROGRAMS: tuple[tuple[str, str, list[int]], ...] = (
     ("Bare access", "pa_width_test pma_fault_test", [1]),
     ("Translation and fetch", "pa_vm_fetch_test vm_test itlb_test", []),
@@ -106,16 +124,27 @@ PA_BOUNDARY_UNITS: tuple[tuple[int, str, list[int]], ...] = (
     ),
     (
         64,
-        "line_port_axi_bridge_wide frost_cache_wide_addr dma_test_engine_wide_64g",
+        "line_port_axi_bridge_wide frost_cache_wide_addr dma_test_engine_wide_64g "
+        "dma_test_engine_wide",
         [],
     ),
     (128, "line_port_axi_bridge_128g dma_test_engine_wide_128g", []),
 )
-PA_SWEEP_PROGRAMS = (
-    # Pair each longer CPU or fetch check with an address-port check. Both
-    # shards at a given capacity can use the same sparse DDR model.
-    ("Bare access and DMA", ("pa_width_test", "pa_dma_test")),
-    ("Translated fetch and NIC", ("pa_vm_fetch_test", "pa_nic_mmio_test")),
+# Append new pairs after all earlier capacities to preserve indices and seeds.
+# All three program shards at a capacity use the same sparse DDR model.
+PA_SWEEP_GROUPS = (
+    (
+        ("Bare access and DMA", 45, ("pa_width_test", "pa_dma_test")),
+        ("Translated fetch and NIC", 45, ("pa_vm_fetch_test", "pa_nic_mmio_test")),
+    ),
+    (
+        (
+            "Fault, translation and packet",
+            90,
+            ("pma_fault_test", "vm_test", "pa_nic_packet_test"),
+        ),
+        ("Unit boundaries", 30, ("dma_test_engine_wide",)),
+    ),
 )
 
 
@@ -151,13 +180,14 @@ def aperture_matrix(*, sweep: bool = False) -> dict[str, list[dict[str, Any]]]:
                 "shard": {
                     "name": name,
                     "coverage": [],
-                    "timeout_minutes": 45,
+                    "timeout_minutes": minutes,
                     "workers": 1,
                 },
-                "tests": [f"{program}_{capacity}g" for program in programs],
+                "tests": [f"{key}_{capacity}g" for key in keys],
             }
+            for group in PA_SWEEP_GROUPS
             for capacity in (2, 4, 8, 16, 32)
-            for name, programs in PA_SWEEP_PROGRAMS
+            for name, minutes, keys in group
         ]
         if sweep
         else []
@@ -665,7 +695,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "mem_config": "bram",
                 "shard": {
                     "name": f"Real Programs ({name})",
-                    "workers": 1,
+                    "workers": STRING_WORKERS,
                     "timeout_minutes": 300,
                     "coverage": [],
                     "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
@@ -1072,12 +1102,20 @@ def job_matrix(*, coverage_only: bool) -> dict[str, list[dict[str, Any]]]:
     return {"include": rows}
 
 
-def extended_job_matrix() -> dict[str, list[dict[str, str]]]:
+def extended_job_matrix() -> dict[str, list[dict[str, Any]]]:
     """Return the disjoint shards for a manual extended Cocotb run."""
     return {
         "include": [
-            {"shard": shard, "mem_config": "bram", "cases": " ".join(cases)}
-            for shard, cases in EXTENDED_COCOTB_SHARDS.items()
+            {
+                "shard": shard,
+                "mem_config": "ddr" if shard == "x3-vm-ddr" else "bram",
+                "cases": " ".join(cases),
+                "timeout_minutes": minutes,
+                "submodules": "sw/apps/riscv_tests/riscv-tests"
+                if "rv64ssvnapot_ddr" in cases
+                else "",
+            }
+            for shard, (minutes, cases) in EXTENDED_COCOTB_SHARDS.items()
         ]
     }
 

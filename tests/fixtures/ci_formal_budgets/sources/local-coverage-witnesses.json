@@ -1,0 +1,5 @@
+{
+  "local-coverage-witnesses": {
+    "description": "Each selected node ran alone in a fresh frost container (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78). Seconds include the full pytest -q -m formal -rA invocation measured by a monotonic timer inside the container, rounded up to milliseconds. Peaks are cgroup v2 memory.peak bytes after pytest exited."
+  }
+}

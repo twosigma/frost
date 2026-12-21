@@ -97,6 +97,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("sdp_dist_ram", "ram_odd_cover"): 60,
     ("sdp_dist_ram", "ram_xlen_prove"): 60,
     ("sdp_dist_ram", "ram_xlen_cover"): 60,
+    ("stimecmp_irq_window", "prove"): 60,
+    ("stimecmp_irq_window", "cover"): 60,
     ("wfi_commit_guard", "armed_prove"): 120,
     ("wfi_commit_guard", "armed_cover"): 300,
     ("wfi_commit_guard", "step_issue_prove"): 120,
@@ -1084,11 +1086,15 @@ LOCAL_FORMAL_TARGETS.extend(
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
     FormalTarget(
+        "coherence_l1d_local_overlap.sby",
+        "L1D write completion and owner handoff with arbitrary update readiness",
+        tasks=("prove", "cover", "prove_four_way", "cover_four_way"),
+    ),
+    FormalTarget(
         "coherence_l1d_overlap.sby",
         "Masked L1D write retirement, set exclusion and independent lookup dispatch",
-        tasks=("overlap_array_prove", "overlap_l1d_prove"),
+        tasks=("overlap_array_prove", "overlap_l1d_prove", "overlap_array_cover"),
         local_tasks=(
-            "overlap_array_cover",
             "overlap_bytes_bmc",
             "overlap_l1d_cover",
             "overlap_trace_bmc",
@@ -3015,6 +3021,11 @@ FORMAL_TARGETS = [
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
+        "vec_dot_lane.sby",
+        "Packed byte dot products, word accumulation and valid alignment for all four signedness pairs",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "vec_lmul_legality_equiv.sby",
         "Vector arithmetic legality, including FP, cryptographic element groups and "
         "packed dot bounds at each vector length, matches the reference for every "
@@ -3031,7 +3042,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_int_exec_mask.sby",
         "VLEN-128 packed mask logic matches RVV bit truth tables with prestart and "
-        "tail preservation, every source/destination overlap, and bounded completion",
+        "tail preservation, independent read copies for equal sources, every "
+        "source/destination overlap, and bounded completion",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
@@ -3225,8 +3237,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_vrf_read_arbiter.sby",
-        "Shared VRF read ownership with cycle-exact retention equivalence and retired-store priority; "
-        "watched-byte capture against the production VRF at every supported vector length",
+        "Shared VRF read ownership, retention equivalence, retired-store priority, equal-address "
+        "reads across all five ports and watched-byte capture at every supported vector length",
         tasks=(
             "port4_control_prove",
             "port4_bmc_v128",
@@ -3287,7 +3299,13 @@ FORMAL_TARGETS = [
         "Trap-unit exceptions, interrupt withdrawal, priority, vectored offsets, "
         "debug GO, CSR entry enables in every state, and the trap value with its "
         "pointer-masking transform after the register",
-        tasks=("bmc", "cover", "prove"),
+        tasks=("bmc", "cover", "cover_d20", "prove"),
+    ),
+    FormalTarget(
+        "stimecmp_irq_window.sby",
+        "Committed stimecmp writes refresh STIP and M/S interrupt priority "
+        "before the first permitted take",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "csr_file.sby",
@@ -3314,6 +3332,11 @@ FORMAL_TARGETS = [
         "Registered DTLB entry validity, permissions and whole-leaf PMA verdicts "
         "against the data lookup for an arbitrary access on two DDR maps",
         tasks=("prove", "cover", "prove_256m", "cover_256m"),
+    ),
+    FormalTarget(
+        "l2tlb_scan.sby",
+        "ASID scan progression and overlap at 512 sets with eight-set witnesses",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "l2tlb.sby",
@@ -3360,6 +3383,11 @@ FORMAL_TARGETS = [
             "bmc_external",
             "cover_external",
         ),
+    ),
+    FormalTarget(
+        "rob_wrap.sby",
+        "Early recovery at tag 31 or 0 with two-wide retirement of reused tags",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "reorder_buffer.sby",
@@ -4427,6 +4455,16 @@ LOCAL_FORMAL_TARGETS.extend(
             tasks=("fv118_free_cover",),
         ),
         FormalTarget(
+            "vec_dot_exec.sby",
+            "VLEN 256 packed dot execution with restart, masking and register group crossing",
+            tasks=("bmc", "cover"),
+        ),
+        FormalTarget(
+            "nic_dma_hold.sby",
+            "Late DMA cover queries after a full peer hold with free traffic",
+            tasks=("hold_cover",),
+        ),
+        FormalTarget(
             "diagnostics/nic_dma_equal_free.sby",
             "Equal-address DMA witnesses with the standalone safety inputs",
             tasks=("equal_free_cover",),
@@ -4506,6 +4544,8 @@ LOCAL_FORMAL_TARGETS.extend(
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("cover_d20", "Reach the trap scenarios within the 20-frame safety bound"),
+    ("hold_cover", "Reach DMA peer backpressure after a 64-cycle conflict"),
     ("fv118_free_cover", "Reach VMT reuse and release without the directed schedule"),
     (
         "equal_free_cover",
@@ -5694,7 +5734,7 @@ SBY_TASKS = [
     ("install_bmc", "Returned and installed bytes for load, LR, AMO and SC witnesses."),
     (
         "owned_prove",
-        "Unbounded read, local and owed-twin ownership on the combined grant model.",
+        "Prove read, local and owed-twin ownership through write retirement.",
     ),
     (
         "snapshot_prove",
@@ -5702,7 +5742,10 @@ SBY_TASKS = [
     ),
     ("match_prove", "Registered read/store matches remain exact outside reset."),
     ("array_prove", "Array and controller phases remain consistent for line grants."),
-    ("records_prove", "Store records and twin pairs preserve endpoint ownership."),
+    (
+        "records_prove",
+        "Store records and twin pairs preserve ownership through overlapped read handoffs.",
+    ),
     (
         "match_prove_32",
         "Registered read/store matches remain exact with 32-byte home lines.",
@@ -7717,14 +7760,23 @@ SBY_TASKS = [
     ("vscalar_younger_cover", "Younger vector LQ/SQ and VMT boundary reachability."),
     (
         "port4_control_prove",
-        "Shared VRF read grant, unrestricted recurrence equivalence and synchronous capture control_prove.",
+        "Shared VRF grants, unrestricted recurrence equivalence and all ten equal-address read pairs.",
     ),
     ("port4_bmc_v128", "Shared VRF read grant and synchronous capture bmc_v128."),
-    ("port4_cover_v128", "Shared VRF read grant and synchronous capture cover_v128."),
+    (
+        "port4_cover_v128",
+        "VRF grants and capture at VLEN 128, plus unwritten read aliases.",
+    ),
     ("port4_bmc_v256", "Shared VRF read grant and synchronous capture bmc_v256."),
-    ("port4_cover_v256", "Shared VRF read grant and synchronous capture cover_v256."),
+    (
+        "port4_cover_v256",
+        "VRF grants and capture at VLEN 256, plus unwritten read aliases.",
+    ),
     ("port4_bmc_v512", "Shared VRF read grant and synchronous capture bmc_v512."),
-    ("port4_cover_v512", "Shared VRF read grant and synchronous capture cover_v512."),
+    (
+        "port4_cover_v512",
+        "VRF grants and capture at VLEN 512, plus unwritten read aliases.",
+    ),
     ("bounds_prove_v128", "Ordinary-span bounds prove at VLEN 128."),
     ("bounds_cover_v128", "Ordinary-span bounds cover at VLEN 128."),
     ("bounds_prove_v256", "Ordinary-span bounds prove at VLEN 256."),
@@ -9244,8 +9296,12 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
+    ("nic_dma_hold", "hold_cover"): 75,
     ("coherence_l1d_progress", "progress_cover"): 112,
     ("coherence_l1d_arbitration", "cover"): 158,
+    # Query the handoffs at frame 20 with all transitions from reset.
+    ("coherence_l1d_local_overlap", "cover"): 20,
+    ("coherence_l1d_local_overlap", "cover_four_way"): 20,
     ("coherent_hart_cache_publication", "cover"): 199,
     ("coherence_sc_wa_overlap", "cover"): 70,
     # Preserve every transition from reset and query the final cover frame.
@@ -9855,7 +9911,13 @@ def engine_checking_gaps(
                 if (
                     kind == "smtbmc"
                     and cfg.options.get("mode") == "prove"
-                    and arguments in (["-t", "0:3:3"], ["-t", "0:5:5"])
+                    and arguments
+                    in (
+                        ["-t", "0:5:5"],
+                        ["--noincr", "-t", "0:3:3"],
+                        ["--noincr", "-t", "0:5:5"],
+                        ["--noincr", "-t", "0:8:8"],
+                    )
                 ):
                     # Batch every base frame, with zero skipped frames. SBY's
                     # later -t supplies the depth and preserves this batch size.
@@ -10042,6 +10104,9 @@ def test_engine_guard_rejects_checking_shortcuts(layout: str) -> None:
             ("smtbmc boolector -- -t 1:3:3", "prove", "-t"),
             ("smtbmc boolector -- -t 0:3:2", "prove", "-t"),
             ("smtbmc boolector -- -t 0:3:3", "cover", "-t"),
+            ("smtbmc boolector -- --noincr -t 1:8:8", "prove", "-t"),
+            ("smtbmc boolector -- --noincr -t 0:8:7", "prove", "-t"),
+            ("smtbmc boolector -- --noincr -t 0:8:8", "cover", "-t"),
         ]
     )
     texts = {
@@ -10102,26 +10167,31 @@ def test_engine_guard_allows_complete_checking_options() -> None:
 
 
 @pytest.mark.parametrize(
-    "frames,bad_frame",
-    [(frames, bad) for frames in (3, 5) for bad in (None, *range(frames + 1))],
+    "noincr,frames,bad_frame",
+    [
+        (noincr, frames, bad)
+        for noincr, frames in ((False, 5), (True, 3), (True, 5), (True, 8))
+        for bad in (None, *range(frames + 1))
+    ],
 )
 def test_smtbmc_complete_batch_checks_every_base_frame(
-    tmp_path: Path, frames: int, bad_frame: int | None
+    tmp_path: Path, noincr: bool, frames: int, bad_frame: int | None
 ) -> None:
     """Keep every base check and require induction beyond the reset window."""
     if shutil.which("sby") is None or shutil.which("boolector") is None:
         pytest.skip("SymbiYosys and Boolector are required")
-    prop = "counter <= 3'd7" if bad_frame is None else f"counter != 3'd{bad_frame}"
+    flags = "--noincr " if noincr else ""
+    prop = "counter <= 4'd15" if bad_frame is None else f"counter != 4'd{bad_frame}"
     (tmp_path / "top.sv").write_text(
         "module top(input logic i_clk);\n"
-        "logic [2:0] counter = 0;\n"
-        "always_ff @(posedge i_clk) counter <= counter + 3'd1;\n"
+        "logic [3:0] counter = 0;\n"
+        "always_ff @(posedge i_clk) counter <= counter + 4'd1;\n"
         f"always_comb assert ({prop});\n"
         "endmodule\n"
     )
     (tmp_path / "batch.sby").write_text(
         f"[options]\nmode prove\ndepth {frames}\ntimeout 30\n"
-        f"[engines]\nsmtbmc boolector -- -t 0:{frames}:{frames}\n"
+        f"[engines]\nsmtbmc boolector -- {flags}-t 0:{frames}:{frames}\n"
         "[script]\nread -formal -sv top.sv\nprep -top top\n"
         "[files]\ntop.sv\n"
     )
@@ -10978,6 +11048,92 @@ def test_local_safety_companions() -> None:
             assert witness.options["vcd_sim"] == "on"
 
 
+def test_dma_hold_diagnostic() -> None:
+    """Only the goal, query window and replay lowering differ from the free model."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    safety = sby_config.source(directory / "standalone/nic_dma_equal.sby").task(
+        "equal_bmc"
+    )
+    witness = sby_config.source(directory / "nic_dma_hold.sby").task("hold_cover")
+    assert {t.name: t.tasks for t in LOCAL_FORMAL_TARGETS}["nic_dma_hold"] == (
+        "hold_cover",
+    )
+    assert witness.files == {
+        **safety.files,
+        "nic_dma_hold_formal.sv": "nic_dma_hold_formal.sv",
+    }
+    assert witness.options["depth"] == safety.options["depth"] == "96"
+    assert witness.options["mode"] == "cover"
+    assert witness.options["skip"] == "75"
+    expected = safety.commands(directory)
+    expected[0].append("nic_dma_hold_formal.sv")
+    index = expected.index(["prep", "-top", "nic_dma_front_formal", "-flatten"]) + 1
+    expected[index:index] = [["memory_map", "-keepdc"], ["opt", "-fast", "-keepdc"]]
+    assert expected[-1] == [
+        "select",
+        "-assert-count",
+        "9",
+        "t:$check",
+        "r:FLAVOR=cover",
+        "%i",
+    ]
+    expected[-1][2] = "11"
+    expected.extend(
+        [
+            [
+                "chformal",
+                "-cover",
+                "-remove",
+                "t:$check",
+                "r:FLAVOR=cover",
+                "%i",
+                "c:*c_peer_blocked",
+                "%d",
+            ],
+            ["select", "-assert-count", "2", "t:$check", "r:FLAVOR=cover", "%i"],
+        ]
+    )
+    assert witness.commands(directory) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "check", "witness", "depth"),
+    [
+        ("trap_unit", "bmc", "cover_d20", 20),
+        ("dmmu_bypass", "bmc", "cover", 8),
+        ("rob_wrap", "bmc", "cover", 34),
+        ("vec_dot_lane", "prove", "cover", 10),
+        ("vec_dot_exec", "bmc", "cover", 25),
+    ],
+)
+def test_formal_witness_bound(name: str, check: str, witness: str, depth: int) -> None:
+    """Keep each witness on the safety model and inside its checked horizon."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / f"{name}.sby")
+    safety, reach = source.task(check), source.task(witness)
+    assert safety.options["mode"] == check
+    assert reach.options["mode"] == "cover"
+    assert safety.options["depth"] == reach.options["depth"] == str(depth)
+    assert "skip" not in safety.options and "skip" not in reach.options
+    assert safety.files == reach.files
+    assert safety.commands(directory) == reach.commands(directory)
+
+
+def test_scan_witness_geometry() -> None:
+    """Only the number of sets changes for the shorter ASID scan witness."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / "l2tlb_scan.sby")
+    proof, reach = source.task("prove"), source.task("cover")
+    assert proof.files == reach.files
+    assert proof.options["mode"] == "prove" and reach.options["mode"] == "cover"
+    assert reach.options["depth"] == "14" and "skip" not in reach.options
+    expected = proof.commands(directory)
+    read = expected[0]
+    assert {"-GSETS=512", "-GWAYS=4", "-GSP_ENTRIES=32"} <= set(read)
+    read[read.index("-GSETS=512")] = "-GSETS=8"
+    assert reach.commands(directory) == expected
+
+
 def test_recovery_diagnostic_pairs() -> None:
     """A hit must exercise the same checks and premises within the safety bound."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR / "diagnostics"
@@ -11128,18 +11284,17 @@ def test_local_diagnostics_require_explicit_target(
 
 
 def test_overlap_task_selection(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run only safety proofs by default and keep all six explicit tasks."""
+    """Include four-way array reachability and keep the trace tasks local."""
     name = "coherence_l1d_overlap"
-    proofs = ("overlap_array_prove", "overlap_l1d_prove")
+    ci = ("overlap_array_prove", "overlap_l1d_prove", "overlap_array_cover")
     local = (
-        "overlap_array_cover",
         "overlap_bytes_bmc",
         "overlap_l1d_cover",
         "overlap_trace_bmc",
     )
     target = next(t for t in FORMAL_TARGETS if t.name == name)
-    assert target.tasks == proofs and target.local_tasks == local
-    assert [t.tasks for t in all_formal_targets() if t.name == name] == [proofs + local]
+    assert target.tasks == ci and target.local_tasks == local
+    assert [t.tasks for t in all_formal_targets() if t.name == name] == [ci + local]
 
     def unexpected_tool(*args: Any, **kwargs: Any) -> None:
         pytest.fail("Local overlap checks require an explicit target")
@@ -11247,7 +11402,21 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
-        "coherence_l1d_overlap": ["overlap_array_prove", "overlap_l1d_prove"],
+        "coherence_l1d_local_overlap": [
+            "prove",
+            "cover",
+            "prove_four_way",
+            "cover_four_way",
+        ],
+        "coherence_l1d_overlap": [
+            "overlap_array_prove",
+            "overlap_l1d_prove",
+            "overlap_array_cover",
+        ],
+        "rob_wrap": ["bmc", "cover"],
+        "vec_dot_lane": ["prove", "cover"],
+        "l2tlb_scan": ["prove", "cover"],
+        "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
         "lq_units": ["prove", "cover", "load_lanes_cover"],
         "load_queue": [
             "bmc_core_config_amo",
@@ -11377,6 +11546,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ]
         + ["sc_wa_general_bmc", "sc_wa_general_cover"],
         "imsic_priority": ["prove", "cover"],
+        "stimecmp_irq_window": ["prove", "cover"],
         "imsic": [
             "bmc_ids2047",
             "prove_ids2047_prio_oh",
@@ -11643,8 +11813,14 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for node in selected_by_shard["Load queue"]
         ), task
     for target_name, owner in (
+        ("coherence_l1d_local_overlap", "Coherence L1D stream proofs"),
         ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
+        ("rob_wrap", "Tomasulo and ROB 2"),
+        ("vec_dot_lane", "Vector 1d"),
+        ("l2tlb_scan", "Memory management and interrupts"),
+        ("trap_unit", "Other tasks"),
         ("lq_state_pins", "Load queue"),
+        ("stimecmp_irq_window", "Memory management and interrupts"),
         ("if_direction_payload", "Other tasks"),
     ):
         for name in required[target_name]:
@@ -20706,13 +20882,15 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         return result
 
     records_define = " -D GRANT_LINE_RECORDS_PROOF"
-    remove_outputs = "delete -output w:*"
+    owned_define = " -D GRANT_LINE_OWNED_PROOF"
+    pruned = {"records_prove", "owned_prove", "owned_prove_32", "snapshot_prove_32"}
+    pruning = ["delete -output w:*", "setattr -unset keep", "opt_clean -purge"]
 
     def model(lines: list[str]) -> list[str]:
         return [
-            line.replace(records_define, "")
+            line.replace(records_define, "").replace(owned_define, "")
             for line in lines
-            if not assertion_command(line) and line != remove_outputs
+            if not assertion_command(line)
         ]
 
     reference = model(configs["prove" + suffix]["[script]"])
@@ -20732,16 +20910,26 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         assert not any(line.startswith("cutpoint ") for line in script), task
         l1d_read = next(line for line in script if line.endswith("coherence_l1d.sv"))
         assert "-D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF" in l1d_read
-        assert (records_define in l1d_read) == (task == "records_prove")
+        assert (records_define in l1d_read) == (
+            task in {"records_prove", "owned_prove"}
+        )
+        assert (owned_define in l1d_read) == (task == "owned_prove" + suffix)
         assert all("COVER" not in line for line in script if line.startswith("read"))
         if task in proofs:
-            # One model with every input free. The records define adds only
-            # the read-acquisition assertions. Unused outputs can be pruned.
-            assert model(script) == reference, task
+            # The task-local defines add assertions to the common model.
+            # Pruning may start only after selection, before mapping memories.
+            expected_model = reference.copy()
+            if task in pruned:
+                index = expected_model.index("memory_map -keepdc")
+                expected_model[index:index] = pruning
+                assert script.index(pruning[0]) > max(
+                    i for i, line in enumerate(script) if assertion_command(line)
+                )
+            assert model(script) == expected_model, task
             edits = [
                 line for line in script if line.startswith(("connect ", "delete "))
             ]
-            assert edits == ([remove_outputs] if task == "records_prove" else [])
+            assert edits == ([pruning[0]] if task in pruned else [])
         else:
             # A cover narrows only its witness search: it removes the
             # assertions and ties public inputs to constants.
@@ -20763,7 +20951,7 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         if token.startswith("c:")
     }
     stages = {
-        "owned_prove": ("8", 56, []),
+        "owned_prove": ("8", 58 if suffix else 91, []),
         "match_prove": ("2", 1, []),
         "snapshot_prove": (
             "5",
@@ -20774,7 +20962,7 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
     }
     if not suffix:
         stages["array_prove"] = ("5", 14, ["owned", "match"])
-        stages["records_prove"] = ("3", 45, ["owned", "match", "array"])
+        stages["records_prove"] = ("3", 46, ["owned", "match", "array"])
     array_facts = {
         "c:p_snap_active_sticky",
         "c:p_snap_ep_meta_3",
@@ -20830,7 +21018,9 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         options = dict(line.split(maxsplit=1) for line in config["[options]"])
         assert options["mode"] == "prove" and options["depth"] == depth
         engine = "smtbmc boolector"
-        if task in ("snapshot_prove" + suffix, "array_prove", "records_prove"):
+        if task in pruned:
+            engine += f" -- --noincr -t 0:{depth}:{depth}"
+        elif task in ("snapshot_prove", "array_prove"):
             engine += f" -- -t 0:{depth}:{depth}"
         assert config["[engines]"] == [engine]
         assert f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in script
@@ -20843,9 +21033,8 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
             for line in assumed
         )
         if assumed_stages:
-            # The first stage's facts are the scalar ownership facts plus the
-            # twin facts, whose names fall under c:p_owned_*. Active-state
-            # stickiness is proved with the array facts instead.
+            # Downstream tasks use only the original ownership facts.
+            # All helpers for grant retirement stay local to the first stage.
             assert set(assumed[0].split()[2:]) == owned_kept - {
                 "c:p_snap_active_sticky"
             }
@@ -20855,7 +21044,7 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
             assert set(assumed[2].split()[2:]) == array_facts
         if "records" in assumed_stages:
             assert set(assumed[3].split()[2:]) == records_facts
-        if task in ("array_prove", "records_prove"):
+        if task in ("owned_prove" + suffix, "array_prove", "records_prove"):
             kept = {
                 token
                 for line in script
@@ -20863,11 +21052,41 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
                 for token in line.split()
                 if token.startswith("c:")
             }
-            expected = owned_kept | {"c:p_snap_line_read_match"} | array_facts
+            if task == "owned_prove_32":
+                expected = (owned_kept - {"c:p_snap_active_sticky"}) | {
+                    "c:*p_gl_single_*"
+                }
+            elif task == "owned_prove":
+                expected = owned_kept | {
+                    "c:*p_gl_pair_*",
+                    "c:p_gl_amo_latched_kind",
+                    "c:p_gl_read_acquire_atomic_kind",
+                    *(f"c:p_snap_store_distinct_{n}" for n in (0, 1, 2, 3, 4, 5, 7)),
+                    *(f"c:p_snap_local_cons_{n}" for n in range(3)),
+                    "c:p_snap_ep_meta_0",
+                    "c:p_snap_ep_meta_3",
+                    "c:p_gl_freeze_op",
+                    "c:p_snap_line_look",
+                    "c:p_snap_line_look_twin",
+                    "c:p_snap_line_lower",
+                    "c:p_snap_line_twin",
+                    *(f"c:p_snap_store_buf_{n}" for n in (0, 1, 2, 4)),
+                    "c:p_snap_line_class",
+                    "c:p_snap_line_cache",
+                    "c:p_snap_line_last_scalar",
+                    "c:p_snap_line_twin_pending",
+                    "c:p_snap_line_acquire_zero",
+                    "c:p_snap_line_acquire_pair",
+                    "c:p_snap_line_upper",
+                    "c:p_snap_line_shape",
+                }
+            else:
+                expected = owned_kept | {"c:p_snap_line_read_match"} | array_facts
             if task == "records_prove":
                 expected |= records_facts | {
                     "c:p_gl_amo_latched_kind",
                     "c:p_gl_read_acquire_atomic_kind",
+                    "c:p_gl_next_read_clear",
                 }
             assert kept == expected
         if "snapshot" in assumed_stages:
@@ -22745,6 +22964,76 @@ def test_local_sector_lemma_models_match() -> None:
                 validate(*altered)
 
 
+@pytest.mark.parametrize("geometry,suffix", [("multi", ""), ("ways", "_four_way")])
+def test_coherence_l1d_local_overlap_models(geometry: str, suffix: str) -> None:
+    """Keep completion connected and witness the same model that proves retirement."""
+    owned = l1d_task_config(f"coh_l1d_local_{geometry}_owned_prove")
+    target = "coherence_l1d_local_overlap"
+    proof = formal_task_config(target, f"prove{suffix}")
+    cover = formal_task_config(target, f"cover{suffix}")
+    assert (
+        proof["[files]"]
+        == cover["[files]"]
+        == [
+            *owned["[files]"],
+            "coherence_l1d_boundary.svh",
+        ]
+    )
+    cut = (
+        "cutpoint w:array_valid w:array_hit w:array_state w:array_addr "
+        "w:array_data w:array_way w:array_available w:update_ready"
+    )
+    for task in (owned, proof, cover):
+        assert [line for line in task["[script]"] if line.startswith("cutpoint ")] == [
+            cut
+        ]
+
+    # The proof inherits the control parameters, endpoint phases and interface
+    # contracts. Only the covers may schedule traffic on the public ports.
+    def elaboration(script: list[str]) -> list[str]:
+        return [
+            line
+            for line in script
+            if line.startswith(("read ", "chparam ", "hierarchy ", "prep "))
+        ]
+
+    model = elaboration(owned["[script]"])
+    params = [line for line in model if line.startswith("chparam ")]
+    settings = " ".join(
+        line.removeprefix("chparam ").removesuffix(" coherence_l1d") for line in params
+    )
+    expected = [
+        line.replace(
+            "-D WRITE_OVERLAP_PROOF ", "-D WRITE_OVERLAP_PROOF -D L1D_BOUNDARY_WITNESS "
+        )
+        for line in model
+        if line not in params
+    ]
+    expected.insert(
+        expected.index("hierarchy -top coherence_l1d"),
+        f"chparam {settings} -set WRITE_OVERLAP 1 coherence_l1d",
+    )
+    assert elaboration(proof["[script]"]) == expected
+    script = cover["[script]"]
+    schedule = " -D L1D_RETIRE_COVER"
+    assert sum(line.count(schedule) for line in script) == 1
+    assert [
+        line for line in proof["[script]"] if line != "chformal -cover -remove"
+    ] == [line.replace(schedule, "") for line in script]
+    assert [
+        line for line in script if line.startswith(("connect ", "delete -input "))
+    ] == [
+        "delete -input w:i_write_zero",
+        "connect -set i_write_zero 1'b0",
+    ]
+    assert [line for line in script if assertion_command(line)] == [
+        "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_retire_* c:p_owned_operation %u %d",
+        "select -assert-count 12 t:$check r:FLAVOR=assert %i",
+        "chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_retire_* %d",
+        "select -assert-count 5 t:$check r:FLAVOR=cover %i",
+    ]
+
+
 def test_stream_owned_cover_model_matches() -> None:
     """Reach both lemma cases on the eight-endpoint ownership geometry."""
     owned = l1d_task_config("coh_l1d_stream_owned_prove")
@@ -23994,6 +24283,45 @@ def _output_has_engine_pass(output: str) -> bool:
     )
 
 
+def _yosys_memid_prep_crash(
+    result: subprocess.CompletedProcess[str], workdir: Path
+) -> bool:
+    """Match only an SBY model build aborted by the RTLIL MEMID assertion."""
+    if result.returncode != 16:
+        return False
+    if result.stdout or result.stderr:
+        output = f"{result.stdout or ''}\n{result.stderr or ''}"
+    else:  # Verbose runs stream SBY output to the terminal.
+        logfile = workdir / "logfile.txt"
+        if not logfile.is_file():
+            return False
+        output = logfile.read_text(errors="replace")
+
+    # The task's own prep runs in SBY's base step, before SBY's prep step.
+    if not re.search(
+        r"(?:^|\] )(?:base|prep): ERROR: Assert `memory_strings\.count\("
+        r"it\.second->parameters\.at\(ID::MEMID\)\.decode_string\(\)\)' "
+        r"failed in (?:\S+/)?kernel/rtlil\.cc:2626\.$",
+        output,
+        re.M,
+    ):
+        return False
+    return (
+        output.lower().count("error:") == 1
+        and re.findall(r"DONE \([^)]+\)", output) == ["DONE (ERROR, rc=16)"]
+        and re.search(r"summary: engine_0 \([^)]+\) did not return a status", output)
+        is not None
+        and "summary: engine_0 did not produce any traces" in output
+        and not re.search(
+            r"\b(?:FAIL|UNKNOWN|TIMEOUT|CEX|counterexample)\b|Assert failed|failed assertion"
+            r"|engine_\d+(?:\.\w+)?: (?:starting process|Status returned by engine)",
+            output,
+            re.I,
+        )
+        and not any(workdir.glob("engine_*/trace*"))
+    )
+
+
 def check_twin_interfaces(path: Path, comparison: TwinComparison) -> None:
     """Check the register clocks, initial state and ordered ports of both cut designs."""
     if not path.is_file():
@@ -24490,41 +24818,49 @@ class FormalRunner:
                 uses_slang=any(cmd.form.id == "read_slang" for cmd in expanded),
                 source_projection=sby_config.store_completion_cone_helper(sby_path),
             )
-            cmd = [
-                "sby",
-                "-f",
-                "-d",
-                str(workdir),
-                "--yosys",
-                str(yosys_wrapper),
-                str(sby_path),
-                task,
-            ]
-            if capture_output or check_fatal_frame:
-                result = subprocess.run(
-                    cmd,
-                    capture_output=True,
+
+            def run_sby(
+                directory: Path, budget: float
+            ) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [
+                        "sby",
+                        "-f",
+                        "-d",
+                        str(directory),
+                        "--yosys",
+                        str(yosys_wrapper),
+                        str(sby_path),
+                        task,
+                    ],
+                    capture_output=capture_output or check_fatal_frame,
                     text=True,
                     cwd=sby_path.parent,
-                    timeout=timeout,
+                    timeout=budget,
                 )
-                if not capture_output:
-                    print(result.stdout or "", end="")
-                    print(result.stderr or "", end="", file=sys.stderr)
-                if check_fatal_frame and result.returncode == 0:
+
+            result = run_sby(workdir, timeout)
+            if _yosys_memid_prep_crash(result, workdir):
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    print(
+                        f"{target.name}:{task}: Yosys RTLIL MEMID assertion during "
+                        "model preparation (SBY rc=16), retrying once in a fresh directory",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    workdir = workdir.with_name(f"{workdir.name}_retry")
+                    result = run_sby(workdir, remaining)
+            if check_fatal_frame and not capture_output:
+                print(result.stdout or "", end="")
+                print(result.stderr or "", end="", file=sys.stderr)
+            if result.returncode == 0:
+                if check_fatal_frame:
                     output = (result.stdout or "") + (result.stderr or "")
                     if not fatal_frame_completed(output):
                         raise ValueError(
                             "Fatal-status BMC did not complete its frame-139 check"
                         )
-            else:
-                result = subprocess.run(
-                    cmd,
-                    cwd=sby_path.parent,
-                    timeout=timeout,
-                    text=True,
-                )
-            if result.returncode == 0:
                 self.verify_model_artifacts(
                     workdir, sby_path, target.name, task, result
                 )
@@ -24662,6 +24998,157 @@ def test_formal_results_follow_final_engine_verdict(
     assert info["status"] == expected_status
     assert info["passed"] is (expected_status == "PASS")
     assert runner.check_for_errors(result)[0] is not info["passed"]
+
+
+MEMID_ASSERTION = (
+    "ERROR: Assert `memory_strings.count(it.second->parameters.at(ID::MEMID).decode_string())' "
+    "failed in /tmp/yosys/kernel/rtlil.cc:2626."
+)
+MEMID_BASE_ERROR = f"""\
+SBY 16:53:38 [t] base: {MEMID_ASSERTION}
+SBY 16:53:38 [t] base: task failed. ERROR.
+SBY 16:53:38 [t] summary: engine_0 (abc bmc3 -c) did not return a status
+SBY 16:53:38 [t] summary: engine_0 did not produce any traces
+SBY 16:53:38 [t] DONE (ERROR, rc=16)
+"""
+
+
+def test_memid_crash_matches_sby_log(tmp_path: Path) -> None:
+    """Check the installed SBY transcript with a stub that exits before solving."""
+    yosys = tmp_path / "yosys"
+    yosys.write_text(f"#!/usr/bin/env python3\nraise SystemExit({MEMID_ASSERTION!r})\n")
+    yosys.chmod(0o755)
+    (tmp_path / "abort.sby").write_text(
+        "[options]\nmode bmc\n[engines]\nabc bmc3 -c\n[script]\nprep -top top\n"
+    )
+    result = subprocess.run(
+        ["sby", "--yosys", str(yosys), "abort.sby"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    workdir = tmp_path / "abort"
+    assert _yosys_memid_prep_crash(result, workdir), result
+    (workdir / "engine_0/trace.yw").touch()
+    assert not _yosys_memid_prep_crash(result, workdir)
+
+
+@pytest.mark.parametrize("stage,capture_output", (("base", True), ("prep", False)))
+@pytest.mark.parametrize("outcome", ("pass", "crash", "fail", "out of time"))
+def test_formal_runner_memid_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stage: str,
+    capture_output: bool,
+    outcome: str,
+) -> None:
+    """Retry once in an empty directory within the original task deadline."""
+    runner = FormalRunner()
+    target = next(t for t in FORMAL_TARGETS if t.name == "coherence_store_boundary")
+    task = "bmc_amo_same_owner"
+    timeout = formal_task_timeout_s(target.name, task)
+    elapsed = 0
+    attempts: list[Path] = []
+    verified: list[Path] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal elapsed
+        assert command[0] == "sby" and command[-1] == task
+        assert kwargs["capture_output"] is capture_output
+        assert kwargs["timeout"] == timeout - elapsed > 0
+        workdir = Path(command[command.index("-d") + 1])
+        workdir.mkdir()
+        attempts.append(workdir)
+        assert len(attempts) <= 2
+        rc, output = 16, MEMID_BASE_ERROR.replace("base:", f"{stage}:")
+        if len(attempts) == 1:
+            elapsed = timeout if outcome == "out of time" else 10
+        elif outcome == "pass":
+            rc, output = 0, "engine_0 (abc bmc3 -c) returned pass\nDONE (PASS, rc=0)"
+        elif outcome == "fail":
+            rc, output = 2, "Assert failed in top\nDONE (FAIL, rc=2)"
+        (workdir / "logfile.txt").write_text(output)
+        if capture_output:
+            return subprocess.CompletedProcess(command, rc, output, "")
+        return subprocess.CompletedProcess(command, rc)
+
+    monkeypatch.setattr(time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(
+        runner,
+        "verify_model_artifacts",
+        lambda workdir, *args: verified.append(workdir),
+    )
+    result = runner.run_formal(target, task, capture_output=capture_output)
+    retries = int(outcome != "out of time")
+    assert len(attempts) == 1 + retries
+    assert capsys.readouterr().err.count("retrying once") == retries
+    assert verified == (attempts[1:] if outcome == "pass" else [])
+    assert result.returncode == {"pass": 0, "fail": 2}.get(outcome, 16)
+    failed, errors = runner.check_for_errors(result)
+    assert failed == (outcome != "pass")
+    if capture_output and failed:
+        expected = "Assert failed" if outcome == "fail" else "MEMID"
+        assert any(expected in line for line in errors)
+
+
+@pytest.mark.parametrize(
+    "rc,output",
+    (
+        (2, "Assert failed in top\nDONE (FAIL, rc=2)"),
+        (4, "DONE (UNKNOWN, rc=4)"),
+        (8, "DONE (TIMEOUT, rc=8)"),
+        (16, "base: ERROR: syntax error\nDONE (ERROR, rc=16)"),
+        (16, "base: ERROR: Module missing not found!\nDONE (ERROR, rc=16)"),
+        (1, MEMID_BASE_ERROR),
+        (16, MEMID_BASE_ERROR.replace("2626", "2627")),
+        (16, MEMID_BASE_ERROR.replace("MEMID", "WIDTH")),
+        (16, MEMID_BASE_ERROR.replace("base:", "engine_0:")),
+        (16, MEMID_BASE_ERROR.replace("did not produce any traces", "interrupted")),
+        (16, MEMID_BASE_ERROR + "engine_0: starting process"),
+        (16, MEMID_BASE_ERROR + "DONE (TIMEOUT, rc=8)"),
+        (16, MEMID_BASE_ERROR + "engine_0: Status returned by engine: UNKNOWN"),
+        (16, MEMID_BASE_ERROR + "engine_0: Assert failed in top"),
+        (16, MEMID_BASE_ERROR + "summary: counterexample trace: engine_0/trace.vcd"),
+        (16, MEMID_BASE_ERROR + "base: ERROR: syntax error"),
+    ),
+    ids=(
+        "fail",
+        "unknown",
+        "timeout",
+        "syntax",
+        "elaboration",
+        "wrong-exit",
+        "wrong-location",
+        "wrong-parameter",
+        "wrong-stage",
+        "missing-trace-summary",
+        "engine-started",
+        "mixed-timeout",
+        "mixed-unknown",
+        "mixed-assertion",
+        "mixed-counterexample",
+        "mixed-syntax",
+    ),
+)
+def test_formal_runner_memid_no_retry(
+    monkeypatch: pytest.MonkeyPatch, rc: int, output: str
+) -> None:
+    """Solver evidence or a different diagnostic must preserve the first failure."""
+    target = next(t for t in FORMAL_TARGETS if t.name == "coherence_store_boundary")
+    calls = 0
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(command, rc, output, "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    runner = FormalRunner()
+    result = runner.run_formal(target, "bmc_amo_same_owner")
+    assert calls == 1 and result.stdout == output
+    assert runner.check_for_errors(result)[0]
 
 
 def _stage_twin(fixture: Path, name: str) -> tuple[FormalRunner, FormalTarget, Path]:
@@ -26307,7 +26794,8 @@ class TestFormalVerification:
         "DONE (PASS, rc=0)" and it exits with 0, and UNKNOWN otherwise.
         """
         try:
-            result = runner.run_formal(target, task_name, capture_output=True)
+            with capsys.disabled():
+                result = runner.run_formal(target, task_name, capture_output=True)
             has_error, error_lines = runner.check_for_errors(result)
             info = runner.parse_results(result)
 
