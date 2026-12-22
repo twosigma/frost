@@ -82,6 +82,79 @@ Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn,
 Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvl32b, Zvl64b, Zvl128b and
 Zvl256b, and omit `svpbmt`.
 
+### Cluster memory in SLR1
+
+`--memory-link-stages N` (0 to 3, default 0) puts N register stages on the
+[links around the cluster memory](../../hw/rtl/cpu_top/README.md#hart-and-cluster-memory-links).
+`--split-cluster-slr1` also moves the cluster memory to SLR1 and needs two or
+more stages:
+
+```bash
+./fpga/build/build.py vcu118 --memory-link-stages 2 --split-cluster-slr1
+```
+
+The split has been checked on netlist models only. Vivado has not yet run on
+this layout.
+
+The optimization and placement steps then apply
+`constr/vcu118_cluster_slr1.xdc` after the other constraint files. The hard
+region `pblock_cluster_slr1` in SLR1 holds the coherent home, L2, arbiters,
+prefetcher and DMA ingress. The hart, the memory fabric, the SoC and the DDR
+controller stay in SLR2. The fabric serves the hart's uncached ports, which
+have no register stages. Each link has its sending registers in the sender's
+SLR and its receiving registers in the receiver's SLR, in
+`pblock_cluster_slr1` and `pblock_links_slr2`. The vector unit keeps its own
+region, so with `--vector` SLR1 holds both the vector unit and the cluster
+memory.
+
+The optimization and placement steps stop if a link register has no region or
+was merged into a shift register, or if a link does not have registers in both
+SLRs. The line client's four links are needed only with the misaligned-access
+engine or the vector unit. The event link's valid input is tied high, so
+synthesis can remove its valid registers. In that case the steps also stop
+unless a bit of the event payload passes from its first stage in the sending
+SLR's region directly into its second stage in the receiving one. A stage of
+that payload is 45 bits, the L2's cache and write events, whichever of them
+synthesis keeps. So the steps also stop if the highest payload register is not
+a base or recognized replica at bit 44 of the last stage, or if a payload
+register has a generate scope or loop that does not match its stage and link
+kind.
+
+After placement, the build reads every net that crosses an SLR boundary and
+prints `FROST_SLR_CROSSING` lines in the log. It stops if a net of the cluster
+memory or its links does not run from a register to registers, or if a link's
+net enters anything but a register's data input. The one exception is a valid
+or credit-return bit (on links that have a return channel; `KIND 0` links do
+not), which may pass through one LUT on the receiving side that adds the reset
+or holds a waiting probe, when driven by a base or recognized `_rep` or
+`_replica` sending register and driving only the data inputs of the next
+stage's register and of its `_rep` or `_replica` copies (the suffix check
+parses at the same boundary used for grouping, so trailing `_q_reg[n]` tokens in
+a suffix are rejected). Copies of the sending register (including for accepted
+return LUTs) must take data from the same net. The build also stops unless each
+link's valid bit crosses in the link's direction from its first stage into its
+second, into that register and every copy of it. Any register whose name adds a
+suffix to a stage register's name is checked as a copy, while each stage group
+used as crossing evidence must contain a base register name or recognized `_rep`
+or `_replica` replica. Only a link's own stage registers count: not a register
+of the same name in another block, nor a `return` register on a `KIND 0` link,
+nor a register in a generate scope or loop that does not exist for that link's
+kind, credit mode and configured stage count (flattened names remain accepted),
+and two differently named registers for one stage stop the build. Where the event
+link has no base or recognized replica valid registers, a bit of its payload
+must cross in the same way instead, from its first stage into the second stage
+of the same bit. Nets that leave a reset leaf register, carry the look-ahead
+reset into reset leaf registers or come from a clock buffer are counted and do
+not stop the build. So are the vector unit's own crossings and those of logic
+outside the cluster memory and its links. The log also counts the crossing
+registers in SLR boundary sites. The check runs once, on the placed design.
+After a failure the placed checkpoint and its reports remain in `work_place_*`.
+
+The default build has direct links and keeps the cluster memory in
+`pblock_slr2`.
+
+### Clock and reset constraints
+
 The PCS/PMA IP supplies the SGMII reference clock constraint. The reset
 button and UART receive input are asynchronous inputs; the UART receiver
 uses a two-register synchronizer. MDC clocks the bidirectional MDIO

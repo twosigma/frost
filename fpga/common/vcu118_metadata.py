@@ -30,6 +30,10 @@ VCU118_VECTOR_VLENS = (128, 256, 512)
 VCU118_DEFAULT_VECTOR_VLEN = 256
 VCU118_SCALAR_CLOCK_FREQ = 200_000_000
 VCU118_VECTOR_CLOCK_FREQ = 162_500_000
+# Register stages on the cluster-memory links. The SLR1 cluster-memory floorplan
+# needs one register on each side of the SLR boundary.
+VCU118_MEMORY_LINK_STAGES = (0, 1, 2, 3)
+VCU118_SPLIT_MIN_LINK_STAGES = 2
 VCU118_NETLIST_CONFIG_NAME = "vcu118_netlist_config.json"
 VCU118_PROGRAMMED_METADATA_NAME = "programmed_bitstream.json"
 VCU118_BITSTREAM_SCHEMA = "vcu118_bitstream_v1"
@@ -123,6 +127,20 @@ def validate_vcu118_metadata(
             raise ValueError(
                 "VCU118 ddr_capacity_log2_bytes must be an integer in 30..37"
             )
+    # Records without these fields have direct links and the SLR2 floorplan.
+    stages = data.get("memory_link_stages", 0)
+    if type(stages) is not int or stages not in VCU118_MEMORY_LINK_STAGES:
+        raise ValueError(
+            f"VCU118 memory_link_stages must be in {VCU118_MEMORY_LINK_STAGES}"
+        )
+    split = data.get("split_cluster_slr1", False)
+    if not isinstance(split, bool):
+        raise ValueError("VCU118 split_cluster_slr1 must be a boolean")
+    if split and stages < VCU118_SPLIT_MIN_LINK_STAGES:
+        raise ValueError(
+            "VCU118 split_cluster_slr1 needs memory_link_stages of "
+            f"{VCU118_SPLIT_MIN_LINK_STAGES} or more"
+        )
     return dict(data)
 
 
@@ -147,6 +165,8 @@ def write_vcu118_netlist_config(
     misaligned_hw: bool,
     perf_counters: int = 0,
     ddr_capacity_log2_bytes: int | None = None,
+    memory_link_stages: int = 0,
+    split_cluster_slr1: bool = False,
 ) -> Path:
     """Persist the VCU118 synthesis settings used to qualify later stages."""
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -161,6 +181,10 @@ def write_vcu118_netlist_config(
     }
     if ddr_capacity_log2_bytes is not None:
         payload["ddr_capacity_log2_bytes"] = ddr_capacity_log2_bytes
+    if memory_link_stages:
+        payload["memory_link_stages"] = memory_link_stages
+    if split_cluster_slr1:
+        payload["split_cluster_slr1"] = True
     record = validate_vcu118_metadata(
         payload, expected_schemas=(VCU118_NETLIST_SCHEMA,)
     )
