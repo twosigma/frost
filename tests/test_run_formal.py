@@ -3341,6 +3341,21 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "lq_sq_commit_window.sby",
+        "Cached loads that probe, launch or forward around a store's registered commit "
+        "return the bytes program order gives them",
+        tasks=(
+            "bmc",
+            "bmc_warm",
+            "bmc_direct_drain",
+            "bmc_warm_direct_drain",
+            "cover",
+            "cover_warm",
+            "cover_direct_drain",
+            "cover_warm_direct_drain",
+        ),
+    ),
+    FormalTarget(
         "lq_capacity.sby",
         "Load-queue capacity flags match exact free-entry counts",
         tasks=("bmc",),
@@ -8995,6 +9010,18 @@ SBY_TASKS = [
     ("bmc_lane1_view", "Bounded equivalence with dispatch's own copy of CDB lane 1"),
     ("portable_prove", "Induction on the portable form of a pinned circuit"),
     ("portable_cover", "Witnesses on the portable form of a pinned circuit"),
+    ("bmc_warm", "Loads around a store commit after a load has warmed the L0"),
+    ("bmc_direct_drain", "Loads around a store commit without the write buffer"),
+    (
+        "bmc_warm_direct_drain",
+        "Loads around a store commit after an L0 fill, without the write buffer",
+    ),
+    ("cover_warm", "Reach the commit-cycle loads after a load has warmed the L0"),
+    ("cover_direct_drain", "Reach the commit-cycle loads without the write buffer"),
+    (
+        "cover_warm_direct_drain",
+        "Reach the commit-cycle loads after an L0 fill, without the write buffer",
+    ),
     ("prove_integrated", "Unbounded proof under the integrated interface contract"),
     (
         "prove_slot2_veto_redundant",

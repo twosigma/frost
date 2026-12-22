@@ -1116,7 +1116,9 @@ older load evicting a younger staged load, and non-head memory and CDB
 selection picking an older load at a higher physical slot than a younger
 eligible load.
 `coherent_cpu` repeats all five unbounded `coh_lq_*` prove tasks with
-`PROBE_LAUNCH=1`. `coherence_store_boundary` checks composed SQ, router, L1D,
+`PROBE_LAUNCH=1`. `lq_sq_commit_window` checks loads around a store's registered
+commit with the production SQ and write buffer and a modeled L1D.
+`coherence_store_boundary` checks composed SQ, router, L1D,
 and LQ ordering with `PROBE_LAUNCH=1` and decoupled `store_ack`
 (`bmc_load_same_probe_launch`, `bmc_probe_kept_other_flow`,
 `bmc_probe_kept_other_value`, `bmc_probe_kept_same`, and

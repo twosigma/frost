@@ -1,0 +1,74 @@
+[tasks]
+bmc bounded d17
+bmc_warm bounded warm d18
+bmc_direct_drain bounded direct d16
+bmc_warm_direct_drain bounded warm direct d18
+cover d17
+cover_warm warm d18
+cover_direct_drain direct d16
+cover_warm_direct_drain warm direct d18
+
+[options]
+bounded: mode bmc
+bounded: aigsmt boolector
+~bounded: mode cover
+d16: depth 16
+d17: depth 17
+d18: depth 18
+
+[engines]
+bounded: abc bmc3 -c
+~bounded: smtbmc boolector
+
+[script]
+read -sv riscv_pkg.sv vec_hold_rows.sv
+read -sv sdp_dist_ram.sv
+read -sv sq_forwarding_unit.sv
+read -sv store_queue.sv
+read -sv store_wbuf.sv
+read -sv mwp_dist_ram.sv
+read -sv load_unit.sv
+read -sv coherent_l0_flags.sv
+read -sv lq_l0_cache.sv
+read -sv lq_issue_selector.sv
+read -sv coherent_lq_issue_selector.sv
+read -sv coherent_lq_candidate_select.sv
+read -sv coherent_lq_address_store.sv
+read -sv -D FV041 load_queue.sv
+read -formal -sv -noautowire lq_sq_commit_window_formal.sv
+direct: chparam -set DIRECT 1 lq_sq_commit_window_formal
+warm: chparam -set WARM 1 lq_sq_commit_window_formal
+hierarchy -top lq_sq_commit_window_formal
+script free_undefined.ys
+prep -flatten -top lq_sq_commit_window_formal
+check -assert
+select -assert-count 2 t:$check r:FLAVOR=assert %i
+select -assert-count 7 t:$check r:FLAVOR=cover %i
+select -assert-none t:$assume
+select -assert-none t:$check r:FLAVOR=assume %i
+memory_map -keepdc
+opt -keepdc
+bounded: techmap
+bounded: opt -fast -keepdc
+setundef -anyseq
+opt_clean
+check -assert
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+lq_sq_commit_window_formal.sv
+free_undefined.ys
