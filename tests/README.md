@@ -7599,7 +7599,9 @@ validated structurally over a single complete `${{ ... }}` interpolation and
 permitted only in the verified seed fields of simulation steps preceded by an
 unconditional `sim-reuse` step (or `test-rvv`'s job environment). Duplicate step
 identities are refused across all steps in a job or action (including
-manual-only steps). `RUN_STATEMENTS` likewise scopes the permitted shell
+manual-only steps), and step `if:` fields validate interpolation syntax
+(refusing unclosed, nested, or mixed expression/text templates) before
+filtering manual-only steps. `RUN_STATEMENTS` likewise scopes the permitted shell
 run-variable statements to their exact `(job or action, step)`. A job reuses and
 records nothing if GitHub gave it another matrix row than the planner.
 
@@ -7698,19 +7700,42 @@ A marked push may change Markdown, text, figures and recorded data in `docs/`,
 `perf-modeling/docs/` and `perf-modeling/results/`, and the test files that
 `HOST_TESTS` in `tests/ci_landing_guard.py` lists. Only the Fast Python job runs
 those. Every other job names its own test files, and no other file names one of
-these. They import modules by name, define all their tests themselves, and use
-no mark that selects a job. A test, base class, decorator (other than `pytest.*`
-or `dataclass` on helper classes) or fixture from another module is refused, and
-`host_test` resolves imported modules, class-scoped bindings, re-exports,
-module-level mutations and side effects across all control flow (including
-aliases, `match`, and `while`), star re-exports, fixture factory calls, local
-mixin classes, indirect/conditional/nested fixture requests, and all autouse or
-requested fixtures in enclosing `conftest.py` files (including aliased `pytest`
-decorators) at the checked commit so that imported or conftest-provided fixtures
-and imported `@pytest.mark.parametrize` or `@pytest.fixture(params=)` inputs
-that can carry non-host `pytest` marks fail closed while ordinary host helper
-imports, pure data mutations, and local host-only marks remain allowed. This static check is paired with explicit test-file
-lists in the synthesis jobs and actual pytest collection checks
+these. They import modules by name, define all their tests themselves, define no
+`pytest_*` collection hooks or subclass/attribute hooks (`__init_subclass__`,
+`__class_getitem__`, `__getattr__`), and use no mark that selects a job. A test,
+base class, decorator (other than `pytest.*` excluding `hookimpl`, or
+`dataclass` on helper classes), or fixture from another module is refused. At
+the checked commit, `host_test` audits:
+
+- tracked pytest configuration files (`pytest.ini`, `.pytest.ini`,
+  `pyproject.toml`, `tox.ini`, `setup.cfg`) along ancestor directories, refusing
+  `usefixtures`, `required_plugins`, custom collection patterns, and `addopts`
+  plugin/override flags (`-p <plugin>`, `-o`, `--override-ini`, `-c`);
+- enclosing `conftest.py` files for `pytest_plugins`, dynamic escape hatches,
+  collection hooks (decorated or undecorated — permitting only locally defined
+  `pytest_configure` and `pytest_collection_modifyitems` whose bodies are
+  statically proven mark- and mutation-free), import-time side effects, and all
+  exposed fixtures (whether local, imported, aliased, factory-produced, or
+  star-imported, checking explicit `name=`, the exposed attribute name, dynamic
+  `name=`, `autouse=True`, and transitive fixture dependencies at fixed point,
+  with only unconditional, non-deleted, literal-name local fixtures allowed to
+  shadow a conftest fixture);
+- `@pytest.mark.parametrize` and `@pytest.fixture(params=)` sources under exact
+  Python class/module/builtin scope rules (resolving class-local bindings first,
+  falling back to module globals for conditional or out-of-order bindings, never
+  reading outer enclosing class scopes from nested classes, and checking real
+  bindings before `SAFE_BUILTINS`); and
+- import-time and class-body mutations/calls in the host file itself (including
+  decorator arguments, default arguments, and function-local imports) plus the
+  complete import-time transitive closure (including enclosing `__init__.py`
+  files and functions called at import time) of every repo module contributing
+  to parametrization or sibling `pytest`-importing modules, so imported or
+  mutated parameter data and fixtures carrying non-host `pytest` marks fail
+  closed while ordinary host helper imports, pure `pytest`-free data mutations,
+  aliased pure conftest fixtures, and local host-only marks remain allowed.
+
+This static check is paired with explicit test-file lists in the synthesis jobs
+and actual pytest collection checks
 (`test_host_tests_have_no_mark_of_another_job` and
 `test_synthesis_jobs_select_each_test_once`). A push without the marker adds a
 file to the list, or takes it off if another file starts to use it.

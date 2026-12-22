@@ -1288,6 +1288,24 @@ def step_identity(step: Mapping[str, Any]) -> str:
     return "<step>"
 
 
+def _is_manual_step(owner: str, step: Mapping[str, Any]) -> bool:
+    """Validate a step's `if` interpolation shape before filtering manual-only steps."""
+    if "if" not in step:
+        return False
+    text = str(step["if"])
+    if "${{" in text:
+        exprs, whole = _extract_expressions(text)
+        if not whole:
+            where = step_identity(step)
+            raise ReuseKeyError(
+                f"if field in {owner}/{where} mixes expressions and text"
+            )
+        inner = exprs[0].strip()
+    else:
+        inner = text.strip()
+    return MANUAL.fullmatch(inner) is not None
+
+
 def check_fields(owner: str, definition: Mapping[str, Any]) -> None:
     """Refuse a job, action or shared workflow where an unkeyed value has an effect."""
     outer = {name: value for name, value in definition.items() if name != "steps"}
@@ -1312,11 +1330,7 @@ def check_fields(owner: str, definition: Mapping[str, Any]) -> None:
                 or str(entry.get("value", "")).strip() != expected
             ):
                 raise ReuseKeyError(f"{owner} output {output_name} must be {expected}")
-    steps = [
-        step
-        for step in all_steps
-        if not MANUAL.fullmatch(str(step.get("if", "")).strip("${} "))
-    ]
+    steps = [step for step in all_steps if not _is_manual_step(owner, step)]
     has_reuse_step = False
     for where, part in [("", outer), *((step_identity(s), s) for s in steps)]:
         for name, text in workflow_fields(part):

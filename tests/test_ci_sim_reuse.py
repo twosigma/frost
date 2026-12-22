@@ -3405,3 +3405,65 @@ def test_failure_of_a_known_pass_is_reported() -> None:
     first, *others = action_steps("sim-record")
     assert conjuncts(first["if"]) == ["always()"]
     assert all("always()" not in step["if"] for step in others)
+
+
+@pytest.mark.parametrize(
+    "condition,accepted",
+    [
+        ("github.event_name == 'workflow_dispatch' && inputs.arch_zvk", True),
+        (
+            "${{ github.event_name == 'workflow_dispatch' && inputs.arch_zvk }}",
+            True,
+        ),
+        (
+            "${{ github.event_name == 'workflow_dispatch' && inputs.arch_zvk",
+            False,
+        ),
+        (
+            "${{ github.event_name == 'workflow_dispatch' && inputs.arch_zvk }} && true",
+            False,
+        ),
+    ],
+)
+def test_manual_step_if_validates_interpolation_before_filtering(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
+    condition: str,
+    accepted: bool,
+) -> None:
+    """Unclosed or mixed `if:` templates are refused even on manual-only steps."""
+    changed = copy.deepcopy(dict(push[0].workflow))
+    changed["jobs"]["test-verilator"]["steps"].append(
+        {"name": "Manual check", "if": condition, "run": "true"}
+    )
+    keys = reuse.KeyMaker(push[0].checkout, changed, CONTEXT, {})
+    if accepted:
+        keys.view("test-verilator")
+    else:
+        with pytest.raises(ci_reuse.ReuseKeyError):
+            keys.view("test-verilator")
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "${{ true",
+        "${{ true ${{ matrix.mem_config }} }}",
+        "true && ${{ matrix.mem_config != '' }}",
+        "${{ matrix.mem_config != '' }} && true",
+        "${{ true }} && ${{ matrix.mem_config != '' }}",
+        "${{ format('{{}}-{0}', github.run_id) != '' }}",
+    ],
+)
+def test_malformed_nested_or_mixed_if_expressions_are_refused(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]], condition: str
+) -> None:
+    """Step `if:` fields refuse unclosed, nested, mixed, or quote-hidden run values."""
+    changed = copy.deepcopy(dict(push[0].workflow))
+    seed_step = reuse.SEEDED_STEPS["test-verilator"][0]
+    for step in changed["jobs"]["test-verilator"]["steps"]:
+        if step.get("name") == seed_step:
+            step["if"] = condition
+            break
+    keys = reuse.KeyMaker(push[0].checkout, changed, CONTEXT, {})
+    with pytest.raises(ci_reuse.ReuseKeyError):
+        keys.view("test-verilator")

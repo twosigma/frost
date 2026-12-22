@@ -758,6 +758,667 @@ def test_conftest_autouse_exports_are_refused(main: Main, conftest_source: str) 
     assert main.check() == 1
 
 
+def _collect_markers(root: Path, relpath: str, marker: str) -> list[str]:
+    """Run pytest --collect-only in an isolated disposable repository."""
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join((str(root), str(root / "tests"))),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    }
+    env.pop("PYTEST_ADDOPTS", None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "--strict-markers",
+            "-m",
+            marker,
+            "--rootdir",
+            str(root),
+            "--basetemp",
+            str(root / ".test-tmp"),
+            relpath,
+        ],
+        cwd=root,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode in (0, 5), result.stdout + result.stderr
+    return [
+        line for line in result.stdout.splitlines() if line.startswith(f"{relpath}::")
+    ]
+
+
+@pytest.mark.parametrize(
+    "case_id,extra,source,baseline,expected_allow,expect_synthesis",
+    [
+        # B6.1 — Fixture availability and registered names.
+        (
+            "conditional_local_fixture",
+            {
+                "tests/conftest.py": (
+                    "import pytest\n"
+                    "@pytest.fixture(params=[pytest.param(1, marks=pytest.mark.synthesis)])\n"
+                    "def named(request):\n    return request.param\n"
+                )
+            },
+            (
+                "import sys\nimport pytest\n"
+                "if sys.platform == 'win32':\n"
+                "    @pytest.fixture\n    def named():\n        return 1\n"
+                "def test_local(named):\n    assert named == 1\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "unconditional_local_fixture_control",
+            {
+                "tests/conftest.py": (
+                    "import pytest\n"
+                    "@pytest.fixture(params=[pytest.param(1, marks=pytest.mark.synthesis)])\n"
+                    "def named(request):\n    return request.param\n"
+                )
+            },
+            (
+                "import pytest\n@pytest.fixture\ndef named():\n    return 1\n"
+                "def test_local(named):\n    assert named == 1\n"
+            ),
+            TEST,
+            True,
+            False,
+        ),
+        (
+            "conftest_imported_explicit_fixture_name",
+            {"tests/conftest.py": "from .marked_fixture import named_fixture\n"},
+            "def test_local(named):\n    assert named == 1\n",
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "conftest_dynamic_fixture_name",
+            {
+                "tests/conftest.py": (
+                    "import pytest\nFIXTURE_NAME = 'named'\n"
+                    "@pytest.fixture(name=FIXTURE_NAME, "
+                    "params=[pytest.param(1, marks=pytest.mark.synthesis)])\n"
+                    "def fixture_impl(request):\n    return request.param\n"
+                )
+            },
+            "def test_local(named):\n    assert named == 1\n",
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "local_computed_fixture_name",
+            {
+                "tests/conftest.py": (
+                    "import pytest\n"
+                    "@pytest.fixture(params=[pytest.param(1, marks=pytest.mark.synthesis)])\n"
+                    "def named(request):\n    return request.param\n"
+                )
+            },
+            (
+                "import pytest\nFIXTURE_NAME = 'different'\n"
+                "@pytest.fixture(name=FIXTURE_NAME)\ndef named():\n    return 1\n"
+                "def test_local(named):\n    assert named == 1\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        # B6.2 — Collection hooks, plugins, and pytest config files.
+        (
+            "host_generate_tests",
+            {},
+            (
+                "from .marked_values import CASES\n"
+                "def pytest_generate_tests(metafunc):\n"
+                "    if 'v' in metafunc.fixturenames:\n"
+                "        metafunc.parametrize('v', CASES)\n"
+                "def test_local(v):\n    assert v == 1\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "conftest_generate_tests",
+            {
+                "tests/conftest.py": (
+                    "import pytest\n"
+                    "def pytest_generate_tests(metafunc):\n"
+                    "    if 'v' in metafunc.fixturenames:\n"
+                    "        metafunc.parametrize('v', "
+                    "[pytest.param(1, marks=pytest.mark.synthesis)])\n"
+                )
+            },
+            "def test_local(v):\n    assert v == 1\n",
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "conftest_aliased_hookimpl_generate_tests",
+            {
+                "tests/conftest.py": (
+                    "import pytest as pt\n@pt.hookimpl\n"
+                    "def pytest_generate_tests(metafunc):\n"
+                    "    if 'v' in metafunc.fixturenames:\n"
+                    "        metafunc.parametrize('v', "
+                    "[pt.param(1, marks=pt.mark.synthesis)])\n"
+                )
+            },
+            "def test_local(v):\n    assert v == 1\n",
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "conftest_plugin_fixture",
+            {
+                "conftest.py": "pytest_plugins = ['tests.named_plugin']\n",
+                "tests/named_plugin.py": (
+                    "import pytest\n"
+                    "@pytest.fixture(params=[pytest.param(1, marks=pytest.mark.synthesis)])\n"
+                    "def named(request):\n    return request.param\n"
+                ),
+            },
+            "def test_local(named):\n    assert named == 1\n",
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "ini_usefixtures",
+            {
+                "pytest.ini": (
+                    "[pytest]\nmarkers =\n    synthesis: synthesis selection\n"
+                    "usefixtures = named\n"
+                ),
+                "tests/conftest.py": (
+                    "import pytest\n"
+                    "@pytest.fixture(params=[pytest.param(1, marks=pytest.mark.synthesis)])\n"
+                    "def named(request):\n    return request.param\n"
+                ),
+            },
+            TEST + "\n",
+            "# Empty.\n",
+            False,
+            True,
+        ),
+        (
+            "pyproject_addopts_plugin",
+            {
+                "pytest.ini": "",
+                "pyproject.toml": (
+                    "[tool.pytest.ini_options]\n"
+                    "markers = ['synthesis: synthesis selection']\n"
+                    "addopts = ['-p', 'tests.named_plugin']\n"
+                ),
+                "tests/named_plugin.py": (
+                    "import pytest\n"
+                    "@pytest.fixture(autouse=True, "
+                    "params=[pytest.param(1, marks=pytest.mark.synthesis)])\n"
+                    "def named(request):\n    return request.param\n"
+                ),
+            },
+            TEST + "\n",
+            "# Empty.\n",
+            False,
+            True,
+        ),
+        (
+            "conftest_modifyitems_adds_marker",
+            {
+                "tests/conftest.py": (
+                    "import pytest\n"
+                    "def pytest_collection_modifyitems(items):\n"
+                    "    for item in items:\n"
+                    "        item.add_marker(pytest.mark.synthesis)\n"
+                )
+            },
+            TEST + "\n",
+            "# Empty.\n",
+            False,
+            True,
+        ),
+        # B6.3 — Class scope lookup and shadowed builtins.
+        (
+            "class_alias_shadowed_global",
+            {},
+            (
+                "import pytest\nCASES = [1, 2]\n"
+                "class TestGroup:\n"
+                "    from .marked_values import CASES\n"
+                "    DATA = CASES\n"
+                "    @pytest.mark.parametrize('v', DATA)\n"
+                "    def test_local(self, v):\n        assert v == 1\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "class_local_alias_control",
+            {},
+            (
+                "import pytest\nclass TestGroup:\n"
+                "    from .plain_values import CASES\n"
+                "    DATA = CASES\n"
+                "    @pytest.mark.parametrize('v', DATA)\n"
+                "    def test_local(self, v):\n        assert v in (1, 2)\n"
+            ),
+            TEST,
+            True,
+            False,
+        ),
+        (
+            "nested_class_global_lookup",
+            {},
+            (
+                "import pytest\nfrom .marked_values import CASES\n"
+                "class TestOuter:\n    CASES = [1, 2]\n"
+                "    class TestInner:\n"
+                "        @pytest.mark.parametrize('v', CASES)\n"
+                "        def test_local(self, v):\n            assert v == 1\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "conditional_class_falls_back_to_global",
+            {},
+            (
+                "import sys\nimport pytest\nfrom .marked_values import CASES\n"
+                "class TestGroup:\n"
+                "    if sys.platform == 'win32':\n        CASES = [1, 2]\n"
+                "    @pytest.mark.parametrize('v', CASES)\n"
+                "    def test_local(self, v):\n        assert v == 1\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "parameter_source_shadows_builtin",
+            {},
+            (
+                "import pytest\nfrom .marked_values import CASES as input\n"
+                "@pytest.mark.parametrize('v', input)\n"
+                "def test_local(v):\n    assert v == 1\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        # B6.4 — Mutations of imported data in host module and its classes.
+        (
+            "host_direct_list_extension",
+            {},
+            (
+                "import pytest\nfrom .plain_values import CASES\n"
+                "from .marked_values import CASES as ADDITIONAL\n"
+                "CASES.extend(ADDITIONAL)\n"
+                "@pytest.mark.parametrize('v', CASES)\n"
+                "def test_local(v):\n    assert isinstance(v, int)\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "host_list_extension_through_alias",
+            {},
+            (
+                "import pytest\nfrom .plain_values import CASES\n"
+                "from .marked_values import CASES as ADDITIONAL\n"
+                "alias = CASES\nalias.extend(ADDITIONAL)\n"
+                "@pytest.mark.parametrize('v', CASES)\n"
+                "def test_local(v):\n    assert isinstance(v, int)\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "class_imported_list_extension",
+            {},
+            (
+                "import pytest\nclass TestGroup:\n"
+                "    from .plain_values import CASES\n"
+                "    from .marked_values import CASES as ADDITIONAL\n"
+                "    CASES.extend(ADDITIONAL)\n"
+                "    @pytest.mark.parametrize('v', CASES)\n"
+                "    def test_local(self, v):\n        assert isinstance(v, int)\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "host_pure_list_extension_control",
+            {},
+            (
+                "import pytest\nfrom .plain_values import CASES\n"
+                "alias = CASES\nalias.append(3)\n"
+                "@pytest.mark.parametrize('v', CASES)\n"
+                "def test_local(v):\n    assert isinstance(v, int)\n"
+            ),
+            TEST,
+            True,
+            False,
+        ),
+        # B6.5 — Complete import-time module effect & package __init__.py closure.
+        (
+            "helper_annotated_result",
+            {
+                "tests/extended.py": (
+                    "from .plain_values import CASES\n"
+                    "from .populate import add_cases\n"
+                    "COUNT: int = add_cases(CASES)\n"
+                )
+            },
+            (
+                "import pytest\nfrom .extended import CASES\n"
+                "@pytest.mark.parametrize('v', CASES)\n"
+                "def test_local(v):\n    assert isinstance(v, int)\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "helper_qualified_result",
+            {
+                "tests/extended.py": (
+                    "from .plain_values import CASES\n"
+                    "from . import populate\n"
+                    "COUNT = populate.add_cases(CASES)\n"
+                )
+            },
+            (
+                "import pytest\nfrom .extended import CASES\n"
+                "@pytest.mark.parametrize('v', CASES)\n"
+                "def test_local(v):\n    assert isinstance(v, int)\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "helper_call_in_condition",
+            {
+                "tests/extended.py": (
+                    "from .plain_values import CASES\n"
+                    "from .populate import add_cases\n"
+                    "if add_cases(CASES):\n    COUNT = len(CASES)\n"
+                )
+            },
+            (
+                "import pytest\nfrom .extended import CASES\n"
+                "@pytest.mark.parametrize('v', CASES)\n"
+                "def test_local(v):\n    assert isinstance(v, int)\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "helper_import_side_effect",
+            {
+                "tests/extended.py": (
+                    "from .plain_values import CASES\nfrom .extension import COUNT\n"
+                ),
+                "tests/extension.py": (
+                    "from .plain_values import CASES\n"
+                    "from .populate import add_cases\n"
+                    "COUNT = add_cases(CASES)\n"
+                ),
+            },
+            (
+                "import pytest\nfrom .extended import CASES\n"
+                "@pytest.mark.parametrize('v', CASES)\n"
+                "def test_local(v):\n    assert isinstance(v, int)\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "package_init_side_effect",
+            {
+                "tests/case_pkg/values.py": "CASES = [1, 2]\n",
+                "tests/case_pkg/__init__.py": (
+                    "from .values import CASES\n"
+                    "from ..populate import add_cases\n"
+                    "add_cases(CASES)\n"
+                ),
+            },
+            (
+                "import pytest\nfrom .case_pkg.values import CASES\n"
+                "@pytest.mark.parametrize('v', CASES)\n"
+                "def test_local(v):\n    assert isinstance(v, int)\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        # Positive controls for aliased pytest imports in conftest & pure append.
+        (
+            "pure_alias_conftest",
+            {
+                "tests/conftest.py": (
+                    "import pytest as pt\n@pt.fixture(params=[1])\n"
+                    "def named(request):\n    return request.param\n"
+                )
+            },
+            "def test_local(named):\n    assert named == 1\n",
+            TEST,
+            True,
+            False,
+        ),
+        (
+            "pure_from_import_fixture_conftest",
+            {
+                "tests/conftest.py": (
+                    "from pytest import fixture as make_fixture\n"
+                    "@make_fixture(params=[1])\n"
+                    "def named(request):\n    return request.param\n"
+                )
+            },
+            "def test_local(named):\n    assert named == 1\n",
+            TEST,
+            True,
+            False,
+        ),
+        (
+            "aliased_from_import_fixture_conftest_marked",
+            {
+                "tests/conftest.py": (
+                    "from pytest import fixture as make_fixture, param, mark\n"
+                    "@make_fixture(params=[param(1, marks=mark.synthesis)])\n"
+                    "def named(request):\n    return request.param\n"
+                )
+            },
+            "def test_local(named):\n    assert named == 1\n",
+            TEST,
+            False,
+            True,
+        ),
+        # Extra adversarial closure cases (sibling mutation, lazy helper import,
+        # decorator side effect, conftest import/class mutation, host mutating
+        # conftest params list, metaclass/__init_subclass__).
+        (
+            "sibling_module_mutates_plain_list",
+            {
+                "tests/sneaky.py": (
+                    "from .plain_values import CASES\n"
+                    "from .populate import add_cases\n"
+                    "UNUSED = add_cases(CASES)\n"
+                )
+            },
+            (
+                "import pytest\nfrom .plain_values import CASES\n"
+                "from .sneaky import UNUSED\n"
+                "@pytest.mark.parametrize('v', CASES)\n"
+                "def test_local(v):\n    assert isinstance(v, int)\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "host_helper_lazy_import_marked",
+            {},
+            (
+                "import pytest\n"
+                "def _cases():\n"
+                "    from .marked_values import CASES\n"
+                "    return CASES\n"
+                "@pytest.mark.parametrize('v', _cases())\n"
+                "def test_local(v):\n    assert v == 1\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "host_skipif_decorator_mutates_cases",
+            {},
+            (
+                "import pytest\nfrom .plain_values import CASES\n"
+                "from .populate import add_cases\n"
+                "@pytest.mark.skipif(not add_cases(CASES), reason='x')\n"
+                "@pytest.mark.parametrize('v', CASES)\n"
+                "def test_local(v):\n    assert isinstance(v, int)\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "host_mutates_conftest_params_list",
+            {
+                "tests/conftest.py": (
+                    "import pytest\nfrom .plain_values import CASES\n"
+                    "@pytest.fixture(params=CASES)\n"
+                    "def named(request):\n    return request.param\n"
+                )
+            },
+            (
+                "from .plain_values import CASES\n"
+                "from .marked_values import CASES as MARKED\n"
+                "CASES.extend(MARKED)\n"
+                "def test_local(named):\n    assert isinstance(named, int)\n"
+            ),
+            TEST,
+            False,
+            False,
+        ),
+        (
+            "host_mutates_local_fixture_params_list",
+            {},
+            (
+                "import pytest\nfrom .plain_values import CASES\n"
+                "from .marked_values import CASES as MARKED\n"
+                "CASES.extend(MARKED)\n"
+                "@pytest.fixture(params=CASES)\n"
+                "def named(request):\n    return request.param\n"
+                "def test_local(named):\n    assert isinstance(named, int)\n"
+            ),
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "conftest_class_mutates_params_list",
+            {
+                "tests/conftest.py": (
+                    "import pytest\nfrom .plain_values import CASES\n"
+                    "class _Init:\n"
+                    "    CASES.append(pytest.param(3, marks=pytest.mark.synthesis))\n"
+                    "@pytest.fixture(params=CASES)\n"
+                    "def named(request):\n    return request.param\n"
+                )
+            },
+            "def test_local(named):\n    assert isinstance(named, int)\n",
+            TEST,
+            False,
+            True,
+        ),
+        (
+            "host_init_subclass_refused",
+            {},
+            (
+                "class Base:\n"
+                "    def __init_subclass__(cls):\n        pass\n"
+                "class TestGroup(Base):\n"
+                "    def test_local(self):\n        assert True\n"
+            ),
+            TEST,
+            False,
+            False,
+        ),
+    ],
+)
+def test_closed_world_host_guard_and_collection(
+    main: Main,
+    case_id: str,
+    extra: dict[str, str],
+    source: str,
+    baseline: str,
+    expected_allow: bool,
+    expect_synthesis: bool,
+) -> None:
+    """Fixture names, hooks, configs, scopes, and closures match real pytest collection."""
+    common = {
+        "pytest.ini": "[pytest]\nmarkers =\n    synthesis: synthesis selection\n",
+        "tests/__init__.py": "",
+        "tests/plain_values.py": "CASES = [1, 2]\n",
+        "tests/marked_values.py": (
+            "import pytest\nCASES = [pytest.param(1, marks=pytest.mark.synthesis)]\n"
+        ),
+        "tests/marked_fixture.py": (
+            "import pytest\n"
+            "@pytest.fixture(name='named', "
+            "params=[pytest.param(1, marks=pytest.mark.synthesis)])\n"
+            "def named_fixture(request):\n    return request.param\n"
+        ),
+        "tests/populate.py": (
+            "import pytest\ndef add_cases(cases):\n"
+            "    cases.append(pytest.param(3, marks=pytest.mark.synthesis))\n"
+            "    return len(cases)\n"
+        ),
+        "tests/test_host.py": baseline,
+    }
+    files: Files = {**common, **extra}
+    # If pyproject.toml is provided with empty pytest.ini, remove pytest.ini so
+    # pytest reads pyproject.toml cleanly.
+    if files.get("pytest.ini") == "":
+        files.pop("pytest.ini")
+    main.commit(f"Setup {case_id}", files)
+    main.push()
+    main.commit(MARKED, {"tests/test_host.py": source})
+    marked_nodes = _collect_markers(main.root, "tests/test_host.py", "synthesis")
+    assert bool(marked_nodes) is expect_synthesis, (case_id, marked_nodes)
+    assert guard.host_test(main.root, "tests/test_host.py", "HEAD") is expected_allow
+    assert main.check() == (0 if expected_allow else 1)
+
+
 def test_host_test_is_named_nowhere_else(main: Main) -> None:
     """Another file could import it or select it for a job of its own."""
     main.commit("Use the test", {"scripts/run.sh": "pytest tests/test_host.py\n"})
