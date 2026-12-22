@@ -72,7 +72,7 @@
   mcountinhibit implements CY, IR and HPM3..10 and resets to zero.
   mhpmcounter3..10 have writable 64-bit machine storage and read-only user
   aliases. Each mhpmeventN selects its counter's fixed event when its event
-  field (bits 55:0) equals N; other values select zero, which disables
+  field (bits 55:0) equals N. Unsupported values select zero, which disables
   counting. Counter enables gate S/U reads independently of event counting.
   Selected, uninhibited event inputs are sampled and added on the following
   cycle. Counter writes replace the count and discard the pending increment.
@@ -94,6 +94,9 @@
   line reads from memory (L2 misses that read DRAM: CPU and DMA requests,
   without prefetches) and mhpmevent5=21 counts the home's prefetch line
   reads from memory.
+
+  VECTOR enables selectors 0x020..0x02f on every counter, independently
+  of PERF_COUNTERS. See docs/vector-pmu.md for event and sampling semantics.
 
   With PERF_COUNTERS, every mhpmevent3..10 also accepts a profiling event:
   an event field of riscv_pkg::MhpmeventPerfBase (0x100) + i selects
@@ -196,6 +199,8 @@ module csr_file #(
     input logic       i_l1i_refill = '0,
     input logic       i_l2_demand_miss = '0,
     input logic       i_l2_prefetch_miss = '0,
+    // Vector observer after the CPU transport register. Bit 15 is local.
+    input logic [15:0] i_vec_pmu_pulse = '0,
     // Profiling events for the HPM counters (PERF_COUNTERS): element k
     // serves mhpmcounter k+3. The select names the profiling counter index
     // stored by an mhpmevent code of MhpmeventPerfBase + index; the event
@@ -479,15 +484,14 @@ module csr_file #(
   logic [63:0] cycle_counter;
   logic [63:0] instret_counter;
   // HPM counters 3..HpmLast and their mhpmevent fields, indexed by counter
-  // number. hpm_select records an event field equal to the counter number.
+  // number. hpm_select records any supported event.
   localparam int unsigned HpmFirst = 3;
   localparam int unsigned HpmLast = riscv_pkg::HpmCounterLast;
   localparam int unsigned CounterMaskBits = riscv_pkg::CounterMaskBits;
   // Per-counter arrays are zero-based: element n-HpmFirst holds counter n.
   localparam int unsigned NumHpm = HpmLast - HpmFirst + 1;
   logic [NumHpm-1:0][63:0] mhpmcounter;
-  // hpm_select: an event is selected (the counter's own, or its alternate
-  // event, flagged by hpm_alt).
+  // hpm_alt selects the counter-specific alternate event.
   logic [NumHpm-1:0] hpm_select, hpm_alt, hpm_of, hpm_minh, hpm_sinh, hpm_uinh;
   // hpm_perf: the selected event is profiling counter hpm_perf_idx's pulse
   // (an event field of MhpmeventPerfBase + index, PERF_COUNTERS only).
@@ -500,6 +504,14 @@ module csr_file #(
         ((v >> 8) == riscv_pkg::MhpmeventSelectBits'(riscv_pkg::MhpmeventPerfBase >> 8)) &&
         riscv_pkg::PerfHpmEventSelectable[v[7:0]];
   endfunction
+  // Match the entire WARL field. Keep the index separate from the
+  // profiling mux so a vector selection still drives index zero there.
+  logic [NumHpm-1:0] hpm_vec;
+  logic [NumHpm-1:0][3:0] hpm_vec_idx;
+  function automatic logic hpm_vec_code(input logic [riscv_pkg::MhpmeventSelectBits-1:0] v);
+    hpm_vec_code = VECTOR && (v[55:4] == 52'h2);
+  endfunction
+
   // Alternate event selectors: translation events (counters 8, 7 and 4) and
   // cache refill events (counters 3, 6 and 5); zero elsewhere.
   localparam int unsigned HpmSelWalkBusy = 16;
@@ -532,6 +544,7 @@ module csr_file #(
       mhpmevent[k][riscv_pkg::MhpmeventSinhBit] = hpm_sinh[k];
       mhpmevent[k][riscv_pkg::MhpmeventUinhBit] = hpm_uinh[k];
       mhpmevent[k][8:0] = hpm_perf[k] ? {1'b1, hpm_perf_idx[k]} :
+          hpm_vec[k] ? {5'h02, hpm_vec_idx[k]} :
           {1'b0, hpm_alt[k] ? HpmAltSelectors[8*k+:8] : hpm_select[k] ? 8'(k + HpmFirst) : 8'd0};
     end
   end
@@ -1391,12 +1404,67 @@ module csr_file #(
   // Counters 4, 7 and 8 switch to their translation event and counters 3, 5
   // and 6 to their cache refill event when hpm_alt is set. hpm_perf selects
   // the registered profiling event pulse instead, on any counter.
+  // Event 0x2f observes the architectural update locally. Use the saved
+  // cause and instruction, never the ROB decode or its combinational trap
+  // value. Detect the VS edge against the old value on that same update.
+  function automatic logic vector_trap(input logic [XLEN-1:0] cause,
+                                       input logic [XLEN-1:0] tval);
+    vector_trap = cause == riscv_pkg::ExcIllegalInstr &&
+        (tval[6:0] == riscv_pkg::OPC_OP_V || tval[6:0] == riscv_pkg::OPC_OP_VE ||
+         riscv_pkg::is_vector_mem(tval[6:0], tval[14:12]));
+  endfunction
+  logic [15:0] vec_events;
+  if (VECTOR) begin : gen_vec_events
+    logic save_m_q, save_s_q, config_q, context_q, event_q;
+    logic [1:0] vs_q;
+    always_ff @(posedge i_clk) begin
+      save_m_q <= !i_rst && i_trap_save_m;
+      save_s_q <= !i_rst && i_trap_save_s;
+      config_q <= !i_rst && (i_vcfg_commit.valid ||
+          (vec_csr_write && i_csr_address == riscv_pkg::CsrVstart));
+      vs_q <= i_rst ? FsOff : mstatus_vs;
+      context_q <= !i_rst && (config_q || (save_m_q && vector_trap(mcause, mtval)) ||
+          (save_s_q && vector_trap(scause, stval)) ||
+          (vs_q == FsOff && mstatus_vs == FsInitial) || (vs_q != FsDirty && vs_dirty));
+      event_q <= !i_rst && context_q;
+    end
+    assign vec_events = {event_q, i_vec_pmu_pulse[14:0]};
+`ifdef CSR_SSCOFPMF_PROOF
+    logic f_context_valid = 1'b0;
+    logic f_context_expected;
+    // Decode both saved instructions independently of vector_trap.
+    wire f_m_vec = mtval[6:0] == 7'h57 || mtval[6:0] == 7'h77 ||
+        ((mtval[6:0] == 7'h07 || mtval[6:0] == 7'h27) &&
+         (mtval[14:12] == 0 || mtval[14:12] >= 5));
+    wire f_s_vec = stval[6:0] == 7'h57 || stval[6:0] == 7'h77 ||
+        ((stval[6:0] == 7'h07 || stval[6:0] == 7'h27) &&
+         (stval[14:12] == 0 || stval[14:12] >= 5));
+    always @(posedge i_clk) begin
+      f_context_valid <= !i_rst;
+      f_context_expected <= config_q || (save_m_q && mcause == 2 && f_m_vec) ||
+          (save_s_q && scause == 2 && f_s_vec) || (vs_q == FsOff && mstatus_vs == FsInitial) ||
+          (vs_q != FsDirty && mstatus_vs == FsDirty);
+      if (f_context_valid && !i_rst) begin
+        assert (vec_events[14:0] == i_vec_pmu_pulse[14:0]);
+        assert ({save_m_q, save_s_q} == $past({i_trap_save_m, i_trap_save_s}));
+        assert (vs_q == $past(mstatus_vs));
+        assert (config_q == $past(i_vcfg_commit.valid ||
+            (vec_csr_write && i_csr_address == riscv_pkg::CsrVstart)));
+        assert (context_q == f_context_expected);
+        assert (vec_events[15] == $past(context_q));
+      end
+    end
+`endif
+  end else begin : gen_no_vec_events
+    assign vec_events = '0;
+  end
   logic [NumHpm-1:0] hpm_perf_valid_q;
   logic [NumHpm-1:0][1:0] hpm_event_count, hpm_fixed_count;
   always_comb begin
     for (int k = 0; k < int'(NumHpm); k++) begin
       hpm_event_count[k] = hpm_perf[k] ?
-          {1'b0, hpm_perf_valid_q[k] && i_hpm_perf_event[k]} : hpm_fixed_count[k];
+          {1'b0, hpm_perf_valid_q[k] && i_hpm_perf_event[k]} :
+          hpm_vec[k] ? {1'b0, vec_events[hpm_vec_idx[k]]} : hpm_fixed_count[k];
     end
   end
   assign hpm_fixed_count[3-HpmFirst] = hpm_alt[3-HpmFirst] ?
@@ -1420,7 +1488,7 @@ module csr_file #(
   // retirement. retire_priv_q holds the privilege of that retirement cycle.
   // Privilege changes only on a trap or xRET take, which flushes younger
   // instructions, so every instruction retires in the privilege it executed
-  // in. The other events take the privilege when this module samples them,
+  // in. Non-vector cycle events take the privilege when this module samples them,
   // including counter 3's L1I refill event; counter 4's registered
   // CSR-requested invalidate keeps the retirement timing.
   localparam logic [NumHpm-1:0] HpmRetireEvent = 8'b1000_0011;
@@ -1432,6 +1500,15 @@ module csr_file #(
     else retire_priv_q <= priv_q;
   end
 
+  // Edge e samples both the observation and priv_q (retire_priv_q).
+  // Match the pulse register at e+1 and transport at e+2. Qualification
+  // at e+3 thus always uses e's privilege, even across traps and xRET.
+  logic [1:0] vec_priv_d2_q, vec_priv_d3_q;
+  always_ff @(posedge i_clk) begin
+    vec_priv_d2_q <= i_rst ? riscv_pkg::PrivM : retire_priv_q;
+    vec_priv_d3_q <= i_rst ? riscv_pkg::PrivM : vec_priv_d2_q;
+  end
+
   logic [NumHpm-1:0] mhpmcounter_write, mhpmevent_write, hpm_mode_inhibit;
   logic [NumHpm-1:0][1:0] hpm_event_priv;
   always_comb begin
@@ -1440,7 +1517,7 @@ module csr_file #(
           (i_csr_address == 12'(riscv_pkg::CsrMcycle + 12'(k + HpmFirst)));
       mhpmevent_write[k] = csr_counter_write &&
           (i_csr_address == 12'(riscv_pkg::CsrMcountinhibit + 12'(k + HpmFirst)));
-      hpm_event_priv[k] = (!hpm_perf[k] &&
+      hpm_event_priv[k] = hpm_vec[k] ? vec_priv_d3_q : (!hpm_perf[k] &&
                            (hpm_alt[k] ? HpmAltRetireEvent[k] : HpmRetireEvent[k])) ?
           retire_priv_q : priv_q;
       hpm_mode_inhibit[k] =
@@ -1475,6 +1552,8 @@ module csr_file #(
       mhpmcounter <= '0;
       hpm_select <= '0;
       hpm_alt <= '0;
+      hpm_vec <= '0;
+      hpm_vec_idx <= '0;
       hpm_perf <= '0;
       hpm_perf_idx <= '0;
       hpm_perf_valid_q <= '0;
@@ -1500,7 +1579,10 @@ module csr_file #(
               ((HpmAltSelectors[8*k+:8] != 8'd0) &&
                (mhpmevent_new_value[k][riscv_pkg::MhpmeventSelectBits-1:0] ==
                 riscv_pkg::MhpmeventSelectBits'(HpmAltSelectors[8*k+:8]))) ||
+              hpm_vec_code(mhpmevent_new_value[k][55:0]) ||
               hpm_perf_code(mhpmevent_new_value[k][riscv_pkg::MhpmeventSelectBits-1:0]);
+          hpm_vec[k] <= hpm_vec_code(mhpmevent_new_value[k][55:0]);
+          hpm_vec_idx[k] <= mhpmevent_new_value[k][3:0];
           hpm_perf[k] <= hpm_perf_code(mhpmevent_new_value[k][riscv_pkg::MhpmeventSelectBits-1:0]);
           hpm_perf_idx[k] <=
               hpm_perf_code(mhpmevent_new_value[k][riscv_pkg::MhpmeventSelectBits-1:0]) ?
@@ -4113,12 +4195,16 @@ module csr_file #(
   logic [NumHpm-1:0] f_old_hpm_select, f_old_hpm_alt, f_old_hpm_of, f_old_hpm_minh;
   logic [NumHpm-1:0] f_old_hpm_sinh, f_old_hpm_uinh, f_old_hpm_perf;
   logic [NumHpm-1:0][7:0] f_old_hpm_perf_idx;
+  logic [NumHpm-1:0] f_old_hpm_vec;
+  logic [NumHpm-1:0][3:0] f_old_hpm_vec_idx;
   logic f_old_mip_lcofip;
   always_ff @(posedge i_clk) begin
     f_old_mhpmcounter <= mhpmcounter;
     f_old_hpm_count_q <= hpm_count_q;
     f_old_hpm_select <= hpm_select;
     f_old_hpm_alt <= hpm_alt;
+    f_old_hpm_vec <= hpm_vec;
+    f_old_hpm_vec_idx <= hpm_vec_idx;
     f_old_hpm_perf <= hpm_perf;
     f_old_hpm_perf_idx <= hpm_perf_idx;
     f_old_hpm_of <= hpm_of;
@@ -4131,6 +4217,8 @@ module csr_file #(
       f_old_hpm_count_q <= '0;
       f_old_hpm_select <= '0;
       f_old_hpm_alt <= '0;
+      f_old_hpm_vec <= '0;
+      f_old_hpm_vec_idx <= '0;
       f_old_hpm_perf <= '0;
       f_old_hpm_perf_idx <= '0;
       f_old_hpm_of <= '0;
@@ -4152,7 +4240,10 @@ module csr_file #(
         end
         if (f_old_counter_write &&
             (i_csr_address == 12'(riscv_pkg::CsrMcountinhibit + 12'(k + HpmFirst)))) begin
-          f_old_hpm_select[k] <= (csr_new_value[55:0] == 56'(k + HpmFirst)) ||
+          f_old_hpm_vec[k] <= VECTOR && csr_new_value[55:4] == 2;
+          f_old_hpm_vec_idx[k] <= csr_new_value[3:0];
+          f_old_hpm_select[k] <= (VECTOR && csr_new_value[55:4] == 2) ||
+              (csr_new_value[55:0] == 56'(k + HpmFirst)) ||
               ((HpmAltSelectors[8*k+:8] != 8'd0) &&
                (csr_new_value[55:0] == 56'(HpmAltSelectors[8*k+:8]))) ||
               ((PERF_COUNTERS != 0) && (csr_new_value[55:8] == 48'h1) &&
@@ -4219,9 +4310,10 @@ module csr_file #(
       assert (mip_lcofip == f_old_mip_lcofip);
       assert (mhpmcounter == f_old_mhpmcounter);
       assert (hpm_count_q == f_old_hpm_count_q);
-      assert ({hpm_select, hpm_alt, hpm_perf, hpm_perf_idx, hpm_of, hpm_minh, hpm_sinh,
-               hpm_uinh} ==
-              {f_old_hpm_select, f_old_hpm_alt, f_old_hpm_perf, f_old_hpm_perf_idx, f_old_hpm_of,
+      assert ({hpm_vec, hpm_vec_idx, hpm_select, hpm_alt, hpm_perf, hpm_perf_idx,
+               hpm_of, hpm_minh, hpm_sinh, hpm_uinh} ==
+              {f_old_hpm_vec, f_old_hpm_vec_idx, f_old_hpm_select, f_old_hpm_alt,
+               f_old_hpm_perf, f_old_hpm_perf_idx, f_old_hpm_of,
                f_old_hpm_minh, f_old_hpm_sinh, f_old_hpm_uinh});
       assert (medeleg_q == f_old_medeleg_q);
       assert (menvcfg_cbze == f_old_menvcfg_cbze);
@@ -4300,10 +4392,22 @@ module csr_file #(
         ((i_csr_address == riscv_pkg::CsrMip) ||
          ((i_csr_address == riscv_pkg::CsrSip) && mideleg_lcofi));
   end
+  // Prove the entire mode history from the source edge, including
+  // arbitrary transitions during transport.
+  if (VECTOR) begin : gen_f_vec_priv
+    always @(posedge i_clk) begin
+      if (f_hpm_q_valid && !i_rst) begin
+        assert (retire_priv_q == f_q_priv);
+        assert (vec_priv_d2_q == $past(retire_priv_q));
+        assert (vec_priv_d3_q == $past(vec_priv_d2_q));
+      end
+    end
+  end
   for (genvar n = HpmFirst; n <= HpmLast; n++) begin : gen_f_sscofpmf
     localparam int unsigned K = n - HpmFirst;
     logic [8:0] f_selector_q;
-    wire [1:0] f_perf_count = {1'b0, hpm_perf_valid_q[K] && i_hpm_perf_event[K]};
+    wire [1:0] f_pulse_count = {1'b0, hpm_perf[K] ?
+        (hpm_perf_valid_q[K] && i_hpm_perf_event[K]) : vec_events[hpm_vec_idx[K]]};
     // Reconstruct the decision from sampled controls and event privilege;
     // copying the DUT's inhibit wire could hide an over-inhibited mode.
     wire f_inhibited_ref =
@@ -4316,32 +4420,33 @@ module csr_file #(
         // VSINH, VUINH, WPRI and the event field above the selector read zero.
         assert (mhpmevent[K][59:9] == '0);
         assert (mhpmevent[K][8:0] == (hpm_perf[K] ? {1'b1, hpm_perf_idx[K]} :
+                                      hpm_vec[K] ? {5'h02, hpm_vec_idx[K]} :
                                       {1'b0, hpm_alt[K] ? HpmAltSelectors[8*K+:8] :
                                        hpm_select[K] ? 8'(n) : 8'd0}));
         // Check the routed pulse or the fixed and alternate inputs by number.
         if (n == 3)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
+          assert ((hpm_perf[K] || hpm_vec[K]) ? (hpm_event_count[K] == f_pulse_count) :
                   hpm_event_count[K] ==
                   (hpm_alt[K] ? {1'b0, i_l1i_refill} : i_branch_retired_count));
         if (n == 4)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
+          assert ((hpm_perf[K] || hpm_vec[K]) ? (hpm_event_count[K] == f_pulse_count) :
                   hpm_event_count[K] == (hpm_alt[K] ? {1'b0, csr_translation_flush_req_q} :
                                          i_branch_mispredict_count));
         if (n == 5)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
+          assert ((hpm_perf[K] || hpm_vec[K]) ? (hpm_event_count[K] == f_pulse_count) :
                   hpm_event_count[K] == {1'b0, hpm_alt[K] ? i_l2_prefetch_miss : i_itlb_miss});
         if (n == 6)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
+          assert ((hpm_perf[K] || hpm_vec[K]) ? (hpm_event_count[K] == f_pulse_count) :
                   hpm_event_count[K] == {1'b0, hpm_alt[K] ? i_l2_demand_miss : i_dtlb_miss});
         if (n == 7)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
+          assert ((hpm_perf[K] || hpm_vec[K]) ? (hpm_event_count[K] == f_pulse_count) :
                   hpm_event_count[K] == {1'b0, hpm_alt[K] ? i_sfence_tlb_flush : i_l1d_miss});
         if (n == 8)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
+          assert ((hpm_perf[K] || hpm_vec[K]) ? (hpm_event_count[K] == f_pulse_count) :
                   hpm_event_count[K] == {1'b0, hpm_alt[K] ? i_walk_busy : i_sq_full_stall});
-        if (n == 9) assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
+        if (n == 9) assert ((hpm_perf[K] || hpm_vec[K]) ? (hpm_event_count[K] == f_pulse_count) :
                   hpm_event_count[K] == 2'd1);
-        if (n == 10) assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
+        if (n == 10) assert ((hpm_perf[K] || hpm_vec[K]) ? (hpm_event_count[K] == f_pulse_count) :
                   hpm_event_count[K] == i_instruction_retired_count);
       end
       if (f_hpm_q_valid && !i_rst) begin
@@ -4373,7 +4478,7 @@ module csr_file #(
         // Classify independently of the DUT's event mask. Counter 4's
         // alternate event is also delayed by its committed CSR's register;
         // counter 3's alternate (L1I refills) is a cycle event.
-        assert (hpm_event_priv[K] == ((!hpm_perf[K] &&
+        assert (hpm_event_priv[K] == (hpm_vec[K] ? vec_priv_d3_q : (!hpm_perf[K] &&
                                        (((n == 3) && !hpm_alt[K]) || (n == 4) || (n == 10))) ?
                                       f_q_priv : priv_q));
         // Each request is exactly the independently checked wrap with old
@@ -4382,11 +4487,13 @@ module csr_file #(
         // An mhpmevent write installs OF, the xINH bits and the selector.
         if (f_q_mhpmevent_write[K]) begin
           assert ({hpm_of[K], hpm_minh[K], hpm_sinh[K], hpm_uinh[K]} == f_q_csr_new_value[63:60]);
-          assert (hpm_select[K] == ((f_q_csr_new_value[55:0] == 56'(n)) ||
+          assert ({hpm_vec[K], hpm_vec_idx[K], hpm_select[K]} ==
+              {VECTOR && (f_q_csr_new_value[55:4] == 2), f_q_csr_new_value[3:0],
+               (VECTOR && (f_q_csr_new_value[55:4] == 2)) || (f_q_csr_new_value[55:0] == 56'(n)) ||
                                     ((HpmAltSelectors[8*K+:8] != 8'd0) &&
                                      (f_q_csr_new_value[55:0] == 56'(HpmAltSelectors[8*K+:8]))) ||
                                     ((PERF_COUNTERS != 0) && (f_q_csr_new_value[55:8] == 48'h1) &&
-                                     riscv_pkg::PerfHpmEventSelectable[f_q_csr_new_value[7:0]])));
+                                     riscv_pkg::PerfHpmEventSelectable[f_q_csr_new_value[7:0]])});
           assert (hpm_alt[K] == ((HpmAltSelectors[8*K+:8] != 8'd0) &&
                                  (f_q_csr_new_value[55:0] == 56'(HpmAltSelectors[8*K+:8]))));
         end

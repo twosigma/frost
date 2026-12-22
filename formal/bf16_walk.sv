@@ -258,11 +258,11 @@ module bf16_walk #(
           ) && $stable(
               index
           ));
-        if ($past(dut.roll_take)) assert (walking && index[2:0] == 6);
-        if ($past(dut.roll_swap && !dut.roll_take))
-          assert (walking && index[2:0] == 6 && !dut.roll_installed_q && !dut.roll_q);
+        if ($past(dut.bf_roll_take)) assert (walking && index[2:0] == 6);
+        if ($past(dut.bf_roll_swap && !dut.bf_roll_take))
+          assert (walking && index[2:0] == 6 && !dut.bf_roll_installed_q && !dut.bf_roll_q);
         if ($past(advance && !last && index[2:0] == 6))
-          assert (walking == $past(dut.roll_installed_q));
+          assert (walking == $past(dut.bf_roll_installed_q));
       end
       cover (fire && live == 2 && active.first == 7);
       cover (fire && live == 1 && last);
@@ -273,12 +273,12 @@ module bf16_walk #(
       cover (rst && return_due && we);
       if (riscv_pkg::VectorBf16Rolling && REG_DATA) begin
 `ifdef BF16_WALK_STRESS
-        cover (dut.roll_take && $past(walking && dut.stall_beat));
-        cover (dut.roll_swap && !dut.roll_take);
+        cover (dut.bf_roll_take && $past(walking && dut.stall_beat));
+        cover (dut.bf_roll_swap && !dut.bf_roll_take);
 `else
-        if (dut.roll_swap) assert (dut.roll_take);
+        if (dut.bf_roll_swap) assert (dut.bf_roll_take);
 `endif
-        cover (dut.roll_take && index == 52 && is_mac && is_vf);
+        cover (dut.bf_roll_take && index == 52 && is_mac && is_vf);
       end
     end
   end

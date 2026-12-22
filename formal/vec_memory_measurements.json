@@ -791,6 +791,11 @@
       "rerun_seconds": 2.667
     },
     {
+      "target": "vec_pmu",
+      "task": "prove",
+      "seconds": 9.322
+    },
+    {
       "target": "vec_csr_ring",
       "task": "fp_ring_cover",
       "seconds": 40

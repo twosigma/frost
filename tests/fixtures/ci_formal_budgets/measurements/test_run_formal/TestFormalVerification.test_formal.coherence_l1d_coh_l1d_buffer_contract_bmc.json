@@ -1,12 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_buffer_contract_bmc]": {
-    "seconds": 353.0,
-    "source": "local-eight-record-budget-refresh",
+    "seconds": 475.29,
+    "source": "recorded-local-fetch-cache-overlap",
+    "peak_bytes": 763420672,
     "observations": [
       {
-        "seconds": 475.29,
-        "source": "recorded-local-fetch-cache-overlap",
-        "peak_bytes": 763420672
+        "seconds": 353.0,
+        "source": "local-eight-record-budget-refresh"
       },
       {
         "seconds": 256.47,

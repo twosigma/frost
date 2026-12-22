@@ -259,6 +259,7 @@
       "vec_ptw_bus_error_test_v256": 120,
       "vec_perf_bench_shapes_v128": 2700,
       "vec_perf_bench_shapes_v256": 2760,
+      "vec_util_matrix": 3000,
       "vec_perf_bench_shapes_v512": 3240,
       "vec_perf_bench_v128": 1980,
       "vec_perf_bench_v256": 2346,
@@ -1942,6 +1943,7 @@
       "Vector programs, CSR ordering": 142,
       "Vector programs, FP software shapes VLEN128": 500,
       "Vector programs, FP software shapes VLEN256": 500,
+      "Vector programs, utilization": 500,
       "Vector programs, FP software shapes VLEN512": 500,
       "Vector programs, memory and strides": 142,
       "Vector programs, scalar comparisons": 500,
@@ -2415,6 +2417,7 @@
     }
   },
   "projection_notes": {
+    "vec_util_matrix": "Single VLEN 256 cached DDR simulation. A clean 4-thread model build took 264 seconds and the fixed-start run took 786 seconds (2,997,914 cycles). Reserve 3000 seconds plus 500 seconds for job setup. The dedicated coverage-off shard shares the compiled model with the comparison benchmarks.",
     "DDR walk": "Reserve 600 seconds for execution and 600 seconds for the separate reduced-capacity build and startup checks. These are estimates pending hosted measurements.",
     "Vector profile checks": "Use at least the existing SHA-512 sweep allowance for each width, with two workers, the 1.15 parallel factor and 2000 seconds for setup and two model builds. This BRAM-only job checks signatures without coverage collection.",
     "vec_perf_bench": "The dedicated comparison shard runs all 81 pairs without coverage collection (workers: 1, 4-thread Verilator, BRAM axis, forced cached DDR). In CI, build-sim-models compiles or restores each width's 4-thread model once (shared with the matching vec_perf_bench_shapes shard) and this shard downloads all three instead of building locally. Fresh fixed-start container runs including simulator builds measured 886, 1066, and 1208 seconds; per-width planned seconds (1980, 2346, and 2700) reserve at least 2.2 times those fresh-build runs, and 500 seconds of job overhead is separate (7526 seconds total).",
@@ -2431,7 +2434,8 @@
     "vec_perf_bench_v256": 1066,
     "vec_perf_bench_shapes_v256": 434,
     "vec_perf_bench_v512": 1208,
-    "vec_perf_bench_shapes_v512": 521
+    "vec_perf_bench_shapes_v512": 521,
+    "vec_util_matrix": 1050
   },
   "hosted_measurements": [
     {
@@ -2513,6 +2517,7 @@
       "Vector programs, CSR ordering": 2542,
       "Vector programs, FP software shapes VLEN128": 3200,
       "Vector programs, FP software shapes VLEN256": 3260,
+      "Vector programs, utilization": 3500,
       "Vector programs, FP software shapes VLEN512": 3740,
       "Vector programs, memory and strides": 3040,
       "Vector programs, scalar comparisons": 7526,

@@ -49,6 +49,7 @@ module vec_fp_lane #(
     input logic [63:0] i_a,
     i_b,
     i_c,
+    output logic o_pmu_normalize,
     output logic o_ready,
     o_ready_next,
     o_valid,
@@ -414,6 +415,7 @@ module vec_fp_lane #(
       .i_fmt(entry_dw_q),
       .i_a(entry_a_q),
       .i_rsqrt(entry_op_q[0]),
+      .o_pmu_normalize(o_pmu_normalize),
       .o_ready(estimate_idle),
       .o_ready_next(estimate_next),
       .i_rm(entry_rm_q),
@@ -559,9 +561,9 @@ module vec_fp_lane #(
     o_flags  <= flags;
   end
 `ifndef SYNTHESIS
-  // o_ready_next predicts o_ready after a non-reset edge when the operation
-  // controls hold, from the first reset (registers start arbitrary in
-  // random-start simulation).
+  // Checks start at the first reset: registers are arbitrary before it in
+  // random-start simulation. o_ready_next predicts o_ready after a non-reset
+  // edge when the operation controls hold.
   logic sim_reset_seen_q = 1'b0;
   logic ready_next_q, reset_edge_q;
   logic [8:0] controls_q;
@@ -580,7 +582,7 @@ module vec_fp_lane #(
     end
   end
   always_ff @(posedge i_clk) begin
-    if (!i_rst) begin
+    if (sim_reset_seen_q && !i_rst) begin
       if (accept && accept_depth != 0 && accept_depth < 5'(MetaDepth))
         assert (!select_valid_q[$clog2(MetaDepth)'(accept_depth)]);
       if (select_valid_q[0]) assert (result_valid);

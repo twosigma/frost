@@ -48,6 +48,7 @@ class Features:
     has_overlap: bool = False
     has_reset_hold: bool = False
     has_exclusion: bool = False
+    has_vector_events: bool = False
 
 
 @dataclass(frozen=True)
@@ -184,6 +185,7 @@ class Case:
             (self.trap, "TRAP"),
             (self.h == 1 and f.has_pairing, "R2"),
             (self.h in (1, 2, 5) and f.has_keys, "HAS_FETCH_PAGE_KEYS"),
+            (self.h == 6 and f.has_vector_events, "HAS_VECTOR_EVENTS"),
         ):
             if enabled:
                 defines.append("OOC_" + flag)

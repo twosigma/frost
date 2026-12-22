@@ -47,6 +47,7 @@ module vec_fp_contexts #(
     input logic i_next_b = 1'b0,
     input logic [31:0] i_next_b_rw_mask = '0,
     input logic [31:0] i_next_b_wr_mask = '0,
+    output logic o_pmu_conflict,
     output logic o_ready,
     o_allocate_id,
     o_busy,
@@ -147,6 +148,7 @@ module vec_fp_contexts #(
   end
   assign o_busy = |valid_q;
   assign o_allocate_id = tail_q;
+  assign o_pmu_conflict = |(valid_q & conflict_q & ~owner_forward);
   assign o_ready = &(~owner_blocked | owner_retiring);
   // A finished producer cannot reserve another beat. Admission therefore
   // uses its registered finish state and the actual final write directly.
@@ -201,8 +203,12 @@ module vec_fp_contexts #(
     end
   end
 `ifndef SYNTHESIS
+  // Checks start at the first reset: the inputs and owner state are arbitrary
+  // before it in random-start simulation.
+  logic sim_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
   always_ff @(posedge i_clk) begin
-    if (!i_rst) begin
+    if (sim_reset_seen_q && !i_rst) begin
       if (i_allocate) begin
         assert (o_ready);
         if (!REGISTERED_HAZARD && o_busy)

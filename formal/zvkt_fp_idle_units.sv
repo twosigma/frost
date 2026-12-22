@@ -39,6 +39,7 @@ module vec_fp_lane #(
     input logic [63:0] i_a,
     i_b,
     i_c,
+    output logic o_pmu_normalize,
     output logic o_ready,
     o_ready_next,
     o_valid,
@@ -46,6 +47,7 @@ module vec_fp_lane #(
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
+  assign o_pmu_normalize = 1'b0;
   assign o_ready = 1'b1;
   assign o_ready_next = 1'b1;
   assign o_valid = 1'b0;

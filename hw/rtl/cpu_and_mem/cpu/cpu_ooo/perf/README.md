@@ -28,6 +28,8 @@ from memory. The refill events take the `fill` and `fill_prefetch` fields of
 `fill_prefetch` at bit 16. Three instances and the 27-bit L2 write bundle
 form an 81-bit hierarchy. With the fetch-stall flag the CPU bus is 82 bits.
 Privilege filtering uses the mode when the CSR logic samples these pulses.
+With `VECTOR=1` the [vector events](../../../../../../docs/vector-pmu.md)
+at `0x020..0x02f` are available on every HPM counter independently of profiling.
 With `PERF_COUNTERS=1`, every HPM counter also accepts `0x100 + index`
 for events in
 [`PerfHpmEventSelectable`](#profiling-events-on-the-hpm-counters).

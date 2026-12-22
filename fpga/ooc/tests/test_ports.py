@@ -49,8 +49,11 @@ def test_primary_shells(receiver):
             ports += len(inst["ports"])
             overrides += len(inst["parameters"])
             instances += 1
-    assert (ports, instances) == (1133 + 4 * int(f.has_keys), 11)
-    assert overrides == 216 + int(f.has_keys) + 6 * int(f.has_vector)
+    assert (ports, instances) == (
+        1133 + 4 * int(f.has_keys) + int(f.has_vector_events),
+        11,
+    )
+    assert overrides == 211 + int(f.has_keys) + 6 * int(f.has_vector)
 
 
 def test_packed_samplers(receiver):

@@ -15,6 +15,7 @@
 """Drive RISC-V External Debug 0.13.2 checks through platform_top's JTAG TAP."""
 
 import os
+from collections import Counter
 from typing import Any
 
 import cocotb
@@ -45,11 +46,13 @@ from cocotb_tests.debug.jtag_dtm import (
     DMCONTROL_HALTREQ,
     DMCONTROL_NDMRESET,
     DMCONTROL_RESUMEREQ,
+    DMI_OP_NOP,
     DMI_OP_READ,
     DMI_OP_WRITE,
     DMI_STATUS_OK,
     DMSTATUS_ALLHALTED,
     DMSTATUS_ALLHAVERESET,
+    DMSTATUS_ALLRESUMEACK,
     DMSTATUS_ALLRUNNING,
     DMSTATUS_ALLUNAVAIL,
     DMSTATUS_ANYHAVERESET,
@@ -69,12 +72,18 @@ from cocotb_tests.debug.jtag_dtm import (
     load,
     store,
 )
-from cocotb_tests.test_real_program import start_cpu_clock
+from cocotb_tests.test_real_program import cpu_clock, start_cpu_clock
 from encoders.instruction_encode import Opcode, UType, enc_b, enc_j
 
 BOOT_ADDR = 0x1000
 BOOT_STORE_ADDR = 0x400
 BOOT_STORE_SENTINEL = 0x5A
+# Clear the marker once per boot, then spin.
+BOOT_STORE_IMAGE = [
+    (BOOT_ADDR, store(0, 0, 4, BOOT_STORE_ADDR)),
+    (BOOT_ADDR + 4, enc_j(0, 0)),
+    (BOOT_STORE_ADDR, BOOT_STORE_SENTINEL),
+]
 READ_X5 = 0x0032_1005
 POSTEXEC_ONLY = 0x0004_0000
 DM_PROGBUF7 = DM_PROGBUF0 + 7
@@ -407,14 +416,7 @@ async def _watch_boot_stores(dut: Any, writes: list[tuple[int, int]]) -> None:
 @cocotb.parametrize(after_fatal_stop=(False, True))
 async def test_halt_out_of_reset_dpc(dut: Any, after_fatal_stop: bool) -> None:
     """Reset (§§3.2, 4.5, 4.8.2) must halt before executing at BOOT_ADDR."""
-    dm = await _start(
-        dut,
-        image=[
-            (BOOT_ADDR, store(0, 0, 4, BOOT_STORE_ADDR)),
-            (BOOT_ADDR + 4, enc_j(0, 0)),
-            (BOOT_STORE_ADDR, BOOT_STORE_SENTINEL),
-        ],
-    )
+    dm = await _start(dut, image=BOOT_STORE_IMAGE)
     # The boot program only uses x0, leaving x5-x7 as scratch for the probes.
     read_marker = load(7, 0, 4, BOOT_STORE_ADDR, unsigned=True)
     await dm.exec_progbuf([csrr(5, CSR_DPC), read_marker])
@@ -487,3 +489,177 @@ async def test_halt_out_of_reset_dpc(dut: Any, after_fatal_stop: bool) -> None:
         acked,
         len(writes),
     )
+
+
+@cocotb.test()
+async def test_ndmreset_releases_halted_hart(dut: Any) -> None:
+    """A halted hart runs after ndmreset unless haltreq is held (§3.2).
+
+    The section also recommends keeping the halt state across a system reset.
+    FROST follows its last paragraph, where the hart executes normally.
+    test_halt_out_of_reset_dpc holds haltreq. Here the hart is halted past
+    its boot store, so a second store shows that it restarted instead of
+    resuming.
+    """
+    dm = await _start(dut, image=BOOT_STORE_IMAGE)
+    read_marker = load(7, 0, 4, BOOT_STORE_ADDR, unsigned=True)
+    await dm.exec_progbuf([csrr(5, CSR_DPC), read_marker])
+    assert await dm.read_gpr(5) == BOOT_ADDR + 4
+    assert await dm.read_gpr(7, size=32) == 0, "initial boot store did not run"
+    await dm.exec_progbuf(
+        [addi(7, 0, BOOT_STORE_SENTINEL), store(7, 0, 4, BOOT_STORE_ADDR), INSN_FENCE]
+    )
+    await dm.ack_havereset()
+    havereset = DMSTATUS_ALLHAVERESET | DMSTATUS_ANYHAVERESET
+    before = await dm.dmstatus()
+    assert before & DMSTATUS_ALLHALTED and not before & havereset
+    assert not int(dut.soc.u_debug_module.o_haltreq.value)
+
+    writes: list[tuple[int, int]] = []
+    watcher = cocotb.start_soon(_watch_boot_stores(dut, writes))
+    await dm.ndmreset(True)
+    held = await dm.dmstatus()
+    assert held & DMSTATUS_ALLUNAVAIL and not held & DMSTATUS_ALLHALTED
+    assert not writes
+    await dm.ndmreset(False)
+    await dm.wait_status(DMSTATUS_ALLRUNNING)
+    for _ in range(4):
+        status = await dm.dmstatus()
+        assert status & DMSTATUS_ALLRUNNING and status & havereset == havereset
+        assert not status & (DMSTATUS_ALLHALTED | DMSTATUS_ALLUNAVAIL)
+        assert not status & DMSTATUS_ALLRESUMEACK, "reset acknowledged as a resume"
+    assert writes == [(0xF, 0)], f"expected one new boot store: {writes}"
+
+    await dm.halt()
+    await dm.exec_progbuf([csrr(5, CSR_DPC), csrr(6, CSR_DCSR), read_marker])
+    dpc = await dm.read_gpr(5)
+    cause = (await dm.read_gpr(6, size=32) & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT
+    assert (dpc, cause) == (BOOT_ADDR + 4, DCSR_CAUSE_HALTREQ)
+    assert await dm.read_gpr(7, size=32) == 0
+    assert len(writes) == 1
+    watcher.cancel()
+    cocotb.log.info(
+        "halted dmstatus=%#x ndmreset=%#x released=%#x boot stores=%s later dpc=%#x",
+        before,
+        held,
+        status,
+        writes,
+        dpc,
+    )
+
+
+@cocotb.test()
+async def test_system_reset_clears_module(dut: Any) -> None:
+    """System reset without power-on reset restores the module's reset state.
+
+    §3.12.2 allows a reset of the whole platform to do this. A held haltreq
+    is dropped with the rest, and a DMI read started during the reset
+    completes after it with the inactive value.
+    """
+    dm = await _start(dut)
+    dtm = dm.dtm
+    await dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
+    words = {DM_PROGBUF0: 0xA5A5_5A5A, DM_PROGBUF7: 0x5A5A_A5A5, DM_DATA0: 0x1234_5678}
+    for addr, word in words.items():
+        await dtm.write(addr, word)
+    assert {addr: await dtm.read(addr) for addr in words} == words
+    assert int(dut.soc.u_debug_module.o_haltreq.value)
+    assert await dm.dmstatus() & DMSTATUS_ALLHALTED
+
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 1
+    status, _, _ = await dtm.dmi_scan(DMI_OP_READ, DM_DMCONTROL, 0)
+    assert status == DMI_STATUS_OK
+    await dtm.jtag.idle(16)
+    assert int(dut.soc.u_dtm.busy.value), "the module answered during system reset"
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    await dtm.jtag.idle(16)
+    status, control, _ = await dtm.dmi_scan(DMI_OP_NOP, DM_DMCONTROL, 0)
+    assert (status, control) == (DMI_STATUS_OK, 0)
+    inactive = await dm.dmstatus()
+    assert inactive == DMSTATUS_IMPEBREAK | DMSTATUS_AUTHENTICATED | 2
+
+    await dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    running = await dm.wait_status(DMSTATUS_ALLRUNNING)
+    assert not running & (DMSTATUS_ALLHALTED | DMSTATUS_ALLUNAVAIL)
+    assert await dtm.read(DM_DMCONTROL) == DMCONTROL_DMACTIVE
+    assert {addr: await dtm.read(addr) for addr in words} == dict.fromkeys(words, 0)
+    assert await dm.dmstatus() & DMSTATUS_ALLRUNNING, "the old haltreq survived"
+    await dm.halt()
+    assert await dm.read_dpc() == BOOT_ADDR + 4
+    cocotb.log.info(
+        "after system reset dmcontrol=%#x dmstatus=%#x, reactivated=%#x",
+        control,
+        inactive,
+        running,
+    )
+
+
+@cocotb.test()
+@cocotb.parametrize(queued=(False, True))
+async def test_ndmreset_cancels_resume(dut: Any, queued: bool) -> None:
+    """A resume that ndmreset overtakes never reaches the hart.
+
+    Either one write sets resumereq and ndmreset, or ndmreset arrives while
+    the resume waits for a program-buffer word to reach memory. The hart then
+    halts again with a clean slice, where a surviving request would release it.
+    """
+    dm = await _start(dut)
+    module = dut.soc.u_debug_module
+    cpu = dut.cpu.hart.cpu_inst
+    clock = cpu_clock(dut)
+    events: Counter[str] = Counter()
+
+    async def watch() -> None:
+        acknowledged = int(module.resumeack_q.value)
+        while True:
+            await FallingEdge(clock)
+            previous, acknowledged = acknowledged, int(module.resumeack_q.value)
+            events["go"] += int(module.o_go.value)
+            events["dret"] += int(cpu.dret_taken.value)
+            events["ack"] += int(acknowledged > previous)
+            events["reset"] += int(module.i_core_in_reset.value)
+
+    watcher = cocotb.start_soon(watch())
+    # The watcher sees an ordinary resume.
+    await dm.resume()
+    await dm.halt()
+    counts = dict(events)
+    assert counts["go"] and counts["dret"] == counts["ack"] == 1, counts
+    assert not counts["reset"], counts
+    await dm.write_gpr(5, 0)  # the boot program loads 0x5A
+    await dm.ack_havereset()
+    events.clear()
+
+    resume = DMCONTROL_DMACTIVE | DMCONTROL_RESUMEREQ
+    if queued:
+        await FallingEdge(dut.i_clk_div4)
+        dut.i_instr_mem_en.value = 1  # the loader owns the port and writes nothing
+        await dm.dtm.write(DM_PROGBUF0, INSN_NOP)
+        await dm.dtm.write(DM_DMCONTROL, resume)
+        assert int(module.res_busy.value) and not int(module.slice_clean.value)
+        await dm.ndmreset(True)
+    else:
+        await dm.dtm.write(DM_DMCONTROL, resume | DMCONTROL_NDMRESET)
+    assert events["reset"] and not int(module.res_busy.value)
+    await dm.ndmreset(False)
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
+    await dm.wait_status(DMSTATUS_ALLHALTED)
+    await FallingEdge(dut.i_clk_div4)
+    dut.i_instr_mem_en.value = 0
+    await ClockCycles(clock, 256)
+    assert int(module.slice_clean.value) and int(module.i_parked.value)
+    status = await dm.dmstatus()
+    assert status & DMSTATUS_ALLHALTED and status & DMSTATUS_ALLHAVERESET
+    assert not status & DMSTATUS_ALLRESUMEACK
+    counts = dict(events)
+    cocotb.log.info("queued=%s dmstatus=%#x events=%s", queued, status, counts)
+    assert not (counts["go"] or counts["dret"] or counts["ack"]), counts
+
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    assert await dm.read_gpr(5) == 0x5A, "the hart did not reboot"
+    assert await dm.read_dpc() == BOOT_ADDR + 4
+    await dm.resume()
+    assert events["dret"] == events["ack"] == 1, events
+    watcher.cancel()

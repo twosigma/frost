@@ -320,6 +320,17 @@ def test_fp_execution_program(vlen: int, tmp_path: Path) -> None:
     )
 
 
+def test_fp_transcript(tmp_path: Path) -> None:
+    """Independent register and CSR observations for the two FP schedules."""
+    output = build_and_run("vec_fp_transcript", 256, 256, tmp_path)
+    rows = [line.split() for line in output.splitlines() if line.startswith("FP ")]
+    assert [int(row[1]) for row in rows] == list(range(5))
+    assert [int(row[2], 16) for row in rows] == [16, 0, 0, 24, 24]
+    assert all(len(row) == 12 and int(row[3], 16) == 0 for row in rows)
+    assert rows[2][4:] == rows[3][4:]
+    assert rows[1][4:] == rows[4][4:]
+
+
 def test_fp_program_negative_control(tmp_path: Path) -> None:
     """A wrong FP expected result must fail the program."""
     with pytest.raises(AssertionError, match="1 failures"):

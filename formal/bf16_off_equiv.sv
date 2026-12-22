@@ -159,6 +159,10 @@ module bf16_off_equiv #(
       .o_waddr(right.addr),
       .o_wdata(right.data),
       .o_wbe(right.be),
+      // The reference predates the performance counter outputs.
+      .o_pmu_fp(),
+      .o_pmu_refill(),
+      .o_pmu_conflict(),
       .*
   );
   logic [1:0] idle, done;
@@ -214,7 +218,7 @@ module bf16_off_equiv #(
       assert (gold.tag_count_q == dut.tag_count_q && gold.tag_head_q == dut.tag_head_q &&
               gold.tag_tail_q == dut.tag_tail_q && gold.context_done == dut.context_done);
       assert (gold.lane_launch == dut.lane_launch && gold.lane_returns == dut.lane_returns);
-      assert (!dut.roll_request && !dut.roll_take && !dut.u_lane.bf_valid);
+      assert (!dut.bf_roll_request && !dut.bf_roll_take && !dut.u_lane.bf_valid);
       if (gold.state != 0) assert (left.raddr == right.raddr);
       if (gold.state == 15 || gold.state == 10) begin
         assert (gold.lane_readies == dut.lane_readies);

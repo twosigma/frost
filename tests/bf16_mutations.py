@@ -82,14 +82,14 @@ CASES = {
     "first-offset": (
         "cocotb vec_bf16_stream_rolling_v256",
         EXEC,
-        "vs2 + 5'(roll_index >> (aw == 2 ? 3 : 4))",
-        "vs2 + 5'(roll_index >> 3)",
+        "vs2 + 5'(bf_roll_index >> (aw == 2 ? 3 : 4))",
+        "vs2 + 5'(bf_roll_index >> 3)",
     ),
     "stall": (
         STRESS,
         EXEC,
-        "roll_q && stream_step && beat_idx",
-        "roll_q && state == STREAM && beat_idx",
+        "bf_roll_q && stream_step && beat_idx",
+        "bf_roll_q && state == STREAM && beat_idx",
     ),
     "scalar": (STREAM, EXEC, "scalar_q <= i_scalar;", "scalar_q <= 0;"),
     "mode": (STREAM, EXEC, " rm_q <= i_frm;", " rm_q <= 0;"),
