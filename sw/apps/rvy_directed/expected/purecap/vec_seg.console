@@ -1,0 +1,92 @@
+vec_seg: segment loads and stores
+  PASS: vlenb
+  PASS: vlseg3e16.v, exact bounds: no trap
+  PASS: vlseg3e16.v, exact bounds: vstart
+  PASS: vlseg3e16.v, exact bounds: data
+  PASS: vlseg3e16.v, segment 2 out: cause
+  PASS: vlseg3e16.v, segment 2 out: tval
+  PASS: vlseg3e16.v, segment 2 out: mepc
+  PASS: vlseg3e16.v, segment 2 out: vstart
+  PASS: vlseg3e16.v, segment 2 out: data
+  PASS: vlseg3e16.v, segment 2 field 2 partly out: cause
+  PASS: vlseg3e16.v, segment 2 field 2 partly out: tval
+  PASS: vlseg3e16.v, segment 2 field 2 partly out: mepc
+  PASS: vlseg3e16.v, segment 2 field 2 partly out: vstart
+  PASS: [FIELDS] vlseg3e16.v, segment 2 field 2 partly out: data
+  PASS: vlseg3e16.v, segment 0 field 0 below the base: cause
+  PASS: vlseg3e16.v, segment 0 field 0 below the base: tval
+  PASS: vlseg3e16.v, segment 0 field 0 below the base: mepc
+  PASS: vlseg3e16.v, segment 0 field 0 below the base: vstart
+  PASS: vlseg3e16.v, segment 0 field 0 below the base: data
+  PASS: vlseg3e16.v, segments 2 and 3 out and masked off: no trap
+  PASS: vlseg3e16.v, segments 2 and 3 out and masked off: vstart
+  PASS: vlseg3e16.v, segments 2 and 3 out and masked off: data
+  PASS: vsseg2e64.v, segment 1 field 1 partly out: cause
+  PASS: vsseg2e64.v, segment 1 field 1 partly out: tval
+  PASS: vsseg2e64.v, segment 1 field 1 partly out: mepc
+  PASS: vsseg2e64.v, segment 1 field 1 partly out: vstart
+  PASS: vsseg2e64.v: segment 0 field 0
+  PASS: vsseg2e64.v: segment 0 field 1
+  PASS: [FIELDS] vsseg2e64.v: segment 1 field 0
+  PASS: [FIELDS] vsseg2e64.v: tag under segment 1
+  PASS: vsseg2e64.v: segment 1 field 1
+  PASS: vsseg2e64.v: tag under segment 2
+  PASS: vlsseg2e32.v, segment 2 field 1 partly out: cause
+  PASS: vlsseg2e32.v, segment 2 field 1 partly out: tval
+  PASS: vlsseg2e32.v, segment 2 field 1 partly out: mepc
+  PASS: vlsseg2e32.v, segment 2 field 1 partly out: vstart
+  PASS: [FIELDS] vlsseg2e32.v, segment 2 field 1 partly out: data
+  PASS: vssseg2e32.v, segment 2 field 1 partly out: cause
+  PASS: vssseg2e32.v, segment 2 field 1 partly out: tval
+  PASS: vssseg2e32.v, segment 2 field 1 partly out: mepc
+  PASS: vssseg2e32.v, segment 2 field 1 partly out: vstart
+  PASS: [FIELDS] vssseg2e32.v, segment 2 field 1 partly out: memory
+  PASS: vluxseg4ei8.v, segment 2 field 2 out: cause
+  PASS: vluxseg4ei8.v, segment 2 field 2 out: tval
+  PASS: vluxseg4ei8.v, segment 2 field 2 out: mepc
+  PASS: vluxseg4ei8.v, segment 2 field 2 out: vstart
+  PASS: [FIELDS] vluxseg4ei8.v, segment 2 field 2 out: data
+  PASS: vsoxseg4ei8.v, segment 2 field 2 out: cause
+  PASS: vsoxseg4ei8.v, segment 2 field 2 out: tval
+  PASS: vsoxseg4ei8.v, segment 2 field 2 out: mepc
+  PASS: vsoxseg4ei8.v, segment 2 field 2 out: vstart
+  PASS: [FIELDS] vsoxseg4ei8.v, segment 2 field 2 out: memory
+  PASS: vlseg2e64ff.v, segment 2 field 1 out: no trap
+  PASS: vlseg2e64ff.v, segment 2 field 1 out: vstart
+  PASS: vlseg2e64ff.v, segment 2 field 1 out: vl
+  PASS: vlseg2e64ff.v: segment 1 field 0
+  PASS: vlseg2e64ff.v: segment 1 field 1
+  PASS: vlseg2e64ff.v, segment 0 field 1 out: cause
+  PASS: vlseg2e64ff.v, segment 0 field 1 out: tval
+  PASS: vlseg2e64ff.v, segment 0 field 1 out: mepc
+  PASS: vlseg2e64ff.v, segment 0 field 1 out: vstart
+  PASS: vlseg2e64ff.v, segment 0 field 1 out: vl
+  PASS: [FIELDS] vlseg2e64ff.v, segment 0 field 1 out: data
+  PASS: vlseg8e64.v, segment 1 field 7 partly out: cause
+  PASS: vlseg8e64.v, segment 1 field 7 partly out: tval
+  PASS: vlseg8e64.v, segment 1 field 7 partly out: mepc
+  PASS: vlseg8e64.v, segment 1 field 7 partly out: vstart
+  PASS: [FIELDS] vlseg8e64.v, segment 1 field 7 partly out: data
+  PASS: vlseg2e64.v, untagged: cause
+  PASS: vlseg2e64.v, untagged: tval
+  PASS: vlseg2e64.v, untagged: mepc
+  PASS: vlseg2e64.v, untagged: vstart
+  PASS: vsseg2e64.v without W: cause
+  PASS: vsseg2e64.v without W: tval
+  PASS: vsseg2e64.v without W: mepc
+  PASS: vsseg2e64.v without W: vstart
+  PASS: vlseg2e64.v without R: cause
+  PASS: vlseg2e64.v without R: tval
+  PASS: vlseg2e64.v without R: mepc
+  PASS: vlseg2e64.v without R: vstart
+  PASS: low RAM: vlseg2e32.v, segment 3 field 1 out: cause
+  PASS: low RAM: vlseg2e32.v, segment 3 field 1 out: tval
+  PASS: low RAM: vlseg2e32.v, segment 3 field 1 out: mepc
+  PASS: low RAM: vlseg2e32.v, segment 3 field 1 out: vstart
+  PASS: [FIELDS] low RAM: vlseg2e32.v, segment 3 field 1 out: data
+  PASS: low RAM: vsseg2e32.v, segment 3 field 1 out: cause
+  PASS: low RAM: vsseg2e32.v, segment 3 field 1 out: tval
+  PASS: low RAM: vsseg2e32.v, segment 3 field 1 out: mepc
+  PASS: low RAM: vsseg2e32.v, segment 3 field 1 out: vstart
+  PASS: [FIELDS] low RAM: vsseg2e32.v, segment 3 field 1 out: memory
+<<PASS>>

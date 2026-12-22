@@ -11709,6 +11709,21 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/purecap/capsoak_sv39.S",
         "tests/purecap/cbo.S",
         "tests/purecap/misaligned.S",
+        "tests/vector/vec_unit_v128.S",
+        "tests/vector/vec_unit.S",
+        "tests/vector/vec_whole.S",
+        "tests/vector/vec_stride.S",
+        "tests/vector/vec_index.S",
+        "tests/vector/vec_ff.S",
+        "tests/vector/vec_seg.S",
+        "tests/vector/vec_x0.S",
+        "tests/vector/vec_tags.S",
+        "tests/vector/vec_order.S",
+        "tests/vector/vec_restart.S",
+        "tests/vector/vec_sv39.S",
+        "tests/vector/vec_prep.S",
+        "tests/vector/vec_reuse.S",
+        "tests/vector/vec_sweep.S",
     ),
     "hybridcap": (
         "tests/purecap/asr.S",
@@ -11734,6 +11749,20 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/purecap/svyrg_order.S",
         "tests/purecap/svyrg_load.S",
         "tests/purecap/svyrg_base.S",
+        "tests/vector/vec_unit.S",
+        "tests/vector/vec_whole.S",
+        "tests/vector/vec_stride.S",
+        "tests/vector/vec_index.S",
+        "tests/vector/vec_ff.S",
+        "tests/vector/vec_seg.S",
+        "tests/vector/vec_x0.S",
+        "tests/vector/vec_tags.S",
+        "tests/vector/vec_order.S",
+        "tests/vector/vec_restart.S",
+        "tests/vector/vec_sv39.S",
+        "tests/vector/vec_prep.S",
+        "tests/vector/vec_reuse.S",
+        "tests/vector/vec_sweep.S",
     ),
     "hybrid": (
         "tests/hybrid/h_cap_traps.S",
@@ -11772,6 +11801,9 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/csr/csr_pmm.S",
         "tests/csr/csr_svyrg.S",
         "tests/hybrid/h_svyrg_int.S",
+        "tests/vector/h_vec_ddc.S",
+        "tests/vector/h_vec_modesw.S",
+        "tests/vector/h_vec_seg.S",
     ),
     "rvy0": (
         "tests/csr/csr_envcfg_y.S",
@@ -11854,6 +11886,23 @@ def rvy_directed_lane(profile: str, source: str) -> str:
     return f"rvy_directed_{profile}_{program}"
 
 
+def rvy_directed_vector_args(source: str) -> tuple[str, ...]:
+    """Return the design parameters of a vector program's lane.
+
+    The programs of tests/vector run on a design with the vector unit, at VLEN
+    256 or, for a program whose name ends in _v128, 128.
+    """
+    path = Path(source)
+    if path.parent.name != "vector":
+        return ()
+    vlen = 128 if path.stem.endswith("_v128") else 256
+    return ("-GVECTOR=1", f"-GVLEN={vlen}", "-GVECTOR_ADVERTISE=1")
+
+
+# vec_sweep takes about a million cycles, above the bench's default limit.
+RVY_DIRECTED_VECTOR_ENV = (("COCOTB_MAX_CYCLES", "2000000"),)
+
+
 def rvy_directed_ruled_console(source: str) -> str | None:
     """Return FROST's console under a ruling (from the checkout's top), if any.
 
@@ -11884,13 +11933,14 @@ for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
             rerun_after_reset=True
             if _tag_lane is None
             else _tag_lane.rerun_after_reset,
-            verilator_extra_args=()
+            verilator_extra_args=rvy_directed_vector_args(_source)
             if _tag_lane is None
             else _tag_lane.verilator_extra_args,
             extra_env=(
                 ("RVY_DIRECTED_TEST", _source),
                 ("RVY_DIRECTED_PROFILE", _profile),
                 *(() if _tag_lane is None else _tag_lane.extra_env),
+                *(RVY_DIRECTED_VECTOR_ENV if rvy_directed_vector_args(_source) else ()),
                 *(
                     ()
                     if _ruled_console is None

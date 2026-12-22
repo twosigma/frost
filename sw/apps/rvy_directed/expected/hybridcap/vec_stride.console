@@ -1,0 +1,98 @@
+vec_stride: strided loads and stores
+  PASS: vlenb
+  PASS: vlse64.v, stride 24, exact bounds: no trap
+  PASS: vlse64.v, stride 24, exact bounds: vstart
+  PASS: vlse64.v, stride 24, exact bounds: data
+  PASS: vlse64.v, stride 24, element 3 out: cause
+  PASS: vlse64.v, stride 24, element 3 out: tval
+  PASS: vlse64.v, stride 24, element 3 out: mepc
+  PASS: vlse64.v, stride 24, element 3 out: vstart
+  PASS: vlse64.v, stride 24, element 3 out: data
+  PASS: vsse64.v, stride 24, element 3 out: cause
+  PASS: vsse64.v, stride 24, element 3 out: tval
+  PASS: vsse64.v, stride 24, element 3 out: mepc
+  PASS: vsse64.v, stride 24, element 3 out: vstart
+  PASS: vsse64.v, stride 24, element 3 out: memory
+  PASS: vlse16.v, stride 0: no trap
+  PASS: vlse16.v, stride 0: vstart
+  PASS: vlse16.v, stride x0: no trap
+  PASS: vlse16.v, stride x0: vstart
+  PASS: vlse16.v, stride 0: data
+  PASS: vlse16.v, stride 0, one byte in bounds: cause
+  PASS: vlse16.v, stride 0, one byte in bounds: tval
+  PASS: vlse16.v, stride 0, one byte in bounds: mepc
+  PASS: vlse16.v, stride 0, one byte in bounds: vstart
+  PASS: vsse16.v, stride 0, one byte in bounds: cause
+  PASS: vsse16.v, stride 0, one byte in bounds: tval
+  PASS: vsse16.v, stride 0, one byte in bounds: mepc
+  PASS: vsse16.v, stride 0, one byte in bounds: vstart
+  PASS: vlse32.v, stride -16, exact bounds: no trap
+  PASS: vlse32.v, stride -16, exact bounds: vstart
+  PASS: vlse32.v, stride -16, exact bounds: data
+  PASS: vlse32.v, stride -16, element 2 below the base: cause
+  PASS: vlse32.v, stride -16, element 2 below the base: tval
+  PASS: vlse32.v, stride -16, element 2 below the base: mepc
+  PASS: vlse32.v, stride -16, element 2 below the base: vstart
+  PASS: vlse32.v, stride -16, element 2 below the base: data
+  PASS: vlse64.v, stride 2^63, element 1 out: cause
+  PASS: vlse64.v, stride 2^63, element 1 out: tval
+  PASS: vlse64.v, stride 2^63, element 1 out: mepc
+  PASS: vlse64.v, stride 2^63, element 1 out: vstart
+  PASS: vlse64.v, stride 2^63, element 1 masked off: no trap
+  PASS: vlse64.v, stride 2^63, element 1 masked off: vstart
+  PASS: vlse64.v, stride 2^63, element 1 masked off: data
+  PASS: vlse64.v, element 2 out, element 1 masked off: cause
+  PASS: vlse64.v, element 2 out, element 1 masked off: tval
+  PASS: vlse64.v, element 2 out, element 1 masked off: mepc
+  PASS: vlse64.v, element 2 out, element 1 masked off: vstart
+  PASS: vsse64.v, elements 2 and 3 out and masked off: no trap
+  PASS: vsse64.v, elements 2 and 3 out and masked off: vstart
+  PASS: vlse64.v, root, element 1 wraps to low RAM: no trap
+  PASS: vlse64.v, root, element 1 wraps to low RAM: vstart
+  PASS: vlse64.v, root, element 1 wraps to low RAM: data
+  PASS: vlse64.v, element 1 wraps to low RAM: cause
+  PASS: vlse64.v, element 1 wraps to low RAM: tval
+  PASS: vlse64.v, element 1 wraps to low RAM: mepc
+  PASS: vlse64.v, element 1 wraps to low RAM: vstart
+  PASS: a capability with top 2^64 and address -8
+  PASS: vlse64.v, top 2^64, element 1 at 0: cause
+  PASS: vlse64.v, top 2^64, element 1 at 0: tval
+  PASS: vlse64.v, top 2^64, element 1 at 0: mepc
+  PASS: vlse64.v, top 2^64, element 1 at 0: vstart
+  PASS: vle64.v, top 2^64, element 1 at 0: cause
+  PASS: vle64.v, top 2^64, element 1 at 0: tval
+  PASS: vle64.v, top 2^64, element 1 at 0: mepc
+  PASS: vle64.v, top 2^64, element 1 at 0: vstart
+  PASS: vse64.v, top 2^64, element 1 at 0: cause
+  PASS: vse64.v, top 2^64, element 1 at 0: tval
+  PASS: vse64.v, top 2^64, element 1 at 0: mepc
+  PASS: vse64.v, top 2^64, element 1 at 0: vstart
+  PASS: vlse64.v, untagged: cause
+  PASS: vlse64.v, untagged: tval
+  PASS: vlse64.v, untagged: mepc
+  PASS: vlse64.v, untagged: vstart
+  PASS: vsse64.v without W: cause
+  PASS: vsse64.v without W: tval
+  PASS: vsse64.v without W: mepc
+  PASS: vsse64.v without W: vstart
+  PASS: vlse64.v without R: cause
+  PASS: vlse64.v without R: tval
+  PASS: vlse64.v without R: mepc
+  PASS: vlse64.v without R: vstart
+  PASS: vsse64.v, sealed: cause
+  PASS: vsse64.v, sealed: tval
+  PASS: vsse64.v, sealed: mepc
+  PASS: vsse64.v, sealed: vstart
+  PASS: vlse64.v, vl = 0, untagged: no trap
+  PASS: vlse64.v, vl = 0, untagged: vstart
+  PASS: low RAM: vlse32.v, element 2 out: cause
+  PASS: low RAM: vlse32.v, element 2 out: tval
+  PASS: low RAM: vlse32.v, element 2 out: mepc
+  PASS: low RAM: vlse32.v, element 2 out: vstart
+  PASS: low RAM: vlse32.v, element 2 out: data
+  PASS: low RAM: vsse32.v, element 2 out: cause
+  PASS: low RAM: vsse32.v, element 2 out: tval
+  PASS: low RAM: vsse32.v, element 2 out: mepc
+  PASS: low RAM: vsse32.v, element 2 out: vstart
+  PASS: low RAM: vsse32.v, element 2 out: memory
+<<PASS>>

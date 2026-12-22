@@ -34,9 +34,11 @@ from test_run_cocotb import (
     RVY_DIRECTED_TAG_ARGS,
     RVY_DIRECTED_TAG_CACHES,
     RVY_DIRECTED_TAG_LANES,
+    RVY_DIRECTED_VECTOR_ENV,
     TEST_REGISTRY,
     rvy_directed_lane,
     rvy_directed_ruled_console,
+    rvy_directed_vector_args,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,18 +105,25 @@ def test_lanes_name_their_program_and_stay_out_of_pytest() -> None:
             assert not config.include_in_pytest
             # The build setting is the caller's, as for every other lane; the
             # tag round-trip lanes add only their cache sizes and the sparse DDR
-            # model.
+            # model, and the vector lanes the vector unit and its VLEN.
             tag_lane = (
                 RVY_DIRECTED_TAG_LANES.get(source) if profile == "purecap" else None
             )
             assert config.verilator_extra_args == (
-                () if tag_lane is None else RVY_DIRECTED_TAG_ARGS
+                rvy_directed_vector_args(source)
+                if tag_lane is None
+                else RVY_DIRECTED_TAG_ARGS
             )
             ruled_console = rvy_directed_ruled_console(source)
             assert dict(config.extra_env) == {
                 "RVY_DIRECTED_TEST": source,
                 "RVY_DIRECTED_PROFILE": profile,
                 **({} if tag_lane is None else dict(tag_lane.extra_env)),
+                **(
+                    dict(RVY_DIRECTED_VECTOR_ENV)
+                    if rvy_directed_vector_args(source)
+                    else {}
+                ),
                 **(
                     {}
                     if ruled_console is None
@@ -132,6 +141,27 @@ def test_lanes_name_their_program_and_stay_out_of_pytest() -> None:
             assert (SUITE / source).is_file(), source
     registered = {name for name in TEST_REGISTRY if name.startswith("rvy_directed_")}
     assert registered == lanes
+
+
+def test_vector_lanes_build_the_vector_length_of_their_program() -> None:
+    """A vector lane's design has the VLEN its program is written for."""
+    lengths = set()
+    for source in {s for sources in RVY_DIRECTED_PROGRAMS.values() for s in sources}:
+        args = rvy_directed_vector_args(source)
+        text = (SUITE / source).read_text(encoding="utf-8")
+        if not source.startswith("tests/vector/"):
+            assert args == (), source
+            assert "vec.inc" not in text, source
+            continue
+        defined = [
+            line.split()[2]
+            for line in text.splitlines()
+            if line.startswith("#define VEC_VLEN ")
+        ]
+        vlen = defined[0] if defined else "256"
+        assert args == ("-GVECTOR=1", f"-GVLEN={vlen}", "-GVECTOR_ADVERTISE=1"), source
+        lengths.add(vlen)
+    assert lengths == {"128", "256"}
 
 
 def assembler_defaults(source: Path) -> dict[str, int]:

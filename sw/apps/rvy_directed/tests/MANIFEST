@@ -14,6 +14,9 @@
 # store 01 for a write of 11 to CBIE; rvy0 does not, as FROST with RVY off
 # keeps the real invalidate. misaligned uses DDR only, where FROST's
 # misaligned engine completes the accesses.
+# The programs of tests/vector need the vector unit: their reference profiles
+# add V with VLEN 256 (128 for vec_unit_v128), F and D, and their lanes build
+# the design with that VLEN.
 # The RVY profiles set extensions.Y.invalidate_ddc_with_invalid_addr false:
 # FROST's ddc keeps a capability with an invalid address as written
 # (h_ddc_inva).
@@ -93,3 +96,21 @@ tests/purecap/capsoak.S              purecap
 tests/purecap/capsoak_sv39.S         purecap
 tests/purecap/cbo.S                  purecap
 tests/purecap/misaligned.S           purecap
+tests/vector/vec_unit.S              purecap,hybridcap
+tests/vector/vec_whole.S             purecap,hybridcap
+tests/vector/vec_stride.S            purecap,hybridcap
+tests/vector/vec_index.S             purecap,hybridcap
+tests/vector/vec_ff.S                purecap,hybridcap
+tests/vector/vec_seg.S               purecap,hybridcap  RULED
+tests/vector/vec_x0.S                purecap,hybridcap
+tests/vector/vec_tags.S              purecap,hybridcap
+tests/vector/vec_order.S             purecap,hybridcap
+tests/vector/vec_restart.S           purecap,hybridcap
+tests/vector/vec_sv39.S              purecap,hybridcap
+tests/vector/vec_prep.S              purecap,hybridcap
+tests/vector/vec_reuse.S             purecap,hybridcap
+tests/vector/vec_sweep.S             purecap,hybridcap
+tests/vector/vec_unit_v128.S         purecap
+tests/vector/h_vec_ddc.S             hybrid
+tests/vector/h_vec_modesw.S          hybrid
+tests/vector/h_vec_seg.S             hybrid  RULED

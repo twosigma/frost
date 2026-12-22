@@ -1,0 +1,99 @@
+vec_reuse: elements that share a translation
+  PASS: vlenb
+  PASS: M: vlse64.v, element 3 out, same page: cause
+  PASS: M: vlse64.v, element 3 out, same page: tval
+  PASS: M: vlse64.v, element 3 out, same page: mepc
+  PASS: M: vlse64.v, element 3 out, same page: vstart
+  PASS: M: vsse64.v, element 3 out, same page: cause
+  PASS: M: vsse64.v, element 3 out, same page: tval
+  PASS: M: vsse64.v, element 3 out, same page: mepc
+  PASS: M: vsse64.v, element 3 out, same page: vstart
+  PASS: M: vlse64.v, element 3 below the base: cause
+  PASS: M: vlse64.v, element 3 below the base: tval
+  PASS: M: vlse64.v, element 3 below the base: mepc
+  PASS: M: vlse64.v, element 3 below the base: vstart
+  PASS: M: vlse64.v, wide authority: no trap
+  PASS: M: vlse64.v, wide authority: vstart
+  PASS: M: vlse64.v, then a narrow one: cause
+  PASS: M: vlse64.v, then a narrow one: tval
+  PASS: M: vlse64.v, then a narrow one: mepc
+  PASS: M: vlse64.v, then a narrow one: vstart
+  PASS: M: vlse64.v without W: no trap
+  PASS: M: vlse64.v without W: vstart
+  PASS: M: vsse64.v without W: cause
+  PASS: M: vsse64.v without W: tval
+  PASS: M: vsse64.v without W: mepc
+  PASS: M: vsse64.v without W: vstart
+  PASS: M: vsse64.v without R: no trap
+  PASS: M: vsse64.v without R: vstart
+  PASS: M: vlse64.v without R: cause
+  PASS: M: vlse64.v without R: tval
+  PASS: M: vlse64.v without R: mepc
+  PASS: M: vlse64.v without R: vstart
+  PASS: M: vluxei64.v, two pages, element 4 out: cause
+  PASS: M: vluxei64.v, two pages, element 4 out: tval
+  PASS: M: vluxei64.v, two pages, element 4 out: mepc
+  PASS: M: vluxei64.v, two pages, element 4 out: vstart
+  PASS: M: vsoxei64.v, two pages, element 1 out: cause
+  PASS: M: vsoxei64.v, two pages, element 1 out: tval
+  PASS: M: vsoxei64.v, two pages, element 1 out: mepc
+  PASS: M: vsoxei64.v, two pages, element 1 out: vstart
+  PASS: M: vluxei64.v, the elements of one page: no trap
+  PASS: M: vluxei64.v, the elements of one page: vstart
+  PASS: M: vluxei64.v, element 0 in the other page: cause
+  PASS: M: vluxei64.v, element 0 in the other page: tval
+  PASS: M: vluxei64.v, element 0 in the other page: mepc
+  PASS: M: vluxei64.v, element 0 in the other page: vstart
+  PASS: M: alternating bounds: runs that trapped
+  PASS: M: vle64ff.v, element 1 partly out: no trap
+  PASS: M: vle64ff.v, element 1 partly out: vstart
+  PASS: M: vle64ff.v, element 1 partly out: vl
+  PASS: S: vlse64.v, element 3 out, same page: cause
+  PASS: S: vlse64.v, element 3 out, same page: tval
+  PASS: S: vlse64.v, element 3 out, same page: mepc
+  PASS: S: vlse64.v, element 3 out, same page: vstart
+  PASS: S: vsse64.v, element 3 out, same page: cause
+  PASS: S: vsse64.v, element 3 out, same page: tval
+  PASS: S: vsse64.v, element 3 out, same page: mepc
+  PASS: S: vsse64.v, element 3 out, same page: vstart
+  PASS: S: vlse64.v, element 3 below the base: cause
+  PASS: S: vlse64.v, element 3 below the base: tval
+  PASS: S: vlse64.v, element 3 below the base: mepc
+  PASS: S: vlse64.v, element 3 below the base: vstart
+  PASS: S: vlse64.v, wide authority: no trap
+  PASS: S: vlse64.v, wide authority: vstart
+  PASS: S: vlse64.v, then a narrow one: cause
+  PASS: S: vlse64.v, then a narrow one: tval
+  PASS: S: vlse64.v, then a narrow one: mepc
+  PASS: S: vlse64.v, then a narrow one: vstart
+  PASS: S: vlse64.v without W: no trap
+  PASS: S: vlse64.v without W: vstart
+  PASS: S: vsse64.v without W: cause
+  PASS: S: vsse64.v without W: tval
+  PASS: S: vsse64.v without W: mepc
+  PASS: S: vsse64.v without W: vstart
+  PASS: S: vsse64.v without R: no trap
+  PASS: S: vsse64.v without R: vstart
+  PASS: S: vlse64.v without R: cause
+  PASS: S: vlse64.v without R: tval
+  PASS: S: vlse64.v without R: mepc
+  PASS: S: vlse64.v without R: vstart
+  PASS: S: vluxei64.v, two pages, element 4 out: cause
+  PASS: S: vluxei64.v, two pages, element 4 out: tval
+  PASS: S: vluxei64.v, two pages, element 4 out: mepc
+  PASS: S: vluxei64.v, two pages, element 4 out: vstart
+  PASS: S: vsoxei64.v, two pages, element 1 out: cause
+  PASS: S: vsoxei64.v, two pages, element 1 out: tval
+  PASS: S: vsoxei64.v, two pages, element 1 out: mepc
+  PASS: S: vsoxei64.v, two pages, element 1 out: vstart
+  PASS: S: vluxei64.v, the elements of one page: no trap
+  PASS: S: vluxei64.v, the elements of one page: vstart
+  PASS: S: vluxei64.v, element 0 in the other page: cause
+  PASS: S: vluxei64.v, element 0 in the other page: tval
+  PASS: S: vluxei64.v, element 0 in the other page: mepc
+  PASS: S: vluxei64.v, element 0 in the other page: vstart
+  PASS: S: alternating bounds: runs that trapped
+  PASS: S: vle64ff.v, element 1 partly out: no trap
+  PASS: S: vle64ff.v, element 1 partly out: vstart
+  PASS: S: vle64ff.v, element 1 partly out: vl
+<<PASS>>

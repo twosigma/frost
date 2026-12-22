@@ -1,0 +1,74 @@
+vec_ff: fault-only-first loads
+  PASS: vlenb
+  PASS: vle64ff.v, exact bounds: no trap
+  PASS: vle64ff.v, exact bounds: vstart
+  PASS: vle64ff.v, exact bounds: vl
+  PASS: vle64ff.v, exact bounds: data
+  PASS: vle64ff.v, element 3 partly out: no trap
+  PASS: vle64ff.v, element 3 partly out: vstart
+  PASS: vle64ff.v, element 3 partly out: vl
+  PASS: vle64ff.v, element 3 partly out: data
+  PASS: vle64ff.v, element 1 out: no trap
+  PASS: vle64ff.v, element 1 out: vstart
+  PASS: vle64ff.v, element 1 out: vl
+  PASS: vle64ff.v, element 1 out: data
+  PASS: vle8ff.v, element 13 out: no trap
+  PASS: vle8ff.v, element 13 out: vstart
+  PASS: vle8ff.v, element 13 out: vl
+  PASS: vle8ff.v, element 13 out: data
+  PASS: vle16ff.v, element 6 out: no trap
+  PASS: vle16ff.v, element 6 out: vstart
+  PASS: vle16ff.v, element 6 out: vl
+  PASS: vle32ff.v, element 3 out: no trap
+  PASS: vle32ff.v, element 3 out: vstart
+  PASS: vle32ff.v, element 3 out: vl
+  PASS: vle64ff.v, element 0 out: cause
+  PASS: vle64ff.v, element 0 out: tval
+  PASS: vle64ff.v, element 0 out: mepc
+  PASS: vle64ff.v, element 0 out: vstart
+  PASS: vle64ff.v, element 0 out: vl
+  PASS: vle64ff.v, untagged: cause
+  PASS: vle64ff.v, untagged: tval
+  PASS: vle64ff.v, untagged: mepc
+  PASS: vle64ff.v, untagged: vstart
+  PASS: vle64ff.v without R: cause
+  PASS: vle64ff.v without R: tval
+  PASS: vle64ff.v without R: mepc
+  PASS: vle64ff.v without R: vstart
+  PASS: vle64ff.v, sealed: cause
+  PASS: vle64ff.v, sealed: tval
+  PASS: vle64ff.v, sealed: mepc
+  PASS: vle64ff.v, sealed: vstart
+  PASS: refused loads: data
+  PASS: vle64ff.v, untagged, element 2 the first active: no trap
+  PASS: vle64ff.v, untagged, element 2 the first active: vstart
+  PASS: vle64ff.v, untagged, element 2 the first active: vl
+  PASS: vle64ff.v, elements 0 and 1 below the base, masked off: no trap
+  PASS: vle64ff.v, elements 0 and 1 below the base, masked off: vstart
+  PASS: vle64ff.v, elements 0 and 1 below the base, masked off: vl
+  PASS: vle64ff.v, elements 0 and 1 below the base, masked off: data
+  PASS: vle64ff.v, element 3 out and masked off: no trap
+  PASS: vle64ff.v, element 3 out and masked off: vstart
+  PASS: vle64ff.v, element 3 out and masked off: vl
+  PASS: vle64ff.v, untagged, every element masked off: no trap
+  PASS: vle64ff.v, untagged, every element masked off: vstart
+  PASS: vle64ff.v, untagged, every element masked off: vl
+  PASS: vle64ff.v, untagged, vl = 0: no trap
+  PASS: vle64ff.v, untagged, vl = 0: vstart
+  PASS: vle64ff.v, untagged, vl = 0: vl
+  PASS: vle64ff.v, untagged, vstart = 2: no trap
+  PASS: vle64ff.v, untagged, vstart = 2: vstart
+  PASS: vle64ff.v, untagged, vstart = 2: vl
+  PASS: vle64ff.v, top at a page boundary: no trap
+  PASS: vle64ff.v, top at a page boundary: vstart
+  PASS: vle64ff.v, top at a page boundary: vl
+  PASS: vle64ff.v, top at a page boundary: data
+  PASS: low RAM: vle32ff.v, element 5 out: no trap
+  PASS: low RAM: vle32ff.v, element 5 out: vstart
+  PASS: low RAM: vle32ff.v, element 5 out: vl
+  PASS: low RAM: vle32ff.v, element 5 out: data
+  PASS: low RAM: vle32ff.v, element 0 out: cause
+  PASS: low RAM: vle32ff.v, element 0 out: tval
+  PASS: low RAM: vle32ff.v, element 0 out: mepc
+  PASS: low RAM: vle32ff.v, element 0 out: vstart
+<<PASS>>

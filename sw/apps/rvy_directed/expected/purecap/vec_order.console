@@ -1,0 +1,26 @@
+vec_order: capability and vector accesses to one granule
+  PASS: vlenb
+  PASS: DDR: sy, vle64.v
+  PASS: DDR: sy, vlse64.v
+  PASS: DDR: sy, vse64.v, ly
+  PASS: DDR: sy, vse8.v of one byte, ly
+  PASS: DDR: sy, sy, vse8.v, ly, ly
+  PASS: DDR: vse64.v, sy, ly
+  PASS: DDR: vse64.v, sy, vse64.v, ly
+  PASS: DDR: sy, vsse64.v, ly, sy, ly
+  PASS: DDR: sy, vse64.v masked off, ly
+  PASS: DDR: sy, vse64.v refused, ly
+  PASS: DDR: a loaded capability as the base
+  PASS: DDR: sy, misaligned sw, ly
+  PASS: low RAM: sy, vle64.v
+  PASS: low RAM: sy, vlse64.v
+  PASS: low RAM: sy, vse64.v, ly
+  PASS: low RAM: sy, vse8.v of one byte, ly
+  PASS: low RAM: sy, sy, vse8.v, ly, ly
+  PASS: low RAM: vse64.v, sy, ly
+  PASS: low RAM: vse64.v, sy, vse64.v, ly
+  PASS: low RAM: sy, vsse64.v, ly, sy, ly
+  PASS: low RAM: sy, vse64.v masked off, ly
+  PASS: low RAM: sy, vse64.v refused, ly
+  PASS: low RAM: a loaded capability as the base
+<<PASS>>
