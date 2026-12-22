@@ -397,6 +397,14 @@ def linux_ddr_limit(ddr_bytes: int, override: str | None) -> int:
 
 _SV_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 _SV_LITERAL_RE = re.compile(r"^(?:\d+)?'([sS]?)([bBdDhHoO])([0-9a-fA-F_]+)$")
+# The spellings _parse_sv_int reads. A SystemVerilog width, value or plain number
+# never starts with "_" ("_256" is a name), but "_" may repeat or trail after the
+# first digit. 0x, 0b and 0o are Python notation: int() says where "_" may go.
+_SV_NUMBER_RE = re.compile(
+    r"(?:[0-9][0-9_]*)?'[sS]?[bBdDhHoO][0-9a-fA-F][0-9a-fA-F_]*"  # 16'h00_ff
+    r"|(?P<prefixed>[+-]?0[xXbBoO][0-9a-fA-F_]+)"  # 0x_100
+    r"|[+-]?[0-9][0-9_]*"  # 1_024
+)
 _SV_PARAM_ASSIGN_RE = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*(.+)$", re.S)
 _SV_NAMED_PARAM_RE = re.compile(r"\.\s*([A-Za-z_]\w*)\s*\(")
 
@@ -441,7 +449,13 @@ def _split_sv_top_level_commas(text: str) -> list[str]:
 
 def _parse_sv_int(expression: str) -> int:
     """Parse an unsigned SystemVerilog integer literal or decimal/hex integer."""
-    cleaned = expression.strip().replace("_", "")
+    token = expression.strip()
+    number = _SV_NUMBER_RE.fullmatch(token)
+    if number is None:
+        raise ValueError(f"not an integer literal: {expression!r}")
+    if number["prefixed"]:
+        return int(token, 0)  # with its "_": takes 0x_100, refuses 0x100_
+    cleaned = token.replace("_", "")
     match = _SV_LITERAL_RE.match(cleaned)
     if match is not None:
         base_map = {"b": 2, "d": 10, "h": 16, "o": 8}
@@ -535,7 +549,10 @@ def board_vector_config(
     def resolve_param(name: str) -> int:
         if name in instance_overrides:
             expr = instance_overrides[name]
-            if expr in top_defaults:
+            # A top parameter may default to another one of the same header.
+            followed: set[str] = set()
+            while expr in top_defaults and expr not in followed:
+                followed.add(expr)
                 expr = top_defaults[expr]
         elif name in subsystem_defaults:
             expr = subsystem_defaults[name]

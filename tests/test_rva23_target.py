@@ -33,6 +33,221 @@ def test_target_agrees_with_build_and_verification() -> None:
     assert target.check() == []
 
 
+def test_wrapper_values_follow_parameter_defaults() -> None:
+    """A board top may bind its own parameters, which may name one another."""
+    source = (
+        "/* module decoy #(\n"
+        "     parameter int unsigned VLEN = 64\n"
+        "   ) (); */\n"
+        "module top #(\n"
+        "    parameter bit VECTOR = 1'b1,\n"
+        "    // parameter int unsigned VLEN = 128,\n"
+        "    /*\n"
+        "    parameter int unsigned VLEN = 512,\n"
+        "    */\n"
+        "    parameter int unsigned VLEN = 256,\n"
+        "    parameter bit VECTOR_ADVERTISE = VECTOR\n"
+        ") ();\n"
+        "  xilinx_frost_subsystem #(\n"
+        "      // .VLEN(128),\n"
+        "      .VECTOR(VECTOR), /* .VECTOR(1'b0), */\n"
+        "      .VLEN(VLEN),\n"
+        "      .MISALIGNED_HW(1'b1),\n"
+        "      .VECTOR_ADVERTISE(VECTOR_ADVERTISE)\n"
+        "  ) subsystem ();\n"
+    )
+    for name, value in (
+        ("VECTOR", 1),
+        ("VLEN", 256),
+        ("VECTOR_ADVERTISE", 1),
+        ("MISALIGNED_HW", 1),
+        ("ABSENT", None),
+    ):
+        assert target.wrapper_value(source, name) == value, name
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "diagnostic"),
+    [
+        (
+            "VLEN = 256,",
+            "VLEN = 256 / 2,",
+            "default X3 VLEN: cannot resolve '256 / 2'",
+        ),
+        (
+            "VECTOR = 1'b1,",
+            "VECTOR = 1'b1 & 1'b0,",
+            "default X3 VECTOR: cannot resolve \"1'b1 & 1'b0\"",
+        ),
+        (
+            "VECTOR = 1'b1,",
+            "VECTOR = 1'b1 & 1'b0,",
+            "default X3 VECTOR_ADVERTISE: cannot resolve \"1'b1 & 1'b0\"",
+        ),
+        (
+            "VECTOR = 1'b1,",
+            "VECTOR = VECTOR_ADVERTISE,",
+            "default X3 VECTOR: parameter defaults form a cycle at 'VECTOR'",
+        ),
+        (
+            "VLEN = 256,",
+            "VLEN = VectorBits,",
+            "default X3 VLEN: cannot resolve 'VectorBits'",
+        ),
+        (
+            ".ENABLE_CACHED_TIER(1),",
+            ".ENABLE_CACHED_TIER(1-1),",
+            "default X3 ENABLE_CACHED_TIER: cannot resolve '1-1'",
+        ),
+        (
+            ".ENABLE_CACHED_TIER(1),",
+            "",
+            "default X3 ENABLE_CACHED_TIER: found 0; expected 1",
+        ),
+        (
+            ".MISALIGNED_HW(1'b1),",
+            "// .MISALIGNED_HW(1'b1),",
+            "default X3 MISALIGNED_HW: found None; expected 1",
+        ),
+    ],
+)
+def test_wrapper_drift_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    old: str,
+    new: str,
+    diagnostic: str,
+) -> None:
+    """A wrapper value that is not provably the target's fails the check."""
+    errors = check_edited_wrapper(monkeypatch, tmp_path, (old, new))
+    assert any(diagnostic in error for error in errors)
+
+
+def check_edited_wrapper(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *edits: tuple[str, str]
+) -> list[str]:
+    """Run the target check on the X3 wrapper with each (old, new) edit made."""
+    manifest = target.load_json(target.ROOT / target.MANIFEST)
+    source = (target.ROOT / manifest["build"]["source"]).read_text()
+    for old, new in edits:
+        assert source.count(old) == 1
+        source = source.replace(old, new)
+    wrapper = tmp_path / "x3_frost.sv"
+    wrapper.write_text(source)
+    original = target.load_json
+
+    def changed(filename: Path) -> dict[str, Any]:
+        result = original(filename)
+        if filename == target.ROOT / target.MANIFEST:
+            result["build"]["source"] = str(wrapper)
+        return result
+
+    monkeypatch.setattr(target, "load_json", changed)
+    return target.check()
+
+
+# A body localparam, which the reader does not follow, named like a number.
+BODY_NAME = (
+    "  xilinx_frost_subsystem #(",
+    "  localparam int unsigned _256 = 128;\n  xilinx_frost_subsystem #(",
+)
+
+
+@pytest.mark.parametrize(
+    ("edits", "expression"),
+    [
+        ([("VLEN = 256,", "VLEN = _256,")], "_256"),
+        ([BODY_NAME, (".VLEN(VLEN),", ".VLEN(_256),")], "_256"),
+        ([BODY_NAME, (".VLEN(VLEN),", ".VLEN(+_256),")], "+_256"),
+    ],
+)
+def test_wrapper_names_are_not_read_as_numbers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    edits: list[tuple[str, str]],
+    expression: str,
+) -> None:
+    """``_256`` is a name in SystemVerilog, so it may hold any value."""
+    errors = check_edited_wrapper(monkeypatch, tmp_path, *edits)
+    assert f"default X3 VLEN: cannot resolve {expression!r} to a number" in errors
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("VLEN = 256,", "VLEN = 2_56,"),
+        (".VLEN(VLEN),", ".VLEN(32'h01_00),"),
+        (".VLEN(VLEN),", ".VLEN(0x_100),"),
+        (".VLEN(VLEN),", ".VLEN(0b_1_0000_0000),"),
+        ("VLEN = 256,", "VLEN = 0o_400,"),
+    ],
+)
+def test_wrapper_digit_separators_are_accepted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, old: str, new: str
+) -> None:
+    """A legal digit separator does not change a wrapper value."""
+    assert check_edited_wrapper(monkeypatch, tmp_path, (old, new)) == []
+
+
+@pytest.mark.parametrize("number", ["0x100_", "0x1__00", "0b1__0000_0000", "0o400_"])
+def test_wrapper_malformed_prefixed_numbers_are_reported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, number: str
+) -> None:
+    """Python refuses these, though each would be 256 with every "_" removed."""
+    errors = check_edited_wrapper(
+        monkeypatch, tmp_path, (".VLEN(VLEN),", f".VLEN({number}),")
+    )
+    assert f"default X3 VLEN: cannot resolve {number!r} to a number" in errors
+
+
+def test_number_parser_underscore_rules() -> None:
+    """The parser the check uses follows SystemVerilog's and Python's "_" rules."""
+    parse = target.sv_parsers(target.ROOT)._parse_sv_int
+    for text, value in (
+        ("1_024", 1024),
+        ("256_000", 256000),
+        ("256_", 256),
+        ("2__56", 256),
+        ("16'h00_ff", 255),
+        ("16'h00__ff", 255),
+        ("8'b1010_0101_", 165),
+        ("32'h0001_0000", 65536),
+        ("32_'d256", 256),
+        ("+256", 256),
+        ("-1", -1),
+        ("0x100", 256),
+        ("0x_100", 256),
+        ("0x1_00", 256),
+        ("0b_101", 5),
+        ("0o_400", 256),
+        ("+0x_10", 16),
+        ("-0x10", -16),
+    ):
+        assert parse(text) == value, text
+    for text in (
+        # Names, and "_" where SystemVerilog allows none.
+        "_256",
+        "+_256",
+        "-_256",
+        "_8'd5",
+        "8'h_ff",
+        "8'd_5",
+        "_0x10",
+        "0_x10",
+        # Python takes one "_" at a time and none at the end.
+        "0x100_",
+        "0x1__00",
+        "0b1__0",
+        "0o400_",
+        "0x__100",
+        "0x_",
+        # int() reads this fullwidth digit as 1; the parser takes ASCII only.
+        "0x\uff11",
+    ):
+        with pytest.raises(ValueError):
+            parse(text)
+
+
 def test_directed_profile_cases_use_the_declared_architecture() -> None:
     """Profile-property evidence must run on the declared architectural build."""
     runner = importlib.import_module("test_run_cocotb")

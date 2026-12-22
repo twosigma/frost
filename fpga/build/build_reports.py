@@ -142,6 +142,7 @@ def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
     config.setdefault("normal_fetch_lines", 256)
     config.setdefault("perf_counters", 0)
     config.setdefault("debug_ila", False)
+    config.setdefault("vector", True)
     for key in (
         "cpu_base_clock_hz",
         "cpu_clock_div",
@@ -155,11 +156,13 @@ def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
         raise ValueError("X3 perf_counters must be 0 or 1")
     if not isinstance(config["debug_ila"], bool):
         raise ValueError("X3 debug_ila must be a boolean")
+    if not isinstance(config["vector"], bool):
+        raise ValueError("X3 vector must be a boolean")
     return config
 
 
 def is_reference_x3_netlist(main_work: Path) -> bool:
-    """Only a default X3 build without probes or counters is a reference."""
+    """Only a default X3 build, with the vector unit and no probes or counters."""
     try:
         config = read_x3_netlist_config(main_work)
     except (OSError, ValueError):
@@ -170,6 +173,7 @@ def is_reference_x3_netlist(main_work: Path) -> bool:
         and config["ddr_capacity_log2_bytes"] == 30
         and config["normal_fetch_lines"] == 256
         and config["perf_counters"] == 0
+        and config["vector"]
         and not config["debug_ila"]
     )
 
