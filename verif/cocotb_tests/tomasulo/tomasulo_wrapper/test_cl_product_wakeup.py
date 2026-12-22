@@ -27,6 +27,9 @@ from cocotb.triggers import Timer
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     unpack_cdb_broadcast,
 )
+from cocotb_tests.tomasulo.fu_shims.int_muldiv_shim_interface import (
+    carryless_latency,
+)
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     AllocationRequest,
 )
@@ -45,7 +48,10 @@ from .tomasulo_interface import TomasuloInterface
 CARRYLESS = ("CLMUL", "CLMULH", "CLMULR")
 # Cycles from a carry-less multiply's issue to its grant, to a consumer woken by
 # the grant and to one woken by the registered broadcast.
-GRANT, EARLY, REGISTERED = 3, 4, 5
+GRANT = carryless_latency()
+EARLY, REGISTERED = GRANT + 1, GRANT + 2
+# A consumer's issue cycle by its dispatch cycle, up to the grant.
+DISPATCHED = {**dict.fromkeys(range(GRANT), EARLY), GRANT: REGISTERED}
 A, B = 0x8000_0000_0000_0003, 0xC3A5_0F1E_2D4B_6978
 C, D = 0x0000_0001_0000_0101, 0x9E37_79B9_7F4A_7C15
 WORD = evaluate({"p": Op("CLMUL", A, B)}, "p")
@@ -159,7 +165,7 @@ async def test_consumer_issues_on_the_granted_product(dut: Any) -> None:
 async def test_other_multiplies_wait_for_the_broadcast(dut: Any) -> None:
     """Integer multiplies wake INT_RS, and products other stations, as before."""
     iface = await split_setup(dut)
-    for name, latency in (("MULW", REGISTERED), ("MUL", REGISTERED + 3)):
+    for name, latency in (("MULW", 5), ("MUL", 8)):
         await iface.reset_dut()
         program = {"p": Op(name, A, B), "x": Op("XOR", "p", 0x33)}
         issues, _, _ = await run_program(iface, dut, program, {})
@@ -186,7 +192,7 @@ async def test_occupied_lanes_refuse_the_product(dut: Any) -> None:
         await iface.reset_dut()
         issues, _, _ = await run_program(iface, dut, program, {1: start + when})
         at = single_issues(issues)
-        blocked = when + 1 == EARLY - 1
+        blocked = when + 1 == GRANT
         assert at["p"][0] == start, (when, at)
         assert at["x"][0] == start + (REGISTERED if blocked else EARLY), (when, at)
 
@@ -296,8 +302,7 @@ async def test_dispatch_beside_the_product_keeps_its_cycle(dut: Any) -> None:
     later than the broadcast it can issue on.
     """
     iface = await split_setup(dut)
-    expected = {0: EARLY, 1: EARLY, 2: EARLY, 3: REGISTERED}
-    for dispatch_at, issue_at in expected.items():
+    for dispatch_at, issue_at in DISPATCHED.items():
         issues, _, broadcasts, _ = await product_run(iface, dut, dispatch_at)
         assert [cycle for cycle, _ in issues] == [issue_at], (dispatch_at, issues)
         assert broadcasts == [(WORD + 7) & MASK], (dispatch_at, broadcasts)
@@ -357,14 +362,14 @@ async def test_stalled_consumer_keeps_the_product(dut: Any) -> None:
     iface = await split_setup(dut)
     for kind, first, last in (
         ("fu", 1, 8),
-        ("fu", 3, 3),
-        ("fu", 3, 6),
-        ("fu", 4, 4),
+        ("fu", GRANT, GRANT),
+        ("fu", GRANT, GRANT + 3),
+        ("fu", EARLY, EARLY),
         ("hold", 1, 8),
-        ("hold", 3, 3),
-        ("hold", 3, 6),
-        ("hold", 4, 4),
-        ("hold", 4, 7),
+        ("hold", GRANT, GRANT),
+        ("hold", GRANT, GRANT + 3),
+        ("hold", EARLY, EARLY),
+        ("hold", EARLY, EARLY + 3),
     ):
         issues, early, broadcasts, _ = await product_run(
             iface, dut, stall=(kind, first, last)
@@ -542,7 +547,7 @@ async def test_loads_around_the_grant_keep_the_lane(dut: Any) -> None:
             await iface.step()
 
         assert multiply is not None, (offset, warm)
-        grant = multiply + EARLY - 1
+        grant = multiply + GRANT
         staged_before, fired_before, broadcast_before, _ = history[grant - 1]
         injected = history[grant][3]
         busy = bool(staged_before or fired_before or broadcast_before)
@@ -568,7 +573,7 @@ async def test_pair_dispatched_beside_the_product(dut: Any) -> None:
     """
     iface = await split_setup(dut)
     first_value = (WORD + 7) & MASK
-    for dispatch_at, issue_at in {0: EARLY, 1: EARLY, 2: EARLY, 3: REGISTERED}.items():
+    for dispatch_at, issue_at in DISPATCHED.items():
         await iface.reset_dut()
         for station in (RS_INT, RS_MUL):
             iface.set_fu_ready(station, True)

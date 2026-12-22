@@ -11,7 +11,7 @@ depends on how many operations its unit can have in flight.
 | Shim | RS | Units | Unit latency (cycles) | In flight |
 |------|----|-------|-----------------------|-----------|
 | `int_alu_shim` (two copies) | INT_RS | ALU | 0 (combinational) | n/a |
-| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-4 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 6, MULW and CLMUL/CLMULH/CLMULR 3, DIV/REM 2 to 35, word DIV/REM 2 to 19, `vset*` 1 | Up to 4 multiplies, 1 divide or `vset*` |
+| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-4 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 6, MULW and CLMUL/CLMULH/CLMULR 3 (carry-less 2 with `CL_TWO_STAGE=1`), DIV/REM 2 to 35, word DIV/REM 2 to 19, `vset*` 1 | Up to 4 multiplies, 1 divide or `vset*` |
 | `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), `fp_div_unit` (FDIV) and `fp_engine` (the rest) | 7 pipelined; 12 / 19 for FDIV; 2 to about 90 on the engine (see below) | Up to 16 across the pipeline and result FIFO, plus one on the engine or divider |
 
 The wrapper sets `int_muldiv_shim.DIRECT_MUL=1`. Each multiply result reaches
@@ -22,6 +22,8 @@ INT_RS consumer of a carry-less product can issue four cycles after it: the
 shim marks such a completion (`o_mul_is_cl`) and names the next completion's
 tag a cycle ahead (`o_mul_next_tag`), which the wrapper uses for its
 [early product wakeup](../tomasulo_wrapper/README.md#early-carry-less-products).
+With `CL_TWO_STAGE=1` both carry-less distances are one cycle shorter: four
+cycles to a dependent carry-less operation and three to an INT_RS consumer.
 The standalone default, `DIRECT_MUL=0`, stores results in a four-entry FIFO,
 which adds at least one cycle and supports downstream back-pressure.
 
@@ -70,14 +72,20 @@ its first stage registers the operands (`INPUT_REGISTER`). The carry-less
 multiplier computes CLMUL, CLMULH, and CLMULR in 3 cycles. It registers the
 operands, reduces groups of eight multiplier bits, and combines those partial
 products. Operand and result reversal select the high or reversed result
-through the same low-product datapath.
+through the same low-product datapath. `CL_TWO_STAGE=1` drops the operand
+registers and reduces the groups in the issue cycle, for 2 cycles. The
+parameter defaults to `riscv_pkg::ClMulTwoStage`, which is 0.
 
 The multiply path has one tag tracker, a shift register as deep as the
 full-width unit. MULW and carry-less operations enter the tracker partway
 down to align their data with the shared tail. If a live operation is about
 to enter that stage, the short operation waits.
-Full-width operations enter the head. This busy term depends on the opcode;
-the RS presents its registered opcode independently of `ready`.
+Full-width operations enter the head. A 3-cycle operation therefore waits when
+a full-width multiply issued three cycles before it. A 2-cycle carry-less
+operation enters one stage further down and waits when a full-width multiply
+issued four cycles before it or a MULW one cycle before it. This busy term
+depends on the opcode; the RS presents its registered opcode independently of
+`ready`.
 
 Multiply back-pressure (`o_fu_busy`) limits the path to four live operations.
 With `DIRECT_MUL=0`, FIFO occupancy also consumes credits. The FIFO pops when
@@ -263,7 +271,9 @@ target checks tracker alignment with the integer and carry-less multiplier
 pipelines under arbitrary flushes and back-pressure. It also checks carry-less
 tracker tags and FIFO input data, credit bounds, and divide cancellation.
 The direct-mode tasks check each source's complete surviving issue history,
-output tags and result selection. `int_muldiv_shim_direct` checks exact result
+output tags and result selection. The `*_cl2` tasks repeat the buffered and
+direct checks with `CL_TWO_STAGE=1`, where carry-less and MULW operations enter
+the tracker at different stages. `int_muldiv_shim_direct` checks exact result
 cycles, mixed operations, flushes, and tag reuse against integer models.
 `int_muldiv_shim_direct_full_width` exercises direct delivery with the
 full-width MULW fallback. `mul_adapter_grant` proves the integrated acceptance

@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zkt_products_prove_cl2]": {
+    "seconds": 1,
+    "source": "local-two-stage-carryless",
+    "memory_peak_bytes": 182196634,
+    "memory_source": "local-two-stage-carryless-peaks"
+  }
+}

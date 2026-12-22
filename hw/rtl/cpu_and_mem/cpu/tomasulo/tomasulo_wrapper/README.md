@@ -572,6 +572,8 @@ With `CL_PRODUCT_WAKEUP=1`, a CLMUL, CLMULH or CLMULR result wakes its INT_RS
 dependents in the cycle the CDB arbiter grants it, one cycle before the
 registered broadcast. A dependent ALU operation resident in INT_RS is then
 eligible to issue four cycles after the carry-less operation instead of five.
+With `riscv_pkg::ClMulTwoStage` set, the product and its grant come a cycle
+sooner and the distances are three and four.
 Whether it issues then depends on selection priority and port availability.
 Every other station, the ROB and the integer multiplies keep the registered
 broadcast.
@@ -618,12 +620,12 @@ so a program's issue order can differ from the registered schedule.
 
 `cl_product_wakeup` proves the packet, tag, lane and drop rules, and that
 dispatch's view of lane 1 omits the product, in the portable and Xilinx forms
-with every other unit's outputs free. It also checks that flush, recovery and
-hold inputs reach the offer only through registers. `rs_dispatch_defer` proves
-the station's match and deferral equations on dispatch's view. The
-`tomasulo_cl_product_wakeup` simulation checks issue cycles and operands end to
-end, and simulation asserts that each early packet is granted unless a flush
-drops it.
+with every other unit's outputs free, and in the Xilinx form also with two-stage
+carry-less multiplies. It also checks that flush, recovery and hold inputs reach
+the offer only through registers. `rs_dispatch_defer` proves the station's match
+and deferral equations on dispatch's view. The `tomasulo_cl_product_wakeup`
+simulation checks issue cycles and operands end to end, and simulation asserts
+that each early packet is granted unless a flush drops it.
 
 ## Back-to-back integer issue
 
