@@ -2226,12 +2226,13 @@ agree on outputs and next state, including the first cycle. The in-script
 comparisons hand `prim_twin_done.sv` (also opened with `free_undefined.ys`) to
 SymbiYosys after `equiv_status -assert`.
 
-The ID kill comparisons retain 1,032 paired free cells without vectors and
-1,116 with vectors. Each form also has 210 or 256 independent free cells,
-respectively, after opening the operand classifiers' undefined values. The
-scalar-operand classification adds only independent cells; the paired cells'
-names and widths remain unchanged. Both comparisons retain the 7,375-point
-floor and prove every point, including all eight stage outputs.
+The ID kill comparisons retain 1,064 paired free cells without vectors and
+1,148 with vectors, 32 of them from the optional BF16 conversions. Each form
+also has 210 or 256 independent free cells, respectively, after opening the
+operand classifiers' undefined values. The scalar-operand classification adds
+only independent cells; the paired cells' names and widths remain unchanged.
+Both comparisons retain the 7,375-point floor and prove every point, including
+all eight stage outputs.
 
 Every in-script comparison declares its two forms, register and free-cell
 counts, initial-value counts, primitive-cone floor and total point floor in
