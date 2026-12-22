@@ -28,7 +28,13 @@ module x3_frost #(
     parameter int unsigned PERF_COUNTERS = 0,
     // Number of 32-byte Normal-memory instruction-cache lines.
     parameter int unsigned NORMAL_FETCH_LINES = 256,
-    parameter int unsigned L2_NUM_WB = 4
+    parameter int unsigned L2_NUM_WB = 4,
+    // The vector unit and its misa.V advertisement. build.py --no-vector
+    // synthesizes both as 0.
+    parameter bit VECTOR = 1'b1,
+    // Vector register length in bits with VECTOR.
+    parameter int unsigned VLEN = 256,
+    parameter bit VECTOR_ADVERTISE = VECTOR
 ) (
     input logic i_sysclk_n,  // Differential system clock negative
     input logic i_sysclk_p,  // Differential system clock positive (300 MHz)
@@ -517,10 +523,10 @@ module x3_frost #(
       .NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),
       // Misaligned loads and stores to cached DDR in hardware.
       .MISALIGNED_HW(1'b1),
-      // The vector unit, at a vector length of 256 bits.
-      .VECTOR(1'b1),
-      .VLEN(256),
-      .VECTOR_ADVERTISE(1'b1),
+      // The vector unit, its vector length in bits and its misa.V bit.
+      .VECTOR(VECTOR),
+      .VLEN(VLEN),
+      .VECTOR_ADVERTISE(VECTOR_ADVERTISE),
       // The transceiver's TX and RX clocks are independent, so the NIC has no
       // raw loopback; its self-test loopback is the transceiver's PMA
       // loopback (PHY_CTRL PMA_LOOPBACK).

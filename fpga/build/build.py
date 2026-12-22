@@ -1449,6 +1449,7 @@ def require_x3_netlist_configuration(
     ddr_capacity_log2_bytes: int,
     normal_fetch_lines: int = 256,
     perf_counters: int | None = None,
+    vector: bool = True,
 ) -> dict[str, Any] | None:
     """Return the synthesis settings if they match all requested resume options."""
     try:
@@ -1462,6 +1463,12 @@ def require_x3_netlist_configuration(
             raise ValueError("checkpoint configuration differs from the X3 build")
         if perf_counters is not None and config["perf_counters"] != perf_counters:
             raise ValueError("--perf-counters setting conflicts with the X3 checkpoint")
+        if config["vector"] != vector:
+            raise ValueError(
+                "the checkpoint includes the vector unit; omit --no-vector"
+                if config["vector"]
+                else "the checkpoint omits the vector unit; pass --no-vector"
+            )
     except (OSError, ValueError) as error:
         print(
             f"Error: cannot resume X3 netlist configuration: {error}. "
@@ -1608,12 +1615,14 @@ def copy_results_to_main_work(
     if report_prefix == "post_synth" and board == "x3":
         # Save the synthesis-time PERF_COUNTERS setting; later artifacts do not
         # record the option needed to select compatible software.
+        vector = os.environ.get("FROST_VECTOR", "1") != "0"
         perf_counters = int(os.environ.get("FROST_PERF_COUNTERS", "0") == "1")
         (main_work / X3_NETLIST_CONFIG_NAME).write_text(
             json.dumps(
                 {
                     "schema": "x3_netlist_config_v5",
                     "perf_counters": perf_counters,
+                    "vector": vector,
                     "debug_ila": os.environ.get("FROST_DEBUG_ILA") == "1",
                     "normal_fetch_lines": int(
                         os.environ.get("FROST_NORMAL_FETCH_LINES", "256")
@@ -1629,7 +1638,7 @@ def copy_results_to_main_work(
             + "\n"
         )
         print(
-            f"  Netlist options: PERF_COUNTERS={perf_counters} "
+            f"  Netlist options: PERF_COUNTERS={perf_counters} VECTOR={int(vector)} "
             f"({main_work / X3_NETLIST_CONFIG_NAME})"
         )
 
@@ -3611,6 +3620,9 @@ Behavior:
   * X3 resumes require the saved placement gate, checkpoint bindings, and
     selection reports to match. Keep these files with the checkpoints.
     A zero-probe selection requires FROST_PLACE_QUICK_ROUTE_COUNT=0 on resume.
+  * X3 includes the vector unit unless --no-vector omits it. A resume must give the
+    same choice as the checkpoint, and such a build does not update the README
+    utilization table.
   * X3 ignores --place-directive, --route-directive, and --second-route-directive.
     Use --directives for placement and --route-directives for both route stages.
     Router sweeps prefer passing setup, hold and pulse width before WNS/TNS.
@@ -3631,6 +3643,7 @@ Examples:
   ./build.py x3 --start-at place --stop-after place \\
       --directives ExtraNetDelay_low ExtraTimingOpt --num-uncertainties 4
   ./build.py x3 --stop-after synth                 # Synth only
+  ./build.py x3 --no-vector --stop-after synth     # Synth without the vector unit
   ./build.py x3 --synth-directive PerformanceOptimized  # Override the board default
   ./build.py x3 --start-at route                   # Requires post_place_physopt.dcp
   ./build.py x3 --start-at second_route            # Requires post_route_physopt.dcp
@@ -3801,7 +3814,8 @@ Examples:
         help="Include the vector unit (default VLEN 256 unless --vlen selects "
         "another, misa.V advertised) at synthesis "
         "(default: on for x3, off for vcu118). On vcu118 this places the unit in "
-        "SLR1 and selects the 162500000 Hz CPU clock; x3 always includes it",
+        "SLR1 and selects the 162500000 Hz CPU clock. --no-vector builds x3 "
+        "without the unit; resume with the checkpoint's choice",
     )
     parser.add_argument(
         "--vlen",
@@ -3920,8 +3934,8 @@ Examples:
         os.environ["FROST_VECTOR"] = "1" if vcu118_vector else "0"
     elif not args.misaligned_hw:
         parser.error("--no-misaligned-hw is only supported for vcu118")
-    elif args.vector is False:
-        parser.error("--no-vector is only supported for vcu118")
+    elif board_name == "x3":
+        os.environ["FROST_VECTOR"] = "0" if args.vector is False else "1"
     if board_name == "vcu118":
         if args.vlen is not None and not vcu118_vector:
             parser.error("--vlen needs --vector")
@@ -4005,6 +4019,7 @@ Examples:
             board_ddr_log2,
             args.normal_fetch_lines,
             perf_counters=args.perf_counters,
+            vector=args.vector is not False,
         )
         if config is None:
             sys.exit(1)
@@ -4117,6 +4132,8 @@ Examples:
         )
     if functional_policy.perf_counters:
         print("# Profiling counters included (PERF_COUNTERS generic)")
+    if board_name == "x3" and args.vector is False:
+        print("# Vector unit omitted (--no-vector)")
     if os.environ["FROST_DEBUG_ILA"] == "1":
         print("# Fetch ILA: FROST_DEBUG_FETCH_ILA mirrors + one ILA on main_clock")
     if vcu118_vector:

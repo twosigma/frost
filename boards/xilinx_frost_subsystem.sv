@@ -253,13 +253,16 @@ module xilinx_frost_subsystem #(
       .m_axi_rready(axi_read_data_ready)
   );
 
+  // The BRAM controller's slave addresses have the width of its BRAM address.
+  localparam int unsigned BramCtrlAddrMsb = $bits(instruction_memory_address) - 1;
+
   // AXI-to-BRAM controller IP: turns AXI transactions into BRAM port accesses,
   // giving JTAG memory-mapped write access to instruction memory.
   axi_bram_ctrl_0 axi_to_bram_controller (
       .s_axi_aclk   (i_clk_div4),
       .s_axi_aresetn(rst_n_div4 & programming_reset_n),
       // AXI slave write address channel
-      .s_axi_awaddr (axi_write_address),
+      .s_axi_awaddr (axi_write_address[BramCtrlAddrMsb:0]),
       .s_axi_awprot (axi_write_protection),
       .s_axi_awvalid(axi_write_address_valid),
       .s_axi_awready(axi_write_address_ready),
@@ -273,7 +276,7 @@ module xilinx_frost_subsystem #(
       .s_axi_bvalid (axi_write_response_valid),
       .s_axi_bready (axi_write_response_ready),
       // AXI slave read address channel
-      .s_axi_araddr (axi_read_address),
+      .s_axi_araddr (axi_read_address[BramCtrlAddrMsb:0]),
       .s_axi_arprot (axi_read_protection),
       .s_axi_arvalid(axi_read_address_valid),
       .s_axi_arready(axi_read_address_ready),
@@ -291,7 +294,7 @@ module xilinx_frost_subsystem #(
       // The JTAG AXI master, BRAM controller and programming port A share
       // i_clk_div4, so the programming path stays in one clock domain.
       // TODO: support JTAG reads of instruction memory as well as writes.
-      .bram_rddata_a('0)                                 // Reads return zero
+      .bram_rddata_a('0)                                     // Reads return zero
   );
 
   // Hold the CPU while JTAG writes the image. Each write restarts the 27-bit

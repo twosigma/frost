@@ -52,15 +52,16 @@ fpga_build: Any = _load_fpga_build()
 
 
 @pytest.fixture(autouse=True)
-def restore_ddr_capacity() -> Iterator[None]:
+def restore_board_environment() -> Iterator[None]:
     """Keep build.py's board selection from leaking into later application tests."""
-    name = "FROST_DDR_CAPACITY_LOG2_BYTES"
-    original = os.environ.get(name)
+    names = ("FROST_DDR_CAPACITY_LOG2_BYTES", "FROST_VECTOR")
+    originals = {name: os.environ.get(name) for name in names}
     yield
-    if original is None:
-        os.environ.pop(name, None)
-    else:
-        os.environ[name] = original
+    for name, original in originals.items():
+        if original is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = original
 
 
 def _write_probe_outputs(work_dir: Path, prefix: str, wns: float = -0.1) -> None:
@@ -3736,8 +3737,10 @@ puts "ARGS=$synth_args"
             True,
         ),
         ("vcu118", "1", "invalid", None, None, False),
-        ("x3", "0", "0", None, (), False),
-        ("x3", "invalid", "invalid", None, (), False),
+        ("x3", None, "1", None, (), False),
+        ("x3", "0", "0", None, ("VECTOR=0", "VECTOR_ADVERTISE=0"), False),
+        ("x3", "invalid", None, None, (), False),
+        ("x3", "invalid", "invalid", None, None, False),
     ],
 )
 @pytest.mark.parametrize("normal_fetch_lines", (256, 512))
@@ -3836,7 +3839,8 @@ def test_synthesis_memory_link_arguments(
         tmp_path,
         board,
         {
-            "FROST_VECTOR": "0",
+            # Each board's default: X3 includes the vector unit, VCU118 omits it.
+            "FROST_VECTOR": "1" if board == "x3" else "0",
             "FROST_MEMORY_LINK_STAGES": stages,
             "FROST_SPLIT_CLUSTER_SLR1": split,
         },
@@ -4607,15 +4611,119 @@ def test_vcu118_button_exception_selects_the_cleared_registers() -> None:
     } <= registers
 
 
-def test_x3_rejects_disabling_vector(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "options, expected",
+    [([], "1"), (["--vector"], "1"), (["--no-vector"], "0")],
+)
+def test_x3_vector_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    expected: str,
 ) -> None:
-    """The X3 board top always includes the vector unit."""
-    monkeypatch.setattr(sys, "argv", ["build.py", "x3", "--no-vector"])
-    with pytest.raises(SystemExit) as stopped:
-        fpga_build.main()
-    assert stopped.value.code == 2
-    assert "--no-vector is only supported for vcu118" in capsys.readouterr().err
+    """X3 synthesizes the vector unit unless --no-vector omits it."""
+    # An inherited value never decides it.
+    monkeypatch.setenv("FROST_VECTOR", "0" if expected == "1" else "1")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build.py",
+            "x3",
+            "--build-dir",
+            str(tmp_path),
+            "--stop-after",
+            "synth",
+            *options,
+        ],
+    )
+    monkeypatch.setattr(fpga_build, "compile_hello_world", lambda *_a, **_k: True)
+    monkeypatch.setitem(
+        sys.modules, "extract_timing_and_util_summary", timing_util_summary
+    )
+    seen = []
+
+    def check_synthesis(*args: Any, **kwargs: Any) -> tuple[bool, float, str]:
+        assert args[1:3] == ("x3", "synth")
+        seen.append(os.environ["FROST_VECTOR"])
+        return True, 0.0, "post_synth"
+
+    monkeypatch.setattr(fpga_build, "run_step", check_synthesis)
+    fpga_build.main()
+    assert seen == [expected]
+    banner = "Vector unit omitted (--no-vector)" in capsys.readouterr().out
+    assert banner is (expected == "0")
+
+
+@pytest.mark.parametrize("stage", ["opt", None], ids=["stage", "final-image"])
+@pytest.mark.parametrize(
+    "recorded, options, diagnostic",
+    [
+        (False, [], "the checkpoint omits the vector unit; pass --no-vector"),
+        (False, ["--vector"], "the checkpoint omits the vector unit"),
+        (True, ["--no-vector"], "the checkpoint includes the vector unit"),
+    ],
+)
+def test_x3_resume_rejects_a_different_vector_setting(
+    x3_final_resume: Path,
+    published_x3_image: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stage: str | None,
+    recorded: bool,
+    options: list[str],
+    diagnostic: str,
+) -> None:
+    """A default X3 resume rejects a scalar checkpoint, and the reverse."""
+    work = x3_final_resume
+    stamp = work / fpga_build.X3_NETLIST_CONFIG_NAME
+    record = json.loads(stamp.read_text())
+    record["vector"] = recorded
+    stamp.write_text(json.dumps(record))
+    # The stage records match this checkpoint, so only the setting rejects it.
+    _qualify_chain(work, "x3", "place")
+    argv = sys.argv.copy()
+    if stage:
+        argv[-1:] = [stage]
+    monkeypatch.setattr(sys, "argv", [*argv, *options])
+    _assert_resume_rejection_preserves_files(
+        work, published_x3_image, diagnostic, monkeypatch, capsys
+    )
+
+
+@pytest.mark.parametrize(
+    "recorded, options",
+    [(True, []), (True, ["--vector"]), (False, ["--no-vector"])],
+)
+def test_x3_resume_continues_with_the_recorded_vector_setting(
+    x3_final_resume: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: bool,
+    options: list[str],
+) -> None:
+    """A resume that states the checkpoint's vector setting reaches Vivado."""
+    work = x3_final_resume
+    stamp = work / fpga_build.X3_NETLIST_CONFIG_NAME
+    record = json.loads(stamp.read_text())
+    record["vector"] = recorded
+    stamp.write_text(json.dumps(record))
+    _qualify_chain(work, "x3", "place")
+    monkeypatch.setenv("FROST_VECTOR", "0" if recorded else "1")
+    calls = []
+
+    def run(command: list[str], worker: Path) -> int:
+        calls.append(command)
+        assert os.environ["FROST_VECTOR"] == ("1" if recorded else "0")
+        _image_reports(worker)
+        (worker / "x3_frost.bit").write_bytes(b"image")
+        return 0
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", run)
+    monkeypatch.setattr(sys, "argv", [*sys.argv, *options])
+    fpga_build.main()
+    assert len(calls) == 1
+    assert json.loads(stamp.read_text()) == record
 
 
 def test_vcu118_default_build_inputs(
@@ -7054,6 +7162,7 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     monkeypatch.setenv("FROST_CPU_CLK_DIV", divider)
     monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "30")
     monkeypatch.setenv("FROST_NORMAL_FETCH_LINES", str(normal_fetch_lines))
+    monkeypatch.setenv("FROST_VECTOR", "1")
     source, dest = tmp_path / "source", tmp_path / "dest"
     source.mkdir()
     dest.mkdir()
@@ -7064,6 +7173,7 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     assert json.loads(stamp.read_text()) == {
         "schema": "x3_netlist_config_v5",
         "perf_counters": int(perf_counters),
+        "vector": True,
         "debug_ila": False,
         "normal_fetch_lines": normal_fetch_lines,
         "cpu_base_clock_hz": 322265625,
@@ -7090,6 +7200,43 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     assert not fpga_build.require_x3_netlist_configuration(
         dest, int(divider), 30, 768 - normal_fetch_lines
     )
+
+
+@pytest.mark.parametrize("vector", ("0", "1"))
+def test_x3_netlist_records_the_vector_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vector: str
+) -> None:
+    """Synthesis records the vector setting, and only a vector build is a reference."""
+    monkeypatch.setenv("FROST_VECTOR", vector)
+    monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "30")
+    monkeypatch.delenv("FROST_CPU_CLK_DIV", raising=False)
+    monkeypatch.delenv("FROST_PERF_COUNTERS", raising=False)
+    monkeypatch.delenv("FROST_DEBUG_ILA", raising=False)
+    monkeypatch.delenv("FROST_NORMAL_FETCH_LINES", raising=False)
+    source, dest = tmp_path / "source", tmp_path / "dest"
+    source.mkdir()
+    dest.mkdir()
+    (source / "post_synth.dcp").write_bytes(b"synthesized netlist")
+    _write_stage_utilization(source, "post_synth", 42)
+    fpga_build.copy_results_to_main_work(source, dest, "post_synth.dcp", "post_synth")
+    stamp = dest / fpga_build.X3_NETLIST_CONFIG_NAME
+    record = json.loads(stamp.read_text())
+    assert record["vector"] is (vector == "1")
+    matching = vector == "1"
+    assert fpga_build.require_x3_netlist_configuration(dest, 1, 30, vector=matching)
+    assert not fpga_build.require_x3_netlist_configuration(
+        dest, 1, 30, vector=not matching
+    )
+    assert fpga_build.is_reference_x3_netlist(dest) is matching
+
+    # A record without the key is from a build that included the unit.
+    del record["vector"]
+    stamp.write_text(json.dumps(record))
+    assert fpga_build.require_x3_netlist_configuration(dest, 1, 30)
+    assert fpga_build.is_reference_x3_netlist(dest)
+    stamp.write_text(json.dumps({**record, "vector": 1}))
+    assert not fpga_build.require_x3_netlist_configuration(dest, 1, 30)
+    assert not fpga_build.is_reference_x3_netlist(dest)
 
 
 @pytest.mark.parametrize("board", ("x3", "vcu118"))
@@ -7638,6 +7785,7 @@ def test_single_core_performance_flag_is_not_an_option(
         ({"ddr_capacity_log2_bytes": 36}, False),
         ({"debug_ila": True}, False),
         ({"perf_counters": 1}, False),
+        ({"vector": False}, False),
         ({"schema": "x3_netlist_config_v1"}, False),
         (None, False),
     ],
@@ -7702,6 +7850,7 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
             "cpu_base_clock_hz",
             "cpu_clock_div",
             "ddr_capacity_log2_bytes",
+            "vector",
         )
     )
     if not incompatible_configuration:

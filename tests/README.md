@@ -968,6 +968,13 @@ L2, a 2 GiB DDR aperture, and 1 Gb/s Ethernet. Simulation cases cover VLEN
 declaration rules as the default tops. They check FROST's RTL without
 elaborating vendor IP or board clock and transceiver wrappers.
 
+The `scalar-x3` view elaborates the `x3_frost` board top with `VECTOR=0` and
+`VECTOR_ADVERTISE=0`, the generics of `build.py x3 --no-vector`, under the same
+warning rules. It reads the board sources and the Xilinx subsystem, with
+port-only declarations ([`slang/x3_board_ip.sv`](slang/x3_board_ip.sv)) or
+simulation stand-ins for the Vivado-generated cores and the clock, transceiver
+and BSCAN primitives.
+
 The same four simulation variants, without `SYNTHESIS`, check both complete
 tops and 24 independent module roots, including the load queue and L1D.
 

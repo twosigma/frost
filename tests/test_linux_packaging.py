@@ -671,17 +671,13 @@ def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
         assert extensions[extensions.index("zkt") + 1] == "zvbb"
         assert extensions[extensions.index("smaia") - 1] == "zvl256b"
     top = (REPO_ROOT / f"boards/{board}/{board}_frost.sv").read_text()
-    if board == "x3":
-        assert re.search(r"\.VECTOR\(1'b1\)", top)
-        assert re.search(r"\.VECTOR_ADVERTISE\(1'b1\)", top)
-        assert re.search(r"\.VLEN\(256\)", top)
-    else:
-        assert re.search(r"\bparameter\s+bit\s+VECTOR\s*=\s*1'b0\b", top)
-        assert re.search(r"\bparameter\s+bit\s+VECTOR_ADVERTISE\s*=\s*1'b0\b", top)
-        assert re.search(r"\.VECTOR\s*\(\s*VECTOR\s*\)", top)
-        assert re.search(r"\.VECTOR_ADVERTISE\s*\(\s*VECTOR_ADVERTISE\s*\)", top)
-        assert re.search(r"\bparameter\s+int\s+unsigned\s+VLEN\s*=\s*256\b", top)
-        assert re.search(r"\.VLEN\s*\(\s*VLEN\s*\)", top)
+    default, advertise = ("1'b1", "VECTOR") if board == "x3" else ("1'b0", "1'b0")
+    assert re.search(rf"\bparameter\s+bit\s+VECTOR\s*=\s*{default}\b", top)
+    assert re.search(rf"\bparameter\s+bit\s+VECTOR_ADVERTISE\s*=\s*{advertise}\b", top)
+    assert re.search(r"\.VECTOR\s*\(\s*VECTOR\s*\)", top)
+    assert re.search(r"\.VECTOR_ADVERTISE\s*\(\s*VECTOR_ADVERTISE\s*\)", top)
+    assert re.search(r"\bparameter\s+int\s+unsigned\s+VLEN\s*=\s*256\b", top)
+    assert re.search(r"\.VLEN\s*\(\s*VLEN\s*\)", top)
     subsystem = (REPO_ROOT / "boards/xilinx_frost_subsystem.sv").read_text()
     assert ".VECTOR_ADVERTISE(VECTOR_ADVERTISE)" in subsystem
 
