@@ -6974,8 +6974,9 @@ module tomasulo_wrapper #(
   //     the buffer empty with no beat outstanding, an empty buffer has
   //     written the latest value, and an unblocked buffer with credit drains
   //     after four quiet cycles, or five for a repeated byte.
-  // The router acknowledges only outstanding writes. The program uses the
-  // memory station alone (no INT, MUL or FP dispatch).
+  // The router acknowledges only outstanding writes. No store dispatches in
+  // the cycle after a partial flush. The program uses the memory station
+  // alone (no INT, MUL or FP dispatch).
   if (STORE_WBUF) begin : gen_wbuf_proof
     localparam int unsigned L0HashLsb = 3 + $clog2(L0_CACHE_DEPTH);
     (* anyconst *) logic [riscv_pkg::XLEN-1:0] f_wb_addr;
@@ -6984,6 +6985,9 @@ module tomasulo_wrapper #(
     // Environment: the byte lies in cached memory; the router acknowledges a
     // write only while one is outstanding; memory operations only.
     logic [2:0] f_wb_out_q;
+    // The SQ rebuilds its tail in the cycle after a partial flush.
+    logic f_wb_pullback_q;
+    always_ff @(posedge i_clk) f_wb_pullback_q <= i_rst_n && i_flush_en && !i_flush_all;
     always_comb begin
       assume (riscv_pkg::pma_cached_ok(f_wb_addr) &&
               f_wb_addr == riscv_pkg::canonical_paddr(f_wb_addr));
@@ -7001,6 +7005,12 @@ module tomasulo_wrapper #(
       // The core's early-recovery flush is the partial flush that is not a
       // commit-time recovery (speculative_flush_en; checked in simulation).
       assume (i_early_recovery_flush == (i_flush_en && !i_flush_after_head_commit));
+      // No store dispatches while the SQ rebuilds its tail. One allocated at
+      // the stale tail can be overwritten by a younger store, which can then
+      // inherit its commit and write ahead of an older load. The core's
+      // front end is empty in this cycle (a_no_alloc_during_pullback checks
+      // it in simulation).
+      if (f_wb_pullback_q) assume (!sq_alloc_req.valid && !sq_alloc_req_2.valid);
     end
 
     wire wb_absorb = sq_wr_en && sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio;
