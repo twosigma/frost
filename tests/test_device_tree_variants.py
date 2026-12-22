@@ -97,16 +97,16 @@ def test_purecap_tree_advertises_the_rvy_build() -> None:
     assert isa.startswith("rv64imafdy_zfa_")
     assert "_zbs_zca_zcb_zcmop_zkt_zylg_smaia_" in isa
     assert [e for e in purecap if e in integer] == [e for e in integer if e in purecap]
-    # RV64Y has no Zcd, and no RVY build offers pointer masking.
+    # RV64Y has no Zcd, and the purecap build has no pointer masking.
     assert not {"c", "zcd", "ssnpm", "zyhybrid"} & set(purecap)
 
 
 def test_hybrid_linux_tree_keeps_compressed_floating_point() -> None:
-    """Integer pointer mode keeps Zcd, so the hybrid tree lists c and zcd."""
+    """Integer pointer mode has Zcd and Ssnpm: the hybrid tree lists c, zcd, ssnpm."""
     generator = _generator()
     _, purecap = generator.advertised("purecap", svyrg=False)
     isa, hybrid = generator.advertised("hybrid-linux", svyrg=False)
-    assert set(hybrid) - set(purecap) == {"c", "zcd", "zyhybrid"}
+    assert set(hybrid) - set(purecap) == {"c", "ssnpm", "zcd", "zyhybrid"}
     assert set(purecap) <= set(hybrid)
     assert isa.startswith("rv64imafdcy_zfa_")
 

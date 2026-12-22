@@ -5824,8 +5824,9 @@ module tomasulo_wrapper #(
     // sign-extended 12-bit one or zero, and an access whose immediate is not
     // is refused (mem_iss_offset_ok), so the check never sees a truncated
     // offset. The effective address is the authority's address plus the
-    // immediate: the address the queues take (lq_effective_addr) after
-    // pointer masking, which RVY leaves off (csr_file p_rvy_pmm_zero).
+    // immediate: the address the queues take (lq_effective_addr), because
+    // Capability Pointer Mode has no pointer masking (csr_file
+    // o_mmu_pm_mode).
     logic mem_iss_offset_ok, mem_iss_auth_ok;
     assign mem_iss_offset_ok =
         (o_mem_rs_issue.imm[riscv_pkg::XLEN-1:11] == '0) ||
@@ -5838,7 +5839,11 @@ module tomasulo_wrapper #(
     // at its own address a cycle after it changed, are compared with the
     // access at the address the queues take: the decode form that the
     // relative form is proved equal to (riscv_pkg::yaccess_range_ok,
-    // yaccess_block_ok). The pointer mode is registered and changes only at
+    // yaccess_block_ok). Under pointer masking the access checked is the one
+    // at the transformed address (yaccess_range_pm_ok, yaccess_block_pm_ok):
+    // the queues' address, with the masked bits zero when translation is off.
+    // An address the memory pipeline accepts is exactly the one checked
+    // (formal/pointer_masking.sv). The pointer mode is registered and changes only at
     // a flush, so it selects between the two verdicts last.
     logic mem_iss_cap_auth_ok, mem_iss_ddc_auth_ok;
     assign mem_iss_cap_auth_ok = riscv_pkg::yaccess_rel_ok(
@@ -5847,20 +5852,22 @@ module tomasulo_wrapper #(
         mem_rs_issue_is_cbo ? (o_mem_rs_issue.op != riscv_pkg::CBO_ZERO) : mem_access_needs_read,
         mem_access_needs_write, mem_rs_issue_is_cbo, mem_iss_cbo_whole, i_translation_active);
     assign mem_iss_ddc_auth_ok = mem_rs_issue_is_cbo ?
-        riscv_pkg::yaccess_block_ok(
+        riscv_pkg::yaccess_block_pm_ok(
         i_rvy_ddc_acc,
         lq_effective_addr,
         o_mem_rs_issue.op != riscv_pkg::CBO_ZERO,
         mem_iss_cbo_whole,
-        i_translation_active
-    ) : riscv_pkg::yaccess_range_ok(
+        i_translation_active,
+        i_mmu_pm_mode
+    ) : riscv_pkg::yaccess_range_pm_ok(
         i_rvy_ddc_acc,
         lq_effective_addr,
         mem_iss_is_cap ? riscv_pkg::YAccLenW'(16) :
                          riscv_pkg::YAccLenW'(riscv_pkg::YAccLenW'(1) << o_mem_rs_issue.mem_size),
         mem_access_needs_read,
         mem_access_needs_write,
-        i_translation_active
+        i_translation_active,
+        i_mmu_pm_mode
     );
     assign mem_iss_auth_ok = i_rvy_int_mode ? mem_iss_ddc_auth_ok : mem_iss_cap_auth_ok;
 `else

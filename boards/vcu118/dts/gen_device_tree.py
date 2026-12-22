@@ -91,8 +91,8 @@ class Variant:
 
 VARIANTS: dict[str, Variant] = {
     "integer": Variant(rvy=False, committed_name=BASE_NAME),
-    # RV64Y has no Zcd, so "c" becomes "zca" ("zcb" is already listed); pointer
-    # masking is off in every RVY build; "y" and "zylg" are the names of the
+    # RV64Y has no Zcd, so "c" becomes "zca" ("zcb" is already listed); the
+    # purecap build has no pointer masking; "y" and "zylg" are the names of the
     # riscv-cheri specification. The names are a proposal: no kernel for this
     # specification version fixes them yet.
     "purecap": Variant(
@@ -111,12 +111,12 @@ VARIANTS: dict[str, Variant] = {
             'offered, and "y" and "zylg" are added.',
         ),
     ),
-    # Integer pointer mode keeps Zcd, so "c" stays and "zcd" is listed with it.
+    # Integer pointer mode keeps Zcd, so "c" stays and "zcd" is listed with it,
+    # and has pointer masking ("ssnpm").
     "hybrid-linux": Variant(
         rvy=True,
         committed_name=None,
         model="FROST RV64Y VCU118 (hybrid, OpenSBI, U-Boot)",
-        remove=("ssnpm",),
         add=(
             ("y", "c"),
             ("zca", "zbs"),
@@ -129,9 +129,8 @@ VARIANTS: dict[str, Variant] = {
             "firmware and Linux."
         ),
         notes=(
-            'pointer masking ("ssnpm") is not',
-            'offered; "y", "zylg" and "zyhybrid" are added, with "zca" and "zcd"',
-            'beside "c" for integer pointer mode.',
+            '"y", "zylg" and "zyhybrid" are added, with "zca" and "zcd" beside "c"',
+            "for integer pointer mode.",
         ),
     ),
 }

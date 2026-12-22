@@ -21,13 +21,14 @@ smtbmc boolector
 # csr_file built with FROST_RVY=1, with its capability CSRs (rvy_csr_caps).
 # Every property of csr_file.sby's bmc task is checked on this build too,
 # with the RVY rules: menvcfg.Y and senvcfg.Y read one and ignore writes,
-# senvcfg.PMM reads zero and ignores writes, and a CSR that is not a
+# senvcfg.PMM reads zero and ignores writes without Zyhybrid, and a CSR that is not a
 # capability reads with zero metadata and no capability tag.
 # csr_file is read as csr_file.sby reads it. Its capability CSR module is
 # read with read_slang, without its own formal properties (rvy_csr_caps.sby
 # proves those), as a design of its own, and copied in beside csr_file.
 # The hybrid tasks build both with Zyhybrid (FROST_RVY_HYBRID=1), where
-# menvcfg.Y and senvcfg.Y are stored, reset to zero.
+# menvcfg.Y and senvcfg.Y are stored, reset to zero, and senvcfg.PMM is
+# implemented: the masking mode is off in Capability Pointer Mode.
 ~hybrid: read_slang --top rvy_csr_caps --single-unit -DFROST_RVY=1 riscv_pkg.sv rvy_csr_caps.sv
 hybrid: read_slang --top rvy_csr_caps --single-unit -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 riscv_pkg.sv rvy_csr_caps.sv
 hierarchy -top rvy_csr_caps
@@ -51,9 +52,9 @@ bmc: select -assert-count 195 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 34 t:$check r:FLAVOR=cover %i
 cover: select -assert-count 195 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 34 t:$check r:FLAVOR=cover %i
-hybrid_bmc: select -assert-count 194 t:$check r:FLAVOR=assert %i
+hybrid_bmc: select -assert-count 193 t:$check r:FLAVOR=assert %i
 hybrid_bmc: select -assert-count 34 t:$check r:FLAVOR=cover %i
-hybrid_cover: select -assert-count 194 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 193 t:$check r:FLAVOR=assert %i
 hybrid_cover: select -assert-count 34 t:$check r:FLAVOR=cover %i
 
 [files]

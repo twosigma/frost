@@ -37,6 +37,7 @@ HEAD = Path("hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv")
 PKG = Path("hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv")
 HEAD_PROOF = ROOT / "formal/vec_head_rvy.sby"
 ACCESS_PROOF = ROOT / "formal/rvy_access_equiv.sby"
+MASKING_PROOF = ROOT / "formal/pointer_masking.sby"
 
 # Mutation name: (task, original text, replacement, property, whether a trace
 # from reset shows it). Either of two properties may report the induction step.
@@ -202,6 +203,34 @@ ACCESS_MUTATIONS = {
 }
 
 
+MASKING_MUTATIONS = {
+    # The scalar check given the sign-extended address without translation.
+    "issue_address": (
+        "hybrid_bmc",
+        "clear7 = !translation_active && mode[1];",
+        "clear7 = 1'b0;",
+        "p_ddc_",
+        True,
+    ),
+    # A scalar access past the end of the masked address space allowed.
+    "issue_wrap": (
+        "hybrid_bmc",
+        ") && (c.infinite || !wraps);",
+        ");",
+        "p_ddc_range",
+        True,
+    ),
+    # A vector range past the end of the masked address space allowed.
+    "span_wrap": (
+        "hybrid_bmc",
+        "(s.infinite || !pm_bare_wraps(first, last, translation_active, mode));",
+        "1'b1;",
+        "p_span_bytes",
+        True,
+    ),
+}
+
+
 def expect_failure(
     tmp_path: Path,
     proof_file: Path,
@@ -266,3 +295,10 @@ def test_vec_head_rvy_proof_rejects_mutation(tmp_path: Path, mutation: str) -> N
 def test_vec_span_proof_rejects_mutation(tmp_path: Path, mutation: str) -> None:
     """The proof of the range check reports a weakened comparison."""
     expect_failure(tmp_path, ACCESS_PROOF, PKG, ACCESS_MUTATIONS[mutation])
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize("mutation", sorted(MASKING_MUTATIONS))
+def test_masking_rvy_proof_rejects_mutation(tmp_path: Path, mutation: str) -> None:
+    """The masking proof reports a check of another address or past the end."""
+    expect_failure(tmp_path, MASKING_PROOF, PKG, MASKING_MUTATIONS[mutation])

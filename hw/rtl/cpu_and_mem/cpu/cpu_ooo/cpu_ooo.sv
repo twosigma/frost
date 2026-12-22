@@ -5796,6 +5796,7 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
 `ifndef FORMAL
   // Store allocation and memory issue must use the current pointer mode.
+  // With Zyhybrid only Integer Pointer Mode masks.
   // RS stage 2 can present a packet during full flush; its consumers discard it.
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !rst_self && !flush_all &&
@@ -5804,7 +5805,8 @@ module cpu_ooo #(
       p_memory_pointer_mode_current :
       assert (csr_mmu_pm_mode ==
           (((csr_file_inst.mstatus_mprv ? csr_file_inst.mstatus_mpp : csr_priv) ==
-             riscv_pkg::PrivU && !csr_file_inst.mstatus_mxr) ?
+             riscv_pkg::PrivU && !csr_file_inst.mstatus_mxr &&
+             (!riscv_pkg::RVYHybrid || rvy_int_mode)) ?
             csr_file_inst.senvcfg_pmm : riscv_pkg::EnvcfgPmmOff));
     end
     // The trap unit's untransformed value and mode give the transformed one.
@@ -6062,6 +6064,7 @@ module cpu_ooo #(
 `ifdef FROST_RVY_HYBRID
       .o_rvy_y_enabled(csr_rvy_y_enabled),
       .i_rvy_int_mode(rvy_int_mode),
+      .i_rvy_int_mode_next(rvy_fetch_int_mode),
       .o_rvy_ddc_acc(rvy_ddc_acc),
       .o_rvy_ddc_yauth(rvy_ddc_yauth),
       .o_rvy_ddc_settling(rvy_ddc_settling),

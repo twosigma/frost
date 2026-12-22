@@ -91,7 +91,7 @@ from cocotb_tests.debug.jtag_dtm import (
     store,
 )
 from cocotb_tests.sim_assertions import simulation_assertions_enabled
-from config import RVY
+from config import RVY, RVY_HYBRID
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     RESET_CYCLES,
@@ -539,7 +539,7 @@ async def test_debug(dut: Any) -> None:
     if os.environ.get("MISALIGNED_HW", "1") != "0":
         await _misaligned_steps(dm, patch_addr, dpc)
 
-    if not RVY:  # An RVY build has no pointer masking.
+    if not RVY or RVY_HYBRID:  # The purecap-only build has no pointer masking.
         await _pointer_mask_steps(dm, patch_addr, dpc)
 
     # ---- A progbuf exception: unmapped address -> cmderr 3 -------------------

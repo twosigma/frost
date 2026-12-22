@@ -261,11 +261,11 @@ def test_csr_caps_proof_rejects_mutation(
             "(XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit);",
             "p_rvy_envcfg_y",
         ),
-        # Pointer masking offered to an RVY build.
+        # Pointer masking offered to the purecap build.
         (
             PKG,
-            "localparam bit SsnpmPmlen7  = (`FROST_RVY_ON == 0) &&",
-            "localparam bit SsnpmPmlen7  = (`FROST_RVY_ON == 1) &&",
+            "localparam bit SsnpmPmlen7  = ((`FROST_RVY_ON == 0) ||",
+            "localparam bit SsnpmPmlen7  = ((`FROST_RVY_ON == 1) ||",
             "p_rvy_pmm_zero",
         ),
     ),
@@ -276,6 +276,22 @@ def test_csr_file_rvy_proof_rejects_mutation(
     """The RVY csr_file proof reports a missing Y bit or a writable PMM."""
     expect_failure(
         tmp_path, CSR_FILE_RVY_PROOF, "bmc", source_file, original, mutated, assertion
+    )
+
+
+@pytest.mark.formal
+def test_csr_file_rvy_hybrid_proof_rejects_masking_in_capability_mode(
+    tmp_path: Path,
+) -> None:
+    """The hybrid csr_file proof reports masking in Capability Pointer Mode."""
+    expect_failure(
+        tmp_path,
+        CSR_FILE_RVY_PROOF,
+        "hybrid_bmc",
+        CSR_FILE,
+        "(eff_data_priv == riscv_pkg::PrivU) && !mstatus_mxr && pm_pointer_mode) ?",
+        "(eff_data_priv == riscv_pkg::PrivU) && !mstatus_mxr) ?",
+        "p_pm_mode_exact",
     )
 
 

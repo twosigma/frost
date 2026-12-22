@@ -3175,6 +3175,13 @@ jobs:
             timeout_minutes: 360
             pytest_filter: >-
               test_formal[coherence_l1d_coh_l1d_multi_grant_ep1_bmc]
+          - shard: RVY tag controller
+            memory_index: 78
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 300
+            pytest_filter: >-
+              tag_controller
           - shard: Coherence L1D serial 4
             memory_index: 37
             workers: 2
@@ -3448,6 +3455,7 @@ jobs:
             budget_convention: measured
             timeout_minutes: 360
             pytest_filter: >-
+              (
               test_formal[aplic_
               or test_formal[dmmu_
               or test_formal[dtlb_
@@ -3459,6 +3467,7 @@ jobs:
               or test_formal[ptw_
               or test_formal[stimecmp_
               or test_formal[tlb_
+              ) and not pointer_masking_hybrid
           - shard: Coherence system serial 7
             memory_index: 56
             workers: 2
@@ -3725,12 +3734,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 170
             pytest_filter: >-
-              rvy and hybrid
+              (rvy and hybrid) or pointer_masking_hybrid
           - shard: RVY capability core
             memory_index: 80
             workers: 1
             budget_convention: measured
-            timeout_minutes: 335
+            timeout_minutes: 345
             pytest_filter: >-
               (rvy or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary or tag_controller or reorder_buffer_csr_head)
               and not (tag_controller or hybrid or ((coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma) and not test_rvy_cap_mutation))

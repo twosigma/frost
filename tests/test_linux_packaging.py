@@ -1647,7 +1647,9 @@ def test_packer_hybrid_tree_matches_the_board_generator() -> None:
     isa, extensions = trees.advertised("hybrid-linux")
     assert f'riscv,isa = "{isa}";' in dts
     assert set(packer.rvy_hybrid_extensions()) == set(extensions)
-    assert not {"ssnpm", "v", "svpbmt"} & set(extensions)
+    # Integer Pointer Mode has pointer masking.
+    assert "ssnpm" in extensions
+    assert "svpbmt" in extensions and "v" not in extensions
 
 
 def test_packer_hybrid_vector_tree_has_both_extension_sets() -> None:
@@ -1683,7 +1685,7 @@ def test_packer_hybrid_vector_tree_has_both_extension_sets() -> None:
         assert f'riscv,isa = "{isa}";' in dts
         # The only pointer-masking extension the hart has is Ssnpm.
         masking = {"smmpm", "smnpm", "ssnpm", "sspm", "supm"}
-        assert set(names) & masking == hybrid & masking <= {"ssnpm"}
+        assert set(names) & masking == hybrid & masking == {"ssnpm"}
         assert f"timebase-frequency = <{clock}>;" in dts
 
 

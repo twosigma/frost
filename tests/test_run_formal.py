@@ -3957,7 +3957,7 @@ FORMAL_TARGETS = [
         "CSR state transitions with RVY: the csr_file properties on the RVY build, "
         "the read-only Y bits of menvcfg and senvcfg, senvcfg.PMM read-only zero, "
         "and scalar reads of the CSRs that are not capabilities; with Zyhybrid, "
-        "the stored Y bits",
+        "the stored Y bits and pointer masking in Integer Pointer Mode only",
         tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
     ),
     FormalTarget(
@@ -4680,8 +4680,16 @@ FORMAL_TARGETS = [
         "pointer_masking.sby",
         "Ssnpm: the MEM_RS base transform gives the Sv39 canonical check, the Bare PMA "
         "decodes, xtval and misaligned assist the ignore transformation's result "
-        "across DDR apertures, and senvcfg.PMM is WARL",
-        tasks=("bmc", "bmc_ddr31", "bmc_ddr36", "bmc_ddr37"),
+        "across DDR apertures, and senvcfg.PMM is WARL; with Zyhybrid, the ddc check "
+        "is that of the exact transformed address",
+        tasks=(
+            "bmc",
+            "bmc_ddr31",
+            "bmc_ddr36",
+            "bmc_ddr37",
+            "hybrid_bmc",
+            "hybrid_cover",
+        ),
     ),
     FormalTarget(
         "pm_mode_select.sby",
@@ -22794,7 +22802,7 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "1fa2a3427e83269649d5a7e5d16378dac57e5ab0f08ce340cba8bfa4bc0faf2f",
+            "rs_payload_twin.sby": "a7bc9a0e84f37a330e328990c1b667d7a59a87ec4fda84cd7505a2342d44a021",
             "rs_payload_twin_formal.sv": "7b9c7cbb15ceafc2f9663399717abfc189ba4f79ca2c3fe8a057c32b2892bf8f",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }

@@ -38,7 +38,9 @@
 #define VEC_DATA DDR_SCRATCH
 #define VEC_RES (DDR_SCRATCH + 0x10000)
 #define VEC_REF (DDR_SCRATCH + 0x20000)
+#ifndef VEC_AREA
 #define VEC_AREA 512
+#endif
 #define VEC_OLD 0xee                        /* what a register held before */
 #define MSTATUS_VS (3 << 9)
 

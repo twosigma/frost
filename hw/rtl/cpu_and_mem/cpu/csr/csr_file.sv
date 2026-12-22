@@ -283,6 +283,9 @@ module csr_file #(
     // the capability CSRs RVY widens are accessed at XLEN.
     output logic o_rvy_y_enabled,
     input logic i_rvy_int_mode = 1'b0,
+    // The value i_rvy_int_mode takes in the next cycle: pointer masking
+    // applies in Integer Pointer Mode only (o_mmu_pm_mode).
+    input logic i_rvy_int_mode_next = 1'b0,
     // ddc decoded for the integer-pointer-mode data access check, a cycle after
     // it changes (rvy_csr_caps), and the cycle in which it settles.
     output riscv_pkg::yacc_t o_rvy_ddc_acc,
@@ -412,7 +415,8 @@ module csr_file #(
     // clear, else off. A senvcfg write forwards its legalized PMM on the
     // commit edge, before a younger store can allocate an early address.
     // The write holds ID until it commits. MXR, MPRV and privilege changes
-    // end in a full flush.
+    // end in a full flush. RVY: off in Capability Pointer Mode; the pointer
+    // mode too changes only at a full flush.
     output riscv_pkg::pm_mode_t o_mmu_pm_mode,
     output logic [riscv_pkg::AsidBits-1:0] o_mmu_asid,  // satp.ASID
     // Fetch uses current privilege; MPRV affects data only. These outputs
@@ -2648,6 +2652,14 @@ module csr_file #(
 
   logic translation_active_q, mmu_sum_q, mmu_mxr_q, mmu_eff_priv_u_q;
   riscv_pkg::pm_mode_t mmu_pm_mode_q;
+  // RVY: Capability Pointer Mode ignores PMM. The mode registered here meets
+  // the pointer mode's own register (rvy_pcc), so the two change together.
+  logic pm_pointer_mode;
+`ifdef FROST_RVY_HYBRID
+  assign pm_pointer_mode = i_rvy_int_mode_next;
+`else
+  assign pm_pointer_mode = 1'b1;
+`endif
   logic [SatpAsidBits-1:0] mmu_asid_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -2664,7 +2676,7 @@ module csr_file #(
       mmu_eff_priv_u_q <= (eff_data_priv == riscv_pkg::PrivU);
       // Ordinary CSR serialization can release store allocation on this
       // edge. Capture a written PMM together with its architectural field.
-      mmu_pm_mode_q <= ((eff_data_priv == riscv_pkg::PrivU) && !mstatus_mxr) ?
+      mmu_pm_mode_q <= ((eff_data_priv == riscv_pkg::PrivU) && !mstatus_mxr && pm_pointer_mode) ?
           ((storage_csr_write && (i_csr_address == riscv_pkg::CsrSenvcfg)) ?
             riscv_pkg::pmm_warl(
           senvcfg_new_value[riscv_pkg::EnvcfgPmmLsb+:2], senvcfg_pmm
@@ -3380,6 +3392,8 @@ module csr_file #(
           mstatus_mprv ? mstatus_mpp : priv_q
       ) == riscv_pkg::PrivU) && !$past(
           mstatus_mxr
+      ) && $past(
+          pm_pointer_mode
       )) ? senvcfg_pmm : 2'b00));
       p_pm_mode_not_reserved : assert (o_mmu_pm_mode != 2'b01);
       p_pmm_not_reserved : assert (senvcfg_pmm != 2'b01);
@@ -3726,15 +3740,16 @@ module csr_file #(
       p_dpc_aligned : assert (dpc[0] == 1'b0);
       // RVY (formal/csr_file_rvy.sby): menvcfg.Y and senvcfg.Y are read-only
       // one, and there is no pointer masking, so senvcfg.PMM is read-only
-      // zero and the data path's mode stays off.
+      // zero and the data path's mode stays off. With Zyhybrid PMM is
+      // implemented (p_pm_mode_exact) and Capability Pointer Mode ignores it.
       if (riscv_pkg::RVY && !riscv_pkg::RVYHybrid) begin
         p_rvy_envcfg_y :
         assert (menvcfg[riscv_pkg::EnvcfgYBit] && senvcfg[riscv_pkg::EnvcfgYBit]);
-      end
-      if (riscv_pkg::RVY) begin
         p_rvy_pmm_zero :
         assert ((senvcfg[riscv_pkg::EnvcfgPmmLsb+:2] == riscv_pkg::EnvcfgPmmOff) &&
                 (o_mmu_pm_mode == riscv_pkg::EnvcfgPmmOff));
+      end
+      if (riscv_pkg::RVY) begin
         // misa is read-only and its Y bit (24) is one: a read returns the
         // RV64 IMAFDC + B + S + U value with Y, V when it is advertised and X
         // with the profiling counters, whatever was written.

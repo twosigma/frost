@@ -12,17 +12,18 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
-// The check of pm_test that fails with RVY on: senvcfg.PMM (bits 33:32).
-// Without RVY FROST has Ssnpm: 10 and 11 read back and the reserved 01 keeps
-// the old value. With RVY (purecap and hybrid) pointer masking is off and the
-// field reads zero whatever is written. One source for the three builds.
+// senvcfg.PMM (bits 33:32). Without RVY and on the hybrid build FROST has
+// Ssnpm: 10 and 11 read back and the reserved 01 keeps the old value. On the
+// purecap build there is no pointer masking and the field reads zero whatever
+// is written. One source for the three builds.
 //
-// RULED for the no-RVY build: the reference model has no pointer masking, so
-// its run of this program fails the three no-RVY checks marked [FROST]; the
-// expectation there is upstream FROST's.
+// RULED for the no-RVY and hybrid builds: the reference model has no pointer
+// masking, so its run of this program fails the three checks marked [FROST];
+// the expectation there is upstream FROST's.
 #include "rvy_test.h"
 #define PMM_MASK (3 << 32)
-#if defined(RVY_PROFILE_RVY0)
+#if !defined(RVY_PROFILE_PURECAP)
+#define HAS_PMM
 #define PMM_10 (2 << 32)
 #define PMM_11 (3 << 32)
 #else
@@ -47,7 +48,7 @@
     csrr    a3, CSR_SENVCFG
     li      t2, PMM_MASK
     and     a3, a3, t2
-#if defined(RVY_PROFILE_RVY0)
+#ifdef HAS_PMM
     CHECK_EQ "[FROST] PMM = 10 reads back", a3, PMM_10
 #else
     CHECK_EQ "PMM = 10 reads zero", a3, PMM_10
@@ -57,7 +58,7 @@
     csrr    a3, CSR_SENVCFG
     li      t2, PMM_MASK
     and     a3, a3, t2
-#if defined(RVY_PROFILE_RVY0)
+#ifdef HAS_PMM
     CHECK_EQ "[FROST] PMM = 01 keeps 10", a3, PMM_10
 #else
     CHECK_EQ "PMM = 01 reads zero", a3, 0
@@ -67,7 +68,7 @@
     csrr    a3, CSR_SENVCFG
     li      t2, PMM_MASK
     and     a3, a3, t2
-#if defined(RVY_PROFILE_RVY0)
+#ifdef HAS_PMM
     CHECK_EQ "[FROST] PMM = 11 reads back", a3, PMM_11
 #else
     CHECK_EQ "PMM = 11 reads zero", a3, PMM_11
@@ -77,7 +78,7 @@
     li      t2, PMM_MASK
     and     a3, a3, t2
     CHECK_EQ "PMM = 00", a3, 0
-#if !defined(RVY_PROFILE_RVY0)
+#ifndef HAS_PMM
     // With PMM zero no address is masked: a U-mode access through an
     // address with high bits set is not turned into the low address. (The
     // no-RVY behaviour is pm_test's subject.)

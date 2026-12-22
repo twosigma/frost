@@ -2439,12 +2439,15 @@ package riscv_pkg;
 
   // Offer each PMLEN only when every configured physical region lies below
   // 2**(XLEN-PMLEN-2), as required by the equivalence argument above.
-  // An RVY build offers neither: it has no pointer masking, so senvcfg.PMM
-  // is read-only zero there (the RVY pointer-masking chapter is experimental
-  // and changes the base capability instructions).
-  localparam bit SsnpmPmlen7  = (`FROST_RVY_ON == 0) &&
+  // An RVY build without Zyhybrid offers neither: every access is made through
+  // a capability, whose address is not masked, so senvcfg.PMM is read-only
+  // zero there (the RVY pointer-masking chapter is experimental and changes
+  // the base capability instructions). With Zyhybrid both are offered as
+  // without RVY, and masking applies in Integer Pointer Mode only: csr_file
+  // holds the mode off in Capability Pointer Mode, whatever PMM holds.
+  localparam bit SsnpmPmlen7  = ((`FROST_RVY_ON == 0) || (`FROST_RVY_HYBRID_ON == 1)) &&
       (PmaAddressLimit <= (64'(1) << (XLEN - 7 - 2)));
-  localparam bit SsnpmPmlen16 = (`FROST_RVY_ON == 0) &&
+  localparam bit SsnpmPmlen16 = ((`FROST_RVY_ON == 0) || (`FROST_RVY_HYBRID_ON == 1)) &&
       (PmaAddressLimit <= (64'(1) << (XLEN - 16 - 2)));
 
   // senvcfg.PMM write legalization: an unsupported value keeps the old one.
@@ -4381,6 +4384,46 @@ package riscv_pkg;
     yspan_pm_ok = yspan_ok(s, first, last, translation_active) &&
         (s.infinite || !pm_bare_wraps(first, last, translation_active, mode));
   endfunction
+
+  // The checks at MEM_RS issue, given the issue address: pm_base_transform of
+  // the base plus the immediate. Under Sv39 it equals the transformed address
+  // when either is canonical, and both are refused by finite bounds when not.
+  // Without translation the transformed address is the issue address with the
+  // masked bits zero (formal/pointer_masking.sv).
+  function automatic logic [XLEN-1:0] pm_check_addr(
+      input logic [XLEN-1:0] issue_addr, input logic translation_active, input pm_mode_t mode);
+    logic clear7, clear16;
+    clear7 = !translation_active && mode[1];
+    clear16 = !translation_active && (mode == EnvcfgPmmPmlen16);
+    pm_check_addr = {
+      issue_addr[XLEN-1:XLEN-7] & ~{7{clear7}},
+      issue_addr[XLEN-8:XLEN-16] & ~{9{clear16}},
+      issue_addr[XLEN-17:0]
+    };
+  endfunction
+  // yaccess_range_ok of an access of 1 to 16 bytes. It runs past the end of
+  // the masked space when every address bit from bit 4 up to the last kept
+  // one is set and the low bits carry out.
+  function automatic logic yaccess_range_pm_ok(
+      input yacc_t c, input logic [XLEN-1:0] issue_addr, input logic [YAccLenW-1:0] bytes,
+      input logic need_read, input logic need_write, input logic translation_active,
+      input pm_mode_t mode);
+    logic wraps;
+    logic [XLEN-1:0] check_addr;
+    check_addr = pm_check_addr(issue_addr, translation_active, mode);
+    wraps = !translation_active && mode[1] && (&issue_addr[XLEN-17:4]) &&
+        ((mode == EnvcfgPmmPmlen16) || (&issue_addr[XLEN-8:XLEN-16])) &&
+        ((6'(issue_addr[3:0]) + bytes[5:0]) > 6'd16);
+    yaccess_range_pm_ok = yaccess_range_ok(c, check_addr, bytes, need_read, need_write,
+                                           translation_active) && (c.infinite || !wraps);
+  endfunction
+  // yaccess_block_ok: an aligned block does not run past the end.
+  function automatic logic yaccess_block_pm_ok(
+      input yacc_t c, input logic [XLEN-1:0] issue_addr, input logic need_read, input logic whole,
+      input logic translation_active, input pm_mode_t mode);
+    yaccess_block_pm_ok = yaccess_block_ok(c, pm_check_addr(issue_addr, translation_active, mode),
+                                           need_read, whole, translation_active);
+  endfunction
 `endif
 
   // The same checks, data range and cache block, in the form the access
@@ -4991,11 +5034,17 @@ package riscv_pkg;
     // riscv-priv-integration.adoc:305-312), report the virtual
     // address of the access, parked in the entry's value slot like a page
     // fault's. A CHERI instruction access fault reports zero (the default
-    // above); xepc has its address. An RVY build has no pointer masking, so
-    // no transform.
+    // above); xepc has its address. Pointer masking reaches them with
+    // Zyhybrid only.
+`ifdef FROST_RVY_HYBRID
+    if ((cause == ExcCodeCheriLoadFault) || (cause == ExcCodeCheriStoreFault) ||
+        (cause == ExcCodeCheriPteLoadFault) || (cause == ExcCodeCheriPteStoreFault))
+      exception_tval = pm_tval(value, mode, virt);
+`else
     if (RVY && ((cause == ExcCodeCheriLoadFault) || (cause == ExcCodeCheriStoreFault) ||
                 (cause == ExcCodeCheriPteLoadFault) || (cause == ExcCodeCheriPteStoreFault)))
       exception_tval = value;
+`endif
   endfunction
 
   // The pointer-masking mode exception_tval applies for a cause, Off for a
@@ -5011,6 +5060,11 @@ package riscv_pkg;
           ExcLoadPageFault[ExcCauseWidth-1:0], ExcStorePageFault[ExcCauseWidth-1:0],
           ExcLoadAccessFault[ExcCauseWidth-1:0], ExcStoreAccessFault[ExcCauseWidth-1:0]:
       exception_tval_pm_mode = mode;
+`ifdef FROST_RVY_HYBRID
+      ExcCodeCheriLoadFault, ExcCodeCheriStoreFault, ExcCodeCheriPteLoadFault,
+          ExcCodeCheriPteStoreFault:
+      exception_tval_pm_mode = mode;
+`endif
       default: exception_tval_pm_mode = EnvcfgPmmOff;
     endcase
   endfunction

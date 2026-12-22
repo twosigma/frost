@@ -1510,6 +1510,18 @@ vector element address after the element-address addition, and to the first
 and last byte of a span, before translation; a vector memory
 fault's xtval is the transformed address.
 
+An RVY build without Zyhybrid has no pointer masking: `senvcfg.PMM` is
+read-only zero. With Zyhybrid PMM is implemented as without RVY and applies to
+accesses made in Integer Pointer Mode; Capability Pointer Mode ignores it.
+`csr_file` registers the masking mode off for Capability Pointer Mode, together
+with the pointer mode itself, which changes only at a full flush. The `ddc`
+check, address validity included, is made on the transformed address, and a
+CHERI load or store fault reports it, as the riscv-cheri draft proposes (its
+pointer-masking text is not ratified). Without translation the masked address
+space ends at 2^57 or 2^48 bytes; an access that runs past that end is within
+infinite bounds only, as one that runs past 2^64 is without masking. The vector
+head checks each field of a segment on its own there.
+
 ## Vector state
 
 With `VECTOR=1`, `csr_file` holds the vector state: `mstatus.VS` (bits 10:9,

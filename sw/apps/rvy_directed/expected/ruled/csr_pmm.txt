@@ -1,14 +1,16 @@
 Copyright (c) 2026 John Goodacre.
 
-csr_pmm (rvy0 only): ruled expectation for FROST
+csr_pmm (rvy0 and hybrid): ruled expectation for FROST
 
-The no-RVY build is upstream FROST, which implements Ssnpm: senvcfg.PMM takes
-the values 10 and 11 and the reserved 01 keeps the old value. The reference
-model has no pointer masking in any profile, so its run of the rvy0 build
-fails the three checks marked [FROST] and prints <<FAIL>>
-(expected/rvy0/csr_pmm.console is that run, kept as it is).
+FROST built without RVY, and its hybrid build, implement Ssnpm: senvcfg.PMM
+takes the values 10 and 11 and the reserved 01 keeps the old value. In the
+hybrid build masking applies in integer pointer mode; the field reads and
+writes the same in both modes. The reference model has no pointer masking in
+any of these profiles, so its runs fail the three checks marked [FROST] and
+print <<FAIL>> (expected/rvy0/csr_pmm.console and
+expected/hybrid/csr_pmm.console are those runs, kept as they are).
 
-On FROST built without RVY every check must pass:
+On FROST every check must pass in both builds:
 
   PASS: PMM resets to 00
   PASS: PMM = 01 (reserved) keeps 00
@@ -18,5 +20,5 @@ On FROST built without RVY every check must pass:
   PASS: PMM = 00
   <<PASS>>
 
-The purecap and hybrid builds have no ruled difference: PMM reads zero there
-on the model and on FROST.
+The purecap build has no ruled difference: PMM reads zero there on the model
+and on FROST.
