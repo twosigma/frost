@@ -18,6 +18,10 @@ from typing import Any
 
 import cocotb
 from cocotb_tests.cpu_structs import PD_TO_ID_FIELDS, RS_ISSUE_FIELDS
+from cocotb_tests.if_stage.branch_prediction.test_ittage_predictor import (
+    _clear_rows,
+    _word,
+)
 from cocotb_tests.integration.test_cpu_top import System, addi, csr, load, store
 from encoders.instruction_encode import (
     enc_b,
@@ -263,6 +267,14 @@ async def _check_ittage_override(dut: Any, *, call: bool) -> None:
                 )
 
     await s.reset()
+    # The ITTAGE tables have no reset. Under random start a usefulness bit can
+    # push the first allocation into a longer-history table, where the third
+    # lookup reads a different row, or a row can match by chance. Clear the
+    # rows the JALR reads up to the override: under the histories of its three
+    # runs, and of the wrong path fetched behind the second, which reaches the
+    # JALR again before recovery. Other rows keep their power-up values.
+    for hist in (0x10, 0x1050, 0x105050, 0x105010):
+        _clear_rows(front.u_ittage_predictor, _word(site), hist)
     s.before_edge = observe
     signature = await s.until_write(s.device_base + 0x18)
     ra = next(v for _, addr, v in s.effects if addr == s.device_base + 0x10)
