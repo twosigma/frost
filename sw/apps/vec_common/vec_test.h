@@ -39,7 +39,8 @@
  * Fault-only-first and precise-fault cases need a mapped page followed by an
  * unmapped one: vt_fault_page() returns the last 4 KiB page below the first
  * unmapped address. On Spike that is the end of the 4 MiB RAM region; on FROST it
- * is the top of the configured DDR capacity.
+ * is the top of the configured DDR capacity, or of what an RVY design's tag
+ * table leaves of it.
  */
 
 #ifndef VEC_TEST_H
@@ -78,7 +79,15 @@ static inline uintptr_t vt_ff_end(void)
 #ifndef FROST_DDR_CAPACITY_LOG2_BYTES
 #define FROST_DDR_CAPACITY_LOG2_BYTES 30
 #endif
+#ifdef FROST_RVY_TAG_TABLE
+/* An RVY design keeps its capability tags in the top 1/128 of DDR and gives an
+ * access fault there, so its last page of memory lies below them. */
+#define VT_FF_END                                                                                  \
+    (0x80000000ul + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES) -                                       \
+     (1ul << (FROST_DDR_CAPACITY_LOG2_BYTES - 7)))
+#else
 #define VT_FF_END (0x80000000ul + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES))
+#endif
 
 static inline void vt_putc(char c)
 {

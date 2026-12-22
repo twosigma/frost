@@ -277,6 +277,13 @@ endif
 ifeq ($(FROST_RVY)-$(FROST_RVY_HYBRID),1-1)
 IMEM_INIT_RVY_FLAG += --rvy-hybrid
 endif
+# An RVY design's capability tag table takes the top 1/128 of DDR, where an
+# access faults, unless its tags are stored outside DDR.
+ifeq ($(FROST_RVY),1)
+ifneq ($(FROST_RVY_EXTERNAL_TAGS),1)
+CFLAGS += -DFROST_RVY_TAG_TABLE=1
+endif
+endif
 # Build bookkeeping. The .bin and .o suffixes match .gitignore patterns, so
 # these files stay out of git status.
 BUILD_CONFIG_FILE       := .frost-build-config.bin
