@@ -417,6 +417,8 @@ STORING = frozenset({"dataclasses.field", "logging.getLogger", "pytest.param"})
 DATA = (ast.Constant, ast.Dict, ast.JoinedStr, ast.List, ast.Tuple)
 # The one attribute of another package that a bench replaces.
 PATCHED = "cocotb.handle.HierarchyObject.__getattr__"
+# The functions that import a module by its name.
+IMPORTERS = ("builtins.__import__", "importlib.__import__", "importlib.import_module")
 # The two functions in the tests that load a file by its path. A function must
 # match one of them. BASE is the directory, ROOT or PERF_MODELING.
 LOADERS = (
@@ -514,6 +516,9 @@ PYTEST_FIXTURES: dict[str, tuple[str, ...]] = {
     "tmpdir": ("tmp_path",),
     "tmpdir_factory": ("tmp_path_factory",),
 }
+# pytest reads these lists from a conftest.py while it collects tests, and calls
+# a method of each thing in them.
+IGNORE_LISTS = {"collect_ignore", "collect_ignore_glob"}
 PYTEST_CONFIG_FILES = (
     "pytest.toml",
     ".pytest.toml",
@@ -815,6 +820,11 @@ def _elements(node: ast.expr) -> list[ast.expr]:
     return []
 
 
+def _is_pytest(name: object) -> bool:
+    """Return whether a text is the name of pytest or of a module in it."""
+    return isinstance(name, str) and name.partition(".")[0] in {"pytest", "_pytest"}
+
+
 def _names(target: ast.AST) -> Iterator[str]:
     """Yield the names that an assignment or a del statement changes."""
     for node in ast.walk(target):
@@ -855,6 +865,17 @@ class Scope:
     kind: str
     parent: Scope | None
     sites: dict[str, list[Site]] = dataclasses.field(default_factory=dict)
+    # What kinds returned for each name.
+    known: dict[str, set[str]] = dataclasses.field(default_factory=dict)
+
+    def kinds(self, name: str) -> set[str]:
+        """Return the kinds of the sites of a name, after Source found them all.
+
+        A name can have a site for each of its uses, so they are read only once.
+        """
+        if name not in self.known:
+            self.known[name] = {site.kind for site in self.sites[name]}
+        return self.known[name]
 
     def outside(self) -> Iterator[Scope]:
         """Yield this scope and those around it."""
@@ -892,8 +913,10 @@ class Source:
         self.plain: dict[ast.AST, Plain] = {}
         # The names that a class of the file binds or that it gives an object.
         self.attributes: set[str] = set()
-        # Whether pytest is imported anywhere in the file.
+        # Whether an import statement anywhere in the file loads pytest.
         self.imports_pytest = False
+        # The functions that get the name of such a module as a text.
+        self.named_pytest: list[tuple[Scope, ast.expr]] = []
         additions: list[tuple[Scope, str, list[ast.expr]]] = []
         for statement in self.tree.body:
             self._visit(statement, self.scope, additions)
@@ -960,6 +983,10 @@ class Source:
             return
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
             self.attributes.add(node.attr)
+        if isinstance(node, ast.Call):
+            values = [*node.args, *(each.value for each in node.keywords)]
+            if any(isinstance(e, ast.Constant) and _is_pytest(e.value) for e in values):
+                self.named_pytest.append((scope, node.func))
         self._bindings(node, scope)
         if scope.kind != "function" and (added := _added(node)) is not None:
             additions.append((scope, *added))
@@ -1024,7 +1051,7 @@ class Source:
 
     def _imports(self, name: str) -> None:
         """Record whether an import loads pytest."""
-        if name.partition(".")[0] in {"pytest", "_pytest"}:
+        if _is_pytest(name):
             self.imports_pytest = True
 
 
@@ -1066,9 +1093,14 @@ def _own_fixtures(scope: Scope, body: list[ast.stmt]) -> set[str]:
     }
 
 
-def _parametrized(decorators: Iterable[ast.expr]) -> set[str]:
-    """Return the parameters that parametrize sets without a fixture."""
+def _parametrized(decorators: Iterable[ast.expr]) -> tuple[set[str], set[str]]:
+    """Return the parameters that parametrize sets without a fixture.
+
+    The second set has those of them that it sets together with a parameter for
+    a fixture. Some versions of pytest still look for fixtures with their names.
+    """
     names: set[str] = set()
+    beside: set[str] = set()
     for decorator in decorators:
         if _dotted(_function(decorator)) != "pytest.mark.parametrize":
             continue
@@ -1087,8 +1119,10 @@ def _parametrized(decorators: Iterable[ast.expr]) -> set[str]:
             indirect is False or isinstance(indirect, (list, tuple))
         ):
             fixtures = indirect or ()
-            names |= {e for e in given if isinstance(e, str) and e not in fixtures}
-    return names
+            direct = {e for e in given if isinstance(e, str) and e not in fixtures}
+            names |= direct
+            beside |= direct if fixtures else set()
+    return names, beside
 
 
 def _usefixtures(decorators: Iterable[ast.expr]) -> set[str] | None:
@@ -1104,8 +1138,11 @@ def _usefixtures(decorators: Iterable[ast.expr]) -> set[str] | None:
     return names
 
 
-def _requested_fixtures(tree: ast.Module) -> set[str] | None:
+def _requested_fixtures(tree: ast.Module) -> tuple[set[str], set[str]] | None:
     """Return the fixtures of other files that a test file may get.
+
+    The names in the second set count only if pytest or another file has such a
+    fixture.
 
     A request is left out only if a test makes it and a fixture of the file or
     class always answers it. The request of a fixture counts: while pytest sets
@@ -1118,6 +1155,7 @@ def _requested_fixtures(tree: ast.Module) -> set[str] | None:
     classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
     inherited = {_dotted(base) for node in classes for base in node.bases}
     requested: set[str] = set()
+    beside: set[str] = set()
 
     def read(
         node: ast.Module | ast.ClassDef, marks: list[ast.expr], hidden: set[str]
@@ -1146,11 +1184,12 @@ def _requested_fixtures(tree: ast.Module) -> set[str] | None:
                     used = _usefixtures(item.decorator_list)
                     if used is None:
                         return False
-                    given = _parametrized([*marks, *item.decorator_list])
+                    given, others = _parametrized([*marks, *item.decorator_list])
                     requested.update({*names, *used} - given - hidden)
+                    beside.update(others - hidden)
         return True
 
-    return requested if read(tree, [], set()) else None
+    return (requested, beside) if read(tree, [], set()) else None
 
 
 def _runs_on_import(scope: Scope) -> bool:
@@ -1819,7 +1858,7 @@ class Names(Tree):
 # Plain code computes data and touches nothing else. Every name in it stands
 # for plain code of this repository or for a name in PLAIN_NAMES. So whatever
 # it calls and however it is called, it can only reach and change plain data.
-# It cannot reach a mark, a fixture, a collected test or a module.
+# It cannot reach a mark, a fixture, a collected test, a hook or a module.
 
 
 @functools.cache
@@ -2020,7 +2059,7 @@ class PlainReader:
     ) -> None:
         """Record a name, unless its value is made inside the code."""
         owners = scope.owners(name)
-        kinds = {site.kind for owner in owners for site in owner.sites[name]}
+        kinds = {kind for owner in owners for kind in owner.kinds(name)}
         # A class body can read a builtin before it binds the name.
         builtin = scope in owners and scope.kind == "class" and hasattr(builtins, name)
         if (
@@ -2256,6 +2295,8 @@ class PlainCode(Names):
                 raise RuleError(f"uses {use.name}, which is not plain")
             if self.is_collected(found):
                 raise RuleError(f"uses {use.name}, which pytest collects")
+            if self.is_hook(found):
+                raise RuleError(f"uses the hook {found.name}")
             # The first rebinds a name of a module. The second may move a file,
             # unless a function of the repository has that name.
             if (use.kind == "store" and not found.attributes) or (
@@ -2311,6 +2352,14 @@ class PlainCode(Names):
             return False
         classes = self.source(found.path).test_classes
         return found.name.startswith(COLLECTED) or found.name in classes
+
+    def is_hook(self, found: Binding) -> bool:
+        """Return whether pytest calls a function of a conftest.py as a hook.
+
+        Plain code could give one the options that Hook refuses in a decorator.
+        """
+        file = PurePosixPath(found.path).name
+        return file == "conftest.py" and found.name.startswith("pytest_")
 
     def _check_attributes(self, attributes: set[str]) -> None:
         """Refuse an attribute that plain code may not use on a value."""
@@ -2700,29 +2749,54 @@ class Commit(PlainCode):
 
         return reach(sorted(files), step)
 
+    def uses_pytest(self, path: str) -> bool:
+        """Return whether a file loads pytest anywhere, also in code that never runs.
+
+        It can do so by an import statement, or by giving the name to a function
+        that imports it.
+        """
+        source = self.source(path)
+        if source.imports_pytest:
+            return True
+        for scope, function in source.named_pytest:
+            try:
+                names = self.stands_for(Code(path, scope, function))
+                found = [each for name in names for each in self.objects(name)]
+            except RuleError:
+                # An unknown function could load it too.
+                return True
+            if any(External(name) in found for name in IMPORTERS):
+                return True
+        return False
+
     def check_sources(self, path: str, sources: Iterable[str]) -> None:
         """Refuse parameters from another file that has to do with pytest.
 
-        Neither that file nor a file that it loads may import pytest anywhere.
+        Neither that file nor a file that it loads may load pytest anywhere.
         """
         for source in sorted({*sources} - {path}):
             for each in self.loaded_by([source]):
-                if self.source(each).imports_pytest:
+                if self.uses_pytest(each):
                     raise RuleError(
                         f"{path} takes data from {source}: {each} uses pytest"
                     )
 
-    def check_fixtures(self, path: str, requested: set[str], own: set[str]) -> None:
+    def check_fixtures(
+        self, path: str, requested: set[str], beside: set[str], own: set[str]
+    ) -> None:
         """Check the conftest.py files above a test and the fixtures that it gets.
 
-        own names the fixtures of the test file. They do not hide what the
-        fixtures of a conftest.py request.
+        The first two sets come from _requested_fixtures. own names the fixtures
+        of the test file. They do not hide what the fixtures of a conftest.py
+        request.
         """
         fixtures: dict[str, list[tuple[Meaning, Code]]] = {}
         wanted = set(requested)
         for file in self.above("conftest.py", path):
             source = self.source(file)
             for name in source.scope.sites:
+                if name in IGNORE_LISTS:
+                    raise RuleError(f"{file} sets {name}")
                 if name.startswith("pytest_"):
                     Hook(self, file, name).check()
                 elif name in SPECIAL_NAMES or not name.startswith("__"):
@@ -2733,8 +2807,10 @@ class Commit(PlainCode):
                                 fixtures.setdefault(label, []).append((each, decorator))
                                 wanted |= {label} if auto else set()
 
+        known = {*PYTEST_FIXTURES, *fixtures}
+
         def step(name: str) -> list[str]:
-            if name not in {*PYTEST_FIXTURES, *fixtures, *own}:
+            if name not in known | own:
                 raise RuleError(f"no fixture {name} is known")
             needs = [*PYTEST_FIXTURES.get(name, ())]
             for found, decorator in fixtures.get(name, ()):
@@ -2758,7 +2834,7 @@ class Commit(PlainCode):
                     needs += [each.arg for each in _arguments(found.site.node.args)]
             return needs
 
-        reach(sorted(wanted), step)
+        reach(sorted(wanted | (beside & known)), step)
 
     def _registered(self, name: str, decorator: Code) -> tuple[str, bool]:
         """Return the name of a fixture, and whether every test gets it.
@@ -2790,7 +2866,7 @@ class Commit(PlainCode):
             if requests is None:
                 raise RuleError(f"{path} computes the fixtures that it uses")
             own = {_fixture_name(node) or "" for node in ast.walk(tree)}
-            self.check_fixtures(path, requests, own)
+            self.check_fixtures(path, *requests, own)
         except (RuleError, RecursionError) as error:
             return str(error) or type(error).__name__
         return ""
@@ -3096,11 +3172,14 @@ class Hook:
     def _refuse(self, node: ast.AST) -> NoReturn:
         """Refuse the hook."""
         line = getattr(node, "lineno", self.node.lineno)
-        text = ast.unparse(node).partition("\n")[0]
+        # The decorators of a function come before its first line.
+        lines = ast.unparse(node).splitlines()
+        text = next(each for each in lines if not each.startswith("@"))
         raise RuleError(f"{self.code.path} line {line}: a hook may not use: {text}")
 
     def check(self) -> None:
         """Refuse a hook that is not one of the two known forms."""
+        # The two options only change the order in which pytest calls the hooks.
         for decorator in self.node.decorator_list:
             name = self.commit.dotted(self.outer.part(_function(decorator)))
             values = _keywords(decorator)
@@ -3111,18 +3190,28 @@ class Hook:
                 or not all(isinstance(each, ast.Constant) for each in values.values())
             ):
                 self._refuse(decorator)
-        parameters = [each.arg for each in _arguments(self.node.args)]
         body = _body(self.node)
-        if self.node.name == "pytest_configure" and parameters == ["config"]:
+        if self.node.name == "pytest_configure" and self._takes("config"):
             for each in body:
                 self._registration(each)
-        elif self.node.name == "pytest_collection_modifyitems" and parameters == [
-            "items"
-        ] == [each.arg for each in self.node.args.args]:
+        elif self.node.name == "pytest_collection_modifyitems" and self._takes("items"):
             self.kinds["items"] = "tests"
             self._block(body, bool(body) and self._is_gate(body[0]))
         else:
             self._refuse(self.node)
+
+    def _takes(self, name: str) -> bool:
+        """Return whether the hook has one parameter, and pytest always gives it.
+
+        pytest never gives a hook a keyword-only parameter, and in some versions
+        none that has a default. The hook would then work on the default, and
+        its methods can be any code.
+        """
+        given = self.node.args
+        others = (given.posonlyargs, given.kwonlyargs, given.vararg, given.kwarg)
+        defaults = (given.defaults, given.kw_defaults)
+        ordinary = [each.arg for each in given.args]
+        return ordinary == [name] and not any((*others, *defaults))
 
     def _registration(self, node: ast.stmt) -> None:
         """Check a statement that registers a mark."""

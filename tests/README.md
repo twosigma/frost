@@ -7751,8 +7751,10 @@ top of `tests/ci_landing_guard.py`.
   it. A function or class counts with everything in it, so it does not matter
   which of its methods, properties, defaults or decorators run. Plain code may
   not name a test of the test file, a test class or a class that a test class
-  inherits from, because pytest reads more from these than their marks. Apart
-  from the calls that this list names, loading a file calls only plain code.
+  inherits from, because pytest reads more from these than their marks. It may
+  not name a hook of a `conftest.py` either, because attributes of a hook change
+  how pytest calls it. Apart from the calls that this list names, loading a file
+  calls only plain code.
 - **Text that has an effect.** With some arguments, functions of Python write a
   file, run a text as code or set an attribute that only a text names. Plain
   code may use these functions only in the ways that `PLAIN_USES` lists. It
@@ -7783,20 +7785,28 @@ top of `tests/ci_landing_guard.py`.
 - **Parameters.** All marks in the parameters of a test, and in those of each
   fixture that it gets, must be in `HOST_MARKS`. If the code of another file
   computes the data in them, neither that file nor a file that it loads may
-  import pytest anywhere. The `ids` are plain, and a function may compute them
-  only if all the parameters are plain.
+  import pytest anywhere, even in code that never runs. A call that gives its
+  name to `importlib.import_module` or `__import__`, or to a function that the
+  check does not know, counts like an import statement. The `ids` are plain, and
+  a function may compute them only if all the parameters are plain.
 - **Fixtures.** The check follows every fixture that a test, `usefixtures` or
   another fixture requests, and every one with `autouse`. For a test, a fixture
   of its file replaces one of a `conftest.py` if it is defined directly in the
   module or class, nothing else there binds its name, and no other class
   inherits from the class. For another fixture, the one of the `conftest.py`
   counts as well, because a fixture can reach the one that it replaces through
-  others. An unknown fixture fails the check. The test file may not take a
-  fixture or a `unittest` test case from another file.
+  others. If one `parametrize` sets some parameters itself and passes others to
+  fixtures, fixtures with the names of the first ones count too, because some
+  versions of pytest follow them. An unknown fixture fails the check. The test
+  file may not take a fixture or a `unittest` test case from another file.
 - **Hooks.** A `conftest.py` may define `pytest_configure(config)` to register
   marks, and `pytest_collection_modifyitems(items)` to read the names and the
-  parameters of the tests. Only a run with `FROST_STARTUP_SWEEP=1` may call
-  other code from the second one.
+  parameters of the tests. Each has exactly this one parameter, without a
+  default, because pytest does not always pass a value for another kind. Its
+  only decorator is `pytest.hookimpl`, with constants for `tryfirst` and
+  `trylast`. Only a run with `FROST_STARTUP_SWEEP=1` may call other code from
+  the second one. A `conftest.py` may not set `collect_ignore` or
+  `collect_ignore_glob`, because pytest calls a method of each value in them.
 - **Configuration.** The seven files that pytest 9 can read in the directories
   above the test may set only `PYTEST_OPTIONS`, or an empty `usefixtures` or
   `required_plugins`. None of them and no `setup.py` there may name `pytest11`,

@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -1505,6 +1506,32 @@ KEEPS = (
     "from . import sibling\nclass TestGroup:\n    kind = sibling.make()\n"
     "    def test_local(self): pass\n"
 )
+# The methods of these classes import a file that imports pytest, so they are not
+# plain and the guard leaves out what they do. One prints a text, one adds an
+# ordinary parameter to the plain data, and one adds a marked parameter.
+OBSERVERS = """\
+from .plain_values import CASES
+class Reporter:
+    @staticmethod
+    def addinivalue_line(name, line):
+        from .populate import pytest
+        print(pytest.__version__)
+class Adder:
+    @staticmethod
+    def addinivalue_line(name, line):
+        from .populate import pytest
+        CASES.append(len(pytest.__version__))
+class Marker:
+    @staticmethod
+    def addinivalue_line(name, line):
+        from .populate import add_cases
+        add_cases(CASES)
+    @staticmethod
+    def replace(old, new):
+        from .populate import add_cases
+        add_cases(CASES)
+        return new
+"""
 # Python makes code from the name of a field: here for a method __hash__.
 FIELD = """\
 import dataclasses
@@ -1530,6 +1557,28 @@ def sibling(text: str, **others: str) -> Files:
     files: Files = {f"tests/{name}.py": code for name, code in others.items()}
     return {**files, "tests/sibling.py": text}
 
+
+def observed(text: str) -> Files:
+    """Return a conftest.py that can use the classes of OBSERVERS."""
+    head = "from .observers import Adder, Marker, Reporter\n"
+    return {"tests/observers.py": OBSERVERS, "tests/conftest.py": head + text}
+
+
+def configure(parameters: str) -> Files:
+    """Return a hook that registers a mark by a method of its parameter."""
+    line = "config.addinivalue_line('markers', 'label: a label')"
+    return observed(f"def pytest_configure({parameters}):\n    {line}\n")
+
+
+def beside(name: str, *lines: str) -> str:
+    """Return a test file that sets a parameter next to one for a fixture."""
+    given = f"'{name},other', [(1, 2)], indirect=['other']"
+    test = f"@pytest.mark.parametrize({given})\ndef test_local({name}, other): pass\n"
+    return "\n".join(("import pytest", *lines, test))
+
+
+PLAIN = uses("CASES", "from .plain_values import CASES")
+OTHER = "@pytest.fixture\ndef other(request): return request.param\n"
 
 # A name, the files besides the helpers, the test file and what must happen:
 # pytest finds a mark and the guard refuses the file, the guard refuses it, or
@@ -1649,6 +1698,64 @@ REAL_COLLECTION: list[tuple[str, Files, str, str]] = [
         "def test_local(named): pass\n",
         "marked",
     ),
+    # If one parameter is for a fixture, some versions of pytest also follow the
+    # fixtures that have the names of the others.
+    (
+        "parameter_beside_one_for_a_fixture",
+        {"tests/conftest.py": CHAIN + OTHER},
+        beside("named"),
+        "refused",
+    ),
+    (
+        "parameter_beside_one_for_a_plain_fixture",
+        {"tests/conftest.py": CHAIN.replace(MARKED_PARAMETER, "3") + OTHER},
+        beside("named"),
+        "allowed",
+    ),
+    (
+        "parameter_that_no_fixture_is_named_after",
+        {"tests/conftest.py": CHAIN + OTHER},
+        beside("value"),
+        "allowed",
+    ),
+    (
+        "parameter_named_after_a_fixture_of_the_file",
+        {"tests/conftest.py": CHAIN + OTHER},
+        beside("named", "@pytest.fixture\ndef named(): return 1"),
+        "allowed",
+    ),
+    # The fixture tmp_path of pytest requests tmp_path_factory.
+    (
+        "parameter_named_after_a_fixture_of_pytest",
+        {"tests/conftest.py": CHAIN.replace("deep", "tmp_path_factory") + OTHER},
+        beside("tmp_path"),
+        "refused",
+    ),
+    (
+        "parameter_named_after_a_plain_fixture_of_pytest",
+        {"tests/conftest.py": CHAIN + OTHER},
+        beside("tmp_path"),
+        "allowed",
+    ),
+    # A parameter that pytest does not give a hook keeps its default, and a
+    # method of the default runs before pytest reads the parameters of the test.
+    ("hook_with_a_required_parameter", configure("config"), PLAIN, "allowed"),
+    ("hook_with_a_default", configure("config=Reporter"), PLAIN, "refused"),
+    ("hook_that_adds_a_parameter", configure("config=Adder"), PLAIN, "refused"),
+    ("hook_that_adds_a_mark", configure("config=Marker"), PLAIN, "refused"),
+    ("hook_without_an_argument", configure("*, config=Marker"), PLAIN, "marked"),
+    (
+        "hook_with_other_tests",
+        observed(
+            "def pytest_collection_modifyitems(items=[Reporter]):\n"
+            "    for item in items:\n        call = getattr(item, 'callspec', None)\n"
+        ),
+        PLAIN,
+        "refused",
+    ),
+    # pytest calls replace on what these lists hold.
+    ("ignored_files", observed("collect_ignore = [Marker]\n"), PLAIN, "marked"),
+    ("ignored_names", observed("collect_ignore_glob = [Marker]\n"), PLAIN, "marked"),
     # Hooks and configuration files.
     (
         "hook_adds_the_tests_again",
@@ -2167,6 +2274,38 @@ REAL_COLLECTION: list[tuple[str, Files, str, str]] = [
         {"tests/extended.py": "import pytest\nCASES = [1, 2]\n"},
         uses("CASES", "from .extended import CASES"),
         "refused",
+    ),
+    (
+        "plain_data_beside_a_load_of_pytest",
+        sibling(
+            "import importlib\nlibrary = importlib.import_module('pytest')\n"
+            "CASES = [1, 2]\n"
+        ),
+        uses("CASES", "from .sibling import CASES"),
+        "refused",
+    ),
+    (
+        "plain_data_beside_a_load_of_a_module_of_pytest",
+        sibling(
+            "import importlib\nCASES = [1, 2]\n"
+            "library = importlib.import_module('_pytest.mark.expression')\n"
+        ),
+        uses("CASES", "from .sibling import CASES"),
+        "refused",
+    ),
+    (
+        "plain_data_from_files_with_a_literal_name",
+        sibling(
+            f"import importlib\n{LOADER}"
+            "FIRST = importlib.import_module('tests.first')\n"
+            "SECOND = load('second_values', 'tests/second.py')\n"
+            "THIRD = importlib.import_module('json')\n"
+            "CASES = [*FIRST.VALUES, *SECOND.VALUES]\n",
+            first="VALUES = [1]\n",
+            second="VALUES = [2]\n",
+        ),
+        uses("CASES", "from .sibling import CASES"),
+        "allowed",
     ),
     # Functions of Python that do more with a text than compute data.
     (
@@ -3149,6 +3288,22 @@ def pytest_itemcollected(item): item.add_marker("synthesis")
 === hook_with_an_option | conftest | may not use: pytest.hookimpl(optionalhook=True)
 @pytest.hookimpl(optionalhook=True)
 def pytest_configure(config): pass
+=== hook_that_gets_an_option_later | conftest | uses the hook pytest_configure
+def pytest_configure(config): config.addinivalue_line("markers", "label: a label")
+pytest_configure.pytest_impl = {"specname": "pytest_unconfigure"}
+=== hook_that_gets_an_option_from_a_function | conftest | uses the hook pytest_configure
+def pytest_configure(config): config.addinivalue_line("markers", "label: a label")
+def change(function): function.hookwrapper = True
+change(pytest_configure)
+=== hook_that_gets_an_option_by_another_name | conftest | uses the hook pytest_configure
+def pytest_configure(config): config.addinivalue_line("markers", "label: a label")
+other = pytest_configure
+other.trylast = True
+=== hook_that_another_file_changes | sibling | the hook pytest_collection_modifyitems
+from .conftest import pytest_collection_modifyitems as hook
+hook.pytest_impl = {"wrapper": True}
+--- tests/conftest.py
+def pytest_collection_modifyitems(items): pass
 === hook_with_an_argument | conftest | may not use: pytest.hookimpl(None)
 @pytest.hookimpl(None)
 def pytest_configure(config): pass
@@ -3343,6 +3498,17 @@ def breach(case: str) -> tuple[Files, str]:
     return files, reason
 
 
+def explain(monkeypatch: pytest.MonkeyPatch, files: Files) -> str:
+    """Return what the guard says about the test file beside these files."""
+    texts = with_helpers(files).items()
+    data = {path: text.encode() for path, text in texts if text is not None}
+    listing = "".join(f"100644 blob {path}\t{path}\0" for path in sorted(data))
+    monkeypatch.setattr(guard, "HOST_TESTS", {HOST})
+    monkeypatch.setattr(guard, "git", lambda *_: listing)
+    monkeypatch.setattr(guard, "contents", lambda _, names: {p: data[p] for p in names})
+    return guard.Commit(ROOT, "HEAD").host_problem(HOST)
+
+
 @pytest.mark.parametrize(
     "files,reason",
     [breach(case) for case in BREACHES.split("\n=== ")[1:]],
@@ -3352,13 +3518,125 @@ def test_each_rule_explains_its_breach(
     monkeypatch: pytest.MonkeyPatch, files: Files, reason: str
 ) -> None:
     """The guard refuses each breach because of the rule that it breaks."""
-    texts = with_helpers(files).items()
-    data = {path: text.encode() for path, text in texts if text is not None}
-    listing = "".join(f"100644 blob {path}\t{path}\0" for path in sorted(data))
-    monkeypatch.setattr(guard, "HOST_TESTS", {HOST})
-    monkeypatch.setattr(guard, "git", lambda *_: listing)
-    monkeypatch.setattr(guard, "contents", lambda _, names: {p: data[p] for p in names})
-    assert reason in guard.Commit(ROOT, "HEAD").host_problem(HOST)
+    assert reason in explain(monkeypatch, files)
+
+
+HOOKS = {
+    "pytest_configure": ("config", "config.addinivalue_line('markers', 'label: x')"),
+    "pytest_collection_modifyitems": ("items", "for item in items: pass"),
+}
+
+
+@pytest.mark.parametrize("hook", HOOKS)
+@pytest.mark.parametrize(
+    "decorator", ["", "@pytest.hookimpl(trylast=True)\n"], ids=["bare", "decorated"]
+)
+@pytest.mark.parametrize(
+    "signature",
+    [
+        *("{}=None", "*, {}", "*, {}=None", "{}, /", "{}=None, /", "*{}", "**{}"),
+        *("{}, other=None", "{}, *, other=None", "{}, *others", "{}, **others", ""),
+    ],
+)
+def test_hook_has_one_required_parameter(
+    monkeypatch: pytest.MonkeyPatch, hook: str, decorator: str, signature: str
+) -> None:
+    """The guard refuses every other signature and shows it."""
+    name, body = HOOKS[hook]
+    start = f"def {hook}({signature.format(name)}):"
+    text = f"import pytest\n{decorator}{start}\n    {body}\n"
+    problem = explain(monkeypatch, {HOST: TEST, "tests/conftest.py": text})
+    assert problem.endswith(f": a hook may not use: {start}")
+
+
+@pytest.mark.parametrize(
+    "decorator,signature,given",
+    [
+        ("", "{}", "Config list"),
+        ("@pytest.hookimpl", "{}", "Config list"),
+        ("@pytest.hookimpl(tryfirst=True)", "{}", "Config list"),
+        ("@pytest.hookimpl(trylast=True)", "{}", "Config list"),
+        ("@pytest.hookimpl(tryfirst=True, trylast=True)", "{}", "Config list"),
+        ("", "*, {}=None", "NoneType NoneType"),
+        ("", "*{}", "tuple tuple"),
+        ("", "**{}", "dict dict"),
+    ],
+)
+def test_hook_gets_the_object_that_the_guard_expects(
+    main: Main,
+    monkeypatch: pytest.MonkeyPatch,
+    decorator: str,
+    signature: str,
+    given: str,
+) -> None:
+    """The guard allows a hook only if pytest gives it the real object."""
+
+    def conftest(*bodies: str) -> str:
+        """Return both hooks with this decorator and signature."""
+        return "".join(
+            f"{decorator}\ndef {hook}({signature.format(name)}):\n    {body}\n"
+            for (hook, (name, _)), body in zip(HOOKS.items(), bodies, strict=True)
+        )
+
+    record = (
+        "import pytest\nfrom pathlib import Path\ndef record(value):\n"
+        "    with Path(__file__).with_name('given.txt').open('a') as file:\n"
+        "        print(type(value).__name__, file=file)\n"
+    )
+    recording = record + conftest("record(config)", "record(items)")
+    main.commit("Record", with_helpers({HOST: TEST, "tests/conftest.py": recording}))
+    assert _collect_markers(main.root, HOST, "not synthesis") == [f"{HOST}::test_a"]
+    assert (main.root / "tests/given.txt").read_text().split() == given.split()
+    allowed = "import pytest\n" + conftest(*(body for _, body in HOOKS.values()))
+    problem = explain(monkeypatch, {HOST: TEST, "tests/conftest.py": allowed})
+    assert (problem == "") is (given == "Config list"), problem
+
+
+@pytest.mark.parametrize(
+    "text,uses_pytest",
+    [
+        # Each of these loads pytest, or would do so if something called late.
+        ("import importlib as i\nX = i.import_module('pytest')", True),
+        ("from importlib import import_module as load\nX = load('pytest')", True),
+        ("from .loading import load\nX = load('_pytest.mark.expression')", True),
+        ("import importlib\ndef late(): importlib.import_module('pytest')", True),
+        ("import importlib\ndef late(): importlib.import_module(name='pytest')", True),
+        ("def late():\n    import importlib as i\n    i.import_module('pytest')", True),
+        ("import importlib as i\nX = i.import_module\ndef late(): X('pytest')", True),
+        ("def late(): __import__('_pytest.config')", True),
+        ("import builtins\ndef late(): builtins.__import__('pytest')", True),
+        ("import importlib as i\ndef late(): i.__import__('pytest')", True),
+        (
+            "def late():\n    import pkgutil\n    pkgutil.resolve_name('pytest.param')",
+            True,
+        ),
+        ("def late(): import pytest", True),
+        ("from .loading import late", True),
+        ("import importlib\nX = importlib.import_module('tests.populate')", True),
+        (f"{LOADER}X = load('more', 'tests/populate.py')", True),
+        # These load something else, or only use the word.
+        (f"{LOADER}X = load('more', 'tests/pytest_data.py')", False),
+        ("import importlib\nX = importlib.import_module('json')", False),
+        ("import importlib\nX = importlib.import_module('pytest_data')", False),
+        ("import shutil\nX = shutil.which('pytest')", False),
+        ("def late(words): return words.index('pytest')", False),
+    ],
+)
+def test_data_comes_from_files_that_do_not_load_pytest(
+    monkeypatch: pytest.MonkeyPatch, text: str, uses_pytest: bool
+) -> None:
+    """A literal name counts like an import statement, also if nothing runs it."""
+    loading = "from importlib import import_module as load\n"
+    if "import late" in text:
+        loading += "def late(): return load('pytest')\n"
+    files: Files = {
+        HOST: uses("CASES", "from .sibling import CASES"),
+        "tests/sibling.py": f"{text}\nCASES = [1, 2]\n",
+        "tests/loading.py": loading,
+        "tests/pytest_data.py": "VALUE = 1\n",
+    }
+    problem = explain(monkeypatch, files)
+    assert problem.endswith(" uses pytest") if uses_pytest else not problem, problem
 
 
 @pytest.mark.parametrize(
@@ -3390,6 +3668,27 @@ def test_cost_grows_with_the_code_and_not_with_its_paths(main: Main) -> None:
     source = uses("[render()]", "from render import render")
     main.commit(MARKED, {HOST: source})
     assert guard.host_test_problem(main.root, HOST, "HEAD") == ""
+
+
+def test_places_that_bind_a_name_are_read_once() -> None:
+    """Each use of a name would otherwise read all of them again."""
+    lines = "    text = text.strip()\n" * 50
+    source = guard.Source(f"def render():\n    text = ''\n{lines}".encode())
+    function = source.tree.body[0]
+    reads: list[int] = []
+
+    class Sites(list):
+        """Sites that tell when they are read."""
+
+        def __iter__(self) -> Iterator[guard.Site]:
+            """Count the call."""
+            reads.append(len(self))
+            return super().__iter__()
+
+    sites = source.scopes[function].sites
+    sites["text"] = Sites(sites["text"])
+    assert guard.PlainReader(source, function, source.scope).found.problem == ""
+    assert reads == [51]
 
 
 def test_host_test_is_named_nowhere_else(main: Main) -> None:
