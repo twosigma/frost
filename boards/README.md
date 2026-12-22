@@ -207,7 +207,9 @@ keeps the CPU in reset.
 
 The synchronized board reset clears a 16-bit startup timer and holds the
 BRAM programming port in reset. The CPU waits for the startup timer and the
-image load, and `frost` synchronizes reset into both clock domains.
+image load, and `frost` synchronizes reset into both clock domains. The timer
+counts CPU/4 edges, so reset cannot end while the clocks are stopped. The
+[SoC](../hw/rtl/soc_top/README.md) needs its clocks to run through reset.
 
 ## RISC-V debug over BSCAN (OpenOCD)
 

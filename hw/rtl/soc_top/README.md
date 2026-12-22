@@ -176,6 +176,15 @@ SoC comparator and crosses as a level. Diagnostic snapshots coalesce
 retirement activity and do not provide an instruction trace. The boot
 address is constant throughout reset and execution.
 
+All core clocks run through reset. Keep `i_clk`, `i_clk_div4` and, with
+`ASYNC_CPU_CLOCK=1`, `i_cpu_clk` running while external or power-on reset is
+asserted. Most registers reset synchronously, so a clock that is stopped for
+the whole reset leaves its domain uninitialized. Power-on reset with a stopped
+CPU or divided clock is unsupported. The X3 and VCU118 wrappers release reset
+only after a startup timer has counted `i_clk_div4` edges, so a stopped clock
+extends their reset. The rule does not cover TCK or the MAC clocks. The
+`i_nic_*_clk_ok` inputs report whether each MAC clock is present.
+
 The memory FIFOs reset with the fabric. CPU-only reset leaves those FIFOs
 and the SoC slave running while the CPU master drains its requests. The
 DMA FIFOs, mux, coherent bridge, NIC and engine reset with the CPU epoch.
