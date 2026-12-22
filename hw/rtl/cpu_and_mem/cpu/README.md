@@ -904,10 +904,11 @@ go to a 32-entry fully associative superpage side array beside it
 level-masked in the same cycle as the block RAM ways, and PPNs and permissions
 in distributed RAM, read in the same compare cycle, so a superpage hit has the
 same latency as a 4 KiB hit for any page of its region. Neither array holds
-negative entries, so the next walk sees a PTE that changed from invalid to
-valid without SFENCE.VMA (Svvptc). SUM and MXR stay out of the entries, so
-toggling them needs no flush. `cpu_ooo` takes `L2TLB_SETS` (0 removes both arrays; any
-other value must be a power of two, as must the way count).
+negative entries, so once the store has drained, the next walk sees a PTE
+that changed from invalid to valid without SFENCE.VMA (Svvptc). SUM and MXR
+stay out of the entries, so toggling them needs no flush. `cpu_ooo` takes
+`L2TLB_SETS` (0 removes both arrays; any other value must be a power of two of
+at least 2, as must the way count).
 
 ### Address-space IDs and SFENCE.VMA
 
@@ -1057,6 +1058,31 @@ not expired, preserving a first-page response that arrives on the expiry
 edge beside a warm faulting neighbor. The [RTL overview](../../README.md) lists the supported
 page sizes, and the [cache README](../../lib/cache/README.md) describes the
 walker's port into the cache hierarchy.
+
+### Ordering page-table stores
+
+Software must execute SFENCE.VMA between a store to a PTE and an access that
+needs the new value. A page-table walk is an implicit read, and the privileged
+specification does not order implicit reads with the hart's own earlier
+stores. The data and instruction MMUs request a walk for a miss without
+waiting for older stores to leave the store queue, so the walk can read the
+PTE as it was before the store. The access then uses the old translation or
+takes a page fault, and the specification allows both. SFENCE.VMA waits for
+committed stores to drain, discards any walk in flight and the TLB entries it
+names, and refetches the instructions after it, which therefore see the new
+PTE. The Svinval sequence `sfence.w.inval`, `sinval.vma`, `sfence.inval.ir`
+orders them the same way.
+
+Svvptc removes the fence for one change only: a PTE that goes from invalid to
+valid becomes visible to later walks within a bounded time. An access right
+after the store can still take a page fault, so the handler must retry it. A
+trap waits for committed stores to drain, and nothing keeps the refusal across
+it, so the first retry reads the new PTE (`asid_test` allows one fault). Every
+other translation-affecting change whose new value must be observed needs the
+fence.
+
+The vector head translator and the misaligned-access engine do wait for older
+stores before they walk. Software must not rely on that.
 
 ## Misaligned accesses
 
