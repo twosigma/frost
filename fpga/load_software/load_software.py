@@ -1802,7 +1802,7 @@ def main() -> None:
                 )
         except (OSError, ValueError) as error:
             parser.error(str(error))
-        if not args.skip_build:
+        if not args.skip_build and os.environ.get("FROST_LINUX_PREBUILT") != "1":
             _linux_boot_preflight()
 
     # Scalar prebuilt checks can complete before discovery.

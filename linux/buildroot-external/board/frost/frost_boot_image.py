@@ -51,12 +51,13 @@ listed as Zvdot4a8i) unless --no-zvqdotq or FROST_VECTOR_DOT4=0 is given.
 """
 
 import argparse
+import importlib.util
 import os
 import re
 import struct
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -95,6 +96,10 @@ FW_MAX_BYTES = 0x10_0000
 # OpenSBI's fdt fixups each open the tree with +1 KiB of headroom; keep the
 # slot roomy beyond that.
 DTB_GROWTH_BYTES = 0x2000
+
+# The VCU118's 2 GiB of DDR less the capability tag table of an RVY build, its
+# top 1/128, where every access faults.
+VCU118_RVY_MEM_LIMIT = 0x7F00_0000
 
 LINUX_IMAGE_MAGIC = b"RISCV\x00\x00\x00"  # header offset 0x30
 LINUX_IMAGE_SIZE_OFFSET = 0x10  # u64 image_size (text + bss)
@@ -369,6 +374,57 @@ def dtb_address(text: str) -> int:
     return address
 
 
+def rvy_hybrid_extensions() -> tuple[str, ...]:
+    """Return the extensions of the VCU118 hybrid build, base extensions first.
+
+    boards/vcu118/dts/gen_device_tree.py describes how that build differs from
+    the integer one.
+    """
+    path = Path(__file__).resolve().parents[4] / "boards/vcu118/dts/gen_device_tree.py"
+    spec = importlib.util.spec_from_file_location("gen_device_tree", path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"{path} is missing")
+    trees = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = trees
+    spec.loader.exec_module(trees)
+    (extensions,) = trees.variant_extension_lines(
+        [list(ISA_EXTENSIONS)], trees.VARIANTS["hybrid-linux"]
+    )
+    return tuple(extensions)
+
+
+def extra_image(text: str) -> tuple[Path, int]:
+    """Parse the --extra argument, FILE@ADDRESS with a word-aligned DDR address."""
+    name, separator, address_text = text.rpartition("@")
+    try:
+        address = int(address_text, 0)
+    except ValueError:
+        address = -1
+    if not separator or not name or address < DDR_BASE or address % 4:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not FILE@ADDRESS with a word-aligned DDR address"
+        )
+    return Path(name), address - DDR_BASE
+
+
+def check_extras(
+    layout: Layout, extras: list[tuple[int, bytes]], initrd: bytes | None, mem_size: int
+) -> None:
+    """Check the --extra images lie above the other images, apart, in memory."""
+    end = layout.dtb_offset + DTB_SLOT_BYTES
+    if initrd is not None:
+        end = layout.initrd_offset + len(initrd)
+    for offset, data in extras:
+        if offset < end:
+            raise ValueError(
+                f"--extra image at 0x{DDR_BASE + offset:08x} overlaps the images "
+                f"below it, which end at 0x{DDR_BASE + end:08x}"
+            )
+        end = offset + len(data)
+    if extras and end > mem_size:
+        raise ValueError(f"--extra images overrun the 0x{mem_size:x} memory node")
+
+
 def gen_dts(
     *,
     clk_hz: int,
@@ -381,6 +437,7 @@ def gen_dts(
     vector: bool | None = None,
     vlen: int = 256,
     zvqdotq: bool | None = None,
+    rvy_hybrid: bool = False,
 ) -> str:
     """Return the FROST device tree source for the OpenSBI + Sv39 boot.
 
@@ -389,7 +446,8 @@ def gen_dts(
     whether the CPU node advertises V (default: True for x3, False for vcu118);
     vlen is the vector register length, which bounds the Zvl*b names.
     zvqdotq selects the DOT4_EXTENSIONS names; None lists them with V unless
-    FROST_VECTOR_DOT4=0.
+    FROST_VECTOR_DOT4=0. rvy_hybrid names the extensions of the VCU118
+    RVY hybrid build.
     """
     has_vector = (board == "x3") if vector is None else vector
     if vlen not in (128, 256, 512):
@@ -417,6 +475,11 @@ def gen_dts(
     isa_string = (
         "rv64" + "".join(isa_extensions[:base]) + "_" + "_".join(isa_extensions[base:])
     )
+    if rvy_hybrid:
+        isa_extensions = rvy_hybrid_extensions()
+        letters = "".join(ext for ext in isa_extensions[1:] if len(ext) == 1)
+        names = [ext for ext in isa_extensions if len(ext) > 1]
+        isa_string = "_".join([ISA_BASE + letters, *names])
     ext_list = ",\n\t\t\t\t".join(
         ", ".join(f'"{e}"' for e in isa_extensions[i : i + 6])
         for i in range(0, len(isa_extensions), 6)
@@ -1147,6 +1210,7 @@ def write_images(
     payload: bytes,
     dtb: bytes,
     initrd: bytes | None,
+    extras: Sequence[tuple[int, bytes]] = (),
 ) -> int:
     """Write sw.{mem,txt} and sw_ddr.{mem,txt}; return the dense word count."""
     sw = to_words(shim)
@@ -1157,6 +1221,7 @@ def write_images(
                (layout.dtb_offset, to_words(dtb))]  # fmt: skip
     if initrd is not None:
         regions.append((layout.initrd_offset, to_words(initrd)))
+    regions.extend((offset, to_words(data)) for offset, data in extras)
 
     with (out_dir / "sw_ddr.mem").open("w") as f:
         for offset, words in regions:
@@ -1238,6 +1303,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="place the DTB here instead of the first 2 MiB boundary at or above "
         f"+0x{DTB_MIN_OFFSET:x} and the payload (a U-Boot payload takes 0x82200000)",
     )
+    parser.add_argument(
+        "--extra",
+        type=extra_image,
+        action="append",
+        default=[],
+        metavar="FILE@ADDRESS",
+        help="preload one more image, above all the others (repeatable): a kernel "
+        "and an initramfs for a U-Boot payload to start",
+    )
     parser.add_argument("--board", choices=("x3", "vcu118"), default="x3")
     parser.add_argument(
         "--vector",
@@ -1262,6 +1336,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "V (default: on unless FROST_VECTOR_DOT4=0). With --dtb, check the "
         "supplied ISA if a flag is given; without one, FROST_VECTOR_DOT4=0 "
         "rejects a tree that lists either name",
+    )
+    parser.add_argument(
+        "--rvy-hybrid",
+        action="store_true",
+        help="advertise the extensions of the VCU118 RVY hybrid build "
+        "(build.py --rvy --rvy-hybrid) in the generated device tree",
     )
     parser.add_argument(
         "--simulation",
@@ -1306,6 +1386,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         if args.board == "x3" and args.vlen != 256:
             parser.error("x3 vector length is fixed at 256 bits")
     args.vlen = 256 if args.vlen is None else args.vlen
+    if args.rvy_hybrid:
+        if args.board != "vcu118" or args.vector:
+            parser.error("--rvy-hybrid is a scalar VCU118 build")
+        if args.dtb:
+            parser.error("--rvy-hybrid generates the device tree; drop --dtb")
+        if args.mem_size > VCU118_RVY_MEM_LIMIT:
+            parser.error(
+                f"--rvy-hybrid: memory must end below the capability tag table: "
+                f"--mem-size at most 0x{VCU118_RVY_MEM_LIMIT:x}"
+            )
     if args.board == "vcu118":
         clocks = (VCU118_VECTOR_CLK_HZ,) if args.vector else VCU118_CPU_CLOCK_HZ_CHOICES
         if args.clk is None:
@@ -1379,13 +1469,18 @@ def main(argv: list[str] | None = None) -> int:
                 vector=args.vector,
                 vlen=args.vlen,
                 zvqdotq=args.zvqdotq,
+                rvy_hybrid=args.rvy_hybrid,
             ),
             out_dir,
             args.dtc,
         )
     check_layout(layout, firmware, dtb, initrd, mem_size)
+    extras = sorted((offset, path.read_bytes()) for path, offset in args.extra)
+    check_extras(layout, extras, initrd, mem_size)
     shim = build_shim(out_dir, layout, args.cross, args.shim_march, args.shim_mabi)
-    dense_words = write_images(out_dir, layout, shim, firmware, payload, dtb, initrd)
+    dense_words = write_images(
+        out_dir, layout, shim, firmware, payload, dtb, initrd, extras
+    )
     if args.dtb and Path(args.dtb).resolve() != (out_dir / "frost.dtb").resolve():
         (out_dir / "frost.dtb").write_bytes(dtb)
 
@@ -1398,6 +1493,10 @@ def main(argv: list[str] | None = None) -> int:
             f"; initrd {len(initrd)} B @ 0x{initrd_range[0]:08x} (end 0x{initrd_range[1]:08x})"
             if initrd is not None and initrd_range is not None
             else ""
+        )
+        + "".join(
+            f"; extra {len(data)} B @ 0x{DDR_BASE + offset:08x}"
+            for offset, data in extras
         )
     )
     print(

@@ -357,6 +357,22 @@ python3 fpga/load_software/load_software.py vcu118 opensbi_smoke
 python3 fpga/load_software/load_software.py vcu118 linux_boot
 ```
 
+For the RVY hybrid bitstream (`build.py vcu118 --rvy --rvy-hybrid`), which runs
+the same kernel and firmware, `FROST_LINUX_RVY_HYBRID=1` names that build's
+extensions in the device tree, and `FROST_LINUX_MEM_SIZE=2130706432` ends Linux's
+memory below the capability tag table:
+
+```bash
+FROST_CPU_CLK_HZ=100000000 FROST_LINUX_RVY_HYBRID=1 FROST_LINUX_MEM_SIZE=2130706432 \
+  python3 fpga/load_software/load_software.py vcu118 linux_boot
+```
+
+The purecap OpenSBI and U-Boot run on that bitstream as well when they are built
+with `make -C sw/uboot firmware FROST_PURECAP=1 FROST_PURECAP_HYBRID=1`. U-Boot
+then starts an integer kernel with `booti`, in integer pointer mode. The packer's
+`--extra FILE@ADDRESS` preloads a kernel and an initramfs beside U-Boot, and
+`sw/uboot/configs/frost_purecap_linux.config` builds a U-Boot that starts them.
+
 Use the serial console to interact with Linux. U-Boot provides an interactive
 console, SPI flash commands and network loading through the Ethernet NICs.
 

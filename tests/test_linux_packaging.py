@@ -1605,6 +1605,68 @@ def test_packer_rejects_invalid_vlen_combinations(
     assert expected_err in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        (["--board", "x3", "--rvy-hybrid"], "scalar VCU118"),
+        (["--board", "vcu118", "--vector", "--rvy-hybrid"], "scalar VCU118"),
+        (
+            ["--board", "vcu118", "--rvy-hybrid", "--mem-size", "0x80000000"],
+            "below the capability tag table",
+        ),
+        (["--extra", "Image"], "FILE@ADDRESS"),
+        (["--extra", "Image@0x1000"], "FILE@ADDRESS"),
+    ],
+)
+def test_packer_rejects_invalid_hybrid_and_extra_options(
+    capsys: pytest.CaptureFixture[str], argv: list[str], expected: str
+) -> None:
+    """--rvy-hybrid needs its board and memory size, and --extra a DDR address."""
+    packer = _load_module(SBI_PACKER)
+    command = ["--firmware", "fw", "--payload", "img", *argv]
+    with pytest.raises(SystemExit):
+        packer.parse_args(command)
+    assert expected in capsys.readouterr().err
+
+
+def test_packer_hybrid_tree_matches_the_board_generator() -> None:
+    """--rvy-hybrid advertises what gen_device_tree.py gives the hybrid build."""
+    packer = _load_module(SBI_PACKER)
+    trees = _load_module(REPO_ROOT / "boards/vcu118/dts/gen_device_tree.py")
+    dts = packer.gen_dts(
+        clk_hz=100_000_000,
+        initrd_range=None,
+        bootargs="",
+        model="hybrid",
+        board="vcu118",
+        rvy_hybrid=True,
+    )
+    isa, extensions = trees.advertised("hybrid-linux")
+    assert f'riscv,isa = "{isa}";' in dts
+    assert set(packer.rvy_hybrid_extensions()) == set(extensions)
+    assert not {"ssnpm", "v", "svpbmt"} & set(extensions)
+
+
+def test_packer_places_extra_images(tmp_path: Path) -> None:
+    """--extra images go above the others, checked for overlap and memory."""
+    packer = _load_module(SBI_PACKER)
+    layout = packer.plan_layout(0x1000)
+    base = layout.dtb_offset + packer.DTB_SLOT_BYTES
+    extras = [(base, b"kernel00"), (base + 0x100, b"initrd00")]
+    packer.check_extras(layout, extras, None, packer.MEM_SIZE)
+    words = packer.write_images(
+        tmp_path, layout, b"shim", b"firmware", b"payload0", b"dtb0", None, extras
+    )
+    assert words == (base + 0x108) // 4
+    dense = (tmp_path / "sw_ddr.txt").read_text().split()
+    assert dense[base // 4 : base // 4 + 2] == packer.to_words(b"kernel00")
+    for bad in ([(base - 4, b"kernel00")], [(base, bytes(0x104)), extras[1]]):
+        with pytest.raises(ValueError, match="overlaps"):
+            packer.check_extras(layout, bad, None, packer.MEM_SIZE)
+    with pytest.raises(ValueError, match="overrun"):
+        packer.check_extras(layout, extras, None, base + 0x104)
+
+
 def test_packer_validates_vlen_with_custom_dtb(tmp_path: Path) -> None:
     """--vlen together with --dtb accepts matching Zvl*b and rejects mismatches."""
     packer = _load_module(SBI_PACKER)
