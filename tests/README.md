@@ -6023,6 +6023,20 @@ Use `--shard` to select another formal job.
 '
 ```
 
+The [fetch sideband delivery checks](../formal/README.md#fetch-sideband-delivery)
+run in the two **Frontend and fetch** shards. Shard 1 checks direct storage.
+Shard 2 checks the hart and parcel paths. The three commands below run
+all five safety and cover pairs. The storage and hart checks use induction.
+The queue and PD checks use the same six frames for safety and cover.
+`test_fetch_sideband_delivery` guards the paired models, property counts,
+array sizes and cuts at the storage and translation boundaries.
+
+```bash
+./scripts/frost.py formal --target fetch_sideband_store
+./scripts/frost.py formal --target fetch_sideband_delivery
+./scripts/frost.py formal --target fetch_parcel_delivery
+```
+
 The default runner timeout is 40 minutes; per-task SBY and runner overrides
 live in `formal/*.sby`, `tests/test_run_formal.py`, and
 `tests/fixtures/ci_formal_budgets/`, and current shard assignments and job

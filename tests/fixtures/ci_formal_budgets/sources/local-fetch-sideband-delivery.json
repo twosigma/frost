@@ -1,0 +1,10 @@
+{
+  "local-fetch-sideband-delivery": {
+    "description": "Successful SBY tasks on 2026-12-21, each in a fresh pinned frost container with four build jobs. Elapsed wall seconds include container startup. Peak bytes come from cgroup v2 memory.peak for that container.",
+    "sby_sha256": {
+      "fetch_sideband_store": "1c0ce9603f83b0a29caf1d5a6cd4f8bff7aaf863fe08395ca85e7346dc7325e6",
+      "fetch_sideband_delivery": "0aaf2b3f96fc00791151d422423837770f99eb73f8ee8ae0ec847543f87de6c5",
+      "fetch_parcel_delivery": "cf2b9445275ca4d5b1d7afea2d55bbf307434dc8cb859be18ecda3b67ffab5f3"
+    }
+  }
+}
