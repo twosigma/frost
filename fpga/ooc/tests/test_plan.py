@@ -15,14 +15,23 @@
 """Case membership, immutable staging, capability and external edit controls."""
 
 from dataclasses import asdict, replace
+from functools import cache
 from types import SimpleNamespace
 
 import pytest
 
 from fpga.ooc import manifest as mf
-from fpga.ooc.variants import Case, Features, controls, matrix
+from fpga.ooc.variants import (
+    Case,
+    Features,
+    comparisons,
+    controls,
+    focused,
+    matrix,
+)
 
 ROOT = mf.HERE.parents[1]
+EVERY = Features(**dict.fromkeys(asdict(Features()), True))
 
 
 def test_matrix():
@@ -146,14 +155,13 @@ def test_filelist_and_lock(tmp_path):
         mf.filelist(tmp_path, 7)
 
 
-def test_projection(tmp_path):
-    """Recompute every preflight scalar even after a stale file has been rehashed."""
+def staged_case(out, c):
+    """Stage a view and return the case record a default plan writes for it."""
     f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
-    c = Case(1, trap=True)
-    plan = mf.stage(ROOT, tmp_path, c, f, modules)
+    plan = mf.stage(ROOT, out, c, f, modules)
     plan["images"] = []
     lock = mf.HERE / "interfaces.lock"
-    (tmp_path / lock.name).write_bytes(lock.read_bytes())
+    (out / lock.name).write_bytes(lock.read_bytes())
     case = dict(
         format=2,
         top=c.top,
@@ -175,7 +183,15 @@ def test_projection(tmp_path):
         effective=c.effective(f),
         period=mf.PERIOD[c.div],
     )
-    case["id"] = "h1-div1-" + mf.digest(mf.canonical(case))
+    case["id"] = f"h{c.h}-div{c.div}-" + mf.digest(mf.canonical(case))
+    return case
+
+
+def test_projection(tmp_path):
+    """Recompute every preflight scalar even after a stale file has been rehashed."""
+    c = Case(1, trap=True)
+    case = staged_case(tmp_path, c)
+    plan = case["plan"]
     approval = mf.freeze(tmp_path, case, "discover")
     assert mf.inventory(tmp_path, approval)[0] == case
     assert (tmp_path / "settings").read_text().splitlines() == [
@@ -186,7 +202,7 @@ def test_projection(tmp_path):
         "0",
         "0",
         "1",
-        str(int(f.has_reset_hold)),
+        str(int(case["capabilities"]["has_reset_hold"])),
     ]
     for name in (
         "settings",
@@ -284,3 +300,522 @@ def test_full_comparisons():
         pair.schedule([*rows, rows[-1]], True)
     with pytest.raises(ValueError, match="rate order"):
         pair.schedule(rows[::-1], True)
+
+
+def test_focused_views():
+    """Keep the two focused cuts outside the paired matrix and its comparisons."""
+    cases = focused()
+    assert [(c.h, c.div) for c in cases] == [(8, 2), (9, 2), (8, 1), (9, 1)]
+    assert not set(cases) & set(matrix())
+    for case in cases:
+        case.validate(EVERY)
+        assert not list(comparisons(case))
+    fetch, cache = set(controls(Case(8), EVERY)), set(controls(Case(9), EVERY))
+    assert {c.keys for c in fetch} == {None, 1, 2}
+    assert {c.pairing for c in fetch} == {0, 1}
+    assert {(c.probe, c.overlap) for c in fetch} == {(None, None)}
+    assert {(c.keys, c.pairing) for c in cache} == {(None, None)}
+    assert {c.probe for c in cache} == {None, 0, 1, 2}
+    assert {c.overlap for c in cache} == {None, 0}
+    assert "OOC_SERIAL_WRITE" in Case(9, overlap=0).flags(EVERY)[0]
+    assert "OOC_SERIAL_WRITE" not in Case(9).flags(EVERY)[0]
+    assert Case(8).flags(EVERY)[1] == Case(9).flags(EVERY)[1] == {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(8, width=128),
+        Case(9, width=512),
+        Case(8, trap=True),
+        Case(9, strict=True),
+        Case(9, split=True),
+        Case(9, keys=1),
+        Case(9, pairing=0),
+        Case(8, probe=0),
+        Case(8, overlap=0),
+        Case(8, any_free=0),
+        Case(9, any_free=0),
+        Case(8, fill=6, cross=0),
+        Case(9, misses=4),
+        Case(10),
+    ],
+)
+def test_focused_rejected(case):
+    """A setting without a consumer in a focused cut fails, even on a full source."""
+    with pytest.raises(ValueError):
+        case.flags(EVERY)
+
+
+@pytest.mark.parametrize("h", [8, 9])
+def test_focused_stage(tmp_path, h):
+    """Stage each focused view with its shell, sources and checks against the lock."""
+    f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
+    c = Case(h)
+    plan = mf.stage(ROOT, tmp_path, c, f, modules)
+    assert plan["sources"][-1] == f"rtl/{c.top}.sv"
+    assert plan["counts"] == list(mf.expected_counts(c, f))
+    assert plan["edits"] == {}
+    checks = mf.owner_checks(c, f, plan)
+    assert ("coherence_l1d" in checks) == (h == 9)
+    assert ("fetch_provider" in checks) == (h == 8)
+    if h == 9:
+        # The router's ready alone drives the L1D's response handshake.
+        wrapper = (tmp_path / plan["sources"][-1]).read_text()
+        view = mf.bare(mf.preprocess(wrapper, plan["defines"]))
+        router = mf.connections(view, "data_mem_request_router_inst")
+        ready = mf.connections(view, "l1d")["port", "i_read_ready"]
+        assert ready == router["port", "o_cached_read_ready"]
+        assert not [port for port in plan["ports"] if "fast_read" in port]
+        assert plan["counts"] == [65, 66, 1071, 4574]
+
+
+@pytest.mark.parametrize(
+    "h,name,old,new",
+    [
+        (8, mf.HART, "provider_sel[0] = fetch_pa0_is_cached;", "provider_sel[0] = '0;"),
+        (8, mf.HART, ".i_xret_retarget(1'b0)", ".i_xret_retarget(1'b1)"),
+        (8, mf.HART, "|| debug_fetch_invalidate;", "|| debug_go;"),
+        (8, mf.CPU, "o_pipeline_stall = 1'b0;", "o_pipeline_stall = stall_q;"),
+        (9, mf.CPU, "lq_router_flush_all || i_fatal_stop", "lq_router_flush_all"),
+        (9, mf.HART, "data_memory_address = cpu_", "data_memory_address = vec_"),
+        (9, mf.FROST, "L1D_NUM_MSHR = 8,", "L1D_NUM_MSHR = 4,"),
+        (8, mf.FROST, "NORMAL_FETCH_LINES = 256,", "NORMAL_FETCH_LINES = 128,"),
+        (
+            8,
+            mf.PLATFORM,
+            ".NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),",
+            ".NORMAL_FETCH_LINES(64),",
+        ),
+        (8, mf.HART, ".F1_OWNER_BYPASS(1'b1)", ".F1_OWNER_BYPASS(1'b0)"),
+        # A string that quotes the statement does not stand in for it.
+        (
+            8,
+            mf.CPU,
+            "assign o_pipeline_stall = 1'b0;",
+            "assign o_pipeline_stall = stall_q;\n"
+            '  localparam string Hint = "assign o_pipeline_stall = 1\'b0;";',
+        ),
+        (8, mf.CPU, ".F1_OWNER_BYPASS(F1_OWNER_BYPASS)", ".F1_OWNER_BYPASS(1'b0)"),
+        (8, mf.CPU, ".i_instr_valid,", ".i_instr_valid(instr_valid_q),"),
+        (9, mf.FROST, ".L2_WAYS(L2_WAYS),", ".L2_WAYS(8),"),
+        (9, mf.PLATFORM, ".L1D_NUM_MSHR(L1D_NUM_MSHR),", ".L1D_NUM_MSHR(4),"),
+        (9, mf.CPU_TOP, ".L1D_WAYS(L1D_WAYS),", ".L1D_WAYS(2),"),
+        (
+            9,
+            mf.HART,
+            ".CACHE_BYTES(L1_CACHE_BYTES),",
+            ".CACHE_BYTES(L1_CACHE_BYTES / 2),",
+        ),
+        (9, mf.HART_CACHE, ".MISSES(L1D_MISSES),", ".MISSES(1),"),
+        (
+            9,
+            mf.HART_CACHE,
+            ".SIM_FAST_MAINT(SIM_FAST_MAINT)\n  ) l1d (",
+            ".SIM_FAST_MAINT(SIM_FAST_MAINT), .WRITE_OVERLAP(1'b0)\n  ) l1d (",
+        ),
+        (9, mf.HART, ".VARIABLE_UNCACHED(1'b1),", ".VARIABLE_UNCACHED(1'b0),"),
+        (9, mf.CPU, "!VARIABLE_UNCACHED && vec_unc_read_launch;", "vec_launch_q;"),
+    ],
+)
+def test_focused_wiring_follows_sources(tmp_path, h, name, old, new):
+    """A change to copied wiring stops the view until the template carries it."""
+    c, view, defines = copy_guarded_sources(tmp_path, h)
+    path = tmp_path / name
+    body = path.read_text()
+    assert old in body
+    path.write_text(body.replace(old, new, 1))
+    with pytest.raises(ValueError, match="differs from its source"):
+        mf.glue(tmp_path, c, view, defines)
+
+
+GUARDED_HEADER = "hw/rtl/lib/cache/coherence_types.svh"
+
+
+@cache
+def focused_view(h):
+    """Render a focused view once for all the tests that check it for drift."""
+    f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
+    c = Case(h)
+    text, _, _, defines, _ = mf.render(c, f, modules)
+    return c, mf.preprocess(text, defines), defines
+
+
+def copy_guarded_sources(root, h):
+    """Copy the sources and header that the drift check reads, and pass it once."""
+    c, view, defines = focused_view(h)
+    sources = (mf.HART, mf.CPU, mf.FROST, mf.PLATFORM, mf.CPU_TOP, mf.HART_CACHE)
+    for source in (*sources, GUARDED_HEADER):
+        path = root / source
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((ROOT / source).read_text())
+    mf.glue(root, c, view, defines)
+    return c, view, defines
+
+
+OVERRIDE = ".MISSES(L1D_MISSES),"
+
+
+@pytest.mark.parametrize(
+    "replacement,refusal",
+    [
+        # Synthesis drops the override.
+        (f"`ifndef SYNTHESIS\n{OVERRIDE}\n`endif", "differs"),
+        (f"`ifdef FORMAL\n{OVERRIDE}\n`endif", "differs"),
+        (f"`ifdef SYNTHESIS\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif", "differs"),
+        (
+            f"`ifdef FROST_VIVADO_SYNTH\n`ifndef SYNTHESIS\n{OVERRIDE}\n`endif\n`endif",
+            "differs",
+        ),
+        # Synthesis reads the override.
+        (f"`ifdef SYNTHESIS\n{OVERRIDE}\n`endif", None),
+        (f"`ifdef FROST_VIVADO_SYNTH\n{OVERRIDE}\n`endif", None),
+        (f"`ifndef SYNTHESIS\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif", None),
+        (
+            "`ifdef FORMAL\n.MISSES(1),\n"
+            f"`elsif SYNTHESIS\n{OVERRIDE}\n"
+            "`elsif FROST_XILINX_PRIMS\n.MISSES(2),\n"
+            "`else\n.MISSES(3),\n`endif",
+            None,
+        ),
+        (
+            f"`define LOCAL_SWITCH\n`ifdef LOCAL_SWITCH\n{OVERRIDE}\n`endif\n"
+            "`undef LOCAL_SWITCH\n`ifdef LOCAL_SWITCH\n.MISSES(1),\n`endif",
+            None,
+        ),
+        # A continued line belongs to the macro, not to the list.
+        (f"`define SPARE \\\n.MISSES(1),\n{OVERRIDE}", None),
+        (f"`define SPARE \\\n{OVERRIDE}", "differs"),
+        # A header defines this name, or the conditional cannot be read.
+        (f"`ifndef FROST_COHERENCE_TYPES_SVH\n{OVERRIDE}\n`endif", "unsupported"),
+        (f"`ifdef (SYNTHESIS)\n{OVERRIDE}\n`endif", "unsupported"),
+        (f"`ifdef SYNTHESIS\n{OVERRIDE}", "unterminated"),
+        # A macro's name is its whole identifier.
+        (f"`ifndef SYNTHESIS$OTHER\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif", "differs"),
+        (f"`ifdef SYNTHESIS$OTHER\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif", None),
+        (
+            "`ifdef FORMAL\n.MISSES(1),\n"
+            f"`elsif SYNTHESIS$OTHER\n{OVERRIDE}\n`else\n.MISSES(2),\n`endif",
+            "differs",
+        ),
+        (f"`define SYNTHESIS$OTHER\n`ifdef SYNTHESIS$OTHER\n{OVERRIDE}\n`endif", None),
+        (f"`define LOCAL$SWITCH\n`ifdef LOCAL\n{OVERRIDE}\n`endif", "differs"),
+        (
+            "`undef SYNTHESIS$OTHER\n"
+            f"`ifndef SYNTHESIS\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif",
+            None,
+        ),
+        # A name that is not a simple identifier, or more on the line.
+        (f"`ifdef SYNTHESIS;\n{OVERRIDE}\n`endif", "unsupported"),
+        (f"`ifdef SYNTHESIS OTHER\n{OVERRIDE}\n`endif", "unsupported"),
+        (
+            f"`ifndef SYNTHESIS/**/OTHER\n{OVERRIDE}\n`else\n.MISSES(1),\n`endif",
+            "unsupported",
+        ),
+        (f"`ifndef \\SYNTHESIS\n.MISSES(1),\n`else\n{OVERRIDE}\n`endif", "unsupported"),
+        (f"`undef \\SYNTHESIS\n{OVERRIDE}", "unsupported"),
+        (f"`define \\SYNTHESIS\n{OVERRIDE}", "unsupported"),
+        (f"`define SPARE.x\n{OVERRIDE}", "unsupported"),
+        (f"`ifdef SYNTHESIS\n{OVERRIDE}\n`else.x\n`endif", "unsupported"),
+        (f"`ifdef SYNTHESIS\n{OVERRIDE}\n`endif SYNTHESIS", "unsupported"),
+        (f"`ifdef SYNTHESIS\n{OVERRIDE}\n`endif$x", "unterminated"),
+        # A conditional has one else, with no elsif after it, read or not.
+        (
+            f"`ifdef SYNTHESIS\n{OVERRIDE}\n"
+            "`else\n.MISSES(1),\n`else\n.MISSES(2),\n`endif",
+            "else after else",
+        ),
+        (
+            f"`ifdef SYNTHESIS\n{OVERRIDE}\n"
+            "`else\n.MISSES(1),\n`elsif FORMAL\n.MISSES(2),\n`endif",
+            "elsif after else",
+        ),
+        (
+            f"{OVERRIDE}\n"
+            "`ifdef FORMAL\n`ifdef SYNTHESIS\n`else\n`else\n`endif\n`endif",
+            "else after else",
+        ),
+        (
+            f"{OVERRIDE}\n"
+            "`ifdef FORMAL\n`ifdef SYNTHESIS\n`else\n`elsif FORMAL\n`endif\n`endif",
+            "elsif after else",
+        ),
+        # Each nesting level has its own else.
+        (
+            "`ifdef FORMAL\n`else\n"
+            f"`ifdef SYNTHESIS\n{OVERRIDE}\n`else\n.MISSES(1),\n`endif\n`endif",
+            None,
+        ),
+        # A definition runs past a comment that spans lines, a // comment that
+        # ends in a backslash and formal arguments split over lines.
+        (f"`define SPARE /* one\ntwo */ {OVERRIDE}", "differs"),
+        (f"`define SPARE // one \\\n{OVERRIDE}", "differs"),
+        (f"`define SPARE(a,\n b) {OVERRIDE}", "differs"),
+        (f"`define SPARE /* one\ntwo */\n{OVERRIDE}", None),
+        (f'`define SPARE "// /*"\n{OVERRIDE}', None),
+        # Tools differ on a directive in a definition that they skip.
+        (f"`ifdef FORMAL\n`define SPARE `endif\n`endif\n{OVERRIDE}", "unsupported"),
+        # Synthesis skips the code between these comments.
+        (
+            f"// synthesis translate_off\n{OVERRIDE}\n// synthesis translate_on",
+            "unsupported",
+        ),
+        (f"/* pragma translate_off */\n{OVERRIDE}", "unsupported"),
+        (f"// synthesis off\n{OVERRIDE}\n// synthesis on", "unsupported"),
+        (f"// off\n{OVERRIDE}\n// on", "unsupported"),
+        (f"// off the read path\n{OVERRIDE}", None),
+        # Text that tools read differently or reject.
+        (f"`ifdef /* one\ntwo */ SYNTHESIS\n{OVERRIDE}\n`endif", "unsupported"),
+        (f"`define SPARE(a = (1),\n b) {OVERRIDE}", "unsupported"),
+        (f"`define SPARE a \\\\\n{OVERRIDE}", "unsupported"),
+        (f"`define SPARE a \\ \n{OVERRIDE}", "unsupported"),
+        (f'`define SPARE `"a`"\n{OVERRIDE}', "unsupported"),
+        (f"{OVERRIDE}\n/* open", "unsupported"),
+        # A directive that is not evaluated.
+        (f"`undefineall\n{OVERRIDE}", "unsupported"),
+    ],
+)
+def test_focused_drift_reads_synthesis_view(tmp_path, replacement, refusal):
+    """An override is compared as synthesis reads it, not from every branch."""
+    c, view, defines = copy_guarded_sources(tmp_path, 9)
+    path = tmp_path / mf.HART_CACHE
+    body = path.read_text()
+    assert body.count(OVERRIDE) == 1
+    path.write_text(body.replace(OVERRIDE, replacement))
+    if refusal is None:
+        mf.glue(tmp_path, c, view, defines)
+        return
+    with pytest.raises(ValueError, match=refusal):
+        mf.glue(tmp_path, c, view, defines)
+
+
+@pytest.mark.parametrize(
+    "definition,condition,refusal",
+    [
+        ("`define SYNTHESIS$OTHER", "`ifdef SYNTHESIS$OTHER", "unsupported"),
+        ("`define SYNTHESIS$OTHER", "`ifdef SYNTHESIS", None),
+        # The comment parts the directive from the name.
+        ("`define/**/OTHER", "`ifndef OTHER", "unsupported"),
+        # A header whose definition cannot be read stops the view.
+        ("`define \\OTHER", "`ifndef OTHER", "unsupported"),
+        ("`define OTHER.x", "`ifndef OTHER", "unsupported"),
+        ('localparam string Hint = "abc;', "`ifndef OTHER", "unsupported"),
+        ("`define OTHER(a", "`ifndef OTHER", "unsupported"),
+        # A header may also take a definition away, or make one through a macro.
+        ("`undef OTHER", "`ifndef OTHER", "unsupported"),
+        ("`undefineall", "`ifndef OTHER", "unsupported"),
+        ("`define SPARE `define OTHER", "`ifndef OTHER", "unsupported"),
+        # A definition in a string is none; a quote in a comment hides none.
+        ('localparam string Hint = "`define OTHER 1";', "`ifndef OTHER", None),
+        ('localparam string Hint = "`define \\\\OTHER";', "`ifndef OTHER", None),
+        ('// "\n`define OTHER', "`ifndef OTHER", "unsupported"),
+        ('/* " */ `define OTHER', "`ifndef OTHER", "unsupported"),
+    ],
+)
+def test_focused_drift_reads_header_names(tmp_path, definition, condition, refusal):
+    """A header's macro names are read whole, or the view is refused."""
+    c, view, defines = copy_guarded_sources(tmp_path, 9)
+    header = tmp_path / GUARDED_HEADER
+    header.write_text(header.read_text() + definition + "\n")
+    path = tmp_path / mf.HART_CACHE
+    body = path.read_text()
+    assert body.count(OVERRIDE) == 1
+    path.write_text(body.replace(OVERRIDE, f"{condition}\n{OVERRIDE}\n`endif"))
+    if refusal is None:
+        mf.glue(tmp_path, c, view, defines)
+        return
+    with pytest.raises(ValueError, match=refusal):
+        mf.glue(tmp_path, c, view, defines)
+
+
+@pytest.mark.parametrize(
+    "declaration,name,refusal",
+    [
+        # A string defines nothing, whatever it holds.
+        ('localparam string Hint = "`define/**/LOCAL 1";', "LOCAL", "differs"),
+        (
+            'localparam string Hint = "`define LOCAL$SWITCH 1";',
+            "LOCAL$SWITCH",
+            "differs",
+        ),
+        (r'localparam string Hint = "a \" `define LOCAL 1\"";', "LOCAL", "differs"),
+        ('localparam string Hint = "/* `define LOCAL 1 */";', "LOCAL", "differs"),
+        ('localparam string Hint = "a \\\n`define LOCAL 1";', "LOCAL", "differs"),
+        # What follows a string is read. A backtick does not extend one.
+        (r'localparam string Hint = "a\\"; `define LOCAL 1', "LOCAL", None),
+        ('localparam string Hint = "//"; `define LOCAL 1', "LOCAL", None),
+        ('localparam string Hint = "/*";\n`define LOCAL 1\n// */', "LOCAL", None),
+        ('localparam string Hint = "a `"; `define LOCAL 1\n// "', "LOCAL", None),
+        # A quote in a comment opens no string.
+        ('// "\n`define LOCAL 1', "LOCAL", None),
+        ('/* " */\n`define LOCAL 1', "LOCAL", None),
+        ("// `define LOCAL 1", "LOCAL", "differs"),
+        ("/*\n`define LOCAL 1\n*/", "LOCAL", "differs"),
+        # A directive in a definition takes effect where the macro is used.
+        ("`define SPARE `undef SYNTHESIS\n`SPARE", "SYNTHESIS", "unsupported"),
+        ("`define SPARE `define LOCAL 1\n`SPARE", "LOCAL", "unsupported"),
+        # Text that cannot be read, or that tools read differently.
+        ('localparam string Hint = "abc;', "LOCAL", "unsupported"),
+        ('localparam string Hint = """a""";', "LOCAL", "unsupported"),
+        ("wire \\a`endif ;", "LOCAL", "unsupported"),
+    ],
+)
+def test_focused_drift_reads_strings_and_comments(tmp_path, declaration, name, refusal):
+    """A directive counts only where synthesis reads one."""
+    c, view, defines = copy_guarded_sources(tmp_path, 9)
+    path = tmp_path / mf.HART_CACHE
+    body = path.read_text()
+    instance = "coherence_l1d #("
+    assert body.count(instance) == body.count(OVERRIDE) == 1
+    body = body.replace(instance, f"{declaration}\n  {instance}")
+    switched = f"`ifdef {name}\n{OVERRIDE}\n`else\n.MISSES(1),\n`endif"
+    path.write_text(body.replace(OVERRIDE, switched))
+    if refusal is None:
+        mf.glue(tmp_path, c, view, defines)
+        return
+    with pytest.raises(ValueError, match=refusal):
+        mf.glue(tmp_path, c, view, defines)
+
+
+def test_thread_projection(tmp_path):
+    """A plan's scalars carry its synthesis threads when they are not the default."""
+    f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
+    c = Case(9)
+    plan = mf.stage(ROOT, tmp_path, c, f, modules)
+    plan["images"] = []
+    case = dict(
+        format=2,
+        top=c.top,
+        shape=asdict(c),
+        capabilities=asdict(f),
+        plan=plan,
+        effective=c.effective(f),
+        period=mf.PERIOD[c.div],
+        build=mf.BUILD,
+    )
+    default = mf.projections(case, "discover")["variant"]
+    assert default[-1] == f"period {mf.PERIOD[c.div]}"
+    build = {**mf.BUILD, "threads": 8}
+    values = mf.projections({**case, "build": build}, "discover")["variant"]
+    assert values == [*default, "threads 8"]
+    for threads in (0, 9, "2", True, None):
+        with pytest.raises(ValueError, match="case projection"):
+            mf.projections(
+                {**case, "build": {**mf.BUILD, "threads": threads}}, "discover"
+            )
+    with pytest.raises(ValueError, match="case projection"):
+        mf.projections({**case, "build": {**mf.BUILD, "opt": "Default"}}, "discover")
+
+
+# The scalars of the default h1 plan at divisor 1, byte for byte as format-2
+# stages sealed them before a plan could choose its thread count.
+SEALED_H1_VARIANT = """\
+h 1
+div 1
+split 0
+dual 0
+por 0
+ddr 30
+trap 0
+strict 0
+misses 8
+beat 64
+width 256
+cached_tier 1
+prefetch 3
+keys default
+fill default
+cross default
+any_free default
+pairing default
+probe default
+overlap default
+has_keys 1
+has_vector 1
+has_pairing 0
+has_filter 0
+has_overlap 1
+has_reset_hold 1
+has_exclusion 1
+effective_keys 2
+effective_fill na
+effective_cross na
+effective_any_free na
+effective_sideband 80
+effective_pairing na
+effective_probe na
+effective_overlap na
+effective_reset_hold na
+effective_exclusion na
+effective_frequency na
+period 3.103030303
+"""
+
+
+def test_default_scalars_are_unchanged():
+    """A default plan writes the same scalar bytes as earlier format-2 stages."""
+    c = Case(1)
+    f = Features(
+        has_keys=True,
+        has_vector=True,
+        has_overlap=True,
+        has_reset_hold=True,
+        has_exclusion=True,
+    )
+    defines, params = c.flags(f)
+    plan = dict(
+        defines=defines,
+        generics=[f"{k}={v}" for k, v in params.items()],
+        counts=list(mf.expected_counts(c, f)),
+        sources=[f"rtl/{c.top}.sv"],
+        ports=[],
+        incdirs=[],
+        images=[],
+    )
+    case = dict(
+        format=2,
+        top=c.top,
+        shape=asdict(c),
+        capabilities=asdict(f),
+        effective=c.effective(f),
+        period=mf.PERIOD[c.div],
+        build=mf.BUILD,
+        plan=plan,
+    )
+    scalars = mf.projections(case, "discover")["variant"]
+    assert mf.lines(scalars) == SEALED_H1_VARIANT.encode()
+
+
+def test_earlier_default_stage_revalidates(tmp_path):
+    """A stage written without a threads line passes inventory and its receipt."""
+    from fpga.ooc import pair
+
+    case = staged_case(tmp_path, Case(1))
+    mf.freeze(tmp_path, case, "discover")
+    # Write the scalars and their manifest entry as the earlier tool did.
+    scalars = mf.projections(case, "discover")["variant"]
+    earlier = mf.lines(v for v in scalars if not v.startswith("threads "))
+    (tmp_path / "variant").write_bytes(earlier)
+    manifest = mf.read_json(tmp_path / "manifest.json")
+    manifest["files"]["variant"] = mf.digest(earlier)
+    (tmp_path / "manifest.json").write_bytes(mf.canonical(manifest))
+    approval = mf.digest(mf.canonical(manifest))
+    assert mf.inventory(tmp_path, approval)[0] == case
+
+    exits = dict.fromkeys(pair.EXITS, 0)
+    (tmp_path / "exits.json").write_bytes(mf.canonical(exits))
+    (tmp_path / "DISCOVERED").touch()
+    stage = dict(clean=True, stable={"net": "0"}, summary={"cells": "0"})
+    receipt = dict(
+        format=2,
+        action="discover",
+        case=case["id"],
+        approval=approval,
+        map_id=None,
+        exits=exits,
+        stages=dict.fromkeys(pair.STAGES, stage),
+        outputs=mf.hashes(tmp_path, ["DISCOVERED", "exits.json", "manifest.json"]),
+    )
+    (tmp_path / "receipts.json").write_bytes(mf.canonical(receipt))
+    sha = mf.digest(mf.canonical(receipt))
+    assert pair.sealed(tmp_path, sha, "discover") == (case, manifest, receipt)
