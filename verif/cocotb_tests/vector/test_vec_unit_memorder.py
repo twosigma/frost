@@ -1528,9 +1528,14 @@ class MaskedHarness(Harness):
             self.note("blocked", True)
             self.note("blocked_flush", bool(int(d.i_flush_all.value)))
             assert not int(d.vmu_accept.value)
-        if int(e.rf_we.value) & 1:
-            assert int(e.rf_waddr.value) & 31 == 24
-            self.writes.append(int(e.rf_wbe.value) & ((1 << (self.vlen // 8)) - 1))
+        # W0 carries arithmetic. A simultaneous W1 memory write is independent.
+        port = 0
+        width = self.vlen // 8
+        if (int(e.rf_we.value) >> port) & 1:
+            address = (int(e.rf_waddr.value) >> (5 * port)) & 31
+            enables = (int(e.rf_wbe.value) >> (width * port)) & ((1 << width) - 1)
+            assert address == 24 and enables
+            self.writes.append(enables)
 
 
 @cocotb.test()

@@ -24,7 +24,9 @@
 // Reset cancels pipeline contents. Numerical results are checked against the
 // differential reference separately.
 `ifndef VEC_FP_REAL
-module vec_fp_lane #(parameter bit EXECUTOR_ONLY = 1'b0) (
+module vec_fp_lane #(
+    parameter bit EXECUTOR_ONLY = 1'b0
+) (
     input logic i_clk,
     i_rst,
     i_valid,
@@ -228,6 +230,7 @@ module vec_fp_stream_formal #(
         assert (!dut.lane_returns[1]);
         assert (!dut.lane_returns[0] || !dut.ordered_sum_q);
         assert (!dut.ordered_valid || dut.ordered_sum_q);
+      end
 `else
       if (pending_q == 0) assume (dut.lane_returns == 0);
       if (ordered_pending_q == 0 || ordered_launch_q) assume (!dut.ordered_valid);
@@ -239,8 +242,8 @@ module vec_fp_stream_formal #(
         assume (!dut.lane_returns[1]);
         assume (!dut.lane_returns[0] || !dut.ordered_sum_q);
         assume (!dut.ordered_valid || dut.ordered_sum_q);
-`endif
       end
+`endif
     end
   end
 
@@ -265,6 +268,13 @@ module vec_fp_stream_formal #(
   always_comb begin
     single_instruction = dut.u_contexts.valid_q == 2'b00 ||
         dut.u_contexts.valid_q == (2'b01 << dut.context_q);
+    // The parallel phase bits qualify admission, launch and serial writes.
+    single_instruction &= dut.idle_port_q == (dut.state == 0) &&
+        dut.bc_port_q == (dut.state == 17) &&
+        dut.serial_we_q == (dut.state == 13 && dut.write_q) &&
+        dut.issue_q == (dut.state == 15) && dut.pre_q == (dut.state == 1) &&
+        dut.pre2_q == (dut.state == 2) && dut.snap_q == (dut.state == 3) &&
+        dut.extract_q == (dut.state == 8);
     if (!instruction_q) single_instruction &= dut.u_contexts.valid_q == 0 && !flags_valid;
     if (dut.u_contexts.valid_q == 0) begin
       single_instruction &= dut.state == 0 && dut.tag_count_q == 0 && !dut.return_valid_q &&
@@ -492,37 +502,38 @@ module vec_fp_stream_formal #(
 
 `ifdef VEC_FP_REAL
 `ifdef F16_DUE
-logic [1:0] due [0:16];
-logic wrapped;
-always @(posedge clk) begin
-  if (rst) begin
-    for (int k = 0; k < 17; k++) due[k] <= 0;
-    wrapped <= 0;
-  end else begin
-    if (valid) begin
-      assume (family == 0 && input_width == 1 && !masked && restart == 0);
-      assume (length == 63 || length == 64);
-      assume (wr_mask == 32'h00ff0000 && rw_mask == 32'hffffff00);
+  logic [1:0] due[17];
+  logic wrapped;
+  always @(posedge clk) begin
+    if (rst) begin
+      for (int k = 0; k < 17; k++) due[k] <= 0;
+      wrapped <= 0;
+    end else begin
+      if (valid) begin
+        assume (family == 0 && input_width == 1 && !masked && restart == 0);
+        assume (length == 63 || length == 64);
+        assume (wr_mask == 32'h00ff0000 && rw_mask == 32'hffffff00);
+      end
+      due[0] <= dut.stream_launch ? dut.stream_active_q : 2'b00;
+      for (int k = 1; k < 17; k++) due[k] <= due[k-1];
+      p_lane_due : assert (dut.lane_returns == due[16]);
+      p_lane_accept : assert (!(|(dut.lane_launch & ~dut.lane_readies)));
+      p_f16_bound : assert (pending_q <= 17);
+      if (dut.stream_launch && dut.tag_tail_q == 31) wrapped <= 1;
+      c_wrap : cover (dut.stream_launch && dut.tag_tail_q == 31 && pending_q != 0);
+      c_pop_push : cover (dut.stream_launch && (|due[16]) && pending_q != 0);
+      c_pair : cover (wrapped && dut.tag_head_q == 31 && due[16] == 2'b11);
+      c_one : cover (wrapped && dut.tag_head_q == 31 && due[16] == 2'b01);
+      c_drain : cover (wrapped && idle && instruction_q && we == 0);
     end
-    due[0] <= dut.stream_launch ? dut.stream_active_q : 2'b00;
-    for (int k = 1; k < 17; k++) due[k] <= due[k-1];
-    p_lane_due: assert (dut.lane_returns == due[16]);
-    p_lane_accept: assert (!(|(dut.lane_launch & ~dut.lane_readies)));
-    p_f16_bound: assert (pending_q <= 17);
-    if (dut.stream_launch && dut.tag_tail_q == 31) wrapped <= 1;
-    c_wrap: cover (dut.stream_launch && dut.tag_tail_q == 31 && pending_q != 0);
-    c_pop_push: cover (dut.stream_launch && (|due[16]) && pending_q != 0);
-    c_pair: cover (wrapped && dut.tag_head_q == 31 && due[16] == 2'b11);
-    c_one: cover (wrapped && dut.tag_head_q == 31 && due[16] == 2'b01);
-    c_drain: cover (wrapped && idle && instruction_q && we == 0);
   end
-end
 `else
-always @(posedge clk) if (!rst) begin
-  if (valid) assume (family == 5 && input_width == 2 && !masked && length == 3);
-  c_chain: cover (dut.ordered_launch && ordered_active_return);
-  c_final: cover (acc_seen_q && we && dut.ordered_sum_q);
-end
+  always @(posedge clk)
+    if (!rst) begin
+      if (valid) assume (family == 5 && input_width == 2 && !masked && length == 3);
+      c_chain : cover (dut.ordered_launch && ordered_active_return);
+      c_final : cover (acc_seen_q && we && dut.ordered_sum_q);
+    end
 `endif
 `else
   if (FULL_RING_COVER) begin : g_ring_cover

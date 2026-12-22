@@ -69,6 +69,35 @@ The reduction finishes its owner with that write and supplies its
 complete accumulated flags at the same edge. The context releases only after
 the write drains, and keeps its final exception pulse visible before idle.
 
+The numeric build option `FROST_VEC_FP_ROLLING` defaults to `0`. Set it to
+`1` to read ahead within one instruction. The production engine also
+requires split issue, predecoded overlap, registered hazards, two lanes,
+VLEN 256 and registered VRF data. The register file keeps its five reads
+and two writes. A nonempty stream must start at element zero. This applies to
+FP16 and FP32 `vfadd`, `vfmul`, `vfmacc`, `vfwmul`, `vfwmacc` and
+FP16 to FP32 `vfwcvt.f.f.v` when overlap is allowed, the widest operand
+spans multiple registers and neither side uses forwarding. The executor
+keeps the entire mask and uses absolute element offsets. The penultimate
+pair step saves the last pair and replaces the operand snapshot. A masked
+pair can step without launching either lane. A stall holds the pair and
+snapshot. For FP32 to FP64, each wide word spans two pairs. A stall on
+the first pair with more words pending cancels read-ahead. Each optional
+capture checks the arriving owner, word, route and used physical rows on
+the step itself. A mismatch also cancels read-ahead. Both paths retain
+the old last pair, discard outstanding read tags and rebuild the next
+address from the element index. Subsequent reads follow the original
+schedule. Ordered sums always use their original boundary reads.
+
+Admission retains the complete register masks and waits for the producer's
+final step and context permission. Separate phase registers in the enabled
+configuration qualify idle, broadcast and serial writes. They preserve
+current-edge readiness and writeback. The queue compares memory masks
+for both a held and an advancing head before selecting on issue. Only
+the advancing path takes a simultaneous push into a singleton queue.
+Issuing the current head also discards its integer stream permission.
+See the [FP read and forwarding
+rules](../../../../../docs/vector_fp_forward.md) for the schedules and tests.
+
 Initial and subsequent streamed beats share the operand extraction logic,
 whose byte offsets for the next capture are registered on the edge before it.
 A stream launch reads each lane's readiness and the in-order return check from

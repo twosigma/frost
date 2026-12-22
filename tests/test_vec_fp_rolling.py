@@ -1,0 +1,80 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Verify numeric configuration and coverage of the registered FP caller."""
+
+import pytest
+
+from test_run_cocotb import CocotbRunner, TEST_REGISTRY
+
+SWITCH = "FROST_VEC_FP_ROLLING"
+
+
+@pytest.mark.parametrize(
+    "value", ["", "01", "true", "on", "x", "1'b1", " 1", "2", "-1", "1+0", "0||1"]
+)
+def test_bad_rolling_values(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """Reject invalid settings before they can silently select a schedule."""
+    runner = CocotbRunner.for_test("vec_fp_random")
+    monkeypatch.setenv(SWITCH, value)
+    with pytest.raises(ValueError, match=SWITCH):
+        runner._verilator_extra_args_string()
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        f"-D{SWITCH}",
+        f"-D{SWITCH}=",
+        f"+define+{SWITCH}",
+        f"+define+X+{SWITCH}=z",
+        f"-D{SWITCH}=1 -D{SWITCH}=0",
+        f"-D{SWITCH}=1 +define+{SWITCH}=0",
+    ],
+)
+def test_bad_rolling_arguments(monkeypatch: pytest.MonkeyPatch, argument: str) -> None:
+    """Audit raw Verilator definitions as well as the environment."""
+    monkeypatch.delenv(SWITCH, raising=False)
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", argument)
+    with pytest.raises(ValueError, match=SWITCH):
+        CocotbRunner.for_test("vec_fp_vmu_v256")._verilator_extra_args_string()
+
+
+def test_rolling_mode_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both schedules must compile the same selectors with distinct cache keys."""
+    monkeypatch.delenv(SWITCH, raising=False)
+    monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
+    for key in (
+        "vec_fp_random",
+        "vec_fp_roll_stall",
+        "vec_fp_refill_identity",
+        "vec_fp_roll_unit",
+    ):
+        assert "--assert" in TEST_REGISTRY[key].verilator_extra_args
+        runner = CocotbRunner.for_test(key)
+        assert SWITCH not in runner._verilator_extra_args_string()
+        signatures = set()
+        for value in ("0", "1"):
+            monkeypatch.setenv(SWITCH, value)
+            runner = CocotbRunner.for_test(key)
+            assert (
+                f"-D{SWITCH}={value}" in runner._verilator_extra_args_string().split()
+            )
+            signatures.add(runner._verilator_build_signature())
+        assert len(signatures) == 2
+        monkeypatch.delenv(SWITCH)
+    monkeypatch.setenv(SWITCH, "1")
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", f"+define+{SWITCH}=0")
+    with pytest.raises(ValueError, match=SWITCH):
+        CocotbRunner.for_test("vec_fp_exec_v256")._verilator_extra_args_string()

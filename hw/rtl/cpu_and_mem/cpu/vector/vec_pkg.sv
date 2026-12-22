@@ -19,6 +19,18 @@
 */
 package vec_pkg;
 
+  // Paste both ends of the literal. A missing digit, an expression or an
+  // unknown spelling cannot select either Boolean constant.
+`ifdef FROST_VEC_FP_ROLLING
+  localparam bit RollingValue0Bit = 1'b0;
+  localparam bit RollingValue1Bit = 1'b1;
+  `define FROST_ROLLING_LITERAL(x) RollingValue``x``Bit
+  localparam bit FpRolling = `FROST_ROLLING_LITERAL(`FROST_VEC_FP_ROLLING);
+  `undef FROST_ROLLING_LITERAL
+`else
+  localparam bit FpRolling = 1'b0;
+`endif
+
   // Element width: SEW = 8 << sew.
   typedef enum logic [1:0] {
     SEW8  = 2'd0,

@@ -68,6 +68,7 @@ module vec_engine #(
     // The caller states i_fp_rw_mask and i_fp_wr_mask after each edge through
     // i_fp_next_*; see vec_fp_contexts.
     parameter  bit          FP_REGISTERED_HAZARD  = 1'b0,
+    parameter  bit          FP_ROLLING            = vec_pkg::FpRolling,
     localparam int unsigned Lanes                 = VLEN / 64,
     localparam int unsigned Bytes                 = VLEN / 8,
     localparam int unsigned ByteBits              = $clog2(Bytes)
@@ -210,7 +211,13 @@ module vec_engine #(
   logic [VLEN-1:0] fp_wdata;
   logic [Bytes-1:0] fp_wbe;
   assign d_fp = riscv_pkg::vector_fp_ok(i_insn) && !(i_insn[14:12] == 1 && i_insn[31:26] == 6'h10);
+  // Only the production split caller supplies registered hazard lookahead.
+  localparam bit Rolling = FP_ROLLING && VLEN == 256 && SPLIT_ISSUE &&
+      FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
+  logic fp_read_selected;
   vec_fp_exec #(
+      .FP_ROLLING(Rolling),
+      .EXTERNAL_READ_MUX(1'b1),
       .VLEN(VLEN),
       .VRF_REG_DATA(1'b1),
       .PREDECODED_OVERLAP(FP_PREDECODED_OVERLAP),
@@ -245,6 +252,8 @@ module vec_engine #(
       .o_flags_valid(o_flags_valid),
       .o_flags(o_flags),
       .o_raddr(fp_raddr),
+      .i_selected_addr(rf_raddr[3:0]),
+      .i_selected_fp(fp_read_selected),
       .i_rdata(rf_rdata_q),
       .o_we(fp_we),
       .o_waddr(fp_waddr),
@@ -280,6 +289,8 @@ module vec_engine #(
       .o_wdata(crypto_wdata),
       .o_wbe(crypto_wbe)
   );
+  // Echo ownership and the actual post-arbitration rows to the FP reader.
+  assign fp_read_selected = crypto_idle && !fp_idle;
   assign rf_raddr[3:0] = !crypto_idle ? crypto_raddr :
       !fp_idle ? fp_raddr : aux_idle ? int_raddr : aux_raddr;
   assign rf_we[0] = !crypto_idle ? crypto_we : !fp_idle ? fp_we : aux_idle ? int_we : aux_we;
