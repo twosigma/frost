@@ -1172,7 +1172,8 @@ jobs:
   # TestRIG: QuickCheckVEngine runs instruction sequences on the Sail RISC-V
   # model and on the simulated SoC and compares every retired instruction
   # (tests/test_testrig.py). The first shard replays saved counterexamples,
-  # scalar cryptography sequences, deterministic counter controls, and WFI traces.
+  # scalar cryptography sequences, deterministic counter controls, directed page
+  # transitions with their negative controls, and WFI traces.
   # Every shard then draws its own random sequences, 100 per template, from the
   # engine's templates, and its own random A-extension (verif/testrig/atomics.py),
   # Sv39 MMU (verif/testrig/mmu.py), CMO/Sstvala (verif/testrig/cmo.py), scalar
@@ -1236,6 +1237,8 @@ jobs:
             python3 tests/ci_parallel.py commands --workers 3 -- \
             "python3 tests/test_testrig.py --trace-dir verif/testrig/traces --continue-on-fail --log-dir tests/testrig_logs/traces --save-dir tests/testrig_failures/traces" \
             "python3 tests/test_testrig.py --misaligned --continue-on-fail --log-dir tests/testrig_logs/misaligned --save-dir tests/testrig_failures/misaligned" \
+            "python3 tests/test_testrig.py --page-transitions --log-dir tests/testrig_logs/page-transitions --save-dir tests/testrig_failures/page-transitions" \
+            "python3 tests/test_testrig.py --page-transition-controls --log-dir tests/testrig_logs/page-transition-controls --save-dir tests/testrig_failures/page-transition-controls" \
             "python3 tests/test_testrig.py --crypto 50 --continue-on-fail --log-dir tests/testrig_logs/crypto --save-dir tests/testrig_failures/crypto" \
             "python3 tests/test_testrig.py --svinval 50 --continue-on-fail --log-dir tests/testrig_logs/svinval --save-dir tests/testrig_failures/svinval" \
             "python3 tests/test_testrig.py --sscofpmf --log-dir tests/testrig_logs/sscofpmf --save-dir tests/testrig_failures/sscofpmf"
@@ -1276,6 +1279,11 @@ jobs:
           suites=(tests atomics mmu cmo fp-ext zcb)
           if [ "${{ matrix.shard }}" = 1 ]; then
             suites+=(traces misaligned crypto svinval sscofpmf wfi-run)
+            suites+=(page-transitions page-transition-controls)
+            # Written only after every reply check and control has passed.
+            for suite in page-transitions page-transition-controls; do
+              test -s "tests/testrig_logs/$suite/page_transitions.json"
+            done
           fi
           for suite in "${suites[@]}"; do
             for file in engine.log frost.log frost.xml sail.log; do
@@ -2297,6 +2305,38 @@ jobs:
             budget_convention: measured
             timeout_minutes: 330
             pytest_filter: "(test_formal[coherence_l1d_coh_l1d_data2_bmc] or test_formal[coherence_l1d_coh_l1d_multi_atomic_phase_bmc] or test_formal[coherence_l1d_coh_l1d_multi_insert_bmc]) and not (test_formal[coherence_l1d_coh_l1d_data2_bmc])"
+          - shard: Coherence L1D 8a
+            memory_index: 46
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 320
+            pytest_filter: >-
+              (((coherence_l1d_link_s1 and not _cover) or (coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc) or (coh_l1d_turn_cover) or (coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover) or (coh_l1d_local_data_bmc) or (coh_l1d_stream_free_nostore_hold_bmc)) and not (test_formal[coherence_l1d_coh_l1d_turn_cover]))
+              or test_formal[coherence_l1d_link_s3_classes_prove]
+              or test_formal[coherence_l1d_link_s3_controller_prove]
+              or test_formal[coherence_l1d_link_s3_grant_prove]
+              or test_formal[coherence_l1d_link_s3_mirror_prove]
+              or test_formal[coherence_l1d_link_s3_owned_prove]
+              or test_formal[coherence_l1d_link_s3_path_prove]
+              or test_formal[coherence_l1d_link_s3_phase_prove]
+              or test_formal[coherence_l1d_link_s3_queue_prove]
+              or test_formal[coherence_l1d_link_s3_wcontrol_prove]
+              or test_formal[coherence_l1d_link_s3_writeback_prove]
+          - shard: Coherence L1D 7b
+            memory_index: 61
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              ((((coherence_l1d_link_s2 and not _cover) or (coh_l1d_zero_stream_upper_ep1_)) and not (test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_store_bmc])) and not (test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_prefetch_bmc]))
+              or test_formal[coherence_l1d_link_s3_channel_prove]
+              or test_formal[coherence_l1d_link_s3_env_prove]
+              or test_formal[coherence_l1d_link_s3_history_prove]
+              or test_formal[coherence_l1d_link_s3_metadata_prove]
+              or test_formal[coherence_l1d_link_s3_probe_prove]
+              or test_formal[coherence_l1d_link_s3_request_prove]
+              or test_formal[coherence_l1d_link_s3_ring_prove]
+              or test_formal[coherence_l1d_link_s3_routing_prove]
           - shard: Core blocks and equivalence 1
             memory_index: 22
             workers: 1
@@ -2479,24 +2519,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 181
             pytest_filter: "test_formal[coherence_home_coh_home_control4_bmc] or test_formal[coherence_home_coh_home_control4_ultra_cover] or test_formal[coherence_home_coh_home_control64_prove] or test_formal[coherence_home_coh_home_control4_ultra_fast_bmc] or test_formal[coherence_home_coh_home_control4_ultra_fast_prove] or test_formal[coherence_home_coh_home_control4_ultra_bmc] or test_formal[coherence_home_coh_home_cmo_cover] or test_formal[coherence_home_coh_home_control_ways4_prove] or test_formal[coherence_home_coh_home_control4_prove] or test_formal[coherence_home_coh_home_control_prove] or test_formal[coherence_home_coh_home_control_partition_fast_prove] or test_formal[coherence_home_coh_home_control_ultra_fast_prove] or test_formal[coherence_home_coh_home_cmo_fast_cover] or test_formal[coherence_home_coh_home_fill_cover] or test_formal[coherence_home_coh_home_error_cover] or test_formal[coherence_home_coh_home_control_ways4_cover] or test_formal[coherence_home_coh_home_control_partition_cover]"
-          - shard: Coherence L1D 7b
-            memory_index: 61
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: "(((coherence_l1d_link_s2 and not _cover) or (coh_l1d_zero_stream_upper_ep1_)) and not (test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_store_bmc])) and not (test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_prefetch_bmc])"
           - shard: Coherence grant timing
             memory_index: 95
             workers: 1
             budget_convention: measured
             timeout_minutes: 203
             pytest_filter: "test_formal[coherence_grant_timing_"
-          - shard: Coherence L1D 8a
-            memory_index: 46
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 320
-            pytest_filter: "((coherence_l1d_link_s1 and not _cover) or (coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc) or (coh_l1d_turn_cover) or (coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover) or (coh_l1d_local_data_bmc) or (coh_l1d_stream_free_nostore_hold_bmc)) and not (test_formal[coherence_l1d_coh_l1d_turn_cover])"
           - shard: Coherence L1D 3a
             memory_index: 69
             workers: 2
@@ -2515,18 +2543,18 @@ jobs:
             budget_convention: measured
             timeout_minutes: 180
             pytest_filter: "(vec_head_mmu_uncached_)"
+          - shard: Coherence L1D 7a
+            memory_index: 56
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 165
+            pytest_filter: "test_formal[coherence_l1d_link_s3_prove]"
           - shard: Write buffer wrapper covers
             memory_index: 99
             workers: 1
             budget_convention: measured
             timeout_minutes: 160
             pytest_filter: "tomasulo_wbuf and wbuf_cover"
-          - shard: Coherence L1D 7a
-            memory_index: 56
-            workers: 3
-            budget_convention: measured
-            timeout_minutes: 300
-            pytest_filter: "(coherence_l1d_link_s3 and not _cover)"
           - shard: Coherence L1D 6a
             memory_index: 50
             workers: 2
@@ -2641,6 +2669,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 85
             pytest_filter: "coherence_l1d_home and (env_prove or metadata_prove or owned_prove or request_prove or path_prove or routing_prove or match_prove or probe_prove or _cover)"
+          - shard: Coherence L1D home theorem
+            memory_index: 121
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 85
+            pytest_filter: "coherence_l1d_home and not (env_prove or metadata_prove or owned_prove or request_prove or path_prove or routing_prove or match_prove or probe_prove or _cover)"
           - shard: Vector FP area 9
             memory_index: 146
             workers: 1
@@ -2653,12 +2687,6 @@ jobs:
             budget_convention: allowances
             timeout_minutes: 360
             pytest_filter: "test_formal[vec_fp_lane_dead_ff_equiv_caller256_r0_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller256_r0_cover] or test_formal[vec_fp_lane_dead_ff_equiv_caller256_r1_prove] or test_formal[vec_fp_lane_dead_ff_equiv_caller256_r1_cover] or test_formal[vec_fp_lane_dead_ff_equiv_int_exec256_prove] or test_formal[vec_fp_lane_dead_ff_equiv_crypto_exec256_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine256_prove] or test_formal[vec_fp_lane_dead_ff_equiv_engine256_cover]"
-          - shard: Coherence L1D home theorem
-            memory_index: 121
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 85
-            pytest_filter: "coherence_l1d_home and not (env_prove or metadata_prove or owned_prove or request_prove or path_prove or routing_prove or match_prove or probe_prove or _cover)"
           - shard: Vector FP policy 13
             memory_index: 134
             workers: 1

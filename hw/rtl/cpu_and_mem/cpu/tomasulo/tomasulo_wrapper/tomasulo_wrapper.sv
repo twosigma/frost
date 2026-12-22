@@ -5664,10 +5664,19 @@ module tomasulo_wrapper #(
     assign sq_store_ready = direct_q ? i_coherent_store_ready : buffer_ready;
 
 `ifndef SYNTHESIS
+    // Random start leaves direct_q, the buffer and reset arbitrary, and a clock
+    // edge can come before reset: check the direct route only after reset has
+    // been sampled. Formal starts in reset. p_write_route holds in any state.
+`ifdef FORMAL
+    wire route_reset_seen_q = 1'b1;
+`else
+    logic route_reset_seen_q = 1'b0;
+    always_ff @(posedge i_clk) if (!i_rst_n) route_reset_seen_q <= 1'b1;
+`endif
     always_ff @(posedge i_clk) begin
       if (i_rst_n)
         p_write_route : assert (o_sq_mem_write_en == (unused_wbuf_en || (direct_q && sq_wr_en)));
-      if (i_rst_n && direct_q) begin
+      if (route_reset_seen_q && i_rst_n && direct_q) begin
         p_bypass_idle :
         assert (wbuf_empty && !unused_wbuf_en && !buffer_done && !wbuf_forward.match);
         p_bypass_ack : assert (o_sq_mem_write_en == sq_wr_en && sq_wr_done == i_sq_mem_write_done);

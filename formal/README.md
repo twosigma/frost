@@ -1288,14 +1288,21 @@ passed the reset base case and then hit the 8,820-second deadline in the full
 three-step induction query. [First hosted run](https://github.com/twosigma/frost/actions/runs/49905458299/job/153948282222)
 [Second hosted run](https://github.com/twosigma/frost/actions/runs/49978176607/job/154516857188)
 
-| New stage | Pinned-image runner seconds |
+| Stage | Retained measurement seconds |
 | --- | ---: |
 | `routing_prove` | 110.324 |
 | `match_prove` | 52.448 |
 | `probe_prove` | 45.442 |
-| Eleven conclusion partitions | 74.268–302.027 |
+| Eleven conclusion partitions | 74.268–437 |
 | `store_lookup_prove` | 83.221 |
 | Nine GetMZero proofs | 55.342–124.113 |
+
+The restored environment, ownership and store-pair proofs at `fd6cf1234`
+pass in 60, 574 and 437 SBY seconds, respectively. The budget uses the
+largest applicable completed observations (154, 927 and 437 seconds).
+The 25-assertion `prove` conclusion partition uses its own 75.469-second
+measurement. The monolithic theorem observations are marked superseded
+because they cover a different assertion set.
 
 Per-task limits live in `formal/coherence_l1d_home.sby` and
 `tests/test_run_formal.py`, each at least 2.2 times every retained parallel-load
@@ -1303,10 +1310,11 @@ observation for its current configuration in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/).
 The supporting proofs and covers use the two-worker `Coherence L1D home premises`
 job. The eleven conclusion partitions and nine GetMZero proofs use the separate
-two-worker `Coherence L1D home theorem` job. The measured plans, including 600 seconds of setup for each job,
-estimate 2,057 seconds for the premises job and 1,942 seconds for the
-theorem job. Each has an 85-minute allowance. The highest retained peak is
-5,264,420,864 bytes.
+two-worker `Coherence L1D home theorem` job. `store_pair_prove` has a
+1,200-second SBY and runner limit. The measured plans include 600 seconds
+of setup for each job and estimate 2,057 seconds for the premises job and
+2,018 seconds for the theorem job. Each has an 85-minute allowance. The
+highest retained peak is 5,264,420,864 bytes.
 
 Earlier merged runs used a 14 GiB container limit and peaked at
 5,225,025,536 bytes. The prior checkpoint used a 13 GiB limit and peaked
@@ -1500,11 +1508,12 @@ twelve-step ones at step 8 (108 and 129 seconds). Every case has a 900-second
 allowance.
 
 All 54 safety tasks pass unbounded induction. Together with the 30 cover
-profiles, the runner registers 84 tasks. Complete pinned-image serial runner
-measurements, rounded up; no reused result is counted (`s2_writeback_prove`
-records the 604 s measurement from the five-worker merge run;
-`s{1,2,3}_hit_cover` ran under a 14 GiB container limit; the path and controller
-stages ran two at a time, and the retain covers beside one other proof):
+profiles, the runner registers 84 tasks. The table records retained
+completed measurements in seconds, including the hosted one-stage joint
+proof. It excludes reused results. `s2_writeback_prove` uses the 604-second
+measurement from the five-worker merge run. The three hit covers ran under
+a 14 GiB container limit. The path and controller stages ran two at a time,
+and the retain covers ran beside one other proof.
 
 | Link task | One stage seconds | Two stages seconds | Three stages seconds |
 | --- | --- | --- | --- |
@@ -1525,7 +1534,7 @@ stages ran two at a time, and the retain covers beside one other proof):
 | `phase_prove` | 143 | 139 | 133 |
 | `classes_prove` | 119 | 154 | 139 |
 | `queue_prove` | 360 | 260 | 464 |
-| `prove` | 1088 | 1411 | 1288 |
+| `prove` | 1737.598 | 1411 | 3329 |
 | `grant_prove` | 139 | 319 | 245 |
 | `atomic_cover` | 150 | 155 | 135 |
 | `ordinary_cover` | 158 | 153 | 159 |
@@ -1542,19 +1551,43 @@ After the read-slot facts moved to `coherence_l1d_path_facts.svh`, the path
 stages passed again in 136, 162 and 154 seconds and the controller stages in
 199, 199 and 187 seconds; each record keeps the task's largest measurement.
 
+The restored ownership proofs at `fd6cf1234` pass in 510, 463 and 457 SBY
+seconds. The one- and two-stage joint proofs pass in 889.78 and 586.89
+pytest call seconds. The larger one-stage observation comes from
+[hosted run 50307577876](https://github.com/twosigma/frost/actions/runs/50307577876/job/155383666753),
+and the two-stage record uses the retained 1,411-second measurement. The
+restored three-stage joint proof takes 3,327 SBY seconds and 3,329 seconds
+for the complete solo invocation.
+
 Per-task SBY and runner limits live in `formal/coherence_l1d_link.sby` and
 `tests/test_run_formal.py`, each at least 2.2 times its parallel-load
 measurement in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/),
 and all 84 tasks run in the parallel `test-formal` matrix of
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml). The one-, two- and
+three-stage joint proofs have 4,500-, 4,560- and 7,800-second allowances.
+The three-stage joint proof runs alone in `Coherence L1D 7a`. The other
+three-stage proofs share `Coherence L1D 7b` (eight) and
+`Coherence L1D 8a` (ten) with their other tasks. The memory-aware plans
+include 600 seconds of setup per job.
 
-Every task ran with a 13 GiB container limit, except the three hit covers, which
-ran with 14 GiB, and the path and controller stages and retain covers, which ran
-with 32 GiB and peaked below 1.9 GB in samples taken every five seconds. The largest measured
-peak was 5,436,207,104 bytes, below 14 GB. This result covers one-way caches and
-64-byte home lines with one through three register stages. CPU-side contract
-discharge, four-way replacement and 32-byte home-line composition remain open.
+| Job | Tasks | Workers | Planned seconds (rounded up) | Timeout in minutes |
+| --- | ---: | ---: | ---: | ---: |
+| Coherence L1D 7a | 1 | 1 | 3,929 | 165 |
+| Coherence L1D 7b | 29 | 2 | 6,836 | 330 |
+| Coherence L1D 8a | 33 | 2 | 6,900 | 320 |
+
+The earlier measurement campaign used a 13 GiB container limit for most
+tasks. The hit covers used 14 GiB. The path and controller stages and retain
+covers used 32 GiB and peaked below 1.9 GB in samples taken every five
+seconds. The largest measured peak in that campaign was 5,436,207,104 bytes,
+below 14 GB. The restored three-stage joint proof completed alone with a
+16 GiB container limit. Its current per-task peak needs a fresh solo
+hosted memory record. The dedicated job avoids solver contention and
+allows a fresh memory record to be attributed to the proof.
+These proofs cover one-way caches and 64-byte home lines with one through
+three register stages. CPU-side contract discharge, four-way replacement
+and 32-byte home-line composition remain open.
 
 All six `coherence_home_grant` tasks pass through the repository runner. Both cover tasks reach
 zero, load, LR, AMO and successful SC grants at steps 12, 14, 14, 28 and 29.
@@ -2101,6 +2134,9 @@ If Yosys aborts model preparation on the RTLIL `memory_strings.count`
 assertion for `MEMID`, the runner logs the error and retries once in a
 fresh SBY directory. This requires an SBY `ERROR` exit (code 16) with no
 engine result or trace. Both attempts share the task's wall-clock limit.
+The verdict and extra-error scans exclude SBY's timestamp/workdir prefixes
+and complete staging and launch messages. The staging matcher reserves
+quote-period-whitespace as a delimiter to keep trailing diagnostics visible.
 The runner removes the temporary directories, logs and counterexample
 traces when the task ends. Formal values are two-state, so these checks
 do not cover X or Z behavior in simulation.

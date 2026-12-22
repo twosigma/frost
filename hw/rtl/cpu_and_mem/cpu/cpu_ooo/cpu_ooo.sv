@@ -40,7 +40,6 @@ module cpu_ooo #(
     // Zicbom CMOs of cached DDR go to the hierarchy (store_queue CMO_HOME).
     parameter bit CMO_HOME = 1'b0,
     parameter int unsigned XLEN = riscv_pkg::XLEN,
-    parameter int unsigned MEM_BYTE_ADDR_WIDTH = 16,
     parameter bit VARIABLE_UNCACHED = 1'b0,
     // MMIO register window base, by default the PMA's (riscv_pkg).
     parameter int unsigned MMIO_ADDR = riscv_pkg::MmioWindowAddr,

@@ -2055,3 +2055,129 @@ async def test_halt_precise_with_outstanding_memory(dut: Any) -> None:
         for prv in (3, 1, 0):
             await _run_case(kind, prv, slot)
             slot += 1
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_haltreq_before_pending_ebreak(dut: Any) -> None:
+    """A halt request beats an ebreak that waits for a store; the ebreak hits on resume.
+
+    With dcsr.ebreakm set, both entries save the ebreak's address: the first
+    reports haltreq, the second reports ebreak. No breakpoint is lost.
+    """
+    dm = await _park(dut)
+    ddr_model = dut.cpu_and_memory_subsystem.soc.gen_behavioral_ddr.ddr_model
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    clock = cpu_clock(dut)
+    addr, value = 0x8023_0000, 0xDEAD_BEEF_C001_D00D
+    await dm.write_mem(CODE, 8, store(6, 5, 8) | (INSN_EBREAK << 32))
+    await dm.write_dcsr(DCSR_EBREAKM | 3)
+    await dm.write_dpc(CODE)
+    await dm.write_gpr(5, addr)
+    await dm.write_gpr(6, value)
+
+    async def observe() -> tuple[int, int]:
+        """Count the cycles each cause waits for the store, up to Debug Mode."""
+        ebreak = both = 0
+        running = False
+        for _ in range(8000):
+            await FallingEdge(clock)
+            if int(cpu.csr_debug_mode.value):
+                if running:
+                    return ebreak, both
+                continue
+            running = True
+            if int(cpu.trap_pending.value) and not int(cpu.sq_committed_empty.value):
+                assert int(cpu.rob_trap_cause.value) == 3  # breakpoint
+                assert int(cpu.rob_trap_pc.value) == CODE + 4
+                ebreak += 1
+                both += int(cpu.i_dbg_haltreq.value)
+        raise AssertionError("the hart did not re-enter Debug Mode")
+
+    latency = int(ddr_model.latency.value)
+    ddr_model.latency.value = 2400
+    try:
+        watcher = cocotb.start_soon(observe())
+        await dm.resume()
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
+        ebreak, both = await watcher
+    finally:
+        ddr_model.latency.value = latency
+    cocotb.log.info("ebreak waited %d cycles, %d with haltreq", ebreak, both)
+    assert ebreak > both >= 64
+    await dm.wait_status(DMSTATUS_ALLHALTED)
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    first = _cause(await dm.read_dcsr()), await dm.read_dpc()
+    assert first == (DCSR_CAUSE_HALTREQ, CODE + 4)
+    assert await dm.read_mem(addr, 8) == value
+
+    assert await _resume_to_halt(dut, dm, 3) == []
+    second = _cause(await dm.read_dcsr()), await dm.read_dpc()
+    assert second == (DCSR_CAUSE_EBREAK, CODE + 4)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_halt_waits_for_stalled_device_read(dut: Any) -> None:
+    """The hart reports running until a stalled device read returns, then halts.
+
+    The read may have side effects, so the halt neither abandons nor repeats
+    it. DMI accesses still complete while it is outstanding.
+    """
+    dm = await _park(dut)
+    soc = dut.cpu_and_memory_subsystem.soc
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    clock = cpu_clock(dut)
+    fifo0_addr, first_fifo, second_fifo = 0x4000_0008, 0x1010_0001, 0x2020_0002
+    await dm.write_mem(CODE, 8, load(6, 5, 4) | (JUMP_HERE << 32))
+    await dm.write_mem(fifo0_addr, 4, first_fifo, fence=False)
+    await dm.write_mem(fifo0_addr, 4, second_fifo, fence=False)
+    await dm.write_dpc(CODE)
+    await dm.write_gpr(5, fifo0_addr)
+    await dm.write_gpr(6, 0)
+
+    reads = held = 0
+
+    async def observe() -> None:
+        """Clear the first reply's valid bit, then count reads and held cycles."""
+        nonlocal reads, held
+        while True:
+            await FallingEdge(clock)
+            reads += int(
+                bool(int(soc.mmio_read_pulse.value))
+                and int(soc.mmio_load_addr.value) == fifo0_addr
+            )
+            if held:
+                held += int(not int(soc.local_resp_valid.value))
+            elif reads and int(soc.local_resp_valid.value):
+                assert int(soc.local_resp_data.value) & 0xFFFF_FFFF == first_fifo
+                soc.local_resp_valid.value = 0
+                held = 1
+
+    watcher = cocotb.start_soon(observe())
+    await dm.resume()
+    assert held and reads == 1
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
+    for _ in range(6):
+        status = await dm.dmstatus()
+        assert int(cpu.i_dbg_haltreq.value) and int(cpu.device_read_shield_q.value)
+        assert status & DMSTATUS_ALLRUNNING
+        assert not status & (DMSTATUS_ALLHALTED | DMSTATUS_ALLUNAVAIL)
+    await FallingEdge(clock)
+    assert int(soc.local_resp_ready.value)
+    soc.local_resp_valid.value = 1
+    waited = held
+    for delay in range(1, 65):
+        await FallingEdge(clock)
+        if int(cpu.csr_debug_mode.value):
+            break
+    else:
+        raise AssertionError("no halt after the device read returned")
+    cocotb.log.info("reply held %d cycles, halt %d cycles later", waited, delay)
+    await dm.wait_status(DMSTATUS_ALLHALTED)
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    entry = _cause(await dm.read_dcsr()), await dm.read_dpc()
+    assert entry == (DCSR_CAUSE_HALTREQ, CODE + 4)
+    assert await dm.read_gpr(6) == first_fifo and reads == 1
+    watcher.cancel()
+    assert await dm.read_mem(fifo0_addr, 4) == second_fifo

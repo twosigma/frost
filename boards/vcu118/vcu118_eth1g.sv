@@ -40,6 +40,9 @@
  *      NIC's PCS event counters (its bits: 0 link, 1 sync, 2 RUDI /C/, 3 RUDI /I/, 4 RUDI INVALID,
  *      5 RXDISPERR, 6 RXNOTINTABLE, 7 PHY link, 9:8 remote fault code, 11:10 speed, 12 duplex,
  *      13 remote fault, 15:14 pause).
+ *   6. Report the 125 MHz clock usable once the PHY is set up, both PLLs are locked and the PCS
+ *      has released its reset. One CPU/4 flop drives o_tx_clk_ok, o_rx_clk_ok and
+ *      o_phy_status[PhyStatusBitGtResetDone].
  */
 module vcu118_eth1g (
     input logic i_clk_div4,  // Free-running CPU/4 clock
@@ -236,13 +239,28 @@ module vcu118_eth1g (
       .o_ready(rx_signal_ok_q)
   );
 
-  logic clk_ok;
-  assign clk_ok         = phy_init_done_q && !rst_125_out && tx_locked && rx_locked;
+  // The PCS reset and the two PLL locks are unrelated to CPU/4. Synchronize
+  // each before combining them, so no logic precedes a first stage and a lost
+  // lock is seen with clk125_out stopped. The NIC samples clk_ok_q on the
+  // CPU clock, which is related to CPU/4. constr/vcu118_cdc.tcl bounds the
+  // reset input and checks that the NIC's samples stay timed.
+  logic pcs_rst_div4, tx_locked_div4, rx_locked_div4;
+  cdc_sync #(
+      .WIDTH(3)
+  ) u_pcs_ready_sync (
+      .i_clk  (i_clk_div4),
+      .i_rst  (1'b0),
+      .i_async({rst_125_out, tx_locked, rx_locked}),
+      .o_sync ({pcs_rst_div4, tx_locked_div4, rx_locked_div4})
+  );
+  logic clk_ok_q = 1'b0;
+  always_ff @(posedge i_clk_div4)
+    clk_ok_q <= phy_init_done_q && !pcs_rst_div4 && tx_locked_div4 && rx_locked_div4;
 
   assign o_tx_clk       = clk125_out;
   assign o_rx_clk       = clk125_out;
-  assign o_tx_clk_ok    = clk_ok;
-  assign o_rx_clk_ok    = clk_ok;
+  assign o_tx_clk_ok    = clk_ok_q;
+  assign o_rx_clk_ok    = clk_ok_q;
   // The PCS/PMA status_vector rides above the GMII bits for the NIC's PCS event counters.
   assign o_rx_raw_data  = {38'b0, status_vector_0, gmii_rx_er, gmii_rx_dv, gmii_rxd};
   assign o_rx_raw_valid = sgmii_clk_en_0;
@@ -251,7 +269,7 @@ module vcu118_eth1g (
   always_comb begin
     o_phy_status                                     = '0;
     o_phy_status[nic_pkg::PhyStatusBitClkShared]     = 1'b1;
-    o_phy_status[nic_pkg::PhyStatusBitGtResetDone]   = clk_ok;
+    o_phy_status[nic_pkg::PhyStatusBitGtResetDone]   = clk_ok_q;
     o_phy_status[nic_pkg::PhyStatusBitCdrLock]       = rx_locked;
     o_phy_status[nic_pkg::PhyStatusBitModulePresent] = 1'b1;
     o_phy_status[nic_pkg::PhyStatusBitLos]           = !status_vector_0[1];

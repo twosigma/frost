@@ -55,7 +55,7 @@ from collections import Counter
 from collections.abc import Callable, Coroutine
 import cocotb
 from cocotb.clock import Clock
-from cocotb.handle import Force, Immediate
+from cocotb.handle import Force, Immediate, Release
 from cocotb.triggers import (
     ClockCycles,
     FallingEdge,
@@ -7208,95 +7208,127 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
         redirected = False
         accepted = 0
         saved = False
-        for _ in range(2000):
-            await s.step()
-            if pc.i_branch_taken.value and int(pc.i_branch_target.value) == P:
-                redirected = True
-            # Count reads up to the fault save. A speculative request can
-            # reach AXI after the hart has already selected the handler.
-            if not saved and s.accepted_read and s.accepted_read[0] in (P_LINE, Q_LINE):
-                # The fabric encodes the provider slot in bit 0 of IDs 34/35.
-                slot = s.accepted_read[1] & 1
-                assert slot not in pending_slots
-                pending_slots.add(slot)
-                reads.append(s.accepted_read)
-                s.error_reads.discard(s.accepted_read[0])
-                cocotb.log.info("c%d AR %#x ID %d", s.cycle, *s.accepted_read)
-            if reads and not saved:
-                assert not (
-                    fp.i_retarget.value
-                    or fp.i_invalidate.value
-                    or front.any_redirect.value
-                )
+        if branch:
+            # Disable both direction predictors so random-start table entries
+            # cannot steer the forward branch in PD before execute recovery.
+            front.dir_taken_f0.value = Force(0)
+            front.f1_tage_cov.value = Force(0)
+        try:
+            for _ in range(2000):
+                await s.step()
+                if pc.i_branch_taken.value and int(pc.i_branch_target.value) == P:
+                    if branch and not redirected:
+                        front.dir_taken_f0.value = Release()
+                        front.f1_tage_cov.value = Release()
+                    redirected = True
+                # Count reads up to the fault save. A speculative request can
+                # reach AXI after the hart has already selected the handler.
                 if (
-                    fp.i_line_resp_valid.value
-                    and (slot := int(fp.i_line_resp_id.value)) in pending_slots
+                    not saved
+                    and s.accepted_read
+                    and s.accepted_read[0] in (P_LINE, Q_LINE)
                 ):
-                    pending_slots.remove(slot)
-                    responses.append((slot, int(fp.i_line_resp_error.value)))
-                    cocotb.log.info(
-                        "c%d provider ID %d error=%d", s.cycle, *responses[-1]
+                    # The fabric encodes the provider slot in bit 0 of IDs 34/35.
+                    slot = s.accepted_read[1] & 1
+                    assert slot not in pending_slots
+                    pending_slots.add(slot)
+                    reads.append(s.accepted_read)
+                    s.error_reads.discard(s.accepted_read[0])
+                    cocotb.log.info("c%d AR %#x ID %d", s.cycle, *s.accepted_read)
+                if reads and not saved:
+                    assert not (
+                        fp.i_retarget.value
+                        or fp.i_invalidate.value
+                        or front.any_redirect.value
                     )
-                    if len(responses) == 2:
-                        assert (
-                            int(fp.slot_valid_q.value) & int(fp.slot_error_q.value) & 1
-                        ), "Q error missing before P response"
-                if int(fp.i_pc.value) == P and front.f1_push_valid.value:
-                    assert (
-                        int(cpu.csr_priv.value) == 1
-                        and cpu.csr_fetch_translation_active.value
-                    )
-                    assert reads == [(P_LINE, 35), (Q_LINE, 34)], reads
-                    assert responses == [(0, 1), (1, 0)], responses
-                    assert redirected == branch
-                    assert front.f1_collapsed_accept.value and int(fp.ask_q.value) == P
-                    assert int(fp.o_instr.value) >> 16 & 0xFFFF == 0x0293
-                    assert bool(front.f1_short_win.value) != branch
-                    assert int(front.f1_push_count.value) == (3 if branch else 1)
-                    assert bool(fp.ask_need_word1_q.value) == branch
-                    if branch:
-                        assert fp.o_instr_word1_ready.value and fp.o_served_fault1.value
-                    accepted = s.cycle
-                    cocotb.log.info(
-                        "c%d P collapsed short=%d push=%d",
-                        accepted,
-                        int(front.f1_short_win.value),
-                        int(front.f1_push_count.value),
-                    )
-                if accepted and not branch:
-                    if s.cycle == accepted + 1:
-                        assert int(fp.i_pc.value) == Q and int(fp.ask_q.value) == P
-                        assert fp.ask_load.value and not fp.i_pa_valid.value, (
-                            "missed Q translation gap"
-                        )
-                        assert (
-                            int(fp.slot_valid_q.value) & int(fp.slot_error_q.value) & 1
-                        )
+                    if (
+                        fp.i_line_resp_valid.value
+                        and (slot := int(fp.i_line_resp_id.value)) in pending_slots
+                    ):
+                        pending_slots.remove(slot)
+                        responses.append((slot, int(fp.i_line_resp_error.value)))
                         cocotb.log.info(
-                            "c%d Q reload PA invalid owned=%d valid=%d error=%d",
-                            s.cycle,
-                            int(fp.slot_error_owned.value),
-                            int(fp.slot_valid_q.value),
-                            int(fp.slot_error_q.value),
+                            "c%d provider ID %d error=%d", s.cycle, *responses[-1]
                         )
-                    if s.cycle == accepted + 2:
+                        if len(responses) == 2:
+                            assert (
+                                int(fp.slot_valid_q.value)
+                                & int(fp.slot_error_q.value)
+                                & 1
+                            ), "Q error missing before P response"
+                    if int(fp.i_pc.value) == P and front.f1_push_valid.value:
                         assert (
-                            int(fp.slot_valid_q.value) & int(fp.slot_error_q.value) & 1
-                        ), "Q error lost on reload without a valid PA"
-                        cocotb.log.info(
-                            "c%d Q slot valid=%d", s.cycle, int(fp.slot_valid_q.value)
+                            int(cpu.csr_priv.value) == 1
+                            and cpu.csr_fetch_translation_active.value
                         )
+                        assert reads == [(P_LINE, 35), (Q_LINE, 34)], reads
+                        assert responses == [(0, 1), (1, 0)], responses
+                        assert redirected == branch
+                        assert (
+                            front.f1_collapsed_accept.value and int(fp.ask_q.value) == P
+                        )
+                        assert int(fp.o_instr.value) >> 16 & 0xFFFF == 0x0293
+                        assert bool(front.f1_short_win.value) != branch
+                        assert int(front.f1_push_count.value) == (3 if branch else 1)
+                        assert bool(fp.ask_need_word1_q.value) == branch
+                        if branch:
+                            assert (
+                                fp.o_instr_word1_ready.value
+                                and fp.o_served_fault1.value
+                            )
+                        accepted = s.cycle
+                        cocotb.log.info(
+                            "c%d P collapsed short=%d push=%d",
+                            accepted,
+                            int(front.f1_short_win.value),
+                            int(front.f1_push_count.value),
+                        )
+                    if accepted and not branch:
+                        if s.cycle == accepted + 1:
+                            assert int(fp.i_pc.value) == Q and int(fp.ask_q.value) == P
+                            assert fp.ask_load.value and not fp.i_pa_valid.value, (
+                                "missed Q translation gap"
+                            )
+                            assert (
+                                int(fp.slot_valid_q.value)
+                                & int(fp.slot_error_q.value)
+                                & 1
+                            )
+                            cocotb.log.info(
+                                "c%d Q reload PA invalid owned=%d valid=%d error=%d",
+                                s.cycle,
+                                int(fp.slot_error_owned.value),
+                                int(fp.slot_valid_q.value),
+                                int(fp.slot_error_q.value),
+                            )
+                        if s.cycle == accepted + 2:
+                            assert (
+                                int(fp.slot_valid_q.value)
+                                & int(fp.slot_error_q.value)
+                                & 1
+                            ), "Q error lost on reload without a valid PA"
+                            cocotb.log.info(
+                                "c%d Q slot valid=%d",
+                                s.cycle,
+                                int(fp.slot_valid_q.value),
+                            )
 
-            if trap := _save(cpu):
-                assert accepted and not saved and trap == (1, P, Q), trap
-                assert len(reads) == 2, reads
-                saved = True
-                cocotb.log.info("c%d save cause=%d epc=%#x tval=%#x", s.cycle, *trap)
-            retired = s.committed_pcs()
-            assert P not in retired
-            if HANDLER in retired:
-                assert saved and len(reads) == 2
-                return
+                if trap := _save(cpu):
+                    assert accepted and not saved and trap == (1, P, Q), trap
+                    assert len(reads) == 2, reads
+                    saved = True
+                    cocotb.log.info(
+                        "c%d save cause=%d epc=%#x tval=%#x", s.cycle, *trap
+                    )
+                retired = s.committed_pcs()
+                assert P not in retired
+                if HANDLER in retired:
+                    assert saved and len(reads) == 2
+                    return
+        finally:
+            if branch and not redirected:
+                front.dir_taken_f0.value = Release()
+                front.f1_tage_cov.value = Release()
         raise AssertionError(
             f"split fetch timed out: {reads=} {responses=} {accepted=} {saved=}"
         )

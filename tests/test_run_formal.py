@@ -193,7 +193,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s1_phase_prove"): 600,
     ("coherence_l1d_link", "s1_classes_prove"): 600,
     ("coherence_l1d_link", "s1_queue_prove"): 1200,
-    ("coherence_l1d_link", "s1_prove"): 3600,
+    ("coherence_l1d_link", "s1_prove"): 4500,
     ("coherence_l1d_link", "s1_grant_prove"): 1200,
     ("coherence_l1d_link", "s1_atomic_cover"): 600,
     ("coherence_l1d_link", "s1_ordinary_cover"): 600,
@@ -250,7 +250,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s3_phase_prove"): 600,
     ("coherence_l1d_link", "s3_classes_prove"): 600,
     ("coherence_l1d_link", "s3_queue_prove"): 1500,
-    ("coherence_l1d_link", "s3_prove"): 4140,
+    ("coherence_l1d_link", "s3_prove"): 7800,
     ("coherence_l1d_link", "s3_grant_prove"): 1200,
     ("coherence_l1d_link", "s3_atomic_cover"): 600,
     ("coherence_l1d_link", "s3_ordinary_cover"): 600,
@@ -532,7 +532,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_home", "match_prove"): 240,
     ("coherence_l1d_home", "probe_prove"): 240,
     ("coherence_l1d_home", "store_ring_prove"): 600,
-    ("coherence_l1d_home", "store_pair_prove"): 900,
+    ("coherence_l1d_home", "store_pair_prove"): 1200,
     ("coherence_l1d_home", "store_shape_prove"): 600,
     ("coherence_l1d_home", "store_lookup_prove"): 600,
     ("coherence_l1d_home", "store_install_prove"): 600,
@@ -25639,9 +25639,9 @@ def _yosys_memid_prep_crash(
         re.M,
     ):
         return False
-    # Ignore SBY's timestamp/workdir prefix and setup/file-staging/launch lines
-    # so paths such as /tmp/pytest-of-unknown/ (including apostrophes) do not
-    # trigger false negatives.
+    # Exclude paths in SBY prefixes and complete staging/launch messages from
+    # both verdict and error-count scans. Reserve quote-period-whitespace as
+    # a staging delimiter so trailing diagnostics stay visible.
     verdict_lines = []
     for line in output.splitlines():
         body = re.sub(r"^SBY\s+\d{1,2}:\d{2}:\d{2} (?:\[[^\]]+\] )?", "", line)
@@ -25656,7 +25656,7 @@ def _yosys_memid_prep_crash(
     verdict_output = "\n".join(verdict_lines)
 
     return (
-        output.lower().count("error:") == 1
+        verdict_output.lower().count("error:") == 1
         and re.findall(r"DONE \([^)]+\)", output) == ["DONE (ERROR, rc=16)"]
         and re.search(r"summary: engine_0 \([^)]+\) did not return a status", output)
         is not None
@@ -26480,6 +26480,85 @@ def test_memid_crash_ignores_unknown_user_path(tmp_path: Path) -> None:
             result.args, result.returncode, bad_output, result.stderr
         )
         assert not _yosys_memid_prep_crash(bad, workdir), bad_output
+
+
+@pytest.mark.parametrize("capture_output", (True, False), ids=("captured", "logfile"))
+@pytest.mark.parametrize(
+    "workdir,setup_messages",
+    (
+        ("/tmp/error:repro/t", ()),
+        (
+            "t",
+            (
+                'base: starting process "cd /tmp/error:repro/t/src; '
+                '/tmp/error:repro/yosys_wrapper.py -ql ../model/design.log ../model/design.ys"',
+            ),
+        ),
+        (
+            "t",
+            (
+                'prep: starting process "cd /tmp/ERROR:repro/t/model; '
+                '/tmp/ERROR:repro/yosys_wrapper.py -ql design_prep.log design_prep.ys"',
+            ),
+        ),
+        ("t", ("Copy '/src/error:top.sv' to '/tmp/t/src/error:top.sv'.",)),
+        ("t", ("Link '/src/top.sv' to '/tmp/error:repro/t/src/top.sv'.",)),
+        ("t", ("Writing '/tmp/error:repro/t/src/init.ys'.",)),
+        ("t", ("Removing directory '/tmp/error:repro/t'.",)),
+        (
+            "/tmp/error:repro/frost-sby-example/coherence_store_boundary_bmc_amo_same_owner",
+            (
+                "Copy '/workspace/formal/../hw/rtl/lib/cache/coherence_l2_index.svh' to "
+                "'{workdir}/src/coherence_l2_index.svh'.",
+                'base: starting process "cd {workdir}/src; '
+                "/tmp/error:repro/frost-sby-example/yosys_wrapper.py "
+                '-ql ../model/design.log ../model/design.ys"',
+            ),
+        ),
+    ),
+    ids=(
+        "workdir-prefix",
+        "base-launch",
+        "prep-launch",
+        "copy",
+        "link",
+        "writing",
+        "removing-directory",
+        "registered-target",
+    ),
+)
+def test_memid_crash_ignores_error_user_path(
+    tmp_path: Path,
+    workdir: str,
+    setup_messages: tuple[str, ...],
+    capture_output: bool,
+) -> None:
+    """Count diagnostics independently of paths in complete SBY setup messages."""
+    setup_lines = [
+        f"SBY 16:53:38 [{workdir}] {body.format(workdir=workdir)}"
+        for body in setup_messages
+    ]
+    output = "".join(f"{line}\n" for line in setup_lines) + MEMID_BASE_ERROR.replace(
+        "[t]", f"[{workdir}]"
+    )
+
+    def classify(stdout: str, stderr: str = "") -> bool:
+        if capture_output:
+            result = subprocess.CompletedProcess(["sby"], 16, stdout, stderr)
+        else:
+            (tmp_path / "logfile.txt").write_text(stdout)
+            result = subprocess.CompletedProcess(["sby"], 16)
+        return _yosys_memid_prep_crash(result, tmp_path)
+
+    assert classify(output), output
+    extra_error = f"SBY 16:53:39 [{workdir}] base: ERROR: syntax error\n"
+    assert not classify(output + extra_error), output + extra_error
+    if capture_output:
+        assert not classify(output, "ERROR: syntax error"), output
+    for line in setup_lines:
+        for suffix in (" ERROR: syntax error", " 'ERROR: syntax error'."):
+            bad_output = output.replace(f"{line}\n", f"{line}{suffix}\n", 1)
+            assert not classify(bad_output), bad_output
 
 
 @pytest.mark.parametrize("stage,capture_output", (("base", True), ("prep", False)))
