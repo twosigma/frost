@@ -73,9 +73,9 @@ class FullCluster(ZeroCluster):
     async def tick(self, count: int = 1) -> None:
         """Advance, counting write completions."""
         for _ in range(count):
-            if self.get("o_write_done"):
-                self.dones += 1
             if not self.get("i_rst"):
+                if self.get("o_write_done"):
+                    self.dones += 1
                 accepted = int(self.dut.hart_d_valid.value) & int(
                     self.dut.hart_d_ready.value
                 )
@@ -719,9 +719,6 @@ async def reset_during_holds(dut: Any) -> None:
             at_reset.update({f"{name}:{k}": v for k, v in terms.items()})
             fresh = HoldCluster(dut)
             await fresh.reset()
-            # The interrupted stream's last done may pulse on the reset's
-            # first cycle; count only the new stream's.
-            fresh.dones = 0
             block = base + 0x1000
             fresh.preload(block, 0x620 + n)
             await fresh.stream(block_stores(block, 0x630 + 3 * n + delay), gap=1)
