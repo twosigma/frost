@@ -186,6 +186,7 @@ module coherence_readers_test_harness (
       .o_fence_done(o_fence_done),
       .o_l1i_perf_events(),
       .o_l1d_perf_events(),
+      .o_l1d_probe_filter_events(),
       .o_fatal(),
       .o_fatal_addr()
   );

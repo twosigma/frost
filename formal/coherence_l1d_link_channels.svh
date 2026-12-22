@@ -216,10 +216,11 @@ end else begin : gen_route_links
   // Each home probe has one location from its launch through its reply.
   // A reply cannot release its home owner while the probe is still in P.
   for (genvar owner = 0; owner < 2; owner++) begin : gen_probe_location
+    // The hart holds a probe, or its probe page filter answer (pf_reply_q).
     assign engine_probe_locations[owner][2*LINK_STAGES] =
-        hart.probe_valid_q && engine_probe_owner[owner];
+        (hart.probe_valid_q || hart.pf_reply_q) && engine_probe_owner[owner];
     assign fill_probe_locations[owner][2*LINK_STAGES] =
-        hart.probe_valid_q && captured_fill_owner[owner];
+        (hart.probe_valid_q || hart.pf_reply_q) && captured_fill_owner[owner];
     always_ff @(posedge i_clk)
       if (!rst) begin
         p_route_engine_probe_unique : assert ($onehot0(engine_probe_locations[owner]));

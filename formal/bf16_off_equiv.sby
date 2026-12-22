@@ -1,0 +1,124 @@
+[tasks]
+bf16_absent_bmc bmc1 absent top_bf16_off_equiv
+bf16_absent_prove prove8 absent top_bf16_off_equiv
+bf16_absent_cover cover32 witness_absent top_bf16_off_cover
+bf16_zero_bmc bmc1 zero top_bf16_off_equiv
+bf16_zero_prove prove8 zero top_bf16_off_equiv
+bf16_zero_cover cover32 witness_zero top_bf16_off_cover
+bf16_scalar_bmc bmc1 scalar top_bf16_off_equiv
+bf16_scalar_prove prove8 scalar top_bf16_off_equiv
+bf16_scalar_cover cover32 witness_scalar top_bf16_off_cover
+bf16_convert_bmc bmc1 convert top_bf16_off_equiv
+bf16_convert_prove prove8 convert top_bf16_off_equiv
+bf16_convert_cover cover32 witness_convert top_bf16_off_cover
+bf16_minima_bmc bmc1 minima top_bf16_off_equiv
+bf16_minima_prove prove8 minima top_bf16_off_equiv
+bf16_minima_cover cover32 witness_minima top_bf16_off_cover
+bf16_full_bmc bmc1 full top_bf16_off_equiv
+bf16_full_prove prove8 full top_bf16_off_equiv
+bf16_full_cover cover32 witness_full top_bf16_off_cover
+bf16_half_off_bmc bmc1 half_off top_bf16_off_equiv
+bf16_half_off_prove prove8 half_off top_bf16_off_equiv
+bf16_half_off_cover cover32 witness_half_off top_bf16_off_cover
+bf16_convert_half_off_bmc bmc1 convert_half_off top_bf16_off_equiv
+bf16_convert_half_off_prove prove8 convert_half_off top_bf16_off_equiv
+bf16_convert_half_off_cover cover32 witness_convert_half_off top_bf16_off_cover
+bf16_implicit_half_bmc bmc1 implicit_half top_bf16_off_equiv
+bf16_implicit_half_prove prove8 implicit_half top_bf16_off_equiv
+bf16_implicit_half_cover cover32 witness_implicit_half top_bf16_off_cover
+bf16_rolling_bmc bmc1 rolling top_bf16_off_equiv
+bf16_rolling_prove prove8 rolling top_bf16_off_equiv
+bf16_rolling_cover cover32 witness_rolling top_bf16_off_cover
+bf16_unregistered_bmc bmc1 unregistered top_bf16_off_equiv
+bf16_unregistered_prove prove8 unregistered top_bf16_off_equiv
+bf16_unregistered_cover cover32 witness_unregistered top_bf16_off_cover
+
+[options]
+bmc1: mode bmc
+bmc1: depth 1
+prove8: mode prove
+prove8: depth 8
+cover32: mode cover
+cover32: depth 32
+cover32: skip 21
+cover32: vcd_sim on
+timeout 2400
+
+[engines]
+bmc1: smtbmc boolector
+prove8: smtbmc boolector
+cover32: btor btormc
+
+[script]
+absent: read_slang --single-unit --top bf16_off_equiv -DSYNTHESIS riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+witness_absent: read_slang --single-unit --top bf16_off_cover -DSYNTHESIS riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+zero: read_slang --single-unit --top bf16_off_equiv -DSYNTHESIS -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+witness_zero: read_slang --single-unit --top bf16_off_cover -DSYNTHESIS -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+scalar: read_slang --single-unit --top bf16_off_equiv -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+witness_scalar: read_slang --single-unit --top bf16_off_cover -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+convert: read_slang --single-unit --top bf16_off_equiv -DSYNTHESIS -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+witness_convert: read_slang --single-unit --top bf16_off_cover -DSYNTHESIS -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+minima: read_slang --single-unit --top bf16_off_equiv -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+witness_minima: read_slang --single-unit --top bf16_off_cover -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+full: read_slang --single-unit --top bf16_off_equiv -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+witness_full: read_slang --single-unit --top bf16_off_cover -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+half_off: read_slang --single-unit --top bf16_off_equiv -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=0 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+witness_half_off: read_slang --single-unit --top bf16_off_cover -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=0 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+convert_half_off: read_slang --single-unit --top bf16_off_equiv -DSYNTHESIS -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=0 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+witness_convert_half_off: read_slang --single-unit --top bf16_off_cover -DSYNTHESIS -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=0 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+implicit_half: read_slang --single-unit --top bf16_off_equiv -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+witness_implicit_half: read_slang --single-unit --top bf16_off_cover -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+rolling: read_slang --single-unit --top bf16_off_equiv -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+witness_rolling: read_slang --single-unit --top bf16_off_cover -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+unregistered: read_slang --single-unit --top bf16_off_equiv -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 -GREGISTERED=0 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+witness_unregistered: read_slang --single-unit --top bf16_off_cover -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 -GREGISTERED=0 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv instr_decoder.sv vec_arith_legality.sv baseline_rules.sv baseline_instr_decoder.sv baseline_vec_arith_legality.sv baseline_vec_fp_lane.sv baseline_vec_fp_exec.sv baseline_fp_engine.sv bf16_off_equiv.sv
+top_bf16_off_equiv: hierarchy -top bf16_off_equiv
+top_bf16_off_cover: hierarchy -top bf16_off_cover
+script free_undefined.ys
+top_bf16_off_equiv: prep -top bf16_off_equiv -flatten
+top_bf16_off_cover: prep -top bf16_off_cover -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+cover32: memory_map -keepdc
+cover32: opt -fast -keepdc
+cover32: setundef -anyseq
+cover32: opt_clean
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fd_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_format_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv
+bf16_reference/baseline_rules.sv
+bf16_reference/baseline_instr_decoder.sv
+bf16_reference/baseline_vec_arith_legality.sv
+bf16_reference/baseline_vec_fp_lane.sv
+bf16_reference/baseline_vec_fp_exec.sv
+bf16_reference/baseline_fp_engine.sv
+bf16_off_equiv.sv
+free_undefined.ys

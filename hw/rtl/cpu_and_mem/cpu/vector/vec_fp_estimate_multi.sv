@@ -24,6 +24,7 @@ module vec_fp_estimate_multi (
     input logic [1:0] i_fmt,
     input logic [2:0] i_rm,
     input logic [63:0] i_a,
+    output logic o_pmu_normalize,
     output logic [3:0] o_ready,
     o_ready_next,
     output logic o_valid,
@@ -349,6 +350,7 @@ module vec_fp_estimate_multi (
       flags_d  = 5'b00101;
     end
   end
+  assign o_pmu_normalize = state == NORMALIZE;
   assign o_ready[0] = 1'b0;
   assign o_ready_next[0] = 1'b0;
   for (genvar f = 1; f <= 3; f++) begin : g_ready

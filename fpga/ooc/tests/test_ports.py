@@ -49,7 +49,10 @@ def test_primary_shells(receiver):
             ports += len(inst["ports"])
             overrides += len(inst["parameters"])
             instances += 1
-    assert (ports, instances) == (1133 + 4 * int(f.has_keys), 11)
+    assert (ports, instances) == (
+        1133 + 4 * int(f.has_keys) + int(f.has_vector_events),
+        11,
+    )
     assert overrides == 211 + int(f.has_keys) + 6 * int(f.has_vector)
 
 
@@ -372,6 +375,202 @@ oq::levels 0 1
         assert key in output
 
 
+# A flat netlist behind the Vivado queries, so the reset audits resolve cells,
+# pins and drivers by their mapped names. A net is named by its driving pin.
+NETLIST = r"""
+foreach lib {queries boundary gray levels reset} {source $here/$lib.tcl}
+set oq::install 0
+set oq::soc platform/soc
+set timed {}
+set limits {}
+proc oq::timed {id src dst a b limit} {lappend ::timed [list $dst $a $b $limit]}
+proc oq::limit {src dst limit} {lappend ::limits [list $src $dst]}
+proc cell {name type {clock {}}} {
+    set ::type($name) $type
+    set ::clock($name) $clock
+    set ::async($name) [expr {$clock ne {}}]
+}
+proc wire {from to} {set ::driver($to) $from}
+proc flops {base count clock {type FDCE}} {
+    for {set i 0} {$i < $count} {incr i} {
+        cell ${base}_reg\[$i\] $type $clock
+        if {$i} {wire ${base}_reg\[[expr {$i-1}]\]/Q ${base}_reg\[$i\]/D}
+    }
+}
+proc option {words key} {
+    set i [lsearch -exact $words $key]
+    return [expr {$i < 0 ? {} : [lindex $words [expr {$i+1}]]}]
+}
+proc get_cells {args} {
+    set pins [option $args -of_objects]
+    if {[llength $pins]} {return [lmap pin $pins {file dirname $pin}]}
+    return [lsearch -all -inline -regexp [array names ::type] [option $args -regexp]]
+}
+proc get_nets {args} {
+    return [lmap pin [option $args -of_objects] {
+        expr {[info exists ::driver($pin)] ? $::driver($pin) : $pin}
+    }]
+}
+proc get_pins {args} {
+    set filter [option $args -filter]
+    set from [option $args -of_objects]
+    switch $filter {
+        {DIRECTION == OUT} {return $from}
+        {DIRECTION == IN} {
+            return [lmap pin [array names ::driver] {
+                if {$::driver($pin) ni $from} {continue}
+                set pin
+            }]
+        }
+    }
+    return [lmap cell $from {string cat $cell / [lindex $filter end]}]
+}
+proc get_clocks {args} {
+    set pin [option $args -of_objects]
+    return [expr {$pin eq {} ? [lindex $args end] : $::clock([file dirname $pin])}]
+}
+proc get_property {key object} {
+    switch $key {
+        NAME {return $object}
+        REF_NAME {return $::type($object)}
+        ASYNC_REG {return $::async($object)}
+        REF_PIN_NAME {return [file tail $object]}
+        PERIOD {return 3.0}
+        default {error $key}
+    }
+}
+proc all_fanout {args} {return use/D}
+"""
+
+
+def test_reset_hold_synchronizers(tmp_path):
+    """Resolve all twelve packed hold synchronizers and reject a broken one."""
+    output = run_tcl(
+        tmp_path,
+        NETLIST
+        + r"""
+set gen platform/soc/gen_clock_resets.
+proc build {} {
+    foreach name {type clock async driver} {array unset ::$name}
+    foreach {hold a b} {
+        fabric_hold_a sys core core_hold_soc sys core
+        fabric_hold_b core sys core_hold_cpu core sys
+    } {
+        foreach {bank clock} [list observe_q $b req_sync_q $b ack_sync_q $a] {
+            flops $::gen$hold/$bank 2 $clock
+        }
+    }
+}
+proc audit {} {
+    set ::timed {}
+    oq::resetHolds {platform/soc/gen_clock_resets[./]} 2.4
+}
+proc rejects {pattern} {
+    if {![catch audit problem] || ![string match $pattern $problem]} {
+        error "expected $pattern got $problem"
+    }
+}
+build
+audit
+foreach row $timed {puts [join $row " "]}
+# The generic level helper expects a nested cdc_sync and finds no such cell.
+if {![catch {oq::level ${gen}fabric_hold_a/observe 0 1 sys core 2.4} problem] ||
+    ![string match "missing cell*" $problem]} {error $problem}
+foreach bank [lmap name [array names type {*\[0\]}] {string range $name 0 end-7}] {
+    set first ${bank}_reg\[0\]
+    set second ${bank}_reg\[1\]
+    set async($second) 0
+    rejects "ASYNC_REG *"
+    build
+    set clock($first) [expr {$clock($first) eq "sys" ? "core" : "sys"}]
+    rejects "wrong clock *"
+    build
+    wire $first/Q tap/I0
+    rejects "* successor membership differs*"
+    build
+    cell lut LUT2
+    wire lut/O $second/D
+    rejects "driver *"
+    build
+    unset type($second)
+    rejects "missing cell*"
+    build
+    cell ${bank}_reg\[2\] FDCE $clock($first)
+    rejects "* membership differs*"
+    build
+}
+audit
+""",
+    ).splitlines()
+    expected = []
+    for hold, a, b in (
+        ("fabric_hold_a", "sys", "core"),
+        ("core_hold_soc", "sys", "core"),
+        ("fabric_hold_b", "core", "sys"),
+        ("core_hold_cpu", "core", "sys"),
+    ):
+        for bank, launch, capture in (
+            ("observe_q", a, b),
+            ("req_sync_q", a, b),
+            ("ack_sync_q", b, a),
+        ):
+            path = f"platform/soc/gen_clock_resets.{hold}/{bank}_reg"
+            expected += [
+                f"{path}[0]/D {launch} {capture} 2.4",
+                f"{path}[1]/D {capture} {capture} -",
+            ]
+    assert output == expected
+
+
+@pytest.mark.parametrize(
+    "split,counts",
+    [
+        (0, {"sys": 3, "prog": 2, "tck": 2}),
+        (1, {"core": 3, "sys": 2, "prog": 2, "tck": 2}),
+    ],
+)
+def test_power_on_sinks(tmp_path, split, counts):
+    """Bound every power-on sink, including the first core stage in both clock modes."""
+    output = run_tcl(
+        tmp_path,
+        NETLIST
+        + r"""
+set split SPLIT
+set cpu [expr {$split ? "core" : "sys"}]
+set main platform/soc/gen_power_on_reset.u_power_on_
+cell gnd GND
+cell i_power_on_rst_q_reg FDPE free
+set first ${main}core/stage_q_reg\[0\]\[0\]
+set second ${main}core/stage_q_reg\[1\]\[0\]
+cell $first FDRE $cpu
+cell $second FDRE $cpu
+wire i_power_on_rst_q_reg/Q $first/D
+wire $first/Q $second/D
+set chains [list ${main}div4 prog ${main}tck tck platform/soc/gen_soc_power_on.preset sys]
+if {$split} {lappend chains platform/soc/gen_cpu_power_on.preset core}
+foreach {base domain} $chains {
+    flops $base/chain_q 2 $domain FDPE
+    wire gnd/G $base/chain_q_reg\[0\]/D
+    foreach i {0 1} {wire i_power_on_rst_q_reg/Q $base/chain_q_reg\[$i\]/PRE}
+}
+oq::powerOn [dict create split $split has_reset_hold 1]
+set bounded [lmap row $limits {lindex $row 1}]
+oq::same "power-on loads" $bounded [lmap pin [array names driver] {
+    if {$driver($pin) ne "i_power_on_rst_q_reg/Q"} {continue}
+    set pin
+}]
+foreach row $timed {
+    lassign $row pin from to limit
+    if {$pin in $bounded} {puts "$to $pin"}
+}
+""".replace("SPLIT", str(split)),
+    ).splitlines()
+    sinks = [line.split(maxsplit=1) for line in output]
+    assert Counter(clock for clock, _ in sinks) == counts
+    first = "platform/soc/gen_power_on_reset.u_power_on_core/stage_q_reg[0][0]/D"
+    assert ["core" if split else "sys", first] in sinks
+
+
 def test_restricted_queries(tmp_path):
     """Reject empty selectors and duplicates even when the endpoint count agrees."""
     run_tcl(
@@ -409,6 +608,143 @@ if {![catch {oq::ordered arm {C Q O I CE} {C Q I O CE}} err] ||
     ![string match "WRONG_ORDERED_ARC*" $err]} {error $err}
 """,
     )
+
+
+def test_fetch_pc_paths(tmp_path):
+    """Count the key's reach into each PC register and time only what it reaches."""
+    out = run_tcl(
+        tmp_path,
+        r"""
+source $here/fetch_pc_paths.tcl
+set if hart/cpu_inst/if_stage_inst
+set ::flops [list $if/u_immu/key_va_q_reg\[11\] $if/u_immu/key_va_q_reg\[12\] \
+    $if/u_immu/key_va_q_reg\[13\]_rep__0 $if/u_immu/key_va_q_reg\[14\] \
+    $if/pc_controller_inst/pc_q_reg\[0\] $if/pc_controller_inst/pc_q_reg\[1\]_rep \
+    $if/pc_controller_inst/pc_even_btb_idx_q_reg\[0\] other/pc_q_reg\[0\]]
+proc get_cells {args} {
+    if {"-of_objects" in $args} {
+        return [list $::if/u_immu/lut $::if/pc_controller_inst/carry hart/lut]
+    }
+    set filter [lindex $args end]
+    if {![regexp {NAME =~ \*([a-z0-9_]+)\*} $filter -> stem]} {error "filter $filter"}
+    return [lsearch -all -inline $::flops *$stem*]
+}
+proc get_property {key object} {
+    if {$key eq "NAME"} {return $object}
+    set path [dict get {
+        keyed {LOGIC_LEVELS 5 DATAPATH_DELAY 1.5 STARTPOINT_PIN key/C ENDPOINT_PIN pc/D}
+        any {LOGIC_LEVELS 7 DATAPATH_DELAY 2.5 STARTPOINT_PIN other/C ENDPOINT_PIN pc/D}
+    } $object]
+    if {[dict exists $path $key]} {return [dict get $path $key]}
+    # The one property left is the path's margin.
+    return [expr {$object eq "keyed" ? -0.25 : -0.5}]
+}
+proc get_pins {args} {
+    return [lmap cell [lindex $args [expr {[lsearch -exact $args -of_objects] + 1}]] {
+        string cat $cell /D
+    }]
+}
+proc all_fanin {args} {
+    if {[string match {*/pc_q_reg\[0\]/D} [lindex $args end]]} {
+        return [list i_port $::if/u_immu/key_va_q_reg\[13\]_rep__0/C]
+    }
+    return [list $::if/u_immu/key_va_q_reg\[11\]/C]
+}
+proc get_timing_paths {args} {
+    if {"-from" in $args} {
+        set from [lindex $args [expr {[lsearch -exact $args -from] + 1}]]
+        if {[llength $from] != 3} {error "key startpoints $from"}
+        return keyed
+    }
+    return any
+}
+proc report_timing {args} {return "TIMING [dict get $args -of_objects]"}
+puts [join [fetch_pc_paths::report] \n]
+proc open_checkpoint {name} {}
+fetch_pc_paths::main design.dcp report.txt
+if {![catch {fetch_pc_paths::main design.dcp report.txt}]} {error "overwrote a report"}
+set ::flops {}
+if {![catch {fetch_pc_paths::report} message]} {error "missing key accepted"}
+puts $message
+""",
+    )
+    lines = out.splitlines()
+    assert lines[0] == "key_va_q[14:12] flip-flops: 3"
+    assert lines[1] == "pc_q: 1 of 2 D pins have the key in their fanin"
+    keyed, anywhere = lines[2].split(", "), lines[3].split(", ")
+    assert keyed[:2] == ["  from the key: levels 5", "delay 1.5"]
+    assert keyed[2].endswith(" -0.25")
+    assert keyed[3:] == [
+        "key/C -> pc/D",
+        "cells u_immu=1 pc_controller_inst=1 other=1",
+    ]
+    assert anywhere[:2] == ["  from anywhere: levels 7", "delay 2.5"]
+    assert anywhere[2].endswith(" -0.5") and anywhere[3] == "other/C -> pc/D"
+    assert lines[4] == "pc_even_btb_idx_q: 0 of 1 D pins have the key in their fanin"
+    assert lines[5].startswith("  from anywhere:")
+    assert lines[6:8] == [
+        "pc_even_dir_idx_q: no flip-flops",
+        "o_realign_allowed: no flip-flops",
+    ]
+    assert lines[8:10] == ["== pc_q from the key ==", "TIMING keyed"]
+    assert lines[-1] == "no u_immu/key_va_q[14:12] flip-flops in this design"
+    assert (tmp_path / "report.txt").read_text().splitlines() == lines[:10]
+
+
+def test_fetch_pc_paths_dispatch(tmp_path):
+    """Only a batch run of the file itself takes a checkpoint from argv."""
+    out = run_tcl(
+        tmp_path,
+        r"""
+set script [file join $here fetch_pc_paths.tcl]
+namespace eval rdi {}
+proc version {args} {return "Vivado v2025.2"}
+proc open_checkpoint {name} {error "opened $name"}
+proc try_source {mode caller args} {
+    set ::rdi::mode $mode
+    set ::argv0 $caller
+    set ::argv $args
+    if {[catch {uplevel #0 [list source $::script]} message]} {
+        puts $message
+    } else {
+        puts "defined [llength [info commands fetch_pc_paths::report]]"
+    }
+    namespace delete fetch_pc_paths
+}
+try_source batch $script
+try_source batch $script desgin.dpc report.txt
+try_source batch $script report.txt design.dcp
+try_source batch $script design.dcp report.txt
+try_source tcl $script design.dcp
+try_source tcl $script
+try_source gui $script design.dcp
+try_source batch driver.tcl
+try_source batch driver.tcl some.txt
+try_source batch driver.tcl design.dcp report.txt
+try_source batch /elsewhere/fetch_pc_paths.tcl design.dcp
+try_source tcl session.tcl design.dcp
+try_source gui session.tcl design.dcp
+cd $here
+try_source batch fetch_pc_paths.tcl design.dcp
+""",
+    )
+    needs = "fetch_pc_paths.tcl needs -tclargs <design.dcp> [report.txt] in batch mode"
+    assert out.splitlines() == [
+        f'{needs}, got ""',
+        f'{needs}, got "desgin.dpc report.txt"',
+        f'{needs}, got "report.txt design.dcp"',
+        "opened design.dcp",
+        *["defined 1"] * 9,
+        "opened design.dcp",
+    ]
+    # Outside Vivado the file only defines its procedures.
+    plain = subprocess.run(
+        ["tclsh", mf.HERE / "fetch_pc_paths.tcl", "design.dcp"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert (plain.returncode, plain.stdout, plain.stderr) == (0, "", "")
 
 
 def test_independent_reopen(tmp_path):
@@ -578,6 +914,26 @@ puts [join $msg_ids \n]
         "[Synth 8-605]",
         "[Synth 8-324]",
     ]
+
+
+@pytest.mark.parametrize("scalar,threads", [("", 2), ("threads 8", 8)])
+def test_flow_threads(tmp_path, scalar, threads):
+    """The flow uses the plan's thread count, and two when it records none."""
+    script = r"""
+proc validate_case_projection {fields approval} {
+    return {action discover h 4 top h4_cache split 0 dual 0 por 0 div 2 SCALAR}
+}
+proc rows {path} {return {}}
+proc version {args} {
+    if {$args eq "-short"} {return "2025.2"}
+    return "Vivado v2025.2 (64-bit)\nSW Build 6299465"
+}
+proc set_param {name value} {error "$name $value"}
+catch {main [string repeat 0 64]} reason
+puts $reason
+"""
+    output = run_tcl(tmp_path, script.replace("SCALAR", scalar))
+    assert output.splitlines() == [f"general.maxThreads {threads}"]
 
 
 def test_discover_primitive_pins(tmp_path):

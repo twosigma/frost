@@ -159,6 +159,7 @@ module vec_vmu #(
 
     // Status & VMT completion
     output logic                 o_ready,
+    output logic                 o_pmu_wait,
     output logic                 o_idle,
     // Idle after this edge unless a command is accepted on it
     output logic                 o_idle_next,
@@ -1238,6 +1239,10 @@ module vec_vmu #(
   assign o_xr_en = g_rd_fire || l_stream_rd_fire;
   assign o_xr_addr = g_rd_valid_q ? g_rd_abs_q : l_abs_lo_q;
 
+  // No load ready for writeback while a load sector is outstanding.
+  // Exclude the store acknowledgements that share the slot array.
+  assign o_pmu_wait = (|ctx_live_q) && !wb_pick_valid &&
+      (|(buf_valid_q & ~buf_ready_q & ~buf_store_q));
   assign o_xw_en = xw_en_q && !i_fatal_stop && !resp_error_now && !fatal_q &&
                    !ctx_cancel_now[xw_ctx_q];
   assign o_xw_addr = xw_addr_q;

@@ -1,0 +1,142 @@
+//    Copyright 2026 Two Sigma Open Source, LLC
+//
+//    Licensed under the Apache License, Version 2.0 (the "License");
+//    you may not use this file except in compliance with the License.
+//    You may obtain a copy of the License at
+//
+//        http://www.apache.org/licenses/LICENSE-2.0
+//
+//    Unless required by applicable law or agreed to in writing, software
+//    distributed under the License is distributed on an "AS IS" BASIS,
+//    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//    See the License for the specific language governing permissions and
+//    limitations under the License.
+
+// name, tier, event, SEW, LMUL, unroll, active beats per body, slot divisor,
+// input pattern, expected output, assembler body. n counts bodies including
+// the reference iteration. Each row builds both the code and its descriptor.
+
+// Full groups and a short dependency chain
+CASE(int_alu_e8_m4,   A1, GRP,  8,4,16,4,1, I, SPLAT(8,2),  vadd.vv v24,v8,v16)
+CASE(int_alu_e16_m4,  A1, GRP, 16,4,16,4,1, I, SPLAT(16,2), vadd.vv v24,v8,v16)
+CASE(int_alu_e32_m4,  A1, GRP, 32,4,16,4,1, I, SPLAT(32,2), vadd.vv v24,v8,v16)
+CASE(int_alu_e64_m4,  A1, GRP, 64,4,16,4,1, I, SPLAT(64,2), vadd.vv v24,v8,v16)
+CASE(int_chain_e32_m1,C,  GRP, 32,1,16,1,1, I, SPLAT(32,n), vadd.vv v24,v8,v24)
+CASE(int_chain_e32_m8,A1, GRP, 32,8,16,8,1, I, SPLAT(32,n), vadd.vv v24,v8,v24)
+CASE(zvbb_vrol_m4,    A1, GRP, 32,4,16,4,1, I, SPLAT(32,2), vrol.vv v24,v8,v16)
+CASE(widen_e8,        C,  GRP,  8,4, 4,8,1, I, WIDE(16,2),  vwadd.vv v24,v8,v16)
+CASE(widen_e16,       C,  GRP, 16,4, 4,8,1, I, WIDE(32,2),  vwadd.vv v24,v8,v16)
+CASE(widen_e32,       C,  GRP, 32,4, 4,8,1, I, WIDE(64,2),  vwadd.vv v24,v8,v16)
+CASE(narrow_e16,      C,  GRP, 16,4, 4,8,1, WI,SPLAT(16,1), vnsrl.wi v24,v8,0)
+CASE(compare_e32,     C,  GRP, 32,8, 4,8,1, I, FIRST(~0UL), vmseq.vv v24,v8,v16)
+CASE(mask_half_e8,    C,  GRP,  8,4, 8,4,2, ALT,SPLAT(16,2),vadd.vv v24,v8,v16,v0.t)
+CASE(mask_logic,      C,  GRP,  8,8, 8,4,1, I, FIRST(~0UL), vmand.mm v24,v0,v0)
+CASE(mask_prefix,     C,  GRP,  8,1, 1,32,64,I,FIRST(1),    vmsif.m v24,v0)
+
+// A 64-bit input beat feeds the multiplier or reduction.
+CASE(int_mul_e8_m4,   A1, MUL,  8,4,8,16,1, I, SPLAT(8,1),  vmul.vv v24,v8,v16)
+CASE(int_mul_e16_m4,  A1, MUL, 16,4,8,16,1, I, SPLAT(16,1), vmul.vv v24,v8,v16)
+CASE(int_mul_e32_m4,  A1, MUL, 32,4,8,16,1, I, SPLAT(32,1), vmul.vv v24,v8,v16)
+CASE(int_mul_e64_m4,  A1, MUL, 64,4,8,16,1, I, SPLAT(64,1), vmul.vv v24,v8,v16)
+CASE(int_mac_e8_m4,   C,  MUL,  8,4,8,16,1, I, SPLAT(8,n),  vmacc.vv v24,v8,v16)
+CASE(int_mac_e16_m4,  C,  MUL, 16,4,8,16,1, I, SPLAT(16,n), vmacc.vv v24,v8,v16)
+CASE(int_mac_e32_m4,  C,  MUL, 32,4,8,16,1, I, SPLAT(32,n), vmacc.vv v24,v8,v16)
+CASE(int_mac_e64_m4,  C,  MUL, 64,4,8,16,1, I, SPLAT(64,n), vmacc.vv v24,v8,v16)
+CASE(wmul_e8,         C,  MUL,  8,4,4,16,1, I, WIDE(16,1),  vwmul.vv v24,v8,v16)
+CASE(wmac_e16,        C,  MUL, 16,4,4,16,1, I, WIDE(32,n),  vwmacc.vv v24,v8,v16)
+CASE(wmac_e32,        C,  MUL, 32,4,4,16,1, I, WIDE(64,n),  vwmacc.vv v24,v8,v16)
+CASE(dot4_m2_2bank,   A2, DOT, 32,2,8,16,1, D, PAIR(4*n),   PING)
+CASE(dot4_m4_chain,   A1, DOT, 32,4,8,16,1, D, SPLAT(32,4*n),DOT x24,x8)
+CASE(dot4_m8_chain,   A1, DOT, 32,8,8,32,1, D, SPLAT(32,4*n),DOT x24,x8)
+CASE(dot4u_m4,        C,  DOT, 32,4,8,16,1, D, SPLAT(32,4*n),.insn r 0x57,2,0x51,x24,x16,x8)
+CASE(dot4su_m4,       C,  DOT, 32,4,8,16,1, D, SPLAT(32,4*n),.insn r 0x57,2,0x55,x24,x16,x8)
+CASE(dot4us_vx_m4,    C,  DOT, 32,4,8,16,1, D, SPLAT(32,4*n),.insn r 0x57,6,0x5d,x24,a3,x8)
+CASE(dot4_ld_m2,      B,  DOT, 32,2,4,16,1, I, PAIR(n),     RELOAD)
+CASE(int_red_e8_m4,   A1, GRP,  8,4,8,16,1, I, FIRST(129),   vredsum.vs v24,v8,v16)
+CASE(int_red_e16_m4,  A1, GRP, 16,4,8,16,1, I, FIRST(65),    vredsum.vs v24,v8,v16)
+CASE(int_red_e32_m4,  A1, GRP, 32,4,8,16,1, I, FIRST(33),    vredsum.vs v24,v8,v16)
+CASE(int_red_e64_m4,  A1, GRP, 64,4,8,16,1, I, FIRST(17),    vredsum.vs v24,v8,v16)
+CASE(wred_e16,        C,  GRP, 16,4,4,16,1, I, FIRST(65537+64),vwredsum.vs v24,v8,v16)
+
+// Element-serial integer paths
+CASE(sat_e8,          C, GRP,  8,1,1,32,1, I, SPLAT(8,2),  vsadd.vv v24,v8,v16)
+CASE(sat_e16,         C, GRP, 16,1,1,16,1, I, SPLAT(16,2), vsadd.vv v24,v8,v16)
+CASE(sat_e32,         C, GRP, 32,1,1, 8,1, I, SPLAT(32,2), vsadd.vv v24,v8,v16)
+CASE(sat_e64,         C, GRP, 64,1,1, 4,1, I, SPLAT(64,2), vsadd.vv v24,v8,v16)
+CASE(clip_e16,        C, GRP, 16,1,1,16,1, WI,SPLAT(16,1), vnclip.wi v24,v8,0)
+CASE(carry_e32,       C, GRP, 32,1,1, 8,1, I, SPLAT(32,3), vadc.vvm v24,v8,v16,v0)
+CASE(extend_e32,      C, GRP, 32,1,1, 8,1, HI,SPLAT(32,1), vzext.vf2 v24,v8)
+CASE(frac_e16,        C, GRP, 16,1,1,16,1, I, SPLAT(16,0), vsmul.vv v24,v8,v16)
+CASE(vdiv_e8,         C, GRP,  8,1,1,32,1, I, SPLAT(8,1),  vdiv.vv v24,v8,v16)
+CASE(vdiv_e16,        C, GRP, 16,1,1,16,1, I, SPLAT(16,1), vdiv.vv v24,v8,v16)
+CASE(vdiv_e32,        C, GRP, 32,1,1, 8,1, I, SPLAT(32,1), vdiv.vv v24,v8,v16)
+CASE(vdiv_e64,        C, GRP, 64,1,1, 4,1, I, SPLAT(64,1), vdiv.vv v24,v8,v16)
+CASE(vrem_e32,        C, GRP, 32,1,1, 8,1, I, SPLAT(32,0), vrem.vv v24,v8,v16)
+CASE(gather_e32,      C, GRP, 32,4,1,32,1, I, SPLAT(32,1), vrgather.vv v24,v8,v16)
+CASE(slide_e32,       C, GRP, 32,4,1,32,1, I, SPLAT(32,1), vslide1down.vx v24,v8,t3)
+CASE(compress_e32,    C, GRP, 32,4,1,32,1, I, SPLAT(32,1), vcompress.vm v24,v8,v0)
+
+// FP rates are two active elements for a stream and one for serial operations.
+CASE(fp16_fma_m8,     A2, FP,16,8,4,64,1, F, SPLAT(16,fp(16,n)), vfmacc.vv v24,v8,v16)
+CASE(fp32_fma_m8,     A2, FP,32,8,4,32,1, F, SPLAT(32,fp(32,n)), vfmacc.vv v24,v8,v16)
+CASE(fp64_fma_m8,     C,  FP,64,8,4,16,1, F, SPLAT(64,fp(64,n)), vfmacc.vv v24,v8,v16)
+CASE(fp16_add,        C,  FP,16,8,4,64,1, F, SPLAT(16,fp(16,2)), vfadd.vv v24,v8,v16)
+CASE(fp32_add,        C,  FP,32,8,4,32,1, F, SPLAT(32,fp(32,2)), vfadd.vv v24,v8,v16)
+CASE(fp64_add,        C,  FP,64,8,4,16,1, F, SPLAT(64,fp(64,2)), vfadd.vv v24,v8,v16)
+CASE(fp16_mul,        C,  FP,16,8,4,64,1, F, SPLAT(16,fp(16,1)), vfmul.vv v24,v8,v16)
+CASE(fp32_mul,        C,  FP,32,8,4,32,1, F, SPLAT(32,fp(32,1)), vfmul.vv v24,v8,v16)
+CASE(fp64_mul,        C,  FP,64,8,4,16,1, F, SPLAT(64,fp(64,1)), vfmul.vv v24,v8,v16)
+CASE(fp16w32_fma_m4,  A2, FP,16,4,4,32,1, F, WIDE(32,fp(32,n)), vfwmacc.vv v24,v8,v16)
+CASE(fp32w64_fma_m4,  C,  FP,32,4,4,16,1, F, WIDE(64,fp(64,n)), vfwmacc.vv v24,v8,v16)
+CASE(vfcvt_fx_e32_m8, A2, FP,32,8,4,32,1, I, SPLAT(32,fp(32,1)),vfcvt.f.x.v v24,v8)
+CASE(vfcvt_xf_e16,    C,  FP,16,8,4,64,1, F, SPLAT(16,1),        vfcvt.x.f.v v24,v8)
+CASE(vfwcvt_e16,      C,  FP,16,4,4,32,1, F, WIDE(32,fp(32,1)), vfwcvt.f.f.v v24,v8)
+CASE(vfncvt_e32,      C,  FP,32,4,4,16,1, WF,SPLAT(32,fp(32,1)),vfncvt.f.f.w v24,v8)
+CASE(vfmin_e32,       C,  FP,32,8,4,32,1, F, SPLAT(32,fp(32,1)),vfmin.vv v24,v8,v16)
+CASE(vmfeq_e32,       C,  FP,32,8,1,64,1, F, FIRST(~0UL),       vmfeq.vv v24,v8,v16)
+CASE(vfmv_e64,        C,  FP,64,8,4, 8,1, F, SPLAT(64,fp(64,1)),vfmv.v.f v24,ft0)
+CASE(vfdiv_e16,       C,  FP,16,4,1,32,1, F, SPLAT(16,fp(16,1)),vfdiv.vv v24,v8,v16)
+CASE(vfdiv_e32,       C,  FP,32,4,1,16,1, F, SPLAT(32,fp(32,1)),vfdiv.vv v24,v8,v16)
+CASE(vfdiv_e64,       C,  FP,64,4,1, 8,1, F, SPLAT(64,fp(64,1)),vfdiv.vv v24,v8,v16)
+CASE(sqrt_e16,        C,  FP,16,4,1,32,1, F, SPLAT(16,fp(16,1)),vfsqrt.v v24,v8)
+CASE(sqrt_e32,        C,  FP,32,4,1,16,1, F, SPLAT(32,fp(32,1)),vfsqrt.v v24,v8)
+CASE(sqrt_e64,        C,  FP,64,4,1, 8,1, F, SPLAT(64,fp(64,1)),vfsqrt.v v24,v8)
+CASE(rec7_e32,        C,  FP,32,8,1,32,1, F, SPLAT(32,0x3f7f0000),vfrec7.v v24,v8)
+CASE(rsqrt7_e32,      C,  FP,32,8,1,32,1, F, SPLAT(32,0x3f7f0000),vfrsqrt7.v v24,v8)
+CASE(fp16_red,        C,  FP,16,4,1,64,1, F, FIRST(fp(16,65)),  vfredosum.vs v24,v8,v16)
+CASE(fp32_red,        C,  FP,32,8,1,64,1, F, FIRST(fp(32,65)),  vfredusum.vs v24,v8,v16)
+CASE(fp64_red,        C,  FP,64,8,1,32,1, F, FIRST(fp(64,33)),  vfredosum.vs v24,v8,v16)
+CASE(fp32_redmax,     C,  FP,32,8,1,64,1, F, FIRST(fp(32,1)),   vfredmax.vs v24,v8,v16)
+
+// One element group per core input. Crypto references use eight operations per trip.
+CASE(aes_e32_m2,      A2, CRYPTO,32,2,8,4,1, I, FIRST(aes[ref]),   vaesem.vv v24,v8)
+CASE(aes_e32_m4,      A1, CRYPTO,32,4,8,8,1, I, FIRST(aes[ref]),   vaesem.vv v24,v8)
+CASE(aes_gcm_m4,      A1, CRYPTO,32,4,8,16,1,I, FIRST(aes[ref]),   GCM)
+CASE(sha256_e32_m4,   A1, CRYPTO,32,4,8,8,1, I, FIRST(sha256[ref]),vsha2cl.vv v24,v8,v16)
+CASE(sha512_e64_m8,   A2, CRYPTO,64,8,8,8,1, I, FIRST(sha512[ref]),vsha2cl.vv v24,v8,v16)
+CASE(ghash_e32_m4,    A1, CRYPTO,32,4,8,8,1, I, FIRST(ghash[ref]), vghsh.vv v24,v8,v16)
+CASE(clmul_e64_m2,    A2, CRYPTO,64,2,8,8,1, I, SPLAT(64,1),      vclmul.vv v24,v8,v16)
+CASE(clmul_e64_m4,    A1, CRYPTO,64,4,8,16,1,I, SPLAT(64,1),      vclmul.vv v24,v8,v16)
+
+// The buffer contains e32 ones. Unit stride and whole-register beats are full.
+// The narrower transfers below carry 16 or 4 useful bytes per write.
+CASE(vle32_m8_warm,   A2, LD,32,8,4,8,1, I, SPLAT(32,1), vle32.v v24,(a1))
+CASE(vse32_m8_warm,   A2, ST,32,8,4,8,1, I, SPLAT(32,1), vse32.v v8,(a1))
+CASE(vl8re32,         C,  LD,32,8,4,8,1, I, SPLAT(32,1), vl8re32.v v24,(a1))
+CASE(vs8r,            C,  ST,32,8,4,8,1, I, SPLAT(32,1), vs8r.v v8,(a1))
+CASE(vle32ff,         C,  LD,32,4,2,4,1, I, SPLAT(32,1), vle32ff.v v24,(a1))
+CASE(vlse32_s8,       C,  LD,32,4,1,8,2, I, SPLAT(32,1), vlse32.v v24,(a1),t1)
+CASE(vlse32_s64,      C,  LD,32,4,1,32,8,I, SPLAT(32,1), vlse32.v v24,(a1),t2)
+CASE(vluxei32,        C,  LD,32,4,1,32,8,IX,SPLAT(32,1), vluxei32.v v24,(a1),v16)
+CASE(vlseg4e32,       C,  LD,32,2,1,64,8,I, ALL(32,1),   vlseg4e32.v v24,(a1))
+CASE(vsse32_s64,      C,  ST,32,4,1,32,8,I, FIRST(1),    vsse32.v v8,(a1),t2)
+CASE(vsuxei32,        C,  ST,32,4,1,32,8,IX,FIRST(1),    vsuxei32.v v8,(a1),v16)
+CASE(vsseg4e32,       C,  ST,32,2,1,64,8,I, ALL(32,1),   vsseg4e32.v v8,(a1))
+CASE(vlm,             C,  LD, 8,8,4,1,1, I, FIRST(0x100000001UL), vlm.v v24,(a1))
+CASE(vsm,             C,  ST, 8,8,4,1,1, I, FIRST(~0UL), vsm.v v0,(a1))
+
+#ifndef MATRIX_SIM
+// A streaming pass over 256 trips of 32 full m8 loads. The short control
+// touches the first 8 KiB. No assumption of a cache flush at entry.
+CASE(vle32_m8_stream_2m,C, LD,32,8,32,8,1,I,SPLAT(32,1), STEP_LOAD)
+#endif

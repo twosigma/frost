@@ -260,6 +260,7 @@ module coherence_l1d_link_formal #(
       .i_u_valid(l1d_u_valid),
       .o_u_ready(l1d_u_ready),
       .i_u(l1d_u),
+      .o_probe_filter_events(),
       .o_perf_events(),
       .o_fatal(hart_fatal),
       .o_fatal_addr()

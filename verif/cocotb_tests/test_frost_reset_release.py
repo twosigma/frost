@@ -24,7 +24,6 @@ from cocotb.triggers import (
     ReadOnly,
     RisingEdge,
     Timer,
-    with_timeout,
 )
 from cocotb.utils import get_sim_time
 
@@ -98,12 +97,14 @@ async def test_frost_reset_release(dut: Any) -> None:
     # Separate the rising edges so a release on the wrong clock is visible.
     await Timer(2, unit="ns")
     Clock(dut.i_clk_div4, 40, unit="ns").start()
-    # The L2 reset leaf starts asserted and can briefly drop while the
-    # synchronous wrapper reset fills. Start the monitor before reset reaches L2.
-    if not int(platform.i_rst.value):
-        await with_timeout(RisingEdge(platform.i_rst), 40, "ns")
-    init = CacheInitMonitor(platform, dut.i_clk)
+    # Flush the synchronous wrapper reset pipeline (NumResetSyncStages + 1
+    # i_clk stages) and downstream L2 reset leaf before starting the monitor;
+    # under random start platform.i_rst can be 1 early while zeros remain in
+    # reset_synchronizer_shift_register.
     await ClockCycles(dut.i_clk_div4, 5)
+    assert int(platform.i_rst.value), "platform reset not asserted after flush"
+    init = CacheInitMonitor(platform, dut.i_clk)
+    assert int(init.array.i_rst.value), "L2 reset not asserted after flush"
     await Timer(1, unit="ns")
     dut.i_power_on_rst.value = 0
     await ClockCycles(dut.i_clk_div4, 5)

@@ -1,0 +1,78 @@
+[tasks]
+page_filter_prove unit proof
+page_filter_cover unit covers
+page_filter_l1d_bmc l1d l1dcheck
+page_filter_l1d_cover l1d l1dcover
+
+[options]
+proof: mode prove
+proof: depth 16
+covers: mode cover
+covers: depth 24
+l1dcheck: mode bmc
+l1dcheck: depth 30
+l1dcover: mode cover
+l1dcover: depth 30
+# The fairness check makes the whole-L1D BMC about three times slower: side by
+# side on one machine, the earlier checks reached step 26 in 4.8 minutes and
+# these in 13.8. Give it an hour; the other tasks take about a minute.
+unit: timeout 1200
+l1dcheck: timeout 3600
+l1dcover: timeout 1200
+
+[engines]
+smtbmc boolector
+
+[script]
+unit: read -formal -sv -D PAGE_FILTER_PROOF coherence_l1d_page_filter.sv coherence_l1d_page_filter_formal.sv
+unit: hierarchy -top coherence_l1d_page_filter_formal
+unit: script free_undefined.ys
+unit: prep -top coherence_l1d_page_filter_formal
+proof: select -assert-count 81 t:$check r:FLAVOR=assert %i
+covers: select -assert-count 4 t:$check r:FLAVOR=cover %i
+# The L1D tasks check the filter's controller integration on the
+# two-set, one-way L1D with the controller's own environment assumptions.
+l1d: read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
+l1d: read -sv coherence_request_endpoint.sv coherence_put_endpoint.sv
+l1d: read -sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv
+l1d: read -sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv
+l1d: read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+l1d: read -formal -sv -D PROBE_FILTER_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+l1d: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set STORE_RECORDS 4 -set STREAM_COUNT 1 -set ZERO_LINE 0 -set FULL_LINE 0 coherence_l1d
+l1d: hierarchy -top coherence_l1d
+l1d: script free_undefined.ys
+l1d: prep -flatten -top coherence_l1d
+# Keep the filter's nine checks, its three covers and the controller's
+# environment assumptions.
+l1dcheck: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_pf_* %d
+l1dcheck: select -assert-count 9 t:$check r:FLAVOR=assert %i
+l1dcheck: chformal -cover -remove
+l1dcover: chformal -assert -remove
+l1dcover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_pf_* %d
+l1dcover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+memory_map -keepdc
+opt -keepdc
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+coherence_l1d_page_filter_formal.sv
+free_undefined.ys

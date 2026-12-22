@@ -279,7 +279,7 @@ def _elaborate_platform_top(directory: Path, cpu_period: str) -> dict[str, list[
     # Check for 512 distinct rows before the ORFS memory-size cutoff.
     for array, width in (
         ("direct_data_q", 32),
-        ("direct_sb_q", 80),
+        ("direct_sb_q", 86),
         ("packet_length", 14),
     ):
         (nets,) = [

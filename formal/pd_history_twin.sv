@@ -35,9 +35,22 @@ module pd_history_twin (
       .i_backing_target(i.backing_target),
       .i_by_size_target(i.backing_slot2_target_by_size)
   );
+  // Model the sequential candidate as a bubble at the frozen interface
+  // when slot 1 predicts taken. Both predictors see the same branch.
+  pd_history_twin_pkg::inputs_t ref_inputs;
+  always_comb begin
+    ref_inputs = i;
+    if (((i.from_if_to_pd.raw_parcel[1:0] == 2'b01 &&
+          i.from_if_to_pd.raw_parcel[15:14] == 2'b11) ||
+         (i.from_if_to_pd.raw_parcel[1:0] == 2'b11 &&
+          i.from_if_to_pd.effective_instr[6:0] == riscv_pkg::OPC_BRANCH &&
+          i.from_if_to_pd.effective_instr[14:13] != 2'b01)) &&
+        (i.from_if_to_pd.tage_valid ? i.from_if_to_pd.tage_taken : i.from_if_to_pd.bp_dir_taken))
+      ref_inputs.from_if_to_pd_2.sel_nop = 1'b1;
+  end
   pd_history_reference reference (
       .i_clk,
-      .i,
+      .i(ref_inputs),
       .o(ref_out),
       .state(ref_state)
   );

@@ -7,12 +7,51 @@ owners, VRF ports and tagged return calendar.
 
 Ordinary streaming instructions starting at element zero capture their first
 operand register group alongside the mask snapshot. The admission read already
-provides those addresses, including the optional VRF output register. Later
-groups and restarted instructions retain the address/read/capture sequence.
-Streaming extraction prepares the lane operand registers directly. The producer
-releases its snapshots on its final launch, while its context retains writes
-and flags. Ordered completion can coincide with the final actual VRF write;
-the completion indication and nonzero flag publication remain registered.
+provides those addresses, including the optional VRF output register.
+With the read-ahead option enabled, two lanes, VLEN 256 and registered VRF data, independent elements of eligible
+multi-register operations use rolling snapshots. The penultimate step saves
+the last pair in the lane operand registers and captures the next group.
+The final step of the group extracts the first pair of the next group.
+A fully masked pair advances without a launch. The mask covers the whole
+instruction. Restarted streams and other operations use a separate read and
+capture sequence at register boundaries.
+
+Set `FROST_VEC_FP_ROLLING=1` to enable read-ahead. The default is `0`.
+The cocotb runner and synthesis build accept only an explicit `0` or `1`
+when set. Leave the option unset to use the default. The production path
+passes the option through the CPU, unit, split engine and executor. The
+engine requires predecoded overlap and registered conflict tracking.
+The option has no effect on dot capability or the five-read, two-write VRF.
+
+A destination word has eight, four or two pairs for FP16, FP32 or FP64.
+With four or eight pairs the first next-word request starts at the mask
+snapshot. Each successful swap requests the following word if present.
+With two pairs the reader requests words one and two at PRE2 and EXTRACT,
+then requests three words ahead at a crossing, always within the group.
+A widening source advances on every second destination word. The mask
+stays at v0 and each active bit uses the absolute element index.
+
+The executor samples the selected physical rows and route with the
+address and follows the response through the fabric register. It checks
+validity, context, word, route, both used sources and old destination
+against the expected next word on the consuming step. Each 32-bit
+snapshot slice has a local due bit and expected word register. Its
+enable combines those checks with the current step and the common
+route, row, owner and validity checks. The phase proof checks agreement
+of every copy and every slice enable. Acceptance and reset invalidate
+older tokens. A match one clock earlier gives no
+permission to swap. On mismatch, the old last pair still enters the
+operand registers. The snapshot holds, lookahead tokens clear and the
+next boundary goes through ADDRESS, READ, READ2, CAPTURE and EXTRACT.
+This fresh address also applies to equal widths. A stall on the first
+pair of a two-pair word cancels read-ahead the same way. A stalled
+last pair keeps a completed swap. Both cancellations last until the
+next instruction. Reduction feedback and boundary reads are unchanged.
+
+The producer releases its snapshots on its final step. Its context keeps
+all register reservations and flags until ordered completion, which can
+coincide with the final actual VRF write.
+The completion indication and nonzero flag publication remain registered.
 
 A dependent instruction may enter while a finished producer's results drain
 when both instructions are unmasked, same-width FP32/64 add, subtract, multiply
@@ -48,7 +87,7 @@ Admission uses the producer's registered finish state. A finished producer canno
 reserve further beats, which both the runtime assertions and context proof
 enforce. An empty producer may complete on its finish edge, but admission sees
 its freed owner after that edge. Streaming producers enter idle after the final
-launch; prepared dependent operands still launch on the next rounded return.
+step. Prepared dependent operands launch on the next rounded return.
 Each owner independently reports whether it blocks allocation and whether it
 retires on the current edge. Admission requires every blocking owner to retire;
 the forwarding mask and completion retain their existing final-write behavior.

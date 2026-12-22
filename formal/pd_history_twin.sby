@@ -37,7 +37,8 @@ script free_undefined.ys
 prep -top pd_history_twin -flatten
 # Use the IF producer's own assertions as the PD packet contract. The two
 # target sums and selectors per slot and the three separate first-slot source
-# fields remain free here. Both sides see the real inputs on the reset edge.
+# fields remain free here. The reference masks the sequential partner's
+# presence on a taken direction decision. Both sides see the same payload.
 select -set producer_only c:fetch_inputs.p_s1_native* c:fetch_inputs.p_s2_native* c:fetch_inputs.p_s1_compressed* c:fetch_inputs.p_s2_compressed* c:fetch_inputs.p_s1_hot c:fetch_inputs.p_s1_rs1 c:fetch_inputs.p_s1_rs2
 select -assert-count 11 @producer_only t:$check %i r:FLAVOR=assert %i
 chformal -assert -remove @producer_only

@@ -47,7 +47,7 @@ def prove(reference, name, width, meta, actual, raw):
         f"-GPARCEL_WIDTH={width} -GMETA_WIDTH={meta} -GPREPARED_DRAIN={int(not raw)}"
     )
     if actual:
-        parameters += " -GSTOP_META_THRESH=7 -GCTL_RAW_LOW=77 -GCTL_FAULT=37 -GCTL_ALLOWS_SLOT2=76 -GCTL_SLOT2_START=75"
+        parameters += " -GSTOP_META_THRESH=7 -GCTL_RAW_LOW=77 -GCTL_FAULT=37 -GCTL_ALLOWS_SLOT2=76 -GCTL_SLOT2_START=75 -GCTL_CONTROL=73"
     modules = []
     hashes = {}
     for kind, source in (("gold", reference), ("gate", ROOT / QUEUE)):
