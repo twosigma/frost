@@ -6446,7 +6446,9 @@ DDR-only pulse between clock edges and checks reset in both domains.
 `platform_dma_reset_async_hw_init` runs the same cases with the hardware
 L2 set walk. `frost_reset_release` checks the reset synchronizers and their
 consumer edges, then runs a cached load from BRAM firmware. Its L2 monitor
-starts at the synchronized platform reset assertion and checks one walk.
+starts after the startup reset pipeline settles (five divided-clock rising
+edges), while the platform and L2 array are still in reset, and checks one
+complete initialization walk.
 The `frost_reset_release_hw_init` variant checks all 8,192 L2 sets and
 covers the load reaching the home during the walk. Both benches arm RTL
 assertions while L2 is still in reset, immediately before releasing the DDR

@@ -188,6 +188,18 @@ See the [VCU118 guide](../boards/vcu118/README.md).
 
 For X3, `--normal-fetch-lines 256` retains the default 8 KiB instruction cache for Normal memory. `--normal-fetch-lines 512` selects 16 KiB without changing the DDR L1I capacity. The capacity is recorded with the synthesized checkpoint; resumed builds must request the same value. Simulation exposes the corresponding `NORMAL_FETCH_LINES` top-level parameter.
 
+## Cluster memory links
+
+`./fpga/build/build.py vcu118 --memory-link-stages N` (0 to 3, default 0) sets
+the register stages on the links around the cluster memory at synthesis.
+`--split-cluster-slr1` also places the cluster memory in SLR1 and checks the
+SLR crossings after placement. It needs two or more stages. X3 builds reject a
+nonzero stage count and the split. See the
+[VCU118 guide](../boards/vcu118/README.md#cluster-memory-in-slr1) and the
+[link protocol](../hw/rtl/cpu_top/README.md#hart-and-cluster-memory-links). The
+split has been checked on netlist models only. Vivado has not yet run on this
+layout.
+
 ## Profiling counters
 
 `--perf-counters` includes the `mperf*` profiling counters. They are left out
@@ -556,7 +568,8 @@ After a new synthesis, resume at `opt`. Copy a build directory as a whole.
 Resumes verify the saved configuration, checkpoint hashes, Tcl scripts and
 constraints back to synthesis. Rebuild from synthesis if those inputs change
 or the stage records are missing. VCU118 inherits its recorded vector mode,
-width, clock and misalignment policy. Conflicting options stop the build.
+width, clock, misalignment policy, link stages and cluster floorplan.
+Conflicting options stop the build.
 `build.py --help` describes every step, option, and default.
 
 ```bash

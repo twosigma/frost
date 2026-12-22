@@ -104,11 +104,14 @@ async def _start(dut: Any, words: list[int]) -> None:
     await FallingEdge(dut.i_clk)
     assert dut.ddr_axi_reset.value
     dut.i_ddr_axi_rst_n.value = 1
-    for _ in range(8):
+    # ddr_axi_isolation releases soc_axi_rst on the 8th edge, and soc_axi_slave
+    # accepts write responses from the 9th.
+    for _ in range(9):
         await FallingEdge(dut.i_clk)
         assert not dut.o_ddr_axi_awvalid.value and not dut.o_ddr_axi_wvalid.value
         assert not dut.o_ddr_axi_arvalid.value
         assert not dut.cpu_and_memory_subsystem.cpu.cluster_memory.f_resp_valid.value
+    assert not dut.cpu_and_memory_subsystem.soc.soc_axi_rst.value
     assert not dut.ddr_axi_reset.value and dut.reset_synchronized.value
 
 
