@@ -280,6 +280,9 @@ class DmaPath:
                     edges[0][1]["link_stages"] & 1
                     and edges[0][1]["credit"] == first["credit"] - 1
                 )
+                if LINK_STAGES == 1:
+                    # The only stage also drives the link's output.
+                    assert edges[0][1]["link_valid"]
             else:
                 assert edges[0][1]["occupied"] & (1 << 8)
         elif case in ("read_due", "write_due"):
