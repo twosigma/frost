@@ -1291,14 +1291,21 @@ passed the reset base case and then hit the 8,820-second deadline in the full
 three-step induction query. [First hosted run](https://github.com/twosigma/frost/actions/runs/49905458299/job/153948282222)
 [Second hosted run](https://github.com/twosigma/frost/actions/runs/49978176607/job/154516857188)
 
-| New stage | Pinned-image runner seconds |
+| Stage | Retained measurement seconds |
 | --- | ---: |
 | `routing_prove` | 110.324 |
 | `match_prove` | 52.448 |
 | `probe_prove` | 45.442 |
-| Eleven conclusion partitions | 74.268–302.027 |
+| Eleven conclusion partitions | 74.268–437 |
 | `store_lookup_prove` | 83.221 |
 | Nine GetMZero proofs | 55.342–124.113 |
+
+The restored environment, ownership and store-pair proofs at `fd6cf1234`
+pass in 60, 574 and 437 SBY seconds, respectively. The budget uses the
+largest applicable completed observations (154, 927 and 437 seconds).
+The 25-assertion `prove` conclusion partition uses its own 75.469-second
+measurement. The monolithic theorem observations are marked superseded
+because they cover a different assertion set.
 
 Per-task limits live in `formal/coherence_l1d_home.sby` and
 `tests/test_run_formal.py`, each at least 2.2 times every retained parallel-load
@@ -1306,10 +1313,11 @@ observation for its current configuration in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/).
 The supporting proofs and covers use the two-worker `Coherence L1D home premises`
 job. The eleven conclusion partitions and nine GetMZero proofs use the separate
-two-worker `Coherence L1D home theorem` job. The measured plans, including 600 seconds of setup for each job,
-estimate 2,057 seconds for the premises job and 1,942 seconds for the
-theorem job. Each has an 85-minute allowance. The highest retained peak is
-5,264,420,864 bytes.
+two-worker `Coherence L1D home theorem` job. `store_pair_prove` has a
+1,200-second SBY and runner limit. The measured plans include 600 seconds
+of setup for each job and estimate 2,057 seconds for the premises job and
+2,018 seconds for the theorem job. Each has an 85-minute allowance. The
+highest retained peak is 5,264,420,864 bytes.
 
 Earlier merged runs used a 14 GiB container limit and peaked at
 5,225,025,536 bytes. The prior checkpoint used a 13 GiB limit and peaked
@@ -1503,11 +1511,12 @@ twelve-step ones at step 8 (108 and 129 seconds). Every case has a 900-second
 allowance.
 
 All 54 safety tasks pass unbounded induction. Together with the 30 cover
-profiles, the runner registers 84 tasks. Complete pinned-image serial runner
-measurements, rounded up; no reused result is counted (`s2_writeback_prove`
-records the 604 s measurement from the five-worker merge run;
-`s{1,2,3}_hit_cover` ran under a 14 GiB container limit; the path and controller
-stages ran two at a time, and the retain covers beside one other proof):
+profiles, the runner registers 84 tasks. The table records retained
+completed measurements in seconds, including the hosted one-stage joint
+proof. It excludes reused results. `s2_writeback_prove` uses the 604-second
+measurement from the five-worker merge run. The three hit covers ran under
+a 14 GiB container limit. The path and controller stages ran two at a time,
+and the retain covers ran beside one other proof.
 
 | Link task | One stage seconds | Two stages seconds | Three stages seconds |
 | --- | --- | --- | --- |
@@ -1528,7 +1537,7 @@ stages ran two at a time, and the retain covers beside one other proof):
 | `phase_prove` | 143 | 139 | 133 |
 | `classes_prove` | 119 | 154 | 139 |
 | `queue_prove` | 360 | 260 | 464 |
-| `prove` | 1088 | 1411 | 1288 |
+| `prove` | 1737.598 | 1411 | 3329 |
 | `grant_prove` | 139 | 319 | 245 |
 | `atomic_cover` | 150 | 155 | 135 |
 | `ordinary_cover` | 158 | 153 | 159 |
@@ -1545,19 +1554,43 @@ After the read-slot facts moved to `coherence_l1d_path_facts.svh`, the path
 stages passed again in 136, 162 and 154 seconds and the controller stages in
 199, 199 and 187 seconds; each record keeps the task's largest measurement.
 
+The restored ownership proofs at `fd6cf1234` pass in 510, 463 and 457 SBY
+seconds. The one- and two-stage joint proofs pass in 889.78 and 586.89
+pytest call seconds. The larger one-stage observation comes from
+[hosted run 50307577876](https://github.com/twosigma/frost/actions/runs/50307577876/job/155383666753),
+and the two-stage record uses the retained 1,411-second measurement. The
+restored three-stage joint proof takes 3,327 SBY seconds and 3,329 seconds
+for the complete solo invocation.
+
 Per-task SBY and runner limits live in `formal/coherence_l1d_link.sby` and
 `tests/test_run_formal.py`, each at least 2.2 times its parallel-load
 measurement in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/),
 and all 84 tasks run in the parallel `test-formal` matrix of
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml). The one-, two- and
+three-stage joint proofs have 4,500-, 4,560- and 7,800-second allowances.
+The three-stage joint proof runs alone in `Coherence L1D 7a`. The other
+three-stage proofs share `Coherence L1D 7b` (eight) and
+`Coherence L1D 8a` (ten) with their other tasks. The memory-aware plans
+include 600 seconds of setup per job.
 
-Every task ran with a 13 GiB container limit, except the three hit covers, which
-ran with 14 GiB, and the path and controller stages and retain covers, which ran
-with 32 GiB and peaked below 1.9 GB in samples taken every five seconds. The largest measured
-peak was 5,436,207,104 bytes, below 14 GB. This result covers one-way caches and
-64-byte home lines with one through three register stages. CPU-side contract
-discharge, four-way replacement and 32-byte home-line composition remain open.
+| Job | Tasks | Workers | Planned seconds (rounded up) | Timeout in minutes |
+| --- | ---: | ---: | ---: | ---: |
+| Coherence L1D 7a | 1 | 1 | 3,929 | 165 |
+| Coherence L1D 7b | 29 | 2 | 6,836 | 330 |
+| Coherence L1D 8a | 33 | 2 | 6,900 | 320 |
+
+The earlier measurement campaign used a 13 GiB container limit for most
+tasks. The hit covers used 14 GiB. The path and controller stages and retain
+covers used 32 GiB and peaked below 1.9 GB in samples taken every five
+seconds. The largest measured peak in that campaign was 5,436,207,104 bytes,
+below 14 GB. The restored three-stage joint proof completed alone with a
+16 GiB container limit. Its current per-task peak needs a fresh solo
+hosted memory record. The dedicated job avoids solver contention and
+allows a fresh memory record to be attributed to the proof.
+These proofs cover one-way caches and 64-byte home lines with one through
+three register stages. CPU-side contract discharge, four-way replacement
+and 32-byte home-line composition remain open.
 
 All six `coherence_home_grant` tasks pass through the repository runner. Both cover tasks reach
 zero, load, LR, AMO and successful SC grants at steps 12, 14, 14, 28 and 29.
@@ -2109,6 +2142,9 @@ If Yosys aborts model preparation on the RTLIL `memory_strings.count`
 assertion for `MEMID`, the runner logs the error and retries once in a
 fresh SBY directory. This requires an SBY `ERROR` exit (code 16) with no
 engine result or trace. Both attempts share the task's wall-clock limit.
+The verdict and extra-error scans exclude SBY's timestamp/workdir prefixes
+and complete staging and launch messages. The staging matcher reserves
+quote-period-whitespace as a delimiter to keep trailing diagnostics visible.
 The runner removes the temporary directories, logs and counterexample
 traces when the task ends. Formal values are two-state, so these checks
 do not cover X or Z behavior in simulation.
@@ -3236,7 +3272,7 @@ to check the cluster's four sources at the home interface. Its
 | `vec_fp_forward` | A symbolic owner and beat prove rounded data identity through direct return forwarding, stored reads, allocation invalidation and synchronous reset. Other owners and beats cannot corrupt the selected beat. The producer must not return into an owner allocated on the same edge. BMC and covers use 12 frames; k-induction uses four. Six covers exercise direct and stored reads, another owner returning, replacement, concurrent allocation/return and reset. Each task allows 300 seconds; runs in Vector floating-point |
 | `vec_fp_mem_overlap` | Composes production `vec_unit`, production two-context `vec_vmu` and production two-owner `vec_fp_contexts` (with the registered conflict verdicts `vec_unit` uses) at VLEN 128 over registers v8..v11 under arbitrary FP execution schedules, line-client backpressure and out-of-order memory replies. Ten assertions prove that every live FP context exports its read and write masks into `vec_unit`'s arithmetic reservations, no `vec_vmu` load writes a register read or written by either live FP context, no `vec_vmu` store gathers a register written by either live FP context, registered `conflict_q[k]` matches `conflicts(...)` for every live owner, registered `vmu_hazard_q` matches live `vmu_hazard` whenever the VIQ is non-empty, `pop_fp_exec` admits only conflict-free FP operations when `vec_fp_contexts` is ready, and FP issues keep `non_grp_*_mask_q` clear so each owner releases independently. Depth-20 BMC (`abc bmc3`, 1,800-second allowance) and 24-frame coverage (300-second allowance) with five covers reaching WAR holds on older and younger FP sources, release of a held load beside a remaining FP context, disjoint load execution beside two live FP contexts, and a third FP blocked by `vmu_hazard_q`. A negative mutation (`tests/test_vec_fp_mem_overlap_mutations.py::test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask`, 1,200-second allowance) drops `eng_rd_mask` and removes `p_fp_masks_in_arith_res`, using the SMT engine to require a counterexample witness on `p_no_vmu_load_write_fp_rw`. `queue_bmc` and `queue_cover` let a retired span enter the second retired descriptor entry behind a waiting one, as admission allows (the `vec_unit_prepare` admission proofs check that capacity), so older FP work, two queued descriptors and both memory contexts overlap. The ten assertions then cover both entries, and two more check the summaries the head and the off-head read path consume: a store keeps `older_vec_store_busy_q` set from retirement until its write is acknowledged, and a load that has not yet written a watched register keeps an off-head read of that register blocked (`backend_vload_live`, its one-cycle copy or `backend_wr_mask_q`). Seven more covers reach two queued descriptors beside two live FP contexts with the second load naming a live FP register, a load promoted from the second entry and held only by FP sources, its release beside a remaining FP context, a store or a load in the second entry behind the other kind for two cycles, a store the memory unit accepted beside its load waiting for the load's write while an FP context is live, and the older-store summary held by a store that only the memory unit's posted-store record still holds. Depth-20 BMC (3,300-second allowance) and 28-frame coverage (300 seconds). `tests/test_vec_fp_mem_overlap_mutations.py` also plants three second-entry bugs, each with a 300-second allowance, that must fail with a named assertion and a VCD trace: a store in the second entry missing from the older-store summary (`p_q_store_summary`), a load there missing from the off-head pending flag (`p_q_load_summary`), and an arithmetic check of the newest entry instead of the one the memory unit is offered, which lets a waiting load or store launch over live FP registers (`p_reservations_disjoint`). The last runs a second time with that assertion removed, when a memory access must use a register a live FP context has not finished with (`p_no_vmu_load_write_fp_rw` or `p_no_vmu_store_read_fp_wr`). `tests/test_vec_vmu_fwd_mutations.py` plants a load-to-store forwarding exemption granted by dropping the live load's report, which the reservation rule must reject in `queue_bmc`. All of these tasks and checks run in the Vector floating-point job |
 | `vec_vtype_tracker` | A surviving allocation of a vector instruction other than configuration (arithmetic, floating point, cryptographic element groups, a vector-to-scalar move, a load or a store) keeps its predicted vstart clear through delayed architectural reload, including checkpoints saved while vtype is unknown. A later retiring CSR supersedes the prediction; full flush discards it, and partial recovery restores the saved ownership. The tracked vtype follows its rule in every cycle: reset, a full flush and a retiring CSR make it unknown; vsetvli and vsetivli install the vtype of their immediate, compared with the specification's rule (vill for a reserved setting or a SEW above LMUL * 64); vsetvl makes it unknown; any other cycle keeps a known vtype; an unknown vtype reloads the architectural vtype exactly when the last three cycles had no reset and no configuration instruction allocating or in flight, and none is in flight now; and a restore returns the vtype that its checkpoint's allocation produced, for one arbitrary watched checkpoint. Assumes an initial reset, no allocation during reset/recovery/CSR retirement, no checkpoint save during recovery, a checkpoint save only while slot 1 allocates (bundles dispatch whole; the core asserts it), restore only of a checkpoint saved since the last full flush, and no restore during reset, a full flush or an architectural reload. Architectural values and the delayed configuration indication are otherwise free. Bounded to 12 frames, and unbounded by property-directed reachability; covers reach reload with older nonzero architectural vstart, checkpoint restore and later CSR retirement, a legal and a vill immediate configuration, a known vtype held, a register-form configuration reloaded with a different vtype, and a restore that makes the vtype known |
-| `vec_lmul_legality_equiv` | The combinational `bmc` checks `vec_arith_legality` with the ROB head's group alignment check against `vector_arith_illegal` for every instruction and vtype at VLEN 128, 256 and 512. This includes floating point, crypto geometry and packed dot bounds for arbitrary `vl` and `vstart`. Given slot 1's legality, dispatch with VECTOR=1 must apply the arithmetic rule (also for VTOF), vill for VTOX and the restart restrictions for every operation and restart flag. Carry-less multiply, whole moves, packed dots and scalar inserts permit element restart. Crypto groups require multiples of four. Scalar extraction ignores the index, while population count and first-set reject a nonzero index. The `prove` task checks the registered legality and restart classes at ready against the current instruction and vtype, using the sampled restart index for packed dots. The queue must keep an unpopped, unflushed head and the tracker must keep a known vtype without allocation or flush. The core checks the live index at allocation. The `cover` task reaches ready legal and illegal results. Equivalence is relative to the reference function. |
+| `vec_lmul_legality_equiv` | The combinational `bmc` checks `vec_arith_legality` with the ROB head's group alignment check against `vector_arith_illegal` for every instruction and vtype at VLEN 128, 256 and 512. This includes floating point, crypto geometry and packed dot bounds for arbitrary `vl` and `vstart`. Given slot 1's legality, dispatch with VECTOR=1 must apply the arithmetic rule (also for VTOF), vill for VTOX and the restart restrictions for every operation and restart flag. Carry-less multiply, whole moves and packed dots permit element restart. Scalar inserts require a zero index. Crypto groups require multiples of four. Scalar extraction ignores the index, while population count and first-set reject a nonzero index. The `prove` task checks the registered legality and restart classes at ready against the current instruction and vtype, using the sampled restart index for packed dots. The queue must keep an unpopped, unflushed head and the tracker must keep a known vtype without allocation or flush. The core checks the live index at allocation. The `cover` task reaches ready legal and illegal results. Equivalence is relative to the reference function. |
 | `vec_hold_rows` | Range-ordering holds against the vector memory table, driven by a ghost program with two allocations a cycle, flush tag rollback, and retirement only as the head passes. A flushed table entry is freed on the flush edge or the next. Table ranges are fixed once published and can change after reuse. Scalar addresses are written once with full symbolic physical widths and upper PPNs, without any no-wrap exclusion (covering top-of-address-space wrap overlap via `c_pa_wrap_overlap`), and the starting sequence can place tags near wrap. An older live table entry holds a scalar entry when the vector range or scalar address is unknown, the ranges share a byte, or the scalar entry is atomic. Cache-block entries use their aligned 64-byte block. A settled hold always has such a cause. Once every vector entry is free, every hold is released. Eventual memory completion requires environment fairness. `vhold_lq_bmc` and `vhold_lq_bmc_cover` run to depth 8 with the load queue's address-update port, `vhold_sq_bmc`, `vhold_sq_cursor_bmc`, `vhold_sq_bmc_cover`, and `vhold_sq_cursor_bmc_cover` run to depth 9 with the store queue's per-entry addresses, and `vhold_lq_cover`, `cover`, and `vhold_sq_cursor_cover` retain their 16-frame cover depth. Both cover slot-2 allocation behind a table entry, free and reallocation, table range reuse, settled post-reuse release (`c_range_reuse_settled_release`), unknown-to-known release, tag wrap, a retired table entry, a flush-cleanup entry that overlaps a settled scalar entry without holding it, and a scalar allocation during cleanup. Both cleanup witnesses forbid head advancement on any rollback edge in their traces. The store-queue cover also isolates a hold from a single neighboring sector within a scalar cache block. `vhold_sq_new_idx16_prove` and `vhold_sq_new_idx16_cover` prove and witness the 16-entry store-queue new-index update unboundedly; per-task solver limits live in `formal/vec_hold_rows.sby` and `tests/test_run_formal.py`. NC/IO classification is latched with scalar address updates and conservatively holds only older vector entries, with covers for differing alias PPNs, address maturation and younger-only release. Property-only guards retain three assertions and 15 LQ / 16 SQ covers |
 | `vec_hold_reuse` | CI runs the load, direct store and cursor store covers at depth 16. All three standalone BMCs at that depth are open. For the direct and cursor store paths, the `_bmc_d11` and `_cover_d11` tasks check three assertions and reach 17 covers per path through step 10. Under the lifecycle and range contracts, `c_late_changed_release` follows a rollback at the head, cleanup on the last permitted edge and next-edge allocation of the same slot. A settled younger access to the old page misses the new range and is released. |
 | `vec_sector` | Cached page-bounded FF and stride-two loads, with 17 unbounded control/byte-enable assertions and a 90-frame byte-value check per mode. Independent invariant proofs certify the composition; five covers per mode witness completion and first/later faults. See [sector proof scope](#sector-proof-scope) for the fixed scenario and cancellation boundary |
@@ -3619,7 +3655,7 @@ Debug entry and synchronous exceptions have separate take rules.
 | `int_muldiv_shim` | Every tracked integer or carry-less multiply aligns with its unit pipeline. MUL FIFO credits hold under back-pressure and flushes. Carry-less tracker entries preserve the issue tag, and the FIFO input selects the carry-less result. For the divider: `o_div_busy` is high exactly while it is not idle, a completion carries the tag of the latest divide, a kill frees it on the next cycle, and a squashed divide never completes. Runs with the word multiplier on and off (`*_fallback`) and direct completion enabled (`*_direct`). Independent per-source live histories check exact surviving completions and tags through flushes and tag reuse. Direct output payloads select the aligned arithmetic result. Assumes a reset on the first cycle and divides presented only while the divider is idle. Arithmetic values, the FIFO output sequence, and liveness are out of scope |
 | `mul_completion_tag` | Leaving the MUL result's tag unqualified on invalid cycles changes no adapter state, valid result, or arbiter input. Assumes one initial reset |
 | `mul_adapter_grant` | With the real CDB arbiter, the MUL adapter's local grant and the always-granted MUL and MEM adapters produce the same completions and pending bits as stateful adapters, under arbitrary competing results, flushes, and tags; unbounded |
-| `fp_engine_twin` | The normalisation any-bit and partial-select LUTs equal their portable form. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
+| `fp_engine_twin` | Compare the normalisation any-bit and partial-select LUTs with their portable form in both the default engine and the specialized pipelined-shim engine. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
 
 `divider` compares results with Verilog division at 8 bits, where division is
 cheap for the solver; the divider uses the same RTL at both widths. A start
@@ -4590,3 +4626,250 @@ pending, including flags after the final owner leaves, and that the pending bits
 release after drain. Six covers within 24 frames reach two owners, younger
 completion first, flags with a new admission, final flags without a live
 owner, full drain and reset with two owners. Both tasks allow 300 seconds.
+
+## Vector and floating-point policy checks
+
+- `vec_scalar_insert_vstart` — Check both scalar inserts from acceptance to idle, including empty and restarted bodies.
+- `vec_fp_ordered_more_xprop` — Check first WAIT_RESULT feedback after reset and accept, masked continuation, boundary, reset and replay.
+- `vec_int_mask_vstart` — Check fresh mask suffix state on iota, scan, ID, inactive starts, empty bodies and register crossings.
+- `restart_pkg` — Check insert restart classification and independent fetch and illegal overrides.
+- `dispatch_vfp_frm` — Check admitted vector and scalar rounding at allocation and retirement for every frm.
+- `restart_dispatch` — Check actual local, registered and queued restart faults through the ROB.
+- `fp_leaf_ieee_equiv` — Independent normalized integer, ratio, root bracket and midpoint table checks for all production formats.
+- `vec_opve_head_bounds` — Check OP-VE fast and waited bounds against the saved head, including stalls, flushes and retries.
+- `vec_fixed_mul_div_equiv` — Check byte dot signedness, widening products, division, rounding and sticky saturation through integer writeback.
+- `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources and architectural byte retirement through drain.
+
+The scalar-insert check treats its single-precision stimulus as an invalid
+NaN box at half precision. The expected half result is the canonical NaN.
+
+The OP-VE checker samples the legality response after reset has initialized
+the dispatcher. Its grant remains independent of the saved head.
+
+A multi-cycle symbolic transaction uses top-level inputs and an explicit
+stability condition after its first sample. A grant can still change on every
+cycle. The crypto shadow samples the VRF seed during reset only.
+
+The three crypto bypass safety tasks retain their historical `_bmc`
+identifiers and now prove every assertion by unbounded one-frame induction
+with symbolic data, seed, register choice and issue schedule. In safety mode,
+the VRF tracks one universally quantified constant register alongside the
+concrete `v0` mask register, leaving reads of other registers unconstrained;
+any mismatch on any architectural register is preserved when the watched
+register selects it. Each crypto core's valid chain, select and result
+registers stay concrete while completed payloads are shared only after exact
+launch pin checks, and non-crypto VIQ sub-units are proved never issued. The
+shadow merges byte strobes within the selected register and checks the second
+register of a split SHA write separately. The VLEN 128, 256 and 512 safety
+proofs passed in 95.148, 129.874 and 237.618 seconds locally.
+For the 100-frame covers a reset-time selector chooses dependent GHASH,
+AES, broadcast-key, SHA and carry-less operations with zero initial data.
+The GHASH examples exercise all three source ports at issue separations
+of seven, eight and nine cycles. Mapping the memories keeps replay from
+indexing unused addresses in short queues. The runner limits concurrent
+witness replays to two. The VLEN 128, 256 and 512 covers took 1,147.957,
+1,096.498 and 1,633.957 seconds locally. Their allowances are 2,580, 2,460
+and 3,600 seconds respectively, rounding the required 2.2 times each
+measurement up to the next minute. The BMC limits remain 2,400 seconds.
+
+The ordered-reduction cover runs the interrupted transaction, records
+each of its six events when it occurs, and queries the record at frame 121.
+BMC checks all 122 frames with and without the interrupt.
+
+The five IEEE divide and root tasks retain their historical `_bmc`
+identifiers. They now use two-frame induction on every edge of the
+transaction, including the cycle-70 completion check. For binary division
+and square root, the integer oracle generates the leading significand
+and guard one bit at a time. The exact residual supplies sticky. Each
+root step compares the next pair of radicand bits and the scaled residual
+with the difference between consecutive squares. For scalar division,
+the checker treats each radix-16 digit as a candidate and independently
+checks that subtracting its divisor multiple leaves a residual in
+`[0, divisor)`. This determines the quotient uniquely. Both checks use
+the independent rounding, tininess and special-case oracle at writeback.
+The 64-bit scalar check allows 2,760 seconds, rounding up 2.2 times
+the 1,244.025-second local pass. All five covers retain 72 frames.
+
+Integer writeback covers select dot products, widening forms, minimum
+signed products and exceptional division operands at reset. All completion
+covers wait until after reset. Their predicates persist after retirement,
+so the cover engine retains all 140 frames and queries frame 139. BMC
+checks every frame for each legal opcode and form. The split instances
+share arbitrary source values, activity and rounding mode, and retain
+both vector and scalar inputs wherever legal. BTORMC checks the
+disjunction of all violations at each frame. The independent quotient
+and remainder check starts at the two input magnitudes and checks every
+one of 64 long-division steps, then the signed result or zero-divisor
+rule. For widening and fractional products a concrete multiplier checks
+the signed partial-product equations. The executor checks the operand
+pins, packing, accumulation, rounding, saturation and byte writes using
+arbitrary partial products. The signed high-half product for SEW 64 is
+bounded by the product of two 32-bit signed magnitudes. Dot products
+keep their actual byte multipliers and independent sum. A widening byte
+index must be unsigned so slots four through seven address the upper
+half of the activity vector. Both production `vec_int_exec.sv` and the
+frozen reference `gold_vec_int_exec.sv` include this one-line
+`int unsigned b` fix, which `vec_fixed_mul_div_equiv` covers directly.
+
+These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
+
+## Vector and floating-point area checks
+
+The frozen `gold_*` modules preserve the pre-area-reduction reference RTL
+(with distinct module names for all changed descendants, plus the same-source
+packed-mask `ml_same_src_q` fix and the one-line `int unsigned b` widening
+byte-index fix in `gold_vec_int_exec.sv`, pinned by SHA-256 in
+`tests/test_fp_area_references.py`). Common packages, unmodified leaves
+and clocks are shared. The per-format converters, estimate, divide and misc
+units remain available as standalone references. Fixed-depth checks delay
+width and valid with each input. Iterative checks use the reference idle
+signals for admission, project all three ready bits, and track the remaining
+edges to completion. The full vector comparison seeds the architectural VRF
+through its write port before checking byte-enabled writes and readback.
+
+The estimate and divide proofs use three and five induction frames,
+respectively. Phase, owner and remaining-time invariants link each shared
+unit to the native bank. The next-ready comparison includes a valid on one
+format while reset cancels a different format. The divide recurrence has a
+remainder bound for nonzero divisors. The raw native remainder comparison
+also runs for zero divisors. The estimate proof maps the constant tables
+before induction. Both cover searches retain their 140-frame horizons.
+
+For cover tasks only, the mask checker offers an uninterrupted VLEN-long
+stream of ID or IOTA operations and leaves subsequent reseeding free. The
+divider offers operand pairs covering specials, unequal significands, exact
+and inexact roots, gradual underflow and a tie rounding to the smallest
+normal. The scalar double-precision divide cover uses exact, inexact and
+tiny inexact quotients. GHASH uses a zero group and the carry-less lane
+uses high bits to reach bit 126. Each witness must still traverse the
+production RTL. These stimulus choices apply only to the cover tasks.
+
+The scalar divider and AES proofs use two induction frames. The divider
+checks the phase-specific age and quotient countdown, all stored multiples,
+the captured exponent and the rounding inputs. AES compares every populated
+stage through bubbles, with constant lookup tables mapped before induction.
+
+The standalone engine observer treats kill as cancellation only while
+busy. A launch on an idle kill edge still starts an operation. The zero
+FMA product bypass can leave its exponent unwritten. The checker compares
+the result register, zero markers and completed data and flags on that path.
+The standalone and shim miters use two-frame induction. Their invariants
+compare live state and bound the remaining work, including normalization,
+iteration and kill. The serialized engine retains the DSP reduction
+registers. Only identical partial multiplications with equal inputs share
+a symbolic result, with zero and width bounds for the serialized tiles.
+The pipelined shim checks all occupied FMA stages, tags, flush bits and
+live FIFO payloads. Its dividers keep the actual state machines. The
+checker establishes the start, reset, kill and pin conditions for
+`fp_div_unit_opt_equiv` before sharing completed divider payloads.
+Covers use the concrete arithmetic.
+
+The two standalone engine cover tasks issue a sequence of operations
+within 512 frames. They exercise every supported class, normal and
+subnormal roots, negative zero, modular conversion and cancellation
+followed by a new issue. The engine proofs and all shim tasks retain
+symbolic stimulus.
+
+Before qualifying either primitive twin, run
+`./scripts/frost.py run python3 tests/measure_fp_engine_twin.py` and review
+the two sets of counts. The `--write` option updates the matching SBY and
+runner pins together after validating the compiled ports. Then rerun both
+twin tasks. The command never changes the CI guard at proof time.
+
+The carry-less multiplication proof checks each concrete byte row against
+the XOR of shifted multiplicands, then checks registration and selection
+of the result half. Distributivity over XOR gives the middle Karatsuba
+product as the XOR of the four schoolbook products. The group proof
+shares these arbitrary products only after the sampling pins match and
+the lane delay has elapsed. Both folds, owner selection, carry result
+and return delays remain concrete.
+
+The caller comparison uses predecoded overlap and registered hazard checks
+with registered VRF data. It constrains the producer's next masks to the
+subsequent head and holds a prepared head stable through issue or withdrawal.
+FP reductions require zero `vstart`, matching RVV 1.0 and `dispatch`.
+The unregistered case computes hazards locally. The general lane accepts
+either wide operand. Only the specialized lane assumes narrow B on widening
+arithmetic, an assertion at each of the two executor launch ports. Because an
+iterative unit raises `o_ready` one cycle before `vec_fp_lane.o_valid` fires,
+the iterative-overlap domain check inspects `due[65:2] == 0`. The six caller
+proofs use one-frame lockstep induction (`vec_fp_exec_lockstep.svh`), keeping
+all FSMs, context/forward/tag queues, hazard checks and lane/ordered-sum
+latency state machines concrete while sharing completed lane and ordered-sum
+payloads only after exact launch pin checks.
+The six caller covers use a 256-frame sequence of prepared adds, an
+overlapping broadcast and FMA write, all four widening forms, a masked
+beat and a full tag wrap. The three engine covers seed all 32 registers,
+then issue scan, packed mask, narrowing shift, GHASH, carry-less multiply,
+AES and FP operations at idle boundaries. All nine use mapped memories
+and replay at most two witnesses at once. The 164-frame engine cover at
+VLEN 512 retains the 2,760-second allowance for its earlier
+1,243.396-second run. A combinational optimization after memory mapping
+preserves undefined bits and removes unused logic before preparation.
+The repeat run reached all eight goals in 660.329 seconds. Yosys
+reported 8,579.88 MiB at elaboration and 2,591.96 MiB during preparation.
+The caller and engine proofs retain symbolic instructions, data and timing.
+The three full-engine proofs (`engine{128,256,512}_prove`, 2,400-second
+allowance) instantiate `gold_vec_engine` and `vec_engine` with
+`SPLIT_ISSUE=0`, `FP_PREDECODED_OVERLAP=1`, `FP_REGISTERED_HAZARD=1`, and
+predecoded `i_fp_overlap`, and use compositional one-frame lockstep induction
+(`vec_engine_lockstep.svh`). They keep all `vec_engine` control, mutual
+exclusion, VRF routing, registered read data and group-ALU pipeline state
+machines concrete while abstracting unmodified `u_vrf` and the four
+independently proved child boundaries after exact input-port and launch
+precondition checks: `u_fp_exec` (`caller{128,256,512}_r1_prove`, matching
+`VRF_REG_DATA=1, PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1`, asserting
+`o_raddr` equality whenever `!o_idle`, and driving independent `i_rdata`
+during `PRE`, `PRE2`, and non-prepared `IDLE`), `u_int_exec`
+(`int_exec{128,256,512}_prove`, `STREAM_ISSUE=0`, 600-second allowance,
+`vec_int_exec_lockstep.svh`, discharging `u_mask` via
+`vec_mask_bit_equiv`), `u_crypto_exec` (`crypto_exec{128,256,512}_prove`,
+600-second allowance, `vec_crypto_exec_lockstep.svh`, discharging `u_aes`
+and `u_ghash`/`u_clmul` via `vec_aes_group_equiv` and
+`vec_ghash_karatsuba_equiv`), and `gen_lanes[*].u_lane`
+(`vec_int_lane_opt_equiv`). Both standalone executor proofs drive
+independent `i_rdata` before age 2 to prove registered VRF data is never
+sampled early. Unreachable compare-mask accumulator `mres_q` takes
+independent unconstrained inputs on gold and DUT. Production instantiates
+`vec_engine` with `SPLIT_ISSUE=1`; `vec_engine.sv` itself is unchanged,
+`caller*_r1_prove` matches the production FP parameters, `vec_crypto_bypass`
+covers streamed crypto pairs through the production queue, and
+`vec_int_exec`'s `STREAM_ISSUE=1` streaming mode is outside this formal
+equivalence scope.
+Standalone cover runs fill the widening slots, reset, then exercise
+signaling NaNs, a blocked narrow operation and a retry. The general lane
+also sees wide B. The induction tasks retain unrestricted input data.
+
+Run `python3 tests/fp_area_mutations.py` to check the negative control
+inventory. After the positive proofs and covers, run
+`./scripts/frost.py run python3 tests/fp_area_mutations.py --run all --out fp-area-traces`
+in a clean checkout. Each case stages a private copy, requires a passing
+baseline BMC and applies a single mutation. Integer replays use the
+single-transaction checker with concrete products. The high-half carry
+replay continues past the first selector mismatch to require the original
+delayed-output failure as well. The mutant must fail the named
+assertion and produce a nonempty Yosys witness. Both runs use the same
+depth, inputs and solver. The short replays include reset, launch and the
+observation edge. The two scalar divider probes check the first digit and
+its successor. The ordered reduction checks the first feedback sample.
+The iterative vector tests use half precision for the shortest witness,
+including an exact 1/1 quotient for the mixed-format ready check. The scalar engine, divider, GHASH,
+integer writeback and crypto probes use directed inputs. Widening probes
+reuse the lane cover sequence. Insert, scan and ordered replays use BTOR
+for witness capture. These choices affect only private diagnostic copies.
+Review the trace for the intended trigger. Use a fresh directory for each run.
+
+- `vec_f2i_multi_equiv` — vec_f2i native reference bank, delayed width ownership, mixed formats and all flags.
+- `vec_i2f_multi_equiv` — vec_i2f native reference bank, delayed width ownership, mixed formats and all flags.
+- `vec_fp_misc_multi_equiv` — vec_fp_misc native reference bank, delayed width ownership, mixed formats and all flags.
+- `vec_fdivsqrt_multi_equiv` — vec_fdivsqrt phase, recurrence, result and per-format ready prediction.
+- `vec_fp_estimate_multi_equiv` — vec_fp_estimate phase, recurrence, result and per-format ready prediction.
+- `vec_int_lane_opt_equiv` — All three integer lane output ports after fill, including default rotate and narrow packing.
+- `vec_mask_bit_equiv` — One-bit scans, iota and ID versus the general SEW64 mask unit, including reseed and full length.
+- `vec_aes_group_equiv` — AES substitution, schedule, column transforms and four-stage ownership for every round encoding.
+- `vec_ghash_karatsuba_equiv` — Full carry-less products, Karatsuba before folding and both five-stage return streams.
+- `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results.
+- `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO.
+- `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.
+
+These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.

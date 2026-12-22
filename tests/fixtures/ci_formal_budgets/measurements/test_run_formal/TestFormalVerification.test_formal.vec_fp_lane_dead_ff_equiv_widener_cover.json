@@ -1,0 +1,18 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_widener_cover]": {
+    "seconds": 7.214,
+    "source": "local-fp-area-b5b259d6c5f2",
+    "observations": [
+      {
+        "seconds": 7.214,
+        "source": "local-fp-area-b5b259d6c5f2"
+      },
+      {
+        "seconds": 6.454,
+        "source": "local-fp-area-induction",
+        "memory_peak_bytes": 132259840
+      }
+    ],
+    "memory_peak_bytes": 132259840
+  }
+}

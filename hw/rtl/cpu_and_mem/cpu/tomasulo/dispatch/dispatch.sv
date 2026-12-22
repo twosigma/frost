@@ -777,11 +777,8 @@ module dispatch #(
               riscv_pkg::vector_dot4(i_from_id_to_ex.insn_bits) ||
               ((i_from_id_to_ex.insn_bits[31:27] == 5'b00110) &&
                (i_from_id_to_ex.insn_bits[13:12] == 2'b10)))) &&
-            !((i_from_id_to_ex.insn_bits[14:12] == 3'b011 &&
-             i_from_id_to_ex.insn_bits[31:26] == 6'h27) ||
-            ((i_from_id_to_ex.insn_bits[14:12] == 3'b110 ||
-              (VECTOR && i_from_id_to_ex.insn_bits[14:12] == 3'b101)) &&
-             i_from_id_to_ex.insn_bits[31:26] == 6'h10))) ||
+            !(i_from_id_to_ex.insn_bits[14:12] == 3'b011 &&
+              i_from_id_to_ex.insn_bits[31:26] == 6'h27)) ||
           (op == riscv_pkg::VTOX && i_from_id_to_ex.insn_bits[19:15] != 0));
   end
   // Use the registered operation directly for the two simple classes. Apply
@@ -1028,7 +1025,7 @@ module dispatch #(
                                               f_vl, f_start));
     end
   end
-  // Whole moves, packed dots, carry-less multiply and scalar inserts have
+  // Whole moves, packed dots and carry-less multiply have
   // element restart. Crypto groups check alignment at the head. Scalar
   // extraction (vmv.x.s, vfmv.f.s) ignores vstart. Population/first-set require zero.
   always_comb begin
@@ -1048,10 +1045,6 @@ module dispatch #(
           6'h0d, 3'b110
         }, {
           6'h27, 3'b011
-        }, {
-          6'h10, 3'b110
-        }, {
-          6'h10, 3'b101
         } :
         f_vstart_forbidden = 1'b0;
         default: ;
@@ -1655,7 +1648,7 @@ module dispatch #(
     // Vector arithmetic uses its registered legality (VECTOR) or its queued
     // LMUL class, and vill; VTOX uses vill, and VTOF (vfmv.f.s) the
     // arithmetic legality. Arithmetic other than whole-register moves,
-    // scalar inserts, packed dots, carry-less multiply and element groups requires zero vstart.
+    // packed dots, carry-less multiply and element groups requires zero vstart.
     // The same restriction applies to vcpop.m and vfirst.m.
     if (QUEUED_RESTART_CHECK) begin
       o_rob_alloc_req.vec_illegal =
@@ -1683,11 +1676,11 @@ module dispatch #(
 
     // The ROB rejects dynamic rounding with frm in 5-7. Legal F/D ops without
     // an rm field have funct3 <= 101, so funct3 == DYN identifies rm users.
-    // Every vector FP instruction uses frm (ID marks OPFVV and OPFVF as FP),
-    // including moves, compares and sign injection.
+    // OPFVV/OPFVF also set is_fp_instruction for moves and static rounding.
     o_rob_alloc_req.fp_dyn_rm = i_from_id_to_ex.is_fp_instruction &&
         ((i_from_id_to_ex.instruction.funct3 == riscv_pkg::FRM_DYN) ||
-         (VECTOR && (i_from_id_to_ex.instruction.opcode == riscv_pkg::OPC_OP_V)));
+         (VECTOR && (i_from_id_to_ex.instruction.opcode == riscv_pkg::OPC_OP_V) &&
+          riscv_pkg::vector_fp_uses_frm(i_from_id_to_ex.insn_bits)));
   end
 
   // Slot-2 allocation requires the whole bundle to fire.

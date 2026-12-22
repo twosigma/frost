@@ -129,42 +129,39 @@ module vec_int_lane (
   logic [7:0] byte_eq;
   always_comb for (int i = 0; i < 8; i++) byte_eq[i] = (s0_a[8*i+:8] == s0_b[8*i+:8]);
 
-  // Shifts and rotates for each element width; stage 2 picks one.
-  logic [63:0] shl[4], shr[4], sra_r[4], rol_r[4], ror_r[4];
-  always_comb begin
-    for (int e = 0; e < 8; e++) begin
-      shl[0][8*e+:8]   = s0_a[8*e+:8] << s0_b[8*e+:3];
-      shr[0][8*e+:8]   = s0_a[8*e+:8] >> s0_b[8*e+:3];
-      sra_r[0][8*e+:8] = $signed(s0_a[8*e+:8]) >>> s0_b[8*e+:3];
-      rol_r[0][8*e+:8] = 8'({s0_a[8*e+:8], s0_a[8*e+:8]} << s0_b[8*e+:3] >> 8);
-      ror_r[0][8*e+:8] = 8'({s0_a[8*e+:8], s0_a[8*e+:8]} >> s0_b[8*e+:3]);
+  // Both barrels share the preceding stage across widths. All taps, wrap
+  // points and sign sources are elaboration constants.
+  logic [63:0] left_stage[7], right_stage[7];
+  assign left_stage[0]  = s0_a;
+  assign right_stage[0] = s0_a;
+  for (genvar k = 0; k < 6; k++) begin : g_step
+    for (genvar i = 0; i < 64; i++) begin : g_bit
+      logic [3:0] lhs, rhs;
+      for (genvar f = 0; f < 4; f++) begin : g_width
+        localparam int W = 8 << f;
+        localparam int Base = i / W * W;
+        localparam int P = i - Base;
+        localparam int D = 1 << k;
+        if (D >= W) begin : g_pass
+          assign lhs[f] = left_stage[k][i];
+          assign rhs[f] = right_stage[k][i];
+        end else begin : g_shift
+          wire l = left_stage[k][Base+(P+W-D)%W];
+          wire r = right_stage[k][Base+(P+D)%W];
+          wire fill_l = (s0_op == vec_pkg::VI_ROL) && l;
+          wire fill_r = (s0_op == vec_pkg::VI_SRA) ? s0_a[Base+W-1] :
+                        (s0_op != vec_pkg::VI_SRL) && r;
+          assign lhs[f] = s0_b[Base+k] ? (P < D ? fill_l : l) : left_stage[k][i];
+          assign rhs[f] = s0_b[Base+k] ? (P + D >= W ? fill_r : r) : right_stage[k][i];
+        end
+      end
+      assign left_stage[k+1][i]  = lhs[s0_sew];
+      assign right_stage[k+1][i] = rhs[s0_sew];
     end
-    for (int e = 0; e < 4; e++) begin
-      shl[1][16*e+:16]   = s0_a[16*e+:16] << s0_b[16*e+:4];
-      shr[1][16*e+:16]   = s0_a[16*e+:16] >> s0_b[16*e+:4];
-      sra_r[1][16*e+:16] = $signed(s0_a[16*e+:16]) >>> s0_b[16*e+:4];
-      rol_r[1][16*e+:16] = 16'({s0_a[16*e+:16], s0_a[16*e+:16]} << s0_b[16*e+:4] >> 16);
-      ror_r[1][16*e+:16] = 16'({s0_a[16*e+:16], s0_a[16*e+:16]} >> s0_b[16*e+:4]);
-    end
-    for (int e = 0; e < 2; e++) begin
-      shl[2][32*e+:32]   = s0_a[32*e+:32] << s0_b[32*e+:5];
-      shr[2][32*e+:32]   = s0_a[32*e+:32] >> s0_b[32*e+:5];
-      sra_r[2][32*e+:32] = $signed(s0_a[32*e+:32]) >>> s0_b[32*e+:5];
-      rol_r[2][32*e+:32] = 32'({s0_a[32*e+:32], s0_a[32*e+:32]} << s0_b[32*e+:5] >> 32);
-      ror_r[2][32*e+:32] = 32'({s0_a[32*e+:32], s0_a[32*e+:32]} >> s0_b[32*e+:5]);
-    end
-    shl[3]   = s0_a << s0_b[5:0];
-    shr[3]   = s0_a >> s0_b[5:0];
-    sra_r[3] = $signed(s0_a) >>> s0_b[5:0];
-    rol_r[3] = 64'({s0_a, s0_a} << s0_b[5:0] >> 64);
-    ror_r[3] = 64'({s0_a, s0_a} >> s0_b[5:0]);
   end
 
-  // Leading zeros, trailing zeros and population counts of every byte,
-  // halfword and word; stage 2 combines the two words for SEW 64.
+  // Register byte counts only. Wider counts are composed after S1.
   logic [3:0] lz8[8], tz8[8], pop8[8];
-  logic [4:0] lz16[4], tz16[4], pop16[4];
-  logic [5:0] lz32[2], tz32[2], pop32[2];
   always_comb begin
     for (int i = 0; i < 8; i++) begin
       lz8[i] = 4'd8;
@@ -172,20 +169,6 @@ module vec_int_lane (
       for (int j = 0; j < 8; j++) if (s0_a[8*i+j]) lz8[i] = 4'(7 - j);
       for (int j = 7; j >= 0; j--) if (s0_a[8*i+j]) tz8[i] = 4'(j);
       pop8[i] = 4'($countones(s0_a[8*i+:8]));
-    end
-    for (int i = 0; i < 4; i++) begin
-      lz16[i] = 5'd16;
-      tz16[i] = 5'd16;
-      for (int j = 0; j < 16; j++) if (s0_a[16*i+j]) lz16[i] = 5'(15 - j);
-      for (int j = 15; j >= 0; j--) if (s0_a[16*i+j]) tz16[i] = 5'(j);
-      pop16[i] = 5'($countones(s0_a[16*i+:16]));
-    end
-    for (int i = 0; i < 2; i++) begin
-      lz32[i] = 6'd32;
-      tz32[i] = 6'd32;
-      for (int j = 0; j < 32; j++) if (s0_a[32*i+j]) lz32[i] = 6'(31 - j);
-      for (int j = 31; j >= 0; j--) if (s0_a[32*i+j]) tz32[i] = 6'(j);
-      pop32[i] = 6'($countones(s0_a[32*i+:32]));
     end
   end
 
@@ -197,16 +180,9 @@ module vec_int_lane (
   logic [3:0] s1_lz8[8], s1_tz8[8], s1_pop8[8];
   logic [4:0] s1_lz16[4], s1_tz16[4], s1_pop16[4];
   logic [5:0] s1_lz32[2], s1_tz32[2], s1_pop32[2];
-  logic [63:0] shift_sel;
-  always_comb begin
-    unique case (s0_op)
-      vec_pkg::VI_SLL: shift_sel = shl[s0_sew];
-      vec_pkg::VI_SRL: shift_sel = shr[s0_sew];
-      vec_pkg::VI_SRA: shift_sel = sra_r[s0_sew];
-      vec_pkg::VI_ROL: shift_sel = rol_r[s0_sew];
-      default: shift_sel = ror_r[s0_sew];
-    endcase
-  end
+  // The narrow port observes ROR for every non-shift opcode, even ADD.
+  wire [63:0] shift_sel = (s0_op == vec_pkg::VI_SLL || s0_op == vec_pkg::VI_ROL) ?
+                          left_stage[6] : right_stage[6];
   always_ff @(posedge i_clk) begin
     if (i_rst) s1_valid <= 1'b0;
     else s1_valid <= s0_valid;
@@ -224,15 +200,18 @@ module vec_int_lane (
       s1_tz8[e]  <= tz8[e];
       s1_pop8[e] <= pop8[e];
     end
-    for (int e = 0; e < 4; e++) begin
-      s1_lz16[e]  <= lz16[e];
-      s1_tz16[e]  <= tz16[e];
-      s1_pop16[e] <= pop16[e];
+  end
+
+  always_comb begin
+    for (int i = 0; i < 4; i++) begin
+      s1_lz16[i]  = s1_lz8[2*i+1] == 8 ? 5'd8 + 5'(s1_lz8[2*i]) : 5'(s1_lz8[2*i+1]);
+      s1_tz16[i]  = s1_tz8[2*i] == 8 ? 5'd8 + 5'(s1_tz8[2*i+1]) : 5'(s1_tz8[2*i]);
+      s1_pop16[i] = 5'(s1_pop8[2*i]) + 5'(s1_pop8[2*i+1]);
     end
-    for (int e = 0; e < 2; e++) begin
-      s1_lz32[e]  <= lz32[e];
-      s1_tz32[e]  <= tz32[e];
-      s1_pop32[e] <= pop32[e];
+    for (int i = 0; i < 2; i++) begin
+      s1_lz32[i]  = s1_lz16[2*i+1] == 16 ? 6'd16 + 6'(s1_lz16[2*i]) : 6'(s1_lz16[2*i+1]);
+      s1_tz32[i]  = s1_tz16[2*i] == 16 ? 6'd16 + 6'(s1_tz16[2*i+1]) : 6'(s1_tz16[2*i]);
+      s1_pop32[i] = 6'(s1_pop16[2*i]) + 6'(s1_pop16[2*i+1]);
     end
   end
 

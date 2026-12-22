@@ -402,7 +402,6 @@ module frost_hart #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
       .CMO_HOME(ENABLE_CACHED_TIER != 0),
-      .MEM_BYTE_ADDR_WIDTH(riscv_pkg::LowBramAddrBits),
       .VARIABLE_UNCACHED(1'b1),
       .MMIO_ADDR(riscv_pkg::MmioWindowAddr),
       .CACHED_BASE(CachedBase),

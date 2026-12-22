@@ -55,12 +55,10 @@ module platform_top #(
     parameter int unsigned L1D_NUM_MSHR = 8,
     parameter int unsigned L2_NUM_MSHR = 8,
     parameter int unsigned L2_NUM_WB = 4,
-    // Waiter settings have no effect on the coherent home. L2_PREFETCH
-    // builds its prefetch agent, which reads up to L2_PREFETCH_DISTANCE lines
-    // ahead of the hart's data and instruction streams, with
-    // L2_PREFETCH_INFLIGHT data requests (1 to 3) and one instruction request
-    // in flight.
-    parameter int unsigned L2_NUM_WAITERS = 2,
+    // L2_PREFETCH builds the coherent home's prefetch agent, which reads up to
+    // L2_PREFETCH_DISTANCE lines ahead of the hart's data and instruction
+    // streams, with L2_PREFETCH_INFLIGHT data requests (1 to 3) and one
+    // instruction request in flight.
     parameter int unsigned L2_PREFETCH = 1,
     parameter int unsigned L2_PREFETCH_DISTANCE = 8,
     parameter int unsigned L2_PREFETCH_INFLIGHT = 3,
@@ -504,7 +502,6 @@ module platform_top #(
       .L1D_NUM_MSHR(L1D_NUM_MSHR),
       .L2_NUM_MSHR(L2_NUM_MSHR),
       .L2_NUM_WB(L2_NUM_WB),
-      .L2_NUM_WAITERS(L2_NUM_WAITERS),
       .L2_PREFETCH(L2_PREFETCH),
       .L2_PREFETCH_DISTANCE(L2_PREFETCH_DISTANCE),
       .L2_PREFETCH_INFLIGHT(L2_PREFETCH_INFLIGHT),

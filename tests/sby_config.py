@@ -106,6 +106,7 @@ ENGINE_FORMS: dict[tuple[str, ...], frozenset[str]] = {
     ("smtbmc", "--nopresat", "boolector", "--", "--noincr"): frozenset({"prove"}),
     CSR_VECTOR_PRESAT_ENGINE: frozenset({"bmc"}),
     ("btor", "btormc"): frozenset({"bmc", "cover"}),
+    ("btor", "btormc", "--checkall"): frozenset({"bmc"}),
     ("abc", "bmc3"): frozenset({"bmc"}),
     ("abc", "bmc3", "-c"): frozenset({"bmc"}),
     ("abc", "bmc3", "-c", "-S", "139"): frozenset({"bmc"}),

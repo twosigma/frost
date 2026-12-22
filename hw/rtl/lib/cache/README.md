@@ -999,9 +999,9 @@ There are no E grants, silent upgrades or sharer hints.
 The L1D has eight read slots and `L1D_NUM_MSHR` request endpoints.
 The home has `L2_NUM_MSHR` fills and `L2_NUM_WB` victim write slots.
 The CPU permits 1 to 16 fills with one or two L1D endpoints, and 2 to 16
-with three or more. `L2_NUM_WAITERS` has no effect on the CPU hierarchy; `L2_PREFETCH`,
-`L2_PREFETCH_DISTANCE`, `L2_PREFETCH_INFLIGHT`, `L2_VECTOR_PREFETCH_INFLIGHT`
-and `L2_VECTOR_CROSS_PAGE` configure the home's
+with three or more. Each fill has three read waiter seats, a count no parameter
+sets. `L2_PREFETCH`, `L2_PREFETCH_DISTANCE`, `L2_PREFETCH_INFLIGHT`,
+`L2_VECTOR_PREFETCH_INFLIGHT` and `L2_VECTOR_CROSS_PAGE` configure the home's
 prefetcher (see The home's prefetcher).
 
 L1D performance events count scalar CPU requests. CPU reads count at their
