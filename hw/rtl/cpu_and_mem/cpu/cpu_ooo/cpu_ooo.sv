@@ -5061,6 +5061,9 @@ module cpu_ooo #(
   logic router_cached_read_ready;
   logic router_uncached_read_enable;
   riscv_pkg::mem_size_e router_uncached_read_size;
+`ifdef FROST_RVY
+  logic router_uncached_read_cap;
+`endif
   logic router_uncached_read_ready;
   logic [riscv_pkg::MemStrbBits-1:0] router_uncached_write_byte_en;
   riscv_pkg::mem_size_e router_uncached_write_size;
@@ -5149,7 +5152,11 @@ module cpu_ooo #(
       .i_uncached_read_data,
       .i_uncached_read_hi,
       .i_uncached_read_ctag,
+`ifdef FROST_RVY
+      .o_uncached_read_cap(router_uncached_read_cap),
+`else
       .o_uncached_read_cap,
+`endif
       .o_uncached_write_cap,
       .o_uncached_write_hi,
       .o_uncached_write_ctag,
@@ -5342,6 +5349,11 @@ module cpu_ooo #(
         (VARIABLE_UNCACHED && vec_unc_read_launch);
     assign o_uncached_read_size = vec_unc_read_launch ?
         vec_unc_req_size : router_uncached_read_size;
+`ifdef FROST_RVY
+    // The router presents the width of the load queue's next access while the
+    // vector beat holds the port; the beat is never capability-width.
+    assign o_uncached_read_cap = router_uncached_read_cap && !vec_unc_launch;
+`endif
     assign o_uncached_read_ready = router_uncached_read_ready ||
         (VARIABLE_UNCACHED && vec_unc_read_active_q);
     assign o_uncached_write_byte_en = (VARIABLE_UNCACHED && vec_unc_write_launch) ?
@@ -5381,6 +5393,10 @@ module cpu_ooo #(
         else $error("cpu_ooo: vector uncached beat overlapped scalar memory request");
         assert (!(vec_unc_read_active_q || vec_unc_write_active_q))
         else $error("cpu_ooo: vector uncached beat overlapped active vector beat");
+`ifdef FROST_RVY
+        assert (!o_uncached_read_cap && !o_uncached_write_cap && !o_uncached_write_ctag)
+        else $error("cpu_ooo: vector uncached beat carried a capability width or tag");
+`endif
         if (vec_unc_read_launch) begin
           assert (VARIABLE_UNCACHED ?
                   (i_uncached_read_request_ready && !i_uncached_write_inflight) :
@@ -5419,6 +5435,9 @@ module cpu_ooo #(
     assign o_cached_read_ready = router_cached_read_ready;
     assign o_uncached_read_enable = router_uncached_read_enable;
     assign o_uncached_read_size = router_uncached_read_size;
+`ifdef FROST_RVY
+    assign o_uncached_read_cap = router_uncached_read_cap;
+`endif
     assign o_uncached_read_ready = router_uncached_read_ready;
     assign o_uncached_write_byte_en = router_uncached_write_byte_en;
     assign o_uncached_write_size = router_uncached_write_size;
