@@ -629,6 +629,16 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("backing_btb", "prove_four_way"): 240,
     ("backing_btb", "size_select"): 60,
     ("backing_btb", "size_select_four_way"): 60,
+    ("fetch_sideband_store", "prove"): 120,
+    ("fetch_sideband_store", "cover"): 120,
+    ("fetch_sideband_store", "prove_direct"): 120,
+    ("fetch_sideband_store", "cover_direct"): 120,
+    ("fetch_sideband_delivery", "prove"): 180,
+    ("fetch_sideband_delivery", "cover"): 180,
+    ("fetch_sideband_delivery", "prove_pair_uncached"): 180,
+    ("fetch_sideband_delivery", "cover_pair_uncached"): 180,
+    ("fetch_parcel_delivery", "bmc"): 180,
+    ("fetch_parcel_delivery", "cover"): 180,
     ("fetch_parcel_queue", "bmc"): 5220,
     ("fetch_parcel_queue", "cover"): 120,
     ("fetch_parcel_queue", "bmc_raw"): 6480,
@@ -2884,6 +2894,27 @@ FORMAL_TARGETS = [
         "ROB registered empty status equals the pointers after allocation, "
         "retirement, recovery and wrap",
         tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "fetch_sideband_store.sby",
+        "Both direct fetch arrays preserve raw data and generated sideband together "
+        "from a successful fill through a valid bank read",
+        tasks=("prove", "cover", "prove_direct", "cover_direct"),
+    ),
+    FormalTarget(
+        "fetch_sideband_delivery.sby",
+        "In both hart configurations each required clean IF word and its sideband match "
+        "the output of that word's registered provider; a clean ready word 1, and a "
+        "clean word 0 from a leading provider, also match that provider's bank or strict "
+        "uncached slot; the storage match is not proved for word 0 of a split reply from "
+        "a single owner that does not lead the request",
+        tasks=("prove", "cover", "prove_pair_uncached", "cover_pair_uncached"),
+    ),
+    FormalTarget(
+        "fetch_parcel_delivery.sby",
+        "Normal and collapsed IF accepts through queued and bypassed parcels to both PD "
+        "packets, including compressed expansion and illegal status",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "fetch_error_ownership.sby",
@@ -12381,6 +12412,100 @@ def test_dot_and_wrap_check_counts(
         assert ("-GSuccessors=1" in script[0].split()) == (task == "successor_bmc")
 
 
+@pytest.mark.parametrize(
+    ("name", "check", "witness", "assertions", "assumptions", "covers"),
+    [
+        ("fetch_sideband_store", "prove", "cover", 3, 1, 3),
+        ("fetch_sideband_store", "prove_direct", "cover_direct", 3, 1, 3),
+        ("fetch_sideband_delivery", "prove", "cover", 24, 1, 6),
+        (
+            "fetch_sideband_delivery",
+            "prove_pair_uncached",
+            "cover_pair_uncached",
+            26,
+            1,
+            6,
+        ),
+        ("fetch_parcel_delivery", "bmc", "cover", 9, 2, 9),
+    ],
+)
+def test_fetch_sideband_delivery(
+    name: str, check: str, witness: str, assertions: int, assumptions: int, covers: int
+) -> None:
+    """Match covers to safety and protect the storage, hart and parcel boundaries."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / f"{name}.sby")
+    safety, reach = source.task(check), source.task(witness)
+    target = next(t for t in FORMAL_TARGETS if t.name == name)
+    assert set(target.tasks) == set(source.tasks)
+    for task, cfg in ((check, safety), (witness, reach)):
+        assert not registered_task_config_gaps(name, task, cfg, directory)
+        check_formal_input_contract(name, task, directory, cfg)
+    assert safety.options["mode"] == check.split("_")[0]
+    assert reach.options["mode"] == "cover"
+    assert "skip" not in safety.options and "skip" not in reach.options
+    assert safety.files == reach.files and safety.engines == reach.engines
+    commands = safety.commands(directory)
+    assert commands == reach.commands(directory)
+    for flavor, count in (
+        ("assert", assertions),
+        ("assume", assumptions),
+        ("cover", covers),
+    ):
+        assert [
+            "select",
+            "-assert-count",
+            str(count),
+            "t:$check",
+            f"r:FLAVOR={flavor}",
+            "%i",
+        ] in commands
+    if name == "fetch_sideband_store":
+        assert (
+            safety.files["fetch_accepted.svh"]
+            == "fetch_store_reference/fetch_accepted.svh"
+        )
+        rows = "256" if check == "prove_direct" else "64"
+        assert any(f"-set VICTIM_LINES {rows} " in " ".join(cmd) for cmd in commands)
+        assert ["select", "-assert-count", "1", "t:$anyconst"] in commands
+        return
+
+    assert safety.files["fetch_window_contract.svh"] == "fetch_window_contract.svh"
+    reader = commands[0]
+    kept = {"if_stage", "fetch_parcel_queue", "pd_stage"}
+    cuts = [cmd[1:] for cmd in commands if cmd[0] == "cutpoint"]
+    if name == "fetch_sideband_delivery":
+        kept |= {"cpu_ooo", "fetch_provider", "immu", "fetch_pc_decoupled"}
+        kept.add("frost_fetch_owner")
+        cached = check == "prove"
+        assert f"-GCACHE_NORMAL_MEMORY={int(cached)}" in reader
+        banks = ["cached_fetch"] + (["uncached_fetch"] if cached else [])
+        assert cuts == [
+            ["-blackbox"],
+            [
+                "w:cpu_inst.if_stage_inst.u_immu.res0",
+                "w:cpu_inst.if_stage_inst.u_immu.res1",
+            ],
+            *[
+                [
+                    f"w:{bank}.{wire}"
+                    for wire in ("direct_bank_data", "direct_bank_sb", "vs_valid_q")
+                ]
+                for bank in banks
+            ],
+        ]
+    else:
+        kept |= {
+            "early_misprediction_recovery",
+            "misprediction_flush_controller",
+            "ooo_pipeline_control",
+        }
+        assert cuts == [["-blackbox"]]
+        assert safety.options["depth"] == reach.options["depth"] == "6"
+        assert "-GF1_OWNER_BYPASS=1" in reader
+    assert all(f"{module}.sv" in reader and module not in reader for module in kept)
+
+
 def test_scan_witness_geometry() -> None:
     """Only the number of sets changes for the shorter ASID scan witness."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
@@ -12767,6 +12892,14 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
+        "fetch_sideband_store": ["prove", "cover", "prove_direct", "cover_direct"],
+        "fetch_sideband_delivery": [
+            "prove",
+            "cover",
+            "prove_pair_uncached",
+            "cover_pair_uncached",
+        ],
+        "fetch_parcel_delivery": ["bmc", "cover"],
         "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
         "fetch_owner_hold": ["bmc", "prove", "cover"],
         "predictor_fetch_contract": [
