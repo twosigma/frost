@@ -4154,3 +4154,25 @@ def test_qemu_ci_requires_every_boot_marker(
         tmp_path, qemu_boot_script, changed_boot=QEMU_BOOTS[2], edit=edit
     )
     assert result.returncode != 0, result.stdout + result.stderr
+
+
+def test_default_images_leave_out_the_rva23_suites() -> None:
+    """The RVA23 launcher and payloads are built on request, never packaged."""
+    external = REPO_ROOT / "linux" / "buildroot-external"
+    # Only install commands, overlays and image scripts put files in a root.
+    sources = external / "package" / "frost-stress" / "src"
+    inputs = {
+        path
+        for path in external.rglob("*")
+        if path.is_file()
+        and path.suffix not in (".md", ".pyc")
+        and not path.is_relative_to(sources)
+    }
+    assert {
+        POST_IMAGE,
+        external / "configs" / "frost_rv64_defconfig",
+        external / "package" / "frost-stress" / "frost-stress.mk",
+    } <= inputs
+    for path in sorted(inputs | {DEBIAN_KERNEL, LINUX_BOOT_MAKEFILE}):
+        assert "rva23" not in path.name, path
+        assert b"rva23" not in path.read_bytes(), path

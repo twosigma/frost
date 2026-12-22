@@ -479,8 +479,17 @@ Place the transcript beside the build artifacts and run the checker.
 
 The checker verifies the launcher, executable and mapped library hashes.
 It requires 34 unique rows and a C checksum per compiler, optimization
-and link form. Missing advertisement, denied access,
-unexpected signals or missing loader evidence leave Linux qualification
+and link form. The mapped libraries must be the build sysroot's files, so a
+root with a stripped C library, such as the packaged Buildroot root, needs those
+files copied over it.
+
+The pinned kernel's default user-access policy denies direct `rdcycle` and
+`rdinstret` reads, direct `hpmcounter3` reads and `cbo.inval`. The `Zicntr`,
+`Zihpm` and `Zicbom` rows therefore have to raise `SIGILL` at that instruction
+with memory untouched; the `Zicbom` row runs `cbo.clean` and `cbo.flush` first.
+The report marks those requirements denied, and the bare-metal suite runs the
+instructions from U-mode with access granted. Missing advertisement, any other
+denial, unexpected signals or missing loader evidence leave Linux qualification
 open. Bare-metal success alone cannot establish Linux process behavior.
 
 ### RVA23S64 system publication

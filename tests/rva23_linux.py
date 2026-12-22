@@ -76,6 +76,11 @@ BITS = {
     33: [49],
 }
 SECOND = {10: 3, 11: 4, 12: 2, 13: 1, 14: 5}
+# The pinned kernel's default policy denies these U-mode operations, so their
+# rows end in SIGILL at the denied instruction: direct cycle and instret reads
+# (row 8), a direct HPM counter read (row 9) and cbo.inval (row 17, which runs
+# cbo.clean and cbo.flush first).
+DENIED = (8, 9, 17)
 
 
 def digest(file: Path) -> str:
@@ -480,7 +485,9 @@ def build(
         )
         base_va = min(lo for lo, _ in image.regions)
         entry.update(
-            objects=objects, sites=[image.pc[f"site_{i}"] - base_va for i in range(34)]
+            objects=objects,
+            sites=[image.pc[f"site_{i}"] - base_va for i in range(34)],
+            inval=image.pc["site_inval"] - base_va,
         )
         manifest["artifacts"][name] = entry
     # Replace the interpreter only in a disposable copy. Its exec must fail
@@ -586,6 +593,17 @@ def checksum() -> int:
     return total & q0.MASK
 
 
+def mapped_executable(maps: str, binary: str, address: int) -> bool:
+    """Find the address in an executable mapping of the named binary."""
+    for line in maps.splitlines():
+        fields = line.split()
+        if len(fields) > 5 and "x" in fields[1] and fields[5].endswith("/" + binary):
+            low, high = (int(part, 16) for part in fields[0].split("-"))
+            if low <= address < high:
+                return True
+    return False
+
+
 def validate_child(row: dict[str, Any], entry: dict[str, Any], form: str) -> None:
     """Require an actual child, its object-relative site, untouched bytes and result."""
     i = row["id"]
@@ -604,10 +622,23 @@ def validate_child(row: dict[str, Any], entry: dict[str, Any], form: str) -> Non
         ), "denial canaries"
         kind = "unavailable syscall" if row["error"] == 38 else "policy denied"
         raise AssertionError(f"{i} {kind} errno={row['error']}")
-    assert row["signal"] == 0, (
-        f"{i} unexpected signal {row['signal']} pc={row['fault_pc']} code={row['code']} addr={row['address']}"
-    )
-    assert row["code"] == row["address"] == row["fault_pc"] == 0, "unreported signal"
+    if i in DENIED:
+        where = entry["inval"] if i == 17 else entry["sites"][i]
+        assert (row["signal"], row["code"], row["fault_pc"]) == (4, 1, where), (
+            f"{i} expected policy denial at pc={where}, got signal {row['signal']} "
+            f"code={row['code']} pc={row['fault_pc']}"
+        )
+        assert mapped_executable(maps, row["binary"], row["address"]) and (
+            (row["address"] - row["fault_pc"]) % 4096 == 0
+        ), f"{i} denial address"
+    else:
+        assert row["signal"] == 0, (
+            f"{i} unexpected signal {row['signal']} pc={row['fault_pc']} "
+            f"code={row['code']} addr={row['address']}"
+        )
+        assert row["code"] == row["address"] == row["fault_pc"] == 0, (
+            "unreported signal"
+        )
     if i == 34:
         assert row["checksum"] == checksum(), "C checksum"
         return
@@ -620,13 +651,9 @@ def validate_child(row: dict[str, Any], entry: dict[str, Any], form: str) -> Non
     if i == 33:
         assert row["other"] == 1 << 62 and (row["policy"] >> 24) & 127 == 16, "PMLEN"
     got = struct.unpack("<129Q", bytes.fromhex(row["results"]))
-    want = q0.results(trial)
-    if i == 8:
-        assert all(got[:3]), "counter reads"
-    elif i == 9:
-        assert got[1] >= got[0], "HPM reads"
-    else:
-        assert got[: len(want)] == want, f"{i} result"
+    # Rows 8 and 9 trap before their first store; row 17 stores before cbo.inval.
+    want = () if i in (8, 9) else q0.results(trial)
+    assert got[: len(want)] == want, f"{i} result"
     assert set(got[len(want) :]) == {POISON}, f"{i} canary"
     assert row["blocks"] == q0.memory(trial).hex(), f"{i} memory"
 
@@ -714,8 +741,12 @@ def verify(manifest: Path, records: Path) -> dict[str, Any]:
             name: dict(
                 emitted=8,
                 advertised=True,
-                policy="allowed",
-                executed=8,
+                policy="cbo.inval denied"
+                if i == 17
+                else "denied"
+                if i in DENIED
+                else "allowed",
+                executed=0 if i in (8, 9) else 8,
                 semantic_companion="separate"
                 if i in (8, 9, 10, 11, 12, 14, 16, 17, 19, 21, 25, 32, 33)
                 else "checked",
@@ -742,12 +773,30 @@ if __name__ == "__main__":
     )
     checker.add_argument("--manifest", type=Path, required=True)
     checker.add_argument("--records", type=Path, required=True)
+    checker.add_argument(
+        "--single-boot",
+        action="store_true",
+        help="check one rva23_u_state hardware boot instead of an emulator pair",
+    )
+    checker.add_argument("--nonce", help="contents of the bundle's pair file")
     args = parser.parse_args()
+    if args.action == "verify":
+        if args.single_boot and args.suite != "rva23_u_state":
+            parser.error("--single-boot applies to --suite rva23_u_state")
+        if args.nonce and not args.single_boot:
+            parser.error("--nonce needs --single-boot")
     if args.action == "build":
         build(args.out.resolve(), args.libc, args.prefix, args.sysroot, args.suite)
-    elif args.suite == "rva23_u_state":
+    elif args.suite == "rva23_u_exec":
+        print(json.dumps(verify(args.manifest, args.records), indent=2))
+    elif args.single_boot:
+        from rva23_qemu import verify_single_boot
+
+        report = verify_single_boot(
+            args.manifest.resolve(), args.records.resolve(), args.nonce
+        )
+        print(json.dumps(report, indent=2))
+    else:
         from rva23_qemu import verify_pair
 
         verify_pair(args.manifest.resolve(), args.records.resolve())
-    else:
-        print(json.dumps(verify(args.manifest, args.records), indent=2))
