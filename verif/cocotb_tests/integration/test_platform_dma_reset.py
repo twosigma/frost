@@ -50,6 +50,22 @@ def _check_reset_leaves(dut: Any) -> None:
         assert int(dut.soc.gen_cached_tier.dma_bridge.i_rst.value) == reset
 
 
+async def _check_registered_reset(
+    dut: Any, clock: Any, resets: list[Any], cpu_side: bool
+) -> None:
+    """Require each reset on the third edge of its clock after a split-clock request.
+
+    The request passes two synchronizer stages before the reset register.
+    """
+    for edge in range(1, 4):
+        await RisingEdge(clock)
+        await Timer(1, unit="ps")
+        if cpu_side:
+            _check_reset_leaves(dut)
+        for reset in resets:
+            assert int(reset.value) == (edge == 3), (reset, edge)
+
+
 def _dma_copy_program() -> list[int]:
     # Program one coherent DMA beat through the hart's MMIO port. Wait for
     # DONE before the hart loads the destination and sends its byte to UART.
@@ -311,13 +327,20 @@ async def independent_ddr_pulse(dut: Any, write: bool) -> None:
     ram.mem[0] = 0xA5
     dut.i_ddr_axi_rst.value = 1
     await Timer(1, unit="ps")
-    assert int(soc.soc_axi_rst.value) and int(dut.cpu.i_axi_rst.value)
-    assert int(ingress.i_rst.value) and int(bridge.i_rst.value)
+    # No reset register has seen a clock edge. The reset pair holds the request.
+    assert not int(soc.soc_axi_rst.value) and not int(dut.cpu.i_axi_rst.value)
+    assert not int(ingress.i_rst.value) and not int(bridge.i_rst.value)
     _check_reset_leaves(dut)
     assert not int(soc.rst_core.value)
     dut.i_ddr_axi_rst.value = 0
 
     async def reset_samples(clock: Any, reset: Any, cpu_side: bool) -> int:
+        resets = (
+            [ingress.i_rst, bridge.i_rst, dut.cpu.i_axi_rst]
+            if cpu_side
+            else [soc.soc_axi_rst, soc.rst_core]
+        )
+        await _check_registered_reset(dut, clock, resets, cpu_side)
         for edge in range(32):
             await RisingEdge(clock)
             if cpu_side:
@@ -371,29 +394,42 @@ async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
     ram.mem[0] = 0xA5
     if CPU_PERIOD_PS:
         await Timer(1, unit="ps")
-        assert int(ingress.i_rst.value) and int(bridge.i_rst.value)
+        assert not int(ingress.i_rst.value) and not int(bridge.i_rst.value)
         _check_reset_leaves(dut)
         assert not int(dut.cpu.i_axi_rst.value)
-        if pulse_ps > 1:
-            await Timer(pulse_ps - 1, unit="ps")
-        dut.i_rst.value = 0
-        reset_edges = 0
-        for _ in range(32):
+
+        async def release() -> None:
+            if pulse_ps > 1:
+                await Timer(pulse_ps - 1, unit="ps")
+            dut.i_rst.value = 0
+
+        # The CPU reset is registered, so the reply already due is delivered
+        # before the reset takes effect. The reset must still clear the
+        # bridge and ingress together, even after the shortest pulse.
+        cocotb.start_soon(release())
+        reset_edges, replied = 0, False
+        for edge in range(1, 33):
             await RisingEdge(core_clk)
+            await Timer(1, unit="ps")
             _check_reset_leaves(dut)
-            assert int(ingress.i_rst.value) == int(bridge.i_rst.value)
+            in_reset = int(ingress.i_rst.value)
+            assert in_reset == int(bridge.i_rst.value)
             assert not int(dut.cpu.i_axi_rst.value)
-            if not int(ingress.i_rst.value):
+            replied |= bool(int(ingress.o_resp_valid.value))
+            if edge <= 3:
+                assert in_reset == (edge == 3), edge
+            elif not in_reset:
                 break
-            reset_edges += 1
+            reset_edges += in_reset
         else:
             raise AssertionError("Paired DMA resets did not release")
         assert reset_edges >= 2
         dut._log.info(
-            "write=%s pulse=%d ps, both DMA resets high for %d CPU edges after release",
+            "write=%s pulse=%d ps, both DMA resets high for %d CPU edges, reply=%s",
             write,
             pulse_ps,
             reset_edges,
+            replied,
         )
     else:
         await ReadOnly()

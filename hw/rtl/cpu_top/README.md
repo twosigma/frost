@@ -103,6 +103,8 @@ snapshots of multibit inputs.
   synchronizer. Both assert asynchronously, so the local reset copies or
   leaves assert even with the CPU clock stopped. `i_rst_next` releases
   one CPU edge before `i_rst`, and the local resets release with `i_rst`.
+  `platform_top` sets `RESET_ASYNC=0` and drives `i_rst` / `i_rst_next`
+  from registered `core_clk` reset logic in `soc_top`.
 - Keep the halfword-aligned `i_boot_addr` stable through the local reset.
   The shared fetch PC and interrupt resume PC sample it on reset edges.
   The predictor lookup registers capture the corresponding address bits.

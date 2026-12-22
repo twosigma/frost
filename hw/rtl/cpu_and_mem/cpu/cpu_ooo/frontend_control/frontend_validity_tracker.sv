@@ -29,6 +29,8 @@
  * PD, and ID for ooo_pipeline_control's control-flow serialization stall, and
  * classifies unpredicted control flow in PD and ID for the perf counters. PD
  * bubbles arrive as from_pd_to_id.inject_nop, not as a rewritten instruction.
+ * Reserved compressed parcels and fetch faults arrive flagged in the same way.
+ * They trap, so neither is control flow.
  */
 
 module frontend_validity_tracker (
@@ -78,10 +80,14 @@ module frontend_validity_tracker (
   assign pipeline_ctrl = i_pipeline_ctrl;
   assign from_if_to_pd = i_from_if_to_pd;
   assign from_pd_to_id = i_from_pd_to_id;
-  // PD marks bubbles with inject_nop without rewriting the instruction.
-  // Substitute OP_IMM so control-flow detection treats them as NOPs.
+  // PD flags bubbles, reserved compressed parcels and fetch faults without
+  // rewriting the instruction. Reserved 0x8002 (C.JR with rs1 = x0) expands to
+  // a JALR, and a faulted packet can hold any opcode. Substitute OP_IMM so
+  // control-flow detection treats all three as NOPs.
+  wire pd_not_executed = from_pd_to_id.inject_nop || from_pd_to_id.illegal_instruction ||
+                         from_pd_to_id.fetch_fault;
   wire [6:0] pd_effective_opcode =
-      from_pd_to_id.inject_nop ? riscv_pkg::OPC_OP_IMM : from_pd_to_id.instruction[6:0];
+      pd_not_executed ? riscv_pkg::OPC_OP_IMM : from_pd_to_id.instruction[6:0];
   assign from_id_to_ex                 = i_from_id_to_ex;
   assign from_id_to_ex_2               = i_from_id_to_ex_2;
   assign post_flush_holdoff_q          = i_post_flush_holdoff_q;
@@ -210,7 +216,9 @@ module frontend_validity_tracker (
                                 (pd_effective_opcode == riscv_pkg::OPC_JAL) ||
                                 (pd_effective_opcode == riscv_pkg::OPC_JALR));
   assign pd_has_indirect_control_flow = if_valid_q && (pd_effective_opcode == riscv_pkg::OPC_JALR);
-  assign id_has_control_flow = pd_valid_q && (
+  // ID gives reserved 0x8002 the JALR operation and sets its illegal flag. A
+  // fetch fault decodes as ADDI.
+  assign id_has_control_flow = pd_valid_q && !from_id_to_ex.is_illegal_instruction && (
       from_id_to_ex.instruction_operation == riscv_pkg::BEQ ||
       from_id_to_ex.instruction_operation == riscv_pkg::BNE ||
       from_id_to_ex.instruction_operation == riscv_pkg::BLT ||
@@ -220,7 +228,7 @@ module frontend_validity_tracker (
       from_id_to_ex.instruction_operation == riscv_pkg::JAL ||
       from_id_to_ex.instruction_operation == riscv_pkg::JALR
   );
-  assign id_has_indirect_control_flow = pd_valid_q &&
+  assign id_has_indirect_control_flow = pd_valid_q && !from_id_to_ex.is_illegal_instruction &&
                                         (from_id_to_ex.instruction_operation == riscv_pkg::JALR);
 
   // Flag control flow without a taken prediction, including branches

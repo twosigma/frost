@@ -9,9 +9,9 @@ cover
 [options]
 multiclock on
 prf: mode prove
-prf: depth 3
+prf: depth 4
 cover: mode cover
-cover: depth 68
+cover: depth 80
 
 [engines]
 smtbmc boolector
@@ -33,8 +33,8 @@ cover: chformal -assert -remove
 memory_map
 opt -full
 opt_clean -purge
-prf: select -assert-count 56 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
+prf: select -assert-count 116 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 13 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/lib/cdc/cdc_sync.sv
