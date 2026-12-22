@@ -67,6 +67,9 @@ module vec_fp_exec #(
     input logic i_next_b = 1'b0,
     input logic [31:0] i_next_b_rw_mask = '0,
     input logic [31:0] i_next_b_wr_mask = '0,
+    output logic o_pmu_fp,
+    output logic o_pmu_refill,
+    output logic o_pmu_conflict,
     output logic o_ready,
     output logic [31:0] o_wr_mask,
     output logic [31:0] o_rw_mask,
@@ -475,6 +478,7 @@ module vec_fp_exec #(
       .i_next_b(i_next_b),
       .i_next_b_rw_mask(i_next_b_rw_mask),
       .i_next_b_wr_mask(i_next_b_wr_mask),
+      .o_pmu_conflict(o_pmu_conflict),
       .o_ready(context_ready),
       .o_allocate_id(context_id),
       .o_busy(context_busy),
@@ -615,6 +619,7 @@ module vec_fp_exec #(
   assign lane_flags = ordered_sum_q ? ordered_flags : lane_exceptions[0];
   assign serial_start = state == LAUNCH && !ordered_sum_q && !scalar_move && !merge_op && !slide_op;
   assign lane_launch[0] = stream_q ? stream_launch && stream_active_q[0] : serial_start;
+  logic [LANES-1:0] pmu_normalize;
   vec_fp_lane #(
       .EXECUTOR_ONLY(1'b1)
   ) u_lane (
@@ -633,6 +638,7 @@ module vec_fp_exec #(
       .i_a(stream_q ? stream_a_q[0] : lane_a),
       .i_b(stream_q ? stream_b_q[0] : lane_b),
       .i_c(stream_q ? stream_c_q[0] : lane_c),
+      .o_pmu_normalize(pmu_normalize[0]),
       .o_ready(real_ready[0]),
       .o_ready_next(real_ready_next[0]),
       .o_latency(lane_latency),
@@ -660,6 +666,7 @@ module vec_fp_exec #(
         .i_a(stream_a_q[l]),
         .i_b(stream_b_q[l]),
         .i_c(stream_c_q[l]),
+        .o_pmu_normalize(pmu_normalize[l]),
         .o_ready(real_ready[l]),
         .o_ready_next(real_ready_next[l]),
         .o_latency(),
@@ -747,6 +754,28 @@ module vec_fp_exec #(
   end
 
   always_ff @(posedge i_clk) state <= i_rst ? IDLE : state_d;
+
+  // The next-state function also feeds separate observation flops, so the
+  // observer puts no load on the state bits that the issue path reads.
+  (* equivalent_register_removal = "no", keep = "true" *) logic pmu_refill_q, pmu_launch_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      pmu_refill_q <= 1'b0;
+      pmu_launch_q <= 1'b0;
+    end else begin
+      pmu_refill_q <= state_d == ADDRESS || state_d == READ || state_d == READ2 ||
+          state_d == CAPTURE || state_d == EXTRACT;
+      pmu_launch_q <= state_d == LAUNCH;
+    end
+  end
+
+  // Stream returns already carry the matching active mask. The ordered
+  // feedback launch consumes the NEXT element, including across mask holes.
+  // Count a broadcast at the write grant, once per output register.
+  assign o_pmu_fp = (return_valid_q && (|return_active_q)) ||
+      (pmu_launch_q && active_q) || (ordered_continue && ordered_next_active_q) ||
+      broadcast_grant;
+  assign o_pmu_refill = (pmu_refill_q && stream_q) || (|pmu_normalize);
 
   if (Rolling) begin : g_phase
     // Keep the three exit predicates separate from the local state fanout.
@@ -1297,6 +1326,8 @@ module vec_fp_exec #(
 
 `ifndef SYNTHESIS
   initial assert (LANES == 1 || LANES == 2);
+  // Checks start at the first reset: registers are arbitrary before it in
+  // random-start simulation.
   logic sim_reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
   always_ff @(posedge i_clk) begin
@@ -1338,8 +1369,7 @@ module vec_fp_exec #(
       end
     end
   end
-  // The registered verdicts equal the decisions they replace, from the first
-  // reset (registers start arbitrary in random-start simulation).
+  // The registered verdicts equal the decisions they replace.
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
       if (|lane_launch && lane_kind_q == 0 && (aw != dw || bw != dw))

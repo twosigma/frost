@@ -81,6 +81,13 @@ module vec_engine #(
     input  logic             i_fp_prepare = 1'b0,
     input  logic             i_fp_overlap = 1'b0,
     input  logic             i_crypto_valid = 1'b0,
+    output logic [      5:1] o_pmu_beats,
+    output logic [      3:0] o_pmu_busy,
+    output logic             o_pmu_cmp,
+    output logic             o_pmu_fp_conflict,
+    output logic             o_pmu_raw,
+    output logic             o_pmu_iter,
+    output logic             o_pmu_concurrent,
     output logic             o_idle,
     output logic             o_grp_ready,
     output logic             o_int_stream_ready,
@@ -159,6 +166,7 @@ module vec_engine #(
   assign rf_wdata[1] = i_xw_data;
   assign rf_wbe[1]   = i_xw_be;
 
+  logic pmu_integer, pmu_iter, pmu_refill;
   logic aux_idle, aux_we;
   logic [3:0][4:0] aux_raddr, int_raddr;
   logic [4:0] aux_waddr, int_waddr;
@@ -183,6 +191,10 @@ module vec_engine #(
       .o_stream_ready(o_int_stream_ready),
       .o_final_read(o_int_final_read),
       .o_finishing(o_int_finishing),
+      .o_pmu_integer(pmu_integer),
+      .o_pmu_mul(o_pmu_beats[2]),
+      .o_pmu_dot(o_pmu_beats[3]),
+      .o_pmu_iter(pmu_iter),
       .o_idle(aux_idle),
       .o_sat(o_sat),
       .o_raddr(aux_raddr),
@@ -233,6 +245,9 @@ module vec_engine #(
       .o_ready(fp_ready),
       .o_wr_mask(fp_wr_mask),
       .o_rw_mask(fp_rw_mask),
+      .o_pmu_fp(o_pmu_beats[4]),
+      .o_pmu_refill(pmu_refill),
+      .o_pmu_conflict(o_pmu_fp_conflict),
       .o_idle(fp_idle),
       .o_flags_valid(o_flags_valid),
       .o_flags(o_flags),
@@ -263,6 +278,7 @@ module vec_engine #(
       .i_vl(i_vl),
       .i_vstart(i_vstart),
       .i_scalar(i_rs1),
+      .o_pmu_crypto(o_pmu_beats[5]),
       .o_idle(crypto_idle),
       .o_stream_ready(o_crypto_stream_ready),
       .o_final_read(o_crypto_final_read),
@@ -591,6 +607,17 @@ module vec_engine #(
       (e2_valid_q && e2_mask_dest_q) || (w_valid_q && w_mask_dest_q && !w_last_q);
   assign seq_has_body = seq_valid_q && seq_ok_q && !seq_no_body_q;
   assign seq_issue_fire = seq_has_body && !raw_hazard;
+
+  // Observation only. A body which did not reach R1 was RAW blocked.
+  // Reconstruct this after the edge, away from the launch enables.
+  logic pmu_body_q;
+  always_ff @(posedge i_clk) pmu_body_q <= !i_rst && seq_has_body;
+  assign o_pmu_raw = pmu_body_q && !r1_valid_q;
+  assign o_pmu_beats[1] = (e2_valid_q && (|e2_act_q)) || pmu_integer;
+  assign o_pmu_busy = {!crypto_idle, !fp_idle, !aux_idle, seq_valid_q || grp_pipe_busy};
+  assign o_pmu_cmp = cmp_in_flight;
+  assign o_pmu_iter = pmu_iter || pmu_refill;
+  assign o_pmu_concurrent = &rf_we;
 
   assign o_fp_ready = !seq_valid_q && !grp_pipe_busy && aux_idle && crypto_idle && fp_ready;
   assign o_idle = !seq_valid_q && !grp_pipe_busy && aux_idle && fp_idle && crypto_idle;

@@ -166,6 +166,8 @@ module vec_unit #(
     output logic                                                 o_commit_hold,
     // Retired arithmetic may still update {fflags/FS, vxsat/VS}.
     output logic                    [                       1:0] o_csr_pending,
+    // Registered observation bus. csr_file supplies event 15 locally.
+    output logic                    [                      15:0] o_vec_pmu_pulse_q,
     output logic                                                 o_idle
 );
 
@@ -1114,6 +1116,11 @@ module vec_unit #(
     end
   end
 
+  logic [5:1] pmu_beats;
+  logic [3:0] pmu_busy;
+  logic pmu_cmp, pmu_fp_conflict, pmu_group_raw_q, pmu_iter, pmu_concurrent;
+  logic pmu_head_active, pmu_head_wait, pmu_head_run, pmu_vmu_wait;
+
   vec_engine #(
       .FP_ROLLING           (FP_ROLLING && VLEN == 256),
       .VLEN                 (VLEN),
@@ -1129,6 +1136,13 @@ module vec_unit #(
       .i_fp_prepare         (fp_candidate),
       .i_fp_overlap         (viq_fp_overlap_q[head_q]),
       .i_crypto_valid       (pop_crypto_exec),
+      .o_pmu_beats          (pmu_beats),
+      .o_pmu_busy           (pmu_busy),
+      .o_pmu_cmp            (pmu_cmp),
+      .o_pmu_fp_conflict    (pmu_fp_conflict),
+      .o_pmu_raw            (pmu_group_raw_q),
+      .o_pmu_iter           (pmu_iter),
+      .o_pmu_concurrent     (pmu_concurrent),
       .o_idle               (eng_idle),
       .o_grp_ready          (eng_grp_ready),
       .o_int_stream_ready   (eng_int_stream_ready),
@@ -1656,6 +1670,9 @@ module vec_unit #(
       .i_vec_idle               (vec_backend_idle_q && (xs == X_IDLE)),
       .i_prepare_enable         (xs == X_IDLE),
       .o_desc_reserved          (head_desc_reserved),
+      .o_pmu_active             (pmu_head_active),
+      .o_pmu_wait               (pmu_head_wait),
+      .o_pmu_run                (pmu_head_run),
       .i_span_admit             (span_admit_q),
       .i_older_vec_store_busy   (older_vec_store_busy_q),
       .i_vcfg_commit_valid      (i_vcfg_commit_valid),
@@ -1935,6 +1952,7 @@ module vec_unit #(
       .i_seg0            (vmem_desc_seg0_q),
       .i_seg1            (vmem_desc_seg1_q),
       .o_ready           (vmu_ready),
+      .o_pmu_wait        (pmu_vmu_wait),
       .o_idle            (vmu_idle),
       .o_idle_next       (vmu_idle_next),
       .o_done            (vmu_done),
@@ -1973,6 +1991,55 @@ module vec_unit #(
       .o_fatal           (o_vmu_fatal),
       .o_fatal_addr      (o_vmu_fatal_addr)
   );
+
+  // Vector HPM, selectors 0x20..0x2e. None of these observations feed
+  // issue, arbitration, write enables, or completion. Compare the sampled
+  // queue with its registered dequeue, never with the live pop. Similarly
+  // use the independent register-mask comparison for memory hazards.
+  logic [14:0] pmu_sample_q;
+  logic pmu_queued_q, pmu_raw_q, pmu_port_q, pmu_memory_q, pmu_denied_q;
+  logic pmu_rob_live_q;
+  always_ff @(posedge i_clk) begin
+    pmu_rob_live_q <= !i_rst && !i_rob_empty;
+    pmu_queued_q <= count_q != 0;
+    pmu_memory_q <= vmu_hazard || (vmem_desc_valid_q && !(e_is_grp_alu && group_memory_ready));
+    pmu_raw_q <= (e_is_extra && eng_int_stream_ready && active_stream_q.valid &&
+                  next_stream.valid && !stream_clear_q) ||
+        (e_is_crypto && eng_crypto_stream_ready && crypto_owner_q.valid &&
+         crypto_next.valid && !crypto_clear_q) || (e_is_fp && pmu_fp_conflict);
+    pmu_port_q <= issued_non_grp_q || (e_is_grp_alu && pmu_cmp) ||
+        (|(pmu_busy & ~{e_class, e_is_grp_alu}));
+    pmu_denied_q <= |({vmu_xr_req, vhead_vrf_read_req, ov_port4_req} & ~port4_grant);
+
+    pmu_sample_q[0] <= !vec_backend_idle || pmu_head_active ||
+        xs != X_IDLE || ov_state_q != OV_IDLE;
+    pmu_sample_q[5:1] <= pmu_beats;
+    pmu_sample_q[6] <= vmu_xw_en && (|vmu_xw_be);
+    // Capture both handshake and type before pay_rd changes.
+    pmu_sample_q[7] <= o_lc_req_valid && i_lc_req_ready && o_lc_req_write;
+    pmu_sample_q[8] <= o_commit_hold || xs == X_WAIT ||
+        (count_q == 0 && pmu_rob_live_q && head_uses_viq_q[head_tag_q] && !cpush_valid_q);
+    pmu_sample_q[11:9] <= '0;
+    pmu_sample_q[12] <= pmu_head_wait || pmu_vmu_wait;
+    pmu_sample_q[13] <= pmu_head_run || pmu_iter;
+    pmu_sample_q[14] <= pmu_concurrent;
+  end
+
+  // Only the three issue reasons are exclusive. Compute and memory can
+  // make progress on the same edge as a stall. See docs/vector-pmu.md.
+  wire  pmu_stall = pmu_queued_q && !arith_pop_d1_q;
+  wire  pmu_memory = pmu_stall && pmu_memory_q;
+  wire  pmu_port = !pmu_memory && (pmu_denied_q || (pmu_stall && pmu_port_q));
+  wire  pmu_raw = pmu_stall && !pmu_memory && !pmu_port && (pmu_raw_q || pmu_group_raw_q);
+  logic pmu_valid_q;
+  always_ff @(posedge i_clk) begin
+    pmu_valid_q <= !i_rst;
+    if (i_rst || !pmu_valid_q) o_vec_pmu_pulse_q <= '0;
+    else
+      o_vec_pmu_pulse_q <= {
+        1'b0, pmu_sample_q[14:12], pmu_memory, pmu_port, pmu_raw, pmu_sample_q[8:0]
+      };
+  end
 
   assign o_vtox_complete = vhead_complete.valid ? vhead_complete :
       (vtox_only_complete.valid ? vtox_only_complete : ov_complete);

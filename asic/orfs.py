@@ -22,7 +22,8 @@ everything the flow writes goes under asic/build.
 
 ``prepare`` runs inside the frost image, like tests/test_run_yosys.py: it
 converts the NIC and MAC/PCS sources with sv2v. ``summary`` rereads a
-finished or partial build.
+finished or partial build. ``check-pdn`` runs inside the ORFS image, from
+config.mk, and fails on vias that PDN generation removed.
 """
 
 import argparse
@@ -949,6 +950,7 @@ def input_fingerprints(build: Path) -> dict[str, str]:
             ),
             root,
         ),
+        "place": digest([asic / "place_synchronizers.tcl"], root),
         "finish": digest([asic / "clock_slack.tcl"], root),
     }
 
@@ -1347,6 +1349,36 @@ def _number(value: object, digits: int = 0) -> str:
     return f"{value:,.{digits}f}"
 
 
+def _worst_ir_drop_mv(metrics: dict[str, object], net: str) -> float | None:
+    """Return the final report's worst IR drop on a supply net, in mV."""
+    prefix = f"finish__design_powergrid__drop__worst__net:{net}__corner:"
+    drops = [
+        value
+        for key, value in metrics.items()
+        if key.startswith(prefix) and isinstance(value, int | float)
+    ]
+    return max(drops) * 1000 if drops else None
+
+
+def _electrical_checks(final: dict[str, object]) -> list[str]:
+    """Return the final slew and capacitance violations and IR drop, unjudged."""
+    lines = ["", "## Final electrical checks and IR drop", ""]
+    if not final:
+        return lines + ["The final report has not run."]
+    slew = _number(final.get("finish__timing__drv__max_slew"))
+    capacitance = _number(final.get("finish__timing__drv__max_cap"))
+    vdd = _number(_worst_ir_drop_mv(final, "VDD"), 1)
+    vss = _number(_worst_ir_drop_mv(final, "VSS"), 1)
+    return lines + [
+        "| Check | Final |",
+        "| --- | ---: |",
+        f"| Maximum-slew violations | {slew} |",
+        f"| Maximum-capacitance violations | {capacitance} |",
+        f"| Worst IR drop on VDD (mV) | {vdd} |",
+        f"| Worst IR drop on VSS (mV) | {vss} |",
+    ]
+
+
 def summary_markdown(build_directory: Path, elapsed: str) -> str:
     """Return a Markdown summary of the cell counts, slack, and run time."""
     record = Build.read(build_directory)
@@ -1428,6 +1460,7 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
         lines += [f"| {' | '.join(row)} |" for row in rows[1:] if len(row) == 4]
     else:
         lines += ["The final report has not run."]
+    lines += _electrical_checks(final)
     if record.target in trusted:
         lines += [
             "",
@@ -2039,6 +2072,30 @@ def _memory_limit(text: str) -> MemoryLimit:
     return MemoryLimit(size_gib=value)
 
 
+# PDN generation's warnings that it removed vias, such as "[WARNING PDN-0195]
+# Removing 5 via(s) between metal4 and metal7 at ..." or "Removing 2 vias due
+# to overlaps."
+PDN_VIA_REMOVAL = re.compile(r"Removing [0-9]+ via")
+
+
+def check_pdn(log: Path) -> int:
+    """Fail if PDN generation reports that it removed any via.
+
+    PDN generation drops a via that it cannot fit and carries on, leaving the
+    straps that it joined unconnected. config.mk runs this on the floorplan's
+    log, inside the ORFS image, whose Python is 3.10.
+    """
+    lines = log.read_text(errors="replace").splitlines()
+    if not lines:
+        raise ValueError(f"{log} is empty")
+    removals = [line for line in lines if PDN_VIA_REMOVAL.search(line)]
+    if not removals:
+        return 0
+    print("\n".join(removals), file=sys.stderr)
+    print(f"Error: PDN generation removed vias; see {log}", file=sys.stderr)
+    return 1
+
+
 def _argument_parser() -> argparse.ArgumentParser:
     """Create the command-line parser."""
     parser = argparse.ArgumentParser(
@@ -2111,6 +2168,10 @@ def _argument_parser() -> argparse.ArgumentParser:
     )
     commands.add_parser("prepare", help="write the flow's sources (frost image)")
     commands.add_parser("summary", help="summarize an existing build")
+    pdn_parser = commands.add_parser(
+        "check-pdn", help="fail on vias removed by PDN generation (the flow runs this)"
+    )
+    pdn_parser.add_argument("log", type=Path, help="the floorplan's PDN log")
     paths_parser = commands.add_parser(
         "paths", help="report a stage's setup paths by block"
     )
@@ -2138,6 +2199,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "run":
             return run(args)
+        if args.command == "check-pdn":
+            # run holds the lock while the flow's make runs this.
+            return check_pdn(args.log)
         # Do not read databases or write reports during an invalidation.
         with (BUILD_DIRECTORY / ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

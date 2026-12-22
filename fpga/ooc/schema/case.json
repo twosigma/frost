@@ -205,6 +205,9 @@
         },
         "has_exclusion": {
           "type": "boolean"
+        },
+        "has_vector_events": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -214,7 +217,8 @@
         "has_filter",
         "has_overlap",
         "has_reset_hold",
-        "has_exclusion"
+        "has_exclusion",
+        "has_vector_events"
       ],
       "additionalProperties": false
     },

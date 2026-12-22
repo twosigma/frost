@@ -279,7 +279,13 @@ set frost_tags_x [expr { $frost_core_width - $frost_edge - $frost_right_width }]
 set frost_right_y [expr { $frost_core_height - $frost_edge - \
   [frost_grid_height $frost_l1d_tags 4] }]
 frost_place_grid $frost_l1d_tags $frost_tags_x $frost_right_y 4
-set frost_right_y [expr { $frost_right_y - $frost_gap - [frost_grid_height $frost_l2_tags 2] }]
+# The L2 tags and the frame buffer under them sit two cell rows below where
+# frost_gap alone would put them. There the L2 tags' top edge was 0.81 um
+# under a metal7 ground strap: the 2 um halo of the macro's grid left the
+# metal4 straps under it too short an overlap for a via, and PDN generation
+# dropped their 50 vias. Two rows down, the edge is 3.61 um under that strap.
+set frost_right_y [expr { $frost_right_y - $frost_gap - 2 * $frost_row_height \
+  - [frost_grid_height $frost_l2_tags 2] }]
 frost_place_grid $frost_l2_tags $frost_tags_x $frost_right_y 2
 set frost_right_y [expr { $frost_right_y - $frost_gap - [frost_grid_height $frost_nic_tx 1] }]
 frost_place_grid $frost_nic_tx $frost_tags_x $frost_right_y 1

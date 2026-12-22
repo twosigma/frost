@@ -716,6 +716,9 @@ if {$step eq "synth"} {
     if {$board_name eq "x3"} {
         source [file join $board_specific_directory constr/cpu_clock_boundary.tcl]
     }
+    if {$board_name eq "vcu118"} {
+        source [file join $board_specific_directory constr/vcu118_cdc.tcl]
+    }
     if {$board_name in {x3 vcu118}} {
         frost_ddr::check $board_name link
         frost_nic::check $board_name link

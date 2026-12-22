@@ -213,6 +213,9 @@ module vec_head_mmu #(
     output logic                    [TagW-1:0] o_cdb_done_tag,
 
     // Trap & CSR sideband
+    output logic        o_pmu_active,
+    output logic        o_pmu_wait,
+    output logic        o_pmu_run,
     output logic        o_vmem_head_shield,
     output logic        o_vmem_head_fault,
     output logic        o_vmem_fault_vstart_valid,
@@ -2334,6 +2337,11 @@ module vec_head_mmu #(
   logic run_async_vstart_valid;
   assign run_async_vstart_valid = run_started_q && !shield_q && !flush_q;
 
+  assign o_pmu_active = state_q != HM_IDLE;
+  assign o_pmu_wait = (state_q == HM_COMMIT_ARM && !i_span_admit) ||
+      state_q == HM_WALK_REQ_P0 || state_q == HM_WALK_WAIT_P0 ||
+      state_q == HM_WALK_REQ_P1 || state_q == HM_WALK_WAIT_P1;
+  assign o_pmu_run = state_q >= HM_RUN_SEEK && state_q <= HM_RUN_UNC_WB;
   assign o_vmem_head_shield = shield_q;
   // A synchronous vector memory fault is pending for the matching ROB head
   // (HM_CDB_FAULT or HM_WAIT_TRAP) until flush cleanup.

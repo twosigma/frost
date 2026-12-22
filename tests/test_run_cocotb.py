@@ -1507,7 +1507,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="pma_fault_test",
         description=(
-            "Physical-memory faults with exact instruction PCs, trap values and fault priority"
+            "Physical-memory faults with exact instruction PCs, trap values and fault "
+            "priority, and reserved device-window offsets that read zero and drop stores"
         ),
     ),
     "pma_fault_test_128g": CocotbRunConfig(
@@ -3259,8 +3260,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "JTAG debug control, register and memory access, stepping (including "
-            "misaligned accesses and U pointer masking), absent trigger CSRs, precise halts, "
-            "WFI halt and resume, and reset during debug operations"
+            "misaligned accesses and U pointer masking), absent trigger CSRs, precise halts "
+            "(including a pending ebreak and a stalled device read), WFI halt and resume, "
+            "and reset during debug operations"
         ),
     ),
     "debug_fence_test": CocotbRunConfig(
@@ -5663,7 +5665,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
-                f"reordered line-client responses, whole moves, mixed-width chains, "
+                f"reordered line-client responses, PMU handshake timing and stall priority, "
+                f"whole moves, mixed-width chains, "
                 f"continuous integer issue, short reductions, crypto forwarding, "
                 f"empty crypto instructions, key dependencies, retired writes across flush, "
                 f"load preparation across a younger redirect, "
@@ -6344,7 +6347,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.integration.test_coherent_cpu_faults",
         hdl_toplevel_module="cpu_top",
         description="Coherent atomic faults, exactly-once IO loads and replayable NC memory "
-        "loads across interrupts and debug entry, parked-hart DMA service and reset.",
+        "loads across interrupts and debug entry, parked-hart DMA service and reset, and an "
+        "expected failure for a store through an NC leaf in the DDR alias window.",
         verilator_extra_args=(
             "--assert",
             "-GENABLE_COHERENCE=1",
@@ -7783,7 +7787,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "jtag_tap": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_jtag_tap",
         hdl_toplevel_module="jtag_tap",
-        description="TAP transitions, five-high reset, IR and DR scans, bypass and falling-edge TDO",
+        description="TAP transitions, five-high reset, IR and DR scans, bypass and TDO in every state",
         required_cases=("tap_scans",),
         unit_shard="h",
     ),
@@ -7791,7 +7795,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_dtm_core",
         hdl_toplevel_module="dtm_core",
         description=(
-            "Debug transport requests, sticky status, hard reset and replacement requests"
+            "Debug transport requests, first capture after power-on reset, sticky status, "
+            "hard reset and replacement requests"
         ),
     ),
     "debug_fetch_barrier": CocotbRunConfig(
@@ -7810,7 +7815,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_module",
         hdl_toplevel_module="debug_module",
         description=(
-            "DMI reset, resume acknowledgement, GO cancellation on reset and "
+            "DMI reset, activation, resume acknowledgement, GO cancellation on reset and "
             "deactivation, first halt after publication and dirty-word priority, "
             "busy errors, slice stalls and program-buffer store lanes"
         ),
@@ -7820,8 +7825,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_conformance",
         hdl_toplevel_module="platform_top",
         description=(
-            "RISC-V Debug 0.13.2 JTAG transport, module status, halt before the first "
-            "boot store after reset, abstract command and program buffer checks"
+            "RISC-V Debug 0.13.2 JTAG transport, module status, system reset, halting or "
+            "running out of ndmreset, abstract command and program buffer checks"
         ),
         verilator_extra_args=(
             "--assert",
@@ -8425,12 +8430,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "cpu_top_vector_store_routes": CocotbRunConfig(
-        python_test_module="cocotb_tests.integration.test_vector_store_routes",
+        python_test_module=(
+            "cocotb_tests.integration.test_vector_store_routes,"
+            "cocotb_tests.integration.test_cpu_top_pma_vector"
+        ),
         hdl_toplevel_module="cpu_top",
         unit_shard="h",
         description=(
-            "Vector store admission, the older scalar store's drain before it, and "
-            "scalar readback across direct and buffered cached store drains"
+            "Vector store admission, the older scalar store's drain before it, "
+            "scalar readback across direct and buffered cached store drains, vector "
+            "faults at the end of low BRAM and vector Svpbmt BRAM bus attributes"
         ),
         verilator_extra_args=(
             "--assert",
@@ -8509,11 +8518,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.integration.test_cpu_top_store_amo,"
             "cocotb_tests.integration.test_cpu_top_writethrough,"
             "cocotb_tests.integration.test_cpu_top_wbuf,"
+            "cocotb_tests.integration.test_cpu_top_pma_boundaries,"
             "cocotb_tests.test_real_program"
         ),
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
         "buffered stores, fences, reset, precise atomic and debug-slice errors, "
+        "fetch and data faults at the low-BRAM boundaries, Svpbmt BRAM bus attributes, "
         "Sv39 alias forwarding, Svpbmt BRAM reads and late store errors, "
         "deterministic timer arrivals across ROB heads and store "
         "buffer occupancies, interrupt entry around WFI and atomics, split fetch faults, "
@@ -8762,7 +8773,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ptw",
         description=(
             "Walk-cache hits, discards and Svvptc-permitted page-table changes "
-            "against a reference Sv39 walk, including endpoint PTEs, Svnapot and Svpbmt encodings"
+            "against a reference Sv39 walk, including endpoint PTEs, Svnapot and Svpbmt "
+            "encodings; NC and IO leaves in the DDR alias window are expected failures"
         ),
     ),
     "l2tlb": CocotbRunConfig(
@@ -10434,6 +10446,22 @@ for _vlen in (128, 256, 512):
         ),
     )
 
+# Share the calibrated VLEN 256 DDR model. The program checks useful beats
+# against the instruction geometry before grading the elapsed cycle ratio.
+_matrix_model = TEST_REGISTRY["vec_perf_bench_v256"]
+TEST_REGISTRY["vec_util_matrix"] = replace(
+    _matrix_model,
+    app_name="vec_util_matrix",
+    description="Vector HPM useful beats, stalls and elapsed utilization at VLEN 256",
+    extra_env=(
+        *(
+            (key, "6600000" if key == "COCOTB_MAX_CYCLES" else value)
+            for key, value in _matrix_model.extra_env
+        ),
+        ("EXTRA_CFLAGS", "-DMATRIX_SIM"),
+    ),
+)
+
 # The full power-of-two raw-DDR capacity matrix. Keep the historical 64 GiB
 # entry above for existing callers; all entries use the same byte-level
 # bridge test, including the last representable line and +4 GiB separation.
@@ -10936,7 +10964,7 @@ UNIT_TEST_PARAMS = [
 #     in cached DDR; moving the driver does not add an invalidation case.
 #   - cache_counters_openocd, hw_debug_check_openocd: their program runs from
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
-#   - vec_perf_bench and its FP companion: all widths force cached DDR; select once.
+#   - vec_perf_bench, FP shapes and vec_util_matrix force cached DDR. Select once.
 #   - vec_arch_test uses a fixed BRAM signature and cached DDR operands.
 #   - The two packed dot programs select cached DDR and BRAM respectively.
 DDR_TIER_EXCLUDE = {
@@ -10944,6 +10972,7 @@ DDR_TIER_EXCLUDE = {
     for name in REAL_PROGRAM_TESTS
     if name.endswith("_fetch_fuzz")
     or name.startswith(("ddr_", "rvfi_memory"))
+    or name == "vec_util_matrix"
     or name.startswith(("vec_perf_bench_", "vec_arch_test_"))
     or name.startswith("vec_string_")
     or name

@@ -38,6 +38,7 @@ module vec_fp_lane #(
     input logic [63:0] i_a,
     i_b,
     i_c,
+    output logic o_pmu_normalize,
     output logic o_ready,
     o_ready_next,
     o_valid,
@@ -50,6 +51,7 @@ module vec_fp_lane #(
   (* anyseq *) logic [4:0] flags;
   wire wide = i_aw != i_dw || i_bw != i_dw;
   assign o_latency = i_kind == 5 ? 11 : wide ? 18 : i_dw == 1 ? 17 : 9;
+  assign o_pmu_normalize = 0;
   assign o_ready = 1;
   assign o_ready_next = 1;
   assign o_valid = due[0];

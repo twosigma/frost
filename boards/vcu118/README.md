@@ -160,6 +160,12 @@ The PHY must supply a stable 625 MHz reference by the end of the
 programmed settling interval. The PCS configuration and link decoder
 use the same synchronized 125 MHz loopback selection.
 
+The PCS reset and both PLL locks are each synchronized to CPU/4 before
+they form the 1G NIC's clock-ready level, so a lost lock is seen even with
+the 125 MHz clock stopped. After synthesis, `constr/vcu118_cdc.tcl` bounds
+the PCS reset crossing. It stops the build if a PCS launch reaches the
+NIC's clock-ready samples or an exception hides their hold check.
+
 The PHY management sequencer completes the existing bootstrap before polling
 DP83867 RECR. Each acknowledged read is followed by a dummy write to clear the
 saturating counter; polling does not rewrite link configuration. Samples remain

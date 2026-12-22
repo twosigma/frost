@@ -14,6 +14,10 @@
       {
         "seconds": 684,
         "source": "local-l2-set-hash"
+      },
+      {
+        "seconds": 574,
+        "source": "local-l1d-restored-proofs"
       }
     ],
     "peak_bytes": 2779328512
