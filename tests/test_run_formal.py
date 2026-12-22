@@ -136,6 +136,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("if_direction_payload", "cover"): 90,
     ("x3_ecc_consumer", "prove"): 120,
     ("x3_ecc_consumer", "cover"): 120,
+    ("soc_async_reset_imsic", "bmc"): 90,
+    ("soc_async_reset_imsic", "cover"): 90,
     ("soc_fabric_reset", "prove"): 120,
     ("soc_fabric_reset", "cover"): 120,
     ("eth10g_stop_fault", "prove"): 360,
@@ -4721,6 +4723,11 @@ FORMAL_TARGETS = [
         "x3_ecc_consumer.sby",
         "ECC poll conservation across consumer resets, maintenance and AXI-Lite errors.",
         tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "soc_async_reset_imsic.sby",
+        "IMSIC store select clearing when soc_cpu_rst extends past rst_core.",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "soc_fabric_reset.sby",
@@ -12222,6 +12229,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "decode_targets": ["prove", "cover"],
         "if_direction_payload": ["bmc", "prove", "cover"],
         "x3_ecc_consumer": ["prove", "cover"],
+        "soc_async_reset_imsic": ["bmc", "cover"],
         "soc_fabric_reset": ["prove", "cover"],
         "eth10g_stop_fault": ["prove", "cover"],
         "nic_rx_progress": ["prove", "cover"],

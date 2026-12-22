@@ -57,21 +57,45 @@ async def ddr_reset_release(dut: Any) -> None:
         for pin in ("awvalid", "wvalid", "arvalid", "bready", "rready"):
             assert not getattr(dut, "o_ddr_axi_" + pin).value, pin
 
+    async def split_cpu_resets_rise() -> None:
+        """Require both split-clock CPU resets by the third CPU edge.
+
+        Each request passes two synchronizer stages before its reset register,
+        so resets that start released stay low for the first two edges.
+        """
+        released = not int(platform.cpu.i_rst.value)
+        released &= not int(platform.cpu.i_axi_rst.value)
+        for edge in range(1, 4):
+            await RisingEdge(dut.i_cpu_clk)
+            await Timer(1, unit="ps")
+            resets = (
+                int(platform.cpu.i_axi_rst.value),
+                int(platform.cpu.i_rst.value),
+            )
+            if edge == 3:
+                assert resets == (1, 1)
+            elif released:
+                assert resets == (0, 0), edge
+
     # Model the Q values after each edge. A repeated pulse restarts the
     # asynchronous mask without resetting either clock-only sampler.
     pipe = [0, 0, 0]
     for release_edges in (11, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11):
         cpu_reset_before = int(platform.cpu.i_rst.value)
+        rise = cocotb.start_soon(split_cpu_resets_rise()) if async_cpu else None
         dut.i_ddr_axi_rst_n.value = 0
         await Timer(1, unit="ns")
         assert int(dut.ddr_axi_reset.value)
-        assert int(platform.cpu.i_axi_rst.value) == (1 if async_cpu else pipe[2])
-        expected_stopped = 1 if async_cpu else cpu_reset_before
-        assert int(platform.cpu.i_rst.value) == expected_stopped
+        if not async_cpu:
+            assert int(platform.cpu.i_axi_rst.value) == pipe[2]
+            assert int(platform.cpu.i_rst.value) == cpu_reset_before
         isolated()
         dut.i_ddr_axi_rst_n.value = 1
         await Timer(35, unit="ns")
         assert int(dut.ddr_axi_reset.value)
+        if rise:
+            await rise
+        expected_stopped = 1 if async_cpu else cpu_reset_before
         assert int(platform.cpu.i_rst.value) == expected_stopped
         for edge in range(1, release_edges + 1):
             sampled_reset = int(platform.cpu.i_rst.value)
