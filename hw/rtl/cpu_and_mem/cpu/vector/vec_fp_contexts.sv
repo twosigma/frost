@@ -203,8 +203,12 @@ module vec_fp_contexts #(
     end
   end
 `ifndef SYNTHESIS
+  // Checks start at the first reset: the inputs and owner state are arbitrary
+  // before it in random-start simulation.
+  logic sim_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
   always_ff @(posedge i_clk) begin
-    if (!i_rst) begin
+    if (sim_reset_seen_q && !i_rst) begin
       if (i_allocate) begin
         assert (o_ready);
         if (!REGISTERED_HAZARD && o_busy)

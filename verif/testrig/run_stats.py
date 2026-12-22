@@ -19,8 +19,10 @@ import socket
 import struct
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from io import BytesIO
+from typing import Protocol
 
 from testrig.rvfi_dii import (
     CMD_END_OF_TRACE,
@@ -43,12 +45,32 @@ from testrig.rvfi_dii import (
 )
 
 
+# frost_rvfi_dii holds 8192 words, 74 of them the reset preamble's, and one
+# more event than words.
+MAX_REQUEST_WORDS = 8117
+
+
 @dataclass(frozen=True)
 class TraceCounts:
     """Instruction counts for one completed request and its execution trace."""
 
     requested: int
     received: int
+
+
+class ReplyChecker(Protocol):
+    """Check one trace's version-2 replies on their way to the engine."""
+
+    def reply(self, raw: bytes) -> bytes:
+        """Check one execution reply and return the bytes to forward."""
+
+    def finish(self) -> None:
+        """Handle the end of the trace."""
+
+
+# Selects a checker from the connection's name and the requested words, or
+# returns None to forward that trace untouched.
+Observer = Callable[[str, list[int]], ReplyChecker | None]
 
 
 def _read_v2(reader: PacketReader) -> bytes:
@@ -74,10 +96,12 @@ class TraceMonitor:
         self.backend_port = backend_port
         self.timeout = timeout
         self.clear_vector_stores = False
+        # Set before the engine connects. Request words are kept only for this.
+        self.observer: Observer | None = None
         self.traces: list[TraceCounts] = []
         self.errors: list[str] = []
         self._stopping = threading.Event()
-        self._requests: queue.Queue[tuple[str, int] | None] = queue.Queue()
+        self._requests: queue.Queue[tuple[str, int, list[int]] | None] = queue.Queue()
         self._listener = socket.create_server(("127.0.0.1", 0))
         self._listener.settimeout(0.1)
         self.port = self._listener.getsockname()[1]
@@ -139,6 +163,7 @@ class TraceMonitor:
         try:
             reader = PacketReader(engine)
             instructions = 0
+            words: list[int] = []
             while not self._stopping.is_set():
                 try:
                     raw = reader.read(DII_PACKET_BYTES)
@@ -148,14 +173,19 @@ class TraceMonitor:
                     break
                 packet = DiiPacket.decode(raw)
                 if packet.is_version_query:
-                    self._requests.put(("query", 0))
+                    self._requests.put(("query", 0, []))
                 elif packet.cmd == CMD_SET_VERSION:
-                    self._requests.put(("version", packet.insn))
+                    self._requests.put(("version", packet.insn, []))
                 elif packet.cmd == CMD_INSTRUCTION:
                     instructions += 1
+                    if self.observer is not None:
+                        words.append(packet.insn)
+                        if instructions > MAX_REQUEST_WORDS:
+                            raise ValueError("observed trace is too long")
                 elif packet.cmd == CMD_END_OF_TRACE:
-                    self._requests.put(("trace", instructions))
+                    self._requests.put(("trace", instructions, words))
                     instructions = 0
+                    words = []
                 else:
                     raise ValueError(f"unknown DII command {packet.cmd:#x}")
                 backend.sendall(raw)
@@ -170,7 +200,7 @@ class TraceMonitor:
             reader = PacketReader(backend)
             version = 1
             while (request := self._requests.get()) is not None:
-                kind, instructions = request
+                kind, instructions, words = request
                 if kind == "query":
                     engine.sendall(reader.read(V1_PACKET_BYTES))
                 elif kind == "version":
@@ -181,6 +211,11 @@ class TraceMonitor:
                     engine.sendall(raw)
                 else:
                     received = 0
+                    checker = None
+                    if self.observer is not None:
+                        if version != 2:
+                            raise ValueError("reply checks require version 2")
+                        checker = self.observer(self.name, words)
                     while True:
                         if version == 1:
                             raw = reader.read(V1_PACKET_BYTES)
@@ -196,6 +231,10 @@ class TraceMonitor:
                             received += 1
                             if version == 2 and self.clear_vector_stores:
                                 raw = clear_vector_store_fields(raw)
+                            if checker is not None:
+                                raw = checker.reply(raw)
+                        if halt and checker is not None:
+                            checker.finish()
                         engine.sendall(raw)
                         if halt:
                             break
@@ -230,8 +269,13 @@ def clear_vector_store_fields(raw: bytes) -> bytes:
     readbacks compare each element the vector instruction stored.
     """
     insn = struct.unpack_from("<Q", raw, 24)[0]
+    return raw if raw[32] or not is_vector_store(insn) else clear_mem_data(raw)
+
+
+def clear_mem_data(raw: bytes) -> bytes:
+    """Zero a v2 reply's mem-data payload, if it has one, and keep its layout."""
     features = struct.unpack_from("<Q", raw, 56)[0]
-    if raw[32] or not features & 2 or not is_vector_store(insn):
+    if not features & 2:
         return raw
     offset = V2_HEADER_BYTES + (V2_INT_DATA_BYTES if features & 1 else 0)
     if len(raw) < offset + V2_MEM_DATA_BYTES or raw[offset : offset + 8] != b"mem-data":
@@ -241,6 +285,15 @@ def clear_vector_store_fields(raw: bytes) -> bytes:
         + bytes(V2_MEM_DATA_BYTES - 8)
         + raw[offset + V2_MEM_DATA_BYTES :]
     )
+
+
+def set_rd_wdata(raw: bytes, value: int) -> bytes:
+    """Replace the destination value in a v2 reply's int-data block."""
+    features = struct.unpack_from("<Q", raw, 56)[0]
+    start = V2_HEADER_BYTES + 8
+    if not features & 1 or raw[V2_HEADER_BYTES:start] != b"int-data":
+        raise ValueError("invalid trace-v2 int-data block")
+    return raw[:start] + struct.pack("<Q", value) + raw[start + 8 :]
 
 
 def _wfi_wait_reply(raw: bytes, reply: RvfiRecord) -> bool:

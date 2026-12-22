@@ -1040,8 +1040,12 @@ module vec_fp_exec #(
 
 `ifndef SYNTHESIS
   initial assert (LANES == 1 || LANES == 2);
+  // Checks start at the first reset: registers are arbitrary before it in
+  // random-start simulation.
+  logic sim_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
   always_ff @(posedge i_clk) begin
-    if (!i_rst) begin
+    if (sim_reset_seen_q && !i_rst) begin
       assert (!(i_valid && !o_ready));
       if (PREDECODED_OVERLAP && i_valid) assert (i_overlap == vec_pkg::vector_fp_overlap(i_insn));
       if (!REGISTERED_HAZARD && accept_instruction && context_busy) begin
@@ -1078,10 +1082,7 @@ module vec_fp_exec #(
       end
     end
   end
-  // The registered verdicts equal the decisions they replace, from the first
-  // reset (registers start arbitrary in random-start simulation).
-  logic sim_reset_seen_q = 1'b0;
-  always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
+  // The registered verdicts equal the decisions they replace.
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
       if (|lane_launch && lane_kind_q == 0 && (aw != dw || bw != dw))

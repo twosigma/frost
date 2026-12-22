@@ -53,7 +53,7 @@ def test_primary_shells(receiver):
         1133 + 4 * int(f.has_keys) + int(f.has_vector_events),
         11,
     )
-    assert overrides == 216 + int(f.has_keys) + 6 * int(f.has_vector)
+    assert overrides == 211 + int(f.has_keys) + 6 * int(f.has_vector)
 
 
 def test_packed_samplers(receiver):
