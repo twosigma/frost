@@ -1099,7 +1099,7 @@ def owner_checks(c, f, plan):
         checks["cpu_top"] = dict(
             RESET_LEAVES=1,
             RESET_NEXT=1,
-            RESET_ASYNC=int(c.split),
+            RESET_ASYNC=0,
             NORMAL_MEMORY_WRITER=int(c.dual),
         )
     if c.h == 7:

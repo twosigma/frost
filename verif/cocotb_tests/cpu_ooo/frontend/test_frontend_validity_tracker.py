@@ -465,3 +465,64 @@ async def test_id_prediction_fence_priority_and_prediction_suppression(
     assert not dut.o_prediction_fence_branch.value
     assert not dut.o_prediction_fence_jal.value
     assert not dut.o_prediction_fence_indirect.value
+
+
+def _control_flow_classes(dut: Any) -> tuple[bool, bool, bool, bool]:
+    """Return the branch, JAL and indirect fences and the indirect pending flag."""
+    return (
+        bool(dut.o_prediction_fence_branch.value),
+        bool(dut.o_prediction_fence_jal.value),
+        bool(dut.o_prediction_fence_indirect.value),
+        bool(dut.o_front_end_indirect_control_flow_pending.value),
+    )
+
+
+@cocotb.test()
+async def test_pd_trapping_packet_is_not_control_flow(dut: Any) -> None:
+    """A reserved parcel or fetch fault in PD has no class, whatever its opcode.
+
+    Reserved 0x8002 expands to JALR_INSTR with illegal_instruction set. A
+    faulted packet can hold any bytes.
+    """
+    await _setup_test(dut)
+    await _prime_if_valid(dut)
+
+    for instruction, classes in (
+        (JALR_INSTR, (False, False, True, True)),
+        (BRANCH_INSTR, (True, False, False, False)),
+        (JAL_INSTR, (False, True, False, False)),
+    ):
+        _drive_pd(dut, {"instruction": instruction})
+        await _settle()
+        assert _control_flow_classes(dut) == classes, hex(instruction)
+        for flag in ("illegal_instruction", "fetch_fault"):
+            _drive_pd(dut, {"instruction": instruction, flag: True})
+            await _settle()
+            assert not any(_control_flow_classes(dut)), (hex(instruction), flag)
+
+
+@cocotb.test()
+async def test_id_illegal_instruction_is_not_control_flow(dut: Any) -> None:
+    """An illegal instruction in ID has no class and does not hide PD's branch."""
+    await _setup_test(dut)
+    await _prime_pd_valid(dut)
+
+    for operation, classes in (
+        (OP_JALR, (False, False, True, True)),
+        (OP_BEQ, (True, False, False, False)),
+        (OP_JAL, (False, True, False, False)),
+    ):
+        packet = {"instruction_operation": operation, "is_real": True}
+        _drive_pd(dut, {})
+        _drive_id_slot(dut, packet)
+        await _settle()
+        assert _control_flow_classes(dut) == classes, operation
+
+        packet["is_illegal_instruction"] = True
+        _drive_id_slot(dut, packet)
+        await _settle()
+        assert not any(_control_flow_classes(dut)), operation
+
+        _drive_pd(dut, {"instruction": BRANCH_INSTR})
+        await _settle()
+        assert _control_flow_classes(dut) == (True, False, False, False), operation

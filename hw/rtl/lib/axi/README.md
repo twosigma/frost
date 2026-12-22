@@ -71,10 +71,12 @@ before a local reset takes effect. Reset the connected owners together.
 CPU-only reset leaves the memory crossing active to drain outstanding
 requests.
 
-`cdc_reset_pair` waits for both release chains. The DMA source uses a
-registered copy, so `cdc_reset_hold` also waits for the CPU to observe
-that copy if the clocks stop in turn. Power-on reset presets the copy
-before the first SoC edge. See the [SoC reset sequence](../../soc_top/README.md).
+`cdc_reset_pair` waits for both release chains. In split-clock mode,
+`soc_top` synchronizes four single-source five-stage pairs into registered
+domain resets, and symmetric `cdc_reset_hold` handshakes wait for each clock
+to sample both resets asserted together even if the clocks stop in turn.
+Power-on reset presets the reset copies and clears the hold stages before the
+first edge. See the [SoC reset sequence](../../soc_top/README.md).
 
 In the optional FROST CPU clock configuration, the memory master crosses
 before `soc_axi_slave`. DMA crosses after `axi_mux`, and

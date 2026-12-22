@@ -187,7 +187,9 @@ bundle counts in 1 but in none of 7–16; it lands in 35–39 instead.
 
 Counters 20–22 inspect slot 1 only and are one-hot: each cycle counts at most
 one instruction, choosing ID over PD and, within a stage, indirect over JAL
-over branch. They only observe; nothing gates prediction on them.
+over branch. Reserved compressed parcels and fetch faults trap, so they count
+in none of the three. The counters only observe; nothing gates prediction on
+them.
 
 ### Top level 23–41: 2-wide width funnel
 

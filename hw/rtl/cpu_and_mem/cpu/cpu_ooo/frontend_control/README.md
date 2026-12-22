@@ -23,9 +23,12 @@ control-flow serialization stall in `ooo_pipeline_control`, which holds the
 front end while a conditional branch or JALR is unresolved. That stall only
 limits wrong-path fetch past the jump; recovery does not depend on it. IF
 supplies slot 1's indirect class from the instruction memory's predecode
-metadata, so the tracker does not decode the fetched parcel. The PD and ID
-per-class signals (conditional branch, JAL, indirect) feed only
-[profiling counters](../perf/README.md) 20 to 22.
+metadata, so the tracker does not decode the fetched parcel. PD and ID give no
+class to a reserved compressed parcel or a fetch fault, because both trap.
+Reserved `0x8002` (`C.JR` with `rs1 = x0`) expands to a JALR, and a faulted
+packet can hold any opcode. The PD and ID per-class signals (conditional
+branch, JAL, indirect) feed only [profiling counters](../perf/README.md) 20 to
+22.
 
 ## Decoded bundle queue
 
@@ -68,12 +71,12 @@ the queue until the CSR has committed and any register result is written back,
 because a CSR's CDB broadcast carries only its write operand.
 
 The queue takes every bundle with a real instruction in either slot. It also
-reports any queued unpredicted JALR (`o_indirect_pending`) to the
-control-flow serialization stall. Dispatch reads a register copy of the head
-bundle rather than the queue RAM, and takes its narrow control fields from a
-register (`o_shadow`) loaded a cycle early from ID's next-cycle value
-(`o_from_id_to_ex_next`). `btb_correct_non_jalr` comes from the head bundle
-instead: ID's target compare sets it late in the cycle, and dispatch only
+reports any queued unpredicted JALR (`o_indirect_pending`), except reserved
+`0x8002`, to the control-flow serialization stall. Dispatch reads a register
+copy of the head bundle rather than the queue RAM, and takes its narrow control
+fields from a register (`o_shadow`) loaded a cycle early from ID's next-cycle
+value (`o_from_id_to_ex_next`). `btb_correct_non_jalr` comes from the head
+bundle instead: ID's target compare sets it late in the cycle, and dispatch only
 stores it in the branch's RS entry. `cpu_ooo` keeps further copies of the shadow's
 source-register fields (from `o_shadow_next`) for the INT and FP RAT lookups
 and the register files' commit-bypass compares. Alongside them a single
