@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -64,7 +65,7 @@ def git(root: Path, *arguments: str) -> str:
 
 
 class Main:
-    """A checkout of main and the pushes that GitHub lists."""
+    """A checkout of main, with the pushes and the runs that GitHub lists."""
 
     def __init__(self, root: Path) -> None:
         """Start with one push that has no marker."""
@@ -72,6 +73,7 @@ class Main:
         git(root, "init", "-q", "-b", "main")
         self.root = root
         self.pushes: dict[str, str] = {}
+        self.ran: set[str] = set()
         self.tip = "0" * 40
         self.commit("Add the core", FILES)
         self.push()
@@ -92,10 +94,12 @@ class Main:
         """Return the newest commit."""
         return git(self.root, "rev-parse", "HEAD")
 
-    def push(self) -> None:
-        """Push every commit since the last push."""
+    def push(self, ran: bool = True) -> None:
+        """Push every commit since the last push. A push can start no run."""
         self.before, self.tip = self.tip, self.head()
         self.pushes[self.tip] = self.before
+        if ran:
+            self.ran.add(self.tip)
 
     def check(self) -> int:
         """Run the check as CI does after a push."""
@@ -121,6 +125,7 @@ def main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Main:
     monkeypatch.setattr(guard, "HOST_TESTS", names)
     repository = Main(tmp_path / "checkout")
     monkeypatch.setattr(guard, "pushes", lambda root: repository.pushes)
+    monkeypatch.setattr(guard, "started", lambda root: repository.ran)
     return repository
 
 
@@ -497,16 +502,57 @@ def test_marked_push_covers_the_marked_ones_before_it(main: Main) -> None:
 
 
 @pytest.mark.parametrize("skip", guard.SKIPPED)
-def test_push_without_a_run_is_covered(main: Main, skip: str) -> None:
-    """GitHub starts no run for it, so nothing has simulated its files."""
-    main.commit(f"Correct the guide\n\n{skip.upper()}", TEXT)
+@pytest.mark.parametrize("place", ["last", "inner"])
+def test_push_without_a_run_is_covered(
+    main: Main, capsys: pytest.CaptureFixture[str], skip: str, place: str
+) -> None:
+    """An annotation in any commit of a push can keep GitHub from starting a run."""
+    skipped = main.commit(f"Add a clock\n\n{skip.upper()}", RTL)
+    if place == "inner":
+        # The message of the pushed commit shows nothing.
+        main.commit("Describe the clock", {"hw/README.md": "# Clock\n"})
+    end = main.head()
+    main.push(ran=False)
+    for text in ("changed", "changed again"):
+        main.commit(MARKED, {"docs/guide.txt": f"{text}\n"})
+        assert main.check() == 1
+        output = capsys.readouterr().out
+        assert f"{skipped[:10]} {CLOCK}" in output
+        reason = f"GitHub lists no CI run for it ({skipped[:10]} contains {skip})"
+        assert f"Also checking the push that ended at {end[:10]}: {reason}" in output
+    # The run of a later push without the marker covers the change.
+    main.commit("Describe the core", TEXT)
+    main.push()
+    main.commit(MARKED, {"docs/guide.txt": "guide\n"})
+    assert main.check() == 0
+
+
+def test_push_without_a_run_can_change_documentation(main: Main) -> None:
+    """Its files keep to the same rules as those of a marked push."""
+    main.commit("Correct the guide [skip ci]", TEXT)
+    main.push(ran=False)
+    main.commit(MARKED, {"docs/guide.txt": "changed\n"})
+    assert main.check() == 0
+
+
+def test_push_that_started_no_run_without_a_reason(
+    main: Main, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A workflow made it with the repository's token, or CI was disabled."""
+    main.commit("Update the clock", RTL)
+    main.push(ran=False)
+    main.commit(MARKED, TEXT)
+    assert main.check() == 1
+    assert "(no commit message explains it)" in capsys.readouterr().out
+
+
+def test_list_of_runs_decides_and_not_the_messages(main: Main) -> None:
+    """GitHub does start a run for most pushes with an annotation inside them."""
+    main.commit("Add a clock [skip ci]", RTL)
+    main.commit("Describe the clock", TEXT)
     main.push()
     main.commit(MARKED, {"docs/guide.txt": "changed\n"})
     assert main.check() == 0
-    main.commit(f"Add a clock\n\n{skip}", RTL)
-    main.push()
-    main.commit(MARKED, {"docs/guide.txt": "changed again\n"})
-    assert main.check() == 1
 
 
 def test_push_that_github_does_not_list(
@@ -518,7 +564,7 @@ def test_push_that_github_does_not_list(
     main.pushes.clear()
     main.commit(MARKED, {"README.md": "# Changed again\n"})
     assert main.check() == 1
-    assert "no listed push" in capsys.readouterr().out
+    assert "lists no single push to main that ends at" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("before", ["0" * 40, "1" * 40, "", "topic"])
@@ -545,28 +591,76 @@ def test_history_that_starts_with_a_marked_push_fails(main: Main) -> None:
     assert main.check() == 1
 
 
+PUSHES = [
+    {"before": "b", "after": "c"},
+    {"before": "a", "after": "b"},
+    # Main went back to a commit, so two pushes ended there.
+    {"before": "d", "after": "a"},
+    {"before": "z", "after": "d"},
+    {"before": "y", "after": "a"},
+]
+
+
+def run_node(number: int, commit: str, event: str = "push") -> dict[str, Any]:
+    """Describe a run without jobs as GitHub lists it."""
+    suite = {
+        "commit": {"oid": commit, "message": "Add"},
+        "checkRuns": {"totalCount": 0, "nodes": []},
+    }
+    fields = {"databaseId": number, "runNumber": number, "event": event}
+    return {**fields, "checkSuite": suite}
+
+
+def fake_tool(
+    directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pushes: str,
+    runs: str,
+    status: int = 0,
+) -> None:
+    """Let gh print one answer for the pushes and another one for the runs."""
+    (directory / "pushes").write_text(pushes)
+    (directory / "runs").write_text(runs)
+    tool = directory / "gh"
+    tool.write_text(
+        f'#!/bin/sh\necho "$@" > {directory}/call\n'
+        f"[ $2 = graphql ] && cat {directory}/runs || cat {directory}/pushes\n"
+        f"exit {status}\n"
+    )
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{directory}:{os.environ['PATH']}")
+
+
+def listed_runs(*nodes: dict[str, Any]) -> str:
+    """Return GitHub's answer with a list of runs."""
+    return json.dumps({"data": {"resource": {"runs": {"nodes": list(nodes)}}}})
+
+
+def test_lists_of_pushes_and_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A commit with two pushes has no single start, so the check would fail."""
+    runs = listed_runs(run_node(3, "c"), run_node(2, "b", "workflow_dispatch"))
+    fake_tool(tmp_path, monkeypatch, json.dumps(PUSHES), runs)
+    assert guard.pushes(tmp_path) == {"c": "b", "b": "a", "d": "z"}
+    assert "/activity?ref=refs/heads/main" in (tmp_path / "call").read_text()
+    # A run that a person starts by hand does not test a push.
+    assert guard.started(tmp_path) == {"c"}
+
+
 @pytest.mark.parametrize(
     "answer,status",
-    [(None, 0), ("[]", 1), ("", 0), ("{}", 0), ('[{"after": "a"}]', 0), ("null", 0)],
+    [("[]", 1), ("", 0), ("{}", 0), ('[{"after": "a"}]', 0), ("null", 0)],
 )
-def test_list_of_pushes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str | None, status: int
+def test_wrong_answer_stops_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, status: int
 ) -> None:
-    """GitHub lists the newest push first. Any other answer stops the check."""
-    listed = [{"before": "b", "after": "c"}, {"before": "a", "after": "b"}]
-    text = json.dumps(listed) if answer is None else answer
-    (tmp_path / "answer").write_text(text)
-    tool = tmp_path / "gh"
-    tool.write_text(f'#!/bin/sh\necho "$@" > {tmp_path}/call\ncat {tmp_path}/answer\n')
-    tool.write_text(tool.read_text() + f"exit {status}\n")
-    tool.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-    if answer is None:
-        assert guard.pushes(tmp_path) == {"c": "b", "b": "a"}
-        assert "/activity?ref=refs/heads/main" in (tmp_path / "call").read_text()
-    else:
-        with pytest.raises(guard.GuardError):
-            guard.pushes(tmp_path)
+    """Neither list can be replaced by a guess."""
+    fake_tool(tmp_path, monkeypatch, answer, answer, status)
+    with pytest.raises(guard.GuardError):
+        guard.pushes(tmp_path)
+    with pytest.raises(guard.GuardError):
+        guard.started(tmp_path)
 
 
 def test_missing_tool_stops_the_check(
@@ -576,6 +670,33 @@ def test_missing_tool_stops_the_check(
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.raises(guard.GuardError):
         guard.pushes(tmp_path)
+    with pytest.raises(guard.GuardError):
+        guard.started(tmp_path)
+
+
+def test_check_asks_github_for_both_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without a run of an unmarked push in the list, no push is a boundary."""
+    monkeypatch.setattr(guard, "HOST_TESTS", frozenset())
+    main = Main(tmp_path / "checkout")
+    first = main.tip
+    main.commit("Add a clock", RTL)
+    main.push()
+    clock = main.tip
+    main.commit(MARKED, TEXT)
+    main.push()
+    pushes = json.dumps([{"before": b, "after": a} for a, b in main.pushes.items()])
+    arguments = ["--before", clock, "--head", main.tip, "--root", str(main.root)]
+    for nodes, status, text in (
+        ([run_node(1, first), run_node(2, clock)], 0, "No protected file changed"),
+        ([run_node(1, first), run_node(2, clock, "workflow_dispatch")], 1, CLOCK),
+        ([run_node(1, first)], 1, CLOCK),
+        ([run_node(9, "1" * 40)], 1, "is not a first-parent ancestor"),
+    ):
+        fake_tool(tmp_path, monkeypatch, pushes, listed_runs(*nodes))
+        assert guard.main(arguments) == status
+        assert text in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

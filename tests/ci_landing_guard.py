@@ -23,16 +23,19 @@ fixtures, build files or workflows. Every file is protected unless a rule
 below allows it.
 
 GitHub keeps one waiting run per group, so a marked push can replace a marked
-run that had not started. The check therefore starts at the last push that
-started a run without the marker. The commit before this push is the end of an
-earlier push. If that one is marked too, or skipped CI, GitHub's list of pushes
-tells where it began. A commit in the middle of a push says nothing, whatever
-its message.
+run that had not started. A push can also start no run at all, for example
+because of a [skip ci] in a commit message, because a workflow made it with
+the repository's own token, or because the workflow was disabled. The check
+therefore starts at the end of the last push without the marker for which
+GitHub lists a CI run. The messages do not decide this: GitHub's list does. A
+push that it does not list counts as unchecked, and GitHub's list of pushes
+tells where such a push began. If the lists do not reach far enough, the check
+fails. A listed run may be waiting, or an unmarked push may have replaced it.
 
 Every commit since then is checked by itself, on side branches too, so a
 change that a later commit takes back is found.
 
-Before a landing, run it on the branch:
+Before a landing, run it on the branch. It needs gh with access to GitHub:
 
     python3 tests/ci_landing_guard.py --before origin/main --head HEAD
 """
@@ -47,8 +50,9 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
-MARKER = "[no-rtl]"
-# GitHub starts no run for a push whose last commit has one of these.
+from ci_main_runs import COUNTING_JOB, MARKER, RunListError, workflow_runs
+
+# With one of these in a commit message, a push can start no run.
 SKIPPED = (
     "[skip ci]",
     "[ci skip]",
@@ -73,7 +77,7 @@ DOCUMENTATION_TYPES = {
     ".svg",
     ".txt",
 }
-# A new, a changed and a deleted regular file that is not executable.
+# An added, a changed and a deleted regular file that is not executable.
 PLAIN_MODES = {"000000", "100644"}
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
@@ -193,7 +197,11 @@ def git(root: Path, *arguments: str, allowed: tuple[int, ...] = (0,)) -> str:
 
 
 def pushes(root: Path) -> dict[str, str]:
-    """Return the commit before each recent push to main, by the pushed commit."""
+    """Return the commit before each recent push to main, by the pushed commit.
+
+    A commit that two pushes ended at has no single commit before it, so it is
+    left out.
+    """
     command = ["gh", "api", "repos/{owner}/{repo}/activity?ref=refs/heads/main"]
     command[-1] += "&per_page=100"
     try:
@@ -201,9 +209,28 @@ def pushes(root: Path) -> dict[str, str]:
         listed = json.loads(result.stdout) if result.returncode == 0 else None
         if not isinstance(listed, list):
             raise ValueError(result.stderr.strip() or "unexpected answer")
-        return {push["after"]: push["before"] for push in reversed(listed)}
+        ends = [push["after"] for push in listed]
+        return {p["after"]: p["before"] for p in listed if ends.count(p["after"]) == 1}
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise GuardError(f"GitHub does not list the pushes: {error}") from error
+
+
+def started(root: Path) -> set[str]:
+    """Return the pushed commits for which GitHub lists a run of the CI workflow."""
+    try:
+        runs = workflow_runs(COUNTING_JOB, root).values()
+    except RunListError as error:
+        raise GuardError(str(error)) from error
+    return {run.commit for run in runs if run.push}
+
+
+def unchecked(root: Path, before: str, after: str) -> str:
+    """Explain why a push that GitHub lists no run for may have started none."""
+    for line in git(root, "rev-list", f"{before}..{after}").splitlines():
+        message = git(root, "log", "-1", "--format=%B", line).lower()
+        if found := [text for text in SKIPPED if text in message]:
+            return f"{line[:10]} contains {found[0]}"
+    return "no commit message explains it"
 
 
 def last_checked(root: Path, before: str, head: str) -> str:
@@ -215,19 +242,25 @@ def last_checked(root: Path, before: str, head: str) -> str:
     """
     name = git(root, "rev-parse", "--verify", "--quiet", f"{before}^{{commit}}").strip()
     history = set(git(root, "rev-list", "--first-parent", head).split())
+    ran = started(root)
     starts: dict[str, str] | None = None
     while True:
         if name not in history:
             raise GuardError(f"{name} is not a first-parent ancestor of {head}")
-        message = git(root, "log", "-1", "--format=%B", name).lower()
-        if not any(text in message for text in (MARKER, *SKIPPED)):
+        marked = MARKER in git(root, "log", "-1", "--format=%B", name).lower()
+        if name in ran and not marked:
             return name
         if starts is None:
             starts = pushes(root)
         if name not in starts:
-            raise GuardError(f"no listed push to main ends at {name}")
+            raise GuardError(f"GitHub lists no single push to main that ends at {name}")
+        begin = starts[name]
+        reason = f"it is marked {MARKER}" if marked else "GitHub lists no CI run for it"
         history.discard(name)
-        name = starts[name]
+        if begin in history and not marked:
+            reason += f" ({unchecked(root, begin, name)})"
+        print(f"Also checking the push that ended at {name[:10]}: {reason}")
+        name = begin
 
 
 def host_code(source: str) -> bool:

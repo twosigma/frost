@@ -7666,17 +7666,22 @@ other file names them. A push without the marker adds a file to the list, or
 takes it off if another file starts to use it.
 
 The `check-no-rtl` job fails the run if the push changes anything else. It
-starts at the last push that began a run without the marker, because the runs of
-marked pushes may never have started. GitHub's list of pushes tells where each
-one began. Every commit since then counts, on merged branches too, even if a
-later commit takes its change back. Check a branch before it lands with
+starts at the last push without the marker for which GitHub lists a CI run.
+A marked run may never have started, and a push can start no run at all, for
+example because a commit message contains `[skip ci]`, because a workflow made
+the push with the repository's own token, or because CI was disabled. The
+messages do not decide this. The job passes over every push that GitHub's list
+of runs lacks, and GitHub's list of pushes tells where each of these began.
+Every commit since then counts, on merged branches too, even if a later commit
+takes its change back. The job fails if either list is missing, does not reach
+far enough or is ambiguous. A listed run can be one that waits or that a later
+unmarked push replaced. Check a branch before it lands with
 
 ```bash
 python3 tests/ci_landing_guard.py --before origin/main --head HEAD
 ```
 
-If the last push to `main` is marked, this needs the `gh` command to read the
-list of pushes.
+This needs the `gh` command with access to GitHub.
 
 The marker does not select jobs. A marked push has the same jobs as any other
 push, and each of them decides from its inputs what it reuses. The run is
