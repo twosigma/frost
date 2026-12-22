@@ -4107,9 +4107,9 @@ execute permission, and use the same RTL revision and model settings.
 The prebuilt check verifies the executable's SHA-256, model settings, Verilator
 version and working source tree against the build manifest. The tree SHA-256
 covers relative paths and file contents under `hw`, including uncommitted
-edits. It skips the native Makefile's generated `hw/sim/native/sim_build`
-directory. All RTL file lists, modules and included headers for this model
-are under `hw/rtl`. The manifest also lists individual hashes for the native
+edits. It skips Markdown and the native Makefile's generated
+`hw/sim/native/sim_build` directory. All RTL file lists, modules and
+included headers for this model are under `hw/rtl`. The manifest also lists individual hashes for the native
 Makefile, `main.cpp`, `coremark_report.h`, `frost_native.vlt`, the DPI glue in
 `hw/sim/sim_assertions.cpp`, and `hw/sim/fix_verilator_mtask_ids.py`. These
 supply the build recipe, C++ harness, CoreMark report parser, signal visibility,
