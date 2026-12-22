@@ -33,6 +33,10 @@
       {
         "seconds": 104,
         "source": "local-l2-set-hash"
+      },
+      {
+        "seconds": 60,
+        "source": "local-l1d-restored-proofs"
       }
     ]
   }

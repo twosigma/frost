@@ -1,0 +1,11 @@
+{
+  "local-l1d-restored-proofs": {
+    "url": "https://github.com/twosigma/frost/pull/1131",
+    "commit": "fd6cf1234016ef3916ca67129eca7b887dccb08c",
+    "description": "Successful pinned-container proofs at the restoration commit on 2026-12-21. Six completion summaries record SBY elapsed seconds. The three-worker link rerun records pytest call seconds for the one- and two-stage joint proofs. The solo three-stage joint proof records 3329 s from invocation to exit, including 3327 SBY seconds and a 3328.08 s pytest call. The one- and two-stage memory samples cover a shared container. Individual peak measurements for the restored tasks are pending.",
+    "sby_sha256": {
+      "coherence_l1d_home": "8f17374eba5ad769dc321f0fb5f3b6d322c745ef5bda0b925ac9ebdcda24b767",
+      "coherence_l1d_link": "ac5ccbaf0a59c6b25372933640fce6e96e344c4a3d2c85fbacc403a159d3407e"
+    }
+  }
+}

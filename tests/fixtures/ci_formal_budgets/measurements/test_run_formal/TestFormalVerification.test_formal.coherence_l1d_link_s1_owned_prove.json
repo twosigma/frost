@@ -3,6 +3,12 @@
     "seconds": 629,
     "source": "local-l1d-links",
     "memory_peak_bytes": 1654005760,
-    "memory_source": "ci-48579603996"
+    "memory_source": "ci-48579603996",
+    "observations": [
+      {
+        "seconds": 510,
+        "source": "local-l1d-restored-proofs"
+      }
+    ]
   }
 }

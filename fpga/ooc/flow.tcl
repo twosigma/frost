@@ -39,8 +39,9 @@ proc clock_spec {cfg} {
 proc validate_case_projection {fields approval} {
     if {[llength $fields] != 8} {error "settings length"}
     lassign $fields fmt h top split dual por div has_reset_hold
-    if {$fmt ne "2" || $h ni {1 2 3 4 5 6 7} || $div ni {1 2}} {error "case header"}
-    set tops {1 h1_fetch 2 h2_dispatch 3 h3_memory 4 h4_cache 5 h5_vector_memory 6 h6_vector_execute 7 h7_bus}
+    if {$fmt ne "2" || $h ni {1 2 3 4 5 6 7 8 9} || $div ni {1 2}} {error "case header"}
+    set tops {1 h1_fetch 2 h2_dispatch 3 h3_memory 4 h4_cache 5 h5_vector_memory 6 h6_vector_execute
+        7 h7_bus 8 h8_fetch_pc 9 h9_l1d}
     if {$top ne [dict get $tops $h]} {error "top"}
     foreach b [list $split $dual $por $has_reset_hold] {
         if {$b ni {0 1}} {error "non-binary setting"}
@@ -77,7 +78,8 @@ proc main {approval} {
     puts $f [version]
     close $f
     close [open STARTED {WRONLY CREAT EXCL}]
-    set_param general.maxThreads 2
+    set threads [expr {[dict exists $cfg threads] ? [dict get $cfg threads] : 2}]
+    set_param general.maxThreads $threads
     foreach script {timing_checks scan queries boundary gray levels reset bus fetch dispatch
                     memory cache vector_memory vrf execute partition audit} {
         uplevel #0 [list source $script.tcl]

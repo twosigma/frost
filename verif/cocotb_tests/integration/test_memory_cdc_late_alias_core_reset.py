@@ -89,26 +89,32 @@ async def _crossing(
     if reset == "queued":
         # Let the CPU's local release chain advance before the SoC clock
         # carries the request across. The paired reset still holds the CPU
-        # until the SoC runs again, and both resets clear before the pop.
+        # until the SoC runs again. The request reaches the slave before the
+        # core resets release, so hold the slave's local port busy until they
+        # do: the request is still queued at release.
         soc_clock.stop()
+        soc.bus_slave.local_busy_q.value = 1
         dut.i_rst.value = 1
-        await RisingEdge(dut.i_cpu_clk)
-        assert int(dut.cpu_rst.value) and not int(soc.soc_axi_rst.value)
-        await Timer(1, unit="ps")
-        assert int(master.stale_q.value) == 1 << 32
-        dut.i_rst.value = 0
-        for _ in range(3):
+        # The CPU reset is registered behind two synchronizer stages: it rises
+        # on the third CPU edge and the AXI master samples it on the fourth.
+        for edge in range(1, 5):
             await RisingEdge(dut.i_cpu_clk)
-        await Timer(1, unit="ps")
+            await Timer(1, unit="ps")
+            dut.i_rst.value = 0
+            assert int(dut.cpu_rst.value) == (edge >= 3), edge
+        assert not int(soc.soc_axi_rst.value)
+        assert int(master.stale_q.value) == 1 << 32
         assert int(dut.cpu_rst.value) and not int(soc.rst_core.value)
         assert not int(getattr(soc, f"mem_{channel}valid").value)
         soc_clock.start(start_high=False)
     accepted = False
     data_accepted = False
     launched = False
-    for edge in range(1, 17):
+    held = reset == "queued"
+    for edge in range(1, 33):
         await RisingEdge(dut.i_clk)
         assert not int(soc.soc_axi_rst.value)
+        core_resets = int(soc.rst_core.value), int(dut.cpu_rst.value)
         transfer = _address(soc, "mem_" + channel)
         stale = int(master.stale_q.value) >> 32 & 1
         dut._log.info(
@@ -127,11 +133,12 @@ async def _crossing(
         )
         if transfer is not None:
             assert not accepted and transfer == (32, ALIAS)
-            assert not int(dut.cpu_rst.value) and not int(soc.rst_core.value)
+            # A queued request crosses into the slave with both resets held.
+            assert core_resets == ((1, 1) if reset == "queued" else (0, 0))
             assert stale == (reset == "queued")
             accepted = True
         if write and int(soc.mem_wvalid.value) and int(soc.mem_wready.value):
-            assert not data_accepted and not int(soc.rst_core.value)
+            assert not data_accepted and core_resets[0] == (reset == "queued")
             assert (
                 int(soc.mem_wstrb.value) == 1
                 and int(soc.mem_wdata.value) & 0xFF == STORED
@@ -163,9 +170,15 @@ async def _crossing(
                         return
                 raise AssertionError("Reset did not abort the active alias")
             return
-        if edge == 1 and reset == "queued":
+        if held and core_resets == (0, 0):
+            assert accepted and not launched
+            soc.bus_slave.local_busy_q.value = 0
+            held = False
+        if reset == "queued" and edge <= 3:
             await Timer(1, unit="ps")
-            assert int(soc.rst_core.value) and int(dut.cpu_rst.value)
+            # The SoC reset rises on the third SoC edge after the restart.
+            assert int(soc.rst_core.value) == (edge == 3), edge
+            assert int(dut.cpu_rst.value)
     raise AssertionError("Old alias did not reach state 6")
 
 

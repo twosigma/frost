@@ -1265,6 +1265,95 @@ async def pbmt_alias_control_entry(dut: Any) -> None:
             )
 
 
+class AliasWindowStoreError(AssertionError):
+    """A store through a leaf that names the DDR alias window reached DDR."""
+
+
+@cocotb.test(expect_error=AliasWindowStoreError)
+async def pbmt_alias_window_leaf_store_faults(dut: Any) -> None:
+    """Expect a failure while an NC leaf may name the DDR alias window itself.
+
+    PPN 0xC0000 is in the window, not in the physical map, so an S-mode store
+    through {NC, RW, PPN 0xC0000} must take a store access fault (cause 7, mtval
+    the VA) and leave DDR alone. Today it retires and issues a Device write to
+    0xC0000000. cpu_top has no alias decode: the SoC sends a transfer in the
+    window to DDR with bit 30 cleared, and the bench applies that here. Either
+    outcome has to account for every write of the run.
+    """
+    root, level1 = 0x80002000, 0x80003000
+    ddr, alias, va = 0x80000000, 0xC0000000, 0x200000
+    old, new = 0x1122334455667788, 0x0123456789ABCDEF
+    s = System(dut)
+
+    def word(address: int, value: int) -> None:
+        s.memory.update(enumerate(value.to_bytes(8, "little"), address))
+
+    word(root, ((level1 >> 12) << 10) | 1)
+    word(root + 8, ((0x40000000 >> 12) << 10) | 0xC7)
+    word(level1, 0xCF)  # Ordinary executable low memory for S-mode code.
+    word(level1 + 8, ((alias >> 12) << 10) | 0xC7 | (1 << 61))  # NC, RW
+    word(ddr, old)
+    boot = literal(2, 1 << 62) + [csr(0, 2, 0x30A)]  # menvcfg.PBMTE
+    boot += literal(2, (8 << 60) | (root >> 12))
+    boot += [csr(0, 2, 0x180), 0x12000073]  # satp, sfence.vma
+    boot += literal(2, 1 << 11) + [csr(0, 2, 0x300)]  # mstatus.MPP = S
+    boot += literal(2, 0x1200) + [csr(0, 2, 0x341), 0x30200073]  # mepc, mret
+    trap_program(s, boot)
+    body = literal(4, va) + literal(3, new)
+    store_pc = 0x1200 + 4 * len(body)
+    # sd, fence iorw,iorw, then report that the store retired.
+    body += [store(3, 4, 0, 3), 0x0FF0000F, store(3, 1, 0x28, 3), 0x0000006F]
+    s.program(body, 0x1200)
+    await s.reset()
+    for _ in range(20000):
+        await s.step()
+        if any(a in (0x40000020, 0x40000028) for _, a, _ in s.effects):
+            break
+    else:
+        raise AssertionError(f"No store result: {s.transactions[-12:]} {s.effects}")
+    for _ in range(500):  # Give any further write time to appear.
+        await s.step()
+
+    # Every write of the run at any address, in order and with repeats.
+    writes = [
+        (address, size, cache)
+        for _, kind, address, size, cache, _ in s.transactions
+        if kind == "write"
+    ]
+    stored = [(address, value) for _, address, value in s.effects]
+    window_reads = [
+        address
+        for _, kind, address, *_ in s.transactions
+        if kind == "read" and alias <= address < alias + (1 << 30)
+    ]
+
+    def ddr_word() -> int:
+        return int.from_bytes(bytes(s.memory[ddr + i] for i in range(8)), "little")
+
+    dut._log.info(
+        "alias-window store: writes=%s data=%s window reads=%s DDR[%#x]=%#x",
+        [(hex(a), size, cache) for a, size, cache in writes],
+        [(hex(a), hex(v)) for a, v in stored],
+        window_reads,
+        ddr,
+        ddr_word(),
+    )
+    # Checked before the bench routes anything, so a direct write is not hidden.
+    assert ddr_word() == old, hex(ddr_word())
+    assert not window_reads, window_reads
+    if any(address == 0x40000028 for address, _ in stored):
+        # No trap: one doubleword Device write to the window, then the marker
+        # that says the store retired, and nothing else.
+        assert stored == [(alias, new), (0x40000028, new)], stored
+        assert writes == [(alias, 3, 0), (0x40000028, 3, 0)], writes
+        word(ddr, stored[0][1])  # The SoC's alias routing.
+        raise AliasWindowStoreError(f"DDR[{ddr:#x}] {old:#x} -> {ddr_word():#x}")
+    # The trap handler reports cause, PC and VA, and nothing else is written.
+    reports = [0x40000010, 0x40000018, 0x40000020]
+    assert stored == list(zip(reports, (7, store_pc, va))), stored
+    assert writes == [(address, 3, 0) for address in reports], writes
+
+
 async def _amo_mp_dma(
     dut: Any,
     size: int,

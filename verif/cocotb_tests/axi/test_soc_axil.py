@@ -215,13 +215,16 @@ class Bench:
     async def pulse_reset(self, delay: int, wait_for_register: bool) -> None:
         """Reset the register path at a selected SoC clock edge."""
         if wait_for_register:
+            # The split-clock reset reaches rst_core three edges after i_rst.
+            # Count from the staged request, one state before AXI4-Lite, so
+            # that the shortest delays cancel the access.
             for _ in range(100):
                 await FallingEdge(self.dut.i_clk)
-                if int(self.dut.local_state_q.value) == 5:
+                if int(self.dut.local_state_q.value) == 4:
                     break
             else:
-                raise AssertionError("Register request did not reach AXI4-Lite")
-        for _ in range(delay + 1):
+                raise AssertionError("Register request did not reach the local port")
+        for _ in range(delay if wait_for_register else delay + 1):
             await FallingEdge(self.dut.i_clk)
         self.dut.i_rst.value = 1
         for _ in range(4):
@@ -1057,7 +1060,8 @@ async def _run_debug_gap_bresp_case(
     div4_task = cocotb.start_soon(drive_div4())
     for _ in range(20):
         await b.step(power_on_rst=1, rst=1, ddr_axi_rst=1)
-    for _ in range(20):
+    # Allow the five-stage reset pairs and their handshakes to release.
+    for _ in range(b.soc_steps(40)):
         await b.step(power_on_rst=0, rst=0, ddr_axi_rst=0)
 
     assert not int(dut.i_instr_mem_en.value)
@@ -1097,6 +1101,11 @@ async def _run_debug_gap_bresp_case(
             assert not int(dut.mirror_hold_valid_q.value)
             assert not int(dut.slice_imem_we.value) and not int(dut.slice_dmem_we.value)
             state_post = int(dut.local_state_q.value)
+
+            # With a split clock, debug_soc_rst follows i_rst by two edges.
+            # Start one state early so that it overlaps the response.
+            if apply_reset and b.cpu_period and state_post == 4:
+                dut.i_rst.value = 1
 
             if fire_pre:
                 assert state_pre == 4 and addr_pre == 0x40031000 and write_pre

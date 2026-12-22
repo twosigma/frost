@@ -282,7 +282,8 @@ proc oq::verify {h split clocks keys width misses beat trap} {
         releases $split
         route reset.nextUse reset.soc reset.cpu reset.axi reset.debugUse reset.firstPacket
         if {[dict get $::cfg has_reset_hold] && $split} {
-            route reset.holdObserve reset.holdInversion reset.holdClear reset.holdAck
+            route reset.holdObserve reset.holdReqSync reset.holdAck reset.fabricHoldObserve \
+                reset.fabricHoldReqSync reset.fabricHoldAck
         }
         if {[dict get $::cfg por]} {route reset.powerAssertion reset.powerRelease}
     }
