@@ -1619,9 +1619,12 @@ Unit Tests F runs `coherent_zero_c0` and `coherent_zero_c0_link1` with
 Delayed AXI read responses for two independent DMA reads and one side load
 place a DMA completion on the same edge that the home arbiter stalls GetMZero
 C0, next to a control run that completes GetMZero C0 first with a single
-arbiter selection cycle. Both runs check the exact C transfer order, zero
-release, dirty upper-sector writeback and reload, DMA read payloads, and zero
-data returned to the hart.
+arbiter selection cycle. The contention run checks the exact C transfer order.
+The control run checks that C0 comes first and each DMA read completes once,
+in either order: the reads name different lines, and the L1D's page filter can
+answer the second snapshot early. Both runs check zero release, dirty
+upper-sector writeback and reload, DMA read payloads, and zero data returned to
+the hart.
 
 `fence_pair_drain` and `fence_i_pair_drain` replay both schedules on
 `cpu_top`. They check the fence PC at the ROB head while the upper sector
