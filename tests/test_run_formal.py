@@ -113,6 +113,19 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_return", "consumer_prove"): 180,
     ("coherence_l1d_return", "cover"): 600,
     ("coherence_l1d_return", "cover_serial"): 600,
+    ("array_held_hit", "bram_cover"): 600,
+    ("array_held_hit", "bram31_cover"): 600,
+    ("array_held_hit", "uram_cover"): 600,
+    ("array_held_hit", "hit_port_cover"): 600,
+    ("bridge_requests", "reuse_cover"): 180,
+    ("bridge_requests", "dma_write_cover"): 180,
+    ("fp_store_gather", "gather_cover"): 600,
+    ("vmu_forwarding", "byte_cover"): 600,
+    ("vmu_forwarding", "wide_byte_cover"): 600,
+    ("vmu_forwarding", "denied_cover"): 600,
+    ("vmu_forwarding", "error_wait_cover"): 600,
+    ("vmu_forwarding", "overwrite_program_cover"): 600,
+    ("vmu_forwarding", "overwrite_program_bmc"): 600,
     ("sdp_dist_ram", "prove"): 60,
     ("sdp_dist_ram", "cover"): 60,
     ("sdp_dist_ram", "ram_min_prove"): 60,
@@ -1398,6 +1411,33 @@ FORMAL_TARGETS = [
         "coherence_l1d_return.sby",
         "L1D read returns with arbitrary reset payloads and qualified router and load queue uses",
         tasks=("prove", "prove_serial", "cover", "cover_serial", "consumer_prove"),
+    ),
+    FormalTarget(
+        "array_held_hit.sby",
+        "Held partial-write hits in the one-way array data comparison lanes",
+        tasks=("bram_cover", "bram31_cover", "uram_cover", "hit_port_cover"),
+    ),
+    FormalTarget(
+        "bridge_requests.sby",
+        "Early grant identity reuse and DMA writes under the bridge input contract",
+        tasks=("reuse_cover", "dma_write_cover"),
+    ),
+    FormalTarget(
+        "fp_store_gather.sby",
+        "A promoted vector store gathers during an FP write",
+        tasks=("gather_cover",),
+    ),
+    FormalTarget(
+        "vmu_forwarding.sby",
+        "Changed store bytes, read grants, response errors and the aligned overwrite program",
+        tasks=(
+            "byte_cover",
+            "wide_byte_cover",
+            "denied_cover",
+            "error_wait_cover",
+            "overwrite_program_cover",
+            "overwrite_program_bmc",
+        ),
     ),
     FormalTarget(
         "coherence_l1d_local_overlap.sby",
@@ -9022,6 +9062,7 @@ SBY_TASKS = [
     ("gather_cover", "A promoted store gathers a register beside an FP write."),
     ("nolane_cover", "A data comparison in the metadata-only configuration."),
     ("bram_cover", "Held hit after a masked block RAM write."),
+    ("bram31_cover", "Held hit comparing byte 31 after a masked block RAM write."),
     ("uram_cover", "Held hit after a masked UltraRAM write."),
     ("hit_port_cover", "Held hit after a masked write with the extra hit port."),
     ("backing_bmc", "Backing redirect with a free slot-one source slice."),
@@ -12256,6 +12297,106 @@ def test_local_safety_companions() -> None:
             assert witness.options["vcd_sim"] == "on"
 
 
+def test_in_contract_diagnostic_models() -> None:
+    """Keep the CI cases on their diagnostic models and premise probes local."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    diagnostics = directory / "diagnostics"
+    local = {t.name: t.tasks for t in LOCAL_FORMAL_TARGETS}
+    local_only = {
+        "array_lane": {"nolane_cover"},
+        "bridge_address": {"bmc"},
+        "fp_owners": {"owner_cover", "fixed_inputs_cover"},
+        "lq_identity": {"bmc"},
+        "pd_operands": {"backing_bmc", "pd_source_bmc"},
+        "vmu_data": {"overwrite_cover", "overwrite_long_cover", "route_long_bmc"},
+    }
+    for name, probes in local_only.items():
+        assert probes <= set(local[name])
+
+    for target, diagnostic in (
+        ("bridge_requests", "bridge_address"),
+        ("fp_store_gather", "fp_owners"),
+        ("vmu_forwarding", "vmu_data"),
+    ):
+        ci = sby_config.source(directory / f"{target}.sby")
+        original = sby_config.source(diagnostics / f"{diagnostic}.sby")
+        assert not local_only[diagnostic].intersection(ci.tasks)
+        for task in ci.tasks:
+            cfg = ci.task(task)
+            reference = original.task(task)
+            assert cfg.options == reference.options
+            assert cfg.engines == reference.engines
+            assert {k: (directory / v).resolve() for k, v in cfg.files.items()} == {
+                k: (diagnostics / v).resolve() for k, v in reference.files.items()
+            }
+            commands = cfg.commands(directory)
+            assert commands == reference.commands(diagnostics)
+            assert all(
+                cmd[:3] == ["chformal", "-cover", "-remove"]
+                for cmd in commands
+                if cmd[0] == "chformal"
+            )
+
+
+def test_vector_witness_inputs() -> None:
+    """Only passive observers may differ from the BMC through model preparation."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    observers = {
+        "-DVEC_FP_OWNER_WITNESS",
+        "-DVEC_VMU_DATA_WITNESS",
+        "-DVEC_VMU_OVERWRITE_WITNESS",
+        "-DVEC_VMU_LONG_WITNESS",
+    }
+    for target, task, companion, bmc in (
+        ("fp_store_gather", "gather_cover", "vec_fp_mem_overlap", "queue_bmc"),
+        ("vmu_forwarding", "byte_cover", "vec_vmu_ctx", "route_bmc"),
+        ("vmu_forwarding", "wide_byte_cover", "vec_vmu_ctx", "route_v512_bmc"),
+        ("vmu_forwarding", "denied_cover", "vec_vmu_ctx", "ctx_grant_bmc"),
+        ("vmu_forwarding", "error_wait_cover", "vec_vmu_ctx", "err_bmc"),
+        (
+            "vmu_forwarding",
+            "overwrite_program_cover",
+            "vmu_forwarding",
+            "overwrite_program_bmc",
+        ),
+    ):
+        witness = sby_config.source(directory / f"{target}.sby").task(task)
+        safety = sby_config.source(directory / f"{companion}.sby").task(bmc)
+        assert witness.files == safety.files
+        assert witness.options["depth"] == safety.options["depth"]
+        commands = witness.commands(directory)
+        commands[0] = [word for word in commands[0] if word not in observers]
+        end = next(i for i, cmd in enumerate(commands) if cmd[0] == "prep") + 1
+        assert commands[:end] == safety.commands(directory)[:end], task
+
+
+def test_held_hit_data_lanes() -> None:
+    """Match each held hit to the fixed lane and port choices of its data BMC."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    array = sby_config.source(directory / "coherence_array_equiv.sby")
+    held = sby_config.source(directory / "array_held_hit.sby")
+    for task, bmc in (
+        ("bram_cover", "coh_array_equiv_data0_bmc"),
+        ("bram31_cover", "coh_array_equiv_data31_bmc"),
+        ("uram_cover", "coh_array_equiv_uram_data5_bmc"),
+        ("hit_port_cover", "coh_array_equiv_port_data0_bmc"),
+    ):
+        witness, safety = held.task(task), array.task(bmc)
+        assert witness.files == safety.files
+        assert witness.options["depth"] == safety.options["depth"]
+        assert "skip" not in witness.options
+        commands = witness.commands(directory)
+        assert [c for c in commands if c[0] == "chparam"] == [
+            c for c in safety.commands(directory) if c[0] == "chparam"
+        ]
+        assert all("COHERENCE_ARRAY_SYMBOLIC_LANE" not in " ".join(c) for c in commands)
+        assert all(
+            cmd[:3] == ["chformal", "-cover", "-remove"]
+            for cmd in commands
+            if cmd[0] == "chformal"
+        )
+
+
 def test_dma_hold_diagnostic() -> None:
     """Only the goal, query window and replay lowering differ from the free model."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
@@ -13351,6 +13492,19 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "fv118_fv118_cover",
         "nic_dma_equal_equal_cover",
         "vec_vmt_wrap_vmt_bmc",
+        "array_held_hit_bram_cover",
+        "array_held_hit_bram31_cover",
+        "array_held_hit_uram_cover",
+        "array_held_hit_hit_port_cover",
+        "bridge_requests_reuse_cover",
+        "bridge_requests_dma_write_cover",
+        "fp_store_gather_gather_cover",
+        "vmu_forwarding_byte_cover",
+        "vmu_forwarding_wide_byte_cover",
+        "vmu_forwarding_denied_cover",
+        "vmu_forwarding_error_wait_cover",
+        "vmu_forwarding_overwrite_program_cover",
+        "vmu_forwarding_overwrite_program_bmc",
     ):
         assert (
             f"tests/test_run_formal.py::TestFormalVerification::test_formal[{case}]"

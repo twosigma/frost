@@ -1,0 +1,5 @@
+{
+  "local-in-contract-witnesses": {
+    "description": "One successful pytest node per fresh frost container (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78) on 2026-12-21, without result reuse. Wall seconds include collection, SBY and artifact validation. The nested SBY duration excludes pytest setup. Peak bytes come from the container cgroup memory.peak after pytest exits."
+  }
+}
