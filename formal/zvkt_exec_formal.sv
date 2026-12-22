@@ -525,6 +525,38 @@ VLEN/64
         end
       end
     end
+    // One unit owns each launched slot, from its own input (age 0) to the write
+    // port (age 5), where the asserts above check it. The induction window is
+    // shorter than that, so relate the units to the slots at ages 0 to 4 too.
+    for (genvar c = 0; c < 2; c++) begin : gen_slot_owner
+      wire [4:0] aes = {
+        gen_copy[c].gen_crypto.dut.av,
+        gen_copy[c].gen_crypto.dut.u_aes.s2_valid,
+        gen_copy[c].gen_crypto.dut.u_aes.s1_valid,
+        gen_copy[c].gen_crypto.dut.u_aes.s0_valid,
+        gen_copy[c].gen_crypto.dut.u_aes.i_valid
+      };
+      wire [4:0] sha = {
+        gen_copy[c].gen_crypto.dut.u_sha.s3_valid,
+        gen_copy[c].gen_crypto.dut.u_sha.s2_valid,
+        gen_copy[c].gen_crypto.dut.u_sha.s1_valid,
+        gen_copy[c].gen_crypto.dut.u_sha.s0_valid,
+        gen_copy[c].gen_crypto.dut.u_sha.i_valid
+      };
+      wire [4:0] ghash = {
+        gen_copy[c].gen_crypto.dut.u_ghash.g_valid_q, gen_copy[c].gen_crypto.dut.u_ghash.i_valid
+      };
+      wire [4:0] carry = {
+        gen_copy[c].gen_crypto.dut.u_ghash.c_valid_q, gen_copy[c].gen_crypto.dut.u_ghash.i_carry
+      };
+      always_ff @(posedge i_clk) begin
+        if (started && !rst) begin
+          for (int age = 0; age < 5; age++)
+            assert ($onehot0({aes[age], sha[age], ghash[age], carry[age]}));
+          assert ((aes | sha | ghash | carry) == gen_copy[c].gen_crypto.dut.valid_q[4:0]);
+        end
+      end
+    end
   end
   if (KIND == 2) begin : gen_relation_2
     always_ff @(posedge i_clk) begin
