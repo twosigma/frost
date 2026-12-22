@@ -12,7 +12,13 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Walk the TAP graph and score serial scans through its external pins."""
+"""Walk the TAP graph and score serial scans through its external pins.
+
+The TAP has no TDO output enable. Outside Shift-IR, TDO follows the selected
+data register in every state, and the bench checks it on every falling edge.
+IEEE 1149.1 requires high impedance outside Shift-IR and Shift-DR; that is
+left to the pad, or to the FPGA's own TAP.
+"""
 
 from itertools import product
 from typing import Any
@@ -46,7 +52,7 @@ def _bits(value: int, width: int) -> list[int]:
 
 @cocotb.test(timeout_time=100, timeout_unit="us")
 async def tap_scans(dut: Any) -> None:
-    """Exercise both exits of every state and both edges of every scan bit."""
+    """Exercise both exits of every state and check TDO around every edge."""
     dut.i_tck.value = 0
     dut.i_trst_n.value = 0
     dut.i_tms.value = dut.i_tdi.value = 0
@@ -56,7 +62,11 @@ async def tap_scans(dut: Any) -> None:
     state = "reset"
     ir = 1
     ir_bits: list[int] = []
+    # The IDCODE and bypass registers are unknown until the first Capture-DR.
+    idcode_dr: list[int] = []
+    bypass_dr: list[int] = []
     arcs = set()
+    launch_states: set[str] = set()
     updates = 0
 
     def check() -> None:
@@ -78,7 +88,7 @@ async def tap_scans(dut: Any) -> None:
         ), (state, ir)
 
     async def edge(tms: int, tdi: int = 0, reply: int = 0) -> int:
-        nonlocal state, ir, ir_bits, updates
+        nonlocal state, ir, ir_bits, idcode_dr, bypass_dr, updates
         arcs.add((state, tms))
         dut.i_tms.value = tms
         dut.i_tdi.value = tdi
@@ -95,6 +105,10 @@ async def tap_scans(dut: Any) -> None:
             ir_bits = _bits(1, 5)
         elif state == "shift_ir":
             ir_bits = ir_bits[1:] + [tdi]
+        elif state == "capture_dr":
+            idcode_dr, bypass_dr = idcode, [0]
+        elif state == "shift_dr":
+            idcode_dr, bypass_dr = idcode_dr[1:] + [tdi], [tdi]
         dut.i_tck.value = 1
         state = NEXT[state][tms]
         await Timer(2, unit="ns")
@@ -104,6 +118,13 @@ async def tap_scans(dut: Any) -> None:
         dut.i_tdo_dtmcs.value = 1 - reply
         await Timer(1, unit="ns")
         assert int(dut.o_tdo.value) == old
+        # The falling edge launches TDO before a new instruction takes effect.
+        if state == "shift_ir":
+            launch = ir_bits[:1]
+        elif ir in (16, 17):
+            launch = [reply if ir == 17 else 1 - reply]
+        else:
+            launch = (idcode_dr if ir == 1 else bypass_dr)[:1]
         dut.i_tck.value = 0
         if state == "update_ir":
             ir = sum(b << n for n, b in enumerate(ir_bits))
@@ -111,13 +132,18 @@ async def tap_scans(dut: Any) -> None:
             ir = 1
         await Timer(2, unit="ns")
         check()
-        return int(dut.o_tdo.value)
+        out = int(dut.o_tdo.value)
+        if launch:
+            launch_states.add(state)
+            assert [out] == launch, (state, ir, out)
+        return out
 
     async def walk(tms: str) -> None:
         for level in tms:
             await edge(int(level))
 
     response = _bits(0x9AC56D41, 32)
+    idcode = _bits(0x1F057093, 32)
 
     async def scan(instruction: bool, sent: list[int], expected: list[int]) -> None:
         before = updates
@@ -158,7 +184,6 @@ async def tap_scans(dut: Any) -> None:
 
     await edge(0)
     pattern = _bits(0xA5C39E61, 32)
-    idcode = _bits(0x1F057093, 32)
     await scan(False, pattern, idcode)
     for opcode in range(32):
         sent = [1, 0, 1] + _bits(opcode, 5)
@@ -175,3 +200,4 @@ async def tap_scans(dut: Any) -> None:
     # reset selection to distinguish IDCODE from an unselected bypass.
     await walk("100111110")
     await scan(False, pattern, idcode)
+    assert launch_states == set(NEXT)

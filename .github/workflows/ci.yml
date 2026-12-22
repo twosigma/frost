@@ -1172,7 +1172,8 @@ jobs:
   # TestRIG: QuickCheckVEngine runs instruction sequences on the Sail RISC-V
   # model and on the simulated SoC and compares every retired instruction
   # (tests/test_testrig.py). The first shard replays saved counterexamples,
-  # scalar cryptography sequences, deterministic counter controls, and WFI traces.
+  # scalar cryptography sequences, deterministic counter controls, directed page
+  # transitions with their negative controls, and WFI traces.
   # Every shard then draws its own random sequences, 100 per template, from the
   # engine's templates, and its own random A-extension (verif/testrig/atomics.py),
   # Sv39 MMU (verif/testrig/mmu.py), CMO/Sstvala (verif/testrig/cmo.py), scalar
@@ -1236,6 +1237,8 @@ jobs:
             python3 tests/ci_parallel.py commands --workers 3 -- \
             "python3 tests/test_testrig.py --trace-dir verif/testrig/traces --continue-on-fail --log-dir tests/testrig_logs/traces --save-dir tests/testrig_failures/traces" \
             "python3 tests/test_testrig.py --misaligned --continue-on-fail --log-dir tests/testrig_logs/misaligned --save-dir tests/testrig_failures/misaligned" \
+            "python3 tests/test_testrig.py --page-transitions --log-dir tests/testrig_logs/page-transitions --save-dir tests/testrig_failures/page-transitions" \
+            "python3 tests/test_testrig.py --page-transition-controls --log-dir tests/testrig_logs/page-transition-controls --save-dir tests/testrig_failures/page-transition-controls" \
             "python3 tests/test_testrig.py --crypto 50 --continue-on-fail --log-dir tests/testrig_logs/crypto --save-dir tests/testrig_failures/crypto" \
             "python3 tests/test_testrig.py --svinval 50 --continue-on-fail --log-dir tests/testrig_logs/svinval --save-dir tests/testrig_failures/svinval" \
             "python3 tests/test_testrig.py --sscofpmf --log-dir tests/testrig_logs/sscofpmf --save-dir tests/testrig_failures/sscofpmf"
@@ -1276,6 +1279,11 @@ jobs:
           suites=(tests atomics mmu cmo fp-ext zcb)
           if [ "${{ matrix.shard }}" = 1 ]; then
             suites+=(traces misaligned crypto svinval sscofpmf wfi-run)
+            suites+=(page-transitions page-transition-controls)
+            # Written only after every reply check and control has passed.
+            for suite in page-transitions page-transition-controls; do
+              test -s "tests/testrig_logs/$suite/page_transitions.json"
+            done
           fi
           for suite in "${suites[@]}"; do
             for file in engine.log frost.log frost.xml sail.log; do
