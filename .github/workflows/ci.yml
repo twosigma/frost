@@ -149,6 +149,10 @@ jobs:
       (!inputs.toggle_coverage && !inputs.integer_corners &&
       inputs.campaign != 'complete' && inputs.slice == '') }}
     runs-on: ubuntu-26.04
+    # The count of main runs is compared with the list of runs.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       full: ${{ steps.select.outputs.full }}
       main_run: ${{ steps.count.outputs.main_run }}
@@ -208,23 +212,65 @@ jobs:
         if: github.event_name == 'push'
         env:
           RERUN: ${{ steps.restore-count.outputs.cache-hit }}
+          GH_TOKEN: ${{ github.token }}
+          # Prints every counted run that left no count after the one with the
+          # given number. A run whose gate has not ended can save its count
+          # yet. A run that waits, or was replaced while it waited, has no
+          # jobs.
+          UNCOUNTED: |
+            import json, os, subprocess, sys
+
+            def api(path):
+                path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/{path}"
+                command = ["gh", "api", f"{path}per_page=100"]
+                answer = subprocess.run(command, check=True, stdout=subprocess.PIPE)
+                return json.loads(answer.stdout)
+
+            saved, this = int(sys.argv[1]), int(os.environ["GITHUB_RUN_NUMBER"])
+            runs = api("workflows/ci.yml/runs?branch=main&event=push&")["workflow_runs"]
+            if len(runs) == 100 and all(run["run_number"] > saved for run in runs):
+                print("more than 100 runs")
+            for run in runs:
+                marked = "[no-rtl]" in run["head_commit"]["message"].lower()
+                if saved < run["run_number"] < this and not marked:
+                    found = api(f"runs/{run['id']}/jobs?")
+                    counting = any(
+                        job["name"] == "Select jobs" and job["status"] != "completed"
+                        for job in found["jobs"]
+                    )
+                    if found["total_count"] and not counting:
+                        print("run", run["id"])
         run: |
-          # The file holds the count and its lifetime: the run that started
-          # the count, which changes when a lost count starts again.
-          read -r previous lifetime 2>/dev/null < .ci-main-runs/count || true
-          case "$previous:$lifetime" in
-            :* | *: | *[!0-9]*:* | *:*[!0-9]*) previous="" count=0 lifetime=$GITHUB_RUN_ID ;;
-            *) if [ "$RERUN" = true ]; then count=$previous; else count=$((previous + 1)); fi ;;
-          esac
+          # The file holds the count, its lifetime and the number of the run
+          # that saved it. The lifetime is the run that started the count,
+          # which changes when a lost count starts again.
+          read -r previous lifetime number 2>/dev/null < .ci-main-runs/count || true
+          for value in "$previous" "$lifetime" "$number"; do
+            case "$value" in "" | *[!0-9]*) previous="" ;; esac
+          done
+          if [ -n "$previous" ] && [ "$RERUN" != true ]; then
+            # An older count returns if a run could not save its own.
+            uncounted=$(python3 -c "$UNCOUNTED" "$number")
+            if [ -n "$uncounted" ]; then
+              echo "The count is not the newest: $uncounted"
+              previous=""
+            fi
+          fi
           if [ "$FROST_REUSE_NO_RTL" = true ]; then
             if [ -z "$previous" ]; then
               echo "There is no count to read, so this run reuses nothing"
               exit 0
             fi
             count=$previous
+          elif [ -z "$previous" ]; then
+            count=0 lifetime=$GITHUB_RUN_ID
+          elif [ "$RERUN" = true ]; then
+            count=$previous
+          else
+            count=$((previous + 1))
           fi
           mkdir -p .ci-main-runs
-          echo "$count $lifetime" > .ci-main-runs/count
+          echo "$count $lifetime $GITHUB_RUN_NUMBER" > .ci-main-runs/count
           echo "main_run=$count" >> "$GITHUB_OUTPUT"
           echo "main_lifetime=$lifetime" >> "$GITHUB_OUTPUT"
           echo "Main run $count of the count started by run $lifetime"
@@ -233,6 +279,7 @@ jobs:
         continue-on-error: true
         if: >-
           ${{ github.event_name == 'push' && env.FROST_REUSE_NO_RTL != 'true' &&
+          steps.count.outcome == 'success' &&
           steps.restore-count.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6.1.0
         with:
@@ -388,7 +435,8 @@ jobs:
           PA_WIDTH_SWEEP: ${{ github.event_name == 'workflow_dispatch' && inputs.pa_width_sweep && needs.gate.outputs.full == 'true' }}
           EVENT: ${{ github.event_name }}
           VECTORS: ${{ steps.rvv.outputs.matrix }}
-          # On a push, also compute the keys of the jobs that can reuse a pass.
+          # On a push or pull request, also list the files that each simulation
+          # job sees. Only a counted push reuses passes.
           REUSE: ${{ github.event_name == 'push' && needs.gate.outputs.reuse == 'true' }}
           TOOLS_ID: ${{ steps.identity.outputs.tools_id }}
           MAIN_RUN: ${{ needs.gate.outputs.main_run }}
@@ -444,6 +492,11 @@ jobs:
       matrix: ${{ fromJSON(needs.build-docker.outputs.sim_matrix) }}
     steps:
       - uses: actions/checkout@v7.0.1
+      # The keys of the simulation jobs hold these files.
+      - name: Keep only the files that the simulator builds see
+        env:
+          PLAN: ${{ needs.build-docker.outputs.sim_keys }}
+        run: python3 tests/ci_sim_reuse.py prune --plan "$PLAN"
       - name: Download Docker image
         timeout-minutes: 12
         env:
@@ -711,7 +764,6 @@ jobs:
         with:
           key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
-          evidence: ${{ contains(matrix.shard.coverage, matrix.mem_config) && 'coverage-job' || '' }}
 
   # Regular CI runs the boundary rows. Manual sweeps add three program
   # shards and one local DMA engine build per intermediate capacity.
@@ -821,7 +873,6 @@ jobs:
         with:
           key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
-          evidence: tests/results/pa.json ${{ contains(matrix.shard.coverage, matrix.capacity_gib) && 'coverage-job' || '' }}
 
   # Standalone Ethernet uses the shared image but has no CPU/software dependencies.
   test-net10g:
@@ -1042,7 +1093,6 @@ jobs:
         with:
           key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
-          evidence: architecture.jsonl ${{ matrix.coverage == 1 && 'coverage-job' || '' }}
 
   # riscv-tests: p runs physically without a kernel; v runs user suites on DDR
   # under env_v's Sv39 supervisor, with delegated page faults and Svade A/D handling.
@@ -1165,7 +1215,6 @@ jobs:
         with:
           key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
-          evidence: architecture.jsonl ${{ matrix.coverage == 1 && 'coverage-job' || '' }}
 
   # riscv-tests benchmarks by memory tier, on one Verilator build per job; mm,
   # the longest, runs on its own. The job limits are 1.8 times the slowest
@@ -1249,7 +1298,6 @@ jobs:
         with:
           key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
-          evidence: ''
 
   # Compare RV64 torture with Spike in both tiers. The DDR-only paged run
   # probes a nonidentity Sv39 alias in S-mode before the test body.
@@ -1347,7 +1395,6 @@ jobs:
         with:
           key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
-          evidence: ${{ matrix.coverage == 1 && 'coverage-job' || '' }}
 
   # TestRIG: QuickCheckVEngine runs instruction sequences on the Sail RISC-V
   # model and on the simulated SoC and compares every retired instruction
@@ -1745,7 +1792,6 @@ jobs:
         with:
           key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
-          evidence: ''
 
   # Merge the coverage that the simulating jobs uploaded into one report
   # (tests/README.md#coverage): the merged data, lcov line and branch coverage,
@@ -3697,7 +3743,6 @@ jobs:
         with:
           key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
-          evidence: rvv-v${{ matrix.vlen }}-${{ strategy.job-index }}.zip
 
   rvv-campaign-report:
     name: Verify vector campaign results

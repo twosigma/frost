@@ -802,51 +802,155 @@ def canary_seed(test_id: str) -> str:
     )
 
 
+def count_main_run(
+    directory: Path,
+    saved: str,
+    rerun: bool,
+    marked: bool,
+    runs: list[dict[str, Any]],
+    failing: str = "none",
+) -> tuple[bool, dict[str, str]]:
+    """Run the gate's shell in run 900, which has the number 60.
+
+    Each run of the workflow lists its gate's status, or None if the run has
+    no jobs. GitHub does not answer the failing request. Return whether the
+    step passed, and its outputs.
+    """
+    gate = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
+        "gate"
+    ]
+    (step,) = (s for s in gate["steps"] if s.get("id") == "count")
+    # The step tells the gate from the run's other jobs by its name.
+    assert f'job["name"] == "{gate["name"]}"' in step["env"]["UNCOUNTED"]
+    if saved:
+        (directory / ".ci-main-runs").mkdir()
+        (directory / ".ci-main-runs/count").write_text(saved + "\n")
+    answers: dict[str, dict[str, Any]] = {"runs": {"workflow_runs": runs}}
+    for run in runs:
+        jobs = [{"name": "Lint and Formatting", "status": "completed"}]
+        jobs.append({"name": gate["name"], "status": run["gate"]})
+        found = jobs if run["gate"] else []
+        answers[str(run["id"])] = {"total_count": len(found), "jobs": found}
+    for name, answer in answers.items():
+        (directory / f"{name}.json").write_text(json.dumps(answer))
+    (directory / "bin").mkdir()
+    tool = directory / "bin/gh"
+    tool.write_text(
+        "#!/bin/bash\n"
+        'case "$2" in\n'
+        "  repos/o/r/actions/workflows/ci.yml/runs?branch=main*) name=runs ;;\n"
+        "  repos/o/r/actions/runs/*/jobs*) name=${2#*/runs/} name=${name%%/*} ;;\n"
+        "esac\n"
+        f"[ $name != {failing} ] || exit 1\n"
+        f'exec cat "{directory}/$name.json"\n'
+    )
+    tool.chmod(0o755)
+    output = directory / "output"
+    output.write_text("")
+    environment = {
+        **os.environ,
+        "PATH": f"{directory}/bin:{os.environ['PATH']}",
+        "UNCOUNTED": step["env"]["UNCOUNTED"],
+        "RERUN": str(rerun).lower(),
+        "FROST_REUSE_NO_RTL": str(marked).lower(),
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "900",
+        "GITHUB_RUN_NUMBER": "60",
+        "GITHUB_OUTPUT": str(output),
+    }
+    # These are the options that GitHub gives a step without a shell.
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=directory, env=environment
+    )
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    return result.returncode == 0, outputs
+
+
+def main_run(number: int, gate: str | None, message: str = "Add") -> dict[str, Any]:
+    """Describe a run as GitHub lists it."""
+    commit = {"message": message}
+    return {"id": number, "run_number": number, "head_commit": commit, "gate": gate}
+
+
 @pytest.mark.parametrize(
     "saved,rerun,marked,expected",
     [
-        ("7 5", False, False, "8 5"),
-        ("7 5", True, False, "7 5"),  # a rerun keeps its count
+        ("7 5 59", False, False, "8 5"),
+        ("7 5 59", True, False, "7 5"),  # a rerun keeps its count
         ("", False, False, "0 900"),  # a lost count starts a lifetime
         ("7", False, False, "0 900"),
-        ("x 5", False, False, "0 900"),
-        ("7 5", False, True, "7 5"),  # a [no-rtl] push reads the newest count
+        ("7 5", False, False, "0 900"),
+        ("x 5 59", False, False, "0 900"),
+        ("7 5 x", False, False, "0 900"),
+        ("7 5 59", False, True, "7 5"),  # a [no-rtl] push reads the newest count
         ("", False, True, ""),
         ("7", False, True, ""),
-        ("x 5", False, True, ""),
+        ("7 5", False, True, ""),
+        ("x 5 59", False, True, ""),
     ],
 )
 def test_count_of_main_runs(
     tmp_path: Path, saved: str, rerun: bool, marked: bool, expected: str
 ) -> None:
     """Run the gate's shell on a restored, lost or damaged count."""
-    gate = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
-        "gate"
-    ]
-    (step,) = (s for s in gate["steps"] if s.get("id") == "count")
-    if saved:
-        (tmp_path / ".ci-main-runs").mkdir()
-        (tmp_path / ".ci-main-runs/count").write_text(saved + "\n")
-    output = tmp_path / "output"
-    output.write_text("")
-    environment = {
-        **os.environ,
-        "RERUN": str(rerun).lower(),
-        "FROST_REUSE_NO_RTL": str(marked).lower(),
-        "GITHUB_RUN_ID": "900",
-        "GITHUB_OUTPUT": str(output),
-    }
-    # These are the options that GitHub gives a step without a shell.
-    subprocess.run(
-        ["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=environment, check=True
-    )
-    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    names = ("main_run", "main_lifetime")
+    runs = [main_run(60, "in_progress"), main_run(59, "completed")]
+    passed, outputs = count_main_run(tmp_path, saved, rerun, marked, runs)
+    assert passed
     if expected:
+        names = ("main_run", "main_lifetime")
         assert outputs == dict(zip(names, expected.split(), strict=True))
-        assert (tmp_path / ".ci-main-runs/count").read_text() == expected + "\n"
+        text = (tmp_path / ".ci-main-runs/count").read_text()
+        assert text == f"{expected} 60\n"
     else:
         assert not outputs
+
+
+@pytest.mark.parametrize(
+    "between,lost",
+    [
+        ([], False),
+        ([main_run(57, "completed")], True),
+        ([main_run(58, "completed"), main_run(57, None)], True),
+        # It waits for the runs before it, or a later push replaced it.
+        ([main_run(57, None), main_run(58, None)], False),
+        # It has not simulated anything, and it can save its count yet.
+        ([main_run(57, "queued")], False),
+        ([main_run(57, "in_progress")], False),
+        # These do not count.
+        ([main_run(57, "completed", "Explain it [No-RTL]")], False),
+        ([main_run(61, "completed")], False),
+        # The list ends before the run that saved the count.
+        ([main_run(n, None) for n in range(500, 599)], True),
+    ],
+)
+@pytest.mark.parametrize("marked", [False, True])
+def test_count_that_a_run_could_not_save(
+    tmp_path: Path, between: list[dict[str, Any]], lost: bool, marked: bool
+) -> None:
+    """The cache then returns an older count, which a new lifetime replaces."""
+    runs = [main_run(60, "in_progress"), *between]
+    if len(runs) < 100:
+        runs.append(main_run(56, "completed"))
+    passed, outputs = count_main_run(tmp_path, "7 5 56", False, marked, runs)
+    assert passed
+    if lost and marked:
+        assert not outputs
+    elif lost:
+        assert outputs == {"main_run": "0", "main_lifetime": "900"}
+    else:
+        count = "7" if marked else "8"
+        assert outputs == {"main_run": count, "main_lifetime": "5"}
+
+
+@pytest.mark.parametrize("failing", ["runs", "57"])
+@pytest.mark.parametrize("marked", [False, True])
+def test_count_needs_the_list_of_runs(
+    tmp_path: Path, failing: str, marked: bool
+) -> None:
+    """The step fails if GitHub does not answer, which turns reuse off."""
+    runs = [main_run(60, "in_progress"), main_run(57, "in_progress")]
+    passed, outputs = count_main_run(tmp_path, "7 5 56", False, marked, runs, failing)
+    assert not passed and not outputs
 
 
 @pytest.mark.parametrize(

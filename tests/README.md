@@ -7506,10 +7506,13 @@ one; a missed input is bounded three ways:
   the marker, and removes the marker.
 - **Every tenth `main` run.** The gate job counts pushes to `main` in the
   Actions cache, except those marked [`[no-rtl]`](#landing-without-rtl). A
-  rerun keeps its count. A successful lookup with no match
+  rerun keeps its count. The saved count names its run. If GitHub lists a later
+  counted run that started and left no count, the saved one is out of date. A
+  successful lookup with no match, or with a count that is out of date,
   starts a new lifetime at count 0. That run proves everything and saves
   fresh passes for run 1 once the gate confirms the count was saved. If the
-  lookup fails or the gate cannot verify the count, the gate still succeeds
+  lookup fails, GitHub does not list the runs, or the gate cannot verify the
+  count, the gate still succeeds
   and each job reports that it proves every check without reading or writing
   markers. Within a lifetime, a `main` run reuses only markers from its own
   block of ten counts written at or before its count. The first run of each
@@ -7547,34 +7550,42 @@ and manual runs simulate everything.
 
 `tests/ci_sim_reuse.py` gives each job a key, a SHA-256 over:
 
-- every file in `hw/` and `asic/sram/` and the HDL in `boards/`, so a change to
-  any RTL file runs all of these jobs;
-- the job's programs, which are the directories in `sw/apps` that its tests
-  build and those that their files name;
-- the shared software, `tests/Makefile`, the fixtures, `Dockerfile` and every
-  other tracked file that is neither Python nor Markdown, except those that
-  `static_input` leaves out because no simulation job reads them;
-- the commit of every submodule;
-- the registry entry and the scheduling budgets of each of its tests, its
-  matrix row, its Verilator settings, and `tests/test_run_cocotb.py` without
-  the statements that only list tests;
-- the definitions of the job and of the simulator builds in the workflow, the
-  workflow's environment, and the local actions that the job uses;
+- the mode and contents of every tracked file that the job can see, and the
+  commit of every submodule;
+- the registry entry and the scheduling budgets of each test that the job runs
+  or that its scripts look up, its matrix row and its Verilator settings;
+- `tests/test_run_cocotb.py` without the statements that only list tests;
+- the workflow's definitions of the job and of every job that it needs, and the
+  settings that all jobs share;
+- the environment variables that can change a simulation, which are the ones
+  that `scripts/frost.py` passes to the image and those of the compilers and of
+  Python;
 - the identity of the tool image, the current block of ten counted `main` runs,
   a schema version and a salt constant.
 
-A job reads few of the tracked Python files, so they do not enter the key. A
-job that passes finds out from the access times of its checkout which files it
-read, and records the Python files among them. A later job with the same key
-runs if one of those files differs. An added file cannot be in the record. The
-key therefore names every module that Python or pytest could load without being
-told to, such as a `conftest.py`, or that could hide another one.
+The planner refuses a workflow expression in these jobs that uses any other
+value, such as a repository variable.
 
-A job that passes gives a warning and records nothing if it read a file outside
-its key, if a tracked file was written while it ran, or if the runner keeps no
-access times. A file that these rules miss then costs a simulation, and does
-not hide a change. `git status` and `git diff` read all of a fresh checkout, so
-none of these jobs should run them.
+Before a job simulates, it deletes every other tracked file from its checkout.
+The job that builds the shared simulators does the same. A file outside the key
+can then not be read, listed or found by an import, and an added one either
+changes the key or is not there. These files stay:
+
+- `hw/` and `asic/sram/`, the HDL in `boards/`, the shared software,
+  `tests/Makefile`, the fixtures, `Dockerfile` and most other files that are
+  neither Python nor Markdown, so a change to any RTL file runs all of these
+  jobs;
+- the directories in `sw/apps` that its tests build and those that their files
+  name;
+- the Python files that its workflow steps, Makefiles and benches import or
+  name, and those that these files import or name in turn;
+- all of a directory such as `fpga/` if one of those Python files is in it;
+- the runner and the two files of time budgets, which stay whole although only
+  the parts that the job uses enter its key.
+
+A job that needs a file that these rules miss fails, because the file is not
+there. Name the file in the code that uses it, or extend the rules. The jobs of
+a pull request delete the same files, so the failure shows before the landing.
 
 The job's seeds come from its key. A job with the same key repeats the same
 memory timing, power-up state and cocotb random values. The shards of the
@@ -7582,19 +7593,32 @@ generated vector campaign share one seed, which their report compares.
 
 A skipped job downloads neither the image nor the simulators. It uploads the
 coverage, the reports and the vector archive of the pass that it stands for, so
-the coverage report and the campaign check cover every job. Its summary links
-to the run that simulated it.
+the coverage report and the campaign check cover every job. The logs of the
+vector TestRIG jobs are not part of a pass, so a skipped one uploads none. Its
+summary links to the run that simulated it.
 
-The last result of a key counts. A job that fails, times out or is cancelled
-replaces an earlier pass, and the next push runs it. Inputs that the key and
-the record miss are bounded as they are for proofs. The first run of each block
-of ten simulates everything with other seeds, so at most nine later counted
-runs can use a stale pass. In every run, one job in 20 is simulated although
-its pass is valid, chosen by a hash of its name and the commit. If it fails, the
-job names the run in which it had passed. A head commit message that contains
-`[resim]` runs every simulation, `[reprove]` also runs every proof and
-synthesis check, and rerunning a job runs its simulation. Changing `SALT` in
-`tests/ci_sim_reuse.py` changes every key.
+The newest record of a key in the Actions cache decides whether it has a pass:
+
+- A job records its start before it simulates and its result at the end. If it
+  fails, is cancelled, runs out of time or loses its runner, the newest record
+  is not a pass, and the next push simulates.
+- A job that repeats a known pass must find its start in the cache before it
+  simulates, or it fails.
+- A job records a pass only if its checkout, submodules and environment match
+  its key at the end, it left each file that it uploads, those files are in the
+  cache, and no other attempt with its key has started since.
+- Every counted `main` run renews the records of the passes that it reuses. A
+  pass that the run before did not record or renew is not used, because that
+  run may have failed without a record.
+
+Inputs that the key misses, such as a change of the hosted runner, are bounded
+as they are for proofs. The first run of each block of ten simulates everything
+with other seeds, so at most nine later counted runs can use a stale pass. In
+every run, one job in 20 is simulated although its pass is valid, chosen by a
+hash of its name and the commit. If it fails, the job names the run in which it
+had passed. A head commit message that contains `[resim]` runs every simulation,
+`[reprove]` also runs every proof and synthesis check, and rerunning a job runs
+its simulation. Changing `SALT` in `tests/ci_sim_reuse.py` changes every key.
 
 ### Landing without RTL
 

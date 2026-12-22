@@ -329,19 +329,22 @@ def push_vectors() -> list[dict]:
 
 
 def key_maker(checkout: Checkout, context: dict[str, Any]) -> KeyMaker:
-    """Read the checkout's workflow for the keys of a push."""
-    return KeyMaker(checkout, workflow(), context)
+    """Read the checkout's workflow and registry for the keys of a push."""
+    return KeyMaker(checkout, workflow(), context, TEST_REGISTRY)
 
 
-def reuse_plan(vectors: list[dict], context: dict[str, Any]) -> dict[str, Any]:
-    """Return the keys and seeds of a push whose jobs can reuse passes."""
+def reuse_plan(
+    vectors: list[dict], context: dict[str, Any], reuse: bool
+) -> dict[str, Any]:
+    """Return what each job sees, and its key and seed if it can reuse passes."""
     maker = key_maker(Checkout(Path(__file__).resolve().parents[1]), context)
     fresh = [
         f"test-verilator/{row['mem_config']}/{row['shard']['name']}"
         for row in expand_matrix(job_matrix(coverage_only=False))
         if calibration_row(row)
     ]
-    return main_plan(maker, reuse_jobs(maker.workflow["jobs"], vectors), fresh)
+    jobs = reuse_jobs(maker.workflow["jobs"], vectors)
+    return main_plan(maker, jobs, fresh, reuse)
 
 
 def parse_vectors(value: str) -> list[dict]:
@@ -385,12 +388,20 @@ if __name__ == "__main__":
         pa_width_sweep=pa_width_sweep,
         image_root=args.image_root,
     )
-    keys: dict[str, Any] = {"enabled": False}
-    if args.reuse == "true":
-        if args.event != "push" or args.full != "true":
-            parser.error("--reuse applies only to a push that runs the full set")
-        context = push_context(args.tools_id, args.main_run, args.main_lifetime)
-        keys = reuse_plan(parse_vectors(args.vectors), context)
+    keys: dict[str, Any] = {"planned": False, "enabled": False}
+    reuse = args.reuse == "true"
+    if reuse and (args.event != "push" or args.full != "true"):
+        parser.error("--reuse applies only to a push that runs the full set")
+    if args.full == "true" and args.event in ("push", "pull_request"):
+        # The jobs of a pull request see the same files as those of main.
+        context = push_context(
+            *(
+                (args.tools_id, args.main_run, args.main_lifetime)
+                if reuse
+                else ("none", "0", "none")
+            )
+        )
+        keys = reuse_plan(parse_vectors(args.vectors), context, reuse)
     for name, value in (
         ("pa_width_matrix", aperture_matrix(sweep=pa_width_sweep)),
         ("sim_matrix", {"include": matrix} if matrix else {}),

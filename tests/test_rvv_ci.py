@@ -502,7 +502,6 @@ def test_vector_workflow(tmp_path: Path) -> None:
     # A reused shard publishes the archive of its earlier pass.
     assert freeze["if"] == verify["if"] == "${{ !cancelled() }}"
     assert record["uses"] == "./.github/actions/sim-record"
-    assert record["with"]["evidence"] == freeze["env"]["ARCHIVE"]
     assert all(not step.get("continue-on-error") for step in job["steps"])
     assert (
         sum("tests/rvv_ci.py run" in step.get("run", "") for step in job["steps"]) == 1

@@ -17,28 +17,32 @@
 """Reuse simulation jobs whose inputs are unchanged.
 
 A push to main skips a hosted simulation job if the job passed before with the
-same key and the same Python files. The key is a SHA-256 over the RTL, the
-programs, build files and submodule commits, the job's registry entries, matrix
-row, workflow definition and build settings, and the tool image's identity. The
-job's random seeds come from the key, so a job with the same key runs the same
-simulation.
+same key. The key is a SHA-256 over the mode and contents of every tracked
+file that the job can see, the submodule commits, the job's registry entries,
+matrix row, workflow definition, build settings and environment, and the tool
+image's identity. The job's random seeds come from the key, so a job with the
+same key runs the same simulation.
 
-A job that passes records which tracked files it read, from the access times
-of its fresh checkout. The Python files among them become part of the record. A
-job that read any other file outside its key records nothing, so a file the
-rules miss costs a simulation and does not hide a change. An added file cannot
-be in that list. The key therefore names every file that a rule above covers,
-and every Python module that could be loaded without being named or could take
-the place of another one.
+A job that simulates first deletes every other tracked file from its checkout,
+and so does the job that builds the shared simulators. A file outside the key
+can then not be read, listed or found by an import. The rules below only
+choose what to keep: a file that they miss makes the job fail and does not
+hide a change. The runner and the two budget files stay whole, although only
+the parts that a job uses enter its key.
 
-What the key and the record still miss is bounded as in ci_reuse.py. The key
-holds the block of FULL_RUN_PERIOD main runs, so the first run of each block
-simulates everything with fresh seeds. In each run one job in CANARY_PERIOD is
-simulated again, and a commit message can force them all.
+A job records its attempt before it simulates and its pass at the end. The
+pass counts only while no other attempt started or failed after it and every
+later main run renewed it. A job that was cancelled, ran out of time or could
+not save its result therefore leaves nothing that a later push can reuse.
 
-CI selects and decides on the runner host with the standard library, before
-it downloads the image, and records in the image. tests/README.md describes
-the CI side.
+What the key still misses, such as a change of the hosted runner, is bounded
+as in ci_reuse.py. The key holds the block of FULL_RUN_PERIOD main runs, so the
+first run of each block simulates everything with fresh seeds. In each run one
+job in CANARY_PERIOD is simulated again, and a commit message can force them
+all.
+
+CI runs these commands on the runner host with the standard library.
+tests/README.md describes the CI side.
 """
 
 from __future__ import annotations
@@ -46,20 +50,20 @@ from __future__ import annotations
 import argparse
 import ast
 import dataclasses
+import fnmatch
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ci_reuse import (
     FULL_RUN_PERIOD,
-    WRAPPERS,
     ModuleSource,
     ReuseKeyError,
     canary,
@@ -70,49 +74,43 @@ from ci_reuse import (
     no_rtl_push,
     write_output,
 )
-from ci_sim_models import CACHE_BUILD_FILES, CACHE_FULL_TREES
+from ci_sim_models import CACHE_COMPILER_ENV_VARS, CACHE_FULL_TREES
 
 # Bump SCHEMA when the meaning of a key or a record changes. Bump SALT to make
 # every key new, for example after a change to an input the key leaves out.
-SCHEMA = 1
+SCHEMA = 2
 SALT = "2026-12-21"
 
 ROOT = Path(__file__).resolve().parents[1]
-# The planner's choice for this job, and the directory CI caches for its key.
+# What this job looked up, and the two directories that CI caches for a key.
 SELECTION = Path(".ci-sim-reuse/selection.json")
-STORE = Path(".ci-sim-reuse/pass")
+STATE = Path(".ci-sim-reuse/state")
+EVIDENCE = Path(".ci-sim-reuse/evidence")
 RUNNER = "tests/test_run_cocotb.py"
-# The status that GitHub gives a job that passed.
-PASSED = "success"
+# The job that builds the shared simulators sees a part of every job's files.
+BUILDER = "build-sim-models"
 
-
-@dataclasses.dataclass(frozen=True)
-class JobRule:
-    """What the planner does not know about the jobs of one workflow job."""
-
-    # Directories in sw/apps that the suite builds, besides the applications
-    # of its registry entries.
-    applications: tuple[str, ...] = ()
-    # A Python file that only the simulation container reads. It shows that
-    # the runner keeps access times.
-    witness: str = RUNNER
-
-
-# Scalar TestRIG draws other sequences in every run, so it is not listed.
-JOBS = {
-    "test-verilator": JobRule(),
-    "test-pa-width": JobRule(),
-    "test-arch-compliance": JobRule(("arch_test",)),
-    "test-riscv-tests": JobRule(("riscv_tests",)),
-    "test-riscv-benchmarks": JobRule(("riscv_tests",)),
-    "test-riscv-torture": JobRule(("riscv_torture", "riscv_tests")),
-    "test-testrig-vector": JobRule(),
-    "test-rvv": JobRule(("riscv_tests",), "tests/rvv_ci.py"),
+# The directories in sw/apps that each job builds, besides the applications of
+# its registry entries. Scalar TestRIG draws other sequences in every run, so
+# it is not listed.
+JOBS: dict[str, tuple[str, ...]] = {
+    "test-verilator": (),
+    "test-pa-width": (),
+    "test-arch-compliance": ("arch_test",),
+    "test-riscv-tests": ("riscv_tests",),
+    "test-riscv-benchmarks": ("riscv_tests",),
+    "test-riscv-torture": ("riscv_torture", "riscv_tests"),
+    "test-testrig-vector": (),
+    "test-rvv": ("riscv_tests",),
 }
+# Jobs whose results enter the keys by value: the matrix rows, the registry
+# entries and the image. Their scripts do not run in a simulation job.
+BY_RESULT = ("build-docker", "gate")
 
-# Files that no simulation job reads. Any other file outside sw/apps that is
-# neither Python nor Markdown enters every key.
-UNREAD = (
+# Trees and files that only the jobs that name one of their files see. Any
+# other file outside sw/apps that is neither Python nor Markdown is in every
+# key.
+OTHER_TREES = (
     ".github/",
     ".vscode/",
     "demo/",
@@ -122,6 +120,8 @@ UNREAD = (
     "linux/",
     "perf-modeling/",
     "tools/",
+)
+OTHER_FILES = (
     "tests/fixtures/ci_cocotb_artifacts.json",
     "tests/fixtures/ci_formal_budgets/",
     "tests/fixtures/ci_hosted_job_seconds.json",
@@ -135,13 +135,18 @@ UNREAD = (
     "tests/sby_dump.sby",
 )
 HDL_SUFFIXES = {".sv", ".svh", ".v", ".vh", ".vlt", ".f"}
-# Another job builds the simulators, so their Python inputs enter by name.
-STATIC_PYTHON = {*CACHE_BUILD_FILES, *WRAPPERS}
 # Files whose relevant parts enter by value: the runner without its registry,
 # and the budgets of the job's own tests.
 UNIT_BUDGETS = "tests/fixtures/ci_unit_budgets.json"
 PROGRAM_BUDGETS = "tests/fixtures/ci_real_program_budgets.json"
 BY_VALUE = {RUNNER, UNIT_BUDGETS, PROGRAM_BUDGETS}
+# These look up only the tests that the job's own selection names.
+OWN_TESTS_ONLY = {
+    RUNNER,
+    "tests/ci_parallel.py",
+    "tests/conftest.py",
+    "tests/random_start_sweep.py",
+}
 # The runner's names that list the tests or assign them to jobs.
 REGISTRY_NAMES = frozenset(
     {
@@ -157,34 +162,144 @@ REGISTRY_NAMES = frozenset(
         "UNIT_TEST_PARAMS",
     }
 )
+
+# Where the simulation jobs' Python code imports modules from.
+IMPORT_ROOTS = (
+    "tests",
+    "verif",
+    "verif/cocotb_tests",
+    "sw/apps",
+    "sw/common",
+    "scripts",
+    "",
+)
 # Python and pytest load these without a file that names them.
-UNNAMED_MODULES = {"__init__.py", "__main__.py", "conftest.py"}
+UNNAMED_MODULES = ("__init__.py", "__main__.py", "conftest.py")
+# Files that a simulation job's code names but never loads, for example in the
+# command line of another job. A job does not have them. The jobs' local
+# actions are named by the workflow.
+NOT_LOADED = tuple(
+    {
+        ".github/",
+        "fpga/build/build.py",
+        "perf-modeling/",
+        "sw/apps/build_all_apps.py",
+        "tests/ci_matrix.py",
+        "tests/ci_sim_plan.py",
+        "tests/dmmu_ppn_equiv_check.py",
+        "tests/formal_predicates.py",
+        "tests/l0_store_boundary.py",
+        "tests/rs_int_equiv_check.py",
+        "tests/sby_config.py",
+        "tests/test_fpga_build.py",
+        "tests/test_run_formal.py",
+        "tests/test_run_yosys.py",
+        "tests/test_rvv_ci.py",
+    }
+)
 APPLICATION_NAME = re.compile(r"(?:\.\./|apps/)([A-Za-z0-9_.-]+)")
 LOCAL_ACTION = re.compile(r"\./(\.github/actions/[A-Za-z0-9_-]+)")
+MODULE_NAME = re.compile(r"[A-Za-z_]\w*(?:\.\w+)*")
+PATH_NAME = re.compile(r"[\w.+/-]*\w\.\w+")
+
+# What the expressions of a keyed workflow definition can use. A key holds the
+# matrix row, the definitions of the needed jobs and their environment. The
+# listed properties of the run only name it or choose which jobs run.
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+CONDITION = re.compile(r"^[ \t-]*if:[ \t]*(?![|>]-?\s*$)(.+)$", re.MULTILINE)
+IDENTIFIER = re.compile(r"(?<![\w.\])-])([A-Za-z_][\w-]*(?:\.[\w*-]+)*)(\s*\()?")
+KEYED_CONTEXTS = {"env", "inputs", "job", "matrix", "needs", "steps", "strategy"}
+RUN_CONTEXTS = {
+    "github.event.action",
+    "github.event.head_commit.message",
+    "github.event.label.name",
+    "github.event.pull_request.labels.*.name",
+    "github.event.pull_request.number",
+    "github.event_name",
+    "github.job",
+    "github.ref",
+    "github.ref_name",
+    "github.repository",
+    "github.run_attempt",
+    "github.run_id",
+    "github.server_url",
+    "github.sha",
+    "github.token",
+    "github.workspace",
+}
+FUNCTIONS = {
+    "always",
+    "cancelled",
+    "contains",
+    "failure",
+    "format",
+    "fromJSON",
+    "join",
+    "startsWith",
+    "success",
+    "toJSON",
+}
+# Workflow fields that choose when it runs or what else runs beside it.
+UNSHARED_FIELDS = {"name", "on", "True", "concurrency", "jobs"}
+
+# Environment variables that can change what a simulation does: those that the
+# wrapper passes to the image, and those of the compilers and of Python.
+WRAPPER = "scripts/frost.py"
+BEHAVIOUR_PREFIXES = ("COCOTB_", "FROST_", "PYTEST_", "PYTHON", "VERILATOR_")
+# These name the run or choose what it reuses. Any other variable whose value
+# differs between two runs gives them different keys.
+RUN_VARIABLES = {
+    "FROST_REUSE_COMMIT",
+    "FROST_REUSE_FORCE",
+    "FROST_REUSE_NO_RTL",
+    "FROST_REUSE_REF",
+    "FROST_REUSE_RUN_URL",
+    "FROST_SIM_MODELS",
+    "FROST_SIM_REUSE_FORCE",
+    "FROST_SIM_SCOPE",
+}
+
+# The states of an attempt. The status in GitHub's words for a job that passed
+# is "success"; every other one is a failure here.
+STARTED = "started"
+FAILED = "failed"
+PASSED = "passed"
+RECORD_FIELDS = {
+    "count",
+    "entry",
+    "evidence",
+    "key",
+    "lifetime",
+    "origin",
+    "schema",
+    "status",
+    "test",
+}
 
 
 def static_input(path: str) -> bool:
-    """Return whether a file outside sw/apps enters every key."""
-    if path.endswith(".md") or path in BY_VALUE:
+    """Return whether a file outside sw/apps is in every key."""
+    if path.startswith(tuple(f"{tree}/" for tree in CACHE_FULL_TREES)):
+        return not path.endswith(".md")
+    if path.endswith((".md", ".py")) or path in BY_VALUE:
         return False
-    if path in STATIC_PYTHON or path.startswith(
-        tuple(f"{t}/" for t in CACHE_FULL_TREES)
-    ):
-        return True
-    if path.endswith(".py") or path.startswith((*UNREAD, "asic/")):
+    if path.startswith((*OTHER_TREES, *OTHER_FILES, "asic/")):
         return False
     return not path.startswith("boards/") or PurePosixPath(path).suffix in HDL_SUFFIXES
 
 
-def named_module(path: str) -> bool:
-    """Return whether only a file that names a Python file can load it.
+def blob(data: bytes) -> str:
+    """Return the name that Git gives to a file's contents."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
-    That holds for the test modules and for the modules of the cocotb_tests
-    package. Any other added module could hide one that a job imports.
-    """
-    if PurePosixPath(path).name in UNNAMED_MODULES:
-        return False
-    return path.startswith(("tests/test_", "verif/cocotb_tests/"))
+
+def git(root: Path, *arguments: str) -> str:
+    """Return the output of a Git command that reads a checkout."""
+    command = ["git", "--no-replace-objects", "-C", str(root), *arguments]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise ReuseKeyError(f"git {arguments[0]} failed: {result.stderr.strip()}")
+    return result.stdout
 
 
 class Checkout:
@@ -193,22 +308,16 @@ class Checkout:
     def __init__(self, root: Path) -> None:
         """Read each file's mode and blob, or a submodule's commit, from HEAD."""
         self.root = root.resolve()
-        listing = subprocess.run(
-            ["git", "-C", str(self.root), "ls-tree", "-r", "-z", "HEAD"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
+        self.commit = git(self.root, "rev-parse", "HEAD").strip()
         self.entries: dict[str, str] = {}
+        listing = git(self.root, "ls-tree", "-r", "-z", "--full-tree", "HEAD")
         for line in listing.split("\0")[:-1]:
             description, _, path = line.partition("\t")
             mode, _, identity = description.split()
             self.entries[path] = f"{mode} {identity}"
-        directories = {str(d) for p in self.entries for d in PurePosixPath(p).parents}
         self.static = set()
-        self.modules = []
         self.applications: dict[str, list[str]] = {}
-        self._named: dict[str, set[str]] = {}
+        self.by_name: dict[str, set[str]] = {}
         for path, entry in self.entries.items():
             parts = path.split("/")
             if path.startswith("sw/apps/") and len(parts) > 3:
@@ -216,20 +325,19 @@ class Checkout:
                     self.applications.setdefault(parts[2], []).append(path)
             elif static_input(path):
                 self.static.add(path)
-            # Reads inside a submodule do not show in the checkout.
             if entry.startswith("160000"):
                 self.static.add(path)
-            # A module with a directory's name replaces a package without
-            # __init__.py.
-            if path.endswith(".py") and not path.startswith((*UNREAD, "asic/")):
-                if not named_module(path) or path.removesuffix(".py") in directories:
-                    self.modules.append(path)
+            self.by_name.setdefault(parts[-1], set()).add(path)
+        self._named: dict[str, set[str]] = {}
+        self._references: dict[str, set[str]] = {}
 
     def text(self, path: str) -> str:
         """Return the text of a tracked file, or nothing for a link or submodule."""
         if not self.entries[path].startswith("100"):
             return ""
         return (self.root / path).read_text(errors="replace")
+
+    # -- What a job sees ----------------------------------------------------
 
     def named_applications(self, name: str) -> set[str]:
         """Return the applications whose directories an application's files name."""
@@ -253,42 +361,175 @@ class Checkout:
                 pending.extend(self.named_applications(name))
         return {path for name in seen for path in self.applications[name]}
 
-    def files(self, applications: Iterable[str], definition: str) -> dict[str, str]:
-        """Return the files in a job's key with their modes and contents.
+    def paths(self, text: str) -> set[str]:
+        """Return the tracked files that a text names.
 
-        The definition is the job's workflow text. It names the local actions
-        that the runner reads.
+        A name without a directory stands for the Python files with that name.
         """
-        actions = tuple(f"{name}/" for name in LOCAL_ACTION.findall(definition))
-        used = {path for path in self.entries if path.startswith(actions)}
-        selected = self.static | self.application_files(applications) | used
-        return {path: self.entries[path] for path in sorted(selected)}
+        found = set()
+        for match in PATH_NAME.findall(text):
+            name = re.sub(r"^(?:\.{0,2}/)+", "", match)
+            named = self.by_name.get(name.rpartition("/")[2], set())
+            if "/" in name:
+                found |= {p for p in named if p == name or p.endswith(f"/{name}")}
+            elif name.endswith(".py"):
+                found |= named
+        return found
 
-    def read_files(self, started_ns: int) -> set[str]:
-        """Return the tracked files read since the checkout was written.
+    def build_file_paths(self, path: str) -> set[str]:
+        """Return the tracked files that a Makefile names outside its comments."""
+        if path not in self._references:
+            text = re.sub(r"(?m)#.*$", "", self.text(path))
+            self._references[path] = self.paths(text)
+        return self._references[path]
 
-        A file that was written after the job started has lost that
-        information.
+    def modules(self, name: str, directory: str) -> set[str]:
+        """Return the tracked files that an import of a module can load."""
+        if not MODULE_NAME.fullmatch(name):
+            return set()
+        path = name.replace(".", "/")
+        bases = [f"{root}/{path}" if root else path for root in IMPORT_ROOTS]
+        bases.append(f"{directory}/{path}")
+        files = {f"{base}{end}" for base in bases for end in (".py", "/__init__.py")}
+        return files & self.entries.keys()
+
+    def references(self, path: str) -> set[str]:
+        """Return the tracked files that a Python file imports or names.
+
+        A string that is a module's name or contains a file's name counts, so
+        that importlib and command lines are covered. Documentation does not.
         """
-        read = set()
-        for path, entry in self.entries.items():
-            if entry.startswith("160000"):
+        if path in self._references:
+            return self._references[path]
+        text = self.text(path)
+        tree = ast.parse(runner_code(text) if path == RUNNER else text)
+        directory = PurePosixPath(path).parent.as_posix()
+        documentation = {
+            id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)
+        }
+        found = set()
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                package = f"{node.module}." if node.module else ""
+                names = [package + alias.name for alias in node.names]
+                names.append(package.rstrip("."))
+                if node.level:
+                    parent = PurePosixPath(path).parents[node.level - 1].as_posix()
+                    for name in names:
+                        base = PurePosixPath(parent, name.replace(".", "/")).as_posix()
+                        found |= {f"{base}.py", f"{base}/__init__.py"}
+                    continue
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if id(node) not in documentation:
+                    names = [node.value]
+                    found |= self.paths(node.value)
+            for name in names:
+                found |= self.modules(name, directory)
+        self._references[path] = found & self.entries.keys()
+        return self._references[path]
+
+    def closure(self, roots: Iterable[str]) -> set[str]:
+        """Return the files that a job's code loads or names, from its first files.
+
+        A Python file in another tree brings the rest of that tree.
+        """
+        pending = [path for path in roots if path in self.entries]
+        seen: set[str] = set()
+        while pending:
+            path = pending.pop()
+            if path in seen or path.endswith(".md"):
                 continue
-            file = self.root / path
-            try:
-                status = os.lstat(file)
-            except FileNotFoundError as error:
-                raise ReuseKeyError(f"{path} disappeared during the job") from error
-            if status.st_mtime_ns >= started_ns:
-                raise ReuseKeyError(f"{path} was written during the job")
-            if status.st_atime_ns > status.st_mtime_ns:
-                read.add(path)
-            elif path.endswith(".py") and any(
-                (file.parent / "__pycache__").glob(f"{file.stem}.*.pyc")
-            ):
-                # Python can run a compiled copy without reading its source.
-                raise ReuseKeyError(f"{path} was compiled before the job")
-        return read
+            if path.startswith((*NOT_LOADED, *OTHER_FILES)):
+                continue
+            seen.add(path)
+            for directory in PurePosixPath(path).parents:
+                names = (str(directory / name) for name in UNNAMED_MODULES)
+                pending.extend(name for name in names if name in self.entries)
+            if path.endswith(".py"):
+                pending.extend(self.references(path))
+        return seen
+
+    def files(self, view: Mapping[str, Iterable[str]]) -> dict[str, str]:
+        """Return the files that a job sees, with their modes and contents.
+
+        The view lists the first files of the job's code, its directories in
+        sw/apps and the local actions of its workflow definition.
+        """
+        applications = self.application_files(view["applications"])
+        build_files = {
+            path
+            for path in self.static | applications
+            if path.endswith((".mk", "/Makefile"))
+            and not path.startswith(("sw/uboot/", "asic/"))
+        }
+        roots = set(view["roots"]) | {p for p in applications if p.endswith(".py")}
+        for path in build_files:
+            roots |= self.build_file_paths(path)
+        actions = tuple(f"{name}/" for name in view["actions"])
+        selected = self.closure(roots) | self.static | applications | BY_VALUE
+        trees = {
+            tree
+            for tree in OTHER_TREES
+            if any(p.startswith(tree) and p.endswith(".py") for p in selected)
+        }
+        selected |= {
+            path
+            for path in self.entries
+            if path.startswith((*actions, *trees)) and not path.endswith(".md")
+        }
+        return {p: self.entries[p] for p in sorted(selected & self.entries.keys())}
+
+    # -- The working tree ---------------------------------------------------
+
+    def prune(self, files: Mapping[str, str]) -> int:
+        """Delete every tracked file that a job does not see, and count them."""
+        removed = self.entries.keys() - files.keys()
+        for path in removed:
+            (self.root / path).unlink()
+            for directory in PurePosixPath(path).parents:
+                try:
+                    (self.root / directory).rmdir()
+                except OSError:
+                    break
+        return len(removed)
+
+    def state(self, path: str) -> str:
+        """Return a path's mode and contents in the working tree, like entries."""
+        file = self.root / path
+        if file.is_symlink():
+            return f"120000 {blob(os.readlink(file).encode())}"
+        if file.is_file():
+            mode = "100755" if file.stat().st_mode & 0o100 else "100644"
+            return f"{mode} {blob(file.read_bytes())}"
+        if not file.is_dir():
+            return "nothing"
+        if not any(file.iterdir()):
+            # A submodule that this job did not fetch.
+            return self.entries[path]
+        if not (file / ".git").exists():
+            return "a directory"
+        inner = Checkout(file)
+        if altered := inner.altered(inner.entries):
+            return f"a submodule with a different {altered[0]}"
+        return f"160000 {inner.commit}"
+
+    def altered(self, files: Mapping[str, str]) -> list[str]:
+        """Return the paths that differ from a checkout with only these files.
+
+        It compares contents, because an edit can keep a file's times.
+        """
+        return sorted(
+            path
+            for path, entry in self.entries.items()
+            if (
+                self.state(path) != entry
+                if path in files
+                else os.path.lexists(self.root / path)
+            )
+        )
 
 
 def registry_statement(node: ast.stmt) -> bool:
@@ -313,12 +554,34 @@ def registry_statement(node: ast.stmt) -> bool:
     return "TEST_REGISTRY" in assigned and all(name.startswith("_") for name in bound)
 
 
-def runner_code(source: str) -> str:
-    """Return the runner's statements except those that only list tests.
+def registry_lookups(statement: ast.stmt) -> set[str]:
+    """Return the names of the registry entries that a statement looks up.
 
-    The text is kept as written, because the runner host and the image can
-    have different Python versions.
+    The empty name stands for a use that does not spell out one entry.
     """
+    found = set()
+    plain = set()
+    for node in ast.walk(statement):
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            if node.value.id == "TEST_REGISTRY" and isinstance(
+                node.slice, ast.Constant
+            ):
+                plain.add(id(node.value))
+                found.add(str(node.slice.value))
+        elif isinstance(node, ast.alias):
+            if node.name in REGISTRY_NAMES and node.asname:
+                found.add("")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in REGISTRY_NAMES or node.attr == "for_test":
+                found.add("")
+        elif isinstance(node, ast.Name):
+            if node.id in REGISTRY_NAMES and id(node) not in plain:
+                found.add("")
+    return found
+
+
+def runner_code(source: str) -> str:
+    """Return the runner's statements except those that only list tests."""
     lines = source.splitlines()
     kept = []
     for node in ast.parse(source).body:
@@ -327,6 +590,24 @@ def runner_code(source: str) -> str:
             first = min(item.lineno for item in (node, *decorators))
             kept.append("\n".join(lines[first - 1 : node.end_lineno]))
     return "\n".join(kept)
+
+
+def check_expressions(text: str) -> None:
+    """Refuse a workflow text whose expressions use a value outside the key."""
+    expressions = EXPRESSION.findall(text) + CONDITION.findall(text)
+    for expression in expressions:
+        code = re.sub(r"'(?:[^']|'')*'", "''", expression)
+        for name, call in IDENTIFIER.findall(code):
+            if call:
+                known = name in FUNCTIONS
+            else:
+                known = (
+                    name.partition(".")[0] in KEYED_CONTEXTS
+                    or name in RUN_CONTEXTS
+                    or name in ("true", "false", "null")
+                )
+            if not known:
+                raise ReuseKeyError(f"no key holds {name} in {expression.strip()}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -348,19 +629,45 @@ class SimulationJob:
         return f"{self.job}/{self.label}"
 
 
-def push_context(tools_id: str, main_run: str, lifetime: str) -> dict[str, Any]:
-    """Return what a push adds to its keys besides the checkout.
+def required_evidence(job: str, row: Mapping[str, Any]) -> list[str]:
+    """Return a pattern for each file that a pass of a row must leave.
 
-    That is the tool image and the block of main runs whose passes the push
-    can use. A [no-rtl] push has the newest run's count. The first run of a
-    block may still be simulating, so for that count it uses the block before.
+    The job of a reused row uploads the same files again.
+    """
+    shard = row.get("shard")
+    covered = row.get("coverage") == 1
+    if job == "test-verilator":
+        covered = row["mem_config"] in row["shard"]["coverage"]
+    elif job == "test-pa-width" and isinstance(shard, Mapping):
+        covered = row["capacity_gib"] in shard["coverage"]
+    patterns = {
+        "test-pa-width": ["tests/results/pa.json"],
+        "test-arch-compliance": ["architecture.jsonl"],
+        "test-riscv-tests": ["architecture.jsonl"],
+        "test-rvv": [f"rvv-v{row.get('vlen')}-{row.get('index')}.zip"],
+    }.get(job, [])
+    return patterns + (["coverage-job/*.dat"] if covered else [])
+
+
+def push_context(tools_id: str, main_run: str, lifetime: str) -> dict[str, Any]:
+    """Return the tool image and the place of a push among the main runs.
+
+    A [no-rtl] push has the newest run's count, and that run may not have
+    finished. The first run of a block may still be simulating, so for its
+    count such a push uses the block before.
     """
     if not tools_id or not lifetime or not main_run.isdigit():
         raise ReuseKeyError("no tool image identity or main run count given")
     count = int(main_run)
-    if no_rtl_push():
-        count = max(count - 1, 0)
-    return {"tools": tools_id, "lifetime": lifetime, "block": count // FULL_RUN_PERIOD}
+    marked = no_rtl_push()
+    block = (max(count - 1, 0) if marked else count) // FULL_RUN_PERIOD
+    return {
+        "tools": tools_id,
+        "lifetime": lifetime,
+        "block": block,
+        "count": count,
+        "marked": marked,
+    }
 
 
 class KeyMaker:
@@ -371,34 +678,127 @@ class KeyMaker:
         checkout: Checkout,
         workflow: Mapping[str, Any],
         context: Mapping[str, Any],
+        registry: Mapping[str, Any],
     ) -> None:
         """Read what the keys share."""
         self.checkout = checkout
         self.workflow = workflow
         self.context = dict(context)
+        self.registry = registry
         self.runner = digest(runner_code(checkout.text(RUNNER)).encode())
         self.budgets = [
             json.loads(checkout.text(name)) for name in (PROGRAM_BUDGETS, UNIT_BUDGETS)
         ]
-        self.common = {
-            "schema": SCHEMA,
-            "salt": SALT,
-            "modules": sorted(checkout.modules),
-            **context,
-        }
+        self._uses: dict[str, set[str]] = {}
+        self._files: dict[tuple[str, ...], tuple[dict[str, str], set[str]]] = {}
+        self._views: dict[str, dict[str, list[str]]] = {}
+        self._definitions: dict[str, dict[str, Any]] = {}
 
     def definition(self, job: str) -> dict[str, Any]:
-        """Return the workflow text a job depends on, without its matrix."""
-        jobs = self.workflow["jobs"]
-        return {
-            "env": self.workflow.get("env"),
-            **{
-                name: {k: v for k, v in jobs[name].items() if k != "strategy"}
-                for name in ("build-sim-models", job)
-            },
-        }
+        """Return the workflow text of a job and the jobs it needs, less its matrix."""
+        if job not in self._definitions:
+            jobs = self.workflow["jobs"]
+            needed: dict[str, Any] = {}
+            pending = [job]
+            while pending:
+                name = pending.pop()
+                if name not in needed:
+                    fields = jobs[name].items()
+                    needed[name] = {k: v for k, v in fields if k != "strategy"}
+                    needs = jobs[name].get("needs", [])
+                    pending += [needs] if isinstance(needs, str) else needs
+            shared = {
+                str(k): v
+                for k, v in self.workflow.items()
+                if str(k) not in UNSHARED_FIELDS
+            }
+            self._definitions[job] = {"shared": shared, "jobs": needed}
+        return self._definitions[job]
 
-    def tests(self, tests: Mapping[str, Any]) -> list[Any]:
+    def view(self, job: str) -> dict[str, list[str]]:
+        """Return the scripts and local actions that a job's definition names."""
+        if job in self._views:
+            return self._views[job]
+        scripts: set[str] = set()
+        actions: set[str] = set()
+        for name, definition in self.definition(job)["jobs"].items():
+            for step in definition.get("steps", []):
+                check_expressions(f"${{{{ {step.get('if', '')} }}}}")
+            check_expressions(f"${{{{ {definition.get('if', '')} }}}}")
+            text = "\n".join(strings(definition))
+            check_expressions(text)
+            if name in BY_RESULT:
+                continue
+            actions.update(LOCAL_ACTION.findall(text))
+            scripts |= self.checkout.paths(text)
+        prefixes = tuple(f"{name}/" for name in actions)
+        for path in self.checkout.entries:
+            if path.startswith(prefixes):
+                text = self.checkout.text(path)
+                check_expressions(text)
+                scripts |= self.checkout.paths(text)
+        check_expressions("\n".join(strings(self.definition(job)["shared"])))
+        roots = sorted(p for p in scripts if p.endswith(".py"))
+        self._views[job] = {
+            "roots": [p for p in roots if not p.startswith(NOT_LOADED)],
+            "actions": sorted(actions),
+            "applications": sorted(JOBS.get(job, ())),
+        }
+        return self._views[job]
+
+    def used_tests(self, path: str) -> set[str]:
+        """Return the registry entries that a file's code looks up.
+
+        Its pytest functions are separate tests. A lookup of a name that the
+        file does not spell out can return any entry, so all of them count.
+        """
+        if path not in self._uses:
+            text = self.checkout.text(path)
+            uses: set[str] = set()
+            # Parsing every file would take most of the planner's time.
+            named = any(name in text for name in (*REGISTRY_NAMES, "for_test"))
+            for statement in ast.parse(text).body if named else ():
+                name = getattr(statement, "name", "")
+                if isinstance(statement, ast.FunctionDef) and name.startswith("test_"):
+                    continue
+                uses |= registry_lookups(statement)
+            self._uses[path] = set(self.registry) if "" in uses else uses
+        return self._uses[path]
+
+    def selected(self, job: SimulationJob) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Return the registry entries a row uses and what the row's job sees.
+
+        A job that is not planned from the registry can still run one of its
+        entries, like TestRIG.
+        """
+        tests = dict(job.tests)
+        while True:
+            # A name that starts with a dot is in the package cocotb_tests.
+            benches = {
+                re.sub(r"^cocotb_tests(?=\.)", "", name)
+                for config in tests.values()
+                for name in config.python_test_module.split(",")
+            }
+            row = {
+                "benches": sorted(benches),
+                "applications": sorted(job.applications),
+            }
+            chosen = (job.job, *row["benches"], "", *row["applications"])
+            if chosen not in self._files:
+                files = self.checkout.files(joined(self.view(job.job), row))
+                if missing := {bench_file(name) for name in benches} - files.keys():
+                    raise ReuseKeyError(f"{min(missing)} is not a tracked bench")
+                uses: set[str] = set()
+                for path in files:
+                    if path.endswith(".py") and path not in OWN_TESTS_ONLY:
+                        uses |= self.used_tests(path)
+                self._files[chosen] = files, uses
+            files, uses = self._files[chosen]
+            if uses <= tests.keys():
+                return tests, {**row, "files": files}
+            tests.update({name: self.registry[name] for name in sorted(uses)})
+
+    def entries(self, tests: Mapping[str, Any]) -> list[Any]:
         """Return each test's name, registry entry and scheduling budgets."""
         entries = []
         for name, config in tests.items():
@@ -418,28 +818,74 @@ class KeyMaker:
             entries.append([name, entry, budgets])
         return entries
 
-    def applications(self, job: SimulationJob) -> frozenset[str]:
-        """Return the directories in sw/apps that a job builds."""
-        return job.applications.union(JOBS[job.job].applications)
-
-    def inputs(self, job: SimulationJob) -> dict[str, Any]:
-        """Return a job's key inputs except its matrix row."""
-        definition = json.dumps(self.definition(job.job), sort_keys=True)
+    def values(self, job: SimulationJob, tests: Mapping[str, Any]) -> str:
+        """Return the digest of a job's inputs besides its files and its row."""
         # Registry entries and TestRIG settings hold absolute checkout paths.
-        cases = json.dumps([job.settings, self.tests(job.tests)], sort_keys=True)
-        return {
-            **self.common,
-            "job": job.job,
-            "definition": definition,
-            "cases": cases.replace(f"{self.checkout.root}/", "<root>/"),
-            "runner": self.runner,
-            "files": self.checkout.files(self.applications(job), definition),
+        cases = json.dumps([job.settings, self.entries(tests)], sort_keys=True)
+        context = {k: self.context[k] for k in ("tools", "lifetime", "block")}
+        return canonical_digest(
+            {
+                **context,
+                "job": job.job,
+                "definition": json.dumps(self.definition(job.job), sort_keys=True),
+                "cases": cases.replace(f"{self.checkout.root}/", "<root>/"),
+                "runner": self.runner,
+            }
+        )
+
+    def plan(self, job: SimulationJob) -> dict[str, Any]:
+        """Return a row's key and what its job needs to compute it again."""
+        tests, view = self.selected(job)
+        evidence = required_evidence(job.job, job.row)
+        common = self.values(job, tests)
+        row = {"label": job.label, "row": dict(job.row), "evidence": evidence}
+        values = canonical_digest([common, row])
+        entry = {
+            "key": files_key(values, view["files"]),
+            "values": values,
+            "evidence": evidence,
+            "benches": view["benches"],
+            "applications": view["applications"],
         }
+        return {**entry, "campaign": files_key(common, view["files"])}
 
     def key(self, job: SimulationJob) -> str:
-        """Return a job's key."""
-        row = {"label": job.label, "row": dict(job.row)}
-        return canonical_digest({**self.inputs(job), **row})
+        """Return a row's key."""
+        key: str = self.plan(job)["key"]
+        return key
+
+
+def bench_file(name: str) -> str:
+    """Return the file of a planned row's bench."""
+    package = "verif/cocotb_tests" if name.startswith(".") else "tests/"
+    return f"{package}{name.replace('.', '/')}.py"
+
+
+def joined(family: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
+    """Return what a row's job sees, from its job's part and its own."""
+    return {
+        "roots": [*family["roots"], *(bench_file(name) for name in row["benches"])],
+        "actions": family["actions"],
+        "applications": sorted({*family["applications"], *row["applications"]}),
+    }
+
+
+def strings(value: Any) -> list[str]:
+    """Return the strings in a parsed workflow, with their field names."""
+    if isinstance(value, Mapping):
+        return [text for v in value.values() for text in strings(v)]
+    if isinstance(value, list):
+        return [text for v in value for text in strings(v)]
+    return [str(value)]
+
+
+def files_key(values: str, files: Mapping[str, str]) -> str:
+    """Return the key of a job from the digest of its values and its files.
+
+    The values already hold what the job uses of the files in BY_VALUE.
+    """
+    keyed = {path: entry for path, entry in files.items() if path not in BY_VALUE}
+    return canonical_digest([SCHEMA, SALT, values, keyed])
 
 
 def seed_from(key: str) -> str:
@@ -448,30 +894,80 @@ def seed_from(key: str) -> str:
 
 
 def main_plan(
-    maker: KeyMaker, jobs: Iterable[SimulationJob], fresh: Iterable[str]
+    maker: KeyMaker, jobs: Iterable[SimulationJob], fresh: Iterable[str], reuse: bool
 ) -> dict[str, Any]:
-    """Return the key and seed of every job, as the build-docker job passes them on.
+    """Return what the build-docker job passes on to look up every row.
 
-    The fresh rows always run. The shards of the vector campaign share one
-    seed, which its report compares, so it cannot depend on the shard.
+    The fresh rows always run in a whole checkout. The shards of the vector
+    campaign share one seed, which its report compares, so it cannot depend on
+    the shard.
     """
-    rows: dict[str, dict[str, Any]] = {}
-    campaign = ""
+    plan: dict[str, Any] = {BUILDER: {**maker.view(BUILDER), "rows": {}}}
+    campaigns = set()
     for job in jobs:
-        key = maker.key(job)
-        seed = seed_from(key)
+        if job.job not in plan:
+            plan[job.job] = {**maker.view(job.job), "rows": {}}
+        row = maker.plan(job)
+        campaign = row.pop("campaign")
         if job.job == "test-rvv":
-            seed = campaign = seed_from(canonical_digest(maker.inputs(job)))
-        rows.setdefault(job.job, {})[job.label] = {"key": key, "seed": seed}
+            campaigns.add(seed_from(campaign))
+        plan[job.job]["rows"][job.label] = row
+    if len(campaigns) > 1:
+        raise ReuseKeyError("the shards of the vector campaign differ in their inputs")
     for name in fresh:
         job_name, _, label = name.partition("/")
-        rows.setdefault(job_name, {})[label] = {"key": "", "seed": ""}
+        plan[job_name]["rows"][label] = {}
     return {
-        "enabled": True,
+        "planned": True,
+        "enabled": reuse,
+        "commit": maker.checkout.commit,
         "context": maker.context,
-        "campaign_seed": campaign,
-        "jobs": rows,
+        "campaign_seed": campaigns.pop() if reuse and campaigns else "",
+        "jobs": plan,
     }
+
+
+def behaviour(environment: Mapping[str, str]) -> dict[str, str]:
+    """Return the environment variables that can change a simulation.
+
+    The wrapper's own lists name what it passes to the image.
+    """
+    source = ast.parse((ROOT / WRAPPER).read_text())
+    names = {
+        node.value
+        for statement in source.body
+        if ModuleSource.names(statement)
+        & {"FORWARDED_ENV_NAMES", "COCOTB_ENV_NAMES", "WORKFLOW_ENV_NAMES"}
+        for node in ast.walk(statement)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    names |= {*CACHE_COMPILER_ENV_VARS, "SIM", "MAKEFLAGS"}
+    return {
+        name: value
+        for name, value in sorted(environment.items())
+        if (name in names or name.startswith(BEHAVIOUR_PREFIXES))
+        and name not in RUN_VARIABLES
+    }
+
+
+# ---------------------------------------------------------------------------
+# Records
+# ---------------------------------------------------------------------------
+
+
+def job_key(planned: str, environment: Mapping[str, str]) -> str:
+    """Return a job's key from its planned key and its environment."""
+    return canonical_digest([planned, dict(environment)])
+
+
+def prefix(key: str) -> str:
+    """Return the start of the names of a key's cache entries."""
+    return f"sim-state-v{SCHEMA}-{key}-"
+
+
+def attempt() -> str:
+    """Name this attempt of this run."""
+    return f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
 
 
 def read_json(path: Path) -> Any:
@@ -482,18 +978,6 @@ def read_json(path: Path) -> Any:
         return None
 
 
-def evidence_files(root: Path, names: Iterable[str]) -> list[str]:
-    """Return the files of a job's evidence paths, relative to the checkout."""
-    files = []
-    for name in names:
-        path = root / name
-        found = [p for p in path.rglob("*") if p.is_file()] if path.is_dir() else [path]
-        if not found or not all(p.is_file() and not p.is_symlink() for p in found):
-            raise ReuseKeyError(f"the job left no evidence in {name}")
-        files += [p.relative_to(root).as_posix() for p in found]
-    return sorted(files)
-
-
 def copy(source: Path, target: Path) -> str:
     """Copy an evidence file and return the digest of the copy."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -501,132 +985,206 @@ def copy(source: Path, target: Path) -> str:
     return digest(target.read_bytes())
 
 
-def rejection(record: Any, name: str, key: str, checkout: Checkout, store: Path) -> str:
-    """Return why a restored record cannot replace a simulation, or nothing."""
-    if record is None:
-        return "no earlier run recorded a result for its key"
-    expected = {"schema": SCHEMA, "test": name, "key": key}
-    if not isinstance(record, dict) or any(
-        record.get(field) != value for field, value in expected.items()
-    ):
-        return "the record belongs to another key"
-    if record.get("status") != PASSED or not isinstance(record.get("origin"), dict):
-        return "the last job with its key did not pass"
-    python, evidence = record.get("python"), record.get("evidence")
-    if not isinstance(python, dict) or not python or not isinstance(evidence, dict):
-        return "the record is incomplete"
-    changed = sorted(p for p, e in python.items() if checkout.entries.get(p) != e)
-    if changed:
-        return f"{len(changed)} Python files it read changed, first {changed[0]}"
+def write_record(root: Path, record: Mapping[str, Any]) -> None:
+    """Write the only file of the state directory."""
+    shutil.rmtree(root / STATE, ignore_errors=True)
+    (root / STATE).mkdir(parents=True)
+    text = json.dumps(record, indent=1, sort_keys=True)
+    (root / STATE / "record.json").write_text(text + "\n")
+
+
+def new_record(selection: Mapping[str, Any], status: str, entry: str) -> dict[str, Any]:
+    """Describe this attempt."""
+    return {
+        "schema": SCHEMA,
+        "test": selection["test"],
+        "key": selection["key"],
+        "entry": entry,
+        "status": status,
+        "count": selection["context"]["count"],
+        "lifetime": selection["context"]["lifetime"],
+        "origin": environment_origin(),
+        "evidence": {},
+    }
+
+
+def named_origin(origin: Any) -> bool:
+    """Return whether a record names the run and the commit that passed."""
+    return (
+        isinstance(origin, dict)
+        and origin.keys() == {"run_url", "commit", "ref"}
+        and all(isinstance(value, str) and value for value in origin.values())
+        and re.fullmatch(r"[0-9a-f]{40}", origin["commit"]) is not None
+    )
+
+
+def wrong_evidence(evidence: Any, required: Iterable[str], saved: Path) -> str:
+    """Return how the saved files differ from what a pass must leave, or nothing."""
+    if not isinstance(evidence, dict):
+        return "the record lists no evidence"
+    patterns = list(required)
+    matches = [
+        [path for path in evidence if fnmatch.fnmatchcase(path, pattern)]
+        for pattern in patterns
+    ]
+    if any(len(found) != 1 for found in matches) or len(evidence) != len(patterns):
+        return "the record does not list the evidence that the job leaves"
     for path, value in evidence.items():
-        saved = store / "evidence" / path
-        if ".." in PurePosixPath(path).parts or not saved.resolve().is_relative_to(
-            store.resolve()
+        file = saved / path
+        if ".." in PurePosixPath(path).parts or not file.resolve().is_relative_to(
+            saved.resolve()
         ):
             return f"the evidence path {path} is outside the record"
-        if not saved.is_file() or digest(saved.read_bytes()) != value:
+        if (
+            file.is_symlink()
+            or not file.is_file()
+            or digest(file.read_bytes()) != value
+        ):
             return f"the evidence file {path} is missing or changed"
     return ""
 
 
+def refusal(record: Any, matched: str, selection: Mapping[str, Any]) -> str:
+    """Return why a key's newest record does not show a pass, or nothing.
+
+    CI passes the name of the entry that it restored, which is empty if there
+    was none or the restore failed. Every counted main run renews the records
+    of the passes it reuses, so an older record says nothing about the run
+    before this one. That run may have failed without saving a record.
+    """
+    context = selection["context"]
+    if not matched:
+        return "no earlier run recorded a result for its key"
+    if not isinstance(record, dict) or record.keys() != RECORD_FIELDS:
+        return "the record is incomplete"
+    expected = {
+        "schema": SCHEMA,
+        "test": selection["test"],
+        "key": selection["key"],
+        "entry": matched,
+        "lifetime": context["lifetime"],
+    }
+    if any(record[field] != value for field, value in expected.items()):
+        return "the record belongs to another entry"
+    if record["status"] != PASSED:
+        return "the last attempt with its key did not pass"
+    recent = (context["count"] - 1, context["count"])
+    if type(record["count"]) is not int or record["count"] not in recent:
+        return "the main run before this one did not renew the pass"
+    if not named_origin(record["origin"]):
+        return "the record does not name the run that passed"
+    return ""
+
+
+@dataclasses.dataclass(frozen=True)
+class Decision:
+    """What a job does."""
+
+    run: bool
+    reason: str
+    # The cache entry to save before the job continues, and whether a job that
+    # cannot save it must stop.
+    entry: str = ""
+    required: bool = False
+
+
 def decide(
-    root: Path,
-    name: str,
-    key: str,
-    commit: str,
-    forced: bool,
-    context: Mapping[str, Any],
-) -> tuple[bool, str]:
-    """Return whether a job runs and why.
+    root: Path, selection: Mapping[str, Any], matched: str, forced: bool
+) -> Decision:
+    """Decide whether a job with a key runs, and write its new record.
 
-    For a job that runs, save what record needs. For a job that is reused, put
-    the evidence of the earlier pass where the upload steps expect it.
+    A reused job puts the evidence of the earlier pass where the upload steps
+    expect it. A job that runs although a pass is known must first replace
+    that record, because a later push would reuse the pass if this simulation
+    failed and could not save that either.
+
+    A counted run renews the record of a pass that it reuses. A [no-rtl] push
+    does not, because the counted run beside it may have started the same
+    simulation again.
     """
-    checkout = Checkout(root)
-    store = root / STORE
-    record = read_json(store / "record.json")
-    reason = rejection(record, name, key, checkout, store)
-    known = "" if reason else describe_origin(record["origin"])
-    if not reason and forced:
-        reason = "every simulation is forced"
-    if not reason and canary(name, commit):
-        reason = f"it is a canary for the pass in {known}"
+    context = selection["context"]
+    record = read_json(root / STATE / "record.json")
+    known = ""
+    reason = refusal(record, matched, selection)
     if not reason:
-        for path in record["evidence"]:
-            copy(store / "evidence" / path, root / path)
-        return False, known
-    shutil.rmtree(store, ignore_errors=True)
-    selection = {
-        "test": name,
-        "key": key,
-        "known": known,
-        "context": context,
-        "started_ns": time.time_ns(),
-    }
-    (root / SELECTION).parent.mkdir(parents=True, exist_ok=True)
-    (root / SELECTION).write_text(json.dumps(selection) + "\n")
-    return True, reason
+        known = describe_origin(record["origin"])
+        if forced:
+            reason = "every simulation is forced"
+        elif canary(selection["test"], selection["commit"]):
+            reason = f"it is a canary for the pass in {known}"
+        else:
+            saved = root / EVIDENCE
+            reason = wrong_evidence(record["evidence"], selection["evidence"], saved)
+    start = prefix(selection["key"]) + attempt()
+    if reason:
+        shutil.rmtree(root / EVIDENCE, ignore_errors=True)
+        entry = f"{start}-{STARTED}"
+        write_record(root, new_record(selection, STARTED, entry))
+        (root / SELECTION).write_text(json.dumps({**selection, "known": known}) + "\n")
+        return Decision(True, reason, entry, bool(known))
+    for path in record["evidence"]:
+        copy(root / EVIDENCE / path, root / path)
+    if context["marked"]:
+        return Decision(False, known)
+    entry = f"{start}-renewed"
+    write_record(root, {**record, "entry": entry, "count": context["count"]})
+    return Decision(False, known, entry)
 
 
-def python_inputs(
-    read: set[str], keyed: Mapping[str, str], witness: str, checkout: Checkout
-) -> dict[str, str]:
-    """Check what a job read and return the Python files its key leaves out."""
-    if witness not in read:
-        raise ReuseKeyError(
-            f"{witness} does not show as read, so the runner keeps no access times"
-        )
-    outside = read - keyed.keys() - BY_VALUE
-    unkeyed = sorted(path for path in outside if not path.endswith(".py"))
-    if unkeyed:
-        # A step that compares the whole checkout, like git status, reads it all.
-        first = ", ".join(unkeyed[:5])
-        raise ReuseKeyError(
-            f"it read files outside its key, {len(unkeyed)} in all, first {first}"
-        )
-    return {path: checkout.entries[path] for path in sorted(outside)}
+def prune(root: Path, plan: Mapping[str, Any], view: Mapping[str, Any]) -> Checkout:
+    """Delete the tracked files that a planned job does not see."""
+    checkout = Checkout(root)
+    if checkout.commit != plan["commit"]:
+        raise ReuseKeyError(f"the planner read {plan['commit']}, not {checkout.commit}")
+    files = checkout.files(view)
+    if "values" in view and files_key(view["values"], files) != view["key"]:
+        raise ReuseKeyError("the job and the planner select different files")
+    removed = checkout.prune(files)
+    print(f"Kept {len(files)} tracked files and deleted the {removed} others")
+    return checkout
 
 
-def write_record(store: Path, record: Mapping[str, Any]) -> None:
-    """Write the record that CI saves for the job's key."""
-    store.mkdir(parents=True, exist_ok=True)
-    text = json.dumps({"schema": SCHEMA, **record}, indent=1, sort_keys=True)
-    (store / "record.json").write_text(text + "\n")
+def verify(root: Path, selection: Mapping[str, Any]) -> None:
+    """Check that a job ran in the checkout and environment of its key.
 
-
-def record_pass(
-    root: Path,
-    selection: Mapping[str, Any],
-    job: SimulationJob,
-    maker: KeyMaker,
-    read: set[str],
-    evidence: Iterable[str],
-) -> None:
-    """Record a job that passed, with its evidence, or raise ReuseKeyError.
-
-    maker holds the inputs of this commit, computed again after the job.
+    It raises ReuseKeyError if not.
     """
-    if maker.key(job) != selection["key"]:
-        raise ReuseKeyError("the runner host and the image computed different keys")
-    keyed = maker.inputs(job)["files"]
-    python = python_inputs(read, keyed, JOBS[job.job].witness, maker.checkout)
-    store = root / STORE
-    shutil.rmtree(store, ignore_errors=True)
-    digests = {
-        path: copy(root / path, store / "evidence" / path)
-        for path in evidence_files(root, evidence)
-    }
-    write_record(
-        store,
-        {
-            "test": job.name,
-            "key": selection["key"],
-            "status": PASSED,
-            "origin": environment_origin(),
-            "python": python,
-            "evidence": digests,
-        },
-    )
+    try:
+        checkout = Checkout(root)
+        if checkout.commit != selection["commit"]:
+            raise ReuseKeyError("the checkout has another commit")
+        files = checkout.files(selection)
+        altered = checkout.altered(files)
+    except OSError as error:
+        raise ReuseKeyError(f"a file of its key is gone: {error}") from error
+    if altered:
+        raise ReuseKeyError(
+            f"{len(altered)} tracked paths changed during the job, first {altered[0]}"
+        )
+    if files_key(selection["values"], files) != selection["planned"]:
+        raise ReuseKeyError("its files give another key")
+    if behaviour(os.environ) != selection["environment"]:
+        raise ReuseKeyError("its environment changed during the job")
+
+
+def collect_evidence(root: Path, required: Iterable[str]) -> dict[str, str]:
+    """Copy the files that a pass must leave to the cached directory."""
+    shutil.rmtree(root / EVIDENCE, ignore_errors=True)
+    digests = {}
+    for pattern in required:
+        # The workflow uploads a directory with all its files.
+        name = pattern.rpartition("/")[0] + "/*" if "*" in pattern else pattern
+        found = sorted(root.glob(name))
+        if (
+            len(found) != 1
+            or found[0].is_symlink()
+            or not found[0].is_file()
+            or not found[0].match(pattern)
+        ):
+            raise ReuseKeyError(f"the job did not leave exactly one {pattern}")
+        path = found[0].relative_to(root).as_posix()
+        digests[path] = copy(found[0], root / EVIDENCE / path)
+    return digests
 
 
 # ---------------------------------------------------------------------------
@@ -634,100 +1192,120 @@ def record_pass(
 # ---------------------------------------------------------------------------
 
 
-def planned(plan: Mapping[str, Any], job: str, label: str) -> dict[str, str]:
-    """Return a row's key and seed, which are empty if the row always runs.
+def planned_row(plan: Mapping[str, Any], job: str, label: str) -> dict[str, Any]:
+    """Return what a row's job sees and its planned key.
 
-    A row that the planner does not list fails the job.
+    It is empty if the row always runs in a whole checkout. A row that the
+    planner does not list fails the job.
     """
-    if not plan["enabled"]:
-        return {"key": "", "seed": ""}
-    return dict(plan["jobs"][job][label])
+    if not plan["planned"]:
+        return {}
+    family = plan["jobs"][job]
+    row = family["rows"][label]
+    if not row:
+        return {}
+    return {
+        **{name: row[name] for name in ("key", "values", "evidence")},
+        **joined(family, row),
+    }
 
 
 def command_select(arguments: argparse.Namespace) -> int:
-    """Look up a job's key and seed in the planner's output."""
-    entry = planned(json.loads(arguments.plan), arguments.job, arguments.label)
-    write_output("key", entry["key"])
-    write_output("seed", entry["seed"])
+    """Print the key, the seed and the cache entries that a job looks up."""
+    plan = json.loads(arguments.plan)
+    row = planned_row(plan, arguments.job, arguments.label)
+    key = seed = ""
+    if row and plan["enabled"]:
+        key = job_key(row["key"], behaviour(os.environ))
+        seed = seed_from(row["key"])
+    write_output("key", key)
+    write_output("seed", seed)
+    write_output("prefix", prefix(key) if key else "")
+    write_output("evidence", "true" if key and row["evidence"] else "false")
     return 0
 
 
 def command_decide(arguments: argparse.Namespace) -> int:
-    """Decide on the runner host whether a job runs."""
+    """Decide whether a job runs, and delete the files that it does not see."""
     plan = json.loads(arguments.plan)
-    key = planned(plan, arguments.job, arguments.label)["key"]
+    row = planned_row(plan, arguments.job, arguments.label)
     name = f"{arguments.job}/{arguments.label}"
-    if not key:
-        run, reason = True, "it does not reuse passes in this run"
-    else:
+    decision = Decision(True, "it does not reuse passes in this run")
+    if row and plan["enabled"]:
+        environment = behaviour(os.environ)
+        selection = {
+            "test": name,
+            "key": job_key(row["key"], environment),
+            "planned": row["key"],
+            "commit": plan["commit"],
+            "context": plan["context"],
+            "environment": environment,
+            **{k: v for k, v in row.items() if k != "key"},
+        }
         # A person who reruns a job asks for its simulation.
-        forced = arguments.force == "true" or arguments.attempt != "1"
-        run, reason = decide(ROOT, name, key, arguments.commit, forced, plan["context"])
+        forced = arguments.force == "true" or os.environ["GITHUB_RUN_ATTEMPT"] != "1"
+        decision = decide(ROOT, selection, arguments.matched, forced)
+    if row and decision.run:
+        prune(ROOT, plan, row)
     text = (
-        f"`{name}` runs: {reason}."
-        if run
-        else f"`{name}` is reused. The same simulation passed in {reason}."
+        f"`{name}` runs: {decision.reason}."
+        if decision.run
+        else f"`{name}` is reused. The same simulation passed in {decision.reason}."
     )
     print(text)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a") as stream:
             stream.write(text + "\n")
-    write_output("run", "true" if run else "false")
+    write_output("run", "true" if decision.run else "false")
+    write_output("entry", decision.entry)
+    write_output("required", "true" if decision.required else "false")
+    return 0
+
+
+def command_prune(arguments: argparse.Namespace) -> int:
+    """Delete the files that the job that builds the simulators does not see."""
+    plan = json.loads(arguments.plan)
+    if plan["planned"]:
+        prune(ROOT, plan, plan["jobs"][BUILDER])
     return 0
 
 
 def command_record(arguments: argparse.Namespace) -> int:
-    """Record a pass in the image. A refused record does not fail the job."""
-    selection = json.loads((ROOT / SELECTION).read_text())
-    name = selection["test"]
-    if selection["known"]:
-        print(f"{name} passed again, as in {selection['known']}")
-        return 0
-    try:
-        checkout = Checkout(ROOT)
-        # Loading the planner reads files that the job did not.
-        read = checkout.read_files(selection["started_ns"])
-        import ci_sim_plan
+    """Record how a job ended. A refused record does not fail the job.
 
-        maker = ci_sim_plan.key_maker(checkout, selection["context"])
-        jobs = ci_sim_plan.reuse_jobs(
-            maker.workflow["jobs"], ci_sim_plan.push_vectors()
-        )
-        found = [job for job in jobs if job.name == name]
-        if len(found) != 1:
-            raise ReuseKeyError("the image does not plan this job")
-        record_pass(ROOT, selection, found[0], maker, read, arguments.evidence)
-    except ReuseKeyError as error:
-        shutil.rmtree(ROOT / STORE, ignore_errors=True)
-        print(f"::warning::{name} passed but records nothing: {error}")
-        return 0
-    print(f"{name} recorded its pass")
-    return 0
-
-
-def command_revoke(arguments: argparse.Namespace) -> int:
-    """Record that a job did not pass, so that no earlier pass is reused.
-
-    A job that ran out of time counts as cancelled.
+    The record of the attempt's start stays the newest one if the job passed
+    but cannot be recorded. The entry names tell CI what to save.
     """
     selection = json.loads((ROOT / SELECTION).read_text())
-    name = selection["test"]
-    shutil.rmtree(ROOT / STORE, ignore_errors=True)
-    write_record(
-        ROOT / STORE,
-        {
-            "test": name,
-            "key": selection["key"],
-            "status": arguments.status,
-            "origin": environment_origin(),
-        },
-    )
-    if selection["known"] and arguments.status == "failure":
-        print(
-            f"::error::{name} failed although the same simulation passed in "
-            f"{selection['known']}. Its key misses an input, or the simulation "
-            "is not deterministic."
-        )
+    name, known = selection["test"], selection["known"]
+    start = prefix(selection["key"]) + attempt()
+    shutil.rmtree(ROOT / STATE, ignore_errors=True)
+    write_output("started", f"{start}-{STARTED}")
+    if arguments.status != "success":
+        entry = f"{start}-{FAILED}"
+        write_record(ROOT, new_record(selection, FAILED, entry))
+        write_output("failed", entry)
+        if known and arguments.status == "failure":
+            print(
+                f"::error::{name} failed although the same simulation passed in "
+                f"{known}. Its key misses an input, or the simulation is not "
+                "deterministic."
+            )
+        return 0
+    try:
+        verify(ROOT, selection)
+        record = new_record(selection, PASSED, f"{start}-{PASSED}")
+        if not named_origin(record["origin"]):
+            raise ReuseKeyError("the environment does not name the run")
+        record["evidence"] = collect_evidence(ROOT, selection["evidence"])
+    except ReuseKeyError as error:
+        print(f"::warning::{name} passed but records nothing: {error}")
+        return 0
+    write_record(ROOT, record)
+    write_output("passed", record["entry"])
+    if record["evidence"]:
+        write_output("evidence", record["entry"].replace("-state-", "-evidence-", 1))
+    print(f"{name} can record its pass")
     return 0
 
 
@@ -738,22 +1316,24 @@ def main(argv: Iterable[str] | None = None) -> int:
     for name, handler, text in (
         ("select", command_select, "print a job's key and seed"),
         ("decide", command_decide, "decide whether a job runs"),
+        ("prune", command_prune, "keep what the simulator builds see"),
     ):
         command = commands.add_parser(name, help=text)
         command.add_argument("--plan", required=True, help="the planner's sim_keys")
-        command.add_argument("--job", required=True)
-        command.add_argument("--label", required=True, help="the job's matrix row")
+        if name != "prune":
+            command.add_argument("--job", required=True)
+            command.add_argument("--label", required=True, help="the job's matrix row")
         if name == "decide":
-            command.add_argument("--commit", required=True)
-            command.add_argument("--attempt", required=True)
+            command.add_argument(
+                "--matched", required=True, help="the restored cache entry, or nothing"
+            )
             command.add_argument("--force", choices=["true", "false"], required=True)
         command.set_defaults(handler=handler)
-    record = commands.add_parser("record", help="record a pass, in the image")
-    record.add_argument("--evidence", nargs="*", default=[], help="files to keep")
+    record = commands.add_parser("record", help="record how a job ended")
+    record.add_argument(
+        "--status", choices=["success", "failure", "cancelled"], required=True
+    )
     record.set_defaults(handler=command_record)
-    revoke = commands.add_parser("revoke", help="record a job that did not pass")
-    revoke.add_argument("--status", choices=["failure", "cancelled"], required=True)
-    revoke.set_defaults(handler=command_revoke)
     arguments = parser.parse_args(None if argv is None else list(argv))
     return int(arguments.handler(arguments))
 
