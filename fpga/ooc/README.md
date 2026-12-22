@@ -149,7 +149,9 @@ experiments, selected recovery and subsequent landing deltas distinct.
   `frost.f`.
   Preserve first occurrence and the cache include directory. The reset
   hold dependency adds one file to h7. The page filter enters through
-  `coherence_home.f` between the read stream and L1D.
+  `coherence_home.f` between the read stream and L1D. When `vec_unit`
+  has the vector event output, h6 samples it as the CPU transport
+  register does, so synthesis keeps the observer.
 * The lint stage alone uses the repository Slang frontend, Xilinx stubs,
   the additional clock declaration and elaboration checks on active owners.
   The native stage uses the actual primitives. The only source edits are

@@ -453,6 +453,7 @@ def capabilities(root):
         "cdc_reset_hold" in modules,
         "gen_sq_exclusion" in body("load_queue")
         and ".i_sq_exclude_enable(lq_wbuf_empty)" in body("tomasulo_wrapper"),
+        "o_vec_pmu_pulse_q" in modules["vec_unit"][1],
     )
     for owner in ("platform_top", "cpu_top", "frost_cluster_memory"):
         require(param(owner, "L2_VECTOR_PREFETCH_INFLIGHT") == f.has_vector, owner)
@@ -556,6 +557,9 @@ def expected_counts(c, f):
     if f.has_pairing:
         bi += 12 * (c.h in (2, 5))
         bo += 12 * (c.h == 1)
+    if f.has_vector_events and c.h == 6:
+        no += 1
+        bo += 16
     if c.h == 7:
         ni += c.por + 9 * c.dual
         no += 8 * c.dual
@@ -708,7 +712,8 @@ def associations(c, f, modules, text, defines):
         sum(len(v["ports"]) for v in result.values())
         == (0, 122, 192, 92, 88, 339, 99, 201, 214, 184)[c.h]
         + (2 if f.has_keys and c.h in (2, 5) else 0)
-        + (1 if f.has_filter and c.h == 9 else 0),
+        + (1 if f.has_filter and c.h == 9 else 0)
+        + (1 if f.has_vector_events and c.h == 6 else 0),
         "direct ports",
     )
     return result
@@ -1352,6 +1357,10 @@ def projections(case, action):
     # could choose one still revalidates. flow.tcl uses 2 without it.
     if case["build"]["threads"] != BUILD["threads"]:
         values["threads"] = case["build"]["threads"]
+    # Record has_vector_events only when present, so format-2 stages sealed
+    # before vector event counters existed still revalidate byte for byte.
+    if not f.has_vector_events:
+        values.pop("has_vector_events", None)
     scalars = [
         f"{k} {int(v) if type(v) is bool else 'default' if v is None else v}"
         for k, v in values.items()

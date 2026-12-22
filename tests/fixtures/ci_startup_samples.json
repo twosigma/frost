@@ -2653,6 +2653,7 @@
     "vec_unit_offhead_v128",
     "vec_unit_offhead_v256",
     "vec_unit_offhead_v512",
+    "vec_util_matrix",
     "vec_vmt",
     "vec_vmu_v128",
     "vec_vmu_v256",

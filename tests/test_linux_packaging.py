@@ -1726,6 +1726,17 @@ def test_sbi_pmu_maps_match_flash_tree(
             _fdt_cells(tmp_path / "frost.dtb", "/pmu", f"riscv,{property_name}")
         )
     assert tables[0] == tables[1]
+    if property_name == "raw-event-to-mhpmcounters":
+        cells = tables[0]
+        for code in range(0x20, 0x30):
+            matches = [
+                counters
+                for high, low, mask_hi, mask_lo, counters in zip(
+                    *(cells[j::5] for j in range(5)), strict=True
+                )
+                if high == 0 and mask_hi == 0xFFFFFFFF and code & mask_lo == low
+            ]
+            assert matches == ([0x7F8] if vector else [])
 
 
 @pytest.mark.parametrize("board", ["x3", "vcu118"])

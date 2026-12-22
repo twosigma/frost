@@ -99,6 +99,9 @@ module h6_vector_execute #(
     output logic [riscv_pkg::PhysAddrBits-1:0] o_vmu_fatal_addr,
     output logic o_commit_hold,
     output logic [1:0] o_csr_pending,
+`ifdef OOC_HAS_VECTOR_EVENTS
+    output logic [15:0] o_vec_pmu_pulse,
+`endif
     output logic o_idle
 );
 
@@ -238,6 +241,10 @@ module h6_vector_execute #(
   (* dont_touch = "true", shreg_extract = "no" *) logic o_commit_hold_q;
   logic [1:0] o_csr_pending_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_csr_pending_q;
+`ifdef OOC_HAS_VECTOR_EVENTS
+  logic [15:0] o_vec_pmu_pulse_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [15:0] o_vec_pmu_pulse_q;
+`endif
   logic o_idle_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_idle_q;
 
@@ -338,6 +345,9 @@ module h6_vector_execute #(
     o_vmu_fatal_addr_q <= o_vmu_fatal_addr_d;
     o_commit_hold_q <= o_commit_hold_d;
     o_csr_pending_q <= o_csr_pending_d;
+`ifdef OOC_HAS_VECTOR_EVENTS
+    o_vec_pmu_pulse_q <= o_vec_pmu_pulse_d;
+`endif
     o_idle_q <= o_idle_d;
   end
 
@@ -381,6 +391,9 @@ module h6_vector_execute #(
   assign o_vmu_fatal_addr = o_vmu_fatal_addr_q;
   assign o_commit_hold = o_commit_hold_q;
   assign o_csr_pending = o_csr_pending_q;
+`ifdef OOC_HAS_VECTOR_EVENTS
+  assign o_vec_pmu_pulse = o_vec_pmu_pulse_q;
+`endif
   assign o_idle = o_idle_q;
 
   vec_unit #(
@@ -486,6 +499,9 @@ module h6_vector_execute #(
       .o_vmu_fatal_addr(o_vmu_fatal_addr_d),
       .o_commit_hold(o_commit_hold_d),
       .o_csr_pending(o_csr_pending_d),
+`ifdef OOC_HAS_VECTOR_EVENTS
+      .o_vec_pmu_pulse_q(o_vec_pmu_pulse_d),
+`endif
       .o_idle(o_idle_d)
   );
 

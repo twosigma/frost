@@ -1,5 +1,6 @@
 {
   "projections": {
+    "Vector programs, utilization": "Use the planned BRAM job allowance until a hosted measurement is available.",
     "Vector profile checks": "Use the planned BRAM job allowance until a hosted measurement is available.",
     "Unit Tests F": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
     "Unit Tests G": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
@@ -69,6 +70,7 @@
       "Vector programs, CSR ordering": 2058,
       "Vector programs, FP software shapes VLEN128": 170,
       "Vector programs, FP software shapes VLEN256": 194,
+      "Vector programs, utilization": 3500,
       "Vector programs, FP software shapes VLEN512": 212,
       "Vector programs, memory and strides": 5302,
       "Vector programs, scalar comparisons": 1320,
