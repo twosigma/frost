@@ -91,6 +91,8 @@ module vec_int_exec #(
   logic [1:0] sew_q, rm_q;
   logic [2:0] lmul_q;
   logic [15:0] vl_q, vstart_q, idx_q, out_idx_q, limit_q;
+  // SNAP resets the cursor. Decide from the incoming cursor before that edge.
+  wire do_insert = idx_q == 0 && vl_q != 0;
   // At e8 and m8 a group can hold exactly VLEN elements.
   logic [MaskBits:0] vlmax_q;
   logic [63:0] scalar_q;
@@ -347,7 +349,6 @@ module vec_int_exec #(
   vec_pkg::mask_op_e  mask_op;
   vec_pkg::red_op_e   red_op;
   vec_pkg::extra_op_e fixed_op;
-  logic [63:0] mask_a, mask_b, mask_act;
   logic mul_lane_valid, mul_ovalid;
   logic [63:0] mul_lane_x, mul_lane_y, mul_lane_z, mul_result;
   logic [127:0] mul_wide;
@@ -361,7 +362,7 @@ module vec_int_exec #(
   logic [63:0] red_word_in, red_init_in;
   logic [7:0] red_act_in;
   logic mask_valid, red_valid, fixed_valid, div_valid;
-  logic [63:0] mask_result, mask_scalar, red_result, fixed_result, div_result;
+  logic [63:0] mask_result, red_result, fixed_result, div_result;
   logic fixed_sat;
 
   // Sample both narrow sources at each group start. The third port
@@ -380,8 +381,10 @@ module vec_int_exec #(
   assign first_tag = gm_tag_q[0];
   // Form only the enables for this beat. Expand the eight activity
   // bits one stage later and select the destination slice at writeback.
+  // Keep the three-bit index unsigned so elements 4 through 7 are
+  // in range, including the upper bytes of a widening beat.
   always_comb begin
-    for (int b = 0; b < 16; b++) begin
+    for (int unsigned b = 0; b < 16; b++) begin
       beat_be[b] = act_q[3'(b>>({1'b0, first_tag.sew}+3'(first_tag.wide)))];
     end
   end
@@ -445,28 +448,13 @@ module vec_int_exec #(
     wide_acc_128[63:0] = wide_add64(mul_wide[63:0], wide_wb[63:0], wb.sew);
     wide_acc_128[127:64] = wide_add64(mul_wide[127:64], wide_wb[127:64], wb.sew);
 
-    case (f6[2:0])
-      0: mask_op = vec_pkg::VK_ANDN;
-      1: mask_op = vec_pkg::VK_AND;
-      2: mask_op = vec_pkg::VK_OR;
-      3: mask_op = vec_pkg::VK_XOR;
-      4: mask_op = vec_pkg::VK_ORN;
-      5: mask_op = vec_pkg::VK_NAND;
-      6: mask_op = vec_pkg::VK_NOR;
-      default: mask_op = vec_pkg::VK_XNOR;
+    case (vs1)
+      1: mask_op = vec_pkg::VK_SBF;
+      2: mask_op = vec_pkg::VK_SOF;
+      3: mask_op = vec_pkg::VK_SIF;
+      16: mask_op = vec_pkg::VK_IOTA;
+      default: mask_op = vec_pkg::VK_ID;
     endcase
-    if (mask_scan || iota || id_op) begin
-      case (vs1)
-        1: mask_op = vec_pkg::VK_SBF;
-        2: mask_op = vec_pkg::VK_SOF;
-        3: mask_op = vec_pkg::VK_SIF;
-        16: mask_op = vec_pkg::VK_IOTA;
-        default: mask_op = vec_pkg::VK_ID;
-      endcase
-    end
-    mask_a   = 64'(mask2_q[MaskBits'(idx_q)]);
-    mask_b   = 64'(mask1_q[MaskBits'(idx_q)]);
-    mask_act = 64'(active_q);
 
     // v0 and the seed are read before this instruction can write vd.
     begin
@@ -535,21 +523,19 @@ module vec_int_exec #(
       .o_result(mul_result),
       .o_wide(mul_wide)
   );
-  vec_mask_unit #(
+  // Packed booleans go through ML_WRITE and retain both source snapshots.
+  vec_mask_bit #(
       .MAX_BITS(VLEN)
   ) u_mask (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(state == LAUNCH && mask_op_sel),
-      .i_first(idx_q == 0),
+      .i_first(idx_q == vstart_q),
       .i_op(mask_op),
-      .i_sew(vec_pkg::SEW64),
-      .i_a(mask_a),
-      .i_b(mask_b),
-      .i_act(mask_act),
+      .i_a(mask2_q[MaskBits'(idx_q)]),
+      .i_act(active_q),
       .o_valid(mask_valid),
-      .o_result(mask_result),
-      .o_scalar(mask_scalar)
+      .o_result(mask_result)
   );
   vec_red_unit u_red (
       .i_clk(i_clk),
@@ -807,7 +793,7 @@ module vec_int_exec #(
         mask0_q <= i_rdata[3];
         if (mask_logic) regs_q[2] <= i_rdata[2];
         if (scalar_move) begin
-          limit_q <= (idx_q < vl_q) ? 16'd1 : 16'd0;
+          limit_q <= do_insert ? 16'd1 : 16'd0;
           idx_q   <= 0;
         end
       end
@@ -895,6 +881,9 @@ module vec_int_exec #(
   always @(posedge i_clk) begin
     if (i_rst) ie_reset_seen_q <= 1'b1;
     if (ie_reset_seen_q && !i_rst) begin
+      if (state == LAUNCH && mask_op_sel)
+        assert (mask_scan || iota || id_op)
+        else $error("vec_int_exec: unexpected mask_op_sel in LAUNCH");
       assert (!red_last_sr_q[5] || red_valid)
       else $error("vec_int_exec: reduction final strobe misaligned with u_red.o_valid");
       assert (!gm_valid_q[MulStages-1] || mul_ovalid)

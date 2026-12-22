@@ -1,0 +1,5 @@
+{
+  "local-fp-area-recheck": {
+    "description": "Repeat passing single-worker pytest call times in the pinned frost image while qualifying changes based on ab0637922fc234065d2698a6aa10b463cc9bf278. Invocations shared one four-CPU container. Times exclude setup and teardown. Peak bytes use the larger of child maximum RSS and sampled process-tree RSS."
+  }
+}

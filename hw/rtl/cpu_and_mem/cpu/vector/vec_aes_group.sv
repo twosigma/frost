@@ -608,22 +608,22 @@ module vec_aes_group (
     else s0_rnd <= (i_rnd < 4'd2 || i_rnd > 4'd14) ? (i_rnd ^ 4'd8) : i_rnd;
   end
 
-  // Stage 1: forward and inverse S-boxes of the state, and of key word 3.
-  logic [127:0] sub_fwd, sub_inv;
-  logic [31:0] key_sub;
+  // The key schedule substitutes the high word of the key. The remaining
+  // operations substitute state bytes in the selected direction.
+  logic [127:0] sub_input, sub_result;
   always_comb begin
-    for (int j = 0; j < 16; j++) begin
-      sub_fwd[8*j+:8] = sbox_fwd(s0_state[8*j+:8]);
-      sub_inv[8*j+:8] = sbox_inv(s0_state[8*j+:8]);
-    end
-    for (int j = 0; j < 4; j++) key_sub[8*j+:8] = sbox_fwd(s0_key[96+8*j+:8]);
+    sub_input = s0_state;
+    if (s0_op == vec_pkg::VA_KF1 || s0_op == vec_pkg::VA_KF2) sub_input[127:96] = s0_key[127:96];
+    for (int j = 0; j < 16; j++)
+    sub_result[8*j+:8] = (s0_op == vec_pkg::VA_DF || s0_op == vec_pkg::VA_DM) ?
+        sbox_inv(sub_input[8*j+:8]) : sbox_fwd(sub_input[8*j+:8]);
   end
 
   logic s1_valid;
   vec_pkg::aes_op_e s1_op;
   logic [3:0] s1_rnd;
-  logic [127:0] s1_state, s1_key, s1_fwd, s1_inv;
-  logic [31:0] s1_key_sub;
+  logic [127:0] s1_state, s1_key, s1_sub;
+  wire [31:0] s1_key_sub = s1_sub[127:96];
   always_ff @(posedge i_clk) begin
     if (i_rst) s1_valid <= 1'b0;
     else s1_valid <= s0_valid;
@@ -631,9 +631,7 @@ module vec_aes_group (
     s1_rnd <= s0_rnd;
     s1_state <= s0_state;
     s1_key <= s0_key;
-    s1_fwd <= sub_fwd;
-    s1_inv <= sub_inv;
-    s1_key_sub <= key_sub;
+    s1_sub <= sub_result;
   end
 
   // Stage 2: ShiftRows (row r moves left by r for encryption, right for
@@ -643,8 +641,8 @@ module vec_aes_group (
     for (int c = 0; c < 4; c++)
     for (int r = 0; r < 4; r++) begin
       if (s1_op == vec_pkg::VA_DF || s1_op == vec_pkg::VA_DM)
-        shifted[8*(4*c+r)+:8] = s1_inv[8*(4*((c+4-r)%4)+r)+:8];
-      else shifted[8*(4*c+r)+:8] = s1_fwd[8*(4*((c+r)%4)+r)+:8];
+        shifted[8*(4*c+r)+:8] = s1_sub[8*(4*((c+4-r)%4)+r)+:8];
+      else shifted[8*(4*c+r)+:8] = s1_sub[8*(4*((c+r)%4)+r)+:8];
     end
     added = ((s1_op == vec_pkg::VA_Z) ? s1_state : shifted) ^ s1_key;
   end
@@ -673,15 +671,17 @@ module vec_aes_group (
 
   logic s2_valid;
   vec_pkg::aes_op_e s2_op;
-  logic [127:0] s2_shifted, s2_key, s2_added, s2_sched;
+  logic [127:0] s2_data, s2_key;
   always_ff @(posedge i_clk) begin
     if (i_rst) s2_valid <= 1'b0;
     else s2_valid <= s1_valid;
-    s2_op <= s1_op;
-    s2_shifted <= shifted;
+    s2_op  <= s1_op;
     s2_key <= s1_key;
-    s2_added <= added;
-    s2_sched <= sched;
+    case (s1_op)
+      vec_pkg::VA_EM: s2_data <= shifted;
+      vec_pkg::VA_KF1, vec_pkg::VA_KF2: s2_data <= sched;
+      default: s2_data <= added;
+    endcase
   end
 
   // Stage 3: MixColumns of the shifted state, then the round key, for
@@ -690,10 +690,10 @@ module vec_aes_group (
   always_comb begin
     for (int c = 0; c < 4; c++) begin
       logic [7:0] e0, e1, e2, e3, f0, f1, f2, f3;
-      e0 = s2_shifted[32*c+:8];
-      e1 = s2_shifted[32*c+8+:8];
-      e2 = s2_shifted[32*c+16+:8];
-      e3 = s2_shifted[32*c+24+:8];
+      e0 = s2_data[32*c+:8];
+      e1 = s2_data[32*c+8+:8];
+      e2 = s2_data[32*c+16+:8];
+      e3 = s2_data[32*c+24+:8];
       f0 = xtime(e0);
       f1 = xtime(e1);
       f2 = xtime(e2);
@@ -706,10 +706,10 @@ module vec_aes_group (
     for (int c = 0; c < 4; c++) begin
       logic [7:0] a0, a1, a2, a3;
       logic [7:0] x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3;
-      a0 = s2_added[32*c+:8];
-      a1 = s2_added[32*c+8+:8];
-      a2 = s2_added[32*c+16+:8];
-      a3 = s2_added[32*c+24+:8];
+      a0 = s2_data[32*c+:8];
+      a1 = s2_data[32*c+8+:8];
+      a2 = s2_data[32*c+16+:8];
+      a3 = s2_data[32*c+24+:8];
       x0 = xtime(a0);
       x1 = xtime(a1);
       x2 = xtime(a2);
@@ -737,8 +737,7 @@ module vec_aes_group (
     unique case (s2_op)
       vec_pkg::VA_EM: o_result <= mixed;
       vec_pkg::VA_DM: o_result <= inv_mixed;
-      vec_pkg::VA_KF1, vec_pkg::VA_KF2: o_result <= s2_sched;
-      default: o_result <= s2_added;  // vec_pkg::VA_EF, vec_pkg::VA_DF, vec_pkg::VA_Z
+      default: o_result <= s2_data;
     endcase
   end
 

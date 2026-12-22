@@ -1,0 +1,63 @@
+[tasks]
+q0r0_bmc q0r0
+q0r0_cover q0r0
+q0r1_bmc q0r1
+q0r1_cover q0r1
+q1r0_bmc q1r0
+q1r0_cover q1r0
+q1r1_bmc q1r1
+q1r1_cover q1r1
+integer_bmc integer
+integer_cover integer
+
+[options]
+q0r0_bmc: mode bmc
+q0r0_bmc: depth 15
+q0r0_cover: mode cover
+q0r0_cover: depth 15
+q0r1_bmc: mode bmc
+q0r1_bmc: depth 15
+q0r1_cover: mode cover
+q0r1_cover: depth 15
+q1r0_bmc: mode bmc
+q1r0_bmc: depth 15
+q1r0_cover: mode cover
+q1r0_cover: depth 15
+q1r1_bmc: mode bmc
+q1r1_bmc: depth 15
+q1r1_cover: mode cover
+q1r1_cover: depth 15
+integer_bmc: mode bmc
+integer_bmc: depth 15
+integer_cover: mode cover
+integer_cover: depth 15
+timeout 2400
+
+[engines]
+smtbmc boolector
+
+[script]
+q0r0: read_slang --single-unit --top dispatch_vfp_frm_formal -GRounding=0 -GRegistered=0 -GQueued=0 -DSYNTHESIS riscv_pkg.sv vec_arith_legality.sv vec_dispatch_legality.sv dispatch.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv dispatch_vfp_frm_formal.sv
+q0r1: read_slang --single-unit --top dispatch_vfp_frm_formal -GRounding=0 -GRegistered=1 -GQueued=0 -DSYNTHESIS riscv_pkg.sv vec_arith_legality.sv vec_dispatch_legality.sv dispatch.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv dispatch_vfp_frm_formal.sv
+q1r0: read_slang --single-unit --top dispatch_vfp_frm_formal -GRounding=0 -GRegistered=0 -GQueued=1 -DSYNTHESIS riscv_pkg.sv vec_arith_legality.sv vec_dispatch_legality.sv dispatch.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv dispatch_vfp_frm_formal.sv
+q1r1: read_slang --single-unit --top dispatch_vfp_frm_formal -GRounding=0 -GRegistered=1 -GQueued=1 -DSYNTHESIS riscv_pkg.sv vec_arith_legality.sv vec_dispatch_legality.sv dispatch.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv dispatch_vfp_frm_formal.sv
+integer: read_slang --single-unit --top dispatch_vfp_frm_formal -GRounding=0 -GRegistered=0 -GQueued=0 -GVector=0 -DSYNTHESIS riscv_pkg.sv vec_arith_legality.sv vec_dispatch_legality.sv dispatch.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv dispatch_vfp_frm_formal.sv
+hierarchy -top dispatch_vfp_frm_formal
+script free_undefined.ys
+prep -top dispatch_vfp_frm_formal -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_dispatch_legality.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/dispatch/dispatch.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/sfence_operand_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv
+dispatch_vfp_frm_formal.sv
+free_undefined.ys

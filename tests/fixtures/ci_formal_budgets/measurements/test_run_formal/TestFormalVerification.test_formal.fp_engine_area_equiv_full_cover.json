@@ -1,0 +1,18 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_engine_area_equiv_full_cover]": {
+    "seconds": 34.678,
+    "source": "local-fp-area-induction",
+    "memory_peak_bytes": 633606144,
+    "observations": [
+      {
+        "seconds": 19.204,
+        "source": "local-fp-area-8240602482f9"
+      },
+      {
+        "seconds": 34.678,
+        "source": "local-fp-area-induction",
+        "memory_peak_bytes": 633606144
+      }
+    ]
+  }
+}

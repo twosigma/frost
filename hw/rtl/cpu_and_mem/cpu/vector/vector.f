@@ -9,6 +9,7 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_xbar.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_clmul_lane.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_aes_group.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_sha2_group.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ghash_shared.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ghash_group.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_vrf.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
@@ -21,6 +22,12 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fd_fma.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_format_pkg.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_f2i_multi.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_i2f_multi.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt_multi.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate_multi.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
@@ -28,6 +35,7 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_mask_bit.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv

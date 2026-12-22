@@ -4472,8 +4472,8 @@ The `vec_integer_test_v128`, `vec_integer_test_v256` and
 permutation instruction forms without vector memory, reading register images
 through scalar moves, and reserved forms, one of them right behind a legal
 form so that dispatch judges it on its own registered legality. Each
-reserved form must trap at its own PC. On FROST, `vmv.s.x` at `vstart=vl`
-must leave the element unchanged, clear `vstart` and raise no trap.
+reserved form must trap at its own PC. The common `vmv.s.x` cases require a precise
+trap on any nonzero restart and check every destination word.
 `test_vector_reference.py` checks the expected images on Spike at all three
 lengths. At VLEN 128 it also flips one expected bit and requires the program
 to fail. Both the integer and FP programs retain their original images and add
@@ -4610,18 +4610,26 @@ Both VLEN 256 executor runs require the reference register values and flags.
 The named `vec_fma16` case checks the same input and the exact result cycle.
 
 The core program also checks OPFVF traps for FS Off, VS Off and nonzero
-`vstart`. At both zero and positive `vl`, each of `frm` 5, 6 and 7 traps on
-`vfadd.vv`, `vfcvt.rtz.x.f.v`, `vfsgnj.vv`, `vfmv.v.f` and `vmfeq.vv`.
-These cases and the reserved unary and scalar-extract encoding cases check
+`vstart`. At both zero and positive `vl`, reserved `frm` values 5 through 7
+trap on `vfadd.vv` and `vfrec7.v`. Static conversions, exact widening,
+moves, slides, compares, sign injection, min reduction, class and rsqrt7
+run with the same results and flags as under RNE.
+The dynamic cases and the reserved unary and scalar-extract encoding cases check
 one illegal-instruction trap, the instruction word in `mtval`, and preserved
 destinations and flags. The unary and scalar-extract cases also run legal
-neighbouring encodings. At `vl=2`, `vfmv.s.f` at `vstart` 0, 1 and 2 checks
-the element-zero result, the rest of the register and cleared `vstart`.
+neighbouring encodings. The common `vfmv.s.f` checks cover nonzero restart traps,
+zero-start insertion, empty bodies and preservation of the entire tail.
+Both programs check the saved restart value. On FROST the FP program also
+compares fixed and exact operations under reserved and legal rounding modes.
+The pinned Spike traps on all 17 reserved-mode probes, even moves and fixed
+conversions. The same instructions run on both targets. For every expected
+trap the program checks the saved PC, cause, instruction, restart value,
+unchanged flags and destination.
 Its implementation-specific broadcast cases write the three standalone cursor
 overflow values to `vstart`, verify truncation to `clog2(VLEN)` bits, and check
 that each nonzero stored restart traps before modifying the destination or
 flags. These cases run at VLEN 128, 256 and 512. Spike omits the FROST-specific
-reserved rounding matrix, mask tail, CSR truncation and restart checks.
+mask tail, CSR truncation and arithmetic restart checks.
 `vec_ordered_add32` and `vec_ordered_add64` compare the dedicated add pipeline
 and the standalone reference FMA add operation against SoftFloat. Directed signed special
 values, all five rounding modes, every relevant alignment distance, rounding
@@ -4879,7 +4887,7 @@ EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7 ./scripts/frost.py cocotb vec_device_shield_te
 ```
 
 `vec_csr_order_test_v*` checks results after queued saturation,
-FP divide by zero, restart-capable scalar insertion and configuration.
+FP divide by zero, a restarted whole-register move and configuration.
 It covers `vxsat`, `vcsr`, `fflags`, `fcsr`, `mstatus` and `sstatus` FS/VS/SD,
 `vstart`, `vl`, `vtype`, `vxrm` and `frm`, including independent CSR accesses
 across vector completion, write-after-write clears, fractional multiply and

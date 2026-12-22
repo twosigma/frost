@@ -14,6 +14,10 @@
       {
         "seconds": 15.44,
         "source": "local-vector-fp-forwarding-retained"
+      },
+      {
+        "seconds": 9.054,
+        "source": "local-fp-area-b5b259d6c5f2"
       }
     ]
   }

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_specialized_cover]": {
+    "seconds": 798.611,
+    "source": "local-fp-area-b5b259d6c5f2"
+  }
+}

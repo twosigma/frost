@@ -2110,7 +2110,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Integer/fixed-point/mask/permutation instruction forms at VLEN {vlen}, "
                 "including mixed-width mask and tail policies, whole moves, CSR rounding, "
-                "saturation and precise illegal traps"
+                "saturation and precise scalar insert restart traps"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
@@ -2130,7 +2130,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"FP arithmetic, reductions, masks and conversions at VLEN {vlen}, "
                 "with checks for skipped operations, scalar dependencies and discards, "
-                "bounded inference numerics, ordered flag readback and FS on FP CSR accesses"
+                "scalar insert restart, reserved frm, ordered flag readback and FS on FP CSR accesses"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
@@ -5015,7 +5015,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_int_lane",
         description=(
             "Vector integer lane: arithmetic, logic, shifts, Zvbb and compares at every "
-            "element width against a Python model, with a fixed latency"
+            "element width, including the narrow port, against a fixed-latency Python model"
         ),
     ),
     **{
@@ -5242,8 +5242,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_fp_lane",
         verilator_extra_args=("--assert",),
         description=(
-            "Mixed FP lane units, formats, return latencies, widening reentry, reset, "
-            "fused ties, conversion cuts, divide/sqrt residuals and NaN payloads"
+            "Mixed FP lane units, widths, RTZ forms, wide A/B bypasses, return "
+            "ownership, widening reentry, reset, fused ties, conversion cuts, "
+            "divide/sqrt residuals and NaN payloads"
         ),
     ),
     "vec_fd_fma": CocotbRunConfig(

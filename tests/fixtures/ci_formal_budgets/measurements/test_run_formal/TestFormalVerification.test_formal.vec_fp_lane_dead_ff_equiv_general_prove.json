@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_general_prove]": {
+    "seconds": 34.685,
+    "source": "local-fp-area-induction",
+    "memory_peak_bytes": 383766528
+  }
+}

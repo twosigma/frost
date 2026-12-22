@@ -41,7 +41,7 @@
   its ten fraction bits at [110:101]. It rounds at column 101. Widening H to S or D
   and S to D skips the rounding increment and carry check after normalization.
 
-  Multiply takes the 106-bit significand product from a pipelined DSP-tiled
+  In the full engine, multiply takes the 106-bit significand product from a pipelined DSP-tiled
   multiplier (dsp_tiled_multiplier_unsigned, 53 x 53) started in decode, and
   loads it into R normalized by one column when its top bit is clear. Divide
   is restoring radix 4: each step evaluates three subtractions in parallel
@@ -68,7 +68,10 @@
 (* keep_hierarchy = "yes" *)
 `endif
 // verilog_format: on
-module fp_engine (
+module fp_engine #(
+    // The pipelined shim issues these classes to separate functional units.
+    parameter bit ENABLE_FMA_DIV = 1'b1
+) (
     input logic i_clk,
     input logic i_rst_n,
 
@@ -656,7 +659,7 @@ module fp_engine (
   typedef enum logic [5:0] {
     ST_IDLE,
     ST_DEC1,        // classify the operands, registered
-    ST_DEC2,        // special operands, FCLASS, sign injection; load operand A
+    ST_DEC2,        // special operands and floating-point A load
     ST_LOADB,       // set product exponent and pipeline countdown
     ST_XFER,        // R <= X through the adder, X <= operand B
     ST_MUL,         // wait for and capture the significand product
@@ -673,15 +676,15 @@ module fp_engine (
     ST_SQRT_FIX,    // restore a negative final remainder, last root bit
     ST_QFIN,        // remainder sticky, clear R
     ST_QXFER,       // quotient or root into R
-    ST_I2F_NEG,
+    ST_I2F_NEG,     // reserved state number
     ST_F2I_RPREP,
     ST_F2I_ROUND,
     ST_F2I_CHECK,
     ST_F2I_NEG,     // saturate, or negate a negative result
-    ST_INT_OUT,     // integer result (or FMV) from R[111:48]
-    ST_CMP_SUB,     // |A| - |B|
-    ST_CMP_EVAL,    // magnitude order, registered
-    ST_CMP_OUT,     // compare and min/max results
+    ST_INT_OUT,     // integer result from R[111:48]
+    ST_CMP_SUB,     // reserved state numbers keep ST_I2F_NORM at 34
+    ST_CMP_EVAL,
+    ST_CMP_OUT,
     ST_BE_NORM,     // carry fix, exact zero, left normalize, tininess
     ST_BE_RPREP,
     ST_BE_ROUND,
@@ -713,7 +716,6 @@ module fp_engine (
   logic signed [13:0] ea_q, eb_q, ec_q;
   logic f2i_over_q;  // F2I operand exponent above the integer range
   logic f2i_edge_q;  // F2I operand exponent at the top of the range
-  logic int_zero_q;  // I2F integer operand is zero
 
   logic [112:0] r_q, r_d;
   logic [112:0] x_q, x_d;
@@ -738,8 +740,6 @@ module fp_engine (
   logic round_up_q, round_up_d;
   logic oor_q, oor_d;
   logic zero_res_q, zero_res_d;
-  logic mag_lt_q, mag_lt_d;  // |A| < |B|
-  logic mag_eq_q, mag_eq_d;  // |A| == |B|
 
   logic [63:0] res_q, res_d;
   riscv_pkg::fp_flags_t flags_q, flags_d;
@@ -748,16 +748,6 @@ module fp_engine (
   assign o_done   = (state_q == ST_DONE);
   assign o_result = res_q;
   assign o_flags  = flags_q;
-
-  // FCVT to FP: integer operand, W forms extended.
-  logic [63:0] int64;
-  always_comb begin
-    if (dec_q.int_w) begin
-      int64 = dec_q.int_u ? {32'b0, opa_q[31:0]} : {{32{opa_q[31]}}, opa_q[31:0]};
-    end else begin
-      int64 = opa_q;
-    end
-  end
 
   // F2I: the integer range's top exponent. FROUND: one below the fraction
   // width, so f2i_over_q marks an operand that is already integral.
@@ -798,31 +788,13 @@ module fp_engine (
     endcase
   end
 
-  // Load FP significands at [111:59]. Integers, FMV values, and comparison
-  // magnitudes load at [111:48]. W-form integers sign-extend bit 31 when
-  // signed and zero-extend when unsigned; signed I2F extends the sign into
-  // column 112. Magnitudes omit the sign; improperly
-  // boxed single-precision operands are NaNs, so their order is unused.
+  // Only floating-point operands reach the shared iterative datapath.
   logic [ 10:0] ld_expf;
   logic [ 51:0] ld_frac;
   logic [112:0] ld_word;
-  logic ld_int_pos, ld_mag, ld_i2f;
-  logic [63:0] ld_word64;
   assign ld_expf = field_exp(ld_raw, ld_cls.box_ok, dec_q.src_d, dec_q.src_h);
   assign ld_frac = field_frac(ld_raw, ld_cls.box_ok, dec_q.src_d, dec_q.src_h);
-  assign ld_i2f = (dec_q.cls == CL_I2F);
-  assign ld_mag = (dec_q.cls == CL_CMP) || (dec_q.cls == CL_MINMAX);
-  assign ld_int_pos = ld_i2f || ld_mag || (dec_q.cls == CL_MVXF) || (dec_q.cls == CL_MVFX);
-  always_comb begin
-    ld_word64 = ld_raw;
-    if (ld_i2f && dec_q.int_w) ld_word64[63:32] = dec_q.int_u ? '0 : {32{ld_raw[31]}};
-    if (ld_mag) begin
-      ld_word64[63] = 1'b0;
-      if (!dec_q.src_d) ld_word64[62:31] = '0;
-    end
-    if (ld_int_pos) ld_word = {ld_i2f && !dec_q.int_u && ld_word64[63], ld_word64, 48'b0};
-    else ld_word = {1'b0, !ld_cls.exp_zero, ld_frac, 59'b0};
-  end
+  assign ld_word = {1'b0, !ld_cls.exp_zero, ld_frac, 59'b0};
 
   // ===========================================================================
   // Result-precision constants and rounding bits
@@ -909,39 +881,86 @@ module fp_engine (
 
   logic [MulWidth-1:0] mul_a_q, mul_b_q;
   logic [2*MulWidth-1:0] mul_prod;
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic mul_valid, mul_completing;  // unused: ST_MUL counts MulWait instead
-  /* verilator lint_on UNUSEDSIGNAL */
-
-  always_ff @(posedge i_clk) begin
-    if (state_q == ST_DEC1) begin
-      mul_a_q <= mul_sig(opa_q[62:0], dec_q.src_d);
-      mul_b_q <= mul_sig(opb_q[62:0], dec_q.src_d);
-    end
-  end
-
-  // The operands hold from ST_DEC1 until the next operation's ST_DEC1, so the
-  // product of the multiply started in ST_DEC2 stays at the output from
-  // MulStages cycles later until then. ST_LOADB loads cnt with MulWait and
-  // ST_MUL takes the product when cnt reaches zero, MulStages cycles after
-  // ST_DEC2. Killing the operation returns the engine to idle. A product
-  // already in flight drains before the next multiply reaches its capture cycle.
   localparam int unsigned MulStages = riscv_pkg::dsp_tiled_stages(MulWidth, MulWidth, 27, 35);
   localparam logic [5:0] MulWait = 6'(MulStages - 2);
 
-  dsp_tiled_multiplier_unsigned #(
-      .A_WIDTH(MulWidth),
-      .B_WIDTH(MulWidth)
-  ) u_sig_mul (
-      .i_clk,
-      .i_rst(1'b0),  // only its unused valid chain resets
-      .i_valid_input(state_q == ST_DEC2),
-      .i_operand_a(mul_a_q),
-      .i_operand_b(mul_b_q),
-      .o_product_result(mul_prod),
-      .o_valid_output(mul_valid),
-      .o_completing_next_cycle(mul_completing)
-  );
+  localparam int unsigned DivRemWidth = MulWidth + 1;
+  logic [DivRemWidth-1:0] div_rem_q;
+  logic [1:0] div_digit;
+  if (ENABLE_FMA_DIV) begin : g_fma_div
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic mul_valid, mul_completing;  // unused: ST_MUL counts MulWait instead
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    always_ff @(posedge i_clk) begin
+      if (state_q == ST_DEC1) begin
+        mul_a_q <= mul_sig(opa_q[62:0], dec_q.src_d);
+        mul_b_q <= mul_sig(opb_q[62:0], dec_q.src_d);
+      end
+    end
+
+    // The operands hold from ST_DEC1 until the next operation's ST_DEC1, so the
+    // product of the multiply started in ST_DEC2 stays at the output from
+    // MulStages cycles later until then. ST_LOADB loads cnt with MulWait and
+    // ST_MUL takes the product when cnt reaches zero, MulStages cycles after
+    // ST_DEC2. Killing the operation returns the engine to idle. A product
+    // already in flight drains before the next multiply reaches its capture cycle.
+    dsp_tiled_multiplier_unsigned #(
+        .A_WIDTH(MulWidth),
+        .B_WIDTH(MulWidth)
+    ) u_sig_mul (
+        .i_clk,
+        .i_rst(1'b0),  // only its unused valid chain resets
+        .i_valid_input(state_q == ST_DEC2),
+        .i_operand_a(mul_a_q),
+        .i_operand_b(mul_b_q),
+        .o_product_result(mul_prod),
+        .o_valid_output(mul_valid),
+        .o_completing_next_cycle(mul_completing)
+    );
+
+    logic [DivRemWidth-1:0] div_rem_d, div_d1_q;
+    logic [DivRemWidth+1:0] div_d3_q;  // 3D
+    logic [DivRemWidth+1:0] div_shifted;  // 4 * rem
+    logic [DivRemWidth+2:0] div_diff1, div_diff2, div_diff3;
+
+    assign div_shifted = {div_rem_q, 2'b00};
+    assign div_diff1   = {1'b0, div_shifted} - {3'b0, div_d1_q};
+    assign div_diff2   = {1'b0, div_shifted} - {2'b0, div_d1_q, 1'b0};
+    assign div_diff3   = {1'b0, div_shifted} - {1'b0, div_d3_q};
+
+    always_comb begin
+      if (!div_diff3[DivRemWidth+2]) begin
+        div_rem_d = div_diff3[DivRemWidth-1:0];
+        div_digit = 2'b11;
+      end else if (!div_diff2[DivRemWidth+2]) begin
+        div_rem_d = div_diff2[DivRemWidth-1:0];
+        div_digit = 2'b10;
+      end else if (!div_diff1[DivRemWidth+2]) begin
+        div_rem_d = div_diff1[DivRemWidth-1:0];
+        div_digit = 2'b01;
+      end else begin
+        div_rem_d = div_shifted[DivRemWidth-1:0];
+        div_digit = 2'b00;
+      end
+    end
+
+    always_ff @(posedge i_clk) begin
+      if (state_q == ST_DIV_SETUP) begin
+        div_rem_q <= {1'b0, r_q[111:59]};
+        div_d1_q  <= {x_q[111:59], 1'b0};
+        div_d3_q  <= {x_q[111:59], 2'b00} + {1'b0, x_q[111:59], 1'b0};
+      end else if (state_q == ST_DIV) begin
+        div_rem_q <= div_rem_d;
+      end
+    end
+  end else begin : g_no_fma_div
+    assign mul_a_q = '0;
+    assign mul_b_q = '0;
+    assign mul_prod = '0;
+    assign div_rem_q = '0;
+    assign div_digit = '0;
+  end
 
   // The product for R. A product below 2 (top bit clear) loads one column
   // higher with E - 1, the step normalization would take next: always for
@@ -949,58 +968,12 @@ module fp_engine (
   // while E is above the floor exponent.
   logic prod_shift;
   logic [112:0] prod_word;
-  assign prod_shift = !mul_prod[2*MulWidth-1] && ((dec_q.cls == CL_FMA) || (e_q > floor_p));
+  assign prod_shift = ENABLE_FMA_DIV && !mul_prod[2*MulWidth-1] &&
+                      ((dec_q.cls == CL_FMA) || (e_q > floor_p));
   always_comb begin
     if (state_q != ST_MUL) prod_word = '0;
     else if (prod_shift) prod_word = {1'b0, mul_prod[2*MulWidth-2:0], 7'b0};
     else prod_word = {1'b0, mul_prod, 6'b0};
-  end
-
-  // ===========================================================================
-  // Radix-4 divide recurrence
-  // ===========================================================================
-  // Normalized significands a and b (R and X at [111:59]): the remainder
-  // starts at a against D = 2b, so it is below D, and each step forms
-  // 4 * rem - d * D for the largest digit d in 0..3 that leaves it
-  // non-negative. After n steps the quotient is floor(a * 2^(2n-1) / b):
-  // 56 bits for double (28 steps), 28 for single (14), and the remainder is
-  // exact, so it is nonzero exactly when the quotient is inexact.
-  localparam int unsigned DivRemWidth = MulWidth + 1;  // D = 2b
-  logic [DivRemWidth-1:0] div_rem_q, div_rem_d, div_d1_q;
-  logic [DivRemWidth+1:0] div_d3_q;  // 3D
-  logic [DivRemWidth+1:0] div_shifted;  // 4 * rem
-  logic [DivRemWidth+2:0] div_diff1, div_diff2, div_diff3;
-  logic [1:0] div_digit;
-
-  assign div_shifted = {div_rem_q, 2'b00};
-  assign div_diff1   = {1'b0, div_shifted} - {3'b0, div_d1_q};
-  assign div_diff2   = {1'b0, div_shifted} - {2'b0, div_d1_q, 1'b0};
-  assign div_diff3   = {1'b0, div_shifted} - {1'b0, div_d3_q};
-
-  always_comb begin
-    if (!div_diff3[DivRemWidth+2]) begin
-      div_rem_d = div_diff3[DivRemWidth-1:0];
-      div_digit = 2'b11;
-    end else if (!div_diff2[DivRemWidth+2]) begin
-      div_rem_d = div_diff2[DivRemWidth-1:0];
-      div_digit = 2'b10;
-    end else if (!div_diff1[DivRemWidth+2]) begin
-      div_rem_d = div_diff1[DivRemWidth-1:0];
-      div_digit = 2'b01;
-    end else begin
-      div_rem_d = div_shifted[DivRemWidth-1:0];
-      div_digit = 2'b00;
-    end
-  end
-
-  always_ff @(posedge i_clk) begin
-    if (state_q == ST_DIV_SETUP) begin
-      div_rem_q <= {1'b0, r_q[111:59]};
-      div_d1_q  <= {x_q[111:59], 1'b0};
-      div_d3_q  <= {x_q[111:59], 2'b00} + {1'b0, x_q[111:59], 1'b0};
-    end else if (state_q == ST_DIV) begin
-      div_rem_q <= div_rem_d;
-    end
   end
 
   // ===========================================================================
@@ -1253,11 +1226,8 @@ module fp_engine (
   typedef enum logic [2:0] {
     IR_R64,  // R[111:48]
     IR_RW,  // R[79:48] sign-extended
-    IR_RBOX,  // R[79:48] NaN-boxed (FMV.W.X)
     IR_SATP,
     IR_SATN,
-    IR_BIT,
-    IR_CLASS,
     IR_ZERO
   } ir_sel_e;
 
@@ -1266,7 +1236,6 @@ module fp_engine (
   fe_sel_e fe_sel;
   ff_sel_e ff_sel;
   ir_sel_e ir_sel;
-  logic res_bit;
 
   logic signed [13:0] be_biased;
   logic [10:0] fp_expf;
@@ -1307,25 +1276,12 @@ module fp_engine (
     end
   end
 
-  logic [9:0] class_mask;
-  always_comb begin
-    class_mask = '0;
-    if (ca_q.nan) class_mask[ca_q.snan ? 8 : 9] = 1'b1;
-    else if (ca_q.infinite) class_mask[ca_q.sign ? 0 : 7] = 1'b1;
-    else if (ca_q.zero) class_mask[ca_q.sign ? 3 : 4] = 1'b1;
-    else if (ca_q.exp_zero) class_mask[ca_q.sign ? 2 : 5] = 1'b1;
-    else class_mask[ca_q.sign ? 1 : 6] = 1'b1;
-  end
-
   logic [63:0] int_res;
   always_comb begin
     unique case (ir_sel)
       IR_RW:    int_res = {{32{r_q[79]}}, r_q[79:48]};
-      IR_RBOX:  int_res = {32'hFFFF_FFFF, r_q[79:48]};
       IR_SATP:  int_res = sat_pos;
       IR_SATN:  int_res = sat_neg;
-      IR_BIT:   int_res = {63'b0, res_bit};
-      IR_CLASS: int_res = {54'b0, class_mask};
       IR_ZERO:  int_res = '0;
       default:  int_res = r_q[111:48];
     endcase
@@ -1632,7 +1588,7 @@ module fp_engine (
     sp_sign  = 1'b0;
     sp_flags = '0;
     unique case (dec_q.cls)
-      CL_ADD: begin
+      CL_ADD: if (ENABLE_FMA_DIV) begin
         if (ca_q.nan || cb_q.nan) begin
           sp_kind = SP_QNAN;
           sp_flags.nv = ca_q.snan || cb_q.snan;
@@ -1649,7 +1605,7 @@ module fp_engine (
         end
       end
 
-      CL_MUL: begin
+      CL_MUL: if (ENABLE_FMA_DIV) begin
         sp_sign = ca_q.sign ^ cb_q.sign;
         if (ca_q.nan || cb_q.nan) begin
           sp_kind = SP_QNAN;
@@ -1664,7 +1620,7 @@ module fp_engine (
         end
       end
 
-      CL_FMA: begin
+      CL_FMA: if (ENABLE_FMA_DIV) begin
         if (ca_q.nan || cb_q.nan || cc_q.nan) begin
           sp_kind = SP_QNAN;
           sp_flags.nv = ca_q.snan || cb_q.snan || cc_q.snan || inf_times_zero;
@@ -1685,7 +1641,7 @@ module fp_engine (
         end
       end
 
-      CL_DIV: begin
+      CL_DIV: if (ENABLE_FMA_DIV) begin
         sp_sign = ca_q.sign ^ cb_q.sign;
         if (ca_q.nan || cb_q.nan) begin
           sp_kind = SP_QNAN;
@@ -1732,10 +1688,6 @@ module fp_engine (
         end
       end
 
-      CL_I2F: begin
-        if (int_zero_q) sp_kind = SP_ZERO;
-      end
-
       // FROUND/FROUNDNX keep infinities and zeros; NaNs give the canonical NaN.
       CL_RND: begin
         sp_sign = ca_q.sign;
@@ -1764,40 +1716,6 @@ module fp_engine (
     f2i_sat = !ca_q.zero;
   end
 
-  logic sgnj_sign;
-  always_comb begin
-    unique case (dec_q.fn)
-      2'd1:    sgnj_sign = !cb_q.sign;
-      2'd2:    sgnj_sign = ca_q.sign ^ cb_q.sign;
-      default: sgnj_sign = cb_q.sign;
-    endcase
-  end
-
-  // Compare and min/max from the registered magnitude order.
-  logic a_lt_b, a_eq_b;
-  always_comb begin
-    if (ca_q.zero && cb_q.zero) begin
-      a_lt_b = 1'b0;
-      a_eq_b = 1'b1;
-    end else if (ca_q.sign != cb_q.sign) begin
-      a_lt_b = ca_q.sign;
-      a_eq_b = 1'b0;
-    end else begin
-      a_lt_b = ca_q.sign ? !(mag_lt_q || mag_eq_q) : mag_lt_q;
-      a_eq_b = mag_eq_q;
-    end
-  end
-
-  // Min/max picks operand B when A is a NaN, or when B orders first for FMIN
-  // (last for FMAX); -0 orders below +0.
-  logic minmax_pick_b;
-  always_comb begin
-    if (ca_q.nan) minmax_pick_b = 1'b1;
-    else if (cb_q.nan) minmax_pick_b = 1'b0;
-    else if (ca_q.zero && cb_q.zero) minmax_pick_b = !(ca_q.sign ^ dec_q.fn[0]);
-    else minmax_pick_b = !(a_lt_b ^ dec_q.fn[0]);
-  end
-
   // ===========================================================================
   // Sequencer
   // ===========================================================================
@@ -1823,7 +1741,7 @@ module fp_engine (
 
   logic r_needs_norm, x_needs_norm, r_top8_zero;
   assign r_needs_norm = !zr_q && !r_q[111];
-  assign x_needs_norm = !zx_q && !x_q[111];
+  assign x_needs_norm = ENABLE_FMA_DIV && !zx_q && !x_q[111];
   assign r_top8_zero  = (r_q[111:104] == '0);
 
   // Alignment: EX - E, and its magnitude (collapse from 128 columns).
@@ -1881,8 +1799,6 @@ module fp_engine (
     round_up_d = round_up_q;
     oor_d = oor_q;
     zero_res_d = zero_res_q;
-    mag_lt_d = mag_lt_q;
-    mag_eq_d = mag_eq_q;
     flags_d = flags_q;
 
     ld_sel = SEL_A;
@@ -1913,7 +1829,6 @@ module fp_engine (
     fe_sel = FE_BIASED;
     ff_sel = FF_R;
     ir_sel = IR_R64;
-    res_bit = 1'b0;
 
     unique case (state_q)
       ST_IDLE: begin
@@ -1948,8 +1863,7 @@ module fp_engine (
         tiny_d = 1'b0;
         inexact_d = 1'b0;
         r_sel = R_CLEAR;
-        // Operand A into X (the magnitude for compares, the raw value for
-        // moves, the integer for FCVT to FP).
+        // Shared X-to-R transfer for all retained slow operations.
         x_sel = X_LOAD;
         ex_load = 1'b1;
         sx_d = ca_q.sign;
@@ -1964,19 +1878,6 @@ module fp_engine (
           state_d  = ST_DONE;
         end else begin
           unique case (dec_q.cls)
-            CL_CLASS: begin
-              res_load = 1'b1;
-              res_is_fp = 1'b0;
-              ir_sel = IR_CLASS;
-              state_d = ST_DONE;
-            end
-            CL_SGNJ: begin
-              res_load = 1'b1;
-              fp_sign  = sgnj_sign;
-              fe_sel   = FE_LD;
-              ff_sel   = FF_LD;
-              state_d  = ST_DONE;
-            end
             CL_F2I: begin
               if (dec_q.alt) begin
                 // FCVTMOD.W.D: zero gives 0; a NaN or infinity gives 0 with NV.
@@ -1999,14 +1900,14 @@ module fp_engine (
                 state_d = ST_XFER;
               end
             end
-            CL_MUL, CL_FMA: begin
+            CL_MUL, CL_FMA: if (ENABLE_FMA_DIV) begin
               sr_d = sign_p;
               zr_d = ca_q.zero || cb_q.zero;
               // A zero product (FMA only; FMUL's is a special case) adds
               // nothing: continue with R = 0 and the addend.
               state_d = (ca_q.zero || cb_q.zero) ? ST_FMA_C : ST_LOADB;
             end
-            CL_DIV: begin
+            CL_DIV: if (ENABLE_FMA_DIV) begin
               sr_d = ca_q.sign ^ cb_q.sign;
               state_d = ST_XFER;
             end
@@ -2031,7 +1932,7 @@ module fp_engine (
         end
       end
 
-      ST_LOADB: begin
+      ST_LOADB: if (ENABLE_FMA_DIV) begin
         // Product exponent; the multiplier started in ST_DEC2.
         ep_sel  = EP_EX;
         eq_sel  = EQ_LD;
@@ -2049,7 +1950,7 @@ module fp_engine (
         ep_sel = EP_EX;
         e_load = 1'b1;
         unique case (dec_q.cls)
-          CL_ADD: begin
+          CL_ADD: if (ENABLE_FMA_DIV) begin
             sr_d = sx_q;
             zr_d = zx_q;
             ld_sel = SEL_B;
@@ -2059,7 +1960,7 @@ module fp_engine (
             zx_d = cb_q.zero;
             state_d = ST_NORM_OPS;
           end
-          CL_DIV: begin
+          CL_DIV: if (ENABLE_FMA_DIV) begin
             zr_d = 1'b0;
             ld_sel = SEL_B;
             x_sel = X_LOAD;
@@ -2071,18 +1972,6 @@ module fp_engine (
             zr_d = 1'b0;
             zx_d = 1'b1;
             state_d = ST_NORM_OPS;
-          end
-          CL_CMP, CL_MINMAX: begin
-            ld_sel  = SEL_B;
-            x_sel   = X_LOAD;
-            state_d = ST_CMP_SUB;
-          end
-          CL_MVXF, CL_MVFX: state_d = ST_INT_OUT;
-          CL_I2F: begin
-            ep_sel = EP_ZERO;
-            eq_sel = EQ_63;
-            sr_d = x_q[112];
-            state_d = ST_I2F_NEG;
           end
           CL_F2I, CL_RND: begin
             // Shift the integer LSB to column 48 (E = 63). Only FCVTMOD.W.D
@@ -2106,7 +1995,7 @@ module fp_engine (
         endcase
       end
 
-      ST_MUL: begin
+      ST_MUL: if (ENABLE_FMA_DIV) begin
         // Wait for the product. FMA loads its addend into X meanwhile (the
         // work of ST_FMA_C), so the sum starts as soon as the product lands.
         if (dec_q.cls == CL_FMA) begin
@@ -2125,7 +2014,7 @@ module fp_engine (
         end
       end
 
-      ST_FMA_C: begin
+      ST_FMA_C: if (ENABLE_FMA_DIV) begin
         ld_sel = SEL_C;
         x_sel = X_LOAD;
         ex_load = 1'b1;
@@ -2146,9 +2035,9 @@ module fp_engine (
         end
         if (!r_needs_norm && !x_needs_norm) begin
           unique case (dec_q.cls)
-            CL_DIV:  state_d = ST_DIV_SETUP;
+            CL_DIV: if (ENABLE_FMA_DIV) state_d = ST_DIV_SETUP;
             CL_SQRT: state_d = ST_SQRT_SETUP;
-            default: begin
+            default: if (ENABLE_FMA_DIV) begin
               // Add and FMA: align the smaller-exponent operand. A zero operand
               // needs no alignment (R = 0 takes X's exponent).
               ret_d = RET_ADD;
@@ -2172,11 +2061,11 @@ module fp_engine (
 
       ST_RSHIFT: begin
         if (sh_collapse_q) begin
-          if (sh_x_q) x_sel = X_COLLAPSE;
+          if (ENABLE_FMA_DIV && sh_x_q) x_sel = X_COLLAPSE;
           else r_sel = R_COLLAPSE;
           sh_cnt_d = '0;
         end else begin
-          if (sh_x_q) x_sel = sh_step8 ? X_SHR8 : X_SHR1;
+          if (ENABLE_FMA_DIV && sh_x_q) x_sel = sh_step8 ? X_SHR8 : X_SHR1;
           else r_sel = sh_step8 ? R_SHR8 : R_SHR1;
           sh_cnt_d = sh_cnt_q - (sh_step8 ? 7'd8 : 7'd1);
         end
@@ -2185,12 +2074,12 @@ module fp_engine (
             RET_SQRT: state_d = ST_SQRT;
             RET_F2I:  state_d = ST_F2I_RPREP;
             RET_BE:   state_d = ST_BE_RPREP;
-            default:  state_d = ST_ADD;
+            default: if (ENABLE_FMA_DIV) state_d = ST_ADD;
           endcase
         end
       end
 
-      ST_ADD: begin
+      ST_ADD: if (ENABLE_FMA_DIV) begin
         b_sel = B_X;
         inv_b = sr_q ^ sx_q;
         cin = sr_q ^ sx_q;
@@ -2199,7 +2088,7 @@ module fp_engine (
         state_d = (sr_q ^ sx_q) ? ST_NEGATE : ST_BE_NORM;
       end
 
-      ST_NEGATE: begin
+      ST_NEGATE: if (ENABLE_FMA_DIV) begin
         if (r_q[112]) begin
           inv_a = 1'b1;
           cin   = 1'b1;
@@ -2209,7 +2098,7 @@ module fp_engine (
         state_d = ST_BE_NORM;
       end
 
-      ST_DIV_SETUP: begin
+      ST_DIV_SETUP: if (ENABLE_FMA_DIV) begin
         // E = E_A - E_B; the recurrence loads a, D and 3D (see above).
         eq_sel = EQ_NOTEX;
         e_cin = 1'b1;
@@ -2219,7 +2108,7 @@ module fp_engine (
         state_d = ST_DIV;
       end
 
-      ST_DIV: begin
+      ST_DIV: if (ENABLE_FMA_DIV) begin
         // Two quotient bits per step. The last single-precision step leaves
         // its 28 bits left-aligned in Q, as double's 56 are, so the leading
         // quotient bit lands at column 111 for both precisions.
@@ -2273,7 +2162,7 @@ module fp_engine (
       end
 
       ST_QFIN: begin
-        rem_nz_d = (dec_q.cls == CL_DIV) ? (div_rem_q != '0) : r_nonzero;
+        rem_nz_d = (ENABLE_FMA_DIV && dec_q.cls == CL_DIV) ? (div_rem_q != '0) : r_nonzero;
         r_sel = R_CLEAR;
         state_d = ST_QXFER;
       end
@@ -2287,15 +2176,6 @@ module fp_engine (
         r_sel   = R_SUM;
         eq_sel  = EQ_29;
         e_load  = !dec_q.dst_d && (dec_q.cls == CL_SQRT);
-        state_d = ST_BE_NORM;
-      end
-
-      ST_I2F_NEG: begin
-        if (sr_q) begin
-          inv_a = 1'b1;
-          cin   = 1'b1;
-          r_sel = R_SUM;
-        end
         state_d = ST_BE_NORM;
       end
 
@@ -2358,71 +2238,12 @@ module fp_engine (
         res_load  = 1'b1;
         res_is_fp = 1'b0;
         flags_d   = '0;
-        unique case (dec_q.cls)
-          CL_MVFX: ir_sel = dec_q.dst_d ? IR_R64 : IR_RBOX;
-          CL_MVXF: ir_sel = dec_q.int_w ? IR_RW : IR_R64;
-          default: begin
-            ir_sel = dec_q.int_w ? IR_RW : IR_R64;
-            if (dec_q.alt) begin
-              // FCVTMOD.W.D: NV when the integer is outside the 32-bit range,
-              // otherwise NX when inexact.
-              flags_d.nv = f2i_over_q || oor_q;
-              flags_d.nx = inexact_q && !(f2i_over_q || oor_q);
-            end else begin
-              flags_d.nx = inexact_q;
-            end
-          end
-        endcase
-        state_d = ST_DONE;
-      end
-
-      ST_CMP_SUB: begin
-        b_sel = B_X;
-        inv_b = 1'b1;
-        cin = 1'b1;
-        r_sel = R_SUM;
-        state_d = ST_CMP_EVAL;
-      end
-
-      ST_CMP_EVAL: begin
-        mag_lt_d = r_q[112];
-        mag_eq_d = !r_nonzero;
-        state_d  = ST_CMP_OUT;
-      end
-
-      ST_CMP_OUT: begin
-        res_load = 1'b1;
-        flags_d  = '0;
-        if (dec_q.cls == CL_CMP) begin
-          res_is_fp = 1'b0;
-          ir_sel = IR_BIT;
-          unique case (dec_q.fn)
-            2'd0: begin
-              res_bit = !(ca_q.nan || cb_q.nan) && a_eq_b;
-              flags_d.nv = ca_q.snan || cb_q.snan;
-            end
-            2'd1: begin
-              res_bit = !(ca_q.nan || cb_q.nan) && a_lt_b;
-              flags_d.nv = dec_q.alt ? (ca_q.snan || cb_q.snan) : (ca_q.nan || cb_q.nan);
-            end
-            default: begin
-              res_bit = !(ca_q.nan || cb_q.nan) && (a_lt_b || a_eq_b);
-              flags_d.nv = dec_q.alt ? (ca_q.snan || cb_q.snan) : (ca_q.nan || cb_q.nan);
-            end
-          endcase
-        end else begin
-          flags_d.nv = ca_q.snan || cb_q.snan;
-          ld_sel = minmax_pick_b ? SEL_B : SEL_A;
-          if ((ca_q.nan && cb_q.nan) || (dec_q.alt && (ca_q.nan || cb_q.nan))) begin
-            fp_sign = 1'b0;
-            fe_sel  = FE_ONES;
-            ff_sel  = FF_QNAN;
-          end else begin
-            fp_sign = minmax_pick_b ? cb_q.sign : ca_q.sign;
-            fe_sel  = FE_LD;
-            ff_sel  = FF_LD;
-          end
-        end
+        ir_sel = dec_q.int_w ? IR_RW : IR_R64;
+        if (dec_q.alt) begin
+          // FCVTMOD.W.D still sign-extends the low word on overflow.
+          flags_d.nv = f2i_over_q || oor_q;
+          flags_d.nx = inexact_q && !(f2i_over_q || oor_q);
+        end else flags_d.nx = inexact_q;
         state_d = ST_DONE;
       end
 
@@ -2491,7 +2312,7 @@ module fp_engine (
         res_load = 1'b1;
         flags_d  = '0;
         if (zero_res_q) begin
-          fp_sign = eff_sub_q ? (rm_q == riscv_pkg::FRM_RDN) : sr_q;
+          fp_sign = (ENABLE_FMA_DIV && eff_sub_q) ? (rm_q == riscv_pkg::FRM_RDN) : sr_q;
           fe_sel = FE_ZERO;
           ff_sel = FF_ZERO;
           // Only FROUNDNX reaches a zero result inexact.
@@ -2527,20 +2348,19 @@ module fp_engine (
       rm_q  <= i_rm;
       opa_q <= i_src1;
       opb_q <= i_src2;
-      opc_q <= i_src3;
+      opc_q <= ENABLE_FMA_DIV ? i_src3 : '0;
       fli_q <= fli_value(i_fli_index, i_op == riscv_pkg::FLI_D, i_op == riscv_pkg::FLI_H);
     end
     if (state_q == ST_DEC1) begin
       // Only operand A can be half precision (the Zfhmin conversions).
       ca_q <= classify(opa_q, dec_q.src_d, dec_q.src_h);
-      cb_q <= classify(opb_q, dec_q.src_d, 1'b0);
-      cc_q <= classify(opc_q, dec_q.src_d, 1'b0);
+      cb_q <= ENABLE_FMA_DIV ? classify(opb_q, dec_q.src_d, 1'b0) : '0;
+      cc_q <= ENABLE_FMA_DIV ? classify(opc_q, dec_q.src_d, 1'b0) : '0;
       ea_q <= unbiased_exp(opa_q, dec_q.src_d, dec_q.src_h);
-      eb_q <= unbiased_exp(opb_q, dec_q.src_d, 1'b0);
-      ec_q <= unbiased_exp(opc_q, dec_q.src_d, 1'b0);
+      eb_q <= ENABLE_FMA_DIV ? unbiased_exp(opb_q, dec_q.src_d, 1'b0) : '0;
+      ec_q <= ENABLE_FMA_DIV ? unbiased_exp(opc_q, dec_q.src_d, 1'b0) : '0;
       f2i_over_q <= (unbiased_exp(opa_q, dec_q.src_d, dec_q.src_h) > f2i_limit);
       f2i_edge_q <= (unbiased_exp(opa_q, dec_q.src_d, dec_q.src_h) == f2i_limit);
-      int_zero_q <= (int64 == '0);
     end
     r_q <= r_d;
     x_q <= x_d;
@@ -2556,7 +2376,7 @@ module fp_engine (
     sx_q <= sx_d;
     zr_q <= zr_d;
     zx_q <= zx_d;
-    eff_sub_q <= eff_sub_d;
+    eff_sub_q <= ENABLE_FMA_DIV ? eff_sub_d : '0;
     qlast_q <= qlast_d;
     rem_nz_q <= rem_nz_d;
     tiny_q <= tiny_d;
@@ -2564,8 +2384,6 @@ module fp_engine (
     round_up_q <= round_up_d;
     oor_q <= oor_d;
     zero_res_q <= zero_res_d;
-    mag_lt_q <= mag_lt_d;
-    mag_eq_q <= mag_eq_d;
     res_q <= res_d;
     flags_q <= flags_d;
   end

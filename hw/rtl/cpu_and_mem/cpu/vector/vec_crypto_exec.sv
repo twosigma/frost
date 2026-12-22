@@ -282,7 +282,7 @@ module vec_crypto_exec #(
     tag_q[0] <= extract.dest;
     for (int i = 1; i <= 5; i++) tag_q[i] <= tag_q[i-1];
   end
-  logic av, sv, gv, cv;
+  logic av, sv, gv, cv5;
   logic [127:0] ar, gr;
   logic [255:0] sr;
   logic [ 63:0] cr;
@@ -309,7 +309,7 @@ module vec_crypto_exec #(
       .o_valid(sv),
       .o_result(sr)
   );
-  vec_ghash_group u_ghash (
+  vec_ghash_shared u_ghash (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(valid_q[0] && op_q.ghash),
@@ -318,52 +318,40 @@ module vec_crypto_exec #(
       .i_vs2(a_q[127:0]),
       .i_vs1(b_q[127:0]),
       .o_valid(gv),
-      .o_result(gr)
-  );
-  vec_clmul_lane u_clmul (
-      .i_clk(i_clk),
-      .i_rst(i_rst),
-      .i_valid(valid_q[0] && op_q.dest.carry),
+      .o_result(gr),
+      .i_carry(valid_q[0] && op_q.dest.carry),
       .i_high(op_q.high),
       .i_a(a_q[63:0]),
       .i_b(b_q[63:0]),
-      .o_valid(cv),
-      .o_result(cr),
-      .o_product()
+      .o_carry_valid(cv5),
+      .o_carry(cr)
   );
 
-  // Equalize the four- and three-stage cores with SHA and GHASH (five).
+  // AES needs one register to match SHA, GHASH and carry (five stages).
   // The result mux and byte selection end at the write register.
   logic [127:0] aes_q, split_data_q, split_delay_q;
-  logic [63:0] carry_q, carry_delay_q;
   logic [5:0] active_q;
-  logic aes_valid_q, carry_valid_q, carry_delay_valid_q;
+  logic aes_valid_q;
   logic [255:0] result;
-  logic [  1:0] split_q;
+  logic [1:0] split_q;
   logic [4:0] split_addr_q, split_delay_addr_q;
-  assign result = sv ? sr : gv ? 256'(gr) : aes_valid_q ? 256'(aes_q) : 256'(carry_delay_q);
+  assign result = sv ? sr : gv ? 256'(gr) : aes_valid_q ? 256'(aes_q) : 256'(cr);
   assign split_high = VLEN == 128 && split_q[1];
   assign o_we = write_valid_q;
   assign o_waddr = write_q.addr;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       aes_valid_q <= 1'b0;
-      carry_valid_q <= 1'b0;
-      carry_delay_valid_q <= 1'b0;
       split_q <= '0;
       write_valid_q <= 1'b0;
     end else begin
       aes_valid_q <= av;
-      carry_valid_q <= cv;
-      carry_delay_valid_q <= carry_valid_q;
       split_q <= {split_q[0], valid_q[5] && retiring.split};
       write_valid_q <= (valid_q[5] && active_q[5]) || split_high;
     end
   end
   always_ff @(posedge i_clk) begin
     aes_q <= ar;
-    carry_q <= cr;
-    carry_delay_q <= carry_q;
     active_q <= {active_q[4:0], active};
     split_data_q <= sr[255:128];
     split_delay_q <= split_data_q;
@@ -425,8 +413,8 @@ module vec_crypto_exec #(
       check_valid_q   <= {check_valid_q[Drain-2:0], read_fire && !split_group};
       addr_check_q[0] <= raddr_q[2];
       for (int i = 1; i < Drain; i++) addr_check_q[i] <= addr_check_q[i-1];
-      assert ($onehot0({aes_valid_q, gv, sv, carry_delay_valid_q}));
-      assert ((aes_valid_q || gv || sv || carry_delay_valid_q) == valid_q[5]);
+      assert ($onehot0({aes_valid_q, gv, sv, cv5}));
+      assert ((aes_valid_q || gv || sv || cv5) == valid_q[5]);
       assert (!(split_high && valid_q[5]));
       assert (!o_we || !o_idle);
       if (o_we && !split_group) begin
