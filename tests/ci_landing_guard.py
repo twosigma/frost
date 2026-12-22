@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import json
 import subprocess
 import sys
@@ -81,10 +82,11 @@ DOCUMENTATION_TYPES = {
 PLAIN_MODES = {"000000", "100644"}
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
-# The test files that only the host test job runs. No simulation, formal or
-# synthesis job selects them and no other file uses them. A marked push may
-# change or delete one that keeps to the rules of host_code. A push without the
-# marker adds a file here, or takes it off if another file starts to use it.
+# The test files that only the host test job runs. Every other job gives pytest
+# the names of its own test files (tests/test_ci_job_order.py checks this), and
+# no other file uses these. A marked push may change or delete one that keeps
+# to the rules of host_code. A push without the marker adds a file here, or
+# takes it off if another file starts to use it.
 HOST_TESTS = frozenset(
     {
         "tests/test_aplic_msi_mutations.py",
@@ -159,6 +161,7 @@ DYNAMIC_NAMES = {
     "__builtins__",
     "__dict__",
     "__import__",
+    "__test__",
     "add_marker",
     "attrgetter",
     "compile",
@@ -170,12 +173,15 @@ DYNAMIC_NAMES = {
     "locals",
     "pytest_plugins",
     "pytestmark",
+    "setattr",
     "vars",
 }
-
-
-# re.compile only shares its name, and a local variable can be called modules.
-DYNAMIC_ATTRIBUTES = DYNAMIC_NAMES - {"compile"} | {"modules"}
+# re.compile and monkeypatch.setattr only share a name with these, and a local
+# variable can be called modules.
+DYNAMIC_ATTRIBUTES = DYNAMIC_NAMES - {"compile", "setattr"} | {"modules"}
+# pytest collects a function, a method or a class whose name starts like this,
+# wherever it was defined.
+COLLECTED = ("test", "Test")
 
 
 class GuardError(Exception):
@@ -263,8 +269,49 @@ def last_checked(root: Path, before: str, head: str) -> str:
         name = begin
 
 
+def own_tests(tree: ast.Module) -> bool:
+    """Return whether a test file defines all its tests and shows their marks.
+
+    A test that it imports, assigns or inherits has the marks that it got
+    elsewhere. So can a decorator that does not come from pytest.
+    """
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+    classes = {n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)}
+    bound = []
+    # The names in the module and in its classes, but not those of a function.
+    outside: list[ast.AST] = [tree]
+    while outside:
+        for node in ast.iter_child_nodes(outside.pop()):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                bound.append(node.id)
+            if not isinstance(node, functions):
+                outside.append(node)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            bound.append(node.attr)
+        elif isinstance(node, ast.Global):
+            bound += node.names
+        elif isinstance(node, ast.Import):
+            bound += [alias.asname for alias in node.names if alias.asname]
+        elif isinstance(node, ast.ImportFrom):
+            bound += [alias.asname or alias.name for alias in node.names]
+        elif isinstance(node, ast.ClassDef):
+            if node.keywords or not all(
+                isinstance(base, ast.Name) and base.id in {*classes, *dir(builtins)}
+                for base in node.bases
+            ):
+                return False
+        if isinstance(node, (*functions[:2], ast.ClassDef)):
+            shown = [ast.unparse(item) for item in node.decorator_list]
+            if node.name.startswith(COLLECTED) and not all(
+                text.startswith("pytest.") for text in shown
+            ):
+                return False
+    return not any(name.startswith(COLLECTED) for name in bound)
+
+
 def host_code(source: str) -> bool:
-    """Return whether a test file shows all it loads and all its marks.
+    """Return whether a test file shows all it loads, its tests and their marks.
 
     It imports pytest and other modules under their own names, uses only marks
     that select no job, and runs no code that it builds or finds by name.
@@ -272,6 +319,8 @@ def host_code(source: str) -> bool:
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
+        return False
+    if not own_tests(tree):
         return False
     bases = {
         id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)
@@ -297,7 +346,7 @@ def host_code(source: str) -> bool:
                 name = alias.name if isinstance(node, ast.Import) else origin
                 if name.partition(".")[0] in DYNAMIC_MODULES:
                     return False
-                if alias.name in {*DYNAMIC_NAMES, "modules", "*"}:
+                if {alias.name, alias.asname} & {*DYNAMIC_NAMES, "modules", "*"}:
                     return False
                 if name.partition(".")[0] in {"pytest", "_pytest"} and (
                     isinstance(node, ast.ImportFrom) or alias.asname

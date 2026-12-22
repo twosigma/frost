@@ -1939,10 +1939,15 @@ jobs:
           [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
           test "$tools_id" = "$FROST_REUSE_TOOLS_ID"
 
+      # These are all files with synthesis tests. Only test-python collects the
+      # whole directory, so no test of another file can reach this job.
       - name: Run synthesis tests
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
-            pytest tests/ -m synthesis -k "$PYTEST_FILTER" -v --durations=0
+            pytest tests/test_asic_flow.py tests/test_coherence_endpoint_build.py \
+            tests/test_cpu_debug_map.py tests/test_run_yosys.py \
+            tests/test_yosys_equivalence.py tests/test_yosys_slang_equiv.py \
+            -m synthesis -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Verify generic frontend logs
         if: matrix.shard == 'Generic and checks'

@@ -7661,9 +7661,11 @@ groups of their own, which make no difference between marked and other pushes.
 A marked push may change Markdown, text, figures and recorded data in `docs/`,
 `perf-modeling/docs/` and `perf-modeling/results/`, and the test files that
 `HOST_TESTS` in `tests/ci_landing_guard.py` lists. Only the Fast Python job runs
-those. They import modules by name, use no mark that selects a job, and no
-other file names them. A push without the marker adds a file to the list, or
-takes it off if another file starts to use it.
+those. Every other job names its own test files, and no other file names one of
+these. They import modules by name, define all their tests themselves, and use
+no mark that selects a job. A test, base class or mark from another module is
+refused, because it could carry such a mark. A push without the marker adds a
+file to the list, or takes it off if another file starts to use it.
 
 The `check-no-rtl` job fails the run if the push changes anything else. It
 starts at the last push without the marker for which GitHub lists a CI run.

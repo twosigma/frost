@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -302,6 +303,9 @@ def test_replaced_commit_does_not_hide_a_change(main: Main) -> None:
         "import pytest\n@pytest.fixture\ndef a(): return 1\n",
         "import pytest\n@pytest.mark.parametrize('a', [pytest.param(1)])\n" + TEST,
         "import pytest\n@pytest.mark.skipif(True, reason='a')\n" + TEST,
+        "import test_run_cocotb\nfrom test_run_cocotb import TEST_REGISTRY\n",
+        "class Bad(RuntimeError): pass\nclass Worse(Bad): pass\n",
+        "def test_a():\n    tests = [1]\n    assert tests\n",
     ],
 )
 def test_plain_test_code(source: str) -> None:
@@ -350,6 +354,27 @@ def test_plain_test_code(source: str) -> None:
         "from pytest import mark as chosen\n",
         "from _pytest.mark import MARK_GEN\n",
         "def test_a(request): request.node.add_marker('slow')\n",
+        # Tests of another file, whose marks do not show here.
+        "from helper import test_a\n",
+        "from helper import check as test_a\n",
+        "from helper import TestA\n",
+        "import helper.check as test_a\n",
+        "import helper\ntest_a = helper.check\n",
+        "import helper\ntest_a, b = helper.checks\n",
+        "import helper\nfor test_a in helper.checks: pass\n",
+        "import helper\nclass TestA:\n    test_a = helper.check\n",
+        "import helper\ndef take():\n    global test_a\n    test_a = helper.check\n",
+        "import helper\nhelper.check.__test__ = True\n",
+        "import helper\nclass TestA: pass\nTestA.test_a = helper.check\n",
+        "import helper\nclass TestA: pass\nsetattr(TestA, 'test_a', helper.check)\n",
+        "from helper import Base\nclass TestA(Base): pass\n",
+        "import helper\nclass TestA(helper.Base): pass\n",
+        "import unittest\nclass A(unittest.TestCase): pass\n",
+        "from helper import Meta\nclass TestA(metaclass=Meta): pass\n",
+        # A mark of another file.
+        "from helper import slow\n@slow\n" + TEST,
+        "import helper\n@helper.slow\nclass TestA: pass\n",
+        "from helper import slow as pytestmark\n" + TEST,
         "def test_a(:\n",
     ],
 )
@@ -361,6 +386,25 @@ def test_code_that_hides_its_effect(main: Main, source: str) -> None:
     main.commit("Change the test", {"tests/test_host.py": source + "# changed\n"})
     main.push()
     main.commit(MARKED, {"tests/test_host.py": TEST})
+    assert main.check() == 1
+
+
+def test_test_of_another_job_cannot_be_imported(main: Main) -> None:
+    """Pytest collects it in the host test's file too, with its mark."""
+    helper = "import pytest\n@pytest.mark.synthesis\ndef test_fixture(): pass\n"
+    main.commit("Add a helper", {"tests/marked_helper.py": helper})
+    main.push()
+    borrowed = "from marked_helper import test_fixture\n" + TEST
+    main.commit(MARKED, {"tests/test_host.py": borrowed})
+    collected = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/", "-m", "synthesis"]
+        + ["--collect-only", "-q", "-p", "no:cacheprovider", "--rootdir", "."],
+        cwd=main.root,
+        env={**os.environ, "PYTHONPATH": "tests", "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+    )
+    assert "tests/test_host.py::test_fixture" in collected.stdout.splitlines()
     assert main.check() == 1
 
 
