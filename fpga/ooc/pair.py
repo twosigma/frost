@@ -292,6 +292,8 @@ def bind(args, root):
     """Prepare an independent, verification-only directory with both original DCPs."""
     source = args.discovery.resolve()
     case, manifest, receipt = sealed(source, args.approved, "discover")
+    h = case["shape"]["h"]
+    require(h in pop.FAMILIES, f"h{h} is discovery only: it has no path families")
     refs = pop.oracle(args.dictionary.resolve())
     pop.compare(refs, pop.export(args.archive))
     out = mf.fresh(args.out, root)

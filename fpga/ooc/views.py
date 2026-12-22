@@ -24,7 +24,15 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from fpga.ooc import manifest as mf
-from fpga.ooc.variants import Case, comparisons, controls, matrix, require
+from fpga.ooc.variants import (
+    TOPS,
+    Case,
+    comparisons,
+    controls,
+    focused,
+    matrix,
+    require,
+)
 
 
 def lint(root, c, f, modules, omit_override=False):
@@ -119,11 +127,21 @@ def main():
     parser.add_argument("--role")
     parser.add_argument("--comparison")
     parser.add_argument("--side", choices=("parent", "candidate"))
-    parser.add_argument("--all", action="store_true", help="all 33 shapes per rate")
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="all 33 shapes per rate (lint also covers the focused views)",
+    )
     parser.add_argument(
         "--controls", action="store_true", help="cross supported feature controls"
     )
-    parser.add_argument("--id", dest="h", type=int, choices=range(1, 8))
+    parser.add_argument("--id", dest="h", type=int, choices=range(1, len(TOPS)))
+    parser.add_argument(
+        "--threads",
+        type=int,
+        choices=mf.THREADS,
+        help="synthesis threads a plan records (default 2)",
+    )
     for key in sorted(asdict(Case(1)).keys() - {"h"}):
         kwargs = (
             dict(action="store_true")
@@ -144,6 +162,7 @@ def main():
     parser.add_argument("--wrapper", type=Path)
     args = parser.parse_args()
     root = args.root.resolve()
+    require(args.threads is None or args.action == "plan", "--threads is for plan")
     if args.action in ("inventory", "seal", "bind", "calibration"):
         require(args.out is not None, "--out")
         if args.action == "inventory":
@@ -175,8 +194,10 @@ def main():
     else:
         require(not kw and not args.controls, "select --id for variant flags")
         cases = list(matrix())
-        if not args.all and args.action == "lint":
-            cases = cases[33:41]
+        if args.action == "lint":
+            if not args.all:
+                cases = cases[33:41]
+            cases += [c for c in focused() if args.all or c.div == 1]
     for case in cases:
         case.validate(f)
         if args.controls:
