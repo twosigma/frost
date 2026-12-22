@@ -5166,6 +5166,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GVLEN=256"),
     ),
     **{
+        f"vec_dot_fp_{name}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_dot_fp_pair",
+            hdl_toplevel_module="vec_unit",
+            description=(
+                "Packed dots mixed with FP, group and memory operations against an "
+                f"in-order reference, {text}"
+            ),
+            include_in_pytest=False,
+            verilator_extra_args=("--assert", "-GVLEN=256", f"-GDOT_FP_PAIR={pair}"),
+        )
+        for name, pair, text in (
+            ("pair", 1, "sharing register file ports"),
+            ("serial", 0, "with exclusive executors"),
+        )
+    },
+    **{
         f"vec_fp_exec_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
@@ -11481,24 +11497,24 @@ class CocotbRunner:
         ).strip()
         # Validate the original spellings before Verilator expands a bare
         # definition or applies last-definition-wins semantics.
-        name = "FROST_VEC_FP_ROLLING"
-        values = [os.environ[name]] if name in os.environ else []
-        for arg in arguments.split():
-            for define in (
-                arg[8:].split("+")
-                if arg.startswith("+define+")
-                else [arg.removeprefix("-D")]
-            ):
-                key, _, value = define.partition("=")
-                if key == name:
-                    values.append(value)
-        if values:
-            if len(set(values)) != 1 or values[0] not in ("0", "1"):
-                raise ValueError(
-                    f"{name} requires one consistent explicit 0 or 1, got {values}"
-                )
-            if name in os.environ and len(values) == 1:
-                return f"{arguments} -D{name}={values[0]}".strip()
+        for name in ("FROST_VEC_FP_ROLLING", "FROST_DOT_FP_PAIR"):
+            values = [os.environ[name]] if name in os.environ else []
+            for arg in arguments.split():
+                for define in (
+                    arg[8:].split("+")
+                    if arg.startswith("+define+")
+                    else [arg.removeprefix("-D")]
+                ):
+                    key, _, value = define.partition("=")
+                    if key == name:
+                        values.append(value)
+            if values:
+                if len(set(values)) != 1 or values[0] not in ("0", "1"):
+                    raise ValueError(
+                        f"{name} requires one consistent explicit 0 or 1, got {values}"
+                    )
+                if name in os.environ and len(values) == 1:
+                    arguments = f"{arguments} -D{name}={values[0]}".strip()
         return arguments
 
     @cached_property

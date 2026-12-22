@@ -1,0 +1,66 @@
+[tasks]
+bmc bmc_mode any
+accumulate_bmc bmc_mode fma
+widen_bmc bmc_mode scale
+convert_bmc bmc_mode convert
+cover cover_mode fma
+
+[options]
+bmc_mode: mode bmc
+cover_mode: mode cover
+bmc: depth 24
+accumulate_bmc: depth 58
+widen_bmc: depth 58
+convert_bmc: depth 58
+cover: depth 90
+vcd_sim on
+timeout 7200
+
+[engines]
+bmc_mode: abc bmc3
+cover_mode: btor btormc
+
+[script]
+any: read_slang --single-unit --top vec_pair_walk_formal -DSYNTHESIS riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+fma: read_slang --single-unit --top vec_pair_walk_formal -GFORM=0 -GSTALLS=0 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+scale: read_slang --single-unit --top vec_pair_walk_formal -GFORM=1 -GSTALLS=0 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+convert: read_slang --single-unit --top vec_pair_walk_formal -GFORM=2 -GSTALLS=0 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+hierarchy -top vec_pair_walk_formal
+script free_undefined.ys
+prep -top vec_pair_walk_formal -flatten
+memory_map -keepdc
+opt -keepdc -purge
+select -assert-min 60 t:$check r:FLAVOR=assert %i
+select -assert-count 7 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_red_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_xbar.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_clmul_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_aes_group.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_sha2_group.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ghash_shared.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ghash_group.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_pair_queue.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_bit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vrf_read_arbiter.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vmt.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv
+vec_pair_walk_formal.sv
+free_undefined.ys

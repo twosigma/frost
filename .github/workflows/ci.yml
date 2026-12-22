@@ -1954,7 +1954,8 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run \
             pytest tests/test_asic_flow.py tests/test_coherence_endpoint_build.py \
             tests/test_cpu_debug_map.py tests/test_run_yosys.py \
-            tests/test_yosys_equivalence.py tests/test_yosys_slang_equiv.py \
+            tests/test_vec_unit_four_state.py tests/test_yosys_equivalence.py \
+            tests/test_yosys_slang_equiv.py \
             -m synthesis -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Verify generic frontend logs

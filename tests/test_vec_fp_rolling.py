@@ -12,23 +12,27 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Verify numeric configuration and coverage of the registered FP caller."""
+"""Verify the numeric vector FP options and coverage of the registered FP caller."""
 
 import pytest
 
 from test_run_cocotb import CocotbRunner, TEST_REGISTRY
 
 SWITCH = "FROST_VEC_FP_ROLLING"
+PAIR = "FROST_DOT_FP_PAIR"
 
 
 @pytest.mark.parametrize(
     "value", ["", "01", "true", "on", "x", "1'b1", " 1", "2", "-1", "1+0", "0||1"]
 )
-def test_bad_rolling_values(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+@pytest.mark.parametrize("switch", [SWITCH, PAIR])
+def test_bad_rolling_values(
+    monkeypatch: pytest.MonkeyPatch, switch: str, value: str
+) -> None:
     """Reject invalid settings before they can silently select a schedule."""
     runner = CocotbRunner.for_test("vec_fp_random")
-    monkeypatch.setenv(SWITCH, value)
-    with pytest.raises(ValueError, match=SWITCH):
+    monkeypatch.setenv(switch, value)
+    with pytest.raises(ValueError, match=switch):
         runner._verilator_extra_args_string()
 
 
@@ -78,3 +82,26 @@ def test_rolling_mode_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", f"+define+{SWITCH}=0")
     with pytest.raises(ValueError, match=SWITCH):
         CocotbRunner.for_test("vec_fp_exec_v256")._verilator_extra_args_string()
+
+
+def test_pair_mode_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both options reach Verilator together, each with its own value."""
+    monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
+    signatures = set()
+    for rolling in ("0", "1"):
+        for pair in ("0", "1"):
+            monkeypatch.setenv(SWITCH, rolling)
+            monkeypatch.setenv(PAIR, pair)
+            runner = CocotbRunner.for_test("vec_unit_offhead_v256")
+            arguments = runner._verilator_extra_args_string().split()
+            assert arguments.count(f"-D{SWITCH}={rolling}") == 1
+            assert arguments.count(f"-D{PAIR}={pair}") == 1
+            signatures.add(runner._verilator_build_signature())
+    assert len(signatures) == 4
+    monkeypatch.setenv(PAIR, "1")
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", f"+define+{PAIR}=0")
+    with pytest.raises(ValueError, match=PAIR):
+        CocotbRunner.for_test("vec_unit_offhead_v256")._verilator_extra_args_string()
+    for key, value in (("vec_dot_fp_pair", 1), ("vec_dot_fp_serial", 0)):
+        fixed = TEST_REGISTRY[key].verilator_extra_args
+        assert "--assert" in fixed and f"-GDOT_FP_PAIR={value}" in fixed

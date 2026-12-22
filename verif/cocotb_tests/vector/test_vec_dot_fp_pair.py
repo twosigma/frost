@@ -1,0 +1,629 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Retired programs that mix packed dots with FP, group and memory operations.
+
+An in-order reference supplies every register, memory byte and FP flag pulse,
+with SoftFloat for the FP results. Directed programs place one register
+conflict at a time. Random programs mix every form that can share the register
+file ports with forms that cannot. A trap test flushes younger work while an FP
+result waits for the write port, then restarts a dot at a nonzero vstart. A
+limit test moves an FP instruction against the dots clock by clock, up to the
+clock in which its waiting result stops them. The same programs run with sharing
+enabled and disabled, and event counts show which overlaps each configuration
+reached.
+"""
+
+import random
+import struct
+from collections import Counter, deque
+from dataclasses import dataclass
+from typing import Any, NamedTuple
+
+import cocotb
+from cocotb.clock import Clock
+from cocotb.handle import Immediate
+
+from cocotb_tests.vector.test_vec_engine import Model
+from cocotb_tests.vector.test_vec_fp_exec import execute as execute_fp
+from cocotb_tests.vector.test_vec_unit_memorder import (
+    BASE,
+    Harness,
+    Op,
+    Reference,
+    initial_memory,
+)
+from cocotb_tests.vector.test_vec_unit_offhead import MASK64, ROB_DEPTH, make_vtype
+
+# Instruction words with empty register fields.
+WORDS = {
+    "dot_ss": 0xB202E057,  # vdot4a.vx with x5
+    "dot_us": 0xBA02E057,  # vdot4aus.vx with x5
+    "cvt": 0x4A019057,  # vfcvt.f.x.v
+    "scale": 0xE2055057,  # vfwmul.vf with f10, FP16 to FP32
+    "and": 0x2607B057,  # vand.vi with 15, bytes
+    "sra": 0xA6023057,  # vsra.vi by 4, bytes
+    "scalar": 0x00000013,  # nop, which the vector unit only sees retire
+}
+FP = {"cvt": ("cvt3", 32), "vfmacc": ("macc", 32), "scale": ("wmul", 16)}
+FP_BUSY = 1 << 2  # In pmu_busy: crypto, FP, integer and group, from bit 3 down.
+DOTS = ("dot_ss", "dot_us")
+BYTES = ("and", "sra")
+
+
+@dataclass(frozen=True)
+class PairOp(Op):
+    """One operation on groups of four registers, or two for an FP16 source.
+
+    Among these forms only a packed dot may restart at a nonzero vstart.
+    """
+
+    start: int = 0
+
+    def insn(self) -> int:
+        """Return the instruction word."""
+        if self.kind in WORDS:
+            return WORDS[self.kind] | self.vd << 7 | self.vs2 << 20
+        return super().insn()
+
+
+class Issue(NamedTuple):
+    """One dequeued instruction and its relation to a live FP instruction."""
+
+    word: int
+    start: int
+    beside: bool  # An FP instruction already shares the ports.
+    joins: bool  # This FP instruction starts to share them.
+
+
+def overlap(a: Op, b: Op) -> bool:
+    """Return whether two FP instructions share a register that either writes."""
+    touched, written = [], []
+    for op in (a, b):
+        sources = {op.vs2 + i for i in range(2 if op.kind == "scale" else 4)}
+        if op.kind == "vfmacc":
+            sources |= {op.vs1 + i for i in range(4)}
+        written.append({op.vd + i for i in range(4)})
+        touched.append(sources | written[-1])
+    return bool(touched[0] & written[1] or written[0] & touched[1])
+
+
+class PairReference(Reference):
+    """In-order results, plus the exception flags of each FP instruction."""
+
+    rounding = 0
+
+    def __init__(self, vlen: int, mem: dict[int, int]) -> None:
+        """Start with no FP instruction executed."""
+        super().__init__(vlen, mem)
+        self.flags: list[int] = []
+
+    def run(self, op: Op) -> None:
+        """Execute one instruction in program order."""
+        if op.kind in FP:
+            name, sew = FP[op.kind]
+            model = Model(self.vlen)
+            model.regs = self.regs
+            flags = execute_fp(
+                model,
+                name,
+                sew,
+                self.vlen // 8,
+                1,
+                op.vd,
+                op.vs2,
+                op.vs1,
+                op.scalar,
+                op.kind == "scale",
+                self.rounding,
+            )
+            if flags:
+                self.flags.append(flags)
+        elif op.kind in DOTS:
+            left = struct.unpack("<4b", (op.scalar & 0xFFFFFFFF).to_bytes(4, "little"))
+            values = self.elems(op.vd)
+            layout = "<4b" if op.kind == "dot_ss" else "<4B"
+            start = op.start if isinstance(op, PairOp) else 0
+            for i, word in enumerate(self.elems(op.vs2)):
+                right = struct.unpack(layout, word.to_bytes(4, "little"))
+                if i >= start:
+                    values[i] += sum(x * y for x, y in zip(left, right))
+            self.put(op.vd, values)
+        elif op.kind in BYTES:
+            for g in range(self.lmul):
+                data = self.regs[op.vs2 + g].to_bytes(self.vlen // 8, "little")
+                self.regs[op.vd + g] = int.from_bytes(
+                    bytes(
+                        b & 15 if op.kind == "and" else ((b ^ 0x80) - 0x80 >> 4) & 255
+                        for b in data
+                    ),
+                    "little",
+                )
+        elif op.kind != "scalar":
+            super().run(op)
+
+
+class PairHarness(Harness):
+    """Count overlaps, check event 0x029, and flush or trap on request."""
+
+    def __init__(self, dut: Any, rng: random.Random, mem: dict[int, int]) -> None:
+        """Use the reference with FP flags."""
+        super().__init__(dut, rng, mem)
+        self.ref: PairReference = PairReference(self.vlen, mem)
+        self.paired = bool(int(dut.DOT_FP_PAIR.value))
+        self.flush_pair = False
+        self.trap_in: int | None = None
+        self.config: dict[int, tuple[int, int, int]] = {}
+        self.flags: list[int] = []
+        self.issued: list[Issue] = []
+        # Arithmetic of the current program: all of it, and the starting
+        # elements of the operations that have yet to be allocated.
+        self.arithmetic: list[Op] = []
+        self.starts: deque[int] = deque()
+        self.sharing: Op | None = None
+        self.starved = False
+        # For the last two clocks: an FP head waited behind a sharing FP
+        # instruction, needed its result, and nothing else could stall it.
+        self.waits = [(False, False, False)] * 2
+
+    def predict(self, program: list[Op], lmul: int) -> None:
+        """Run the reference and list the arithmetic that must issue, in order."""
+        super().predict(program, lmul)
+        others = ("vle", "vse", "scalar")
+        arithmetic = [op for op in program if op.kind not in others]
+        self.arithmetic += arithmetic
+        self.starts = deque(
+            op.start if isinstance(op, PairOp) else 0 for op in arithmetic
+        )
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Give each instruction its own vtype, vl and vstart."""
+        if pulses.get("i_alloc"):
+            word = pulses["i_alloc_insn"]
+            if word == WORDS["scalar"]:
+                pulses["i_alloc_is_varith"] = 0
+            code = word & ~(31 << 20 | 31 << 7)
+            vtype, vl = make_vtype(32, lmul_code=2), self.vlen // 8
+            if code == WORDS["scale"]:
+                vtype = make_vtype(16, lmul_code=1)
+            elif code in (WORDS["and"], WORDS["sra"]):
+                vtype, vl = make_vtype(8, lmul_code=2), self.vlen // 2
+            # Operations that a trap discards are not in the list of starts.
+            begin = 0
+            if pulses["i_alloc_is_varith"] and self.starts:
+                begin = self.starts.popleft()
+            self.config[pulses["i_alloc_tag"]] = vtype, vl, begin
+            pulses["i_alloc_vtype"] = vtype
+        if pulses.get("i_commit_valid"):
+            vtype, vl, begin = self.config[pulses["i_commit_tag"]]
+            pulses.update(i_vtype=vtype, i_vl=vl, i_vstart=begin)
+        quiet = not pulses.get("i_alloc") and not pulses.get("i_commit_valid")
+        if (
+            self.flush_pair
+            and not self.flushed
+            and quiet
+            and self.bench.state["i_rob_empty"]
+            and int(self.dut.pair_fp_q.value)
+        ):
+            pulses.update(i_flush_all=1, i_flush_spec=1)
+            self.flushed = True
+        return await super().step(pulses)
+
+    def observe(self) -> None:
+        """Sample issue, port ownership and flags before the clock edge."""
+        d = self.dut
+        e = d.u_engine
+        live = bool(int(d.pair_fp_q.value))
+        fp_live = bool(int(e.u_fp_exec.u_contexts.valid_q.value))
+        head = None
+        if int(d.count_q.value):
+            head = self.arithmetic[len(self.issued)]
+        self.check_raw_event(head if live and not int(d.pop.value) else None, fp_live)
+        if int(d.pop.value):
+            joins = bool(int(d.join_fp.value))
+            if joins:
+                self.sharing = head
+            self.issued.append(
+                Issue(int(d.e_insn.value), int(d.e_vstart.value), live, joins)
+            )
+        if int(d.o_fp_flags_valid.value):
+            assert int(d.o_csr_pending.value) & 2
+            self.flags.append(int(d.o_fp_flags.value))
+        assert not int(d.o_vxsat_set.value)
+        writes = int(e.rf_we.value) & 1
+        if writes:
+            row = int(e.rf_waddr.value) & 31
+            assert int(d.arith_res_wr.value) >> row & 1, (self.cycle, row)
+        self.note("join", bool(int(d.join_fp.value)))
+        self.note("peer_dot", live and bool(int(d.pop_int_exec.value)))
+        self.note("peer_group", live and bool(int(d.pop_grp.value)))
+        self.note(
+            "both_launch",
+            bool(int(e.u_int_exec.mul_lane_valid.value))
+            and bool(int(e.u_fp_exec.stream_launch.value)),
+        )
+        blocked = live and bool(int(e.fp_we.value)) and not int(e.fp_wr_grant.value)
+        self.note("deferred_write", blocked)
+        self.note("memory_command_in_pair", live and bool(int(d.vmu_accept.value)))
+        # A register that has waited 32 clocks stops further issue. The grant is
+        # registered, so one instruction can still issue in the first clock.
+        # The limit does not hold back loads and stores.
+        starved = live and bool(int(d.eng_pair_starved.value))
+        popped = bool(int(d.pop.value))
+        assert not (starved and self.starved and popped), (self.cycle, "issue")
+        self.note("starved", starved)
+        self.note("issue_at_limit", starved and popped)
+        self.note("held_at_limit", starved and self.starved and head is not None)
+        self.note("memory_at_limit", starved and bool(int(d.vmu_accept.value)))
+        self.starved = starved
+        self.note(
+            "restart_waits",
+            live and head is not None and isinstance(head, PairOp) and head.start > 0,
+        )
+        if self.trap_in is not None and (blocked if self.paired else fp_live):
+            if self.trap_in == 0:
+                # The flush takes effect on the edge that ends this clock.
+                d.i_flush_all.value = 1
+                d.i_flush_spec.value = 1
+                d.i_head_safe.value = 0
+                self.trap_in = None
+                self.flushed = True
+            else:
+                self.trap_in -= 1
+
+    def check_raw_event(self, head: Op | None, fp_live: bool) -> None:
+        """Compare VEC_STALL_RAW_DEP with the registers of the waiting head.
+
+        The event appears two clocks after the stall it counts. Another busy
+        class, an issue on the clock before, or a memory hazard has priority.
+        """
+        d = self.dut
+        event = bool(int(d.o_vec_pmu_pulse_q.value) >> 9 & 1)
+        self.note("raw_event", event)
+        waited, needed, alone = self.waits.pop(0)
+        if waited:
+            assert not event or needed, (self.cycle, "event without a dependency")
+            assert event or not (needed and alone), (self.cycle, "event missing")
+        self.note("follower_waits", waited and alone)
+        waits = needs = False
+        if head is not None and head.kind in FP and self.sharing is not None:
+            waits, needs = True, overlap(head, self.sharing)
+        only_fp = (
+            fp_live
+            and int(d.pmu_busy.value) == FP_BUSY
+            and not int(d.issued_non_grp_q.value)
+            and not int(d.vmem_desc_valid_q.value)
+            and bool(int(d.vmu_idle.value))
+        )
+        self.waits.append((waits, needs, only_fp))
+
+    async def trap(
+        self, older: list[Op], younger: list[Op], skip: int, gap: int
+    ) -> None:
+        """Retire the older operations and discard the younger ones in a trap.
+
+        The instruction that traps is not a vector instruction. It reaches the
+        head behind the older operations, with the younger ones allocated after
+        it. The full flush takes a clock in which the FP instruction that shares
+        the ports has a result and no write grant, after skipping the given
+        number of such clocks. With exclusive executors the FP instruction only
+        has to be live. The younger tags start at zero, and the program that
+        follows uses them again.
+        """
+        b = self.bench
+        self.predict(older, 4)
+        b.set_state(i_grant=1)
+        base = ROB_DEPTH - 1 - len(older)
+        program: list[Op | None] = [*older, None, *younger]
+        retired = 0
+        commit: dict[str, int] = {}
+        for n in range(400):
+            pulses, commit = commit, {}
+            if n < len(program):
+                op = program[n]
+                pulses.update(
+                    i_alloc=1,
+                    i_alloc_tag=(base + n) % ROB_DEPTH,
+                    i_alloc_is_varith=int(op is not None),
+                    i_alloc_insn=0x00000073 if op is None else op.insn(),
+                )
+            elif retired == len(older) and not pulses and not self.flushed:
+                if self.trap_in is None:
+                    self.trap_in = skip
+            b.set_state(i_rob_empty=0, i_head_tag=base + retired)
+            sample = await self.step(pulses)
+            if self.flushed:
+                break
+            if retired < min(len(older), n) and not sample["commit_hold"]:
+                commit = {
+                    "i_commit_valid": 1,
+                    "i_commit_tag": base + retired,
+                    "i_commit_value": older[retired].scalar & MASK64,
+                }
+                retired += 1
+        assert self.flushed, "the FP result never waited long enough"
+        b.set_state(i_rob_empty=1, i_head_tag=0)
+        for _ in range(gap):
+            await self.step({})
+
+
+async def execute(
+    dut: Any,
+    rng: random.Random,
+    program: list[Op],
+    *,
+    flush: bool = False,
+    delay: int | None = None,
+    trap: tuple[int, int, int] | None = None,
+) -> PairHarness:
+    """Load random registers, run one program and compare all architectural state.
+
+    A trap is given as the number of operations that retire before it, and the
+    skip and gap of PairHarness.trap. The other operations run after the gap.
+    """
+    mem = initial_memory(rng)
+    h = PairHarness(dut, rng, mem)
+    await h.bench.reset()
+    rounding = rng.randrange(5)
+    h.bench.set_state(i_frm=rounding)
+    h.ref.rounding = rounding
+    # One group of small integers and one of FP32 values near one keep
+    # conversions and products away from NaN. The others hold random bits.
+    for i in range(32):
+        for base, value in (
+            (0, rng.randrange(-200000, 200000)),
+            (128, struct.unpack("<I", struct.pack("<f", rng.uniform(-4, 4)))[0]),
+        ):
+            for b in range(4):
+                mem[BASE + base + 4 * i + b] = value >> (8 * b) & 255
+    h.mem = dict(mem)
+    h.ref.mem = dict(mem)
+    loads: list[Op] = [PairOp("vle", vd=4 * g, addr=BASE + 128 * g) for g in range(8)]
+    await h.run(loads, lmul=4)
+    h.events.clear()
+    h.issued.clear()
+    h.flush_pair = flush
+    h.response_delay = delay
+    rest = program
+    if trap is not None:
+        retired, skip, gap = trap
+        rest = program[retired:]
+        await h.trap(program[:retired], rest, skip, gap)
+    await h.run(rest, lmul=4)
+    assert [issue.word for issue in h.issued] == [op.insn() for op in h.arithmetic]
+    assert h.flags == h.ref.flags, (h.flags, h.ref.flags)
+    issued = list(h.issued)
+    saves: list[Op] = [
+        PairOp("vse", vd=4 * g, addr=BASE + 8192 + 128 * g) for g in range(8)
+    ]
+    await h.run(saves, lmul=4)
+    h.issued = issued
+    return h
+
+
+def start(dut: Any) -> None:
+    """Drive reset before the first evaluation, including a randomized clock."""
+    dut.i_rst.value = Immediate(1)
+    dut.i_clk.value = Immediate(0)
+    Clock(dut.i_clk, 10, unit="ns").start(start_high=False)
+
+
+@cocotb.test()
+async def directed_conflicts(dut: Any) -> None:
+    """Join only a disjoint dot, and issue only disjoint work beside the pair."""
+    start(dut)
+    rng = random.Random(0x4A8)
+    dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
+    last = PairOp("dot_us", vd=0, vs2=16, scalar=0x7F800105)
+    cvt = PairOp("cvt", vd=4, vs2=4)
+    mac = PairOp("vfmacc", vd=8, vs1=4, vs2=12)
+    scale = PairOp("scale", vd=12, vs2=28, scalar=0xFFFFFFFFFFFF3555)
+    restarted = PairOp("dot_us", vd=0, vs2=16, scalar=0x7F800105, start=7)
+    group = PairOp("vmv", vd=24, scalar=0x12233445)
+    low = PairOp("and", vd=16, vs2=20)
+    high = PairOp("sra", vd=20, vs2=20)
+    # Program, whether an FP instruction joins, whether its last operation
+    # may issue while the FP instruction is live.
+    programs: dict[str, tuple[list[Op], bool, bool]] = {
+        "steady": ([dot, cvt, last, group, dot, mac, last, low, high] * 3, True, True),
+        "scale": ([dot, scale, last, group], True, True),
+        "shared source": ([dot, PairOp("cvt", vd=4, vs2=20), last], True, True),
+        "read after dot": ([dot, PairOp("cvt", vd=4, vs2=0), last], False, False),
+        "write under dot": ([dot, PairOp("cvt", vd=20, vs2=4), last], False, False),
+        "write after dot": ([dot, PairOp("cvt", vd=0, vs2=4), last], False, False),
+        "dot reads FP": (
+            [dot, cvt, PairOp("dot_us", vd=0, vs2=4, scalar=3)],
+            True,
+            False,
+        ),
+        "group writes FP": ([dot, cvt, last, PairOp("vmv", vd=4)], True, False),
+        "group under FP": ([dot, mac, last, PairOp("vmv", vd=12)], True, False),
+        "group reads FP": ([dot, cvt, last, PairOp("and", vd=24, vs2=4)], True, False),
+        "other group form": ([dot, cvt, PairOp("vadd", vd=24, vs2=28)], True, False),
+        "second FP": ([dot, cvt, last, scale], True, False),
+        "restarted dot": ([dot, cvt, restarted], True, False),
+        "after restarted dot": ([restarted, cvt, last], False, False),
+    }
+    for label, (program, joins, beside) in programs.items():
+        for flush in (False, True):
+            h = await execute(dut, rng, program, flush=flush and joins)
+            dut._log.info("%s flush=%d %s", label, flush, h.events)
+            if not h.paired:
+                assert not h.events.get("join")
+                continue
+            assert bool(h.events.get("join")) == joins, label
+            assert h.flushed == (flush and joins), label
+            assert h.issued[-1].beside == beside, label
+            if label == "steady":
+                for event in (
+                    "peer_dot",
+                    "peer_group",
+                    "both_launch",
+                    "deferred_write",
+                ):
+                    assert h.events.get(event), event
+
+
+@cocotb.test()
+async def dependency_event(dut: Any) -> None:
+    """Count VEC_STALL_RAW_DEP only for a follower that needs the FP result."""
+    start(dut)
+    rng = random.Random(0x029)
+    dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
+    cvt = PairOp("cvt", vd=4, vs2=4)
+    for label, follower in (
+        ("disjoint", PairOp("cvt", vd=8, vs2=8)),
+        ("reads the result", PairOp("cvt", vd=8, vs2=4)),
+        ("overwrites the result", PairOp("cvt", vd=4, vs2=8)),
+    ):
+        h = await execute(dut, rng, [dot, cvt, follower])
+        events = h.events.get("raw_event", 0)
+        waits = h.events.get("follower_waits", 0)
+        dut._log.info("%s: %d events, %d waiting clocks", label, events, waits)
+        if h.paired:
+            # The dot drains first. The follower then waits for the FP
+            # instruction alone, whether or not it needs the result.
+            assert waits, label
+            assert events == (waits if overlap(follower, cvt) else 0), label
+        else:
+            assert bool(events) == overlap(follower, cvt), label
+
+
+@cocotb.test()
+async def trap_behind_blocked_write(dut: Any) -> None:
+    """Keep a blocked FP write across a younger trap, then restart a dot midway."""
+    start(dut)
+    rng = random.Random(0x7A9)
+    dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
+    last = PairOp("dot_us", vd=0, vs2=16, scalar=0x7F800105)
+    # The dots after the conversion keep the write port busy for about 50
+    # clocks. The traps take the first clock, clocks in which dots issue beside
+    # the conversion, and clocks after the limit has stopped further issue.
+    # With exclusive executors the conversion is live for a shorter time.
+    older: list[Op] = [dot, PairOp("cvt", vd=4, vs2=4), last, dot, last, dot]
+    paired = bool(int(dut.DOT_FP_PAIR.value))
+    traps = ((0, 0, 5), (10, 40, 31), (26, 3, 1), (32, 0, 8), (44, 0, 17))
+    for wait, gap, begin in traps:
+        skip = wait if paired else wait // 4
+        younger: list[Op] = [
+            PairOp("dot_us", vd=0, vs2=16, scalar=0x01FF807F, start=begin),
+            PairOp("cvt", vd=8, vs2=4),
+            dot,
+            PairOp("cvt", vd=12, vs2=8),
+            last,
+        ]
+        h = await execute(dut, rng, older + younger, trap=(len(older), skip, gap))
+        dut._log.info("skip=%d gap=%d start=%d %s", skip, gap, begin, h.events)
+        restart = h.issued[len(older)]
+        assert restart.start == begin and not restart.beside
+        if not h.paired:
+            assert not h.events.get("join")
+            continue
+        # The restarted dot reaches the head while the first pair is live. The
+        # conversion after it runs by itself. The next dot begins in an empty
+        # engine, and the last conversion joins it.
+        assert h.events.get("restart_waits"), begin
+        joins = [n for n, issue in enumerate(h.issued) if issue.joins]
+        assert joins == [1, len(older) + 3], joins
+
+
+@cocotb.test()
+async def write_limit(dut: Any) -> None:
+    """Hold dots, but not a load, once an FP result has waited 32 clocks."""
+    start(dut)
+    rng = random.Random(0x20)
+    dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
+    mac = PairOp("vfmacc", vd=8, vs1=4, vs2=12)
+    load = PairOp("vle", vd=24, addr=BASE + 256)
+    total: Counter[str] = Counter()
+    # Dots issue 16 clocks apart, and each scalar instruction delays the FP
+    # instruction by one clock. With few of them the limit holds the last dot.
+    # With more, that dot issues before the limit or in its first clock. The
+    # load then starts while the FP result waits.
+    for scalars in range(6, 14):
+        program: list[Op] = [dot, *[PairOp("scalar")] * scalars, mac]
+        h = await execute(dut, rng, [*program, *[dot] * 4, load], delay=0)
+        dut._log.info("scalars=%d %s", scalars, h.events)
+        assert bool(h.events.get("join")) == h.paired
+        total.update(h.events)
+    for event in ("held_at_limit", "issue_at_limit", "memory_at_limit"):
+        assert bool(total[event]) == h.paired, event
+
+
+def random_program(rng: random.Random, length: int) -> list[Op]:
+    """Draw operations whose registers usually avoid the three before them."""
+    kinds = {
+        "dot_ss": 8,
+        "dot_us": 6,
+        "cvt": 5,
+        "vfmacc": 4,
+        "scale": 3,
+        "vmv": 3,
+        "and": 3,
+        "sra": 3,
+        "vadd": 1,
+        "vmacc": 1,
+        "vle": 2,
+        "vse": 2,
+    }
+    ops: list[Op] = []
+    for _ in range(length):
+        kind = rng.choices(list(kinds), list(kinds.values()))[0]
+        recent = {r & ~3 for op in ops[-3:] for r in (op.vd, op.vs1, op.vs2)}
+        free = [g for g in range(0, 32, 4) if g not in recent]
+        pool = free if free and rng.random() < 0.8 else list(range(0, 32, 4))
+        vd, vs1, vs2 = (rng.choice(pool) for _ in range(3))
+        scalar = rng.getrandbits(32)
+        if kind == "scale":
+            vs2 += 2 if vs2 == vd else rng.choice((0, 2))
+            scalar = 0xFFFFFFFFFFFF0000 | rng.getrandbits(16)
+        elif kind == "vmv":
+            vs2 = 0
+        elif kind in ("vle", "vse"):
+            address = BASE + 4 * rng.randrange(1900)
+            ops.append(PairOp(kind, vd=vd, addr=address))
+            continue
+        ops.append(PairOp(kind, vd=vd, vs1=vs1, vs2=vs2, scalar=scalar))
+    return ops
+
+
+@cocotb.test()
+async def random_programs(dut: Any) -> None:
+    """Mix every sharing form with conflicts, other forms, memory and flushes."""
+    start(dut)
+    total = {"flush": 0}
+    paired = False
+    # A flush needs a live pair and an empty reorder buffer.
+    tail = [
+        PairOp("dot_ss", vd=0, vs2=20, scalar=0x7F80FF01),
+        PairOp("cvt", vd=4, vs2=4),
+        PairOp("dot_us", vd=0, vs2=16, scalar=0x01FF807F),
+    ]
+    for seed in range(40):
+        rng = random.Random(0x5EED + seed)
+        delay = rng.choice((None, None, 0, 9, 40))
+        flush = seed % 4 == 3
+        program = random_program(rng, 40) + (tail if flush else [])
+        h = await execute(dut, rng, program, flush=flush, delay=delay)
+        paired = h.paired
+        total["flush"] += h.flushed
+        for name, count in h.events.items():
+            total[name] = total.get(name, 0) + count
+    dut._log.info("Overlaps in 40 random programs: %s", total)
+    events = ("join", "peer_dot", "peer_group", "both_launch", "deferred_write")
+    if paired:
+        for event in (*events, "memory_command_in_pair", "starved", "flush"):
+            assert total.get(event), event
+    else:
+        assert not any(total.get(event) for event in events)

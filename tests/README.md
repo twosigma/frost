@@ -4756,6 +4756,42 @@ groups, `fcsr` and `vstart` after each masked operation. The second pass
 seeds DZ and runs the same three instructions without barriers. The
 Spike test in `test_vector_reference.py` checks both passes.
 
+Two more explicit selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN
+256. CI does not run them. `vec_dot_fp_pair` lets packed dots, FP and group
+forms share the register file ports. `vec_dot_fp_serial` runs the same
+programs with the option off. An in-order reference checks issue order,
+registers, memory and the flags of each FP instruction, with SoftFloat for
+the FP results.
+
+- Fourteen directed programs place one register conflict or one restarted dot
+  at a time, with and without a full flush of a live pair. They check which
+  instructions join and issue beside it.
+- An FP instruction waits behind a live pair, once with separate registers and
+  twice with a register in conflict. Event 0x029 must count the wait in the
+  last two cases and not in the first.
+- A trap flushes younger instructions while an FP result waits for the write
+  port, at five points of that wait. The program then restarts a dot at a
+  nonzero `vstart`, which must run without sharing.
+- Eight programs delay an FP instruction clock by clock against the dots around
+  it. In one of them the 32-clock limit must hold a dot, in one a dot must
+  issue in the first clock of the limit, and in one a load must start while the
+  limit holds.
+- Forty random programs mix the sharing forms with other arithmetic, loads,
+  stores and flushes. The run fails unless they reach a join, a dot and a
+  group form beside a live FP instruction, simultaneous launches, a delayed FP
+  write, the limit on that delay, a memory command and a flush.
+
+`test_vec_unit_four_state.py` runs `vec_unit` in Yosys simulation, where every
+register is unknown after reset. Single-word writes leave tail bytes unknown,
+and a packed dot accumulates into registers that no instruction has written.
+The checks on write port 0 must accept these bytes. Copies of the checks that
+use plain equality must fail, which shows that the program produces them. CI
+runs this test with the synthesis checks:
+
+```bash
+./scripts/frost.py run pytest tests/test_vec_unit_four_state.py -m synthesis -v
+```
+
 The standalone stall and response controls are compiled only for the
 test adapter. For example, run
 `FROST_VEC_FP_ROLLING=1 ./scripts/frost.py cocotb vec_fp_refill_identity`.

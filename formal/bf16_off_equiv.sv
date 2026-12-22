@@ -159,10 +159,12 @@ module bf16_off_equiv #(
       .o_waddr(right.addr),
       .o_wdata(right.data),
       .o_wbe(right.be),
-      // The reference predates the performance counter outputs.
+      // The reference predates the performance counter and port sharing outputs.
       .o_pmu_fp(),
       .o_pmu_refill(),
       .o_pmu_conflict(),
+      .o_rd_req_next(),
+      .o_rd_done(),
       .*
   );
   logic [1:0] idle, done;

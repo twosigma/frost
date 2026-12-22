@@ -61,6 +61,10 @@ LOCAL_GROUPS = {
         "vec_fp_roll_unit",
         "vec_fp_transcript_v256",
     ],
+    "Packed dots beside FP work, with register file port sharing on and off": [
+        "vec_dot_fp_pair",
+        "vec_dot_fp_serial",
+    ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
         "platform_fetch_tier_span",
