@@ -56,7 +56,6 @@ module lq_capture_equiv #(
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_pre_issue_direct_tag,
     input logic i_sq_all_older_addrs_known,
     input riscv_pkg::sq_forward_result_t i_sq_forward,
-    input logic i_sq_commit_pending,
     input logic [riscv_pkg::MemDataBits-1:0] i_mem_read_data,
     input logic i_mem_read_valid,
     input logic i_mem_read_error,
@@ -139,7 +138,6 @@ module lq_capture_equiv #(
       .i_pre_issue_direct_tag(i_pre_issue_direct_tag),
       .i_sq_all_older_addrs_known(i_sq_all_older_addrs_known),
       .i_sq_forward(i_sq_forward),
-      .i_sq_commit_pending(i_sq_commit_pending),
       .i_mem_read_data(i_mem_read_data),
       .i_mem_read_valid(i_mem_read_valid),
       .i_mem_read_error(i_mem_read_error),
@@ -187,7 +185,6 @@ module lq_capture_equiv #(
   (* anyseq *) logic p_is_lr;
   (* anyseq *) logic p_is_amo;
   (* anyseq *) logic p_is_mmio;
-  (* anyseq *) logic p_is_cached;
   (* anyseq *) logic p_cacheable;
   (* anyseq *) logic p_at_head;
   (* anyseq *) logic p_address_fault;
@@ -226,7 +223,6 @@ module lq_capture_equiv #(
   (* anyseq *) logic p_flushed;
   (* anyseq *) logic p_probe_ok;
   (* anyseq *) logic p_drop_pending;
-  (* anyseq *) logic p_commit_block;
   (* anyseq *) logic [DEPTH-1:0] p_inflight;
   (* anyseq *) logic [DEPTH-1:0] p_issue_onehot;
   (* anyseq *) logic [DEPTH-1:0] p_first_room;
@@ -252,7 +248,6 @@ module lq_capture_equiv #(
   (* anyseq *) logic p_response_bypass;
   (* anyseq *) logic [1:0] p_issue_by_drain;
   (* anyseq *) logic p_entry_valid;
-  (* anyseq *) logic p_commit_interlock;
   (* anyseq *) logic p_launch;
   (* anyseq *) logic p_launch_hit_blocks;
   (* anyseq *) logic p_read_en;
@@ -277,17 +272,15 @@ module lq_capture_equiv #(
   wire reference_eligible = p_at_head ?
       (i_sq_committed_empty ? reference_head : reference_ordinary) :
       (reference_ordinary && !p_is_mmio);
-  wire reference_interlock = i_sq_commit_pending && p_is_cached && p_phase2;
   wire reference_forward = ENABLE_SQ_FORWARD_FAST_PATH && !p_hold && !p_no_older &&
       !i_sq_empty && i_sq_all_older_addrs_known && i_sq_forward.can_forward &&
       !p_is_mmio && !p_is_lr && !p_is_amo;
-  wire reference_memory = reference_release && !reference_interlock &&
+  wire reference_memory = reference_release &&
       ((!i_mem_bus_busy && !p_cached_hold) ||
        (ENABLE_L0_FAST_PATH && p_cacheable && (!i_mem_bus_busy || i_l0_hit_allowed) &&
         p_hit && !p_is_mmio && !p_is_lr && !p_is_amo));
-  wire reference_clear_choice = (i_flush_all || i_flush_en) ?
-      (reference_forward && !reference_interlock) :
-      (reference_memory || (reference_forward && !reference_interlock));
+  wire reference_clear_choice = reference_forward ||
+      (reference_memory && !i_flush_all && !i_flush_en);
   wire reference_ready = p_phase2 && !p_address_fault && p_protected &&
       !i_coherent_cut_hold && reference_clear_choice;
   wire reference_fault = !p_local_hold && !p_resp_bypass_ok && reference_eligible &&
@@ -304,7 +297,7 @@ module lq_capture_equiv #(
         (p_gate_early && p_pending && (i_addr_update.valid ? p_replace_with : p_replace_without));
   end
   wire reference_probe = p_probe_ok && !p_local_hold && !i_flush_all && !i_flush_en &&
-      !p_drop_pending && !p_commit_block;
+      !p_drop_pending;
   wire reference_pending_next = reference_take[0] || (p_pending && !p_flushed && !reference_clear);
   // Both the empty indication and a per-load exclusion are allowed only on take.
   wire reference_clear_at_capture = i_sq_empty || p_exclude_hit;
@@ -312,7 +305,7 @@ module lq_capture_equiv #(
       (p_no_older && !p_flushed);
   wire reference_phase2_next = reference_take[0] ? reference_clear_at_capture :
       (!p_flushed && (p_phase2 || (!reference_clear &&
-       ((p_pending && i_sq_empty && !p_commit_block) || reference_probe))));
+       ((p_pending && i_sq_empty) || reference_probe))));
   wire [DEPTH-1:0] reference_inflight_next = reference_take[0] ? p_issue_onehot :
       (p_inflight & {DEPTH{!p_flushed && !reference_clear}});
   wire reset_stage = !i_rst_n || i_flush_all;
@@ -333,8 +326,7 @@ module lq_capture_equiv #(
   logic [1:0] reference_launch_choice;
   for (genvar drained = 0; drained < 2; drained++) begin : gen_launch
     assign reference_launch_choice[drained] = !i_flush_en && !i_flush_all &&
-        p_issue_by_drain[drained] && !p_cached_hold && p_entry_valid &&
-        !p_older_amo && !p_commit_interlock;
+        p_issue_by_drain[drained] && !p_cached_hold && p_entry_valid && !p_older_amo;
   end
   wire reference_launch = !p_local_hold && reference_launch_choice[i_sq_committed_empty];
   wire reference_issue_fire = p_cdb_available && p_issue_cdb_found && !i_flush_en;

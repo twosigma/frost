@@ -267,10 +267,10 @@ becomes eligible only once the committed-store queue is empty.
 The LQ prepares memory launch controls for both committed-store drain
 states. The live drain flag selects
 those outcomes. Local holds qualify memory launch after drain selection.
-Capture and clear classes include the committed-store interlock, pending
-validity, per-copy vacancy, candidate presence and local holds. The helper
-encodes the held, unheld-miss and unheld-hit outcomes in two bits. Qualified
-fault release and replacement join the final hold and hit selection.
+Capture and clear classes include pending validity, per-copy vacancy,
+candidate presence and local holds. The helper encodes the held, unheld-miss
+and unheld-hit outcomes in two bits. Qualified fault release and replacement
+join the final hold and hit selection.
 
 The staging register (`sq_check_*`) holds the selected load while the SQ
 and the optional post-commit write buffer check for older stores in
@@ -291,6 +291,13 @@ with an unknown address could overlap the load and be newer than the store
 the SQ picked. The
 [store queue](../store_queue/README.md#store-to-load-forwarding) documents
 which stores count. Device loads, LRs and AMOs never forward.
+
+A store's registered commit reaches the SQ one cycle after the store retires,
+when the ROB head has already moved past it. A load can probe, launch and use
+its verdict in that cycle. The SQ ranks ages against the ROB head registered
+one cycle earlier and counts a store named by either commit port as committed,
+so a retiring store stays older than every load in the queue until its entry
+leaves the SQ.
 
 An empty SQ and write buffer at capture let a load skip the probe. With no
 write buffer, this check uses the SQ alone. A second case applies to
@@ -334,7 +341,7 @@ The exclusion test runs alongside issue selection.
 It only initializes `sq_check_no_older_store_q` and `sq_check_phase2`
 on the usual capture or replacement edge. A veto uses the original
 probe, forwarding and retry timing. Both shortcuts honor the coherence,
-commit, invalidation, flush and launch interlocks.
+invalidation, flush and launch interlocks.
 
 The staging register can take the next load in the cycle the current one
 launches. A probe costs one more cycle. The fixed-latency local-BRAM fixture
@@ -356,21 +363,17 @@ exists.
 
 The SQ's forwarding result register captures under
 `o_sq_check_capture_valid`, which is `o_sq_check_valid` without the flush
-terms and without the cached-region commit interlock (`sq_commit_check_block`).
-On a cycle with no
+terms. On a cycle with no
 capture the register reads "addresses not known, no match", so each result is
 visible for exactly one cycle. The verdict for a cached read already in
 flight checks the registered SQ results directly. The normal issue and L0
-hit path (`sq_can_issue`) and the forwarding path (`sq_do_forward`) require:
-
-- `sq_check_phase2`, set at capture when the SQ and write buffer are empty
-  or the exclusion check proves a miss. Either shortcut ignores any
-  forwarding payload. For an already staged load, a fully gated
-  `o_sq_check_valid` or empty SQ and write buffer can set the bit. A full
-  flush or a partial flush that kills the staged load clears the phase bit
-  and discards the result.
-- `!sq_commit_interlock`, which applies the commit interlock again where the
-  result is used.
+hit path (`sq_can_issue`) and the forwarding path (`sq_do_forward`) require
+`sq_check_phase2`. This bit is set at capture when the SQ and write buffer are
+empty or the exclusion check proves a miss. Either shortcut ignores any
+forwarding payload. For an already staged load, a fully gated
+`o_sq_check_valid` or empty SQ and write buffer can set the bit. A full
+flush or a partial flush that kills the staged load clears the phase bit
+and discards the result.
 
 This is why the SQ's scan may use unmasked commit pulses on a full-flush
 cycle. A partial flush that spares the staged load does not discard that

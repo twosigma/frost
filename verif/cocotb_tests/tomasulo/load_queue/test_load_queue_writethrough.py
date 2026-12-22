@@ -426,7 +426,7 @@ async def cached_exclusion_and_forwarding(dut: Any) -> None:
 
 @cocotb.test()
 async def cached_exclusion_respects_holds_and_flush(dut: Any) -> None:
-    """Hold a disjoint load through commit and a coherence cut, then squash it."""
+    """Hold a disjoint load through a coherence cut, then squash it."""
     interface, _ = await setup(dut)
     live_stores(dut, 1)
     interface.drive_alloc(3, size=MEM_SIZE_DOUBLE)
@@ -434,11 +434,6 @@ async def cached_exclusion_respects_holds_and_flush(dut: Any) -> None:
     interface.clear_alloc()
     await deliver_address(interface, 3, 0x80005000)
     check_capture(dut, 3, True)
-    dut.i_sq_commit_pending.value = 1
-    await Timer(1, unit="ns")
-    assert not interface.read_mem_request()["en"]
-    await interface.step()
-    dut.i_sq_commit_pending.value = 0
     dut.i_coherent_cut_hold.value = 1
     await Timer(1, unit="ns")
     assert not interface.read_mem_request()["en"]

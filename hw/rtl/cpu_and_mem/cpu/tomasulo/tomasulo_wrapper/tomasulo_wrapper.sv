@@ -1900,7 +1900,7 @@ module tomasulo_wrapper #(
   logic sc_discard;
   assign sc_discard = commit_bus_q_valid && commit_q_sc_failed;
 
-  // Store commits feed both the LQ commit interlock and the SQ.
+  // Store commits mark SQ entries for drain.
   logic sq_commit_valid;
   assign sq_commit_valid = commit_bus_q_valid && commit_q_is_store_like && !sc_discard;
   // Widen-commit slot 2: a second simultaneous store retire.  Slot 2 can
@@ -4994,7 +4994,6 @@ module tomasulo_wrapper #(
       .o_sq_check_size           (sq_check_size),
       .i_sq_all_older_addrs_known(sq_all_older_addrs_known),
       .i_sq_forward              (sq_forward),
-      .i_sq_commit_pending       (sq_commit_valid || sq_commit_valid_2),
 
       // Memory interface (external)
       .o_mem_read_en(o_lq_mem_read_en),
