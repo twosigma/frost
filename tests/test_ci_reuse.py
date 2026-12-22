@@ -1175,6 +1175,10 @@ def damaged_answers() -> dict[str, str]:
     inverted["checkSuite"]["checkRuns"]["nodes"][0]["completedAt"] = (
         "2026-12-21T10:00:00Z"
     )
+    non_ascii_frac = main_run(59, "completed")
+    non_ascii_frac["checkSuite"]["checkRuns"]["nodes"][0]["completedAt"] = (
+        "2026-12-21T10:01:00.\u0661\u0660Z"
+    )
     lists = {
         "none": [],
         "twice": [main_run(59, None), main_run(59, None)],
@@ -1184,6 +1188,7 @@ def damaged_answers() -> dict[str, str]:
         "unrecognized status": [bad_status],
         "completed without completedAt": [missing_end],
         "completed before started": [inverted],
+        "non-ASCII fractional digits": [non_ascii_frac],
         "in_progress without startedAt": [missing_start],
         "more attempts": [more],
         "short": [short],
@@ -1243,6 +1248,8 @@ def test_recognized_waiting_statuses_are_accepted(
     assert ci_main_runs.parse_timestamp(
         "2026-12-21T10:01:00.1Z"
     ) > ci_main_runs.parse_timestamp("2026-12-21T10:01:00.099Z")
+    assert not ci_main_runs.valid_timestamp("2026-12-21T10:01:00.\u0661\u0660Z")
+    assert not ci_main_runs.valid_timestamp("2026-12-21T24:00:00Z")
 
 
 @pytest.mark.parametrize("fault", damaged_answers())

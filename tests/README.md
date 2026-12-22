@@ -7577,26 +7577,31 @@ and manual runs simulate everything.
 The planner refuses an expression or shell variable in the workflow definition
 of these jobs, the shared simulator builder, or any of their local actions
 (including `sim-reuse` and `sim-record`) if it can differ between two runs with
-one key. An expression can use constants of the repository and the event, keyed
-properties of the matrix row (excluding wildcard filters such as `matrix.*`),
-and workflow-defined variables (excluding run variables and wildcard `env.*`).
-`RUN_VALUES` scopes every other value — such as `github.sha`,
-`strategy.job-index`, bare `matrix`, naming-only matrix fields omitted from keys
-(`matrix.artifact_index`), workflow/composite-action `inputs.*`, or step
-outputs — to one `(job or action, step, field)`. `sim-reuse`'s `key`, `run`, and
-`seed` outputs are additionally pinned to their exact `steps.select`/`steps.decide`
-expressions. These scoped entries choose steps, name artifacts or cache entries,
-fetch digest-checked images or simulators, pass each job's own matrix output, or
-wire the reuse actions themselves. Seed fallbacks (`steps.reuse.outputs.seed ||
+one key. Interpolations (`${{ ... }}`) are scanned with single-quote awareness
+(so quoted `}}` inside string literals cannot end a scan early, and unclosed or
+nested `${{` templates fail closed), and forbidden context lookups (such as
+unkeyed matrix properties, run variables, and wildcard filters) match
+case-insensitively to mirror GitHub Actions' context lookup rules. An expression
+can use constants of the repository and the event, keyed properties of the
+matrix row (excluding wildcard filters such as `matrix.*`), and workflow-defined
+variables (excluding run variables and wildcard `env.*`). `RUN_VALUES` scopes
+every other value — such as `github.sha`, `strategy.job-index`, bare `matrix`,
+naming-only matrix fields omitted from keys (`matrix.artifact_index`),
+workflow/composite-action `inputs.*`, or step outputs — to one `(job or action,
+step, field)`. `sim-reuse` must define its `outputs` map with `key`, `run`, and
+`seed` pinned to their exact `steps.select`/`steps.decide` expressions. These
+scoped entries choose steps, name artifacts or cache entries, fetch
+digest-checked images or simulators, pass each job's own matrix output, or wire
+the reuse actions themselves. Seed fallbacks (`steps.reuse.outputs.seed ||
 format(...)`, optionally guarded by a keyed matrix condition around the
 parenthesized fallback, and the shared vector `campaign_seed` fallback) are
-validated structurally over the entire expression and permitted only in the
-verified seed fields of simulation steps preceded by an unconditional
-`sim-reuse` step (or `test-rvv`'s job environment). Duplicate step identities are
-refused across all steps in a job or action (including manual-only steps).
-`RUN_STATEMENTS` likewise scopes the permitted shell run-variable statements to
-their exact `(job or action, step)`. A job reuses and records nothing if GitHub
-gave it another matrix row than the planner.
+validated structurally over a single complete `${{ ... }}` interpolation and
+permitted only in the verified seed fields of simulation steps preceded by an
+unconditional `sim-reuse` step (or `test-rvv`'s job environment). Duplicate step
+identities are refused across all steps in a job or action (including
+manual-only steps). `RUN_STATEMENTS` likewise scopes the permitted shell
+run-variable statements to their exact `(job or action, step)`. A job reuses and
+records nothing if GitHub gave it another matrix row than the planner.
 
 Before a job simulates, it deletes every other tracked file from its checkout.
 The job that builds the shared simulators does the same. Code that opens, lists
@@ -7659,8 +7664,8 @@ It is skipped only if
   newest listed run, with the block start present in the returned interval;
 - the list shows this job as running (in a run at or after the block start),
   and the job that recorded the pass as passed to its last step;
-- every attempt that ended after that job had begun passed too, whatever its key
-  was;
+- every attempt that ended at or after that job had begun passed too, whatever
+  its key was;
 - no other attempt is running. Recognized unstarted statuses (`QUEUED`,
   `WAITING`, `PENDING`, `REQUESTED`) do not count; any unrecognized status
   forces simulation.
@@ -7694,14 +7699,17 @@ A marked push may change Markdown, text, figures and recorded data in `docs/`,
 `HOST_TESTS` in `tests/ci_landing_guard.py` lists. Only the Fast Python job runs
 those. Every other job names its own test files, and no other file names one of
 these. They import modules by name, define all their tests themselves, and use
-no mark that selects a job. A test, base class, decorator or fixture from
-another module is refused, and `host_test` resolves imported modules,
-re-exports, post-import mutations, star re-exports, fixture factory calls, local
-mixin classes, and enclosing `conftest.py` files at the checked commit so that
-imported or conftest-provided fixtures (including `autouse` fixtures) and
-imported `@pytest.mark.parametrize` or `@pytest.fixture(params=)` inputs that
-can carry non-host `pytest` marks are refused while ordinary host helper imports
-and local host-only marks remain allowed. This static check is paired with explicit test-file
+no mark that selects a job. A test, base class, decorator (other than `pytest.*`
+or `dataclass` on helper classes) or fixture from another module is refused, and
+`host_test` resolves imported modules, class-scoped bindings, re-exports,
+module-level mutations and side effects across all control flow (including
+aliases, `match`, and `while`), star re-exports, fixture factory calls, local
+mixin classes, indirect/conditional/nested fixture requests, and all autouse or
+requested fixtures in enclosing `conftest.py` files (including aliased `pytest`
+decorators) at the checked commit so that imported or conftest-provided fixtures
+and imported `@pytest.mark.parametrize` or `@pytest.fixture(params=)` inputs
+that can carry non-host `pytest` marks fail closed while ordinary host helper
+imports, pure data mutations, and local host-only marks remain allowed. This static check is paired with explicit test-file
 lists in the synthesis jobs and actual pytest collection checks
 (`test_host_tests_have_no_mark_of_another_job` and
 `test_synthesis_jobs_select_each_test_once`). A push without the marker adds a

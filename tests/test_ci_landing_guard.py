@@ -513,7 +513,8 @@ def test_test_of_another_job_cannot_be_imported(main: Main) -> None:
             "    def test_local(self):\n        assert True\n",
             False,
         ),
-        # Named marked conftest fixtures requested by parameter or class usefixtures.
+        # Named marked conftest fixtures requested by parameter, class usefixtures,
+        # indirect parametrization, conditional tests, or nested classes.
         (
             "def test_local(conftest_marked):\n    assert conftest_marked == 1\n",
             False,
@@ -523,7 +524,69 @@ def test_test_of_another_job_cannot_be_imported(main: Main) -> None:
             "class TestGroup:\n    def test_local(self):\n        assert True\n",
             False,
         ),
-        # Positive controls: harmless imported helper, pure data params, and local host-only marks.
+        (
+            "import pytest\n@pytest.mark.parametrize('conftest_indirect', [1], indirect=True)\n"
+            "def test_local(conftest_indirect):\n    assert conftest_indirect == 2\n",
+            False,
+        ),
+        (
+            "import pytest\n@pytest.mark.parametrize('conftest_indirect', [1], indirect=['conftest_indirect'])\n"
+            "def test_local(conftest_indirect):\n    assert conftest_indirect == 2\n",
+            False,
+        ),
+        (
+            "if True:\n    def test_local(conftest_marked):\n        assert conftest_marked == 1\n",
+            False,
+        ),
+        (
+            "class TestOuter:\n    class TestInner:\n"
+            "        def test_local(self, conftest_marked):\n            assert conftest_marked == 1\n",
+            False,
+        ),
+        # Class-scoped imported parameter values, aliases, fixture params, and mixin decorators.
+        (
+            "import pytest\nclass TestGroup:\n    from tests.foreign_cases import CASES\n"
+            "    @pytest.mark.parametrize('v', CASES)\n    def test_local(self, v):\n        assert v == 1\n",
+            False,
+        ),
+        (
+            "import pytest\nfrom tests.foreign_cases import CASES\nclass TestGroup:\n"
+            "    DATA = CASES\n    @pytest.mark.parametrize('v', DATA)\n"
+            "    def test_local(self, v):\n        assert v == 1\n",
+            False,
+        ),
+        (
+            "import pytest\nclass TestGroup:\n    from tests.foreign_cases import CASES\n"
+            "    @pytest.fixture(params=CASES)\n    def item(self, request):\n        return request.param\n"
+            "    def test_local(self, item):\n        assert item == 1\n",
+            False,
+        ),
+        (
+            "from tests.foreign_cases import foreign_mark\n@foreign_mark\nclass FixtureMixin:\n    pass\n"
+            "class TestGroup(FixtureMixin):\n    def test_local(self):\n        assert True\n",
+            False,
+        ),
+        # Mutations through aliases, match/while control flow, and helper calls.
+        (
+            "import pytest\nfrom tests.alias_mutated import CASES\n"
+            "@pytest.mark.parametrize('v', CASES)\n"
+            "def test_local(v):\n    assert isinstance(v, int)\n",
+            False,
+        ),
+        (
+            "import pytest\nfrom tests.match_mutated import CASES\n"
+            "@pytest.mark.parametrize('v', CASES)\n"
+            "def test_local(v):\n    assert isinstance(v, int)\n",
+            False,
+        ),
+        (
+            "import pytest\nfrom tests.while_mutated import CASES\n"
+            "@pytest.mark.parametrize('v', CASES)\n"
+            "def test_local(v):\n    assert isinstance(v, int)\n",
+            False,
+        ),
+        # Positive controls: harmless imported helpers, pure mutations/factories,
+        # pure indirect conftest fixtures, class-scoped pure params, and local host-only marks.
         (
             "from tests.foreign_cases import CASES\n"
             "def test_local():\n    assert len(CASES) == 1\n",
@@ -536,9 +599,32 @@ def test_test_of_another_job_cannot_be_imported(main: Main) -> None:
             True,
         ),
         (
+            "import pytest\nfrom tests.pure_appended import CASES\n"
+            "@pytest.mark.parametrize('value', CASES)\n"
+            "def test_local(value):\n    assert value in (1, 2, 3)\n",
+            True,
+        ),
+        (
+            "import pytest\nclass TestGroup:\n    from tests.harmless import CASES\n"
+            "    @pytest.mark.parametrize('value', CASES)\n"
+            "    def test_local(self, value):\n        assert value in (1, 2)\n",
+            True,
+        ),
+        (
+            "import pytest\n@pytest.mark.parametrize('conftest_pure', [1], indirect=True)\n"
+            "def test_local(conftest_pure):\n    assert conftest_pure == 1\n",
+            True,
+        ),
+        (
             "import pytest\nCASES = [pytest.param(1, marks=pytest.mark.skip)]\n"
             "@pytest.mark.parametrize('value', CASES)\n"
             "def test_local(value):\n    assert value == 1\n",
+            True,
+        ),
+        (
+            "import pytest\nclass TestGroup:\n    CASES = [pytest.param(1, marks=pytest.mark.skip)]\n"
+            "    @pytest.mark.parametrize('value', CASES)\n"
+            "    def test_local(self, value):\n        assert value == 1\n",
             True,
         ),
     ],
@@ -556,6 +642,11 @@ def test_imported_parametrization_and_fixture_marks(
                 "from tests.foreign_cases import specimen as conftest_reexported\n"
                 "@pytest.fixture(params=[pytest.param(1, marks=pytest.mark.synthesis)])\n"
                 "def conftest_marked(request):\n    return request.param\n"
+                "@pytest.fixture\n"
+                "def conftest_indirect(request, conftest_marked):\n"
+                "    return request.param + conftest_marked\n"
+                "@pytest.fixture\n"
+                "def conftest_pure(request):\n    return request.param\n"
             ),
             "tests/foreign_cases.py": (
                 "import pytest\n"
@@ -604,12 +695,67 @@ def test_imported_parametrization_and_fixture_marks(
             "tests/factory_product.py": (
                 "from tests.foreign_cases import make_auto\nauto = make_auto()\n"
             ),
+            "tests/alias_mutated.py": (
+                "import pytest\nCASES = [1]\nALIAS = CASES\n"
+                "ALIAS.append(pytest.param(3, marks=pytest.mark.synthesis))\n"
+            ),
+            "tests/match_mutated.py": (
+                "import pytest\nCASES = [1]\nmatch 1:\n    case 1:\n"
+                "        CASES.append(pytest.param(3, marks=pytest.mark.synthesis))\n"
+            ),
+            "tests/while_mutated.py": (
+                "import pytest\nCASES = [1]\nwhile len(CASES) == 1:\n"
+                "    CASES.append(pytest.param(3, marks=pytest.mark.synthesis))\n"
+            ),
+            "tests/pure_appended.py": (
+                "from tests.harmless import CASES\nCASES.append(3)\n"
+            ),
         },
     )
     main.push()
     main.commit(MARKED, {"tests/test_host.py": source})
     assert guard.host_test(main.root, "tests/test_host.py", "HEAD") is allowed
     assert main.check() == (0 if allowed else 1)
+
+
+@pytest.mark.parametrize(
+    "conftest_source",
+    [
+        "from tests.foreign_cases import auto_specimen\n",
+        "import tests.foreign_cases as fc\nactive = fc.auto_specimen\n",
+        "from tests.foreign_cases import make_auto\nactive = make_auto()\n",
+        "from tests.foreign_cases import *\n",
+        (
+            "import pytest as pt\n"
+            "@pt.fixture(autouse=True, params=[pt.param(1, marks=pt.mark.synthesis)])\n"
+            "def hidden(request):\n    return request.param\n"
+        ),
+    ],
+)
+def test_conftest_autouse_exports_are_refused(main: Main, conftest_source: str) -> None:
+    """Any marked autouse fixture exported by conftest.py fails closed."""
+    main.commit(
+        "Add conftest autouse export",
+        {
+            "tests/__init__.py": "",
+            "tests/foreign_cases.py": (
+                "import pytest\n"
+                "CASES = [pytest.param(1, marks=pytest.mark.synthesis)]\n"
+                "@pytest.fixture(autouse=True, params=CASES)\n"
+                "def auto_specimen(request):\n    return request.param\n"
+                "def make_auto():\n"
+                "    @pytest.fixture(autouse=True, params=CASES)\n"
+                "    def generated(request):\n        return request.param\n"
+                "    return generated\n"
+            ),
+            "tests/conftest.py": conftest_source,
+            "tests/test_host.py": "# Empty host file.\n",
+        },
+    )
+    main.push()
+    main.commit(MARKED, {"tests/test_host.py": TEST})
+    assert not guard.host_test(main.root, "tests/test_host.py", "HEAD")
+    assert main.check() == 1
 
 
 def test_host_test_is_named_nowhere_else(main: Main) -> None:

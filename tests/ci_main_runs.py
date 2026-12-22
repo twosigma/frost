@@ -78,7 +78,10 @@ VALID_CONCLUSIONS = frozenset(
         "TIMED_OUT",
     }
 )
-TIMESTAMP = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z")
+TIMESTAMP = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9])"
+    r"(?:\.([0-9]+))?Z"
+)
 QUERY = """
 query($url: URI!, $job: String!, $runs: Int!, $attempts: Int!) {
   resource(url: $url) {
@@ -189,6 +192,33 @@ def _positive_int(value: Any, name: str) -> int:
     if type(value) is not int or value <= 0:
         raise ValueError(f"invalid {name}: {value!r}")
     return value
+
+
+def validate_attempt(attempt: Attempt) -> str:
+    """Return an error reason if an Attempt has invalid status/conclusion/times."""
+    if attempt.status not in VALID_STATUSES:
+        return "GitHub lists an unrecognized job status"
+    if attempt.status == "COMPLETED":
+        if attempt.conclusion not in VALID_CONCLUSIONS:
+            return "GitHub lists an unrecognized job conclusion"
+        if not attempt.started or attempt.completed is None:
+            return "GitHub lists an invalid job timestamp"
+        try:
+            started_ts = parse_timestamp(attempt.started)
+            completed_ts = parse_timestamp(attempt.completed)
+        except ValueError:
+            return "GitHub lists an invalid job timestamp"
+        if completed_ts < started_ts:
+            return "GitHub lists a job that ended before it started"
+        return ""
+    if attempt.conclusion is not None or attempt.completed is not None:
+        return "GitHub lists an invalid incomplete job attempt"
+    if attempt.status == "IN_PROGRESS":
+        if not attempt.started or not valid_timestamp(attempt.started):
+            return "GitHub lists an invalid job timestamp"
+    elif attempt.started and not valid_timestamp(attempt.started):
+        return "GitHub lists an invalid job timestamp"
+    return ""
 
 
 def parse_attempt(item: Any) -> Attempt:

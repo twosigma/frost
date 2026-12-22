@@ -49,7 +49,7 @@ import dataclasses
 import json
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath
 
 from ci_main_runs import (
@@ -209,7 +209,51 @@ PYTEST_MARK_NAMES = frozenset(
         "MarkGenerator",
     }
 )
-SAFE_BUILTINS = frozenset(dir(builtins)) - DYNAMIC_NAMES
+SAFE_BUILTINS = (frozenset(dir(builtins)) - DYNAMIC_NAMES) | {
+    "__doc__",
+    "__file__",
+    "__name__",
+    "__package__",
+}
+SAFE_DATA_METHODS = frozenset(
+    {
+        "append",
+        "clear",
+        "copy",
+        "count",
+        "endswith",
+        "extend",
+        "format",
+        "get",
+        "index",
+        "insert",
+        "items",
+        "join",
+        "keys",
+        "lower",
+        "lstrip",
+        "pop",
+        "read_bytes",
+        "read_text",
+        "remove",
+        "replace",
+        "resolve",
+        "rstrip",
+        "setdefault",
+        "sort",
+        "split",
+        "splitlines",
+        "startswith",
+        "strip",
+        "union",
+        "update",
+        "upper",
+        "values",
+        "with_name",
+        "with_suffix",
+    }
+)
+SAFE_CLASS_DECORATORS = frozenset({"dataclass", "dataclasses.dataclass"})
 
 
 class GuardError(Exception):
@@ -330,17 +374,92 @@ def _is_pytest_call(node: ast.AST, target: str) -> bool:
     return isinstance(node, ast.Call) and _dotted(node.func) == target
 
 
-def _is_fixture_decorator(node: ast.AST) -> bool:
-    """Return whether a decorator is pytest.fixture or pytest.fixture(...)."""
-    return _dotted(node) == "pytest.fixture" or _is_pytest_call(node, "pytest.fixture")
+def _is_main_guard(stmt: ast.stmt) -> bool:
+    """Return whether stmt is `if __name__ == '__main__':` with no else branch."""
+    if not isinstance(stmt, ast.If) or stmt.orelse:
+        return False
+    test = stmt.test
+    if (
+        isinstance(test, ast.Compare)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and len(test.comparators) == 1
+    ):
+        pair = (test.left, test.comparators[0])
+        has_name = any(isinstance(n, ast.Name) and n.id == "__name__" for n in pair)
+        has_main = any(
+            isinstance(n, ast.Constant) and n.value == "__main__" for n in pair
+        )
+        return has_name and has_main
+    return False
 
 
-def _fixture_defined_name(func: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
+def _iter_scope_statements(stmts: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """Yield every statement in a block, recursing into all compound statements.
+
+    Walks if/for/while/with/try/match blocks generically without descending
+    into FunctionDef, AsyncFunctionDef, ClassDef, or `if __name__ == '__main__':`
+    bodies (which do not execute on import).
+    """
+    for stmt in stmts:
+        if _is_main_guard(stmt):
+            continue
+        yield stmt
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for child in ast.iter_child_nodes(stmt):
+            if isinstance(child, ast.stmt):
+                yield from _iter_scope_statements([child])
+            elif isinstance(child, (ast.ExceptHandler, ast.match_case)):
+                yield from _iter_scope_statements(child.body)
+
+
+def _is_fixture_decorator(
+    node: ast.AST,
+    pytest_mods: frozenset[str] = frozenset({"pytest"}),
+    fixture_aliases: frozenset[str] = frozenset(),
+) -> bool:
+    """Return whether a decorator is <pytest>.fixture or <fixture_alias>."""
+    target = node.func if isinstance(node, ast.Call) else node
+    dotted = _dotted(target)
+    if dotted is None:
+        return False
+    if dotted in fixture_aliases:
+        return True
+    parts = dotted.split(".")
+    return (
+        len(parts) == 2
+        and parts[0] in pytest_mods
+        and parts[1]
+        in (
+            "fixture",
+            "yield_fixture",
+        )
+    )
+
+
+def _is_hookimpl_decorator(
+    node: ast.AST, pytest_mods: frozenset[str] = frozenset({"pytest"})
+) -> bool:
+    """Return whether a decorator is <pytest>.hookimpl or <pytest>.hookimpl(...)."""
+    target = node.func if isinstance(node, ast.Call) else node
+    dotted = _dotted(target)
+    if dotted is None:
+        return False
+    parts = dotted.split(".")
+    return len(parts) == 2 and parts[0] in pytest_mods and parts[1] == "hookimpl"
+
+
+def _fixture_defined_name(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    pytest_mods: frozenset[str] = frozenset({"pytest"}),
+    fixture_aliases: frozenset[str] = frozenset(),
+) -> str | None:
     """Return the registered fixture name if func is a local pytest fixture."""
     for dec in func.decorator_list:
-        if _dotted(dec) == "pytest.fixture":
-            return func.name
-        if isinstance(dec, ast.Call) and _dotted(dec.func) == "pytest.fixture":
+        if not _is_fixture_decorator(dec, pytest_mods, fixture_aliases):
+            continue
+        if isinstance(dec, ast.Call):
             for kw in dec.keywords:
                 if (
                     kw.arg == "name"
@@ -348,7 +467,7 @@ def _fixture_defined_name(func: ast.FunctionDef | ast.AsyncFunctionDef) -> str |
                     and isinstance(kw.value.value, str)
                 ):
                     return kw.value.value
-            return func.name
+        return func.name
     return None
 
 
@@ -369,8 +488,8 @@ def _is_safe_host_mark_expr(node: ast.AST) -> bool:
     return len(parts) == 3 and parts[2] in HOST_MARKS
 
 
-def _parametrize_argnames(decorators: Iterable[ast.expr]) -> set[str]:
-    """Return parameter names bound by @pytest.mark.parametrize decorators."""
+def _parametrize_direct_argnames(decorators: Iterable[ast.expr]) -> set[str]:
+    """Return parameter names bound directly (not indirectly) by parametrize."""
     names: set[str] = set()
     for dec in decorators:
         if (
@@ -383,14 +502,35 @@ def _parametrize_argnames(decorators: Iterable[ast.expr]) -> set[str]:
             if dec.args
             else next((kw.value for kw in dec.keywords if kw.arg == "argnames"), None)
         )
+        argnames: set[str] = set()
         if isinstance(first, ast.Constant) and isinstance(first.value, str):
-            names.update(
+            argnames.update(
                 part.strip() for part in first.value.split(",") if part.strip()
             )
         elif isinstance(first, (ast.Tuple, ast.List)):
             for elt in first.elts:
                 if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                    names.add(elt.value)
+                    argnames.add(elt.value)
+        indirect = (
+            dec.args[2]
+            if len(dec.args) >= 3
+            else next((kw.value for kw in dec.keywords if kw.arg == "indirect"), None)
+        )
+        if indirect is None or (
+            isinstance(indirect, ast.Constant) and indirect.value is False
+        ):
+            names.update(argnames)
+        elif isinstance(indirect, (ast.List, ast.Tuple)) and all(
+            isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            for elt in indirect.elts
+        ):
+            indirect_names = {
+                elt.value
+                for elt in indirect.elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            }
+            names.update(argnames - indirect_names)
+        # indirect=True or any dynamic expression leaves all argnames as fixture requests.
     return names
 
 
@@ -413,12 +553,12 @@ def _usefixtures_names(decorators: Iterable[ast.expr]) -> set[str] | None:
 
 
 def _module_imported_bindings(tree: ast.Module) -> set[str]:
-    """Return module- and class-level names bound from imports."""
+    """Return module- and class-level names bound from imports (all control flow)."""
     imported: set[str] = set()
     assignments: list[tuple[set[str], ast.AST]] = []
 
     def scan(stmts: list[ast.stmt]) -> None:
-        for stmt in stmts:
+        for stmt in _iter_scope_statements(stmts):
             if isinstance(stmt, ast.Import):
                 for alias in stmt.names:
                     imported.add(alias.asname or alias.name.partition(".")[0])
@@ -438,15 +578,6 @@ def _module_imported_bindings(tree: ast.Module) -> set[str]:
                     assignments.append(({stmt.target.id}, stmt.value))
             elif isinstance(stmt, ast.ClassDef):
                 scan(stmt.body)
-            elif isinstance(
-                stmt, (ast.If, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.Try)
-            ):
-                for attr in ("body", "orelse", "finalbody"):
-                    branch = getattr(stmt, attr, None)
-                    if isinstance(branch, list):
-                        scan(branch)
-                for handler in getattr(stmt, "handlers", ()):
-                    scan(handler.body)
 
     scan(tree.body)
     changed = True
@@ -465,13 +596,13 @@ def _module_imported_bindings(tree: ast.Module) -> set[str]:
 def _requested_fixtures(tree: ast.Module) -> tuple[set[str], set[str]] | None:
     """Return (requested_fixtures, local_fixtures) for a host test module.
 
-    Covers module-level tests/fixtures, class methods (including mixins), and
-    @pytest.mark.usefixtures decorators on functions, methods, and classes.
+    Walks all conditional/compound statements, mixins, and nested classes, and
+    retains indirect @pytest.mark.parametrize arguments as fixture requests.
     Returns None if any @pytest.mark.usefixtures decorator uses non-literal args.
     """
     local_fixtures: set[str] = set()
     class_defs: dict[str, ast.ClassDef] = {}
-    for stmt in tree.body:
+    for stmt in _iter_scope_statements(tree.body):
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if (name := _fixture_defined_name(stmt)) is not None:
                 local_fixtures.add(name)
@@ -482,7 +613,7 @@ def _requested_fixtures(tree: ast.Module) -> tuple[set[str], set[str]] | None:
     for cname, cls in class_defs.items():
         class_local_fixtures[cname] = {
             name
-            for item in cls.body
+            for item in _iter_scope_statements(cls.body)
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
             and (name := _fixture_defined_name(item)) is not None
         }
@@ -507,7 +638,7 @@ def _requested_fixtures(tree: ast.Module) -> tuple[set[str], set[str]] | None:
         used = _usefixtures_names(decorators)
         if used is None:
             return False
-        parametrized = _parametrize_argnames(decorators)
+        parametrized = _parametrize_direct_argnames(decorators)
         args = [
             arg.arg
             for arg in (
@@ -521,30 +652,58 @@ def _requested_fixtures(tree: ast.Module) -> tuple[set[str], set[str]] | None:
         requested.update(((set(args) - parametrized) | used) - excluded_local)
         return True
 
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if stmt.name.startswith("test") or _fixture_defined_name(stmt) is not None:
-                if not record_func(stmt, stmt.decorator_list, False, local_fixtures):
-                    return None
-        elif isinstance(stmt, ast.ClassDef):
-            cls_used = _usefixtures_names(stmt.decorator_list)
-            if cls_used is None:
-                return None
-            cls_local = local_fixtures | inherited_fixtures(stmt.name)
-            requested.update(cls_used - cls_local)
-            for item in stmt.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
-                    item.name.startswith("test")
-                    or _fixture_defined_name(item) is not None
+    def walk_block(
+        stmts: list[ast.stmt],
+        enclosing_decorators: list[ast.expr],
+        in_class: bool,
+        excluded_local: set[str],
+    ) -> bool:
+        for stmt in _iter_scope_statements(stmts):
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if (
+                    stmt.name.startswith("test")
+                    or _fixture_defined_name(stmt) is not None
                 ):
                     if not record_func(
-                        item,
-                        [*stmt.decorator_list, *item.decorator_list],
-                        True,
-                        cls_local,
+                        stmt,
+                        [*enclosing_decorators, *stmt.decorator_list],
+                        in_class,
+                        excluded_local,
                     ):
-                        return None
+                        return False
+            elif isinstance(stmt, ast.ClassDef):
+                cls_used = _usefixtures_names(stmt.decorator_list)
+                if cls_used is None:
+                    return False
+                cls_own = {
+                    name
+                    for item in _iter_scope_statements(stmt.body)
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and (name := _fixture_defined_name(item)) is not None
+                }
+                cls_local = excluded_local | cls_own | inherited_fixtures(stmt.name)
+                requested.update(cls_used - cls_local)
+                if not walk_block(
+                    stmt.body,
+                    [*enclosing_decorators, *stmt.decorator_list],
+                    True,
+                    cls_local,
+                ):
+                    return False
+        return True
+
+    if not walk_block(tree.body, [], False, local_fixtures):
+        return None
     return requested, local_fixtures
+
+
+def _is_safe_non_test_class_decorator(dec: ast.expr) -> bool:
+    """Allow only pytest.* or dataclass decorators on non-Test classes/mixins."""
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    dotted = _dotted(target)
+    if dotted is None:
+        return False
+    return dotted.startswith("pytest.") or dotted in SAFE_CLASS_DECORATORS
 
 
 def own_tests(tree: ast.Module) -> bool:
@@ -581,11 +740,21 @@ def own_tests(tree: ast.Module) -> bool:
                 for base in node.bases
             ):
                 return False
-        if isinstance(node, (*functions[:2], ast.ClassDef)):
+            if node.name.startswith(COLLECTED):
+                if not all(
+                    ast.unparse(item).startswith("pytest.")
+                    for item in node.decorator_list
+                ):
+                    return False
+            elif not all(
+                _is_safe_non_test_class_decorator(item) for item in node.decorator_list
+            ):
+                return False
+        if isinstance(node, functions[:2]):
             shown = [ast.unparse(item) for item in node.decorator_list]
-            is_fixture = isinstance(
-                node, (ast.FunctionDef, ast.AsyncFunctionDef)
-            ) and any(_is_fixture_decorator(item) for item in node.decorator_list)
+            is_fixture = any(
+                _is_fixture_decorator(item) for item in node.decorator_list
+            )
             if (node.name.startswith(COLLECTED) or is_fixture) and not all(
                 text.startswith("pytest.") for text in shown
             ):
@@ -680,86 +849,154 @@ def host_code(source: str) -> bool:
 
 @dataclasses.dataclass(frozen=True)
 class _ModuleScope:
-    """Module-scope imports, definitions, mutations, star imports and fixtures."""
+    """Module- or class-scope imports, definitions, effects, star imports and fixtures."""
 
     imports: dict[str, list[tuple[str, str, str, int]]]
     defs: dict[str, list[ast.stmt]]
     mutations: dict[str, list[ast.AST]]
+    module_effects: tuple[ast.AST, ...]
     star_imports: tuple[tuple[str, int], ...]
+    pytest_module_aliases: frozenset[str]
+    pytest_fixture_aliases: frozenset[str]
     fixture_aliases: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]]
+    decorated_funcs: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]
 
 
-def _collect_module_scope(tree: ast.Module) -> _ModuleScope:
-    """Collect all module-scope imports, definitions, mutations and star imports."""
+_MUTATING_METHODS = frozenset(
+    {
+        "append",
+        "clear",
+        "extend",
+        "insert",
+        "pop",
+        "popitem",
+        "remove",
+        "reverse",
+        "setdefault",
+        "sort",
+        "update",
+    }
+)
+
+
+def _collect_scope(stmts: list[ast.stmt]) -> _ModuleScope:
+    """Collect all imports, definitions, effects, star imports and fixtures in a block."""
     imports: dict[str, list[tuple[str, str, str, int]]] = {}
     defs: dict[str, list[ast.stmt]] = {}
     mutations: dict[str, list[ast.AST]] = {}
+    module_effects: list[ast.AST] = []
     star_imports: list[tuple[str, int]] = []
-    fixture_aliases: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+    pytest_mods: set[str] = {"pytest"}
+    pytest_fixture_aliases: set[str] = set()
+    funcs: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    decorated_funcs: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
 
-    def walk_body(stmts: list[ast.stmt]) -> None:
-        for stmt in stmts:
-            if isinstance(stmt, ast.Import):
-                for alias in stmt.names:
-                    local = alias.asname or alias.name.partition(".")[0]
-                    imports.setdefault(local, []).append(("module", alias.name, "", 0))
-            elif isinstance(stmt, ast.ImportFrom):
-                mod = stmt.module or ""
-                for alias in stmt.names:
-                    if alias.name == "*":
-                        star_imports.append((mod, stmt.level))
-                        continue
-                    local = alias.asname or alias.name
-                    imports.setdefault(local, []).append(
-                        ("from", mod, alias.name, stmt.level)
-                    )
-            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                defs.setdefault(stmt.name, []).append(stmt)
-                if (fname := _fixture_defined_name(stmt)) is not None:
-                    fixture_aliases.setdefault(fname, []).append(stmt)
-            elif isinstance(stmt, ast.ClassDef):
-                defs.setdefault(stmt.name, []).append(stmt)
-            elif isinstance(stmt, ast.Assign):
-                for target in stmt.targets:
+    for stmt in _iter_scope_statements(stmts):
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                local = alias.asname or alias.name.partition(".")[0]
+                imports.setdefault(local, []).append(("module", alias.name, "", 0))
+                if alias.name.partition(".")[0] in ("pytest", "_pytest"):
+                    pytest_mods.add(local)
+        elif isinstance(stmt, ast.ImportFrom):
+            mod = stmt.module or ""
+            for alias in stmt.names:
+                if alias.name == "*":
+                    star_imports.append((mod, stmt.level))
+                    continue
+                local = alias.asname or alias.name
+                imports.setdefault(local, []).append(
+                    ("from", mod, alias.name, stmt.level)
+                )
+                if (
+                    mod.partition(".")[0] in ("pytest", "_pytest")
+                    and alias.name in FIXTURE_NAMES
+                ):
+                    pytest_fixture_aliases.add(local)
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defs.setdefault(stmt.name, []).append(stmt)
+            funcs.append(stmt)
+            if stmt.decorator_list:
+                decorated_funcs.append(stmt)
+        elif isinstance(stmt, ast.ClassDef):
+            defs.setdefault(stmt.name, []).append(stmt)
+        elif isinstance(stmt, ast.Assign):
+            has_non_name_target = False
+            for target in stmt.targets:
+                if isinstance(target, (ast.Subscript, ast.Attribute)):
+                    has_non_name_target = True
                     if isinstance(target, ast.Subscript) and isinstance(
                         target.value, ast.Name
                     ):
                         mutations.setdefault(target.value.id, []).append(stmt)
-                    else:
-                        for node in ast.walk(target):
-                            if isinstance(node, ast.Name) and isinstance(
-                                node.ctx, ast.Store
-                            ):
-                                defs.setdefault(node.id, []).append(stmt)
-            elif isinstance(stmt, ast.AnnAssign):
-                if isinstance(stmt.target, ast.Name) and stmt.value is not None:
-                    defs.setdefault(stmt.target.id, []).append(stmt)
-            elif isinstance(stmt, ast.AugAssign):
-                if isinstance(stmt.target, ast.Name):
-                    defs.setdefault(stmt.target.id, []).append(stmt)
-            elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
-                if isinstance(stmt.value.func, ast.Attribute) and isinstance(
-                    stmt.value.func.value, ast.Name
-                ):
-                    mutations.setdefault(stmt.value.func.value.id, []).append(stmt)
-            elif isinstance(
-                stmt, (ast.If, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.Try)
+                else:
+                    for node in ast.walk(target):
+                        if isinstance(node, ast.Name) and isinstance(
+                            node.ctx, ast.Store
+                        ):
+                            defs.setdefault(node.id, []).append(stmt)
+            if has_non_name_target:
+                module_effects.append(stmt)
+            else:
+                for sub in ast.walk(stmt.value):
+                    if isinstance(sub, ast.Call):
+                        if (
+                            isinstance(sub.func, ast.Attribute)
+                            and sub.func.attr in _MUTATING_METHODS
+                        ):
+                            module_effects.append(stmt)
+                            break
+                        if (
+                            isinstance(sub.func, ast.Name)
+                            and sub.func.id not in SAFE_BUILTINS
+                        ):
+                            module_effects.append(stmt)
+                            break
+        elif isinstance(stmt, ast.AnnAssign):
+            if isinstance(stmt.target, ast.Name) and stmt.value is not None:
+                defs.setdefault(stmt.target.id, []).append(stmt)
+            elif isinstance(stmt.target, (ast.Subscript, ast.Attribute)):
+                module_effects.append(stmt)
+        elif isinstance(stmt, ast.AugAssign):
+            module_effects.append(stmt)
+            if isinstance(stmt.target, ast.Name):
+                defs.setdefault(stmt.target.id, []).append(stmt)
+        elif isinstance(stmt, ast.Delete):
+            module_effects.append(stmt)
+        elif isinstance(stmt, ast.Expr) and any(
+            isinstance(sub, ast.Call) for sub in ast.walk(stmt.value)
+        ):
+            module_effects.append(stmt)
+            if (
+                isinstance(stmt.value, ast.Call)
+                and isinstance(stmt.value.func, ast.Attribute)
+                and isinstance(stmt.value.func.value, ast.Name)
             ):
-                for attr in ("body", "orelse", "finalbody"):
-                    branch = getattr(stmt, attr, None)
-                    if isinstance(branch, list):
-                        walk_body(branch)
-                for handler in getattr(stmt, "handlers", ()):
-                    walk_body(handler.body)
+                mutations.setdefault(stmt.value.func.value.id, []).append(stmt)
 
-    walk_body(tree.body)
+    pmod_frozen = frozenset(pytest_mods)
+    pfix_frozen = frozenset(pytest_fixture_aliases)
+    fixture_aliases: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+    for fn in funcs:
+        if (fname := _fixture_defined_name(fn, pmod_frozen, pfix_frozen)) is not None:
+            fixture_aliases.setdefault(fname, []).append(fn)
+
     return _ModuleScope(
         imports=imports,
         defs=defs,
         mutations=mutations,
+        module_effects=tuple(module_effects),
         star_imports=tuple(star_imports),
+        pytest_module_aliases=pmod_frozen,
+        pytest_fixture_aliases=pfix_frozen,
         fixture_aliases=fixture_aliases,
+        decorated_funcs=tuple(decorated_funcs),
     )
+
+
+def _collect_module_scope(tree: ast.Module) -> _ModuleScope:
+    """Collect all module-scope imports, definitions, effects and fixtures."""
+    return _collect_scope(tree.body)
 
 
 def _bound_names_in_node(node: ast.AST) -> set[str]:
@@ -827,13 +1064,15 @@ def _free_references(node: ast.AST) -> tuple[set[tuple[str, ...]], set[str]]:
 
 def _fixture_params_expr(
     func: ast.FunctionDef | ast.AsyncFunctionDef,
+    pytest_mods: frozenset[str] = frozenset({"pytest"}),
+    fixture_aliases: frozenset[str] = frozenset(),
 ) -> tuple[bool, list[ast.expr]]:
     """Return (has_invalid_unpacking_or_non_pytest_fixture_dec, params_exprs)."""
     params: list[ast.expr] = []
     for dec in func.decorator_list:
-        if _dotted(dec) == "pytest.fixture":
-            continue
-        if isinstance(dec, ast.Call) and _dotted(dec.func) == "pytest.fixture":
+        if not _is_fixture_decorator(dec, pytest_mods, fixture_aliases):
+            return True, []
+        if isinstance(dec, ast.Call):
             if any(isinstance(a, ast.Starred) for a in dec.args) or any(
                 kw.arg is None for kw in dec.keywords
             ):
@@ -841,15 +1080,23 @@ def _fixture_params_expr(
             for kw in dec.keywords:
                 if kw.arg == "params":
                     params.append(kw.value)
-            continue
-        return True, []
     return False, params
 
 
-def _fixture_is_autouse(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Return whether func has a @pytest.fixture(..., autouse=True) decorator."""
+def _fixture_is_autouse(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    pytest_mods: frozenset[str] = frozenset({"pytest"}),
+    fixture_aliases: frozenset[str] = frozenset(),
+) -> bool:
+    """Return whether func has a fixture decorator that may be autouse=True."""
     for dec in func.decorator_list:
-        if isinstance(dec, ast.Call) and _dotted(dec.func) == "pytest.fixture":
+        if isinstance(dec, ast.Call) and _is_fixture_decorator(
+            dec, pytest_mods, fixture_aliases
+        ):
+            if any(isinstance(a, ast.Starred) for a in dec.args) or any(
+                kw.arg is None for kw in dec.keywords
+            ):
+                return True
             for kw in dec.keywords:
                 if kw.arg == "autouse":
                     return not (
@@ -872,6 +1119,8 @@ class _CommitModules:
         self._trees: dict[str, ast.Module | None] = {}
         self._scopes: dict[str, _ModuleScope] = {}
         self._clean_marks: set[tuple[str, str]] = set()
+        self._clean_effects: set[str] = set()
+        self._checking_effects: set[str] = set()
         self._clean_nonfixtures: set[tuple[str, str]] = set()
         self._clean_calls: set[tuple[str, str]] = set()
 
@@ -1122,6 +1371,11 @@ class _CommitModules:
                 ):
                     return False
         for mut in mut_list:
+            # A bare method call (e.g. CASES.append(3)) mutates a container's
+            # contents (checked by symbol_mark_free) but cannot turn a non-fixture
+            # binding into a pytest fixture.
+            if isinstance(mut, ast.Expr):
+                continue
             if not self._expr_nonfixture(relpath, mut, next_active, is_decorator=False):
                 return False
         for target in star_targets:
@@ -1320,6 +1574,26 @@ class _CommitModules:
                             return False
                         if self._is_stdlib_or_safe(binding[1], binding[3]):
                             continue
+                        if (
+                            binding[0] == "from"
+                            and len(parts) == 2
+                            and parts[1] in SAFE_DATA_METHODS
+                        ):
+                            sub_name = (
+                                f"{binding[1]}.{binding[2]}"
+                                if binding[1]
+                                else binding[2]
+                            )
+                            if not self.resolve_module(sub_name, relpath, binding[3]):
+                                targets = self.resolve_module(
+                                    binding[1], relpath, binding[3]
+                                )
+                                if not targets or not all(
+                                    self.is_not_fixture(t, binding[2], active)
+                                    for t in targets
+                                ):
+                                    return False
+                                continue
                         resolved = self._resolve_dotted_binding(relpath, parts, binding)
                         if resolved is None:
                             return False
@@ -1402,6 +1676,28 @@ class _CommitModules:
                         return False
         return True
 
+    def _module_effects_mark_free(
+        self, relpath: str, active: frozenset[tuple[str, str]]
+    ) -> bool:
+        """Check that no module-level mutation/effect in relpath injects marks."""
+        if relpath in self._clean_effects or relpath in self._checking_effects:
+            return True
+        scoped = self.scope(relpath)
+        if scoped is None:
+            return False
+        self._checking_effects.add(relpath)
+        try:
+            in_host = relpath == self._host_path
+            for effect in scoped.module_effects:
+                if not self._node_mark_free(
+                    relpath, effect, active, in_host_test=in_host
+                ):
+                    return False
+        finally:
+            self._checking_effects.discard(relpath)
+        self._clean_effects.add(relpath)
+        return True
+
     def symbol_mark_free(
         self,
         relpath: str,
@@ -1456,8 +1752,110 @@ class _CommitModules:
                 target, sym, next_active, reexport_chain=reexport_chain | {key}
             ):
                 return False
+        if not in_host and not self._module_effects_mark_free(relpath, next_active):
+            return False
         self._clean_marks.add(key)
         return True
+
+    def _check_chain_in_scope(
+        self,
+        relpath: str,
+        parts: tuple[str, ...],
+        scope_obj: _ModuleScope,
+        outer_scopes: tuple[_ModuleScope, ...],
+        active: frozenset[tuple[str, str]],
+        *,
+        in_host_test: bool,
+        is_module_scope: bool,
+    ) -> bool | None:
+        """Check dotted chain against one scope layer; None means unbound here."""
+        mod_local = parts[0]
+        matched = False
+        if mod_local in scope_obj.imports:
+            matched = True
+            for binding in scope_obj.imports[mod_local]:
+                resolved = self._resolve_dotted_binding(relpath, parts, binding)
+                if resolved is None:
+                    return False
+                targets, attr = resolved
+                if targets and not all(
+                    self.symbol_mark_free(t, attr, active) for t in targets
+                ):
+                    return False
+        if mod_local in scope_obj.defs:
+            matched = True
+            if is_module_scope:
+                if not self.symbol_mark_free(relpath, mod_local, active):
+                    return False
+            else:
+                cls_key = (relpath, f"<cls:{id(scope_obj)}>:{mod_local}")
+                if cls_key not in active:
+                    next_active = active | {cls_key}
+                    for stmt in (
+                        *scope_obj.defs[mod_local],
+                        *scope_obj.mutations.get(mod_local, ()),
+                        *scope_obj.module_effects,
+                    ):
+                        if not self._node_mark_free(
+                            relpath,
+                            stmt,
+                            next_active,
+                            in_host_test=in_host_test,
+                            extra_scopes=outer_scopes,
+                        ):
+                            return False
+        return True if matched else None
+
+    def _check_name_in_scope(
+        self,
+        relpath: str,
+        name: str,
+        scope_obj: _ModuleScope,
+        outer_scopes: tuple[_ModuleScope, ...],
+        active: frozenset[tuple[str, str]],
+        *,
+        in_host_test: bool,
+        is_module_scope: bool,
+    ) -> bool | None:
+        """Check bare name against one scope layer; None means unbound here."""
+        matched = False
+        if name in scope_obj.imports:
+            matched = True
+            for kind, mod, orig, level in scope_obj.imports[name]:
+                if mod.partition(".")[0] in ("pytest", "_pytest"):
+                    return False
+                if self._is_stdlib_or_safe(mod, level):
+                    continue
+                if kind == "module":
+                    return False
+                targets = self.resolve_module(mod, relpath, level)
+                if not targets or not all(
+                    self.symbol_mark_free(t, orig, active) for t in targets
+                ):
+                    return False
+        if name in scope_obj.defs:
+            matched = True
+            if is_module_scope:
+                if not self.symbol_mark_free(relpath, name, active):
+                    return False
+            else:
+                cls_key = (relpath, f"<cls:{id(scope_obj)}>:{name}")
+                if cls_key not in active:
+                    next_active = active | {cls_key}
+                    for stmt in (
+                        *scope_obj.defs[name],
+                        *scope_obj.mutations.get(name, ()),
+                        *scope_obj.module_effects,
+                    ):
+                        if not self._node_mark_free(
+                            relpath,
+                            stmt,
+                            next_active,
+                            in_host_test=in_host_test,
+                            extra_scopes=outer_scopes,
+                        ):
+                            return False
+        return True if matched else None
 
     def _node_mark_free(
         self,
@@ -1466,6 +1864,7 @@ class _CommitModules:
         active: frozenset[tuple[str, str]],
         *,
         in_host_test: bool,
+        extra_scopes: tuple[_ModuleScope, ...] = (),
     ) -> bool:
         """Check that an AST node/statement cannot introduce foreign pytest marks."""
         scoped = self.scope(relpath)
@@ -1498,46 +1897,79 @@ class _CommitModules:
             mod_local = parts[0]
             if in_host_test and mod_local == "pytest":
                 continue
-            if mod_local in scoped.imports:
-                for binding in scoped.imports[mod_local]:
-                    resolved = self._resolve_dotted_binding(relpath, parts, binding)
-                    if resolved is None:
-                        return False
-                    targets, attr = resolved
-                    if targets and not all(
-                        self.symbol_mark_free(t, attr, active) for t in targets
+            if mod_local in SAFE_BUILTINS:
+                continue
+            resolved_here: bool | None = None
+            for idx in range(len(extra_scopes) - 1, -1, -1):
+                resolved_here = self._check_chain_in_scope(
+                    relpath,
+                    parts,
+                    extra_scopes[idx],
+                    extra_scopes[:idx],
+                    active,
+                    in_host_test=in_host_test,
+                    is_module_scope=False,
+                )
+                if resolved_here is not None:
+                    break
+            if resolved_here is False:
+                return False
+            if resolved_here is None:
+                mod_result = self._check_chain_in_scope(
+                    relpath,
+                    parts,
+                    scoped,
+                    (),
+                    active,
+                    in_host_test=in_host_test,
+                    is_module_scope=True,
+                )
+                if mod_result is False:
+                    return False
+                if mod_result is None:
+                    star_targets = self._star_targets_for(relpath, mod_local, scoped)
+                    if not star_targets or not all(
+                        self.symbol_mark_free(t, mod_local, active)
+                        for t in star_targets
                     ):
                         return False
-            if mod_local in scoped.defs:
-                if not self.symbol_mark_free(relpath, mod_local, active):
-                    return False
         for name in names:
             if in_host_test and name == "pytest":
                 continue
             if name in SAFE_BUILTINS:
                 continue
-            if name in scoped.imports:
-                for kind, mod, orig, level in scoped.imports[name]:
-                    if mod.partition(".")[0] in ("pytest", "_pytest"):
-                        return False
-                    if self._is_stdlib_or_safe(mod, level):
-                        continue
-                    if kind == "module":
-                        return False
-                    targets = self.resolve_module(mod, relpath, level)
-                    if not targets or not all(
-                        self.symbol_mark_free(t, orig, active) for t in targets
+            resolved_name: bool | None = None
+            for idx in range(len(extra_scopes) - 1, -1, -1):
+                resolved_name = self._check_name_in_scope(
+                    relpath,
+                    name,
+                    extra_scopes[idx],
+                    extra_scopes[:idx],
+                    active,
+                    in_host_test=in_host_test,
+                    is_module_scope=False,
+                )
+                if resolved_name is not None:
+                    break
+            if resolved_name is False:
+                return False
+            if resolved_name is None:
+                mod_res = self._check_name_in_scope(
+                    relpath,
+                    name,
+                    scoped,
+                    (),
+                    active,
+                    in_host_test=in_host_test,
+                    is_module_scope=True,
+                )
+                if mod_res is False:
+                    return False
+                if mod_res is None:
+                    star_targets = self._star_targets_for(relpath, name, scoped)
+                    if not star_targets or not all(
+                        self.symbol_mark_free(t, name, active) for t in star_targets
                     ):
-                        return False
-            if name in scoped.defs:
-                if not self.symbol_mark_free(relpath, name, active):
-                    return False
-            elif name not in scoped.imports:
-                star_targets = self._star_targets_for(relpath, name, scoped)
-                if star_targets is None:
-                    return False
-                for target in star_targets:
-                    if not self.symbol_mark_free(target, name, active):
                         return False
         return True
 
@@ -1549,7 +1981,12 @@ class _CommitModules:
         active: frozenset[tuple[str, str]],
     ) -> bool:
         """Return whether one @pytest.fixture function cannot attach foreign marks."""
-        bad_dec, params_exprs = _fixture_params_expr(func)
+        scoped = self.scope(relpath)
+        if scoped is None:
+            return False
+        bad_dec, params_exprs = _fixture_params_expr(
+            func, scoped.pytest_module_aliases, scoped.pytest_fixture_aliases
+        )
         if bad_dec:
             return False
         for param_expr in params_exprs:
@@ -1587,7 +2024,9 @@ class _CommitModules:
             return True
         next_active = active | {key}
         for func in scoped.fixture_aliases.get(sym, ()):
-            if _fixture_is_autouse(func):
+            if _fixture_is_autouse(
+                func, scoped.pytest_module_aliases, scoped.pytest_fixture_aliases
+            ):
                 return True
         for kind, mod, orig, level in scoped.imports.get(sym, ()):
             if kind == "module" or self._is_stdlib_or_safe(mod, level):
@@ -1602,8 +2041,19 @@ class _CommitModules:
                 return True
         for stmt in scoped.defs.get(sym, ()):
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if _fixture_defined_name(stmt) is not None:
-                    if _fixture_is_autouse(stmt):
+                if (
+                    _fixture_defined_name(
+                        stmt,
+                        scoped.pytest_module_aliases,
+                        scoped.pytest_fixture_aliases,
+                    )
+                    is not None
+                ):
+                    if _fixture_is_autouse(
+                        stmt,
+                        scoped.pytest_module_aliases,
+                        scoped.pytest_fixture_aliases,
+                    ):
                         return True
                 elif not self.is_not_fixture(relpath, stmt.name, frozenset()):
                     return True
@@ -1620,6 +2070,25 @@ class _CommitModules:
                         relpath, val.id, next_active
                     ):
                         return True
+                elif (
+                    isinstance(val, ast.Attribute)
+                    and isinstance(val.value, ast.Name)
+                    and val.value.id in scoped.imports
+                ):
+                    parts = _dotted(val)
+                    if parts is None:
+                        return True
+                    split = tuple(parts.split("."))
+                    for binding in scoped.imports[val.value.id]:
+                        resolved = self._resolve_dotted_binding(relpath, split, binding)
+                        if resolved is None:
+                            return True
+                        targets, attr = resolved
+                        if targets and any(
+                            self._binding_may_be_autouse_fixture(t, attr, next_active)
+                            for t in targets
+                        ):
+                            return True
                 elif not self._expr_nonfixture(
                     relpath, val, frozenset(), is_decorator=False
                 ):
@@ -1631,6 +2100,71 @@ class _CommitModules:
             self._binding_may_be_autouse_fixture(t, sym, next_active)
             for t in star_targets
         )
+
+    def _module_autouse_clean(
+        self,
+        relpath: str,
+        conftests: tuple[str, ...],
+        seen: frozenset[str],
+    ) -> bool:
+        """Audit all autouse fixture providers exported by relpath (closed-world)."""
+        if relpath in seen:
+            return True
+        cscope = self.scope(relpath)
+        if cscope is None:
+            return False
+        next_seen = seen | {relpath}
+        # 1. Every module-level decorated function must be either a clean fixture
+        #    (if autouse) or a recognized pytest.hookimpl (fail closed otherwise).
+        for fn in cscope.decorated_funcs:
+            if (
+                fname := _fixture_defined_name(
+                    fn, cscope.pytest_module_aliases, cscope.pytest_fixture_aliases
+                )
+            ) is not None:
+                if _fixture_is_autouse(
+                    fn, cscope.pytest_module_aliases, cscope.pytest_fixture_aliases
+                ):
+                    if not self._conftest_name_mark_free(
+                        relpath, fname, conftests, frozenset()
+                    ):
+                        return False
+            elif not all(
+                _is_hookimpl_decorator(dec, cscope.pytest_module_aliases)
+                for dec in fn.decorator_list
+            ):
+                if not self.is_not_fixture(relpath, fn.name, frozenset()):
+                    return False
+        # 2. Every module-level from-import that may be an autouse fixture.
+        for local, bindings in cscope.imports.items():
+            if any(
+                b[0] == "from" for b in bindings
+            ) and self._binding_may_be_autouse_fixture(relpath, local, frozenset()):
+                if not self._conftest_name_mark_free(
+                    relpath, local, conftests, frozenset()
+                ):
+                    return False
+        # 3. Every module-level assignment (attribute alias, factory product, etc.).
+        for local, stmts in cscope.defs.items():
+            if any(
+                isinstance(s, (ast.Assign, ast.AnnAssign, ast.AugAssign)) for s in stmts
+            ) and self._binding_may_be_autouse_fixture(relpath, local, frozenset()):
+                if not self._conftest_name_mark_free(
+                    relpath, local, conftests, frozenset()
+                ):
+                    return False
+        # 4. Every star import into conftest.py can expose autouse fixtures.
+        for mod, level in cscope.star_imports:
+            if mod.partition(".")[0] in ("pytest", "_pytest"):
+                return False
+            if self._is_stdlib_or_safe(mod, level):
+                continue
+            targets = self.resolve_module(mod, relpath, level)
+            if not targets or not all(
+                self._module_autouse_clean(t, conftests, next_seen) for t in targets
+            ):
+                return False
+        return True
 
     def _conftest_name_mark_free(
         self,
@@ -1671,7 +2205,14 @@ class _CommitModules:
                 return False
         for stmt in def_list:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if _fixture_defined_name(stmt) == sym:
+                if (
+                    _fixture_defined_name(
+                        stmt,
+                        scoped.pytest_module_aliases,
+                        scoped.pytest_fixture_aliases,
+                    )
+                    == sym
+                ):
                     continue
                 if not self.is_not_fixture(relpath, stmt.name, frozenset()):
                     return False
@@ -1723,30 +2264,18 @@ class _CommitModules:
     def _class_bodies_nonfixture(
         self, path: str, stmts: list[ast.stmt], scoped: _ModuleScope
     ) -> bool:
-        """Check every class body (including mixins) in path for imported fixtures."""
-        for stmt in stmts:
+        """Check every class body (including mixins/conditional/nested) for fixtures."""
+        for stmt in _iter_scope_statements(stmts):
             if isinstance(stmt, ast.ClassDef):
                 if not self._class_body_statements_nonfixture(path, stmt.body, scoped):
                     return False
-            elif isinstance(
-                stmt, (ast.If, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.Try)
-            ):
-                for attr in ("body", "orelse", "finalbody"):
-                    branch = getattr(stmt, attr, None)
-                    if isinstance(branch, list) and not self._class_bodies_nonfixture(
-                        path, branch, scoped
-                    ):
-                        return False
-                for handler in getattr(stmt, "handlers", ()):
-                    if not self._class_bodies_nonfixture(path, handler.body, scoped):
-                        return False
         return True
 
     def _class_body_statements_nonfixture(
         self, path: str, stmts: list[ast.stmt], scoped: _ModuleScope
     ) -> bool:
         """Check statements inside one host-file class body (including nested classes)."""
-        for stmt in stmts:
+        for stmt in _iter_scope_statements(stmts):
             if isinstance(stmt, ast.ImportFrom):
                 mod = stmt.module or ""
                 for alias in stmt.names:
@@ -1764,22 +2293,64 @@ class _CommitModules:
             elif isinstance(stmt, ast.ClassDef):
                 if not self._class_body_statements_nonfixture(path, stmt.body, scoped):
                     return False
-            elif isinstance(
-                stmt, (ast.If, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.Try)
-            ):
-                for attr in ("body", "orelse", "finalbody"):
-                    branch = getattr(stmt, attr, None)
-                    if isinstance(
-                        branch, list
-                    ) and not self._class_body_statements_nonfixture(
-                        path, branch, scoped
-                    ):
+        return True
+
+    def _check_parametrize_in_block(
+        self,
+        path: str,
+        stmts: list[ast.stmt],
+        extra_scopes: tuple[_ModuleScope, ...],
+    ) -> bool:
+        """Check all @pytest.mark.parametrize and @pytest.fixture(params=) with lexical class scopes."""
+        for stmt in _iter_scope_statements(stmts):
+            if isinstance(stmt, ast.ClassDef):
+                for dec in stmt.decorator_list:
+                    if not self._check_parametrize_in_expr(path, dec, extra_scopes):
                         return False
-                for handler in getattr(stmt, "handlers", ()):
-                    if not self._class_body_statements_nonfixture(
-                        path, handler.body, scoped
-                    ):
-                        return False
+                cls_scope = _collect_scope(stmt.body)
+                if not self._check_parametrize_in_block(
+                    path, stmt.body, (*extra_scopes, cls_scope)
+                ):
+                    return False
+            else:
+                if not self._check_parametrize_in_expr(path, stmt, extra_scopes):
+                    return False
+        return True
+
+    def _check_parametrize_in_expr(
+        self,
+        path: str,
+        node: ast.AST,
+        extra_scopes: tuple[_ModuleScope, ...],
+    ) -> bool:
+        """Check parametrize/fixture param expressions inside node with active class scopes."""
+        for sub in ast.walk(node):
+            if not isinstance(sub, ast.Call):
+                continue
+            dotted = _dotted(sub.func)
+            param_expr: ast.AST | None = None
+            if dotted == "pytest.mark.parametrize":
+                param_expr = (
+                    sub.args[1]
+                    if len(sub.args) >= 2
+                    else next(
+                        (kw.value for kw in sub.keywords if kw.arg == "argvalues"),
+                        None,
+                    )
+                )
+            elif dotted == "pytest.fixture":
+                param_expr = next(
+                    (kw.value for kw in sub.keywords if kw.arg == "params"), None
+                )
+            if param_expr is not None:
+                if not self._node_mark_free(
+                    path,
+                    param_expr,
+                    frozenset(),
+                    in_host_test=True,
+                    extra_scopes=extra_scopes,
+                ):
+                    return False
         return True
 
     def host_imports_clean(self, path: str, tree: ast.Module) -> bool:
@@ -1802,30 +2373,9 @@ class _CommitModules:
         if not self._class_bodies_nonfixture(path, tree.body, scoped):
             return False
         # 3. Every @pytest.mark.parametrize argvalues and @pytest.fixture(params=...)
-        #    must not reach any pytest mark/ParameterSet from an imported module.
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            dotted = _dotted(node.func)
-            param_expr: ast.AST | None = None
-            if dotted == "pytest.mark.parametrize":
-                param_expr = (
-                    node.args[1]
-                    if len(node.args) >= 2
-                    else next(
-                        (kw.value for kw in node.keywords if kw.arg == "argvalues"),
-                        None,
-                    )
-                )
-            elif dotted == "pytest.fixture":
-                param_expr = next(
-                    (kw.value for kw in node.keywords if kw.arg == "params"), None
-                )
-            if param_expr is not None:
-                if not self._node_mark_free(
-                    path, param_expr, frozenset(), in_host_test=True
-                ):
-                    return False
+        #    must resolve cleanly (including class-scoped imports/aliases) without marks.
+        if not self._check_parametrize_in_block(path, tree.body, ()):
+            return False
         # 4. Any fixture requested from an enclosing conftest.py (or autouse in one)
         #    must not attach non-host marks.
         fixture_reqs = _requested_fixtures(tree)
@@ -1845,28 +2395,13 @@ class _CommitModules:
             in self.files
         )
         for cpath in conftests:
-            cscope = self.scope(cpath)
-            if cscope is None:
-                return False
             for fname in requested:
                 if not self._conftest_name_mark_free(
                     cpath, fname, conftests, frozenset()
                 ):
                     return False
-            for fname, funcs in cscope.fixture_aliases.items():
-                if any(_fixture_is_autouse(fn) for fn in funcs):
-                    if not self._conftest_name_mark_free(
-                        cpath, fname, conftests, frozenset()
-                    ):
-                        return False
-            for local, bindings in cscope.imports.items():
-                if any(
-                    b[0] == "from" for b in bindings
-                ) and self._binding_may_be_autouse_fixture(cpath, local, frozenset()):
-                    if not self._conftest_name_mark_free(
-                        cpath, local, conftests, frozenset()
-                    ):
-                        return False
+            if not self._module_autouse_clean(cpath, conftests, frozenset()):
+                return False
         return True
 
 

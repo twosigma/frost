@@ -117,7 +117,16 @@ FILES = {
     ".github/actions/proofs/action.yml": "runs: {}\n",
     ".github/actions/sim-models/action.yml": "runs: {}\n",
     ".github/workflows/ci.yml": json.dumps(WORKFLOW),
-    ".github/actions/sim-reuse/action.yml": "runs: {steps: [{run: tests/ci_sim_reuse.py}]}\n",
+    ".github/actions/sim-reuse/action.yml": (
+        "outputs:\n"
+        "  key:\n"
+        "    value: ${{ steps.select.outputs.key }}\n"
+        "  run:\n"
+        "    value: ${{ steps.decide.outputs.run }}\n"
+        "  seed:\n"
+        "    value: ${{ steps.select.outputs.seed }}\n"
+        "runs: {steps: [{run: tests/ci_sim_reuse.py}]}\n"
+    ),
     ".gitignore": "/.ci-sim-reuse/\n/coverage-job/\n__pycache__/\n",
     "Dockerfile": "FROM scratch\n",
     "README.md": "# FROST\n",
@@ -575,12 +584,17 @@ EXPRESSIONS = {
     "fromJSON(inputs.matrix).artifact_index": False,
     # Seed fallbacks are scoped to verified simulation seed fields, never arbitrary places.
     "steps.reuse.outputs.seed || format('{0}-{1}', github.run_id, 2)": False,
-    # Unkeyed naming-only matrix fields, bare matrix, and wildcard filters are refused.
+    # Unkeyed naming-only matrix fields (any casing), bare matrix, wildcards,
+    # and quoted closing delimiters are refused.
     "matrix.artifact_index": False,
+    "matrix.ARTIFACT_INDEX": False,
+    "MATRIX.Artifact_Index": False,
     "matrix['artifact_index']": False,
     "toJSON(matrix)": False,
     "toJSON(matrix.*)": False,
     "toJSON(env.*)": False,
+    "format('{{}}-{0}', github.run_id)": False,
+    "ENV.FROST_REUSE_COMMIT": False,
     # A repository setting, or a property of the machine or the person.
     "vars.FROST_EXTRA": False,
     "secrets.TOKEN": False,
@@ -2781,11 +2795,33 @@ def test_scoped_expression_and_action_mutations_are_refused(
         )
 
     mutations: list[tuple[str, Callable[[dict[str, Any]], object]]] = [
-        # Naming-only matrix property (omitted by keyed_row) and bare matrix in seed.
+        # Naming-only matrix property (any casing), bare matrix, wildcards,
+        # quoted closing delimiters, and multi-interpolation seeds are refused.
         (
             "test-verilator",
             lambda js: cocotb_step(js)["env"].update(
                 FROST_DDR_MODEL_SEED="${{ matrix.artifact_index }}"
+            ),
+        ),
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED="${{ matrix.ARTIFACT_INDEX }}"
+            ),
+        ),
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED="${{ format('{{}}-{0}', github.run_id) }}"
+            ),
+        ),
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED=(
+                    "${{ steps.reuse.outputs.seed || format('{0}', github.run_id) }}-"
+                    "${{ steps.reuse.outputs.seed || format('{0}', github.run_id) }}"
+                )
             ),
         ),
         (
@@ -2952,6 +2988,10 @@ def test_scoped_expression_and_action_mutations_are_refused(
             lambda d: d["outputs"]["seed"].__setitem__(
                 "value", "${{ fromJSON(inputs.matrix).artifact_index }}"
             ),
+        ),
+        (
+            ".github/actions/sim-reuse/action.yml",
+            lambda d: d.pop("outputs"),
         ),
         (
             ".github/actions/sim-models/action.yml",
@@ -3237,6 +3277,60 @@ def test_ambiguous_or_errored_github_responses_force_simulation(
     assert "ended before it started" in reuse.superseded(
         record, selection, inverted_direct
     )
+    waiting_corrupt = {
+        **direct_base,
+        102: ci_main_runs.Run(
+            5102,
+            102,
+            True,
+            "c" * 40,
+            False,
+            (ci_main_runs.Attempt(302, "QUEUED", None, "bad", None),),
+        ),
+    }
+    assert "invalid job timestamp" in reuse.superseded(
+        record, selection, waiting_corrupt
+    )
+    active_with_end = {
+        **direct_base,
+        102: ci_main_runs.Run(
+            5102,
+            102,
+            True,
+            "c" * 40,
+            False,
+            (
+                ci_main_runs.Attempt(
+                    302,
+                    "IN_PROGRESS",
+                    None,
+                    "2026-12-21T00:01:00Z",
+                    "2026-12-21T00:02:00Z",
+                ),
+            ),
+        ),
+    }
+    assert "invalid incomplete" in reuse.superseded(record, selection, active_with_end)
+    pr_inverted = {
+        **direct_base,
+        102: ci_main_runs.Run(
+            5102,
+            102,
+            False,
+            "c" * 40,
+            False,
+            (
+                ci_main_runs.Attempt(
+                    302,
+                    "COMPLETED",
+                    "FAILURE",
+                    "2026-12-21T00:30:00Z",
+                    "2026-12-21T00:05:00Z",
+                ),
+            ),
+        ),
+    }
+    assert "ended before it started" in reuse.superseded(record, selection, pr_inverted)
 
 
 @pytest.mark.parametrize("name", reuse.JOBS)

@@ -74,12 +74,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ci_main_runs import (
-    VALID_STATUSES,
     Attempt,
     Run,
     RunListError,
     covers,
     parse_timestamp,
+    validate_attempt,
     workflow_runs,
 )
 from ci_reuse import (
@@ -252,6 +252,10 @@ CONSTANT_PREFIXES = ("env.", "matrix.")
 # RUN_VALUES lists them for a specific job, step and field.
 UNKEYED_MATRIX = frozenset({"matrix.artifact_index"})
 UNKEYED_MATRIX_PREFIXES = tuple(f"{name}." for name in UNKEYED_MATRIX)
+# Lowercase lookup tables for GitHub Actions' case-insensitive context properties.
+_CONSTANTS_LOWER = frozenset(name.lower() for name in CONSTANTS)
+_UNKEYED_MATRIX_LOWER = frozenset(name.lower() for name in UNKEYED_MATRIX)
+_UNKEYED_MATRIX_PREFIXES_LOWER = tuple(name.lower() for name in UNKEYED_MATRIX_PREFIXES)
 # These differ between runs, or depend on what the run did before. Only the
 # jobs whose results enter by value can use them anywhere.
 RUN_CONTEXTS = {
@@ -261,6 +265,7 @@ RUN_CONTEXTS = {
     "github.sha",
     "github.token",
 }
+_RUN_CONTEXTS_LOWER = frozenset(name.lower() for name in RUN_CONTEXTS)
 RUN_PREFIXES = ("job.", "needs.", "steps.", "strategy.")
 # Simulation jobs whose matrix labels and model selections use job-index.
 INDEXED_JOBS = (
@@ -1095,30 +1100,88 @@ def runner_code(source: str) -> str:
 
 
 def known_value(name: str, allowed: Collection[str] | None) -> bool:
-    """Return whether an expression can use a value."""
-    if name in CONSTANTS:
+    """Return whether an expression can use a value.
+
+    GitHub Actions resolves context dictionary properties case-insensitively, so
+    forbidden property checks (unkeyed matrix fields, run variables, wildcards)
+    normalize to lowercase while permitted RUN_VALUES tokens remain exact.
+    """
+    lowered = name.lower()
+    if lowered in _CONSTANTS_LOWER:
         return True
-    if name.startswith(CONSTANT_PREFIXES):
+    if lowered.startswith(CONSTANT_PREFIXES):
         if allowed is None:
             return True
         # A variable that names the run would pass on its value.
-        if name.removeprefix("env.") in RUN_VARIABLES:
+        if lowered.removeprefix("env.") in {v.lower() for v in RUN_VARIABLES}:
             return False
         # Wildcard object filters (e.g. matrix.* or env.*) can reach unkeyed fields.
-        if "*" in name.split("."):
+        if "*" in lowered.split("."):
             return name in allowed
         # Naming-only matrix fields omitted from keyed_row() need explicit scope.
-        if name in UNKEYED_MATRIX or name.startswith(UNKEYED_MATRIX_PREFIXES):
+        if lowered in _UNKEYED_MATRIX_LOWER or lowered.startswith(
+            _UNKEYED_MATRIX_PREFIXES_LOWER
+        ):
             return name in allowed
         return True
     if allowed is None:
         return (
-            name == "matrix"
-            or name in RUN_CONTEXTS
-            or name.startswith(RUN_PREFIXES)
-            or name.startswith("inputs.")
+            lowered == "matrix"
+            or lowered in _RUN_CONTEXTS_LOWER
+            or lowered.startswith(RUN_PREFIXES)
+            or lowered.startswith("inputs.")
         )
     return name in allowed
+
+
+def _extract_expressions(text: str) -> tuple[list[str], bool]:
+    """Scan ${{ ... }} interpolations while respecting single-quoted literals.
+
+    Returns (expressions, is_whole_single_expression). Raises ReuseKeyError on
+    any unclosed or nested ${{ interpolation outside single-quoted literals.
+    """
+    spans: list[tuple[int, int, str]] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        if not text.startswith("${{", index):
+            index += 1
+            continue
+        start = index
+        cursor = index + 3
+        in_quote = False
+        closed = False
+        while cursor < length:
+            if in_quote:
+                if text[cursor] == "'":
+                    if cursor + 1 < length and text[cursor + 1] == "'":
+                        cursor += 2
+                    else:
+                        in_quote = False
+                        cursor += 1
+                else:
+                    cursor += 1
+            elif text[cursor] == "'":
+                in_quote = True
+                cursor += 1
+            elif text.startswith("}}", cursor):
+                spans.append((start, cursor + 2, text[start + 3 : cursor]))
+                index = cursor + 2
+                closed = True
+                break
+            elif text.startswith("${{", cursor):
+                raise ReuseKeyError(f"unclosed expression in {text.strip()}")
+            else:
+                cursor += 1
+        if not closed:
+            raise ReuseKeyError(f"unclosed expression in {text.strip()}")
+    expressions = [expr for _, _, expr in spans]
+    whole_single = (
+        len(spans) == 1
+        and text[: spans[0][0]].strip() == ""
+        and text[spans[0][1] :].strip() == ""
+    )
+    return expressions, whole_single
 
 
 def _balanced_parens(code: str) -> bool:
@@ -1185,10 +1248,13 @@ def check_expressions(
 
     allowed lists the run's own values that the text can use, or is None for a
     text that can use all of them. seed_kind permits only the verified complete
-    seed fallback form for a real seed field ("step" or "campaign").
+    single-interpolation seed fallback form for a real seed field ("step" or
+    "campaign").
     """
-    whole_seed = bool(seed_kind) and EXPRESSION.fullmatch(text.strip()) is not None
-    for expression in EXPRESSION.findall(text) + CONDITION.findall(text):
+    interpolated, whole_single = _extract_expressions(text)
+    conditions = CONDITION.findall(text)
+    whole_seed = bool(seed_kind) and whole_single and not conditions
+    for expression in interpolated + conditions:
         if whole_seed and _validate_seed_expression(expression, seed_kind):
             continue
         code = re.sub(r"'(?:[^']|'')*'", "''", expression)
@@ -1235,10 +1301,10 @@ def check_fields(owner: str, definition: Mapping[str, Any]) -> None:
             if where in seen_steps:
                 raise ReuseKeyError(f"duplicate step identity {where} in {owner}")
             seen_steps.add(where)
-    if owner in PINNED_ACTION_OUTPUTS and isinstance(
-        definition.get("outputs"), Mapping
-    ):
-        outputs = definition["outputs"]
+    if owner in PINNED_ACTION_OUTPUTS:
+        outputs = definition.get("outputs")
+        if not isinstance(outputs, Mapping):
+            raise ReuseKeyError(f"{owner} must define its outputs map")
         for output_name, expected in PINNED_ACTION_OUTPUTS[owner].items():
             entry = outputs.get(output_name)
             if (
@@ -1271,8 +1337,13 @@ def check_fields(owner: str, definition: Mapping[str, Any]) -> None:
                 and not str(part.get("uses", "")).startswith("actions/upload-artifact@")
             ):
                 allowed = ()
-            if name == "if" and "${{" not in text:
-                text = f"${{{{ {text} }}}}"
+            if name == "if":
+                if "${{" not in text:
+                    text = f"${{{{ {text} }}}}"
+                elif not _extract_expressions(text)[1]:
+                    raise ReuseKeyError(
+                        f"if field in {owner}/{where or '<outer>'} mixes expressions and text"
+                    )
             check_expressions(text, allowed, seed_kind=seed_kind)
             if name == "run":
                 for statement in RUN_STATEMENTS.get((owner, where), ()):
@@ -1802,8 +1873,8 @@ def superseded(
             if attempt.id in all_attempt_ids:
                 return "GitHub lists a job attempt more than once"
             all_attempt_ids.add(attempt.id)
-            if attempt.status not in VALID_STATUSES:
-                return "GitHub lists an unrecognized job status"
+            if bad_attempt := validate_attempt(attempt):
+                return bad_attempt
             if not run.push:
                 continue
             attempts[attempt.id] = attempt
@@ -1812,31 +1883,18 @@ def superseded(
     own = attempts.pop(selection["attempt"], None)
     if own is None or own.status != "IN_PROGRESS" or own_run is None:
         return "GitHub does not list this job as running"
-    try:
-        parse_timestamp(own.started)
-    except ValueError:
-        return "GitHub lists an invalid job timestamp"
     if own_run < selection["context"]["block"]:
         return "GitHub does not list every run since the block began"
     recorded = attempts.get(record["attempt"])
     if recorded is None or not recorded.passed or not recorded.started:
         return "GitHub does not list the job that recorded the pass as passed"
-    try:
-        recorded_started = parse_timestamp(recorded.started)
-    except ValueError:
-        return "GitHub lists an invalid job timestamp"
+    recorded_started = parse_timestamp(recorded.started)
     for attempt in attempts.values():
         if attempt.waiting:
             continue
         if attempt.completed is None:
             return "another attempt of the job has not ended"
-        try:
-            attempt_started = parse_timestamp(attempt.started)
-            attempt_completed = parse_timestamp(attempt.completed)
-        except ValueError:
-            return "GitHub lists an invalid job timestamp"
-        if attempt_completed < attempt_started:
-            return "GitHub lists a job that ended before it started"
+        attempt_completed = parse_timestamp(attempt.completed)
         if attempt_completed >= recorded_started and not attempt.passed:
             return "a later attempt of the job did not pass"
     return ""
