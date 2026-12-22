@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -4165,3 +4166,169 @@ def test_qemu_ci_requires_every_boot_marker(
         tmp_path, qemu_boot_script, changed_boot=QEMU_BOOTS[2], edit=edit
     )
     assert result.returncode != 0, result.stdout + result.stderr
+
+
+# What the default userspace installs: the overlay's files and every package
+# install destination. A file in neither list fails the guard below until it is
+# added here on purpose.
+DEFAULT_OVERLAY = "board/frost/rootfs-overlay-mmu"
+DEFAULT_OVERLAY_FILES = {
+    "etc/default/dropbear",
+    "etc/init.d/S01seedrng",
+    "etc/init.d/S45frost-net",
+    "etc/inittab",
+}
+DEFAULT_PACKAGE_FILES = {
+    "usr/bin/frost_isa_probe",
+    "usr/bin/frost_nettest",
+    "usr/bin/frost_sigprobe",
+    "usr/bin/frost_stress",
+    "usr/bin/frost_supm_probe",
+}
+
+
+def _check_no_rva23_in_default_images(external: Path, scripts: list[Path]) -> None:
+    """Refuse a suite artifact, or an unlisted file, in what a default image installs."""
+    suite = _load_script(
+        "rva23_linux",
+        REPO_ROOT / "tests" / "rva23_linux.py",
+        REPO_ROOT / "verif",
+        REPO_ROOT,
+    )
+    artifacts = suite.GUEST_ARTIFACTS
+    words = re.compile(
+        rb"(?<![\w-])(?:%s)(?![\w-])"
+        % b"|".join(re.escape(name.encode()) for name in artifacts)
+    )
+    # Only install commands, overlays and image scripts put files in a root.
+    sources = external / "package" / "frost-stress" / "src"
+    inputs = sorted(
+        path
+        for path in external.rglob("*")
+        if (path.is_symlink() or path.is_file())
+        and path.suffix not in (".md", ".pyc")
+        and not path.is_relative_to(sources)
+    )
+    for path in [*inputs, *scripts]:
+        posix = path.as_posix()
+        assert "rva23" not in path.name, path
+        for name in artifacts:
+            # The file itself, or an intermediate such as "<name>.payload.o".
+            assert not path.name.startswith(name + "."), path
+            assert posix != name and not posix.endswith("/" + name), path
+        data = (
+            os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
+        )
+        assert b"rva23" not in data, path
+        found = words.search(data)
+        assert not found, (path, found)
+
+    overlay = external / DEFAULT_OVERLAY
+    installed = {
+        path.relative_to(overlay).as_posix()
+        for path in overlay.rglob("*")
+        if path.is_symlink() or not path.is_dir()
+    }
+    assert installed == DEFAULT_OVERLAY_FILES, installed ^ DEFAULT_OVERLAY_FILES
+    packaged = {
+        destination
+        for makefile in external.glob("package/*/*.mk")
+        for destination in re.findall(r"\$\(TARGET_DIR\)/(\S+)", makefile.read_text())
+    }
+    assert packaged == DEFAULT_PACKAGE_FILES, packaged ^ DEFAULT_PACKAGE_FILES
+    config = (external / "configs" / "frost_rv64_defconfig").read_text()
+    assert re.findall(r'^BR2_ROOTFS_OVERLAY="([^"]*)"$', config, re.M) == [
+        "$(BR2_EXTERNAL_FROST_PATH)/" + DEFAULT_OVERLAY
+    ], "another overlay needs its files listed here"
+    hooks = "POST_BUILD_SCRIPT|POST_FAKEROOT_SCRIPT|SKELETON_CUSTOM"
+    assert not re.search(rf"^BR2_ROOTFS_(?:{hooks})", config, re.M), (
+        "a script or skeleton can install unlisted files"
+    )
+
+
+def test_default_images_leave_out_the_rva23_suites() -> None:
+    """The RVA23 launcher and payloads are built on request, never packaged."""
+    external = REPO_ROOT / "linux" / "buildroot-external"
+    assert POST_IMAGE.is_relative_to(external) and POST_IMAGE.is_file()
+    _check_no_rva23_in_default_images(external, [DEBIAN_KERNEL, LINUX_BOOT_MAKEFILE])
+
+
+@pytest.mark.parametrize(
+    "placed",
+    [
+        f"{DEFAULT_OVERLAY}/usr/lib/libstatefixture.so",
+        f"{DEFAULT_OVERLAY}/usr/bin/gcc-O2-pie",
+        f"{DEFAULT_OVERLAY}/usr/bin/gcc-O2-static",
+        f"{DEFAULT_OVERLAY}/usr/bin/clang-O3-static.payload.o",
+        f"{DEFAULT_OVERLAY}/usr/bin/frost_rva23_launch",
+        f"{DEFAULT_OVERLAY}/opt/negative/missing",
+        # A renamed artifact has no telling name, but the overlay is listed.
+        f"{DEFAULT_OVERLAY}/usr/lib/libstate.so",
+    ],
+)
+def test_default_image_guard_rejects_overlay_files(tmp_path: Path, placed: str) -> None:
+    """A suite artifact dropped into a copy of the default overlay is caught."""
+    external = tmp_path / "external"
+    shutil.copytree(
+        REPO_ROOT / "linux" / "buildroot-external",
+        external,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    _check_no_rva23_in_default_images(external, [])
+    target = external / placed
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"\x7fELF")
+    with pytest.raises(AssertionError, match=re.escape(target.name)):
+        _check_no_rva23_in_default_images(external, [])
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "$(INSTALL) -D $(@D)/libstatefixture.so $(TARGET_DIR)/usr/lib/libstate.so",
+        "cp $(@D)/clang-O2-pie $(TARGET_DIR)/usr/bin/check",
+        "$(INSTALL) -D $(@D)/other $(TARGET_DIR)/usr/bin/frost_other",
+    ],
+)
+def test_default_image_guard_rejects_install_commands(
+    tmp_path: Path, command: str
+) -> None:
+    """A package that installs a suite artifact, or an unlisted file, is caught."""
+    external = tmp_path / "external"
+    shutil.copytree(
+        REPO_ROOT / "linux" / "buildroot-external",
+        external,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    package = external / "package" / "extra"
+    package.mkdir()
+    (package / "extra.mk").write_text(
+        f"define EXTRA_INSTALL_TARGET_CMDS\n\t{command}\nendef\n"
+    )
+    with pytest.raises(AssertionError):
+        _check_no_rva23_in_default_images(external, [])
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        'BR2_ROOTFS_POST_BUILD_SCRIPT="/elsewhere/install.sh"',
+        'BR2_ROOTFS_POST_FAKEROOT_SCRIPT="/elsewhere/install.sh"',
+        "BR2_ROOTFS_SKELETON_CUSTOM=y",
+        'BR2_ROOTFS_OVERLAY="/elsewhere/overlay"',
+    ],
+)
+def test_default_image_guard_rejects_other_install_routes(
+    tmp_path: Path, setting: str
+) -> None:
+    """Another hook, skeleton or overlay could install files nothing lists."""
+    external = tmp_path / "external"
+    shutil.copytree(
+        REPO_ROOT / "linux" / "buildroot-external",
+        external,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    defconfig = external / "configs" / "frost_rv64_defconfig"
+    defconfig.write_text(defconfig.read_text() + setting + "\n")
+    with pytest.raises(AssertionError, match="unlisted files|listed here"):
+        _check_no_rva23_in_default_images(external, [])
