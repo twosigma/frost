@@ -5987,6 +5987,16 @@ allows at least 2.2 times its planned wall time within the 360-minute cap.
 Coherence L1D jobs with multiple tasks have a 330-minute cap. The store
 acquisition BMC runs alone in `Coherence L1D streaming 1` with a 360-minute limit.
 The depth-20 store-buffer task runs alone.
+The three-stage L1D link joint proof (`coherence_l1d_link_s3_prove`) runs
+alone in `Coherence L1D 7a` with a 7,800-second task limit and a 165-minute
+job allowance. Its 18 peer proofs run across the two-worker
+`Coherence L1D 7b` and `Coherence L1D 8a` jobs (eight and ten, respectively),
+with 330- and 320-minute allowances. The one-stage joint proof has a
+4,500-second task limit, and the home store-pair proof has a 1,200-second
+task limit. The task costs include the restored local completions and
+the largest applicable historical completed observations. The singleton
+job can record a fresh solo memory peak or lifetime upper bound for the
+three-stage joint proof.
 
 The load-queue jobs use three single-worker shards. `Load queue configurations`
 runs the core-configuration proof pair, its cover, and the BMC with deferred L0
@@ -6799,7 +6809,7 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Jobs group independent tasks, sometimes across subsystems, and appear longest first by estimated duration. The 122 jobs use 100 single-worker, 20 two-worker and two three-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks, sometimes across subsystems, and appear longest first by estimated duration. The 150 jobs use 129 single-worker, 20 two-worker and one three-worker queue. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 44 jobs into a report |

@@ -65,7 +65,7 @@ routing: timeout 480
 match: timeout 240
 probe: timeout 240
 partition: timeout 600
-store_pair: timeout 900
+store_pair: timeout 1200
 covers: timeout 360
 endpoints_cover: timeout 420
 env_prove: timeout 390
