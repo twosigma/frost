@@ -259,9 +259,17 @@ module vec_fp_exec #(
   // known a cycle early. STREAM never directly follows a reset edge, where the
   // prediction can differ.
   assign lane_ready = &(lane_ready_q | ~stream_active_q);
-  assign stream_launch = issue_q && (|stream_active_q) && lane_ready &&
+  // The proof can stop a whole beat or drop a lookahead token. Neither
+  // control exists in a production build.
+`ifdef BF16_WALK_STRESS
+  (* anyseq *) logic stall_beat, drop_token;
+`else
+  wire stall_beat = 1'b0;
+  wire drop_token = 1'b0;
+`endif
+  assign stream_launch = issue_q && !stall_beat && (|stream_active_q) && lane_ready &&
       tag_count_q < 6'(TagDepth) && order_ok_q;
-  assign stream_step = issue_q && (!(|stream_active_q) || stream_launch);
+  assign stream_step = issue_q && !stall_beat && (!(|stream_active_q) || stream_launch);
   // A launch sets return_remaining_q to lane_latency; otherwise it counts down.
   logic [4:0] remaining_next;
   assign remaining_next = return_remaining_q - 5'(return_remaining_q != 0);
@@ -279,6 +287,9 @@ module vec_fp_exec #(
   logic scalar_form, reduce_op, conversion, mask_dest;
   logic ordered_sum_q;
   logic scalar_move, merge_op, slide_op;
+  logic bf_d, bf_mac_d, bf_q, bf_mac_q, expand_q;
+  assign bf_d = riscv_pkg::vector_bf16(insn_q);
+  assign bf_mac_d = riscv_pkg::vector_bf16_mac(insn_q);
   logic scalar_form_d, reduce_op_d, wide_d, conversion_d, narrowing_d, mask_dest_d;
   logic scalar_move_d, merge_op_d, slide_op_d;
   logic [15:0] next_source_idx, abyte, abyte_addr, bbyte, dbyte;
@@ -291,7 +302,7 @@ module vec_fp_exec #(
       (f6 == 1 || f6 == 3 || f6 == 5 || f6 == 7 || f6 == 6'h31 || f6 == 6'h33);
   assign conversion_d = f6 == 6'h12;
   assign wide_d = f6 >= 6'h30 || (conversion_d && vs1[4:3] == 1);
-  assign narrowing_d = conversion_d && vs1[4:3] == 2;
+  assign narrowing_d = (conversion_d && vs1[4:3] == 2) || riscv_pkg::vector_bf16_narrow(insn_q);
   assign mask_dest_d = f6 >= 6'h18 && f6 <= 6'h1f;
   assign scalar_move_d = f6 == 6'h10;
   assign merge_op_d = f6 == 6'h17;
@@ -336,8 +347,9 @@ module vec_fp_exec #(
   assign incoming_overlap = PREDECODED_OVERLAP ? i_overlap : vec_pkg::vector_fp_overlap(i_insn);
   // Only complete, same-width source groups use beat forwarding. Other
   // geometries retain the register hazard interlock and their snapshot path.
-  assign incoming_forward = i_sew >= 2 && i_vstart == 0 && i_vl != 0 &&
-      i_vl <= (16'(Bytes) >> i_sew) && i_insn[25] &&
+  assign incoming_forward = !riscv_pkg::vector_bf16(
+      i_insn
+  ) && i_sew >= 2 && i_vstart == 0 && i_vl != 0 && i_vl <= (16'(Bytes) >> i_sew) && i_insn[25] &&
       i_wr_mask == (32'h1 << i_insn[11:7]) &&
       (i_insn[31:26] == 0 || i_insn[31:26] == 2 || i_insn[31:26] == 6'h24 ||
        i_insn[31:26] == 6'h27 || (i_insn[31:26] >= 6'h28 && i_insn[31:26] <= 6'h2f));
@@ -437,6 +449,61 @@ module vec_fp_exec #(
   // whose ports may already be preparing another head.
   wire step_registers = LANES * 64 <= VLEN && aw == dw && bw == dw && !mask_dest &&
       !forwardable_q[context_q] && !roll_q && !force_addr_q;
+  // At VLEN 256 each wide register spans four pairs. Hold one read
+  // request through both VRF registers until pair 2 steps. On that edge
+  // stream_*_q captures pair 3 from the old regs_q, while regs_q takes the
+  // next group. Absolute offsets then extract pair 0 during pair 3's step.
+  localparam bit Bf16Rolling = riscv_pkg::VectorBf16Rolling && riscv_pkg::VectorZvfbfmin &&
+      VLEN == 256 && VRF_REG_DATA && LANES == 2;
+  logic bf_roll_q, bf_roll_installed_q;
+  logic bf_roll_request, bf_roll_swap, bf_roll_take, bf_roll_match;
+  logic [15:0] bf_roll_index, bf_next_group;
+  assign bf_next_group = {beat_idx[15:3], 3'b000} + 16'd8;
+  assign bf_roll_swap = Bf16Rolling && bf_roll_q && stream_step && beat_idx[2:0] == 4 &&
+      bf_next_group < limit_q;
+  assign bf_roll_take = bf_roll_swap && bf_roll_match;
+  assign bf_roll_index = state == SNAP ? 16'd8 : bf_next_group + 16'd8;
+  assign bf_roll_request = Bf16Rolling && ((state == SNAP && bf_roll_q) || bf_roll_take) &&
+      bf_roll_index < limit_q;
+  if (Bf16Rolling) begin : g_bf_roll
+    // The group and owner stay fixed for every repeated VRF sample.
+    // A new request restarts the age. A stall can age a token but cannot
+    // consume it or change the installed snapshot.
+    logic [2:0] age_q;
+    logic bf_owner_q;
+    logic [2:0] bf_group_q;
+    wire same_group = bf_owner_q == context_q && bf_group_q == bf_next_group[5:3];
+    assign bf_roll_match = !drop_token && age_q[2] && same_group;
+    always_ff @(posedge i_clk) begin
+      if (i_rst || accept_instruction || producer_finish) begin
+        bf_roll_q <= 1'b0;
+        age_q <= '0;
+        bf_roll_installed_q <= 1'b0;
+      end else begin
+        if (state == PRE)
+          bf_roll_q <= bf_d && stream_q && first_snapshot_q && vl_q > 8 &&
+              vec_pkg::vector_fp_overlap(
+              insn_q
+          ) && !(|forward_sources_q) && !prefetch_candidate;
+        if (bf_roll_request) begin
+          bf_owner_q <= context_q;
+          bf_group_q <= bf_roll_index[5:3];
+          age_q <= 3'b001;
+        end else if (bf_roll_swap) age_q <= '0;
+        else age_q <= {|age_q[2:1], age_q[0], 1'b0};
+        if (bf_roll_swap) begin
+          bf_roll_installed_q <= bf_roll_match;
+          // Keep the saved last pair and fall back to ADDRESS after it.
+          if (!bf_roll_match) bf_roll_q <= 1'b0;
+        end else if (stream_step && group_end) bf_roll_installed_q <= 1'b0;
+      end
+    end
+  end else begin : g_no_bf_roll
+    assign bf_roll_q = 1'b0;
+    assign bf_roll_match = 1'b0;
+    assign bf_roll_installed_q = 1'b0;
+  end
+
   assign final_stream = stream_step && following_idx >= limit_q;
   assign producer_available = idle_port_q || (broadcast_enqueue && broadcast_last);
   assign o_ready = producer_available && context_ready &&
@@ -562,7 +629,14 @@ module vec_fp_exec #(
     lane_neg_add = 1'b0;
     swap_ab = 1'b0;
     dest_a = 1'b0;
-    if (conversion) begin
+    if (riscv_pkg::VectorZvfbfmin && bf_q) begin
+      // Direct FMADD.S with old vd as C. Both sign controls stay clear.
+      lane_signed = 1'b0;
+      if (!bf_mac_q) begin
+        lane_kind = 7;
+        lane_op   = 4'(vs1[4]);
+      end
+    end else if (conversion) begin
       lane_kind = vs1[2] && !vs1[1] ? 3'd5 : vs1[1] && !vs1[2] ? 3'd4 : 3'd3;
       if (vs1[2:1] == 3) lane_rm = 1;
       if (vs1 == 21) lane_rm = 5;
@@ -620,6 +694,18 @@ module vec_fp_exec #(
   assign serial_start = state == LAUNCH && !ordered_sum_q && !scalar_move && !merge_op && !slide_op;
   assign lane_launch[0] = stream_q ? stream_launch && stream_active_q[0] : serial_start;
   logic [LANES-1:0] pmu_normalize;
+  // Addressing and return tags use architectural widths. Expand only
+  // the two lane inputs, retaining signaling payloads through FMA classify.
+  logic [1:0] lane_aw, lane_bw;
+  logic [LANES-1:0][63:0] stream_a, stream_b;
+  assign lane_aw = riscv_pkg::Bf16Mac && expand_q ? 2'd2 : aw;
+  assign lane_bw = riscv_pkg::Bf16Mac && expand_q ? 2'd2 : bw;
+  for (genvar l = 0; l < LANES; l++) begin : g_expand
+    assign stream_a[l] = riscv_pkg::Bf16Mac && expand_q ?
+        {32'd0, stream_a_q[l][15:0], 16'd0} : stream_a_q[l];
+    assign stream_b[l] = riscv_pkg::Bf16Mac && expand_q ?
+        {32'd0, stream_b_q[l][15:0], 16'd0} : stream_b_q[l];
+  end
   vec_fp_lane #(
       .EXECUTOR_ONLY(1'b1)
   ) u_lane (
@@ -628,15 +714,15 @@ module vec_fp_exec #(
       .i_valid(lane_launch[0]),
       .i_kind(lane_kind_q),
       .i_op(lane_op_q),
-      .i_aw(aw),
-      .i_bw(bw),
+      .i_aw(lane_aw),
+      .i_bw(lane_bw),
       .i_dw(dw),
       .i_rm(lane_rm_q),
       .i_signed(lane_signed_q),
       .i_neg_prod(lane_neg_prod_q),
       .i_neg_add(lane_neg_add_q),
-      .i_a(stream_q ? stream_a_q[0] : lane_a),
-      .i_b(stream_q ? stream_b_q[0] : lane_b),
+      .i_a(stream_q ? stream_a[0] : lane_a),
+      .i_b(stream_q ? stream_b[0] : lane_b),
       .i_c(stream_q ? stream_c_q[0] : lane_c),
       .o_pmu_normalize(pmu_normalize[0]),
       .o_ready(real_ready[0]),
@@ -656,15 +742,15 @@ module vec_fp_exec #(
         .i_valid(lane_launch[l]),
         .i_kind(lane_kind_q),
         .i_op(lane_op_q),
-        .i_aw(aw),
-        .i_bw(bw),
+        .i_aw(lane_aw),
+        .i_bw(lane_bw),
         .i_dw(dw),
         .i_rm(lane_rm_q),
         .i_signed(lane_signed_q),
         .i_neg_prod(lane_neg_prod_q),
         .i_neg_add(lane_neg_add_q),
-        .i_a(stream_a_q[l]),
-        .i_b(stream_b_q[l]),
+        .i_a(stream_a[l]),
+        .i_b(stream_b[l]),
         .i_c(stream_c_q[l]),
         .o_pmu_normalize(pmu_normalize[l]),
         .o_ready(real_ready[l]),
@@ -742,7 +828,7 @@ module vec_fp_exec #(
         if (stream_step) begin
           if (final_stream) state_d = IDLE;
           else if (roll_cross) state_d = STREAM;
-          else if (group_end) state_d = step_registers ? READ : ADDRESS;
+          else if (group_end && !bf_roll_installed_q) state_d = step_registers ? READ : ADDRESS;
           else if (!operands_ready) state_d = EXTRACT;
         end
         BCAST_FORMAT: begin
@@ -961,7 +1047,7 @@ module vec_fp_exec #(
   end
 
   wire capture = (snap_q && first_snapshot_q) || state == CAPTURE ||
-      (state == IDLE && prepare_forward_q);
+      (state == IDLE && prepare_forward_q) || bf_roll_take;
   if (Rolling) begin : g_snapshot
     for (genvar r = 0; r < 3; r++) begin : g_bank
       assign due_q[r] = slice_due_q[r][0];
@@ -1134,9 +1220,15 @@ module vec_fp_exec #(
         bw <= bw_d;
         dw <= dw_d;
         group_width <= aw_d > dw_d ? aw_d : dw_d;
-        scalar_element_q <= unbox(scalar_q, sew_q);
+        bf_q <= bf_d;
+        bf_mac_q <= bf_mac_d;
+        scalar_element_q <= bf_mac_d && scalar_form_d ?
+            ((&scalar_q[63:16]) ? 64'(scalar_q[15:0]) : 64'h7fc0) : unbox(
+            scalar_q, sew_q
+        );
       end
       SNAP: begin
+        expand_q <= bf_mac_q;
         lane_kind_q <= lane_kind;
         lane_op_q <= lane_op;
         lane_rm_q <= lane_rm;
@@ -1252,6 +1344,11 @@ module vec_fp_exec #(
       end
       default: ;
     endcase
+    if (bf_roll_request) begin
+      raddr_q[0] <= vs2 + 5'(bf_roll_index >> (aw == 2 ? 3 : 4));
+      raddr_q[1] <= vs1 + 5'(bf_roll_index >> 4);
+      raddr_q[2] <= vd + 5'(bf_roll_index >> (dw == 2 ? 3 : 4));
+    end
     // Address parity belongs to the leading request. Widening consumes
     // both halves of a narrow register before that port advances.
     if (request_next) begin
@@ -1297,6 +1394,9 @@ module vec_fp_exec #(
     if (state == IDLE && prepare_forward_q) begin
       mask_q <= '1;
       source_idx_q <= '0;
+      bf_q <= 1'b0;
+      bf_mac_q <= 1'b0;
+      expand_q <= 1'b0;
       scalar_form <= prefetch_insn_q[14:12] == 5;
       reduce_op <= 1'b0;
       ordered_sum_q <= 1'b0;
@@ -1447,6 +1547,16 @@ module vec_fp_exec #(
         assert (raddr_q[0] == vs2 + 5'(abyte_addr >> ByteBits));
         assert (raddr_q[1] == vs1 + 5'(bbyte >> ByteBits));
         assert (raddr_q[2] == (mask_dest ? vd : vd + 5'(dbyte >> ByteBits)));
+      end
+      // The two read-ahead forms share the snapshot and address registers.
+      assert (!(roll_q && bf_roll_q));
+      if (bf_roll_request) assert (!prefetch_candidate && bf_roll_index < limit_q);
+      if (state == STREAM && riscv_pkg::vector_bf16(insn_q)) begin
+        assert (!forwardable_q[context_q] && forward_sources_q == 0);
+        assert (lane_latency == 9 && lane_rm_q == rm_q);
+        assert (!dest_a_q && !swap_ab_q && !lane_neg_add_q && !lane_neg_prod_q);
+        assert (bf_mac_q ? (lane_kind_q == 0 && lane_op_q == 0 && lane_aw == 2 &&
+                lane_bw == 2 && dw == 2) : lane_kind_q == 7);
       end
       if (state == STREAM) begin
         assert (lane_ready_q == lane_readies);

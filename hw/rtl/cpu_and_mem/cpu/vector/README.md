@@ -271,6 +271,40 @@ release source-only registers after the last read. Draining destinations
 remain protected. Loads, store gathers and vector-to-scalar reads observe
 the outstanding destination reservations. Retired work survives a flush.
 
+## Optional bfloat16 operations
+
+These numeric compilation switches apply to the entire RTL build. The minima
+can be used independently. FROST already provides F and half-width transfers.
+
+| Switch | Default | Effect |
+| --- | --- | --- |
+| `FROST_ZFBFMIN` | 0 | `fcvt.s.bf16` and `fcvt.bf16.s` through the scalar FP engine |
+| `FROST_VECTOR_ZVFBFMIN` | 0 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
+| `FROST_VECTOR_ZVFBFWMA` | 0 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
+| `FROST_VECTOR_BF16_ROLLING` | 0 | Look ahead one register group with Zvfbfmin |
+| `FROST_VECTOR_ZVFH` | 1 | Binary16 arithmetic and FLI.H, independent of BF16 and Zvfhmin |
+
+Use e16 with mf4, mf2, m1, m2 or m4. Both MACs accumulate into old FP32
+vd with a single rounding. Neither narrow source may overlap vd. A conversion
+can narrow in place or widen from the high end of an integral destination
+group with a nonfractional source. Masked operations reserve v0 exclusively
+for the mask. Each vector form checks frm and vstart even with no active
+elements. A restart below VLMAX is legal. Successful retirement clears
+vstart. Only active elements write bytes or contribute flags.
+
+The two lanes expand raw multiplicands at the direct FP32 FMA input. The
+executor retains 16-bit source strides. A separate converter rounds from
+the original input for both the stored result and tininess. Both paths
+return nine clocks after lane acceptance. With rolling enabled, registered
+two-lane VLEN 256 streams starting at zero with more than eight elements
+request the next group while consuming the current snapshot. A missing read
+token falls back to the ordinary register read sequence. Restarts, shorter
+streams and other configurations use the ordinary sequence throughout.
+
+`fpga/common/bf16.py` supplies verification profiles and guards device-tree
+publication. No BF16 profile is qualified for publication. These extensions
+use the existing FP and vector CSRs and have no separate misa bit.
+
 ## Packed byte dot products
 
 The vector build enables the

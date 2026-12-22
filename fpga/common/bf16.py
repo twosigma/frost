@@ -1,0 +1,94 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Build settings shared by BF16 verification, bare metal and device trees."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+SWITCHES = (
+    "FROST_ZFBFMIN",
+    "FROST_VECTOR_ZVFBFMIN",
+    "FROST_VECTOR_ZVFBFWMA",
+    "FROST_VECTOR_BF16_ROLLING",
+    "FROST_VECTOR_ZVFH",
+)
+EXTENSIONS = ("zfbfmin", "zvfbfmin", "zvfbfwma")
+# A qualification build can execute the instructions before they are
+# published. Approve each implementation separately after verification.
+QUALIFIED: frozenset[tuple[str, bool, bool]] = frozenset()
+
+
+@dataclass(frozen=True)
+class Profile:
+    """Scalar minimum, vector minimum and MAC, in that order."""
+
+    row: str = "000"
+    vector: bool = True
+    rolling: bool = False
+    half: bool = True
+
+    def __post_init__(self) -> None:
+        """Reject configurations without the required operands or transports."""
+        if self.row not in ("000", "100", "010", "110", "111"):
+            raise ValueError("Zvfbfwma needs both BF16 minimum extensions")
+        if self.row[1] == "1" and not self.vector:
+            raise ValueError("Zvfbfmin needs VECTOR")
+        if self.rolling and self.row[1] != "1":
+            raise ValueError("rolling needs Zvfbfmin")
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str], vector: bool) -> "Profile":
+        """Parse the numeric RTL options with the package defaults."""
+        bits = [env.get(k, d) for k, d in zip(SWITCHES, "00001", strict=True)]
+        if any(b not in ("0", "1") for b in bits):
+            raise ValueError("BF16 and Zvfh switches must be 0 or 1")
+        return cls("".join(bits[:3]), vector, bits[3] == "1", bits[4] == "1")
+
+    @property
+    def defines(self) -> tuple[str, ...]:
+        """Emit common numeric definitions for RTL and firmware probes."""
+        bits = f"{self.row}{int(self.rolling)}{int(self.half)}"
+        return tuple(f"{k}={v}" for k, v in zip(SWITCHES, bits, strict=True))
+
+    @property
+    def enabled(self) -> tuple[str, ...]:
+        """List the extensions to exercise in verification."""
+        return tuple(k for k, v in zip(EXTENSIONS, self.row, strict=True) if v == "1")
+
+    @property
+    def published(self) -> tuple[str, ...]:
+        """List the extensions released for software discovery."""
+        if (self.row, self.rolling, self.half) not in QUALIFIED:
+            return ()
+        return self.enabled
+
+    def device_tree(self, extensions: tuple[str, ...]) -> tuple[str, ...]:
+        """Build both ISA properties from the same set of qualified tokens."""
+        if self.vector != ("v" in extensions):
+            raise ValueError("BF16 profile disagrees with the selected vector target")
+        tokens = [
+            t for t in extensions if t not in EXTENSIONS and (self.half or t != "zvfh")
+        ]
+        at = tokens.index("smaia")
+        return (*tokens[:at], *self.published, *tokens[at:])
+
+    @property
+    def spike(self) -> str:
+        """Select the reference ISA for the scalar or VLEN 256 probes."""
+        isa = "rv64gcv" if self.vector else "rv64gc"
+        isa += "_zfa_zfhmin"
+        if self.vector:
+            isa += "_zve64d_zvfhmin" + ("_zvfh" if self.half else "") + "_zvl256b"
+        return "_".join((isa, *self.enabled))

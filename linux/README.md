@@ -234,6 +234,10 @@ Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, and the `Zvl*b` length guarantees
 up to the build's `VLEN` (`Zvl32b`, `Zvl64b`, `Zvl128b` and `Zvl256b` on X3,
 the static `frost_vcu118_vector.dts`, and the default VCU118 `--vector` build,
 or up to `Zvl128b` / `Zvl512b` when `--vlen` selects 128 or 512 on VCU118).
+The generated tree omits Zvfh when `FROST_VECTOR_ZVFH=0`. Optional BF16
+verification builds keep Zfbfmin, Zvfbfmin and Zvfbfwma out of both ISA
+properties until qualification. Use matching RTL switches when packaging.
+
 Those builds set `misa.V` and have `ELEN=64` (with `VLEN=256` on X3 and
 default VCU118 `--vector`, or `VLEN` 128/256/512 with VCU118 `--vlen`). These entries describe the vector capabilities for Linux ISA
 discovery. In the pinned Debian 7.3 kernel, the RISC-V vector-crypto (`Zvkned`,

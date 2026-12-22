@@ -2331,12 +2331,13 @@ agree on outputs and next state, including the first cycle. The in-script
 comparisons hand `prim_twin_done.sv` (also opened with `free_undefined.ys`) to
 SymbiYosys after `equiv_status -assert`.
 
-The ID kill comparisons retain 1,032 paired free cells without vectors and
-1,116 with vectors. Each form also has 210 or 256 independent free cells,
-respectively, after opening the operand classifiers' undefined values. The
-scalar-operand classification adds only independent cells; the paired cells'
-names and widths remain unchanged. Both comparisons retain the 7,375-point
-floor and prove every point, including all eight stage outputs.
+The ID kill comparisons retain 1,064 paired free cells without vectors and
+1,148 with vectors, 32 of them from the optional BF16 conversions. Each form
+also has 210 or 256 independent free cells, respectively, after opening the
+operand classifiers' undefined values. The scalar-operand classification adds
+only independent cells; the paired cells' names and widths remain unchanged.
+Both comparisons retain the 7,375-point floor and prove every point, including
+all eight stage outputs.
 
 Every in-script comparison declares its two forms, register and free-cell
 counts, initial-value counts, primitive-cone floor and total point floor in
@@ -4156,8 +4157,10 @@ it does not expand the fixed scenario above.
 Every CI task whose source list reads `vec_head_mmu.sv`, `vec_vmu.sv` or
 `vec_unit.sv` is recorded in `vec_memory_measurements.json`. The fast guard
 requires its allowance to be at least 2.2 times its recorded duration and
-agrees with the runner's backstop. Measurements retain the larger historical
-or fresh successful duration, plus explicitly recorded elapsed-time floors
+agrees with the runner's backstop. The audit separately pins the nine local
+BF16 retirement and port tasks and checks their backstops. Only those
+partitions read the full CPU files staged for their targets. Measurements
+retain the larger historical or fresh successful duration, plus elapsed-time floors
 from interrupted attempts. A floor is not counted as a successful proof.
 A record restarts when its proof's encoding changes: `store_walk_bmc` and
 `store_walk_inputs_prove` record the bound BMC and its input certificate,
@@ -4949,3 +4952,47 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.
 
 These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
+
+## Optional BF16 configurations
+
+Use `./scripts/frost.py formal --target bf16_decode_equiv` for the local
+decode matrix. The following targets use the same launcher. The task list
+for each target gives its profiles, engines and initial depths. SBY has
+2,400 seconds per BF16 task. The runner allows 30 more seconds for
+engine shutdown and the final status and timing summary. A timeout
+leaves the task unresolved.
+
+| Target | Scope |
+| --- | --- |
+| `bf16_decode_equiv` | Both decoders, all words, independent intervals at three vector lengths, local and registered dispatch, CPU allocation through trap or retirement |
+| `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. Off profiles accept arbitrary input words in the comparison. Enabled profiles exclude new valid presentations and prepared candidates. |
+| `bf16_convert_equiv` | Exact widening, independent precision and tininess rounding, low-bit residue classes, scalar boxing and cancellation on kill with both scalar engine specializations |
+| `bf16_mac_equiv` | Direct lane against boxed single FMA and an exact integer sum, fixed latency and contention with the older widening path |
+| `bf16_walk_v256` | Registered reads, alias snapshots, active pairs, byte scatter and ordinary or rolling group changes at m4 |
+| `bf16_owners_v256` | Registered queue lookahead, write debt, FIFO, both owners, flags, recycling and the connected CPU port checks |
+
+The execution harness uses an uninitialized byte image with synchronous
+old-data reads and applies W0 even at reset. The stress safety checks permit
+an arbitrary stalled beat or missing rolling token. The ordinary and rolling
+partitions retain production control. The CPU partitions constrain external
+cached read responses to requested IDs and require stability while stalled.
+No fairness or eventual completion is assumed. Inspect assertion, assumption
+and cover counts and review counterexamples separately for each partition.
+A bounded result or a reached cover alone does not establish induction.
+The integer model uses 524-bit terms in units of 2^-266. It is independent
+of the sampled C library comparison.
+
+The three executor owner covers use a 192-frame witness driver. Short MACs
+exercise both owners, a blocked destination and slot reuse on W0. After
+reset a full group fills the tag ring and a disjoint successor wraps it.
+The last reset overlaps a return and a write. Only the stress cover schedules
+the two free stress inputs at the first rolling swap of the full group.
+It checks that both sources are `$anyseq` before driving them. Separate
+scenario bits allow a stall, a missing token or uninterrupted progress.
+The owner safety checks use the original free inputs throughout.
+
+The executor in `bf16_off_equiv` accepts offers whenever the baseline is
+ready. This bypasses CPU restart legality. For example, a reduction with
+nonzero `vstart` can skip the initial accumulator load and expose independent
+uninitialized values at the serial lane comparison. Consider the dispatch
+contract when interpreting failures of this standalone check.

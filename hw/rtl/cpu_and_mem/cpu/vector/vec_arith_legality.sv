@@ -324,7 +324,25 @@ module vec_arith_legality #(
   // Floating point (OPFVV, OPFVF): riscv_pkg::vector_fp_illegal
   // ---------------------------------------------------------------------------
   // The encodings the FP families define (riscv_pkg::vector_fp_ok)
-  logic fvv, fvf, fp_ok;
+  logic fvv, fvf, fp_ok, bf_cvt, bf_mac, bf;
+  // Decode from fields independently of the package FP table. Unrecognized
+  // words retain the generic geometry path. ID owns instruction acceptance.
+  assign bf_cvt = riscv_pkg::VectorZvfbfmin && i_insn[6:0] == 7'h57 &&
+      fvv && f6 == 6'h12 && (vs1 == 13 || vs1 == 29);
+  assign bf_mac = riscv_pkg::VectorZvfbfwma && riscv_pkg::VectorZvfbfmin &&
+      riscv_pkg::Zfbfmin && i_insn[6:0] == 7'h57 && (fvv || fvf) && f6 == 6'h3b;
+  assign bf = bf_cvt || bf_mac;
+  logic [15:0] bf_limit;
+  always_comb begin
+    case (lmul)
+      3'b110:  bf_limit = 16'(VLEN >> 6);
+      3'b111:  bf_limit = 16'(VLEN >> 5);
+      3'b000:  bf_limit = 16'(VLEN >> 4);
+      3'b001:  bf_limit = 16'(VLEN >> 3);
+      3'b010:  bf_limit = 16'(VLEN >> 2);
+      default: bf_limit = 0;
+    endcase
+  end
   assign fvv = f3 == 3'b001;
   assign fvf = f3 == 3'b101;
   always_comb begin
@@ -339,8 +357,10 @@ module vec_arith_legality #(
         6'h0e, 6'h0f, 6'h1d, 6'h1f, 6'h21, 6'h27: fp_ok = fvf;
         6'h10: fp_ok = vm && (fvf ? (vs2 == 5'd0) : (vs1 == 5'd0));
         6'h17: fp_ok = fvf && (!vm || (vs2 == 5'd0));
-        // Conversions: every subopcode below 24 except 4, 5 and 13
-        6'h12: fp_ok = fvv && (vs1[4:3] != 2'b11) && (vs1[4:1] != 4'b0010) && (vs1 != 5'd13);
+        // Base conversions below 24 except 4, 5 and 13. BF16 adds 13 and 29.
+        6'h12:
+        fp_ok = bf_cvt || (fvv && (vs1[4:3] != 2'b11) && (vs1[4:1] != 4'b0010) && (vs1 != 5'd13));
+        6'h3b: fp_ok = bf_mac;
         6'h13: fp_ok = fvv && ((vs1 == 5'd0) || (vs1 == 5'd4) || (vs1 == 5'd5) || (vs1 == 5'd16));
         default: fp_ok = 1'b0;
       endcase
@@ -370,7 +390,7 @@ module vec_arith_legality #(
   assign fsread = fvv && (f6 == 6'h10);
   assign fmvvf = (f6 == 6'h17) && vm;
   assign fslideup = f6 == 6'h0e;
-  assign fwfma = f6[5:2] == 4'b1111;
+  assign fwfma = f6[5:2] == 4'b1111 || bf_mac;
   assign fuses_a = !fsmove && !fmvvf;
   assign fuses_b = fvv && !fcvt && !funary && !fsread;
 
@@ -383,7 +403,7 @@ module vec_arith_legality #(
   assign fwidth_bad = (sew == 2'd0) && (!fcvt || (!fint_src && !fncvt) || (ffp_dst && !fwcvt));
 
   // A 16-bit FP operand outside the two Zvfhmin conversions, vfwcvt.f.f.v
-  // (vs1 = 12) and vfncvt.f.f.w (vs1 = 20): legal with Zvfh
+  // (vs1 = 12) and vfncvt.f.f.w (vs1 = 20) requires Zvfh unless BF16.
   logic ffp16;
   assign ffp16 = fcvt ? (((!fint_src && (fncvt ? (sew == 2'd0) : (sew == 2'd1))) ||
                           (ffp_dst && (fwcvt ? (sew == 2'd0) : (sew == 2'd1)))) &&
@@ -436,7 +456,8 @@ module vec_arith_legality #(
       (fwiden && fuses_b && eq_db[p1] && (lmul[2] || !vs1_low[p0]));
 
   logic fp_bad;
-  assign fp_bad = vtype_bad || fwidth_bad || (!riscv_pkg::VectorZvfh && ffp16) || frange_bad ||
+  assign fp_bad = vtype_bad || fwidth_bad || (!riscv_pkg::VectorZvfh && ffp16 && !bf) ||
+      (bf && (i_vtype[5:3] != 3'b001 || i_vl > bf_limit || i_vstart >= bf_limit)) || frange_bad ||
       falign_bad || fv0_bad || fsrc_bad || fwfma_bad || flow_bad || fhigh_bad ||
       (fslideup && eq_da[p0]);
 

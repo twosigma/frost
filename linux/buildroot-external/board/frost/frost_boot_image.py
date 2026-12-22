@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "fpga/common"))
+from bf16 import EXTENSIONS as BF16_EXTENSIONS, Profile as Bf16Profile  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     fdt_cpu_isa_info,
     fdt_node_enabled,
@@ -355,19 +356,22 @@ def gen_dts(
         raise ValueError("x3 vector length is fixed at 256 bits")
     if board == "x3":
         isa_extensions = X3_ISA_EXTENSIONS if has_vector else ISA_EXTENSIONS
-        isa_string = X3_ISA_STRING if has_vector else ISA_STRING
     else:
         isa_extensions = (
             VCU118_VECTOR_ISA_EXTENSIONS if has_vector else VCU118_ISA_EXTENSIONS
         )
-        isa_string = VCU118_VECTOR_ISA_STRING if has_vector else VCU118_ISA_STRING
     if has_vector and vlen != 256:
         isa_extensions = vector_length_extensions(isa_extensions, vlen)
     if zvdot4a8i:
         at = isa_extensions.index("zve32f")
         isa_extensions = (*isa_extensions[:at], "zvdot4a8i", *isa_extensions[at:])
-    if vlen != 256 or zvdot4a8i:
-        isa_string = "rv64imafdcv_" + "_".join(isa_extensions[7:])
+    isa_extensions = Bf16Profile.from_env(os.environ, has_vector).device_tree(
+        isa_extensions
+    )
+    base = 7 if has_vector else 6
+    isa_string = (
+        "rv64" + "".join(isa_extensions[:base]) + "_" + "_".join(isa_extensions[base:])
+    )
     ext_list = ",\n\t\t\t\t".join(
         ", ".join(f'"{e}"' for e in isa_extensions[i : i + 6])
         for i in range(0, len(isa_extensions), 6)
@@ -908,6 +912,13 @@ def validate_platform_dtb(
             if tokens is not None and ("zvdot4a8i" in tokens) != zvdot4a8i:
                 flag = "--zvdot4a8i" if zvdot4a8i else "--no-zvdot4a8i"
                 raise ValueError(f"{source}: DTB {name} does not match {flag}")
+    profile = Bf16Profile.from_env(os.environ, vector)
+    if isa.intersection(BF16_EXTENSIONS) != set(profile.published):
+        raise ValueError(
+            f"{source}: DTB BF16 extensions disagree with the qualified build"
+        )
+    if not profile.half and "zvfh" in isa:
+        raise ValueError(f"{source}: DTB advertises disabled Zvfh")
     nodes = fdt_nodes(dtb)
     compatibles = nodes[("",)].get("compatible", b"").split(b"\0")
     targets = {name for name in (b"frost,x3", b"frost,vcu118") if name in compatibles}

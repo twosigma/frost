@@ -3074,8 +3074,9 @@
       "note": "Not claimed by this target.",
       "enable": {
         "parameters": {},
-        "condition": "No enabling configuration; not implemented.",
+        "condition": "FROST_ZFBFMIN=1 (disabled in this target).",
         "sources": [
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv",
           "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
         ]
       },
@@ -3088,11 +3089,11 @@
         "value": false
       },
       "tests": {
-        "existing": [],
+        "existing": ["sw/apps/vec_bf16_test/main.c"],
         "routes": [
           "T2"
         ],
-        "gap": "No executable support tests while unimplemented or excluded."
+        "gap": "Optional build only. Qualification and target enablement pending."
       }
     },
     {
@@ -3106,8 +3107,9 @@
       "note": "Not claimed by this target.",
       "enable": {
         "parameters": {},
-        "condition": "No enabling configuration; not implemented.",
+        "condition": "VECTOR=1 and FROST_VECTOR_ZVFBFMIN=1 (disabled in this target).",
         "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv",
           "hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv"
         ]
       },
@@ -3120,11 +3122,11 @@
         "value": false
       },
       "tests": {
-        "existing": [],
+        "existing": ["sw/apps/vec_bf16_test/main.c"],
         "routes": [
           "T3"
         ],
-        "gap": "No executable support tests while unimplemented or excluded."
+        "gap": "Optional build only. Qualification and target enablement pending."
       }
     },
     {
@@ -3138,8 +3140,9 @@
       "note": "Not claimed by this target.",
       "enable": {
         "parameters": {},
-        "condition": "No enabling configuration; not implemented.",
+        "condition": "Both BF16 minima and FROST_VECTOR_ZVFBFWMA=1 (disabled in this target).",
         "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv",
           "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
         ]
       },
@@ -3152,11 +3155,11 @@
         "value": false
       },
       "tests": {
-        "existing": [],
+        "existing": ["sw/apps/vec_bf16_test/main.c"],
         "routes": [
           "T3"
         ],
-        "gap": "No executable support tests while unimplemented or excluded."
+        "gap": "Optional build only. Qualification and target enablement pending."
       }
     },
     {

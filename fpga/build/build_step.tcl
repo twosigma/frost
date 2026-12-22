@@ -587,6 +587,21 @@ if {$step eq "synth"} {
             lappend current_verilog_defines $define_name
         }
     }
+    # Apply the same package options to every compilation unit.
+    foreach name {FROST_ZFBFMIN FROST_VECTOR_ZVFBFMIN FROST_VECTOR_ZVFBFWMA
+                  FROST_VECTOR_BF16_ROLLING FROST_VECTOR_ZVFH} {
+        if {![info exists ::env($name)]} {continue}
+        set value $::env($name)
+        if {$value ni {0 1}} {error "$name must be 0 or 1"}
+        foreach old $current_verilog_defines {
+            if {[lindex [split $old =] 0] eq $name && $old ne "$name=$value"} {
+                error "Conflicting definition of $name"
+            }
+        }
+        if {[lsearch -exact $current_verilog_defines "$name=$value"] < 0} {
+            lappend current_verilog_defines "$name=$value"
+        }
+    }
     if {$board_has_ddr} {
         set ddr_capacity_log2 [getenv_default FROST_DDR_CAPACITY_LOG2_BYTES ""]
         if {![string is integer -strict $ddr_capacity_log2] ||

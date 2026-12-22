@@ -782,6 +782,30 @@ def test_packer_dot4_flags_with_supplied_dtb(
         pack("mixed", "--dtb", str(tmp_path / "frost.dtb"), "--zvdot4a8i")
 
 
+@pytest.mark.parametrize("rolling", ["0", "1"])
+def test_bf16_device_tree(monkeypatch: pytest.MonkeyPatch, rolling: str) -> None:
+    """Both ISA properties keep only released features when Zvfh is disabled."""
+    for name in ("FROST_ZFBFMIN", "FROST_VECTOR_ZVFBFMIN", "FROST_VECTOR_ZVFBFWMA"):
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", rolling)
+    monkeypatch.setenv("FROST_VECTOR_ZVFH", "0")
+    packer = _load_module(SBI_PACKER)
+    dts = packer.gen_dts(
+        clk_hz=162_500_000,
+        initrd_range=None,
+        bootargs="",
+        model="test",
+        board="vcu118",
+        vector=True,
+    )
+    isa = re.search(r'riscv,isa = "([^"]+)"', dts)
+    extensions = re.search(r"riscv,isa-extensions = ([^;]+);", dts)
+    assert isa is not None and extensions is not None
+    for tokens in (isa[1].split("_"), re.findall(r'"([^"]+)"', extensions[1])):
+        assert {"zfhmin", "zvfhmin"}.issubset(tokens)
+        assert {"zvfh", "zfbfmin", "zvfbfmin", "zvfbfwma"}.isdisjoint(tokens)
+
+
 @pytest.mark.parametrize("vlen", [128, 256, 512])
 def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
     """--vlen bounds the Zvl*b names of a VCU118 vector tree; the rest of the list stays."""

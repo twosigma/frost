@@ -78,6 +78,12 @@ try:
 finally:
     sys.path.pop(0)
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from fpga.common.bf16 import Profile as Bf16Profile
+finally:
+    sys.path.pop(0)
+
 SW_APPS_DIR = Path(__file__).resolve().parent.parent / "sw" / "apps"
 # Simulation-only TestRIG harness and its recorder unit bench.
 RVFI_DII_HARNESS = (
@@ -386,6 +392,36 @@ SOC_AXIL_ASYNC_CASES = (
     "debug_store_aw_before_w_no_reset",
     "debug_store_aw_before_w_core_reset_async",
 )
+
+# Explicit builds keep the base regression configurations unchanged.
+_BF16_ROWS = {
+    "": Bf16Profile("111"),
+    "_rolling": Bf16Profile("111", rolling=True),
+    "_off": Bf16Profile(),
+    "_absent": Bf16Profile(),
+    "_scalar": Bf16Profile("100"),
+    "_convert": Bf16Profile("010"),
+    "_minima": Bf16Profile("110"),
+    "_nohalf": Bf16Profile("111", half=False),
+    "_convert_nohalf": Bf16Profile("010", half=False),
+    "_default_half": Bf16Profile("111"),
+    "_convert_default_half": Bf16Profile("010"),
+    "_novector": Bf16Profile("100", vector=False),
+    "_disabled_novector": Bf16Profile(vector=False),
+}
+_BF16_ARGS = tuple(f"-D{x}" for x in Bf16Profile("111").defines)
+
+
+def _bf16_defines(suffix: str, profile: Bf16Profile) -> tuple[str, ...]:
+    """Omit the same switches from RTL and firmware for default-value probes."""
+    if suffix == "_absent":
+        return ()
+    return tuple(
+        f"-D{x}"
+        for x in profile.defines
+        if not (suffix.endswith("_default_half") and x.startswith("FROST_VECTOR_ZVFH="))
+    )
+
 
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
@@ -2070,6 +2106,34 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
         include_in_pytest=False,
     ),
+    **{
+        f"vec_bf16_test{suffix}_v256": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_bf16_test",
+            nic_mac_clocks=False,
+            description=f"Raw BF16 words, precise traps, boxes and complete register images ({profile.row})",
+            verilator_extra_args=(
+                f"-GVECTOR={int(profile.vector)}",
+                "-GVLEN=256",
+                *_bf16_defines(suffix, profile),
+            ),
+            extra_env=(
+                (
+                    "EXTRA_CFLAGS",
+                    " ".join(
+                        [
+                            f"-DBF_VECTOR={int(profile.vector)}",
+                            *_bf16_defines(suffix, profile),
+                        ]
+                    ),
+                ),
+                ("COCOTB_MAX_CYCLES", "5000000"),
+            ),
+            include_in_pytest=False,
+        )
+        for suffix, profile in _BF16_ROWS.items()
+    },
     **{
         f"vec_dot4{suffix}_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
@@ -5294,6 +5358,66 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert",),
         description="Two FP owners, qualified forwarding, final-write reuse and ordered flags",
     ),
+    "bf16_convert_equiv": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_bf16_lane",
+        hdl_toplevel_module="bf16_convert",
+        description="Exhaustive BF16 widen and sampled FP32 narrowing against integers and SoftFloat",
+        verilator_extra_args=("--assert", *_BF16_ARGS),
+        include_in_pytest=False,
+    ),
+    "bf16_scalar_equiv": CocotbRunConfig(
+        python_test_module="cocotb_tests.ex_stage.test_fp_engine",
+        hdl_toplevel_module="fp_engine_equiv_harness",
+        description="Zfbfmin scalar NaN boxes, rounding, kill, reset and replay",
+        verilator_extra_args=("--assert", "-DFROST_ZFBFMIN=1"),
+        extra_env=(("FROST_TEST_BF16", "1"),),
+        include_in_pytest=False,
+    ),
+    "vec_bf16_mac": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_bf16_lane",
+        hdl_toplevel_module="vec_fp_lane",
+        description="Expanded BF16 FMADD.S, sNaN, fused rounding and legacy widening reentry",
+        verilator_extra_args=("--assert", *_BF16_ARGS),
+        include_in_pytest=False,
+    ),
+    "vec_bf16_widths": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_operand_widths",
+        hdl_toplevel_module="vec_arith_legality",
+        description="BF16 geometry, full SEW and restart bounds against independent intervals",
+        verilator_extra_args=("--assert", "-GVLEN=256", *_BF16_ARGS),
+        extra_env=(("FROST_TEST_BF16", "1"),),
+        include_in_pytest=False,
+    ),
+    "vec_bf16_vmu_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_fp_vmu",
+        hdl_toplevel_module="vec_unit",
+        description="BF16 short-vl source reservation and disjoint memory traffic",
+        verilator_extra_args=("--assert", "-GVLEN=256", *_BF16_ARGS),
+        extra_env=(("FROST_TEST_BF16", "1"),),
+        include_in_pytest=False,
+    ),
+    **{
+        f"vec_bf16_stream{suffix}_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_bf16_stream",
+            hdl_toplevel_module="vec_fp_exec",
+            description=f"BF16 real lanes, two contexts, alias preservation and cycle checks at VLEN {vlen}",
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                f"-GVRF_REG_DATA={reg}",
+                *(f"-D{x}" for x in Bf16Profile("111", rolling=bool(rolling)).defines),
+            ),
+            extra_env=(("FROST_VECTOR_BF16_ROLLING", str(rolling)),),
+            include_in_pytest=False,
+        )
+        for suffix, vlen, reg, rolling in (
+            ("", 256, 1, 0),
+            ("_rolling", 256, 1, 1),
+            ("_unreg", 256, 0, 1),
+            ("", 128, 1, 1),
+            ("", 512, 1, 1),
+        )
+    },
     "vec_fp_lane": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fp_lane",
         hdl_toplevel_module="vec_fp_lane",
@@ -10567,6 +10691,37 @@ for _name, _size in (
             ("FROST_FULL_VISIBILITY", "1"),
             ("COCOTB_TEST_FILTER", f"{_name}$"),
         ),
+    )
+
+# Keep the original profile and its test IDs intact. Repeat the same
+# acceptance, memory ordering and retirement checks with BF16 enabled.
+for _legacy in (
+    "vec_fp_lane",
+    "vec_fd_fma",
+    "vec_fp_exec_v256",
+    "vec_fp_exec_reg_v256",
+    "vec_fp_overlap_v256",
+    "vec_fp_overlap_reg_v256",
+    "vec_fp_contexts",
+    "vec_fp_vmu_v256",
+    "vec_engine_split_v256",
+    "vec_unit_memorder_v256",
+    "vec_vrf",
+    "vec_vrf_read_arbiter",
+    "vec_fp_test_v256",
+    "vec_csr_order_test_v256",
+    "vec_alloc_fault_test_v256",
+    "vec_vstart_reload_test_v256",
+    "vec_vstart_irq_test_v256",
+    "vec_dot_fp_v256",
+    "vec_perf_bench_shapes_v256",
+):
+    _base_config = TEST_REGISTRY[_legacy]
+    TEST_REGISTRY[f"bf16_legacy_{_legacy}"] = replace(
+        _base_config,
+        verilator_extra_args=(*_base_config.verilator_extra_args, *_BF16_ARGS),
+        description=f"{_base_config.description} with all BF16 instructions enabled",
+        include_in_pytest=False,
     )
 
 # Exercise both supported instruction-cache geometries without instruction injection.

@@ -41,18 +41,18 @@ prove_mode: smtbmc boolector
 cover_mode: smtbmc boolector
 
 [script]
-rolling_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
-rolling_witness: read_slang --single-unit --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
-rolling_shape0: read_slang --single-unit -GSHAPE=0 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
-rolling_shape1: read_slang --single-unit -GSHAPE=1 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
-rolling_shape2: read_slang --single-unit -GSHAPE=2 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
-rolling_shape3: read_slang --single-unit -GSHAPE=3 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
-original_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
-original_witness: read_slang --single-unit --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
-original_shape0: read_slang --single-unit -GSHAPE=0 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
-original_shape1: read_slang --single-unit -GSHAPE=1 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
-original_shape2: read_slang --single-unit -GSHAPE=2 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
-original_shape3: read_slang --single-unit -GSHAPE=3 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_witness: read_slang --single-unit --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_shape0: read_slang --single-unit -GSHAPE=0 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_shape1: read_slang --single-unit -GSHAPE=1 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_shape2: read_slang --single-unit -GSHAPE=2 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_shape3: read_slang --single-unit -GSHAPE=3 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_witness: read_slang --single-unit --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_shape0: read_slang --single-unit -GSHAPE=0 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_shape1: read_slang --single-unit -GSHAPE=1 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_shape2: read_slang --single-unit -GSHAPE=2 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+original_shape3: read_slang --single-unit -GSHAPE=3 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
 bmc_mode: hierarchy -top vec_fp_roll_walk_formal
 prove_mode: hierarchy -top vec_fp_roll_formal
 cover_mode: hierarchy -top vec_fp_roll_formal
@@ -87,6 +87,7 @@ cover_mode: memory_map -keepdc
 cover_mode: opt -fast -keepdc
 
 [files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv

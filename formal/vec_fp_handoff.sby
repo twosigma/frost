@@ -24,10 +24,10 @@ prove_mode: smtbmc boolector
 cover_mode: smtbmc boolector
 
 [script]
-rolling_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_handoff_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_handoff_formal.sv
-rolling_trace: read_slang --single-unit --top vec_fp_handoff_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_handoff_formal.sv
-original_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_handoff_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_handoff_formal.sv
-original_trace: read_slang --single-unit --top vec_fp_handoff_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_handoff_formal.sv
+rolling_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_handoff_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_handoff_formal.sv
+rolling_trace: read_slang --single-unit --top vec_fp_handoff_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_handoff_formal.sv
+original_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_handoff_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_handoff_formal.sv
+original_trace: read_slang --single-unit --top vec_fp_handoff_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_handoff_formal.sv
 hierarchy -top vec_fp_handoff_formal
 script free_undefined.ys
 prep -top vec_fp_handoff_formal -flatten
@@ -48,6 +48,7 @@ bmc_mode: memory_map -keepdc
 bmc_mode: opt -fast -keepdc
 
 [files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv

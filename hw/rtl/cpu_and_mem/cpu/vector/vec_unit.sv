@@ -260,7 +260,8 @@ module vec_unit #(
     is_scalar_key = is_opve && (f6 == 6'h29);
     is_widen = (is_mv && (f6 >= 6'h30)) || (is_iv && (f6 == 6'h35)) ||
         (is_fp && ((f6 >= 6'h30) || (f6 == 6'h12 && vs1[4:3] == 2'd1)));
-    is_awide = (is_iv && (f6 >= 6'h2c) && (f6 <= 6'h2f)) ||
+    // Selector 29 also reserves the full FP32 group at short vl.
+    is_awide = riscv_pkg::vector_bf16_narrow(insn) || (is_iv && (f6 >= 6'h2c) && (f6 <= 6'h2f)) ||
         (is_mv && (f6 >= 6'h34) && (f6 <= 6'h37)) ||
         (is_fp && ((f6 == 6'h34) || (f6 == 6'h36) || (f6 == 6'h12 && vs1[4:3] == 2'd2)));
     is_ei16 = !is_opve && (f3 == 3'd0) && (f6 == 6'h0e);

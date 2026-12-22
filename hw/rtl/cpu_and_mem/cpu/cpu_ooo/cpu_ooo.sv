@@ -7135,6 +7135,11 @@ module cpu_ooo #(
   // Vector unit (VECTOR): the vtype tracker for dispatch and the unit that
   // takes vector arithmetic at retirement
   // ===========================================================================
+  // F, D and Zfhmin are built in. Reject inconsistent product settings
+  // here so standalone decoder fixtures can still exercise disabled words.
+  if (!riscv_pkg::Bf16ConfigValid || (riscv_pkg::VectorZvfbfmin && !VECTOR)) begin : gen_bad_bf16
+    $fatal(1, "Invalid BF16 switches or missing vector, conversion or MAC prerequisites");
+  end
   if (VECTOR) begin : gen_vector_unit
     if (DECODED_QUEUE_DEPTH == 0) begin : gen_vector_needs_queue
       initial $fatal(1, "cpu_ooo: VECTOR needs the decoded queue (DECODED_QUEUE_DEPTH > 0)");
@@ -7438,7 +7443,8 @@ module cpu_ooo #(
           p_vec_arith_legality_registered :
           assert (vec_arith_illegal == riscv_pkg::vector_arith_illegal(
               vec_vtype_spec, 32'(from_id_to_ex.instruction), VLEN, 0,
-              riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0
+              (riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ||
+               riscv_pkg::vector_bf16(32'(from_id_to_ex.instruction))) ? vec_start_spec : 16'd0
           ));
         end
       end
@@ -7491,7 +7497,8 @@ module cpu_ooo #(
         {5'd12,3'b010,5'd8,7'h57};
     wire fv80_arith = riscv_pkg::vector_arith_illegal(
         vec_vtype_spec,32'(from_id_to_ex.instruction),VLEN,0,
-        riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0);
+        (riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ||
+               riscv_pkg::vector_bf16(32'(from_id_to_ex.instruction))) ? vec_start_spec : 16'd0);
     wire fv80_bad = (fv80_cls[0] && vec_vtype_spec[8]) ||
         (fv80_cls[1] && fv80_arith) || (fv80_cls[2] && vec_vstart_nonzero);
     wire fv80_head = decoded_queue_valid && (vec_alloc_is_varith || vec_alloc_is_vtox);

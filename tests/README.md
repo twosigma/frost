@@ -7855,3 +7855,50 @@ The manual coverage matrix gives translation reuse its own vector-program
 part. Its 1,250-second program estimate retains the same allowance as before
 the split, while the state/restart part stays below the 216-minute split
 threshold with room for changes to the other programs.
+
+### Optional BF16 checks
+
+Run `./scripts/frost.py cocotb vec_bf16_test_v256` for raw instruction
+and trap probes. Insert `_absent`, `_off`, `_scalar`, `_convert`, `_minima`,
+`_nohalf`, `_convert_nohalf`, `_default_half`, `_convert_default_half`,
+`_novector`, `_disabled_novector` or `_rolling` before `_v256` to select
+another profile. The two default half cases omit the Zvfh switch from
+both RTL and firmware. Prefix a listed legacy vector
+case in the BF16 registry loop with `bf16_legacy_` to repeat it with all
+three BF16 extensions enabled. These profiles are local.
+
+Use the same wrapper for `bf16_scalar_equiv`, `bf16_convert_equiv`,
+`vec_bf16_mac`, `vec_bf16_widths`, `vec_bf16_vmu_v256` and
+`vec_bf16_stream_v256`. The last test has ordinary VLEN 128 and 512
+controls, plus `vec_bf16_stream_rolling_v256` and
+`vec_bf16_stream_unreg_v256`. Set `FROST_BF16_EXHAUSTIVE=1` for the long
+stream sweep. Conversion tests exhaust widening and sample narrowing.
+The executor checks writes and untouched bytes against an integer model.
+The VMU test checks both serialization of a whole-register load and a
+read reservation blocking an ordinary load to v23 while a narrowing
+conversion at vl=1 still owns the full v16 through v23 group.
+
+```sh
+./scripts/frost.py run python3 -m pytest -q tests/test_bf16.py
+./scripts/frost.py run python3 tests/bf16_references.py /workspace/tests/sim_build/bf16-references --image "$(docker image inspect frost --format '{{.Id}}')"
+```
+
+The second command writes per-probe inputs, model logs, signatures and
+counts. Save these before another clean. Spike checks start zero. Its probe
+loads at the start of RAM and only payload x5 writes contribute to the
+signature. Sail receives the probe separately from its setup and uses the
+arithmetic restart override only for these traces. Reports
+separate unsupported comparisons, unexpected differences, a possible
+Sail m8 assertion, Sail inactive scalar NV and Spike source-width
+disagreements. Audit the counts before using results. Only ISA comparisons
+permit whole-element ones for eligible inactive or tail data, including
+legal mixed-width overlap. Empty bodies and prestart elements always
+preserve the original data.
+
+After the clean runs, `python3 tests/bf16_mutations.py /tmp/bf16-mutation-logs`
+checks 17 individual RTL faults in a disposable local clone of the current
+commit. The clone copies objects so the temporary directory can be on a
+different filesystem. It invokes `scripts/frost.py` for every cocotb and formal case.
+Use `--case stall` to isolate the rolling swap during a stopped beat.
+The script requires an unmodified baseline for each selected command and
+keeps build failures and inconclusive results separate from detections.

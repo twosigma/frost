@@ -24,10 +24,10 @@ prove_mode: smtbmc boolector
 cover_mode: smtbmc boolector
 
 [script]
-rolling_any: read_slang --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
-bmc: read_slang --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
-original_any: read_slang --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
-original_bmc: read_slang --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
+rolling_any: read_slang --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
+bmc: read_slang --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
+original_any: read_slang --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
+original_bmc: read_slang --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
 hierarchy -top vec_fp_cut_formal
 script free_undefined.ys
 prep -top vec_fp_cut_formal -flatten
@@ -36,6 +36,7 @@ original: select -assert-count 23 t:$check r:FLAVOR=assert %i
 select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 [files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv

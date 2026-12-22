@@ -775,6 +775,7 @@ module dispatch #(
   end else begin : gen_local_restart
     assign restart_forbidden = ((slot1_is_varith && !(VECTOR && ((op == riscv_pkg::VARITH_C) ||
               riscv_pkg::vector_dot4(i_from_id_to_ex.insn_bits) ||
+              riscv_pkg::vector_bf16(i_from_id_to_ex.insn_bits) ||
               ((i_from_id_to_ex.insn_bits[31:27] == 5'b00110) &&
                (i_from_id_to_ex.insn_bits[13:12] == 2'b10)))) &&
             !(i_from_id_to_ex.insn_bits[14:12] == 3'b011 &&
@@ -1034,13 +1035,14 @@ module dispatch #(
                                               f_vl, f_start));
     end
   end
-  // Whole moves, packed dots and carry-less multiply have
+  // Whole moves, packed dots, BF16 and carry-less multiply have
   // element restart. Crypto groups check alignment at the head. Scalar
   // extraction (vmv.x.s, vfmv.f.s) ignores vstart. Population/first-set require zero.
   always_comb begin
     f_vstart_forbidden = 1'b0;
     if (slot1_is_varith && op != riscv_pkg::VARITH_C) begin
-      f_vstart_forbidden = !riscv_pkg::vector_dot4(i_from_id_to_ex.insn_bits);
+      f_vstart_forbidden = !riscv_pkg::vector_dot4(i_from_id_to_ex.insn_bits) &&
+          !riscv_pkg::vector_bf16(i_from_id_to_ex.insn_bits);
       case ({
         i_from_id_to_ex.insn_bits[31:26], i_from_id_to_ex.insn_bits[14:12]
       })
@@ -1657,7 +1659,7 @@ module dispatch #(
     // Vector arithmetic uses its registered legality (VECTOR) or its queued
     // LMUL class, and vill; VTOX uses vill, and VTOF (vfmv.f.s) the
     // arithmetic legality. Arithmetic other than whole-register moves,
-    // packed dots, carry-less multiply and element groups requires zero vstart.
+    // packed dots, BF16, carry-less multiply and element groups requires zero vstart.
     // The same restriction applies to vcpop.m and vfirst.m.
     if (QUEUED_RESTART_CHECK) begin
       o_rob_alloc_req.vec_illegal =

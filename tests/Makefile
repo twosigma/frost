@@ -159,6 +159,7 @@ else ifeq ($(TOPLEVEL),fp_engine_equiv_harness)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv \
         $(ROOT)/hw/sim/fp_equiv_stimulus_pkg.sv \
