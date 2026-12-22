@@ -91,6 +91,35 @@ The [vector profile checks](../tests/README.md#vector-profile-checks) build
 `vec_crypto_irq_test` with `ARCH_VLEN` set to 256 or 128. The cocotb bench
 checks the BRAM length and crypto signature in addition to the UART result.
 
+### Packed 4-bit kernels
+
+`vec_dot4_q4_bench` has two kernels that multiply a packed 4-bit matrix by
+8-bit activations at VLEN 256. Both read the layout described in
+[`q4_kernels.h`](apps/vec_dot4_q4_bench/q4_kernels.h) and return the same FP32
+words and FP flags. `dot4_32` finishes the dots of 32 columns before their FP
+work. `dot4_split` does that FP work between the dots of the next 32 columns.
+In FROST RTL simulation of the two timed matrices, from cached DDR, it is the
+faster kernel on a core built with `FROST_DOT_FP_PAIR=1`, which runs an FP
+instruction beside a dot, and the slower one on a core built without it.
+
+No CSR reports this hardware option. By default the program times both kernels
+on a small matrix at startup and uses the faster one. Set `FROST_Q4_KERNEL`
+when building to choose differently:
+
+| `FROST_Q4_KERNEL` | Kernel timed |
+|-------------------|--------------|
+| `auto` (default) | The faster one at startup |
+| `dot4_32` or `dot4_split` | The named kernel |
+| `both` | Both, with a check that `auto` picks the faster one |
+
+Every setting first compares both kernels with a scalar reference. The matrices
+are in cached DDR with either `MEM_CONFIG`. To compare the kernels in simulation
+on a core that has the option:
+
+```bash
+FROST_DOT_FP_PAIR=1 FROST_Q4_KERNEL=both ./scripts/frost.py cocotb vec_dot4_q4_bench_v256
+```
+
 ### Memory configuration
 
 The cached-DDR atomic self-test checks sign-extended word load reservations
@@ -498,6 +527,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_perf_bench/` | [Vector/scalar performance suite](apps/vec_perf_bench/README.md): memory and strings, integer and FP dots, reductions, axpy, GEMV/GEMM, small-model inference and crypto, plus the original engine instruction probes, at VLEN 128/256/512 in cached DDR |
 | `vec_perf_bench_shapes/` | FP32 GEMM and softmax methods checked against scalar reference results and compared by cycle count at VLEN 128, 256 and 512. |
 | `vec_stream_bench/` | Streaming vector memory benchmark in cached DDR: 256- and 4096-byte copies at `m1` (one register, and two registers per iteration), `m4` and `m8`, and 64- and 1024-element i32 add strips (two loads, an add and a store per strip), each timed after a warming run against a scalar loop. The interval has no completion fence; every destination byte is checked after the final counter read |
+| `vec_dot4_q4_bench/` | Two matrix-vector kernels for a packed 4-bit matrix at VLEN 256, compared with a scalar reference (every FP32 word, the FP flags and the vector CSRs, for one to four blocks of 32 columns in all five rounding modes) and timed on two matrices. [`FROST_Q4_KERNEL`](#packed-4-bit-kernels) selects the kernel to time |
 | `fs_off_test/` | F/D, Zfhmin and Zfa instructions with `mstatus.FS` Off: illegal-instruction ahead of access and misaligned faults, no device read by a trapping FP load, and `mstatus.FS` writes, through `mstatus` or `sstatus`, that apply from the next instruction; FP dirty state, halfword store forwarding, Zcd denials and FS-enabled FADD.H, FCLASS.H and FCVTMOD rounding controls |
 | `full_line_test/` | Full-line cached-DDR stores without fill and overlapping store-queue writes: gapped, unaligned and partial memset and copy streams, stores squashed inside a gathered line by a mispredicted branch or a faulting load, ordering after overlapped stores (store-to-load forwarding, `fence`, `fence.i`, `cbo.clean`/`flush`/`inval`/`zero`, LR/SC), and DMA reads and writes racing the no-fill window |
 | `hello_world/` | Prints a numbered greeting and the cycle-count delta once a second by default. The opt-in periodic simulation uses a shorter period. This is the initial BRAM program (VCU118 boots `bootrom`) |

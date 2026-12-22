@@ -4624,6 +4624,14 @@ outside the range that vector configuration can produce. The
 `vec_unit_memorder_v*` tests include dependent dot accumulations and a
 flush while committed work drains.
 
+`vec_dot4_q4_bench_v256` is CLI-only. It runs the two
+[packed 4-bit kernels](../sw/README.md#packed-4-bit-kernels) from cached DDR,
+compares them with a scalar reference and prints their cycle counts. No fixed
+cycle count is required. With `FROST_Q4_KERNEL=both` it does compare the two:
+it fails if the kernel that `auto` selects takes more than 17/16 of the other's
+cycles on either timed matrix. `FROST_DOT_FP_PAIR` selects the hardware build
+and `FROST_Q4_KERNEL` the kernel to time.
+
 The `vec_integer_test_v128`, `vec_integer_test_v256` and
 `vec_integer_test_v512` entries exercise 149 integer, fixed-point, mask and
 permutation instruction forms without vector memory, reading register images

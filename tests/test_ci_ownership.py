@@ -198,6 +198,9 @@ LOCAL_GROUPS = {
         "vec_dot4_v128",
         "vec_dot4_v512",
     ],
+    "Packed 4-bit kernel timing compares builds with and without dot and FP pairing": [
+        "vec_dot4_q4_bench_v256",
+    ],
     "Vector bring-up, performance and unsplit crypto cases": [
         "vec_crypto_exec_test_v512",
         "vec_crypto_irq_gate_v256",

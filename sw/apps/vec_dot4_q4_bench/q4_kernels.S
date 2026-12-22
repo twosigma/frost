@@ -1,0 +1,334 @@
+//    Copyright 2026 Two Sigma Open Source, LLC
+//
+//    Licensed under the Apache License, Version 2.0 (the "License");
+//    you may not use this file except in compliance with the License.
+//    You may obtain a copy of the License at
+//
+//        http://www.apache.org/licenses/LICENSE-2.0
+//
+//    Unless required by applicable law or agreed to in writing, software
+//    distributed under the License is distributed on an "AS IS" BASIS,
+//    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//    See the License for the specific language governing permissions and
+//    limitations under the License.
+
+// Two matrix-vector kernels for a packed 4-bit matrix at VLEN 256. The data
+// layout and the prototype are in q4_kernels.h. Both kernels return the same
+// FP32 words and raise the same FP flags. They order the work differently:
+//
+//   dot4_32     loads 256 bytes at a time (LMUL 8) and finishes the eight dots
+//               of a block before it converts and adds that block's sums.
+//   dot4_split  loads 128 bytes at a time (LMUL 4) and keeps the sums of two
+//               blocks, in v0 and v4. It converts and adds one block between
+//               the dots of the next one. The forms it uses are those that
+//               FROST_DOT_FP_PAIR=1 runs side by side.
+//
+// Packed dots are Zvdot4a8i draft 0.7. The .insn form lets an assembler that
+// does not know the extension build them; xN names vector register N.
+
+    .text
+
+// vdot4a.vx vd, vs2, rs1: signed weights
+    .macro dot d, w, q
+    .insn r 0x57, 6, 0x59, x\d, \q, x\w
+    .endm
+
+// vdot4aus.vx vd, vs2, rs1: unsigned weights
+    .macro us d, w, q
+    .insn r 0x57, 6, 0x5d, x\d, \q, x\w
+    .endm
+
+// Read activations 4k to 4k+3 of the block at a5. A block is 34 bytes long, so
+// the word can start at an odd halfword: read two halfwords. Clobbers s0.
+    .macro coef reg, k
+    lhu     \reg, 2+4*\k(a5)
+    lhu     s0, 4+4*\k(a5)
+    slli    s0, s0, 16
+    or      \reg, \reg, s0
+    .endm
+
+// out = -8 * (sum of the 16 signed bytes in x0 to x3). Each row stores the
+// first 16 weights of a block with 8 added, and starting the integer sums at
+// this value removes the excess. Add 128 to each byte, sum adjacent pairs in
+// 16-bit lanes, sum the lanes with a multiply and subtract 16 * 128. No lane
+// carries into the next one. Expects s1 to s3 from bias_masks. Clobbers t4,
+// tmp, s0 and s4.
+    .macro bias out, tmp, x0, x1, x2, x3
+    slli    t4, \x1, 32
+    or      t4, t4, \x0
+    xor     t4, t4, s1
+    slli    \tmp, \x3, 32
+    or      \tmp, \tmp, \x2
+    xor     \tmp, \tmp, s1
+    srli    s0, t4, 8
+    srli    s4, \tmp, 8
+    and     t4, t4, s2
+    and     \tmp, \tmp, s2
+    and     s0, s0, s2
+    and     s4, s4, s2
+    add     t4, t4, \tmp
+    add     s0, s0, s4
+    add     t4, t4, s0
+    mul     \out, t4, s3
+    srli    \out, \out, 48
+    addi    \out, \out, -2048
+    neg     \out, \out
+    slli    \out, \out, 3
+    .endm
+
+    .macro bias_masks
+    li      s1, 0x8080808080808080
+    li      s2, 0x00ff00ff00ff00ff
+    li      s3, 0x0001000100010001
+    .endm
+
+// Load the next 256 bytes of weights. Leaves e32, m8 configured.
+    .macro fetch reg
+    vsetvli s0, zero, e32, m8, ta, ma
+    vle32.v \reg, (a3)
+    addi    a3, a3, 256
+    .endm
+
+// void dot4_32(int n, float *s, size_t bs, const void *vx, const void *vy,
+//              int nr, int nc)
+//
+// a0 blocks per tile, a1 output, a2 weight bytes per tile, a3 weights,
+// a4 activations, a5 current block, a6 rows left, a7 blocks left, t6 scales.
+// v0 integer sums, v4 FP32 results, v8 and v16 weights, v24 low nibbles, then
+// scales and their products.
+    .p2align 4
+    .globl  dot4_32
+    .type   dot4_32, @function
+dot4_32:
+    addi    sp, sp, -48
+    sd      s0, 0(sp)
+    sd      s1, 8(sp)
+    sd      s2, 16(sp)
+    sd      s3, 24(sp)
+    sd      s4, 32(sp)
+    srli    a0, a0, 5
+    slli    a2, a0, 9
+    bias_masks
+.Ltile:
+    mv      a5, a4
+    mv      a7, a0
+    add     t6, a3, a2
+    fetch   v8
+    fetch   v16
+    vsetvli s0, zero, e32, m4, ta, ma
+    vmv.v.i v4, 0
+.Lblock:
+    flh     fa0, 0(a5)
+    coef    t0, 0
+    coef    t1, 1
+    coef    t2, 2
+    coef    t3, 3
+    bias    t4, t5, t0, t1, t2, t3
+    vmv.v.x v0, t4
+    coef    t4, 4
+    coef    t5, 5
+    vsetvli s0, zero, e8, m8, ta, ma
+    vand.vi v24, v8, 15
+    vsra.vi v8, v8, 4
+    vsetvli s0, zero, e32, m4, ta, ma
+    dot     0, 8, t4
+    dot     0, 12, t5
+    us      0, 24, t0
+    addi    a7, a7, -1
+    beqz    a7, 1f
+    fetch   v8
+    vsetvli s0, zero, e32, m4, ta, ma
+1:  us      0, 28, t1
+    coef    t4, 6
+    coef    t5, 7
+    vsetvli s0, zero, e8, m8, ta, ma
+    vand.vi v24, v16, 15
+    vsra.vi v16, v16, 4
+    vsetvli s0, zero, e32, m4, ta, ma
+    us      0, 24, t2
+    us      0, 28, t3
+    vsetvli zero, zero, e16, m2, ta, ma
+    vle16.v v24, (t6)
+    vsetvli zero, zero, e32, m4, ta, ma
+    dot     0, 16, t4
+    dot     0, 20, t5
+    addi    t6, t6, 64
+    addi    a5, a5, 34
+    // Each FP32 result adds its blocks in order. The FP instructions work on
+    // disjoint registers, so they can overlap.
+    vsetvli s0, zero, e16, m1, ta, ma
+    vfwmul.vf v28, v24, fa0
+    beqz    a7, 2f
+    fetch   v16
+    vsetvli s0, zero, e16, m1, ta, ma
+2:  vfwmul.vf v30, v25, fa0
+    vsetvli zero, zero, e32, m2, ta, ma
+    vfcvt.f.x.v v0, v0
+    vfcvt.f.x.v v2, v2
+    vsetvli s0, zero, e32, m1, ta, ma
+    vfmacc.vv v4, v0, v28
+    vfmacc.vv v5, v1, v29
+    vfmacc.vv v6, v2, v30
+    vfmacc.vv v7, v3, v31
+    vsetvli s0, zero, e32, m4, ta, ma
+    bnez    a7, .Lblock
+    vse32.v v4, (a1)
+    mv      a3, t6
+    addi    a6, a6, -32
+    addi    a1, a1, 128
+    bnez    a6, .Ltile
+    ld      s0, 0(sp)
+    ld      s1, 8(sp)
+    ld      s2, 16(sp)
+    ld      s3, 24(sp)
+    ld      s4, 32(sp)
+    addi    sp, sp, 48
+    ret
+    .size   dot4_32, . - dot4_32
+
+// Load the next 128-byte panel. Expects e32, m4.
+    .macro panel_load w
+    vle32.v v\w, (a3)
+    addi    a3, a3, 128
+    .endm
+
+// Split the panel in \w: low nibbles to v16, signed high nibbles in place.
+// Add the high-nibble dot with \x to the sums in \cur.
+    .macro high cur, w, x
+    vsetvli s0, zero, e8, m4, ta, ma
+    vand.vi v16, v\w, 15
+    vsra.vi v\w, v\w, 4
+    vsetvli s0, zero, e32, m4, ta, ma
+    dot     \cur, \w, \x
+    .endm
+
+// Panel 2 of a block, with the block's scale products in v12.
+    .macro third cur, scale, x2
+    high    \cur, 20, t4
+    vsetvli zero, zero, e16, m2, ta, ma
+    vfwmul.vf v12, v28, \scale
+    vsetvli zero, zero, e32, m4, ta, ma
+    us      \cur, 16, \x2
+    .endm
+
+// One block of dot4_split. On entry v20 and v24 hold panels 0 and 1, \x0 to
+// \x3 the first 16 activations, t4 and t5 the next eight, and s9 the bias. The
+// integer sums go to v\cur. Unless \first is 1, the block also converts the
+// previous sums in v\prev and adds them to the results in v8. It reads the next
+// block into \nextscale, \y0 to \y3, t4, t5, s9, v20 and v24. The last block of
+// a tile leaves for .Ltail\cur after panel 1.
+    .macro step cur, prev, scale, nextscale, x0, x1, x2, x3, y0, y1, y2, y3, first
+    vmv.v.x v\cur, s9
+    high    \cur, 20, t4
+    .if !\first
+    vfcvt.f.x.v v\prev, v\prev
+    .endif
+    vsetvli zero, zero, e16, m2, ta, ma
+    vle16.v v28, (t6)
+    vsetvli zero, zero, e32, m4, ta, ma
+    us      \cur, 16, \x0
+    panel_load 20
+    coef    t4, 6
+    high    \cur, 24, t5
+    .if !\first
+    vfmacc.vv v8, v\prev, v12
+    .endif
+    us      \cur, 16, \x1
+    panel_load 24
+    coef    t5, 7
+    addi    t6, t6, 64
+    addi    a5, a5, 34
+    addi    a7, a7, -1
+    beqz    a7, .Ltail\cur
+    flh     \nextscale, 0(a5)
+    coef    \y0, 0
+    coef    \y1, 1
+    coef    \y2, 2
+    coef    \y3, 3
+    third   \cur, \scale, \x2
+    panel_load 20
+    bias    s9, s9, \y0, \y1, \y2, \y3
+    coef    t4, 4
+    high    \cur, 24, t5
+    us      \cur, 16, \x3
+    panel_load 24
+    coef    t5, 5
+    .endm
+
+// Panels 2 and 3 of a tile's last block, then its conversion and addition.
+    .macro last cur, scale, x2, x3
+.Ltail\cur:
+    third   \cur, \scale, \x2
+    high    \cur, 24, t5
+    us      \cur, 16, \x3
+    vfcvt.f.x.v v\cur, v\cur
+    vfmacc.vv v8, v\cur, v12
+    .endm
+
+// void dot4_split(int n, float *s, size_t bs, const void *vx, const void *vy,
+//                 int nr, int nc)
+//
+// Integer registers as in dot4_32. Even blocks use v0, fa0 and t0 to t3; odd
+// blocks use v4, fa1 and s5 to s8. v8 FP32 results, v12 scale products, v16 low
+// nibbles, v20 and v24 panels, v28 scales.
+    .p2align 4
+    .globl  dot4_split
+    .type   dot4_split, @function
+dot4_split:
+    addi    sp, sp, -80
+    sd      s0, 0(sp)
+    sd      s1, 8(sp)
+    sd      s2, 16(sp)
+    sd      s3, 24(sp)
+    sd      s4, 32(sp)
+    sd      s5, 40(sp)
+    sd      s6, 48(sp)
+    sd      s7, 56(sp)
+    sd      s8, 64(sp)
+    sd      s9, 72(sp)
+    srli    a0, a0, 5
+    slli    a2, a0, 9
+    bias_masks
+.Lsplit_tile:
+    mv      a5, a4
+    mv      a7, a0
+    add     t6, a3, a2
+    vsetvli s0, zero, e32, m4, ta, ma
+    vmv.v.i v8, 0
+    panel_load 20
+    panel_load 24
+    flh     fa0, 0(a5)
+    coef    t0, 0
+    coef    t1, 1
+    coef    t2, 2
+    coef    t3, 3
+    bias    s9, s9, t0, t1, t2, t3
+    coef    t4, 4
+    coef    t5, 5
+    step    0, 4, fa0, fa1, t0, t1, t2, t3, s5, s6, s7, s8, 1
+.Lsplit_pair:
+    step    4, 0, fa1, fa0, s5, s6, s7, s8, t0, t1, t2, t3, 0
+    step    0, 4, fa0, fa1, t0, t1, t2, t3, s5, s6, s7, s8, 0
+    j       .Lsplit_pair
+    last    4, fa1, s7, s8
+    j       .Lsplit_store
+    last    0, fa0, t2, t3
+.Lsplit_store:
+    vse32.v v8, (a1)
+    mv      a3, t6
+    addi    a6, a6, -32
+    addi    a1, a1, 128
+    bnez    a6, .Lsplit_tile
+    ld      s0, 0(sp)
+    ld      s1, 8(sp)
+    ld      s2, 16(sp)
+    ld      s3, 24(sp)
+    ld      s4, 32(sp)
+    ld      s5, 40(sp)
+    ld      s6, 48(sp)
+    ld      s7, 56(sp)
+    ld      s8, 64(sp)
+    ld      s9, 72(sp)
+    addi    sp, sp, 80
+    ret
+    .size   dot4_split, . - dot4_split
