@@ -251,11 +251,12 @@ async def dma_completion_stalls_getmzero(dut: Any) -> None:
     )
     control = await replay(dut, None)
     assert len(control.edges["home C0 stalls"]) == 1
-    assert [entry[1:] for entry in control.home_c_order] == [
-        (0, BLOCK),
-        (DMA_QS[0], DMA_LINES[0]),
-        (DMA_QS[1], DMA_LINES[1]),
-    ]
+    # C0 comes first. The DMA reads name different lines, so their C transfers
+    # may follow in either order: the L1D's page filter can answer the second
+    # snapshot without a lookup, which can finish that line first.
+    control_order = [entry[1:] for entry in control.home_c_order]
+    assert control_order[0] == (0, BLOCK)
+    assert sorted(control_order[1:]) == sorted(zip(DMA_QS, DMA_LINES, strict=True))
     assert control.edges["home C0"][0] < control.edges["DMA C"][0]
 
     link_stages = val(dut.MEMORY_LINK_STAGES)
