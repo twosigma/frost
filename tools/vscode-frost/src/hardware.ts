@@ -11,10 +11,11 @@ export const HW_PORT = 3121;
 export const HW_URL = `127.0.0.1:${HW_PORT}`;
 
 export function imageResetDelayMs(cpuClockHz: number): number {
-    // JTAG writes through the BRAM programming port restart a 27-bit counter at
-    // CPU/4 (ordinary CPU stores do not); frost.sv synchronizes reset
-    // release into the CPU clock. DMI pulses during reset can be lost, so wait
-    // the full interval after loader exit instead of polling through DMI.
+    // The loader's last write releases the CPU and the debug module. An FPGA
+    // image without the loader's command word releases them 2^27 CPU/4 cycles
+    // after the last BRAM write instead, and the two kinds look the same from
+    // here. DMI pulses during reset can be lost, so wait the full interval
+    // after loader exit instead of polling through DMI.
     const milliseconds = Math.ceil(4 * 2 ** 27 * 1000 / cpuClockHz) + 250;
     if (!Number.isFinite(milliseconds) || cpuClockHz <= 0 || milliseconds > 2147483647) {
         throw new Error('CPU clock cannot define a supported image-reset wait');

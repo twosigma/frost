@@ -62,7 +62,7 @@
  * image load relies on their promptness as well: nothing orders the JTAG
  * loader's DDR writes after the bridge's, so each write the bridge accepted
  * before the reset must land before the loader's first DDR write, at least
- * one JTAG-AXI transaction after the low-BRAM write that raised the reset.
+ * one JTAG-AXI transaction after the loader's write that raised the reset.
  *
  * BASE_ADDR is subtracted from the line address so the AXI side sees a
  * zero-based region offset: in simulation the behavioral DDR indexes from 0,

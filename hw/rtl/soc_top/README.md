@@ -32,9 +32,11 @@ stores do not silently rewrite the separate instruction copy.
 
 The low data BRAM has two write ports. Port B takes stores from the
 CPU's local AXI requests. Port A selects the image loader
-or `debug_slice_writer`. The X3 and VCU118 wrappers assert CPU reset on
-each programming write. Integrations that drive `platform_top` directly
-must hold the CPU in reset while loading an image. The Debug Module writes
+or `debug_slice_writer`. The X3 and VCU118 wrappers hold the CPU in reset
+from the loader's first write until its
+[release command](../../../boards/README.md#jtag-based-software-loading).
+Integrations that drive `platform_top` directly must hold the CPU in reset
+while loading an image. The Debug Module writes
 its reserved execution slice through port A. Its program buffer runs memory
 commands on the halted hart, and mirroring a store only writes the
 instruction copy. There is no independent debug system bus master.

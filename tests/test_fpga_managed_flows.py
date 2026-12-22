@@ -15,6 +15,7 @@
 """Tests for the FPGA programmer, loader, and ECC scripts, with Vivado mocked."""
 
 import argparse
+from collections.abc import Iterator
 import importlib.util
 import json
 import os
@@ -1052,20 +1053,41 @@ source $actual_script
     assert "SHOULD_NOT_OPEN" not in result.stdout
 
 
+# The properties of the two JTAG-to-AXI masters of a DDR-enabled build: an
+# AXI4-Lite BRAM loader and a full-AXI4 DDR loader. A master has a cell name
+# only when a probes file is loaded.
+BRAM_MASTER = {"CELL_NAME": "jtag_to_axi_bridge", "PROTOCOL": "AXI4_Lite"}
+DDR_MASTER = {"CELL_NAME": "ddr_subsys/jtag_axi_ddr", "PROTOCOL": "AXI4_Full"}
+
+
+def _tcl_dict(mapping: dict[str, str]) -> str:
+    return " ".join(f"{key} {{{value}}}" for key, value in mapping.items())
+
+
 def _run_tcl_loader(
     tmp_path: Path,
     *,
     board: str | None = "x3",
     part: str = "xcu26_ux35",
+    app: str = "debug_target",
     bram_image: str = "00000013\n",
-    ddr_words: int = 1,
-    failure: bool = False,
+    ddr_image: str = "00000013\n",
+    fail_at: int | None = None,
+    hooks: dict[str, str] | None = None,
+    masters: dict[str, dict[str, str]] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run the loader with a simulated device and trace its AXI transactions."""
-    app_dir = tmp_path / "sw/apps/debug_target"
+    """Run the loader with a simulated device and trace its completed AXI writes.
+
+    Write number ``fail_at``, counting from zero, fails without reaching the bus.
+    ``masters`` maps each JTAG-to-AXI master, in enumeration order, to the
+    properties it reports. Any read transaction fails the run.
+    """
+    if masters is None:
+        masters = {"bram": BRAM_MASTER, "ddr": DDR_MASTER}
+    app_dir = tmp_path / "sw/apps" / app
     app_dir.mkdir(parents=True)
     (app_dir / "sw.txt").write_text(bram_image)
-    (app_dir / "sw_ddr.txt").write_text("00000013\n" * ddr_words)
+    (app_dir / "sw_ddr.txt").write_text(ddr_image)
     harness = tmp_path / "mock-load.tcl"
     harness.write_text("""
 set actual_script [lindex $argv 0]
@@ -1077,11 +1099,15 @@ proc get_hw_targets {} {return {localhost:3219/xilinx_tcf/Xilinx/cable-1}}
 proc current_hw_target {target} {puts "TARGET:$target"}
 proc open_hw_target {} {puts OPEN_TARGET}
 proc get_hw_devices {} {return device0}
+proc current_hw_device {device} {}
 proc refresh_hw_device {device} {puts "REFRESH:$device"}
 proc reset_hw_axi {axi} {puts RESET}
+proc set_property {key value object} {puts "PROPERTY:$key:$value:$object"}
 proc get_hw_axis {args} {
     puts "AXIS:$args"
-    if {[llength $args] == 0 || [lindex $args 0] eq "-of_objects"} {return {bram ddr}}
+    if {[llength $args] == 0 || [lindex $args 0] eq "-of_objects"} {
+        return [dict keys $::env(TEST_AXI_MASTERS)]
+    }
     return [lindex $args 0]
 }
 proc get_property {key object} {
@@ -1089,37 +1115,51 @@ proc get_property {key object} {
         puts "PART:$object"
         return $::env(TEST_PART)
     }
-    if {$key eq "CELL_NAME"} {
-        if {$object eq "bram"} {return jtag_to_axi_bridge}
-        return jtag_axi_ddr
-    }
-    return $object
+    if {$key eq "NAME"} {return $object}
+    # Reading a property that an object does not have is an error.
+    return [dict get $::env(TEST_AXI_MASTERS) $object $key]
 }
 proc create_hw_axi_txn {name axi args} {
-    puts "WRITE:$name:$axi:[dict get $args -address]:[dict get $args -data]"
+    if {[info exists ::transactions($name)]} {error "transaction $name exists"}
+    if {[dict get $args -type] ne "write"} {error "unexpected read $name"}
+    set ::transactions($name) "$axi:[dict get $args -address]:[dict get $args -data]"
 }
-proc get_hw_axi_txns {args} {return [lindex $args end]}
-proc delete_hw_axi_txn {args} {}
-proc run_hw_axi {args} {
-    if {$::env(TEST_TRANSFER_FAIL)} {error "injected transfer failure"}
+proc get_hw_axi_txns {pattern} {
+    return [lsort -dictionary [array names ::transactions $pattern]]
 }
+proc delete_hw_axi_txn {names} {
+    foreach name $names {unset ::transactions($name)}
+}
+set completed_writes 0
+proc run_hw_axi {names} {
+    foreach name $names {
+        if {$::completed_writes == $::env(TEST_FAIL_AT)} {error "injected transfer failure"}
+        incr ::completed_writes
+        puts "WRITE:$name:$::transactions($name)"
+    }
+}
+proc after {milliseconds} {puts "PAUSE:$milliseconds"}
 proc close_hw_target {} {puts CLOSE_TARGET}
 proc disconnect_hw_server {} {puts DISCONNECT_SERVER}
 proc close_hw_manager {} {puts CLOSE_MANAGER}
 source $actual_script
 """)
     env = os.environ.copy()
-    env["TEST_TRANSFER_FAIL"] = str(int(failure))
+    env["TEST_FAIL_AT"] = str(-1 if fail_at is None else fail_at)
     env["TEST_PART"] = part
+    env["TEST_AXI_MASTERS"] = _tcl_dict(
+        {name: _tcl_dict(properties) for name, properties in masters.items()}
+    )
     env.pop("FROST_ILA_ARM_HOOK", None)
     env.pop("FROST_ILA_COLLECT_HOOK", None)
+    env.update(hooks or {})
     return subprocess.run(
         [
             "tclsh",
             str(harness),
             str(ROOT / "fpga/load_software/load_software.tcl"),
             str(tmp_path),
-            "debug_target",
+            app,
             TARGET,
             "",
             "1",
@@ -1139,7 +1179,9 @@ def test_tcl_loader_transfer_and_cleanup(
     tmp_path: Path, failure: bool, ddr_words: int
 ) -> None:
     """The loader transfers both images and disconnects on success or failure."""
-    result = _run_tcl_loader(tmp_path, failure=failure, ddr_words=ddr_words)
+    result = _run_tcl_loader(
+        tmp_path, fail_at=0 if failure else None, ddr_image="00000013\n" * ddr_words
+    )
     assert result.returncode == int(failure), result.stderr
     assert "CONNECT:-url 127.0.0.1:3219" in result.stdout
     assert result.stdout.endswith("CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n")
@@ -1190,27 +1232,265 @@ def test_tcl_loader_invalid_board(tmp_path: Path, board: str) -> None:
     assert "OPEN_MANAGER" not in result.stdout
 
 
-@pytest.mark.parametrize("word", ["00000000", "00abcDEF"])
-def test_tcl_loader_reset_uses_first_bram_word(tmp_path: Path, word: str) -> None:
-    """Initial reset, rearming and the first transfer use the same trimmed data."""
-    image = f"\n  \t\n \t{word} \r\n\n" + "00000013\n" * 63
-    result = _run_tcl_loader(tmp_path, bram_image=image)
+# The low BRAM fills the lower half of the loader's window. The window's last
+# word takes the load commands.
+BRAM_WORDS = 1 << 16
+WINDOW_WORDS = 2 * BRAM_WORDS
+COMMAND_WORD = WINDOW_WORDS - 1
+HOLD_COMMAND = 0x484F4C44
+RELEASE_KEY = 0x444F4E45
+PARKED_WORD = 0x0000006F  # jal x0, 0
+RELEASE_TIMER_MS = 1666  # Legacy release timer used by the replay
+# The images of the program that is running when a load starts.
+OLD_BRAM = {n: 0x3000_0013 + n for n in range(4)}
+OLD_DDR = {n: 0x4000_0013 + n for n in range(4)}
+
+
+def _running(
+    held: bool,
+    bram: dict[int, int],
+    ddr: dict[int, int],
+    bram_image: dict[int, int],
+    ddr_image: dict[int, int],
+) -> str:
+    """Name what the CPU runs: held, parked, old, new or partial."""
+    if held:
+        return "held"
+    if bram[0] == PARKED_WORD:
+        return "parked"
+    if bram.items() >= OLD_BRAM.items() and ddr.items() >= OLD_DDR.items():
+        return "old"
+    if bram.items() >= bram_image.items() and ddr.items() >= ddr_image.items():
+        return "new"
+    return "partial"
+
+
+def _completed_writes(output: str) -> list[tuple[str, int, list[int]]]:
+    """Return each write that reached the bus as (master, word address, words)."""
+    writes = []
+    for line in output.splitlines():
+        if line.startswith("WRITE:"):
+            _, _, axi, address, data = line.split(":")
+            # The rightmost word of a burst goes to the lowest address.
+            words = [int(data[end - 8 : end], 16) for end in range(len(data), 0, -8)]
+            assert int(address, 16) % 4 == 0
+            writes.append((axi, int(address, 16) // 4, words))
+    return writes
+
+
+def _replay(
+    output: str, window_words: int
+) -> Iterator[tuple[bool, dict[int, int], dict[int, int]]]:
+    """Yield the CPU hold, the low BRAM and the DDR after each write and pause.
+
+    The CPU starts out running OLD_BRAM and OLD_DDR. An FPGA image with the
+    512 KiB window holds the CPU until the release key. One with a 256 KiB
+    window drops the command address's top bit, and a timer releases the CPU
+    RELEASE_TIMER_MS after the last write.
+    """
+    held = False
+    bram = dict(OLD_BRAM)
+    ddr = dict(OLD_DDR)
+    for line in output.splitlines():
+        if line.startswith("PAUSE:"):
+            expired = int(line.removeprefix("PAUSE:")) >= RELEASE_TIMER_MS
+            held = held and not (expired and window_words == BRAM_WORDS)
+            yield held, bram, ddr
+        if not line.startswith("WRITE:"):
+            continue
+        [(axi, address, words)] = _completed_writes(line)
+        if axi == "ddr":
+            assert held, "DDR changed under a running program"
+            ddr.update(enumerate(words, address))
+        else:
+            [word] = words
+            held = held or address == COMMAND_WORD
+            assert held, "BRAM changed under a running program"
+            if address % window_words < BRAM_WORDS:
+                bram[address % window_words] = word
+            released = (address, word) == (COMMAND_WORD, RELEASE_KEY)
+            held = window_words == BRAM_WORDS or not released
+        yield held, bram, ddr
+
+
+@pytest.mark.parametrize(
+    "window_words", [WINDOW_WORDS, BRAM_WORDS], ids=["command", "timer"]
+)
+@pytest.mark.parametrize(
+    ("app", "bram_words", "ddr_words"),
+    [
+        ("hello_world", 1, 0),
+        ("hello_world", 200, 0),
+        ("ddr_test", 130, 2),
+        # More than one DDR batch of 128 bursts and one BRAM batch of 64 words.
+        ("linux_boot", 66, 40_000),
+    ],
+)
+def test_tcl_loader_never_exposes_a_partial_image(
+    tmp_path: Path, app: str, bram_words: int, ddr_words: int, window_words: int
+) -> None:
+    """A load never runs a partial image, and the loader's pause starts nothing.
+
+    With the release command the CPU stays held until the last write, and then
+    runs the whole new image. An FPGA image with only the timer releases it
+    during the pause, onto the parked word, so the release key does not restart
+    a program that is already running. The new first word appears only over a
+    complete image, so a release at any later point runs a whole program.
+    """
+    bram_image = {n: 0x1000_0013 + n for n in range(bram_words)}
+    ddr_image = {n: 0x2000_0013 + n for n in range(ddr_words)}
+    result = _run_tcl_loader(
+        tmp_path,
+        app=app,
+        bram_image="".join(f"{word:08x}\n" for word in bram_image.values()),
+        ddr_image="".join(f"{word:08x}\n" for word in ddr_image.values()),
+    )
     assert result.returncode == 0, result.stderr
-    writes = [
-        line for line in result.stdout.splitlines() if ":bram:0x00000000:" in line
+    assert f"Loaded {bram_words - 1} of {bram_words} BRAM words" in result.stdout
+
+    writes = _completed_writes(result.stdout)
+    hold = ("bram", COMMAND_WORD, [HOLD_COMMAND])
+    assert writes[:2] == [hold, ("bram", 0, [PARKED_WORD])]
+    assert writes[-3:] == [
+        hold,
+        ("bram", 0, [bram_image[0]]),
+        ("bram", COMMAND_WORD, [RELEASE_KEY]),
     ]
-    assert writes == [
-        f"WRITE:{txn}:bram:0x00000000:{word}"
-        for txn in ("rst_assert", "rstkeep", "bramwr0", "bramrstkeep")
+    body = [write for write in writes[2:-3] if write[0] == "bram"]
+    assert [address for _, address, _ in body] == list(range(1, bram_words))
+
+    states = []
+    for held, bram, ddr in _replay(result.stdout, window_words):
+        states.append(_running(held, bram, ddr, bram_image, ddr_image))
+        if bram[0] == bram_image[0]:
+            assert bram.items() >= bram_image.items()
+            assert ddr.items() >= ddr_image.items()
+    # The pause is a step too, and is followed by the hold, the first word and
+    # the key.
+    before_pause = len(writes) - 3
+    assert states == (
+        ["held"] * len(writes) + ["new"]
+        if window_words == WINDOW_WORDS
+        else ["held"] * before_pause + ["parked"] + ["held"] * 3
+    )
+
+
+@pytest.mark.parametrize(
+    "window_words", [WINDOW_WORDS, BRAM_WORDS], ids=["command", "timer"]
+)
+def test_tcl_loader_stall_past_the_timer(tmp_path: Path, window_words: int) -> None:
+    """What the CPU runs if the host stalls for longer than the release timer.
+
+    The release command holds the CPU through a stall anywhere. An FPGA image
+    with only the timer restarts the outgoing program when the stall falls
+    between the hold command and the parked word. It starts the new program,
+    which the release key then resets once, when the stall falls between the
+    first word and the key. After every other step, the loader's pause included,
+    the CPU runs only the parked word.
+    """
+    bram_image = {n: 0x1000_0013 + n for n in range(3)}
+    ddr_image = {n: 0x2000_0013 + n for n in range(2)}
+    result = _run_tcl_loader(
+        tmp_path,
+        bram_image="".join(f"{word:08x}\n" for word in bram_image.values()),
+        ddr_image="".join(f"{word:08x}\n" for word in ddr_image.values()),
+    )
+    assert result.returncode == 0, result.stderr
+
+    # A stall changes no memory, and only the timer ends a hold during one. The
+    # steps are the hold, the park, the DDR burst, two BRAM words, the pause,
+    # the hold, the first word and the key.
+    stalled = [
+        _running(
+            held and window_words == WINDOW_WORDS, bram, ddr, bram_image, ddr_image
+        )
+        for held, bram, ddr in _replay(result.stdout, window_words)
     ]
-    assert "WRITE:bramwr1:bram:0x00000004:00000013" in result.stdout
-    assert "Loaded 64 words" in result.stdout
+    assert stalled == (
+        ["held"] * 8 + ["new"]
+        if window_words == WINDOW_WORDS
+        else ["old"] + ["parked"] * 6 + ["new"] * 2
+    )
+
+
+@pytest.mark.parametrize("fail_at", range(8))
+def test_tcl_loader_failure_never_releases_the_cpu(
+    tmp_path: Path, fail_at: int
+) -> None:
+    """Whichever write fails, the loader stops there and sends no release."""
+    bram_image, ddr_image = "00000013\n" * 3, "00000013\n" * 2
+    passing = _run_tcl_loader(
+        tmp_path / "pass", bram_image=bram_image, ddr_image=ddr_image
+    )
+    writes = _completed_writes(passing.stdout)
+    # Hold, park, one DDR burst, two BRAM words, hold, first BRAM word, release.
+    assert len(writes) == 8
+
+    result = _run_tcl_loader(
+        tmp_path / "fail", bram_image=bram_image, ddr_image=ddr_image, fail_at=fail_at
+    )
+    assert result.returncode == 1
+    assert "injected transfer failure" in result.stderr
+    assert _completed_writes(result.stdout) == writes[:fail_at]
+    assert all(held for held, _, _ in _replay(result.stdout, WINDOW_WORDS))
+    # The last three writes follow the sentinel. The loader's exit code reports
+    # their failure.
+    assert ("FROST_LOAD_COMPLETE" in result.stdout) is (fail_at >= 5)
+    assert result.stdout.endswith("CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n")
+
+
+def test_tcl_loader_releases_between_sentinel_and_capture(tmp_path: Path) -> None:
+    """The host gets the sentinel and time to listen before the CPU runs.
+
+    The arm hook runs before the first write. The collect hook runs after the
+    release, because the running program causes the trigger.
+    """
+    hooks = {}
+    for event in ("arm", "collect"):
+        hook = tmp_path / f"{event}.tcl"
+        hook.write_text(f"puts EVENT:{event}\n")
+        hooks[f"FROST_ILA_{event.upper()}_HOOK"] = str(hook)
+    result = _run_tcl_loader(
+        tmp_path, bram_image="\n \t00ABcdef \r\n\n 00000013\n", hooks=hooks
+    )
+    assert result.returncode == 0, result.stderr
+    events = [
+        line
+        for line in result.stdout.splitlines()
+        if line.startswith(("EVENT:", "WRITE:", "PAUSE:", "FROST_LOAD_COMPLETE"))
+    ]
+    assert events == [
+        "EVENT:arm",
+        "WRITE:loadhold:bram:0x0007fffc:484F4C44",
+        "WRITE:loadpark:bram:0x00000000:0000006F",
+        "WRITE:ddrwr0:ddr:0x00000000:00000013",
+        "WRITE:bramwr0:bram:0x00000004:00000013",
+        "FROST_LOAD_COMPLETE",
+        "PAUSE:2000",
+        "WRITE:loadhold:bram:0x0007fffc:484F4C44",
+        "WRITE:loadfirst:bram:0x00000000:00ABcdef",
+        "WRITE:loaddone:bram:0x0007fffc:444F4E45",
+        "EVENT:collect",
+    ]
+
+
+@pytest.mark.parametrize("words", [BRAM_WORDS, BRAM_WORDS + 1])
+def test_tcl_loader_checks_bram_image_size(tmp_path: Path, words: int) -> None:
+    """A full BRAM reaches the first write. One more word never opens the target."""
+    result = _run_tcl_loader(tmp_path, bram_image="00000013\n" * words, fail_at=0)
+    oversized = words > BRAM_WORDS
+    assert result.returncode == 1
+    assert ("65537 words, but the low BRAM holds 65536" in result.stderr) is oversized
+    assert ("OPEN_MANAGER" in result.stdout) is not oversized
+    assert ("injected transfer failure" in result.stderr) is not oversized
 
 
 @pytest.mark.parametrize("ddr_words", [0, 1])
 def test_tcl_loader_rejects_blank_bram_image(tmp_path: Path, ddr_words: int) -> None:
     """A whitespace-only BRAM file must fail before any hardware access."""
-    result = _run_tcl_loader(tmp_path, bram_image="\n \t\r\n ", ddr_words=ddr_words)
+    result = _run_tcl_loader(
+        tmp_path, bram_image="\n \t\r\n ", ddr_image="00000013\n" * ddr_words
+    )
     assert result.returncode == 1
     assert "BRAM image contains no data words" in result.stderr
     assert "OPEN_MANAGER" not in result.stdout
@@ -1263,6 +1543,7 @@ proc create_hw_axi_txn {name axi args} {puts "TXN $name $axi"}
 proc get_hw_axi_txns {args} {return [lindex $args end]}
 proc delete_hw_axi_txn {args} {}
 proc run_hw_axi {args} {}
+proc after {milliseconds} {}
 proc close_hw_target {} {}
 proc disconnect_hw_server {} {}
 proc close_hw_manager {} {}
@@ -1283,7 +1564,12 @@ source $script
     )
     assert result.returncode == int(bool(error)), result.stderr
     assert [line for line in result.stdout.splitlines() if line.startswith("TXN ")] == (
-        [] if error else ["TXN bramwr0 bram"]
+        []
+        if error
+        else [
+            f"TXN {name} bram"
+            for name in ("loadhold", "loadpark", "loadhold", "loadfirst", "loaddone")
+        ]
     )
     if error:
         assert error in result.stderr
@@ -2136,107 +2422,112 @@ def test_linux_memory_override_stays_within_board(
         assert commands == []
 
 
-@pytest.mark.parametrize("first", ("bram", "ddr"))
-@pytest.mark.parametrize("fault", ("none", "probe_wr", "probe_rd", "bad_data"))
-def test_loader_probe_failure_never_selects_memory(
-    tmp_path: Path, first: str, fault: str
+@pytest.mark.parametrize(
+    "reported",
+    [
+        {"bram": BRAM_MASTER, "ddr": DDR_MASTER},
+        # No probes file: the protocol alone settles it.
+        {
+            "bram": {"PROTOCOL": "AXI4_Lite"},
+            "ddr": {"PROTOCOL": "AXI4_Full"},
+        },
+        {
+            "bram": {"CELL_NAME": "", "PROTOCOL": "AXI4LITE"},
+            "ddr": {"PROTOCOL": "AXI4"},
+        },
+        {
+            "bram": {"CELL_NAME": "jtag_to_axi_bridge"},
+            "ddr": {"CELL_NAME": "ddr_subsys/jtag_axi_ddr"},
+        },
+    ],
+    ids=["both", "protocol", "other-spellings", "cell-name"],
+)
+@pytest.mark.parametrize("order", [("bram", "ddr"), ("ddr", "bram")], ids="-".join)
+def test_tcl_loader_identifies_masters_without_writing(
+    tmp_path: Path, order: tuple[str, str], reported: dict[str, dict[str, str]]
 ) -> None:
-    """Transport errors and corrupt replies abort before reset or image writes."""
-    app_dir = tmp_path / "sw/apps/hello_world"
-    app_dir.mkdir(parents=True)
-    for name in ("sw.txt", "sw_ddr.txt"):
-        (app_dir / name).write_text("00000013\n00000013\n")
+    """Either property settles which master is which, before any transfer.
+
+    The first transaction of the whole load is the hold command to the BRAM
+    loader, in either enumeration order.
+    """
     # An unrelated build's probes must not replace the programmed image's metadata.
     probes = tmp_path / "fpga/build/vcu118/work/vcu118_frost.ltx"
     probes.parent.mkdir(parents=True)
     probes.write_text("stale probes")
-    harness = tmp_path / "probe.tcl"
-    harness.write_text(r"""
-set actual_script [lindex $argv 0]
-set argv [lrange $argv 1 end]
-set argc [llength $argv]
-proc open_hw_manager {} {puts OPEN_MANAGER}
-proc connect_hw_server {args} {}
-proc get_hw_targets {} {return {localhost:3219/xilinx_tcf/Xilinx/cable-1}}
-proc current_hw_target {target} {}
-proc open_hw_target {} {}
-proc get_hw_devices {} {return device0}
-proc refresh_hw_device {device} {}
-proc reset_hw_axi {axi} {}
-proc set_property {key value device} {puts "PROPERTY:$key:$value:$device"}
-proc get_hw_axis {args} {
-    if {[llength $args] == 1} {return [lindex $args 0]}
-    return [expr {$::env(TEST_FIRST) eq "ddr" ? "ddr bram" : "bram ddr"}]
-}
-proc get_property {key object} {
-    if {$key eq "CELL_NAME"} {return {}}
-    if {$key eq "DATA"} {
-        if {$::env(TEST_FAULT) eq "bad_data"} {return DEADBEEF}
-        return [expr {$::env(TEST_FIRST) eq "ddr" ? "A5A5A5A5" : "00000000"}]
-    }
-    return $object
-}
-proc create_hw_axi_txn {name axi args} {puts "CREATE:$name:$axi"}
-proc get_hw_axi_txns {name} {return $name}
-proc delete_hw_axi_txn {name} {puts "DELETE:$name"}
-proc run_hw_axi {name} {
-    if {$name eq $::env(TEST_FAULT)} {error "injected $name failure"}
-}
-proc close_hw_target {} {puts CLOSE_TARGET}
-proc disconnect_hw_server {} {puts DISCONNECT_SERVER}
-proc close_hw_manager {} {puts CLOSE_MANAGER}
-source $actual_script
-""")
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FROST_ILA_")
-    }
-    env.update(TEST_FIRST=first, TEST_FAULT=fault)
-    result = subprocess.run(
-        [
-            "tclsh",
-            str(harness),
-            str(ROOT / "fpga/load_software/load_software.tcl"),
-            str(tmp_path),
-            "hello_world",
-            TARGET,
-            "",
-            "1",
-            "127.0.0.1:3219",
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
+    name = {role: f"hw_axi_{number}" for number, role in enumerate(order, 1)}
+    result = _run_tcl_loader(
+        tmp_path,
+        masters={name[role]: reported[role] for role in order},
+        bram_image="00000013\n" * 2,
+        ddr_image="00000013\n",
     )
-    assert result.stdout.endswith("CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n")
+    assert result.returncode == 0, result.stderr
     assert "PROPERTY:PROBES.FILE:" not in result.stdout
-    assert result.stdout.count("DELETE:probe_wr") == 2
-    assert result.stdout.count("DELETE:probe_rd") == 2
-    writes = [
-        line
-        for line in result.stdout.splitlines()
-        if line.startswith("CREATE:") and not line.startswith("CREATE:probe_")
+    assert f"BRAM loader = {name['bram']}, DDR loader = {name['ddr']}" in result.stdout
+    assert _completed_writes(result.stdout) == [
+        (name["bram"], COMMAND_WORD, [HOLD_COMMAND]),
+        (name["bram"], 0, [PARKED_WORD]),
+        (name["ddr"], 0, [0x13]),
+        (name["bram"], 1, [0x13]),
+        (name["bram"], COMMAND_WORD, [HOLD_COMMAND]),
+        (name["bram"], 0, [0x13]),
+        (name["bram"], COMMAND_WORD, [RELEASE_KEY]),
     ]
-    if fault != "none":
-        assert result.returncode == 1
-        assert not writes
-        assert "FROST_LOAD_COMPLETE" not in result.stdout
-        assert (
-            "injected" if fault != "bad_data" else "Unexpected AXI probe data"
-        ) in result.stderr
-    else:
-        assert result.returncode == 0, result.stderr
-        assert "CREATE:rst_assert:bram" in writes
-        assert any(
-            line.startswith("CREATE:ddrwr") and line.endswith(":ddr") for line in writes
-        )
-        assert any(
-            line.startswith("CREATE:bramwr") and line.endswith(":bram")
-            for line in writes
-        )
-        assert "FROST_LOAD_COMPLETE" in result.stdout
+
+
+def test_tcl_loader_needs_no_ddr_master_without_a_ddr_image(tmp_path: Path) -> None:
+    """A BRAM-only program loads through a BRAM loader that is alone."""
+    result = _run_tcl_loader(tmp_path, masters={"hw_axi_1": BRAM_MASTER}, ddr_image="")
+    assert result.returncode == 0, result.stderr
+    assert "BRAM loader = hw_axi_1\n" in result.stdout
+    assert {axi for axi, _, _ in _completed_writes(result.stdout)} == {"hw_axi_1"}
+
+
+@pytest.mark.parametrize(
+    ("masters", "ddr_image", "error"),
+    [
+        ([{}, {}], "00000013\n", "BRAM-loader JTAG-AXI master is missing"),
+        ([BRAM_MASTER, BRAM_MASTER], "", "Ambiguous JTAG-AXI masters"),
+        ([DDR_MASTER, DDR_MASTER], "", "BRAM-loader JTAG-AXI master is missing"),
+        ([BRAM_MASTER, DDR_MASTER, DDR_MASTER], "", "Ambiguous JTAG-AXI masters"),
+        ([BRAM_MASTER, BRAM_MASTER, DDR_MASTER], "", "Ambiguous JTAG-AXI masters"),
+        ([], "", "BRAM-loader JTAG-AXI master is missing"),
+        ([DDR_MASTER], "00000013\n", "BRAM-loader JTAG-AXI master is missing"),
+        ([{}], "", "BRAM-loader JTAG-AXI master is missing"),
+        ([BRAM_MASTER], "00000013\n", "DDR-loader JTAG-AXI master is missing"),
+        ([BRAM_MASTER, {}], "00000013\n", "DDR-loader JTAG-AXI master is missing"),
+    ],
+    ids=[
+        "no-properties",
+        "two-bram",
+        "two-ddr",
+        "bram-two-ddr",
+        "two-bram-ddr",
+        "no-masters",
+        "ddr-alone",
+        "unknown-alone",
+        "bram-alone-ddr-image",
+        "bram-unknown-ddr-image",
+    ],
+)
+def test_tcl_loader_stops_before_writing_on_unclear_masters(
+    tmp_path: Path,
+    masters: list[dict[str, str]],
+    ddr_image: str,
+    error: str,
+) -> None:
+    """Ambiguous or missing masters end the load before any transaction."""
+    result = _run_tcl_loader(
+        tmp_path,
+        masters={f"hw_axi_{number}": each for number, each in enumerate(masters, 1)},
+        ddr_image=ddr_image,
+    )
+    assert result.returncode == 1
+    assert error in result.stderr
+    assert "WRITE:" not in result.stdout
+    assert "FROST_LOAD_COMPLETE" not in result.stdout
+    assert result.stdout.endswith("CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n")
 
 
 @pytest.mark.parametrize("board,vendor", (("x3", "Xilinx"), ("vcu118", "Digilent")))

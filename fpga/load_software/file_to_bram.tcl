@@ -12,9 +12,26 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Load one 32-bit hex word per line into BRAM through JTAG AXI4-Lite.
+# Write low-BRAM images, one 32-bit hex word per line, and the image-load
+# commands through the JTAG AXI4-Lite master.
+#
+# The master's 512 KiB window holds the 256 KiB low BRAM in its lower half. The
+# last word of the window takes commands and never reaches the BRAM. Any write
+# in the window puts the CPU in reset, and only load_complete_key written to
+# load_command_address lets it run. The address and key must match
+# boards/xilinx_frost_subsystem.sv.
+#
+# In an FPGA image whose window is only 256 KiB, a timer releases the CPU 2^27
+# CPU/4 cycles after the last write. The command address then selects the last
+# BRAM word, which the linker scripts leave to the stack, and the parked word
+# keeps the CPU from running a partial image if the timer expires during a load.
+set ::bram_words 65536
+set ::load_command_address 0x0007fffc
+set ::load_hold_command 484F4C44  ;# "HOLD": any value except the key
+set ::load_complete_key 444F4E45  ;# "DONE"
+set ::parked_word 0000006F        ;# jal x0, 0
 
-# The reset write and the BRAM transfer must agree on the word at address zero.
+# Return the next nonblank word, or an empty string at the end of the file.
 proc read_bram_word {channel} {
     while {[gets $channel line] >= 0} {
         set word [string trim $line]
@@ -23,48 +40,64 @@ proc read_bram_word {channel} {
     return ""
 }
 
-proc _file2bram_rearm_image_load_reset {axi_interface_name base_memory_address rearm_word} {
-    set old_txn [get_hw_axi_txns -quiet bramrstkeep]
-    if {[llength $old_txn] > 0} {
-        delete_hw_axi_txn $old_txn
-    }
-    create_hw_axi_txn bramrstkeep [get_hw_axis $axi_interface_name] \
-        -type write -address [format 0x%08x $base_memory_address] -len 1 -data $rearm_word
-    run_hw_axi [get_hw_axi_txns bramrstkeep]
-    delete_hw_axi_txn [get_hw_axi_txns bramrstkeep]
+proc count_bram_words {firmware_filename} {
+    set file_descriptor [open $firmware_filename r]
+    set words 0
+    while {[read_bram_word $file_descriptor] ne ""} {incr words}
+    close $file_descriptor
+    return $words
 }
 
+# Write one word in a transaction of its own and wait for it to finish.
+proc write_bram_word {axi_interface_name transaction_name address word} {
+    create_hw_axi_txn $transaction_name [get_hw_axis $axi_interface_name] \
+        -type write -address [format 0x%08x $address] -len 1 -data $word
+    run_hw_axi [get_hw_axi_txns $transaction_name]
+    delete_hw_axi_txn [get_hw_axi_txns $transaction_name]
+}
+
+# Put the CPU in reset, then park its reset entry. The command comes first
+# because an FPGA image with the command word requests reset without touching
+# BRAM. With only a release timer, the command write lands at 0x3fffc, in the
+# stack region, so the running program's memory can change as reset begins.
+proc hold_image_load {axi_interface_name} {
+    write_bram_word $axi_interface_name loadhold $::load_command_address $::load_hold_command
+    write_bram_word $axi_interface_name loadpark 0 $::parked_word
+}
+
+# Write the image's first word over the parked one, then let the CPU run. Call
+# this only after every other image write has succeeded. An FPGA image with a
+# release timer may have started the CPU on the parked word by then, so the hold
+# command comes first. The key follows the first word directly: if that timer
+# expired between them, the program would start and the key would restart it.
+proc release_image_load {axi_interface_name first_word} {
+    write_bram_word $axi_interface_name loadhold $::load_command_address $::load_hold_command
+    write_bram_word $axi_interface_name loadfirst 0 $first_word
+    write_bram_word $axi_interface_name loaddone $::load_command_address $::load_complete_key
+}
+
+# Write the image except its first word, and return that word for
+# release_image_load. The reset entry stays parked until then. The words go in
+# ascending order, in batches that bound how many transactions exist at once.
 proc file2bram {base_memory_address firmware_filename {axi_interface_name hw_axi_1} {batch_limit 64}} {
 
     set file_descriptor [open $firmware_filename r]
+    set first_word [read_bram_word $file_descriptor]
     set current_address $base_memory_address
-    set transaction_number 0
     set batch_word_count 0
-    set total_words 0
-    set first_word ""
+    set total_words 1
 
-    # Bounded batches keep the image reset from expiring inside one run_hw_axi
-    # call; after each full batch, rewriting the first word re-arms it.
     while {[set word_hex_value [read_bram_word $file_descriptor]] ne ""} {
-        if {$first_word eq ""} {
-            set first_word $word_hex_value
-        }
-
-        set formatted_address [format 0x%08x $current_address]
-        create_hw_axi_txn bramwr$batch_word_count [get_hw_axis $axi_interface_name] \
-            -type write -address $formatted_address -len 1 -data $word_hex_value
-        incr batch_word_count
-        incr transaction_number
-        incr total_words
         incr current_address 4
+        create_hw_axi_txn bramwr$batch_word_count [get_hw_axis $axi_interface_name] \
+            -type write -address [format 0x%08x $current_address] -len 1 -data $word_hex_value
+        incr batch_word_count
+        incr total_words
 
         if {$batch_word_count >= $batch_limit} {
             run_hw_axi [get_hw_axi_txns bramwr*]
             delete_hw_axi_txn [get_hw_axi_txns bramwr*]
             set batch_word_count 0
-            if {$first_word ne ""} {
-                _file2bram_rearm_image_load_reset $axi_interface_name $base_memory_address $first_word
-            }
         }
     }
     close $file_descriptor
@@ -74,5 +107,6 @@ proc file2bram {base_memory_address firmware_filename {axi_interface_name hw_axi
         delete_hw_axi_txn [get_hw_axi_txns bramwr*]
     }
 
-    puts "Loaded $total_words words starting at [format 0x%08x $base_memory_address] in bounded batches"
+    puts "Loaded [expr {$total_words - 1}] of $total_words BRAM words. The first follows at release."
+    return $first_word
 }

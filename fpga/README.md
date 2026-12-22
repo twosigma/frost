@@ -82,11 +82,16 @@ Run with `--help` for the list of applications. CoreMark-PRO needs `-v1`
 (validation) or `-v0` (performance, with registry-configured iterations).
 VCU118 iteration budgets are estimates derived from the X3 settings. The
 sweep checks each run's reported duration against the score-rule minimum.
-The loader holds the CPU in reset while it loads DDR, then loads low BRAM.
-The Tcl loader skips blank lines and uses the first trimmed BRAM word to
-assert and re-arm reset. It rejects a BRAM file with no data words before
-opening the target. The CPU starts when the image-reset timer expires
+The loader first puts the CPU in reset, then writes DDR and low BRAM, and its
+last write releases the CPU. However long a load takes, the CPU cannot run a
+partial image. A load that fails or is interrupted between those two writes
+leaves the CPU and its debug module in reset until another load completes or the
+FPGA is reprogrammed. An older FPGA image releases the CPU on a timer instead
 (see the [board guide](../boards/README.md#jtag-based-software-loading)).
+The loader tells the two JTAG-AXI masters apart by cell name or protocol,
+without writing, and stops if they do not settle which is which.
+The Tcl loader skips blank lines. Before opening the target it rejects a BRAM
+file that has no data words or more than the low BRAM's 65,536.
 
 | Option | Behavior |
 |--------|----------|
@@ -269,7 +274,9 @@ The [FROST extension](../tools/vscode-frost/README.md) handles programming,
 loading, debugging, the serial console, and handing the cable between Vivado
 and OpenOCD. Run **FROST: Configure Target** after installing it.
 
-To debug from the command line, load a `--debug` build and wait for the image
+To debug from the command line, load a `--debug` build. The CPU is running when
+the loader exits, except on an FPGA image that has only the release timer. There
+the debug module can stay in reset for a while longer, so wait for the image
 reset to release the CPU (1.9 s at full rate, 3.6 s at half rate). Stop the
 Vivado `hw_server` that owns the cable, then run:
 
@@ -536,8 +543,8 @@ in place. On VCU118 let flash boot finish first. Use the matching
 ./fpga/hw_regression.py --board vcu118 ddr_walk ddr_ecc
 ```
 
-Code, stack and data stay in BRAM. The loader identifies the DDR master by
-cell name or protocol and skips its usual fallback write to offset zero.
+Code, stack and data stay in BRAM, and the loader writes no DDR for this
+application. It stops unless cell name or protocol identify both masters.
 On X3 the program reads every byte of all 16,777,216 initialized lines
 before its first DDR store. It then walks a one and a zero through all
 512 positions on each of twelve lines spanning the two bank groups,

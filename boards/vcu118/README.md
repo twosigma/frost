@@ -304,9 +304,12 @@ otherwise expect the matching `--vlen` on vector-width applications and
 `.bit` file with the programmer's `--bitstream` option. Target selection and
 hardware-server options are described in the [FPGA guide](../../fpga/README.md).
 
-Software loading uses separate JTAG AXI masters for BRAM and DDR. BRAM
-writes hold the CPU in reset while the loader transfers the DDR image and
-then the BRAM image. Software starts after the BRAM reset timer expires.
+Software loading uses separate JTAG AXI masters for BRAM and DDR. The loader
+puts the CPU in reset, transfers the DDR image and then the BRAM image, and
+releases the CPU with its last write. A load interrupted between those two
+writes leaves the CPU in reset, even after a press of SW5, until another load
+completes or the FPGA is configured again. See
+[software loading](../README.md#jtag-based-software-loading).
 
 The Linux application packages OpenSBI, the kernel, device tree and initramfs
 for the same JTAG loading path. Linux uses the board's DDR capacity unless

@@ -8,7 +8,7 @@
     CPU_CLK_DIV 3 and 4, the MMCM takes the buffered differential system clock
     directly. The system clock divided by two drives the free-running transceiver
     reset supervisors. The CPU clock divided by four serves UART, loaders and
-    reset timers. The DDR and Ethernet MAC clocks are separate domains. Inside
+    the startup timer. The DDR and Ethernet MAC clocks are separate domains. Inside
     frost, the RV64GCBV out-of-order CPU (VLEN 256, Sv39, hardware misaligned-access
     assist) uses a coherent L1I/L1D/L2 hierarchy and 256 KiB low BRAM with an
     8 KiB instruction cache, L0 data reads and write-through stores. SmartConnect
@@ -34,7 +34,7 @@
       boards/x3/x3_cpu_clock_gty.sv: dedicated GTY X0Y29 CPLL clock generator and
         free-running reset supervisor.
       boards/xilinx_frost_subsystem.sv: low-BRAM JTAG-AXI and AXI-BRAM IP,
-        16-bit startup timer, 27-bit image-load timer, BSCAN USER3/4, frost.
+        16-bit startup timer, image-load reset, BSCAN USER3/4, frost.
       fpga/build/x3_ddr_bd.tcl: dedicated DDR reference, DDR4/SmartConnect IP
         (NUM_SI=3: S00_AXI, S01_AXI, S02_AXI/ECC_AXI; NUM_MI=2: M00_AXI, M01_AXI),
         three clocks, separate DDR JTAG-AXI, 512-bit AXI, reset/address map.
@@ -150,12 +150,12 @@
     <text x="852" y="244" class="label">CPU clock (÷ N)</text>
     <text x="852" y="269" class="small">Core, caches, AXI, ECC</text>
     <text x="852" y="316" class="label">CPU / 4 clock (÷ 4N)</text>
-    <text x="852" y="341" class="small">Loaders, UART, reset timers</text>
+    <text x="852" y="341" class="small">Loaders, UART, startup timer</text>
 
     <text x="76" y="388" class="xs">Buffered sysclk (AK23 / AL23) drives the MMCM for N = 3 or 4. Sysclk ÷ 2 drives both GTY reset supervisors.</text>
   </g>
 
-  <!-- Common Xilinx subsystem (CPU, BRAM loader, BSCAN, reset timers). -->
+  <!-- Common Xilinx subsystem (CPU, BRAM loader, BSCAN, CPU reset holds). -->
   <rect x="52" y="426" width="588" height="804" rx="16" class="panel"/>
   <text x="76" y="460" class="heading">xilinx_frost_subsystem</text>
   <text x="76" y="486" class="body">Low-BRAM loader · BSCAN · FROST wrapper</text>
@@ -175,7 +175,7 @@
     <text x="489" y="586" class="xs center">32-bit image writes</text>
 
     <path d="M 489 598 V 638" class="ctl" marker-end="url(#control-arrow)"/>
-    <text x="476" y="624" class="xs" text-anchor="end">each write</text>
+    <text x="476" y="624" class="xs" text-anchor="end">write: hold · key: release</text>
   </g>
 
   <g id="bscan-and-reset">
@@ -185,8 +185,8 @@
     <text x="180" y="717" class="small center">USER4: dmi · OpenOCD</text>
 
     <rect x="322" y="638" width="294" height="94" rx="12" class="control"/>
-    <text x="469" y="667" class="label center">Reset timers · /4</text>
-    <text x="469" y="693" class="small center">16-bit startup · 27-bit image hold</text>
+    <text x="469" y="667" class="label center">CPU reset holds · /4</text>
+    <text x="469" y="693" class="small center">16-bit startup timer · image load</text>
     <text x="469" y="717" class="xs center">Combined with board reset</text>
     <path d="M 469 732 V 762" class="ctl" marker-end="url(#control-arrow)"/>
   </g>
@@ -292,7 +292,7 @@
     <text x="74" y="1357" class="xs">Hold ddr_smc through UI recovery.</text>
     <text x="74" y="1378" class="xs">DONE enables DDR JTAG and polls.</text>
     <text x="74" y="1399" class="xs">CPU waits 20 good clocks, then the</text>
-    <text x="74" y="1420" class="xs">16-bit startup &amp; 27-bit image holds.</text>
+    <text x="74" y="1420" class="xs">startup timer &amp; any image load.</text>
 
     <rect x="438" y="1272" width="332" height="174" rx="14" class="memory"/>
     <text x="604" y="1303" class="label center">x3_ddr_init · CPU clk</text>

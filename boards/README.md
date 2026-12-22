@@ -26,7 +26,7 @@ and instruction miss streams.
 
 | Module | Role |
 |--------|------|
-| `xilinx_frost_subsystem.sv` | CPU and BRAM, JTAG software loader, BSCAN debug, reset timers |
+| `xilinx_frost_subsystem.sv` | CPU and BRAM, JTAG software loader, BSCAN debug, startup timer and image-load reset |
 | `x3/x3_frost.sv` | Board clocks, DDR and NIC integration, reset sequencing |
 | `x3/x3_ddr_init.sv` | Initializes the exposed DDR region with valid ECC |
 | `x3/x3_ecc_reader.sv` | Polls the DDR4 controller's ECC registers for FROST's memory error unit |
@@ -115,7 +115,7 @@ check and a CPU read of the word still reports an error response.
 | Domain | Clock |
 |--------|-------|
 | CPU | 161.1328125 MHz Ethernet reference × 2 = 322.265625 MHz (GTY X0Y29 TXOUTCLK) |
-| Loader, UART, reset timers | CPU/4 = 80.56640625 MHz |
+| Loader, UART, startup timer | CPU/4 = 80.56640625 MHz |
 | DDR reference | Independent 300 MHz |
 | Ethernet TX / recovered RX | GTY user clocks, about 161.13 MHz |
 | GTY reset controllers | 300 MHz input / 2 = 150 MHz, independent of both transceivers and the link |
@@ -158,18 +158,56 @@ they can be stale or hang in OpenSBI, so reload them for a fresh boot.
 ## JTAG-based software loading
 
 The loader writes images through two JTAG-to-AXI masters, one for low BRAM
-and one for DDR (`jtag_axi_ddr`):
+(AXI4-Lite) and one for DDR (`jtag_axi_ddr`, full AXI4). It tells them apart by
+debug-core cell name or else by the protocol each reports, never by writing to
+memory. If a master it needs is missing or unidentified, or two look alike, it
+stops before writing anything. Otherwise:
 
-1. If `sw_ddr.txt` is nonempty, a first BRAM write puts the CPU in reset.
-2. The loader writes the DDR image, even if it contains only one word.
-   Periodic BRAM writes hold the CPU in reset during the transfer.
-   Only an empty DDR image skips the first two steps.
-3. The loader writes the BRAM image (`sw.txt`).
+1. It writes a hold command to the last word of its BRAM window, which puts
+   the CPU in reset, and then parks the reset entry at address zero with
+   `jal x0, 0`.
+2. If `sw_ddr.txt` is nonempty, even with a single word, it writes the DDR
+   image.
+3. It writes the BRAM image (`sw.txt`) except for its first word.
+4. It prints `FROST_LOAD_COMPLETE` and waits two seconds so that a host can
+   start its UART capture.
+5. It repeats the hold command, writes the first word of the BRAM image, and
+   writes the release key to the command word.
+
+The BRAM window is 512 KiB. The low BRAM is its lower half, and writes to the
+upper half never reach memory. Any write in the window puts the CPU in reset,
+and only the release key at `0x7FFFC` ends that reset. It has no timeout, and a
+board reset does not end it. So a load that stalls, fails or is interrupted
+after the first command and before the release key leaves the CPU and its debug
+module in reset until this or a later load sends the release key, or the FPGA is
+configured again. A load that fails before the first write leaves the running
+program alone, and an error after the key, while the session closes, does not
+put the CPU back in reset. Configuration starts without this reset, so the image
+built into the FPGA runs without a loader.
+
+The loader and the FPGA image must agree on this protocol. An FPGA image without
+the command word releases the CPU 2^27 CPU/4 cycles after the last BRAM write,
+about 1.67 s on the X3 at its full CPU clock. This loader works with such an
+image too. Its commands land in the last BRAM word, which holds stack, and the
+parked reset entry keeps the CPU out of a partial image if the timer expires
+during a load. The timer can also expire in the two-second pause, so the loader
+repeats the hold command before it replaces the parked word. The release key
+follows directly, because a timer that expired before it would start the program
+and the key would then restart it.
+
+A host that stalls for longer than the timer still shows on such an image in two
+places. Between the first hold command and the parked word, the previous program
+starts again. Between the first word and the release key, the new program starts,
+and the key then resets it once. A failed load is not held there either: when
+the timer expires, the CPU starts from address zero, which holds the parked jump
+unless the load failed before parking it or after writing the first word.
+
+With a loader that sends no release key, an FPGA image that has the command word
+keeps the CPU in reset.
 
 The synchronized board reset clears a 16-bit startup timer and holds the
-BRAM programming port in reset. The 27-bit image timer counts on CPU/4 and
-restarts at each JTAG BRAM write. The CPU waits for both timers, and
-`frost` synchronizes reset into both clock domains.
+BRAM programming port in reset. The CPU waits for the startup timer and the
+image load, and `frost` synchronizes reset into both clock domains.
 
 ## RISC-V debug over BSCAN (OpenOCD)
 

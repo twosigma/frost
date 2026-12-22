@@ -94,15 +94,14 @@ set script_dir [file dirname [file normalize [info script]]]
 source ${script_dir}/file_to_bram.tcl
 source ${script_dir}/file_to_ddr.tcl
 
-# Reject a blank image before even probing the AXI masters.
-set first_word_fd [open $firmware_text_file r]
-try {
-    set first_word [read_bram_word $first_word_fd]
-} finally {
-    close $first_word_fd
-}
-if {$first_word eq ""} {
+# Reject an unusable image before opening the hardware target. A word past the
+# BRAM would be dropped or taken as a command.
+set bram_image_words [count_bram_words $firmware_text_file]
+if {$bram_image_words == 0} {
     error "BRAM image contains no data words: $firmware_text_file"
+}
+if {$bram_image_words > $bram_words} {
+    error "BRAM image has $bram_image_words words, but the low BRAM holds $bram_words: $firmware_text_file"
 }
 
 source ${script_dir}/../common/hw_session.tcl
@@ -125,88 +124,53 @@ if {[info exists ::env(FROST_ILA_ARM_HOOK)] && $::env(FROST_ILA_ARM_HOOK) ne ""}
 }
 
 # Identify the JTAG-AXI masters. A DDR-enabled bitstream carries two of them,
-# the BRAM loader and the DDR loader, and enumeration order is unstable, so
-# match on the debug-core cell name first. When CELL_NAME is unavailable, write
-# and read back address zero: the DDR master echoes the data, while the BRAM
-# controller's read path is tied off and returns zero. The probe overwrites
-# word zero; the BRAM load rewrites it, as does a DDR image if one is loaded.
-proc find_hw_axi_by_cell {pattern} {
-    foreach axi [get_hw_axis] {
-        set cell ""
-        catch {set cell [get_property CELL_NAME $axi]}
-        if {$cell ne "" && [string match $pattern $cell]} {
-            return [get_property NAME $axi]
-        }
+# the AXI4-Lite BRAM loader and the full-AXI4 DDR loader, and enumeration order
+# is unstable. Match on the debug-core cell name, or else on the protocol the
+# core reports (AXI4_Lite or AXI4_Full). Never write to find out which is which:
+# until the hold, the running program owns the memory behind a master. Stop
+# instead when neither settles it.
+proc hw_axi_property {axi property} {
+    set value ""
+    catch {set value [get_property $property $axi]}
+    return $value
+}
+
+# Return bram, ddr or an empty string. The protocol test for the DDR master is
+# the one find_ddr_hw_axi (../common/ddr_axi.tcl) applies.
+proc hw_axi_role {cell protocol} {
+    if {[string match "*jtag_to_axi_bridge*" $cell]} {return bram}
+    if {[string match "*jtag_axi_ddr*" $cell]} {return ddr}
+    if {[string match -nocase "*lite*" $protocol]} {return bram}
+    if {[string match -nocase "*full*" $protocol] || [string equal -nocase $protocol AXI4]} {
+        return ddr
     }
     return ""
 }
 
-proc probe_hw_axi_echoes {axi_name} {
-    # Returns 1 if a write to address 0 reads back (DDR), 0 if it reads zero
-    # (the BRAM controller, whose read data is tied off).
-    catch {delete_hw_axi_txn probe_wr}
-    catch {delete_hw_axi_txn probe_rd}
-    try {
-        create_hw_axi_txn probe_wr [get_hw_axis $axi_name] \
-            -type write -address 0x00000000 -len 1 -data {A5A5A5A5}
-        run_hw_axi [get_hw_axi_txns probe_wr]
-        create_hw_axi_txn probe_rd [get_hw_axis $axi_name] \
-            -type read -address 0x00000000 -len 1
-        run_hw_axi [get_hw_axi_txns probe_rd]
-        set data [string trim [get_property DATA [get_hw_axi_txns probe_rd]]]
-        if {[regexp -nocase {^(0x)?0*a5a5a5a5$} $data]} {return 1}
-        if {[regexp -nocase {^(0x)?0+$} $data]} {return 0}
-        error "Unexpected AXI probe data from $axi_name: $data"
-    } finally {
-        catch {delete_hw_axi_txn probe_wr}
-        catch {delete_hw_axi_txn probe_rd}
+set bram_masters {}
+set ddr_masters {}
+set master_list {}
+foreach axi [get_hw_axis] {
+    set name [get_property NAME $axi]
+    set cell [hw_axi_property $axi CELL_NAME]
+    set protocol [hw_axi_property $axi PROTOCOL]
+    lappend master_list "$name (CELL_NAME '$cell', PROTOCOL '$protocol')"
+    switch [hw_axi_role $cell $protocol] {
+        bram {lappend bram_masters $name}
+        ddr {lappend ddr_masters $name}
     }
 }
-
-set all_hw_axis [get_hw_axis]
-set bram_axi ""
-set ddr_axi ""
-if {$preserve_ddr} {
-    # A probe write would invalidate the test of the first initialized word.
-    source [file join $script_dir .. common ddr_axi.tcl]
-    set ddr_axi [find_ddr_hw_axi]
-    if {[llength $all_hw_axis] != 2 || $ddr_axi eq ""} {
-        error "Cannot identify both masters without writing DDR"
-    }
-    foreach axi $all_hw_axis {
-        set name [get_property NAME $axi]
-        if {$name ne $ddr_axi} {set bram_axi $name}
-    }
-} elseif {[llength $all_hw_axis] == 1} {
-    set bram_axi [get_property NAME [lindex $all_hw_axis 0]]
-    if {$has_ddr && [probe_hw_axi_echoes $bram_axi]} {
-        puts "Error: only one JTAG-AXI master enumerated, and it echoes like the"
-        puts "DDR loader: the BRAM loader is missing from the debug chain."
-        error "BRAM-loader JTAG-AXI master is missing"
-    }
-} else {
-    set bram_axi [find_hw_axi_by_cell "*jtag_to_axi_bridge*"]
-    set ddr_axi [find_hw_axi_by_cell "*jtag_axi_ddr*"]
-    if {$bram_axi eq "" || $ddr_axi eq ""} {
-        if {[llength $all_hw_axis] != 2} {
-            error "Expected two JTAG-AXI masters for memory identification"
-        }
-        puts "CELL_NAME unavailable; probing JTAG-AXI masters to identify them..."
-        # With two masters, one probe identifies both by elimination.
-        set first_name [get_property NAME [lindex $all_hw_axis 0]]
-        set second_name [get_property NAME [lindex $all_hw_axis 1]]
-        if {[probe_hw_axi_echoes $first_name]} {
-            set ddr_axi $first_name
-            set bram_axi $second_name
-        } else {
-            set bram_axi $first_name
-            set ddr_axi $second_name
-        }
-    }
-    if {$bram_axi eq ""} {
-        puts "Error: could not identify the BRAM-loader JTAG-AXI master"
-        error "Could not identify the BRAM-loader JTAG-AXI master"
-    }
+set master_list [expr {[llength $master_list] ? [join $master_list ", "] : "none"}]
+if {[llength $bram_masters] == 0} {
+    error "BRAM-loader JTAG-AXI master is missing or unidentified. Found: $master_list"
+}
+if {[llength $bram_masters] > 1 || [llength $ddr_masters] > 1} {
+    error "Ambiguous JTAG-AXI masters. Found: $master_list"
+}
+set bram_axi [lindex $bram_masters 0]
+set ddr_axi [lindex $ddr_masters 0]
+if {$preserve_ddr && $ddr_axi eq ""} {
+    error "Cannot identify both masters without writing DDR. Found: $master_list"
 }
 set axi_report "JTAG-AXI masters: BRAM loader = ${bram_axi}"
 if {$ddr_axi ne ""} {
@@ -216,36 +180,42 @@ puts $axi_report
 
 set bram_base_address 0x00000000
 if {$load_ddr && $ddr_axi eq ""} {
-    error "The software has a DDR image but the DDR-loader JTAG-AXI master is missing"
+    error "The software has a DDR image but the DDR-loader JTAG-AXI master is missing. Found: $master_list"
 }
 
-# Load DDR first, with the CPU held in reset. The rst_assert write starts the
-# image reset, which releases after the last
-# low-BRAM write. A multi-MB DDR load takes longer, so file2ddr keeps re-arming
-# it with BRAM writes and the CPU never runs a partial image. The BRAM load
-# that follows extends the reset, and reset invalidates the caches, so the new
-# program cannot hit stale lines from an earlier DDR image.
+# Put the CPU in reset before changing memory that the running program uses. An
+# FPGA image with the command word keeps it there until release_image_load
+# below, however long the load takes. An error in between leaves it there until
+# a later load completes or the FPGA is configured again. An older image with
+# only a release timer does not: while address zero is parked, it can time out
+# onto that jump during a pause or a long DDR transfer, or after an error.
+# Reset invalidates the caches, so the new program cannot hit stale lines from
+# an earlier DDR image.
+hold_image_load $bram_axi
+puts "Hold command sent and reset entry parked"
+
 if {$load_ddr} {
-    create_hw_axi_txn rst_assert [get_hw_axis $bram_axi] \
-        -type write -address 0x00000000 -len 1 -data $first_word
-    run_hw_axi [get_hw_axi_txns rst_assert]
     set ddr_word_count [expr {[file size $ddr_text_file] / 9}]
-    puts "Loading ~${ddr_word_count} words into DDR via ${ddr_axi} (bursts, CPU held in reset)..."
-    file2ddr $ddr_text_file $ddr_axi 256 $bram_axi $first_word
+    puts "Loading ~${ddr_word_count} words into DDR via ${ddr_axi} (bursts)..."
+    file2ddr $ddr_text_file $ddr_axi
 }
 
-# Write the low-BRAM image from address zero.
-file2bram $bram_base_address $firmware_text_file $bram_axi
+# Write the low-BRAM image from address zero, all but its first word.
+set first_word [file2bram $bram_base_address $firmware_text_file $bram_axi]
 
-# Print the load sentinel and flush it. The CPU stays in reset until the image
-# reset expires after the last BRAM write, so UART output before this line
-# belongs to the previous program.
+# Print the load sentinel and flush it before the new program can run, so UART
+# output before this line belongs to the previous program. The pause lets the
+# host start its UART capture. It comes before the first word because an FPGA
+# image with a release timer can start the CPU during the pause, and the CPU
+# then only loops on the parked word.
 puts "FROST_LOAD_COMPLETE"
 flush stdout
+after 2000
+release_image_load $bram_axi $first_word
 
 # Fetch ILA (see the arm hook above): wait for the trigger and write the
-# capture, in the session that armed it. This blocks, so it runs after the
-# sentinel to let the host start its UART capture on time.
+# capture, in the session that armed it. The program causes the trigger, so this
+# blocks and must follow the release.
 if {[info exists ::env(FROST_ILA_COLLECT_HOOK)] && $::env(FROST_ILA_COLLECT_HOOK) ne ""} {
     puts "Collecting the fetch ILA capture via $::env(FROST_ILA_COLLECT_HOOK)"
     source $::env(FROST_ILA_COLLECT_HOOK)
