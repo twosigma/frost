@@ -4542,7 +4542,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ras_slot_bench",
         nic_mac_clocks=False,
         description=(
-            "Calibrate the flush counter and check return prediction in both bundle slots"
+            "Calibrate the flush counter, then check return prediction in both bundle "
+            "slots and through call chains up to and past the return-stack depth"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
     ),

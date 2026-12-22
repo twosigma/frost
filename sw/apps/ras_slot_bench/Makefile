@@ -12,8 +12,8 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Return-prediction bench for calls and returns in both bundle slots, with a
-# self-defined _start (no crt0.S).
+# Return-prediction bench for calls and returns in both bundle slots and
+# through nested call chains, with a self-defined _start (no crt0.S).
 # ARCH is common.mk's ISA without F and D, and must stay within that ISA.
 include ../../common/arch.mk
 ARCH := $(FROST_XLEN_PREFIX)imac_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause

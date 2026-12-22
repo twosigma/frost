@@ -6,7 +6,7 @@
     with twelve branch checkpoints and a speculative vtype tracker. Branch
     prediction combines a 256-entry BTB, a 1024-entry two-way backing BTB, a
     1024-entry bimodal predictor, a four-table 4 x 1024 tagged direction
-    predictor, a three-table 3 x 256 indirect target predictor and an 8-entry
+    predictor, a three-table 3 x 256 indirect target predictor and a 16-entry
     return address stack. Dispatch allocates the 32-entry reorder buffer, four
     reservation stations, memory queues and the four-entry vector memory table.
     The INT, MUL, FP and MEM stations have 16, 4, 6 and 8 entries. INT issues
@@ -178,7 +178,7 @@
   <text x="1136" y="158" class="body" text-anchor="end">2-wide decode, dispatch and commit · VLEN 256</text>
 
   <rect x="80" y="184" width="672" height="30" rx="8" fill="#1b2a40"/>
-  <text x="416" y="204" class="xs center">BTB 256 · 2-way backing 1024 · bimodal 1024×2b · TAGE 4×1024 · ITTAGE 3×256 · RAS 8</text>
+  <text x="416" y="204" class="xs center">BTB 256 · 2-way backing 1024 · bimodal 1024×2b · TAGE 4×1024 · ITTAGE 3×256 · RAS 16</text>
 
   <g id="front-end">
     <rect x="80" y="230" width="208" height="100" rx="12" class="front"/>

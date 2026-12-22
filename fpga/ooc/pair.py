@@ -314,8 +314,9 @@ def bind(args, root):
             shutil.copyfile(path, target)
             paths.append(str(target.relative_to(out)))
         shutil.copyfile(source / (stage + ".dcp"), out / (stage + ".dcp"))
+    current = mf.normalized_case(case, source)
     for name in manifest["files"]:
-        if name in ("action", "variant.json", *mf.projections(case, "verify")):
+        if name in ("action", "variant.json", *mf.projections(current, "verify")):
             continue
         path = out / name
         path.parent.mkdir(parents=True, exist_ok=True)

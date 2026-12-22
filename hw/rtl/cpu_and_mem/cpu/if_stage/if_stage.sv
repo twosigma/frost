@@ -447,7 +447,7 @@ module if_stage #(
   end
   assign btb_invalidate_active = i_btb_invalidate || (btb_invalidate_hold_q != '0);
 
-  // Mirror the RAS entries' cached-region membership in an 8-bit FF bank so
+  // Mirror the RAS entries' cached-region membership in one flop per entry so
   // F0 BTB tier checking reads a single LUT instead of traversing u_ras RAM
   // and a 64-bit PMA range comparator.
   logic ras_sh_not_empty;
@@ -1166,7 +1166,7 @@ module if_stage #(
     f0_ras_link_cached_q <= f0_ras_link_cached;
   end
 
-  // Maintain the 8-bit cached-region shadow in lockstep with u_ras purely from
+  // Maintain the per-entry cached-region shadow in lockstep with u_ras purely from
   // registered F0/restore flops.
   logic [RasPtrBits:0] ras_sh_cnt_after_push;
   logic ras_sh_restore_swap_req;
