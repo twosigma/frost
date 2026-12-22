@@ -18,7 +18,8 @@
   Combinational decoder for RV64GCB (Zba/Zbb/Zbs), Zfhmin, Zfa, Zicond, Zbc, Zbkb, Zbkc,
   Zicsr, Zicboz, Zicbom, Zimop, and M/S/U-mode privileged instructions. Compressed instructions arrive
   already expanded. o_instr_op selects the operation; o_illegal flags any
-  encoding not decoded here, including reserved FP rounding modes. VECTOR adds
+  encoding not decoded here, including reserved FP rounding modes. Zfbfmin
+  enables scalar BF16 conversion independently of VECTOR. VECTOR adds
   the vector floating-point and optional packed dot-product forms, Zfa FLI.H (with VectorZvfh), and the strided,
   indexed, segment and fault-only-first loads and stores; without it they are
   illegal here.
@@ -658,10 +659,13 @@ module instr_decoder #(
 
         // Convert between half (Zfhmin), single and double precision. rs2
         // names the source format: 00000 S, 00001 D, 00010 H.
+        // Zfbfmin uses rs2=6 for widening and rs2=8 for narrowing.
         // Zfa FROUND (rs2 00100) and FROUNDNX (rs2 00101) share these funct7s.
         7'b0100000:
         if (i_instr.source_reg_2 == 5'b00001) o_instr_op = riscv_pkg::FCVT_S_D;
         else if (i_instr.source_reg_2 == 5'b00010) o_instr_op = riscv_pkg::FCVT_S_H;
+        else if (riscv_pkg::Zfbfmin && i_instr.source_reg_2 == 5'd6)
+          o_instr_op = riscv_pkg::FCVT_S_BF16;
         else if (i_instr.source_reg_2 == 5'b00100) o_instr_op = riscv_pkg::FROUND_S;
         else if (i_instr.source_reg_2 == 5'b00101) o_instr_op = riscv_pkg::FROUNDNX_S;
         else o_illegal = 1'b1;
@@ -674,6 +678,8 @@ module instr_decoder #(
         7'b0100010:
         if (i_instr.source_reg_2 == 5'b00000) o_instr_op = riscv_pkg::FCVT_H_S;
         else if (i_instr.source_reg_2 == 5'b00001) o_instr_op = riscv_pkg::FCVT_H_D;
+        else if (riscv_pkg::Zfbfmin && i_instr.source_reg_2 == 5'd8)
+          o_instr_op = riscv_pkg::FCVT_BF16_S;
         else o_illegal = 1'b1;
 
         // Move FP bits to integer register, or classify (rd = bits(fs1) or class(fs1))
@@ -772,8 +778,8 @@ module instr_decoder #(
           7'b0101100, 7'b0101101,  // FSQRT.S/D
           7'b1100000, 7'b1100001,  // FCVT.{W,WU,L,LU}.S/D
           7'b1101000, 7'b1101001,  // FCVT.S/D.{W,WU,L,LU}
-          7'b0100000, 7'b0100001,  // FCVT.S.D/S.H, FCVT.D.S/D.H
-          7'b0100010:  // FCVT.H.S / FCVT.H.D
+          7'b0100000, 7'b0100001,  // FCVT.S.D/S.H/S.BF16, FCVT.D.S/D.H
+          7'b0100010:  // FCVT.H.S / FCVT.H.D / FCVT.BF16.S
           o_illegal = 1'b1;
           default: ;  // Other OPC_OP_FP ops use funct3 for sub-op, already checked
         endcase

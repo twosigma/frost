@@ -35,6 +35,7 @@ proc oq::discover {h} {
             if {$h == 1 && [regexp {^(pc_|provider|split_retarget|fetch_fatal)[^/]*$} $name]} {
                 set kind MODEL
             }
+            if {$h == 8 && [regexp {^fetch_fatal_q_reg[^/]*$} $name]} {set kind MODEL}
             if {$kind eq "DUT" && [string first / $name] < 0} {set kind UNCLASSIFIED}
             puts $f [join [list $name $ref $kind] "\t"]
         }

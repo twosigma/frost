@@ -16,6 +16,60 @@
 
 // verilog_syntax: parse-as-module-body
 
+`ifdef STREAM_UNBOUNDED_PROOF
+// The stream control partition checks these invariants together with all
+// 138 control assertions. No helper constrains the environment.
+wire f_probe_service = phase_q == Lookup || phase_q == LookupWait ||
+    phase_q == Update || phase_q == ProbeAbsorb || phase_q == ProbeReply;
+
+always_comb begin
+  p_stream_ctrl_active : assert (i_rst || active || i_fatal_stop || o_fatal);
+  if (f_past_valid) begin
+    // A full probe owns the controller through the reply handshake. A
+    // filter reply may overlap local work after the discarded fast lookup.
+    if (o_r_valid && !pf_reply_q) p_stream_ctrl_full : assert (probe_valid_q && phase_q == Idle);
+    if (pf_reply_q)
+      p_stream_ctrl_filter :
+      assert (o_r_valid && !probe_valid_q && probe_q.opcode != coherence_pkg::ProbeInvalidate);
+    // A stopped controller may retain the canceled lookup after R drains.
+    if (pf_skip_q)
+      p_stream_ctrl_fast :
+      assert ((!active || pf_reply_q) && phase_q == Lookup && operation_q == ProbeOp);
+    if (probe_valid_q)
+      p_stream_ctrl_probe : assert (phase_q == Idle || (operation_q == ProbeOp && f_probe_service));
+    if (active && operation_q == ProbeOp && f_probe_service)
+      p_stream_ctrl_lookup : assert (probe_valid_q || pf_fast_q);
+    if (active && (phase_q == ProbeAbsorb || phase_q == ProbeReply))
+      p_stream_ctrl_reply : assert (probe_valid_q && operation_q == ProbeOp);
+    if (probe_valid_q && probe_q.opcode == coherence_pkg::ProbeInvalidate &&
+        (phase_q == Update || phase_q == ProbeAbsorb || phase_q == ProbeReply))
+      p_stream_ctrl_invalidate : assert (reply_q.state == coherence_pkg::Invalid);
+    if (active && phase_q == Freeze)
+      p_stream_ctrl_freeze : assert (operation_q == GrantOp || operation_q == MaintOp);
+
+    // Endpoint zero carries the local atomic or store transaction. Its
+    // acquisition class must agree with the retiring grant metadata.
+    if (operation_q == GrantOp && phase_q != Idle && grant_prefetch_q)
+      p_stream_ctrl_prefetch : assert (grant_ep_q != 0);
+    if (active && operation_q == GrantOp && grant_ep_q == 0 &&
+        (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
+         phase_q == Update || phase_q == UpdateWait))
+      p_stream_ctrl_store : assert (grant_store_q == acquisition_store_q);
+    if (phase_q == LocalReadReady) p_stream_ctrl_read : assert (operation_q == ReadOp);
+    if (phase_q == LocalCheck)
+      p_stream_ctrl_check : assert (operation_q == ReadOp || operation_q == SCOp);
+    if (request_live && acquisition_q.opcode == coherence_pkg::StoreConditional) begin
+      p_stream_ctrl_sc : assert (acquisition_sc_q && !acquisition_store_q);
+      if (written_q) p_stream_ctrl_written : assert (atomic_written_q);
+    end
+    if (operation_q == SCOp && (phase_q == Lookup || phase_q == LookupWait ||
+        phase_q == LocalCheck || phase_q == Acquire))
+      p_stream_ctrl_acquire : assert (atomic_q && atomic_sc_q && !request_live);
+    if (phase_q == LocalRelease && atomic_granted_q)
+      p_stream_ctrl_release : assert (atomic_written_q);
+  end
+end
+`else
 // Exercise the triggers in the original CPU contract, including the two
 // arms of p_atomic_store_exclusive separately. The last goal deliberately
 // tests whether a producer violation can ever reach that assertion.
@@ -42,6 +96,7 @@ always_ff @(posedge i_clk) begin
     c_boundary_sc_store_pressure : cover (i_sc_valid && o_sc_ready && store_push);
   end
 end
+`endif
 
 `ifdef WRITE_OVERLAP_PROOF
 // The local ownership model leaves update_ready free, even during a write.

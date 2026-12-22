@@ -567,6 +567,7 @@ module coherence_sc_wa_formal #(
       .i_u_valid(l1d_u_valid),
       .o_u_ready(l1d_u_ready),
       .i_u(l1d_u),
+      .o_probe_filter_events(),
       .o_perf_events(),
       .o_fatal(hart_fatal),
       .o_fatal_addr()
@@ -1893,7 +1894,8 @@ module coherence_sc_wa_formal #(
     end
   end
 
-  // Per-source probe uniqueness across {link_p, hart.probe_valid_q, link_r}.
+  // Per-source probe uniqueness across {link_p, hart.probe_valid_q, link_r}. A
+  // probe page filter answer (pf_reply_q) holds its probe in probe_q.
   logic inv_probe_src_ok;
   if (LINK_STAGES == 0) begin : gen_probe_src_s0
     assign inv_probe_src_ok = 1'b1;
@@ -1903,7 +1905,7 @@ module coherence_sc_wa_formal #(
       inv_probe_src_ok = 1'b1;
       eng_probe_cnt = 0;
       fill_probe_cnt = 0;
-      if (hart.probe_valid_q) begin
+      if (hart.probe_valid_q || hart.pf_reply_q) begin
         if (hart.probe_q.tid == FillTid) fill_probe_cnt = fill_probe_cnt + 1;
         else eng_probe_cnt = eng_probe_cnt + 1;
       end
@@ -1924,6 +1926,22 @@ module coherence_sc_wa_formal #(
       if (eng_probe_cnt > 1 || fill_probe_cnt > 1) inv_probe_src_ok = 1'b0;
     end
   end
+
+`ifdef PAGE_FILTER_PROOF
+  // The probe page filter's inclusion proof keeps a reference copy of the tag
+  // RAM written by the array's tag port. It is the array's own copy: the same
+  // validity and page in every set the reset walk (array phase 0) has passed.
+  for (genvar set = 0; set < 2; set++) begin : gen_filter_ref
+    wire [ArrEntryBits-1:0] arr_ent = hart.f_arr_tags[set*ArrEntryBits+:ArrEntryBits];
+    always_ff @(posedge i_clk)
+      if (!rst && (hart.f_arr_phase != 4'd0 || set < hart.arr_tag_init_set))
+        p_inv_filter_ref :
+        assert (hart.gen_page_filter.filter.f_ref_valid[set][0] ==
+            (arr_ent[ArrTagBits+:2] != 2'b00) &&
+            (!hart.gen_page_filter.filter.f_ref_valid[set][0] ||
+             hart.gen_page_filter.filter.f_ref_page[set][0] == arr_ent[ArrTagBits-1:6]));
+  end
+`endif
 
   for (genvar slot = 0; slot < 2; slot++) begin : gen_inv
     always_ff @(posedge i_clk)
@@ -2482,7 +2500,7 @@ module coherence_sc_wa_formal #(
             eng_probe_phase == EngProbeDone &&
             !home.gen_engine[0].service.dirty_q &&
             !home.gen_engine[0].service.error_q);
-      if (hart.probe_valid_q)
+      if (hart.probe_valid_q || hart.pf_reply_q)
         p_inv_probe_q_meta :
         assert (hart.probe_q.epoch == 1'b0 && hart.probe_q.addr[4:0] == 5'b0 &&
             ((eng_phase == EngService && eng_probe_phase == EngProbeWait &&
@@ -2498,7 +2516,9 @@ module coherence_sc_wa_formal #(
             (home.fill_phase_q[0] == FillRecall &&
              home.recall_phase_q[0] == (LINK_STAGES == 0 ? RecallOffer : RecallWait) &&
              l1d_p == home_fill_probe));
-      if (hart.operation_q == L1dOpProbe &&
+      // The probe page filter's Lookup cycle, with its answer on R, is no lookup.
+      if (hart.operation_q == L1dOpProbe && !(hart.pf_fast_q && hart.pf_reply_q &&
+          !hart.probe_valid_q && hart.phase_q == L1dLookup) &&
           (hart.phase_q == L1dLookup || hart.phase_q == L1dLookupWait ||
            hart.phase_q == L1dUpdate || hart.phase_q == L1dProbeAbsorb ||
            hart.phase_q == L1dProbeReply))
@@ -2529,9 +2549,19 @@ module coherence_sc_wa_formal #(
               hart.reply_q.put_id == hart.probe_put_q)));
       if (hart.phase_q == L1dProbeAbsorb || hart.phase_q == L1dProbeReply)
         p_inv_probe_phase_op : assert (hart.operation_q == L1dOpProbe);
-      if (l1d_r_valid)
+      // R carries a held probe's reply or a probe page filter answer (pf_reply_q),
+      // which holds no probe: a clean ProbeAck to a snapshot or read, whose
+      // first cycle is the Lookup that skips the array (pf_fast_q).
+      if (l1d_r_valid || hart.pf_reply_q || (hart.active && hart.pf_skip_q))
         p_inv_l1d_r_meta :
-        assert (hart.probe_valid_q && !l1d_r_pkt.error &&
+        assert (l1d_r_valid && (hart.probe_valid_q != hart.pf_reply_q) &&
+            (!hart.pf_reply_q || (l1d_r_pkt.opcode == coherence_pkg::ProbeAck &&
+             l1d_r_pkt.state == coherence_pkg::Invalid && !l1d_r_pkt.data_valid &&
+             !l1d_r_pkt.absorbed &&
+             (hart.probe_q.opcode == coherence_pkg::ProbeSnapshot ||
+              hart.probe_q.opcode == coherence_pkg::ProbeRead))) &&
+            (!hart.pf_skip_q || (hart.pf_reply_q && hart.phase_q == L1dLookup &&
+             hart.operation_q == L1dOpProbe)) && !l1d_r_pkt.error &&
             l1d_r_pkt.tid == hart.probe_q.tid && l1d_r_pkt.addr == hart.probe_q.addr &&
             l1d_r_pkt.hart == 1'b0 && l1d_r_pkt.epoch == 1'b0 &&
             l1d_r_pkt.put_epoch == 1'b0 &&
@@ -2764,7 +2794,7 @@ module coherence_sc_wa_formal #(
           link_p.gen_credit_one.reset_q)
         inv_link_rst_ok = 1'b0;
       if (gen_ep_links[0].link_d.gen_credit.reset_q) begin
-        if (hart.live[0] || (|hart.wb_live) || hart.probe_valid_q ||
+        if (hart.live[0] || (|hart.wb_live) || hart.probe_valid_q || hart.pf_reply_q ||
             !eng_idle || (|home.completions.live) || (|home.put_busy_q) ||
             home.put_selected_q || home.fill_phase_q[0] != FillFree ||
             (|link_g.gen_always.valid_q) || (|link_u.gen_always.valid_q) ||

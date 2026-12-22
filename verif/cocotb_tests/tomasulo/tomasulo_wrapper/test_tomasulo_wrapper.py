@@ -1396,6 +1396,43 @@ async def test_slot2_rename_wins_same_register_through_wrapper(dut: Any) -> None
 
 
 @cocotb.test()
+async def test_slot1_branch_pair_recovery(dut: Any) -> None:
+    """Early recovery removes the partner and exposes the prior live x5 mapping."""
+    dut_if, _ = await setup_test(dut)
+    older = await dut_if.dispatch(make_int_req(pc=0x4100, rd=5))
+    cp_id = dut_if.checkpoint_alloc_id
+    _, tag, _ = dut_if.read_alloc_response()
+    dut_if.drive_checkpoint_save(
+        cp_id, tag, ras_tos=2, ras_valid_count=3, ras_top=0x4004
+    )
+    dut_if.drive_rob_checkpoint(cp_id)
+    branch, writer = await drive_dual_alloc(
+        dut_if,
+        make_branch_req(pc=0x4104, predicted_taken=False),
+        make_int_req(pc=0x4108, rd=5),
+    )
+    dut_if.clear_checkpoint_save()
+    dut_if.clear_rob_checkpoint()
+    assert branch == tag
+    dut_if.set_int_src1(5, 0)
+    await Timer(1, unit="ps")
+    before = dut_if.read_int_src1()
+    assert before.renamed and before.tag == writer
+    assert dut_if.rob_count == 3
+
+    dut_if.drive_checkpoint_restore(cp_id)
+    dut_if.drive_flush_en(branch)
+    await dut_if.step()
+    assert int(dut.o_ras_top.value) == 0x4004
+    dut_if.clear_checkpoint_restore()
+    dut_if.clear_flush_en()
+    await Timer(1, unit="ps")
+    assert dut_if.rob_count == 2
+    restored = dut_if.read_int_src1()
+    assert restored.renamed and restored.tag == older
+
+
+@cocotb.test()
 async def test_slot2_branch_checkpoint_overlay_through_wrapper(dut: Any) -> None:
     """A slot-2 branch checkpoint restores slot 1's rename and the branch's own.
 

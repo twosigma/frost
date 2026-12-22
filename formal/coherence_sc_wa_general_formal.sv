@@ -338,6 +338,7 @@ module coherence_sc_wa_general_formal #(
       .i_u_valid(l1d_u_valid),
       .o_u_ready(l1d_u_ready),
       .i_u(home_u),
+      .o_probe_filter_events(),
       .o_perf_events(),
       .o_fatal(hart_fatal),
       .o_fatal_addr()
@@ -510,9 +511,12 @@ module coherence_sc_wa_general_formal #(
         p_gen_sc_grantm_no_wb0 : assert (!wb0_same_grant);
         p_gen_sc_grantm_no_wb1 : assert (!wb1_same_grant);
       end
+      // Two results precede two fill clients. The put slots start at four.
       p_gen_engine_put_token_excl :
       assert (!(home.array_response && home.decision_engine &&
                 (home.array_token_onehot[2] || home.array_token_onehot[3])));
+      p_gen_engine_put_slot_excl :
+      assert (!(home.array_response && home.decision_engine && |home.array_token_onehot[7:4]));
       c_gen_sc_grantm : cover (sc_ep0_grantm);
       c_gen_multi_ep_read_zero : cover (multi_ep_seen_q && read_seen_q && zero_seen_q);
       c_gen_sc_dma_write_probe :

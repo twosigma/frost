@@ -53,12 +53,13 @@ FORCE_OPENSBI:
 
 FORCE_CONFIG:
 
-# Records the board, memory, clock, payload, packer and extra C flags. The
+# Records the board, ISA, memory, clock, payload, packer and extra C flags. The
 # file is written verbatim by make (the shell never sees the settings) and
 # replaced only when its content changes, so the payload and packed
 # images are rebuilt exactly when one of them changes between invocations.
+BF16_PROFILE := $(FROST_ZFBFMIN)/$(FROST_VECTOR_ZVFBFMIN)/$(FROST_VECTOR_ZVFBFWMA)/$(FROST_VECTOR_BF16_ROLLING)/$(FROST_VECTOR_ZVFH)
 CONFIG_STAMP := .config.stamp
-CONFIG_TEXT  := board=$(FROST_LINUX_BOARD) vector=$(FROST_LINUX_VECTOR) vlen=$(FROST_LINUX_VLEN) memory=$(FROST_LINUX_MEM_SIZE) clock=$(FPGA_CPU_CLK_FREQ) payload=$(OPENSBI_SMOKE_PAYLOAD_SRC) packer=$(OPENSBI_SMOKE_PACKER) cflags=$(EXTRA_CFLAGS)
+CONFIG_TEXT  := board=$(FROST_LINUX_BOARD) vector=$(FROST_LINUX_VECTOR) vlen=$(FROST_LINUX_VLEN) memory=$(FROST_LINUX_MEM_SIZE) clock=$(FPGA_CPU_CLK_FREQ) payload=$(OPENSBI_SMOKE_PAYLOAD_SRC) packer=$(OPENSBI_SMOKE_PACKER) bf16=$(BF16_PROFILE) cflags=$(EXTRA_CFLAGS)
 
 $(CONFIG_STAMP): FORCE_CONFIG
 	$(file >$@.tmp,$(CONFIG_TEXT))
@@ -79,7 +80,8 @@ payload.S: payload.elf
 # One packer run writes every image. Group the outputs so parallel make cannot
 # launch competing packers that overwrite the shared DTS/DTB and shim files.
 sw.mem sw.txt sw_ddr.mem sw_ddr.txt &: payload.bin $(FW_BIN) $(OPENSBI_SMOKE_PACKER) \
-    $(BOARD_DIR)/frost_boot_image.py $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py) $(CONFIG_STAMP)
+    $(BOARD_DIR)/frost_boot_image.py $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py) \
+    $(wildcard $(FROST_ROOT)/fpga/common/bf16.py) $(CONFIG_STAMP)
 	python3 $(OPENSBI_SMOKE_PACKER) \
 	    --board $(FROST_LINUX_BOARD) --mem-size $(FROST_LINUX_MEM_SIZE) \
 	    $(if $(filter 1,$(FROST_LINUX_VECTOR)),--vector,--no-vector) \

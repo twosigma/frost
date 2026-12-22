@@ -1,0 +1,70 @@
+[tasks]
+prove rolling prove_mode rolling_local
+bmc rolling bmc_mode rolling_trace
+cover rolling cover_mode rolling_trace
+original_prove original prove_mode original_local
+original_bmc original bmc_mode original_trace
+original_cover original cover_mode original_trace
+
+[options]
+prove_mode: mode prove
+bmc_mode: mode bmc
+cover_mode: mode cover
+prove: depth 24
+bmc: depth 128
+cover: depth 160
+original_prove: depth 24
+original_bmc: depth 128
+original_cover: depth 160
+timeout 600
+
+[engines]
+bmc_mode: smtbmc --nopresat boolector
+prove_mode: smtbmc boolector
+cover_mode: smtbmc boolector
+
+[script]
+rolling_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_roll_lanes_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_roll_lanes_formal.sv
+rolling_trace: read_slang --single-unit --top vec_fp_roll_lanes_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_roll_lanes_formal.sv
+original_local: read_slang --single-unit -GLOCAL_CHECK=1 --top vec_fp_roll_lanes_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_roll_lanes_formal.sv
+original_trace: read_slang --single-unit --top vec_fp_roll_lanes_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_roll_lanes_formal.sv
+hierarchy -top vec_fp_roll_lanes_formal
+script free_undefined.ys
+prep -top vec_fp_roll_lanes_formal -flatten
+original_local: select -assert-count 6 t:$check r:FLAVOR=assert %i
+original_local: select -assert-count 0 t:$check r:FLAVOR=cover %i
+original_local: select -assert-count 0 t:$check r:FLAVOR=assume %i
+rolling_local: select -assert-count 6 t:$check r:FLAVOR=assert %i
+rolling_local: select -assert-count 0 t:$check r:FLAVOR=cover %i
+rolling_local: select -assert-count 0 t:$check r:FLAVOR=assume %i
+original_trace: select -assert-count 12 t:$check r:FLAVOR=assert %i
+original_trace: select -assert-count 6 t:$check r:FLAVOR=cover %i
+original_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
+rolling_trace: select -assert-count 12 t:$check r:FLAVOR=assert %i
+rolling_trace: select -assert-count 6 t:$check r:FLAVOR=cover %i
+rolling_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fd_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_format_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+vec_fp_roll_lanes_formal.sv
+free_undefined.ys

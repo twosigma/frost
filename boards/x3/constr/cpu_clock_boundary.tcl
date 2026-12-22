@@ -31,8 +31,13 @@ if {[llength $cpu_boundary_cells]} {
     set boundary_limit [expr {0.8 * min([get_property PERIOD $boundary_cpu_clocks], [get_property PERIOD $boundary_soc_clocks])}]
     set_max_delay -datapath_only $boundary_limit -from $boundary_cpu_clocks -to $boundary_soc_clocks
     set_max_delay -datapath_only $boundary_limit -from $boundary_soc_clocks -to $boundary_cpu_clocks
-    set_false_path -hold -from $boundary_cpu_clocks -to $boundary_soc_clocks
-    set_false_path -hold -from $boundary_soc_clocks -to $boundary_cpu_clocks
+    # Cut async preset pins of the four single-source reset pairs only; keep
+    # local release recovery/removal and stage-to-stage shifts fully timed.
+    set pair_pres [get_pins -quiet -hierarchical -filter {NAME =~ "*gen_clock_resets.*_reset/*/chain_q_reg*/PRE" || NAME =~ "*gen_clock_resets/*_reset/*/chain_q_reg*/PRE"}]
+    if {[llength $pair_pres] != 80} {
+      error "CPU boundary expected 80 async reset pair PRE pins, found [llength $pair_pres]"
+    }
+    set_false_path -to $pair_pres
   }
 }
 
@@ -153,6 +158,4 @@ if {$dtm_cpu_clocks ne $dtm_clocks} {
   set_max_delay -datapath_only $dtm_sync_limit -from $dtm_cancel_echo_cells -to $dtm_cancel_ack_sync1_pins
   set_max_delay -datapath_only $dtm_payload_limit -from $dtm_req_payload_cells -to $dtm_cpu_clocks
   set_max_delay -datapath_only $dtm_payload_limit -from $dtm_resp_payload_cells -to $dtm_clocks
-  set_false_path -hold -from $dtm_clocks -to $dtm_cpu_clocks
-  set_false_path -hold -from $dtm_cpu_clocks -to $dtm_clocks
 }

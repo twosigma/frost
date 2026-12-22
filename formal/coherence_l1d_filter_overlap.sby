@@ -1,0 +1,203 @@
+[tasks]
+joint_m3_h32_w0_prove joint_m3_h32_w0 prove serial filtered m3 slot_proof
+joint_m3_h32_w0_bmc joint_m3_h32_w0 bmc serial filtered m3
+joint_m3_h32_w0_cover joint_m3_h32_w0 cover serial filtered filtered_cover m3
+joint_m3_h32_w0_p0_prove joint_m3_h32_w0_p0 prove serial m3
+joint_m3_h32_w0_p0_bmc joint_m3_h32_w0_p0 bmc serial m3
+joint_m3_h32_w0_p0_cover joint_m3_h32_w0_p0 cover serial m3
+joint_m3_h32_w0_p1_prove joint_m3_h32_w0_p1 prove serial filtered m3 slot_proof
+joint_m3_h32_w0_p1_bmc joint_m3_h32_w0_p1 bmc serial filtered m3
+joint_m3_h32_w0_p1_cover joint_m3_h32_w0_p1 cover serial filtered filtered_cover m3
+joint_m3_h32_w1_prove joint_m3_h32_w1 prove overlap filtered m3 slot_proof
+joint_m3_h32_w1_bmc joint_m3_h32_w1 bmc overlap filtered m3
+joint_m3_h32_w1_cover joint_m3_h32_w1 cover overlap filtered filtered_cover m3
+joint_m3_h32_w1_p0_prove joint_m3_h32_w1_p0 prove overlap m3
+joint_m3_h32_w1_p0_bmc joint_m3_h32_w1_p0 bmc overlap m3
+joint_m3_h32_w1_p0_cover joint_m3_h32_w1_p0 cover overlap m3
+joint_m3_h32_w1_p1_prove joint_m3_h32_w1_p1 prove overlap filtered m3 slot_proof
+joint_m3_h32_w1_p1_bmc joint_m3_h32_w1_p1 bmc overlap filtered m3
+joint_m3_h32_w1_p1_cover joint_m3_h32_w1_p1 cover overlap filtered filtered_cover m3
+joint_m3_h64_w0_prove joint_m3_h64_w0 prove serial filtered m3 slot_proof
+joint_m3_h64_w0_bmc joint_m3_h64_w0 bmc serial filtered m3
+joint_m3_h64_w0_cover joint_m3_h64_w0 cover serial filtered filtered_cover m3
+joint_m3_h64_w0_p0_prove joint_m3_h64_w0_p0 prove serial m3
+joint_m3_h64_w0_p0_bmc joint_m3_h64_w0_p0 bmc serial m3
+joint_m3_h64_w0_p0_cover joint_m3_h64_w0_p0 cover serial m3
+joint_m3_h64_w0_p1_prove joint_m3_h64_w0_p1 prove serial filtered m3 slot_proof
+joint_m3_h64_w0_p1_bmc joint_m3_h64_w0_p1 bmc serial filtered m3
+joint_m3_h64_w0_p1_cover joint_m3_h64_w0_p1 cover serial filtered filtered_cover m3
+joint_m3_h64_w1_prove joint_m3_h64_w1 prove overlap filtered m3 slot_proof
+joint_m3_h64_w1_bmc joint_m3_h64_w1 bmc overlap filtered m3
+joint_m3_h64_w1_cover joint_m3_h64_w1 cover overlap filtered filtered_cover m3
+joint_m3_h64_w1_p0_prove joint_m3_h64_w1_p0 prove overlap m3
+joint_m3_h64_w1_p0_bmc joint_m3_h64_w1_p0 bmc overlap m3
+joint_m3_h64_w1_p0_cover joint_m3_h64_w1_p0 cover overlap m3
+joint_m3_h64_w1_p1_prove joint_m3_h64_w1_p1 prove overlap filtered m3 slot_proof
+joint_m3_h64_w1_p1_bmc joint_m3_h64_w1_p1 bmc overlap filtered m3
+joint_m3_h64_w1_p1_cover joint_m3_h64_w1_p1 cover overlap filtered filtered_cover m3
+joint_m8_h32_w0_prove joint_m8_h32_w0 prove serial filtered m8 slot_proof
+joint_m8_h32_w0_bmc joint_m8_h32_w0 bmc serial filtered m8
+joint_m8_h32_w0_cover joint_m8_h32_w0 cover serial filtered filtered_cover m8
+joint_m8_h32_w0_p0_prove joint_m8_h32_w0_p0 prove serial m8
+joint_m8_h32_w0_p0_bmc joint_m8_h32_w0_p0 bmc serial m8
+joint_m8_h32_w0_p0_cover joint_m8_h32_w0_p0 cover serial m8
+joint_m8_h32_w0_p1_prove joint_m8_h32_w0_p1 prove serial filtered m8 slot_proof
+joint_m8_h32_w0_p1_bmc joint_m8_h32_w0_p1 bmc serial filtered m8
+joint_m8_h32_w0_p1_cover joint_m8_h32_w0_p1 cover serial filtered filtered_cover m8
+joint_m8_h32_w1_prove joint_m8_h32_w1 prove overlap filtered m8 slot_proof
+joint_m8_h32_w1_bmc joint_m8_h32_w1 bmc overlap filtered m8
+joint_m8_h32_w1_cover joint_m8_h32_w1 cover overlap filtered filtered_cover m8
+joint_m8_h32_w1_p0_prove joint_m8_h32_w1_p0 prove overlap m8
+joint_m8_h32_w1_p0_bmc joint_m8_h32_w1_p0 bmc overlap m8
+joint_m8_h32_w1_p0_cover joint_m8_h32_w1_p0 cover overlap m8
+joint_m8_h32_w1_p1_prove joint_m8_h32_w1_p1 prove overlap filtered m8 slot_proof
+joint_m8_h32_w1_p1_bmc joint_m8_h32_w1_p1 bmc overlap filtered m8
+joint_m8_h32_w1_p1_cover joint_m8_h32_w1_p1 cover overlap filtered filtered_cover m8
+joint_m8_h64_w0_prove joint_m8_h64_w0 prove serial filtered m8 slot_proof
+joint_m8_h64_w0_bmc joint_m8_h64_w0 bmc serial filtered m8
+joint_m8_h64_w0_cover joint_m8_h64_w0 cover serial filtered filtered_cover m8
+joint_m8_h64_w0_p0_prove joint_m8_h64_w0_p0 prove serial m8
+joint_m8_h64_w0_p0_bmc joint_m8_h64_w0_p0 bmc serial m8
+joint_m8_h64_w0_p0_cover joint_m8_h64_w0_p0 cover serial m8
+joint_m8_h64_w0_p1_prove joint_m8_h64_w0_p1 prove serial filtered m8 slot_proof
+joint_m8_h64_w0_p1_bmc joint_m8_h64_w0_p1 bmc serial filtered m8
+joint_m8_h64_w0_p1_cover joint_m8_h64_w0_p1 cover serial filtered filtered_cover m8
+joint_m8_h64_w1_prove joint_m8_h64_w1 prove overlap filtered m8 slot_proof
+joint_m8_h64_w1_bmc joint_m8_h64_w1 bmc overlap filtered m8
+joint_m8_h64_w1_cover joint_m8_h64_w1 cover overlap filtered filtered_cover m8
+joint_m8_h64_w1_p0_prove joint_m8_h64_w1_p0 prove overlap m8
+joint_m8_h64_w1_p0_bmc joint_m8_h64_w1_p0 bmc overlap m8
+joint_m8_h64_w1_p0_cover joint_m8_h64_w1_p0 cover overlap m8
+joint_m8_h64_w1_p1_prove joint_m8_h64_w1_p1 prove overlap filtered m8 slot_proof
+joint_m8_h64_w1_p1_bmc joint_m8_h64_w1_p1 bmc overlap filtered m8
+joint_m8_h64_w1_p1_cover joint_m8_h64_w1_p1 cover overlap filtered filtered_cover m8
+
+[options]
+prove: mode prove
+prove: depth 2
+bmc: mode bmc
+bmc: depth 1152
+cover: mode cover
+cover: depth 16384
+timeout 3600
+
+[engines]
+~slot_proof: smtbmc boolector
+# Both halves check every design assertion. The slot assertions use the
+# concluding frame for the universal index throughout the induction step.
+slot_proof: smtbmc --basecase boolector -- --smtc src/joint_slot_base.smtc
+slot_proof: smtbmc --induction boolector -- --smtc src/joint_slot_step.smtc
+
+[script]
+# The 1024-set reset walk is part of every bounded execution.
+joint_m3_h32_w0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=2 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m3_h32_w0_p0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=0 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m3_h32_w0_p1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=1 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m3_h32_w1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=2 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m3_h32_w1_p0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=0 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m3_h32_w1_p1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=1 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m3_h64_w0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=2 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m3_h64_w0_p0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=0 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m3_h64_w0_p1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=1 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m3_h64_w1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=2 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m3_h64_w1_p0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=0 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m3_h64_w1_p1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=1 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h32_w0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=2 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h32_w0_p0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=0 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h32_w0_p1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=1 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h32_w1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=2 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h32_w1_p0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=0 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h32_w1_p1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=1 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h64_w0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=2 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h64_w0_p0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=0 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h64_w0_p1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=1 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h64_w1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=2 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h64_w1_p0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=0 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+joint_m8_h64_w1_p1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -DJOINT_OVERLAP -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=8 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=64 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=1 -GPROBE_FILTER=1 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
+hierarchy -check -top coherence_l1d
+script free_undefined.ys
+# Serial retirement directly aliases write_actions. Preserve the named
+# check where prep otherwise merges it before the property selection.
+joint_m8_h32_w0_p1: setattr -set keep 1 c:*p_joint_feed_retire
+prep -top coherence_l1d -flatten
+# Retain the complete environment. Neither progress assumptions nor the
+# restricted two-load overlap trace are used by these safety jobs.
+select -assert-min 1 t:$check r:FLAVOR=assume %i
+m3: select -assert-count 38 t:$check r:FLAVOR=assume %i
+m8: select -assert-count 43 t:$check r:FLAVOR=assume %i
+select -assert-min 1 t:$check r:FLAVOR=assert %i c:*p_joint_* %i
+select -assert-min 1 t:$check r:FLAVOR=assert %i c:*p_pf_* %i
+overlap: select -assert-min 1 t:$check r:FLAVOR=assert %i c:*p_tail_* %i
+overlap: select -assert-min 1 t:$check r:FLAVOR=assert %i c:*p_write_* %i
+chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_joint_* c:*p_pf_* c:*p_tail_* c:*p_write_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+# Check the queue, walk and filter obligations after property selection.
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=assert %i c:*p_joint_contiguous %i
+select -assert-count 8 t:$check r:FLAVOR=assert %i c:*p_joint_feed_sealed %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_feed_retire %i
+select -assert-count 4 t:$check r:FLAVOR=assert %i c:*p_joint_twin_* %i
+select -assert-count 4 t:$check r:FLAVOR=assert %i c:p_joint_capacity c:p_joint_tail c:p_joint_pop c:p_joint_advance %u %u %u %i
+select -assert-count 4 t:$check r:FLAVOR=assert %i c:*p_joint_tag_prefix %i
+select -assert-count 4 t:$check r:FLAVOR=assert %i c:*p_joint_bytes %i
+select -assert-count 4 t:$check r:FLAVOR=assert %i c:*p_joint_resident %i
+select -assert-count 10 t:$check r:FLAVOR=assert %i c:p_local_* %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_joint_retire %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_joint_answer_slot %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_joint_path_ep_valid %i
+overlap: select -assert-count 15 t:$check r:FLAVOR=assert %i c:p_tail_* %i
+overlap: select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_joint_prepared_read %i
+overlap: select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_joint_successor_grant %i
+overlap: select -assert-count 2 t:$check r:FLAVOR=assert %i c:p_joint_write_pipe c:p_joint_write_lock %u %i
+filtered: select -assert-count 4 t:$check r:FLAVOR=assert %i c:*p_joint_shadow_prefix %i
+filtered: select -assert-count 4 t:$check r:FLAVOR=assert %i c:*p_joint_history_* %i
+filtered: select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_histogram %i
+filtered: select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_displaced %i
+filtered: select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_population %i
+filtered: select -assert-count 4 t:$check r:FLAVOR=assert %i c:*p_joint_row_* %i
+filtered: select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_replace_delta %i
+filtered: select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_count_step %i
+filtered: select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_alignment %i
+filtered: select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_position %i
+filtered: select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_ticket %i
+filtered: select -assert-count 3 t:$check r:FLAVOR=assert %i c:*p_joint_*_index %i
+filtered: select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_nonempty %i
+filtered: select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_empty %i
+filtered: select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_joint_pending_excl %i
+~cover: chformal -cover -remove
+cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_joint_* %d
+cover: select -assert-min 1 t:$check r:FLAVOR=cover %i
+filtered_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i c:*c_joint_pending_backpressure %i
+setattr -unset keep
+opt_clean -purge
+# Consolidate disjoint byte writes and expand only the indexed slot registers.
+prove: memory_share -nosat -nowiden
+prove: memory_map -keepdc c:rd_kind_q c:ld_read_q c:rd_wait_ep_q
+prove: opt -fast -keepdc
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys
+coherence_l1d_filter_overlap_formal.sv
+coherence_l1d_filter_overlap.svh
+joint_slot_base.smtc
+joint_slot_step.smtc

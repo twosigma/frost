@@ -254,8 +254,9 @@ rootfs.uimg: $(INITRD_IMG)
 
 # Record the selected packing settings and paths. The pack rule tracks input
 # file timestamps through its prerequisites.
+BF16_PROFILE := $(FROST_ZFBFMIN)/$(FROST_VECTOR_ZVFBFMIN)/$(FROST_VECTOR_ZVFBFWMA)/$(FROST_VECTOR_BF16_ROLLING)/$(FROST_VECTOR_ZVFH)
 .pack-config.stamp: FORCE_PACK_CONFIG
-	$(file >$@.tmp,$(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX))
+	$(file >$@.tmp,$(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX) $(BF16_PROFILE))
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 .PHONY: FORCE_PACK_CONFIG
@@ -267,7 +268,8 @@ FORCE_PACK_CONFIG:
 # not start a second run for another of them.
 sw_ddr.mem sw.mem sw_ddr.txt sw.txt &: $(PAYLOAD) $(PACK_INITRD) $(FW_JUMP) \
     $(FROST_LINUX_DTB) $(BOARD_DIR)/frost_boot_image.py \
-    $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py) .pack-config.stamp
+    $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py) \
+    $(wildcard $(FROST_ROOT)/fpga/common/bf16.py) .pack-config.stamp
 	$(SHIM_CROSS) \
 	  python3 "$(BOARD_DIR)/frost_boot_image.py" \
 	    --firmware "$(FW_JUMP)" --payload "$(PAYLOAD)" $(PACK_ARGS) \

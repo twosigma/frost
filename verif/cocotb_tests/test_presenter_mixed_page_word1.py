@@ -77,6 +77,9 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
     reloads = dict.fromkeys(compact, 0)
     returning: set[int] = set()
     recovering: set[int] = set()
+    # Compact loops with an exit whose ...000 translation is yet to be shown.
+    pending_exits: set[int] = set()
+    shown_exits = dict.fromkeys(compact, 0)
 
     async def monitor() -> None:
         cycle = 0
@@ -88,6 +91,7 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
                 last_valid_pc = None
                 returning.clear()
                 recovering.clear()
+                pending_exits.clear()
                 continue
 
             pc = int(platform.program_counter.value)
@@ -109,12 +113,16 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
 
             # A spanning branch can steer from the preceding window. A
             # compressed branch at ...ffc cannot predict from a short split.
-            # The first ...000 needs its own key. Later exits hit it while
-            # the other key serves the ...ff4 backedge and ...ffc crossing.
-            # Both transitions must still hold delivery during the port change.
+            # The ...000 page is in the other PMA tier from the ...ffc word,
+            # and the IMMU's second key is eligible only in the primary key's
+            # tier (saved_sel_ok). So no exit is translated as the PC changes;
+            # it needs an ITLB capture, with delivery held. A redirect back to
+            # ...ff4 can arrive before the capture is shown, so only some
+            # exits show their translation.
             # After the eighth exit a speculative backedge can reach ...ffc
             # again before the final not-taken redirect to the ...ffe NOP.
-            # This is a different starting parcel, even with both keys warm.
+            # That is a different starting parcel, so it is captured too, and
+            # so is the ...000 page after it.
             if pc - 10 in compact and pc - 2 == last_valid_pc:
                 loop = pc - 10
                 assert short_exits[loop] == reloads[loop] == 8
@@ -129,20 +137,16 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
                 assert pc == loop + 12 and not split, (
                     f"expected page change after {last_valid_pc:#x}, got {pc:#x}"
                 )
-                assert pa_valid == (short_exits[loop] != 0), (
+                assert not pa_valid, (
                     f"unexpected translation on exit {short_exits[loop] + 1} at {pc:#x}"
                 )
-                if pa_valid:
-                    exit_pa = LOOPS[loop][1]
-                    assert (pa0, pa1) == (exit_pa, exit_pa + 4), (
-                        f"wrong page on warm exit at {pc:#x}: {pa0:#x}, {pa1:#x}"
-                    )
                 assert not int(platform.instruction_valid.value), (
                     f"stale split reply at {pc:#x}, cycle {cycle}"
                 )
                 assert loop not in returning, f"missing translated return to {loop:#x}"
                 short_exits[loop] += 1
                 returning.add(loop)
+                pending_exits.add(loop)
             if pc - 10 in recovering:
                 if pa_valid:
                     first, second, _ = LOOPS[pc - 10]
@@ -161,11 +165,24 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
                 and pc != last_valid_pc
             ):
                 loop = last_valid_pc - 10
-                exit_pa = LOOPS[loop][1]
-                assert pc == loop + 12 and pa_valid and not split
-                assert (pa0, pa1) == (exit_pa, exit_pa + 4)
+                assert pc == loop + 12 and not pa_valid and not split
                 assert not int(platform.instruction_valid.value)
                 recovering.remove(loop)
+                pending_exits.add(loop)
+            # Every translation shown at ...000 must be the exit page, and the
+            # first one after an exit must not deliver.
+            if pa_valid and pc - 12 in compact:
+                loop = pc - 12
+                exit_pa = LOOPS[loop][1]
+                assert not split and (pa0, pa1) == (exit_pa, exit_pa + 4), (
+                    f"wrong exit page at {pc:#x}: {pa0:#x}, {pa1:#x}, split={split}"
+                )
+                if loop in pending_exits:
+                    assert not int(platform.instruction_valid.value), (
+                        f"stale split reply at {pc:#x}, cycle {cycle}"
+                    )
+                    pending_exits.remove(loop)
+                    shown_exits[loop] += 1
             if pa_valid and pc in returning:
                 assert pa0 == LOOPS[pc][0] - 8 and not split
                 assert not int(platform.instruction_valid.value), (
@@ -297,6 +314,8 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
         task.cancel()
 
     assert not recovering, f"incomplete final redirects: {recovering}"
+    # Each loop's last exit reaches the ecall at ...000, so it is shown.
+    assert not pending_exits, f"exit page never translated: {pending_exits}"
     expected_traps = [(pc + 6, 9) for pc in EXPECTED_PA]
     expected_traps.extend((pc + 12, 9) for pc in LOOPS)
     assert traps == expected_traps, f"unexpected trap list: {traps}"
@@ -312,14 +331,16 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
         assert entry in crossings, f"no translated crossing for loop {entry:#x}"
         if entry in compact:
             cocotb.log.info(
-                "loop %#x short exits=%d translated returns=%d",
+                "loop %#x short exits=%d translated returns=%d shown exits=%d",
                 entry,
                 short_exits[entry],
                 reloads[entry],
+                shown_exits[entry],
             )
             assert short_exits[entry] == 8, f"missing short exit at {branch:#x}"
             # The fall-through iteration can also redirect speculatively.
             assert 7 <= reloads[entry] <= 8, f"missing loop reload at {entry:#x}"
+            assert shown_exits[entry], f"exit page never translated for {entry:#x}"
         else:
             assert live_returns[entry], f"no live split exit to {entry:#x}"
         assert loop_writes[entry] == list(range(1, 9)), f"loop at {entry:#x}"

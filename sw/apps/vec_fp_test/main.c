@@ -3025,7 +3025,7 @@ static void reserved_vector_fp_unary(void)
     setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
     splat(12, 0x4080000040800000ull); /* +4.0f */
 
-    /* V's VFUNARY0 holes. Zvfbfmin assigns 13 and 29; this core omits it. */
+    /* VFUNARY0 holes at e32. Selectors 13 and 29 require Zvfbfmin and e16. */
     RESERVED_FP_UNARY(0x12, 4);
     RESERVED_FP_UNARY(0x12, 5);
     RESERVED_FP_UNARY(0x12, 13);

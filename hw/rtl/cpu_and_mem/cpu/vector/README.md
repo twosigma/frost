@@ -69,6 +69,35 @@ The reduction finishes its owner with that write and supplies its
 complete accumulated flags at the same edge. The context releases only after
 the write drains, and keeps its final exception pulse visible before idle.
 
+The numeric build option `FROST_VEC_FP_ROLLING` defaults to `0`. Set it to
+`1` to read ahead within one instruction. The production engine also
+requires split issue, predecoded overlap, registered hazards, two lanes,
+VLEN 256 and registered VRF data. The register file keeps its five reads
+and two writes. A nonempty stream must start at element zero. This applies to
+FP16 and FP32 `vfadd`, `vfmul`, `vfmacc`, `vfwmul`, `vfwmacc` and
+FP16 to FP32 `vfwcvt.f.f.v` when overlap is allowed, the widest operand
+spans multiple registers and neither side uses forwarding. The executor
+keeps the entire mask and uses absolute element offsets. The penultimate
+pair step saves the last pair and replaces the operand snapshot. A masked
+pair can step without launching either lane. A stall holds the pair and
+snapshot. For FP32 to FP64, each wide word spans two pairs. A stall on
+the first pair with more words pending cancels read-ahead. Each optional
+capture checks the arriving owner, word, route and used physical rows on
+the step itself. A mismatch also cancels read-ahead. Both paths retain
+the old last pair, discard outstanding read tags and rebuild the next
+address from the element index. Subsequent reads follow the original
+schedule. Ordered sums always use their original boundary reads.
+
+Admission retains the complete register masks and waits for the producer's
+final step and context permission. Separate phase registers in the enabled
+configuration qualify idle, broadcast and serial writes. They preserve
+current-edge readiness and writeback. The queue compares memory masks
+for both a held and an advancing head before selecting on issue. Only
+the advancing path takes a simultaneous push into a singleton queue.
+Issuing the current head also discards its integer stream permission.
+See the [FP read and forwarding
+rules](../../../../../docs/vector_fp_forward.md) for the schedules and tests.
+
 Initial and subsequent streamed beats share the operand extraction logic,
 whose byte offsets for the next capture are registered on the edge before it.
 A stream launch reads each lane's readiness and the in-order return check from
@@ -241,6 +270,40 @@ reservation until another owner replaces it or it completes. Other streams
 release source-only registers after the last read. Draining destinations
 remain protected. Loads, store gathers and vector-to-scalar reads observe
 the outstanding destination reservations. Retired work survives a flush.
+
+## Optional bfloat16 operations
+
+These numeric compilation switches apply to the entire RTL build. The minima
+can be used independently. FROST already provides F and half-width transfers.
+
+| Switch | Default | Effect |
+| --- | --- | --- |
+| `FROST_ZFBFMIN` | 0 | `fcvt.s.bf16` and `fcvt.bf16.s` through the scalar FP engine |
+| `FROST_VECTOR_ZVFBFMIN` | 0 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
+| `FROST_VECTOR_ZVFBFWMA` | 0 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
+| `FROST_VECTOR_BF16_ROLLING` | 0 | Look ahead one register group with Zvfbfmin |
+| `FROST_VECTOR_ZVFH` | 1 | Binary16 arithmetic and FLI.H, independent of BF16 and Zvfhmin |
+
+Use e16 with mf4, mf2, m1, m2 or m4. Both MACs accumulate into old FP32
+vd with a single rounding. Neither narrow source may overlap vd. A conversion
+can narrow in place or widen from the high end of an integral destination
+group with a nonfractional source. Masked operations reserve v0 exclusively
+for the mask. Each vector form checks frm and vstart even with no active
+elements. A restart below VLMAX is legal. Successful retirement clears
+vstart. Only active elements write bytes or contribute flags.
+
+The two lanes expand raw multiplicands at the direct FP32 FMA input. The
+executor retains 16-bit source strides. A separate converter rounds from
+the original input for both the stored result and tininess. Both paths
+return nine clocks after lane acceptance. With rolling enabled, registered
+two-lane VLEN 256 streams starting at zero with more than eight elements
+request the next group while consuming the current snapshot. A missing read
+token falls back to the ordinary register read sequence. Restarts, shorter
+streams and other configurations use the ordinary sequence throughout.
+
+`fpga/common/bf16.py` supplies verification profiles and guards device-tree
+publication. No BF16 profile is qualified for publication. These extensions
+use the existing FP and vector CSRs and have no separate misa bit.
 
 ## Packed byte dot products
 

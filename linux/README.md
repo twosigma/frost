@@ -234,6 +234,10 @@ Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, and the `Zvl*b` length guarantees
 up to the build's `VLEN` (`Zvl32b`, `Zvl64b`, `Zvl128b` and `Zvl256b` on X3,
 the static `frost_vcu118_vector.dts`, and the default VCU118 `--vector` build,
 or up to `Zvl128b` / `Zvl512b` when `--vlen` selects 128 or 512 on VCU118).
+The generated tree omits Zvfh when `FROST_VECTOR_ZVFH=0`. Optional BF16
+verification builds keep Zfbfmin, Zvfbfmin and Zvfbfwma out of both ISA
+properties until qualification. Use matching RTL switches when packaging.
+
 Those builds set `misa.V` and have `ELEN=64` (with `VLEN=256` on X3 and
 default VCU118 `--vector`, or `VLEN` 128/256/512 with VCU118 `--vlen`). These entries describe the vector capabilities for Linux ISA
 discovery. In the pinned Debian 7.3 kernel, the RISC-V vector-crypto (`Zvkned`,
@@ -343,7 +347,7 @@ is an illegal instruction (`mcause` 2, `mtval` the instruction's bits).
 | `mcounteren`, `scounteren` | CY, TM, IR and HPM3..10 occupy bits 10:0; bits 31:11 read zero and ignore writes. Both reset to `0x7ff`. |
 | `mcountinhibit` (0x320) | CY (bit 0), IR (bit 2), and HPM3..10 (bits 10:3) inhibit their counters. TM and bits 31:11 read zero. |
 | `mcycle` (0xB00), `minstret` (0xB02) | Accept full 64-bit M-mode writes |
-| `mhpmcounter3`-`10` (0xB03-0xB0A), `mhpmevent3`-`10` (0x323-0x32A) | Writable 64-bit machine counters. An event field (bits 55:0) of N selects counter N's fixed event; counters 8, 7 and 4 also accept the translation selectors 16, 17 and 18, and counters 3, 6 and 5 the cache refill selectors 19, 20 and 21 (see below); with the profiling counters, every counter also accepts `0x100 + index` for indices in `PerfHpmEventSelectable` (see [Profiling events through perf](#profiling-events-through-perf)); any other value selects zero and disables counting. Bits 63:60 are the Sscofpmf OF, MINH, SINH and UINH bits; VSINH, VUINH and bits 57:56 read zero. |
+| `mhpmcounter3`-`10` (0xB03-0xB0A), `mhpmevent3`-`10` (0x323-0x32A) | Writable 64-bit machine counters. An event field (bits 55:0) of N selects counter N's fixed event; counters 8, 7 and 4 also accept the translation selectors 16, 17 and 18, and counters 3, 6 and 5 the cache refill selectors 19, 20 and 21 (see below). Vector builds accept `0x020..0x02f` on all eight counters. With the profiling counters, every counter also accepts `0x100 + index` for indices in `PerfHpmEventSelectable` (see [Profiling events through perf](#profiling-events-through-perf)); any other value selects zero and disables counting. Bits 63:60 are the Sscofpmf OF, MINH, SINH and UINH bits; VSINH, VUINH and bits 57:56 read zero. |
 | `mhpmcounter11`-`31`, `mhpmevent11`-`31` | Machine-mode reads return zero and writes are ignored. |
 | `hpmcounter3`-`10` (0xC03-0xC0A) | Read-only aliases, gated by counter enables in S/U modes. |
 | `hpmcounter11`-`31` (0xC0B-0xC1F) | Read-only zero in M-mode; accesses raise illegal instruction on writes or below M-mode (`mcounteren` bits 11..31 are hardwired zero). |
@@ -425,6 +429,16 @@ The cache observer and `cpu_ooo` each register the refill pulse before the
 CSR logic samples it. Privilege filtering uses the hart's mode at that
 sample, including for DMA traffic. A refill caused before a privilege
 transition can therefore count in the mode after the transition.
+
+### Vector events through perf
+
+Vector device trees map raw events `r20` through `r2f` to any of counters
+3–10, including builds with `PERF_COUNTERS=0`. Use
+`perf stat -e '{r9:u,r20:u,r21:u,r22:u,r23:u,r24:u,r25:u,r26:u}' -- ./workload`
+for elapsed user cycles, vector activity and six useful beat counts.
+The PMU samples privilege at the observed pipeline stage. Drain outstanding
+work before leaving the region. The [event table](../docs/vector-pmu.md)
+explains overlapping events and how partial beats affect utilization.
 
 ### Profiling events through perf
 
@@ -699,3 +713,17 @@ an exact first-word illegal instruction. The guest needs tracefs and a matching
 loader and library set. A paired emulator receipt covers only that staged root.
 Deployed roots require independent discovery and execution evidence. The
 default build and the version 1 execution bundle keep their original interface.
+
+Hardware has no `v=false` switch, so a hardware root is checked one boot at a
+time. The bundle directory needs a file named `pair` holding exactly 32
+lower-case hexadecimal digits with no trailing newline; the launcher exits with
+status 2 on anything else. Run
+`./frost_rva23_launch --suite rva23_u_state --manifest ./build.json` there and
+check the saved output with `verify --suite rva23_u_state --single-boot
+--nonce DIGITS`. The checker requires all five stages of each of the eight
+compiler cells, the loader trials and the timebase from the guest's device
+tree. Its V-off control is the policy stage, whose child has V clear in its
+`AT_HWCAP` and traps on its first vector word while `hwprobe` and the
+launcher's own `AT_HWCAP` keep V. The disabled-tagging check runs only under
+the emulator. The guest's C library and loader must be the build sysroot's
+files, since the checker compares their hashes.

@@ -179,8 +179,18 @@ module x3_ddr_init #(
     if (OutstandingCap == 0) $fatal(1, "x3_ddr_init: the outstanding cap is zero");
   end
 
+  // Random-start simulation can clock the initializer before its first reset.
+`ifdef FORMAL
+  wire sim_reset_seen_q = 1'b1;
+`else
+  logic sim_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk or negedge i_rst_n) begin
+    if (!i_rst_n) sim_reset_seen_q <= 1'b1;
+  end
+`endif
+
   always_ff @(posedge i_clk) begin
-    if (i_rst_n) begin
+    if (sim_reset_seen_q && i_rst_n) begin
       // A response other than OKAY is handled rather than asserted against:
       // it latches the error above, which withholds completion for good.
       if (resp_error_q && done_q) $error("x3_ddr_init: completed although a write was refused");
