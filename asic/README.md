@@ -178,7 +178,7 @@ OpenROAD links all eight instances into the design.
 
 The same script maps three inferred arrays to flip-flops before ORFS
 shrinks large memories. The cached fetch buffer's `direct_data_q`
-(512 x 32) and `direct_sb_q` (512 x 80) encode the word within the line
+(512 x 32) and `direct_sb_q` (512 x 86) encode the word within the line
 in the row address. Keeping only row zero would discard seven of the
 eight words and let synthesis remove three of each L1I bank's four SRAM
 columns. The MAC's RX `packet_length` (512 x 14) keeps a separate length
