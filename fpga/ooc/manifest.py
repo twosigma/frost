@@ -26,7 +26,7 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from .variants import PERIOD, Case, Features, require
+from .variants import FOCUSED, PERIOD, Case, Features, require
 
 HERE = Path(__file__).resolve().parent
 NARROW = [
@@ -58,6 +58,8 @@ DATA_COUNTS = (
     (126, 158, 4661, 3377),
     (56, 41, 750, 711),
     (48, 36, 886, 830),
+    (63, 34, 1954, 1613),
+    (65, 66, 1071, 4574),
 )
 BUILD = dict(
     part="xcux35-vsva1365-3-e",
@@ -69,6 +71,228 @@ BUILD = dict(
     synth="AlternateRoutability",
     opt="Explore",
 )
+# Synthesis threads a plan may record in place of the default above.
+THREADS = range(1, 9)
+
+
+HART = "hw/rtl/cpu_top/frost_hart.sv"
+CPU = "hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv"
+FROST = "hw/rtl/frost.sv"
+PLATFORM = "hw/rtl/platform_top.sv"
+CPU_TOP = "hw/rtl/cpu_top/cpu_top.sv"
+HART_CACHE = "hw/rtl/lib/cache/coherent_hart_cache.sv"
+# Statements in the sources that the focused views' wiring and parameter values
+# were written from.
+WIRING = {
+    8: (
+        (CPU, "assign o_pipeline_stall = 1'b0;"),
+        # The fetch tier's geometry.
+        (FROST, "parameter bit CACHE_NORMAL_MEMORY = 1'b1,"),
+        (FROST, "parameter int unsigned NORMAL_FETCH_LINES = 256,"),
+        (
+            HART,
+            "localparam int unsigned NormalFetchBytes = CACHE_NORMAL_MEMORY ? 32 : 8)",
+        ),
+    ),
+    9: (
+        (
+            HART,
+            "assign data_memory_address = cpu_data_mem_addr_xlen[riscv_pkg::PhysAddrBits-1:0];",
+        ),
+        (
+            CPU,
+            "wire cached_write_busy = i_cached_write_inflight && !i_cached_write_done;",
+        ),
+        (
+            CPU,
+            "assign o_cached_read_ready = router_cached_read_ready && !vec_unc_fast_read_q;",
+        ),
+        (CPU, ".i_block_new_requests(i_fatal_stop),"),
+        (CPU, ".i_flush_all(lq_router_flush_all || i_fatal_stop),"),
+        # h9 omits cpu_ooo's hold for its fixed-latency vector read.
+        (CPU, "vec_unc_fast_read_q <= !VARIABLE_UNCACHED && vec_unc_read_launch;"),
+        # The router's cached window and the L1D's look-ahead.
+        (HART, "localparam longint unsigned CachedBase = riscv_pkg::DdrBase;"),
+        (
+            HART,
+            "localparam longint unsigned CachedSizeBytes = riscv_pkg::DdrCapacityBytes;",
+        ),
+        (
+            HART,
+            "localparam bit StreamPrefetch = (CachedBase & 4095) == 0 &&"
+            " ((CachedBase + CachedSizeBytes) & 4095) == 0;",
+        ),
+        # The geometry and settings that h9 gives the L1D.
+        (FROST, "parameter int unsigned L1_CACHE_BYTES = 128 * 1024,"),
+        (FROST, "parameter int unsigned L1D_WAYS = 4,"),
+        (FROST, "parameter int unsigned L1D_NUM_MSHR = 8,"),
+        (FROST, "parameter int unsigned L2_CACHE_BYTES = 2 * 1024 * 1024,"),
+        (FROST, "parameter int unsigned L2_WAYS = 4,"),
+        (FROST, "parameter int unsigned L2_LINE_BYTES = 64,"),
+        (FROST, "parameter int unsigned MEMORY_LINK_STAGES = 0,"),
+        (FROST, "parameter int unsigned SIM_FAST_MAINT = 0,"),
+    ),
+}
+
+
+def passed(*names):
+    """Map parameters that an instance hands on under their own names."""
+    return {name: name for name in names}
+
+
+FETCH_PARAMS = ("CACHE_NORMAL_MEMORY", "NORMAL_FETCH_LINES")
+L1D_PARAMS = (
+    "L1_CACHE_BYTES",
+    "L1D_WAYS",
+    "L1D_NUM_MSHR",
+    "L2_CACHE_BYTES",
+    "L2_WAYS",
+    "SIM_FAST_MAINT",
+)
+# The instances that carry those values from frost.sv to the modules a focused
+# view instantiates, with the parameters each must give.
+FORWARDED = {
+    8: (
+        (FROST, "cpu_and_memory_subsystem", passed(*FETCH_PARAMS)),
+        (PLATFORM, "cpu", passed(*FETCH_PARAMS)),
+        (CPU_TOP, "hart", passed(*FETCH_PARAMS)),
+        (HART, "cpu_inst", {"F1_OWNER_BYPASS": "1'b1"}),
+    ),
+    9: (
+        (
+            FROST,
+            "cpu_and_memory_subsystem",
+            passed(*L1D_PARAMS, "L2_LINE_BYTES", "MEMORY_LINK_STAGES"),
+        ),
+        (
+            PLATFORM,
+            "cpu",
+            passed(*L1D_PARAMS, "L2_LINE_BYTES", "MEMORY_LINK_STAGES"),
+        ),
+        (
+            CPU_TOP,
+            "hart",
+            {
+                **passed(*L1D_PARAMS),
+                "DATA_BYTES": "L2_LINE_BYTES",
+                "WITHDRAW_ABSORBED_W": "MEMORY_LINK_STAGES!=0",
+            },
+        ),
+        (
+            HART,
+            "hart_cache",
+            {
+                **passed("SIM_FAST_MAINT", "WITHDRAW_ABSORBED_W"),
+                "ADDR_WIDTH": "riscv_pkg::PhysAddrBits",
+                "TAG_BITS": "riscv_pkg::ReorderBufferTagWidth",
+                "CACHE_BYTES": "L1_CACHE_BYTES",
+                "WAYS": "L1D_WAYS",
+                "L1D_MISSES": "L1D_NUM_MSHR",
+                "HOME_CACHE_BYTES": "L2_CACHE_BYTES",
+                "HOME_WAYS": "L2_WAYS",
+                "HOME_LINE_BYTES": "DATA_BYTES",
+                "L1D_STREAM_PREFETCH": "StreamPrefetch",
+            },
+        ),
+        (
+            HART,
+            "cpu_inst",
+            {
+                "VARIABLE_UNCACHED": "1'b1",
+                "MMIO_ADDR": "riscv_pkg::MmioWindowAddr",
+                "CACHED_BASE": "CachedBase",
+                "CACHED_SIZE_BYTES": "CachedSizeBytes",
+            },
+        ),
+    ),
+}
+# The sources' own instances of modules that a view instantiates. Each parameter
+# list must be exactly this one, so that an added override is noticed.
+COPIED = {
+    8: (
+        (
+            CPU,
+            "if_stage_inst",
+            {**passed("XLEN", "F1_OWNER_BYPASS"), "USE_EXTERNAL_TAGE_FOLD": "1'b1"},
+        ),
+    ),
+    9: (
+        (
+            CPU,
+            "data_mem_request_router_inst",
+            passed(
+                "VARIABLE_UNCACHED",
+                "XLEN",
+                "MMIO_ADDR",
+                "CACHED_BASE",
+                "CACHED_SIZE_BYTES",
+            ),
+        ),
+        (
+            HART_CACHE,
+            "l1d",
+            {
+                **passed(
+                    "ADDR_WIDTH",
+                    "CACHE_BYTES",
+                    "WAYS",
+                    "TAG_BITS",
+                    "HOME_CACHE_BYTES",
+                    "HOME_WAYS",
+                    "HOME_LINE_BYTES",
+                    "WITHDRAW_ABSORBED_W",
+                    "SIM_FAST_MAINT",
+                ),
+                "MISSES": "L1D_MISSES",
+                "STREAM_PREFETCH": "L1D_STREAM_PREFETCH",
+            },
+        ),
+    ),
+}
+# The fetch view copies this frost_hart block and these assignments, and
+# connects its providers and if_stage as frost_hart connects them, with
+# cpu_ooo passing if_stage's fetch signals through under their own names.
+HART_BLOCK = (
+    "logic [1:0][63:0] fetch_instr;",
+    "wire normal_fetch_invalidate = fence_i_flush || debug_fetch_invalidate;",
+)
+HART_ASSIGNS = (
+    "fetch_pa0_is_cached",
+    "provider_sel[0]",
+    "provider_sel[1]",
+    "fetch_pc_metadata_by_provider_parity",
+    "fetch_pc_pairability_by_provider_parity",
+    "fetch_slot2_start_valid_lo_by_provider_parity",
+)
+HART_SLICES = (
+    ("rst_leaf[RstLeafUncachedFetch]", "rst_self"),
+    ("rst_leaf[RstLeafCachedFetch]", "rst_self"),
+    ("|o_l1i_perf_events.miss_outstanding", "i_miss_outstanding_q"),
+)
+HART_NAMES = {
+    "cpu_pc_xlen": "program_counter",
+    "i_fatal_error": "i_fatal_error_q",
+    "o_l1i_fetch_miss_stall": "o_l1i_fetch_miss_stall_d",
+    "o_fetch_req_valid": "o_fetch_req_valid_d",
+    "o_fetch_req_addr": "o_fetch_req_addr_d",
+    "o_fetch_req_id": "o_fetch_req_id_d",
+    "i_fetch_req_ready": "i_fetch_req_ready_q",
+    "i_fetch_resp_valid": "i_fetch_resp_valid_q",
+    "i_fetch_resp_error": "i_fetch_resp_error_q",
+    "i_fetch_resp_id": "i_fetch_resp_id_q",
+    "i_fetch_resp_data": "i_fetch_resp_data_q",
+    "iup_req_valid": "o_iup_req_valid_d",
+    "iup_req_write": "o_iup_req_write_d",
+    "iup_req_addr": "o_iup_req_addr_d",
+    "iup_req_wdata": "o_iup_req_wdata_d",
+    "iup_req_wstrb": "o_iup_req_wstrb_d",
+    "iup_req_id": "o_iup_req_id_d",
+    "iup_req_ready": "i_iup_req_ready_q",
+    "iup_resp_valid": "i_iup_resp_valid_q",
+    "iup_resp_error": "i_iup_resp_error_q",
+    "iup_resp_id": "i_iup_resp_id_q",
+    "iup_resp_rdata": "i_iup_resp_data_q",
+}
 
 
 def digest(data):
@@ -433,7 +657,18 @@ def ports(c, f, text):
     return result
 
 
-def associations(c, f, modules, text):
+def conditional(declaration, defines):
+    """Keep a header's ifdef blocks only for the macros the view defines."""
+    macros = {define.split("=", 1)[0] for define in defines}
+
+    def keep(match):
+        require("`" not in match[2], "nested header conditional")
+        return match[2] if match[1] in macros else ""
+
+    return re.sub(r"`ifdef\s+(\w+)(.*?)`endif", keep, declaration)
+
+
+def associations(c, f, modules, text, defines):
     """Compare ordered direct associations against actual production declarations."""
     result = {}
     for module, params, inst, pins in re.findall(
@@ -447,7 +682,7 @@ def associations(c, f, modules, text):
                 inst,
             )
             continue
-        declaration = modules[module][1]
+        declaration = conditional(modules[module][1], defines)
         want = re.findall(
             r"\b(?:input|output|inout)\b[^,;]*?\s([io]_\w+)\b", declaration
         )
@@ -471,7 +706,7 @@ def associations(c, f, modules, text):
         )
     require(
         sum(len(v["ports"]) for v in result.values())
-        == (0, 122, 192, 92, 88, 339, 99, 201)[c.h]
+        == (0, 122, 192, 92, 88, 339, 99, 201, 214, 184)[c.h]
         + (2 if f.has_keys and c.h in (2, 5) else 0),
         "direct ports",
     )
@@ -489,16 +724,281 @@ def render(c, f, modules):
     return (
         text,
         ports(c, f, selected),
-        associations(c, f, modules, selected),
+        associations(c, f, modules, selected, defines),
         defines,
         params,
     )
+
+
+# Comments, strings and the text that lex() refuses, matched in one pass so that a
+# quote in a comment opens no string and a comment mark in a string is only text.
+# Refused are a quote that opens no complete string, as in macro quotes and strings
+# in three quotes, a comment without an end, and a backslash that does not end its
+# line, as in an escaped identifier.
+LEXEME = re.compile(
+    r"(?P<comment>//[^\n]*|/\*[\s\S]*?\*/)"
+    r'|(?P<string>"(?!"")(?:\\[\s\S]|[^"\\\n])*")'
+    r'|(?P<other>\x60?"|/\*|\\(?!\n))'
+)
+# A comment like this makes synthesis skip the code that follows it.
+SYNTHESIS_OFF = re.compile(
+    r"(?:translate_|(?:synthesis|synopsys|pragma|xilinx)[\s_]+)off\b|^\W*off\W*$",
+    re.I,
+)
+# A conditional or macro directive. The identifier is whole: endif$x is a use
+# of another macro.
+DIRECTIVE = re.compile(
+    r"\x60(ifdef|ifndef|elsif|define|undef|undefineall|else|endif)(?![A-Za-z0-9_$])"
+)
+# The macro a directive names: a simple identifier on the same line, ended by
+# blank space, by a definition's arguments or by the end of the text.
+MACRO_NAME = re.compile(r"[ \t]+([A-Za-z_][A-Za-z0-9_$]*)(?![^\s(])", re.ASCII)
+# The rest of a line with nothing on it.
+BLANK = re.compile(r"[ \t\r\f\v]*$", re.M)
+# What follows a macro's name in its definition: formal arguments, which may span
+# lines, then the rest of the line and any continued lines.
+DEFINITION = re.compile(r"(?:\([^()]*\)|(?!\())(?:[^\n\\]|\\\n)*")
+
+
+def unread(text, start):
+    """Say which text cannot be read: the rest of its line from start."""
+    end = text.find("\n", start)
+    return f"unsupported {text[start : len(text) if end < 0 else end].rstrip()}"
+
+
+def lex(text):
+    """Copy a source without its comments, and again for the directive search.
+
+    The first copy has a space for each comment, or a newline for one that spans
+    lines. The second matches it position for position, with strings overwritten.
+    A definition runs past a comment that spans lines and past a // comment that
+    ends in a backslash, so the second has a space for the one and a backslash for
+    the other.
+    """
+    code, masked, end = [], [], 0
+    for found in LEXEME.finditer(text):
+        kind, lexeme = found.lastgroup, found[0]
+        require(
+            kind != "other"
+            and not (kind == "comment" and SYNTHESIS_OFF.search(lexeme)),
+            unread(text, found.start()),
+        )
+        plain = text[end : found.start()]
+        end = found.end()
+        if kind == "comment":
+            code += plain, "\n" if "\n" in lexeme else " "
+            masked += plain, "\\" if lexeme.endswith("\\") else " "
+        else:
+            code += plain, lexeme
+            masked += plain, "#" * len(lexeme)
+    return "".join(code) + text[end:], "".join(masked) + text[end:]
+
+
+def directive(code, masked, found):
+    """Return the macro a directive names, if it takes one, and where it ends.
+
+    found is a match in the masked copy that lex() made. A name read short could
+    select another branch, so it must be a whole simple identifier. Only a
+    definition's arguments and body may follow on the line, without a directive,
+    which would take effect where the macro is used.
+    """
+    command, end, name = found[1], found.end(), None
+    refusal = unread(code, found.start())
+    require(command != "undefineall", refusal)
+    if command not in ("else", "endif"):
+        operand = MACRO_NAME.match(code, end)
+        require(operand, refusal)
+        name, end = operand[1], operand.end()
+    if command == "define":
+        definition = DEFINITION.match(masked, end)
+        require(definition and not DIRECTIVE.search(definition[0]), refusal)
+        return name, definition.end()
+    require(BLANK.match(code, end), refusal)
+    return name, end
+
+
+def synthesis_view(text, defines, hidden=()):
+    """Keep what synthesis reads of a source, without its comments.
+
+    SYNTHESIS, the view's defines and the source's own defines select the
+    branches. Headers are not read, so a conditional on a name in hidden, the
+    macros that headers define or undefine, is refused. So are text that lex() or
+    directive() cannot read and an else or elsif after a conditional's else.
+    """
+    code, masked = lex(text)
+    macros = {"SYNTHESIS", *(item.split("=", 1)[0] for item in defines)}
+    # A frame per open conditional: whether the text around it is read, whether
+    # one of its arms has been taken and whether its else has been seen.
+    output, frames, position, live = [], [], 0, True
+    for found in DIRECTIVE.finditer(masked):
+        if live:
+            output.append(code[position : found.start()])
+        output.append(" ")
+        command = found[1]
+        name, position = directive(code, masked, found)
+        if command in ("define", "undef"):
+            if live:
+                (macros.add if command == "define" else macros.discard)(name)
+            continue
+        if command in ("ifdef", "ifndef", "elsif"):
+            require(name not in hidden, f"unsupported `{command} {name}")
+        if command in ("ifdef", "ifndef"):
+            frames.append([live, (name in macros) == (command == "ifdef"), False])
+            live = live and frames[-1][1]
+            continue
+        require(frames, f"unmatched {command}")
+        outer, taken, else_seen = frames[-1]
+        if command == "endif":
+            frames.pop()
+            live = outer
+        else:
+            require(not else_seen, f"{command} after else")
+            chosen = not taken and (command == "else" or name in macros)
+            frames[-1] = [outer, taken or chosen, command == "else"]
+            live = outer and chosen
+    require(not frames, "unterminated conditional")
+    output.append(code[position:])
+    return "".join(output)
+
+
+def opaque(code):
+    """Spell each string by the digest of its text.
+
+    The wiring checks then read nothing in one as code, and equal ones stay
+    equal.
+    """
+    return LEXEME.sub(
+        lambda m: (
+            f'"{digest(m[0].encode())[:16]}"' if m.lastgroup == "string" else m[0]
+        ),
+        code,
+    )
+
+
+def statements(text):
+    """Split comment-free SystemVerilog at semicolons, ignoring layout."""
+    return [s for s in ("".join(part.split()) for part in text.split(";")) if s]
+
+
+def connections(text, name):
+    """Map one instance's parameters and ports to their connected expressions.
+
+    The text holds no conditionals: they are selected before this.
+    """
+    found = list(re.finditer(rf"\)\s*{name}\s*\(", text))
+    require(len(found) == 1, f"instance {name}")
+    depth, opening = 0, found[0].start()
+    while True:
+        depth += (text[opening] == ")") - (text[opening] == "(")
+        if not depth:
+            break
+        opening -= 1
+    result = {}
+    for kind, first in (("parameter", opening + 1), ("port", found[0].end())):
+        depth, item, position = 1, "", first
+        while depth:
+            char = text[position]
+            depth += (char == "(") - (char == ")")
+            position += 1
+            if depth and not (char == "," and depth == 1):
+                item += char
+                continue
+            match = re.fullmatch(r"\s*\.(\w+)\s*(?:\((.*)\))?\s*", item, re.S)
+            require(match, f"connection {name} {item}")
+            require((kind, match[1]) not in result, f"repeated {name} {match[1]}")
+            expr = match[1] if match[2] is None else match[2]
+            result[kind, match[1]] = "".join(expr.split())
+            item = ""
+    return result
+
+
+def renamed(text):
+    """Spell hart signals the way the fetch view's boundary names them."""
+    for old, new in HART_SLICES:
+        text = text.replace(old, new)
+    return re.sub(r"\b\w+\b", lambda m: HART_NAMES.get(m[0], m[0]), text)
+
+
+def glue(root, c, text, defines):
+    """Require a focused view's copy of the source wiring and parameters.
+
+    The focused views reproduce wiring that has no module of its own, and give
+    the modules they instantiate the values the sources forward. A change to
+    either must be carried into the template before the view stages. Only the
+    statements, parameters and connections listed here are compared, in the
+    branches of the sources' conditionals that the view's defines select.
+    Nothing in a comment or a string counts as one of them.
+    """
+    if c.h not in FOCUSED:
+        return
+    header_macros = set()
+    for path in (root / "hw/rtl").rglob("*.svh"):
+        code, masked = lex(path.read_text())
+        header_macros.update(
+            directive(code, masked, found)[0]
+            for found in DIRECTIVE.finditer(masked)
+            if found[1] in ("define", "undef", "undefineall")
+        )
+    sources = {
+        name: opaque(
+            synthesis_view(local(root, name).read_text(), defines, header_macros)
+        )
+        for name in (HART, CPU, FROST, PLATFORM, CPU_TOP, HART_CACHE)
+    }
+    packed = {name: "".join(body.split()) for name, body in sources.items()}
+
+    def match(condition, what):
+        require(condition, f"{what} differs from its source; update {c.top}.sv.in")
+
+    for name, statement in WIRING[c.h]:
+        match("".join(statement.split()) in packed[name], statement)
+    for table, complete in ((FORWARDED, False), (COPIED, True)):
+        for name, instance, expected in table[c.h]:
+            given = {
+                key: value
+                for (kind, key), value in connections(sources[name], instance).items()
+                if kind == "parameter"
+            }
+            for key, value in expected.items():
+                match(given.get(key) == value, f"{instance} parameter {key}")
+            if complete:
+                match(given.keys() == expected.keys(), f"{instance} parameter list")
+    if c.h != 8:
+        return
+    hart, view = renamed(sources[HART]), opaque(lex(text)[0])
+    first, last = HART_BLOCK
+    blocks = []
+    for body in (hart, view):
+        start = body.find(first)
+        end = body.find(last, start)
+        match(start >= 0 and end >= 0, "hart fetch block")
+        blocks.append(statements(body[start : end + len(last)]))
+    match(blocks[0] == blocks[1], "hart fetch block")
+    for target in HART_ASSIGNS:
+        pattern = rf"\bassign\s+{re.escape(target)}\s*=[^;]*;"
+        found = [re.findall(pattern, body) for body in (hart, view)]
+        match(
+            len(found[0]) == len(found[1]) == 1
+            and statements(found[0][0]) == statements(found[1][0]),
+            target,
+        )
+    for name in ("uncached_fetch", "cached_fetch"):
+        match(connections(hart, name) == connections(view, name), name)
+    cpu = connections(hart, "cpu_inst")
+    inner = connections(sources[CPU], "if_stage_inst")
+    for (kind, port), expr in connections(view, "if_stage_inst").items():
+        if kind == "port" and expr not in ("", port + "_q", port + "_d"):
+            match(
+                cpu.get((kind, port)) == expr and inner.get((kind, port)) == port,
+                f"if_stage port {port}",
+            )
 
 
 def stage(root, out, c, f, modules):
     """Stage ordered immutable inputs and record the exact external edit ledger."""
     src, inc, files = filelist(root, c.h)
     text, banks, instances, defines, params = render(c, f, modules)
+    glue(root, c, preprocess(text, defines), defines)
     edits = {}
     for name, before in files.items():
         path = out / name
@@ -522,7 +1022,7 @@ def stage(root, out, c, f, modules):
             ("if_stage.sv", c.keys is not None and c.h != 1),
             ("vec_unit.sv", c.any_free is not None),
             ("riscv_pkg.sv", c.pairing == 0),
-            ("coherent_hart_cache.sv", c.overlap == 0),
+            ("coherent_hart_cache.sv", c.overlap == 0 and c.h != 9),
         )
         if requested
     }
@@ -552,15 +1052,15 @@ def owner_checks(c, f, plan):
         checks[c.top]["+".join(f"$bits({n})" for n in names)] = total
     if f.has_pairing:
         checks[c.top]["riscv_pkg::PairBranchFallthrough"] = int(c.pairing != 0)
-    if c.h != 6 and f.has_keys:
+    if c.h not in (6, 9) and f.has_keys:
         checks["immu"] = dict(
             FETCH_PAGE_KEYS=eff["keys"], TwoKeys=int(eff["keys"] == 2)
         )
-    if c.h != 1:
+    if c.h not in (1, *FOCUSED):
         checks["vec_unit"] = dict(VLEN=c.width, CACHED_TIER_EN=c.cached_tier)
         if f.has_vector:
             checks["vec_vmu"] = dict(ANY_FREE=eff["any_free"])
-    if c.h in (1, 3, 4, 7):
+    if c.h in (1, 3, 4, 7, 8):
         checks["fetch_provider"] = {
             "LINE_BYTES == (CACHED_PROVIDER ? 32 : "
             + ("8" if c.strict else "32")
@@ -572,6 +1072,7 @@ def owner_checks(c, f, plan):
         checks["frost_hart"] = dict(
             NormalFetchBytes=8 if c.strict else 32, L1D_NUM_MSHR=c.misses
         )
+    if c.h in (3, 4, 7, 9):
         cache = checks["coherence_l1d"] = dict(MISSES=c.misses, Multi=int(c.misses > 1))
         if f.has_overlap:
             cache.update(
@@ -815,7 +1316,9 @@ def projections(case, action):
     defines, params = c.flags(f)
     plan = case["plan"]
     require(
-        case["build"] == BUILD
+        {**case["build"], "threads": BUILD["threads"]} == BUILD
+        and type(case["build"].get("threads")) is int
+        and case["build"]["threads"] in THREADS
         and case["format"] == 2
         and case["top"] == c.top
         and case["effective"] == eff
@@ -844,6 +1347,10 @@ def projections(case, action):
         **{"effective_" + k: v for k, v in eff.items()},
         "period": PERIOD[c.div],
     }
+    # The default thread count records no line, so a stage sealed before plans
+    # could choose one still revalidates. flow.tcl uses 2 without it.
+    if case["build"]["threads"] != BUILD["threads"]:
+        values["threads"] = case["build"]["threads"]
     scalars = [
         f"{k} {int(v) if type(v) is bool else 'default' if v is None else v}"
         for k, v in values.items()
@@ -901,6 +1408,8 @@ def plan(args, root, c, f, modules):
             "role, side and comparison required",
         )
     require(f"h{c.h}-div{c.div}" in args.out.name, "include hN-divD in output name")
+    threads = BUILD["threads"] if args.threads is None else args.threads
+    require(threads in THREADS, "threads")
     out = fresh(args.out, root)
     plan = stage(root, out, c, f, modules)
     plan["images"] = (
@@ -949,7 +1458,7 @@ def plan(args, root, c, f, modules):
         role=args.role,
         side=args.side,
         comparison=args.comparison,
-        build=BUILD,
+        build={**BUILD, "threads": threads},
         plan=plan,
         harness=digest(canonical(hashes(HERE, scripts))),
         lock=digest(args.lock.read_bytes()),
