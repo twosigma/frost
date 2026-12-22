@@ -252,14 +252,17 @@ jobs:
 
   # A push whose head commit message contains [no-rtl] changes only
   # documentation and host tests (tests/README.md#landing-without-rtl). This
-  # job fails the run if any landing since the last unmarked one changed
-  # another file. The other jobs do not wait for it: they choose what to reuse
-  # by content and not by the marker.
+  # job fails the run if any commit since the last push without the marker
+  # changed another file. The other jobs do not wait for it: they choose what
+  # to reuse by content and not by the marker.
   check-no-rtl:
     name: Check the [no-rtl] landing
     runs-on: ubuntu-26.04
     needs: gate
     if: ${{ needs.gate.outputs.no_rtl == 'true' }}
+    # The guard reads the pushes to main.
+    permissions:
+      contents: read
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -270,6 +273,7 @@ jobs:
       - name: Require that no protected file changed
         env:
           BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: python3 tests/ci_landing_guard.py --before "$BEFORE" --head "$GITHUB_SHA"
 
   # Shared image for containerized jobs.

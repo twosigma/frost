@@ -6641,8 +6641,9 @@ runs behind a six-runner gate, with a separate two-runner weekly queue; setup,
 image cleanup and recording also fit inside those gates, bounding total usage at eight.
 Its outer main queue preserves an active run and the latest waiting run, and
 pull requests cancel earlier runs on the same label. Main CI and ASIC also retain
-one running and one waiting main run. A push that is marked
-[`[no-rtl]`](#landing-without-rtl) runs beside them in its own group.
+one running and one waiting main run. In CI, a push that is marked
+[`[no-rtl]`](#landing-without-rtl) runs beside them in a group of its own. The
+ASIC flow and the equivalence workflow queue its commit like any other.
 `./scripts/frost.py check` runs the Lint and Fast Python Tests jobs locally.
 
 The AXI Checker Four-State job runs on Ubuntu in regular CI. It installs
@@ -7597,29 +7598,40 @@ synthesis check, and rerunning a job runs its simulation. Changing `SALT` in
 
 ### Landing without RTL
 
-Pushes to `main` share one concurrency group. A push waits for the run in
-progress and takes the place of a waiting one. Pushes whose head commit message
-contains `[no-rtl]` share a group of their own. Such a push waits only for
-another marked one, and the waiting run of an RTL change keeps its place.
+In the `CI` workflow, pushes to `main` share one concurrency group. A push waits
+for the run in progress and takes the place of a waiting one. Pushes whose head
+commit message contains `[no-rtl]` share a group of their own. Such a push waits
+only for another marked one, and the waiting run of an RTL change keeps its
+place. The ASIC flow and the frontend equivalence workflow run after `CI` in
+groups of their own, which make no difference between marked and other pushes.
 
-A marked push may change Markdown, `docs/`, the documentation and results in
-`perf-modeling/`, and test files that only the Fast Python job runs. The
-`check-no-rtl` job fails the run if anything else changed since the last landing
-without the marker. This includes earlier marked landings, because their runs
-may never have started. `tests/ci_landing_guard.py` has the rules. Check a
-branch before it lands with
+A marked push may change Markdown, text, figures and recorded data in `docs/`,
+`perf-modeling/docs/` and `perf-modeling/results/`, and the test files that
+`HOST_TESTS` in `tests/ci_landing_guard.py` lists. Only the Fast Python job runs
+those. They import modules by name, use no mark that selects a job, and no
+other file names them. A push without the marker adds a file to the list, or
+takes it off if another file starts to use it.
+
+The `check-no-rtl` job fails the run if the push changes anything else. It
+starts at the last push that began a run without the marker, because the runs of
+marked pushes may never have started. GitHub's list of pushes tells where each
+one began. Every commit since then counts, on merged branches too, even if a
+later commit takes its change back. Check a branch before it lands with
 
 ```bash
 python3 tests/ci_landing_guard.py --before origin/main --head HEAD
 ```
 
+If the last push to `main` is marked, this needs the `gh` command to read the
+list of pushes.
+
 The marker does not select jobs. A marked push has the same jobs as any other
 push, and each of them decides from its inputs what it reuses. The run is
 outside the count of `main` runs. It uses the proof markers of the last ten
 counts, and the simulation results of the last block whose first run has
-finished. It saves no proof markers, because a counted run could be saving
-others at the same time. A canary proof that fails there fails the run and
-leaves the marker for the counted runs.
+finished. It saves no proof markers and renews no simulation results, because a
+counted run could be repeating the same check at the same time. A canary proof
+that fails there fails the run and leaves the marker for the counted runs.
 
 ### Job order and setup cost
 
