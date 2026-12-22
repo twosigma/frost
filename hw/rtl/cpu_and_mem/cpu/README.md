@@ -635,10 +635,12 @@ The real-memory RVFI fixture joins the low BRAM and cached responses the
 same way. The directed `hart_mixed_page_word1` and
 `presenter_mixed_page_word1` tests check both directions, including loops
 from a spanning branch at `…ffa` or a compressed branch at `…ffc` back to `…ff4`.
-For the compressed branch, the first fall-through at `…000` needs a new key.
-The next seven reuse that page. The port change still holds instruction
-delivery on every exit. If a speculative backedge reaches `…ffc` again,
-the final redirect to `…ffe` must capture the new starting parcel.
+For the compressed branch, fetch falls through to `…000` eight times, and each
+time it takes a capture: that page is in the other PMA tier from the `…ffc`
+word, so the saved window cannot supply it. Instruction delivery holds on every
+exit. If a speculative backedge reaches `…ffc` again, the final redirect to
+`…ffe` captures its starting parcel, and the following step to `…000` captures
+that page.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
 boundary (`FETCH_LINE_BYTES`). A provider may fill or prefetch only its
@@ -762,6 +764,8 @@ address.
 
 Under Sv39, `FETCH_PAGE_KEYS=2` keeps a primary window and a saved
 window. Both compare the full virtual page and share a privilege and ASID.
+The saved window supplies a page only when its PMA tier matches that of the
+primary window's word 0, so a move to the other tier takes a capture.
 A hit takes the live page offset without a bubble. A window crossing a
 4 KiB boundary also requires the exact starting PC, including the parcel
 offset. A miss takes one capture cycle and can need another for the next-page
