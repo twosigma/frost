@@ -7700,39 +7700,117 @@ A marked push may change Markdown, text, figures and recorded data in `docs/`,
 `perf-modeling/docs/` and `perf-modeling/results/`, and the test files that
 `HOST_TESTS` in `tests/ci_landing_guard.py` lists. Only the Fast Python job runs
 those. Every other job names its own test files, and no other file names one of
-these. They import modules by name, define all their tests themselves, define no
-`pytest_*` collection hooks or subclass/attribute hooks (`__init_subclass__`,
-`__class_getitem__`, `__getattr__`), and use no mark that selects a job. A test,
-base class, decorator (other than `pytest.*` excluding `hookimpl`, or
-`dataclass` on helper classes), or fixture from another module is refused. At
-the checked commit, `host_test` audits:
+these.
 
-- tracked pytest configuration files (`pytest.ini`, `.pytest.ini`,
-  `pyproject.toml`, `tox.ini`, `setup.cfg`) along ancestor directories, refusing
-  `usefixtures`, `required_plugins`, custom collection patterns, and `addopts`
-  plugin/override flags (`-p <plugin>`, `-o`, `--override-ini`, `-c`);
-- enclosing `conftest.py` files for `pytest_plugins`, dynamic escape hatches,
-  collection hooks (decorated or undecorated — permitting only locally defined
-  `pytest_configure` and `pytest_collection_modifyitems` whose bodies are
-  statically proven mark- and mutation-free), import-time side effects, and all
-  exposed fixtures (whether local, imported, aliased, factory-produced, or
-  star-imported, checking explicit `name=`, the exposed attribute name, dynamic
-  `name=`, `autouse=True`, and transitive fixture dependencies at fixed point,
-  with only unconditional, non-deleted, literal-name local fixtures allowed to
-  shadow a conftest fixture);
-- `@pytest.mark.parametrize` and `@pytest.fixture(params=)` sources under exact
-  Python class/module/builtin scope rules (resolving class-local bindings first,
-  falling back to module globals for conditional or out-of-order bindings, never
-  reading outer enclosing class scopes from nested classes, and checking real
-  bindings before `SAFE_BUILTINS`); and
-- import-time and class-body mutations/calls in the host file itself (including
-  decorator arguments, default arguments, and function-local imports) plus the
-  complete import-time transitive closure (including enclosing `__init__.py`
-  files and functions called at import time) of every repo module contributing
-  to parametrization or sibling `pytest`-importing modules, so imported or
-  mutated parameter data and fixtures carrying non-host `pytest` marks fail
-  closed while ordinary host helper imports, pure `pytest`-free data mutations,
-  aliased pure conftest fixtures, and local host-only marks remain allowed.
+Such a test must not have a mark that another job selects. A mark can come from
+any code that runs while pytest loads the file and collects its tests. The check
+therefore reads all of that code, both in the commit before the change and in
+the one after it. It allows only what this list describes and refuses everything
+else, also syntax that it does not know. The constants that it names are at the
+top of `tests/ci_landing_guard.py`.
+
+- **The test file.** It imports pytest only as `import pytest`, uses it only as
+  `pytest.<name>`, and uses only the marks in `HOST_MARKS`. Only `def` and
+  `class` define tests in it: no assignment, `from` import or other statement
+  binds a name that starts with `test`, `Test` or `pytest`, and no function is
+  called `pytest_*`. Its tests and fixtures have only `pytest` decorators, and a
+  fixture has just one. Its classes inherit only from each other and from
+  builtins, and only a `class` statement may bind the name of a base class. A
+  test class and the classes that it inherits from define no special methods.
+  The file does not build code, load code or look attributes up by a computed
+  name.
+- **The files that count.** These are the test file, each `conftest.py` above
+  it, every file that one of these imports while it loads, and the `__init__.py`
+  files above all of them. Imports inside plain functions and classes count too.
+  So do files that the functions in `LOADERS` or `importlib.import_module` load
+  by a literal name. An absolute import stands for every file and package of the
+  repository that its name could mean, because `sys.path` is not known. So does
+  a relative import from a package without `__init__.py`, because Python merges
+  all directories with the name of such a package. All other imports must be in
+  `STANDARD_MODULES` or `PACKAGE_MODULES`. A module inside a package needs its
+  own entry, because it could be a program, such as `unittest.__main__`. From an
+  installed package a file may also import classes and the names that these
+  rules know. The repository must not contain compiled Python, the metadata of
+  an installed package, or a file with a name in `RESERVED`, which Python could
+  load instead of its own module. Each file that counts is a regular file in
+  UTF-8. No `.gitattributes` may set `filter`, `ident` or
+  `working-tree-encoding`, because Git then checks out another text than the
+  commit has.
+- **Statements.** A file may import names, but not with `*`. It may define
+  functions, classes and types, assign to names, add to a list that it made with
+  a literal or a comprehension, and add or remove directories of the repository
+  in `sys.path`. It may set one attribute of another package, `PATCHED`.
+  Conditions, loops, `with`, `try` and `match` need plain code in their headers;
+  a condition may also compare with `is` or look into `sys.path`. Everything
+  else must be plain code as a whole. A block under
+  `if __name__ == "__main__":` without `else` does not run then and does not
+  count.
+- **Plain code** computes data. Each name in it stands for plain code of the
+  repository or for a name in `PLAIN_NAMES`. Each attribute that it uses is in
+  `PLAIN_ATTRIBUTES` or `SPECIAL_NAMES`, or only classes of the repository have
+  it. A function or class counts with everything in it, so it does not matter
+  which of its methods, properties, defaults or decorators run. Plain code may
+  not name a test of the test file, a test class or a class that a test class
+  inherits from, because pytest reads more from these than their marks. Apart
+  from the calls that this list names, loading a file calls only plain code.
+- **Text that has an effect.** With some arguments, functions of Python write a
+  file, run a text as code or set an attribute that only a text names. Plain
+  code may use these functions only in the ways that `PLAIN_USES` lists. It
+  calls `replace` and `copy` only with the arguments that texts and containers
+  take, because the methods of a path move and copy files. It sets no attribute
+  called `name`, because `dataclasses` makes code from the name of a field. It
+  uses `__init__` only as `super().__init__` in an `__init__` method without a
+  decorator. The bases of a plain class are `class` statements or names of
+  Python. A plain enumeration has a member with a constant, no `_ignore_` and no
+  base class of the repository, because Python makes a new class when code calls
+  an enumeration without members.
+- **Stored values.** Marks, parameters with marks, functions, classes and
+  modules are not plain. A file may give them names, put them in new lists,
+  tuples and dictionaries, and pass them to a mark or to a function in
+  `STORING`, which only keep them. It may not pass them to plain code.
+- **Definitions.** Decorators, defaults, annotations and base classes run when
+  Python defines a function or class, or when something reads them. A decorator
+  is plain together with its function, or it is a mark, `pytest.fixture`, a name
+  in `DECORATORS`, or a function that only defines and returns functions, which
+  may have `functools.wraps` with one name as a decorator. In a test class each
+  part counts by itself, so the first kind is not enough for a decorator of the
+  class. A default is plain or stored. An annotation is plain, a name, or a
+  combination of types. A class that is not plain has no keywords and inherits
+  only from classes of the repository and from `BASES`. A name with two leading
+  underscores must be in `SPECIAL_NAMES`, or in `INSTANCE_NAMES` for a method of
+  a class that is not plain. The one other such binding is `__test__ = False`.
+  So no class has `__set_name__` or `__init_subclass__`, for example.
+- **Parameters.** All marks in the parameters of a test, and in those of each
+  fixture that it gets, must be in `HOST_MARKS`. If the code of another file
+  computes the data in them, neither that file nor a file that it loads may
+  import pytest anywhere. The `ids` are plain, and a function may compute them
+  only if all the parameters are plain.
+- **Fixtures.** The check follows every fixture that a test, `usefixtures` or
+  another fixture requests, and every one with `autouse`. For a test, a fixture
+  of its file replaces one of a `conftest.py` if it is defined directly in the
+  module or class, nothing else there binds its name, and no other class
+  inherits from the class. For another fixture, the one of the `conftest.py`
+  counts as well, because a fixture can reach the one that it replaces through
+  others. An unknown fixture fails the check. The test file may not take a
+  fixture or a `unittest` test case from another file.
+- **Hooks.** A `conftest.py` may define `pytest_configure(config)` to register
+  marks, and `pytest_collection_modifyitems(items)` to read the names and the
+  parameters of the tests. Only a run with `FROST_STARTUP_SWEEP=1` may call
+  other code from the second one.
+- **Configuration.** The seven files that pytest 9 can read in the directories
+  above the test may set only `PYTEST_OPTIONS`, or an empty `usefixtures` or
+  `required_plugins`. None of them and no `setup.py` there may name `pytest11`,
+  the entry point of plugins. `pythonpath` may name only directories of the
+  repository. The words of `addopts` must match `ADDOPTS`, apart from
+  `-p no:cacheprovider`.
+
+In these rules a name stands for every value that the file ever gives it,
+whatever the order, so the check also refuses some harmless files. The failed
+job prints the reason. The check covers a run that gives pytest the test file by
+its name. If pytest collects the whole directory, it also loads the other test
+files and the `conftest.py` files next to them. A marked push cannot change
+those, apart from other listed tests, and the check does not read them for this
+one.
 
 This static check is paired with explicit test-file lists in the synthesis jobs
 and actual pytest collection checks

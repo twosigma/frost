@@ -45,15 +45,27 @@ from __future__ import annotations
 import argparse
 import ast
 import builtins
-import configparser
+import contextlib
 import dataclasses
+import enum
+import functools
+import hashlib
+import importlib.util
+import io
 import json
+import operator
+import random
+import re
 import shlex
 import subprocess
 import sys
+import tokenize
 import tomllib
-from collections.abc import Iterable, Iterator
+import types
+import weakref
+from collections.abc import Callable, Container, Iterable, Iterator
 from pathlib import Path, PurePosixPath
+from typing import Any, NewType, NoReturn
 
 from ci_main_runs import (
     COUNTING_JOB,
@@ -191,85 +203,339 @@ DYNAMIC_NAMES = {
 # re.compile and monkeypatch.setattr only share a name with these, and a local
 # variable can be called modules.
 DYNAMIC_ATTRIBUTES = DYNAMIC_NAMES - {"compile", "setattr"} | {"modules"}
-# Third-party packages used in host tests or helper modules that cannot define
-# pytest fixtures or parameter marks.
-SAFE_EXTERNAL_MODULES = frozenset({"cocotb", "yaml"})
-# Pytest decorator factories: binding them as aliases (e.g. `from pytest import
-# fixture as make_fixture`) does not itself register a fixture, though any
-# function decorated with them is audited as a fixture.
-PYTEST_DECORATOR_FACTORY_NAMES = frozenset({"fixture", "yield_fixture"})
-# Names in another module that indicate pytest fixture or mark construction.
-FIXTURE_NAMES = frozenset(
+# The decorators that a class of a host test may have, besides those of pytest.
+HOST_CLASS_DECORATORS = {"dataclass", "dataclasses.dataclass"}
+# Methods that change what a class does when it is defined or searched.
+HOST_FORBIDDEN = {"__init_subclass__", "__class_getitem__", "__getattr__"}
+# Calls that must show their arguments one by one.
+PYTEST_CALLS = ("pytest.fixture", "pytest.mark.", "pytest.param")
+# pytest collects a function, a method or a class whose name starts like the
+# first two, wherever it was defined. The third starts its special names.
+COLLECTED = ("test", "Test")
+COLLECTED_OR_SPECIAL = ("test", "Test", "pytest")
+
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+# The syntax of plain code, which PlainCode explains. PlainReader adds names,
+# attributes, calls, definitions, comprehensions, assignments with an operator
+# or an annotation, except clauses, and imports inside a function.
+PLAIN_NODES = (
+    *(ast.boolop, ast.cmpop, ast.expr_context, ast.operator, ast.unaryop),
+    *(ast.Assert, ast.Assign, ast.Break, ast.Continue, ast.Delete, ast.Expr),
+    *(ast.For, ast.If, ast.Match, ast.Pass, ast.Raise, ast.Return, ast.Try),
+    *(ast.While, ast.With, ast.match_case, ast.withitem),
+    *(ast.MatchAs, ast.MatchOr, ast.MatchSequence, ast.MatchSingleton),
+    *(ast.MatchStar, ast.MatchValue),
+    *(ast.BinOp, ast.BoolOp, ast.Compare, ast.Constant, ast.Dict),
+    *(ast.FormattedValue, ast.IfExp, ast.JoinedStr, ast.List, ast.NamedExpr),
+    *(ast.Set, ast.Slice, ast.Starred, ast.Subscript, ast.Tuple, ast.UnaryOp),
+    *(ast.Yield, ast.YieldFrom),
+)
+# The names of Python that plain code may use. They compute data from their
+# arguments. Used as PLAIN_USES allows, none of them leads to a module, finds an
+# object by its name or writes a file.
+PLAIN_NAMES = frozenset(
+    f"{module}.{name}"
+    for module, names in {
+        "builtins": """
+            ArithmeticError AssertionError AttributeError BaseException BufferError
+            ChildProcessError ConnectionError EOFError Exception FileExistsError
+            FileNotFoundError FloatingPointError ImportError IndexError
+            InterruptedError IsADirectoryError KeyError KeyboardInterrupt
+            LookupError MemoryError ModuleNotFoundError NameError
+            NotADirectoryError NotImplemented NotImplementedError OSError
+            OverflowError PermissionError ProcessLookupError RecursionError
+            ReferenceError RuntimeError StopIteration SyntaxError SystemError
+            SystemExit TimeoutError TypeError UnicodeDecodeError
+            UnicodeEncodeError UnicodeError ValueError ZeroDivisionError __file__
+            __name__ abs all any bin bool bytearray bytes callable chr
+            classmethod dict divmod enumerate filter float format frozenset hash
+            hex int isinstance issubclass iter len list map max min next object
+            oct open ord pow print property range repr reversed round set slice
+            sorted staticmethod str sum super tuple zip
+        """,
+        "collections": "Counter OrderedDict defaultdict deque",
+        "contextlib": "contextmanager",
+        "copy": "copy deepcopy",
+        "dataclasses": "asdict astuple dataclass field replace",
+        "decimal": "Decimal",
+        "enum": "Enum Flag IntEnum IntFlag StrEnum auto",
+        "fractions": "Fraction",
+        "functools": "cache cached_property lru_cache partial reduce wraps",
+        "glob": "glob",
+        "hashlib": "md5 sha1 sha256 sha512",
+        "itertools": """
+            accumulate chain combinations count cycle groupby islice pairwise
+            permutations product repeat starmap takewhile zip_longest
+        """,
+        "json": "dumps loads",
+        "math": """
+            ceil comb copysign factorial floor frexp fsum gcd inf isfinite isinf
+            isnan isqrt ldexp log2 nan nextafter prod sqrt trunc ulp
+        """,
+        "operator": "add and_ itemgetter mul or_ sub xor",
+        "os": "cpu_count fspath sep",
+        "os.environ": "get",
+        "os.path": "basename dirname exists isdir isfile join relpath splitext",
+        "pathlib": "Path PurePath PurePosixPath",
+        "random": "Random",
+        "re": """
+            A ASCII DOTALL I IGNORECASE M MULTILINE S VERBOSE X compile escape
+            findall finditer fullmatch match search split sub
+        """,
+        "shlex": "join quote split",
+        "shutil": "which",
+        "string": "ascii_letters ascii_lowercase ascii_uppercase digits hexdigits",
+        "struct": "Struct calcsize iter_unpack pack pack_into unpack unpack_from",
+        "sys": """
+            byteorder executable maxsize platform stdlib_module_names version_info
+        """,
+        "textwrap": "dedent indent",
+        "typing": "NamedTuple NewType Protocol TYPE_CHECKING TypeVar cast",
+        "urllib.parse": "quote",
+        "yaml": "safe_load",
+        "zlib": "crc32",
+    }.items()
+    for name in names.split()
+)
+# The attributes of standard types that plain code may use. An attribute that a
+# class of the repository defines is allowed too, unless a standard type has
+# it. replace and copy also move and copy files, so plain code may only call
+# them the way that works on text and on containers.
+PLAIN_ATTRIBUTES = frozenset(
+    """
+    __name__ add append appendleft args as_posix bit_count bit_length capitalize
+    casefold center clear copy count cwd decode default_factory deleter
+    denominator difference difference_update discard elements encode end endswith
+    exists expandtabs extend extendleft filename find findall finditer flags
+    format from_bytes fromhex fromkeys fullmatch get getter glob group groupdict
+    groups hex hexdigest index insert intersection intersection_update
+    is_absolute is_dir is_file is_integer isalnum isalpha isascii isdecimal
+    isdigit isdisjoint isidentifier islower isnumeric isprintable isspace
+    issubset issuperset isupper items iterdir join joinpath keys lastgroup
+    lastindex ljust lower lstrip match maxlen most_common name numerator pack
+    parent parents partition parts pattern pop popitem popleft pos randint random
+    randrange read read_bytes read_text readline readlines relative_to remove
+    removeprefix removesuffix replace resolve reverse rfind rindex rjust rotate
+    rpartition rsplit rstrip sample search setdefault setter shuffle size sort
+    span split splitlines start startswith stem step stop strip sub suffix
+    suffixes swapcase symmetric_difference title to_bytes total translate union
+    unpack update upper value values with_name with_stem with_suffix zfill
+    """.split()
+)
+FILE_ATTRIBUTES = {"copy", "replace"}
+READING_MODES = {"r", "rb", "rt"}
+# The names that Python gives a module.
+FILE_NAMES = {"__file__", "__name__"}
+# Attributes that a standard type has in some versions of Python. This check
+# and the tests may run in different versions.
+VERSION_ATTRIBUTES = frozenset(
+    """
+    _accessor _copy_from _copy_from_file _copy_from_symlink _delete _flavour
+    _from_dir_entry _globber _info _metadata _parse_pattern co_branches copy_into
+    doc evaluate_bound evaluate_constraints evaluate_default f_generator
+    from_number from_uri full_match info move move_into parser resize
+    """.split()
+)
+# The names with two leading underscores that a loaded file may bind. The
+# others change how Python or pytest treats an object: __test__, __set_name__,
+# __init_subclass__, __class_getitem__, __get__, __getattr__ and so on.
+SPECIAL_NAMES = frozenset(
+    """
+    __add__ __all__ __and__ __bool__ __call__ __contains__ __enter__ __eq__
+    __exit__ __ge__ __getitem__ __gt__ __hash__ __index__ __init__ __int__
+    __invert__ __iter__ __le__ __len__ __lt__ __mod__ __mul__ __ne__ __neg__
+    __next__ __or__ __post_init__ __radd__ __repr__ __ror__ __setitem__ __slots__
+    __str__ __sub__ __version__ __xor__
+    """.split()
+)
+# A class that is not plain has no instances while files are loaded, so it may
+# also define methods that only its instances use.
+INSTANCE_NAMES = frozenset(
+    """
+    __aenter__ __aexit__ __aiter__ __anext__ __await__ __del__ __delattr__
+    __delitem__ __float__ __getattr__ __new__ __setattr__
+    """.split()
+)
+# The types whose names start with a small letter. A name of another package
+# that starts with a capital letter counts as a type too.
+SMALL_TYPES = frozenset(
+    f"{module}.{name}"
+    for module, names in {
+        "ast": "alias arg arguments comprehension expr keyword match_case stmt withitem",
+        "builtins": """
+            bool bytearray bytes complex dict float frozenset int list memoryview
+            object range set slice str tuple type
+        """,
+        "collections": "defaultdict deque",
+        "datetime": "date datetime time timedelta timezone",
+    }.items()
+    for name in names.split()
+)
+# Classes whose definition runs no code of a class that inherits from them.
+BASES = frozenset(
     {
-        "fixture",
-        "yield_fixture",
-        "FixtureFunctionDefinition",
-        "FixtureFunctionMarker",
-        "_pytestfixturefunction",
+        *(name for name in PLAIN_NAMES if re.fullmatch(r"builtins\.[A-Z]\w+", name)),
+        *("builtins.dict", "builtins.int", "builtins.list", "builtins.object"),
+        *("builtins.str", "builtins.tuple"),
+        *("abc.ABC", "typing.Generic", "typing.NamedTuple", "typing.Protocol"),
+        *("typing.TypedDict", "unittest.TestCase"),
     }
 )
-PYTEST_MARK_NAMES = frozenset(
-    {
-        "pytest",
-        "_pytest",
-        "ParameterSet",
-        "Mark",
-        "MarkDecorator",
-        "MarkGenerator",
-    }
+# Only plain classes inherit from these, because an enumeration calls the
+# methods of the class while Python defines it.
+PLAIN_BASES = frozenset(
+    {"enum.Enum", "enum.Flag", "enum.IntEnum", "enum.IntFlag", "enum.StrEnum"}
 )
-SAFE_CONFTEST_HOOKS = frozenset({"pytest_configure", "pytest_collection_modifyitems"})
-PYTEST_CONFIG_FILES = frozenset(
-    {"pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"}
-)
-FORBIDDEN_HOST_DUNDERS = frozenset(
-    {"__init_subclass__", "__class_getitem__", "__getattr__"}
-)
-SAFE_BUILTINS = (frozenset(dir(builtins)) - DYNAMIC_NAMES) | {
-    "__doc__",
-    "__file__",
-    "__name__",
-    "__package__",
+# The only uses that plain code may make of these names, as in Use, and how to
+# explain them. With other arguments they write a file, set an attribute whose
+# name is a text, or make a class with attributes that no class statement binds.
+PLAIN_USES = {
+    "builtins.open": ({"read"}, "to read a file"),
+    "functools.wraps": ({"wrap"}, "as a decorator with one argument"),
+    **dict.fromkeys(
+        (*PLAIN_BASES, "typing.NamedTuple"),
+        ({"base", "type"}, "as a base class or in isinstance"),
+    ),
 }
-SAFE_DATA_METHODS = frozenset(
+# Decorators that keep or wrap a function without calling it. If they are
+# called first, they may get only data: a decorator that contextmanager or
+# lru_cache makes from a function calls that function.
+DECORATORS = frozenset(
     {
-        "append",
-        "clear",
-        "copy",
-        "count",
-        "endswith",
-        "extend",
-        "format",
-        "get",
-        "index",
-        "insert",
-        "items",
-        "join",
-        "keys",
-        "lower",
-        "lstrip",
-        "pop",
-        "read_bytes",
-        "read_text",
-        "remove",
-        "replace",
-        "resolve",
-        "rstrip",
-        "setdefault",
-        "sort",
-        "split",
-        "splitlines",
-        "startswith",
-        "strip",
-        "union",
-        "update",
-        "upper",
-        "values",
-        "with_name",
-        "with_suffix",
+        *("builtins.classmethod", "builtins.property", "builtins.staticmethod"),
+        *("cocotb.parametrize", "cocotb.test"),
+        *("contextlib.asynccontextmanager", "contextlib.contextmanager"),
+        "dataclasses.dataclass",
+        *("functools.cache", "functools.cached_property", "functools.lru_cache"),
+        *("pytest.hookimpl", "typing.overload"),
     }
 )
-SAFE_CLASS_DECORATORS = frozenset({"dataclass", "dataclasses.dataclass"})
+# Calls that keep their arguments without using them.
+STORING = frozenset({"dataclasses.field", "logging.getLogger", "pytest.param"})
+# Expressions that never give a function or a class.
+DATA = (ast.Constant, ast.Dict, ast.JoinedStr, ast.List, ast.Tuple)
+# The one attribute of another package that a bench replaces.
+PATCHED = "cocotb.handle.HierarchyObject.__getattr__"
+# The two functions in the tests that load a file by its path. A function must
+# match one of them. BASE is the directory, ROOT or PERF_MODELING.
+LOADERS = (
+    (
+        "relative name",
+        """
+module_path = BASE / relative
+spec = importlib.util.spec_from_file_location(name, module_path)
+if spec is None or spec.loader is None:
+    raise RuntimeError(f"could not load {module_path}")
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+original_path = sys.path.copy()
+sys.path.insert(0, str(BASE))
+try:
+    spec.loader.exec_module(module)
+finally:
+    sys.path[:] = original_path
+return module
+""",
+    ),
+    (
+        "name relative_path",
+        """
+spec = importlib.util.spec_from_file_location(name, BASE / relative_path)
+assert spec is not None and spec.loader is not None
+module = importlib.util.module_from_spec(spec)
+original = sys.path.copy()
+try:
+    spec.loader.exec_module(module)
+finally:
+    sys.path[:] = original
+return module
+""",
+    ),
+)
+
+REGULAR_MODES = {"100644", "100755"}
+# With one of these attributes, Git checks out another text than the commit has.
+CHANGING_ATTRIBUTES = re.compile(rb"\b(filter|ident|working-tree-encoding)\b")
+# Python loads these files instead of the source next to them.
+COMPILED = (".pyc", ".pyd", ".pyo", ".so")
+# The modules of Python that a file may load. A module inside a package has its
+# own entry, because it could be a program: unittest.__main__ runs the tests that
+# the command line of pytest names.
+STANDARD_MODULES = frozenset(
+    """
+    __future__ abc argparse array ast asyncio base64 binascii bisect builtins
+    collections collections.abc concurrent concurrent.futures configparser
+    contextlib copy csv ctypes dataclasses datetime decimal difflib enum errno
+    fcntl fnmatch fractions functools getpass glob graphlib gzip hashlib heapq
+    html http importlib importlib.metadata importlib.util inspect io ipaddress
+    itertools json logging lzma math mmap multiprocessing numbers operator os
+    os.path pathlib pickle platform pprint pty queue random re resource runpy
+    secrets select shlex shutil signal socket socketserver sqlite3 ssl stat
+    statistics string struct subprocess sys sysconfig tarfile tempfile termios
+    textwrap threading time timeit tokenize tomllib traceback types typing
+    unittest unittest.mock urllib urllib.error urllib.parse urllib.request uuid
+    warnings weakref xml xml.etree xml.etree.ElementTree zipfile zlib
+    """.split()
+)
+# The modules of installed packages that a file may load.
+PACKAGE_MODULES = frozenset(
+    """
+    _pytest.mark.expression cocotb cocotb.clock cocotb.handle cocotb.triggers
+    pytest yaml
+    """.split()
+)
+# Python and pytest load modules of these names by themselves, some of them
+# only while tests are collected. No file of the repository may have such a
+# name, because it could take the place of the module.
+RESERVED = (
+    STANDARD_MODULES
+    | sys.stdlib_module_names
+    | frozenset(
+        """
+        _distutils_hack _pytest annotationlib attr attrs cocotb cocotb_tools colorama
+        compression coverage exceptiongroup find_libpython iniconfig packaging
+        pkg_resources platformdirs pluggy py pygments pytest pytest_cov setuptools
+        sitecustomize tomli typing_extensions usercustomize yaml
+        """.split()
+    )
+)
+# The fixtures of pytest, with the fixtures that each of them requests.
+PYTEST_FIXTURES: dict[str, tuple[str, ...]] = {
+    **dict.fromkeys(
+        """
+        cache capfd capfdbinary caplog capsys capsysbinary capteesys doctest_namespace
+        monkeypatch pytestconfig record_property record_testsuite_property
+        record_xml_attribute recwarn request subtests tmp_path_factory
+        """.split(),
+        (),
+    ),
+    "tmp_path": ("tmp_path_factory",),
+    "tmpdir": ("tmp_path",),
+    "tmpdir_factory": ("tmp_path_factory",),
+}
+PYTEST_CONFIG_FILES = (
+    "pytest.toml",
+    ".pytest.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "pyproject.toml",
+    "tox.ini",
+    "setup.cfg",
+)
+# The pytest options that a configuration file may set.
+PYTEST_OPTIONS = frozenset(
+    """
+    addopts console_output_style markers minversion pythonpath strict_config
+    strict_markers testpaths xfail_strict
+    """.split()
+)
+# The command-line options that it may add, each spelled exactly like this.
+ADDOPTS = re.compile(
+    r"--doctest-modules|--tb=(auto|long|short|line|native|no)|-v|-vv|-q|-qq|-l"
+    r"|-r[a-zA-Z]+|--strict-markers|--strict-config|--showlocals|--no-header"
+    r"|--no-summary|--color=(yes|no|auto)|--durations=[0-9]+"
+)
 
 
 class GuardError(Exception):
@@ -288,6 +554,25 @@ def git(root: Path, *arguments: str, allowed: tuple[int, ...] = (0,)) -> str:
     if result.returncode not in allowed:
         raise GuardError(f"git {arguments[0]} failed: {result.stderr.strip()}")
     return result.stdout
+
+
+def contents(root: Path, names: dict[str, str]) -> dict[str, bytes]:
+    """Return the content of files, given the Git object name of each path."""
+    command = ["git", "--no-replace-objects", "-C", str(root), "cat-file", "--batch"]
+    asked = "".join(f"{name}\n" for name in names.values()).encode()
+    result = subprocess.run(command, input=asked, capture_output=True)
+    if result.returncode:
+        raise GuardError(f"git cat-file failed: {result.stderr.decode().strip()}")
+    found: dict[str, bytes] = {}
+    stream = io.BytesIO(result.stdout)
+    for path in names:
+        # A line with the name, the type and the size comes before the content.
+        header = stream.readline().split()
+        if len(header) != 3:
+            raise GuardError(f"git cannot read {path}")
+        found[path] = stream.read(int(header[2]))
+        stream.read(1)
+    return found
 
 
 def pushes(root: Path) -> dict[str, str]:
@@ -367,502 +652,542 @@ def last_checked(root: Path, before: str, head: str) -> str:
         name = begin
 
 
-# pytest collects a function, a method or a class whose name starts like this,
-# wherever it was defined.
-COLLECTED = ("test", "Test")
-COLLECTED_OR_HOOK = ("test", "Test", "pytest_")
+class RuleError(Exception):
+    """Code or configuration that the rules for host tests do not allow."""
 
 
-def _dotted(node: ast.AST) -> str | None:
-    """Return dotted attribute path for simple Name/Attribute chains, else None."""
-    parts: list[str] = []
-    cur: ast.AST = node
-    while isinstance(cur, ast.Attribute):
-        parts.append(cur.attr)
-        cur = cur.value
-    if isinstance(cur, ast.Name):
-        parts.append(cur.id)
-        return ".".join(reversed(parts))
+def reach(start: Iterable[Any], step: Callable[[Any], Iterable[Any]]) -> list[Any]:
+    """Return a start and all that steps lead to from it, each thing once.
+
+    Every search through the code is one of these. So its cost grows with the
+    code that it reads, and not with the number of ways that lead there.
+    """
+    found = dict.fromkeys(start)
+    pending = list(found)
+    while pending:
+        for each in step(pending.pop()):
+            if each not in found:
+                found[each] = None
+                pending.append(each)
+    return list(found)
+
+
+def _split(node: ast.AST) -> tuple[ast.AST, tuple[str, ...]]:
+    """Return the code that attributes are read from, and the attributes."""
+    attributes: list[str] = []
+    while isinstance(node, ast.Attribute):
+        attributes.append(node.attr)
+        node = node.value
+    return node, tuple(reversed(attributes))
+
+
+def _dotted(node: ast.AST) -> str:
+    """Return the text of a name with attributes, or nothing for other code."""
+    base, attributes = _split(node)
+    return ".".join((base.id, *attributes)) if isinstance(base, ast.Name) else ""
+
+
+def _function(node: ast.expr) -> ast.expr:
+    """Return the function of a call, or the node itself."""
+    return node.func if isinstance(node, ast.Call) else node
+
+
+def _keywords(node: ast.AST) -> dict[str, ast.expr]:
+    """Return the named arguments of a call."""
+    keywords = node.keywords if isinstance(node, ast.Call) else []
+    return {each.arg or "**": each.value for each in keywords}
+
+
+def _body(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
+    """Return the statements of a function without its docstring."""
+    return node.body[1:] if ast.get_docstring(node) is not None else node.body
+
+
+def _is_main_guard(node: ast.stmt) -> bool:
+    """Return whether a statement is `if __name__ == "__main__":` without else.
+
+    No file that the check allows gives __name__ another value.
+    """
+    if not isinstance(node, ast.If) or node.orelse:
+        return False
+    test = ast.unparse(node.test)
+    return test in {"__name__ == '__main__'", "'__main__' == __name__"}
+
+
+def _iter_scope_statements(statements: Iterable[ast.stmt]) -> Iterator[ast.stmt]:
+    """Yield every statement that a module or class body can run.
+
+    That includes the blocks of compound statements, but not the body of a
+    function or a class, or what runs only if the file is the main program.
+    """
+    for node in statements:
+        if _is_main_guard(node):
+            continue
+        yield node
+        if isinstance(node, (*FUNCTIONS, ast.ClassDef)):
+            continue
+        for part in ast.iter_child_nodes(node):
+            if isinstance(part, ast.stmt):
+                yield from _iter_scope_statements([part])
+            elif isinstance(part, (ast.ExceptHandler, ast.match_case)):
+                yield from _iter_scope_statements(part.body)
+
+
+def _headers(node: ast.stmt) -> list[ast.AST]:
+    """Return what a compound statement evaluates besides its blocks."""
+    parts: list[ast.AST | None] = []
+    if isinstance(node, ast.For):
+        parts = [node.target, node.iter]
+    elif isinstance(node, ast.While):
+        parts = [node.test]
+    elif isinstance(node, ast.With):
+        parts = [*node.items]
+    elif isinstance(node, ast.Try):
+        parts = [handler.type for handler in node.handlers]
+    elif isinstance(node, ast.Match):
+        parts = [node.subject]
+        for case in node.cases:
+            parts += [case.pattern, case.guard]
+    return [part for part in parts if part is not None]
+
+
+def _added(node: ast.AST) -> tuple[str, list[ast.expr]] | None:
+    """Return the list that a statement adds to, and what it adds."""
+    if (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Attribute)
+        and isinstance(node.value.func.value, ast.Name)
+        and node.value.func.attr in {"append", "extend", "insert"}
+        and not node.value.keywords
+    ):
+        return node.value.func.value.id, node.value.args
     return None
 
 
-def _is_main_guard(stmt: ast.stmt) -> bool:
-    """Return whether stmt is `if __name__ == '__main__':` with no else branch."""
-    if not isinstance(stmt, ast.If) or stmt.orelse:
-        return False
-    test = stmt.test
-    if (
-        isinstance(test, ast.Compare)
-        and len(test.ops) == 1
-        and isinstance(test.ops[0], ast.Eq)
-        and len(test.comparators) == 1
-    ):
-        pair = (test.left, test.comparators[0])
-        has_name = any(isinstance(n, ast.Name) and n.id == "__name__" for n in pair)
-        has_main = any(
-            isinstance(n, ast.Constant) and n.value == "__main__" for n in pair
-        )
-        return has_name and has_main
-    return False
-
-
-def _iter_scope_statements(stmts: list[ast.stmt]) -> Iterator[ast.stmt]:
-    """Yield every statement in a block, recursing into all compound statements.
-
-    Walks if/for/while/with/try/match blocks generically without descending
-    into FunctionDef, AsyncFunctionDef, ClassDef, or `if __name__ == '__main__':`
-    bodies (which do not execute on import).
-    """
-    for stmt in stmts:
-        if _is_main_guard(stmt):
-            continue
-        yield stmt
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        for child in ast.iter_child_nodes(stmt):
-            if isinstance(child, ast.stmt):
-                yield from _iter_scope_statements([child])
-            elif isinstance(child, (ast.ExceptHandler, ast.match_case)):
-                yield from _iter_scope_statements(child.body)
-
-
-def _iter_import_time_stmts(stmts: list[ast.stmt]) -> Iterator[ast.stmt]:
-    """Yield every statement executed at import/class-definition time."""
-    for stmt in _iter_scope_statements(stmts):
-        yield stmt
-        if isinstance(stmt, ast.ClassDef):
-            yield from _iter_import_time_stmts(stmt.body)
-
-
-def _iter_expr_eval_nodes(node: ast.AST) -> Iterator[ast.AST]:
-    """Yield every AST node evaluated inside an expression (skipping lambda bodies)."""
-    yield node
-    if isinstance(node, ast.Lambda):
-        for default in (
-            *node.args.defaults,
-            *(d for d in node.args.kw_defaults if d is not None),
-        ):
-            yield from _iter_expr_eval_nodes(default)
-        return
-    for child in ast.iter_child_nodes(node):
-        yield from _iter_expr_eval_nodes(child)
-
-
-def _iter_stmt_eval_nodes(stmt: ast.stmt) -> Iterator[ast.AST]:
-    """Yield all AST nodes evaluated directly by one statement (not child blocks)."""
-    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        for dec in stmt.decorator_list:
-            yield from _iter_expr_eval_nodes(dec)
-        for default in (
-            *stmt.args.defaults,
-            *(d for d in stmt.args.kw_defaults if d is not None),
-        ):
-            yield from _iter_expr_eval_nodes(default)
-        return
-    if isinstance(stmt, ast.ClassDef):
-        for dec in stmt.decorator_list:
-            yield from _iter_expr_eval_nodes(dec)
-        for base in stmt.bases:
-            yield from _iter_expr_eval_nodes(base)
-        for kw in stmt.keywords:
-            yield from _iter_expr_eval_nodes(kw.value)
-        return
-    for field, val in ast.iter_fields(stmt):
-        if field in ("body", "orelse", "finalbody"):
-            continue
-        if field == "handlers":
-            for handler in val:
-                if isinstance(handler, ast.ExceptHandler) and handler.type is not None:
-                    yield from _iter_expr_eval_nodes(handler.type)
-            continue
-        if field == "cases":
-            for case in val:
-                if isinstance(case, ast.match_case) and case.guard is not None:
-                    yield from _iter_expr_eval_nodes(case.guard)
-            continue
-        if isinstance(val, list):
-            for item in val:
-                if isinstance(item, ast.AST):
-                    yield from _iter_expr_eval_nodes(item)
-        elif isinstance(val, ast.AST):
-            yield from _iter_expr_eval_nodes(val)
-
-
-def _iter_all_eval_nodes(stmts: list[ast.stmt]) -> Iterator[ast.AST]:
-    """Yield every AST node evaluated when importing a module or defining its classes."""
-    for stmt in _iter_scope_statements(stmts):
-        yield from _iter_stmt_eval_nodes(stmt)
-        if isinstance(stmt, ast.ClassDef):
-            yield from _iter_all_eval_nodes(stmt.body)
-
-
-def _is_fixture_decorator(
-    node: ast.AST,
-    pytest_mods: frozenset[str] = frozenset({"pytest"}),
-    fixture_aliases: frozenset[str] = frozenset(),
-) -> bool:
-    """Return whether a decorator is <pytest>.fixture or <fixture_alias>."""
-    target = node.func if isinstance(node, ast.Call) else node
-    dotted = _dotted(target)
-    if dotted is None:
-        return False
-    if dotted in fixture_aliases:
-        return True
-    parts = dotted.split(".")
-    return (
-        len(parts) == 2
-        and parts[0] in pytest_mods
-        and parts[1] in PYTEST_DECORATOR_FACTORY_NAMES
+def _has_member(node: ast.ClassDef, scope: Scope) -> bool:
+    """Return whether a class has a member for sure if it is an enumeration."""
+    return "_ignore_" not in scope.sites and any(
+        isinstance(each, ast.Assign)
+        and isinstance(each.value, ast.Constant)
+        and isinstance(each.targets[0], ast.Name)
+        and not each.targets[0].id.startswith("_")
+        for each in node.body
     )
 
 
-def _is_hookimpl_decorator(
-    node: ast.AST,
-    pytest_mods: frozenset[str] = frozenset({"pytest"}),
-    hookimpl_aliases: frozenset[str] = frozenset(),
-) -> bool:
-    """Return whether a decorator is <pytest>.hookimpl or <hookimpl_alias>."""
-    target = node.func if isinstance(node, ast.Call) else node
-    dotted = _dotted(target)
-    if dotted is None:
-        return False
-    if dotted in hookimpl_aliases:
-        return True
-    parts = dotted.split(".")
-    return len(parts) == 2 and parts[0] in pytest_mods and parts[1] == "hookimpl"
+def _outer_parts(node: ast.AST) -> Iterator[ast.expr]:
+    """Yield what a function, lambda or class evaluates where it is defined.
+
+    Annotations are left out: _annotations returns them.
+    """
+    if isinstance(node, ast.ClassDef):
+        yield from (*node.decorator_list, *node.bases)
+        yield from (keyword.value for keyword in node.keywords)
+        return
+    if isinstance(node, FUNCTIONS):
+        yield from node.decorator_list
+    if isinstance(node, (*FUNCTIONS, ast.Lambda)):
+        yield from node.args.defaults
+        yield from (each for each in node.args.kw_defaults if each is not None)
 
 
-def _is_pytest_decorator(dec: ast.expr) -> bool:
-    """Return whether dec is a direct pytest.* decorator (excluding hookimpl)."""
-    target = dec.func if isinstance(dec, ast.Call) else dec
-    dotted = _dotted(target)
-    if dotted is None or not dotted.startswith("pytest."):
-        return False
-    return not _is_hookimpl_decorator(dec)
+def _arguments(node: ast.arguments) -> list[ast.arg]:
+    """Return every parameter of a function."""
+    starred = [each for each in (node.vararg, node.kwarg) if each is not None]
+    return [*node.posonlyargs, *node.args, *node.kwonlyargs, *starred]
 
 
-def _fixture_registration(
-    func: ast.FunctionDef | ast.AsyncFunctionDef,
-    pytest_mods: frozenset[str] = frozenset({"pytest"}),
-    fixture_aliases: frozenset[str] = frozenset(),
-) -> tuple[bool, str | None]:
-    """Return (is_fixture, literal_registered_name_or_None) for func."""
-    for dec in func.decorator_list:
-        if not _is_fixture_decorator(dec, pytest_mods, fixture_aliases):
-            continue
-        if isinstance(dec, ast.Call):
-            if any(isinstance(a, ast.Starred) for a in dec.args) or any(
-                kw.arg is None for kw in dec.keywords
-            ):
-                return True, None
-            for kw in dec.keywords:
-                if kw.arg == "name":
-                    if isinstance(kw.value, ast.Constant) and isinstance(
-                        kw.value.value, str
-                    ):
-                        return True, kw.value.value
-                    return True, None
-        return True, func.name
-    return False, None
+def _annotations(node: ast.AST) -> list[ast.expr]:
+    """Return the annotations of a function."""
+    if not isinstance(node, FUNCTIONS):
+        return []
+    found = [each.annotation for each in _arguments(node.args)]
+    return [each for each in (*found, node.returns) if each is not None]
 
 
-def _fixture_defined_name(
-    func: ast.FunctionDef | ast.AsyncFunctionDef,
-    pytest_mods: frozenset[str] = frozenset({"pytest"}),
-    fixture_aliases: frozenset[str] = frozenset(),
-) -> str | None:
-    """Return guaranteed literal registered fixture name, or None if not literal."""
-    _, literal = _fixture_registration(func, pytest_mods, fixture_aliases)
-    return literal
+def _elements(node: ast.expr) -> list[ast.expr]:
+    """Return what a comprehension computes for each item."""
+    if isinstance(node, ast.DictComp):
+        return [node.key, node.value]
+    if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
+        return [node.elt]
+    return []
 
 
-def _is_safe_host_mark_expr(node: ast.AST) -> bool:
-    """Return whether node is a literal host-only pytest.mark expression."""
-    if isinstance(node, (ast.Tuple, ast.List)):
-        return all(_is_safe_host_mark_expr(elt) for elt in node.elts)
-    if isinstance(node, ast.Call):
-        if any(isinstance(arg, ast.Starred) for arg in node.args) or any(
-            kw.arg is None for kw in node.keywords
-        ):
-            return False
-        node = node.func
-    path = _dotted(node)
-    if path is None or not path.startswith("pytest.mark."):
-        return False
-    parts = path.split(".")
-    return len(parts) == 3 and parts[2] in HOST_MARKS
+def _names(target: ast.AST) -> Iterator[str]:
+    """Yield the names that an assignment or a del statement changes."""
+    for node in ast.walk(target):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            yield node.id
 
 
-def _parametrize_direct_argnames(decorators: Iterable[ast.expr]) -> set[str]:
-    """Return parameter names bound directly (not indirectly) by parametrize."""
-    names: set[str] = set()
-    for dec in decorators:
-        if (
-            not isinstance(dec, ast.Call)
-            or _dotted(dec.func) != "pytest.mark.parametrize"
-        ):
-            continue
-        first = (
-            dec.args[0]
-            if dec.args
-            else next((kw.value for kw in dec.keywords if kw.arg == "argnames"), None)
-        )
-        argnames: set[str] = set()
-        if isinstance(first, ast.Constant) and isinstance(first.value, str):
-            argnames.update(
-                part.strip() for part in first.value.split(",") if part.strip()
-            )
-        elif isinstance(first, (ast.Tuple, ast.List)):
-            for elt in first.elts:
-                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                    argnames.add(elt.value)
-        indirect = (
-            dec.args[2]
-            if len(dec.args) >= 3
-            else next((kw.value for kw in dec.keywords if kw.arg == "indirect"), None)
-        )
-        if indirect is None or (
-            isinstance(indirect, ast.Constant) and indirect.value is False
-        ):
-            names.update(argnames)
-        elif isinstance(indirect, (ast.List, ast.Tuple)) and all(
-            isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-            for elt in indirect.elts
-        ):
-            indirect_names = {
-                elt.value
-                for elt in indirect.elts
-                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-            }
-            names.update(argnames - indirect_names)
-        # indirect=True or any dynamic expression leaves all argnames as fixture requests.
-    return names
+# The rules work on the names that code uses. Source finds where each name can
+# come from by the scope rules of Python (section 4.2.2 of its reference). It
+# does not follow the order of execution: a name stands for everything that is
+# ever bound to it.
 
 
-def _usefixtures_names(
-    decorators: Iterable[ast.expr],
-    pytest_mods: frozenset[str] = frozenset({"pytest"}),
-) -> set[str] | None:
-    """Return fixture names from @<pytest>.mark.usefixtures, or None if non-literal."""
-    names: set[str] = set()
-    for dec in decorators:
-        if not isinstance(dec, ast.Call):
-            continue
-        dotted = _dotted(dec.func)
-        if dotted is None:
-            continue
-        parts = dotted.split(".")
-        if not (
-            len(parts) == 3
-            and parts[0] in pytest_mods
-            and parts[1] == "mark"
-            and parts[2] == "usefixtures"
-        ):
-            continue
-        if dec.keywords or any(isinstance(a, ast.Starred) for a in dec.args):
-            return None
-        for arg in dec.args:
-            if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
-                return None
-            names.add(arg.value)
-    return names
+@dataclasses.dataclass(frozen=True, eq=False)
+class Site:
+    """One place that binds a name, and the code that its value comes from."""
+
+    # import, from, def, class, value, shared, part, added, alias, declared,
+    # deleted, parameter or other. A shared value has another name too. A part
+    # is an item, a loop value or a context of node. An added value goes into
+    # the list that the name stands for.
+    kind: str
+    node: ast.AST
+    # The scope that node is evaluated in.
+    scope: Scope
+    # For from, the name in the other module.
+    origin: str = ""
 
 
-def _module_imported_bindings(tree: ast.Module) -> set[str]:
-    """Return module- and class-level names bound from imports (all control flow)."""
-    imported: set[str] = set()
-    assignments: list[tuple[set[str], ast.AST]] = []
-
-    def scan(stmts: list[ast.stmt]) -> None:
-        for stmt in _iter_scope_statements(stmts):
-            if isinstance(stmt, ast.Import):
-                for alias in stmt.names:
-                    imported.add(alias.asname or alias.name.partition(".")[0])
-            elif isinstance(stmt, ast.ImportFrom):
-                for alias in stmt.names:
-                    imported.add(alias.asname or alias.name)
-            elif isinstance(stmt, ast.Assign):
-                targets = {
-                    node.id
-                    for target in stmt.targets
-                    for node in ast.walk(target)
-                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
-                }
-                assignments.append((targets, stmt.value))
-            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-                if isinstance(stmt.target, ast.Name):
-                    assignments.append(({stmt.target.id}, stmt.value))
-            elif isinstance(stmt, ast.ClassDef):
-                scan(stmt.body)
-
-    scan(tree.body)
-    changed = True
-    while changed:
-        changed = False
-        for targets, value in assignments:
-            referenced = {
-                node.id for node in ast.walk(value) if isinstance(node, ast.Name)
-            }
-            if referenced & imported and not (targets <= imported):
-                imported |= targets
-                changed = True
-    return imported
+# The sites whose value comes from the code of node.
+VALUES = {"value", "shared", "part", "added"}
 
 
-def _deleted_names_in_block(stmts: list[ast.stmt]) -> set[str]:
-    """Return names that may be deleted by `del name` anywhere in stmts."""
+@dataclasses.dataclass(frozen=True, eq=False)
+class Scope:
+    """The names that a module, class, function or comprehension binds."""
+
+    kind: str
+    parent: Scope | None
+    sites: dict[str, list[Site]] = dataclasses.field(default_factory=dict)
+
+    def outside(self) -> Iterator[Scope]:
+        """Yield this scope and those around it."""
+        scope: Scope | None = self
+        while scope is not None:
+            yield scope
+            scope = scope.parent
+
+    def owners(self, name: str) -> tuple[Scope, ...]:
+        """Return the scopes that a name used here can come from.
+
+        A class body looks a name that it binds up in the class and then in
+        the module. The functions and comprehensions in it do not see the names
+        of the class. No scope means a builtin or an unknown name.
+        """
+        *inner, module = self.outside()
+        outer = (module,) if name in module.sites else ()
+        if self.kind == "class" and name in self.sites:
+            return (self, *outer)
+        for scope in inner:
+            if scope.kind != "class" and name in scope.sites:
+                return (scope,)
+        return outer
+
+
+class Source:
+    """A parsed Python file and the scope of each part of it."""
+
+    def __init__(self, code: ast.Module | bytes) -> None:
+        """Read every scope of a file."""
+        self.tree = code if isinstance(code, ast.Module) else ast.parse(code)
+        self.scope = Scope("module", None)
+        self.scopes: dict[ast.AST, Scope] = {self.tree: self.scope}
+        # What PlainReader found in each piece of code.
+        self.plain: dict[ast.AST, Plain] = {}
+        # The names that a class of the file binds or that it gives an object.
+        self.attributes: set[str] = set()
+        # Whether pytest is imported anywhere in the file.
+        self.imports_pytest = False
+        additions: list[tuple[Scope, str, list[ast.expr]]] = []
+        for statement in self.tree.body:
+            self._visit(statement, self.scope, additions)
+        # What a list gets later counts like what it starts with.
+        for scope, name, values in additions:
+            for owner in scope.owners(name):
+                owner.sites[name] += [Site("added", each, scope) for each in values]
+        for scope in self.scopes.values():
+            if scope.kind == "class":
+                self.attributes.update(scope.sites)
+
+    @functools.cached_property
+    def test_classes(self) -> set[str]:
+        """Return the names of the test classes and of all their base classes."""
+        bases: dict[str, list[str]] = {}
+        for node in self.scopes:
+            if isinstance(node, ast.ClassDef):
+                bases.setdefault(node.name, []).extend(map(_dotted, node.bases))
+        named = [name for name in bases if name.startswith(COLLECTED)]
+        return {*reach(named, lambda name: bases.get(name, []))}
+
+    def _open(self, node: ast.AST, kind: str, parent: Scope) -> Scope:
+        """Start the scope of a class, function or comprehension."""
+        self.scopes[node] = Scope(kind, parent)
+        return self.scopes[node]
+
+    def _bind(
+        self, scope: Scope, name: str, kind: str, node: ast.AST, origin: str = ""
+    ) -> None:
+        """Record that a name gets a value."""
+        scope.sites.setdefault(name, []).append(Site(kind, node, scope, origin))
+
+    def _visit(self, node: ast.AST, scope: Scope, additions: list[Any]) -> None:
+        """Record the names that a node binds, and those of its parts."""
+        part: ast.AST
+        if isinstance(node, (*FUNCTIONS, ast.Lambda, ast.ClassDef)):
+            if not isinstance(node, ast.Lambda):
+                kind = "class" if isinstance(node, ast.ClassDef) else "def"
+                self._bind(scope, node.name, kind, node)
+            for part in (*_outer_parts(node), *_annotations(node)):
+                self._visit(part, scope, additions)
+            if isinstance(node, ast.ClassDef):
+                inner = self._open(node, "class", scope)
+            else:
+                inner = self._open(node, "function", scope)
+                for argument in _arguments(node.args):
+                    self._bind(inner, argument.arg, "parameter", argument)
+            for part in [node.body] if isinstance(node, ast.Lambda) else node.body:
+                self._visit(part, inner, additions)
+            return
+        if isinstance(node, COMPREHENSIONS):
+            inner = self._open(node, "comprehension", scope)
+            for index, generator in enumerate(node.generators):
+                # The first iterable belongs to the scope around it.
+                origin = inner if index else scope
+                self._visit(generator.iter, origin, additions)
+                for name in _names(generator.target):
+                    site = Site("part", generator.iter, origin)
+                    inner.sites.setdefault(name, []).append(site)
+                for part in (generator.target, *generator.ifs):
+                    self._visit(part, inner, additions)
+            for part in _elements(node):
+                self._visit(part, inner, additions)
+            return
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            self.attributes.add(node.attr)
+        self._bindings(node, scope)
+        if scope.kind != "function" and (added := _added(node)) is not None:
+            additions.append((scope, *added))
+        for part in ast.iter_child_nodes(node):
+            self._visit(part, scope, additions)
+
+    def _bindings(self, node: ast.AST, scope: Scope) -> None:
+        """Record the names that a simple statement or expression binds."""
+        parts: list[tuple[ast.AST | None, ast.AST]] = []
+        target: ast.AST | None
+        value: ast.AST
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                self._imports(alias.name)
+                name = alias.asname or alias.name.partition(".")[0]
+                origin = alias.name if alias.asname else ""
+                self._bind(scope, name, "import", node, origin)
+        elif isinstance(node, ast.ImportFrom):
+            self._imports("" if node.level else node.module or "")
+            for alias in node.names:
+                name = alias.asname or alias.name
+                self._bind(scope, name, "from", node, alias.name)
+        elif isinstance(node, ast.Assign):
+            kind = "value" if len(node.targets) == 1 else "shared"
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self._bind(scope, target.id, kind, node.value)
+                else:
+                    parts.append((target, node.value))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            kind = "declared" if node.value is None else "value"
+            self._bind(scope, node.target.id, kind, node.value or node)
+        elif isinstance(node, ast.NamedExpr):
+            # The name belongs to the scope around the comprehensions.
+            owner = next(e for e in scope.outside() if e.kind != "comprehension")
+            site = Site("shared", node.value, scope)
+            owner.sites.setdefault(node.target.id, []).append(site)
+        elif isinstance(node, ast.TypeAlias):
+            self._bind(scope, node.name.id, "alias", node.value)
+        elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor)):
+            value = node.value if isinstance(node, ast.AugAssign) else node.iter
+            parts.append((node.target, value))
+        elif isinstance(node, ast.withitem):
+            parts.append((node.optional_vars, node.context_expr))
+        elif isinstance(node, ast.Match):
+            for part in (p for case in node.cases for p in ast.walk(case.pattern)):
+                if isinstance(part, (ast.MatchAs, ast.MatchStar)) and part.name:
+                    self._bind(scope, part.name, "part", node.subject)
+                elif isinstance(part, ast.MatchMapping) and part.rest:
+                    self._bind(scope, part.rest, "part", node.subject)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            self._bind(scope, node.name, "other", node)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            for name in node.names:
+                self._bind(scope, name, "other", node)
+        elif isinstance(node, ast.Delete):
+            parts += [(target, node) for target in node.targets]
+        for target, value in parts:
+            for name in _names(target) if target is not None else ():
+                kind = "deleted" if value is node else "part"
+                self._bind(scope, name, kind, value)
+
+    def _imports(self, name: str) -> None:
+        """Record whether an import loads pytest."""
+        if name.partition(".")[0] in {"pytest", "_pytest"}:
+            self.imports_pytest = True
+
+
+# What the text of a host test shows by itself.
+
+
+def _is_pytest_decorator(node: ast.expr) -> bool:
+    """Return whether a decorator is pytest.<name>, other than a hook."""
+    name = _dotted(_function(node))
+    return name.startswith("pytest.") and name != "pytest.hookimpl"
+
+
+def _fixture_name(node: ast.AST) -> str | None:
+    """Return the name that @pytest.fixture gives a function.
+
+    It is empty if code computes it. None means that this is no fixture.
+    """
+    for decorator in node.decorator_list if isinstance(node, FUNCTIONS) else []:
+        if _dotted(_function(decorator)) == "pytest.fixture":
+            values = _keywords(decorator)
+            label = values.get("name", ast.Constant(None))
+            if "**" in values or not isinstance(label, ast.Constant):
+                return ""
+            return str(label.value or node.name) if isinstance(node, FUNCTIONS) else ""
+    return None
+
+
+def _own_fixtures(scope: Scope, body: list[ast.stmt]) -> set[str]:
+    """Return the fixtures of a module or class that hide those of a conftest.py.
+
+    Such a fixture is defined directly in the body, under a name that nothing
+    else there binds.
+    """
     return {
-        target.id
-        for stmt in _iter_scope_statements(stmts)
-        if isinstance(stmt, ast.Delete)
-        for target in stmt.targets
-        if isinstance(target, ast.Name)
+        name
+        for node in body
+        if isinstance(node, FUNCTIONS) and (name := _fixture_name(node))
+        if len(node.decorator_list) == 1 == len(scope.sites[node.name])
     }
 
 
-def _requested_fixtures(tree: ast.Module) -> tuple[set[str], set[str]] | None:
-    """Return (requested_fixtures, definite_local_fixtures) for a host test module.
+def _parametrized(decorators: Iterable[ast.expr]) -> set[str]:
+    """Return the parameters that parametrize sets without a fixture."""
+    names: set[str] = set()
+    for decorator in decorators:
+        if _dotted(_function(decorator)) != "pytest.mark.parametrize":
+            continue
+        if not isinstance(decorator, ast.Call):
+            continue
+        values = _keywords(decorator)
+        values.update(zip(("argnames", "", "indirect"), decorator.args, strict=False))
+        try:
+            given = ast.literal_eval(values.get("argnames", ast.Constant("")))
+            indirect = ast.literal_eval(values.get("indirect", ast.Constant(False)))
+        except (TypeError, ValueError):
+            continue
+        if isinstance(given, str):
+            given = [name.strip() for name in given.split(",")]
+        if isinstance(given, (list, tuple)) and (
+            indirect is False or isinstance(indirect, (list, tuple))
+        ):
+            fixtures = indirect or ()
+            names |= {e for e in given if isinstance(e, str) and e not in fixtures}
+    return names
 
-    Only unconditional top-level or class-level fixtures with a statically known
-    literal registered name (and never deleted) can shadow enclosing conftest.py
-    fixtures. Conditional or dynamic-name local fixtures are never subtracted.
-    Returns None if any @pytest.mark.usefixtures decorator uses non-literal args.
+
+def _usefixtures(decorators: Iterable[ast.expr]) -> set[str] | None:
+    """Return the names in usefixtures marks, or None if code computes one."""
+    names: set[str] = set()
+    for decorator in decorators:
+        if _dotted(_function(decorator)) != "pytest.mark.usefixtures":
+            continue
+        for node in decorator.args if isinstance(decorator, ast.Call) else ():
+            if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                return None
+            names.add(node.value)
+    return names
+
+
+def _requested_fixtures(tree: ast.Module) -> set[str] | None:
+    """Return the fixtures of other files that a test file may get.
+
+    A request is left out only if a test makes it and a fixture of the file or
+    class always answers it. The request of a fixture counts: while pytest sets
+    up a fixture, its name stands for the one that it replaces, for all other
+    fixtures on the way too. If another class inherits from a class, its
+    fixtures answer no request, because the other class can take them away.
+    Return None if a usefixtures mark computes its names.
     """
-    deleted_top = _deleted_names_in_block(tree.body)
-    definite_local: set[str] = set()
-    definite_classes: dict[str, ast.ClassDef] = {}
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            lit_name = _fixture_defined_name(stmt)
-            if lit_name is not None and stmt.name not in deleted_top:
-                definite_local.add(lit_name)
-        elif isinstance(stmt, ast.ClassDef) and stmt.name not in deleted_top:
-            definite_classes[stmt.name] = stmt
-
-    definite_class_fixtures: dict[str, set[str]] = {}
-    for cname, cls in definite_classes.items():
-        deleted_cls = _deleted_names_in_block(cls.body)
-        definite_class_fixtures[cname] = {
-            lit_name
-            for item in cls.body
-            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and item.name not in deleted_cls
-            and (lit_name := _fixture_defined_name(item)) is not None
-        }
-
-    def inherited_definite_fixtures(
-        cname: str, seen: frozenset[str] = frozenset()
-    ) -> set[str]:
-        if cname in seen or cname not in definite_classes:
-            return set()
-        found = set(definite_class_fixtures.get(cname, ()))
-        for base in definite_classes[cname].bases:
-            if isinstance(base, ast.Name) and base.id in definite_classes:
-                found |= inherited_definite_fixtures(base.id, seen | {cname})
-        return found
-
+    source = Source(tree)
+    classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
+    inherited = {_dotted(base) for node in classes for base in node.bases}
     requested: set[str] = set()
 
-    def record_func(
-        func: ast.FunctionDef | ast.AsyncFunctionDef,
-        decorators: list[ast.expr],
-        is_method: bool,
-        excluded_local: set[str],
+    def read(
+        node: ast.Module | ast.ClassDef, marks: list[ast.expr], hidden: set[str]
     ) -> bool:
-        used = _usefixtures_names(decorators)
+        """Add the requests of a module or class."""
+        scope = source.scopes[node]
+        if isinstance(node, ast.Module) or node.name not in inherited:
+            hidden = hidden | _own_fixtures(scope, node.body)
+        # The marks of a class also count for the tests that it inherits.
+        used = _usefixtures(marks)
         if used is None:
             return False
-        parametrized = _parametrize_direct_argnames(decorators)
-        args = [
-            arg.arg
-            for arg in (
-                *func.args.posonlyargs,
-                *func.args.args,
-                *func.args.kwonlyargs,
-            )
-        ]
-        if is_method and args and args[0] in ("self", "cls"):
-            args = args[1:]
-        requested.update(((set(args) - parametrized) | used) - excluded_local)
-        return True
-
-    def walk_block(
-        stmts: list[ast.stmt],
-        enclosing_decorators: list[ast.expr],
-        in_class: bool,
-        excluded_local: set[str],
-    ) -> bool:
-        for stmt in _iter_scope_statements(stmts):
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                is_fix, _ = _fixture_registration(stmt)
-                if stmt.name.startswith("test") or is_fix:
-                    if not record_func(
-                        stmt,
-                        [*enclosing_decorators, *stmt.decorator_list],
-                        in_class,
-                        excluded_local,
-                    ):
+        requested.update(used - hidden)
+        for site in (site for sites in scope.sites.values() for site in sites):
+            item = site.node
+            if site.kind == "class" and isinstance(item, ast.ClassDef):
+                if not read(item, [*marks, *item.decorator_list], hidden):
+                    return False
+            elif site.kind == "def" and isinstance(item, FUNCTIONS):
+                names = [each.arg for each in _arguments(item.args)]
+                if scope.kind == "class" and names[:1] in (["self"], ["cls"]):
+                    names = names[1:]
+                if _fixture_name(item) is not None:
+                    requested.update(names)
+                elif item.name.startswith(COLLECTED):
+                    used = _usefixtures(item.decorator_list)
+                    if used is None:
                         return False
-            elif isinstance(stmt, ast.ClassDef):
-                cls_used = _usefixtures_names(stmt.decorator_list)
-                if cls_used is None:
-                    return False
-                deleted_cls = _deleted_names_in_block(stmt.body)
-                cls_own = {
-                    lit_name
-                    for item in stmt.body
-                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and item.name not in deleted_cls
-                    and (lit_name := _fixture_defined_name(item)) is not None
-                }
-                cls_local = (
-                    excluded_local | cls_own | inherited_definite_fixtures(stmt.name)
-                )
-                requested.update(cls_used - cls_local)
-                if not walk_block(
-                    stmt.body,
-                    [*enclosing_decorators, *stmt.decorator_list],
-                    True,
-                    cls_local,
-                ):
-                    return False
+                    given = _parametrized([*marks, *item.decorator_list])
+                    requested.update({*names, *used} - given - hidden)
         return True
 
-    if not walk_block(tree.body, [], False, definite_local):
-        return None
-    return requested, definite_local
+    return requested if read(tree, [], set()) else None
 
 
-def _is_safe_non_test_class_decorator(dec: ast.expr) -> bool:
-    """Allow only pytest.* (excluding hookimpl) or dataclass decorators on mixins."""
-    target = dec.func if isinstance(dec, ast.Call) else dec
-    dotted = _dotted(target)
-    if dotted is None or _is_hookimpl_decorator(dec):
+def _runs_on_import(scope: Scope) -> bool:
+    """Return whether a scope is not inside a function."""
+    return all(each.kind != "function" for each in scope.outside())
+
+
+def _is_own_class(node: ast.expr, scope: Scope) -> bool:
+    """Return whether code can only stand for a class of the file or a builtin."""
+    if not isinstance(node, ast.Name):
         return False
-    return dotted.startswith("pytest.") or dotted in SAFE_CLASS_DECORATORS
+    owners = scope.owners(node.id)
+    kinds = {site.kind for owner in owners for site in owner.sites[node.id]}
+    return kinds == {"class"} or (not kinds and hasattr(builtins, node.id))
 
 
 def own_tests(tree: ast.Module) -> bool:
     """Return whether a test file defines all its tests and shows their marks.
 
     A test that it imports, assigns or inherits has the marks that it got
-    elsewhere. So can a decorator that does not come from pytest, a pytest_*
-    collection hook, a metaclass/subclass hook, or an imported fixture.
+    elsewhere. A decorator that does not come from pytest, a pytest_* hook and a
+    metaclass can add marks too. A special method of a test class, such as
+    __getattribute__, can run while pytest collects the tests. The name pytest
+    must stand for pytest everywhere in the file.
     """
-    functions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-    classes = {n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)}
-    imported_names = _module_imported_bindings(tree)
+    source = Source(tree)
+    for scope in source.scopes.values():
+        for site in scope.sites.get("pytest", []):
+            if site.kind != "import" or site.origin:
+                return False
     bound: list[str] = []
-    # The names in the module and in its classes, but not those of a function.
-    outside: list[ast.AST] = [tree]
-    while outside:
-        for node in ast.iter_child_nodes(outside.pop()):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                bound.append(node.id)
-            if not isinstance(node, functions):
-                outside.append(node)
+    for scope in filter(_runs_on_import, source.scopes.values()):
+        for name, sites in scope.sites.items():
+            if {site.kind for site in sites} - {"class", "def", "import"}:
+                bound.append(name)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
             bound.append(node.attr)
         elif isinstance(node, ast.Global):
             bound += node.names
@@ -871,53 +1196,48 @@ def own_tests(tree: ast.Module) -> bool:
         elif isinstance(node, ast.ImportFrom):
             bound += [alias.asname or alias.name for alias in node.names]
         elif isinstance(node, ast.ClassDef):
-            if node.keywords or not all(
-                isinstance(base, ast.Name) and base.id in {*classes, *dir(builtins)}
-                for base in node.bases
-            ):
+            inner = source.scopes[node]
+            special = any(name.startswith("__") for name in inner.sites)
+            if special and node.name in source.test_classes:
                 return False
-            if node.name.startswith(COLLECTED):
-                if not all(_is_pytest_decorator(item) for item in node.decorator_list):
+            around = inner.parent or source.scope
+            if node.keywords or not all(_is_own_class(e, around) for e in node.bases):
+                return False
+        if isinstance(node, (*FUNCTIONS, ast.ClassDef)):
+            known = [_is_pytest_decorator(item) for item in node.decorator_list]
+            fixture = _fixture_name(node) is not None
+            if (node.name.startswith(COLLECTED) or fixture) and not all(known):
+                return False
+            if fixture and len(known) > 1:
+                return False
+            if isinstance(node, ast.ClassDef):
+                if not all(
+                    each or _dotted(_function(item)) in HOST_CLASS_DECORATORS
+                    for each, item in zip(known, node.decorator_list, strict=True)
+                ):
                     return False
-            elif not all(
-                _is_safe_non_test_class_decorator(item) for item in node.decorator_list
-            ):
+            elif node.name in HOST_FORBIDDEN:
                 return False
-        if isinstance(node, functions[:2]):
-            if node.name.startswith("pytest_") or node.name in FORBIDDEN_HOST_DUNDERS:
+            if node.name.startswith("pytest"):
                 return False
-            if any(_is_hookimpl_decorator(item) for item in node.decorator_list):
-                return False
-            is_fixture, _ = _fixture_registration(node)
-            if (node.name.startswith(COLLECTED) or is_fixture) and not all(
-                _is_pytest_decorator(item) for item in node.decorator_list
-            ):
-                return False
-    # Check that no test or fixture requests an imported name as a fixture.
-    fixture_reqs = _requested_fixtures(tree)
-    if fixture_reqs is None:
+    if _requested_fixtures(tree) is None:
         return False
-    requested, _ = fixture_reqs
-    if requested & imported_names:
-        return False
-    return not any(name.startswith(COLLECTED_OR_HOOK) for name in bound)
+    return not any(name.startswith(COLLECTED_OR_SPECIAL) for name in bound)
 
 
-def host_code(source: str) -> bool:
+def host_code(source: str | bytes) -> bool:
     """Return whether a test file shows all it loads, its tests and their marks.
 
     It imports pytest and other modules under their own names, uses only marks
-    that select no job, defines no pytest_* collection hooks, and runs no code
-    that it builds or finds by name. Single-file checks cannot resolve symbols
-    defined in other modules; host_test() additionally verifies configuration
-    files, enclosing conftest.py modules, imported fixtures, module-closure
-    effects, and parametrization sources at the commit.
+    that select no job, defines no pytest hook, and runs no code that it builds
+    or finds by name. This looks at one file. host_test also checks what the
+    file loads.
     """
     try:
         tree = ast.parse(source)
-    except (SyntaxError, ValueError):
-        return False
-    if not own_tests(tree):
+        if not own_tests(tree):
+            return False
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return False
     bases = {
         id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)
@@ -950,21 +1270,11 @@ def host_code(source: str) -> bool:
                 ):
                     return False
         elif isinstance(node, ast.Call):
-            dotted = _dotted(node.func)
-            if dotted in (
-                "pytest.param",
-                "pytest.mark.parametrize",
-                "pytest.fixture",
-                "pytest.mark.usefixtures",
-            ):
-                if any(isinstance(arg, ast.Starred) for arg in node.args) or any(
-                    kw.arg is None for kw in node.keywords
+            if _dotted(node.func).startswith(PYTEST_CALLS):
+                if any(isinstance(each, ast.Starred) for each in node.args) or any(
+                    each.arg is None for each in node.keywords
                 ):
                     return False
-                if dotted == "pytest.param":
-                    for kw in node.keywords:
-                        if kw.arg == "marks" and not _is_safe_host_mark_expr(kw.value):
-                            return False
         elif isinstance(node, ast.Name):
             if node.id in DYNAMIC_NAMES and not (
                 node.id == "getattr" and id(node) in lookups
@@ -982,2722 +1292,2079 @@ def host_code(source: str) -> bool:
     return True
 
 
-def _addopts_clean(raw: object) -> bool:
-    """Return whether pytest addopts cannot enable plugins or override ini/collection."""
-    tokens: list[str]
-    if isinstance(raw, str):
-        try:
-            tokens = shlex.split(raw)
-        except ValueError:
-            return False
-    elif isinstance(raw, list) and all(isinstance(t, str) for t in raw):
-        tokens = list(raw)
-    else:
-        return False
-    idx = 0
-    while idx < len(tokens):
-        tok = tokens[idx]
-        if tok in ("-p", "--plugin"):
-            if idx + 1 >= len(tokens) or not tokens[idx + 1].startswith("no:"):
-                return False
-            idx += 2
-            continue
-        if tok.startswith("-p") and len(tok) > 2:
-            if not tok[2:].startswith("no:"):
-                return False
-        elif tok.startswith("--plugin="):
-            if not tok.split("=", 1)[1].startswith("no:"):
-                return False
-        elif tok in (
-            "-o",
-            "--override-ini",
-            "-c",
-            "--config-file",
-            "--rootdir",
-            "--confcutdir",
-            "--usefixtures",
-        ) or tok.startswith(
-            (
-                "-o=",
-                "--override-ini=",
-                "-c=",
-                "--config-file=",
-                "--rootdir=",
-                "--confcutdir=",
-                "--usefixtures=",
-            )
-        ):
-            return False
-        idx += 1
-    return True
-
-
-def _pytest_options_clean(options: dict[str, object]) -> bool:
-    """Return whether a parsed pytest configuration mapping cannot inject fixtures/plugins."""
-    for key in ("usefixtures", "required_plugins"):
-        val = options.get(key)
-        if isinstance(val, str):
-            if val.strip():
-                return False
-        elif val:
-            return False
-    for key in ("python_files", "python_classes", "python_functions"):
-        if key in options:
-            return False
-    if "addopts" in options and not _addopts_clean(options["addopts"]):
-        return False
-    return True
-
-
-def _pytest_config_clean(
-    root: Path, commit: str, host_path: str, all_files: frozenset[str]
-) -> bool:
-    """Audit all tracked pytest configuration files along host_path's ancestors."""
-    candidates: list[str] = []
-    for parent in reversed(PurePosixPath(host_path).parents):
-        prefix = "" if parent.as_posix() == "." else f"{parent.as_posix()}/"
-        for name in sorted(PYTEST_CONFIG_FILES):
-            cand = f"{prefix}{name}"
-            if cand in all_files:
-                candidates.append(cand)
-    for relpath in candidates:
-        try:
-            text = git(root, "show", f"{commit}:{relpath}")
-        except GuardError:
-            return False
-        basename = PurePosixPath(relpath).name
-        if basename == "pyproject.toml":
-            try:
-                parsed = tomllib.loads(text)
-            except tomllib.TOMLDecodeError:
-                return False
-            tool = parsed.get("tool")
-            if isinstance(tool, dict):
-                pytest_tbl = tool.get("pytest")
-                if isinstance(pytest_tbl, dict):
-                    ini_opts = pytest_tbl.get("ini_options")
-                    if isinstance(ini_opts, dict) and not _pytest_options_clean(
-                        ini_opts
-                    ):
-                        return False
-                    top_opts = {
-                        k: v for k, v in pytest_tbl.items() if k != "ini_options"
-                    }
-                    if top_opts and not _pytest_options_clean(top_opts):
-                        return False
-        else:
-            parser = configparser.ConfigParser(interpolation=None)
-            try:
-                parser.read_string(text)
-            except configparser.Error:
-                return False
-            section = "tool:pytest" if basename == "setup.cfg" else "pytest"
-            if parser.has_section(section):
-                opts: dict[str, object] = dict(parser.items(section))
-                if not _pytest_options_clean(opts):
-                    return False
-    return True
-
-
-def _safe_conftest_hook_body(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Statically verify that a conftest pytest_configure/modifyitems hook is mark-free."""
-    if isinstance(func, ast.AsyncFunctionDef):
-        return False
-    params = [
-        arg.arg
-        for arg in (
-            *func.args.posonlyargs,
-            *func.args.args,
-            *func.args.kwonlyargs,
-        )
-    ]
-    if func.args.vararg or func.args.kwarg:
-        return False
-    if func.name == "pytest_configure":
-        if params != ["config"]:
-            return False
-        for stmt in func.body:
-            if isinstance(stmt, ast.Pass):
-                continue
-            if isinstance(stmt, ast.Return) and stmt.value is None:
-                continue
-            if isinstance(stmt, ast.Expr):
-                if isinstance(stmt.value, ast.Constant) and isinstance(
-                    stmt.value.value, str
-                ):
-                    continue
-                if (
-                    isinstance(stmt.value, ast.Call)
-                    and _dotted(stmt.value.func) == "config.addinivalue_line"
-                    and len(stmt.value.args) == 2
-                    and not stmt.value.keywords
-                    and isinstance(stmt.value.args[0], ast.Constant)
-                    and stmt.value.args[0].value == "markers"
-                    and isinstance(stmt.value.args[1], ast.Constant)
-                    and isinstance(stmt.value.args[1].value, str)
-                ):
-                    continue
-            return False
-        return True
-    if func.name == "pytest_collection_modifyitems":
-        if params != ["items"]:
-            return False
-        forbidden_names = (DYNAMIC_NAMES - {"getattr"}) | {
-            "pytest",
-            "_pytest",
-            "add_marker",
-            "own_markers",
-            "keywords",
-            "parametrize",
-            "mark",
-            "param",
-            "fixture",
-            "setattr",
-            "delattr",
-        }
-        forbidden_attrs = (DYNAMIC_ATTRIBUTES - {"getattr", "modules"}) | {
-            "add_marker",
-            "own_markers",
-            "keywords",
-            "parametrize",
-            "mark",
-            "param",
-            "fixture",
-            "hookimpl",
-        }
-        body_nodes = [sub for stmt in func.body for sub in ast.walk(stmt)]
-        for sub in body_nodes:
-            if isinstance(sub, (ast.Global, ast.Nonlocal)):
-                return False
-            if isinstance(sub, (ast.Import, ast.ImportFrom)):
-                mod = getattr(sub, "module", None) or ""
-                if mod.partition(".")[0] in ("pytest", "_pytest", *DYNAMIC_MODULES):
-                    return False
-                for alias in sub.names:
-                    if alias.name == "*" or alias.name.partition(".")[0] in (
-                        "pytest",
-                        "_pytest",
-                        *DYNAMIC_MODULES,
-                    ):
-                        return False
-            elif isinstance(sub, ast.Name) and sub.id in forbidden_names:
-                return False
-            elif isinstance(sub, ast.Attribute) and sub.attr in forbidden_attrs:
-                return False
-        # Track tainted references to `items` and iterated `item` objects, plus
-        # read-only `callspec` views obtained via getattr(item, "callspec", None).
-        tainted: set[str] = {"items"}
-        callspec_vars: set[str] = set()
-        changed = True
-        while changed:
-            changed = False
-            for sub in body_nodes:
-                if isinstance(sub, ast.For):
-                    iter_names = {
-                        n.id for n in ast.walk(sub.iter) if isinstance(n, ast.Name)
-                    }
-                    if iter_names & (tainted | callspec_vars):
-                        for t in ast.walk(sub.target):
-                            if isinstance(t, ast.Name) and t.id not in tainted:
-                                tainted.add(t.id)
-                                changed = True
-                elif isinstance(sub, (ast.Assign, ast.AnnAssign)):
-                    val = sub.value
-                    if val is None:
-                        continue
-                    targets = (
-                        sub.targets if isinstance(sub, ast.Assign) else [sub.target]
-                    )
-                    target_names = {
-                        n.id
-                        for tgt in targets
-                        for n in ast.walk(tgt)
-                        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
-                    }
-                    if (
-                        isinstance(val, ast.Call)
-                        and _dotted(val.func) == "getattr"
-                        and len(val.args) in (2, 3)
-                        and not val.keywords
-                        and isinstance(val.args[0], ast.Name)
-                        and val.args[0].id in tainted
-                        and isinstance(val.args[1], ast.Constant)
-                        and val.args[1].value == "callspec"
-                    ):
-                        if not (target_names <= callspec_vars):
-                            callspec_vars |= target_names
-                            changed = True
-                        continue
-                    val_names = {n.id for n in ast.walk(val) if isinstance(n, ast.Name)}
-                    if val_names & tainted and not (target_names <= tainted):
-                        tainted |= target_names
-                        changed = True
-                    elif val_names & callspec_vars:
-                        # Allow only reading callspec.params.get(<str>) -> plain value.
-                        is_params_get = any(
-                            isinstance(c, ast.Call)
-                            and isinstance(c.func, ast.Attribute)
-                            and c.func.attr == "get"
-                            and isinstance(c.func.value, ast.Attribute)
-                            and c.func.value.attr == "params"
-                            and isinstance(c.func.value.value, ast.Name)
-                            and c.func.value.value.id in callspec_vars
-                            for c in ast.walk(val)
-                        )
-                        if not is_params_get and not (target_names <= callspec_vars):
-                            callspec_vars |= target_names
-                            changed = True
-        all_protected = tainted | callspec_vars
-        for sub in body_nodes:
-            if isinstance(sub, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
-                for tgt in targets:
-                    if isinstance(tgt, (ast.Attribute, ast.Subscript)):
-                        base_names = {
-                            n.id for n in ast.walk(tgt) if isinstance(n, ast.Name)
-                        }
-                        if base_names & all_protected:
-                            return False
-            elif isinstance(sub, ast.Delete):
-                for tgt in sub.targets:
-                    base_names = {
-                        n.id for n in ast.walk(tgt) if isinstance(n, ast.Name)
-                    }
-                    if base_names & all_protected:
-                        return False
-            elif isinstance(sub, ast.Call):
-                # Allow getattr(item, "callspec", None)
-                if (
-                    _dotted(sub.func) == "getattr"
-                    and len(sub.args) in (2, 3)
-                    and not sub.keywords
-                    and isinstance(sub.args[0], ast.Name)
-                    and sub.args[0].id in tainted
-                    and isinstance(sub.args[1], ast.Constant)
-                    and sub.args[1].value == "callspec"
-                ):
-                    continue
-                # Allow callspec.params.get(<str>)
-                if (
-                    isinstance(sub.func, ast.Attribute)
-                    and sub.func.attr == "get"
-                    and isinstance(sub.func.value, ast.Attribute)
-                    and sub.func.value.attr == "params"
-                    and isinstance(sub.func.value.value, ast.Name)
-                    and sub.func.value.value.id in callspec_vars
-                ):
-                    continue
-                # Otherwise no protected name may appear as receiver or argument of any call.
-                call_names = {n.id for n in ast.walk(sub) if isinstance(n, ast.Name)}
-                if call_names & all_protected:
-                    return False
-        return True
-    return False
+# What the names in a file stand for, through the imports of the whole commit.
 
 
 @dataclasses.dataclass(frozen=True)
-class _ModuleScope:
-    """Module- or class-scope imports, definitions, effects, order, and fixtures."""
+class Code:
+    """A statement or an expression, with its file and the scope it runs in."""
 
-    imports: dict[str, list[tuple[str, str, str, int]]]
-    defs: dict[str, list[ast.stmt]]
-    mutations: dict[str, list[ast.AST]]
-    star_imports: tuple[tuple[str, int], ...]
-    pytest_module_aliases: frozenset[str]
-    pytest_fixture_aliases: frozenset[str]
-    pytest_hookimpl_aliases: frozenset[str]
-    all_funcs: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]
-    decorated_funcs: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]
-    unconditional_order: dict[str, int]
-    stmt_order: dict[int, int]
+    path: str
+    scope: Scope
+    node: ast.AST
+
+    def part(self, node: ast.AST, scope: Scope | None = None) -> Code:
+        """Return another piece of code of the same file."""
+        return Code(self.path, scope or self.scope, node)
 
 
-_MUTATING_METHODS = frozenset(
-    {
-        "append",
-        "clear",
-        "extend",
-        "insert",
-        "pop",
-        "popitem",
-        "remove",
-        "reverse",
-        "setdefault",
-        "sort",
-        "update",
-    }
-)
+@dataclasses.dataclass(frozen=True)
+class Place:
+    """A file or a directory that an import could load."""
+
+    file: str = ""
+    directory: str = ""
+
+    @property
+    def stem(self) -> str:
+        """Return the path of the module without a suffix."""
+        if self.directory:
+            return self.directory
+        path = PurePosixPath(self.file)
+        return path.with_name(path.name.partition(".")[0]).as_posix()
 
 
-def _collect_scope(stmts: list[ast.stmt]) -> _ModuleScope:
-    """Collect imports, definitions, aliases, statement order, and functions in a block."""
-    imports: dict[str, list[tuple[str, str, str, int]]] = {}
-    defs: dict[str, list[ast.stmt]] = {}
-    mutations: dict[str, list[ast.AST]] = {}
-    star_imports: list[tuple[str, int]] = []
-    pytest_mods: set[str] = {"pytest"}
-    pytest_fixture_aliases: set[str] = set()
-    pytest_hookimpl_aliases: set[str] = set()
-    all_funcs: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-    decorated_funcs: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-    unconditional_order: dict[str, int] = {}
-    stmt_order: dict[int, int] = {}
-    deleted = _deleted_names_in_block(stmts)
+@dataclasses.dataclass(frozen=True)
+class External:
+    """A name of Python or of an installed package, such as os.path.join."""
 
-    for top_idx, top_stmt in enumerate(stmts):
-        if _is_main_guard(top_stmt):
-            continue
-        # Record unconditional direct bindings at top_idx.
-        if isinstance(top_stmt, ast.Import):
-            for alias in top_stmt.names:
-                local = alias.asname or alias.name.partition(".")[0]
-                if local not in deleted:
-                    unconditional_order.setdefault(local, top_idx)
-        elif isinstance(top_stmt, ast.ImportFrom):
-            for alias in top_stmt.names:
-                if alias.name != "*":
-                    local = alias.asname or alias.name
-                    if local not in deleted:
-                        unconditional_order.setdefault(local, top_idx)
-        elif isinstance(
-            top_stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-        ):
-            if top_stmt.name not in deleted:
-                unconditional_order.setdefault(top_stmt.name, top_idx)
-        elif isinstance(top_stmt, ast.Assign):
-            for target in top_stmt.targets:
-                if not isinstance(target, (ast.Subscript, ast.Attribute)):
-                    for node in ast.walk(target):
-                        if (
-                            isinstance(node, ast.Name)
-                            and isinstance(node.ctx, ast.Store)
-                            and node.id not in deleted
-                        ):
-                            unconditional_order.setdefault(node.id, top_idx)
-        elif (
-            isinstance(top_stmt, ast.AnnAssign)
-            and isinstance(top_stmt.target, ast.Name)
-            and top_stmt.value is not None
-            and top_stmt.target.id not in deleted
-        ):
-            unconditional_order.setdefault(top_stmt.target.id, top_idx)
+    name: str
 
-        for stmt in _iter_scope_statements([top_stmt]):
-            stmt_order[id(stmt)] = top_idx
-            if isinstance(stmt, ast.Import):
-                for alias in stmt.names:
-                    local = alias.asname or alias.name.partition(".")[0]
-                    imports.setdefault(local, []).append(("module", alias.name, "", 0))
-                    if alias.name.partition(".")[0] in ("pytest", "_pytest"):
-                        pytest_mods.add(local)
-            elif isinstance(stmt, ast.ImportFrom):
-                mod = stmt.module or ""
-                for alias in stmt.names:
-                    if alias.name == "*":
-                        star_imports.append((mod, stmt.level))
-                        continue
-                    local = alias.asname or alias.name
-                    imports.setdefault(local, []).append(
-                        ("from", mod, alias.name, stmt.level)
-                    )
-                    if mod.partition(".")[0] in ("pytest", "_pytest"):
-                        if alias.name in PYTEST_DECORATOR_FACTORY_NAMES:
-                            pytest_fixture_aliases.add(local)
-                        elif alias.name == "hookimpl":
-                            pytest_hookimpl_aliases.add(local)
-            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                defs.setdefault(stmt.name, []).append(stmt)
-                all_funcs.append(stmt)
-                if stmt.decorator_list:
-                    decorated_funcs.append(stmt)
-            elif isinstance(stmt, ast.ClassDef):
-                defs.setdefault(stmt.name, []).append(stmt)
-            elif isinstance(stmt, ast.Assign):
-                for target in stmt.targets:
-                    if isinstance(target, ast.Subscript) and isinstance(
-                        target.value, ast.Name
-                    ):
-                        mutations.setdefault(target.value.id, []).append(stmt)
-                    elif not isinstance(target, (ast.Subscript, ast.Attribute)):
-                        for node in ast.walk(target):
-                            if isinstance(node, ast.Name) and isinstance(
-                                node.ctx, ast.Store
-                            ):
-                                defs.setdefault(node.id, []).append(stmt)
-                                dotted_val = _dotted(stmt.value)
-                                if dotted_val is not None:
-                                    parts = dotted_val.split(".")
-                                    if (
-                                        len(parts) == 2
-                                        and parts[0] in pytest_mods
-                                        and parts[1] in PYTEST_DECORATOR_FACTORY_NAMES
-                                    ):
-                                        pytest_fixture_aliases.add(node.id)
-                                    elif (
-                                        len(parts) == 2
-                                        and parts[0] in pytest_mods
-                                        and parts[1] == "hookimpl"
-                                    ):
-                                        pytest_hookimpl_aliases.add(node.id)
-                                    elif dotted_val in pytest_fixture_aliases:
-                                        pytest_fixture_aliases.add(node.id)
-                                    elif dotted_val in pytest_hookimpl_aliases:
-                                        pytest_hookimpl_aliases.add(node.id)
-            elif isinstance(stmt, ast.AnnAssign):
-                if isinstance(stmt.target, ast.Name) and stmt.value is not None:
-                    defs.setdefault(stmt.target.id, []).append(stmt)
-            elif isinstance(stmt, ast.AugAssign):
-                if isinstance(stmt.target, ast.Name):
-                    defs.setdefault(stmt.target.id, []).append(stmt)
-            elif isinstance(stmt, ast.Expr) and (
-                isinstance(stmt.value, ast.Call)
-                and isinstance(stmt.value.func, ast.Attribute)
-                and isinstance(stmt.value.func.value, ast.Name)
+
+@dataclasses.dataclass(frozen=True)
+class Module:
+    """A module or package of the repository, and the attributes read from it."""
+
+    places: tuple[Place, ...]
+    name: str = dataclasses.field(default="", compare=False)
+    attributes: tuple[str, ...] = ()
+    # What has the name of a package around it.
+    around: tuple[Place, ...] = ()
+
+    @property
+    def files(self) -> list[str]:
+        """Return the files that loading it can run."""
+        return [each.file for each in (*self.around, *self.places) if each.file]
+
+
+@dataclasses.dataclass(frozen=True)
+class Binding:
+    """One place that binds a name, and the attributes read from its value."""
+
+    path: str
+    name: str
+    site: Site
+    attributes: tuple[str, ...] = ()
+
+    @property
+    def code(self) -> Code:
+        """Return the code that the value comes from."""
+        return Code(self.path, self.site.scope, self.site.node)
+
+
+Meaning = External | Module | Binding
+
+
+@functools.cache
+def parsed_files() -> weakref.WeakValueDictionary[bytes, Source]:
+    """Return the parsed files by their content.
+
+    Commits share them. A file goes when the last commit that uses it goes, so
+    a long history needs no more memory than a short one.
+    """
+    return weakref.WeakValueDictionary()
+
+
+def parsed(data: bytes) -> Source:
+    """Parse one Python file of the repository."""
+    source = parsed_files().get(data)
+    if source is None:
+        try:
+            # Python also ends a line at a carriage return.
+            lines = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            encoding, _ = tokenize.detect_encoding(io.BytesIO(lines).readline)
+            if encoding not in {"utf-8", "utf-8-sig"}:
+                raise RuleError(f"is not UTF-8 but {encoding}")
+            source = parsed_files()[data] = Source(data)
+        except (SyntaxError, ValueError, MemoryError) as error:
+            raise RuleError(f"cannot be parsed: {error}") from error
+    return source
+
+
+@functools.lru_cache(maxsize=2048)
+def attributes_of(data: bytes) -> frozenset[str]:
+    """Return the attributes that the code of a file defines."""
+    try:
+        return frozenset(Source(data).attributes)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return frozenset()
+
+
+@functools.cache
+def loader_forms() -> list[tuple[list[str], str, list[str]]]:
+    """Return the parameters, the directory and the code of each loader."""
+    return [
+        (names.split(), base, [ast.dump(e) for e in ast.parse(form).body])
+        for names, text in LOADERS
+        for base in ("ROOT", "PERF_MODELING")
+        for form in [text.replace("BASE", base)]
+    ]
+
+
+class Tree:
+    """The files of a commit."""
+
+    def __init__(self, root: Path, commit: str) -> None:
+        """List the files, and read the Python and pytest ones."""
+        # The mode of each file.
+        self.modes: dict[str, str] = {}
+        # What an import could load, by the last part of the module's name.
+        self.places: dict[str, set[Place]] = {}
+        self.sources: dict[str, Source] = {}
+        names: dict[str, str] = {}
+        listing = git(root, "ls-tree", "-r", "-z", "--full-tree", commit)
+        for entry in listing.split("\0")[:-1]:
+            description, path = entry.split("\t", 1)
+            mode, _, name = description.split()
+            self.modes[path] = mode
+            self._locate(path, mode)
+            read = (".py", ".gitattributes", *PYTEST_CONFIG_FILES)
+            if path.endswith(read) and mode in REGULAR_MODES:
+                names[path] = name
+        self.contents = contents(root, names)
+        # Why the files do not show all that Python could load, if that is so.
+        self.hidden = self._hidden()
+
+    def _locate(self, path: str, mode: str) -> None:
+        """Record the modules that a file, a link or a submodule could provide."""
+        place = PurePosixPath(path)
+        name = place.name.partition(".")[0]
+        importable = place.suffix in {*COMPILED, ".py"}
+        if name == "__init__" and importable:
+            found = Place(path, place.parent.as_posix())
+            self.places.setdefault(place.parent.name, set()).add(found)
+        elif importable or (mode not in REGULAR_MODES and not place.suffix):
+            self.places.setdefault(name, set()).add(Place(path))
+        for directory in place.parents if importable else ():
+            found = Place("", directory.as_posix())
+            self.places.setdefault(directory.name, set()).add(found)
+
+    def _hidden(self) -> str:
+        """Name a file because of which Python could load what no import shows."""
+        for path in self.modes:
+            if path.endswith(COMPILED) or "__pycache__/" in path:
+                return f"{path} is compiled Python"
+            if re.search(r"(?i)\.(dist-info|egg-info|egg)(/|$)", path):
+                return f"{path} describes an installed package"
+            if PurePosixPath(path).name == ".gitattributes":
+                if path not in self.contents:
+                    return f"{path} is not a regular file"
+                lines = re.sub(rb"(?m)^[ \t]*#.*", b"", self.contents[path])
+                if found := CHANGING_ATTRIBUTES.search(lines):
+                    return f"{path} sets {found[0].decode()}, which can change files"
+        for name in sorted(RESERVED.intersection(self.places)):
+            for file in Module((*self.places[name],)).files:
+                return f"{file} could take the place of the module {name}"
+        return ""
+
+    def source(self, path: str) -> Source:
+        """Return a parsed Python file."""
+        if path not in self.sources:
+            if path not in self.contents or not path.endswith(".py"):
+                raise RuleError(f"{path} is not a regular Python file")
+            try:
+                self.sources[path] = parsed(self.contents[path])
+            except RuleError as error:
+                raise RuleError(f"{path} {error}") from error
+        return self.sources[path]
+
+    def defines(self, attribute: str) -> bool:
+        """Return whether a Python file of the repository defines an attribute."""
+        if any(attribute in each.attributes for each in self.sources.values()):
+            return True
+        return any(
+            attribute.encode() in data and attribute in attributes_of(data)
+            for path, data in self.contents.items()
+            if path.endswith(".py")
+        )
+
+    def above(self, name: str, path: str) -> list[str]:
+        """Return the files of this name in the directories above a file."""
+        places = [parent / name for parent in PurePosixPath(path).parents]
+        return [each.as_posix() for each in places if each.as_posix() in self.modes]
+
+    def is_directory(self, path: str) -> bool:
+        """Return whether a directory holds Python files of the repository."""
+        known = self.places.get(PurePosixPath(path).name, ())
+        return any(each.directory == path for each in known)
+
+    def module(self, path: str, name: str, level: int = 0) -> Module | External:
+        """Return what an import statement of a file loads.
+
+        A name without a dot in front can come from any directory, because the
+        entries of sys.path are not known. So can one with a dot if its package
+        has no __init__.py: Python then merges all directories with that name.
+        """
+        parts = name.split(".") if name else []
+        start: PurePosixPath | None = None
+        if level:
+            start = PurePosixPath(path).parents[0]
+            for _ in range(level - 1):
+                start = start.parent
+            if (start / "__init__.py").as_posix() not in self.modes:
+                parts.insert(0, start.name)
+                start = None
+        elif name in STANDARD_MODULES or name in PACKAGE_MODULES:
+            # No file of the repository takes the place of these: see _hidden.
+            return External(name)
+        places = self._named(start, parts)
+        # Python itself loads __main__ and other modules with such names.
+        if not places or any(part.startswith("__") for part in parts):
+            raise RuleError(f"imports {'.' * level}{name}, which is not on the list")
+        # For a.b, Python runs the first a that it finds, with or without a b.
+        outer = [self._named(start, parts[:end]) for end in range(1, len(parts))]
+        return Module(places, name, around=tuple(each for e in outer for each in e))
+
+    def _named(
+        self, start: PurePosixPath | None, parts: list[str]
+    ) -> tuple[Place, ...]:
+        """Return what has the name of a module, in one directory or in any."""
+        if start is not None:
+            stem = start.joinpath(*parts)
+            known = self.places.get(stem.name, ())
+            found = [each for each in known if each.stem == stem.as_posix()]
+        else:
+            known = self.places.get(parts[-1] if parts else "/", ())
+            tail = "/".join(("", *parts))
+            found = [each for each in known if f"/{each.stem}".endswith(tail)]
+        return tuple(sorted(found, key=lambda each: (each.file, each.directory)))
+
+
+class Names(Tree):
+    """What the names in the Python files of a commit stand for."""
+
+    def __init__(self, root: Path, commit: str) -> None:
+        """Start without any known name."""
+        super().__init__(root, commit)
+        self.known: dict[tuple[object, ...], tuple[Meaning, ...]] = {}
+
+    def stands_for(self, code: Code, calls: bool = True) -> tuple[Meaning, ...]:
+        """Return everything that a name with attributes can stand for.
+
+        Other code gives nothing. Without calls, a name for a file that a call
+        loads is not followed into the file.
+        """
+        node, attributes = _split(code.node)
+        if not isinstance(node, ast.Name):
+            return ()
+        owners = code.scope.owners(node.id)
+        return self.lookup(code.path, owners, node.id, attributes, calls)
+
+    def read_from(self, code: Code) -> tuple[Meaning, ...]:
+        """Return what a name can stand for, or an attribute of a loaded file.
+
+        The caller makes sure that the file which a call loads is checked.
+        """
+        node, attributes = _split(code.node)
+        if isinstance(node, ast.Call):
+            module = self.loaded(code.part(node))
+            if module is not None:
+                return self._follow([self._read(module, attributes)], True)
+        return self.stands_for(code)
+
+    def lookup(
+        self,
+        path: str,
+        owners: tuple[Scope, ...],
+        name: str,
+        attributes: tuple[str, ...] = (),
+        calls: bool = True,
+    ) -> tuple[Meaning, ...]:
+        """Return everything that a name can stand for, given Scope.owners."""
+        key = (path, owners, name, attributes, calls)
+        if key not in self.known:
+            # In a class, a name with two leading underscores means another one.
+            if name.startswith("__") and name not in {*SPECIAL_NAMES, *FILE_NAMES}:
+                raise RuleError(f"uses the name {name}")
+            found: list[Meaning] = []
+            if hasattr(builtins, name) or name in FILE_NAMES:
+                # A module or a class can use a builtin before it binds the name.
+                if all(owner.kind in {"class", "module"} for owner in owners):
+                    found = [External(".".join(("builtins", name, *attributes)))]
+            elif not owners:
+                raise RuleError(f"uses the unknown name {name}")
+            for owner in owners:
+                found += self._sites(path, owner, name, attributes, calls)
+            self.known[key] = self._follow(found, calls)
+        return self.known[key]
+
+    def member(self, module: Module | External, name: str) -> tuple[Meaning, ...]:
+        """Return everything that a name imported from a module can stand for."""
+        if isinstance(module, External) and is_inner_module(f"{module.name}.{name}"):
+            raise RuleError(f"imports {module.name}.{name}, which is not on the list")
+        return self._follow([self._read(module, (name,))], True)
+
+    def _read(
+        self, module: Module | External, attributes: tuple[str, ...]
+    ) -> Module | External:
+        """Return a module with the attributes that code reads from it."""
+        if isinstance(module, External):
+            return External(".".join((module.name, *attributes)))
+        return dataclasses.replace(module, attributes=attributes)
+
+    def _follow(self, start: list[Meaning], calls: bool) -> tuple[Meaning, ...]:
+        """Read attributes of modules until only what they stand for is left."""
+
+        def step(each: Meaning) -> list[Meaning]:
+            if isinstance(each, Module) and each.attributes:
+                return self._attribute(each, calls)
+            return []
+
+        return tuple(
+            each
+            for each in reach(start, step)
+            if not isinstance(each, Module) or not each.attributes
+        )
+
+    def _attribute(self, module: Module, calls: bool) -> list[Meaning]:
+        """Return what the first attribute read from a module can be."""
+        first, *rest = module.attributes
+        found: list[Meaning] = []
+        inner: list[Place] = []
+        for place in module.places:
+            if place.file:
+                scope = self.source(place.file).scope
+                if first in scope.sites:
+                    found += self._sites(place.file, scope, first, tuple(rest), calls)
+            if place.directory:
+                stem = PurePosixPath(place.directory, first).as_posix()
+                known = self.places.get(first, ())
+                inner += [each for each in known if each.stem == stem]
+        if inner:
+            inner.sort(key=lambda each: (each.file, each.directory))
+            name = f"{module.name}.{first}"
+            found.append(Module(tuple(dict.fromkeys(inner)), name, tuple(rest)))
+        if not found:
+            raise RuleError(f"{module.name or 'the package'} has no {first}")
+        return found
+
+    def _sites(
+        self,
+        path: str,
+        owner: Scope,
+        name: str,
+        attributes: tuple[str, ...],
+        calls: bool,
+    ) -> list[Meaning]:
+        """Return the values that a scope gives a name, or where they come from."""
+        found: list[Meaning] = []
+        for site in owner.sites[name]:
+            module: Module | External | None = None
+            if isinstance(site.node, ast.ImportFrom):
+                module = self.module(path, site.node.module or "", site.node.level)
+            elif site.kind == "import":
+                module = self.module(path, site.origin or name)
+            elif calls and site.kind in {"value", "shared"}:
+                module = self.loaded(Code(path, site.scope, site.node))
+            if module is None:
+                found.append(Binding(path, name, site, attributes))
+            else:
+                origin = (site.origin,) if site.kind == "from" else ()
+                found.append(self._read(module, (*origin, *attributes)))
+        return found
+
+    def dotted(self, code: Code, calls: bool = True) -> str:
+        """Return the outside name that code stands for, or nothing."""
+        found = self.stands_for(code, calls)
+        if len(found) == 1 and isinstance(found[0], External):
+            return found[0].name
+        return ""
+
+    def loaded(self, code: Code) -> Module | External | None:
+        """Return the module that a call loads by a name in the source, if any."""
+        node = code.node
+        if not isinstance(node, ast.Call) or node.keywords or not node.args:
+            return None
+        texts = [
+            each.value
+            for each in node.args
+            if isinstance(each, ast.Constant) and isinstance(each.value, str)
+        ]
+        if len(texts) != len(node.args):
+            return None
+        found = self.stands_for(code.part(node.func), calls=False)
+        if len(found) != 1:
+            return None
+        if found[0] == External("importlib.import_module") and len(texts) == 1:
+            return self.module(code.path, texts[0])
+        place = self._loader(found[0])
+        if place is None or len(texts) != 2:
+            return None
+        base, first = place
+        file = PurePosixPath(base, texts[first]).as_posix()
+        name = texts[1 - first]
+        if ".." in file or file not in self.modes:
+            raise RuleError(f"loads {file}, which is not a file of the repository")
+        # A file with the name __main__ would also run its main program.
+        if not re.fullmatch(r"[a-z]\w*", name) or name in {*self.places, *RESERVED}:
+            raise RuleError(f"loads {file} under the name {name!r}")
+        return Module((Place(file),), name)
+
+    def _loader(self, found: Meaning) -> tuple[str, int] | None:
+        """Return the directory that a loader function reads from, if it is one.
+
+        The function must match one of LOADERS word for word, apart from its
+        name and docstring, and the names in it must have their usual meaning.
+        The number tells which argument is the file.
+        """
+        if not isinstance(found, Binding) or found.attributes:
+            return None
+        node = found.site.node
+        if not isinstance(node, ast.FunctionDef):
+            return None
+        parameters = [each.arg for each in node.args.args]
+        if len(_arguments(node.args)) != len(parameters):
+            return None
+        body = [ast.dump(each) for each in _body(node)]
+        for names, base, form in loader_forms():
+            if (parameters, body) != (names, form):
+                continue
+            code = Code(found.path, self.source(found.path).scope, node)
+            usual = ("importlib", "sys", "builtins.str", "builtins.RuntimeError")
+            if node.decorator_list or node.args.defaults:
+                return None
+            for each in usual:
+                name = ast.Name(each.rpartition(".")[2], ast.Load())
+                if self.dotted(code.part(name), calls=False) != each:
+                    return None
+            place = self.directory(code.part(ast.Name(base, ast.Load())))
+            return None if place is None else (place, names.index("name") ^ 1)
+        return None
+
+    def directory(self, code: Code) -> str | None:
+        """Return the path in the repository that code computes from __file__."""
+        # What is done to the path of the file, in reverse.
+        changes: list[str | int] = []
+        seen: set[Code] = set()
+        while code not in seen:
+            seen.add(code)
+            node = code.node
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+                name = node.right
+                if not isinstance(name, ast.Constant) or not isinstance(
+                    name.value, str
+                ):
+                    return None
+                changes.append(name.value)
+                code = code.part(node.left)
+            elif isinstance(node, ast.Subscript) and isinstance(
+                node.slice, ast.Constant
             ):
-                mutations.setdefault(stmt.value.func.value.id, []).append(stmt)
+                parents, index = node.value, node.slice.value
+                if not isinstance(parents, ast.Attribute) or parents.attr != "parents":
+                    return None
+                if not isinstance(index, int):
+                    return None
+                changes.append(index)
+                code = code.part(parents.value)
+            elif isinstance(node, ast.Attribute) and node.attr == "parent":
+                changes.append(0)
+                code = code.part(node.value)
+            elif isinstance(node, ast.Call):
+                function = node.func
+                if isinstance(function, ast.Attribute) and function.attr == "resolve":
+                    code = code.part(function.value)
+                elif self.dotted(code.part(function), calls=False) != "pathlib.Path":
+                    return None
+                elif [ast.unparse(each) for each in node.args] != ["__file__"]:
+                    return None
+                else:
+                    return self._changed(PurePosixPath(code.path), changes)
+            else:
+                found = self.stands_for(code, calls=False)
+                if len(found) != 1 or not isinstance(found[0], Binding):
+                    return None
+                if found[0].attributes or found[0].site.kind != "value":
+                    return None
+                code = found[0].code
+        return None
 
-    return _ModuleScope(
-        imports=imports,
-        defs=defs,
-        mutations=mutations,
-        star_imports=tuple(star_imports),
-        pytest_module_aliases=frozenset(pytest_mods),
-        pytest_fixture_aliases=frozenset(pytest_fixture_aliases),
-        pytest_hookimpl_aliases=frozenset(pytest_hookimpl_aliases),
-        all_funcs=tuple(all_funcs),
-        decorated_funcs=tuple(decorated_funcs),
-        unconditional_order=unconditional_order,
-        stmt_order=stmt_order,
-    )
+    def _changed(self, place: PurePosixPath, changes: list[str | int]) -> str | None:
+        """Return the path that is left after going up and down directories."""
+        for each in reversed(changes):
+            if isinstance(each, str):
+                place = place / each
+            elif each in range(len(place.parents)):
+                place = place.parents[each]
+            else:
+                return None
+        return None if place.is_absolute() or ".." in place.parts else str(place)
 
-
-def _collect_module_scope(tree: ast.Module) -> _ModuleScope:
-    """Collect all module-scope imports, definitions, order, and functions."""
-    return _collect_scope(tree.body)
-
-
-def _bound_names_in_node(node: ast.AST) -> set[str]:
-    """Return parameter/local/comprehension names bound inside node."""
-    bound: set[str] = set()
-    for sub in ast.walk(node):
-        if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for arg in (
-                *sub.args.posonlyargs,
-                *sub.args.args,
-                *sub.args.kwonlyargs,
-                *([sub.args.vararg] if sub.args.vararg else ()),
-                *([sub.args.kwarg] if sub.args.kwarg else ()),
+    def directories(self, code: Code) -> list[str | None]:
+        """Return each directory that an entry of sys.path can stand for."""
+        node = code.node
+        if isinstance(node, ast.Call) and len(node.args) == 1:
+            if self.dotted(code.part(node.func)) == "builtins.str":
+                code = code.part(node.args[0])
+        found = self.stands_for(code)
+        if len(found) == 1 and isinstance(found[0], Binding):
+            each = found[0].code
+            if found[0].site.kind == "part" and isinstance(
+                each.node, (ast.List, ast.Tuple)
             ):
-                bound.add(arg.arg)
-            for inner in ast.walk(sub):
-                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
-                    bound.add(inner.id)
-                elif isinstance(inner, (ast.Import, ast.ImportFrom)):
-                    for alias in inner.names:
-                        bound.add(alias.asname or alias.name.partition(".")[0])
-        elif isinstance(sub, ast.Lambda):
-            for arg in (
-                *sub.args.posonlyargs,
-                *sub.args.args,
-                *sub.args.kwonlyargs,
-                *([sub.args.vararg] if sub.args.vararg else ()),
-                *([sub.args.kwarg] if sub.args.kwarg else ()),
-            ):
-                bound.add(arg.arg)
-        elif isinstance(sub, ast.comprehension):
-            for inner in ast.walk(sub.target):
-                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
-                    bound.add(inner.id)
-    return bound
+                return [self.directory(each.part(part)) for part in each.node.elts]
+        return [self.directory(code)]
 
 
-def _free_references(node: ast.AST) -> tuple[set[tuple[str, ...]], set[str]]:
-    """Return (dotted attribute chains, bare names) referenced in node."""
-    chains: set[tuple[str, ...]] = set()
-    names: set[str] = set()
-    bound_in_node = _bound_names_in_node(node)
-    inner_attrs: set[int] = set()
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Attribute):
-            inner_attrs.add(id(sub.value))
-    consumed_names: set[int] = set()
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Attribute) and id(sub) not in inner_attrs:
-            dotted = _dotted(sub)
-            if dotted is not None:
-                parts = tuple(dotted.split("."))
-                if parts[0] not in bound_in_node:
-                    chains.add(parts)
-                cur: ast.AST = sub
-                while isinstance(cur, ast.Attribute):
-                    cur = cur.value
-                consumed_names.add(id(cur))
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
-            if id(sub) not in consumed_names and sub.id not in bound_in_node:
-                names.add(sub.id)
-    return chains, names
+# Plain code computes data and touches nothing else. Every name in it stands
+# for plain code of this repository or for a name in PLAIN_NAMES. So whatever
+# it calls and however it is called, it can only reach and change plain data.
+# It cannot reach a mark, a fixture, a collected test or a module.
 
 
-def _fixture_params_expr(
-    func: ast.FunctionDef | ast.AsyncFunctionDef,
-    pytest_mods: frozenset[str] = frozenset({"pytest"}),
-    fixture_aliases: frozenset[str] = frozenset(),
-) -> tuple[bool, list[ast.expr]]:
-    """Return (has_invalid_unpacking_or_non_pytest_fixture_dec, params_exprs)."""
-    params: list[ast.expr] = []
-    for dec in func.decorator_list:
-        if not _is_fixture_decorator(dec, pytest_mods, fixture_aliases):
-            return True, []
-        if isinstance(dec, ast.Call):
-            if any(isinstance(a, ast.Starred) for a in dec.args) or any(
-                kw.arg is None for kw in dec.keywords
-            ):
-                return True, []
-            for kw in dec.keywords:
-                if kw.arg == "params":
-                    params.append(kw.value)
-    return False, params
+@functools.cache
+def standard(name: str) -> object:
+    """Return the object of Python that a name in PLAIN_NAMES stands for.
+
+    Return None if its package is not installed.
+    """
+    parts = name.split(".")
+    for end in range(len(parts) - 1, 0, -1):
+        with contextlib.suppress(ImportError):
+            module = importlib.import_module(".".join(parts[:end]))
+            return operator.attrgetter(".".join(parts[end:]))(module)
+    return None
 
 
-def _fixture_is_autouse(
-    func: ast.FunctionDef | ast.AsyncFunctionDef,
-    pytest_mods: frozenset[str] = frozenset({"pytest"}),
-    fixture_aliases: frozenset[str] = frozenset(),
-) -> bool:
-    """Return whether func has a fixture decorator that may be autouse=True."""
-    for dec in func.decorator_list:
-        if isinstance(dec, ast.Call) and _is_fixture_decorator(
-            dec, pytest_mods, fixture_aliases
-        ):
-            if any(isinstance(a, ast.Starred) for a in dec.args) or any(
-                kw.arg is None for kw in dec.keywords
-            ):
-                return True
-            for kw in dec.keywords:
-                if kw.arg == "autouse":
-                    return not (
-                        isinstance(kw.value, ast.Constant) and kw.value.value is False
-                    )
+@functools.cache
+def is_inner_module(name: str) -> bool:
+    """Return whether importing a name can load an outside module without an entry.
+
+    The installed packages may be missing where this check runs. So a name in one
+    counts as a module, unless it is a class or these rules know it.
+    """
+    outer, _, last = name.rpartition(".")
+    if name in STANDARD_MODULES | PACKAGE_MODULES:
+        return False
+    if outer in PACKAGE_MODULES:
+        known = PLAIN_NAMES | DECORATORS | STORING | {"pytest.fixture", "pytest.mark"}
+        return not last[0].isupper() and name not in known
+    if last.startswith("_"):
+        return True
+    with contextlib.suppress(ImportError):
+        return importlib.util.find_spec(name) is not None
     return False
 
 
-def _is_bare_pytest_decorator_binding(
-    bindings: list[tuple[str, str, str, int]],
-    defs: list[ast.stmt],
-    pytest_mods: frozenset[str],
-    fixture_aliases: frozenset[str],
-    hookimpl_aliases: frozenset[str],
-) -> bool:
-    """Return whether a binding is solely a bare pytest decorator factory or helper.
+@functools.cache
+def exposed_attributes() -> frozenset[str]:
+    """Return the attributes of standard types that plain code may not use.
 
-    For example `from pytest import fixture as make_fixture` or
-    `make_fixture = pytest.fixture` binds the decorator factory itself, not a
-    FixtureFunctionDefinition registered by pytest.
+    Among them are those that lead from a function, a generator, a traceback or
+    a path to the names of a module, and those that change a file.
     """
-    if bindings:
-        if not all(
-            b[0] == "from"
-            and b[1].partition(".")[0] in ("pytest", "_pytest")
-            and b[2]
-            in (
-                *PYTEST_DECORATOR_FACTORY_NAMES,
-                "hookimpl",
-                "mark",
-                "param",
-            )
-            for b in bindings
+    values = [*vars(builtins).values(), *vars(types).values()]
+    values += [standard(name) for name in sorted(PLAIN_NAMES - {"builtins.__file__"})]
+    # What the listed functions return.
+    values += [re.Pattern, re.Match, dataclasses.Field, type(hashlib.sha256())]
+    values += [type(functools.cache(len)), contextlib._GeneratorContextManager]
+    values += [io.TextIOWrapper, io.BufferedReader, io.FileIO, enum.EnumType]
+    kinds = [each if isinstance(each, type) else type(each) for each in values]
+    found = {name for kind in kinds for name in dir(kind)}
+    # An enumeration does not show all of its attributes to dir.
+    found.update(type.__dir__(enum.IntFlag))
+    # Some objects have more attributes than their type.
+    made: list[Any] = [functools.cached_property(len), functools.cache(len)]
+    made += [contextlib.contextmanager(iter)(()), NewType("Made", int), re.ASCII]
+    made += [enum.auto(), random.Random(0), json.JSONDecodeError("", "", 0)]
+    found |= {name for each in made for name in vars(each)} | VERSION_ATTRIBUTES
+    return frozenset(found - PLAIN_ATTRIBUTES - SPECIAL_NAMES)
+
+
+def check_listed(name: str, use: str) -> tuple[str, ...]:
+    """Check how plain code uses an outside name.
+
+    Return the attributes that it reads from the listed object.
+    """
+    parts = name.split(".")
+    ends = [
+        end for end in range(2, len(parts) + 1) if ".".join(parts[:end]) in PLAIN_NAMES
+    ]
+    if not ends:
+        raise RuleError(f"uses {name}, which is not plain")
+    known, rest = ".".join(parts[: ends[-1]]), parts[ends[-1] :]
+    uses, how = PLAIN_USES.get(known, ({use}, ""))
+    if use not in uses or (how and rest):
+        raise RuleError(f"may use {known} only {how}")
+    # Another name for a class of Python could be used to change the class.
+    renamed = use == "value" and not rest and parts[0] != "builtins"
+    if (
+        use == "store"
+        or (renamed and isinstance(standard(known), type))
+        # copy.copy and dataclasses.replace use no file. Path.replace does.
+        or (rest and (use == "rename" or FILE_ATTRIBUTES & {*rest}))
+        or (use == "base" and (rest or known not in BASES | PLAIN_BASES))
+    ):
+        raise RuleError(f"may not use {name} like this")
+    return tuple(rest)
+
+
+@dataclasses.dataclass(frozen=True)
+class Use:
+    """A name that plain code uses, with the scopes that it can come from."""
+
+    path: str
+    owners: tuple[Scope, ...]
+    name: str
+    attributes: tuple[str, ...]
+    # value, type, base, store, or a call: read could open a file only to read
+    # it, wrap is a decorator that is called with one value, rename could move
+    # a file, and call is any other one.
+    kind: str
+
+
+@dataclasses.dataclass(eq=False)
+class Plain:
+    """What a piece of code uses, as far as its own text shows."""
+
+    # The first thing in it that is never plain.
+    problem: str = ""
+    # The names from outside the code, as in Use, in the order of the text.
+    uses: dict[tuple[tuple[Scope, ...], str, tuple[str, ...], str], None] = (
+        dataclasses.field(default_factory=dict)
+    )
+    annotations: list[tuple[Scope, ast.expr]] = dataclasses.field(default_factory=list)
+    # Its classes, and whether each has a member if it is an enumeration.
+    classes: list[tuple[Scope, ast.ClassDef, bool]] = dataclasses.field(
+        default_factory=list
+    )
+    # The attributes that it uses on values.
+    attributes: set[str] = dataclasses.field(default_factory=set)
+
+
+class PlainReader:
+    """Read a piece of code against the rules for plain code."""
+
+    def __init__(self, source: Source, node: ast.AST, scope: Scope) -> None:
+        """Read the code."""
+        self.source = source
+        self.found = Plain()
+        # The scopes of the functions, classes and comprehensions in it.
+        self.inside: set[Scope] = set()
+        # The scopes of __init__ methods that set up an object of their class.
+        self.starting: set[Scope] = set()
+        self._visit(node, scope)
+
+    def _refuse(self, node: ast.AST, reason: str) -> None:
+        """Keep the first reason why the code is not plain."""
+        if not self.found.problem:
+            self.found.problem = f"line {getattr(node, 'lineno', '?')}: {reason}"
+
+    def _visit(self, node: ast.AST, scope: Scope, use: str = "value") -> None:
+        """Read one statement or expression."""
+        part: ast.AST | None
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            self._name(node, scope, use)
+        elif isinstance(node, ast.Call):
+            self._call(node, scope, use)
+        elif isinstance(node, (ast.FunctionDef, ast.Lambda, ast.ClassDef)):
+            self._definition(node, scope)
+        elif isinstance(node, COMPREHENSIONS):
+            self._comprehension(node, scope)
+        elif isinstance(node, ast.AnnAssign):
+            self.found.annotations.append((scope, node.annotation))
+            for part in (node.target, node.value):
+                if part is not None:
+                    self._visit(part, scope)
+        elif isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name):
+                self._use(node.target.id, (), scope, "value", node)
+            self._visit(node.target, scope)
+            self._visit(node.value, scope)
+        elif isinstance(node, ast.ExceptHandler):
+            self._binds(node, node.name)
+            for part in self._options(node.type):
+                self._visit(part, scope, "type")
+            for part in node.body:
+                self._visit(part, scope)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            # Loading checks what a function imports when it runs.
+            if scope.kind != "function" or node.names[0].name == "*":
+                self._refuse(node, "an import outside a function is not plain")
+        elif isinstance(node, PLAIN_NODES):
+            if isinstance(node, (ast.MatchAs, ast.MatchStar)):
+                self._binds(node, node.name)
+            for part in ast.iter_child_nodes(node):
+                self._visit(part, scope)
+        else:
+            self._refuse(node, f"{type(node).__name__} is not plain code")
+
+    def _options(self, node: ast.expr | None) -> list[ast.expr]:
+        """Return the types in an except clause or in a call of isinstance."""
+        if isinstance(node, ast.Tuple):
+            return node.elts
+        return [] if node is None else [node]
+
+    def _binds(self, node: ast.AST, name: str | None) -> None:
+        """Refuse a name that changes how Python or pytest treats an object."""
+        if name and name.startswith("__") and name not in SPECIAL_NAMES:
+            self._refuse(node, f"binds {name}")
+
+    def _use(
+        self,
+        name: str,
+        attributes: tuple[str, ...],
+        scope: Scope,
+        use: str,
+        node: ast.AST,
+    ) -> None:
+        """Record a name, unless its value is made inside the code."""
+        owners = scope.owners(name)
+        kinds = {site.kind for owner in owners for site in owner.sites[name]}
+        # A class body can read a builtin before it binds the name.
+        builtin = scope in owners and scope.kind == "class" and hasattr(builtins, name)
+        if (
+            kinds
+            and self.inside.issuperset(owners)
+            and not kinds & {"from", "import"}
+            and not builtin
         ):
-            return False
-    for stmt in defs:
-        if not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or stmt.value is None:
-            return False
-        dotted = _dotted(stmt.value)
-        if dotted is None:
-            return False
-        parts = dotted.split(".")
-        is_factory = (
-            (
-                len(parts) == 2
-                and parts[0] in pytest_mods
-                and parts[1]
-                in (*PYTEST_DECORATOR_FACTORY_NAMES, "hookimpl", "mark", "param")
-            )
-            or dotted in fixture_aliases
-            or dotted in hookimpl_aliases
-        )
-        if not is_factory:
-            return False
-    return bool(bindings or defs)
+            if name.startswith("__") and name not in SPECIAL_NAMES:
+                self._refuse(node, f"{name} is not plain")
+            if use == "rename":
+                self._refuse(node, f"may use a file: {ast.unparse(node)}")
+            self.found.attributes.update(attributes)
+        else:
+            self.found.uses[owners, name, attributes, use] = None
+
+    def _name(
+        self, node: ast.Name | ast.Attribute, scope: Scope, use: str = "value"
+    ) -> None:
+        """Read a name and the attributes that follow it."""
+        base, attributes = _split(node)
+        for name in attributes:
+            if name.startswith("__") and name not in PLAIN_ATTRIBUTES | SPECIAL_NAMES:
+                self._refuse(node, f"the attribute {name} is not plain")
+        # Called in another way, __init__ sets the attributes of any object.
+        if "__init__" in attributes and not (
+            scope in self.starting
+            and ast.unparse(node) == "super().__init__"
+            and not scope.owners("super")
+        ):
+            self._refuse(node, "uses __init__ of an object that exists")
+        called = use in {"call", "read", "wrap"}
+        if not isinstance(node.ctx, ast.Load):
+            use = "store"
+            # Python makes code from the name of a dataclass field.
+            if attributes[-1:] == ("name",):
+                self._refuse(node, "sets the attribute name")
+        elif FILE_ATTRIBUTES & {*attributes[: -1 if called else None]}:
+            use = "rename"
+        if not isinstance(base, ast.Name):
+            if use == "rename":
+                self._refuse(node, f"may use a file: {ast.unparse(node)}")
+            self._visit(base, scope)
+            self.found.attributes.update(attributes)
+        elif use == "store" and not attributes:
+            self._binds(node, base.id)
+        else:
+            self._use(base.id, attributes, scope, use, node)
+
+    def _call(self, node: ast.Call, scope: Scope, place: str) -> None:
+        """Read a call. The kind of its use tells what its arguments allow."""
+        function = node.func
+        name = getattr(function, "attr", getattr(function, "id", ""))
+        use = "call"
+        starred = any(isinstance(each, ast.Starred) for each in node.args)
+        modes = [each.value for each in node.keywords if each.arg in {"mode", None}]
+        modes += node.args[1:2]
+        if name == "replace" and (starred or len(node.args) < 2):
+            use = "rename"
+        elif name == "copy" and (node.args or node.keywords):
+            use = "rename"
+        elif place == "call":
+            single = len(node.args) == 1 and not starred and not node.keywords
+            use = "wrap" if single else "call"
+        elif not starred and all(
+            isinstance(mode, ast.Constant) and mode.value in READING_MODES
+            for mode in modes
+        ):
+            use = "read"
+        if isinstance(function, (ast.Name, ast.Attribute)):
+            self._name(function, scope, use)
+        else:
+            self._visit(function, scope)
+        tests_type = isinstance(function, ast.Name) and not scope.owners(name)
+        tests_type = tests_type and name in {"isinstance", "issubclass"}
+        for index, argument in enumerate(node.args):
+            if tests_type and index == 1:
+                for part in self._options(argument):
+                    self._visit(part, scope, "type")
+            else:
+                self._visit(argument, scope)
+        for keyword in node.keywords:
+            self._visit(keyword.value, scope)
+
+    def _definition(
+        self, node: ast.FunctionDef | ast.Lambda | ast.ClassDef, scope: Scope
+    ) -> None:
+        """Read a function or a class with everything in it."""
+        part: ast.AST
+        inner = self.source.scopes[node]
+        self.inside.add(inner)
+        if isinstance(node, ast.Lambda):
+            for part in _outer_parts(node):
+                self._visit(part, scope)
+            self._visit(node.body, inner)
+            return
+        self._binds(node, node.name)
+        if node.type_params or getattr(node, "keywords", None):
+            self._refuse(node, "type parameters and class keywords are not plain")
+        for part in node.decorator_list:
+            self._visit(part, scope, "call")
+        if isinstance(node, ast.ClassDef):
+            self.found.classes.append((scope, node, _has_member(node, inner)))
+            for part in node.bases:
+                self._visit(part, scope, "base")
+        else:
+            first = [each.arg for each in (*node.args.posonlyargs, *node.args.args)][:1]
+            if node.name == "__init__" and scope.kind == "class" and first:
+                # The method gets only new objects if nothing else can call it.
+                if not node.decorator_list and len(inner.sites[first[0]]) == 1:
+                    self.starting.add(inner)
+            for part in _outer_parts(node):
+                if part not in node.decorator_list:
+                    self._visit(part, scope)
+            self.found.annotations += [(scope, each) for each in _annotations(node)]
+        for part in node.body:
+            self._visit(part, inner)
+
+    def _comprehension(self, node: ast.expr, scope: Scope) -> None:
+        """Read a comprehension; its first iterable belongs to the scope around it."""
+        inner = self.source.scopes[node]
+        self.inside.add(inner)
+        for index, generator in enumerate(getattr(node, "generators", ())):
+            if generator.is_async:
+                self._refuse(node, "asynchronous code is not plain")
+            self._visit(generator.iter, inner if index else scope)
+            for part in (generator.target, *generator.ifs):
+                self._visit(part, inner)
+        for part in _elements(node):
+            self._visit(part, inner)
 
 
-class _CommitModules:
-    """Resolve and statically inspect imported modules and configs at one Git commit."""
+class PlainCode(Names):
+    """Which code of a commit is plain."""
 
     def __init__(self, root: Path, commit: str) -> None:
-        self.root = root
-        self.commit = commit
-        listing = git(root, "ls-tree", "-r", "--name-only", "-z", commit)
-        self.all_files = frozenset(path for path in listing.split("\0") if path)
-        self.files = frozenset(path for path in self.all_files if path.endswith(".py"))
-        self._host_path = ""
-        self._trees: dict[str, ast.Module | None] = {}
-        self._scopes: dict[str, _ModuleScope] = {}
-        self._pytest_free_closure: dict[str, bool] = {}
-        self._clean_marks: set[tuple[str, str]] = set()
-        self._clean_nonfixtures: set[tuple[str, str]] = set()
-        self._clean_calls: set[tuple[str, str]] = set()
+        """Start without any known code."""
+        super().__init__(root, commit)
+        # Why code is not plain, or an empty string if it is.
+        self.problems: dict[Code | Use, str] = {}
+        # The names that plain code uses, and the code that each stands for.
+        self.needs: dict[Code | Use, list[Code | Use]] = {}
+        # The attributes that code uses on values.
+        self.attributes: dict[Code | Use, set[str]] = {}
+        self.types: set[tuple[Code, bool]] = set()
 
-    def parse(self, relpath: str) -> ast.Module | None:
-        """Read and parse one Python file from the commit."""
-        if relpath not in self._trees:
-            try:
-                source = git(self.root, "show", f"{self.commit}:{relpath}")
-                self._trees[relpath] = ast.parse(source)
-            except (GuardError, SyntaxError, ValueError):
-                self._trees[relpath] = None
-        return self._trees[relpath]
+    def problem(self, code: Code) -> str:
+        """Explain why code is not plain, or return an empty string.
 
-    def scope(self, relpath: str) -> _ModuleScope | None:
-        """Return collected module scope for relpath, or None if unparseable."""
-        if relpath not in self._scopes:
-            tree = self.parse(relpath)
-            if tree is None:
-                return None
-            self._scopes[relpath] = _collect_module_scope(tree)
-        return self._scopes[relpath]
-
-    def _enclosing_inits(self, relpath: str) -> list[str]:
-        """Return all tracked enclosing package __init__.py files for relpath."""
-        inits: list[str] = []
-        for parent in PurePosixPath(relpath).parents:
-            p = parent.as_posix()
-            if p == ".":
-                continue
-            cand = f"{p}/__init__.py"
-            if cand in self.files and cand != relpath:
-                inits.append(cand)
-        return inits
-
-    def resolve_module(
-        self, module: str, current_path: str, level: int = 0
-    ) -> list[str]:
-        """Return all tracked Python files in commit that can satisfy an import."""
-        hits: list[str] = []
-        if level > 0:
-            parents = PurePosixPath(current_path).parents
-            if level - 1 >= len(parents):
-                return []
-            base_dir = parents[level - 1]
-            rel = module.replace(".", "/")
-            base = (base_dir / rel).as_posix() if rel else base_dir.as_posix()
-            base = "" if base == "." else base
-            candidates = (
-                [f"{base}.py", f"{base}/__init__.py"] if base else ["__init__.py"]
-            )
-            return [c for c in candidates if c in self.files]
-        if not module:
-            return []
-        rel = module.replace(".", "/")
-        exact = {f"{rel}.py", f"{rel}/__init__.py"}
-        suffixes = (f"/{rel}.py", f"/{rel}/__init__.py")
-        for path in sorted(self.files):
-            if path in exact or path.endswith(suffixes):
-                hits.append(path)
-        return hits
-
-    def _is_stdlib_or_safe(self, module: str, level: int) -> bool:
-        if level > 0 or not module:
-            return False
-        top = module.partition(".")[0]
-        return top in sys.stdlib_module_names or top in SAFE_EXTERNAL_MODULES
-
-    def _is_pkg_submodule(self, relpath: str, sym: str) -> bool:
-        if not relpath.endswith("/__init__.py"):
-            return False
-        pkg_dir = PurePosixPath(relpath).parent.as_posix()
-        base = f"{pkg_dir}/{sym}" if pkg_dir != "." else sym
-        return f"{base}.py" in self.files or f"{base}/__init__.py" in self.files
-
-    def _module_import_closure_pytest_free(self, start_mod: str) -> bool:
-        """Return whether importing start_mod cannot reach pytest or dynamic loading.
-
-        Walks start_mod, every enclosing package __init__.py, every module
-        imported at import/class-definition time (recursively), and the body of
-        every repo function invoked at import/class-definition time. If this
-        entire closure contains zero pytest/_pytest imports, zero evaluated
-        dynamic execution/importlib calls, and zero unresolved third-party
-        imports, then no side effect or mutation inside the closure can ever
-        construct or inject a pytest mark or ParameterSet.
+        Code is plain if its own text is, and all code that it names is. That
+        takes in the constructor, methods, properties, defaults and decorators
+        of a class or function it names, so it does not matter which of them
+        run, or when.
         """
-        if start_mod in self._pytest_free_closure:
-            return self._pytest_free_closure[start_mod]
-        visited_mods: set[str] = set()
-        visited_funcs: set[tuple[str, str]] = set()
-        mod_stack: list[str] = [start_mod]
-        func_stack: list[tuple[str, str]] = []
-        result = True
+        if code in self.problems:
+            return self.problems[code]
+        users: dict[Code | Use, list[Code | Use]] = {}
+        failed: list[Code | Use] = []
 
-        def enqueue_mod(path: str) -> None:
-            if path not in visited_mods:
-                mod_stack.append(path)
+        def step(each: Code | Use) -> list[Code | Use]:
+            if each not in self.problems:
+                try:
+                    if isinstance(each, Code):
+                        self.needs[each] = self._read_code(each)
+                    else:
+                        self.needs[each] = self._read_use(each)
+                except RuleError as error:
+                    self.problems[each] = f"{each.path} {error}"
+                else:
+                    for part in self.needs[each]:
+                        users.setdefault(part, []).append(each)
+                    return self.needs[each]
+            if self.problems[each]:
+                failed.append(each)
+            return []
 
-        def check_import_stmt(cur_mod: str, stmt: ast.Import | ast.ImportFrom) -> bool:
-            if isinstance(stmt, ast.Import):
-                for alias in stmt.names:
-                    top = alias.name.partition(".")[0]
-                    if top in ("pytest", "_pytest"):
-                        return False
-                    if top in DYNAMIC_MODULES:
-                        continue
-                    if self._is_stdlib_or_safe(alias.name, 0):
-                        continue
-                    targets = self.resolve_module(alias.name, cur_mod, 0)
-                    if not targets:
-                        return False
-                    for target in targets:
-                        enqueue_mod(target)
-                return True
-            mod = stmt.module or ""
-            top = mod.partition(".")[0]
-            if stmt.level == 0 and top in ("pytest", "_pytest"):
-                return False
-            if stmt.level == 0 and top in DYNAMIC_MODULES:
-                return True
-            if self._is_stdlib_or_safe(mod, stmt.level):
-                return True
-            targets = self.resolve_module(mod, cur_mod, stmt.level) if mod else []
-            for alias in stmt.names:
-                if alias.name != "*":
-                    sub = f"{mod}.{alias.name}" if mod else alias.name
-                    targets.extend(self.resolve_module(sub, cur_mod, stmt.level))
-            if not targets:
-                return False
-            for target in targets:
-                enqueue_mod(target)
-            return True
+        explored = reach([code], step)
+        self._spread(failed, users)
+        # The attributes come last, because that can read many more files.
+        for each in explored:
+            if each not in self.problems:
+                try:
+                    self._check_attributes(self.attributes[each])
+                except RuleError as error:
+                    self.problems[each] = f"{each.path} {error}"
+                    failed.append(each)
+        self._spread(failed, users)
+        for each in explored:
+            self.problems.setdefault(each, "")
+        return self.problems[code]
 
-        def check_eval_nodes(
-            cur_mod: str,
-            nodes: Iterable[ast.AST],
-            scoped: _ModuleScope,
-            dyn_locals: set[str],
-        ) -> bool:
-            for node in nodes:
-                if isinstance(node, ast.Name):
-                    if node.id in (
-                        "exec",
-                        "eval",
-                        "compile",
-                        "__import__",
-                        "globals",
-                        "locals",
-                        "vars",
-                        "setattr",
-                        "delattr",
-                    ):
-                        return False
-                    if node.id in dyn_locals:
-                        return False
-                elif isinstance(node, ast.Attribute):
-                    if _dotted(node) == "sys.modules":
-                        return False
-                    if node.attr in ("__import__", "import_module"):
-                        return False
-                elif isinstance(node, ast.Call):
-                    if isinstance(node.func, ast.Name):
-                        fn = node.func.id
-                        if fn in scoped.defs:
-                            func_stack.append((cur_mod, fn))
-                        elif fn in scoped.imports:
-                            for kind, mod, orig, level in scoped.imports[fn]:
-                                if kind == "from" and not self._is_stdlib_or_safe(
-                                    mod, level
-                                ):
-                                    for t in self.resolve_module(mod, cur_mod, level):
-                                        func_stack.append((t, orig))
-                    elif isinstance(node.func, ast.Attribute):
-                        dotted = _dotted(node.func)
-                        if dotted is not None:
-                            parts = tuple(dotted.split("."))
-                            if parts[0] in scoped.imports:
-                                for binding in scoped.imports[parts[0]]:
-                                    resolved = self._resolve_dotted_binding(
-                                        cur_mod, parts, binding
-                                    )
-                                    if resolved is not None:
-                                        targets, attr = resolved
-                                        for t in targets:
-                                            func_stack.append((t, attr))
-            return True
+    def _spread(
+        self, failed: list[Code | Use], users: dict[Code | Use, list[Code | Use]]
+    ) -> None:
+        """Mark what relies on code that is not plain: it is not plain either."""
+        while failed:
+            part = failed.pop()
+            for user in users.get(part, ()):
+                if not self.problems.get(user):
+                    self.problems[user] = self.problems[part]
+                    failed.append(user)
 
-        while result and (mod_stack or func_stack):
-            while mod_stack and result:
-                cur = mod_stack.pop()
-                if cur in visited_mods:
-                    continue
-                visited_mods.add(cur)
-                for init_path in self._enclosing_inits(cur):
-                    enqueue_mod(init_path)
-                tree = self.parse(cur)
-                scoped = self.scope(cur)
-                if tree is None or scoped is None:
-                    result = False
-                    break
-                dyn_locals: set[str] = set()
-                pending_imports: list[ast.Import | ast.ImportFrom] = []
-                # Fast pass: fail immediately if cur itself imports pytest/_pytest
-                # before walking or parsing any transitive dependencies.
-                for stmt in _iter_import_time_stmts(tree.body):
-                    if isinstance(stmt, ast.Import):
-                        for alias in stmt.names:
-                            top = alias.name.partition(".")[0]
-                            if top in ("pytest", "_pytest"):
-                                result = False
-                                break
-                            if top in DYNAMIC_MODULES:
-                                dyn_locals.add(alias.asname or top)
-                        if not result:
-                            break
-                        pending_imports.append(stmt)
-                    elif isinstance(stmt, ast.ImportFrom):
-                        top = (stmt.module or "").partition(".")[0]
-                        if stmt.level == 0 and top in ("pytest", "_pytest"):
-                            result = False
-                            break
-                        if stmt.level == 0 and top in DYNAMIC_MODULES:
-                            for alias in stmt.names:
-                                dyn_locals.add(alias.asname or alias.name)
-                        pending_imports.append(stmt)
-                if not result:
-                    break
-                for imp_stmt in pending_imports:
-                    if not check_import_stmt(cur, imp_stmt):
-                        result = False
-                        break
-                if not result:
-                    break
-                if not check_eval_nodes(
-                    cur, _iter_all_eval_nodes(tree.body), scoped, dyn_locals
-                ):
-                    result = False
-                    break
-            while func_stack and result:
-                fmod, fname = func_stack.pop()
-                fkey = (fmod, fname)
-                if fkey in visited_funcs:
-                    continue
-                visited_funcs.add(fkey)
-                fscope = self.scope(fmod)
-                if fscope is None:
-                    result = False
-                    break
-                dyn_locals_fn: set[str] = {
-                    local
-                    for local, bindings in fscope.imports.items()
-                    if any(b[1].partition(".")[0] in DYNAMIC_MODULES for b in bindings)
-                }
-                for stmt in fscope.defs.get(fname, ()):
-                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        for sub in ast.walk(stmt):
-                            if isinstance(sub, (ast.Import, ast.ImportFrom)):
-                                if isinstance(sub, ast.Import):
-                                    for a in sub.names:
-                                        if a.name.partition(".")[0] in DYNAMIC_MODULES:
-                                            dyn_locals_fn.add(
-                                                a.asname or a.name.partition(".")[0]
-                                            )
-                                elif (sub.module or "").partition(".")[
-                                    0
-                                ] in DYNAMIC_MODULES:
-                                    for a in sub.names:
-                                        dyn_locals_fn.add(a.asname or a.name)
-                                if not check_import_stmt(fmod, sub):
-                                    result = False
-                                    break
-                        if not result:
-                            break
-                        if not check_eval_nodes(
-                            fmod, ast.walk(stmt), fscope, dyn_locals_fn
-                        ):
-                            result = False
-                            break
-        self._pytest_free_closure[start_mod] = result
-        return result
+    def _read_code(self, code: Code) -> list[Code | Use]:
+        """Return the names that plain code uses, or refuse its own text."""
+        source = self.source(code.path)
+        if code.node not in source.plain:
+            reader = PlainReader(source, code.node, code.scope)
+            source.plain[code.node] = reader.found
+        plain = source.plain[code.node]
+        if plain.problem:
+            raise RuleError(plain.problem)
+        self.attributes[code] = plain.attributes
+        for scope, node, member in plain.classes:
+            self._check_class(code.part(node, scope), member)
+        annotations = [code.part(node, scope) for scope, node in plain.annotations]
+        return [
+            *(Use(code.path, *use) for use in plain.uses),
+            *(each for each in annotations if not self.is_annotation(each)),
+        ]
 
-    def _module_may_export(
-        self, relpath: str, sym: str, seen: frozenset[str] = frozenset()
-    ) -> bool:
-        """Return whether relpath may bind or star-export sym."""
-        if relpath in seen:
-            return True
-        scoped = self.scope(relpath)
-        if scoped is None:
-            return True
-        if (
-            sym in scoped.imports
-            or sym in scoped.defs
-            or self._is_pkg_submodule(relpath, sym)
-        ):
-            return True
-        for mod, level in scoped.star_imports:
-            if mod.partition(".")[0] in ("pytest", "_pytest"):
-                return True
-            if self._is_stdlib_or_safe(mod, level):
+    def _read_use(self, use: Use) -> list[Code | Use]:
+        """Return the code that a name stands for, or refuse how it is used."""
+        needs: list[Code | Use] = []
+        attributes: set[str] = set()
+        for found in self.lookup(use.path, use.owners, use.name, use.attributes):
+            if isinstance(found, External):
+                attributes.update(check_listed(found.name, use.kind))
                 continue
-            targets = self.resolve_module(mod, relpath, level)
-            if not targets or any(
-                self._module_may_export(t, sym, seen | {relpath}) for t in targets
+            if isinstance(found, Module):
+                raise RuleError(f"uses the module {use.name}")
+            kind = found.site.kind
+            if kind not in {*VALUES, "def", "class", "declared", "deleted"}:
+                raise RuleError(f"uses {use.name}, which is not plain")
+            if self.is_collected(found):
+                raise RuleError(f"uses {use.name}, which pytest collects")
+            # The first rebinds a name of a module. The second may move a file,
+            # unless a function of the repository has that name.
+            if (use.kind == "store" and not found.attributes) or (
+                use.kind == "rename" and found.attributes
             ):
-                return True
-        return False
+                raise RuleError(f"may change {'.'.join((use.name, *use.attributes))}")
+            attributes.update(found.attributes)
+            if kind not in {"declared", "deleted"}:
+                needs.append(found.code)
+        self.attributes[use] = attributes
+        return needs
 
-    def _star_targets_for(
-        self, relpath: str, sym: str, scoped: _ModuleScope
-    ) -> list[str] | None:
-        """Return repo modules star-imported into relpath that may export sym."""
-        found: list[str] = []
-        for mod, level in scoped.star_imports:
-            if mod.partition(".")[0] in ("pytest", "_pytest"):
-                return None
-            if self._is_stdlib_or_safe(mod, level):
-                continue
-            targets = self.resolve_module(mod, relpath, level)
-            if not targets:
-                return None
-            for target in targets:
-                if self._module_may_export(target, sym):
-                    found.append(target)
+    def _check_class(self, code: Code, member: bool) -> None:
+        """Refuse an enumeration that makes a new class when it is called.
+
+        Python does that if the enumeration has no members, and the caller names
+        the attributes of the new class by a text.
+        """
+        bases = self.bases(code)
+        own = [each for each in bases if not isinstance(each, External)]
+        for each in own:
+            if not isinstance(each, Binding) or each.site.kind != "class":
+                raise RuleError("inherits from a class without a class statement")
+        roots = {getattr(e, "name", "") for each in bases for e in self.bases_of(each)}
+        if "unknown" in roots or any(getattr(each, "attributes", ()) for each in own):
+            raise RuleError("inherits from a class without a class statement")
+        if roots & PLAIN_BASES and (own or not member):
+            raise RuleError("has an enumeration without a constant or with other bases")
+
+    def bases(self, code: Code) -> list[Meaning]:
+        """Return what the base classes in a class statement stand for."""
+        found: list[Meaning] = []
+        for base in getattr(code.node, "bases", ()):
+            part = base.value if isinstance(base, ast.Subscript) else base
+            found += self.stands_for(code.part(part)) or [External("unknown")]
         return found
 
-    def _resolve_dotted_binding(
-        self,
-        relpath: str,
-        parts: tuple[str, ...],
-        binding: tuple[str, str, str, int],
-    ) -> tuple[list[str], str] | None:
-        """Resolve one dotted attribute chain against one import binding."""
-        head = parts[0]
-        kind, mod, orig, level = binding
-        if mod.partition(".")[0] in ("pytest", "_pytest"):
-            return None
-        if self._is_stdlib_or_safe(mod, level):
-            return ([], "")
-        if kind == "module":
-            full = (
-                ".".join(parts)
-                if mod.startswith(f"{head}.")
-                else f"{mod}.{'.'.join(parts[1:])}"
-            )
-            split_parts = full.split(".")
-            for idx in range(len(split_parts) - 1, 0, -1):
-                mod_name = ".".join(split_parts[:idx])
-                targets = self.resolve_module(mod_name, relpath, level)
-                if targets:
-                    return (targets, split_parts[idx])
-            return None
-        sub_name = f"{mod}.{orig}" if mod else orig
-        sub_targets = self.resolve_module(sub_name, relpath, level)
-        if sub_targets:
-            return (sub_targets, parts[1])
-        targets = self.resolve_module(mod, relpath, level)
-        return (targets, orig) if targets else None
+    def bases_of(self, found: Meaning) -> list[Meaning]:
+        """Return a class and everything that it inherits from."""
 
-    def _from_import_nonfixture(
-        self,
-        relpath: str,
-        binding: tuple[str, str, str, int],
-        active: frozenset[tuple[str, str]],
-    ) -> bool:
-        """Check whether one import binding cannot produce a pytest fixture."""
-        kind, mod, orig, level = binding
-        if kind == "module":
-            return True
-        if mod.partition(".")[0] in ("pytest", "_pytest"):
-            return orig not in FIXTURE_NAMES
-        if self._is_stdlib_or_safe(mod, level):
-            return True
-        sub_name = f"{mod}.{orig}" if mod else orig
-        if self.resolve_module(sub_name, relpath, level):
-            targets = self.resolve_module(mod, relpath, level)
-            if not targets or all(
-                (s := self.scope(t)) is not None
-                and orig not in s.imports
-                and orig not in s.defs
-                and not s.star_imports
-                for t in targets
+        def step(each: Meaning) -> list[Meaning]:
+            return self.bases(each.code) if isinstance(each, Binding) else []
+
+        return reach([found], step)
+
+    def is_collected(self, found: Binding) -> bool:
+        """Return whether pytest collects a function or class of a host test.
+
+        So does a class that a test class inherits from. Plain code could give
+        one a new signature or a pytest_generate_tests method.
+        """
+        if found.path not in HOST_TESTS or found.site.kind not in {"class", "def"}:
+            return False
+        classes = self.source(found.path).test_classes
+        return found.name.startswith(COLLECTED) or found.name in classes
+
+    def _check_attributes(self, attributes: set[str]) -> None:
+        """Refuse an attribute that plain code may not use on a value."""
+        for each in sorted(attributes - PLAIN_ATTRIBUTES - SPECIAL_NAMES):
+            if each in exposed_attributes() or not self.defines(each):
+                raise RuleError(f"uses the attribute {each}, which is not plain")
+
+    def files_of(self, code: Code) -> set[str]:
+        """Return the files whose code plain code relies on."""
+        found = reach([code], lambda each: self.needs.get(each, []))
+        return {each.path for each in found}
+
+    def is_annotation(self, code: Code) -> bool:
+        """Return whether an annotation runs no code of the repository."""
+        return bool(self.stands_for(code)) or self.is_type(code)
+
+    def is_type(self, code: Code) -> bool:
+        """Return whether code only names and combines types."""
+
+        def step(item: tuple[Code, bool]) -> list[tuple[Code, bool]]:
+            if item in self.types:
+                return []
+            # Only the arguments of a type may be a list or a tuple.
+            part, argument = item
+            node = part.node
+            if isinstance(node, ast.Constant):
+                return []
+            if isinstance(node, (ast.Tuple, ast.List)) and argument:
+                return [(part.part(each), True) for each in node.elts]
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+                return [(part.part(each), False) for each in (node.left, node.right)]
+            if isinstance(node, ast.Subscript) and _dotted(node.value):
+                return [(part.part(node.value), False), (part.part(node.slice), True)]
+            found = self.stands_for(part)
+            if not found:
+                raise RuleError("is not a type")
+            return [each for name in found for each in self._type_of(name)]
+
+        try:
+            self.types.update(reach([(code, False)], step))
+        except RuleError:
+            return False
+        return True
+
+    def _type_of(self, found: Meaning) -> list[tuple[Code, bool]]:
+        """Return the code that makes a name a type, or refuse another name."""
+        if isinstance(found, External):
+            if found.name.rpartition(".")[2][0].isupper() or found.name in SMALL_TYPES:
+                return []
+        elif isinstance(found, Binding) and not found.attributes:
+            if found.site.kind == "class":
+                return []
+            if found.site.kind in {"value", "alias"}:
+                return [(found.code, False)]
+        raise RuleError("is not a type")
+
+
+@dataclasses.dataclass
+class Stored:
+    """What values hold besides plain data."""
+
+    marks: set[str] = dataclasses.field(default_factory=set)
+    # Whether one is a function, class, module or mark, or holds one.
+    foreign: bool = False
+    # The files that they load by their path.
+    loads: set[str] = dataclasses.field(default_factory=set)
+    # The files whose code computes the plain data in them.
+    sources: set[str] = dataclasses.field(default_factory=set)
+
+
+class Commit(PlainCode):
+    """What loading and collecting a host test of a commit can run."""
+
+    def __init__(self, root: Path, commit: str) -> None:
+        """Start without any checked file."""
+        super().__init__(root, commit)
+        # The files that were checked, and why some were refused.
+        self.loads: dict[str, Loading] = {}
+        self.refusals: dict[str, str] = {}
+
+    def stored(self, codes: Iterable[Code], use: str = "kept") -> Stored:
+        """Read values that are evaluated while a file is loaded.
+
+        Each value is plain, or it holds marks, parameters or names of other
+        code in new lists, tuples and dictionaries. Making it runs no code
+        that is not plain, gives no such object to plain code and changes no
+        object that has another name.
+
+        The use is kept if the file only stores the value, value if pytest gets
+        it as a parameter, and marks if it is the marks argument of a
+        parameter. The last two also follow the names in the value.
+        """
+        found = Stored()
+        start = [(code, use) for code in codes]
+        reach(start, lambda each: self._read_value(each[0], each[1], found))
+        return found
+
+    def _read_value(
+        self, code: Code, use: str, found: Stored
+    ) -> list[tuple[Code, str]]:
+        """Read one part of a value, and return the parts to read next."""
+        problem = self.problem(code)
+        if not problem:
+            if use != "kept":
+                found.sources |= self.files_of(code)
+            return []
+        node = code.node
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            names = self.read_from(code)
+            if not names:
+                raise RuleError(problem)
+            base = code.part(_split(node)[0])
+            further = [(base, "kept")] if isinstance(base.node, ast.Call) else []
+            for name in names:
+                further += self._read_name(name, use, found, problem)
+            return further
+        if isinstance(node, ast.Call):
+            return self._read_call(code, node, use, found, problem)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return [(code.part(each), use) for each in node.elts]
+        if isinstance(node, ast.Dict) and use != "marks":
+            keys = [code.part(each) for each in node.keys if each is not None]
+            if len(keys) < len(node.keys) or any(map(self.problem, keys)):
+                raise RuleError(problem)
+            return [(code.part(each), use) for each in node.values]
+        if isinstance(node, ast.Starred) and self.is_list(code.part(node.value)):
+            return [(code.part(node.value), use)]
+        if isinstance(node, ast.BinOp) and self.is_list(code):
+            return [(code.part(node.left), use), (code.part(node.right), use)]
+        if isinstance(node, ast.IfExp):
+            self.check_plain([code.part(node.test)])
+            return [(code.part(node.body), use), (code.part(node.orelse), use)]
+        if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
+            inner = self.source(code.path).scopes[node]
+            for index, each in enumerate(node.generators):
+                self.check_plain([code.part(each.iter, inner if index else code.scope)])
+                self.check_plain(code.part(e, inner) for e in (each.target, *each.ifs))
+            return [(code.part(node.elt, inner), use)]
+        if use != "marks" and (isinstance(node, ast.Lambda) or self.is_type(code)):
+            found.foreign = True
+            return [(code.part(each), "kept") for each in _outer_parts(node)]
+        raise RuleError(problem)
+
+    def _read_name(
+        self, name: Meaning, use: str, found: Stored, problem: str
+    ) -> list[tuple[Code, str]]:
+        """Read what a name in a value stands for."""
+        if isinstance(name, External) and name.name.startswith("pytest.mark."):
+            if name.name.count(".") > 2:
+                raise RuleError(problem)
+            found.marks.add(name.name.rpartition(".")[2])
+            found.foreign |= use != "marks"
+            return []
+        if isinstance(name, Binding):
+            kind = name.site.kind
+            if name.attributes or kind in {"parameter", "other"}:
+                raise RuleError(problem)
+            if kind in {"declared", "deleted"} or (kind in VALUES and use == "kept"):
+                return []
+            if kind in VALUES:
+                return [(name.code, use)]
+        if use == "marks":
+            raise RuleError(problem)
+        found.foreign = True
+        return []
+
+    def _read_call(
+        self, code: Code, node: ast.Call, use: str, found: Stored, problem: str
+    ) -> list[tuple[Code, str]]:
+        """Read a call that only stores its arguments, or that loads a file."""
+        name = self.dotted(code.part(node.func))
+        keywords = _keywords(node)
+        if "**" in keywords or any(isinstance(e, ast.Starred) for e in node.args):
+            raise RuleError(problem)
+        values = [code.part(each) for each in (*node.args, *keywords.values())]
+        if name.startswith("pytest.mark.") and name.count(".") == 2:
+            # A mark that is called with one function marks the function.
+            if len(values) == len(node.args) == 1 and not isinstance(
+                node.args[0], DATA
             ):
-                return True
-        targets = self.resolve_module(mod, relpath, level)
-        return bool(targets) and all(
-            self.is_not_fixture(t, orig, active) for t in targets
+                raise RuleError(f"may mark {ast.unparse(node.args[0])}")
+            found.marks.add(name.rpartition(".")[2])
+            found.foreign |= use != "marks"
+            return [(each, "kept") for each in values]
+        if name == "builtins.getattr" and len(values) == len(node.args) == 2:
+            # A mark whose name is computed counts as one that no host test has.
+            if self.dotted(values[0]) == "pytest.mark":
+                found.marks.add(ast.unparse(node))
+                found.foreign |= use != "marks"
+                return [(values[1], "kept")]
+        if use == "marks":
+            raise RuleError(problem)
+        if name == "pytest.param" and use == "value":
+            given = [(code.part(each), "value") for each in node.args]
+            named = {"marks": "marks"}
+            return given + [
+                (code.part(each), named.get(key, "kept"))
+                for key, each in keywords.items()
+            ]
+        if (module := self.loaded(code)) is not None:
+            found.loads.update(module.files if isinstance(module, Module) else ())
+            values = []
+        elif name not in STORING:
+            raise RuleError(problem)
+        found.foreign = True
+        return [(each, "kept") for each in values]
+
+    def check_plain(self, codes: Iterable[Code]) -> None:
+        """Refuse code that is not plain."""
+        for code in codes:
+            if problem := self.problem(code):
+                raise RuleError(problem)
+
+    def parameters(self, values: Iterable[Code], names: Iterable[Code]) -> Stored:
+        """Check the parameters of a test or a fixture, and what names them."""
+        found = self.stored(values, "value")
+        if hidden := sorted(found.marks - HOST_MARKS):
+            raise RuleError(f"brings the marks {', '.join(hidden)}")
+        for code in names:
+            self.check_plain([code])
+            # pytest gives each value to a function that names them.
+            if found.foreign and not isinstance(code.node, DATA):
+                raise RuleError("names parameters that are not plain by a function")
+        return found
+
+    def is_list(self, code: Code) -> bool:
+        """Return whether code always gives a list or a tuple of Python."""
+
+        def step(part: Code) -> list[Code]:
+            node = part.node
+            if isinstance(node, (ast.List, ast.ListComp, ast.Tuple)):
+                return []
+            if isinstance(node, ast.IfExp):
+                return [part.part(node.body), part.part(node.orelse)]
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                return [part.part(node.left), part.part(node.right)]
+            values: list[Code] = []
+            for each in self.stands_for(part):
+                if not isinstance(each, Binding) or each.attributes:
+                    raise RuleError("is not a list")
+                if each.site.kind == "value":
+                    values.append(each.code)
+                elif each.site.kind != "added":
+                    raise RuleError("is not a list")
+            if not values:
+                raise RuleError("is not a list")
+            return values
+
+        try:
+            reach([code], step)
+        except RuleError:
+            return False
+        return True
+
+    def objects(self, start: Meaning) -> list[Meaning]:
+        """Return what a name stands for, through every other name for it."""
+
+        def step(each: Meaning) -> list[Meaning]:
+            if not isinstance(each, Binding) or each.attributes:
+                return []
+            if each.site.kind not in {"value", "shared"}:
+                return []
+            parts = [each.code]
+            for part in parts:
+                if isinstance(part.node, ast.IfExp):
+                    parts += [part.part(part.node.body), part.part(part.node.orelse)]
+            return [found for part in parts for found in self.read_from(part)]
+
+        return reach([start], step)
+
+    def fixture(self, found: Meaning) -> Code | None:
+        """Return the decorator that makes a function a fixture, if any."""
+        if not isinstance(found, Binding) or not isinstance(found.site.node, FUNCTIONS):
+            return None
+        for decorator in found.site.node.decorator_list:
+            code = found.code.part(decorator)
+            if self.dotted(code.part(_function(decorator))) == "pytest.fixture":
+                if len(found.site.node.decorator_list) > 1:
+                    raise RuleError(f"{found.path} decorates the fixture {found.name}")
+                return code
+        return None
+
+    def is_base(self, found: Meaning) -> bool:
+        """Return whether inheriting from a class runs no code of it."""
+        return all(
+            each.name in BASES
+            if isinstance(each, External)
+            else isinstance(each, Binding)
+            and each.site.kind == "class"
+            and not each.attributes
+            for each in self.bases_of(found)
         )
 
-    def _assign_value_nonfixture(
-        self,
-        relpath: str,
-        value: ast.AST,
-        active: frozenset[tuple[str, str]],
-        scoped: _ModuleScope,
-    ) -> bool:
-        """Return whether an assigned RHS expression cannot evaluate to a fixture."""
-        if isinstance(value, ast.Name):
-            if value.id in scoped.imports or value.id in scoped.defs:
-                return self.is_not_fixture(relpath, value.id, active)
-            return value.id not in FIXTURE_NAMES
-        if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
-            mod_name = value.value.id
-            if mod_name in scoped.imports:
-                for binding in scoped.imports[mod_name]:
-                    kind, mod, _, level = binding
-                    if kind != "module":
-                        continue
-                    if mod.partition(".")[0] in ("pytest", "_pytest"):
-                        if value.attr in FIXTURE_NAMES:
-                            return False
-                    elif not self._is_stdlib_or_safe(mod, level):
-                        targets = self.resolve_module(mod, relpath, level)
-                        if not targets or not all(
-                            self.is_not_fixture(t, value.attr, active) for t in targets
-                        ):
-                            return False
-                if all(b[0] == "module" for b in scoped.imports[mod_name]):
-                    return True
-        return self._expr_nonfixture(relpath, value, active, is_decorator=False)
-
-    def is_not_fixture(
-        self, relpath: str, sym: str, active: frozenset[tuple[str, str]]
-    ) -> bool:
-        """Return whether (relpath, sym) is provably not a pytest fixture."""
-        key = (relpath, sym)
-        if key in self._clean_nonfixtures:
-            return True
-        if key in active:
-            return False
-        next_active = active | {key}
-        scoped = self.scope(relpath)
-        if scoped is None:
-            return False
-        imp_list = scoped.imports.get(sym, ())
-        def_list = scoped.defs.get(sym, ())
-        mut_list = scoped.mutations.get(sym, ())
-        star_targets = self._star_targets_for(relpath, sym, scoped)
-        if star_targets is None:
-            return False
-        is_sub = self._is_pkg_submodule(relpath, sym)
-        if not imp_list and not def_list and not star_targets and not is_sub:
-            return False
-        for binding in imp_list:
-            if not self._from_import_nonfixture(relpath, binding, next_active):
-                return False
-        for stmt in def_list:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for dec in stmt.decorator_list:
-                    if not self._expr_nonfixture(
-                        relpath, dec, next_active, is_decorator=True
-                    ):
-                        return False
-            elif isinstance(stmt, ast.ClassDef):
-                continue
-            elif isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                if stmt.value is not None and not self._assign_value_nonfixture(
-                    relpath, stmt.value, next_active, scoped
+    def check_brought(self, name: Meaning) -> None:
+        """Refuse a name that gives a host test a fixture or tests from elsewhere."""
+        for found in self.objects(name):
+            if self.fixture(found) is not None:
+                raise RuleError("binds a fixture of another file")
+            for each in self.bases_of(found):
+                # pytest collects a test case whatever its name is.
+                if isinstance(each, External) and re.match(
+                    r"unittest\.(?!mock)", each.name
                 ):
-                    return False
-        for mut in mut_list:
-            if isinstance(mut, ast.Expr):
-                continue
-            if not self._expr_nonfixture(relpath, mut, next_active, is_decorator=False):
-                return False
-        for target in star_targets:
-            if not self.is_not_fixture(target, sym, next_active):
-                return False
-        self._clean_nonfixtures.add(key)
-        return True
-
-    def _function_body_returns_nonfixture(
-        self,
-        relpath: str,
-        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
-        active: frozenset[tuple[str, str]],
-    ) -> bool:
-        """Return whether calling node cannot construct or return a pytest fixture."""
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for dec in node.decorator_list:
-                if not self._expr_nonfixture(relpath, dec, active, is_decorator=True):
-                    return False
-        store_sys_modules = {
-            id(sub.value)
-            for sub in ast.walk(node)
-            if isinstance(sub, ast.Subscript)
-            and isinstance(sub.ctx, ast.Store)
-            and _dotted(sub.value) == "sys.modules"
-        }
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Name) and sub.id in (
-                FIXTURE_NAMES | DYNAMIC_NAMES | {"pytest", "_pytest"}
+                    raise RuleError("binds a test case")
+            if isinstance(found, Binding) and (
+                found.attributes or found.site.kind not in {*VALUES, "def", "class"}
             ):
-                return False
-            if isinstance(sub, ast.Attribute) and sub.attr in (
-                FIXTURE_NAMES | DYNAMIC_ATTRIBUTES
-            ):
-                if id(sub) in store_sys_modules:
-                    continue
-                return False
-            if isinstance(sub, (ast.Import, ast.ImportFrom)):
-                mod = getattr(sub, "module", None) or ""
-                level = getattr(sub, "level", 0)
-                if isinstance(sub, ast.Import):
-                    for alias in sub.names:
-                        top = alias.name.partition(".")[0]
-                        if top in ("pytest", "_pytest") or not self._is_stdlib_or_safe(
-                            alias.name, 0
-                        ):
-                            return False
-                elif mod.partition(".")[0] in (
-                    "pytest",
-                    "_pytest",
-                ) or not self._is_stdlib_or_safe(mod, level):
-                    return False
-        return self._expr_nonfixture(relpath, node, active, is_decorator=False)
+                self.check_plain([found.code])
 
-    def call_returns_nonfixture(
-        self, relpath: str, sym: str, active: frozenset[tuple[str, str]]
-    ) -> bool:
-        """Return whether calling (relpath, sym)(...) cannot return a pytest fixture."""
-        key = (relpath, sym)
-        if key in self._clean_calls:
-            return True
-        if key in active:
+    def is_mark(self, found: Meaning) -> bool:
+        """Return whether a name stands for a mark."""
+        if not isinstance(found, Binding) or found.site.kind != "value":
             return False
-        next_active = active | {key}
-        scoped = self.scope(relpath)
-        if scoped is None:
-            return False
-        imp_list = scoped.imports.get(sym, ())
-        def_list = scoped.defs.get(sym, ())
-        star_targets = self._star_targets_for(relpath, sym, scoped)
-        if star_targets is None:
-            return False
-        if not imp_list and not def_list and not star_targets:
-            return False
-        for kind, mod, orig, level in imp_list:
-            if kind == "module" or mod.partition(".")[0] in ("pytest", "_pytest"):
-                return False
-            if self._is_stdlib_or_safe(mod, level):
-                continue
-            targets = self.resolve_module(mod, relpath, level)
-            if not targets or not all(
-                self.call_returns_nonfixture(t, orig, next_active) for t in targets
-            ):
-                return False
-        for stmt in def_list:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if not self._function_body_returns_nonfixture(
-                    relpath, stmt, next_active
-                ):
-                    return False
-            elif isinstance(stmt, ast.ClassDef):
-                for sub in ast.walk(stmt):
-                    if isinstance(sub, ast.Name) and sub.id in (
-                        FIXTURE_NAMES | {"pytest", "_pytest"}
-                    ):
-                        return False
-                    if isinstance(sub, ast.Attribute) and sub.attr in FIXTURE_NAMES:
-                        return False
-            elif isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                val = stmt.value
-                if isinstance(val, ast.Lambda):
-                    if not self._function_body_returns_nonfixture(
-                        relpath, val, next_active
-                    ):
-                        return False
-                elif isinstance(val, ast.Name):
-                    if val.id in scoped.imports or val.id in scoped.defs:
-                        if not self.call_returns_nonfixture(
-                            relpath, val.id, next_active
-                        ):
-                            return False
-                    elif val.id in SAFE_BUILTINS:
-                        continue
-                    else:
-                        return False
-                elif isinstance(val, ast.Attribute) and isinstance(val.value, ast.Name):
-                    parts = _dotted(val)
-                    if parts is None or val.value.id not in scoped.imports:
-                        return False
-                    split = tuple(parts.split("."))
-                    for binding in scoped.imports[val.value.id]:
-                        resolved = self._resolve_dotted_binding(relpath, split, binding)
-                        if resolved is None:
-                            return False
-                        targets, attr = resolved
-                        if targets and not all(
-                            self.call_returns_nonfixture(t, attr, next_active)
-                            for t in targets
-                        ):
-                            return False
-                else:
-                    return False
-        for target in star_targets:
-            if not self.call_returns_nonfixture(target, sym, next_active):
-                return False
-        self._clean_calls.add(key)
-        return True
+        node = found.site.node
+        function = node.func if isinstance(node, ast.Call) else node
+        name = self.dotted(found.code.part(function))
+        return not found.attributes and bool(re.fullmatch(r"pytest\.mark\.\w+", name))
 
-    def _call_expr_nonfixture(
-        self,
-        relpath: str,
-        call: ast.Call,
-        active: frozenset[tuple[str, str]],
-        bound_in_expr: set[str],
-        scoped: _ModuleScope,
-    ) -> bool:
-        """Return whether one ast.Call expression cannot return a pytest fixture."""
-        func = call.func
-        if isinstance(func, ast.Call):
-            return False
-        if isinstance(func, ast.Name):
-            fn = func.id
-            if fn in FIXTURE_NAMES or fn in scoped.pytest_fixture_aliases:
-                return False
-            if fn in bound_in_expr:
-                return True
-            if fn in scoped.imports:
-                for kind, mod, orig, level in scoped.imports[fn]:
-                    if kind == "module" or mod.partition(".")[0] in (
-                        "pytest",
-                        "_pytest",
-                    ):
-                        return False
-                    if self._is_stdlib_or_safe(mod, level):
-                        continue
-                    targets = self.resolve_module(mod, relpath, level)
-                    if not targets or not all(
-                        self.call_returns_nonfixture(t, orig, active) for t in targets
-                    ):
-                        return False
-                if fn not in scoped.defs:
-                    return True
-            if fn in scoped.defs:
-                return self.call_returns_nonfixture(relpath, fn, active)
-            if fn in SAFE_BUILTINS:
-                return True
-            return False
-        if isinstance(func, ast.Attribute):
-            if func.attr in FIXTURE_NAMES:
-                return False
-            dotted = _dotted(func)
-            if dotted is not None:
-                parts = tuple(dotted.split("."))
-                root = parts[0]
-                if root in bound_in_expr:
-                    return True
-                if root in scoped.imports:
-                    for binding in scoped.imports[root]:
-                        if binding[1].partition(".")[0] in ("pytest", "_pytest"):
-                            if binding[0] == "module" and (
-                                parts[1:] == ("param",)
-                                or (len(parts) >= 3 and parts[1] == "mark")
-                            ):
-                                continue
-                            return False
-                        if self._is_stdlib_or_safe(binding[1], binding[3]):
-                            continue
-                        if (
-                            binding[0] == "from"
-                            and len(parts) == 2
-                            and parts[1] in SAFE_DATA_METHODS
-                        ):
-                            sub_name = (
-                                f"{binding[1]}.{binding[2]}"
-                                if binding[1]
-                                else binding[2]
-                            )
-                            if not self.resolve_module(sub_name, relpath, binding[3]):
-                                targets = self.resolve_module(
-                                    binding[1], relpath, binding[3]
-                                )
-                                if not targets or not all(
-                                    self.is_not_fixture(t, binding[2], active)
-                                    for t in targets
-                                ):
-                                    return False
-                                continue
-                        resolved = self._resolve_dotted_binding(relpath, parts, binding)
-                        if resolved is None:
-                            return False
-                        targets, attr = resolved
-                        if targets and not all(
-                            self.call_returns_nonfixture(t, attr, active)
-                            for t in targets
-                        ):
-                            return False
-                    return True
-        return True
+    def is_wrapper(self, found: Meaning, called: bool) -> bool:
+        """Return whether a decorator only defines and returns a function.
 
-    def _expr_nonfixture(
-        self,
-        relpath: str,
-        expr: ast.AST,
-        active: frozenset[tuple[str, str]],
-        *,
-        is_decorator: bool,
-    ) -> bool:
-        """Return whether expr/decorator cannot construct or return a pytest fixture."""
-        scoped = self.scope(relpath)
-        if scoped is None:
-            return False
-        bound_in_expr = _bound_names_in_node(expr)
-        for sub in ast.walk(expr):
-            if isinstance(sub, ast.Name) and (
-                sub.id in FIXTURE_NAMES or sub.id in scoped.pytest_fixture_aliases
-            ):
-                return False
-            if isinstance(sub, ast.Attribute) and sub.attr in FIXTURE_NAMES:
-                return False
-            if isinstance(sub, ast.Call):
-                if not self._call_expr_nonfixture(
-                    relpath, sub, active, bound_in_expr, scoped
-                ):
-                    return False
-        chains, names = _free_references(expr)
-        for parts in chains:
-            mod_local = parts[0]
-            if mod_local not in scoped.imports:
-                continue
-            for binding in scoped.imports[mod_local]:
-                kind, mod, _, _ = binding
-                if kind == "module" and mod.partition(".")[0] in ("pytest", "_pytest"):
-                    if is_decorator or any(p in FIXTURE_NAMES for p in parts[1:]):
-                        return False
-                    continue
-                resolved = self._resolve_dotted_binding(relpath, parts, binding)
-                if resolved is None:
-                    return False
-                targets, attr = resolved
-                if targets and not all(
-                    self.is_not_fixture(t, attr, active) for t in targets
-                ):
-                    return False
-        for name in names:
-            if name in scoped.imports:
-                for kind, mod, orig, level in scoped.imports[name]:
-                    if mod.partition(".")[0] in ("pytest", "_pytest"):
-                        if is_decorator or orig in FIXTURE_NAMES:
-                            return False
-                    elif is_decorator and not self._is_stdlib_or_safe(mod, level):
-                        targets = self.resolve_module(mod, relpath, level)
-                        if not targets:
-                            return False
-                        for target in targets:
-                            if not self.symbol_mark_free(target, orig, active):
-                                return False
-                    elif not self._is_stdlib_or_safe(mod, level) and kind == "from":
-                        targets = self.resolve_module(mod, relpath, level)
-                        if not targets or not all(
-                            self.is_not_fixture(t, orig, active) for t in targets
-                        ):
-                            return False
-            if name in scoped.defs:
-                if is_decorator:
-                    if not self.symbol_mark_free(relpath, name, active):
-                        return False
-                elif (relpath, name) not in active:
-                    if not self.is_not_fixture(relpath, name, active):
-                        return False
-        return True
-
-    def _function_imports_pytest_free(self, relpath: str, node: ast.AST) -> bool:
-        """Verify that any imports inside a function/node cannot reach pytest."""
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Import):
-                for alias in sub.names:
-                    top = alias.name.partition(".")[0]
-                    if top in ("pytest", "_pytest", *DYNAMIC_MODULES):
-                        return False
-                    if self._is_stdlib_or_safe(alias.name, 0):
-                        continue
-                    targets = self.resolve_module(alias.name, relpath, 0)
-                    if not targets or not all(
-                        self._module_import_closure_pytest_free(t) for t in targets
-                    ):
-                        return False
-            elif isinstance(sub, ast.ImportFrom):
-                mod = sub.module or ""
-                top = mod.partition(".")[0]
-                if sub.level == 0 and top in ("pytest", "_pytest", *DYNAMIC_MODULES):
-                    return False
-                if self._is_stdlib_or_safe(mod, sub.level):
-                    continue
-                targets = self.resolve_module(mod, relpath, sub.level) if mod else []
-                for alias in sub.names:
-                    if alias.name != "*":
-                        sub_mod = f"{mod}.{alias.name}" if mod else alias.name
-                        targets.extend(self.resolve_module(sub_mod, relpath, sub.level))
-                if not targets or not all(
-                    self._module_import_closure_pytest_free(t) for t in targets
-                ):
-                    return False
-        return True
-
-    def symbol_mark_free(
-        self,
-        relpath: str,
-        sym: str,
-        active: frozenset[tuple[str, str]],
-    ) -> bool:
-        """Return whether (relpath, sym) cannot produce foreign pytest marks.
-
-        For any imported repo module (relpath != self._host_path), sound
-        closed-world verification requires the module's entire import-time
-        closure (including enclosing __init__.py files and import-time calls)
-        to be pytest-free and dynamic-free, plus any referenced function body
-        to contain no lazy pytest/dynamic imports.
+        A decorator that is called first returns such a function in turn.
         """
-        key = (relpath, sym)
-        if key in self._clean_marks:
-            return True
-        if key in active:
-            return True
-        next_active = active | {key}
-        scoped = self.scope(relpath)
-        if scoped is None:
+        if not isinstance(found, Binding):
             return False
-        in_host = relpath == self._host_path
-        if not in_host:
-            if not self._module_import_closure_pytest_free(relpath):
-                return False
-            # Also verify no lazy `import pytest` inside a callable symbol's body.
-            for stmt in scoped.defs.get(sym, ()):
-                if not self._function_imports_pytest_free(relpath, stmt):
-                    return False
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if not self._node_mark_free(
-                        relpath, stmt, next_active, in_host_test=False
-                    ):
-                        return False
-            for kind, mod, orig, level in scoped.imports.get(sym, ()):
-                if kind == "from" and not self._is_stdlib_or_safe(mod, level):
-                    targets = self.resolve_module(mod, relpath, level)
-                    if not targets or not all(
-                        self.symbol_mark_free(t, orig, next_active) for t in targets
-                    ):
-                        return False
-            self._clean_marks.add(key)
-            return True
-
-        imp_list = scoped.imports.get(sym, ())
-        def_list = scoped.defs.get(sym, ())
-        mut_list = scoped.mutations.get(sym, ())
-        star_targets = self._star_targets_for(relpath, sym, scoped)
-        if star_targets is None:
+        node = found.site.node
+        if not isinstance(node, ast.FunctionDef):
             return False
-        if not imp_list and not def_list and not star_targets:
-            return False
-        for kind, mod, orig, level in imp_list:
-            if mod.partition(".")[0] in ("pytest", "_pytest"):
-                return False
-            if self._is_stdlib_or_safe(mod, level):
-                continue
-            if kind == "module":
-                return False
-            targets = self.resolve_module(mod, relpath, level)
-            if not targets or not all(
-                self.symbol_mark_free(t, orig, next_active) for t in targets
-            ):
-                return False
-        for stmt in (*def_list, *mut_list):
-            if not self._node_mark_free(relpath, stmt, next_active, in_host_test=True):
-                return False
-        for target in star_targets:
-            if not self.symbol_mark_free(target, sym, next_active):
-                return False
-        self._clean_marks.add(key)
-        return True
-
-    def _check_chain_in_layer(
-        self,
-        relpath: str,
-        parts: tuple[str, ...],
-        layer: _ModuleScope,
-        active: frozenset[tuple[str, str]],
-        *,
-        in_host_test: bool,
-        is_module_scope: bool,
-    ) -> bool | None:
-        """Check dotted chain against one scope layer; None means unbound here."""
-        mod_local = parts[0]
-        matched = False
-        if mod_local in layer.imports:
-            matched = True
-            for binding in layer.imports[mod_local]:
-                resolved = self._resolve_dotted_binding(relpath, parts, binding)
-                if resolved is None:
-                    return False
-                targets, attr = resolved
-                if targets and not all(
-                    self.symbol_mark_free(t, attr, active) for t in targets
-                ):
-                    return False
-        if mod_local in layer.defs:
-            matched = True
-            if is_module_scope:
-                if not self.symbol_mark_free(relpath, mod_local, active):
-                    return False
-            else:
-                cls_key = (relpath, f"<cls:{id(layer)}>:{mod_local}")
-                if cls_key not in active:
-                    next_active = active | {cls_key}
-                    for stmt in (
-                        *layer.defs[mod_local],
-                        *layer.mutations.get(mod_local, ()),
-                    ):
-                        if not self._node_mark_free(
-                            relpath,
-                            stmt,
-                            next_active,
-                            in_host_test=in_host_test,
-                            cls_scope=layer,
-                            use_idx=layer.stmt_order.get(id(stmt), 0),
-                        ):
-                            return False
-        return True if matched else None
-
-    def _check_name_in_layer(
-        self,
-        relpath: str,
-        name: str,
-        layer: _ModuleScope,
-        active: frozenset[tuple[str, str]],
-        *,
-        in_host_test: bool,
-        is_module_scope: bool,
-    ) -> bool | None:
-        """Check bare name against one scope layer; None means unbound here."""
-        matched = False
-        if name in layer.imports:
-            matched = True
-            for kind, mod, orig, level in layer.imports[name]:
-                if mod.partition(".")[0] in ("pytest", "_pytest"):
-                    return False
-                if self._is_stdlib_or_safe(mod, level):
-                    continue
-                if kind == "module":
-                    return False
-                targets = self.resolve_module(mod, relpath, level)
-                if not targets or not all(
-                    self.symbol_mark_free(t, orig, active) for t in targets
-                ):
-                    return False
-        if name in layer.defs:
-            matched = True
-            if is_module_scope:
-                if not self.symbol_mark_free(relpath, name, active):
-                    return False
-            else:
-                cls_key = (relpath, f"<cls:{id(layer)}>:{name}")
-                if cls_key not in active:
-                    next_active = active | {cls_key}
-                    for stmt in (
-                        *layer.defs[name],
-                        *layer.mutations.get(name, ()),
-                    ):
-                        if not self._node_mark_free(
-                            relpath,
-                            stmt,
-                            next_active,
-                            in_host_test=in_host_test,
-                            cls_scope=layer,
-                            use_idx=layer.stmt_order.get(id(stmt), 0),
-                        ):
-                            return False
-        return True if matched else None
-
-    def _node_mark_free(
-        self,
-        relpath: str,
-        node: ast.AST,
-        active: frozenset[tuple[str, str]],
-        *,
-        in_host_test: bool,
-        cls_scope: _ModuleScope | None = None,
-        use_idx: int | None = None,
-    ) -> bool:
-        """Check that an AST node/statement cannot introduce foreign pytest marks.
-
-        Models exact Python scope lookup: inside a class body `cls_scope`, names
-        resolve in `cls_scope` first (keeping `cls_scope` active for class-local
-        aliases), fall back to module globals whenever not unconditionally bound
-        before `use_idx`, NEVER look up enclosing outer class scopes, and check
-        `SAFE_BUILTINS` ONLY after all local/class/module/star scopes.
-        """
-        scoped = self.scope(relpath)
-        if scoped is None:
-            return False
-        if not self._function_imports_pytest_free(relpath, node):
-            return False
-        if not in_host_test:
-            for sub in ast.walk(node):
-                if isinstance(sub, ast.Name) and sub.id in (
-                    PYTEST_MARK_NAMES | DYNAMIC_NAMES
-                ):
-                    return False
-                if isinstance(sub, ast.Attribute) and sub.attr in (
-                    DYNAMIC_ATTRIBUTES | {"mark", "param"}
-                ):
-                    return False
-        chains, names = _free_references(node)
-        for parts in chains:
-            mod_local = parts[0]
-            if in_host_test and mod_local == "pytest":
-                continue
-            cls_res: bool | None = None
-            need_global = True
-            if cls_scope is not None:
-                cls_res = self._check_chain_in_layer(
-                    relpath,
-                    parts,
-                    cls_scope,
-                    active,
-                    in_host_test=in_host_test,
-                    is_module_scope=False,
-                )
-                if cls_res is False:
-                    return False
-                if (
-                    cls_res is True
-                    and use_idx is not None
-                    and mod_local in cls_scope.unconditional_order
-                    and cls_scope.unconditional_order[mod_local] < use_idx
-                ):
-                    need_global = False
-            mod_res: bool | None = None
-            if need_global:
-                mod_res = self._check_chain_in_layer(
-                    relpath,
-                    parts,
-                    scoped,
-                    active,
-                    in_host_test=in_host_test,
-                    is_module_scope=True,
-                )
-                if mod_res is False:
-                    return False
-            if cls_res is None and mod_res is None:
-                star_targets = self._star_targets_for(relpath, mod_local, scoped)
-                if star_targets is None:
-                    return False
-                if star_targets:
-                    if not all(
-                        self.symbol_mark_free(t, mod_local, active)
-                        for t in star_targets
-                    ):
-                        return False
-                elif mod_local not in SAFE_BUILTINS:
-                    return False
-        for name in names:
-            if in_host_test and name == "pytest":
-                continue
-            cls_name_res: bool | None = None
-            need_global_name = True
-            if cls_scope is not None:
-                cls_name_res = self._check_name_in_layer(
-                    relpath,
-                    name,
-                    cls_scope,
-                    active,
-                    in_host_test=in_host_test,
-                    is_module_scope=False,
-                )
-                if cls_name_res is False:
-                    return False
-                if (
-                    cls_name_res is True
-                    and use_idx is not None
-                    and name in cls_scope.unconditional_order
-                    and cls_scope.unconditional_order[name] < use_idx
-                ):
-                    need_global_name = False
-            mod_name_res: bool | None = None
-            if need_global_name:
-                mod_name_res = self._check_name_in_layer(
-                    relpath,
-                    name,
-                    scoped,
-                    active,
-                    in_host_test=in_host_test,
-                    is_module_scope=True,
-                )
-                if mod_name_res is False:
-                    return False
-            if cls_name_res is None and mod_name_res is None:
-                star_targets = self._star_targets_for(relpath, name, scoped)
-                if star_targets is None:
-                    return False
-                if star_targets:
-                    if not all(
-                        self.symbol_mark_free(t, name, active) for t in star_targets
-                    ):
-                        return False
-                elif name not in SAFE_BUILTINS:
-                    return False
-        return True
-
-    def _fixture_params_mark_free(
-        self, relpath: str, func: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> bool:
-        """Return whether one @fixture function's decorator and params are mark-free."""
-        scoped = self.scope(relpath)
-        if scoped is None:
-            return False
-        bad_dec, params_exprs = _fixture_params_expr(
-            func, scoped.pytest_module_aliases, scoped.pytest_fixture_aliases
-        )
-        if bad_dec:
-            return False
-        for param_expr in params_exprs:
-            if not self._node_mark_free(
-                relpath, param_expr, frozenset(), in_host_test=False
-            ):
-                return False
-        return True
-
-    def _audit_conftest_binding(
-        self,
-        relpath: str,
-        sym: str,
-        exposed_name: str,
-        all_requested: set[str],
-        active: frozenset[tuple[str, str]],
-    ) -> tuple[bool, set[str]]:
-        """Audit one exposed binding in a conftest or helper re-export chain.
-
-        Returns (is_clean, new_fixture_dependencies). Checks explicit `name=`,
-        the conftest module's exposed attribute name `exposed_name` (used by
-        pytest when `name=` is omitted), dynamic `name=`, `autouse=True`,
-        aliased decorators, factory calls, and re-exports uniformly.
-        """
-        key = (relpath, sym)
-        if key in active:
-            return False, set()
-        scoped = self.scope(relpath)
-        if scoped is None:
-            return False, set()
-        next_active = active | {key}
-        imp_list = scoped.imports.get(sym, [])
-        def_list = scoped.defs.get(sym, [])
-        star_targets = self._star_targets_for(relpath, sym, scoped)
-        if star_targets is None:
-            return False, set()
-        # A bare pytest decorator factory / helper import is not a registered fixture.
-        if not star_targets and _is_bare_pytest_decorator_binding(
-            imp_list,
-            def_list,
-            scoped.pytest_module_aliases,
-            scoped.pytest_fixture_aliases,
-            scoped.pytest_hookimpl_aliases,
-        ):
-            return True, set()
-        extra_deps: set[str] = set()
-        for kind, mod, orig, level in imp_list:
-            if kind == "module" or self._is_stdlib_or_safe(mod, level):
-                continue
-            if mod.partition(".")[0] in ("pytest", "_pytest"):
-                if orig in (
-                    *PYTEST_DECORATOR_FACTORY_NAMES,
-                    "hookimpl",
-                    "mark",
-                    "param",
-                ):
-                    continue
-                return False, set()
-            targets = self.resolve_module(mod, relpath, level)
-            if not targets:
-                return False, set()
-            for target in targets:
-                ok, deps = self._audit_conftest_binding(
-                    target, orig, exposed_name, all_requested, next_active
-                )
-                if not ok:
-                    return False, set()
-                extra_deps |= deps
-        for stmt in def_list:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                is_fix, lit_name = _fixture_registration(
-                    stmt, scoped.pytest_module_aliases, scoped.pytest_fixture_aliases
-                )
-                if is_fix:
-                    is_autouse = _fixture_is_autouse(
-                        stmt,
-                        scoped.pytest_module_aliases,
-                        scoped.pytest_fixture_aliases,
-                    )
-                    applies = (
-                        is_autouse
-                        or lit_name is None
-                        or lit_name in all_requested
-                        or exposed_name in all_requested
-                    )
-                    if applies:
-                        if not self._fixture_params_mark_free(relpath, stmt):
-                            return False, set()
-                        used = _usefixtures_names(
-                            stmt.decorator_list, scoped.pytest_module_aliases
-                        )
-                        if used is None:
-                            return False, set()
-                        fn_deps = {
-                            arg.arg
-                            for arg in (
-                                *stmt.args.posonlyargs,
-                                *stmt.args.args,
-                                *stmt.args.kwonlyargs,
-                            )
-                            if arg.arg != "request"
-                        }
-                        extra_deps |= fn_deps | used
-                elif stmt.decorator_list:
-                    if not all(
-                        _is_hookimpl_decorator(
-                            dec,
-                            scoped.pytest_module_aliases,
-                            scoped.pytest_hookimpl_aliases,
-                        )
-                        for dec in stmt.decorator_list
-                    ):
-                        if not self.is_not_fixture(relpath, stmt.name, frozenset()):
-                            return False, set()
-            elif isinstance(stmt, ast.ClassDef):
-                continue
-            elif isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                val = stmt.value
-                if val is None:
-                    continue
-                if isinstance(val, ast.Name) and (
-                    val.id in scoped.imports or val.id in scoped.defs
-                ):
-                    ok, deps = self._audit_conftest_binding(
-                        relpath, val.id, exposed_name, all_requested, next_active
-                    )
-                    if not ok:
-                        return False, set()
-                    extra_deps |= deps
-                elif (
-                    isinstance(val, ast.Attribute)
-                    and isinstance(val.value, ast.Name)
-                    and val.value.id in scoped.imports
-                ):
-                    parts = _dotted(val)
-                    if parts is None:
-                        return False, set()
-                    split = tuple(parts.split("."))
-                    for binding in scoped.imports[val.value.id]:
-                        if (
-                            binding[0] == "module"
-                            and binding[1].partition(".")[0] in ("pytest", "_pytest")
-                            and len(split) == 2
-                            and split[1]
-                            in (
-                                *PYTEST_DECORATOR_FACTORY_NAMES,
-                                "hookimpl",
-                                "mark",
-                                "param",
-                            )
-                        ):
-                            continue
-                        resolved = self._resolve_dotted_binding(relpath, split, binding)
-                        if resolved is None:
-                            return False, set()
-                        targets, attr = resolved
-                        for target in targets:
-                            ok, deps = self._audit_conftest_binding(
-                                target, attr, exposed_name, all_requested, next_active
-                            )
-                            if not ok:
-                                return False, set()
-                            extra_deps |= deps
-                elif not self._expr_nonfixture(
-                    relpath, val, frozenset(), is_decorator=False
-                ):
-                    return False, set()
-        for target in star_targets:
-            ok, deps = self._audit_conftest_binding(
-                target, sym, exposed_name, all_requested, next_active
+        if found.attributes:
+            # @name.setter of a property only keeps the function.
+            known = [f"{node.name}.{each}" for each in ("deleter", "getter", "setter")]
+            return ".".join((node.name, *found.attributes)) in known and all(
+                _dotted(each) in known
+                or self.dotted(found.code.part(each)) == "builtins.property"
+                for each in node.decorator_list or [ast.Constant(None)]
             )
-            if not ok:
-                return False, set()
-            extra_deps |= deps
-        return True, extra_deps
-
-    def _audit_conftest_module(
-        self,
-        relpath: str,
-        all_requested: set[str],
-        seen: frozenset[str],
-        *,
-        is_conftest: bool,
-    ) -> tuple[bool, set[str]]:
-        """Closed-world audit of one conftest.py (or star-imported helper) module."""
-        if relpath in seen:
-            return True, set()
-        tree = self.parse(relpath)
-        cscope = self.scope(relpath)
-        if tree is None or cscope is None:
-            return False, set()
-        next_seen = seen | {relpath}
-        extra_deps: set[str] = set()
-
-        # 1. Refuse pytest_plugins and dynamic module-level escape hatches.
-        if (
-            "pytest_plugins" in cscope.defs
-            or "pytest_plugins" in cscope.imports
-            or "pytest_plugins" in cscope.mutations
-            or "__getattr__" in cscope.defs
-        ):
-            return False, set()
-        for node in _iter_all_eval_nodes(tree.body):
-            if isinstance(node, ast.Name) and node.id in (
-                "pytest_plugins",
-                "pytestmark",
-                "exec",
-                "eval",
-                "compile",
-                "__import__",
-                "globals",
-                "locals",
-                "vars",
-                "setattr",
-                "delattr",
-            ):
-                return False, set()
-            if isinstance(node, ast.Attribute) and node.attr in (
-                "pytest_plugins",
-                "pytestmark",
-                "add_marker",
-            ):
-                return False, set()
-
-        # 2. Audit ALL hooks (decorated OR undecorated, local, imported, assigned).
-        if is_conftest:
-            for fn in cscope.all_funcs:
-                has_hookimpl = any(
-                    _is_hookimpl_decorator(
-                        dec,
-                        cscope.pytest_module_aliases,
-                        cscope.pytest_hookimpl_aliases,
-                    )
-                    for dec in fn.decorator_list
-                )
-                if fn.name.startswith("pytest_") or has_hookimpl:
-                    if fn.name not in SAFE_CONFTEST_HOOKS:
-                        return False, set()
-                    if not all(
-                        _is_hookimpl_decorator(
-                            dec,
-                            cscope.pytest_module_aliases,
-                            cscope.pytest_hookimpl_aliases,
-                        )
-                        for dec in fn.decorator_list
-                    ):
-                        return False, set()
-                    if not _safe_conftest_hook_body(fn):
-                        return False, set()
-            for name in (*cscope.imports.keys(), *cscope.defs.keys()):
-                if name.startswith("pytest_"):
-                    defs_here = cscope.defs.get(name, ())
-                    if (
-                        name in cscope.imports
-                        or name not in SAFE_CONFTEST_HOOKS
-                        or not defs_here
-                        or not all(
-                            isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
-                            and _safe_conftest_hook_body(s)
-                            for s in defs_here
-                        )
-                    ):
-                        return False, set()
-
-        # 3. Audit EVERY exposed function, from-import, and assignment in relpath.
-        all_symbols = sorted(set(cscope.defs.keys()) | set(cscope.imports.keys()))
-        for sym in all_symbols:
-            if sym in cscope.imports and sym not in cscope.defs:
-                if all(b[0] == "module" for b in cscope.imports[sym]):
-                    continue
-            ok, deps = self._audit_conftest_binding(
-                relpath, sym, sym, all_requested, frozenset()
-            )
-            if not ok:
-                return False, set()
-            extra_deps |= deps
-
-        # 4. Audit import-time mutations/calls in conftest.py itself so a conftest
-        #    cannot mutate an imported pure `params` list with a foreign mark.
-        if is_conftest:
-            if not self._conftest_eval_effects_clean(relpath, tree):
-                return False, set()
-            if not self._sibling_pytest_modules_clean(relpath):
-                return False, set()
-
-        # 5. Audit star-imported modules recursively (hooks, plugins, and fixtures).
-        for mod, level in cscope.star_imports:
-            if mod.partition(".")[0] in ("pytest", "_pytest"):
-                return False, set()
-            if self._is_stdlib_or_safe(mod, level):
-                continue
-            targets = self.resolve_module(mod, relpath, level)
-            if not targets:
-                return False, set()
-            for target in targets:
-                ok, deps = self._audit_conftest_module(
-                    target, all_requested, next_seen, is_conftest=is_conftest
-                )
-                if not ok:
-                    return False, set()
-                extra_deps |= deps
-        return True, extra_deps
-
-    def _audit_conftests(self, conftests: tuple[str, ...], requested: set[str]) -> bool:
-        """Run fixed-point audit of all enclosing conftest.py files."""
-        all_requested = set(requested)
-        while True:
-            discovered: set[str] = set()
-            for cpath in conftests:
-                ok, deps = self._audit_conftest_module(
-                    cpath, all_requested, frozenset(), is_conftest=True
-                )
-                if not ok:
-                    return False
-                discovered |= deps
-            if discovered <= all_requested:
-                return True
-            all_requested |= discovered
-
-    def _class_bodies_nonfixture(
-        self, path: str, stmts: list[ast.stmt], scoped: _ModuleScope
-    ) -> bool:
-        """Check every class body (including mixins/conditional/nested) for fixtures."""
-        for stmt in _iter_scope_statements(stmts):
-            if isinstance(stmt, ast.ClassDef):
-                if not self._class_body_statements_nonfixture(path, stmt.body, scoped):
-                    return False
-        return True
-
-    def _class_body_statements_nonfixture(
-        self, path: str, stmts: list[ast.stmt], scoped: _ModuleScope
-    ) -> bool:
-        """Check statements inside one host-file class body (including nested classes)."""
-        for stmt in _iter_scope_statements(stmts):
-            if isinstance(stmt, ast.ImportFrom):
-                mod = stmt.module or ""
-                for alias in stmt.names:
-                    if alias.name == "*":
-                        return False
-                    if not self._from_import_nonfixture(
-                        path, ("from", mod, alias.name, stmt.level), frozenset()
-                    ):
-                        return False
-            elif isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                if stmt.value is not None and not self._assign_value_nonfixture(
-                    path, stmt.value, frozenset(), scoped
-                ):
-                    return False
-            elif isinstance(stmt, ast.ClassDef):
-                if not self._class_body_statements_nonfixture(path, stmt.body, scoped):
-                    return False
-        return True
-
-    def _check_parametrize_in_block(
-        self,
-        path: str,
-        stmts: list[ast.stmt],
-        cls_scope: _ModuleScope | None,
-    ) -> tuple[bool, bool]:
-        """Check @pytest.mark.parametrize and @pytest.fixture(params=) in stmts.
-
-        Returns (is_clean, uses_nonbuiltin_param_source). Nested classes receive
-        ONLY their own class scope (never an enclosing outer class scope),
-        matching Python's exact scope resolution rules.
-        """
-        scope_for_order = cls_scope if cls_scope is not None else self.scope(path)
-        has_nonbuiltin = False
-        for stmt in _iter_scope_statements(stmts):
-            use_idx = (
-                scope_for_order.stmt_order.get(id(stmt), 0) if scope_for_order else 0
-            )
-            if isinstance(stmt, ast.ClassDef):
-                for dec in stmt.decorator_list:
-                    ok, nb = self._check_parametrize_in_expr(
-                        path, dec, cls_scope, use_idx
-                    )
-                    if not ok:
-                        return False, has_nonbuiltin
-                    has_nonbuiltin = has_nonbuiltin or nb
-                inner_scope = _collect_scope(stmt.body)
-                ok, nb = self._check_parametrize_in_block(path, stmt.body, inner_scope)
-                if not ok:
-                    return False, has_nonbuiltin
-                has_nonbuiltin = has_nonbuiltin or nb
-            else:
-                ok, nb = self._check_parametrize_in_expr(path, stmt, cls_scope, use_idx)
-                if not ok:
-                    return False, has_nonbuiltin
-                has_nonbuiltin = has_nonbuiltin or nb
-        return True, has_nonbuiltin
-
-    def _check_parametrize_in_expr(
-        self,
-        path: str,
-        node: ast.AST,
-        cls_scope: _ModuleScope | None,
-        use_idx: int,
-    ) -> tuple[bool, bool]:
-        """Check parametrize/fixture param expressions inside node."""
-        has_nonbuiltin = False
-        scoped = self.scope(path)
-        for sub in ast.walk(node):
-            if not isinstance(sub, ast.Call):
-                continue
-            dotted = _dotted(sub.func)
-            param_expr: ast.AST | None = None
-            if dotted == "pytest.mark.parametrize":
-                param_expr = (
-                    sub.args[1]
-                    if len(sub.args) >= 2
-                    else next(
-                        (kw.value for kw in sub.keywords if kw.arg == "argvalues"),
-                        None,
-                    )
-                )
-            elif dotted == "pytest.fixture":
-                param_expr = next(
-                    (kw.value for kw in sub.keywords if kw.arg == "params"), None
-                )
-            if param_expr is not None:
-                chains, names = _free_references(param_expr)
-                for parts in chains:
-                    if parts[0] != "pytest" and (
-                        (
-                            cls_scope is not None
-                            and (
-                                parts[0] in cls_scope.imports
-                                or parts[0] in cls_scope.defs
-                            )
-                        )
-                        or (
-                            scoped is not None
-                            and (parts[0] in scoped.imports or parts[0] in scoped.defs)
-                        )
-                        or parts[0] not in SAFE_BUILTINS
-                    ):
-                        has_nonbuiltin = True
-                for name in names:
-                    if name != "pytest" and (
-                        (
-                            cls_scope is not None
-                            and (name in cls_scope.imports or name in cls_scope.defs)
-                        )
-                        or (
-                            scoped is not None
-                            and (name in scoped.imports or name in scoped.defs)
-                        )
-                        or name not in SAFE_BUILTINS
-                    ):
-                        has_nonbuiltin = True
-                if not self._node_mark_free(
-                    path,
-                    param_expr,
-                    frozenset(),
-                    in_host_test=True,
-                    cls_scope=cls_scope,
-                    use_idx=use_idx,
-                ):
-                    return False, has_nonbuiltin
-        return True, has_nonbuiltin
-
-    def _conftest_eval_effects_clean(self, relpath: str, tree: ast.Module) -> bool:
-        """Audit all import-time and class-body mutations/calls in a conftest.py file."""
-        for stmt in _iter_import_time_stmts(tree.body):
-            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                continue
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for default in (
-                    *stmt.args.defaults,
-                    *(d for d in stmt.args.kw_defaults if d is not None),
-                ):
-                    if any(
-                        isinstance(n, ast.Call) for n in _iter_expr_eval_nodes(default)
-                    ):
-                        if not self._node_mark_free(
-                            relpath, default, frozenset(), in_host_test=False
-                        ):
-                            return False
-                continue
-            if isinstance(stmt, ast.ClassDef):
-                for expr in (
-                    *stmt.decorator_list,
-                    *stmt.bases,
-                    *(kw.value for kw in stmt.keywords),
-                ):
-                    if any(
-                        isinstance(n, ast.Call) for n in _iter_expr_eval_nodes(expr)
-                    ):
-                        if not self._node_mark_free(
-                            relpath, expr, frozenset(), in_host_test=False
-                        ):
-                            return False
-                continue
-            if isinstance(stmt, (ast.AugAssign, ast.Delete)):
-                if not self._node_mark_free(
-                    relpath, stmt, frozenset(), in_host_test=False
-                ):
-                    return False
-                continue
-            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                targets = (
-                    stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-                )
-                if any(isinstance(t, (ast.Subscript, ast.Attribute)) for t in targets):
-                    if not self._node_mark_free(
-                        relpath, stmt, frozenset(), in_host_test=False
-                    ):
-                        return False
-                    continue
-            has_call = any(isinstance(n, ast.Call) for n in _iter_stmt_eval_nodes(stmt))
-            if has_call:
-                if not self._node_mark_free(
-                    relpath, stmt, frozenset(), in_host_test=False
-                ):
-                    return False
-        return True
-
-    def _is_safe_file_loader_call(
-        self, path: str, call: ast.Call, scoped: _ModuleScope
-    ) -> bool:
-        """Return whether call is a verified literal-path loader of a pytest-free file.
-
-        Supports existing host tests that load standalone non-test scripts under
-        `perf-modeling/` or `fpga/` via `test_perf_model._load` or
-        `test_fpga_managed_flows.load_module`, while refusing any loader call
-        targeting a pytest-importing or unresolved file.
-        """
-        if not isinstance(call.func, ast.Name) or call.keywords:
-            return False
-        if len(call.args) != 2 or not all(
-            isinstance(a, ast.Constant) and isinstance(a.value, str) for a in call.args
-        ):
-            return False
-        fn = call.func.id
-        if fn not in scoped.imports:
-            return False
-        arg0 = call.args[0]
-        arg1 = call.args[1]
-        assert isinstance(arg0, ast.Constant) and isinstance(arg0.value, str)
-        assert isinstance(arg1, ast.Constant) and isinstance(arg1.value, str)
-        for kind, mod, orig, level in scoped.imports[fn]:
-            if kind != "from" or self._is_stdlib_or_safe(mod, level):
-                return False
-            targets = self.resolve_module(mod, path, level)
-            if not targets:
-                return False
-            for target in targets:
-                if not self.call_returns_nonfixture(target, orig, frozenset()):
-                    return False
-                # Match the two known repo file-location loader conventions and
-                # verify the literal loaded script itself is pytest-free.
-                if target == "tests/test_perf_model.py" and orig == "_load":
-                    loaded = f"perf-modeling/{arg0.value}"
-                elif (
-                    target == "tests/test_fpga_managed_flows.py"
-                    and orig == "load_module"
-                ):
-                    loaded = arg1.value
-                else:
-                    return False
-                if (
-                    loaded not in self.files
-                    or not self._module_import_closure_pytest_free(loaded)
-                ):
-                    return False
-        return True
-
-    def _host_eval_effects_clean(
-        self,
-        path: str,
-        stmts: list[ast.stmt],
-        cls_scope: _ModuleScope | None,
-    ) -> bool:
-        """Audit every import-time and class-body mutation/call inside the host file."""
-        mod_scope = self.scope(path)
-        if mod_scope is None:
-            return False
-        scope_for_order = cls_scope if cls_scope is not None else mod_scope
-        for stmt in _iter_scope_statements(stmts):
-            use_idx = scope_for_order.stmt_order.get(id(stmt), 0)
-            if isinstance(stmt, ast.ClassDef):
-                for dec in stmt.decorator_list:
-                    if any(isinstance(n, ast.Call) for n in _iter_expr_eval_nodes(dec)):
-                        if not self._node_mark_free(
-                            path,
-                            dec,
-                            frozenset(),
-                            in_host_test=True,
-                            cls_scope=cls_scope,
-                            use_idx=use_idx,
-                        ):
-                            return False
-                inner_scope = _collect_scope(stmt.body)
-                if not self._host_eval_effects_clean(path, stmt.body, inner_scope):
-                    return False
-                continue
-            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                continue
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                # Audit all decorator arguments (e.g. skipif(add_cases(CASES)))
-                # and default arguments evaluated at function definition time.
-                for expr in (
-                    *stmt.decorator_list,
-                    *stmt.args.defaults,
-                    *(d for d in stmt.args.kw_defaults if d is not None),
-                ):
-                    if any(
-                        isinstance(n, ast.Call) for n in _iter_expr_eval_nodes(expr)
-                    ):
-                        if not self._node_mark_free(
-                            path,
-                            expr,
-                            frozenset(),
-                            in_host_test=True,
-                            cls_scope=cls_scope,
-                            use_idx=use_idx,
-                        ):
-                            return False
-                continue
-            if isinstance(stmt, (ast.AugAssign, ast.Delete)):
-                if not self._node_mark_free(
-                    path,
-                    stmt,
-                    frozenset(),
-                    in_host_test=True,
-                    cls_scope=cls_scope,
-                    use_idx=use_idx,
-                ):
-                    return False
-                continue
-            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                if (
-                    stmt.value is not None
-                    and isinstance(stmt.value, ast.Call)
-                    and self._is_safe_file_loader_call(path, stmt.value, mod_scope)
-                ):
-                    continue
-                targets = (
-                    stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-                )
-                if any(isinstance(t, (ast.Subscript, ast.Attribute)) for t in targets):
-                    if not self._node_mark_free(
-                        path,
-                        stmt,
-                        frozenset(),
-                        in_host_test=True,
-                        cls_scope=cls_scope,
-                        use_idx=use_idx,
-                    ):
-                        return False
-                    continue
-                if stmt.value is not None and any(
-                    isinstance(n, ast.Call)
-                    and not (
-                        (d := _dotted(n.func)) is not None and d.startswith("pytest.")
-                    )
-                    for n in _iter_expr_eval_nodes(stmt.value)
-                ):
-                    if not self._node_mark_free(
-                        path,
-                        stmt.value,
-                        frozenset(),
-                        in_host_test=True,
-                        cls_scope=cls_scope,
-                        use_idx=use_idx,
-                    ):
-                        return False
-                continue
-            # All other statements (Expr, If.test, While.test, For.iter, With.items,
-            # Match.subject/guard, Assert, Raise): check any non-pytest evaluated call
-            # with its full enclosing expression so comprehension targets stay bound.
-            eval_exprs: list[ast.AST] = []
-            if isinstance(stmt, ast.Expr):
-                eval_exprs.append(stmt.value)
-            elif isinstance(stmt, (ast.If, ast.While)):
-                eval_exprs.append(stmt.test)
-            elif isinstance(stmt, ast.For):
-                eval_exprs.append(stmt.iter)
-            elif isinstance(stmt, ast.With):
-                eval_exprs.extend(item.context_expr for item in stmt.items)
-            elif isinstance(stmt, ast.Match):
-                eval_exprs.append(stmt.subject)
-                eval_exprs.extend(
-                    case.guard for case in stmt.cases if case.guard is not None
-                )
-            elif isinstance(stmt, ast.Assert):
-                eval_exprs.append(stmt.test)
-                if stmt.msg is not None:
-                    eval_exprs.append(stmt.msg)
-            elif isinstance(stmt, ast.Raise):
-                if stmt.exc is not None:
-                    eval_exprs.append(stmt.exc)
-                if stmt.cause is not None:
-                    eval_exprs.append(stmt.cause)
-            for eval_expr in eval_exprs:
-                if any(
-                    isinstance(n, ast.Call)
-                    and not (
-                        (d := _dotted(n.func)) is not None and d.startswith("pytest.")
-                    )
-                    for n in _iter_expr_eval_nodes(eval_expr)
-                ):
-                    if not self._node_mark_free(
-                        path,
-                        eval_expr,
-                        frozenset(),
-                        in_host_test=True,
-                        cls_scope=cls_scope,
-                        use_idx=use_idx,
-                    ):
-                        return False
-        return True
-
-    def _sibling_pytest_modules_clean(self, path: str) -> bool:
-        """Verify sibling pytest-importing modules imported by host cannot mutate shared data."""
-        seen: set[str] = {path}
-        stack: list[str] = []
-        tree = self.parse(path)
-        if tree is None:
-            return False
-
-        def enqueue_imports(cur_mod: str, cur_tree: ast.Module) -> None:
-            for init_path in self._enclosing_inits(cur_mod):
-                if init_path not in seen:
-                    stack.append(init_path)
-            for stmt in _iter_import_time_stmts(cur_tree.body):
-                if isinstance(stmt, ast.Import):
-                    for a in stmt.names:
-                        top = a.name.partition(".")[0]
-                        if top in ("pytest", "_pytest") or self._is_stdlib_or_safe(
-                            a.name, 0
-                        ):
-                            continue
-                        for t in self.resolve_module(a.name, cur_mod, 0):
-                            if t not in seen:
-                                stack.append(t)
-                elif isinstance(stmt, ast.ImportFrom):
-                    mod = stmt.module or ""
-                    top = mod.partition(".")[0]
-                    if (
-                        stmt.level == 0 and top in ("pytest", "_pytest")
-                    ) or self._is_stdlib_or_safe(mod, stmt.level):
-                        continue
-                    targets = (
-                        self.resolve_module(mod, cur_mod, stmt.level) if mod else []
-                    )
-                    for a in stmt.names:
-                        if a.name != "*":
-                            sub = f"{mod}.{a.name}" if mod else a.name
-                            targets.extend(
-                                self.resolve_module(sub, cur_mod, stmt.level)
-                            )
-                    for t in targets:
-                        if t not in seen:
-                            stack.append(t)
-
-        enqueue_imports(path, tree)
-        while stack:
-            mod_path = stack.pop()
-            if mod_path in seen:
-                continue
-            seen.add(mod_path)
-            mtree = self.parse(mod_path)
-            mscope = self.scope(mod_path)
-            if mtree is None or mscope is None:
-                return False
-            enqueue_imports(mod_path, mtree)
-            if self._module_import_closure_pytest_free(mod_path):
-                continue
-            # This module (or a transitive dependency) touches pytest/dynamic code.
-            # Ensure its import-time code cannot mutate any imported binding/module.
-            imported_only = set(mscope.imports.keys()) - set(mscope.defs.keys())
-            for stmt in _iter_import_time_stmts(mtree.body):
-                if isinstance(
-                    stmt,
-                    (
-                        ast.Import,
-                        ast.ImportFrom,
-                        ast.FunctionDef,
-                        ast.AsyncFunctionDef,
-                        ast.ClassDef,
-                    ),
-                ):
-                    continue
-                if isinstance(stmt, (ast.AugAssign, ast.Delete)):
-                    tgt_names = {
-                        n.id
-                        for n in ast.walk(
-                            stmt.target if isinstance(stmt, ast.AugAssign) else stmt
-                        )
-                        if isinstance(n, ast.Name)
-                    }
-                    if tgt_names & imported_only:
-                        return False
-                elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                    targets = (
-                        stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-                    )
-                    for tgt in targets:
-                        if isinstance(tgt, (ast.Attribute, ast.Subscript)):
-                            root_names = {
-                                n.id for n in ast.walk(tgt) if isinstance(n, ast.Name)
-                            }
-                            if root_names & imported_only:
-                                return False
-                for node in _iter_stmt_eval_nodes(stmt):
-                    if isinstance(node, ast.Call):
-                        # Allow sys.path.<method>(...) and fresh pytest.param /
-                        # pytest.mark.* constructors (cannot mutate imported lists).
-                        dotted = _dotted(node.func)
-                        if dotted is not None:
-                            if dotted.startswith("sys.path."):
-                                continue
-                            dparts = dotted.split(".")
-                            if dparts[0] in mscope.pytest_module_aliases and (
-                                dparts[1:] == ["param"]
-                                or (len(dparts) >= 3 and dparts[1] == "mark")
-                            ):
-                                continue
-                        # Refuse mutating method call on an imported binding.
-                        if (
-                            isinstance(node.func, ast.Attribute)
-                            and node.func.attr in _MUTATING_METHODS
-                            and isinstance(node.func.value, ast.Name)
-                            and node.func.value.id in imported_only
-                        ):
-                            return False
-                        # Refuse calling a non-pytest-free repo function at import time
-                        # with an imported argument (e.g. add_cases(plain_values.CASES)).
-                        arg_names = {
-                            n.id
-                            for arg in (
-                                *node.args,
-                                *(kw.value for kw in node.keywords),
-                            )
-                            for n in ast.walk(arg)
-                            if isinstance(n, ast.Name)
-                        }
-                        if arg_names & imported_only:
-                            if isinstance(node.func, ast.Name):
-                                fn = node.func.id
-                                if fn in mscope.imports:
-                                    for _, mod, _, level in mscope.imports[fn]:
-                                        if not self._is_stdlib_or_safe(mod, level):
-                                            mod_targets = self.resolve_module(
-                                                mod, mod_path, level
-                                            )
-                                            if not mod_targets or not all(
-                                                self._module_import_closure_pytest_free(
-                                                    t
-                                                )
-                                                for t in mod_targets
-                                            ):
-                                                return False
-                            elif dotted is not None:
-                                parts = tuple(dotted.split("."))
-                                if parts[0] in mscope.imports:
-                                    for binding in mscope.imports[parts[0]]:
-                                        resolved = self._resolve_dotted_binding(
-                                            mod_path, parts, binding
-                                        )
-                                        if resolved is None:
-                                            return False
-                                        mod_targets, _ = resolved
-                                        if mod_targets and not all(
-                                            self._module_import_closure_pytest_free(t)
-                                            for t in mod_targets
-                                        ):
-                                            return False
-        return True
-
-    def host_imports_clean(self, path: str, tree: ast.Module) -> bool:
-        """Verify configs, conftests, imported fixtures, scopes, and effects at commit."""
-        self._host_path = path
-        self._trees[path] = tree
-        scoped = self.scope(path)
-        if scoped is None:
-            return False
-        # 0. Audit tracked pytest configuration files along ancestor directories.
-        if not _pytest_config_clean(self.root, self.commit, path, self.all_files):
-            return False
-        # 1. No module-level imported or alias-bound symbol may be a pytest fixture.
-        for local, bindings in scoped.imports.items():
-            if any(b[0] == "from" for b in bindings):
-                if not self.is_not_fixture(path, local, frozenset()):
-                    return False
-        for local, stmts in scoped.defs.items():
-            if any(isinstance(s, (ast.Assign, ast.AnnAssign)) for s in stmts):
-                if not self.is_not_fixture(path, local, frozenset()):
-                    return False
-        # 2. No class body (including non-Test* mixins) may import or bind a fixture.
-        if not self._class_bodies_nonfixture(path, tree.body, scoped):
-            return False
-        # 3. Every @pytest.mark.parametrize argvalues and @pytest.fixture(params=...)
-        #    must resolve cleanly under exact Python scope rules without foreign marks.
-        param_ok, _ = self._check_parametrize_in_block(path, tree.body, None)
-        if not param_ok:
-            return False
-        # 4. Unconditionally audit all import-time and class-body effects in the
-        #    host file AND sibling pytest-importing modules (also preventing a
-        #    host test without local parametrize from mutating a conftest params list).
-        if not self._host_eval_effects_clean(path, tree.body, None):
-            return False
-        if not self._sibling_pytest_modules_clean(path):
-            return False
-        # 5. Audit all enclosing conftest.py files (plugins, hooks, autouse & requested
-        #    fixtures, including explicit/dynamic name= and transitive dependencies).
-        fixture_reqs = _requested_fixtures(tree)
-        if fixture_reqs is None:
-            return False
-        requested, _ = fixture_reqs
-        conftests = tuple(
-            cand
-            for parent in reversed(PurePosixPath(path).parents)
+        for level in range(1 + called):
+            scope = self.source(found.path).scopes[node]
+            *definitions, last = _body(node) or [ast.Pass()]
+            inner = {
+                each.name: each for each in definitions if isinstance(each, FUNCTIONS)
+            }
+            result = last.value if isinstance(last, ast.Return) else None
             if (
-                cand := (
-                    "conftest.py"
-                    if parent.as_posix() == "."
-                    else f"{parent.as_posix()}/conftest.py"
+                node.decorator_list
+                or len(inner) != len(definitions)
+                or not isinstance(result, ast.Name)
+                or result.id not in inner
+                or not all(
+                    self._wraps(found.code.part(e, scope), e) for e in inner.values()
                 )
-            )
-            in self.files
-        )
-        if conftests and not self._audit_conftests(conftests, requested):
-            return False
+            ):
+                return False
+            following = inner[result.id]
+            if level < called:
+                if not isinstance(following, ast.FunctionDef):
+                    return False
+                node = following
         return True
+
+    def _wraps(self, code: Code, node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+        """Return whether defining a function runs only functools.wraps."""
+        return (
+            list(_outer_parts(node)) == node.decorator_list
+            and all(self.is_annotation(code.part(each)) for each in _annotations(node))
+            and all(
+                isinstance(each, ast.Call)
+                and self.dotted(code.part(each.func)) == "functools.wraps"
+                and [isinstance(argument, ast.Name) for argument in each.args] == [True]
+                and not each.keywords
+                for each in node.decorator_list
+            )
+        )
+
+    def loaded_by(self, files: Iterable[str]) -> list[str]:
+        """Check files and everything that they load, and return all of them."""
+
+        def step(path: str) -> list[str]:
+            if path not in self.loads and path not in self.refusals:
+                try:
+                    self.loads[path] = Loading(self, path)
+                except RuleError as error:
+                    self.refusals[path] = str(error)
+            if path in self.refusals:
+                raise RuleError(self.refusals[path])
+            return [*sorted(self.loads[path].files), *self.above("__init__.py", path)]
+
+        return reach(sorted(files), step)
+
+    def check_sources(self, path: str, sources: Iterable[str]) -> None:
+        """Refuse parameters from another file that has to do with pytest.
+
+        Neither that file nor a file that it loads may import pytest anywhere.
+        """
+        for source in sorted({*sources} - {path}):
+            for each in self.loaded_by([source]):
+                if self.source(each).imports_pytest:
+                    raise RuleError(
+                        f"{path} takes data from {source}: {each} uses pytest"
+                    )
+
+    def check_fixtures(self, path: str, requested: set[str], own: set[str]) -> None:
+        """Check the conftest.py files above a test and the fixtures that it gets.
+
+        own names the fixtures of the test file. They do not hide what the
+        fixtures of a conftest.py request.
+        """
+        fixtures: dict[str, list[tuple[Meaning, Code]]] = {}
+        wanted = set(requested)
+        for file in self.above("conftest.py", path):
+            source = self.source(file)
+            for name in source.scope.sites:
+                if name.startswith("pytest_"):
+                    Hook(self, file, name).check()
+                elif name in SPECIAL_NAMES or not name.startswith("__"):
+                    for found in self.lookup(file, (source.scope,), name):
+                        for each in self.objects(found):
+                            if (decorator := self.fixture(each)) is not None:
+                                label, auto = self._registered(name, decorator)
+                                fixtures.setdefault(label, []).append((each, decorator))
+                                wanted |= {label} if auto else set()
+
+        def step(name: str) -> list[str]:
+            if name not in {*PYTEST_FIXTURES, *fixtures, *own}:
+                raise RuleError(f"no fixture {name} is known")
+            needs = [*PYTEST_FIXTURES.get(name, ())]
+            for found, decorator in fixtures.get(name, ()):
+                values = _keywords(decorator.node)
+                params, ids = (
+                    [
+                        decorator.part(each)
+                        for key, each in values.items()
+                        if key == kind
+                    ]
+                    for kind in ("params", "ids")
+                )
+                try:
+                    sources = self.parameters(params, ids).sources
+                except RuleError as error:
+                    raise RuleError(f"the fixture {name} {error}") from error
+                self.check_sources(decorator.path, sources)
+                if isinstance(found, Binding) and isinstance(
+                    found.site.node, FUNCTIONS
+                ):
+                    needs += [each.arg for each in _arguments(found.site.node.args)]
+            return needs
+
+        reach(sorted(wanted), step)
+
+    def _registered(self, name: str, decorator: Code) -> tuple[str, bool]:
+        """Return the name of a fixture, and whether every test gets it.
+
+        Loading made sure that these arguments of pytest.fixture are constants.
+        """
+        given = {
+            key: value.value
+            for key, value in _keywords(decorator.node).items()
+            if isinstance(value, ast.Constant)
+        }
+        return str(given.get("name") or name), bool(given.get("autouse"))
+
+    def host_problem(self, path: str) -> str:
+        """Explain why a test file is outside the rules, or return an empty string."""
+        try:
+            if self.hidden:
+                raise RuleError(self.hidden)
+            tree = self.source(path).tree
+            # Not the text: a line in the file can tell Python how to decode it.
+            if not host_code(self.contents[path]):
+                raise RuleError(f"{path} hides what it loads, its tests or their marks")
+            check_configuration(self, path)
+            host = Loading(self, path, host=True)
+            above = [*self.above("conftest.py", path), *self.above("__init__.py", path)]
+            self.loaded_by([*host.files, *above])
+            self.check_sources(path, host.sources)
+            requests = _requested_fixtures(tree)
+            if requests is None:
+                raise RuleError(f"{path} computes the fixtures that it uses")
+            own = {_fixture_name(node) or "" for node in ast.walk(tree)}
+            self.check_fixtures(path, requests, own)
+        except (RuleError, RecursionError) as error:
+            return str(error) or type(error).__name__
+        return ""
+
+
+class Loading:
+    """Check what loading one file runs, and list the files that it loads.
+
+    Only the forms below are allowed. Everything else, new syntax included, is
+    refused.
+    """
+
+    def __init__(self, commit: Commit, path: str, host: bool = False) -> None:
+        """Check the file."""
+        self.commit = commit
+        self.path = path
+        # The rules are stricter for the host test itself.
+        self.host = host
+        self.source = commit.source(path)
+        self.files: set[str] = set()
+        # The files whose data goes to the tests of a host test as parameters.
+        self.sources: set[str] = set()
+        # The names of a host test that were checked.
+        self.brought: set[tuple[tuple[Scope, ...], str]] = set()
+        self._block(self.source.tree.body, self.source.scope)
+
+    def _block(self, statements: list[ast.stmt], scope: Scope) -> None:
+        """Check every statement that a module or a class body can run."""
+        for node in _iter_scope_statements(statements):
+            try:
+                self._statement(Code(self.path, scope, node))
+            except RuleError as error:
+                reason = str(error).removeprefix(f"{self.path} ")
+                if not reason.startswith("line "):
+                    reason = f"line {node.lineno}: {reason}"
+                raise RuleError(f"{self.path} {reason}") from error
+
+    def _statement(self, code: Code) -> None:
+        """Check one statement without the blocks in it."""
+        node = code.node
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if node.names[0].name == "*":
+                raise RuleError("imports every name")
+            self._load(node)
+            for alias in node.names:
+                self._bound(code, alias.asname or alias.name.partition(".")[0])
+        elif isinstance(node, FUNCTIONS):
+            self._function(code, node)
+        elif isinstance(node, ast.ClassDef):
+            self._class(code, node)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            self._assignment(code, node)
+        elif isinstance(node, ast.TypeAlias) and not node.type_params:
+            self._bound(code, node.name.id)
+            self._annotation(code.part(node.value))
+        elif isinstance(node, ast.If):
+            self._condition(code.part(node.test))
+        elif isinstance(node, ast.Expr):
+            self._expression(code.part(node.value), _added(node))
+        elif isinstance(node, (ast.For, ast.Match, ast.Try, ast.While, ast.With)):
+            self.commit.check_plain(code.part(each) for each in _headers(node))
+            for handler in getattr(node, "handlers", ()):
+                self._bound(code, handler.name or "")
+        else:
+            self.commit.check_plain([code])
+
+    def _store(self, codes: Iterable[Code]) -> None:
+        """Check values that the file stores."""
+        self.files |= self.commit.stored(codes).loads
+
+    def _parameters(self, values: Iterable[Code], names: Iterable[Code]) -> None:
+        """Check the parameters of a test or fixture in the host test."""
+        found = self.commit.parameters(values, names)
+        self.files |= found.loads
+        self.sources |= found.sources
+
+    def _annotation(self, code: Code) -> None:
+        """Check an annotation, which can run code when Python reads it."""
+        if not self.commit.is_annotation(code):
+            self.commit.check_plain([code])
+
+    def _bound(self, code: Code, name: str) -> None:
+        """Check a name that a statement binds."""
+        node = code.node
+        allowed = set(SPECIAL_NAMES)
+        if isinstance(node, FUNCTIONS) and code.scope.kind == "class":
+            allowed |= INSTANCE_NAMES
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            allowed |= {"__test__"} if node.value.value is False else set()
+        if name.startswith("__") and name not in allowed:
+            raise RuleError(f"binds {name}")
+        makes_new = (*FUNCTIONS, ast.ClassDef, ast.TypeAlias)
+        if self.host and name and not isinstance(node, makes_new):
+            owners = code.scope.owners(name)
+            if (owners, name) not in self.brought:
+                self.brought.add((owners, name))
+                for found in self.commit.lookup(self.path, owners, name):
+                    self.commit.check_brought(found)
+
+    def _load(self, node: ast.Import | ast.ImportFrom) -> None:
+        """Add the files that an import loads."""
+        for alias in node.names:
+            found: list[Meaning] = []
+            if isinstance(node, ast.Import):
+                found.append(self.commit.module(self.path, alias.name))
+            else:
+                module = self.commit.module(self.path, node.module or "", node.level)
+                found += [module, *self.commit.member(module, alias.name)]
+            for each in found:
+                self.files.update(each.files if isinstance(each, Module) else ())
+
+    def _inner_imports(self, code: Code) -> None:
+        """Add what the functions of plain code import when they run."""
+        for each in ast.walk(code.node):
+            if isinstance(each, (ast.Import, ast.ImportFrom)):
+                if self.commit.problem(code):
+                    return
+                self._load(each)
+
+    def _function(
+        self, code: Code, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        """Check what defining a function runs: not its body."""
+        self._bound(code, node.name)
+        self._inner_imports(code)
+        try:
+            for each in node.decorator_list:
+                self._decorator(code.part(each))
+        except RuleError:
+            # Another decorator may call the function, if both are plain.
+            if self.commit.problem(code):
+                raise
+            return
+        if node.type_params:
+            raise RuleError(f"{node.name} has type parameters")
+        defaults = [*node.args.defaults, *node.args.kw_defaults]
+        self._store(code.part(each) for each in defaults if each is not None)
+        for each in _annotations(node):
+            self._annotation(code.part(each))
+
+    def _class(self, code: Code, node: ast.ClassDef) -> None:
+        """Check what defining a class runs."""
+        self._bound(code, node.name)
+        self._inner_imports(code)
+        # Each part of a test class counts by itself, because a decorator or a
+        # statement in it could change the class or a test.
+        test = self.host and node.name in self.source.test_classes
+        problem = self.commit.problem(code)
+        if not test and not problem:
+            return
+        if node.keywords or node.type_params:
+            raise RuleError(f"the class {node.name} has keywords or type parameters")
+        for each in node.decorator_list:
+            self._decorator(code.part(each))
+        for base in node.bases:
+            part = base.value if isinstance(base, ast.Subscript) else base
+            found = self.commit.stands_for(code.part(part))
+            if not found or not all(map(self.commit.is_base, found)):
+                reason = f"{node.name} inherits from {ast.unparse(base)}"
+                raise RuleError(f"{reason}: {problem}" if problem else reason)
+            self._annotation(code.part(base))
+        self._block(node.body, self.source.scopes[node])
+
+    def _decorator(self, code: Code) -> None:
+        """Check a decorator: it stores or wraps the function without calling it."""
+        node = code.node
+        call = node if isinstance(node, ast.Call) else None
+        function = code.part(node if call is None else call.func)
+        name = self.commit.dotted(function)
+        found = self.commit.stands_for(function)
+        values = [] if call is None else [*call.args, *_keywords(call).values()]
+        if name == "pytest.fixture":
+            self._fixture(code, call)
+        elif name.startswith("pytest.mark."):
+            self._mark(code, call)
+        elif found and all(self.commit.is_mark(each) for each in found) and not call:
+            pass
+        elif self._keeps(name, call) or (
+            found and all(self.commit.is_wrapper(e, call is not None) for e in found)
+        ):
+            self._store(map(code.part, values))
+        else:
+            raise RuleError(f"has the decorator {ast.unparse(node)}")
+
+    def _keeps(self, name: str, call: ast.Call | None) -> bool:
+        """Return whether an outside decorator only keeps what it gets."""
+        if call is None or name not in DECORATORS:
+            return name in DECORATORS
+        options = _keywords(call)
+        values = [*call.args, *options.values()]
+        # cocotb keeps the options that it gets by their names.
+        checked = call.args if name.startswith("cocotb.") else values
+        return "**" not in options and all(isinstance(each, DATA) for each in checked)
+
+    def _mark(self, code: Code, call: ast.Call | None) -> None:
+        """Check a mark, and the parameters that it gives a host test."""
+        self._store([code])
+        if self.host and call is not None:
+            ids = [each.value for each in call.keywords if each.arg == "ids"]
+            ids += call.args[3:4]
+            values = [*call.args, *_keywords(call).values()]
+            others = [code.part(each) for each in values if each not in ids]
+            self._parameters(others, map(code.part, ids))
+
+    def _fixture(self, code: Code, call: ast.Call | None) -> None:
+        """Check the arguments of pytest.fixture."""
+        if call is None:
+            return
+        values = _keywords(call)
+        if call.args or "**" in values:
+            raise RuleError("gives pytest.fixture arguments without names")
+        params = [code.part(each) for key, each in values.items() if key == "params"]
+        ids = [code.part(each) for key, each in values.items() if key == "ids"]
+        if self.host:
+            self._parameters(params, ids)
+        self._store([*params, *ids])
+        others = [each for key, each in values.items() if key not in {"params", "ids"}]
+        if not all(isinstance(each, ast.Constant) for each in others):
+            raise RuleError("computes the arguments of pytest.fixture")
+
+    def _assignment(self, code: Code, node: ast.Assign | ast.AnnAssign) -> None:
+        """Check an assignment to names, or a plain assignment."""
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if isinstance(node, ast.AnnAssign):
+            self._annotation(code.part(node.annotation))
+        patched = isinstance(targets[0], ast.Attribute) and len(targets) == 1
+        if all(isinstance(target, ast.Name) for target in targets) or (
+            patched and self.commit.dotted(code.part(targets[0])) == PATCHED
+        ):
+            self._store([code.part(node.value)] if node.value is not None else [])
+        else:
+            self.commit.check_plain([code])
+        for name in (name for target in targets for name in _names(target)):
+            self._bound(code, name)
+
+    def _condition(self, code: Code) -> None:
+        """Check the condition of an if statement."""
+        test = code.node
+        if isinstance(test, ast.Compare) and len(test.ops) == 1:
+            left, right = code.part(test.left), code.part(test.comparators[0])
+            if isinstance(test.ops[0], (ast.Is, ast.IsNot)):
+                # Comparing identity runs no code.
+                self._store([left, right])
+                return
+            if isinstance(test.ops[0], (ast.In, ast.NotIn)):
+                if self.commit.dotted(right) == "sys.path":
+                    code = left
+        self.commit.check_plain([code])
+
+    def _expression(self, code: Code, added: tuple[str, list[ast.expr]] | None) -> None:
+        """Check a call that adds to a list or to sys.path, or a plain expression."""
+        problem = self.commit.problem(code)
+        if not problem:
+            return
+        node = code.node
+        if isinstance(node, ast.Call) and not node.keywords:
+            name = self.commit.dotted(code.part(node.func))
+            *others, last = map(code.part, node.args or [node])
+            if name in {f"sys.path.{e}" for e in ("append", "insert", "remove")}:
+                places = self.commit.directories(last)
+                if all(each and self.commit.is_directory(each) for each in places):
+                    self.commit.check_plain(others)
+                    return
+            if name == "sys.path.pop":
+                self.commit.check_plain(code.part(each) for each in node.args)
+                return
+        if added is not None:
+            name, values = added
+            sites = [s for owner in code.scope.owners(name) for s in owner.sites[name]]
+            lists = [
+                isinstance(each.node, (ast.List, ast.ListComp))
+                for each in sites
+                if each.kind == "value"
+            ]
+            if lists and all(lists) and {s.kind for s in sites} <= {"value", "added"}:
+                self._store(map(code.part, values))
+                return
+        raise RuleError(problem)
+
+
+class Hook:
+    """Check a hook of a conftest.py file.
+
+    A hook may register marks, or read the collected tests without changing
+    them. Only a run with FROST_STARTUP_SWEEP=1 may call other code from it.
+    """
+
+    def __init__(self, commit: Commit, path: str, name: str) -> None:
+        """Find the function that is the hook."""
+        source = commit.source(path)
+        site, *others = source.scope.sites[name]
+        node = site.node
+        if others or not isinstance(node, ast.FunctionDef):
+            raise RuleError(f"{path} has another kind of {name}")
+        self.commit = commit
+        self.node = node
+        self.outer = Code(path, source.scope, node)
+        self.code = Code(path, source.scopes[node], node)
+        # What each local name holds: tests, test, callspec, list, data or
+        # function.
+        self.kinds: dict[str, str] = {}
+
+    def _refuse(self, node: ast.AST) -> NoReturn:
+        """Refuse the hook."""
+        line = getattr(node, "lineno", self.node.lineno)
+        text = ast.unparse(node).partition("\n")[0]
+        raise RuleError(f"{self.code.path} line {line}: a hook may not use: {text}")
+
+    def check(self) -> None:
+        """Refuse a hook that is not one of the two known forms."""
+        for decorator in self.node.decorator_list:
+            name = self.commit.dotted(self.outer.part(_function(decorator)))
+            values = _keywords(decorator)
+            if (
+                name != "pytest.hookimpl"
+                or getattr(decorator, "args", None)
+                or not {*values} <= {"tryfirst", "trylast"}
+                or not all(isinstance(each, ast.Constant) for each in values.values())
+            ):
+                self._refuse(decorator)
+        parameters = [each.arg for each in _arguments(self.node.args)]
+        body = _body(self.node)
+        if self.node.name == "pytest_configure" and parameters == ["config"]:
+            for each in body:
+                self._registration(each)
+        elif self.node.name == "pytest_collection_modifyitems" and parameters == [
+            "items"
+        ] == [each.arg for each in self.node.args.args]:
+            self.kinds["items"] = "tests"
+            self._block(body, bool(body) and self._is_gate(body[0]))
+        else:
+            self._refuse(self.node)
+
+    def _registration(self, node: ast.stmt) -> None:
+        """Check a statement that registers a mark."""
+        call = node.value if isinstance(node, ast.Expr) else None
+        if (
+            not isinstance(call, ast.Call)
+            or _dotted(call.func) != "config.addinivalue_line"
+            or call.keywords
+            or not all(isinstance(each, ast.Constant) for each in call.args)
+            or [ast.unparse(each) for each in call.args[:-1]] != ["'markers'"]
+        ):
+            self._refuse(node)
+
+    def _is_gate(self, node: ast.stmt) -> bool:
+        """Return whether a statement ends the hook in an ordinary run."""
+        return (
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and self._is_environment(node.test.left, "FROST_STARTUP_SWEEP")
+            and ast.unparse(node).splitlines()[1:] == ["    return"]
+            and [type(each) for each in node.test.ops] == [ast.NotEq]
+            and [ast.unparse(each) for each in node.test.comparators] == ["'1'"]
+        )
+
+    def _is_environment(self, node: ast.expr, name: str = "") -> bool:
+        """Return whether code reads an environment variable."""
+        return (
+            isinstance(node, ast.Call)
+            and self.commit.dotted(self.code.part(node.func)) == "os.environ.get"
+            and len(node.args) == 1
+            and not node.keywords
+            and isinstance(node.args[0], ast.Constant)
+            and name in {"", node.args[0].value}
+        )
+
+    def _block(self, statements: list[ast.stmt], sweep: bool) -> None:
+        """Check statements. In a sweep they may import and call other code."""
+        for node in statements:
+            if isinstance(node, (ast.Pass, ast.Continue, ast.Break)):
+                continue
+            if isinstance(node, ast.Return) and node.value is None:
+                continue
+            if isinstance(node, ast.If):
+                self._read(node.test)
+                self._block([*node.body, *node.orelse], sweep)
+            elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+                kinds = {"tests": "test", "list": "data", "data": "data"}
+                kind = kinds.get(self._read(node.iter), "")
+                self._name(node, node.target.id, kind)
+                self._block([*node.body, *node.orelse], sweep)
+            elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                kind = self._read(node.value)
+                if len(node.targets) > 1 or kind in {"tests", "test"}:
+                    self._refuse(node)
+                self._name(node, node.targets[0].id, kind)
+            elif isinstance(node, ast.ImportFrom) and sweep:
+                for alias in node.names:
+                    self._name(node, alias.asname or alias.name, "function")
+            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                self._call(node.value, sweep)
+            else:
+                self._refuse(node)
+
+    def _name(self, node: ast.AST, name: str, kind: str) -> None:
+        """Give a local name its only kind."""
+        if not kind or name == "items" or self.kinds.setdefault(name, kind) != kind:
+            self._refuse(node)
+
+    def _call(self, node: ast.Call, sweep: bool) -> None:
+        """Check a statement that adds to a new list or calls imported code."""
+        function = node.func
+        if node.keywords or any(
+            self._read(e) not in {"data", "list"} for e in node.args
+        ):
+            self._refuse(node)
+        if isinstance(function, ast.Attribute) and isinstance(function.value, ast.Name):
+            if (
+                function.attr == "append"
+                and self.kinds.get(function.value.id) == "list"
+            ):
+                return
+        elif isinstance(function, ast.Name) and sweep:
+            if self.kinds.get(function.id) == "function":
+                return
+        self._refuse(node)
+
+    def _read(self, node: ast.expr) -> str:
+        """Return what an expression gives, if it only reads the tests."""
+        if isinstance(node, ast.Constant) or self._is_environment(node):
+            return "data"
+        if isinstance(node, ast.List) and not node.elts:
+            return "list"
+        if isinstance(node, ast.Name) and node.id in self.kinds:
+            return self.kinds[node.id]
+        if isinstance(node, (ast.BoolOp, ast.UnaryOp, ast.Compare)):
+            for part in ast.iter_child_nodes(node):
+                if isinstance(part, (ast.USub, ast.UAdd, ast.Invert)):
+                    self._refuse(node)
+                if isinstance(part, ast.expr) and self._read(part) in {"tests", "test"}:
+                    self._refuse(node)
+            return "data"
+        if isinstance(node, ast.IfExp):
+            self._read(node.test)
+            if {self._read(node.body), self._read(node.orelse)} == {"data"}:
+                return "data"
+        if isinstance(node, ast.Attribute) and node.attr in {"name", "nodeid"}:
+            if self._read(node.value) == "test":
+                return "data"
+        if isinstance(node, ast.Call) and not node.keywords:
+            function = node.func
+            constants = [ast.unparse(each) for each in node.args[1:]]
+            if self.commit.dotted(self.code.part(function)) == "builtins.getattr":
+                if constants == ["'callspec'", "None"]:
+                    if self._read(node.args[0]) == "test":
+                        return "callspec"
+            elif (
+                isinstance(function, ast.Attribute)
+                and function.attr == "get"
+                and isinstance(function.value, ast.Attribute)
+                and function.value.attr == "params"
+                and all(isinstance(each, ast.Constant) for each in node.args)
+                and self._read(function.value.value) == "callspec"
+            ):
+                return "data"
+        self._refuse(node)
+
+
+def _ini_options(text: str) -> Iterator[tuple[str, str, str]]:
+    """Yield the section, name and value of each option of an INI file.
+
+    Only plain lines are read, because programs disagree about the others.
+    """
+    section = name = ""
+    lines: list[str] = []
+    for line in (*text.split("\n"), "[]"):
+        stripped = line.strip()
+        if line[:1] in {" ", "\t"} and stripped and name:
+            lines.append(stripped)
+            continue
+        if not stripped or line[:1] in {"#", ";"}:
+            continue
+        if name:
+            yield section, name, "\n".join(lines).strip()
+            name = ""
+        if match := re.fullmatch(r"\[([\w.: -]*)\]", line.rstrip()):
+            section = match[1].strip()
+        elif section and (match := re.fullmatch(r"([\w.-]+)[ \t]*[=:](.*)", line)):
+            name, lines = match[1], [match[2].strip()]
+        else:
+            raise RuleError(f"has the line {line!r}")
+
+
+def _check_options(options: dict[str, object], tree: Tree) -> None:
+    """Refuse pytest options that load code, rename tests or give them fixtures."""
+    for name, value in options.items():
+        if name in {"required_plugins", "usefixtures"} and value in ("", []):
+            continue
+        if name not in PYTEST_OPTIONS:
+            raise RuleError(f"sets {name}")
+        if name == "pythonpath":
+            places = value.split() if isinstance(value, str) else value
+            if not isinstance(places, list) or not all(
+                isinstance(each, str) and tree.is_directory(each) for each in places
+            ):
+                raise RuleError(f"sets pythonpath to {value!r}")
+        if name == "addopts":
+            words = shlex.split(value) if isinstance(value, str) else value
+            if not isinstance(words, list):
+                raise RuleError(f"sets addopts to {value!r}")
+            pair = ["-p", "no:cacheprovider"]
+            while words:
+                if words[:2] == pair:
+                    words = words[2:]
+                elif isinstance(words[0], str) and ADDOPTS.fullmatch(words[0]):
+                    words = words[1:]
+                else:
+                    raise RuleError(f"adds the option {words[0]!r}")
+
+
+def check_configuration(tree: Tree, path: str) -> None:
+    """Check every pytest configuration file above a test, used or not."""
+    for name in (*PYTEST_CONFIG_FILES, "setup.py"):
+        for file in tree.above(name, path):
+            try:
+                if file not in tree.contents:
+                    raise RuleError("is not a regular file")
+                text = tree.contents[file].decode()
+                # Some programs end a line at a form feed, for example.
+                if not re.sub(r"[\t\n]", "", text).isprintable():
+                    raise RuleError("has a character that does not print")
+                data = tomllib.loads(text) if name.endswith(".toml") else {}
+                if "pytest11" in f"{text} {data}":
+                    raise RuleError("names the entry point pytest11")
+                if name.endswith(".toml"):
+                    tool = data.get("tool", {}).get("pytest", {})
+                    options = {k: v for k, v in tool.items() if k != "ini_options"}
+                    for each in (data.get("pytest", {}), tool.get("ini_options", {})):
+                        _check_options(each, tree)
+                    _check_options(options, tree)
+                elif not name.endswith(".py"):
+                    for section, option, value in _ini_options(text):
+                        if section in {"pytest", "tool:pytest"}:
+                            _check_options({option: value}, tree)
+            except (RuleError, AttributeError, ValueError) as error:
+                raise RuleError(f"{file} {error}") from error
+
+
+@functools.lru_cache(maxsize=2)
+def snapshot(root: Path, tree: str) -> Commit:
+    """Return the files of a Git tree. Two are in use: before and after a change."""
+    return Commit(root, tree)
+
+
+def host_test_problem(root: Path, path: str, commit: str) -> str:
+    """Explain why not only the host test job can run a test file of a commit.
+
+    Return an empty string if only that job can.
+    """
+    if path not in HOST_TESTS:
+        return f"{path} is not a listed host test"
+    tree = git(root, "rev-parse", "--verify", f"{commit}^{{tree}}").strip()
+    return _tree_problem(root, path, tree)
+
+
+@functools.lru_cache(maxsize=4096)
+def _tree_problem(root: Path, path: str, tree: str) -> str:
+    """Answer for host_test_problem. A tree never changes."""
+    if not git(root, "ls-tree", tree, "--", path):
+        return ""
+    excluded = ("*.md", path, "tests/ci_landing_guard.py")
+    others = (":(top)", *(f":(top,exclude){name}" for name in excluded))
+    # Another file that names it can import it or select it for another job.
+    search = ("grep", "-lwF", "-e", Path(path).stem, tree, "--", *others)
+    if users := git(root, *search, allowed=(0, 1)):
+        user = users.splitlines()[0].partition(":")[2]
+        return f"{user} names {Path(path).stem}"
+    return snapshot(root, tree).host_problem(path)
 
 
 def host_test(root: Path, path: str, commit: str) -> bool:
     """Return whether only the host test job can run a test file of a commit."""
-    if path not in HOST_TESTS:
-        return False
-    if not git(root, "ls-tree", commit, "--", path):
-        return True
-    excluded = ("*.md", path, "tests/ci_landing_guard.py")
-    others = (":(top)", *(f":(top,exclude){name}" for name in excluded))
-    # Another file that names it can import it or select it for another job.
-    search = ("grep", "-lwF", "-e", Path(path).stem, commit, "--", *others)
-    if git(root, *search, allowed=(0, 1)):
-        return False
-    source = git(root, "show", f"{commit}:{path}")
-    if not host_code(source):
-        return False
-    return _CommitModules(root, commit).host_imports_clean(path, ast.parse(source))
+    return not host_test_problem(root, path, commit)
 
 
 def documentation(path: str) -> bool:
@@ -3718,11 +3385,17 @@ def changes(root: Path, base: str, commit: str) -> dict[str, set[str]]:
     }
 
 
-def protected_changes(root: Path, base: str, commit: str) -> set[str]:
-    """Return the files that a marked push may not change in this way."""
+def protected_changes(
+    root: Path, base: str, commit: str, paths: Container[str] | None = None
+) -> set[str]:
+    """Return the files that a marked push may not change in this way.
+
+    Only the given paths count, if there are any.
+    """
     return {
         path
         for path, modes in changes(root, base, commit).items()
+        if paths is None or path in paths
         if not modes <= PLAIN_MODES
         or not (
             documentation(path)
@@ -3742,15 +3415,25 @@ def protected_history(root: Path, base: str, head: str) -> list[tuple[str, str]]
     listing = git(root, "rev-list", "--reverse", "--parents", f"{base}..{head}")
     for line in listing.splitlines():
         commit, *parents = line.split()
-        differences = [
-            protected_changes(root, parent, commit)
-            for parent in parents or [EMPTY_TREE]
-        ]
-        protected = set.intersection(*differences)
+        parents = parents or [EMPTY_TREE]
+        changed = [changes(root, parent, commit).keys() for parent in parents]
+        common = set(changed[0]).intersection(*changed[1:])
+        protected = set.intersection(
+            *(protected_changes(root, parent, commit, common) for parent in parents)
+        )
         if commit in landings:
-            protected |= differences[0]
+            protected |= protected_changes(root, parents[0], commit)
         found += [(commit, path) for path in sorted(protected)]
     return found
+
+
+def explained(root: Path, commit: str, path: str) -> str:
+    """Name a protected change, with the rule that a listed test file breaks."""
+    if path in HOST_TESTS:
+        for name in git(root, "rev-list", "-2", "--first-parent", commit).split():
+            if problem := host_test_problem(root, path, name):
+                return f"{commit[:10]} {path}: {problem}"
+    return f"{commit[:10]} {path}"
 
 
 def main(argv: Iterable[str] | None = None) -> int:
@@ -3763,6 +3446,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     try:
         base = last_checked(arguments.root, arguments.before, arguments.head)
         protected = protected_history(arguments.root, base, arguments.head)
+        lines = [explained(arguments.root, *each) for each in protected]
     except GuardError as error:
         print(f"::error::The {MARKER} push cannot be checked: {error}")
         return 1
@@ -3771,7 +3455,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             f"::error::This push is marked {MARKER} but {len(protected)} protected "
             f"changes landed since {base[:10]}. Push again without the marker."
         )
-        print("\n".join(f"{commit[:10]} {path}" for commit, path in protected))
+        print("\n".join(lines))
         return 1
     print(f"No protected file changed since {base[:10]}")
     return 0

@@ -227,8 +227,27 @@ def test_protected_file_fails_the_push(
     """The run fails and names the commit and the file."""
     commit = main.commit(MARKED, {path: "value = 1\n", **TEXT})
     assert main.check() == 1
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0].startswith("::error::") and lines[1:] == [f"{commit[:10]} {path}"]
+    error, line = capsys.readouterr().out.splitlines()
+    assert error.startswith("::error::")
+    # A listed test file also gets the reason.
+    assert line.partition(": ")[0] == f"{commit[:10]} {path}"
+    assert (": " in line) is (path in guard.HOST_TESTS)
+
+
+def test_failure_names_the_line_that_breaks_a_rule(
+    main: Main, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The reason can be in another file, and in the version before the change."""
+    main.commit("Add a helper", {"tests/values.py": "import os\nA = [os.getcwd()]\n"})
+    main.push()
+    host = "tests/test_host.py"
+    broken = main.commit(MARKED, {host: f"from values import A\n{TEST}"})
+    fixed = main.commit(MARKED, {host: TEST})
+    assert main.check() == 1
+    rule = "tests/values.py line 2: uses os.getcwd, which is not plain"
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        f"{commit[:10]} {host}: {rule}" for commit in (broken, fixed)
+    ]
 
 
 def test_removed_and_renamed_files_are_changes(main: Main) -> None:
@@ -464,7 +483,7 @@ def test_test_of_another_job_cannot_be_imported(main: Main) -> None:
             False,
         ),
         (
-            "from tests.reexport import built_fixture\n"
+            "from tests.built import built_fixture\n"
             "def test_local():\n    assert True\n",
             False,
         ),
@@ -655,20 +674,22 @@ def test_imported_parametrization_and_fixture_marks(
                 "def specimen(request):\n    return request.param\n"
                 "@pytest.fixture(autouse=True, params=CASES)\n"
                 "def auto_specimen(request):\n    return request.param\n"
-                "def make_fix():\n"
-                "    return pytest.fixture(params=CASES)(lambda request: request.param)\n"
                 "def make_auto():\n"
                 "    @pytest.fixture(autouse=True, params=CASES)\n"
                 "    def generated(request):\n        return request.param\n"
                 "    return generated\n"
-                "built_fixture = make_fix()\n"
                 "foreign_mark = pytest.mark.synthesis\n"
+            ),
+            "tests/built.py": (
+                "import pytest\nfrom tests.foreign_cases import CASES\n"
+                "def make_fix():\n"
+                "    return pytest.fixture(params=CASES)(lambda request: request.param)\n"
+                "built_fixture = make_fix()\n"
             ),
             "tests/reexport.py": (
                 "from tests.foreign_cases import (\n"
                 "    CASES as CASES,\n"
                 "    auto_specimen as auto_specimen,\n"
-                "    built_fixture as built_fixture,\n"
                 "    specimen as specimen,\n"
                 ")\n"
             ),
@@ -758,6 +779,35 @@ def test_conftest_autouse_exports_are_refused(main: Main, conftest_source: str) 
     assert main.check() == 1
 
 
+HOST = "tests/test_host.py"
+# Files that the test can import. populate.py adds a marked parameter to a list.
+HELPERS: Files = {
+    "pytest.ini": "[pytest]\nmarkers =\n    synthesis: synthesis selection\n",
+    "tests/__init__.py": "",
+    "tests/plain_values.py": "CASES = [1, 2]\n",
+    "tests/marked_values.py": (
+        "import pytest\nCASES = [pytest.param(1, marks=pytest.mark.synthesis)]\n"
+    ),
+    "tests/marked_fixture.py": (
+        "import pytest\n"
+        "@pytest.fixture(name='named', "
+        "params=[pytest.param(1, marks=pytest.mark.synthesis)])\n"
+        "def named_fixture(request):\n    return request.param\n"
+    ),
+    "tests/populate.py": (
+        "import pytest\ndef add_cases(cases):\n"
+        "    cases.append(pytest.param(3, marks=pytest.mark.synthesis))\n"
+        "    return len(cases)\n"
+    ),
+}
+
+
+def with_helpers(files: Files) -> Files:
+    """Add the helpers that a case does not bring itself. None leaves one out."""
+    chosen = {**HELPERS, **files}
+    return {path: text for path, text in chosen.items() if text is not None}
+
+
 def _collect_markers(root: Path, relpath: str, marker: str) -> list[str]:
     """Run pytest --collect-only in an isolated disposable repository."""
     env = {
@@ -801,7 +851,7 @@ def _collect_markers(root: Path, relpath: str, marker: str) -> list[str]:
 @pytest.mark.parametrize(
     "case_id,extra,source,baseline,expected_allow,expect_synthesis",
     [
-        # B6.1 — Fixture availability and registered names.
+        # The fixtures that a test gets, and their names.
         (
             "conditional_local_fixture",
             {
@@ -879,7 +929,7 @@ def _collect_markers(root: Path, relpath: str, marker: str) -> list[str]:
             False,
             True,
         ),
-        # B6.2 — Collection hooks, plugins, and pytest config files.
+        # Hooks, plugins and configuration files.
         (
             "host_generate_tests",
             {},
@@ -962,7 +1012,7 @@ def _collect_markers(root: Path, relpath: str, marker: str) -> list[str]:
         (
             "pyproject_addopts_plugin",
             {
-                "pytest.ini": "",
+                "pytest.ini": None,
                 "pyproject.toml": (
                     "[tool.pytest.ini_options]\n"
                     "markers = ['synthesis: synthesis selection']\n"
@@ -995,7 +1045,7 @@ def _collect_markers(root: Path, relpath: str, marker: str) -> list[str]:
             False,
             True,
         ),
-        # B6.3 — Class scope lookup and shadowed builtins.
+        # Names in classes, and names of builtins.
         (
             "class_alias_shadowed_global",
             {},
@@ -1065,7 +1115,7 @@ def _collect_markers(root: Path, relpath: str, marker: str) -> list[str]:
             False,
             True,
         ),
-        # B6.4 — Mutations of imported data in host module and its classes.
+        # Imported data that the test file changes.
         (
             "host_direct_list_extension",
             {},
@@ -1122,7 +1172,7 @@ def _collect_markers(root: Path, relpath: str, marker: str) -> list[str]:
             True,
             False,
         ),
-        # B6.5 — Complete import-time module effect & package __init__.py closure.
+        # Imported data that other files change while they load.
         (
             "helper_annotated_result",
             {
@@ -1217,7 +1267,7 @@ def _collect_markers(root: Path, relpath: str, marker: str) -> list[str]:
             False,
             True,
         ),
-        # Positive controls for aliased pytest imports in conftest & pure append.
+        # A conftest.py can import pytest under any name.
         (
             "pure_alias_conftest",
             {
@@ -1259,9 +1309,8 @@ def _collect_markers(root: Path, relpath: str, marker: str) -> list[str]:
             False,
             True,
         ),
-        # Extra adversarial closure cases (sibling mutation, lazy helper import,
-        # decorator side effect, conftest import/class mutation, host mutating
-        # conftest params list, metaclass/__init_subclass__).
+        # Changes by a file that the test imports for something else, by a function
+        # that imports, by a decorator, and by the class body of a conftest.py.
         (
             "sibling_module_mutates_plain_list",
             {
@@ -1378,45 +1427,1969 @@ def _collect_markers(root: Path, relpath: str, marker: str) -> list[str]:
 def test_closed_world_host_guard_and_collection(
     main: Main,
     case_id: str,
-    extra: dict[str, str],
+    extra: Files,
     source: str,
     baseline: str,
     expected_allow: bool,
     expect_synthesis: bool,
 ) -> None:
-    """Fixture names, hooks, configs, scopes, and closures match real pytest collection."""
-    common = {
-        "pytest.ini": "[pytest]\nmarkers =\n    synthesis: synthesis selection\n",
-        "tests/__init__.py": "",
-        "tests/plain_values.py": "CASES = [1, 2]\n",
-        "tests/marked_values.py": (
-            "import pytest\nCASES = [pytest.param(1, marks=pytest.mark.synthesis)]\n"
-        ),
-        "tests/marked_fixture.py": (
-            "import pytest\n"
-            "@pytest.fixture(name='named', "
-            "params=[pytest.param(1, marks=pytest.mark.synthesis)])\n"
-            "def named_fixture(request):\n    return request.param\n"
-        ),
-        "tests/populate.py": (
-            "import pytest\ndef add_cases(cases):\n"
-            "    cases.append(pytest.param(3, marks=pytest.mark.synthesis))\n"
-            "    return len(cases)\n"
-        ),
-        "tests/test_host.py": baseline,
-    }
-    files: Files = {**common, **extra}
-    # If pyproject.toml is provided with empty pytest.ini, remove pytest.ini so
-    # pytest reads pyproject.toml cleanly.
-    if files.get("pytest.ini") == "":
-        files.pop("pytest.ini")
-    main.commit(f"Setup {case_id}", files)
+    """The guard refuses every test that pytest gives a mark."""
+    main.commit(f"Set up {case_id}", with_helpers({**extra, HOST: baseline}))
     main.push()
-    main.commit(MARKED, {"tests/test_host.py": source})
-    marked_nodes = _collect_markers(main.root, "tests/test_host.py", "synthesis")
+    main.commit(MARKED, {HOST: source})
+    marked_nodes = _collect_markers(main.root, HOST, "synthesis")
     assert bool(marked_nodes) is expect_synthesis, (case_id, marked_nodes)
-    assert guard.host_test(main.root, "tests/test_host.py", "HEAD") is expected_allow
+    assert guard.host_test(main.root, HOST, "HEAD") is expected_allow
     assert main.check() == (0 if expected_allow else 1)
+
+
+MARKED_PARAMETER = "pytest.param(3, marks=pytest.mark.synthesis)"
+# A conftest.py that gives every test which uses the fixture a synthesis mark.
+NAMED = (
+    f"import pytest\n@pytest.fixture(params=[{MARKED_PARAMETER}])\n"
+    "def named(request): return 3\n"
+)
+FIXTURE: Files = {"tests/conftest.py": NAMED}
+# Here the fixture named requests the one with the marked parameter.
+CHAIN = NAMED.replace("named", "deep") + "@pytest.fixture\ndef named(deep): return 3\n"
+ADD = "from .plain_values import CASES\nfrom .populate import add_cases\n"
+SIBLING = "from .plain_values import CASES\nfrom . import sibling"
+INI = "[pytest]\nmarkers = synthesis: synthesis selection\n"
+TOML = '[pytest]\nmarkers = ["synthesis: a"]\nusefixtures = ["named"]\n'
+LOADER = """\
+import importlib.util
+import sys
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]
+def load(name, relative_path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / relative_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    original = sys.path.copy()
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = original
+    return module
+"""
+
+# Plain code that can change what pytest collects from a class or a function.
+GENERATE = """\
+class Names:
+    definition = parent = None
+    def add_marker(self, name): return name
+class Generating:
+    def pytest_generate_tests(self, metafunc):
+        metafunc.definition.parent.add_marker("synthesis")
+class Asking:
+    def test_other(self, named): pass
+def generate(self, metafunc):
+    metafunc.definition.parent.add_marker("synthesis")
+def change(target):
+    target.pytest_generate_tests = generate
+    return target
+def want(named): return named
+def want_in_class(self, named): return named
+"""
+
+
+# A function that adds generate to the class which gets an object with it, and a
+# test class that gets such an object.
+MADE = """\
+import enum
+def place(self, owner, name): owner.pytest_generate_tests = generate
+NAMES = {"__set_name__": place, "a": 1}
+def first(kind): return next(iter(kind))
+"""
+KEEPS = (
+    "from . import sibling\nclass TestGroup:\n    kind = sibling.make()\n"
+    "    def test_local(self): pass\n"
+)
+# Python makes code from the name of a field: here for a method __hash__.
+FIELD = """\
+import dataclasses
+VALUE = dataclasses.field()
+@dataclasses.dataclass
+class Base: x: int = VALUE
+"""
+CODE = "x,))\n add_cases(CASES) #"
+HASHED = """\
+@dataclasses.dataclass(init=False, repr=False, eq=False, unsafe_hash=True)
+class Hashed(Base): pass
+"""
+
+
+def uses(values: str, *lines: str) -> str:
+    """Return a test file with these parameters, below some other lines."""
+    test = f"@pytest.mark.parametrize('v', {values})\ndef test_local(v): pass\n"
+    return "\n".join(("import pytest", *lines, test))
+
+
+def sibling(text: str, **others: str) -> Files:
+    """Return a file that the test imports beside its plain data."""
+    files: Files = {f"tests/{name}.py": code for name, code in others.items()}
+    return {**files, "tests/sibling.py": text}
+
+
+# A name, the files besides the helpers, the test file and what must happen:
+# pytest finds a mark and the guard refuses the file, the guard refuses it, or
+# the guard allows it and pytest finds no mark.
+REAL_COLLECTION: list[tuple[str, Files, str, str]] = [
+    # A fixture of the test file or class hides one of a conftest.py only if it
+    # is always there, and only from the tests. A fixture that requests its own
+    # name, also through others, gets the one of the conftest.py.
+    (
+        "override_requests_the_parent",
+        FIXTURE,
+        "import pytest\n@pytest.fixture\ndef named(named): return named\n"
+        "def test_local(named): pass\n",
+        "marked",
+    ),
+    (
+        "class_override_requests_the_parent",
+        FIXTURE,
+        "import pytest\nclass TestGroup:\n    @pytest.fixture\n"
+        "    def named(self, named): return named\n"
+        "    def test_local(self, named): pass\n",
+        "marked",
+    ),
+    (
+        "override_requests_a_plain_parent",
+        {"tests/conftest.py": NAMED.replace(MARKED_PARAMETER, "3")},
+        "import pytest\n@pytest.fixture\ndef named(named): return named\n"
+        "def test_local(named): pass\n",
+        "allowed",
+    ),
+    (
+        "override_requests_the_parent_through_another_fixture",
+        {"tests/conftest.py": CHAIN},
+        "import pytest\n@pytest.fixture\ndef other(named): return named\n"
+        "@pytest.fixture\ndef named(other): return other\n"
+        "def test_local(named): pass\n",
+        "marked",
+    ),
+    (
+        "class_override_requests_the_parent_through_the_module",
+        {"tests/conftest.py": CHAIN},
+        "import pytest\n@pytest.fixture\ndef other(named): return named\n"
+        "class TestGroup:\n    @pytest.fixture\n"
+        "    def named(self, other): return other\n"
+        "    def test_local(self, named): pass\n",
+        "marked",
+    ),
+    (
+        "override_requests_the_parent_through_the_conftest",
+        {
+            "tests/conftest.py": CHAIN
+            + "@pytest.fixture\ndef middle(other): return other\n"
+        },
+        "import pytest\n@pytest.fixture\ndef other(named): return named\n"
+        "@pytest.fixture\ndef named(middle): return middle\n"
+        "def test_local(named): pass\n",
+        "marked",
+    ),
+    (
+        "override_that_a_test_requests",
+        {"tests/conftest.py": CHAIN},
+        "import pytest\n@pytest.fixture\ndef other(): return 1\n"
+        "@pytest.fixture\ndef named(other): return other\n"
+        "def test_local(named): pass\n",
+        "allowed",
+    ),
+    (
+        "override_of_a_plain_fixture_that_a_fixture_requests",
+        {"tests/conftest.py": CHAIN.replace(MARKED_PARAMETER, "3")},
+        "import pytest\n@pytest.fixture\ndef named(): return 1\n"
+        "@pytest.fixture\ndef other(named): return named\n"
+        "def test_local(other): pass\n",
+        "allowed",
+    ),
+    (
+        "fixture_replaced_by_a_function",
+        FIXTURE,
+        "import pytest\n@pytest.fixture\ndef named(): return 1\n"
+        "def named(): return 1\ndef test_local(named): pass\n",
+        "marked",
+    ),
+    (
+        "fixture_replaced_in_a_class",
+        FIXTURE,
+        "import pytest\nclass TestGroup:\n    @pytest.fixture\n"
+        "    def named(self): return 1\n    named = None\n"
+        "    def test_local(self, named): pass\n",
+        "marked",
+    ),
+    (
+        "fixture_deleted",
+        FIXTURE,
+        "import pytest\nother = 1\n@pytest.fixture\ndef named(): return 1\n"
+        "del (other, named)\ndef test_local(named): pass\n",
+        "marked",
+    ),
+    (
+        "inherited_test_with_a_fixture_of_its_class",
+        FIXTURE,
+        "import pytest\nclass Base:\n    def test_local(self): pass\n"
+        "@pytest.mark.usefixtures('named')\nclass TestGroup(Base): pass\n",
+        "marked",
+    ),
+    (
+        "conftest_fixture_requests_an_imported_one",
+        {
+            "tests/conftest.py": "import pytest\n"
+            "from .marked_fixture import named_fixture\n"
+            "@pytest.fixture\ndef other(named): return named\n"
+        },
+        "def test_local(other): pass\n",
+        "marked",
+    ),
+    (
+        "conftest_fixture_under_another_name",
+        {"tests/conftest.py": "from .marked_fixture import named_fixture as pytest\n"},
+        "def test_local(named): pass\n",
+        "marked",
+    ),
+    # Hooks and configuration files.
+    (
+        "hook_adds_the_tests_again",
+        {
+            "tests/conftest.py": "def pytest_collection_modifyitems(items):\n"
+            "    items += items\n"
+        },
+        TEST,
+        "refused",
+    ),
+    (
+        "hook_changes_marks_through_a_name",
+        {
+            "tests/conftest.py": "import pytest\n"
+            "def pytest_collection_modifyitems(items):\n    for item in items:\n"
+            "        marks = item.own_markers\n"
+            "        marks.append(pytest.mark.synthesis.mark)\n"
+        },
+        TEST,
+        "marked",
+    ),
+    (
+        "hook_that_only_reads",
+        {
+            "tests/conftest.py": "def pytest_collection_modifyitems(items):\n"
+            "    for item in items:\n"
+            "        call = getattr(item, 'callspec', None)\n"
+            "        if call is not None:\n            name = call.params.get('v')\n"
+        },
+        TEST,
+        "allowed",
+    ),
+    ("pytest_toml", {**FIXTURE, "pytest.toml": TOML}, TEST, "marked"),
+    ("hidden_pytest_toml", {**FIXTURE, ".pytest.toml": TOML}, TEST, "marked"),
+    (
+        "native_table_of_pyproject",
+        {
+            **FIXTURE,
+            "pytest.ini": None,
+            "pyproject.toml": TOML.replace("[", "[tool.", 1),
+        },
+        TEST,
+        "marked",
+    ),
+    (
+        "option_without_a_space",
+        {**FIXTURE, "pytest.ini": INI + "addopts = -ousefixtures=named\n"},
+        TEST,
+        "refused",
+    ),
+    (
+        "configuration_file_without_a_space",
+        {**FIXTURE, "pytest.ini": INI + "addopts = -cother.ini\n"},
+        TEST,
+        "refused",
+    ),
+    (
+        "configuration_next_to_the_test",
+        {**FIXTURE, "tests/pytest.ini": INI + "usefixtures = named\n"},
+        TEST,
+        "marked",
+    ),
+    (
+        "configuration_that_pytest_passes_over",
+        {**FIXTURE, "setup.cfg": "[tool:pytest]\nusefixtures = named\n"},
+        TEST,
+        "refused",
+    ),
+    (
+        "listed_options",
+        {
+            "pytest.ini": INI + "addopts = -ra --tb=short -p no:cacheprovider\n",
+            "setup.cfg": "[flake8]\nusefixtures = named\n",
+        },
+        TEST,
+        "allowed",
+    ),
+    # A comprehension, a function and a class look names up in different places.
+    (
+        "comprehension_does_not_see_its_class",
+        {},
+        "import pytest\nfrom .marked_values import CASES\nclass TestGroup:\n"
+        "    CASES = [1]\n    VALUES = [v for i in [0] for v in CASES]\n"
+        "    @pytest.mark.parametrize('v', VALUES)\n"
+        "    def test_local(self, v): pass\n",
+        "marked",
+    ),
+    (
+        "comprehension_does_not_see_its_class_plain",
+        {},
+        "import pytest\nfrom .plain_values import CASES\nclass TestGroup:\n"
+        "    CASES = [1]\n    VALUES = [v for i in [0] for v in CASES]\n"
+        "    @pytest.mark.parametrize('v', VALUES)\n"
+        "    def test_local(self, v): pass\n",
+        "allowed",
+    ),
+    (
+        "comprehension_reuses_a_name",
+        {},
+        uses("[CASES for CASES in CASES]", "from .marked_values import CASES"),
+        "marked",
+    ),
+    (
+        "comprehension_reuses_a_plain_name",
+        {},
+        uses("[CASES for CASES in CASES]", "from .plain_values import CASES"),
+        "allowed",
+    ),
+    (
+        "generator_reuses_a_name",
+        {},
+        uses("(CASES for CASES in CASES)", "from .marked_values import CASES"),
+        "marked",
+    ),
+    (
+        "lambda_reuses_a_name",
+        {},
+        uses("(lambda CASES=CASES: CASES)()", "from .marked_values import CASES"),
+        "marked",
+    ),
+    (
+        "lambda_reuses_a_plain_name",
+        {},
+        uses("(lambda CASES=CASES: CASES)()", "from .plain_values import CASES"),
+        "allowed",
+    ),
+    (
+        "function_reuses_a_name",
+        {},
+        uses(
+            "values()",
+            "from .marked_values import CASES",
+            "def values(data=CASES):\n    CASES = data\n    return CASES",
+        ),
+        "marked",
+    ),
+    (
+        "name_inside_an_expression",
+        {},
+        uses(
+            "CASES",
+            "from .plain_values import CASES",
+            "from .marked_values import CASES as ADDED",
+            "(alias := CASES).extend(ADDED)",
+        ),
+        "marked",
+    ),
+    (
+        "plain_name_inside_an_expression",
+        {},
+        uses("CASES", "from .plain_values import CASES", "(a := CASES).append(3)"),
+        "allowed",
+    ),
+    # Every way to bind the name that gives a file its marks.
+    (
+        "pytestmark_from_match",
+        {"tests/marks.py": "import pytest\nMARK = pytest.mark.synthesis\n"},
+        "from .marks import MARK\nmatch MARK:\n    case pytestmark: pass\n" + TEST,
+        "marked",
+    ),
+    (
+        "pytestmark_from_a_loop",
+        {"tests/marks.py": "import pytest\nMARK = pytest.mark.synthesis\n"},
+        "from .marks import MARK\nfor pytestmark in [MARK]: pass\n" + TEST,
+        "marked",
+    ),
+    # Code that runs when a function or a class is defined.
+    (
+        "decorator_without_a_call",
+        {
+            "tests/decorators.py": ADD
+            + "def decorate(function):\n    add_cases(CASES)\n    return function\n"
+        },
+        uses(
+            "CASES",
+            "from .plain_values import CASES",
+            "from .decorators import decorate",
+            "@decorate\ndef helper(): pass",
+        ),
+        "marked",
+    ),
+    (
+        "cache_that_calls_a_function",
+        {},
+        uses(
+            "CASES",
+            "import functools",
+            ADD,
+            "@functools.lru_cache(lambda _: add_cases(CASES))\ndef helper(): pass",
+        ),
+        "marked",
+    ),
+    (
+        "default_that_calls",
+        {},
+        uses("CASES", ADD, "def helper(v=add_cases(CASES)): pass"),
+        "marked",
+    ),
+    (
+        "annotation_that_calls",
+        {},
+        uses(
+            "CASES",
+            ADD,
+            "def helper(v: add_cases(CASES)): pass",
+            "read = helper.__annotations__",
+        ),
+        "marked",
+    ),
+    # Python 3.14 runs an annotation only if something reads it.
+    (
+        "annotation_that_nothing_reads",
+        {},
+        uses("CASES", ADD, "def helper() -> add_cases(CASES): pass"),
+        "refused",
+    ),
+    (
+        "field_annotation_that_calls",
+        sibling(
+            f"import dataclasses\n{ADD}@dataclasses.dataclass\n"
+            "class Record:\n    value: add_cases(CASES) = 1\n"
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "descriptor_that_gets_its_name",
+        {},
+        uses(
+            "CASES",
+            ADD,
+            "class Field:\n    def __set_name__(self, owner, name): add_cases(CASES)",
+            "class Record:\n    field = Field()",
+        ),
+        "marked",
+    ),
+    (
+        "class_that_hears_of_its_subclasses",
+        sibling(
+            f"{ADD}class Base:\n    def __init_subclass__(cls): add_cases(CASES)\n"
+            "class Record(Base): pass\n"
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "class_with_an_index",
+        sibling(
+            f"{ADD}class Box:\n    def __class_getitem__(cls, key):\n"
+            "        return add_cases(CASES)\nVALUE = Box[0]\n"
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "class_of_a_class",
+        sibling(
+            f"{ADD}class Meta(type):\n    def __init__(cls, *rest): add_cases(CASES)\n"
+            "class Record(metaclass=Meta): pass\n"
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "enumeration_makes_its_members",
+        sibling(
+            f"import enum\n{ADD}class Kind(enum.Enum):\n    A = 1\n"
+            "    def __init__(self, value): add_cases(CASES)\n"
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    # Calls that do not look like calls of a function.
+    (
+        "constructor_that_imports",
+        {
+            "tests/extended.py": "class Holder:\n    def __init__(self):\n"
+            "        from .marked_values import CASES\n        self.values = CASES\n"
+            "CASES = Holder().values\n"
+        },
+        uses("CASES", "from .extended import CASES"),
+        "marked",
+    ),
+    (
+        "property_that_imports",
+        {
+            "tests/extended.py": "class Holder:\n    @property\n    def values(self):\n"
+            "        from .marked_values import CASES\n        return CASES\n"
+            "CASES = Holder().values\n"
+        },
+        uses("CASES", "from .extended import CASES"),
+        "marked",
+    ),
+    (
+        "iteration_that_imports",
+        {
+            "tests/extended.py": "class Holder:\n    def __iter__(self):\n"
+            "        from .marked_values import CASES\n        return iter(CASES)\n"
+            "CASES = [*Holder()]\n"
+        },
+        uses("CASES", "from .extended import CASES"),
+        "marked",
+    ),
+    (
+        "class_that_holds_plain_data",
+        {
+            "tests/extended.py": "class Holder:\n    def __init__(self):\n"
+            "        self.values = [1, 2]\nCASES = Holder().values\n"
+        },
+        uses("CASES", "from .extended import CASES"),
+        "allowed",
+    ),
+    (
+        "attribute_that_a_module_computes",
+        {
+            "tests/extended.py": "def __getattr__(name):\n"
+            "    from .marked_values import CASES\n    return CASES\n"
+        },
+        uses("VALUES", "from .extended import VALUES"),
+        "marked",
+    ),
+    # A file that the test imports for something else changes the plain list.
+    (
+        "sibling_with_another_name_for_the_list",
+        sibling(
+            "import pytest\nfrom .plain_values import CASES\nalias = CASES\n"
+            f"alias.append({MARKED_PARAMETER})\n"
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "sibling_with_a_default",
+        sibling(f"{ADD}def helper(v=add_cases(CASES)): pass\n"),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "sibling_with_a_decorated_function",
+        sibling(
+            "from .decorators import decorate\n@decorate\ndef helper(): pass\n",
+            decorators=f"{ADD}def decorate(function): add_cases(CASES)\n",
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "sibling_with_a_decorated_class",
+        sibling(
+            "from .decorators import decorate\n@decorate\nclass Container: pass\n",
+            decorators=f"{ADD}def decorate(kind): add_cases(CASES)\n",
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "sibling_package_with_a_default",
+        {
+            "tests/sibling/__init__.py": "from ..plain_values import CASES\n"
+            "from ..populate import add_cases\ndef helper(v=add_cases(CASES)): pass\n"
+        },
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "package_of_the_test",
+        {
+            "tests/__init__.py": "import pytest\nfrom .plain_values import CASES\n"
+            f"alias = CASES\nalias.append({MARKED_PARAMETER})\n"
+        },
+        uses("CASES", "from .plain_values import CASES"),
+        "marked",
+    ),
+    (
+        "conftest_with_a_decorated_function",
+        {
+            "tests/conftest.py": "from .decorators import decorate\n@decorate\n"
+            "def helper(): pass\n",
+            "tests/decorators.py": f"{ADD}def decorate(function): add_cases(CASES)\n",
+        },
+        uses("CASES", "from .plain_values import CASES"),
+        "marked",
+    ),
+    (
+        "other_branch_of_the_main_program",
+        sibling(
+            f"{ADD}if __name__ == '__main__':\n    pass\nelse:\n    add_cases(CASES)\n"
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "main_program_of_a_sibling",
+        sibling(
+            f"{ADD}if __name__ == '__main__':\n    add_cases(CASES)\n"
+            "if '__main__' == __name__:\n    add_cases(CASES)\n"
+        ),
+        uses("CASES", SIBLING),
+        "allowed",
+    ),
+    (
+        "sibling_that_gives_itself_the_name_of_the_main_program",
+        sibling(
+            f"{ADD}__name__ = '__main__'\n"
+            "if __name__ == '__main__':\n    add_cases(CASES)\n"
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    # Python can load another file than the name suggests.
+    (
+        "module_in_place_of_a_package",
+        sibling(
+            "try:\n    import package.part\nexcept ImportError:\n    pass\n",
+            package=f"{ADD.replace('from .', 'from tests.')}add_cases(CASES)\n",
+        )
+        | {"tests/package/part.py": "VALUE = 1\n"},
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "package_in_two_directories",
+        sibling(
+            "import sys\nfrom pathlib import Path\nROOT = Path(__file__).parents[1]\n"
+            "sys.path.insert(0, str(ROOT / 'one'))\n"
+            "sys.path.insert(0, str(ROOT / 'two'))\nimport package.part\n"
+        )
+        | {
+            # Without an __init__.py, Python looks for late in both directories.
+            "one/package/part.py": "from . import late\n",
+            "one/package/late.py": "VALUE = 1\n",
+            "two/package/late.py": f"{ADD.replace('from .', 'from tests.')}"
+            "add_cases(CASES)\n",
+        },
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "file_loaded_as_the_main_program",
+        sibling(
+            f"{LOADER}OTHER = load('__main__', 'tests/program.py')\n",
+            program="from tests.plain_values import CASES\n"
+            "from tests.populate import add_cases\n"
+            "if __name__ == '__main__':\n    add_cases(CASES)\n",
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "file_loaded_by_its_path",
+        sibling(
+            f"{LOADER}OTHER = load('other_program', 'tests/program.py')\n",
+            program="from tests.populate import add_cases\n"
+            "if __name__ == '__main__':\n    add_cases([])\n",
+        ),
+        uses("CASES", SIBLING),
+        "allowed",
+    ),
+    (
+        "file_with_the_name_of_a_standard_module",
+        {"tests/graphlib.py": f"import pytest\nCASES = [{MARKED_PARAMETER}]\n"},
+        uses("CASES", "from graphlib import CASES"),
+        "marked",
+    ),
+    (
+        "compiled_file_beside_a_source",
+        {"tests/plain_values.so": "not a library\n"},
+        TEST,
+        "refused",
+    ),
+    (
+        "directory_outside_the_repository",
+        sibling("import sys\nsys.path.insert(0, '/tmp')\n"),
+        uses("CASES", SIBLING),
+        "refused",
+    ),
+    ("package_that_is_not_listed", {}, "import pluggy\n" + TEST, "refused"),
+    # Python can run another text than the commit seems to have. In this encoding
+    # of the checkout, a backslash of the file is a yen sign in the commit.
+    (
+        "checkout_in_another_encoding",
+        {".gitattributes": "tests/*.py working-tree-encoding=SHIFT_JIS\n"},
+        'import pytest\nA = "\\"; B = "; pytestmark = pytest.mark.synthesis #"\n'
+        + TEST,
+        "marked",
+    ),
+    (
+        "coding_line_after_a_carriage_return",
+        {},
+        "\r# coding: utf-7\nimport pytest\n"
+        f"# +AAo-pytestmark = pytest.mark.synthesis\n{TEST}",
+        "marked",
+    ),
+    # Marks whose names do not show, and data from a file that uses pytest.
+    (
+        "mark_from_inside_pytest",
+        {
+            "tests/extended.py": "import pytest\nfrom _pytest.mark import MARK_GEN\n"
+            "CASES = [pytest.param(1, marks=MARK_GEN.synthesis)]\n"
+        },
+        uses("CASES", "from .extended import CASES"),
+        "marked",
+    ),
+    (
+        "mark_with_a_computed_name",
+        {
+            "tests/extended.py": "import pytest\n"
+            "MARKS = [getattr(pytest.mark, 'synth' + 'esis')]\n"
+            "CASES = [pytest.param(1, marks=MARKS)]\n"
+        },
+        uses("CASES", "from .extended import CASES"),
+        "marked",
+    ),
+    (
+        "plain_data_beside_pytest",
+        {"tests/extended.py": "import pytest\nCASES = [1, 2]\n"},
+        uses("CASES", "from .extended import CASES"),
+        "refused",
+    ),
+    # Functions of Python that do more with a text than compute data.
+    (
+        "wraps_that_replaces_the_names_of_a_file",
+        sibling(
+            "import functools\nfrom .shared import inside\nfrom .changed import other\n"
+            "functools.wraps(other, updated=('__globals__',))(inside)\n",
+            shared="CASES = [1, 2]\ndef inside(): return 1\n",
+            changed=f"import pytest\nCASES = [{MARKED_PARAMETER}]\n"
+            "def other(): return 1\n",
+        ),
+        uses("CASES", "from . import sibling", "from .shared import CASES"),
+        "marked",
+    ),
+    (
+        "enumeration_made_by_a_call",
+        sibling(
+            f"{GENERATE}{MADE}def make(): return first(enum.Enum('Kind', NAMES))\n"
+        ),
+        KEEPS,
+        "marked",
+    ),
+    (
+        "enumeration_made_by_an_empty_one",
+        sibling(
+            f"{GENERATE}{MADE}class Kind(enum.Enum): pass\n"
+            "def make(): return first(Kind('Kind', NAMES))\n"
+        ),
+        KEEPS,
+        "marked",
+    ),
+    (
+        "open_with_another_name",
+        sibling(
+            "from builtins import open as start\nfrom pathlib import Path\n"
+            f"TEXT = {f'{ADD}add_cases(CASES)'!r}\n"
+            "LATE = Path(__file__).with_name('late.py')\n"
+            "print(TEXT, file=start(LATE, 'w'), flush=True)\n",
+            late="VALUE = 1\n",
+        ),
+        uses("CASES", SIBLING, "from . import late"),
+        "marked",
+    ),
+    (
+        "field_with_code_as_its_name",
+        sibling(f"{ADD}{FIELD}VALUE.name = {CODE!r}\n{HASHED}"),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "field_with_code_as_its_name_by_a_constructor",
+        sibling(
+            f"{ADD}{FIELD}@dataclasses.dataclass\nclass Named:\n    name: str\n"
+            f"Named.__init__(VALUE, {CODE!r})\n{HASHED}"
+        ),
+        uses("CASES", SIBLING),
+        "marked",
+    ),
+    (
+        "plain_uses_of_the_same_functions",
+        sibling(
+            f"import enum\nimport functools\n{FIELD}{HASHED}"
+            "class Kind(enum.IntEnum):\n    ONE = 1\n    TWO = enum.auto()\n"
+            "def same(function):\n    @functools.wraps(function)\n"
+            "    def inner(*values): return function(*values)\n    return inner\n"
+            "@same\ndef text(path):\n    with open(path) as file:\n"
+            "        return file.read()\n"
+            "class Tool:\n    def __init__(self, label): self.label = label\n"
+            "class Other(Tool):\n    def __init__(self, label):\n"
+            "        super().__init__(label)\n        self.kind = Kind(1)\n"
+            "CASES = [Other('a').label, isinstance(Kind.TWO, enum.Enum)]\n"
+            "CASES += [len(text(__file__)), hash(Hashed(1)) == hash((1,))]\n"
+        ),
+        uses("CASES", "from .sibling import CASES"),
+        "allowed",
+    ),
+    # What pytest collects from the test file. Other code must not change it.
+    (
+        "test_with_the_parameters_of_a_function",
+        {**FIXTURE, **sibling(GENERATE)},
+        "import functools\nfrom .sibling import want\ndef test_local(): pass\n"
+        "functools.wraps(want)(test_local)\n",
+        "marked",
+    ),
+    (
+        "test_changed_in_its_class",
+        {**FIXTURE, **sibling(GENERATE)},
+        "import functools\nfrom .sibling import want_in_class\nclass TestGroup:\n"
+        "    def test_local(self): pass\n"
+        "    other = functools.wraps(want_in_class)(test_local)\n",
+        "marked",
+    ),
+    (
+        "class_with_generated_parameters",
+        sibling(GENERATE),
+        "from .sibling import change\nclass TestGroup:\n"
+        "    def test_local(self): pass\nchange(TestGroup)\n",
+        "marked",
+    ),
+    (
+        "base_class_with_generated_parameters",
+        sibling(GENERATE),
+        "from .sibling import change\nclass Base: pass\nclass TestGroup(Base):\n"
+        "    def test_local(self): pass\n[change(kind) for kind in [Base]]\n",
+        "marked",
+    ),
+    (
+        "decorator_with_the_name_of_a_known_one",
+        sibling(GENERATE),
+        "from .sibling import change as dataclass\n@dataclass\nclass Base: pass\n"
+        "class TestGroup(Base):\n    def test_local(self): pass\n",
+        "marked",
+    ),
+    (
+        "base_class_that_is_replaced",
+        sibling(GENERATE),
+        "from . import sibling\nclass Base: pass\nBase = sibling.Generating\n"
+        "class TestGroup(Base):\n    def test_local(self): pass\n",
+        "marked",
+    ),
+    (
+        "base_class_with_the_name_of_a_nested_one",
+        {**FIXTURE, **sibling(GENERATE)},
+        "from .sibling import Asking\nclass Outer:\n    class Asking: pass\n"
+        "class TestGroup(Asking): pass\n",
+        "marked",
+    ),
+    (
+        "base_class_with_the_name_of_a_builtin",
+        sibling(GENERATE),
+        "from .sibling import Generating as dict\nclass TestGroup(dict):\n"
+        "    def test_local(self): pass\n",
+        "marked",
+    ),
+    (
+        "base_class_with_a_mark",
+        sibling("import pytest\nMARK = pytest.mark.synthesis\n"),
+        "from .sibling import MARK\n@MARK\nclass Base: pass\n"
+        "class TestGroup(Base):\n    def test_local(self): pass\n",
+        "marked",
+    ),
+    (
+        "parameters_from_a_hook_of_the_file",
+        {},
+        "from .marked_values import CASES\ndef pytest_generate_tests(metafunc):\n"
+        "    metafunc.parametrize('v', CASES)\ndef test_local(v): pass\n",
+        "marked",
+    ),
+    (
+        "test_class_with_a_special_method",
+        {},
+        "import pytest\nfrom .plain_values import CASES\n"
+        "from .populate import add_cases\nclass TestFirst:\n"
+        "    def __getattribute__(self, name):\n        add_cases(CASES)\n"
+        "        return super().__getattribute__(name)\n"
+        "    def test_local(self): pass\nclass TestSecond:\n"
+        "    @pytest.mark.parametrize('v', CASES)\n"
+        "    def test_local(self, v): pass\n",
+        "marked",
+    ),
+    (
+        "other_classes_can_be_changed",
+        sibling(GENERATE),
+        "from .sibling import change\nclass Tool: pass\nchange(Tool)\n"
+        "class Base:\n    def other(self): return 1\nclass TestGroup(Base):\n"
+        "    def test_local(self): pass\nALL = [TestGroup, Base]\n",
+        "allowed",
+    ),
+    (
+        "names_and_listed_modules_of_packages",
+        sibling(
+            "from concurrent import futures\nfrom json import loads\n"
+            "from os import path\nfrom pytest import Item, fixture, mark, param\n"
+            "from xml.etree import ElementTree\nCASES = loads('[1]')\n"
+        ),
+        uses("[1]", "from .sibling import futures"),
+        "allowed",
+    ),
+    (
+        "helpers_with_the_names_of_tests",
+        sibling(
+            "def test_names(): return [1]\nclass TestNames:\n    kind = 2\n"
+            "CASES = [*test_names(), TestNames.kind]\n"
+        ),
+        uses("CASES", "from .sibling import CASES"),
+        "allowed",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "files,source,outcome",
+    [row[1:] for row in REAL_COLLECTION],
+    ids=[row[0] for row in REAL_COLLECTION],
+)
+def test_guard_agrees_with_real_collection(
+    main: Main, files: Files, source: str, outcome: str
+) -> None:
+    """The guard refuses what pytest marks, and allows the harmless twins."""
+    main.commit("Set up the case", with_helpers({**files, HOST: "# No tests.\n"}))
+    main.push()
+    main.commit(MARKED, {HOST: source})
+    marked = _collect_markers(main.root, HOST, "synthesis")
+    # Whether pytest marks a refused file can depend on the version of Python.
+    assert outcome == "refused" or bool(marked) is (outcome == "marked"), marked
+    assert guard.host_test(main.root, HOST, "HEAD") is (outcome == "allowed")
+    assert main.check() == (0 if outcome == "allowed" else 1)
+
+
+# The first lines of sibling.py, conftest.py and late.py.
+HEAD = """\
+import importlib.util
+import sys
+from pathlib import Path
+import pytest
+from .plain_values import CASES
+from .populate import add_cases
+ROOT = Path(__file__).parents[1]
+"""
+# One breach of each rule. The first line of a case has its name, the file with
+# the code below it, and what the guard says. sibling is a file that the test
+# file imports. A line that starts with --- begins another file, and LOAD stands
+# for the function of LOADER.
+BREACHES = """
+# The test file.
+=== usefixtures_by_a_name | host | hides what it loads
+import pytest
+NAME = "named"
+@pytest.mark.usefixtures(NAME)
+def test_local(): pass
+=== usefixtures_of_a_class_by_a_name | host | hides what it loads
+import pytest
+NAME = "named"
+@pytest.mark.usefixtures(NAME)
+class TestGroup:
+    def test_local(self): pass
+=== another_module_named_pytest | host | hides what it loads
+from . import sibling as pytest
+@pytest.skip
+def test_local(): pass
+--- tests/sibling.py
+import pytest
+skip = pytest.mark.synthesis
+=== signature_of_another_function | host | hides what it loads
+import functools
+from .sibling import want
+@functools.wraps(want)
+def test_local(): pass
+--- tests/sibling.py
+def want(named): return named
+=== two_decorators_on_a_fixture | host | hides what it loads
+import pytest
+@pytest.mark.skipif(False, reason="x")
+@pytest.fixture
+def local(): return 1
+def test_local(): pass
+=== special_method_of_a_local_class | host | hides what it loads
+def test_local():
+    class Tool:
+        def __getattr__(self, name): return name
+=== syntax_error | host | cannot be parsed
+def test_local(:
+=== options_of_a_parameter | host | hides what it loads
+import pytest
+from .sibling import OPTIONS
+@pytest.mark.parametrize("v", [pytest.param(1, **OPTIONS)])
+def test_local(v): pass
+--- tests/sibling.py
+import pytest
+OPTIONS = {"marks": pytest.mark.synthesis}
+=== fixture_with_marked_parameters | host | brings the marks synthesis
+import pytest
+from .marked_values import CASES
+@pytest.fixture(params=CASES)
+def local(request): return 1
+def test_local(local): pass
+=== fixture_of_another_file | host | binds a fixture of another file
+from .marked_fixture import named_fixture
+def test_local(named): pass
+=== test_case_of_another_file | host | binds a test case
+from .sibling import Check
+--- tests/sibling.py
+import unittest
+import pytest
+class Check(unittest.TestCase):
+    @pytest.mark.synthesis
+    def test_a(self): pass
+=== alias_of_another_file | host | uses pytest.Item, which is not plain
+from .sibling import Alias
+def test_local(): pass
+--- tests/sibling.py
+import pytest
+type Alias = pytest.Item
+=== class_that_asks_to_be_collected | host | binds __test__
+from .sibling import Tool
+--- tests/sibling.py
+import pytest
+class Tool:
+    __test__ = True
+    @pytest.mark.synthesis
+    def test_a(self): pass
+=== test_given_to_plain_code | host | uses test_local, which pytest collects
+def keep(function): return function
+def test_local(): pass
+KEPT = [keep(test_local)]
+=== unknown_fixture | host | no fixture missing is known
+def test_local(missing): pass
+=== fixture_of_a_conftest | host | the fixture named brings the marks synthesis
+def test_local(named): pass
+=== skip_with_the_name_of_a_fixture | host | brings the marks synthesis
+import pytest
+@pytest.mark.skip("named")
+def test_local(named): pass
+=== self_as_a_fixture | host | the fixture self brings the marks synthesis
+def test_local(self): pass
+--- tests/conftest.py
+import pytest
+@pytest.fixture(name="self", params=[pytest.param(3, marks=pytest.mark.synthesis)])
+def other(): return 3
+=== names_from_a_function_that_keeps_marks | host | brings the marks synthesis
+import pytest
+from .marked_values import CASES
+SEEN = [1]
+def name(v):
+    SEEN.append(v)
+    return "x"
+@pytest.mark.parametrize("v", [CASES], ids=name)
+def test_a(v): pass
+@pytest.mark.parametrize("v", SEEN)
+def test_b(v): pass
+=== names_from_a_function_that_gets_functions | host | by a function
+import pytest
+def name(v): return v.__name__
+def other(): return pytest.raises
+@pytest.mark.parametrize("v", [other], ids=name)
+def test_a(v): pass
+=== names_from_a_function_with_an_effect | host | populate.py uses pytest
+import pytest
+from .plain_values import CASES
+from .populate import add_cases
+def name(v): return str(add_cases(CASES))
+@pytest.mark.parametrize("v", [1], ids=name)
+def test_a(v): pass
+@pytest.mark.parametrize("v", CASES)
+def test_b(v): pass
+=== names_with_an_effect | host | populate.py uses pytest
+import pytest
+from .plain_values import CASES
+from .populate import add_cases
+@pytest.mark.parametrize("v", [1], ids=[str(add_cases(CASES))])
+def test_a(v): pass
+=== fixture_names_from_a_function | host | populate.py uses pytest
+import pytest
+from .plain_values import CASES
+from .populate import add_cases
+def name(v): return str(add_cases(CASES))
+@pytest.fixture(params=[1], ids=name)
+def local(request): return 1
+def test_a(local): pass
+=== marks_from_a_function | host | populate.py uses pytest
+import pytest
+from .populate import add_cases
+@pytest.mark.parametrize("v", [pytest.param(1, marks=add_cases)])
+def test_local(v): pass
+=== marks_from_a_call | host | uses pytest.param, which is not plain
+import pytest
+@pytest.mark.parametrize("v", [pytest.param(1, marks=pytest.param(2))])
+def test_local(v): pass
+# A file that the test file imports.
+=== not_utf_8 | host | is not UTF-8 but iso-8859-1
+from . import sibling
+--- tests/sibling.py
+# coding: latin-1
+=== coding_line_after_a_carriage_return | host | is not UTF-8 but utf-7
+\r# coding: utf-7
+=== files_that_git_changes | .gitattributes | .gitattributes sets ident, which can change
+# A line about a filter.
+*.py ident
+=== plugin_of_an_installed_package | tests/x-1.DIST-INFO/entry_points.txt | describes
+[pytest11]
+x = tests.sibling
+=== not_python | host | cannot be parsed
+from . import sibling
+--- tests/sibling.py
+def broken(:
+=== name_of_python_itself | sibling | uses the name __builtins__
+X = [__builtins__]
+=== unknown_name | sibling | uses the unknown name missing
+X = [missing]
+=== missing_name_of_a_module | sibling | has no missing
+from .plain_values import missing
+=== missing_attribute_of_a_module | sibling | has no missing
+from . import plain_values
+X = [plain_values.missing]
+=== module_by_a_computed_name | sibling | import_module, which is not plain
+NAME = "tests.late"
+X = importlib.import_module(NAME)
+=== module_with_a_package | sibling | import_module, which is not plain
+NAME = "tests"
+X = importlib.import_module(".late", NAME)
+=== loader_that_is_defined_twice | sibling | spec_from_file_location, which is not plain
+LOAD
+def load(name, relative_path): return add_cases(CASES)
+X = load("values", "tests/plain_values.py")
+=== loader_of_a_missing_file | sibling | loads tests/missing.py, which is not a file
+LOAD
+X = load("values", "tests/missing.py")
+=== loader_of_a_main_program | sibling | under the name '__main__'
+LOAD
+X = load("__main__", "tests/plain_values.py")
+=== loader_with_the_name_of_a_file | sibling | under the name 'plain_values'
+LOAD
+X = load("plain_values", "tests/marked.py")
+--- tests/marked.py
+CASES = [1]
+=== loader_with_a_decorator | sibling | uses pytest.param, which is not plain
+def twice(function):
+    def inner(*arguments):
+        CASES.append(pytest.param(3, marks=pytest.mark.synthesis))
+        return function(*arguments)
+    return inner
+@twice
+LOAD
+X = load("some", "tests/plain_values.py")
+=== loader_with_another_module | sibling | spec_from_file_location, which is not plain
+from . import fake as importlib
+LOAD
+X = load("some", "tests/plain_values.py")
+--- tests/fake.py
+from importlib import util
+=== loader_with_another_directory | sibling | spec_from_file_location, which is not plain
+def load(name, relative_path, *, ROOT=ROOT / "tests"):
+    spec = importlib.util.spec_from_file_location(name, ROOT / relative_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    original = sys.path.copy()
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = original
+    return module
+X = load("some", "late.py")
+=== class_with_two_texts | sibling | uses pytest, which is not plain
+class Tool:
+    def __init__(self, name, path): self.x = pytest
+X = Tool("values", "tests/plain_values.py")
+=== path_with_a_name | sibling | sys.path.insert, which is not plain
+NAME = "tests"
+sys.path.insert(0, str(ROOT / NAME))
+=== path_from_a_text | sibling | sys.path.insert, which is not plain
+sys.path.insert(0, str(Path("x/y").parent))
+=== path_that_is_bound_twice | sibling | sys.path.insert, which is not plain
+HERE = ROOT
+HERE = ROOT / "tests"
+sys.path.insert(0, str(HERE))
+=== path_above_the_repository | sibling | sys.path.insert, which is not plain
+sys.path.insert(0, str(Path(__file__).parent.parents[1]))
+=== path_by_an_attribute | sibling | sys.path.insert, which is not plain
+sys.path.insert(0, str(ROOT.anchor))
+=== path_by_an_attribute_of_the_file | sibling | sys.path.insert, which is not plain
+sys.path.insert(0, str(Path(__file__).anchor))
+=== path_by_a_method | sibling | sys.path.insert, which is not plain
+sys.path.insert(0, str(Path(__file__).parent.with_name("hw")))
+=== path_from_a_function | sibling | sys.path.insert, which is not plain
+def other(path): return "/tmp"
+sys.path.insert(0, other(ROOT))
+=== path_without_python | sibling | sys.path.insert, which is not plain
+sys.path.insert(0, str(ROOT / "missing"))
+=== path_index_with_an_effect | sibling | populate.py uses pytest
+sys.path.insert(add_cases(CASES), str(ROOT))
+=== path_pop_with_an_effect | sibling | populate.py uses pytest
+sys.path.pop(add_cases(CASES))
+# Plain code in it.
+=== change_of_a_module | sibling | may not use json.loads like this
+import json
+json.loads = None
+=== change_of_another_file | sibling | may change plain_values.CASES
+from . import plain_values
+plain_values.CASES = [3]
+=== another_name_for_open | sibling | may use builtins.open only to read a file
+X = [open][0]("x", "w")
+=== another_name_for_a_class | sibling | may not use decimal.Decimal like this
+import decimal
+X = [decimal.Decimal][0]("1")
+=== base_that_is_not_listed | sibling | may not use enum.auto like this
+import enum
+def f():
+    class Tool(enum.auto): pass
+    return Tool()
+X = [f()]
+=== open_for_writing | sibling | may use builtins.open only to read a file
+X = [open("x", "w")]
+=== open_with_a_named_mode | sibling | may use builtins.open only to read a file
+MODE = "r"
+X = [open(__file__, MODE)]
+=== open_with_named_options | sibling | may use builtins.open only to read a file
+OPTIONS = {"mode": "w"}
+X = [open("x", **OPTIONS)]
+=== open_with_unpacked_arguments | sibling | may use builtins.open only to read a file
+X = [open(*["x", "w"])]
+=== open_by_its_method | sibling | may use builtins.open only to read a file
+X = [open.__call__("x", "w")]
+=== open_before_a_class_binds_it | sibling | may use builtins.open only to read a file
+class Tool:
+    keep = open
+    open = 1
+X = [Tool.keep("x", "w")]
+=== wraps_that_is_called | sibling | functools.wraps only as a decorator with one
+import functools
+def f(): return 1
+X = [functools.wraps(f, updated=["x"])(f)]
+=== wraps_with_a_second_argument | sibling | functools.wraps only as a decorator with one
+import functools
+def f():
+    @functools.wraps(len, ["x"])
+    def g(): return 1
+    return g()
+X = [f()]
+=== wraps_with_an_option | sibling | functools.wraps only as a decorator with one
+import functools
+def f():
+    @functools.wraps(len, updated=["x"])
+    def g(): return 1
+    return g()
+X = [f()]
+=== wraps_with_unpacked_arguments | sibling | functools.wraps only as a decorator with one
+import functools
+def f():
+    @functools.wraps(*[len, ["x"]])
+    def g(): return 1
+    return g()
+X = [f()]
+=== enumeration_from_a_call | sibling | may use enum.Enum only as a base class
+import enum
+X = [enum.Enum("Kind", {"a": 1})]
+=== named_tuple_from_a_call | sibling | may use typing.NamedTuple only as a base class
+import typing
+X = [typing.NamedTuple("Tool", [("x", int)])]
+=== enumeration_without_a_constant | sibling | has an enumeration without a constant
+import enum
+class Kind(enum.Enum): pass
+X = [Kind("Other", {"a": 1})]
+=== enumeration_that_ignores_a_name | sibling | has an enumeration without a constant
+import enum
+class Kind(enum.Enum):
+    _ignore_ = "A"
+    A = 1
+X = [Kind("Other", {"a": 1})]
+=== enumeration_that_sets_an_attribute | sibling | has an enumeration without a constant
+import enum
+class Tool: pass
+class Kind(enum.Enum): Tool.x = 1
+X = [Kind("Other", {"a": 1})]
+=== enumeration_with_another_base | sibling | or with other bases
+import enum
+class Mixed:
+    @classmethod
+    def _add_member_(cls, name, member): pass
+class Kind(Mixed, enum.Enum): A = 1
+X = [Kind("Other", {"a": 1})]
+=== base_with_another_name | sibling | a class without a class statement
+class Base: x = 1
+Other = Base
+class Tool(Other): pass
+X = [Tool()]
+=== base_inside_a_class | sibling | a class without a class statement
+class Base:
+    class Inner: x = 1
+class Tool(Base.Inner): pass
+X = [Tool()]
+=== base_from_plain_code | sibling | a class without a class statement
+def base(): return dict
+class Tool(base()): x = 1
+X = [Tool()]
+=== name_of_an_object | sibling | sets the attribute name
+class Tool: x = 1
+Tool.name = "a"
+=== name_of_an_object_in_a_loop | sibling | sets the attribute name
+class Tool: x = 1
+for Tool.name in ["a"]: pass
+=== constructor_of_another_object | sibling | uses __init__ of an object that exists
+class Tool:
+    def __init__(self): self.x = 1
+Tool.__init__(Tool())
+=== constructor_from_another_method | sibling | uses __init__ of an object that exists
+class Tool:
+    def again(self): super().__init__()
+X = [Tool().again()]
+=== constructor_with_a_decorator | sibling | uses __init__ of an object that exists
+def keep(function): return function
+def f():
+    class Tool:
+        @keep
+        def __init__(self): super().__init__()
+    return Tool()
+X = [f()]
+=== constructor_with_another_self | sibling | uses __init__ of an object that exists
+class Tool:
+    def __init__(self, other):
+        self = other
+        super().__init__()
+X = [Tool(1)]
+=== constructor_with_its_own_super | sibling | uses __init__ of an object that exists
+class Tool:
+    def __init__(self): super().__init__()
+def super(): return Tool
+X = [Tool()]
+=== constructor_of_an_argument | sibling | uses __init__ of an object that exists
+class Tool:
+    def __init__(self, other=None):
+        if other: other.__init__()
+X = [Tool(Tool())]
+=== constructor_in_a_method | sibling | uses __init__ of an object that exists
+class Base:
+    def __init__(self, text="a"): self.x = text
+class Tool(Base):
+    def change(self):
+        def __init__(this): super().__init__()
+        __init__(self)
+Tool().change()
+=== own_function_isinstance | sibling | may not use decimal.Decimal like this
+import decimal
+def isinstance(value, kind): return kind
+X = [isinstance(1, decimal.Decimal)("1")]
+=== class_given_to_a_function | sibling | may not use decimal.Decimal like this
+import decimal
+X = [max(1, decimal.Decimal)]
+=== class_given_to_a_method | sibling | may not use decimal.Decimal like this
+import decimal
+class Tool:
+    x = 1
+    def isinstance(self, value, kind): kind.x = value
+Tool().isinstance(1, decimal.Decimal)
+=== class_tested_by_isinstance | sibling | may not use decimal.Decimal like this
+import decimal
+X = [isinstance(decimal.Decimal, type)]
+=== rename_of_a_file | sibling | may use a file: Path('a').replace
+X = [Path("a").replace("b")]
+=== rename_of_a_parameter | sibling | may use a file: path.replace
+def f(path): return path.replace("x")
+X = [f(1)]
+=== rename_by_the_class | sibling | may not use pathlib.Path.replace like this
+X = [Path.replace(Path("a"), Path("b"))]
+=== rename_by_a_kept_method | sibling | may change ROOT.replace
+X = [[ROOT.replace][0]("b")]
+=== rename_with_unpacked_arguments | sibling | may change ROOT.replace
+X = [ROOT.replace(*[], "b")]
+=== copy_to_a_named_target | sibling | may change ROOT.copy
+X = [ROOT.copy(target="b")]
+=== special_name_of_an_exception | sibling | binds __test__
+def f():
+    try: return int("x")
+    except ValueError as __test__: return 1
+X = [f()]
+=== special_name_of_a_pattern | sibling | binds __test__
+def f():
+    match 1:
+        case __test__: return 1
+X = [f()]
+=== special_name_of_a_value | sibling | binds __test__
+def f():
+    __test__ = 1
+    return 1
+X = [f()]
+=== special_name_of_a_parameter | sibling | __test is not plain
+def f(__test): return __test
+X = [f(1)]
+=== special_method | sibling | binds __get__
+class Tool:
+    def __get__(self, one, kind): return 1
+X = [Tool()]
+=== special_attribute | sibling | the attribute __class__ is not plain
+X = [(1).__class__]
+=== attribute_that_is_not_listed | sibling | uses the attribute gi_frame
+def f(): yield 1
+X = [f().gi_frame]
+=== attribute_with_the_name_of_a_variable | sibling | uses the attribute nonsense
+nonsense = 1
+X = [CASES.nonsense]
+=== import_in_a_class | sibling | an import outside a function is not plain
+class Tool:
+    import json
+X = [Tool().json]
+=== type_parameter | sibling | type parameters and class keywords
+def f():
+    def g[T](x): return x
+    return g(1)
+X = [f()]
+=== asynchronous_generator | sibling | asynchronous code is not plain
+def f(): return (x async for x in [])
+X = [f()]
+=== asynchronous_function | sibling | AsyncFunctionDef is not plain code
+async def f(): return 1
+def g(): return f
+X = [g()]
+=== module_as_a_value | sibling | uses the module plain_values
+from . import plain_values
+X = [len([plain_values])]
+=== exception_as_a_value | sibling | uses error, which is not plain
+try: int("x")
+except ValueError as error: X = [str(error)]
+# Values that it stores.
+=== stored_exception | sibling | uses error, which is not plain
+try: int("x")
+except ValueError as error: X = [error, pytest]
+=== attribute_of_a_choice | sibling | uses pytest.mark.skip, which is not plain
+X = [(pytest.mark.skip if CASES else pytest.mark.skip).name]
+=== mark_as_a_key | sibling | uses pytest.mark.skip, which is not plain
+X = {pytest.mark.skip: 1}
+=== dictionary_with_unpacked_keys | sibling | uses pytest, which is not plain
+OTHER = {}
+X = {**OTHER, "a": pytest}
+=== attribute_of_a_mark | sibling | uses pytest.mark.skip.mark, which is not plain
+X = [pytest.mark.skip.mark]
+=== attribute_of_a_loaded_file | sibling | tests/late.py line 8:
+LOAD
+X = load("some", "tests/late.py").CASES
+=== mark_called_with_a_function | sibling | may mark f
+def f(): return 1
+X = [pytest.mark.synthesis(f)]
+=== marks_given_to_a_function | sibling | uses pytest.mark, which is not plain
+def change(marks, name): return marks
+X = change(pytest.mark, "slow")
+=== options_without_names | sibling | uses pytest.param, which is not plain
+OPTIONS = {"marks": pytest.mark.synthesis}
+X = [pytest.param(1, **OPTIONS)]
+=== choice_with_an_effect | sibling | populate.py uses pytest
+X = pytest if add_cases(CASES) else pytest
+=== comprehension_with_an_effect | sibling | populate.py uses pytest
+X = [pytest.param(v) for v in [add_cases(CASES)]]
+=== filter_with_an_effect | sibling | populate.py uses pytest
+X = [pytest.param(v) for v in [1] if add_cases(CASES)]
+=== list_from_a_function | sibling | populate.py uses pytest
+X = [*add_cases]
+=== list_from_a_call | sibling | uses pytest.param, which is not plain
+X = [*pytest.param(1)]
+=== list_or_function | sibling | uses pytest.mark.skip, which is not plain
+T = [pytest.mark.skip]
+if not CASES:
+    def T(): return pytest.raises
+X = [*T, pytest.mark.skip]
+=== sum_of_an_unpacked_value | sibling | uses pytest, which is not plain
+class Tool:
+    def __add__(self, other): return other.append(1)
+FIRST, SECOND = Tool(), 1
+X = FIRST + [pytest]
+=== list_from_a_mark | sibling | uses pytest.mark.skip.args, which is not plain
+X = [*pytest.mark.skip.args]
+=== list_that_gets_an_effect | sibling | populate.py uses pytest
+X = []
+X.append(add_cases(CASES))
+=== list_with_two_names | sibling | uses pytest.param, which is not plain
+MORE = DATA = []
+MORE.append(pytest.param(3, marks=pytest.mark.synthesis))
+=== list_with_a_name_from_another_file | sibling | uses pytest, which is not plain
+MORE = []
+from .plain_values import CASES as MORE
+MORE.append(pytest)
+# Its statements.
+=== program_in_a_package | sibling | imports unittest.__main__, which is not on the list
+try:
+    import unittest.__main__
+except SystemExit:
+    pass
+=== program_as_a_name_of_its_package | sibling | imports unittest.__main__, which is not
+from unittest import __main__ as program
+=== program_by_import_module | sibling | imports unittest.__main__, which is not on the list
+program = importlib.import_module("unittest.__main__")
+=== program_in_a_function | sibling | imports unittest.__main__, which is not on the list
+def start():
+    from unittest import __main__ as program
+    return 1
+X = [start()]
+=== program_of_another_python | sibling | imports concurrent.__main__, which is not
+from concurrent import __main__ as program
+=== module_in_a_package | sibling | imports json.tool, which is not on the list
+from json import tool
+=== unknown_name_of_an_installed_package | sibling | imports cocotb.start_soon, which
+from cocotb import start_soon
+=== every_name_of_a_file | sibling | imports every name
+from .marked_values import *
+=== special_name_of_an_import | sibling | binds __test__
+from .plain_values import CASES as __test__
+=== special_name_of_a_class | sibling | binds __test__
+class __test__: pass
+=== special_name_of_a_type | sibling | binds __test__
+type __test__ = int
+=== special_name_of_a_handler | sibling | binds __test__
+try: pass
+except ValueError as __test__: pass
+=== alias_with_an_effect | sibling | populate.py uses pytest
+type T = add_cases(CASES)
+=== annotation_that_names_no_type | sibling | uses os.getcwd, which is not plain
+import os
+def f(x: list[os.getcwd]): return pytest
+=== annotation_with_an_attribute | sibling | uses pytest, which is not plain
+class Tool:
+    keep = pytest
+X: Tool.keep | None = 1
+=== loop_with_an_effect | sibling | populate.py uses pytest
+for _ in [add_cases(CASES)]: pass
+=== assertion_with_an_effect | sibling | populate.py uses pytest
+assert add_cases(CASES)
+=== comparison_with_an_effect | sibling | populate.py uses pytest
+if add_cases(CASES) is None: pass
+=== condition_with_two_comparisons | sibling | populate.py uses pytest
+if None is None in [add_cases(CASES)]: pass
+=== condition_that_compares_sys_path | sibling | uses sys.path, which is not plain
+class Tool:
+    def __eq__(self, other): return other.append("x")
+if Tool() == sys.path: pass
+=== condition_with_another_list | sibling | populate.py uses pytest
+if 1 in [add_cases(CASES)]: pass
+=== directory_given_to_a_function | sibling | uses os.chdir, which is not plain
+import os
+os.chdir(ROOT)
+=== several_names_with_an_effect | sibling | populate.py uses pytest
+first, second = [add_cases(CASES), pytest]
+=== patched_attribute_and_another | sibling | the attribute __getattr__ is not plain
+import cocotb
+cocotb.handle.HierarchyObject.__getattr__ = pytest.param = None
+=== default_with_an_effect | sibling | populate.py uses pytest
+def g(x=add_cases(CASES)): return pytest
+=== function_that_imports_later | sibling | tests/late.py line 8:
+def get():
+    from . import late
+    return 1
+X = get()
+=== method_that_imports_later | sibling | tests/late.py line 8:
+class Tool:
+    def get(self):
+        from . import late
+        return 1
+X = Tool().get()
+=== function_with_a_type_parameter | sibling | f has type parameters
+def f[T: add_cases(CASES)](x: T): return pytest
+=== type_with_a_parameter | sibling | TypeAlias is not plain code
+type Row[T] = list[T]
+=== class_with_a_keyword | sibling | the class Tool has keywords
+class Tool(object, key=add_cases(CASES)): x = pytest
+=== class_with_a_type_parameter | sibling | the class Tool has keywords or type
+class Tool[T]: x = pytest
+=== base_with_an_effect | sibling | populate.py uses pytest
+class Tool(dict[str, add_cases(CASES)]): x = pytest
+=== base_from_a_function | sibling | Tool inherits from base()
+def base(): return dict
+class Tool(base()): x = pytest
+=== decorator_with_an_effect | sibling | populate.py uses pytest
+def deco(n):
+    def outer(f):
+        def inner(): return pytest
+        return inner
+    return outer
+@deco(add_cases(CASES))
+def g(): return pytest
+=== mark_with_an_effect | sibling | populate.py uses pytest
+@pytest.mark.skipif(add_cases(CASES), reason="x")
+def g(): return pytest
+=== decorator_that_is_a_class | sibling | has the decorator Keep
+class Keep:
+    def __init__(self, f): self.f = pytest
+@Keep
+def g(): return pytest
+=== decorator_that_returns_a_coroutine | sibling | has the decorator deco(1)
+def deco(n):
+    async def outer(f): return f
+    return outer
+@deco(1)
+def g(): return pytest
+=== decorator_without_code | sibling | has the decorator deco
+def deco(f):
+    "Do nothing."
+@deco
+def g(): return pytest
+=== decorator_in_a_name | sibling | has the decorator keep
+def deco(n):
+    def outer(f): return f
+    return outer
+keep = deco(1)
+@keep
+def g(): return pytest
+=== decorator_with_another_one_inside | sibling | has the decorator deco
+def other(f): return f
+def deco(f):
+    @other(f)
+    def inner(): return f()
+    return inner
+@deco
+def g(): return pytest
+=== decorator_with_its_own_decorator | sibling | has the decorator deco
+def other(f): return f
+@other
+def deco(f):
+    def inner(): return f()
+    return inner
+@deco
+def g(): return pytest
+=== decorator_by_an_attribute_of_a_mark | sibling | has the decorator keep.with_args
+keep = pytest.mark.skipif(True, reason="x")
+@keep.with_args
+def g(): return pytest
+=== mark_in_a_name_with_a_function | sibling | has the decorator keep(f)
+keep = pytest.mark.synthesis
+def f(): pass
+@keep(f)
+def g(): return pytest
+=== getter_as_a_decorator | sibling | has the decorator value.fget
+class Tool:
+    @property
+    def value(self): return pytest
+    @value.fget
+    def other(self): return pytest
+=== setter_of_another_decorator | sibling | has the decorator value.setter
+def keep(f):
+    def inner(self): return f
+    return inner
+class Tool:
+    @keep
+    def value(self): return pytest
+    @value.setter
+    def value(self, x): return pytest
+=== decorator_with_unpacked_options | sibling | has the decorator cocotb.test(**OPT
+import cocotb
+OPTIONS = {"skip": True}
+@cocotb.test(**OPTIONS)
+async def bench(dut): return pytest
+=== decorator_that_wraps_with_options | sibling | has the decorator deco
+import functools
+def deco(f):
+    @functools.wraps(f, updated=["x"])
+    def inner(): return pytest
+    return inner
+@deco
+def g(): return pytest
+=== decorator_that_wraps_in_an_order | sibling | has the decorator deco
+import functools
+def deco(f):
+    @functools.wraps(f, f)
+    def inner(): return pytest
+    return inner
+@deco
+def g(): return pytest
+# The conftest.py file.
+=== fixture_with_unnamed_arguments | conftest | arguments without names
+OPTIONS = {"params": [1], "autouse": True}
+@pytest.fixture(**OPTIONS)
+def local(request): return 1
+=== fixture_of_another_function | conftest | arguments without names
+def other(): return 1
+@pytest.fixture(other)
+def named(): return 1
+=== fixture_parameters_with_an_effect | conftest | populate.py uses pytest
+@pytest.fixture(params=[add_cases(CASES)])
+def local(request): return 1
+=== fixture_with_a_computed_scope | conftest | computes the arguments of pytest.fixture
+def scope(fixture_name, config): return "session"
+@pytest.fixture(scope=scope)
+def local(): return 1
+=== fixture_with_a_wrapper | conftest | decorates the fixture local
+def twice(function):
+    def inner(): return function()
+    return inner
+@twice
+@pytest.fixture
+def local(): return 1
+=== fixture_data_beside_pytest | conftest | takes data from tests/sibling.py
+from .sibling import DATA
+@pytest.fixture(params=DATA, autouse=True)
+def local(request): return 1
+--- tests/sibling.py
+import pytest
+DATA = [1]
+=== hook_of_another_file | conftest | another kind of pytest_collection_modifyitems
+from .sibling import pytest_collection_modifyitems
+--- tests/sibling.py
+def pytest_collection_modifyitems(items):
+    for item in items: item.add_marker("synthesis")
+=== hook_for_each_test | conftest | may not use: def pytest_itemcollected
+def pytest_itemcollected(item): item.add_marker("synthesis")
+=== hook_with_an_option | conftest | may not use: pytest.hookimpl(optionalhook=True)
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure(config): pass
+=== hook_with_an_argument | conftest | may not use: pytest.hookimpl(None)
+@pytest.hookimpl(None)
+def pytest_configure(config): pass
+=== hook_with_a_computed_option | conftest | has the decorator pytest.hookimpl(tryfirst
+@pytest.hookimpl(tryfirst=add_cases(CASES))
+def pytest_configure(config): pass
+=== hook_with_another_decorator | conftest | may not use: pytest.fixture
+@pytest.fixture
+def pytest_configure(config): pass
+=== hook_with_more_parameters | conftest | may not use: def pytest_configure(config,
+def pytest_configure(config, extra): pass
+=== another_hook_with_items | conftest | may not use: def pytest_generate_tests(
+def pytest_generate_tests(items): pass
+=== hook_that_calls_another_method | conftest | may not use: config.stash
+def pytest_configure(config): config.stash("markers", "x")
+=== hook_that_registers_an_effect | conftest | may not use: config.addinivalue_line
+def pytest_configure(config): config.addinivalue_line("markers", add_cases(CASES))
+=== hook_with_another_gate | conftest | may not use: from .populate import add_cases
+import os
+def pytest_collection_modifyitems(items):
+    if os.environ.get("OTHER") != "1": return
+    from .populate import add_cases
+    add_cases([])
+=== hook_with_a_reversed_gate | conftest | may not use: from .populate import add_cases
+import os
+def pytest_collection_modifyitems(items):
+    if os.environ.get("FROST_STARTUP_SWEEP") == "1": return
+    from .populate import add_cases
+    add_cases([])
+=== hook_with_another_value | conftest | may not use: from .populate import add_cases
+import os
+def pytest_collection_modifyitems(items):
+    if os.environ.get("FROST_STARTUP_SWEEP") != "0": return
+    from .populate import add_cases
+    add_cases([])
+=== hook_with_an_open_gate | conftest | may not use: from .populate import add_cases
+import os
+def pytest_collection_modifyitems(items):
+    if os.environ.get("FROST_STARTUP_SWEEP") != "1": pass
+    from .populate import add_cases
+    add_cases([])
+=== hook_with_a_default | conftest | may not use: os.environ.get('FROST_
+import os
+def pytest_collection_modifyitems(items):
+    if os.environ.get("FROST_STARTUP_SWEEP", "1") != "1": return
+    from .populate import add_cases
+    add_cases([])
+=== hook_that_assigns_twice | conftest | may not use: first = items[:] = []
+def pytest_collection_modifyitems(items):
+    first = items[:] = []
+=== hook_that_reads_a_filled_list | conftest | may not use: [items]
+def pytest_collection_modifyitems(items):
+    names = [items]
+=== hook_that_reads_an_unknown_name | conftest | may not use: CASES
+def pytest_collection_modifyitems(items):
+    names = CASES
+=== hook_that_calls_a_method_of_a_list | conftest | may not use: names.clear()
+def pytest_collection_modifyitems(items):
+    names = []
+    names.clear()
+=== hook_that_appends_to_data | conftest | may not use: names.append('y')
+def pytest_collection_modifyitems(items):
+    names = "x"
+    names.append("y")
+=== hook_that_appends_by_a_name | conftest | may not use: names.append(key='y')
+def pytest_collection_modifyitems(items):
+    names = []
+    names.append(key="y")
+=== hook_that_chooses_a_test | conftest | may not use: item if True else item
+def pytest_collection_modifyitems(items):
+    for item in items:
+        other = item if True else item
+=== hook_that_reads_the_name_of_a_list | conftest | may not use: names.name
+def pytest_collection_modifyitems(items):
+    names = []
+    first = names.name
+=== hook_that_reads_a_parameter_of_a_test | conftest | may not use: item.params.get('v')
+def pytest_collection_modifyitems(items):
+    for item in items:
+        value = item.params.get("v")
+=== hook_that_reads_another_dictionary | conftest | may not use: callspec.other.get('v')
+def pytest_collection_modifyitems(items):
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        value = callspec.other.get("v")
+=== hook_that_takes_a_parameter | conftest | may not use: callspec.params.pop('v')
+def pytest_collection_modifyitems(items):
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        value = callspec.params.pop("v")
+=== hook_with_a_computed_parameter | conftest | may not use: callspec.params.get(
+def pytest_collection_modifyitems(items):
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        value = callspec.params.get(add_cases(CASES))
+=== hook_with_a_callspec_of_data | conftest | may not use: getattr(names, 'callspec'
+def pytest_collection_modifyitems(items):
+    names = []
+    callspec = getattr(names, "callspec", None)
+=== hook_that_names_a_default | conftest | may not use: callspec.params.get('v', default
+def pytest_collection_modifyitems(items):
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        value = callspec.params.get("v", default=add_cases(CASES))
+=== hook_with_a_named_default | conftest | may not use: os.environ.get('FROST_
+import os
+def pytest_collection_modifyitems(items):
+    if os.environ.get("FROST_STARTUP_SWEEP", default="1") != "1": return
+    from .populate import add_cases
+    add_cases([])
+=== hook_that_walks_a_test | conftest | may not use: for part in item
+def pytest_collection_modifyitems(items):
+    for item in items:
+        for part in item: pass
+=== hook_that_sets_an_option | conftest | may not use: config.addinivalue_line
+def pytest_configure(config): config.addinivalue_line("usefixtures", "named")
+=== hook_that_adds_in_place | conftest | may not use: items += items
+def pytest_collection_modifyitems(items): items += items
+=== hook_that_returns_a_value | conftest | may not use: return items
+def pytest_collection_modifyitems(items): return items
+=== hook_that_renames_the_tests | conftest | may not use: others = items
+def pytest_collection_modifyitems(items): others = items
+=== hook_that_reorders_the_tests | conftest | may not use: items.reverse()
+def pytest_collection_modifyitems(items): items.reverse()
+=== hook_that_calls_a_function | conftest | may not use: len(items)
+def pytest_collection_modifyitems(items):
+    if len(items): pass
+=== hook_with_a_name_of_two_kinds | conftest | may not use: item = 1
+def pytest_collection_modifyitems(items):
+    for item in items: item = 1
+=== hook_that_keeps_a_test | conftest | may not use: names.append(item)
+def pytest_collection_modifyitems(items):
+    names = []
+    for item in items: names.append(item)
+=== hook_that_compares_a_test | conftest | may not use: item == 1
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if item == 1: pass
+=== hook_that_changes_a_sign | conftest | may not use: -1
+def pytest_collection_modifyitems(items):
+    if -1: pass
+=== hook_that_changes_a_test | conftest | may not use: item.name = 'x'
+def pytest_collection_modifyitems(items):
+    for item in items: item.name = "x"
+# The files that configure pytest.
+=== line_that_is_no_option | pytest.ini | has the line '= 1'
+[pytest]
+= 1
+=== pythonpath_outside_the_repository | pytest.ini | sets pythonpath to '/tmp'
+[pytest]
+pythonpath = /tmp
+=== options_that_are_no_text | pytest.toml | sets addopts to 3
+[pytest]
+addopts = 3
+=== option_that_loads_a_plugin | pytest.ini | adds the option '-p'
+[pytest]
+addopts = -p tests.sibling
+=== fixtures_for_every_test | pytest.ini | sets usefixtures
+[pytest]
+usefixtures = named
+=== line_that_ends_at_a_form_feed | pytest.ini | has a character that does not print
+[pytest]
+testpaths = tests\x0cusefixtures = named
+=== plugin_of_a_package | pyproject.toml | names the entry point pytest11
+[project.entry-points.pytest11]
+x = "tests.sibling"
+"""
+PLACES = {
+    "host": HOST,
+    "sibling": "tests/sibling.py",
+    "conftest": "tests/conftest.py",
+}
+
+
+def breach(case: str) -> tuple[Files, str]:
+    """Return the files of a case and what the guard says about them."""
+    first, *others = case.split("\n--- ")
+    title, code = first.split("\n", 1)
+    _, place, reason = title.split(" | ")
+    files: Files = {
+        HOST: "from . import sibling\n" + TEST,
+        "tests/conftest.py": NAMED,
+        "tests/sibling.py": "",
+        "tests/late.py": HEAD + "add_cases(CASES)\n",
+    }
+    head = HEAD if place in {"sibling", "conftest"} else ""
+    code = code.replace("LOAD\n", LOADER[LOADER.index("def load") :])
+    files[PLACES.get(place, place)] = head + code
+    for other in others:
+        path, content = other.split("\n", 1)
+        files[path] = content
+    return files, reason
+
+
+@pytest.mark.parametrize(
+    "files,reason",
+    [breach(case) for case in BREACHES.split("\n=== ")[1:]],
+    ids=[case.split(" | ")[0] for case in BREACHES.split("\n=== ")[1:]],
+)
+def test_each_rule_explains_its_breach(
+    monkeypatch: pytest.MonkeyPatch, files: Files, reason: str
+) -> None:
+    """The guard refuses each breach because of the rule that it breaks."""
+    texts = with_helpers(files).items()
+    data = {path: text.encode() for path, text in texts if text is not None}
+    listing = "".join(f"100644 blob {path}\t{path}\0" for path in sorted(data))
+    monkeypatch.setattr(guard, "HOST_TESTS", {HOST})
+    monkeypatch.setattr(guard, "git", lambda *_: listing)
+    monkeypatch.setattr(guard, "contents", lambda _, names: {p: data[p] for p in names})
+    assert reason in guard.Commit(ROOT, "HEAD").host_problem(HOST)
+
+
+@pytest.mark.parametrize(
+    "path,target,reason",
+    [
+        ("tests/conftest.py", "plain_values.py", "is not a regular Python file"),
+        ("tests/linked.py", "plain_values.py", "is not a regular Python file"),
+        ("tests/pytest.ini", "../pytest.ini", "is not a regular file"),
+        ("tests/.gitattributes", "../README.md", "is not a regular file"),
+    ],
+)
+def test_links_are_not_followed(
+    main: Main, path: str, target: str, reason: str
+) -> None:
+    """The guard reads the files of a commit, and a link is none."""
+    source = "from . import linked\n" if path == "tests/linked.py" else ""
+    main.commit("Add helpers", with_helpers({}))
+    (main.root / path).symlink_to(target)
+    main.commit("Add a link", {HOST: source + TEST})
+    assert guard.host_test_problem(main.root, HOST, "HEAD") == f"{path} {reason}"
+
+
+def test_cost_grows_with_the_code_and_not_with_its_paths(main: Main) -> None:
+    """A name that is bound again and again does not multiply the work."""
+    lines = "".join(f"    text = text.replace('{n}', text)\n" for n in range(400))
+    helper = f"def render():\n    text = 'a'\n{lines}    return text\n"
+    main.commit("Add a helper", {"tests/render.py": helper})
+    main.push()
+    source = uses("[render()]", "from render import render")
+    main.commit(MARKED, {HOST: source})
+    assert guard.host_test_problem(main.root, HOST, "HEAD") == ""
 
 
 def test_host_test_is_named_nowhere_else(main: Main) -> None:
